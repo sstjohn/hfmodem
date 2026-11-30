@@ -292,16 +292,83 @@ def _compare_campaigns(baseline, recovered, tmp_path, tag, scale):
     return report
 
 
-@pytest.mark.wall_clock
+# Median exclusive seconds per call of each stage, measured over live replays of
+# all four campaigns at every scale below: 2026-11-25 at 7d2cdd695, nice 0,
+# load average 2.3 to 5.5 (1-minute), 5 repetitions at nice 0. A fixed figure
+# makes the slots a function of the recovery logic alone rather than of how
+# busy the machine is.
+STAGE_S = {
+    "blind": 0.027674,
+    "body": 0.000004,
+    "compensate": 0.000399,
+    "control": 0.000751,
+    "cs-acquire": 0.000037,
+    "cs-changeover": 0.000029,
+    "extent": 0.000723,
+    "field": 0.000005,
+    "flush": 0.000003,
+    "p2": 0.011742,
+    "packet": 0.000001,
+    "recovery": 0.000007,
+    "render": 0.001486,
+    "scan": 0.000008,
+    "search": 0.001532,
+    "tail": 0.001896,
+    "upgrade": 0.000003,
+}
+
+
+class _MedianCosts:
+    def __init__(self, stage_s=None):
+        self.stage_s = STAGE_S if stage_s is None else stage_s
+
+    def seconds(self, stage, args, kwargs, elapsed):
+        return self.stage_s[stage]
+
+
+def _replay_pair(tmp_path, tag, scale, costs):
+    return [_RecoveryReplay(tag, tmp_path / name, scale=scale, recovery=recovery,
+                            measured_costs=costs).run()
+            for name, recovery in (("baseline", False), ("recovery", True))]
+
+
 @pytest.mark.parametrize("tag", ["e07", "e05", "r06", "e08"])
 @pytest.mark.parametrize("scale", [1.0, 2.5, 15.0])
 def test_recovery_preserves_recorded_campaign_keyed_slots(tmp_path, tag, scale):
-    costs = _MeasuredCosts()
-    baseline = _RecoveryReplay(tag, tmp_path / "baseline", scale=scale,
-                               recovery=False, measured_costs=costs).run()
-    recovered = _RecoveryReplay(tag, tmp_path / "recovery", scale=scale,
-                                recovery=True, measured_costs=costs).run()
-    _compare_campaigns(baseline, recovered, tmp_path, tag, scale)
+    _compare_campaigns(*_replay_pair(tmp_path, tag, scale, _MedianCosts()),
+                       tmp_path, tag, scale)
+
+
+@pytest.mark.wall_clock
+def test_recovery_preserves_mail_campaign_keyed_slots_at_live_cost(tmp_path):
+    _compare_campaigns(*_replay_pair(tmp_path, "e08", 15.0, _MeasuredCosts()),
+                       tmp_path, "e08", 15.0)
+
+
+def test_fixed_cost_replay_detects_keyed_slot_slip(tmp_path):
+    stage_s = STAGE_S.copy()
+    # _charged_stages spends the tail's fixed cost on return from the post-key
+    # scan, so 216000 samples at scale 15 delay the next cycle past three slots.
+    stage_s["tail"] = .300
+    baseline = _RecoveryReplay("e08", tmp_path / "baseline", scale=15.0,
+                               recovery=False, measured_costs=_MedianCosts()).run(cycles=2)
+    recovered = _RecoveryReplay("e08", tmp_path / "recovery", scale=15.0,
+                                recovery=True,
+                                measured_costs=_MedianCosts(stage_s)).run(cycles=2)
+    charged_samples = math.ceil(stage_s["tail"] * 15.0 * onair.FS)
+    assert charged_samples > 3 * baseline.grid.slot_n
+    assert any(row["stage"] == "tail" and row["charged_samples"] == charged_samples
+               for row in recovered.work)
+    missing = sorted(set(baseline.tx.slots_used) - set(recovered.tx.slots_used))
+    assert missing
+    with pytest.raises(AssertionError) as failure:
+        _compare_campaigns(baseline, recovered, tmp_path, "e08", 15.0)
+    # Assertion rewriting appends diagnostics after the missing-slot message.
+    assert str(failure.value).splitlines()[0] == str(missing)
+    report = json.loads((tmp_path / "keyed-slot-comparison.json").read_text())
+    reported_missing = set(report["baseline_slots"]) - set(report["recovery_slots"])
+    assert sorted(reported_missing) == missing
+    assert report["divergences"]
 
 
 def test_recovery_campaign_harness_with_zero_cost(tmp_path):
@@ -352,3 +419,22 @@ def test_tape_replay_keeps_short_recording_and_keys_the_following_slot(tmp_path)
         assert any(row["stage"] == "tail" for row in run.work)
         runs.append(run)
     _compare_campaigns(*runs, tmp_path, "short.wav", 0)
+
+
+def test_measured_cost_identity_rejects_a_changed_sample_block():
+    # WHY: shared 1e-9 policy clears libm/SIMD last bits without merging signals.
+    costs = _MeasuredCosts()
+    samples = np.ones(480, np.float64)
+    assert costs.seconds('packet', (samples,), {}, .125) == .125
+    samples[24:72] *= 1.001
+    assert costs.seconds('packet', (samples,), {}, .25) == .25
+
+
+@pytest.mark.parametrize('complex_samples', [False, True])
+def test_measured_cost_identity_accepts_strided_signal_rounding(complex_samples):
+    costs = _MeasuredCosts()
+    samples = np.ones(960, np.complex128 if complex_samples else np.float64)[::2]
+    assert costs.seconds('packet', (samples,), {}, .125) == .125
+    rounded = (samples * (1 + 1e-15))[::2]
+    assert costs.seconds('packet', (samples[::2],), {}, .2) == .2
+    assert costs.seconds('packet', (rounded,), {}, .3) == .2

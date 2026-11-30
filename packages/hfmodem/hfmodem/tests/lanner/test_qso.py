@@ -19,6 +19,7 @@ import time
 import numpy as np
 import pytest
 
+from hfhost.testing.clock_steps import waits_keep_time
 from hfmodem.core import audio as card, posix, wav
 from hfmodem.core.audio import ReplayAudio, StationAudio
 from hfmodem.core.ptt import Attempt, Keyer as RealKeyer
@@ -127,6 +128,7 @@ def bench(tmp_path, monkeypatch):
     def make(seconds=12, out=None, contest=None, **kw):
         loop = Loopback(seconds)
         monkeypatch.setattr(card.time, 'monotonic', lambda: loop.t)
+        waits_keep_time(monkeypatch)
         loop.block()
         keyer = Keyer(loop.sa)
         out = out or io.StringIO()

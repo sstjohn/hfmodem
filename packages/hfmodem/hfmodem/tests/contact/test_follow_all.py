@@ -100,7 +100,7 @@ def test_binary_frame_never_extracts_callsigns_or_chat(monkeypatch):
     heard = []
     m.heard = heard.append
     monkeypatch.setattr(S.B, 'parse_payload', lambda body: None)
-    monkeypatch.setattr(S.VF, 'is_link_setup', lambda body: False)
+    monkeypatch.setattr(S.VF, 'is_link_setup', lambda body, **kwargs: False)
     monkeypatch.setattr(S.phy, 'vara_payload', lambda *args, **kwargs: b'\x00de N0TEST <DISC>')
     frame = SimpleNamespace(frame_bytes=b'\x00'*6, is_connect=False, level=4)
     ch = SimpleNamespace(slot=1, excess=[])

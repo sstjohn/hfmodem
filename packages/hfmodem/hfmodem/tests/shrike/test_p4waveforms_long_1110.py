@@ -5,6 +5,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 from hfmodem.shrike import onair, p4robustlongtx, p4waveforms
 from hfmodem.shrike.p4turn import Kind
 from hfmodem.tests.shrike.test_p4turn_long_1110 import caller, ladder
@@ -61,7 +62,6 @@ def test_modem_long_flags_and_ladder_validation():
 
 
 def test_driver_keys_prepared_longs_on_long_grid_and_records_probe_fields(monkeypatch):
-    from hashlib import sha256
     from hfmodem.shrike import p4robusttx
     from hfmodem.shrike.p4turn import P4Turn, State
     from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
@@ -93,7 +93,7 @@ def test_driver_keys_prepared_longs_on_long_grid_and_records_probe_fields(monkey
         grids.append(grid)
         original_aim(grid, slot)
     def emit(wave, label):
-        keyed.append((tx.raster.boundary(tx.slot), sha256(wave.tobytes()).hexdigest()))
+        keyed.append((tx.raster.boundary(tx.slot), fingerprint(wave)))
         original_tx(wave, label)
     tx.aim, tx._tx = aim, emit
     onair._run_p4_link(tx, stream, onair._MasterGrid(0,60000,0,
@@ -115,3 +115,15 @@ def test_driver_keys_prepared_longs_on_long_grid_and_records_probe_fields(monkey
         ('U27','X27','repeat'), ('X27','X27','ack')]
     assert any(e['event'] == 'data-turn-ended' for e in machines[0].link_events)
     assert tx.p4_link_host.arq._buffer_raw == 0
+
+
+def test_waveform_reference_rejects_changed_block():
+    # WHY: shared 1e-9 policy clears libm/SIMD last bits and detects signal changes.
+    import numpy as np
+    from hfmodem.shrike import p4robusttx
+    wave = p4robusttx.robust_word('X27').copy()
+    reference = fingerprint(wave)
+    at = int(np.argmax(np.abs(wave)))
+    wave[max(0, at-24):at+24] *= 1.001
+    with pytest.raises(AssertionError):
+        assert_fingerprint(wave, reference)

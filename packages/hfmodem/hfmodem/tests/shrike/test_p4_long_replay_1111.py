@@ -28,6 +28,7 @@ from hfmodem.shrike.p4budget import LongDeadline
 from hfmodem.shrike.p4receiver import Clock, Expect, Kind, P4Receiver, Registered
 from hfmodem.tests import native as native_helpers
 from hfmodem.tests.evidence import RECORD, require_input
+from hfmodem.tests.shrike.test_p4_arm_replay_1112 import own_transmissions
 from hfmodem.tests.shrike.test_p4_bare_y27_0929 import K0003
 from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
 
@@ -47,7 +48,8 @@ def _tape_path(relative):
 
 
 def _capture_audio(tape):
-    """Read immutable census tapes directly, without capture-registry lookup."""
+    """Read immutable census tapes directly, without capture-registry lookup,
+    silent wherever the capture records a transmission of ours."""
     with _tape_path(tape).open('rb') as stream, wav.decoded(stream) as source:
         source_fs, pcm = wavfile.read(source)
     if pcm.ndim > 1:
@@ -62,6 +64,10 @@ def _capture_audio(tape):
     if source_fs != 48000:
         divisor = gcd(source_fs, 48000)
         audio = resample_poly(audio, 48000 // divisor, source_fs // divisor)
+    capture = _tape_path(tape).parent
+    recorded = json.loads(require_input(capture / 'p4-probe.json').read_text())
+    for start, end in own_transmissions(capture, recorded):
+        audio[start:end] = 0
     return audio
 
 
@@ -218,6 +224,33 @@ def test_warm_recorded_final_callback_publication_budget(tape):
                 or r['id'] not in KNOWN_UNREAD and (not r['passed'] or not any(
                     e.get('crc_valid') and e.get('timely') for e in r.get('engine_events', [])))]
     assert not failures, json.dumps(replay_report(results), indent=2)
+
+
+def test_normal_preparation_clears_our_answer_tail():
+    # Our answer ended 88 ms before this SL5: inside SF8's 100 ms pre-roll,
+    # clear of the 50 ms the normal frontend reads before the onset.
+    tape = 'captures/onair-1003-0029/stream.flac'
+    row = next(r for r in FRAMES if r['tape'] == tape and r['onset_sample'] == 1788850)
+    fs, at, cfo = row['sample_rate'], row['onset_sample'], row['cfo_hz']
+    audio, capture = _capture_audio(tape), _tape_path(tape).parent
+    rx = _fresh(at, cfo, fs)
+    # Live order: a later gap would prune this one from the receiver's window.
+    for begin, end in own_transmissions(capture, json.loads((capture / 'p4-probe.json').read_text())):
+        if end < at:
+            rx.note_gap(begin, end)
+    origin = at - round(.5 * fs)
+    rx.read_partial(audio[origin:at + round(.845 * fs)], origin, deadline=at + round(.845 * fs))
+    rx.prepare_sf8(audio[origin:at + round(3.230 * fs)], origin)
+    records = rx.read_window(audio[origin:at + round(3.300 * fs)], origin, whole=True)
+    assert [(e['event'], e['result'], e['reason']) for e in rx.live_events
+            if e['event'] in ('normal prepare', 'sf8 prepare')] == [
+        ('sf8 prepare', 'retryable', 'capture-gap'),
+        ('normal prepare', 'prepared', 'filter-windows'),
+        ('normal prepare', 'finished', 'filter-windows')]
+    assert any(r.observation.kind == Kind.LONG and r.observation.frame is not None
+               and r.observation.frame.status.byte == row['status']
+               and hashlib.sha256(r.observation.frame.data).hexdigest() == row['data_sha256']
+               for r in records)
 
 
 DOWNLOAD_ARMS = (

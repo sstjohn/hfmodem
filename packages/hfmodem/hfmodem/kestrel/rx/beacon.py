@@ -10,6 +10,7 @@ frame, and keys the same frame for one; what the characters say is VarAC's
 business (contact.varac).
 """
 from dataclasses import dataclass
+import re
 
 import numpy as np
 
@@ -26,6 +27,8 @@ TRAINING = [32, 34, 31, 29]
 TYPE = 0x21
 CHARS = 20
 TRAILER = 0x14
+#: The advanced beacon text: type, grid, then the sender's call (group 1).
+ADVANCED_TEXT = re.compile(r'2[01][A-Z][A-R]{2}[0-9]{2}[A-Xa-x]{2}([A-Z0-9]{3,7})')
 
 
 def pack7(text: str) -> bytes:

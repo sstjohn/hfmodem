@@ -151,19 +151,37 @@ def test_matching_ack_model_delivers_complete_b2f_once(arm):
     assert delivered.count(wire[3:26]) == 1
 
 
-def test_cs4_unanswered_tick_then_cs5_downshifts_and_preserves_suffix(arm):
+def test_cs4_unanswered_tick_then_cs5_resends_counter_byte_identical_until_ack(arm):
     host, seam, wire = seed(arm)
     a = host.arq
     control(host, 4)
     outstanding = wire[3:]
+    packet = a._inflight
+    original = seam.frames[-1]
+    credited = a.tx_acked_bytes
+    assert original == (2, 1, wire[3:26]) and credited == 3
     a._rx_this_cycle = False
-    host.tick()
-    control(host, 5)
-    assert a.state == arq.State.CONNECTED and not a._qrt_pending
-    assert a.speed_level == 1 and a.tx_seq == 1
-    assert a._buffer_raw == len(outstanding)
-    assert a._inflight.payload + bytes(a._outbuf) == outstanding
-    assert seam.frames[-1] == (1, 1, outstanding[:5])
+    for cs in (None, 5):
+        if cs is None:
+            host.tick()
+        else:
+            control(host, cs)
+        # A missing answer cannot rule out receipt of the entire original field.
+        assert a.state == arq.State.CONNECTED and not a._qrt_pending
+        assert a._inflight is packet and a.tx_seq == 1
+        assert packet.delivery_uncertain and seam.frames[-1] == original
+        assert len(packet.payload) > a._payload_bytes(level=1)
+        assert packet.payload + bytes(a._outbuf) == outstanding
+        assert a._buffer_raw == len(outstanding)
+        assert a.tx_acked_bytes == a.payload_ledger.confirmed == credited
+        assert host.sent_total == host.wire_sent_total == credited
+    assert a.speed_level == 1 and seam.frames == [original] * 3
+    control(host, 2)
+    assert a.tx_acked_bytes == a.payload_ledger.confirmed == 26
+    assert host.sent_total == host.wire_sent_total == 26
+    assert a._buffer_raw == len(wire) - 26
+    assert seam.frames[-1] == (1, 2, wire[26:31])
+    assert a._inflight.payload + bytes(a._outbuf) == wire[26:]
 
 
 @pytest.mark.xfail(strict=True, reason='Operator decision 2026-10-03 never lose bytes: CS4 alone no longer credits a field')
@@ -539,6 +557,7 @@ def test_operator_1003_attached_mail_client_uses_default_guard():
 def test_operator_1003_ve3kpg_arm_validates_c1_before_c2_cs4_and_c3_repeat():
     """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
     host, seam, peer = proposal_leg()
+    host.arq.cfg.p3_cs4_parity = False          # the 10-03 decision, flown without it
     assert host.arq._buffer_raw == len(host.arq._inflight.payload) + len(host.arq._outbuf)
 
     def send_long_packet(sl, payload, status):

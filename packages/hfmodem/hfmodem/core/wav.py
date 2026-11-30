@@ -39,7 +39,8 @@ the WAV only once that is proven. `source` opens one file in either form;
 from __future__ import annotations
 
 import atexit
-from contextlib import contextmanager
+import errno
+from contextlib import contextmanager, nullcontext
 import functools
 import hashlib
 import io
@@ -47,12 +48,15 @@ import json
 import logging
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
 import wave
+import zlib
 from math import gcd
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -60,11 +64,20 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from scipy.io import wavfile
 
+from hfhost.recordings import _EXTENT, _JOURNAL, Extents, _hold, extents, journal_path, live  # noqa: F401 -- re-exported for existing importers
+
 from . import levels
 from .capture_identity import _absolute
 
 log = logging.getLogger(__name__)
 SEGMENT_SAMPLES = 3600 * 48000
+_HEADER = struct.Struct('<4sI4s4sIHHIIHH4sI')
+
+
+def _header(rate, frames):
+    """The 44-byte header of a mono int16 WAV holding `frames`."""
+    return _HEADER.pack(b'RIFF', 36 + 2 * frames, b'WAVE', b'fmt ', 16, 1, 1, rate, 2 * rate, 2, 16,
+                        b'data', 2 * frames)
 
 
 def _write_json(path: Path, facts: dict) -> None:
@@ -452,17 +465,124 @@ def _sidecar(path: Path, x: np.ndarray, fs: int, channels: int) -> dict:
     }
 
 
+def sealed(path):
+    """True when a WAV's header sizes agree with its length, as its writer left them at seal."""
+    with Path(path).open('rb') as stream:
+        head = stream.read(_HEADER.size)
+        size = stream.seek(0, os.SEEK_END)
+    if len(head) < _HEADER.size:
+        return False
+    riff, total, kind, fmt, *_, data, length = _HEADER.unpack(head)
+    return (riff, kind, fmt, data) == (b'RIFF', b'WAVE', b'fmt ', b'data') and (
+        total, length) == (size - 8, size - _HEADER.size)
+
+
+def repair(path, rate, frames):
+    """Give a crashed segment the header for its first `frames` samples, and nothing after them.
+
+    The repair is a copy that replaces the segment atomically; the segment as
+    found stays beside it, linked as `<stem>.crashed.wav`, whose path returns.
+    """
+    path = Path(path)
+    kept = path.with_name(path.stem + '.crashed.wav')
+    temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.partial')
+    try:
+        with path.open('rb') as source, temporary.open('xb') as out:
+            out.write(_header(rate, frames))
+            source.seek(_HEADER.size)
+            remaining = 2 * frames
+            while remaining:
+                data = source.read(min(remaining, 1 << 20))
+                if not data:
+                    raise ValueError(f'{path}: shorter than its verified samples')
+                out.write(data)
+                remaining -= len(data)
+            out.flush()
+            os.fsync(out.fileno())
+        if not kept.exists():
+            os.link(path, kept)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    if os.name != 'nt':
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    return kept
+
+
+class _Pcm:
+    """Mono int16 PCM appended after a header whose sizes are written once, at seal.
+
+    Nothing rewrites bytes already written while the segment grows, so a crash
+    tears no committed audio; until seal the header promises no samples. Samples
+    wait in memory for `flush`, which writes them, with the header the first
+    time, in one write: a drainer pass costs each segment one write however its
+    runs are cut. `frames` counts the samples in the file. The handle is
+    unbuffered, so no failed write is left in a buffer to land later.
+    """
+
+    def __init__(self, handle, rate):
+        self.handle, self.rate, self.frames, self._end = handle, rate, 0, 0
+        self._pending, self._pending_frames = [_header(rate, 0)], 0
+
+    def writeframes(self, data):
+        self._pending.append(data)
+        self._pending_frames += len(data) // 2
+
+    def flush(self):
+        if not self._pending_frames:
+            return
+        data, frames = b''.join(self._pending), self._pending_frames
+        # Dropped whether or not the write lands: a failed segment is sealed, never retried.
+        self._pending, self._pending_frames = [], 0
+        try:
+            self._write(data)
+        except BaseException:
+            # A torn write is cut back, so the sealed header counts every byte after it.
+            self.handle.truncate(self._end)
+            raise
+        self._end += len(data)
+        self.frames += frames
+
+    def close(self):
+        self.flush()
+        self.handle.seek(0)
+        self._write(_header(self.rate, self.frames))
+
+    def _write(self, data):
+        data = memoryview(data)
+        while data:
+            written = self.handle.write(data)
+            if not written:
+                raise OSError(errno.EIO, 'short write')
+            data = data[written:]
+
+
 class SegmentedWriter:
-    """Mono int16 PCM on a session timebase; `closed` owns segment disposition."""
+    """Mono int16 PCM on a session timebase; `closed` owns segment disposition.
+
+    A sample-clock writer journals its real-audio runs beside each segment.
+    `listing`, when given, publishes the segment list in place of `publication`;
+    `sealing(path, seal)`, when given, takes a closed segment's header write and
+    close, handed over once every sample has reached the file. `writing()` is a
+    context each disk write of a sample-clock segment runs in.
+    """
 
     def __init__(self, path, *, rate, closed, ownership=None, defer_finalize=False,
-                 publication=None, started=None, report=None, sample_clock=False, sample_stem=None):
+                 publication=None, listing=None, sealing=None, started=None, report=None,
+                 sample_clock=False, sample_stem=None, writing=nullcontext):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.rate = rate
         self.segment_samples = max(1, SEGMENT_SAMPLES * rate // 48000)
         self._defer_finalize = defer_finalize
         self._publication = publication
+        self._listing = listing or publication
+        self._sealing = sealing
+        self._writing = writing if sample_clock else nullcontext
         self._report = report
         self._staged = {}
         if rate <= 0 or self.segment_samples <= 0:
@@ -477,10 +597,13 @@ class SegmentedWriter:
         self.position = None
         self.error = None
         self.paths = []
+        self._unwritten = set()
         self.owners = {}
         self._ownership = ownership
         self._closed_segment = closed
-        self._wav = self._handle = None
+        self._wav = self._handle = self._journal = None
+        self._extent = None
+        self._extents = bytearray()
         self._index = None
         self._finished = False
         from hfhost.recordings import refuse_occupied
@@ -508,6 +631,11 @@ class SegmentedWriter:
             if self.sample_clock and self._occupied:
                 self._sample_index += 1
                 self._occupied = 0
+
+    def make_room(self, count):
+        """Seal now if `count` more samples would overflow the open segment, so they start the next one."""
+        if self._occupied and self._occupied + count > self.segment_samples:
+            self.seal()
 
     def layout(self, count):
         """Planned segments as (index, path, within, count) on the source clock."""
@@ -544,23 +672,46 @@ class SegmentedWriter:
                     self.owners[path] = owner
                     self._owner_opened(owner, path)
                 self._publication(prepare)
-        handle = physical.open('xb') if owner is None else owner.audio.open()
+        journal = None
+        with self._writing():
+            if self.sample_clock:
+                journal = journal_path(physical).open('xb') if owner is None else owner.journal.open()
+            try:
+                if journal is not None:
+                    _hold(journal)
+                buffering = 0 if self.sample_clock else -1
+                handle = (physical.open('xb', buffering=buffering) if owner is None
+                          else owner.audio.open(buffering=buffering))
+            except BaseException:
+                if journal is not None:
+                    journal.close()
+                raise
         self._segment_failed = False
+        self._listed = False
         self._written = 0
         self._occupied = 0
         self.paths.append(path)
         self.owners.setdefault(path, owner)
-        self._handle = handle
-        self._wav = wave.open(handle, 'wb')
-        self._wav.setnchannels(1)
-        self._wav.setsampwidth(2)
-        self._wav.setframerate(self.rate)
-        self._wav.writeframes(b'')
+        self._handle, self._journal = handle, journal
+        if self.sample_clock:
+            self._wav = _Pcm(handle, self.rate)
+        else:
+            self._wav = wave.open(handle, 'wb')
+            self._wav.setnchannels(1)
+            self._wav.setsampwidth(2)
+            self._wav.setframerate(self.rate)
+            self._wav.writeframes(b'')
         handle.flush()
+        self._payload = _HEADER.size if self.sample_clock else handle.tell()
+        if journal is not None:
+            with self._writing():
+                journal.write(_JOURNAL.pack(b'HFXT', 1, 1, self.rate, 2, self._payload))
+                journal.flush()
         with self._admission_lock:
             self._index = index
             self._tickets.pop(index, None)
-        self._publish_segments()
+        if not self.sample_clock:
+            self._publish_segments()
 
     def _reserve_owner(self, index, ticket=None):
         if index == 0 and not self.sample_clock:
@@ -580,7 +731,7 @@ class SegmentedWriter:
             'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.started)),
             'samplerate': self.rate, 'segment_samples': self.segment_samples,
             'samples': self.samples}
-        paths = tuple(self.paths)
+        paths = tuple(p for p in self.paths if p not in self._unwritten)
         def publish():
             segments = []
             for path in paths:
@@ -594,10 +745,10 @@ class SegmentedWriter:
                 _write_json(self.path.with_suffix('.json'), facts)
             else:
                 self._ownership.sidecar.update(facts)
-        if self._publication is None:
+        if self._listing is None:
             publish()
         else:
-            self._publication(publish)
+            self._listing(publish)
 
     @property
     def stored_paths(self):
@@ -614,18 +765,44 @@ class SegmentedWriter:
         if self._wav is None:
             return
         path = self.paths[-1]
-        writer, self._wav = self._wav, None
         error = None
-        try:
-            writer.close()
-        except Exception as exc:
-            error = exc
-        finally:
+        if self.sample_clock:
             try:
-                self._handle.close()
+                self._flush_pcm()
+            except Exception as exc:
+                error = exc
+        writer, self._wav = self._wav, None
+        handle, self._handle = self._handle, None
+        # A write may let other threads in (`writing`), so none runs between
+        # the hand-off and `closed` recording the segment the hand-off names.
+        if self._journal is not None:
+            journal, self._journal = self._journal, None
+            try:
+                with journal:
+                    self._write_extents(journal)
             except Exception as exc:
                 error = error or exc
-            self._handle = None
+            finally:
+                self._extent = None
+                self._extents.clear()
+
+        def seal():
+            try:
+                writer.close()
+            finally:
+                handle.close()
+        try:
+            if self._sealing is None:
+                seal()
+            else:
+                handle.flush()
+                self._sealing(path, seal)
+        except Exception as exc:
+            error = exc
+            try:
+                handle.close()
+            except Exception:
+                pass
         samples, failed = self._written, bool(error or self._segment_failed)
         def publish():
             if self._ownership is None:
@@ -634,6 +811,9 @@ class SegmentedWriter:
             if owner is None:
                 raise ValueError('Recording segment ownership is unavailable')
             if path in self._staged:
+                # The journal first: a published WAV always has the runs that say which samples are audio.
+                if owner.journal is not None:
+                    owner.journal.publish_file(journal_path(self._staged[path]))
                 owner.audio.publish_file(self._staged[path])
             owner.sidecar.update({'wav': path.name, 'samplerate': self.rate,
                                   'channels': 1, 'samples': samples,
@@ -650,6 +830,9 @@ class SegmentedWriter:
             error = error or exc
         if error is not None:
             self._report_failure(error, self._index)
+        if self.sample_clock and not self._listed:
+            # No sample ever reached the file: the index records the segment, the listing never names it.
+            self._unwritten.add(path)
         try:
             self._closed_segment(path)
             self._publish_segments()
@@ -699,6 +882,13 @@ class SegmentedWriter:
                     pass
 
     def writeframes(self, pcm):
+        self._frames(pcm, audio=True)
+
+    def fill(self, pcm):
+        """Silence standing in for lost samples: written, never journaled as audio."""
+        self._frames(pcm, audio=False)
+
+    def _frames(self, pcm, *, audio):
         if self._finished:
             raise ValueError('Segmented writer is closed')
         pcm = memoryview(pcm)
@@ -714,10 +904,15 @@ class SegmentedWriter:
             count = min((len(pcm) - offset) // 2, self.segment_samples - within)
             try:
                 if self._failed_index != index:
-                    if self._wav is None or self._index != index:
+                    opened = self._wav is None or self._index != index
+                    if opened:
                         self._finish()
                         self._open(index)
-                    self._wav.writeframes(pcm[offset:offset + count * 2])
+                    at = self._payload + 2 * self._written
+                    data = pcm[offset:offset + count * 2]
+                    self._wav.writeframes(data)
+                    if self._journal is not None and audio:
+                        self._extend(self.position, data, at)
                     self._written += count
             except Exception as exc:
                 error = error or exc
@@ -751,7 +946,7 @@ class SegmentedWriter:
         if self.sample_clock:
             for index, path, _, _ in self.layout(samples - self.samples):
                 if index not in self._tickets and path not in self.owners:
-                    self._tickets[index] = QueuedSegment.queue(self._ownership, path)
+                    self._tickets[index] = QueuedSegment.queue(self._ownership, path, journal=True)
             return
         for index in range(1, (samples - 1) // self.segment_samples + 1):
             if index in self._tickets or index <= (self._index or 0):
@@ -761,9 +956,68 @@ class SegmentedWriter:
             path = self.path.with_name(f'{self.path.stem}-{stamp}.wav')
             self._tickets[index] = QueuedSegment.queue(self._ownership, path)
 
+    def _extend(self, first, data, at):
+        with self._admission_lock:
+            extent = self._extent
+            if extent is not None and extent[0] + extent[1] == first and extent[2] + 2 * extent[1] == at:
+                extent[1] += len(data) // 2
+                extent[3] = zlib.crc32(data, extent[3])
+                return
+            self._cut()
+            self._extent = [first, len(data) // 2, at, zlib.crc32(data)]
+
+    def _cut(self):
+        if self._extent is not None:
+            self._extents += _EXTENT.pack(*self._extent)
+            self._extent = None
+
+    def _write_extents(self, journal):
+        # Only after the PCM they describe has reached the file. Only the
+        # drainer flushes a sample-clock writer, whose pending samples depend on
+        # it; the lock covers an owner flushing any other writer from its thread.
+        with self._admission_lock:
+            self._cut()
+            runs = bytes(self._extents)
+            self._extents.clear()
+        if runs:
+            with self._writing():
+                journal.write(runs)
+                journal.flush()
+
     def flush(self):
-        if self._handle is not None:
+        """PCM, then the journal runs that describe it, out to the OS."""
+        if self.sample_clock:
+            if self._wav is not None:
+                self._flush_pcm()
+        elif self._handle is not None:
             self._handle.flush()
+        if self._journal is not None:
+            try:
+                self._write_extents(self._journal)
+            except Exception as exc:
+                # The runs may be torn in the journal: the segment is partial, and no later write repeats them.
+                with self._admission_lock:
+                    self._extent = None
+                    self._extents.clear()
+                self._report_failure(exc, self._index)
+                raise
+
+    def _flush_pcm(self):
+        try:
+            with self._writing():
+                self._wav.flush()
+        except Exception as exc:
+            # The journal never names samples the file does not hold.
+            with self._admission_lock:
+                self._extent = None
+                self._extents.clear()
+            self._written = self._wav.frames
+            self._report_failure(exc, self._index)
+            raise
+        if not self._listed and self._wav.frames:
+            # Listed once its header is in the file.
+            self._listed = True
+            self._publish_segments()
 
     def close(self):
         if not self._finished:

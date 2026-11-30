@@ -27,6 +27,14 @@ def launch(tools):
     return varac_chat
 
 
+def session_in(root):
+    # The launcher roots VMail two levels above the session and locks it, so a
+    # session directly in tmp_path would share that lock with every other test.
+    session = root / 'operator' / 'sessions' / 'one'
+    session.mkdir(parents=True)
+    return session
+
+
 def arguments(launch, tmp_path, *extra):
     return launch.parser().parse_args(['--mycall', 'W9SSJ', '--band', '20', '--session', str(tmp_path),
         '--expect-model', 'fake', '--ptt-device', 'unused', '--tx-device', 'unused',
@@ -243,7 +251,8 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
         station_path = tmp_path / 'station.toml'
         station_path.write_text(text, encoding='utf-8')
         monkeypatch.setenv(config.STATION_ENV, str(station_path))
-    args = arguments(launch, tmp_path, '--mycall', 'X-W9SSJ', '--idcall', 'W9SSJ',
+    session = session_in(tmp_path)
+    args = arguments(launch, session, '--mycall', 'X-W9SSJ', '--idcall', 'W9SSJ',
                      *(['--bw', str(bw)] if bw else []))
     launch.validate(args)
     monkeypatch.setattr(launch, 'tune', lambda rig, hz, *_: order.append('tune ' + str(hz)))
@@ -259,7 +268,7 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
     audio = SimpleNamespace(taps=[])
     def make_audio(tx, rx, amplitude, rig_arg, **kwargs):
         assert amplitude == .4 and rig_arg is rig
-        assert kwargs['record'] == tmp_path / 'receive.wav'
+        assert kwargs['record'] == session / 'receive.wav'
         assert kwargs['offset_hz'] == 0
         return audio
     monkeypatch.setattr(kestrel_connect, 'AudioVaraIO', make_audio)
@@ -326,10 +335,10 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
     assert order == ['admitted', 'initialize', f'BW{bw or 500}', 'LISTEN CQ', 'terminal',
                      f'identify W9SSJ BW{bw or 500} after_peer=False',
                      'client closed', 'host closed', 'unkey']
-    transcript = (tmp_path / 'host.jsonl').read_text(encoding='utf-8')
+    transcript = (session / 'host.jsonl').read_text(encoding='utf-8')
     assert '<UNKNOWN>café' in transcript and 'CQFRAME WI9YZA-15 500' in transcript
     screen = tty.getvalue().splitlines()
-    assert screen.pop(0) == f'session records: {tmp_path}'
+    assert screen.pop(0) == f'session records: {session}'
     assert screen.pop(0) == ('VMail parking on; relay notices on; 0 pending; expiry 30 days; '
                              'limits 100/destination, 1000 total; '
                              'notices deferred: /band ready required each session')
@@ -340,11 +349,11 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
                           'Passive transcripts are logged; /follow cf shows calling-frequency activity, '
                           '/follow all shows the current passband, /follow off hides it. '
                           '/follow SLOT or KHZ retunes if needed; /follow cf returns to CF.']
-    recorded = [json.loads(line) for line in (tmp_path / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+    recorded = [json.loads(line) for line in (session / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
     assert [(r['kind'], r.get('call') or r.get('state')) for r in recorded] == [
         ('heard', 'WI9YZA'), ('state', 'monitoring')]
     assert all(r['utc'].endswith('+00:00') for r in recorded)
-    assert (tmp_path / 'contacts.jsonl').read_text(encoding='utf-8') == ''
+    assert (session / 'contacts.jsonl').read_text(encoding='utf-8') == ''
 
 
 def test_kestrel_entry_dispatches_chat_without_opening_audio(launch, monkeypatch):
@@ -747,7 +756,8 @@ def test_the_session_writes_each_transmissions_meters_to_its_events(launch, tmp_
     import queue
     import kestrel_connect
     from hfmodem.core import config
-    args = arguments(launch, tmp_path)
+    session = session_in(tmp_path)
+    args = arguments(launch, session)
     reports = queue.SimpleQueue()
     reports.put(dict(peak_watts=38.0, peak_alc=0.4, reads=20, seconds=5.4, unread=None))
     rig = SimpleNamespace(retired=False, shutdown=lambda: None, armed=False, line_state=lambda: False, power_w=lambda w=None: None,
@@ -773,7 +783,7 @@ def test_the_session_writes_each_transmissions_meters_to_its_events(launch, tmp_
     monkeypatch.setattr(launch.Client, 'open', open_client)
     with pytest.raises(KeyboardInterrupt):
         launch.run(args, rig, SimpleNamespace(opened=lambda: None))
-    recorded = [json.loads(line) for line in (tmp_path / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+    recorded = [json.loads(line) for line in (session / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
     assert [(r['kind'], r['peak_watts'], r['peak_alc']) for r in recorded] == [('tx_meters', 38.0, 0.4)]
     assert waited == [timeout]
 
@@ -1293,6 +1303,7 @@ def test_segments_are_named_by_their_start_and_found_in_order(tools, tmp_path, m
 def test_the_recorder_rolls_over_before_the_riff_size_limit(tools, tmp_path, monkeypatch):
     # The 2026-11-01 vara-chat session died 12.4 h in, when one receive.wav
     # reached 2**31 samples and wave could no longer patch its header.
+    import threading
     import numpy as np
     import kestrel_connect
     from hfmodem.core import wav
@@ -1305,13 +1316,21 @@ def test_the_recorder_rolls_over_before_the_riff_size_limit(tools, tmp_path, mon
     writer._wav._datawritten = 2 * (wav.SEGMENT_SAMPLES - 500)
     rec.write(np.zeros(4800, np.float32))
     assert rec.after_pending(lambda: rec.samples).result(timeout=3) == 4810
+    # PCM visibility does not wait for the seal to enqueue its store. Two
+    # storage hops place this barrier behind that store before close changes
+    # the helper's rollover/close classification.
+    stored = threading.Event()
+    rec.session._enqueue(lambda: rec.session._enqueue(stored.set))
+    assert stored.wait(3), 'rollover storage barrier did not finish'
     rec.close()
-    # Segment 0's header claims a full hour over 510 real frames.
+    # The 4800-sample pass would overflow segment 0, so segment 0 is sealed first,
+    # its header claiming 500 short of an hour over 10 real frames, and the pass
+    # starts segment 1, named by its first sample.
     [first], [second] = handed, later
     assert first.name.startswith(rec.path.stem + '-') and first.name < second.name
-    assert second.name.endswith(f'-s{510:020d}.wav')
-    assert [s['samples'] for s in _index(rec)['segments']] == [wav.SEGMENT_SAMPLES, 4300]
-    assert second.stat().st_size == 44 + 2 * 4300
+    assert second.name.endswith(f'-s{10:020d}.wav')
+    assert [s['samples'] for s in _index(rec)['segments']] == [wav.SEGMENT_SAMPLES - 500, 4800]
+    assert second.stat().st_size == 44 + 2 * 4800
 
 
 def test_each_finished_segment_is_stored_at_rollover_and_the_last_at_close(tools, tmp_path, monkeypatch):
@@ -1332,12 +1351,12 @@ def test_each_finished_segment_is_stored_at_rollover_and_the_last_at_close(tools
 
 def test_a_failed_write_is_reported_and_the_recorder_keeps_draining(tools, tmp_path, monkeypatch, capsys):
     import errno
-    import wave
     import numpy as np
     import kestrel_connect
+    from hfmodem.core import wav
     rec, handed, later = _segmented_recorder(kestrel_connect, monkeypatch, tmp_path / 'receive.wav',
                                              60 * kestrel_connect.FS)
-    monkeypatch.setattr(wave.Wave_write, 'writeframes',
+    monkeypatch.setattr(wav._Pcm, 'writeframes',
                         _fails_with_data(OSError(errno.ENOSPC, 'No space left on device')))
     rec.write(np.zeros(480, np.float32))
     assert rec.after_pending(lambda: 'ran').result(timeout=3) == 'ran'
@@ -1359,10 +1378,11 @@ def test_a_lost_stretch_keeps_session_positions_and_cannot_shift_a_cutout(tools,
     import wave
     import numpy as np
     import kestrel_connect
+    from hfmodem.core import wav
     from hfmodem.station.contactlog import cut_audio
     monkeypatch.setattr(kestrel_connect, 'FS', 8)
     rec, _, _ = _segmented_recorder(kestrel_connect, monkeypatch, tmp_path / 'receive.wav', 480)
-    original = wave.Wave_write.writeframes
+    original = wav._Pcm.writeframes
     failed = False
     def fail_once(out, pcm):
         nonlocal failed
@@ -1370,25 +1390,33 @@ def test_a_lost_stretch_keeps_session_positions_and_cannot_shift_a_cutout(tools,
             failed = True
             raise OSError('synthetic lost stretch')
         original(out, pcm)
-    monkeypatch.setattr(wave.Wave_write, 'writeframes', fail_once)
+    monkeypatch.setattr(wav._Pcm, 'writeframes', fail_once)
+    # Each sample carries its session position, so a shifted cut shows.
+    ramp = np.arange(483, dtype=np.float32) * 64 / 32768
     try:
-        rec.write(np.zeros(3, np.float32))
-        _feed(rec, 480)
+        rec.write(ramp[:3])
+        for start in range(3, 483, 8):
+            rec.write(ramp[start:start + 8])
+            rec.after_pending(lambda: None).result(timeout=3)
         assert rec.after_pending(lambda: rec.samples).result(timeout=3) == 483
-        with pytest.raises(ValueError, match='not yet completely written'):
-            rec.after_pending(lambda: cut_audio(rec.path, tmp_path / 'clip.wav', 477, 483)).result(timeout=3)
-        with pytest.raises(ValueError, match='not yet completely written'):
-            rec.after_pending(lambda: cut_audio(rec.path, tmp_path / 'clip.wav', 1, 3)).result(timeout=3)
+        # The failed pass loses segment 0, and the pass that would overflow it
+        # opens segment 1 at 475: a cut reaching into the loss is refused.
+        for start, end in ((470, 480), (1, 3)):
+            with pytest.raises(ValueError, match='not yet completely written'):
+                rec.after_pending(lambda: cut_audio(rec.path, tmp_path / 'clip.wav', start, end)).result(timeout=3)
+        assert not (tmp_path / 'clip.wav').exists()
+        rec.after_pending(lambda: cut_audio(rec.path, tmp_path / 'clip.wav', 477, 483)).result(timeout=3)
         assert rec.after_pending(lambda: rec.position).result(timeout=3) == 483
     finally:
         rec.close()
+    with wave.open(str(tmp_path / 'clip.wav')) as clip:
+        assert list(np.frombuffer(clip.readframes(clip.getnframes()), '<i2')) == [64 * n for n in range(477, 483)]
     counts = []
     for part in rec.rx.writer.paths:
         with wave.open(str(part)) as src:
             counts.append(src.getnframes())
-    assert counts == [0, 3]
-    assert rec.rx.writer.paths[1].name.endswith(f'-s{480:020d}.wav')
-    assert not (tmp_path / 'clip.wav').exists()
+    assert counts == [0, 8]
+    assert rec.rx.writer.paths[1].name.endswith(f'-s{475:020d}.wav')
 
 
 def test_a_header_failure_at_close_still_indexes_the_last_segment(tools, tmp_path, monkeypatch, capsys):
@@ -1400,7 +1428,7 @@ def test_a_header_failure_at_close_still_indexes_the_last_segment(tools, tmp_pat
     rec.after_pending(lambda: None).result(timeout=3)
     def fail():
         raise OSError('synthetic header failure')
-    monkeypatch.setattr(rec.rx.writer._wav, '_patchheader', fail)
+    monkeypatch.setattr(rec.rx.writer._wav, 'close', fail)
     rec.write(np.zeros(10, np.float32))
     assert rec.after_pending(lambda: rec.samples).result(timeout=3) == 20
     rec.close()
@@ -1466,9 +1494,9 @@ def test_a_block_that_cannot_become_pcm_is_a_gap_on_the_session_clock(tools, tmp
 
 @pytest.mark.parametrize('failure', ['write', 'action', 'close'])
 def test_failed_stderr_cannot_kill_the_receive_drain(tools, tmp_path, monkeypatch, failure):
-    import wave
     import numpy as np
     import kestrel_connect
+    from hfmodem.core import wav
     rec, handed, later = _segmented_recorder(kestrel_connect, monkeypatch, tmp_path / 'receive.wav', 480)
     class BrokenLog:
         def __init__(self):
@@ -1484,11 +1512,11 @@ def test_failed_stderr_cannot_kill_the_receive_drain(tools, tmp_path, monkeypatc
         raise error
     monkeypatch.setattr(kestrel_connect.sys, 'stderr', log)
     if failure == 'write':
-        monkeypatch.setattr(wave.Wave_write, 'writeframes', _fails_with_data(error))
+        monkeypatch.setattr(wav._Pcm, 'writeframes', _fails_with_data(error))
     elif failure == 'action':
         rec.session.after_pending(fail)
     else:
-        monkeypatch.setattr(wave.Wave_write, '_patchheader', fail)
+        monkeypatch.setattr(wav._Pcm, 'close', fail)
     rec.write(np.zeros(3, np.float32))
     assert rec.after_pending(lambda: rec.samples).result(3) == 3
     assert rec.session._pcm_thread.is_alive() and rec.session._storage_thread.is_alive()
@@ -1505,12 +1533,12 @@ def test_failed_stderr_cannot_kill_the_receive_drain(tools, tmp_path, monkeypatc
 
 def test_shutdown_reports_known_paths_after_a_short_interior_segment(tools, tmp_path, monkeypatch, capsys):
     import threading
-    import wave
     import kestrel_connect as kc
+    from hfmodem.core import wav
     from types import SimpleNamespace
     monkeypatch.setattr(kc, 'FS', 8)
     rec, _, _ = _segmented_recorder(kc, monkeypatch, tmp_path / 'receive.wav', 480)
-    monkeypatch.setattr(wave.Wave_write, 'writeframes', _fails_with_data(OSError('synthetic write failure')))
+    monkeypatch.setattr(wav._Pcm, 'writeframes', _fails_with_data(OSError('synthetic write failure')))
     _feed(rec, 481)
     audio = object.__new__(kc.AudioVaraIO)
     audio.rec, audio._run, audio.warm_lost = rec, threading.Event(), 0

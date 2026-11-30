@@ -44,6 +44,7 @@ from .link import BUFFER, STATS, Link
 from .hproto import Desync, End, Frame, Hello, HelloAck, NotCwp, Report
 from .metrics import CONTROL_LABEL, MIN_MEASURE_S
 from hfhost.transcript import Transcript
+from hfhost.waits import join
 
 DEFAULT_HIGH_WATER = 16 * 1024
 DEFAULT_SIZE = "10k"
@@ -474,12 +475,11 @@ def _bidir(s: CwpSession, params: dict, report_sid: str) -> ScenarioResult:
     try:
         end = s.await_end()
     finally:
-        th.join(timeout=s.stall_timeout_s + 5.0)
-        if th.is_alive():
+        if not join(th, time.monotonic() + s.stall_timeout_s + 5.0):
             # A TX thread outliving the session would write the next session's
             # stream full of this one's payload; cancel it and say so.
             s.cancel.set()
-            th.join(timeout=5.0)
+            join(th, time.monotonic() + 5.0)
     if th.is_alive():
         raise TimeoutError(f"{s.client.name}: bidir TX thread would not stop")
     if tx_err:

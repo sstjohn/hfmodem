@@ -16,10 +16,25 @@ from hfmodem.tests.station.recording_support import RATE, module
 def test_recovered_owned_contacts_keep_independent_lane_clocks(tmp_path, published):
     root = tmp_path / 'crashed'
     script = '''
-import os, sys, threading
-from hfmodem.core import capture_identity as ci
+import os, struct, sys, threading, time
+from hfmodem.core import capture_identity as ci, wav
 from hfmodem.core.recording import RecordingSession
 from hfmodem.tests.station.recording_support import RATE, TIMEOUT, flush, pcm
+def journaled(end):
+    # Only the drainer may flush a sample-clock writer; it does so after each pass. Wait for
+    # the journal on disk to name `end` rather than flushing from this thread.
+    deadline = time.monotonic() + TIMEOUT
+    while True:
+        runs = []
+        for journal in wav.Path(sys.argv[1]).rglob('*.extents'):
+            try:
+                runs += wav.extents(journal).runs
+            except struct.error:
+                pass  # created, header not yet written
+        if any(first < end <= first + count for first, count, _ in runs):
+            return
+        assert time.monotonic() < deadline, 'journal never named the pushed samples'
+        time.sleep(.005)
 rec = RecordingSession('everything', sys.argv[1], report=lambda message: None)
 capture = ci.allocate({'capture': rec.directory / 'owned'}, {'modem': 'capture'})
 container = capture.claim('modem')
@@ -46,7 +61,7 @@ for lane, first in zip(lanes, [1000, 1020]):
     consumed.clear()
     lane.push(first, pcm(first, first + RATE))
     assert consumed.wait(TIMEOUT)
-    lane.writer.flush()
+    journaled(first + RATE)
 if sys.argv[2] == 'True':
     flush(rec)
 os._exit(0)

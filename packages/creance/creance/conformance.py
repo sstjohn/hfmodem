@@ -55,6 +55,7 @@ from hfhost.client import ModemClient
 from .config import ModemConfig, Quirks
 from .payloads import prbs
 from hfhost.transcript import Transcript
+from hfhost.waits import join
 from hfhost.wire import NOTIFICATION, REPLY_OK, REPLY_WRONG, UNKNOWN, Line
 
 PASS = "PASS"
@@ -580,12 +581,11 @@ def probe_connected_fields(ctx_a: ProbeContext, ctx_b: ProbeContext, ev: dict,
     raws = tuple(l.raw.strip() for _, l in la + lb
                  if l.kind == NOTIFICATION and l.name == "CONNECTED")
     bad = []
-    if ca["src"] != ctx_a.mycall or ca["dst"] != ctx_b.mycall:
-        bad.append(f"A saw src/dst {ca['src']}/{ca['dst']}, "
-                   f"expected {ctx_a.mycall}/{ctx_b.mycall}")
-    if cb["src"] != ctx_b.mycall or cb["dst"] != ctx_a.mycall:
-        bad.append(f"B saw src/dst {cb['src']}/{cb['dst']}, "
-                   f"expected {ctx_b.mycall}/{ctx_a.mycall}")
+    # CONNECTED names the caller first at both ends, as LinBPQ reads it (VARA.c:2034).
+    for end, c in (("A", ca), ("B", cb)):
+        if c["src"] != ctx_a.mycall or c["dst"] != ctx_b.mycall:
+            bad.append(f"{end} saw src/dst {c['src']}/{c['dst']}, "
+                       f"expected {ctx_a.mycall}/{ctx_b.mycall}")
     for end, c in (("A", ca), ("B", cb)):
         if c["bw"] is not None and not c["bw"].isdigit():
             bad.append(f"{end} bw field {c['bw']!r} is not numeric")
@@ -731,7 +731,7 @@ class _Collector:
 
     def stop(self) -> float:
         self._stop.set()
-        self._thread.join(timeout=1.0)
+        join(self._thread, time.monotonic() + 1.0)
         self._client.unsubscribe(self._q)
         return time.monotonic() - self.t0
 

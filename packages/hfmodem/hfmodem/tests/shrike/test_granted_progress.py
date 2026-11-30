@@ -45,9 +45,9 @@ SL3_SAMPLES = 41219
 the data packets went out on the generic raised cosine, whose kernel is 3841 taps
 against the protocol pulse's 1860 (`placement.PROTOCOL_RISE`)."""
 
-LONG_TRAIN = 64
-"""Repeat requests past any bound, so a test that waits for one says so by the
-outcome rather than by naming the number."""
+LONG_TRAIN = 32
+"""Twice `arq.UNREAD_RUNG_REPEATS`, and inside `arq.P3_REPEAT_COPIES`, which ends
+any run of repeats that reaches it."""
 
 
 def unread_announcement():

@@ -58,9 +58,9 @@ hfmodem.sabir.sim.m4 -> hfmodem.sabir.host.messages
 hfmodem.shrike.onair -> hfmodem.winlink
 hfmodem.shrike.p3progress -> hfmodem.winlink.session
 hfmodem.shrike.ptc -> hfmodem.winlink
-hfmodem.shrike.traffic -> hfmodem.winlink
-hfmodem.station.chat -> hfmodem.bbs.config
-hfmodem.station.chat -> hfmodem.bbs.service
+hfmodem.station.bbs -> hfmodem.bbs.config
+hfmodem.station.bbs -> hfmodem.bbs.model
+hfmodem.station.bbs -> hfmodem.bbs.service
 hfmodem.station.chat -> hfmodem.bbs.store
 hfmodem.station.chat -> hfmodem.contact.chat_controller
 hfmodem.station.chat -> hfmodem.contact.chat_session
@@ -389,3 +389,25 @@ def test_station_client_imports_only_stdlib_and_wire():
 
     assert not [offence for name in ('client.py', 'wire.py')
                 for offence in import_offences(STATION / name)]
+
+
+#: The local-only tree and every module under it, as an import would name them.
+LOCAL_ROOTS = {"private"} | {
+    p.stem for p in (REPO / "private").glob("*")
+    if p.suffix == ".py" or p.is_dir() and p.name != "__pycache__"
+}
+
+
+def test_nothing_under_packages_reaches_into_private():
+    """``private/`` never ships, so code or tests that import it, or put it on
+    ``sys.path``, would pass here and fail in the drop."""
+    offences = []
+    for f in _sources(PACKAGES):
+        if f.name == Path(__file__).name:
+            continue        # this file names private/ in order to forbid it
+        for root in sorted(_imports(f) & LOCAL_ROOTS):
+            offences.append(f"{f.relative_to(REPO)} imports {root}")
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"), filename=str(f))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("private/"):
+                offences.append(f"{f.relative_to(REPO)} names {node.value!r}")
+    assert not offences, "private/ is local only:\n  " + "\n  ".join(offences)

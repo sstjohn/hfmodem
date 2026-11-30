@@ -179,7 +179,7 @@ _FTDX10_READBACK = {**_FT891_READBACK,
 #: Each `[rig] cat` value and the way its CAT is reached. Hamlib drives Icom
 #: CI-V, so `civ` goes through the rigctld started with the profile's model.
 CAT_BACKENDS = {"yaesu": "serial", "civ": "rigctld", "rigctld": "rigctld", "none": "none",
-                "x6100_base": "guard"}
+                "x6100_base": "guard", "x6100_pc": "x6100_pc"}
 
 RIGS = {
     "generic": {"cat": "rigctld", "model": 0, "mode": "USB", "settle": 0.1,
@@ -209,16 +209,17 @@ RIGS = {
                # on 10-23 to stop ALC compression. Not yet calibrated; see `vara txcal`.
                "codec_output": 0.098,
                "note": "Yaesu FTDX10; REAR SELECT=USB, RPTT=RTS; settle 40 ms and TR 70 ms provisional, UNMEASURED"},
-    "g90":   {"model": 3088, "baud": 19200, "mode": "PKTUSB", "settle": 0.10, "tr_switch_s": 0.055, "tr_recovery_slack_s": 0.015,
+    # TR provisional: half-volume receive is expected 66-72 ms after PTT release; unmeasured on air.
+    "g90":   {"cat": "civ", "max_watts": 20, "min_watts": 1, "model": 3088, "baud": 19200, "mode": "PKTUSB", "settle": 0.10, "tr_switch_s": 0.070, "tr_recovery_slack_s": 0.015,
               "tx_latency_ms": 0.0, "tx_latency_status": "UNMEASURED", "audio_chain": "g90_external",
-              "note": "Xiegu G90; CAT on its serial, audio via external interface"},
-    "x6100": {"cat": "civ", "max_watts": 10, "min_watts": 1, "model": 3087, "baud": 19200, "mode": "PKTUSB", "settle": 0.40, "tr_switch_s": 0.055, "tr_recovery_slack_s": 0.015,
+              "note": "Xiegu G90; CI-V CAT at 19200 8N1; VOX keying via the USB Digimode-3; receive-only until keying is benched"},
+    "x6100_stock": {"cat": "x6100_pc", "ptt_backend": "cat", "identity": "x6100", "max_watts": 10, "min_watts": 1, "model": 3087, "baud": 19200, "mode": "PKTUSB", "settle": 0.145, "tr_switch_s": 0.110, "tr_recovery_slack_s": 0.020,
               "tx_latency_ms": 0.0, "tx_latency_status": "UNMEASURED", "audio_chain": "x6100_usb",
-              "note": "Xiegu X6100; one USB carries CI-V CAT and a codec; receive-only until RTS keying is benched; settle provisional"},
+              "note": "Xiegu X6100 PC CAT keying; physical timing values provisional; evidence is PC CAT keying observed with the R1CBU GUI; factory firmware unmeasured"},
     # The same radio from its own board with the GUI stopped: register 12 keys the
     # base over I2C, the guard reads its flow port, and the codec runs only in
-    # stereo. Settle is the stage-b key lead; TR is the patched base's (receive
-    # back 22.5 ms after unkey, transient to about 60 ms).
+    # stereo. Settle is the stage-b key lead; TR follows measured receive
+    # recovery 22.5 ms after unkey, with a transient to about 60 ms.
     "x6100_onboard": {"cat": "x6100_base", "ptt_backend": "i2c", "identity": "x6100",
                       "max_watts": 10, "min_watts": 1, "model": 0, "mode": "PKTUSB", "settle": 0.031, "tr_switch_s": 0.0225,
                       "tr_recovery_slack_s": 0.040, "tx_latency_ms": 0.0,
@@ -226,11 +227,14 @@ RIGS = {
                       "audio_device": "hw:0,0", "audio_channels": 2,
                       "note": "Xiegu X6100 onboard; register 12 keying under the guard, dial, mode and power set in the GUI before it stops; settle and TR provisional"},
 }
+RIGS["x6100"] = RIGS["x6100_stock"]
+RIGS["x6100_relay"] = {**RIGS["x6100_stock"], "settle": 0.050,
+                        "tr_switch_s": 0.065, "key_ceiling_s": 60.0}
 # Whether a TUNE carrier gets the rig's tuner a match. The FT-891's tuner searches
 # on one; the FTDX10's does not: with no stored match it folds back on the SWR,
 # even through the tuner, until a tuning cycle is started at the rig.
 for _name, _carrier in (("generic", True), ("ft891", True), ("ftdx10", False),
-                        ("g90", True), ("x6100", True), ("x6100_onboard", True)):
+                        ("g90", True), ("x6100", True), ("x6100_relay", True), ("x6100_onboard", True)):
     RIGS[_name]["tune_carrier"] = _carrier
 assert all("tune_carrier" in profile for profile in RIGS.values())
 
@@ -271,16 +275,18 @@ RIGS['ftdx10']['roofing_codes'] = {
     for code, value in meanings.items()}
 RIGS['ftdx10']['width_modes'] = ('8', 'C', 'E')
 # Empty rows are intentional: no Yaesu decoders or widths for unqualified rigs.
-# The X6100 reads hamlib's own levels; VOX among its funcs, since a VOX left on
+# The G90 and X6100 read hamlib's own levels; VOX among their funcs, since VOX
 # keys the radio from any audio we send it.
-for _name in ('g90', 'x6100', 'x6100_onboard', 'generic'):
+for _name in ('g90', 'x6100', 'x6100_relay', 'x6100_onboard', 'generic'):
     RIGS[_name].update(readback={key: (() if key in ('rig_levels', 'rig_funcs',
         'unreported_levels', 'meters', 'menu_items', 'raw_reads') else {})
         for key in _FT891_READBACK if key != 'menu_group'}, data_widths=())
-RIGS['x6100']['readback'].update(
-    rig_levels=('PREAMP', 'ATT', 'AF', 'RF', 'SQL', 'AGC', 'NR', 'RFPOWER', 'RAWSTR', 'ALC', 'SWR'),
-    rig_funcs=('NB', 'NR', 'ANF', 'MN', 'COMP', 'MON', 'VOX'),
-    meters=('RAWSTR', 'ALC', 'SWR'))
+for _name in ('g90', 'x6100'):
+    RIGS[_name]['readback'].update(
+        rig_levels=('PREAMP', 'ATT', 'AF', 'RF', 'SQL', 'AGC', 'NR', 'RFPOWER', 'RAWSTR', 'ALC', 'SWR'),
+        rig_funcs=('NB', 'NR', 'ANF', 'MN', 'COMP', 'MON', 'VOX'),
+        meters=('RAWSTR', 'ALC', 'SWR'))
+RIGS['x6100_relay']['readback'] = RIGS['x6100']['readback']
 
 
 def mode_passband(profile, passband):
@@ -343,6 +349,12 @@ def resolve_profile(name=None, *, environ=None, legacy_model=None, profiles=None
         configured.pop(key)
     defaults = RIGS[selected]
     for key, value in list(configured.items()):
+        if defaults.get("ptt_backend") == "cat" and key in (
+                "settle", "tr_switch_s", "tr_recovery_slack_s", "tx_latency_ms",
+                "calibration_status", "calibration_evidence"):
+            warn_config(f"[rig.profiles.{selected}] {key} comes only from RIGS for CAT PTT; override ignored")
+            configured.pop(key)
+            continue
         if key in ("settle", "tr_switch_s", "tr_recovery_slack_s", "tx_latency_ms"):
             valid = (not isinstance(value, bool) and isinstance(value, (int, float))
                      and math.isfinite(value) and value >= 0
@@ -373,6 +385,18 @@ def resolve_profile(name=None, *, environ=None, legacy_model=None, profiles=None
         elif environ.get(envkey):
             values[key], sources[key] = environ[envkey], envkey
     return selected, values, sources
+
+
+def clamp_key_limit(limit_s, *, profile, name, setting, ceiling_s=None, source=None):
+    """Resolve one key limit against a profile or a live hardware guard."""
+    from .config import warn_config
+    ceiling, origin = profile.get("key_ceiling_s"), f"profile {name}"
+    if ceiling_s is not None and (ceiling is None or ceiling_s < ceiling):
+        ceiling, origin = ceiling_s, source or "guard"
+    if ceiling is not None and limit_s > ceiling:
+        warn_config(f"{setting} {limit_s:g} s exceeds {origin}'s {ceiling:g} s key limit; clamping to {ceiling:g} s")
+        return float(ceiling)
+    return limit_s
 
 
 TX_COMMAND_PATHS = ("generic", "flown", "p2-mail", "p4-bench")

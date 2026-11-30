@@ -136,6 +136,44 @@ def test_different_station_names_both_identities(station):
         assert '/another/station.toml' in str(error.value)
 
 
+def test_station_file_mismatch_names_the_files_and_the_fix(station):
+    with server(station) as fake:
+        fake.snapshot['station']['station_file'] = '/flight/station-qth.toml'
+        with pytest.raises(client.PortConflict) as error:
+            client.connect(station, port=fake.port)
+    message = str(error.value)
+    assert 'serves station /flight/station-qth.toml' in message
+    assert f'expects {station.resolve()}' in message
+    assert 'HFMODEM_STATION' in message
+    assert 'schema' not in message
+
+
+def test_wrong_service_name_says_so(station):
+    with server(station) as fake:
+        fake.snapshot['service']['name'] = 'foreign'
+        with pytest.raises(client.PortConflict, match=r"service 'foreign', not 'hfmodem station'") as error:
+            client.connect(station, port=fake.port)
+    assert 'station_file' not in str(error.value)
+
+
+@pytest.mark.parametrize('schema', [1, None])
+def test_wrong_schema_names_expected_and_found(station, schema):
+    with server(station) as fake:
+        fake.snapshot['service']['schema'] = schema
+        with pytest.raises(client.PortConflict,
+                           match=rf'schema {schema!r}; this client expects schema {wire.SCHEMA}$'):
+            client.connect(station, port=fake.port)
+
+
+@pytest.mark.parametrize('schema', [True, float(wire.SCHEMA), str(wire.SCHEMA)])
+def test_non_int_schema_is_refused_by_type(station, schema):
+    with server(station) as fake:
+        fake.snapshot['service']['schema'] = schema
+        with pytest.raises(client.PortConflict,
+                           match=re.escape(f'schema {schema!r}; this client expects schema {wire.SCHEMA}')):
+            client.connect(station, port=fake.port)
+
+
 @pytest.mark.parametrize('snapshot', [[], {}, {'service': None, 'station': None}])
 def test_malformed_snapshot_is_conflict(station, snapshot):
     with server(station, snapshot=snapshot) as fake:

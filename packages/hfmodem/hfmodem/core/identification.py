@@ -14,6 +14,8 @@ import os
 import re
 import sys
 
+from .launcher_args import mail_words
+
 
 def validate_call(value: str, source: str) -> str:
     """Accept one ASCII Morse callsign; never rewrite an SSID or punctuation."""
@@ -93,7 +95,7 @@ def options(words: list[str], *, mycall: str, idcall: str | None = None):
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--mycall", default=mycall)
     parser.add_argument("--idcall", default=idcall)
-    args, _ = parser.parse_known_args(words)
+    args, _ = parser.parse_known_args([group[0] for group in mail_words(words)])
     return args
 
 

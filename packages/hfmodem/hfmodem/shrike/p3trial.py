@@ -77,6 +77,44 @@ def _timed_result(trial):
                         ('entries', 'packets', 'replies', 'progress'))
 
 
+SEAT_N = round(.020 * FS)
+FOLLOW_N = round(.001 * FS)
+
+
+@dataclass
+class LongSeat:
+    """The long-cycle reply, held where its first ACK keyed.
+
+    Peers track the position they first heard us at. VE3KPG and K4SPB never
+    heard another long ACK once the second moved 5-9 ms onto a fixed aim
+    (11-21 041912Z, 050620Z, 051357Z, 104627Z), while K4SPB took 4 of 4 held
+    at 3393 ms (11-21 052228Z) and VE3KPG 12 of 13 at 3397 (11-16 220252Z).
+
+    `pulse` is the held reply to the packet at `phase`, the operator's offset
+    aside. The peer's drift is followed a millisecond a cycle, `owed` holding
+    the rest; a PTT clamp moves the key and never the seat.
+
+    A seat the peer never hears has no fallback short of the repeat bound.
+    Every recorded failure heard the first long ACK, so none shows it.
+    """
+    pulse: int
+    phase: int
+    owed: int = 0
+
+    def follow(self, phase, drift, cycle_n):
+        if phase != self.phase:
+            self.owed += drift
+            step = max(-FOLLOW_N, min(FOLLOW_N, self.owed))
+            self.owed -= step
+            self.pulse += round((phase - self.phase) / cycle_n) * cycle_n + step
+            self.phase = phase
+        return self.pulse
+
+    def shift(self, samples):
+        self.pulse += samples
+        self.phase += samples
+
+
 @dataclass
 class ReplyClock:
     """Mail receive clock, independent of the initial-turn experiment limits.
@@ -99,6 +137,10 @@ class ReplyClock:
     gap: int | None = None
     _form_gaps: dict = field(default_factory=dict, repr=False)
     _form_clocks: dict = field(default_factory=dict, repr=False)
+    long: LongSeat | None = None
+    # `--p3-irs-reply-offset-ms long:N` already on the comb the first long
+    # ACK keys from, before any long packet has seated the hold.
+    long_offset: int = 0
 
     def entry(self, phase):
         if self.pulse_epoch is None:
@@ -163,6 +205,7 @@ class ReplyClock:
         # The next stint's first marker retains its gap to follow real turn
         # movement; target discards the other markers' stale calibrations.
         self._form_clocks.clear()
+        self.long, self.long_offset = None, 0
 
     def shift(self, samples):
         """Move the whole clock `samples` on, each marker's tracking with it:
@@ -174,6 +217,8 @@ class ReplyClock:
             self.entry_phase += samples
         self._form_clocks = {form: (last + samples, origin + samples)
                              for form, (last, origin) in self._form_clocks.items()}
+        if self.long is not None:
+            self.long.shift(samples)
 
 
 @dataclass

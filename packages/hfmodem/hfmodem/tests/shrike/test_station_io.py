@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """PACTOR's existing producer uses station capture and the real arbiter policy."""
+from contextlib import contextmanager
+import gc
 import threading
 import time
 from types import SimpleNamespace
+import weakref
 
 import numpy as np
 import pytest
@@ -68,6 +71,10 @@ class Keyer:
 
     def dial(self):
         return 7100000
+
+    @contextmanager
+    def pin_dial(self):
+        yield 7100000
 
     def key(self, *args, **kwargs):
         self.keyed = True
@@ -254,6 +261,56 @@ def test_own_transmit_flush_keeps_queued_peer_suffix_and_actual_ptt():
         live.read(1)
 
 
+def test_closed_contacts_do_not_retain_completed_requests(monkeypatch):
+    old, st = port()
+    requests = []
+    submit = st.arbiter.submit
+
+    def record(request):
+        requests.append(weakref.ref(request))
+        return submit(request)
+
+    monkeypatch.setattr(st.arbiter, 'submit', record)
+    try:
+        assert old.transmit(np.full(8, .15, np.float32), at=1000) == (1000, 1008)
+        old.close()
+        fresh = StationInput(old.link)
+        old_ref = weakref.ref(old)
+        del old
+        assert fresh.transmit(np.full(8, .15, np.float32), at=3000) == (3000, 3008)
+        fresh.close()
+    finally:
+        # A live supervisor may still hold its last flight until it exits.
+        st.arbiter.close()
+    gc.collect()
+    assert len(requests) == 2 and all(request() is None for request in requests)
+    assert old_ref() is None
+    assert fresh._birth_tx.sequence == 1 and st.arbiter.transmit_history().sequence == 2
+
+
+def test_keyed_start_clears_before_next_submit_owner_poll_fails():
+    fail = False
+
+    def service():
+        if fail:
+            raise RuntimeError('owner serial failed before submit')
+
+    live, st = port(capture_factory=PollingCapture, owner_poll=service)
+    try:
+        assert live.transmit(np.full(4800, .15, np.float32), at=4000) == (4000, 8800)
+        assert live.keyed_start == 4000
+        samples = st.audio.samples
+        fail = True
+        with pytest.raises(RuntimeError, match='owner serial failed before submit'):
+            live.transmit(np.full(4800, .15, np.float32), at=20000)
+        assert live.keyed_start is None
+        assert st.arbiter.transmit_history().sequence == 1
+        assert st.audio.samples == samples and st.rig.edges == [True, False]
+    finally:
+        live.close()
+        st.arbiter.close()
+
+
 def test_obsolete_proposal_is_rechecked_after_wait_before_physical_key():
     live, st = port()
     current = [True]
@@ -280,6 +337,33 @@ def test_no_owner_or_unsafe_waveform_cannot_key_or_claim_a_transmission():
         live.transmit(np.ones(10, np.float32) * .2)
     assert not st.rig.edges and not st.audio.sent
     assert live.corrected_emission_end is None
+
+
+def test_a_missed_explicit_index_is_a_missed_slot_not_a_failed_contact():
+    live, st = port()
+    st.audio.samples = 50_000
+    with pytest.raises(onair._MissedTxSlot) as missed:
+        live.transmit(np.ones(100, np.float32) * .2, at=1000)
+    assert missed.value.args[0] == 49_000
+    assert not st.rig.edges and not st.audio.sent and st.arbiter.dropped_late == 1
+    assert live.corrected_emission_end is None and not live.closed
+    first, end = live.transmit(np.ones(100, np.float32) * .2, at=60_000)
+    assert (first, end) == (60_000, 60_100) and st.rig.edges == [True, False]
+
+
+def test_an_index_inside_the_output_notice_is_a_missed_slot_by_its_shortfall():
+    live, st = port()
+    st.audio.samples = 50_000
+    arm = st.audio.arm_burst
+    # The card's notice is still ahead of `at`, so it has not passed: the arm
+    # is what moves it, by the notice it cannot meet.
+    st.audio.arm_burst = lambda audio, at: arm(audio, max(at, 50_000 + 1536))
+    with pytest.raises(onair._MissedTxSlot) as missed:
+        live.transmit(np.ones(100, np.float32) * .2, at=51_000)
+    assert missed.value.args[0] == 536
+    assert st.audio.cancelled == 1 and st.audio.pending is None
+    assert not st.rig.edges and not st.audio.sent and st.arbiter.dropped_late == 1
+    assert live.corrected_emission_end is None and not live.closed
 
 
 def test_existing_native_radio_producer_reaches_only_station_arbiter(tmp_path):
@@ -314,7 +398,9 @@ def test_owner_io_is_serviced_on_the_same_thread_during_keyed_audio():
 
 
 @pytest.mark.parametrize('keyed', [False, True])
-def test_owner_io_failure_cancels_or_unkeys_and_retires_the_port(keyed):
+@pytest.mark.parametrize('clock', ['valid', 'capture_broken', 'capture_retired',
+                                   'overflow', 'epoch'])
+def test_owner_io_failure_cancels_or_unkeys_and_retires_the_port(keyed, clock):
     def service():
         if st.audio.pending is not None and st.rig.keyed == keyed:
             raise RuntimeError('owner serial failed')
@@ -325,11 +411,50 @@ def test_owner_io_failure_cancels_or_unkeys_and_retires_the_port(keyed):
     assert st.rig.edges == ([True, False] if keyed else [])
     assert st.arbiter.transmit_history().sequence == int(keyed)
     assert st.arbiter.transmit_history().capture_floor == (8800 if keyed else 0)
+    assert st.arbiter.transmit_history().emission_start == (4000 if keyed else None)
+    assert live.keyed_start == (4000 if keyed else None)
     assert live.corrected_emission_end is None and not st.audio.pending
     with pytest.raises(ConnectionAbortedError, match='owner I/O failed'):
         live.read_ready()
+    if clock == 'epoch':
+        st.arbiter._retire_receive()
+    elif clock == 'overflow':
+        live._overflow.set()
+    elif clock != 'valid':
+        setattr(live, clock, True)
+    assert live.keyed_start == (4000 if keyed and clock == 'valid' else None)
     live.close()
     assert not st.audio.closed and not st.rig.closed
+
+
+def test_keyed_start_rejects_another_transmission_retired_while_waiting(monkeypatch):
+    from hfmodem.station.arbiter import TransmitHistory
+    live, st = port()
+    other = TxRequest(LIVE, 0, protocol='ident')
+    st.arbiter._owner = other
+    monkeypatch.setattr(st.arbiter, '_ensure_supervisor', lambda: None)
+
+    def retire_other(timeout):
+        assert st.arbiter._owner is other
+        st.arbiter._history = TransmitHistory(1, 2000, emission_start=1000,
+                                              request_ref=weakref.ref(other))
+        st.arbiter._owner = None
+
+    def fail_before_publication(request, flight):
+        assert st.arbiter.transmit_history().request_ref() is other
+        assert flight.request is request and request is not other
+        st.audio.samples = 4000
+        request.on_ptt(True)
+        raise RuntimeError('call failed before retirement')
+
+    monkeypatch.setattr(st.arbiter._admit, 'wait', retire_other)
+    monkeypatch.setattr(st.arbiter, '_send', fail_before_publication)
+    with pytest.raises(RuntimeError, match='call failed before retirement'):
+        live.transmit(np.full(4800, .15, np.float32), at=4000)
+    assert live.keyed_at == 4000
+    assert st.arbiter.transmit_history().emission_start == 1000
+    assert live.corrected_emission_start is None and live.keyed_start is None
+    live.close()
 
 
 @pytest.mark.parametrize('operation', ['read', 'close'])

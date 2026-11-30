@@ -9,6 +9,7 @@ half-open bounds and ``gaps``. Paths are relative to the run directory.
 import importlib
 import json
 import threading
+import time
 import wave
 
 import numpy as np
@@ -66,10 +67,33 @@ def bounded(fn, timeout=TIMEOUT):
         raise errors[0]
 
 
-def flush(rec):
+def shown(rec):
+    """A barrier: admitted PCM written and the index showing it; storage may still be busy."""
     done = threading.Event()
     rec.after_pending(done.set)
+    assert done.wait(TIMEOUT), 'barrier did not finish'
+
+
+def flush(rec):
+    """Settled: shown, storage queued before it done, and what storage handed back shown.
+
+    Tests pace synthetic audio on this; a live source never waits for storage.
+    """
+    shown(rec)
+    done = threading.Event()
+    rec._enqueue(done.set)
     assert done.wait(TIMEOUT), 'ordered storage barrier did not finish'
+    shown(rec)
+
+
+def drained(rec, root, timeout=TIMEOUT):
+    """Segment states once storage has caught up: no segment still sealing, pending or storing."""
+    deadline = time.monotonic() + timeout
+    while True:
+        flush(rec)
+        states = [row['state'] for row in index(root)['segments']]
+        if not {'sealing', 'pending', 'storing'} & set(states) or time.monotonic() > deadline:
+            return states
 
 
 def push(rec, lane, start, stop):

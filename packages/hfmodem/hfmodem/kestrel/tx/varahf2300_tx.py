@@ -58,8 +58,8 @@ PREAMBLE_SEED = 4107106
 class VB6Rnd:
     """VB6 ``Rnd``: 24-bit LCG, advance-then-read (spec/01 §2300).
 
-    VARA never calls ``Randomize``, so the preamble stream is the same on every run;
-    the seed is a session state, not a per-payload one."""
+    The preamble stream is the same on every link observed; the seed is a
+    session state, not a per-payload one."""
 
     def __init__(self, state: int = PREAMBLE_SEED):
         self.state = state
@@ -166,16 +166,15 @@ def frame_to_onair(frame_bytes: bytes, level: int) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------- #
-def _synth_index(onair: np.ndarray, level: int) -> np.ndarray:
-    """One-hot index modulation (spec/01 §2300 promoted law): walk the record's
-    emission columns; each column = one lit bin (−1j) in a dw50-FFT. Data columns
-    (map1==0) place `bin = ((alloc + stride·gray − first_bin) % span) + first_bin`
+def column_bins(onair: np.ndarray, level: int) -> np.ndarray:
+    """The lit bin of each emission column (spec/01 §2300 promoted law). Data
+    columns (map1==0) place `bin = ((alloc + stride·gray − first_bin) % span) + first_bin`
     from bpc on-air bits; reference columns (map1!=0) place their class (map2) bin and
-    consume no bits. Byte-matches VARA's on-air layout (interop-validated)."""
+    consume no bits."""
     r = RECORDS[level]
     row = _rx._GRAY[r.bpc]
     alloc, map1, map2 = _rx._BASE_TABLES[level]
-    out = np.empty(r.ncols * r.dw50)
+    out = np.empty(r.ncols, int)
     bi = 0
     for col in range(r.ncols):
         if map1[col] != 0:                     # reference column
@@ -186,7 +185,17 @@ def _synth_index(onair: np.ndarray, level: int) -> np.ndarray:
                 v = (v << 1) | int(b)
             bi += r.bpc
             gray = row[v]
-        binpos = ((int(alloc[col]) + r.stride * gray - r.first_bin) % r.span) + r.first_bin
+        out[col] = ((int(alloc[col]) + r.stride * gray - r.first_bin) % r.span) + r.first_bin
+    return out
+
+
+def _synth_index(onair: np.ndarray, level: int) -> np.ndarray:
+    """One-hot index modulation: each emission column is one lit bin (−1j) in a
+    dw50-FFT, at :func:`column_bins`. Byte-matches VARA's on-air layout
+    (interop-validated)."""
+    r = RECORDS[level]
+    out = np.empty(r.ncols * r.dw50)
+    for col, binpos in enumerate(column_bins(onair, level)):
         sym = np.zeros(r.dw50, complex)
         sym[binpos] = -1j
         out[col * r.dw50:(col + 1) * r.dw50] = np.fft.ifft(sym).real * r.dw50

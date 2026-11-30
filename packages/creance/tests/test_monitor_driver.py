@@ -439,8 +439,8 @@ def test_a_replay_waits_out_a_stalled_runner_and_drops_nothing(tmp_path):
     out: "queue.Queue[Detection]" = queue.Queue()
     m = ModemMonitor(_stub_spec(tmp_path, "shrike", STALLED), out,
                      backlog_s=0.05, lossy=False)
-    m.start()
     began = time.monotonic()
+    m.start()
     for i in range(20):
         m.feed(i * 4800, b"\x00" * 9600)
     assert time.monotonic() - began > 0.5

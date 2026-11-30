@@ -386,3 +386,149 @@ def test_a_frame_that_corrects_a_hole_moves_the_aim_with_the_grid(tmp_path):
     assert tx.tx_audio_start == aimed - 4800
     assert tx.tx_end <= phase + 4 * CYCLE - 4800
 
+
+
+def _ack_past_a_stamp(tmp_path, step, silence, offs):
+    """A stamp step classified on its callbacks (none if `step` is 0), the CRC
+    frames of the next cycles `offs` from the raster, and the ACK that answers
+    after them: how far it keys from where it was aimed before the step."""
+    from hfmodem.tests.shrike.test_p3_reply_placement import REPLY_N as PLACED_N, driver
+    from hfmodem.tests.shrike.test_p3_reply_placement import irs_grid as placement_grid
+    phase = 1500000
+    identity = (False, 1, 2, b'>\r')
+    g = placement_grid()
+    g.note_p3_packet(phase, 39120, CYCLE, swapped=False, identity=identity)
+    tx = driver(g, tmp_path)
+    tx.p3_control_waveform = 'current'
+    slot = onair._p3_place_reply(g, tx, round((phase + PLACED_N - g.anchor) / CYCLE)) + 4
+    tx.aim(g, slot)
+    aimed = tx.boundary
+    if step:
+        live = SimpleNamespace(lost=step, xruns=0, fs=FS, lost_at=[(1540000, step, silence)])
+        assert not onair._CycleEvidence(live, SimpleNamespace(host=None), g, None).input_loss('p3-crc')
+        assert tx.boundary == aimed
+    for k, off in enumerate(offs, 1):
+        g.cycles += 1
+        g.note_p3_packet(phase + k * CYCLE + off, 39120, CYCLE, swapped=False, identity=identity)
+    g.cycles += 1
+    tx.live.now = tx.live.pos = g.boundary(slot) - 1920
+    assert tx._send_p3_control(arq.CS_ACK) is None
+    return tx.tx_audio_start - aimed
+
+
+QUANTUM_N = 120     # the frame search's coarsest step, 2.5 ms
+
+
+def test_a_stamp_step_two_frames_show_was_air_moves_the_reply_with_it(tmp_path):
+    """K4MSU 11-21 04:47:59, hold 86: 493 samples stamped between callbacks
+    3.0 ms apart, called a clock step. The peer was repeating one changeover;
+    its next two frames read 7.3 and 9.2 ms early (10035344, 10095254 against
+    a raster at 9975696) and it settled ~510 samples early, where the stamps
+    put it. The reply kept its phase and keyed 10 ms late for 64 s, until a
+    long cycle re-placed it -13.9 ms."""
+    assert abs(_ack_past_a_stamp(tmp_path, 493, .0030, (-352, -442)) + 493) <= QUANTUM_N
+
+
+def test_a_stamp_step_the_next_frames_hold_moves_nothing(tmp_path):
+    """K4MSU 11-07 04:52 (204 samples after a late callback) and 11-21 04:45:56
+    (168 samples, callbacks 2.8 ms apart): the next frame sat a whole cycle on,
+    to within the raster's reading noise. The reply follows those frames
+    exactly as it would with no step at all."""
+    for step, silence, offs in ((204, .0026, (0, 0)), (168, .0028, (-51, -51)),
+                                (204, .0026, (-180, -180))):
+        assert (_ack_past_a_stamp(tmp_path, step, silence, offs)
+                == _ack_past_a_stamp(tmp_path, 0, None, offs))
+
+
+def _frames(g, *offs):
+    for k, off in enumerate(offs, 3):
+        frame(g, k, off)
+
+
+def test_one_outlier_frame_past_a_stamp_step_moves_nothing():
+    g = irs_grid()
+    g.note_capture_step(493, at=HOLE)
+    _frames(g, -352, 0)
+    assert g.moved_n == 0
+
+
+def test_a_frame_too_far_off_for_the_step_moves_onto_itself():
+    """493 stamped and the frame 19 ms early: moved by the stamps it would
+    still stand 8.7 ms off, so the hole reseat moves everything onto it."""
+    g = irs_grid()
+    g.note_capture_step(493, at=HOLE)
+    _frames(g, -912)
+    assert g.moved_n == -912
+
+
+def test_a_frame_off_the_raster_but_not_toward_the_step_moves_nothing():
+    for step, off in ((204, 300), (493, -240)):
+        g = irs_grid()
+        g.note_capture_step(step, at=HOLE)
+        _frames(g, off, off)
+        assert g.moved_n == 0
+
+
+def test_a_confirmed_stamp_step_seats_the_raster_on_the_moved_grid():
+    """The first frame toward the step has already pulled the raster a quarter
+    of the way; moving it by the whole step on top of that put it 75 samples
+    past the peer's grid."""
+    g = irs_grid()
+    g.note_capture_step(400, at=HOLE)
+    _frames(g, -400, -400)
+    assert g.moved_n == -400
+    off = (round(g._p3_raster_origin) - (PEER - 400) + CYCLE // 2) % CYCLE - CYCLE // 2
+    assert abs(off) <= 4
+
+
+def test_steps_between_frames_are_confirmed_together():
+    g = irs_grid()
+    g.note_capture_step(250, at=HOLE)
+    g.note_capture_step(243, at=HOLE + 1000)
+    _frames(g, -470, -480)
+    assert g.moved_n == -493
+
+
+def test_missing_air_and_a_stamp_step_before_one_frame():
+    g = irs_grid()
+    g.note_capture_loss(200, at=HOLE)
+    g.note_capture_step(300, at=HOLE + 1000)
+    assert g.moved_n == -200
+    _frames(g, -200 - 290, -200 - 300)
+    assert g.moved_n == -500
+
+
+def test_a_step_of_no_known_place_is_not_summed_into_a_later_one():
+    g = irs_grid()
+    g.note_capture_step(300)
+    g.note_capture_step(200, at=HOLE)
+    _frames(g, -200, -200)
+    assert g.moved_n == -200
+
+
+def test_a_cycle_change_before_the_second_frame_ends_the_check():
+    g = irs_grid()
+    g.note_capture_step(493, at=HOLE)
+    frame(g, 3, -352)
+    g.cycles += 1
+    g.note_p3_packet(PEER + 4 * CYCLE - 442, WIDTH, 3 * CYCLE, identity=IDENTITY, swapped=False)
+    assert g.moved_n == 0 and g._p3_step is None
+
+
+def test_a_stamp_step_waits_out_our_unanswered_changeover():
+    """The step lands while our CS3 holds the ISS role, and the peer repeats
+    its stint: the frame read meanwhile only places the raster, and the two
+    after the recovered IRS clock confirm the step."""
+    g = irs_grid()
+    form = (True, *IDENTITY[1:])
+    frame(g, 1, form=form)
+    g.remember_p3_turn(PEER + CYCLE + round(onair.P3_COMB_REPLY_S * FS))
+    g.turn_accepted = False
+    g.reverse(to_iss=True)
+    g.note_capture_step(493, at=HOLE)
+    at = frame(g, 3, -352, form)
+    assert g.moved_n == 0 and g._p3_step.first is None
+    assert g.recover_p3_turn(at, form) and not g.sending
+    frame(g, 4, -352)
+    frame(g, 5, -442)
+    assert g.moved_n == -493

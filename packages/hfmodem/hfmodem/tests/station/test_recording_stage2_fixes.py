@@ -49,12 +49,18 @@ def test_sample_clock_resumes_after_segment_open_failure(sessions, monkeypatch, 
     flush(rec)
     bounded(rec.close)
     assert failed
-    assert lane.gaps == [[100, 108]]
     parts = []
     for path in lane.writer.paths:
         with wave.open(str(path)) as src:
             parts.append((int(path.stem.rsplit('-s', 1)[1]), src.getnframes()))
-    assert parts == [(108, 8), (116, 8)]
+    if split:
+        # The next pass would overflow the failed segment, so it is sealed before that pass
+        # and costs only the block it lost; each pass then starts a segment of its own.
+        assert lane.gaps == [[100, 104]]
+        assert parts == [(104, 8), (112, 4), (116, 8)]
+    else:
+        assert lane.gaps == [[100, 108]]
+        assert parts == [(108, 8), (116, 8)]
 
 
 def test_later_close_enospc_reaches_session_failure(sessions, monkeypatch):
@@ -154,7 +160,9 @@ def test_close_closes_pcm_before_stalled_storage_wait(sessions, monkeypatch, slo
             assert isinstance(errors[0], TimeoutError)
             assert lane.writer._wav is None
             assert lane.writer.paths[0].is_file()
-            assert rec.index['segments'][0]['state'] in ('storing', 'pending')
+            # Every sample is in the file; storage, held, has yet to write the header.
+            assert rec.index['segments'][0]['state'] == 'sealing'
+            assert lane.writer.paths[0].stat().st_size == 44 + 2 * 8
         finally:
             release.set()
             closer.join(2)

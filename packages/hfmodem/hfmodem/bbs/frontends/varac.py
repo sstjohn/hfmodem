@@ -294,14 +294,18 @@ class VarACEntrance:
             return
         state = self.core.session
         if state and state.id == self.sid and state.state == 'closed':
-            reason = state.pending[0].text if state.pending else 'BBS closed'
+            event = state.pending[0] if state.pending else None
+            reason = event.text if event else 'BBS closed'
+            farewell = event.farewell if event else None
             self.inflight = None
             if reason == 'exit':
                 self.detach('exit')
+                if farewell:
+                    self._send(farewell)
                 self._send('BBS EXIT OK')
             elif reason == 'goodbye':
                 self.detach('goodbye')
-                s._run(s._farewell())
+                s._run(s._farewell(escape_markup(farewell) if farewell else '73'))
             else:
                 self._close_contact(reason)
             return

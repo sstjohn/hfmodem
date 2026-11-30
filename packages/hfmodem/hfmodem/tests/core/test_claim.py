@@ -1540,11 +1540,11 @@ claim.close(received)
 def nine_free(monkeypatch):
     if os.name == "nt":
         pytest.skip("POSIX claim descriptor 9")
-    try:
-        saved = fcntl.fcntl(9, fcntl.F_DUPFD_CLOEXEC, 10)
+    # Anything on 9 but the run's reservation belongs to someone else, such as
+    # pytest capture's saved stderr when a conftest skipped the reservation.
+    saved = claim.vacate()
+    if saved is not None:
         os.close(9)
-    except OSError:
-        saved = None
     monkeypatch.setattr(claim, "_reserved", None)
     try:
         yield
@@ -1553,9 +1553,7 @@ def nine_free(monkeypatch):
             os.close(9)
         except OSError:
             pass
-        if saved is not None:
-            os.dup2(saved, 9, inheritable=False)
-            os.close(saved)
+        claim.restore(saved)
 
 
 def test_reservation_and_own_claim_on_nine_may_be_vacated(nine_free):
@@ -1719,3 +1717,14 @@ def test_windows_launch_takes_fresh_gate_despite_reused_admission(monkeypatch, c
         second = winclaim._launch_admission(admission)
         assert reservations == [first, second]
         assert first is not second
+
+
+def test_bounded_inherited_launch_passes_deadline_to_admission(monkeypatch):
+    calls = []
+    def refuse(fd, *, deadline):
+        calls.append((fd, deadline))
+        raise claim.ClaimBusy('bounded contention')
+    monkeypatch.setattr(claim, '_shared', refuse)
+    with pytest.raises(claim.ClaimBusy, match='bounded contention'):
+        claim.inherited(9, launch=True, deadline=12.5)
+    assert calls == [(None, 12.5)]

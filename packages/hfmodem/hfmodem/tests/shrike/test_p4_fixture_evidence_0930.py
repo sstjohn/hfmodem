@@ -291,3 +291,17 @@ def test_tracked_evidence_damage_fails_before_decode(tmp_path, monkeypatch, dama
             evidence.checked_samples(path, manifest)
     except pytest.skip.Exception as skipped:
         pytest.fail(f"tracked evidence damage must fail, not skip: {skipped}")
+
+
+@pytest.mark.parametrize('count', [0, 1, 2])
+def test_optional_capture_glob_skips_only_absence(tmp_path, count):
+    for i in range(count):
+        (tmp_path / f'pactor-{i}.log').write_text('present')
+    if count == 0:
+        with pytest.raises(pytest.skip.Exception, match='pactor.*log'):
+            evidence.require_one_input(tmp_path, 'pactor*.log')
+    elif count == 1:
+        assert evidence.require_one_input(tmp_path, 'pactor*.log') == tmp_path / 'pactor-0.log'
+    else:
+        with pytest.raises(ValueError, match='too many values'):
+            evidence.require_one_input(tmp_path, 'pactor*.log')

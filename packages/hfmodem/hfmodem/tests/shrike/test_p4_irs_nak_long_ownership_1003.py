@@ -32,7 +32,7 @@ def body_candidate(m, rx, at, *, now=None):
 @pytest.mark.parametrize('queued', [False, True])
 @pytest.mark.parametrize('prior_ack', [False, True])
 def test_provisional_body_must_not_key_inside_unresolved_long(lead, queued, prior_ack):
-    """Exact twelve cases from the independent pass6 reproducer."""
+    """Own the LONG slot; the 10-10 data-chain rule repeats a prior X27."""
     m, _ = machine(role='irs', prekey_lead=lead)
     m.require_long_crc = True
     rx = P4Receiver(FS)
@@ -70,7 +70,7 @@ def test_provisional_body_must_not_key_inside_unresolved_long(lead, queued, prio
     long_due = onset+round(m.t[Kind.LONG]*FS)
     p = m.decide(long_due-m.lead)
     assert (p.stream_sample, p.word, p.purpose) == (
-        long_due, 'V27', 'repeat-request')
+        long_due, 'X27' if prior_ack else 'V27', 'repeat-request')
     m.keyed()
     assert (m._held_answer, m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack) == history[1:]
 

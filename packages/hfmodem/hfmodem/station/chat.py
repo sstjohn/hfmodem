@@ -17,7 +17,7 @@ from hfmodem.contact import chat_state as s
 from hfmodem.contact.chat_controller import Controller
 from hfmodem.contact.chat_session import SessionAdapter
 from hfmodem.contact.varac import Client, Flow, HostError, Mailbox, Session, CALLING_HZ
-from hfmodem.core.waits import join, result, wait_until
+from hfhost.waits import join, result, wait_until
 from hfmodem.kestrel.host.server import ReportingSession
 from .sessions import Refused
 
@@ -141,6 +141,8 @@ class Chat:
         self.service, self.station = service, station
         self.attachment_factory = attachment_factory or Attachment
         self.controller_factory = controller_factory
+        if controller_factory is Controller and getattr(station, 'bbs', None) is not None and station.bbs.path:
+            self.controller_factory = lambda port: BBSController(port, owner=station.bbs)
         self.generation = 0
         self.state = 'idle'
         self.controller = self.attachment = self.session = self.fence = None
@@ -298,6 +300,8 @@ class Chat:
                     self._failure = self._failure or error
                 if not wait_until(self.controller.join, deadline):
                     cleanup_errors.append(RuntimeError('chat controller did not retire'))
+                elif getattr(self.controller, 'retirement_error', None) is not None:
+                    cleanup_errors.append(self.controller.retirement_error)
             self.fence.revoke()
             if self.attachment is not None:
                 if not getattr(self.attachment, '_closed', False):
@@ -395,6 +399,26 @@ class Chat:
             raise RuntimeError('chat cleanup incomplete') from self._failure
 
 
+class BBSController(Controller):
+    def __init__(self, port, *, owner):
+        self.bbs_owner = owner
+        super().__init__(port)
+
+    def _start(self):
+        from .bbs import BusyError
+        try:
+            self._retired = self.bbs_owner.submit(self._run, lambda deadline: self.shutdown())
+        except BusyError as error:
+            raise Refused('bbs-busy', str(error)) from error
+
+    def join(self, timeout=None):
+        try:
+            self.retirement_error = self._retired.exception(timeout)
+        except TimeoutError:
+            return False
+        return True
+
+
 class Attachment:
     def __init__(self, chat):
         self.chat, self.station, self.fence = chat, chat.station, chat.fence
@@ -416,6 +440,8 @@ class Attachment:
         self.sink = ReceiveSink()
 
     def line_state(self):
+        if getattr(self.station.rig, "asynchronous", False):
+            return self.station.rig.keyed
         return {'low': False, 'high': True}.get(self.station.rig.line_state)
 
     def allowed(self):
@@ -476,8 +502,6 @@ class Attachment:
             self._host_error = error
 
     def open(self):
-        from hfmodem.bbs.service import open_service
-        from hfmodem.bbs.config import load as load_bbs_config
         from hfmodem.bbs.store import OwnershipError
         from hfmodem.contact.slots import SlotWatch
         from hfmodem.core.band import AMATEUR_HF_BANDS
@@ -494,19 +518,13 @@ class Attachment:
             self.runtime.attachments.reserve(self)
             self._reserved = True
             config = self.station.cfg
-            bbs_path = config.bbs.config
-            if bbs_path:
-                bbs_path = Path(bbs_path).expanduser()
-                if not bbs_path.is_absolute():
-                    if not self.station.station_file:
-                        raise Refused('bbs-config', 'injected BBS configuration path must be absolute')
-                    bbs_path = Path(self.station.station_file).parent / bbs_path
+            if self.station.bbs.path:
                 try:
-                    load_bbs_config(bbs_path)
+                    self.station.bbs.config()
                 except (OSError, ValueError, TypeError, KeyError) as error:
                     raise Refused('bbs-config', str(error)) from error
                 try:
-                    self.bbs = open_service(bbs_path)
+                    self.bbs = self.station.bbs.borrow()
                 except OwnershipError as error:
                     raise Refused('bbs-owned', str(error)) from error
             root = Path(os.environ.get('HFMODEM_DATA_DIR', 'operator-data'))
@@ -638,6 +656,7 @@ class Attachment:
 
     def _tune_boundary(self, hz, *, received=False):
         from hfmodem.core.band import centre_hz, QSY_TOLERANCE_HZ
+        from hfmodem.core.rig import RigError
         from hfmodem.core.rigs import RIGS
         self.fence.check()
         arbiter, rig = self.station.arbiter, self.station.rig
@@ -655,6 +674,9 @@ class Attachment:
             profile = RIGS.get(rig.model, {})
             desired_width = profile.get('rx_width_hz', 3000)
             attempted = False
+            lane = getattr(self.station, 'lanes', {}).get('vara')
+            if getattr(rig, "asynchronous", False) and lane is not None:
+                lane.release_dial_pin()
             try:
                 # The rig and CAT leases keep shutdown from closing resources
                 # between dial movement, band-stack restoration and readback.
@@ -679,9 +701,17 @@ class Attachment:
                             if time.monotonic() >= deadline:
                                 raise HostError('station band setup deadline expired')
                             time.sleep(max(0., min(.05, settle-time.monotonic())))
-                    mode, roof = rig.cat.receiver_filters()
-                    if (abs(rig.cat.freq() - hz) > QSY_TOLERANCE_HZ
-                            or mode.mode != 'PKTUSB' or (mode.passband_hz or 0) < 500):
+                    try:
+                        mode, roof = rig.cat.receiver_filters()
+                    except RigError as exc:
+                        if not getattr(rig, "asynchronous", False):
+                            raise
+                        self._say(f'warning: CAT mode/filter readback unavailable ({exc}); requested packet mode unverified')
+                        mode, roof = None, None
+                    dial = rig.dial() if getattr(rig, "asynchronous", False) else rig.cat.freq()
+                    assumed = getattr(rig, "asynchronous", False) and rig.dial_provenance != 'read'
+                    if (not assumed and abs(dial - hz) > QSY_TOLERANCE_HZ
+                            or mode is not None and (mode.mode != 'PKTUSB' or (mode.passband_hz or 0) < 500)):
                         raise HostError('station tune/mode/filter readback failed')
                     if rig.model == 'ftdx10':
                         shift = rig.cat.read('IS0;', 'IS0')
@@ -692,13 +722,17 @@ class Attachment:
                     if time.monotonic() >= deadline:
                         raise HostError('station tune readback deadline expired')
                     bandwidth = self.client.bandwidth if self.client is not None else 500
-                    if mode.passband_hz < int(bandwidth):
+                    if mode is not None and mode.passband_hz < int(bandwidth):
                         self._say(f'warning: rig passband {mode.passband_hz} Hz is narrower than '
                                   f'the {bandwidth} Hz session')
             finally:
                 if attempted:
                     self.runtime.transport.retuned()
-            return dict(verified=True, atu_match_known=False)
+                if getattr(rig, "asynchronous", False) and lane is not None:
+                    lane.sync_dial_pin()
+            return dict(verified=(mode is not None and
+                        (not getattr(rig, "asynchronous", False) or rig.dial_provenance == 'read')),
+                        atu_match_known=False)
 
     def identify(self, bandwidth, after_peer):
         from .arbiter import ERRAND, RequestState, TxRequest
@@ -805,7 +839,7 @@ class Attachment:
         if self.capture is not None:
             close(lambda: self.capture.close(deadline=self.deadline))
         if self.bbs is not None:
-            close(lambda: self.bbs.close(deadline=self.deadline))
+            close(lambda: self.station.bbs.release(deadline=self.deadline))
         if not getattr(self, '_held_closed', False):
             self._held_closed = True
             try:

@@ -9,8 +9,8 @@ from functools import lru_cache
 from hashlib import blake2b
 from time import monotonic
 import numpy as np
-from . import p4oracle, p4words, p4robusttx, p4rx, p4shorttx, p4chirprx, p4short, p4chirp, p4robustrx, p4sf8rx, p4long, p4longtx, p4frame
-from . import p4shortlevels, p4longdecode, p4longrates, p4coding
+from . import p4oracle, p4words, p4robusttx, p4rx, p4shorttx, p4chirprx, p4short, p4chirp, p4robustrx, p4sf8rx, p4long, p4longtx
+from . import p4shortlevels, p4longdecode, p4longrates
 from .p4observation import (Kind, Observation, PEER_WORD_CFO_HZ, Registered, RegisteredObservation,
                             RESPONSE_S, WORD_HORIZON_S)
 
@@ -364,7 +364,8 @@ class P4Receiver:
                    for s, q in self._scan_seen):
                 continue
             self._scan_seen.append((at, qualification))
-            self._emit(self._ladder_word(obs, support_end), result)
+            self._emit(self._ladder_word(obs, support_end), result,
+                       self._scan_audio, self._scan_origin, whole=True)
         self._scan_pending = pending
         return result
 
@@ -797,6 +798,28 @@ class P4Receiver:
         return (entry is not None and not isinstance(entry, PreparationFailure)
                 and entry.coherence >= .40)
 
+    def _sf8_first(self):
+        """Whether a placed SF8 prefix is read before the SF16 finish.
+
+        SF8 work closes 10 ms before SF16's, so behind the SF16 finish it
+        expires. SF8 placement alone does not rank the forms: K4SPB 1114 had
+        SF8 frames at .32 and .39 and SF16 copies placing SF8 at .22-.42. The
+        SF16 prefix does across the six recorded LONG arms: .08-.14 under
+        every SF8 copy, .17 and up under every SF16 copy read.
+        """
+        key = (self.clock.next_due, self.clock.cfo_hz)
+        placed = self._sf8_prepared.get(key)
+        if placed is None or isinstance(placed, PreparationFailure):
+            return False
+        if placed.coherence >= .40:
+            return True
+        prefix = self._long_prepared.get(key)
+        if prefix is None:
+            return False
+        if 'coherence' not in prefix:
+            prefix['coherence'] = p4oracle.long_prefix_coherence(prefix)
+        return prefix['coherence'] < .16
+
     def has_normal_long(self, onset):
         return any(v.get('kind') == 'normal' and v.get('obs') is not None
                    and abs(k[0]-onset) < self.fs//20
@@ -1044,7 +1067,9 @@ class P4Receiver:
             and not obs.provisional
             and old.word == obs.word
             and obs.extent_s is not None
-            and (old.extent_s is None or obs.word == 'V27' and obs.extent_s < .240
+            and (old.extent_s is None
+                 or obs.word == 'Y27' and .50 < old.extent_s < obs.extent_s
+                 or obs.word == 'V27' and obs.extent_s < .240
                  and obs.extent_s < old.extent_s)
         ):
             outcome = Registered.EXTENDED
@@ -1070,14 +1095,39 @@ class P4Receiver:
         """A word whose carrier sits away from the locked peer cannot move the lock.
 
         Peer words on the 11-14..11-17 tapes sit within 3.7 Hz of the peer's
-        packets. K4MSU 1116 137.855-171.602: V27s 111-114 Hz off it took the
-        lock, and every later scan centred there."""
+        packets. K4MSU 1116 137.855-171.602: the gateway's own V27s, read one
+        symbol rate low, took the lock, and every later scan centred there."""
         if obs.kind != Kind.WORD or not self._body_carrier_known or self.cfo_hz is None:
             return False
         carrier = obs.cfo_hz - p4words.CARRIER_HZ.get(obs.word, 0.)
         return abs(carrier - self.cfo_hz) > PEER_WORD_CFO_HZ
 
-    def _emit(self, obs, result):
+    def _on_lock(self, obs, audio, origin, whole, work=None):
+        """A word scores as well one symbol rate (112.5 Hz) off its carrier as on
+        it: K4MSU 1116 137.855 read 0.95 at -113 Hz and 0.93 on the gateway's
+        carrier, where it despreads with more energy. Once the peer's carrier
+        is known, a word read more than half a symbol rate off it is read again
+        there, and that read stands whenever it names the same word."""
+        if (obs.kind != Kind.WORD or obs.word not in p4words.CARRIER_HZ
+                or not self._body_carrier_known or self.cfo_hz is None
+                or abs(obs.cfo_hz - p4words.CARRIER_HZ[obs.word] - self.cfo_hz)
+                <= p4words.SYMBOL_RATE / 2):
+            return obs
+        whole = whole and not obs.provisional
+        lock = p4oracle.word_at(audio, self.fs, origin, (obs.stream_sample - origin) / self.fs,
+                                cfo_hz=self.cfo_hz, slack_s=.010, whole=whole,
+                                provisional=obs.provisional,
+                                expected_words=tuple(p4words.CARRIER_HZ),
+                                gaps=self._gaps(audio, origin), work=work)
+        if lock is None or lock.word != obs.word:
+            return obs
+        return replace(obs, cfo_hz=lock.cfo_hz, coherence=lock.coherence, score=lock.score,
+                       weak=lock.weak, word_span_supported=(lock.word_span_supported if whole
+                                                            else obs.word_span_supported))
+
+    def _emit(self, obs, result, audio=None, origin=None, *, whole=False, work=None):
+        if audio is not None:
+            obs = self._on_lock(obs, audio, origin, whole, work)
         off_lock = self._off_lock(obs)
         if off_lock:
             self.live_events.append(dict(event='off-lock word', at=obs.stream_sample,
@@ -1160,7 +1210,7 @@ class P4Receiver:
                 if available < round(0.240 * self.fs):
                     obs = replace(obs, provisional=True,
                                   symbols_read=min(20, round(available * 112.5 / self.fs)))
-                self._emit(obs, result)
+                self._emit(obs, result, audio, origin, whole=True, work=work)
         if not words_only:
             result.extend(self.read_window(audio, origin, whole=True,
                                            **({'work': work} if work else {})))
@@ -1199,7 +1249,7 @@ class P4Receiver:
                 intact = not any(a < obs.stream_sample+round(.240*self.fs)
                                  and b > obs.stream_sample for a, b in self.capture_gaps)
                 if obs.word in ('X27', 'Y27') and intact:
-                    self._emit(obs, result)
+                    self._emit(obs, result, audio, origin, work=work)
             if result or (not cut and not work.deferred
                           and origin+len(audio) >= due+round(.275*self.fs)):
                 return result
@@ -1211,7 +1261,7 @@ class P4Receiver:
                              and b > max(origin, obs.stream_sample)
                              for a, b in self.capture_gaps)
             if intact:
-                self._emit(obs, result)
+                self._emit(obs, result, audio, origin, work=work)
                 if (origin+len(audio) >= obs.stream_sample+round(.240*self.fs)
                         and work.admits('refine')):
                     result.extend(self.read_breakin(audio, origin, carrier_end=origin,
@@ -1309,7 +1359,7 @@ class P4Receiver:
                 and not obs.weak and not obs.unexpected
                 and (obs.extent_s is None or obs.extent_s <= .50)):
             packet_due = self.clock.next_due
-            self._emit(obs, result)
+            self._emit(obs, result, audio, origin, whole=True)
             if self._close_grant_word:
                 # The grant's word answer is evidence beside its packet raster.
                 self.clock.next_due = packet_due
@@ -1369,6 +1419,12 @@ class P4Receiver:
                 return True
         # A filled window can hide the energy edge. A coherent normal header
         # also reserves the packet window, without accepting any source bytes.
+        return self._reply_header(audio, origin)
+
+    def _reply_header(self, audio, origin):
+        begin = max(0, self.clock.next_due-round(.15*self.fs)-origin)
+        if begin >= len(audio):
+            return False
         z = p4rx.audio_to_baseband(np.asarray(audio)[begin:], self.fs)
         nominal = round((self.clock.next_due-origin-begin)*28800/self.fs)+p4short.GEOM
         positions = nominal+128+16*(np.arange(p4shorttx.HEADER_CHIPS)-p4shorttx.HEADER_CHIPS)
@@ -1460,7 +1516,7 @@ class P4Receiver:
         audio = np.asarray(audio)[: max(0, deadline - origin)]
         word = self._word(audio, origin, provisional=True)
         if word:
-            self._emit(word, result)
+            self._emit(word, result, audio, origin)
         elif (self.clock.expects == Expect.PACKET
               or self._reply_carrier(audio, origin)):
             self.clock.expects = Expect.PACKET
@@ -1713,19 +1769,8 @@ class P4Receiver:
             head.stream_sample, .796, head.cfo_hz-p4words.CARRIER_HZ["Y27"], head.coherence,
             after=head.stream_sample, frame=frame, form='body'), result)
 
-    @staticmethod
-    def _long_codeword(frame, g):
-        wire = p4frame.encode_field(frame.data, frame.status)
-        prefix = np.r_[np.unpackbits(np.frombuffer(wire, np.uint8), bitorder='little'),
-                       np.zeros(g.padding, np.uint8)]
-        state = p4coding.rsc_encode(prefix, initial_state=(0, 0, 0)).final_state
-        bits = np.r_[prefix, p4coding.rsc_terminate(state).systematic].astype(np.uint8)
-        c1 = p4coding.rsc_encode(bits, initial_state=(0, 0, 0)).parity
-        c2 = p4coding.rsc_encode(bits[g.order], initial_state=(0, 0, 0)).parity
-        return np.r_[bits, np.asarray(c1)[g.c1_slice], np.asarray(c2)[g.c2_slice]]
-
     def _remember_long(self, frame, member, onset):
-        coded = self._long_codeword(frame, member.geometry)
+        coded = p4longdecode.codeword(frame, member.geometry)
         if any(row[3] > onset for row in self._remembered_longs.values()):
             return coded
         g = member.geometry
@@ -1866,11 +1911,14 @@ class P4Receiver:
             entry['obs'] = replace(obs, frame=frame, provisional=False, placed=True,
                 speedlevel=str(sl) if sl < 4 else f'SL{sl}-long',
                 form=f"{'robust' if sl <= 4 else 'normal'}-long/SL{sl}")
+        stop_level, skipped = (result.level_stop if result is not None and result.level_stop
+                               else (None, None))
         self.live_events.append(dict(event='long-engine', at=obs.stream_sample,
             state='repeat' if matched else result.state,
             tier=None if result is None else result.completed_tier,
             iteration=None if result is None or result.selected_provenance is None
                 else result.selected_provenance.iteration,
+            level_stop=stop_level, skipped_members=skipped,
             copies=None if member is None else len(member.label.removeprefix('copies:').split(','))
                 if member.label.startswith('copies:') else 1,
             polarity=None if member is None else member.polarity,
@@ -1944,13 +1992,37 @@ class P4Receiver:
         self._normal_long_copies = rows
         return (*members, *combined), (*placements, *combined_places)
 
-    def _prepare_normal_long(self, z, base_origin):
-        """Retain pilot/filter work, never early fitted fields or decisions."""
+    def _unprepared_normal_long(self, base_origin):
+        """The incomplete normal entry a baseband from base_origin could prepare.
+
+        _finish_normal_long splices only on an exact 28.8 kHz phase, so a base
+        that misses it would cost a conversion every cycle for nothing.
+        """
         predicted, fs = self.clock.next_due, self.fs
+        if (predicted+round(3.*fs)-base_origin)*28800 % fs:
+            return None
         entry = next((row for key, row in self._long_cache.items()
                       if row.get('kind') == 'normal' and not row.get('complete')
                       and abs(key[0]-predicted) < fs//20), None)
-        if entry is None or 'prepared' in entry:
+        return None if entry is None or 'prepared' in entry else entry
+
+    def _prepare_normal_long_window(self, audio, origin):
+        # SF8 supplied no baseband: use the frontend's own 50 ms pre-roll,
+        # which our answer, ending 86-98 ms before the onset, leaves clear.
+        predicted, fs = self.clock.next_due, self.fs
+        begin, end = predicted-origin-round(.050*fs), predicted-origin+round(3.230*fs)
+        if (begin < 0 or len(audio) < end
+                or any(a < origin+end and b > origin+begin for a, b in self.capture_gaps)
+                or self._unprepared_normal_long(origin+begin) is None):
+            return
+        self._prepare_normal_long(p4rx.audio_to_baseband(np.asarray(audio)[begin:end], fs),
+                                  origin+begin)
+
+    def _prepare_normal_long(self, z, base_origin):
+        """Retain pilot/filter work, never early fitted fields or decisions."""
+        predicted, fs = self.clock.next_due, self.fs
+        entry = self._unprepared_normal_long(base_origin)
+        if entry is None:
             return
         started = monotonic()
         start = entry['start']+round((entry['base_origin']-base_origin)*28800/fs)
@@ -2233,6 +2305,11 @@ class P4Receiver:
     def prepare_sf8(self, audio, origin):
         if self.clock is None or self.clock.expects != Expect.PACKET:
             return None
+        observed = self._prepare_sf8(audio, origin)
+        self._prepare_normal_long_window(audio, origin)
+        return observed
+
+    def _prepare_sf8(self, audio, origin):
         predicted, fs, cfo = self.clock.next_due, self.fs, self.clock.cfo_hz
         self._prune_long_preparation(predicted)
         key = (predicted, cfo)
@@ -2577,8 +2654,7 @@ class P4Receiver:
             sf8_allowed = (self._sf8_allowed()
                            and not self._long_work_expired(self.clock.next_due, sf8=True))
             if (not partial and
-                    sf8_allowed and self._long_hint != 'sf16' and self.sf8_prepared() and
-                    self._sf8_prepared[(self.clock.next_due, self.clock.cfo_hz)].coherence >= .40 and
+                    sf8_allowed and self._long_hint != 'sf16' and self._sf8_first() and
                     not self._long_work_expired(self.clock.next_due, sf8=True,
                         reserve_s=self._long_frontend_seconds(sf8=True)) and
                     origin+len(audio) >= self.clock.next_due+round(3.280*fs)):
@@ -2949,7 +3025,7 @@ class P4Receiver:
             if self.breakin and available < round(0.240 * self.fs):
                 obs = replace(obs, provisional=True,
                               symbols_read=min(20, round(available * 112.5 / self.fs)))
-            self._emit(obs, result)
+            self._emit(obs, result, audio, origin, whole=whole)
         if not hits:
             self._grant_take(audio, origin, result)
         if whole and not hits and not placed_packet:

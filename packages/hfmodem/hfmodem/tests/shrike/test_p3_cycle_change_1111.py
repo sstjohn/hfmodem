@@ -292,10 +292,10 @@ def test_first_long_packet_uses_bounded_prekey_reader(
     calls = []
     reader = getattr(s.rx.sync, f'sl{level}_packet_at')
 
-    def read(audio, at, *, long_cycle):
+    def read(audio, at, *, long_cycle, **kwargs):
         calls.append((at, long_cycle))
         live.spend(round((.003 if level == 1 else .007) * onair.FS))
-        return reader(audio, at, long_cycle=long_cycle)
+        return reader(audio, at, long_cycle=long_cycle, **kwargs)
 
     monkeypatch.setattr(s.rx.sync, f'sl{level}_packet_at', read)
     monkeypatch.setattr(s.rx, '_read_p3_packet',
@@ -459,7 +459,8 @@ def test_pending_default_scan_reads_observed_cycle_within_budget(
 
     def charged(*args, **kwargs):
         calls.append(kwargs['long_cycle'])
-        live.spend(round(getattr(s.rx, f'P3_SL{level}_RESERVE_S') * onair.FS))
+        live.spend(round(getattr(s.rx, f'P3_SL{level}_RESERVE_S')[kwargs['long_cycle']]
+                         * onair.FS))
         return read(*args, **kwargs)
 
     monkeypatch.setattr(s.rx.sync, f'sl{level}_packet_at', charged)

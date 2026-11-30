@@ -13,7 +13,7 @@ answerer closed with the line unsent.
 
 A VARA HF receiver never asks while an over of the peer's delivery is
 outstanding: in 19 VARA HF pairs with traffic queued both ways, the turn moved
-only behind the sender's last over (bench, 2026-10-21).
+only behind the sender's last over.
 """
 import numpy as np
 

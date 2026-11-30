@@ -38,6 +38,10 @@ def blocked():
     assert release.wait(30)
 rec._enqueue(blocked)
 assert entered.wait(TIMEOUT)
+# The reader index is published apart from storage: hold it too, so it stays behind the files.
+shown = threading.Event()
+rec._visible.put(lambda: shown.set() or release.wait(30))
+assert shown.wait(TIMEOUT)
 consume = rec._consume
 def observed(*args):
     consume(*args)
@@ -74,7 +78,7 @@ def test_stream_isolates_enospc_in_audio_and_index(sessions, monkeypatch):
         patch.setattr(Path, 'open', full)
         def full_index(*args):
             raise OSError(errno.ENOSPC, 'synthetic metadata full')
-        patch.setattr(module(), '_durable_json', full_index)
+        patch.setattr(module(), '_publish_json', full_index)
         lane = rec.stream('rx', rate=RATE, clock='card')
         push(rec, lane, 1000, 1024)
     bounded(rec.close)
@@ -123,14 +127,14 @@ def test_final_index_failure_keeps_candidate_pending_and_locked(sessions, monkey
     push(rec, lane, RATE, 6 * RATE)
     contact = rec.contacts['c1']
     assert contact['publication_done'] and contact['lock'] is not None
-    durable = module()._durable_json
+    publish = module()._publish_json
     failed = []
     def fail_final(path, facts):
         if path.name == 'recording.json' and facts['contacts']['c1']['state'] == 'finalized':
             failed.append(True)
             raise OSError('synthetic final index failure')
-        return durable(path, facts)
-    monkeypatch.setattr(module(), '_durable_json', fail_final)
+        return publish(path, facts)
+    monkeypatch.setattr(module(), '_publish_json', fail_final)
     try:
         rec._storage_call(rec._pending)
     except OSError:
@@ -141,7 +145,7 @@ def test_final_index_failure_keeps_candidate_pending_and_locked(sessions, monkey
         assert contact.get('retention_error')
         assert contact['row']['state'] == 'pending'
     finally:
-        monkeypatch.setattr(module(), '_durable_json', durable)
+        monkeypatch.setattr(module(), '_publish_json', publish)
         bounded(rec.close)
         if contact['lock'] is not None:
             contact['lock'].close()

@@ -29,6 +29,7 @@ from pathlib import Path
 from hfhost.client import EpochFenced
 from hfhost.supervisor import Supervisor
 from hfhost.transcript import Transcript
+from hfhost.waits import join
 
 from . import link as linkmod
 from .config import Config
@@ -132,7 +133,7 @@ class _Peer:
             pass
         finally:
             self._stop.set()
-            rx.join(timeout=2.0)
+            join(rx, time.monotonic() + 2.0)
 
 
 def _bring_up(config: Config, modem_name: str, host: str,

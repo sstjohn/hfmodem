@@ -44,6 +44,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from .. import banks
 from ..coding.crc import crc16_genibus
 from .compression import MODE_BITS, setup_mode, validate_mode
 
@@ -102,7 +103,7 @@ LINK_SETUP_BODY = {"2300": 90, "2750": 90, "500": 44}
 
 def link_setup_frame(caller: str, bw: str = "2300", level: int = 4,
                      ask: int = 4, grade: int = 0x80, high_speed: bool = False,
-                     compression: str = "OFF") -> bytes:
+                     compression: str = "OFF", encryption: int = 0) -> bytes:
     """Caller-ID setup at the negotiated host speed level (1..4).
 
     Eight identity bytes are followed by the short-frame trailer. At levels
@@ -124,17 +125,27 @@ def link_setup_frame(caller: str, bw: str = "2300", level: int = 4,
     """
     if type(level) is not int or level not in (1, 2, 3, 4):
         raise ValueError("link-setup level must be a host speed level 1..4")
-    sizes = (10, 23, 35 if str(bw) == "500" else 48, LINK_SETUP_BODY[str(bw)])
-    body = bytearray(sizes[level - 1])
+    body = bytearray(_link_setup_sizes(bw)[level - 1])
     body[:7] = _identity(caller)
     compression = validate_mode(compression)
-    body[7] = (0x81 | MODE_BITS[compression]) if high_speed else 0x80
+    body[7] = encryption << 4 | ((0x81 | MODE_BITS[compression]) if high_speed else 0x80)
     if level > 1:
         body[8] = 0x14
         body[9] = crc16_genibus(caller.upper().encode()) >> 8
     body[-2] = 6 if high_speed and ask >= 4 else ask
     body[-1] = grade | (0x0b if level == 1 else 0x02)
     return bytes(body) + crc16_genibus(bytes(body)).to_bytes(2, "big")
+
+
+def _link_setup_sizes(bw) -> tuple[int, int, int, int]:
+    return 10, 23, 35 if str(bw) == "500" else 48, LINK_SETUP_BODY[str(bw)]
+
+
+def link_setup_level(frame_bytes: bytes, bw: str) -> int:
+    """The host speed level a link-setup was keyed at, from its length with
+    the CRC: 12, 25, 37, 46 bytes at BW500 and 12, 25, 50, 92 at BW2300 and
+    BW2750 for levels 1-4. ValueError for a length no form has."""
+    return _link_setup_sizes(bw).index(len(frame_bytes) - 2) + 1
 
 
 def _identity(caller: str) -> bytes:
@@ -156,7 +167,7 @@ def caller_from_link_setup(frame_bytes: bytes) -> str:
     return f"{base}-{ssid}" if ssid else base
 
 
-def is_link_setup(frame_bytes: bytes) -> bool:
+def is_link_setup(frame_bytes: bytes, *, passive: bool = False) -> bool:
     """Recognize the setup structure at host levels 1..4; also require CRC.
 
     The compact level-1 frame omits the callsign-CRC delimiter used at higher
@@ -168,12 +179,20 @@ def is_link_setup(frame_bytes: bytes) -> bool:
     compressed mail, and an over read as a setup never reaches the host. A short
     over of eight payload bytes carries the rest of the layout in its own
     trailer, so only the identity separates it.
+
+    ``passive`` validates the CRC and canonical identity and accepts all four
+    compact setup grades without changing connected-link admission.
     """
     b = frame_bytes
-    if len(b) < 12 or b[7] not in (0x80, 0x81, 0x83, 0x85):
+    if len(b) < 12 or b[7] & 0xcf not in (0x80, 0x81, 0x83, 0x85):
         return False
+    if passive:
+        caller = caller_from_link_setup(b)
+        if (crc16_genibus(b[:-2]) != int.from_bytes(b[-2:], 'big')
+                or not caller[:1].isalnum() or b[:7] != _identity(caller)):
+            return False
     if len(b) == 12:
-        return b[-3] == 0x8b
+        return (b[-3] & 0x3f == 0x0b and 1 <= b[-4] <= 13) if passive else b[-3] == 0x8b
     caller = caller_from_link_setup(b)
     return (len(b) >= 25 and b[8] == 0x14 and not any(b[10:-4])
             and caller[:1].isalnum() and b[:7] == _identity(caller)
@@ -183,6 +202,12 @@ def is_link_setup(frame_bytes: bytes) -> bool:
 def link_setup_compression(frame_bytes: bytes) -> str:
     """Compression selected by the caller for both directions."""
     return setup_mode(frame_bytes[7])
+
+
+def link_setup_encryption(frame_bytes: bytes) -> int:
+    """Encryption mode the caller announced: 0 none; 1 obfuscated; 2 encrypted;
+    3 undefined."""
+    return frame_bytes[7] >> 4 & 3
 
 
 def link_setup_marks(frame_bytes: bytes) -> tuple[bool, int]:
@@ -243,6 +268,48 @@ def _fold(hi: int) -> int:
 def _start(seed: int) -> int:
     """24-bit LCG start state for a given Randomize seed  [spec 04 §4.2.3]."""
     return (_fold(_hi32(seed)) & 0xFFFF00) | 0x86
+
+
+def seed_state(seed: int) -> int:
+    """The state a whole control seed starts from: its low 15 bits through
+    :func:`_start`, advanced once, and once more for every 32768 above them."""
+    return _lcg_advance(_start(seed & 0x7FFF), (seed >> 15) + 1)
+
+
+def _keyed_state(cs: str, seed_off: int, advance: int) -> int:
+    """The state ``cs``'s keyed draws at ``seed_off`` start from, ``advance``
+    draws in. The bank in effect adds its control offset to the seed and names
+    the carry: ``fixed-50`` carries +50 into the advance for every family, as
+    stations are heard keying the built-in tables; ``whole-seed`` carries the
+    whole seed, as :func:`seed_state` does."""
+    crc = crc16_genibus(cs.encode("ascii"))
+    bank = banks.current()
+    if bank.control_carry == "fixed-50":
+        return _lcg_advance(_start((crc + seed_off) & 0x7FFF),
+                            _g_hash(cs) + ((crc + 50) >> 15) + advance)
+    return _lcg_advance(seed_state(crc + seed_off + bank.control_offset),
+                        _g_hash(cs) + advance - 1)
+
+
+def header_tones(states, count: int = 31) -> np.ndarray:
+    """The first ``count`` of the 31 tones a CQ, beacon or UI header keys behind
+    its constant 74, drawn from generator ``states`` (any shape):
+    ``50 + 14*Int(Rnd*2) + 2*Int(Rnd*7)``, two draws a tone."""
+    s = np.asarray(states, dtype=np.int64)
+    out = np.empty(s.shape + (count,), dtype=np.int64)
+    for j in range(count):
+        s = (s * _LCG_MULT + _LCG_ADD) & _LCG_MASK
+        p = (s * 2) >> 24
+        s = (s * _LCG_MULT + _LCG_ADD) & _LCG_MASK
+        out[..., j] = 50 + 14 * p + 2 * ((s * 7) >> 24)
+    return out
+
+
+def broadcast_header(kind):
+    """The tones of CQ, beacon or UI header ``kind`` ('cq', 'beacon', 'ui1',
+    'ui4') under the bank in effect: the measured literal under the built-in
+    bank, and under any other the one it carries, refused where it has none."""
+    return banks.current().header(kind)
 
 
 # --------------------------------------------------------------------------- #
@@ -648,12 +715,12 @@ def lead_state(caller: str, responder: bool, bw: str) -> int:
 def _answer_draws(callsign: str, seed_off: int, bw: str):
     """The answer stream of ``callsign`` at ``seed_off``: one ``(pa, pb, da, db)``
     per pair, and the generator state behind it, without end."""
-    cs = normalize_callsign(callsign)
-    alpha = ALPHABETS[str(bw)]
-    crc = crc16_genibus(cs.encode("ascii"))
-    s = _lcg_advance(_start((crc + seed_off) & 0x7FFF),
-                     _g_hash(cs) + ((crc + 50) >> 15) + 1)
+    # The state is taken now, so a suspended stream keeps the bank it began under.
+    return _answer_stream(_keyed_state(normalize_callsign(callsign), seed_off, 1),
+                          ALPHABETS[str(bw)])
 
+
+def _answer_stream(s: int, alpha):
     def draw(n: int) -> int:
         nonlocal s
         s = _lcg(s)
@@ -667,7 +734,7 @@ def _answer_draws(callsign: str, seed_off: int, bw: str):
         yield (pa, pb, da, db), s
 
 
-@lru_cache(maxsize=1024)
+@banks.cached(maxsize=1024)
 def answer_pairs(callsign: str, seed_off: int, bw: str, start: int, n: int = 7) -> tuple[Pair, ...]:
     """``n`` pairs of the answer stream from pair ``start``, as a burst keys them:
     the draws are the stream's, the parity is the burst position's.
@@ -688,7 +755,7 @@ def answer_pairs(callsign: str, seed_off: int, bw: str, start: int, n: int = 7) 
     return tuple(pairs)
 
 
-@lru_cache(maxsize=1024)
+@banks.cached(maxsize=1024)
 def _answer_frame(callsign: str, seed_off: int, bw: str,
                   idx: int) -> tuple[tuple[Pair, ...], int]:
     draws = _answer_draws(callsign, seed_off, bw)
@@ -799,7 +866,7 @@ def caller_turn_grant(called: str, bw: str) -> tuple:
 def responder_recovery_confirmation(called: str, bw: str) -> tuple:
     """A BW500 VARA HF station confirms a repeated final DATA ACK at pair 135.
 
-    N5YYF lost-ACK links, 2026-10-25: all eleven pairs match.
+    All eleven pairs match in observed lost-ACK links.
     This confirms delivery; a separate turn request and grant follow it.
     """
     if bw != '500':
@@ -1448,17 +1515,11 @@ def payload_bins(callsign: str, kind: BurstKind) -> list[int]:
     return list(_payload_bins_cached(normalize_callsign(callsign), kind))
 
 
-@lru_cache(maxsize=4096)
+@banks.cached(maxsize=4096)
 def _payload_bins_cached(cs: str, kind: BurstKind) -> tuple[int, ...]:
     """Memoised core: a recogniser scores every candidate callsign against every
     burst, so the same (callsign, kind) recurs constantly."""
-    ascii_bytes = cs.encode("ascii")
-    crc = crc16_genibus(ascii_bytes)
-    seed = (crc + kind.seed_off) & 0x7FFF
-    # NB: the "+50" carry is fixed for ALL three bursts  [spec 04 §4.2.3].
-    mult = _g_hash(cs) + ((crc + 50) >> 15)
-
-    s = _lcg_advance(_start(seed), mult + kind.preadv)
+    s = _keyed_state(cs, kind.seed_off, kind.preadv)
 
     alpha = kind.tones
     bins: list[int] = []
@@ -1581,10 +1642,7 @@ def payload_position(received: Sequence[int], callsign: str, kind: BurstKind,
     states = payload_states(received, kind)
     if not states:
         return None
-    cs = normalize_callsign(callsign)
-    crc = crc16_genibus(cs.encode("ascii"))
-    s = _lcg_advance(_start((crc + kind.seed_off) & 0x7FFF),
-                     _g_hash(cs) + ((crc + 50) >> 15) + 1)
+    s = _keyed_state(normalize_callsign(callsign), kind.seed_off, 1)
     step = lattice_step(kind)
     for position in range(span):
         if s in states:

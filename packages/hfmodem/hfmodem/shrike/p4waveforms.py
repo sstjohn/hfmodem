@@ -37,6 +37,10 @@ def prefix(source, size):
 
 def reachable_keys(machine):
     kinds = {Kind.BODY}
+    ladder = set(machine.ladder)
+    if machine.breakin == 'stock' and machine.offers_turn():
+        kinds.update((Kind.NORMAL, machine._payload_kind))
+        ladder.update(machine._payload_ladder)
     if machine.data_kind in (Kind.BODY, Kind.NORMAL):
         kinds.add(Kind.NORMAL)
     if machine.data_kind in (Kind.CHIRP, Kind.LONG):
@@ -71,7 +75,7 @@ def reachable_keys(machine):
         if p.payload:
             keys.add(cache_key(p.kind, p.word, p.value, p.header, p.payload,
                                p.status, p.repeat, p.chirp_slot, p.level))
-    for value in machine.ladder:
+    for value in ladder:
         for header in ("A", "B"):
             keys.add(cache_key(Kind.SHORT, value=value, header=header))
     return keys

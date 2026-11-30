@@ -378,11 +378,11 @@ def test_prefix_context_keys_phase_and_nonoverlapping_reply_gap():
 def test_tail_recovery_uses_all_candidates_and_ranks_completed_statistics(monkeypatch):
     count = 2017
     starts = np.arange(count)
-    symbols = np.ones((count, 352), complex)
-    power = np.full((count, 352), p4oracle._SPREAD_ENERGY)
-    power[0] *= .99
-    prepared = dict(onset=1680, lo=0, cfo=0., starts=starts,
-                    symbols=symbols, power=power, power_floor=1e-30)
+    prefix = np.ones(count+256*352, complex)
+    power = np.full(len(prefix), p4oracle._SPREAD_ENERGY)
+    power[256*np.arange(352)] *= .99
+    prepared = dict(onset=1680, lo=0, cfo=0., starts=starts, spread=prefix, power=power,
+                    power_floor=1e-30, fraction=p4oracle._despread_fraction(prefix, power, 1e-30))
     spread = np.ones(110000, complex)
     tail_power = np.full(110000, p4oracle._SPREAD_ENERGY)
     offset = round((1680+round(2.950*FS))*p4rx.SAMPLE_RATE/FS)
@@ -449,9 +449,11 @@ def test_misaligned_prefix_is_rejected(monkeypatch):
     rng = np.random.default_rng(1010)
     spread = rng.normal(size=110000)+1j*rng.normal(size=110000)
     power = np.full(len(spread), p4oracle._SPREAD_ENERGY)
+    prefix = np.ones(2017+256*352, complex)
+    prefix_power = np.full(len(prefix), p4oracle._SPREAD_ENERGY)
     misaligned_prefix = dict(onset=1680, lo=0, cfo=0., starts=np.arange(2017),
-        symbols=np.ones((2017, 352), complex),
-        power=np.full((2017, 352), p4oracle._SPREAD_ENERGY), power_floor=1e-30)
+        spread=prefix, power=prefix_power, power_floor=1e-30,
+        fraction=p4oracle._despread_fraction(prefix, prefix_power, 1e-30))
     monkeypatch.setattr(p4oracle, '_despread_window', lambda *a: (spread, power, len(spread)))
     diagnostics = {}
     coherence, symbols, first, reason = p4oracle.finish_despread_long(

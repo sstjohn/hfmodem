@@ -57,6 +57,34 @@ mimetypes.add_type('audio/flac', '.flac')  # the stdlib table still says audio/x
 
 # Our own sense and keying; anything past these means the far end was heard.
 OURS = {'cleared', 'keyed'}
+
+
+def unreadable(exc: Exception) -> str:
+    return f'{type(exc).__name__}: {exc}'
+
+
+def tried(skipped: dict[str, str] | None, source: str, build, *args, default=None):
+    """What build makes of one record or input, or default with it named in skipped, once.
+    Serving the log, whatever it raises, a bug included, is named on the page rather than
+    failing the log. With skipped None, as when converted records are written, it raises,
+    and so does a stop (InterruptedError) always."""
+    try:
+        return build(*args)
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        if skipped is None:
+            raise
+        skipped.setdefault(source, unreadable(exc))
+        return default
+
+
+def an_object(record):
+    if not isinstance(record, dict):
+        raise TypeError(f'a record holds {type(record).__name__}, not an object')
+    return record
+
+
 # A contact LoTW can confirm: an arm that reached connect, or a QSO another program logged.
 COMPLETE = {'connect', 'qso'}
 
@@ -220,32 +248,48 @@ def adif_band(r: dict) -> int | None:
     return band_m(float(r['FREQ']) * 1e6) if r.get('FREQ') else None
 
 
-def imported(paths: Iterable[Path]) -> tuple[list[tuple[dict, str]], Counter]:
-    """Every QSO in the logs once, each with the program that logged it. Programs
-    that share or copy a log record the same QSO more than once; of those the
-    fullest record stays. Returns the survivors and the collapses per pair of files."""
+def imported(paths: Iterable[Path]) -> tuple[list[tuple[dict, str, str]], Counter, list[tuple[str, Exception]]]:
+    """Every QSO in the logs once, each with the program that logged it and the name it is
+    known by. Programs that share or copy a log record the same QSO more than once; of those
+    the fullest record stays. Returns the survivors, the collapses per pair of files, and the
+    records that could not be read."""
     seen: dict[tuple, list] = {}
     collapsed = Counter()
+    unread = []
     for path in paths:
         try:
             text = path.read_bytes().decode('utf-8', errors='replace')
         except OSError as exc:
             print(f'logbook: skipping {path}: {exc.strerror or exc}', file=sys.stderr)
             continue
-        program = (re.search(r'<programid:\d+(?::[^>]*)?>([^<\r\n]*)', text, re.I) or [None, path.stem])[1].strip()
-        for r in read_adif(text):
-            if not (r.get('CALL') and (on := qso_time(r, 'QSO_DATE', 'TIME_ON'))):
+        try:
+            program = (re.search(r'<programid:\d+(?::[^>]*)?>([^<\r\n]*)', text, re.I) or [None, path.stem])[1].strip()
+            rows = read_adif(text)
+        except Exception as exc:
+            unread.append((path.name, exc))
+            continue
+        for row, r in enumerate(rows, 1):
+            name = adif_name(path, row, r)
+            try:
+                if not (r.get('CALL') and (on := qso_time(r, 'QSO_DATE', 'TIME_ON'))):
+                    continue
+                key = (r['CALL'].upper().split('-')[0], adif_band(r), (r.get('SUBMODE') or r.get('MODE', '')).lower())
+            except Exception as exc:
+                unread.append((name, exc))
                 continue
-            key = (r['CALL'].upper().split('-')[0], adif_band(r), (r.get('SUBMODE') or r.get('MODE', '')).lower())
             kept = seen.setdefault(key, [])
             twin = next((k for k in kept if abs((k[0] - on).total_seconds()) <= SAME_QSO_S), None)
             if twin is None:
-                kept.append([on, r, program, path])
+                kept.append([on, r, program, path, name])
                 continue
             collapsed[tuple(sorted((str(twin[3]), str(path))))] += 1
             if sum(map(bool, r.values())) > sum(map(bool, twin[1].values())):
-                twin[:] = [on, r, program, path]
-    return [(r, program) for kept in seen.values() for _, r, program, _ in kept], collapsed
+                twin[:] = [on, r, program, path, name]
+    return [(r, program, name) for kept in seen.values() for _, r, program, _, name in kept], collapsed, unread
+
+
+def adif_name(path: Path, row: int, r: dict) -> str:
+    return f"{path.name} row {row}: {r.get('CALL', '?')} {r.get('QSO_DATE', '')}".rstrip()
 
 
 def qso_adif(e: dict, station: dict) -> str:
@@ -318,7 +362,7 @@ class Logbook:
         # What /file/ serves: the arms and transcripts, and the recordings they name.
         self.served = tuple((r / d).resolve() for r in self.roots for d in ('working', 'captures', 'logs/onair', 'logs/sense'))
         self.receivers = audio.kiwis(self.root)
-        self.converters, self.converted, self.converting = None, (None, {}), threading.Lock()
+        self.converters, self.converted, self.converting = None, (None, {}, {}), threading.Lock()
         from consolelib.operator import station_file
         config_path = station_path or self.root / 'station.toml'
         if station_path is None and (os.environ.get('HFMODEM_STATION') or not config_path.is_file()):
@@ -338,15 +382,20 @@ class Logbook:
         t = datetime.fromisoformat(started_utc)
         return next((grid for grid, since, until in self.away if since <= t < until), self.station['grid'])
 
-    def gateways(self) -> dict[str, tuple[str, str]]:
+    def gateways(self, skipped: dict[str, str] | None = None) -> dict[str, tuple[str, str]]:
         found = {}
+
+        def listing(name: str):
+            with (self.root / name).open(newline='') as f:
+                rows = csv.DictReader(f)
+                if missing := {'Callsign', 'GridSquare', 'QTH'} - set(rows.fieldnames or ()):
+                    raise KeyError(f"no {', '.join(sorted(missing))} column")
+                for i, row in enumerate(rows, 1):
+                    tried(skipped, f'{name} row {i}', lambda row=row: row['GridSquare'] and found.setdefault(
+                        row['Callsign'].upper(), (row['GridSquare'], row['QTH'])))
         for name in ('winlink-vara-gateways.csv', 'winlink-pactor-gateways.csv'):
-            path = self.root / name
-            if path.is_file():
-                with path.open(newline='') as f:
-                    for row in csv.DictReader(f):
-                        if row['GridSquare']:
-                            found.setdefault(row['Callsign'].upper(), (row['GridSquare'], row['QTH']))
+            if (self.root / name).is_file():
+                tried(skipped, name, listing, name)
         return found
 
     def open_served(self, rel: str | Path):
@@ -457,26 +506,30 @@ class Logbook:
             item['segments'] = playlist
         return listed
 
-    def rehears(self, arms: set[str]) -> dict[str, dict]:
+    def rehears(self, arms: set[str], skipped: dict[str, str] | None = None) -> dict[str, dict]:
         """The newest rehear of each arm, whichever decoder commit made it."""
         newest = {}
         for p in (q for w in self.workings for q in (w / 'rehear').glob('*/*.json')):
             if p.stem in arms:
-                r = rehearing(p, p.stat().st_mtime_ns)
-                if isinstance(arms, dict) and arms[p.stem] and (arms[p.stem].get('policy') or arms[p.stem].get('lanes') or 'context' in arms[p.stem]):
-                    from hfmodem.station.sessionlog import identity
-                    if any((r.get('identity') or {}).get(k) != v for k, v in identity(arms[p.stem]).items()):
-                        continue
-                if p.stem not in newest or r['run_utc'] > newest[p.stem]['run_utc']:
-                    newest[p.stem] = r
+                tried(skipped, self.rel(p), self.newer, p, arms, newest)
         return newest
 
-    def delivered(self) -> Counter:
+    @staticmethod
+    def newer(p: Path, arms, newest: dict[str, dict]):
+        r = rehearing(p, p.stat().st_mtime_ns)
+        if isinstance(arms, dict) and arms[p.stem] and (arms[p.stem].get('policy') or arms[p.stem].get('lanes') or 'context' in arms[p.stem]):
+            from hfmodem.station.sessionlog import identity
+            if any((r.get('identity') or {}).get(k) != v for k, v in identity(arms[p.stem]).items()):
+                return
+        if p.stem not in newest or r['run_utc'] > newest[p.stem]['run_utc']:
+            newest[p.stem] = r
+
+    def delivered(self, skipped: dict[str, str] | None = None) -> Counter:
         """How many messages the recipient's inbox shows each arm delivered."""
         sent = Counter()
         for path in (w / 'winlink-delivered.json' for w in self.workings):
             if path.is_file():
-                sent |= Counter(d['arm'] for d in json.loads(path.read_text()))
+                sent |= tried(skipped, self.rel(path), lambda: Counter(d['arm'] for d in json.loads(path.read_text())), default=Counter())
         return sent
 
     def unconverted(self) -> dict[str, dict]:
@@ -488,10 +541,18 @@ class Logbook:
                 self.converters = [legacy.Converter(r, book=self, stop=self.stop) for r in self.roots]
             if self.stop.is_set():
                 return {}
-            seen = tuple(c.fingerprint() for c in self.converters)
-            if seen != self.converted[0]:
-                self.converted = seen, {k: v for c in reversed(self.converters) for k, v in c.pending().items()}
+            failed = {}
+            seen = tuple(tried(failed, 'legacy conversion', c.fingerprint) for c in self.converters)
+            if seen != self.converted[0] or failed:
+                records = {}
+                for c in reversed(self.converters):
+                    records |= tried(failed, 'legacy conversion', c.pending, default={})
+                    failed |= c.unread
+                self.converted = seen, records, failed
             return self.converted[1]
+
+    def rel(self, path: Path) -> str:
+        return next((path.relative_to(r).as_posix() for r in self.roots if path.is_relative_to(r)), path.name)
 
     def arm(self, path: Path, rehear: dict | None = None, delivered: int = 0, p: dict | None = None) -> dict:
         """One arm's line, from its provenance.json or from a record legacy.py has yet to write there."""
@@ -627,31 +688,48 @@ class Logbook:
             'audio': [], 'transcript': None, 'adif': r,
         }
 
+    def placed(self, e: dict, grids: dict[str, tuple[str, str]]) -> dict | None:
+        """The entry where both ends were, or None for a session that never named its peer."""
+        if not e['call']:
+            return None
+        e = dict(e, answered=bool(set(e['reached']) - OURS))
+        if not e['grid']:
+            e['grid'], qth = grids.get(e['call'].upper()) or grids.get(e['call'].split('-')[0].upper()) or (None, None)
+            e['qth'] = e['qth'] or qth
+        e['my_grid'] = e.get('my_grid') or self.my_grid(e['started_utc'])
+        e['lat'], e['lon'] = grid_to_latlon(e['grid']) if e['grid'] else (None, None)
+        home = e['my_grid'] and grid_to_latlon(e['my_grid'])
+        # peer.distance_km was measured from whatever station.toml said at the time, so measure again.
+        e['distance_km'] = e['grid'] and home and round(distance_km(home, (e['lat'], e['lon'])), 1)
+        return e
+
     def entries(self) -> dict:
-        grids = self.gateways()
-        arms = {p.parent.name: p for w in reversed(self.workings) for p in w.glob('*/arms/*/provenance.json')}
-        pending = {name: r for name, r in self.unconverted().items() if name not in arms}
-        selections = {name: json.loads(p.read_text()).get('recording') for name, p in arms.items()}
+        """The log, whatever the data. A record that cannot be read is left out and named under
+        'skipped'; so is a whole input that fails, and the rest of the log is served."""
+        skipped = {}
+        grids = tried(skipped, 'gateways', self.gateways, skipped, default={})
+        arms = tried(skipped, 'arms', lambda: {p.parent.name: p for w in reversed(self.workings)
+                                               for p in w.glob('*/arms/*/provenance.json')}, default={})
+        pending = {name: r for name, r in tried(skipped, 'legacy conversion', self.unconverted, default={}).items()
+                   if name not in arms}
+        skipped |= self.converted[2]
+        loaded = {name: (p, r) for name, p in arms.items()
+                  if (r := tried(skipped, self.rel(p), lambda p=p: an_object(json.loads(p.read_text())))) is not None}
+        selections = {name: r.get('recording') for name, (_, r) in loaded.items()}
         selections.update({name: r.get('recording') for name, r in pending.items()})
-        heard, sent = self.rehears(selections), self.delivered()
-        entries = [self.arm(p, heard.get(name), sent[name]) for name, p in arms.items()]
-        entries += [self.arm(Path(r['directory']) / 'provenance.json', heard.get(name), sent[name], r)
-                    for name, r in pending.items()]
-        paths = self.adif_paths + (sorted(self.adif_dir.glob("*.adi")) if self.adif_dir else [])
-        entries += (self.qso(r, program) for r, program in imported(paths)[0])
-        out = []
-        for e in entries:
-            if not e['call']:
-                continue  # a session that never named its peer is not a contact
-            e = dict(e, answered=bool(set(e['reached']) - OURS))
-            if not e['grid']:
-                e['grid'], qth = grids.get(e['call'].upper()) or grids.get(e['call'].split('-')[0].upper()) or (None, None)
-                e['qth'] = e['qth'] or qth
-            e['my_grid'] = e.get('my_grid') or self.my_grid(e['started_utc'])
-            e['lat'], e['lon'] = grid_to_latlon(e['grid']) if e['grid'] else (None, None)
-            # peer.distance_km was measured from whatever station.toml said at the time, so measure again.
-            e['distance_km'] = e['grid'] and e['my_grid'] and round(distance_km(grid_to_latlon(e['my_grid']), (e['lat'], e['lon'])), 1)
-            out.append(e)
+        heard = tried(skipped, 'rehears', self.rehears, selections, skipped, default={})
+        sent = tried(skipped, 'delivered', self.delivered, skipped, default=Counter())
+        built = [(self.rel(p), self.arm, p, heard.get(name), sent[name], r) for name, (p, r) in loaded.items()]
+        built += [((r.get('source') or {}).get('converted_from') or name, self.arm,
+                   Path(r['directory']) / 'provenance.json', heard.get(name), sent[name], r)
+                  for name, r in pending.items()]
+        paths = tried(skipped, 'imported logs', lambda: self.adif_paths + (sorted(self.adif_dir.glob("*.adi")) if self.adif_dir else []),
+                      default=[])
+        qsos, _, unread = imported(paths)
+        skipped.update((source, unreadable(exc)) for source, exc in unread)
+        built += [(source, self.qso, r, program) for r, program, source in qsos]
+        out = [e for source, build, *args in built
+               if (e := tried(skipped, source, lambda: self.placed(build(*args), grids)))]
         out.sort(key=lambda e: e['started_utc'])
         homes = {}
         for e in out:
@@ -661,7 +739,9 @@ class Logbook:
             home = homes.setdefault(e['my_grid'], {'grid': e['my_grid'], 'lat': lat, 'lon': lon, 'first_utc': e['started_utc']})
             home['last_utc'] = e['started_utc']
         out.reverse()
-        return {'station': {'call': self.station['call'], 'homes': list(homes.values())}, 'entries': out}
+        return {'station': {'call': self.station['call'], 'homes': list(homes.values())}, 'entries': out,
+                'skipped': {'count': len(skipped),
+                            'records': [{'source': k, 'why': v} for k, v in sorted(skipped.items())]}}
 
 
 class Handler:
@@ -817,6 +897,8 @@ def export(book: Logbook, out: Path, audio_base: str | None, hostname: str | Non
     and left for a separate upload; transcripts carry Winlink login responses,
     message subjects and addresses, so they stay home."""
     log = book.entries()
+    # What could not be read is named by transcript paths and error text, which stay home like the transcripts.
+    log['skipped'] = {'count': log['skipped']['count']}
     manifest = []
     exported_urls = {}
     for e in log['entries']:
@@ -913,8 +995,12 @@ def main(argv=None):
         if not args.export:
             return 0
     logs = adif_logs(args.adif)
-    qsos, collapsed = imported(logs)
+    qsos, collapsed, unread = imported(logs)
     print(f"{len(qsos)} QSOs from {', '.join(map(str, logs)) or 'no ADIF logs'}")
+    if unread:
+        print(f"  {len(unread)} could not be read:")
+    for source, exc in unread:
+        print(f"    {source}: {unreadable(exc)}")
     for pair, n in collapsed.items():
         print(f"  {n} duplicate{'s' * (n != 1)} collapsed: {' + '.join(dict.fromkeys(pair))}")
     book = Logbook((args.root or default_root()).resolve(), logs, viewer_root=args.viewer_root)

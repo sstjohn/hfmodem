@@ -1,0 +1,4139 @@
+{
+  "build": {
+    "arithmetic_id": "p1-f32-scalar-h64-stream-v1",
+    "binary_sha256": "5f9629af50ab42ff944e0ee49f1144115db4372e27b09108ed0ea3ffbddfbc0a",
+    "codegen_units": "1",
+    "git_dirty": null,
+    "git_revision": null,
+    "lock_sha256": "38a9c47c01d9495780d4f9a2ccf65285164476ff5272144bb5fd62008528dfbf",
+    "lto": "true",
+    "opt_level": "3",
+    "profile": "release",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "rustflags": "",
+    "target": "aarch64-unknown-linux-gnu"
+  },
+  "calls": {
+    "commit": {
+      "cpu_max_ns": 21417,
+      "cpu_recurring_ns": 2583,
+      "n": 1400
+    },
+    "drain_dispositions": {
+      "cpu_max_ns": 417,
+      "cpu_recurring_ns": 208,
+      "n": 30
+    },
+    "finish": {
+      "cpu_max_ns": 3042,
+      "cpu_recurring_ns": 209,
+      "n": 30
+    },
+    "ingest": {
+      "cpu_max_ns": 905333,
+      "cpu_recurring_ns": 29584,
+      "n": 625320
+    },
+    "release": {
+      "cpu_max_ns": 3375,
+      "cpu_recurring_ns": 1583,
+      "n": 1400
+    },
+    "reset": {
+      "cpu_max_ns": 1208,
+      "cpu_recurring_ns": 833,
+      "n": 30
+    },
+    "step": {
+      "cpu_max_ns": 9611708,
+      "cpu_recurring_ns": 671166,
+      "n": 30575940
+    },
+    "submit": {
+      "cpu_max_ns": 27583,
+      "cpu_recurring_ns": 3500,
+      "n": 1400
+    }
+  },
+  "cleanup": {
+    "cancel_in_flight": {
+      "cpu_max_ns": 144791,
+      "cpu_recurring_ns": 77542,
+      "n": 1125
+    },
+    "reset_in_flight": {
+      "cpu_max_ns": 161666,
+      "cpu_recurring_ns": 75417,
+      "n": 1125
+    }
+  },
+  "dispatch": {
+    "max_ns": 9375,
+    "p99_9_ns": 834
+  },
+  "evidence_class": "development",
+  "fixtures": [
+    "e9dfb8dfb14ed1a3a46e40b522793520151b7b96c3a232b73fee6b06905ab16b",
+    "57f2cb84b6631e21db56f9940b72e42594e58d1ee7895354cbeb211b235efc9e",
+    "9bde44ff1ec296531ac71e25cb81b877f96170fbb8e38867f29c4211159d04e0"
+  ],
+  "kinds": {
+    "acquire": {
+      "checkpoints": 28,
+      "largest": {
+        "checkpoint": "engine/src/receive/analytic.rs:188",
+        "cpu_max_ns": 445000,
+        "n": 3280,
+        "wall_max_ns": 448708,
+        "worst_from": "engine/src/receive/analytic.rs:188"
+      },
+      "largest_recurring": {
+        "checkpoint": "engine/src/receive/spectral.rs:414",
+        "cpu_max_ns": 22125,
+        "cpu_recurring_ns": 19291
+      },
+      "policies": {
+        "fixed-kind-k-v2": {
+          "k": 35,
+          "margin_ns": {
+            "max": -13575834,
+            "recurring": 1323981
+          },
+          "whole_steps": {
+            "cpu_max_ns": 223292,
+            "cpu_recurring_ns": 189250,
+            "margin_ns": {
+              "max": 1775874,
+              "recurring": 1809916
+            },
+            "n": 5935,
+            "polls_max": 35
+          }
+        }
+      },
+      "trials_largest": {
+        "checkpoint": "engine/src/receive/work.rs:241",
+        "cpu_max_ns": 35125,
+        "cpu_recurring_ns": 8875
+      },
+      "units": 207400
+    },
+    "control": {
+      "checkpoints": 10,
+      "largest": {
+        "checkpoint": "engine/src/p1/mod.rs:387",
+        "cpu_max_ns": 472083,
+        "n": 257940,
+        "wall_max_ns": 476498,
+        "worst_from": "engine/src/p1/mod.rs:387"
+      },
+      "largest_recurring": {
+        "checkpoint": "engine/src/receive/p1_tones.rs:781",
+        "cpu_max_ns": 59208,
+        "cpu_recurring_ns": 23291
+      },
+      "policies": {
+        "fixed-kind-k-v2": {
+          "k": 25,
+          "margin_ns": {
+            "max": -9802909,
+            "recurring": 1416891
+          },
+          "whole_steps": {
+            "cpu_max_ns": 144292,
+            "cpu_recurring_ns": 62666,
+            "margin_ns": {
+              "max": 1854874,
+              "recurring": 1936500
+            },
+            "n": 17150,
+            "polls_max": 25
+          }
+        }
+      },
+      "trials_largest": {
+        "checkpoint": "engine/src/p1/banks.rs:359",
+        "cpu_max_ns": 46000,
+        "cpu_recurring_ns": 7000
+      },
+      "units": 425605
+    },
+    "grid": {
+      "checkpoints": 20,
+      "largest": {
+        "checkpoint": "engine/src/p1/banks.rs:359",
+        "cpu_max_ns": 3635792,
+        "n": 13350,
+        "wall_max_ns": 3637199,
+        "worst_from": "engine/src/p1/banks.rs:359"
+      },
+      "largest_recurring": {
+        "checkpoint": "engine/src/receive/p1_grid.rs:269",
+        "cpu_max_ns": 47250,
+        "cpu_recurring_ns": 20542
+      },
+      "policies": {
+        "fixed-kind-k-v2": {
+          "k": 41,
+          "margin_ns": {
+            "max": -147068306,
+            "recurring": 1156944
+          },
+          "whole_steps": {
+            "cpu_max_ns": 158625,
+            "cpu_recurring_ns": 71500,
+            "margin_ns": {
+              "max": 1840541,
+              "recurring": 1927666
+            },
+            "n": 8570,
+            "polls_max": 41
+          }
+        }
+      },
+      "trials_largest": {
+        "checkpoint": "engine/src/receive/p1_tones.rs:781",
+        "cpu_max_ns": 45709,
+        "cpu_recurring_ns": 11291
+      },
+      "units": 350320
+    },
+    "packet": {
+      "checkpoints": 22,
+      "largest": {
+        "checkpoint": "engine/src/receive/p1_tones.rs:781",
+        "cpu_max_ns": 1202833,
+        "n": 1567090,
+        "wall_max_ns": 1204356,
+        "worst_from": "engine/src/receive/p1_tones.rs:781"
+      },
+      "largest_recurring": {
+        "checkpoint": "engine/src/receive/p1_tones.rs:781",
+        "cpu_max_ns": 1202833,
+        "cpu_recurring_ns": 79250
+      },
+      "policies": {
+        "fixed-kind-k-v2": {
+          "k": 16,
+          "margin_ns": {
+            "max": -17246162,
+            "recurring": 731166
+          },
+          "whole_steps": {
+            "cpu_max_ns": 641458,
+            "cpu_recurring_ns": 153500,
+            "margin_ns": {
+              "max": 1357708,
+              "recurring": 1845666
+            },
+            "n": 630635,
+            "polls_max": 16
+          }
+        }
+      },
+      "trials_largest": {
+        "checkpoint": "engine/src/receive/p1_tones.rs:781",
+        "cpu_max_ns": 1124250,
+        "cpu_recurring_ns": 48792
+      },
+      "units": 10088200
+    },
+    "profile": {
+      "checkpoints": 9,
+      "largest": {
+        "checkpoint": "engine/src/receive/p1_hann.rs:199",
+        "cpu_max_ns": 4498125,
+        "n": 1534500,
+        "wall_max_ns": 4499959,
+        "worst_from": "engine/src/receive/p1_hann.rs:238"
+      },
+      "largest_recurring": {
+        "checkpoint": "engine/src/receive/p1_hann.rs:199",
+        "cpu_max_ns": 4498125,
+        "cpu_recurring_ns": 149792
+      },
+      "policies": {
+        "fixed-kind-k-v2": {
+          "k": 5,
+          "margin_ns": {
+            "max": -20491459,
+            "recurring": 1250206
+          },
+          "whole_steps": {
+            "cpu_max_ns": 864583,
+            "cpu_recurring_ns": 153792,
+            "margin_ns": {
+              "max": 1134583,
+              "recurring": 1845374
+            },
+            "n": 765990,
+            "polls_max": 5
+          }
+        }
+      },
+      "trials_largest": {
+        "checkpoint": "engine/src/receive/p1_hann.rs:238",
+        "cpu_max_ns": 451666,
+        "cpu_recurring_ns": 47875
+      },
+      "units": 3829410
+    },
+    "rolling": {
+      "checkpoints": 71,
+      "largest": {
+        "checkpoint": "engine/src/p1/banks.rs:359",
+        "cpu_max_ns": 9611708,
+        "n": 1096190,
+        "wall_max_ns": 9613312,
+        "worst_from": "engine/src/p1/banks.rs:359"
+      },
+      "largest_recurring": {
+        "checkpoint": "engine/src/receive/p2_markers.rs:139",
+        "cpu_max_ns": 1335834,
+        "cpu_recurring_ns": 368375
+      },
+      "policies": {
+        "fixed-kind-k-v2": {
+          "k": 7,
+          "margin_ns": {
+            "max": -65282790,
+            "recurring": -579459
+          },
+          "whole_steps": {
+            "cpu_max_ns": 4793042,
+            "cpu_recurring_ns": 373083,
+            "margin_ns": {
+              "max": -2793876,
+              "recurring": 1626083
+            },
+            "n": 2213225,
+            "polls_max": 7
+          }
+        }
+      },
+      "trials_largest": {
+        "checkpoint": "engine/src/p1/banks.rs:359",
+        "cpu_max_ns": 19064708,
+        "cpu_recurring_ns": 37666
+      },
+      "units": 15491310
+    },
+    "timing": {
+      "checkpoints": 30,
+      "largest": {
+        "checkpoint": "engine/src/p1/banks.rs:330",
+        "cpu_max_ns": 334292,
+        "n": 26560,
+        "wall_max_ns": 335423,
+        "worst_from": "engine/src/p1/banks.rs:330"
+      },
+      "largest_recurring": {
+        "checkpoint": "engine/src/p1/banks.rs:330",
+        "cpu_max_ns": 334292,
+        "cpu_recurring_ns": 35250
+      },
+      "policies": {
+        "fixed-kind-k-v2": {
+          "k": 42,
+          "margin_ns": {
+            "max": -12041098,
+            "recurring": 518666
+          },
+          "whole_steps": {
+            "cpu_max_ns": 92417,
+            "cpu_recurring_ns": 66875,
+            "margin_ns": {
+              "max": 1906749,
+              "recurring": 1932291
+            },
+            "n": 4390,
+            "polls_max": 42
+          }
+        }
+      },
+      "trials_largest": {
+        "checkpoint": "engine/src/receive/work.rs:241",
+        "cpu_max_ns": 54292,
+        "cpu_recurring_ns": 10708
+      },
+      "units": 183695
+    }
+  },
+  "labels": {
+    "claim": "a trunk workload on the r5 tapes; not an r5 verdict and not an R16 receipt",
+    "numbers": "development numbers",
+    "r5_exact": false,
+    "workload": "trunk workload on r5 tapes; not the r5 request sequence"
+  },
+  "passes": "cold",
+  "platform": {
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "caps": {
+      "BLIS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "NUMEXPR_NUM_THREADS": "1",
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "VECLIB_MAXIMUM_THREADS": "1"
+    },
+    "cpu_model": "CPU part 0x000",
+    "frequency_khz": null,
+    "governor": null,
+    "load": [
+      0.888671875,
+      0.43505859375,
+      0.296875
+    ],
+    "machine": "aarch64",
+    "nice": 19,
+    "online_cpus": 16,
+    "os": "linux",
+    "threads": {
+      "end": 1,
+      "start": 1
+    }
+  },
+  "repeat": 5,
+  "schema": "hfmodem-s1b-unit-inventory-v1",
+  "trial_units": [
+    {
+      "checkpoint": "engine/src/receive/work.rs:241",
+      "cpu_max_ns": 35125,
+      "cpu_recurring_ns": 8875,
+      "kind": "acquire",
+      "n": 6620,
+      "stage": "other",
+      "wall_max_ns": 35585,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:188",
+      "cpu_max_ns": 27083,
+      "cpu_recurring_ns": 1459,
+      "kind": "acquire",
+      "n": 1640,
+      "stage": "other",
+      "wall_max_ns": 30501,
+      "worst_from": "engine/src/receive/analytic.rs:188"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:414",
+      "cpu_max_ns": 19708,
+      "cpu_recurring_ns": 18333,
+      "kind": "acquire",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 20043,
+      "worst_from": "engine/src/receive/spectral.rs:282"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:299",
+      "cpu_max_ns": 17500,
+      "cpu_recurring_ns": 8875,
+      "kind": "acquire",
+      "n": 960,
+      "stage": "other",
+      "wall_max_ns": 17875,
+      "worst_from": "engine/src/receive/spectral.rs:287"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:416",
+      "cpu_max_ns": 16500,
+      "cpu_recurring_ns": 12334,
+      "kind": "acquire",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 16918,
+      "worst_from": "engine/src/receive/spectral.rs:414"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 14667,
+      "cpu_recurring_ns": 5958,
+      "kind": "acquire",
+      "n": 65555,
+      "stage": "other",
+      "wall_max_ns": 213126,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:139",
+      "cpu_max_ns": 13084,
+      "cpu_recurring_ns": 375,
+      "kind": "acquire",
+      "n": 830,
+      "stage": "other",
+      "wall_max_ns": 13458,
+      "worst_from": "engine/src/receive/analytic.rs:139"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:370",
+      "cpu_max_ns": 11333,
+      "cpu_recurring_ns": 5708,
+      "kind": "acquire",
+      "n": 110,
+      "stage": "other",
+      "wall_max_ns": 11833,
+      "worst_from": "engine/src/receive/spectral.rs:370"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:55",
+      "cpu_max_ns": 10375,
+      "cpu_recurring_ns": 1375,
+      "kind": "acquire",
+      "n": 1640,
+      "stage": "other",
+      "wall_max_ns": 11750,
+      "worst_from": "engine/src/receive/analytic.rs:55"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 8541,
+      "cpu_recurring_ns": 6083,
+      "kind": "acquire",
+      "n": 10,
+      "stage": "other",
+      "wall_max_ns": 8875,
+      "worst_from": "engine/src/receive/p1_acquire.rs:121"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:244",
+      "cpu_max_ns": 8375,
+      "cpu_recurring_ns": 583,
+      "kind": "acquire",
+      "n": 140,
+      "stage": "other",
+      "wall_max_ns": 8917,
+      "worst_from": "engine/src/receive/work.rs:241"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:310",
+      "cpu_max_ns": 7791,
+      "cpu_recurring_ns": 1667,
+      "kind": "acquire",
+      "n": 6010,
+      "stage": "other",
+      "wall_max_ns": 8334,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:72",
+      "cpu_max_ns": 6292,
+      "cpu_recurring_ns": 1208,
+      "kind": "acquire",
+      "n": 830,
+      "stage": "other",
+      "wall_max_ns": 6667,
+      "worst_from": "engine/src/receive/analytic.rs:72"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_acquire.rs:121",
+      "cpu_max_ns": 4750,
+      "cpu_recurring_ns": 1125,
+      "kind": "acquire",
+      "n": 600,
+      "stage": "other",
+      "wall_max_ns": 5084,
+      "worst_from": "engine/src/receive/p1_acquire.rs:121"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:282",
+      "cpu_max_ns": 3167,
+      "cpu_recurring_ns": 2208,
+      "kind": "acquire",
+      "n": 220,
+      "stage": "other",
+      "wall_max_ns": 3458,
+      "worst_from": "engine/src/receive/spectral.rs:370"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:446",
+      "cpu_max_ns": 1250,
+      "cpu_recurring_ns": 500,
+      "kind": "acquire",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 2792,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:165",
+      "cpu_max_ns": 1041,
+      "cpu_recurring_ns": 667,
+      "kind": "acquire",
+      "n": 820,
+      "stage": "other",
+      "wall_max_ns": 219423,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:305",
+      "cpu_max_ns": 958,
+      "cpu_recurring_ns": 834,
+      "kind": "acquire",
+      "n": 820,
+      "stage": "other",
+      "wall_max_ns": 1959,
+      "worst_from": "engine/src/receive/analytic.rs:55"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:129",
+      "cpu_max_ns": 834,
+      "cpu_recurring_ns": 750,
+      "kind": "acquire",
+      "n": 410,
+      "stage": "other",
+      "wall_max_ns": 1958,
+      "worst_from": "engine/src/receive/analytic.rs:129"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:134",
+      "cpu_max_ns": 583,
+      "cpu_recurring_ns": 375,
+      "kind": "acquire",
+      "n": 10,
+      "stage": "other",
+      "wall_max_ns": 2667,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:118",
+      "cpu_max_ns": 500,
+      "cpu_recurring_ns": 417,
+      "kind": "acquire",
+      "n": 10,
+      "stage": "other",
+      "wall_max_ns": 792,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:308",
+      "cpu_max_ns": 459,
+      "cpu_recurring_ns": 291,
+      "kind": "acquire",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 708,
+      "worst_from": "engine/src/receive/work.rs:305"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:116",
+      "cpu_max_ns": 375,
+      "cpu_recurring_ns": 292,
+      "kind": "acquire",
+      "n": 10,
+      "stage": "other",
+      "wall_max_ns": 667,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:285",
+      "cpu_max_ns": 292,
+      "cpu_recurring_ns": 209,
+      "kind": "acquire",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 542,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:132",
+      "cpu_max_ns": 250,
+      "cpu_recurring_ns": 250,
+      "kind": "acquire",
+      "n": 10,
+      "stage": "other",
+      "wall_max_ns": 666,
+      "worst_from": "engine/src/receive/analytic.rs:129"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:287",
+      "cpu_max_ns": 250,
+      "cpu_recurring_ns": 250,
+      "kind": "acquire",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 709,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:359",
+      "cpu_max_ns": 46000,
+      "cpu_recurring_ns": 7000,
+      "kind": "control",
+      "n": 7105,
+      "stage": "other",
+      "wall_max_ns": 48292,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:781",
+      "cpu_max_ns": 34250,
+      "cpu_recurring_ns": 9582,
+      "kind": "control",
+      "n": 41415,
+      "stage": "other",
+      "wall_max_ns": 38251,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 30042,
+      "cpu_recurring_ns": 13250,
+      "kind": "control",
+      "n": 128970,
+      "stage": "other",
+      "wall_max_ns": 53876,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_control.rs:386",
+      "cpu_max_ns": 22375,
+      "cpu_recurring_ns": 6917,
+      "kind": "control",
+      "n": 1380,
+      "stage": "other",
+      "wall_max_ns": 23500,
+      "worst_from": "engine/src/receive/p1_tones.rs:1026"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 21500,
+      "cpu_recurring_ns": 8500,
+      "kind": "control",
+      "n": 145,
+      "stage": "other",
+      "wall_max_ns": 22667,
+      "worst_from": "engine/src/receive/p1_control.rs:386"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:770",
+      "cpu_max_ns": 15458,
+      "cpu_recurring_ns": 9792,
+      "kind": "control",
+      "n": 265,
+      "stage": "other",
+      "wall_max_ns": 16000,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_control.rs:314",
+      "cpu_max_ns": 12625,
+      "cpu_recurring_ns": 7166,
+      "kind": "control",
+      "n": 2065,
+      "stage": "other",
+      "wall_max_ns": 13291,
+      "worst_from": "engine/src/receive/p1_tones.rs:1026"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:1026",
+      "cpu_max_ns": 1125,
+      "cpu_recurring_ns": 458,
+      "kind": "control",
+      "n": 265,
+      "stage": "other",
+      "wall_max_ns": 2125,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:781",
+      "cpu_max_ns": 45709,
+      "cpu_recurring_ns": 11291,
+      "kind": "grid",
+      "n": 22660,
+      "stage": "other",
+      "wall_max_ns": 57711,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:269",
+      "cpu_max_ns": 41834,
+      "cpu_recurring_ns": 13958,
+      "kind": "grid",
+      "n": 50315,
+      "stage": "other",
+      "wall_max_ns": 61248,
+      "worst_from": "engine/src/receive/p1_grid.rs:269"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 39959,
+      "cpu_recurring_ns": 1875,
+      "kind": "grid",
+      "n": 9380,
+      "stage": "other",
+      "wall_max_ns": 41126,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:329",
+      "cpu_max_ns": 36000,
+      "cpu_recurring_ns": 5375,
+      "kind": "grid",
+      "n": 24420,
+      "stage": "other",
+      "wall_max_ns": 40293,
+      "worst_from": "engine/src/receive/p1_grid.rs:329"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:320",
+      "cpu_max_ns": 34416,
+      "cpu_recurring_ns": 6250,
+      "kind": "grid",
+      "n": 24420,
+      "stage": "other",
+      "wall_max_ns": 40042,
+      "worst_from": "engine/src/receive/p1_grid.rs:320"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:359",
+      "cpu_max_ns": 32000,
+      "cpu_recurring_ns": 7500,
+      "kind": "grid",
+      "n": 6675,
+      "stage": "other",
+      "wall_max_ns": 35622,
+      "worst_from": "engine/src/receive/p1_grid.rs:269"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:241",
+      "cpu_max_ns": 30792,
+      "cpu_recurring_ns": 5083,
+      "kind": "grid",
+      "n": 8320,
+      "stage": "other",
+      "wall_max_ns": 34665,
+      "worst_from": "engine/src/receive/work.rs:241"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:238",
+      "cpu_max_ns": 25459,
+      "cpu_recurring_ns": 6083,
+      "kind": "grid",
+      "n": 6150,
+      "stage": "other",
+      "wall_max_ns": 28458,
+      "worst_from": "engine/src/receive/p1_hann.rs:199"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 25459,
+      "cpu_recurring_ns": 14625,
+      "kind": "grid",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 26251,
+      "worst_from": "engine/src/receive/p1_grid.rs:376"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:199",
+      "cpu_max_ns": 19000,
+      "cpu_recurring_ns": 1250,
+      "kind": "grid",
+      "n": 6245,
+      "stage": "other",
+      "wall_max_ns": 19706,
+      "worst_from": "engine/src/receive/p1_hann.rs:238"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:376",
+      "cpu_max_ns": 13250,
+      "cpu_recurring_ns": 917,
+      "kind": "grid",
+      "n": 4040,
+      "stage": "other",
+      "wall_max_ns": 16041,
+      "worst_from": "engine/src/receive/p1_grid.rs:376"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:371",
+      "cpu_max_ns": 10375,
+      "cpu_recurring_ns": 5375,
+      "kind": "grid",
+      "n": 8340,
+      "stage": "other",
+      "wall_max_ns": 31165,
+      "worst_from": "engine/src/receive/p1_grid.rs:371"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:236",
+      "cpu_max_ns": 6667,
+      "cpu_recurring_ns": 1125,
+      "kind": "grid",
+      "n": 820,
+      "stage": "other",
+      "wall_max_ns": 7042,
+      "worst_from": "engine/src/receive/p1_grid.rs:329"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:770",
+      "cpu_max_ns": 3834,
+      "cpu_recurring_ns": 1625,
+      "kind": "grid",
+      "n": 525,
+      "stage": "other",
+      "wall_max_ns": 4125,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:259",
+      "cpu_max_ns": 1375,
+      "cpu_recurring_ns": 750,
+      "kind": "grid",
+      "n": 150,
+      "stage": "other",
+      "wall_max_ns": 6999,
+      "worst_from": "engine/src/receive/p1_grid.rs:329"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:1026",
+      "cpu_max_ns": 583,
+      "cpu_recurring_ns": 459,
+      "kind": "grid",
+      "n": 525,
+      "stage": "other",
+      "wall_max_ns": 875,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:244",
+      "cpu_max_ns": 375,
+      "cpu_recurring_ns": 209,
+      "kind": "grid",
+      "n": 5,
+      "stage": "other",
+      "wall_max_ns": 833,
+      "worst_from": "engine/src/receive/p1_hann.rs:238"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:244",
+      "cpu_max_ns": 292,
+      "cpu_recurring_ns": 250,
+      "kind": "grid",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 542,
+      "worst_from": "engine/src/receive/work.rs:241"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:781",
+      "cpu_max_ns": 1124250,
+      "cpu_recurring_ns": 48792,
+      "kind": "packet",
+      "n": 788215,
+      "stage": "other",
+      "wall_max_ns": 1125389,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_packet.rs:470",
+      "cpu_max_ns": 713833,
+      "cpu_recurring_ns": 24250,
+      "kind": "packet",
+      "n": 127785,
+      "stage": "other",
+      "wall_max_ns": 715841,
+      "worst_from": "engine/src/receive/p1_packet.rs:470"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_packet.rs:492",
+      "cpu_max_ns": 581333,
+      "cpu_recurring_ns": 53917,
+      "kind": "packet",
+      "n": 3246950,
+      "stage": "other",
+      "wall_max_ns": 585230,
+      "worst_from": "engine/src/receive/p1_packet.rs:492"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_memory.rs:89",
+      "cpu_max_ns": 243500,
+      "cpu_recurring_ns": 13292,
+      "kind": "packet",
+      "n": 138690,
+      "stage": "other",
+      "wall_max_ns": 245952,
+      "worst_from": "engine/src/receive/p1_memory.rs:89"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_memory.rs:125",
+      "cpu_max_ns": 65625,
+      "cpu_recurring_ns": 9375,
+      "kind": "packet",
+      "n": 139145,
+      "stage": "other",
+      "wall_max_ns": 68619,
+      "worst_from": "engine/src/receive/p1_memory.rs:125"
+    },
+    {
+      "checkpoint": "engine/src/receive/trials.rs:128",
+      "cpu_max_ns": 48334,
+      "cpu_recurring_ns": 29334,
+      "kind": "packet",
+      "n": 400575,
+      "stage": "other",
+      "wall_max_ns": 82253,
+      "worst_from": "engine/src/receive/trials.rs:128"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:404",
+      "cpu_max_ns": 46084,
+      "cpu_recurring_ns": 5584,
+      "kind": "packet",
+      "n": 25665,
+      "stage": "other",
+      "wall_max_ns": 47919,
+      "worst_from": "engine/src/p1/mod.rs:404"
+    },
+    {
+      "checkpoint": "src/outputs.rs:646",
+      "cpu_max_ns": 43125,
+      "cpu_recurring_ns": 29000,
+      "kind": "packet",
+      "n": 14485,
+      "stage": "other",
+      "wall_max_ns": 50290,
+      "worst_from": "src/outputs.rs:646"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:359",
+      "cpu_max_ns": 38042,
+      "cpu_recurring_ns": 10833,
+      "kind": "packet",
+      "n": 21620,
+      "stage": "other",
+      "wall_max_ns": 42251,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_memory.rs:80",
+      "cpu_max_ns": 36875,
+      "cpu_recurring_ns": 11875,
+      "kind": "packet",
+      "n": 69610,
+      "stage": "other",
+      "wall_max_ns": 47376,
+      "worst_from": "engine/src/receive/p1_memory.rs:80"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_decision.rs:53",
+      "cpu_max_ns": 34542,
+      "cpu_recurring_ns": 24166,
+      "kind": "packet",
+      "n": 270,
+      "stage": "other",
+      "wall_max_ns": 35002,
+      "worst_from": "engine/src/receive/p1_memory.rs:135"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_memory.rs:105",
+      "cpu_max_ns": 34458,
+      "cpu_recurring_ns": 7542,
+      "kind": "packet",
+      "n": 69340,
+      "stage": "other",
+      "wall_max_ns": 39543,
+      "worst_from": "engine/src/receive/p1_memory.rs:105"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_packet.rs:479",
+      "cpu_max_ns": 34208,
+      "cpu_recurring_ns": 7666,
+      "kind": "packet",
+      "n": 127785,
+      "stage": "other",
+      "wall_max_ns": 39126,
+      "worst_from": "engine/src/receive/p1_packet.rs:479"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:241",
+      "cpu_max_ns": 33916,
+      "cpu_recurring_ns": 16083,
+      "kind": "packet",
+      "n": 144190,
+      "stage": "other",
+      "wall_max_ns": 38752,
+      "worst_from": "engine/src/receive/work.rs:241"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:332",
+      "cpu_max_ns": 33417,
+      "cpu_recurring_ns": 14042,
+      "kind": "packet",
+      "n": 58050,
+      "stage": "other",
+      "wall_max_ns": 38084,
+      "worst_from": "engine/src/receive/work.rs:332"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 33333,
+      "cpu_recurring_ns": 5958,
+      "kind": "packet",
+      "n": 65345,
+      "stage": "other",
+      "wall_max_ns": 37122,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:338",
+      "cpu_max_ns": 31625,
+      "cpu_recurring_ns": 4541,
+      "kind": "packet",
+      "n": 60850,
+      "stage": "other",
+      "wall_max_ns": 120337,
+      "worst_from": "engine/src/receive/work.rs:338"
+    },
+    {
+      "checkpoint": "engine/src/receive/trials.rs:109",
+      "cpu_max_ns": 27959,
+      "cpu_recurring_ns": 6416,
+      "kind": "packet",
+      "n": 25665,
+      "stage": "other",
+      "wall_max_ns": 33956,
+      "worst_from": "engine/src/receive/p1_packet.rs:479"
+    },
+    {
+      "checkpoint": "engine/src/receive/trials.rs:139",
+      "cpu_max_ns": 26667,
+      "cpu_recurring_ns": 1375,
+      "kind": "packet",
+      "n": 25665,
+      "stage": "other",
+      "wall_max_ns": 30210,
+      "worst_from": "engine/src/receive/trials.rs:139"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:770",
+      "cpu_max_ns": 20917,
+      "cpu_recurring_ns": 5041,
+      "kind": "packet",
+      "n": 820,
+      "stage": "other",
+      "wall_max_ns": 23915,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 9250,
+      "cpu_recurring_ns": 8375,
+      "kind": "packet",
+      "n": 140,
+      "stage": "other",
+      "wall_max_ns": 9624,
+      "worst_from": "engine/src/receive/p1_decision.rs:53"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_memory.rs:119",
+      "cpu_max_ns": 8708,
+      "cpu_recurring_ns": 1125,
+      "kind": "packet",
+      "n": 4690,
+      "stage": "other",
+      "wall_max_ns": 9166,
+      "worst_from": "engine/src/receive/p1_memory.rs:119"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:1026",
+      "cpu_max_ns": 5291,
+      "cpu_recurring_ns": 708,
+      "kind": "packet",
+      "n": 820,
+      "stage": "other",
+      "wall_max_ns": 5625,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/trials.rs:178",
+      "cpu_max_ns": 2083,
+      "cpu_recurring_ns": 1625,
+      "kind": "packet",
+      "n": 230,
+      "stage": "other",
+      "wall_max_ns": 3917,
+      "worst_from": "engine/src/receive/p1_packet.rs:479"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_memory.rs:135",
+      "cpu_max_ns": 1166,
+      "cpu_recurring_ns": 750,
+      "kind": "packet",
+      "n": 980,
+      "stage": "other",
+      "wall_max_ns": 1458,
+      "worst_from": "engine/src/receive/p1_memory.rs:125"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:244",
+      "cpu_max_ns": 1000,
+      "cpu_recurring_ns": 791,
+      "kind": "packet",
+      "n": 540,
+      "stage": "other",
+      "wall_max_ns": 5874,
+      "worst_from": "engine/src/receive/p1_memory.rs:105"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:238",
+      "cpu_max_ns": 451666,
+      "cpu_recurring_ns": 47875,
+      "kind": "profile",
+      "n": 764400,
+      "stage": "other",
+      "wall_max_ns": 454134,
+      "worst_from": "engine/src/receive/p1_hann.rs:199"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 398750,
+      "cpu_recurring_ns": 14917,
+      "kind": "profile",
+      "n": 287980,
+      "stage": "other",
+      "wall_max_ns": 406226,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:199",
+      "cpu_max_ns": 315000,
+      "cpu_recurring_ns": 141625,
+      "kind": "profile",
+      "n": 767250,
+      "stage": "other",
+      "wall_max_ns": 316347,
+      "worst_from": "engine/src/receive/p1_hann.rs:238"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:259",
+      "cpu_max_ns": 83750,
+      "cpu_recurring_ns": 19166,
+      "kind": "profile",
+      "n": 18105,
+      "stage": "other",
+      "wall_max_ns": 84337,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "src/outputs.rs:444",
+      "cpu_max_ns": 60334,
+      "cpu_recurring_ns": 17500,
+      "kind": "profile",
+      "n": 5860,
+      "stage": "other",
+      "wall_max_ns": 61539,
+      "worst_from": "src/outputs.rs:444"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 48542,
+      "cpu_recurring_ns": 11792,
+      "kind": "profile",
+      "n": 160,
+      "stage": "other",
+      "wall_max_ns": 49579,
+      "worst_from": "src/outputs.rs:444"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:244",
+      "cpu_max_ns": 2834,
+      "cpu_recurring_ns": 416,
+      "kind": "profile",
+      "n": 150,
+      "stage": "other",
+      "wall_max_ns": 3209,
+      "worst_from": "engine/src/receive/p1_hann.rs:238"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:359",
+      "cpu_max_ns": 19064708,
+      "cpu_recurring_ns": 37666,
+      "kind": "rolling",
+      "n": 548095,
+      "stage": "other",
+      "wall_max_ns": 19066807,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "engine/src/receive/p2_markers.rs:139",
+      "cpu_max_ns": 6462333,
+      "cpu_recurring_ns": 103125,
+      "kind": "rolling",
+      "n": 5050080,
+      "stage": "other",
+      "wall_max_ns": 6464997,
+      "worst_from": "engine/src/receive/p2_markers.rs:139"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:282",
+      "cpu_max_ns": 383042,
+      "cpu_recurring_ns": 13250,
+      "kind": "rolling",
+      "n": 19155,
+      "stage": "other",
+      "wall_max_ns": 384918,
+      "worst_from": "engine/src/receive/spectral.rs:282"
+    },
+    {
+      "checkpoint": "engine/src/receive/p2_markers.rs:84",
+      "cpu_max_ns": 173458,
+      "cpu_recurring_ns": 15042,
+      "kind": "rolling",
+      "n": 29820,
+      "stage": "other",
+      "wall_max_ns": 174329,
+      "worst_from": "engine/src/receive/p2_markers.rs:84"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:310",
+      "cpu_max_ns": 154875,
+      "cpu_recurring_ns": 40208,
+      "kind": "rolling",
+      "n": 136825,
+      "stage": "other",
+      "wall_max_ns": 156667,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 148875,
+      "cpu_recurring_ns": 91666,
+      "kind": "rolling",
+      "n": 210,
+      "stage": "other",
+      "wall_max_ns": 149966,
+      "worst_from": "engine/src/receive/p1_rolling.rs:420"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:199",
+      "cpu_max_ns": 74458,
+      "cpu_recurring_ns": 27916,
+      "kind": "rolling",
+      "n": 223330,
+      "stage": "hann_d",
+      "wall_max_ns": 75414,
+      "worst_from": "engine/src/receive/p1_hann.rs:238"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:781",
+      "cpu_max_ns": 70541,
+      "cpu_recurring_ns": 19375,
+      "kind": "rolling",
+      "n": 73440,
+      "stage": "other",
+      "wall_max_ns": 633722,
+      "worst_from": "engine/src/receive/p1_tones.rs:770"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:238",
+      "cpu_max_ns": 60291,
+      "cpu_recurring_ns": 33500,
+      "kind": "rolling",
+      "n": 215350,
+      "stage": "hann_d",
+      "wall_max_ns": 62084,
+      "worst_from": "engine/src/receive/p1_hann.rs:199"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:781",
+      "cpu_max_ns": 56917,
+      "cpu_recurring_ns": 34208,
+      "kind": "rolling",
+      "n": 192765,
+      "stage": "tones",
+      "wall_max_ns": 59540,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:91",
+      "cpu_max_ns": 56208,
+      "cpu_recurring_ns": 7167,
+      "kind": "rolling",
+      "n": 940,
+      "stage": "other",
+      "wall_max_ns": 58001,
+      "worst_from": "engine/src/receive/p1_profile.rs:80"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:125",
+      "cpu_max_ns": 54042,
+      "cpu_recurring_ns": 19041,
+      "kind": "rolling",
+      "n": 156340,
+      "stage": "other",
+      "wall_max_ns": 57919,
+      "worst_from": "engine/src/receive/p1_profile.rs:125"
+    },
+    {
+      "checkpoint": "engine/src/receive/p2_markers.rs:105",
+      "cpu_max_ns": 52541,
+      "cpu_recurring_ns": 24584,
+      "kind": "rolling",
+      "n": 29610,
+      "stage": "other",
+      "wall_max_ns": 58666,
+      "worst_from": "engine/src/receive/p2_markers.rs:105"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:448",
+      "cpu_max_ns": 49708,
+      "cpu_recurring_ns": 20292,
+      "kind": "rolling",
+      "n": 49115,
+      "stage": "tones",
+      "wall_max_ns": 51791,
+      "worst_from": "engine/src/receive/p1_tones.rs:448"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:97",
+      "cpu_max_ns": 49625,
+      "cpu_recurring_ns": 11250,
+      "kind": "rolling",
+      "n": 37800,
+      "stage": "other",
+      "wall_max_ns": 54163,
+      "worst_from": "engine/src/receive/p1_profile.rs:97"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:299",
+      "cpu_max_ns": 48500,
+      "cpu_recurring_ns": 24583,
+      "kind": "rolling",
+      "n": 119755,
+      "stage": "other",
+      "wall_max_ns": 228216,
+      "worst_from": "engine/src/receive/spectral.rs:299"
+    },
+    {
+      "checkpoint": "engine/src/receive/p2_markers.rs:129",
+      "cpu_max_ns": 46625,
+      "cpu_recurring_ns": 18750,
+      "kind": "rolling",
+      "n": 7535,
+      "stage": "other",
+      "wall_max_ns": 49457,
+      "worst_from": "engine/src/receive/p2_markers.rs:129"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:338",
+      "cpu_max_ns": 42500,
+      "cpu_recurring_ns": 9917,
+      "kind": "rolling",
+      "n": 37645,
+      "stage": "other",
+      "wall_max_ns": 51460,
+      "worst_from": "engine/src/receive/work.rs:332"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_rolling.rs:420",
+      "cpu_max_ns": 40041,
+      "cpu_recurring_ns": 14291,
+      "kind": "rolling",
+      "n": 4120,
+      "stage": "other",
+      "wall_max_ns": 43749,
+      "worst_from": "engine/src/receive/p1_profile.rs:97"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:116",
+      "cpu_max_ns": 39458,
+      "cpu_recurring_ns": 23708,
+      "kind": "rolling",
+      "n": 156340,
+      "stage": "other",
+      "wall_max_ns": 54041,
+      "worst_from": "engine/src/receive/p1_profile.rs:116"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:241",
+      "cpu_max_ns": 37542,
+      "cpu_recurring_ns": 19916,
+      "kind": "rolling",
+      "n": 17365,
+      "stage": "other",
+      "wall_max_ns": 40917,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:80",
+      "cpu_max_ns": 37167,
+      "cpu_recurring_ns": 24917,
+      "kind": "rolling",
+      "n": 74870,
+      "stage": "other",
+      "wall_max_ns": 49751,
+      "worst_from": "engine/src/receive/p1_profile.rs:80"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:332",
+      "cpu_max_ns": 36416,
+      "cpu_recurring_ns": 12000,
+      "kind": "rolling",
+      "n": 32245,
+      "stage": "other",
+      "wall_max_ns": 41126,
+      "worst_from": "engine/src/receive/work.rs:332"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:770",
+      "cpu_max_ns": 35166,
+      "cpu_recurring_ns": 9459,
+      "kind": "rolling",
+      "n": 38135,
+      "stage": "other",
+      "wall_max_ns": 42955,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_connect.rs:68",
+      "cpu_max_ns": 35000,
+      "cpu_recurring_ns": 18750,
+      "kind": "rolling",
+      "n": 52280,
+      "stage": "other",
+      "wall_max_ns": 43498,
+      "worst_from": "engine/src/receive/p1_connect.rs:68"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:1026",
+      "cpu_max_ns": 34875,
+      "cpu_recurring_ns": 2958,
+      "kind": "rolling",
+      "n": 38135,
+      "stage": "other",
+      "wall_max_ns": 35585,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/p2_markers.rs:60",
+      "cpu_max_ns": 34875,
+      "cpu_recurring_ns": 5125,
+      "kind": "rolling",
+      "n": 11760,
+      "stage": "other",
+      "wall_max_ns": 37914,
+      "worst_from": "engine/src/receive/p2_markers.rs:60"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_connect.rs:72",
+      "cpu_max_ns": 34625,
+      "cpu_recurring_ns": 6875,
+      "kind": "rolling",
+      "n": 52280,
+      "stage": "other",
+      "wall_max_ns": 38582,
+      "worst_from": "engine/src/receive/p1_connect.rs:72"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:371",
+      "cpu_max_ns": 31875,
+      "cpu_recurring_ns": 5375,
+      "kind": "rolling",
+      "n": 7455,
+      "stage": "other",
+      "wall_max_ns": 35247,
+      "worst_from": "engine/src/receive/p1_hann.rs:347"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:370",
+      "cpu_max_ns": 31500,
+      "cpu_recurring_ns": 10625,
+      "kind": "rolling",
+      "n": 3565,
+      "stage": "other",
+      "wall_max_ns": 38419,
+      "worst_from": "engine/src/receive/spectral.rs:370"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:244",
+      "cpu_max_ns": 29791,
+      "cpu_recurring_ns": 6500,
+      "kind": "rolling",
+      "n": 6255,
+      "stage": "other",
+      "wall_max_ns": 33335,
+      "worst_from": "engine/src/receive/work.rs:241"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:390",
+      "cpu_max_ns": 28500,
+      "cpu_recurring_ns": 7166,
+      "kind": "rolling",
+      "n": 32195,
+      "stage": "other",
+      "wall_max_ns": 36249,
+      "worst_from": "engine/src/receive/p1_hann.rs:390"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:347",
+      "cpu_max_ns": 27709,
+      "cpu_recurring_ns": 1209,
+      "kind": "rolling",
+      "n": 13725,
+      "stage": "other",
+      "wall_max_ns": 36542,
+      "worst_from": "engine/src/receive/p1_hann.rs:347"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:770",
+      "cpu_max_ns": 27250,
+      "cpu_recurring_ns": 5625,
+      "kind": "rolling",
+      "n": 12250,
+      "stage": "tones",
+      "wall_max_ns": 65500,
+      "worst_from": "engine/src/receive/work.rs:77"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:93",
+      "cpu_max_ns": 26709,
+      "cpu_recurring_ns": 2291,
+      "kind": "rolling",
+      "n": 940,
+      "stage": "other",
+      "wall_max_ns": 35125,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_connect.rs:383",
+      "cpu_max_ns": 25875,
+      "cpu_recurring_ns": 1208,
+      "kind": "rolling",
+      "n": 4095,
+      "stage": "other",
+      "wall_max_ns": 33918,
+      "worst_from": "engine/src/receive/p1_connect.rs:383"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 25125,
+      "cpu_recurring_ns": 9833,
+      "kind": "rolling",
+      "n": 59195,
+      "stage": "other",
+      "wall_max_ns": 33415,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:646",
+      "cpu_max_ns": 23500,
+      "cpu_recurring_ns": 8500,
+      "kind": "rolling",
+      "n": 49115,
+      "stage": "tones",
+      "wall_max_ns": 33709,
+      "worst_from": "engine/src/receive/p1_tones.rs:646"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:77",
+      "cpu_max_ns": 21500,
+      "cpu_recurring_ns": 2583,
+      "kind": "rolling",
+      "n": 12730,
+      "stage": "tones",
+      "wall_max_ns": 30915,
+      "worst_from": "engine/src/receive/work.rs:77"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:173",
+      "cpu_max_ns": 21375,
+      "cpu_recurring_ns": 4750,
+      "kind": "rolling",
+      "n": 39085,
+      "stage": "other",
+      "wall_max_ns": 28543,
+      "worst_from": "engine/src/receive/p1_profile.rs:173"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:269",
+      "cpu_max_ns": 20375,
+      "cpu_recurring_ns": 3042,
+      "kind": "rolling",
+      "n": 3740,
+      "stage": "other",
+      "wall_max_ns": 34001,
+      "worst_from": "engine/src/receive/p1_grid.rs:269"
+    },
+    {
+      "checkpoint": "engine/src/receive/p2_markers.rs:71",
+      "cpu_max_ns": 18542,
+      "cpu_recurring_ns": 8208,
+      "kind": "rolling",
+      "n": 7795,
+      "stage": "other",
+      "wall_max_ns": 19166,
+      "worst_from": "engine/src/receive/p2_markers.rs:71"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:414",
+      "cpu_max_ns": 18208,
+      "cpu_recurring_ns": 11875,
+      "kind": "rolling",
+      "n": 275,
+      "stage": "other",
+      "wall_max_ns": 18707,
+      "worst_from": "engine/src/receive/spectral.rs:285"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:395",
+      "cpu_max_ns": 17584,
+      "cpu_recurring_ns": 3167,
+      "kind": "rolling",
+      "n": 32195,
+      "stage": "other",
+      "wall_max_ns": 34458,
+      "worst_from": "engine/src/receive/p1_hann.rs:395"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:416",
+      "cpu_max_ns": 13000,
+      "cpu_recurring_ns": 4667,
+      "kind": "rolling",
+      "n": 275,
+      "stage": "other",
+      "wall_max_ns": 25540,
+      "worst_from": "engine/src/receive/spectral.rs:414"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:329",
+      "cpu_max_ns": 11500,
+      "cpu_recurring_ns": 583,
+      "kind": "rolling",
+      "n": 1830,
+      "stage": "other",
+      "wall_max_ns": 39541,
+      "worst_from": "engine/src/receive/p1_grid.rs:329"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:279",
+      "cpu_max_ns": 8833,
+      "cpu_recurring_ns": 542,
+      "kind": "rolling",
+      "n": 1535,
+      "stage": "other",
+      "wall_max_ns": 32958,
+      "worst_from": "engine/src/receive/p1_profile.rs:279"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_rolling.rs:490",
+      "cpu_max_ns": 7541,
+      "cpu_recurring_ns": 4333,
+      "kind": "rolling",
+      "n": 390,
+      "stage": "other",
+      "wall_max_ns": 7834,
+      "worst_from": "engine/src/receive/p1_profile.rs:97"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:259",
+      "cpu_max_ns": 6875,
+      "cpu_recurring_ns": 2000,
+      "kind": "rolling",
+      "n": 5370,
+      "stage": "hann_d",
+      "wall_max_ns": 27918,
+      "worst_from": "engine/src/receive/work.rs:259"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_connect.rs:393",
+      "cpu_max_ns": 6708,
+      "cpu_recurring_ns": 833,
+      "kind": "rolling",
+      "n": 4095,
+      "stage": "other",
+      "wall_max_ns": 11333,
+      "worst_from": "engine/src/receive/p1_connect.rs:393"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:77",
+      "cpu_max_ns": 6500,
+      "cpu_recurring_ns": 1417,
+      "kind": "rolling",
+      "n": 13150,
+      "stage": "other",
+      "wall_max_ns": 19707,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_rolling.rs:122",
+      "cpu_max_ns": 6084,
+      "cpu_recurring_ns": 1459,
+      "kind": "rolling",
+      "n": 7535,
+      "stage": "other",
+      "wall_max_ns": 22376,
+      "worst_from": "engine/src/receive/p1_rolling.rs:122"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:287",
+      "cpu_max_ns": 5958,
+      "cpu_recurring_ns": 333,
+      "kind": "rolling",
+      "n": 940,
+      "stage": "other",
+      "wall_max_ns": 6292,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_connect.rs:223",
+      "cpu_max_ns": 5167,
+      "cpu_recurring_ns": 3792,
+      "kind": "rolling",
+      "n": 415,
+      "stage": "other",
+      "wall_max_ns": 5500,
+      "worst_from": "engine/src/receive/p1_connect.rs:223"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:320",
+      "cpu_max_ns": 5000,
+      "cpu_recurring_ns": 1292,
+      "kind": "rolling",
+      "n": 1830,
+      "stage": "other",
+      "wall_max_ns": 11624,
+      "worst_from": "engine/src/receive/p1_grid.rs:320"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_rolling.rs:446",
+      "cpu_max_ns": 3667,
+      "cpu_recurring_ns": 792,
+      "kind": "rolling",
+      "n": 395,
+      "stage": "other",
+      "wall_max_ns": 3917,
+      "worst_from": "engine/src/receive/p1_profile.rs:173"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:77",
+      "cpu_max_ns": 3458,
+      "cpu_recurring_ns": 1292,
+      "kind": "rolling",
+      "n": 420,
+      "stage": "hann_d",
+      "wall_max_ns": 16624,
+      "worst_from": "engine/src/receive/p1_rolling.rs:446"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:295",
+      "cpu_max_ns": 3375,
+      "cpu_recurring_ns": 750,
+      "kind": "rolling",
+      "n": 75,
+      "stage": "other",
+      "wall_max_ns": 3667,
+      "worst_from": "engine/src/receive/work.rs:338"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:446",
+      "cpu_max_ns": 3292,
+      "cpu_recurring_ns": 958,
+      "kind": "rolling",
+      "n": 275,
+      "stage": "other",
+      "wall_max_ns": 3834,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_rolling.rs:458",
+      "cpu_max_ns": 1833,
+      "cpu_recurring_ns": 1125,
+      "kind": "rolling",
+      "n": 395,
+      "stage": "other",
+      "wall_max_ns": 2125,
+      "worst_from": "engine/src/receive/p1_profile.rs:279"
+    },
+    {
+      "checkpoint": "engine/src/p1/serve.rs:378",
+      "cpu_max_ns": 1666,
+      "cpu_recurring_ns": 1167,
+      "kind": "rolling",
+      "n": 35,
+      "stage": "other",
+      "wall_max_ns": 1874,
+      "worst_from": "engine/src/receive/p1_rolling.rs:420"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:244",
+      "cpu_max_ns": 1625,
+      "cpu_recurring_ns": 416,
+      "kind": "rolling",
+      "n": 420,
+      "stage": "hann_d",
+      "wall_max_ns": 3083,
+      "worst_from": "engine/src/receive/p1_hann.rs:238"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:265",
+      "cpu_max_ns": 1416,
+      "cpu_recurring_ns": 750,
+      "kind": "rolling",
+      "n": 1285,
+      "stage": "other",
+      "wall_max_ns": 14001,
+      "worst_from": "engine/src/receive/p1_profile.rs:265"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:279",
+      "cpu_max_ns": 1167,
+      "cpu_recurring_ns": 792,
+      "kind": "rolling",
+      "n": 390,
+      "stage": "other",
+      "wall_max_ns": 4333,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:236",
+      "cpu_max_ns": 917,
+      "cpu_recurring_ns": 792,
+      "kind": "rolling",
+      "n": 55,
+      "stage": "other",
+      "wall_max_ns": 1208,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:289",
+      "cpu_max_ns": 709,
+      "cpu_recurring_ns": 542,
+      "kind": "rolling",
+      "n": 145,
+      "stage": "other",
+      "wall_max_ns": 1000,
+      "worst_from": "engine/src/receive/p1_profile.rs:279"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_connect.rs:242",
+      "cpu_max_ns": 625,
+      "cpu_recurring_ns": 458,
+      "kind": "rolling",
+      "n": 5,
+      "stage": "other",
+      "wall_max_ns": 917,
+      "worst_from": "engine/src/receive/p1_connect.rs:223"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:376",
+      "cpu_max_ns": 584,
+      "cpu_recurring_ns": 459,
+      "kind": "rolling",
+      "n": 440,
+      "stage": "other",
+      "wall_max_ns": 1583,
+      "worst_from": "engine/src/receive/p1_grid.rs:371"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:285",
+      "cpu_max_ns": 542,
+      "cpu_recurring_ns": 417,
+      "kind": "rolling",
+      "n": 940,
+      "stage": "other",
+      "wall_max_ns": 4375,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:241",
+      "cpu_max_ns": 54292,
+      "cpu_recurring_ns": 10708,
+      "kind": "timing",
+      "n": 8000,
+      "stage": "other",
+      "wall_max_ns": 55169,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:310",
+      "cpu_max_ns": 34875,
+      "cpu_recurring_ns": 9041,
+      "kind": "timing",
+      "n": 2880,
+      "stage": "other",
+      "wall_max_ns": 38874,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:370",
+      "cpu_max_ns": 27500,
+      "cpu_recurring_ns": 7709,
+      "kind": "timing",
+      "n": 135,
+      "stage": "other",
+      "wall_max_ns": 29498,
+      "worst_from": "engine/src/receive/spectral.rs:370"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:188",
+      "cpu_max_ns": 26083,
+      "cpu_recurring_ns": 1750,
+      "kind": "timing",
+      "n": 2020,
+      "stage": "other",
+      "wall_max_ns": 29583,
+      "worst_from": "engine/src/receive/analytic.rs:188"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_acquire.rs:247",
+      "cpu_max_ns": 20375,
+      "cpu_recurring_ns": 750,
+      "kind": "timing",
+      "n": 1015,
+      "stage": "other",
+      "wall_max_ns": 22749,
+      "worst_from": "engine/src/receive/p1_acquire.rs:247"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:139",
+      "cpu_max_ns": 20084,
+      "cpu_recurring_ns": 333,
+      "kind": "timing",
+      "n": 1015,
+      "stage": "other",
+      "wall_max_ns": 27665,
+      "worst_from": "engine/src/receive/analytic.rs:139"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 18208,
+      "cpu_recurring_ns": 6000,
+      "kind": "timing",
+      "n": 53555,
+      "stage": "other",
+      "wall_max_ns": 442932,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:305",
+      "cpu_max_ns": 15833,
+      "cpu_recurring_ns": 1208,
+      "kind": "timing",
+      "n": 990,
+      "stage": "other",
+      "wall_max_ns": 16333,
+      "worst_from": "engine/src/receive/work.rs:305"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:55",
+      "cpu_max_ns": 14084,
+      "cpu_recurring_ns": 1417,
+      "kind": "timing",
+      "n": 2010,
+      "stage": "other",
+      "wall_max_ns": 14541,
+      "worst_from": "engine/src/receive/analytic.rs:55"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 11167,
+      "cpu_recurring_ns": 6542,
+      "kind": "timing",
+      "n": 15,
+      "stage": "other",
+      "wall_max_ns": 11708,
+      "worst_from": "engine/src/receive/work.rs:279"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:414",
+      "cpu_max_ns": 10875,
+      "cpu_recurring_ns": 9292,
+      "kind": "timing",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 11250,
+      "worst_from": "engine/src/receive/spectral.rs:285"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:299",
+      "cpu_max_ns": 6542,
+      "cpu_recurring_ns": 2209,
+      "kind": "timing",
+      "n": 2690,
+      "stage": "other",
+      "wall_max_ns": 10834,
+      "worst_from": "engine/src/receive/spectral.rs:299"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:276",
+      "cpu_max_ns": 5333,
+      "cpu_recurring_ns": 2125,
+      "kind": "timing",
+      "n": 1000,
+      "stage": "other",
+      "wall_max_ns": 10708,
+      "worst_from": "engine/src/receive/work.rs:276"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:416",
+      "cpu_max_ns": 4625,
+      "cpu_recurring_ns": 3417,
+      "kind": "timing",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 12959,
+      "worst_from": "engine/src/receive/spectral.rs:414"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:282",
+      "cpu_max_ns": 2250,
+      "cpu_recurring_ns": 1583,
+      "kind": "timing",
+      "n": 270,
+      "stage": "other",
+      "wall_max_ns": 2500,
+      "worst_from": "engine/src/receive/spectral.rs:370"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:72",
+      "cpu_max_ns": 2125,
+      "cpu_recurring_ns": 1541,
+      "kind": "timing",
+      "n": 1015,
+      "stage": "other",
+      "wall_max_ns": 12042,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:244",
+      "cpu_max_ns": 1417,
+      "cpu_recurring_ns": 1042,
+      "kind": "timing",
+      "n": 215,
+      "stage": "other",
+      "wall_max_ns": 2083,
+      "worst_from": "engine/src/receive/spectral.rs:416"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:134",
+      "cpu_max_ns": 1291,
+      "cpu_recurring_ns": 375,
+      "kind": "timing",
+      "n": 15,
+      "stage": "other",
+      "wall_max_ns": 1584,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:279",
+      "cpu_max_ns": 1042,
+      "cpu_recurring_ns": 666,
+      "kind": "timing",
+      "n": 30,
+      "stage": "other",
+      "wall_max_ns": 1334,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:118",
+      "cpu_max_ns": 1041,
+      "cpu_recurring_ns": 500,
+      "kind": "timing",
+      "n": 15,
+      "stage": "other",
+      "wall_max_ns": 1333,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:165",
+      "cpu_max_ns": 1041,
+      "cpu_recurring_ns": 750,
+      "kind": "timing",
+      "n": 1000,
+      "stage": "other",
+      "wall_max_ns": 6958,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:129",
+      "cpu_max_ns": 958,
+      "cpu_recurring_ns": 792,
+      "kind": "timing",
+      "n": 495,
+      "stage": "other",
+      "wall_max_ns": 1334,
+      "worst_from": "engine/src/receive/analytic.rs:118"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:132",
+      "cpu_max_ns": 625,
+      "cpu_recurring_ns": 542,
+      "kind": "timing",
+      "n": 15,
+      "stage": "other",
+      "wall_max_ns": 875,
+      "worst_from": "engine/src/receive/analytic.rs:129"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:308",
+      "cpu_max_ns": 584,
+      "cpu_recurring_ns": 458,
+      "kind": "timing",
+      "n": 30,
+      "stage": "other",
+      "wall_max_ns": 875,
+      "worst_from": "engine/src/receive/work.rs:305"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:446",
+      "cpu_max_ns": 583,
+      "cpu_recurring_ns": 417,
+      "kind": "timing",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 917,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:287",
+      "cpu_max_ns": 459,
+      "cpu_recurring_ns": 250,
+      "kind": "timing",
+      "n": 30,
+      "stage": "other",
+      "wall_max_ns": 750,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:116",
+      "cpu_max_ns": 375,
+      "cpu_recurring_ns": 333,
+      "kind": "timing",
+      "n": 15,
+      "stage": "other",
+      "wall_max_ns": 709,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:285",
+      "cpu_max_ns": 375,
+      "cpu_recurring_ns": 250,
+      "kind": "timing",
+      "n": 30,
+      "stage": "other",
+      "wall_max_ns": 4500,
+      "worst_from": "engine/src/receive/work.rs:244"
+    }
+  ],
+  "units": [
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:188",
+      "cpu_max_ns": 445000,
+      "cpu_recurring_ns": 5292,
+      "kind": "acquire",
+      "n": 3280,
+      "stage": "other",
+      "wall_max_ns": 448708,
+      "worst_from": "engine/src/receive/analytic.rs:188"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:330",
+      "cpu_max_ns": 96667,
+      "cpu_recurring_ns": 16958,
+      "kind": "acquire",
+      "n": 32640,
+      "stage": "other",
+      "wall_max_ns": 127047,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:241",
+      "cpu_max_ns": 43875,
+      "cpu_recurring_ns": 9667,
+      "kind": "acquire",
+      "n": 13240,
+      "stage": "other",
+      "wall_max_ns": 44836,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 31916,
+      "cpu_recurring_ns": 8333,
+      "kind": "acquire",
+      "n": 131110,
+      "stage": "other",
+      "wall_max_ns": 117372,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:310",
+      "cpu_max_ns": 23208,
+      "cpu_recurring_ns": 6708,
+      "kind": "acquire",
+      "n": 12020,
+      "stage": "other",
+      "wall_max_ns": 28127,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:299",
+      "cpu_max_ns": 22708,
+      "cpu_recurring_ns": 9625,
+      "kind": "acquire",
+      "n": 1920,
+      "stage": "other",
+      "wall_max_ns": 23418,
+      "worst_from": "engine/src/receive/spectral.rs:299"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:414",
+      "cpu_max_ns": 22125,
+      "cpu_recurring_ns": 19291,
+      "kind": "acquire",
+      "n": 40,
+      "stage": "other",
+      "wall_max_ns": 22501,
+      "worst_from": "engine/src/receive/spectral.rs:282"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_acquire.rs:121",
+      "cpu_max_ns": 17667,
+      "cpu_recurring_ns": 1250,
+      "kind": "acquire",
+      "n": 1200,
+      "stage": "other",
+      "wall_max_ns": 18375,
+      "worst_from": "engine/src/receive/p1_acquire.rs:121"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:416",
+      "cpu_max_ns": 13916,
+      "cpu_recurring_ns": 13125,
+      "kind": "acquire",
+      "n": 40,
+      "stage": "other",
+      "wall_max_ns": 14334,
+      "worst_from": "engine/src/receive/spectral.rs:414"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 9333,
+      "cpu_recurring_ns": 7125,
+      "kind": "acquire",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 9749,
+      "worst_from": "engine/src/receive/p1_acquire.rs:121"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:55",
+      "cpu_max_ns": 8542,
+      "cpu_recurring_ns": 1334,
+      "kind": "acquire",
+      "n": 3280,
+      "stage": "other",
+      "wall_max_ns": 19709,
+      "worst_from": "engine/src/receive/analytic.rs:55"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:370",
+      "cpu_max_ns": 7958,
+      "cpu_recurring_ns": 6375,
+      "kind": "acquire",
+      "n": 220,
+      "stage": "other",
+      "wall_max_ns": 8250,
+      "worst_from": "engine/src/receive/analytic.rs:116"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:129",
+      "cpu_max_ns": 7375,
+      "cpu_recurring_ns": 916,
+      "kind": "acquire",
+      "n": 820,
+      "stage": "other",
+      "wall_max_ns": 7709,
+      "worst_from": "engine/src/receive/analytic.rs:129"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:305",
+      "cpu_max_ns": 6917,
+      "cpu_recurring_ns": 875,
+      "kind": "acquire",
+      "n": 1640,
+      "stage": "other",
+      "wall_max_ns": 7333,
+      "worst_from": "engine/src/receive/work.rs:305"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:72",
+      "cpu_max_ns": 6334,
+      "cpu_recurring_ns": 1375,
+      "kind": "acquire",
+      "n": 1660,
+      "stage": "other",
+      "wall_max_ns": 8500,
+      "worst_from": "engine/src/receive/analytic.rs:72"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:139",
+      "cpu_max_ns": 5750,
+      "cpu_recurring_ns": 417,
+      "kind": "acquire",
+      "n": 1660,
+      "stage": "other",
+      "wall_max_ns": 6083,
+      "worst_from": "engine/src/receive/analytic.rs:139"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:282",
+      "cpu_max_ns": 4333,
+      "cpu_recurring_ns": 2875,
+      "kind": "acquire",
+      "n": 440,
+      "stage": "other",
+      "wall_max_ns": 4583,
+      "worst_from": "engine/src/receive/spectral.rs:370"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:118",
+      "cpu_max_ns": 2917,
+      "cpu_recurring_ns": 750,
+      "kind": "acquire",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 3208,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:244",
+      "cpu_max_ns": 2625,
+      "cpu_recurring_ns": 583,
+      "kind": "acquire",
+      "n": 280,
+      "stage": "other",
+      "wall_max_ns": 5166,
+      "worst_from": "engine/src/receive/spectral.rs:446"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:134",
+      "cpu_max_ns": 2375,
+      "cpu_recurring_ns": 458,
+      "kind": "acquire",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 2625,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:446",
+      "cpu_max_ns": 1500,
+      "cpu_recurring_ns": 542,
+      "kind": "acquire",
+      "n": 40,
+      "stage": "other",
+      "wall_max_ns": 1750,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:165",
+      "cpu_max_ns": 1000,
+      "cpu_recurring_ns": 750,
+      "kind": "acquire",
+      "n": 1640,
+      "stage": "other",
+      "wall_max_ns": 2417,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:308",
+      "cpu_max_ns": 500,
+      "cpu_recurring_ns": 292,
+      "kind": "acquire",
+      "n": 40,
+      "stage": "other",
+      "wall_max_ns": 792,
+      "worst_from": "engine/src/receive/work.rs:305"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:519",
+      "cpu_max_ns": 459,
+      "cpu_recurring_ns": 375,
+      "kind": "acquire",
+      "n": 10,
+      "stage": "other",
+      "wall_max_ns": 750,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:287",
+      "cpu_max_ns": 417,
+      "cpu_recurring_ns": 250,
+      "kind": "acquire",
+      "n": 40,
+      "stage": "other",
+      "wall_max_ns": 750,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:116",
+      "cpu_max_ns": 416,
+      "cpu_recurring_ns": 333,
+      "kind": "acquire",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 667,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:132",
+      "cpu_max_ns": 375,
+      "cpu_recurring_ns": 250,
+      "kind": "acquire",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 709,
+      "worst_from": "engine/src/receive/analytic.rs:129"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:285",
+      "cpu_max_ns": 375,
+      "cpu_recurring_ns": 250,
+      "kind": "acquire",
+      "n": 40,
+      "stage": "other",
+      "wall_max_ns": 708,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 472083,
+      "cpu_recurring_ns": 17083,
+      "kind": "control",
+      "n": 257940,
+      "stage": "other",
+      "wall_max_ns": 476498,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:781",
+      "cpu_max_ns": 59208,
+      "cpu_recurring_ns": 23291,
+      "kind": "control",
+      "n": 82830,
+      "stage": "other",
+      "wall_max_ns": 63876,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:330",
+      "cpu_max_ns": 46125,
+      "cpu_recurring_ns": 18667,
+      "kind": "control",
+      "n": 62240,
+      "stage": "other",
+      "wall_max_ns": 128211,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:770",
+      "cpu_max_ns": 36709,
+      "cpu_recurring_ns": 16667,
+      "kind": "control",
+      "n": 530,
+      "stage": "other",
+      "wall_max_ns": 37416,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:359",
+      "cpu_max_ns": 18334,
+      "cpu_recurring_ns": 7834,
+      "kind": "control",
+      "n": 14210,
+      "stage": "other",
+      "wall_max_ns": 19167,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 17291,
+      "cpu_recurring_ns": 11625,
+      "kind": "control",
+      "n": 290,
+      "stage": "other",
+      "wall_max_ns": 18040,
+      "worst_from": "engine/src/receive/p1_control.rs:314"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_control.rs:314",
+      "cpu_max_ns": 16333,
+      "cpu_recurring_ns": 7833,
+      "kind": "control",
+      "n": 4130,
+      "stage": "other",
+      "wall_max_ns": 16834,
+      "worst_from": "engine/src/receive/p1_tones.rs:1026"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_control.rs:386",
+      "cpu_max_ns": 12917,
+      "cpu_recurring_ns": 7542,
+      "kind": "control",
+      "n": 2760,
+      "stage": "other",
+      "wall_max_ns": 36959,
+      "worst_from": "engine/src/receive/p1_control.rs:386"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:519",
+      "cpu_max_ns": 2292,
+      "cpu_recurring_ns": 541,
+      "kind": "control",
+      "n": 145,
+      "stage": "other",
+      "wall_max_ns": 2583,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:1026",
+      "cpu_max_ns": 834,
+      "cpu_recurring_ns": 583,
+      "kind": "control",
+      "n": 530,
+      "stage": "other",
+      "wall_max_ns": 2458,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:359",
+      "cpu_max_ns": 3635792,
+      "cpu_recurring_ns": 14541,
+      "kind": "grid",
+      "n": 13350,
+      "stage": "other",
+      "wall_max_ns": 3637199,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:269",
+      "cpu_max_ns": 47250,
+      "cpu_recurring_ns": 20542,
+      "kind": "grid",
+      "n": 100630,
+      "stage": "other",
+      "wall_max_ns": 51829,
+      "worst_from": "engine/src/receive/p1_grid.rs:269"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:781",
+      "cpu_max_ns": 45041,
+      "cpu_recurring_ns": 13375,
+      "kind": "grid",
+      "n": 45320,
+      "stage": "other",
+      "wall_max_ns": 50125,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:320",
+      "cpu_max_ns": 38250,
+      "cpu_recurring_ns": 6500,
+      "kind": "grid",
+      "n": 48840,
+      "stage": "other",
+      "wall_max_ns": 43705,
+      "worst_from": "engine/src/receive/p1_grid.rs:320"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:199",
+      "cpu_max_ns": 37750,
+      "cpu_recurring_ns": 5417,
+      "kind": "grid",
+      "n": 12490,
+      "stage": "other",
+      "wall_max_ns": 42457,
+      "worst_from": "engine/src/receive/p1_hann.rs:238"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:330",
+      "cpu_max_ns": 36750,
+      "cpu_recurring_ns": 8750,
+      "kind": "grid",
+      "n": 4240,
+      "stage": "other",
+      "wall_max_ns": 41665,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:329",
+      "cpu_max_ns": 35458,
+      "cpu_recurring_ns": 5792,
+      "kind": "grid",
+      "n": 48840,
+      "stage": "other",
+      "wall_max_ns": 60878,
+      "worst_from": "engine/src/receive/p1_grid.rs:329"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:238",
+      "cpu_max_ns": 28667,
+      "cpu_recurring_ns": 6500,
+      "kind": "grid",
+      "n": 12300,
+      "stage": "other",
+      "wall_max_ns": 33876,
+      "worst_from": "engine/src/receive/p1_hann.rs:199"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:241",
+      "cpu_max_ns": 20584,
+      "cpu_recurring_ns": 7291,
+      "kind": "grid",
+      "n": 16640,
+      "stage": "other",
+      "wall_max_ns": 168128,
+      "worst_from": "engine/src/receive/work.rs:241"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 20208,
+      "cpu_recurring_ns": 15583,
+      "kind": "grid",
+      "n": 40,
+      "stage": "other",
+      "wall_max_ns": 20709,
+      "worst_from": "engine/src/receive/p1_grid.rs:376"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:376",
+      "cpu_max_ns": 20042,
+      "cpu_recurring_ns": 834,
+      "kind": "grid",
+      "n": 8080,
+      "stage": "other",
+      "wall_max_ns": 20582,
+      "worst_from": "engine/src/receive/p1_grid.rs:376"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:236",
+      "cpu_max_ns": 14375,
+      "cpu_recurring_ns": 1333,
+      "kind": "grid",
+      "n": 1640,
+      "stage": "other",
+      "wall_max_ns": 28708,
+      "worst_from": "engine/src/receive/p1_grid.rs:329"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:371",
+      "cpu_max_ns": 12208,
+      "cpu_recurring_ns": 5416,
+      "kind": "grid",
+      "n": 16680,
+      "stage": "other",
+      "wall_max_ns": 20833,
+      "worst_from": "engine/src/receive/p1_grid.rs:371"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 8334,
+      "cpu_recurring_ns": 2375,
+      "kind": "grid",
+      "n": 18760,
+      "stage": "other",
+      "wall_max_ns": 24499,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:770",
+      "cpu_max_ns": 5083,
+      "cpu_recurring_ns": 1458,
+      "kind": "grid",
+      "n": 1050,
+      "stage": "other",
+      "wall_max_ns": 12792,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:1026",
+      "cpu_max_ns": 3208,
+      "cpu_recurring_ns": 458,
+      "kind": "grid",
+      "n": 1050,
+      "stage": "other",
+      "wall_max_ns": 11875,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:259",
+      "cpu_max_ns": 1375,
+      "cpu_recurring_ns": 1000,
+      "kind": "grid",
+      "n": 300,
+      "stage": "other",
+      "wall_max_ns": 1917,
+      "worst_from": "engine/src/receive/p1_grid.rs:329"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:519",
+      "cpu_max_ns": 500,
+      "cpu_recurring_ns": 291,
+      "kind": "grid",
+      "n": 20,
+      "stage": "other",
+      "wall_max_ns": 792,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:244",
+      "cpu_max_ns": 500,
+      "cpu_recurring_ns": 250,
+      "kind": "grid",
+      "n": 40,
+      "stage": "other",
+      "wall_max_ns": 19501,
+      "worst_from": "engine/src/receive/work.rs:241"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:244",
+      "cpu_max_ns": 375,
+      "cpu_recurring_ns": 250,
+      "kind": "grid",
+      "n": 10,
+      "stage": "other",
+      "wall_max_ns": 666,
+      "worst_from": "engine/src/receive/p1_hann.rs:238"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:781",
+      "cpu_max_ns": 1202833,
+      "cpu_recurring_ns": 79250,
+      "kind": "packet",
+      "n": 1567090,
+      "stage": "other",
+      "wall_max_ns": 1204356,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_memory.rs:105",
+      "cpu_max_ns": 967416,
+      "cpu_recurring_ns": 22542,
+      "kind": "packet",
+      "n": 138680,
+      "stage": "other",
+      "wall_max_ns": 970242,
+      "worst_from": "engine/src/receive/p1_memory.rs:105"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_packet.rs:492",
+      "cpu_max_ns": 630083,
+      "cpu_recurring_ns": 43958,
+      "kind": "packet",
+      "n": 6436640,
+      "stage": "other",
+      "wall_max_ns": 674558,
+      "worst_from": "engine/src/receive/p1_packet.rs:492"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_memory.rs:125",
+      "cpu_max_ns": 508084,
+      "cpu_recurring_ns": 17750,
+      "kind": "packet",
+      "n": 278290,
+      "stage": "other",
+      "wall_max_ns": 513096,
+      "worst_from": "engine/src/receive/p1_memory.rs:125"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_packet.rs:470",
+      "cpu_max_ns": 205125,
+      "cpu_recurring_ns": 25166,
+      "kind": "packet",
+      "n": 253230,
+      "stage": "other",
+      "wall_max_ns": 206029,
+      "worst_from": "engine/src/receive/p1_packet.rs:470"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:330",
+      "cpu_max_ns": 153292,
+      "cpu_recurring_ns": 10834,
+      "kind": "packet",
+      "n": 30320,
+      "stage": "other",
+      "wall_max_ns": 155091,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_packet.rs:479",
+      "cpu_max_ns": 132875,
+      "cpu_recurring_ns": 27875,
+      "kind": "packet",
+      "n": 250910,
+      "stage": "other",
+      "wall_max_ns": 512596,
+      "worst_from": "engine/src/receive/p1_packet.rs:479"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_memory.rs:89",
+      "cpu_max_ns": 71667,
+      "cpu_recurring_ns": 15541,
+      "kind": "packet",
+      "n": 277380,
+      "stage": "other",
+      "wall_max_ns": 74993,
+      "worst_from": "engine/src/receive/p1_memory.rs:89"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_memory.rs:80",
+      "cpu_max_ns": 66708,
+      "cpu_recurring_ns": 25584,
+      "kind": "packet",
+      "n": 139220,
+      "stage": "other",
+      "wall_max_ns": 176822,
+      "worst_from": "engine/src/receive/p1_memory.rs:80"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_decision.rs:53",
+      "cpu_max_ns": 47334,
+      "cpu_recurring_ns": 26834,
+      "kind": "packet",
+      "n": 540,
+      "stage": "other",
+      "wall_max_ns": 50373,
+      "worst_from": "engine/src/receive/p1_memory.rs:135"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 47042,
+      "cpu_recurring_ns": 21542,
+      "kind": "packet",
+      "n": 130690,
+      "stage": "other",
+      "wall_max_ns": 51043,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:359",
+      "cpu_max_ns": 41667,
+      "cpu_recurring_ns": 13875,
+      "kind": "packet",
+      "n": 42930,
+      "stage": "other",
+      "wall_max_ns": 42002,
+      "worst_from": "engine/src/p1/mod.rs:519"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:338",
+      "cpu_max_ns": 39875,
+      "cpu_recurring_ns": 4583,
+      "kind": "packet",
+      "n": 121700,
+      "stage": "other",
+      "wall_max_ns": 404802,
+      "worst_from": "engine/src/receive/work.rs:338"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:332",
+      "cpu_max_ns": 34792,
+      "cpu_recurring_ns": 18875,
+      "kind": "packet",
+      "n": 116100,
+      "stage": "other",
+      "wall_max_ns": 39877,
+      "worst_from": "engine/src/receive/work.rs:332"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:241",
+      "cpu_max_ns": 34125,
+      "cpu_recurring_ns": 19583,
+      "kind": "packet",
+      "n": 288380,
+      "stage": "other",
+      "wall_max_ns": 53334,
+      "worst_from": "engine/src/receive/work.rs:241"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:770",
+      "cpu_max_ns": 30125,
+      "cpu_recurring_ns": 6959,
+      "kind": "packet",
+      "n": 1630,
+      "stage": "other",
+      "wall_max_ns": 30460,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 19667,
+      "cpu_recurring_ns": 13250,
+      "kind": "packet",
+      "n": 280,
+      "stage": "other",
+      "wall_max_ns": 20168,
+      "worst_from": "engine/src/receive/p1_decision.rs:53"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_memory.rs:119",
+      "cpu_max_ns": 17250,
+      "cpu_recurring_ns": 1125,
+      "kind": "packet",
+      "n": 9380,
+      "stage": "other",
+      "wall_max_ns": 17584,
+      "worst_from": "engine/src/receive/p1_memory.rs:119"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:1026",
+      "cpu_max_ns": 4458,
+      "cpu_recurring_ns": 792,
+      "kind": "packet",
+      "n": 1630,
+      "stage": "other",
+      "wall_max_ns": 6041,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_memory.rs:135",
+      "cpu_max_ns": 3167,
+      "cpu_recurring_ns": 875,
+      "kind": "packet",
+      "n": 1960,
+      "stage": "other",
+      "wall_max_ns": 7375,
+      "worst_from": "engine/src/receive/p1_memory.rs:135"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:244",
+      "cpu_max_ns": 1042,
+      "cpu_recurring_ns": 916,
+      "kind": "packet",
+      "n": 1080,
+      "stage": "other",
+      "wall_max_ns": 1874,
+      "worst_from": "engine/src/receive/p1_memory.rs:105"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:519",
+      "cpu_max_ns": 500,
+      "cpu_recurring_ns": 375,
+      "kind": "packet",
+      "n": 140,
+      "stage": "other",
+      "wall_max_ns": 792,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:199",
+      "cpu_max_ns": 4498125,
+      "cpu_recurring_ns": 149792,
+      "kind": "profile",
+      "n": 1534500,
+      "stage": "other",
+      "wall_max_ns": 4499959,
+      "worst_from": "engine/src/receive/p1_hann.rs:238"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 505833,
+      "cpu_recurring_ns": 24584,
+      "kind": "profile",
+      "n": 575960,
+      "stage": "other",
+      "wall_max_ns": 507235,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "src/outputs.rs:444",
+      "cpu_max_ns": 437292,
+      "cpu_recurring_ns": 40417,
+      "kind": "profile",
+      "n": 11720,
+      "stage": "other",
+      "wall_max_ns": 439784,
+      "worst_from": "src/outputs.rs:444"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:238",
+      "cpu_max_ns": 386375,
+      "cpu_recurring_ns": 53291,
+      "kind": "profile",
+      "n": 1528800,
+      "stage": "other",
+      "wall_max_ns": 414201,
+      "worst_from": "engine/src/receive/p1_hann.rs:199"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:259",
+      "cpu_max_ns": 89292,
+      "cpu_recurring_ns": 21000,
+      "kind": "profile",
+      "n": 36210,
+      "stage": "other",
+      "wall_max_ns": 90753,
+      "worst_from": "engine/src/p1/mod.rs:519"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:330",
+      "cpu_max_ns": 49209,
+      "cpu_recurring_ns": 28333,
+      "kind": "profile",
+      "n": 141440,
+      "stage": "other",
+      "wall_max_ns": 1203429,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 14958,
+      "cpu_recurring_ns": 12000,
+      "kind": "profile",
+      "n": 320,
+      "stage": "other",
+      "wall_max_ns": 15251,
+      "worst_from": "src/outputs.rs:444"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:519",
+      "cpu_max_ns": 4917,
+      "cpu_recurring_ns": 1583,
+      "kind": "profile",
+      "n": 160,
+      "stage": "other",
+      "wall_max_ns": 8957,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:244",
+      "cpu_max_ns": 541,
+      "cpu_recurring_ns": 458,
+      "kind": "profile",
+      "n": 300,
+      "stage": "other",
+      "wall_max_ns": 3292,
+      "worst_from": "engine/src/receive/p1_hann.rs:238"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:359",
+      "cpu_max_ns": 9611708,
+      "cpu_recurring_ns": 40708,
+      "kind": "rolling",
+      "n": 1096190,
+      "stage": "other",
+      "wall_max_ns": 9613312,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:199",
+      "cpu_max_ns": 2141250,
+      "cpu_recurring_ns": 41333,
+      "kind": "rolling",
+      "n": 446660,
+      "stage": "hann_d",
+      "wall_max_ns": 2144125,
+      "worst_from": "engine/src/receive/p1_hann.rs:238"
+    },
+    {
+      "checkpoint": "engine/src/receive/p2_markers.rs:139",
+      "cpu_max_ns": 1335834,
+      "cpu_recurring_ns": 368375,
+      "kind": "rolling",
+      "n": 10100160,
+      "stage": "other",
+      "wall_max_ns": 1337164,
+      "worst_from": "engine/src/receive/p2_markers.rs:139"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:80",
+      "cpu_max_ns": 602292,
+      "cpu_recurring_ns": 35083,
+      "kind": "rolling",
+      "n": 149740,
+      "stage": "other",
+      "wall_max_ns": 609927,
+      "worst_from": "engine/src/receive/p1_profile.rs:80"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:448",
+      "cpu_max_ns": 521458,
+      "cpu_recurring_ns": 33375,
+      "kind": "rolling",
+      "n": 98230,
+      "stage": "tones",
+      "wall_max_ns": 522461,
+      "worst_from": "engine/src/receive/p1_tones.rs:448"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:370",
+      "cpu_max_ns": 400917,
+      "cpu_recurring_ns": 16167,
+      "kind": "rolling",
+      "n": 7130,
+      "stage": "other",
+      "wall_max_ns": 402047,
+      "worst_from": "engine/src/receive/spectral.rs:370"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:282",
+      "cpu_max_ns": 385084,
+      "cpu_recurring_ns": 20584,
+      "kind": "rolling",
+      "n": 38310,
+      "stage": "other",
+      "wall_max_ns": 385673,
+      "worst_from": "engine/src/receive/spectral.rs:282"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 232708,
+      "cpu_recurring_ns": 134292,
+      "kind": "rolling",
+      "n": 420,
+      "stage": "other",
+      "wall_max_ns": 234135,
+      "worst_from": "engine/src/receive/p1_rolling.rs:420"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:238",
+      "cpu_max_ns": 221083,
+      "cpu_recurring_ns": 41000,
+      "kind": "rolling",
+      "n": 430700,
+      "stage": "hann_d",
+      "wall_max_ns": 222333,
+      "worst_from": "engine/src/receive/p1_hann.rs:199"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:116",
+      "cpu_max_ns": 139291,
+      "cpu_recurring_ns": 33000,
+      "kind": "rolling",
+      "n": 312680,
+      "stage": "other",
+      "wall_max_ns": 143291,
+      "worst_from": "engine/src/receive/p1_profile.rs:116"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:299",
+      "cpu_max_ns": 121833,
+      "cpu_recurring_ns": 36959,
+      "kind": "rolling",
+      "n": 239510,
+      "stage": "other",
+      "wall_max_ns": 267143,
+      "worst_from": "engine/src/receive/spectral.rs:299"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:97",
+      "cpu_max_ns": 117375,
+      "cpu_recurring_ns": 21709,
+      "kind": "rolling",
+      "n": 75600,
+      "stage": "other",
+      "wall_max_ns": 118537,
+      "worst_from": "engine/src/receive/p1_profile.rs:97"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:781",
+      "cpu_max_ns": 110708,
+      "cpu_recurring_ns": 33625,
+      "kind": "rolling",
+      "n": 385530,
+      "stage": "tones",
+      "wall_max_ns": 116495,
+      "worst_from": "engine/src/receive/p1_tones.rs:770"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:269",
+      "cpu_max_ns": 102791,
+      "cpu_recurring_ns": 3667,
+      "kind": "rolling",
+      "n": 7480,
+      "stage": "other",
+      "wall_max_ns": 105412,
+      "worst_from": "engine/src/receive/p1_grid.rs:269"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:395",
+      "cpu_max_ns": 101458,
+      "cpu_recurring_ns": 7750,
+      "kind": "rolling",
+      "n": 64390,
+      "stage": "other",
+      "wall_max_ns": 109837,
+      "worst_from": "engine/src/receive/p1_hann.rs:395"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:781",
+      "cpu_max_ns": 94500,
+      "cpu_recurring_ns": 19416,
+      "kind": "rolling",
+      "n": 146880,
+      "stage": "other",
+      "wall_max_ns": 95538,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:347",
+      "cpu_max_ns": 89000,
+      "cpu_recurring_ns": 3708,
+      "kind": "rolling",
+      "n": 27450,
+      "stage": "other",
+      "wall_max_ns": 94329,
+      "worst_from": "engine/src/receive/p1_hann.rs:347"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_connect.rs:68",
+      "cpu_max_ns": 81458,
+      "cpu_recurring_ns": 8875,
+      "kind": "rolling",
+      "n": 104560,
+      "stage": "other",
+      "wall_max_ns": 84122,
+      "worst_from": "engine/src/receive/work.rs:77"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:310",
+      "cpu_max_ns": 80625,
+      "cpu_recurring_ns": 38625,
+      "kind": "rolling",
+      "n": 273650,
+      "stage": "other",
+      "wall_max_ns": 82872,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:330",
+      "cpu_max_ns": 76041,
+      "cpu_recurring_ns": 20000,
+      "kind": "rolling",
+      "n": 25920,
+      "stage": "other",
+      "wall_max_ns": 83039,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/receive/p2_markers.rs:129",
+      "cpu_max_ns": 63291,
+      "cpu_recurring_ns": 17584,
+      "kind": "rolling",
+      "n": 15070,
+      "stage": "other",
+      "wall_max_ns": 65331,
+      "worst_from": "engine/src/receive/p2_markers.rs:129"
+    },
+    {
+      "checkpoint": "engine/src/receive/p2_markers.rs:84",
+      "cpu_max_ns": 58209,
+      "cpu_recurring_ns": 17792,
+      "kind": "rolling",
+      "n": 59640,
+      "stage": "other",
+      "wall_max_ns": 61289,
+      "worst_from": "engine/src/receive/p2_markers.rs:84"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:332",
+      "cpu_max_ns": 55250,
+      "cpu_recurring_ns": 19500,
+      "kind": "rolling",
+      "n": 64490,
+      "stage": "other",
+      "wall_max_ns": 81791,
+      "worst_from": "engine/src/receive/work.rs:332"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:770",
+      "cpu_max_ns": 53750,
+      "cpu_recurring_ns": 14542,
+      "kind": "rolling",
+      "n": 76270,
+      "stage": "other",
+      "wall_max_ns": 59081,
+      "worst_from": "engine/src/p1/banks.rs:359"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:241",
+      "cpu_max_ns": 50583,
+      "cpu_recurring_ns": 18917,
+      "kind": "rolling",
+      "n": 34730,
+      "stage": "other",
+      "wall_max_ns": 60623,
+      "worst_from": "engine/src/receive/work.rs:241"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_connect.rs:72",
+      "cpu_max_ns": 50334,
+      "cpu_recurring_ns": 9834,
+      "kind": "rolling",
+      "n": 104560,
+      "stage": "other",
+      "wall_max_ns": 127828,
+      "worst_from": "engine/src/receive/p1_connect.rs:72"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:414",
+      "cpu_max_ns": 47084,
+      "cpu_recurring_ns": 14000,
+      "kind": "rolling",
+      "n": 550,
+      "stage": "other",
+      "wall_max_ns": 50960,
+      "worst_from": "engine/src/receive/spectral.rs:285"
+    },
+    {
+      "checkpoint": "engine/src/receive/p2_markers.rs:105",
+      "cpu_max_ns": 46875,
+      "cpu_recurring_ns": 36000,
+      "kind": "rolling",
+      "n": 59220,
+      "stage": "other",
+      "wall_max_ns": 831967,
+      "worst_from": "engine/src/receive/p2_markers.rs:105"
+    },
+    {
+      "checkpoint": "engine/src/receive/p2_markers.rs:71",
+      "cpu_max_ns": 42833,
+      "cpu_recurring_ns": 17417,
+      "kind": "rolling",
+      "n": 15590,
+      "stage": "other",
+      "wall_max_ns": 48040,
+      "worst_from": "engine/src/receive/p2_markers.rs:71"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_rolling.rs:420",
+      "cpu_max_ns": 39417,
+      "cpu_recurring_ns": 18000,
+      "kind": "rolling",
+      "n": 8240,
+      "stage": "other",
+      "wall_max_ns": 39913,
+      "worst_from": "engine/src/receive/p1_rolling.rs:122"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:1026",
+      "cpu_max_ns": 37667,
+      "cpu_recurring_ns": 8750,
+      "kind": "rolling",
+      "n": 76270,
+      "stage": "other",
+      "wall_max_ns": 41834,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:77",
+      "cpu_max_ns": 35917,
+      "cpu_recurring_ns": 7834,
+      "kind": "rolling",
+      "n": 25460,
+      "stage": "tones",
+      "wall_max_ns": 40414,
+      "worst_from": "engine/src/receive/work.rs:77"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 35125,
+      "cpu_recurring_ns": 15083,
+      "kind": "rolling",
+      "n": 118390,
+      "stage": "other",
+      "wall_max_ns": 56372,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:125",
+      "cpu_max_ns": 34166,
+      "cpu_recurring_ns": 22125,
+      "kind": "rolling",
+      "n": 312680,
+      "stage": "other",
+      "wall_max_ns": 258128,
+      "worst_from": "engine/src/receive/p1_profile.rs:125"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:173",
+      "cpu_max_ns": 33084,
+      "cpu_recurring_ns": 9000,
+      "kind": "rolling",
+      "n": 78170,
+      "stage": "other",
+      "wall_max_ns": 37663,
+      "worst_from": "engine/src/receive/p1_profile.rs:173"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:259",
+      "cpu_max_ns": 32792,
+      "cpu_recurring_ns": 3334,
+      "kind": "rolling",
+      "n": 10740,
+      "stage": "hann_d",
+      "wall_max_ns": 36792,
+      "worst_from": "engine/src/receive/work.rs:77"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:646",
+      "cpu_max_ns": 31917,
+      "cpu_recurring_ns": 13583,
+      "kind": "rolling",
+      "n": 98230,
+      "stage": "tones",
+      "wall_max_ns": 41418,
+      "worst_from": "engine/src/receive/p1_tones.rs:646"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:244",
+      "cpu_max_ns": 29208,
+      "cpu_recurring_ns": 9833,
+      "kind": "rolling",
+      "n": 12510,
+      "stage": "other",
+      "wall_max_ns": 33082,
+      "worst_from": "engine/src/receive/work.rs:241"
+    },
+    {
+      "checkpoint": "engine/src/receive/p2_markers.rs:60",
+      "cpu_max_ns": 28583,
+      "cpu_recurring_ns": 13042,
+      "kind": "rolling",
+      "n": 23520,
+      "stage": "other",
+      "wall_max_ns": 32751,
+      "worst_from": "engine/src/receive/p2_markers.rs:60"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:329",
+      "cpu_max_ns": 27708,
+      "cpu_recurring_ns": 625,
+      "kind": "rolling",
+      "n": 3660,
+      "stage": "other",
+      "wall_max_ns": 30958,
+      "worst_from": "engine/src/receive/p1_grid.rs:329"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_tones.rs:770",
+      "cpu_max_ns": 26250,
+      "cpu_recurring_ns": 4375,
+      "kind": "rolling",
+      "n": 24500,
+      "stage": "tones",
+      "wall_max_ns": 5903022,
+      "worst_from": "engine/src/receive/work.rs:77"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:390",
+      "cpu_max_ns": 24333,
+      "cpu_recurring_ns": 9708,
+      "kind": "rolling",
+      "n": 64390,
+      "stage": "other",
+      "wall_max_ns": 105787,
+      "worst_from": "engine/src/receive/p1_hann.rs:390"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:77",
+      "cpu_max_ns": 23625,
+      "cpu_recurring_ns": 6667,
+      "kind": "rolling",
+      "n": 26300,
+      "stage": "other",
+      "wall_max_ns": 39790,
+      "worst_from": "engine/src/receive/p1_tones.rs:781"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:338",
+      "cpu_max_ns": 23209,
+      "cpu_recurring_ns": 13333,
+      "kind": "rolling",
+      "n": 75290,
+      "stage": "other",
+      "wall_max_ns": 36167,
+      "worst_from": "engine/src/receive/work.rs:338"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_rolling.rs:122",
+      "cpu_max_ns": 21166,
+      "cpu_recurring_ns": 6833,
+      "kind": "rolling",
+      "n": 15070,
+      "stage": "other",
+      "wall_max_ns": 29751,
+      "worst_from": "engine/src/receive/p1_rolling.rs:122"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:93",
+      "cpu_max_ns": 19875,
+      "cpu_recurring_ns": 3375,
+      "kind": "rolling",
+      "n": 1880,
+      "stage": "other",
+      "wall_max_ns": 20250,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_rolling.rs:490",
+      "cpu_max_ns": 18375,
+      "cpu_recurring_ns": 4792,
+      "kind": "rolling",
+      "n": 780,
+      "stage": "other",
+      "wall_max_ns": 19458,
+      "worst_from": "engine/src/receive/p1_profile.rs:97"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:265",
+      "cpu_max_ns": 17083,
+      "cpu_recurring_ns": 875,
+      "kind": "rolling",
+      "n": 2570,
+      "stage": "other",
+      "wall_max_ns": 21916,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:91",
+      "cpu_max_ns": 14000,
+      "cpu_recurring_ns": 2083,
+      "kind": "rolling",
+      "n": 1880,
+      "stage": "other",
+      "wall_max_ns": 14292,
+      "worst_from": "engine/src/receive/p1_profile.rs:80"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:279",
+      "cpu_max_ns": 13959,
+      "cpu_recurring_ns": 2042,
+      "kind": "rolling",
+      "n": 3070,
+      "stage": "other",
+      "wall_max_ns": 29500,
+      "worst_from": "engine/src/receive/p1_profile.rs:265"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:320",
+      "cpu_max_ns": 12791,
+      "cpu_recurring_ns": 1792,
+      "kind": "rolling",
+      "n": 3660,
+      "stage": "other",
+      "wall_max_ns": 117121,
+      "worst_from": "engine/src/receive/p1_grid.rs:320"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_connect.rs:383",
+      "cpu_max_ns": 11084,
+      "cpu_recurring_ns": 1583,
+      "kind": "rolling",
+      "n": 8190,
+      "stage": "other",
+      "wall_max_ns": 24623,
+      "worst_from": "engine/src/receive/p1_connect.rs:383"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:371",
+      "cpu_max_ns": 9750,
+      "cpu_recurring_ns": 5583,
+      "kind": "rolling",
+      "n": 14910,
+      "stage": "other",
+      "wall_max_ns": 21291,
+      "worst_from": "engine/src/receive/p1_hann.rs:347"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:416",
+      "cpu_max_ns": 9416,
+      "cpu_recurring_ns": 4917,
+      "kind": "rolling",
+      "n": 550,
+      "stage": "other",
+      "wall_max_ns": 9709,
+      "worst_from": "engine/src/receive/spectral.rs:414"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_rolling.rs:458",
+      "cpu_max_ns": 7417,
+      "cpu_recurring_ns": 1042,
+      "kind": "rolling",
+      "n": 790,
+      "stage": "other",
+      "wall_max_ns": 7750,
+      "worst_from": "engine/src/receive/p1_profile.rs:279"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_rolling.rs:446",
+      "cpu_max_ns": 6500,
+      "cpu_recurring_ns": 1750,
+      "kind": "rolling",
+      "n": 790,
+      "stage": "other",
+      "wall_max_ns": 6959,
+      "worst_from": "engine/src/receive/p1_profile.rs:173"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:77",
+      "cpu_max_ns": 6208,
+      "cpu_recurring_ns": 1209,
+      "kind": "rolling",
+      "n": 840,
+      "stage": "hann_d",
+      "wall_max_ns": 6541,
+      "worst_from": "engine/src/receive/p1_rolling.rs:446"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:446",
+      "cpu_max_ns": 6041,
+      "cpu_recurring_ns": 1083,
+      "kind": "rolling",
+      "n": 550,
+      "stage": "other",
+      "wall_max_ns": 6458,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_connect.rs:393",
+      "cpu_max_ns": 5875,
+      "cpu_recurring_ns": 917,
+      "kind": "rolling",
+      "n": 8190,
+      "stage": "other",
+      "wall_max_ns": 10000,
+      "worst_from": "engine/src/receive/p1_connect.rs:393"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_connect.rs:223",
+      "cpu_max_ns": 5750,
+      "cpu_recurring_ns": 4500,
+      "kind": "rolling",
+      "n": 830,
+      "stage": "other",
+      "wall_max_ns": 6000,
+      "worst_from": "engine/src/receive/p1_connect.rs:223"
+    },
+    {
+      "checkpoint": "engine/src/p1/serve.rs:378",
+      "cpu_max_ns": 4334,
+      "cpu_recurring_ns": 1500,
+      "kind": "rolling",
+      "n": 70,
+      "stage": "other",
+      "wall_max_ns": 4583,
+      "worst_from": "engine/src/receive/p1_rolling.rs:420"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:287",
+      "cpu_max_ns": 4000,
+      "cpu_recurring_ns": 458,
+      "kind": "rolling",
+      "n": 1880,
+      "stage": "other",
+      "wall_max_ns": 4416,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:236",
+      "cpu_max_ns": 3333,
+      "cpu_recurring_ns": 792,
+      "kind": "rolling",
+      "n": 110,
+      "stage": "other",
+      "wall_max_ns": 3624,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_hann.rs:244",
+      "cpu_max_ns": 3250,
+      "cpu_recurring_ns": 667,
+      "kind": "rolling",
+      "n": 840,
+      "stage": "hann_d",
+      "wall_max_ns": 3584,
+      "worst_from": "engine/src/receive/p1_hann.rs:238"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:279",
+      "cpu_max_ns": 2750,
+      "cpu_recurring_ns": 833,
+      "kind": "rolling",
+      "n": 780,
+      "stage": "other",
+      "wall_max_ns": 15125,
+      "worst_from": "engine/src/receive/p1_rolling.rs:420"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:285",
+      "cpu_max_ns": 2625,
+      "cpu_recurring_ns": 459,
+      "kind": "rolling",
+      "n": 1880,
+      "stage": "other",
+      "wall_max_ns": 7458,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:295",
+      "cpu_max_ns": 1125,
+      "cpu_recurring_ns": 792,
+      "kind": "rolling",
+      "n": 150,
+      "stage": "other",
+      "wall_max_ns": 1417,
+      "worst_from": "engine/src/receive/work.rs:338"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_grid.rs:376",
+      "cpu_max_ns": 1083,
+      "cpu_recurring_ns": 500,
+      "kind": "rolling",
+      "n": 880,
+      "stage": "other",
+      "wall_max_ns": 1875,
+      "worst_from": "engine/src/receive/p1_grid.rs:371"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_connect.rs:242",
+      "cpu_max_ns": 792,
+      "cpu_recurring_ns": 541,
+      "kind": "rolling",
+      "n": 10,
+      "stage": "other",
+      "wall_max_ns": 1083,
+      "worst_from": "engine/src/receive/p1_connect.rs:223"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_profile.rs:289",
+      "cpu_max_ns": 750,
+      "cpu_recurring_ns": 583,
+      "kind": "rolling",
+      "n": 290,
+      "stage": "other",
+      "wall_max_ns": 6708,
+      "worst_from": "engine/src/receive/p1_profile.rs:279"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:519",
+      "cpu_max_ns": 542,
+      "cpu_recurring_ns": 417,
+      "kind": "rolling",
+      "n": 210,
+      "stage": "other",
+      "wall_max_ns": 834,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/p1/banks.rs:330",
+      "cpu_max_ns": 334292,
+      "cpu_recurring_ns": 35250,
+      "kind": "timing",
+      "n": 26560,
+      "stage": "other",
+      "wall_max_ns": 335423,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:241",
+      "cpu_max_ns": 122917,
+      "cpu_recurring_ns": 21292,
+      "kind": "timing",
+      "n": 16000,
+      "stage": "other",
+      "wall_max_ns": 123879,
+      "worst_from": "engine/src/p1/mod.rs:519"
+    },
+    {
+      "checkpoint": "engine/src/receive/p1_acquire.rs:247",
+      "cpu_max_ns": 42667,
+      "cpu_recurring_ns": 875,
+      "kind": "timing",
+      "n": 2030,
+      "stage": "other",
+      "wall_max_ns": 46997,
+      "worst_from": "engine/src/receive/p1_acquire.rs:247"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:370",
+      "cpu_max_ns": 33500,
+      "cpu_recurring_ns": 8000,
+      "kind": "timing",
+      "n": 270,
+      "stage": "other",
+      "wall_max_ns": 36501,
+      "worst_from": "engine/src/receive/spectral.rs:370"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:279",
+      "cpu_max_ns": 27042,
+      "cpu_recurring_ns": 750,
+      "kind": "timing",
+      "n": 60,
+      "stage": "other",
+      "wall_max_ns": 30624,
+      "worst_from": "engine/src/receive/work.rs:276"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:55",
+      "cpu_max_ns": 23459,
+      "cpu_recurring_ns": 1417,
+      "kind": "timing",
+      "n": 4020,
+      "stage": "other",
+      "wall_max_ns": 43335,
+      "worst_from": "engine/src/receive/analytic.rs:55"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:387",
+      "cpu_max_ns": 20625,
+      "cpu_recurring_ns": 16917,
+      "kind": "timing",
+      "n": 107110,
+      "stage": "other",
+      "wall_max_ns": 33207,
+      "worst_from": "engine/src/p1/mod.rs:387"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:188",
+      "cpu_max_ns": 19000,
+      "cpu_recurring_ns": 1958,
+      "kind": "timing",
+      "n": 4040,
+      "stage": "other",
+      "wall_max_ns": 26290,
+      "worst_from": "engine/src/receive/analytic.rs:188"
+    },
+    {
+      "checkpoint": "terminal",
+      "cpu_max_ns": 17583,
+      "cpu_recurring_ns": 8084,
+      "kind": "timing",
+      "n": 30,
+      "stage": "other",
+      "wall_max_ns": 18167,
+      "worst_from": "engine/src/receive/work.rs:279"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:276",
+      "cpu_max_ns": 17208,
+      "cpu_recurring_ns": 3833,
+      "kind": "timing",
+      "n": 2000,
+      "stage": "other",
+      "wall_max_ns": 17582,
+      "worst_from": "engine/src/receive/work.rs:276"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:310",
+      "cpu_max_ns": 13584,
+      "cpu_recurring_ns": 7417,
+      "kind": "timing",
+      "n": 5760,
+      "stage": "other",
+      "wall_max_ns": 18249,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:72",
+      "cpu_max_ns": 13167,
+      "cpu_recurring_ns": 1417,
+      "kind": "timing",
+      "n": 2030,
+      "stage": "other",
+      "wall_max_ns": 39791,
+      "worst_from": "engine/src/receive/analytic.rs:72"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:414",
+      "cpu_max_ns": 12541,
+      "cpu_recurring_ns": 9167,
+      "kind": "timing",
+      "n": 40,
+      "stage": "other",
+      "wall_max_ns": 13083,
+      "worst_from": "engine/src/receive/spectral.rs:285"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:165",
+      "cpu_max_ns": 10208,
+      "cpu_recurring_ns": 750,
+      "kind": "timing",
+      "n": 2000,
+      "stage": "other",
+      "wall_max_ns": 10542,
+      "worst_from": "engine/src/receive/analytic.rs:165"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:129",
+      "cpu_max_ns": 10000,
+      "cpu_recurring_ns": 833,
+      "kind": "timing",
+      "n": 990,
+      "stage": "other",
+      "wall_max_ns": 11125,
+      "worst_from": "engine/src/receive/analytic.rs:129"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:299",
+      "cpu_max_ns": 9625,
+      "cpu_recurring_ns": 2042,
+      "kind": "timing",
+      "n": 5380,
+      "stage": "other",
+      "wall_max_ns": 10292,
+      "worst_from": "engine/src/receive/spectral.rs:299"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:139",
+      "cpu_max_ns": 8125,
+      "cpu_recurring_ns": 459,
+      "kind": "timing",
+      "n": 2030,
+      "stage": "other",
+      "wall_max_ns": 11708,
+      "worst_from": "engine/src/receive/analytic.rs:139"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:282",
+      "cpu_max_ns": 6125,
+      "cpu_recurring_ns": 1291,
+      "kind": "timing",
+      "n": 540,
+      "stage": "other",
+      "wall_max_ns": 6541,
+      "worst_from": "engine/src/receive/spectral.rs:370"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:416",
+      "cpu_max_ns": 4584,
+      "cpu_recurring_ns": 3500,
+      "kind": "timing",
+      "n": 40,
+      "stage": "other",
+      "wall_max_ns": 4958,
+      "worst_from": "engine/src/receive/spectral.rs:414"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:305",
+      "cpu_max_ns": 2250,
+      "cpu_recurring_ns": 1125,
+      "kind": "timing",
+      "n": 1980,
+      "stage": "other",
+      "wall_max_ns": 11249,
+      "worst_from": "engine/src/receive/analytic.rs:55"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:244",
+      "cpu_max_ns": 1625,
+      "cpu_recurring_ns": 1167,
+      "kind": "timing",
+      "n": 430,
+      "stage": "other",
+      "wall_max_ns": 1959,
+      "worst_from": "engine/src/receive/spectral.rs:416"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:118",
+      "cpu_max_ns": 959,
+      "cpu_recurring_ns": 541,
+      "kind": "timing",
+      "n": 30,
+      "stage": "other",
+      "wall_max_ns": 1250,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:134",
+      "cpu_max_ns": 959,
+      "cpu_recurring_ns": 416,
+      "kind": "timing",
+      "n": 30,
+      "stage": "other",
+      "wall_max_ns": 1250,
+      "worst_from": "engine/src/receive/spectral.rs:310"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:446",
+      "cpu_max_ns": 666,
+      "cpu_recurring_ns": 542,
+      "kind": "timing",
+      "n": 40,
+      "stage": "other",
+      "wall_max_ns": 958,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/work.rs:308",
+      "cpu_max_ns": 625,
+      "cpu_recurring_ns": 458,
+      "kind": "timing",
+      "n": 60,
+      "stage": "other",
+      "wall_max_ns": 958,
+      "worst_from": "engine/src/receive/work.rs:305"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:132",
+      "cpu_max_ns": 584,
+      "cpu_recurring_ns": 542,
+      "kind": "timing",
+      "n": 30,
+      "stage": "other",
+      "wall_max_ns": 875,
+      "worst_from": "engine/src/receive/analytic.rs:129"
+    },
+    {
+      "checkpoint": "engine/src/p1/mod.rs:519",
+      "cpu_max_ns": 500,
+      "cpu_recurring_ns": 333,
+      "kind": "timing",
+      "n": 15,
+      "stage": "other",
+      "wall_max_ns": 750,
+      "worst_from": "engine/src/p1/banks.rs:330"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:285",
+      "cpu_max_ns": 458,
+      "cpu_recurring_ns": 291,
+      "kind": "timing",
+      "n": 60,
+      "stage": "other",
+      "wall_max_ns": 709,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/spectral.rs:287",
+      "cpu_max_ns": 416,
+      "cpu_recurring_ns": 250,
+      "kind": "timing",
+      "n": 60,
+      "stage": "other",
+      "wall_max_ns": 7708,
+      "worst_from": "engine/src/receive/work.rs:244"
+    },
+    {
+      "checkpoint": "engine/src/receive/analytic.rs:116",
+      "cpu_max_ns": 375,
+      "cpu_recurring_ns": 333,
+      "kind": "timing",
+      "n": 30,
+      "stage": "other",
+      "wall_max_ns": 667,
+      "worst_from": "engine/src/receive/work.rs:244"
+    }
+  ]
+}

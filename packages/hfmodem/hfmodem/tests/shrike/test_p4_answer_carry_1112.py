@@ -10,10 +10,11 @@ import pytest
 
 from hfmodem.shrike import onair, p4oracle, p4turn, p4robusttx
 from hfmodem.shrike.p4receiver import Clock, Expect, Kind, Registered, RegisteredObservation
+from hfmodem.tests.shrike.p4_declared_clock_1111 import declared_time
 from hfmodem.tests.shrike.test_p4_ack_toggle_1110 import key_packet, short
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 from hfmodem.tests.shrike.test_p4_late_long_ack_1010 import accepted
-from hfmodem.tests.shrike.test_p4turn import body, machine, propose_ack
+from hfmodem.tests.shrike.test_p4turn import ENTRY_1125, body, machine, propose_ack
 
 
 FORMS = [(Kind.NORMAL, {}), (Kind.LONG, {}),
@@ -81,7 +82,8 @@ def test_silent_slot_defers_reacquisition_until_after_repeat_request(monkeypatch
 def test_driver_redecides_missed_answer(monkeypatch, kind, tags, next_packet, miss):
     cycle = round(p4turn.CYCLE[kind] * FS)
     at = cycle + FS
-    due = at + round(p4turn.T[kind] * FS)
+    offset = p4turn.T[kind] if kind == Kind.LONG else ENTRY_1125['answer_offset']
+    due = at + round(offset * FS)
     live = Stream(np.zeros(due + cycle + FS, np.float32))
     live.pos = at - FS // 2
     stalled_until = [0]
@@ -168,8 +170,11 @@ def test_driver_redecides_missed_answer(monkeypatch, kind, tags, next_packet, mi
         keyed.append(proposal)
 
     tx._tx = transmit
-    onair._run_p4_link(tx, live, onair._MasterGrid(
-        0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
+    # Deadlines follow the stream, so host time spent in the driver cannot move
+    # an answer out of its slot; the miss comes only from the patched admission.
+    with declared_time(live.sample_now, fs=FS):
+        onair._run_p4_link(tx, live, onair._MasterGrid(
+            0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
     ack = 'T27' if tags.get('speedlevel') else 'V27'
     assert len(missed) == 1 and missed[0].word == ack
     assert ('body', at + cycle) in emitted
@@ -370,9 +375,12 @@ def test_chain_start_repeat_request_does_not_start_epoch(tags, partner):
     assert turn.keyed_ack['chain_epoch'] == 1
 
 
-@pytest.mark.parametrize('chain_reset,word', [('turn,form', 'T27'), ('turn', 'V27')])
+@pytest.mark.parametrize('chain_reset,word', [('turn,form', 'V27'), ('turn', 'V27')])
 @pytest.mark.parametrize('provisional', [False, True])
 def test_unread_normal_long_copies_and_silence_keep_one_word(chain_reset, word, provisional):
+    """WS8EOC 11-21 15:49Z (7a4af208) puts controls outside the data chain.
+    Here V27 is a data ack, so repeat it even across a LONG form change.
+    """
     turn, _ = machine(role='irs', chain_reset=chain_reset)
     assert key_packet(turn, FS, 0, Kind.NORMAL).word == 'X27'
     assert key_packet(turn, 120000, 1, Kind.NORMAL).word == 'V27'

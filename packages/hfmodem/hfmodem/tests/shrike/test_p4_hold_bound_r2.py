@@ -9,7 +9,9 @@ words below replace the continuation; no old local TX is admitted as RX.
 import numpy as np
 import pytest
 
-from hfmodem.shrike import onair, p4oracle, p4robusttx, p4breakintx
+from hfhost.testing.clock_steps import waits_keep_time
+from hfmodem.shrike import (onair, p4longnative, p4oracle, p4receiver,
+                            p4robusttx, p4breakintx)
 from hfmodem.shrike.p4receiver import P4Receiver
 from hfmodem.tests.shrike.r2_replay import Clocks, FS, Tape
 from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
@@ -167,6 +169,16 @@ def test_r2_hold_deadline(monkeypatch, stage_ms, jump):
 def test_r2_regrid_never_calls_the_whole_hold_reader(tmp_path, monkeypatch):
     from hfmodem.tests.shrike.test_p4_regrid_handoff_0929 import recovery_scene
     live, grid, tx, host, rx, audio, _ = recovery_scene(tmp_path, monkeypatch, 'bare')
+    # The bounded hold read spends a wall-clock work budget, so a busy host ran
+    # it out before the Y27 and gave the slot up unrequested. Time follows the
+    # bench here: which reader the regrid calls is under test, not the host's
+    # speed. Rust reads the OS clock, so the reference engine decodes.
+    base = onair.time.monotonic()
+    clock = lambda: base+live.pos/FS
+    monkeypatch.setattr(onair.time, 'monotonic', clock)
+    waits_keep_time(monkeypatch)
+    monkeypatch.setattr(p4receiver, 'monotonic', clock)
+    monkeypatch.setattr(p4longnative, 'backend', None)
     def forbidden(*args, **kwargs):
         pytest.fail('_regrid invoked the unbounded hold reader')
     monkeypatch.setattr(onair, '_p4_hold_word', forbidden)

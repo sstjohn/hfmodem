@@ -149,11 +149,11 @@ def test_the_iss_asks_the_irs_commands_and_both_keep_the_length():
     # The counter runs through the change unbroken (no restart, no skip).
     seqs = [s & spec.STATUS_SEQ for _, _, s in a_io.sent]
     assert all(b == (a + 1) % 4 for a, b in zip(seqs, seqs[1:])), seqs
-    # No CS4 on the long cycle above the level a long packet is read at in
-    # front of its own answer (`PactorArq._climb_top`): the link keeps the SL3
-    # it opened at.
-    assert CS_SPEED_UP not in b_io.answers
-    assert {sl for sl, _, _ in loaded} == {3}
+    # The ladder climbed on CS4 from the SL3 it opened at, and on the long
+    # cycle no higher than the level a long packet is read at in front of its
+    # own answer (`PactorArq._climb_top`).
+    assert CS_SPEED_UP in b_io.answers
+    assert {sl for sl, _, _ in loaded} == {3, 4}
     # Bit 5 dropped on the packet that emptied the buffer, as the reference's
     # did (DL6MAA, 47.87 s, 0x10), and the link came home on the idle train
     # behind it -- the IRS confirms a length change on the peer's next header,

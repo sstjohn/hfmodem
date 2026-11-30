@@ -153,11 +153,17 @@ class Client:
         station = snapshot.get('station')
         if not isinstance(service, dict) or not isinstance(station, dict):
             raise PortConflict(f'{self.url}: expected {self.station_file}; foreign service {snapshot!r}')
-        if (service.get('name') != wire.SERVICE_NAME
-                or type(service.get('schema')) is not int or service['schema'] != wire.SCHEMA
-                or station.get('station_file') != self.station_file):
-            raise PortConflict(f'{self.url}: expected {wire.SERVICE_NAME} schema {wire.SCHEMA} '
-                               f'for {self.station_file}; found {service!r}, {station!r}')
+        if service.get('name') != wire.SERVICE_NAME:
+            raise PortConflict(f'{self.url} serves service {service.get("name")!r}, '
+                               f'not {wire.SERVICE_NAME!r}; found {service!r}')
+        schema = service.get('schema')
+        if type(schema) is not int or schema != wire.SCHEMA:
+            raise PortConflict(f'{self.url} serves {wire.SERVICE_NAME} schema {schema!r}; '
+                               f'this client expects schema {wire.SCHEMA}')
+        if station.get('station_file') != self.station_file:
+            raise PortConflict(f'{self.url} serves station {station.get("station_file")}; '
+                               f'this client expects {self.station_file} (set HFMODEM_STATION '
+                               f"to the station's file, or source the flight env that started it)")
         if (not isinstance(service.get('state'), str)
                 or service['state'] not in wire.SERVICE_STATES
                 or not isinstance(service.get('incarnation'), str)

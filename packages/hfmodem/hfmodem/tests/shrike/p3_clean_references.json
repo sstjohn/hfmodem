@@ -1,0 +1,1879 @@
+{
+  "1003-0000": {
+    "discrete": [
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "1ed0c98806e8",
+        "row": 653706,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "206d4a30dc2d",
+        "row": 713706,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "317ffd9c9f60",
+        "row": 773706,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 32,
+        "bytes": 23,
+        "hash": "5d01c4e10fb0",
+        "row": 833706,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 1,
+        "bytes": 23,
+        "hash": "7ffcb134310c",
+        "row": 893586,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 2,
+        "bytes": 23,
+        "hash": "0c581eb5e85b",
+        "row": 953706,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 3,
+        "bytes": 45,
+        "hash": "7452c66853a7",
+        "row": 1013826,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 3,
+        "bytes": 23,
+        "hash": "eec806e2be62",
+        "row": 1073706,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 0,
+        "bytes": 22,
+        "hash": "0cfe05f110dd",
+        "row": 1133706,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 0,
+        "bytes": 22,
+        "hash": "0cfe05f110dd",
+        "row": 1253706,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "acc11a1fa186",
+        "row": 2422632,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "fe71559ed8fb",
+        "row": 2482512,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "5380fe3e334e",
+        "row": 2542512,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 32,
+        "bytes": 23,
+        "hash": "f9b9c3bbcde8",
+        "row": 2602632,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 1,
+        "bytes": 23,
+        "hash": "4a994015485f",
+        "row": 2662632,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 2,
+        "bytes": 23,
+        "hash": "ebce21dc1dff",
+        "row": 2722632,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 3,
+        "bytes": 23,
+        "hash": "eb1a8e96ae7f",
+        "row": 2782632,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 3,
+        "bytes": 23,
+        "hash": "eb1a8e96ae7f",
+        "row": 2842566,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 0,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 2902566,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 0,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 3022566,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 0,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 3082686,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 0,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 3202566,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "41f655dfeab9",
+        "row": 3531518,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "41f655dfeab9",
+        "row": 3591518,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "41f655dfeab9",
+        "row": 3651398,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "23dcf413017d",
+        "row": 3711518,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "9c64068d9b65",
+        "row": 3771398,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "159c32b24d5c",
+        "row": 3831518,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 33,
+        "bytes": 23,
+        "hash": "a2936f4f11e4",
+        "row": 3891398,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 34,
+        "bytes": 23,
+        "hash": "508cc2f5f9f8",
+        "row": 3951398,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 35,
+        "bytes": 23,
+        "hash": "d1a967f8e3ed",
+        "row": 4011398,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 32,
+        "bytes": 23,
+        "hash": "01af5bd8222b",
+        "row": 4131398,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 33,
+        "bytes": 23,
+        "hash": "23653b8f6412",
+        "row": 4191278,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 34,
+        "bytes": 23,
+        "hash": "874fc9eaa80d",
+        "row": 4251398,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 34,
+        "bytes": 23,
+        "hash": "874fc9eaa80d",
+        "row": 4311398,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 34,
+        "bytes": 23,
+        "hash": "874fc9eaa80d",
+        "row": 4371398,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 35,
+        "bytes": 23,
+        "hash": "3cffb0bb4e82",
+        "row": 4431398,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 35,
+        "bytes": 23,
+        "hash": "3cffb0bb4e82",
+        "row": 4491398,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 35,
+        "bytes": 23,
+        "hash": "3cffb0bb4e82",
+        "row": 4551518,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 32,
+        "bytes": 23,
+        "hash": "2da1255dcf8a",
+        "row": 4611398,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 33,
+        "bytes": 23,
+        "hash": "85dee0cd316b",
+        "row": 4671518,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 2,
+        "status": 34,
+        "bytes": 23,
+        "hash": "117374f504a4",
+        "row": 4731518,
+        "how": "SL2 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 35,
+        "bytes": 59,
+        "hash": "650f6406d5e4",
+        "row": 4791518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 35,
+        "bytes": 59,
+        "hash": "650f6406d5e4",
+        "row": 4851518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 32,
+        "bytes": 59,
+        "hash": "bf6262be8065",
+        "row": 4911518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 32,
+        "bytes": 59,
+        "hash": "bf6262be8065",
+        "row": 4971518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 33,
+        "bytes": 59,
+        "hash": "074d6134fc31",
+        "row": 5031638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 33,
+        "bytes": 59,
+        "hash": "074d6134fc31",
+        "row": 5091518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 34,
+        "bytes": 59,
+        "hash": "013f07b87210",
+        "row": 5151518,
+        "how": "tracked",
+        "bounded": false
+      },
+      {
+        "sl": 3,
+        "status": 34,
+        "bytes": 59,
+        "hash": "013f07b87210",
+        "row": 5211518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 35,
+        "bytes": 59,
+        "hash": "2203f124ec5b",
+        "row": 5271518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 35,
+        "bytes": 59,
+        "hash": "2203f124ec5b",
+        "row": 5331518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 32,
+        "bytes": 59,
+        "hash": "8a7752a20c93",
+        "row": 5391518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 32,
+        "bytes": 59,
+        "hash": "8a7752a20c93",
+        "row": 5451518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 33,
+        "bytes": 59,
+        "hash": "342c6d85fef9",
+        "row": 5511518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 33,
+        "bytes": 59,
+        "hash": "342c6d85fef9",
+        "row": 5571638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 34,
+        "bytes": 59,
+        "hash": "1a9d4cfe86fd",
+        "row": 5631518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 34,
+        "bytes": 59,
+        "hash": "1a9d4cfe86fd",
+        "row": 5691638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 35,
+        "bytes": 59,
+        "hash": "90954e4843b4",
+        "row": 5751638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 35,
+        "bytes": 59,
+        "hash": "90954e4843b4",
+        "row": 5811518,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 32,
+        "bytes": 59,
+        "hash": "b581a2e35811",
+        "row": 5871638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 33,
+        "bytes": 59,
+        "hash": "b6e0149ddf45",
+        "row": 5931638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 33,
+        "bytes": 59,
+        "hash": "b6e0149ddf45",
+        "row": 5991638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 33,
+        "bytes": 59,
+        "hash": "b6e0149ddf45",
+        "row": 6051638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 34,
+        "bytes": 59,
+        "hash": "de7302e04dac",
+        "row": 6111638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 34,
+        "bytes": 59,
+        "hash": "de7302e04dac",
+        "row": 6171638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 34,
+        "bytes": 59,
+        "hash": "de7302e04dac",
+        "row": 6231638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 34,
+        "bytes": 59,
+        "hash": "de7302e04dac",
+        "row": 6291638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 35,
+        "bytes": 59,
+        "hash": "ff1af259ad56",
+        "row": 6351638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 35,
+        "bytes": 59,
+        "hash": "ff1af259ad56",
+        "row": 6411638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 32,
+        "bytes": 59,
+        "hash": "385e6a6b6acc",
+        "row": 6471638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 32,
+        "bytes": 59,
+        "hash": "385e6a6b6acc",
+        "row": 6531638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 33,
+        "bytes": 59,
+        "hash": "2b7cbb35d6ed",
+        "row": 6591638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 33,
+        "bytes": 59,
+        "hash": "2b7cbb35d6ed",
+        "row": 6651638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 34,
+        "bytes": 59,
+        "hash": "4e35d40cc452",
+        "row": 6711638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 34,
+        "bytes": 59,
+        "hash": "4e35d40cc452",
+        "row": 6771638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 3,
+        "bytes": 59,
+        "hash": "28af6f0f6a01",
+        "row": 6831638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 3,
+        "bytes": 59,
+        "hash": "28af6f0f6a01",
+        "row": 6891638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 0,
+        "bytes": 59,
+        "hash": "a78487d39412",
+        "row": 6951638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 0,
+        "bytes": 59,
+        "hash": "a78487d39412",
+        "row": 7011638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 1,
+        "bytes": 59,
+        "hash": "2b54dbcc3c14",
+        "row": 7071638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 1,
+        "bytes": 59,
+        "hash": "2b54dbcc3c14",
+        "row": 7131638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 2,
+        "bytes": 59,
+        "hash": "86adbced9760",
+        "row": 7191638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 2,
+        "bytes": 59,
+        "hash": "86adbced9760",
+        "row": 7251638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 3,
+        "bytes": 45,
+        "hash": "6c93d357d401",
+        "row": 7311638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 3,
+        "bytes": 45,
+        "hash": "6c93d357d401",
+        "row": 7371638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 3,
+        "status": 0,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 7431638,
+        "how": "wideband pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 1,
+        "bytes": 3,
+        "hash": "d2eb962ecf57",
+        "row": 7820374,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 1,
+        "bytes": 3,
+        "hash": "d2eb962ecf57",
+        "row": 7880494,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 2,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 7940494,
+        "how": "SL1 pre-key",
+        "bounded": true
+      }
+    ],
+    "carrier": {
+      "length": 90,
+      "projections": [
+        -1.70000000000001,
+        -30.09999999999998,
+        134.3,
+        -110.5,
+        -248.5,
+        87.5,
+        -110.5,
+        133.9,
+        -83.1,
+        -0.8999999999999773,
+        27.699999999999996,
+        -163.89999999999998,
+        117.10000000000001,
+        -8.099999999999994,
+        54.89999999999999,
+        -108.29999999999998,
+        114.89999999999999,
+        51.500000000000014,
+        -27.699999999999996,
+        -30.899999999999984,
+        231.10000000000002,
+        60.099999999999994,
+        7.700000000000003,
+        -279.5,
+        -142.1,
+        -20.9,
+        -22.899999999999977,
+        141.89999999999998,
+        -114.5,
+        31.099999999999994,
+        28.700000000000024,
+        279.3
+      ],
+      "l2": 132.224922007918,
+      "peak": 14.7
+    }
+  },
+  "1002-2349": {
+    "discrete": [
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "1ed0c98806e8",
+        "row": 1253629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "206d4a30dc2d",
+        "row": 1313509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "317ffd9c9f60",
+        "row": 1373629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "a958c3ce0823",
+        "row": 1493629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "a958c3ce0823",
+        "row": 1553629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "cc71237a93fd",
+        "row": 1673629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "cc71237a93fd",
+        "row": 1733629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "cc71237a93fd",
+        "row": 1793629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "f03040884336",
+        "row": 1853629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "f03040884336",
+        "row": 1913629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "1973fc19ebda",
+        "row": 1973509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "1973fc19ebda",
+        "row": 2033509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "1973fc19ebda",
+        "row": 2093509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "920b3862373f",
+        "row": 2153509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "920b3862373f",
+        "row": 2213629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "920b3862373f",
+        "row": 2273749,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "c7127540e918",
+        "row": 2333749,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "31fc22913cad",
+        "row": 2393749,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "0f7b5923924e",
+        "row": 2513629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "0f7b5923924e",
+        "row": 2573509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "5052bf677c3e",
+        "row": 2633509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "5052bf677c3e",
+        "row": 2693509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "13b2c17fbf86",
+        "row": 2753509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "13b2c17fbf86",
+        "row": 2813509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "13b2c17fbf86",
+        "row": 2873509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "13b2c17fbf86",
+        "row": 2933509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "13b2c17fbf86",
+        "row": 2993509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "c85c8ad48a69",
+        "row": 3113509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "c85c8ad48a69",
+        "row": 3173509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "c85c8ad48a69",
+        "row": 3233509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "c85c8ad48a69",
+        "row": 3293509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "230ef0750179",
+        "row": 3413509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "230ef0750179",
+        "row": 3473509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "895d2e3e9b65",
+        "row": 3533509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "895d2e3e9b65",
+        "row": 3593389,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "f91222e38787",
+        "row": 3653509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "f91222e38787",
+        "row": 3713509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "4b5c9b45a809",
+        "row": 3773509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "4b5c9b45a809",
+        "row": 3833509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "4b5c9b45a809",
+        "row": 3893509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "3e11810150f5",
+        "row": 3953509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "3e11810150f5",
+        "row": 4013509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "3e11810150f5",
+        "row": 4073509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "3e11810150f5",
+        "row": 4133389,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "3e11810150f5",
+        "row": 4193509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "6f31304cdfd0",
+        "row": 4253509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "df5bbccc01ac",
+        "row": 4313509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "df5bbccc01ac",
+        "row": 4373389,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "df5bbccc01ac",
+        "row": 4433389,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "95785dc87815",
+        "row": 4493389,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "95785dc87815",
+        "row": 4553389,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "95785dc87815",
+        "row": 4613509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "95785dc87815",
+        "row": 4673389,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "95785dc87815",
+        "row": 4733509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "95785dc87815",
+        "row": 4793509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "95785dc87815",
+        "row": 4853509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "95785dc87815",
+        "row": 4913629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "90cd6e3ce0b1",
+        "row": 4973629,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "507712a3a0e1",
+        "row": 5033509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "0d517f1ce61e",
+        "row": 5093509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "0d517f1ce61e",
+        "row": 5153389,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "0d517f1ce61e",
+        "row": 5213389,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "161057a23241",
+        "row": 5273389,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "161057a23241",
+        "row": 5333509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "161057a23241",
+        "row": 5393389,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "161057a23241",
+        "row": 5453509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "161057a23241",
+        "row": 5513509,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "161057a23241",
+        "row": 5573525,
+        "how": "scanned RX 0 Hz",
+        "bounded": false
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "9c3581f7d2b7",
+        "row": 5693545,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "9c3581f7d2b7",
+        "row": 5753545,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "f04905575a16",
+        "row": 5813305,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "f04905575a16",
+        "row": 5873305,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "f04905575a16",
+        "row": 5933425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "f04905575a16",
+        "row": 5993305,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "f04905575a16",
+        "row": 6053425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "f04905575a16",
+        "row": 6113425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "22644c030fdd",
+        "row": 6173425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "22644c030fdd",
+        "row": 6233545,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "22644c030fdd",
+        "row": 6353545,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "9a6b2ed6e71d",
+        "row": 6413545,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "2d32b984b690",
+        "row": 6473425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 35,
+        "bytes": 5,
+        "hash": "2d32b984b690",
+        "row": 6533425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "35ef6d06fde8",
+        "row": 6593425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "35ef6d06fde8",
+        "row": 6713545,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 32,
+        "bytes": 5,
+        "hash": "35ef6d06fde8",
+        "row": 6773425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "b4141cde353e",
+        "row": 6833545,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "218302941634",
+        "row": 6953545,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 34,
+        "bytes": 5,
+        "hash": "218302941634",
+        "row": 7013425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 3,
+        "bytes": 5,
+        "hash": "5d2746914783",
+        "row": 7073425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 3,
+        "bytes": 5,
+        "hash": "5d2746914783",
+        "row": 7133425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 0,
+        "bytes": 5,
+        "hash": "478ec60ddb3e",
+        "row": 7193305,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 0,
+        "bytes": 5,
+        "hash": "478ec60ddb3e",
+        "row": 7253425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 0,
+        "bytes": 5,
+        "hash": "478ec60ddb3e",
+        "row": 7313425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 0,
+        "bytes": 5,
+        "hash": "478ec60ddb3e",
+        "row": 7373425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 1,
+        "bytes": 5,
+        "hash": "f3419370fa07",
+        "row": 7433545,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 2,
+        "bytes": 5,
+        "hash": "f9775fcee3a8",
+        "row": 7853425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 3,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 7973425,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 97,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 9622130,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 98,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 9682130,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 99,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 9742130,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 99,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 9802130,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 99,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 9862250,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 99,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 9922250,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 99,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 9982250,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 96,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 10042130,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 96,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 10102250,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 97,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 10162250,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 98,
+        "bytes": 0,
+        "hash": "e3b0c44298fc",
+        "row": 10222130,
+        "how": "SL1 pre-key",
+        "bounded": true
+      },
+      {
+        "sl": 1,
+        "status": 33,
+        "bytes": 5,
+        "hash": "acc11a1fa186",
+        "row": 10550951,
+        "how": "SL1 pre-key",
+        "bounded": true
+      }
+    ],
+    "carrier": {
+      "length": 109,
+      "projections": [
+        37.79999999999999,
+        -63.199999999999996,
+        39.199999999999996,
+        -13.000000000000005,
+        -215.6,
+        38.99999999999999,
+        -89.19999999999999,
+        63.99999999999999,
+        -38.59999999999999,
+        38.200000000000024,
+        -12.400000000000011,
+        -215.19999999999996,
+        139.6,
+        37.60000000000001,
+        63.79999999999999,
+        -114.20000000000002,
+        37.99999999999999,
+        38.20000000000001,
+        -38.00000000000001,
+        -12.999999999999995,
+        317.4,
+        12.6,
+        88.39999999999999,
+        -241.6,
+        -114.4,
+        -88.4,
+        -114.6,
+        215.8,
+        -114.80000000000004,
+        38.400000000000006,
+        114.0,
+        317.59999999999997
+      ],
+      "l2": 132.5062262688059,
+      "peak": 12.9
+    }
+  }
+}

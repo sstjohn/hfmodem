@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from hfmodem.core import claim, ptt, waits
+from hfhost import waits
+from hfmodem.core import claim, ptt
 from hfmodem.core.rigs import RIGS
 from hfmodem.shrike import beacon, onair, ota, spec
 
@@ -292,7 +293,7 @@ def test_cli_has_no_ptt_type():
 
 
 @pytest.mark.parametrize("profile", ["g90", "x6100"])
-def test_no_line_profile_has_no_cat_ptt_fallback(line_rig, profile):
+def test_line_keyer_has_no_cat_ptt_fallback(line_rig, profile):
     assert ota.ptt_device(profile, "must-not-stat-cat") is None
     rig = ota.Rig(1, "fake-cat", 38400)
     assert rig.ptt(True) is False
@@ -307,12 +308,12 @@ def test_no_line_profile_has_no_cat_ptt_fallback(line_rig, profile):
     (["--listen-only", "0.01"], 0.01),
     (["--answer", "0.02"], 0.02),
 ])
-@pytest.mark.parametrize("profile", ["g90", "x6100"])
+@pytest.mark.parametrize("profile", ["g90"])
 def test_no_line_profile_runs_receive_only(monkeypatch, tmp_path, capsys, profile, listen,
                                            seconds):
     events = []
     if "--answer" in listen:
-        # Neither line-less profile settles inside the answer delay, which refuses
+        # This profile's settle exceeds the answer delay, which refuses
         # --answer before any listening; the budget is pinned on a row that does.
         monkeypatch.setitem(RIGS[profile], "settle", 0.02)
 

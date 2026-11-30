@@ -7,16 +7,33 @@ from numpy.lib.stride_tricks import sliding_window_view as windows
 from scipy.signal import firwin
 
 from . import varahf500 as rx
+from .. import banks
 
 FS = 48000
 BLOCK = 1024
 AA = firwin(129, 2800, fs=FS)
 LP = firwin(101, 120, fs=6000)
 DELAY = 64 + 8 * 50
-REF = np.array([rx._GRID480[rx.grid480_index(s, rx.NSYM)] for s, _ in rx.SUBBANDS])
-D = REF[:, 1:] * REF[:, :-1].conj()
-Q = np.zeros_like(D)
-np.divide(D * D, np.abs(D) ** 2, out=Q, where=np.abs(D) > 0)
+
+
+@banks.cached
+def references():
+    """``(REF, D, Q)``: the grid480 reference of each sub-band's frame, its lag-1
+    products, and their unit squares, from the bank in effect."""
+    ref = np.array([rx._GRID480[rx.grid480_index(s, rx.NSYM)] for s, _ in rx.SUBBANDS])
+    # The lead is keyed independently of the grid; acquisition scores only the body.
+    ref[:, :9] = 0
+    d = ref[:, 1:] * ref[:, :-1].conj()
+    q = np.zeros_like(d)
+    np.divide(d * d, np.abs(d) ** 2, out=q, where=np.abs(d) > 0)
+    return ref, d, q
+
+
+@banks.cached
+def __getattr__(name):
+    if name in ('REF', 'D', 'Q'):
+        return references()[('REF', 'D', 'Q').index(name)]
+    raise AttributeError(name)
 
 
 class Decimator:
@@ -37,7 +54,7 @@ class Lattice:
         self.phases = phases
         self.step = 64 // phases
         self.pairs = pairs
-        self.q = Q[:, :9 + pairs]
+        self.q = references()[2][:, :9 + pairs]
         assert np.all((np.abs(self.q) > 0).sum(axis=1) == pairs)
         self.span = self.q.shape[1] * phases
         n = 128 // self.step
@@ -142,15 +159,17 @@ class FeatureTrack:
     def __init__(self, phases=8, stage='all'):
         if phases not in (2, 4, 8) or stage not in ('front', 'subbands', 'lattice', 'all'):
             raise ValueError('Invalid BW500 feature configuration')
+        self.bank = banks.current()
         self.low_start = 0
         self.last_low = np.empty(0)
         self.front = Decimator()
-        self.lattice = Lattice(phases)
-        self.index = [Index(1024, phases), Index(2048, phases)]
+        self.lattice = Lattice(phases) if stage != 'front' else None
+        self.index = [Index(1024, phases), Index(2048, phases)] if stage == 'all' else []
         self.stage = stage
         self.pending = np.empty(0)
         self.samples = 0
 
+    @banks.bound
     def feed(self, x):
         x = np.asarray(x, dtype=float)
         if x.ndim != 1:

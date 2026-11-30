@@ -37,6 +37,10 @@ def blocked():
     assert release.wait(30)
 rec._enqueue(blocked)
 assert entered.wait(TIMEOUT)
+# The reader index is published apart from storage: hold it too, so it stays behind the files.
+shown = threading.Event()
+rec._visible.put(lambda: shown.set() or release.wait(30))
+assert shown.wait(TIMEOUT)
 consume = rec._consume
 def observed(*args):
     consume(*args)

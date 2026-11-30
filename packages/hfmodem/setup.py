@@ -61,8 +61,12 @@ class OperatorSdist(sdist):
 
 # Release wheels are py3-none-any (PyPI refuses bare linux tags), so a pure build
 # outranks HFMODEM_NATIVE; source installs and editable checkouts still build the
-# P4 LONG kernel when cargo is present.
+# cdylib kernels when cargo is present.
 pure = os.environ.get('HFMODEM_PURE') == '1'
+TARGETS = tomllib.loads((HERE / 'native/targets.toml').read_text()).values()
+# Keyed by the last name component, which is all get_ext_filename sees.
+CDYLIBS = {target['module'].rpartition('.')[2]: target
+           for target in TARGETS if target['kind'] == 'cdylib'}
 
 native_options = {}
 if os.environ.get('HFMODEM_NATIVE') == '1' and not pure:
@@ -73,9 +77,9 @@ if os.environ.get('HFMODEM_NATIVE') == '1' and not pure:
     #   HFMODEM_NATIVE=1 python setup.py build_rust --inplace --release
     # or a wheel: HFMODEM_NATIVE=1 pip wheel --no-build-isolation --no-deps .
     native_options = {
-        'rust_extensions': [RustExtension('hfmodem.core._dsp',
-                                         path='native/Cargo.toml', binding=Binding.PyO3,
-                                         args=['--locked'])],
+        'rust_extensions': [RustExtension(target['module'], path=f"{target['crate']}/Cargo.toml",
+                                          binding=Binding.PyO3, args=['--locked'])
+                            for target in TARGETS if target['kind'] == 'pyo3'],
         'options': {'bdist_wheel': {'py_limited_api': 'cp313'}},
         'zip_safe': False,
     }
@@ -84,7 +88,7 @@ if os.environ.get('HFMODEM_NATIVE') == '1' and not pure:
 class NativeBuild(build_ext):
     def get_ext_filename(self, fullname):
         # get_ext_fullpath passes only the last component of the module name.
-        if fullname.rpartition('.')[2] != '_p4long_native':
+        if fullname.rpartition('.')[2] not in CDYLIBS:
             return super().get_ext_filename(fullname)
         target = os.environ.get('CARGO_BUILD_TARGET', '')
         platform = ('win32' if 'windows' in target else 'darwin' if 'apple' in target
@@ -93,12 +97,12 @@ class NativeBuild(build_ext):
         return os.path.join(*fullname.split('.')) + suffix
 
     def build_extension(self, ext):
-        # LONG replies need the native kernel to meet the slot; measured Python exceeds the budget.
+        kernel = CDYLIBS[ext.name.rpartition('.')[2]]
         cargo = shutil.which('cargo')
         if cargo is None:
-            self.warn('cargo unavailable; installing P4 LONG Python fallback')
+            self.warn(f'cargo unavailable; installing without {ext.name}')
             return
-        crate = HERE / 'native/p4long'
+        crate = HERE / kernel['crate']
         target = os.environ.get('CARGO_BUILD_TARGET', '')
         # ARMv7 cross-builds need the armv7-unknown-linux-gnueabihf target and linker.
         environment = os.environ.copy()
@@ -109,21 +113,21 @@ class NativeBuild(build_ext):
                             '--manifest-path', str(crate / 'Cargo.toml'),
                             '--target-dir', str(crate / 'target')], check=True, env=environment)
             if self.editable_mode:
-                # An editable checkout loads the kernel from native/p4long/target; a copy
+                # An editable checkout loads the kernel from its crate's target; a copy
                 # beside the sources would shadow later cargo builds.
                 return
             destination = Path(self.get_ext_fullpath(ext.name))
             suffix = destination.suffix
             source = crate / 'target' / target / 'release' / (
-                ('hfmodem_p4long' if suffix == '.dll' else 'libhfmodem_p4long') + suffix)
+                ('' if suffix == '.dll' else 'lib') + kernel['library'] + suffix)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
         except (OSError, subprocess.CalledProcessError) as error:
-            self.warn(f'P4 LONG native build unavailable; installing Python fallback: {error}')
+            self.warn(f'{ext.name} native build unavailable; installing without it: {error}')
 
 
-p4long = [] if pure else [
-    Extension('hfmodem.shrike._p4long_native', ['native/p4long/src/lib.rs'], optional=True)]
+kernels = [] if pure else [Extension(target['module'], [f"{target['crate']}/src/lib.rs"], optional=True)
+                           for target in CDYLIBS.values()]
 
 setup(cmdclass={'build_py': OperatorBuild, 'sdist': OperatorSdist, 'build_ext': NativeBuild},
-      ext_modules=p4long, **native_options)
+      ext_modules=kernels, **native_options)

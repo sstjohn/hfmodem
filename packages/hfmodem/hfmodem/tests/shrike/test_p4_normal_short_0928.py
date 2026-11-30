@@ -14,6 +14,7 @@ from hfmodem.shrike.p4turn import State
 from hfmodem.tests.shrike.test_p4turn import machine
 from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx, FS
 from hfmodem.tests.evidence import CAPTURES
+from hfmodem.tests.shrike.p4_normal_corpus import PARTS, run
 
 RASTER = 1667751
 TEXT = b'119 daily minutes remaining with WS8EOC '
@@ -420,11 +421,11 @@ def test_data_response_repeat_keeps_the_same_inflight_bytes():
     assert m.data_repeats == 1
 
 
-def test_normal_short_false_accept_corpus():
+@pytest.mark.parametrize('part', PARTS)
+def test_normal_short_false_accept_corpus(part):
     import json
-    from hfmodem.tests.shrike.p4_normal_corpus import run
     test_ws8eoc_0928_stream_short_combines_by_the_third_copy()
-    result = run()
+    result = run(part)
     print('NORMAL_CORPUS_RESULT '+json.dumps(result), flush=True)
 
 

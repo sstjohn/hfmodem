@@ -74,14 +74,15 @@ def link_setup_tx(caller_callsign: str, over: int = 0,
                   bw: str = "2300", level: int = 4, ask: int = 4,
                   grade: int = 0x80, high_speed: bool = False,
                   lead: _tx.VB6Rnd | None = None,
-                  compression: str = "OFF") -> np.ndarray:
+                  compression: str = "OFF", encryption: int = 0) -> np.ndarray:
     """Render caller identity at the offer's host speed level (1..4).
 
     ``level`` is the host speed, unlike ``data_over_tx``'s record index.
     The default preserves the established level-4 waveform at each bandwidth.
     ``lead`` is the session's lead stream  [see data_over_tx].
     """
-    frame = _vf.link_setup_frame(caller_callsign, bw, level, ask, grade, high_speed, compression)
+    frame = _vf.link_setup_frame(caller_callsign, bw, level, ask, grade, high_speed, compression,
+                                 encryption)
     if str(bw) == "500":
         return _tx500.synth_burst(frame, onset=ONSET_500, ncol=_NCOL_500,
                                   level=level, lead=lead)

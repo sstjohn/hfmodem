@@ -163,7 +163,7 @@ def lease(mode, *, env=None):
         cfg = selection._STATION_CONFIG
         devices = hardware.Devices(cat_port=selection.CAT_PORT or None,
             ptt_port=selection.PTT_PORT or None, capture=selection.AUDIO_IN,
-            playback=selection.AUDIO_OUT, cat=CAT_BACKENDS[cfg.rig.cat] if cfg else 'serial')
+            playback=selection.AUDIO_OUT, cat=CAT_BACKENDS[cfg.rig.cat if cfg else selection.RIG_PROFILE.get('cat', 'yaesu')])
         saved = hardware.vacate()
         acquired = None
         old = os.environ.get('RIG_CLAIMED')
@@ -412,6 +412,7 @@ def end_group(process):
 
 
 def end_child(process, *, interrupt=False):
+    """Return True for a live-to-stopped transition, None if already gone, False if protected."""
     child = process if isinstance(process, NativeChild) else process._claim_child
     if not child.alive():
         record_exit(child)
@@ -423,17 +424,18 @@ def end_child(process, *, interrupt=False):
             child.interrupt()
             if child.wait_gone(REAP_GRACE_S):
                 record_exit(child)
-                return
+                return True
         child.terminate()
         if child.wait_gone(REAP_GRACE_S):
             record_exit(child)
-            return
+            return True
         if cleanup_tree(child.pid):
             return False
         child.kill()
         if not child.wait_gone(REAP_GRACE_S):
             raise hardware.ClaimError(f'child pid {child.pid} did not terminate')
         record_exit(child)
+        return True
 
 
 def record_exit(child):
@@ -485,6 +487,9 @@ def assess(mode, dial, emission, bandwidth='', *, env):
     from .launch import Failure, Launcher, environment
     stdout, stderr = io.StringIO(), io.StringIO()
     with lease(mode, env=env) as descriptor, launch(descriptor):
+        # Process-wide, like the redirects: sound only because a campaign calls this on
+        # its main thread between arms, and no thread alive then reads the environment
+        # or spawns. It also scopes the Launcher's own writes (HFMODEM_RIG, AUDIO_*, PATH).
         with redirect_stdout(stdout), redirect_stderr(stderr), environment(env):
             try:
                 launcher = Launcher()

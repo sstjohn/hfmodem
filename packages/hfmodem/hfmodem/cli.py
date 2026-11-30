@@ -184,6 +184,8 @@ def cmd_station(args) -> int:
         return exc.exit_code
     try:
         cfg = _config(service.station_file)
+        from hfmodem.kestrel.host import table_bank
+        table_bank.start(path=service.station_file, cfg=cfg)
         from hfmodem.core.recording import resolve_recording
         selected = resolve_recording(args.recording, config=cfg,
                                      no_record=args.no_record, record=args.record)
@@ -312,6 +314,14 @@ def build_parser() -> argparse.ArgumentParser:
     winlink = sub.add_parser('winlink', help='guided PACTOR-3 or VARA Winlink mail session', add_help=False)
     winlink.add_argument('args', nargs=argparse.REMAINDER)
     winlink.set_defaults(fn=lambda args: __import__('hfmodem.operator.bootstrap', fromlist=['winlink']).winlink(args.args))
+
+    pat = sub.add_parser('pat', help='Winlink mail with Pat over one owned station modem')
+    pat.add_argument('protocol', choices=('pactor', 'vara', 'ardop'))
+    pat.add_argument('gateway')
+    pat.add_argument('--station', type=Path)
+    pat.add_argument('--mbox', type=Path, required=True)
+    pat.add_argument('--pat-bin', type=Path, default=Path('pat'))
+    pat.set_defaults(fn=lambda args: __import__('hfmodem.operator.pat', fromlist=['run']).run(args))
 
     sub.add_parser("devices", help="list sound cards").set_defaults(fn=cmd_devices)
 

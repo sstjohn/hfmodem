@@ -21,6 +21,8 @@ markers = [
     "hardware: needs the radio or the sound card (HFMODEM_RIG, HFMODEM_AUDIO)",
     "wheel: builds a real wheel and inspects its contents",
     "posix_only(reason): needs POSIX (fcntl, termios, ptys, signals, /proc, bash); skipped elsewhere with the reason",
+    "proof: requires the validated tty0tty line surrogate",
+    "noline: coexistence row without a line proof",
 ]
 
 [tool.ruff]

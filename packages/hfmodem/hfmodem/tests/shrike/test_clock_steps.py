@@ -14,10 +14,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from hfmodem.core.waits import Timer
+from hfhost.waits import Timer
 from hfmodem.shrike import onair, ota
 from hfmodem.shrike.station_runtime import StationPtcRuntime
-from hfmodem.tests.clock_steps import step_forward
+from hfhost.testing.clock_steps import step_forward
 
 
 @pytest.fixture

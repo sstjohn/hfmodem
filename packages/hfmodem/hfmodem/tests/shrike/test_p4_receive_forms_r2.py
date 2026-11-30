@@ -11,6 +11,8 @@ import importlib.util
 import json
 
 import pytest
+
+from hfmodem.tests.float_reference import fingerprint, assert_fingerprint, assert_fingerprint_values
 from hfmodem.tests.evidence import CAPTURES
 from hfmodem.tests.shrike.r2_replay import ROOT, BoundaryError, FS, digest
 
@@ -165,6 +167,9 @@ def test_baseline_timestamps():
 def _check_saved_result(actual, expected):
     # Retain the original final-rounding tolerance and every field comparison.
     if isinstance(expected, dict):
+        if set(expected) == {'length', 'projections', 'l2', 'peak'}:
+            assert_fingerprint_values(actual, expected)
+            return
         assert actual.keys()==expected.keys()
         for key in expected:
             if key in ('score', 'coherence', 'lattice') and isinstance(expected[key], float):
@@ -175,6 +180,13 @@ def _check_saved_result(actual, expected):
         assert len(actual)==len(expected)
         for got, want in zip(actual, expected):
             _check_saved_result(got, want)
+    elif (isinstance(expected, str) and len(expected) == 64
+          and isinstance(actual, dict) and 'projections' in actual):
+        # Immutable private archives retain their historical waveform IDs;
+        # only decimal numerical references participate in the comparison.
+        from pathlib import Path
+        references = json.loads((Path(__file__).parent / 'fixtures/receive_forms_waveforms.json').read_text())
+        assert_fingerprint_values(actual, references[expected])
     else:
         assert actual==expected
 
@@ -214,7 +226,7 @@ def _stock_repeat_headers(emissions):
     for row in emissions:
         if row[0]=='normal' and last is not None and last[0]=='normal' and last[3]==row[3]:
             wave = short_packet(bytes.fromhex(row[4]), row[3], header='B')
-            row = [*row[:5], hashlib.sha256(wave.tobytes()).hexdigest()]
+            row = [*row[:5], fingerprint(wave)]
         result.append(row)
         last = row
     return result
@@ -910,3 +922,15 @@ def test_legacy_breakin_keeps_its_original_read_schedule(monkeypatch, arm, expec
     monkeypatch.setattr(replay.Capture, 'take_until', capture)
     replay.replay(arm)
     assert (p4turn.State.IRS_BREAKIN, p4turn.State.IRS_BREAKIN, keyed_at) in captures
+
+
+def test_waveform_reference_rejects_changed_block():
+    # WHY: shared 1e-9 policy clears libm/SIMD last bits and detects signal changes.
+    import numpy as np
+    from hfmodem.shrike import p4robusttx
+    wave = p4robusttx.robust_word('X27').copy()
+    reference = fingerprint(wave)
+    start = max(0, int(np.argmax(np.abs(wave))) - 24)
+    wave[start:start + 48] *= 1.001
+    with pytest.raises(AssertionError):
+        assert_fingerprint(wave, reference)

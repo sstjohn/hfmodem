@@ -52,7 +52,7 @@ from hfmodem.core.ptt import PttError, RtsPtt
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.rigs import RIGS, resolve_rig
 from hfmodem.core.rig import Rig, RigError, unkey_on_signal
-from hfmodem.core.waits import Timer, sleep_until
+from hfhost.waits import Timer, sleep_until
 from hfmodem.station.process import cat_backend, cat_driver
 
 #: How long each stream is listened to before its level is believed.
@@ -364,7 +364,9 @@ class Preflight:
         and it is 200 ms of unmodulated key like everything else here.
         """
         cfg = self.cfg
-        wire = (f"{cfg.rig.ptt.backend.upper()} on {cfg.rig.ptt.port}, "
+        cat_ptt = cfg.rig.ptt.backend == "cat"
+        wire = (f"CAT PTT helper owns {cfg.resolved_profile.get('cat_port')}"
+                if cat_ptt else f"{cfg.rig.ptt.backend.upper()} on {cfg.rig.ptt.port}, "
                 + (f"CAT on {cfg.resolved_profile.get('cat_port')}"
                    if cat_backend(cfg.rig.cat) == "serial"
                    else f"CAT via rigctld at {cfg.rig.host}:{cfg.rig.port}"))
@@ -375,13 +377,17 @@ class Preflight:
                 # lazy today, but nothing states or tests that, and a hardware fault
                 # surfacing at construction must be a line that could not be
                 # measured, not the end of the run.
+                driver = cat_driver(cfg)
+                line = driver.keying_line() if cat_ptt else RtsPtt(cfg.rig.ptt.port)
                 rig = self.rig = Rig(
-                    model=cfg.rig.model, cat=cat_driver(cfg),
-                    ptt=RtsPtt(cfg.rig.ptt.port), profile=cfg.profile,
+                    model=cfg.rig.model, cat=driver,
+                    ptt=line, profile=cfg.profile,
                     control=cfg.control, mycall=cfg.station.mycall,
-                    transmit=cfg.station.transmit, max_key_s=cfg.rig.max_key_s)
+                    transmit=cfg.station.transmit, max_key_s=cfg.rig.max_key_s,
+                    configured_dial_hz=cfg.rig.dial_hz,
+                    voice_max_key_s=cfg.rig.voice_max_key_s, tune_max_key_s=cfg.rig.tune_max_key_s)
                 rig.ptt.open()
-                report = rig.arm(prove_ptt=True)
+                report = rig.arm(prove_ptt=not cat_ptt)
                 break
             except Exception as exc:      # noqa: BLE001
                 if rig is not None:
@@ -424,6 +430,11 @@ class Preflight:
 
     def _keying(self, audio: StationAudio | None, rig: Rig | None) -> None:
         """Key five times, unmodulated, and time the receiver either side of it."""
+        if self.cfg.rig.ptt.backend == "cat":
+            for name in ("PTT actuation", "T/R recovery"):
+                self.say(name, UNKNOWN, "CAT PTT timing provisional; nothing was keyed",
+                         "active proof requires an explicit bench action; lease and RF state unverified")
+            return
         if audio is None or rig is None:
             why = ("the card did not open" if audio is None
                    else "the rig is not usable")

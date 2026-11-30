@@ -4,7 +4,9 @@
 
 Our first body of a turn drew V27 in every slot (WS8EOC 22:08Z, VE3KPG 22:15Z,
 K4MSU 05:18Z), where KY2D's in k0003 drew V27 once and went on 13, 60 and its
-long. `--p4-turn-entry ladder` now takes that V27 as the body's ack.
+long. Either turn entry now takes that V27 as the body's ack unless a V27 word
+granted the turn; after a V27 grant only the ladder entry for a long does
+(test_p4_ack_rule_1121).
 
 As IRS we answered a repeated packet with the same word until the link ended
 (WS8EOC c3 x41 under V27, K4MSU c0 x10 under X27), and the partner word moved
@@ -41,12 +43,12 @@ def test_ladder_entry_takes_v27_to_the_first_body_and_keys_13_60_and_the_long():
     assert last.kind == Kind.LONG and last.status & 3 == 1 and last.payload[:1] == b'B'
 
 
-def test_by_default_v27_to_the_first_body_repeats_it():
+def test_by_default_v27_to_the_first_body_also_goes_on_to_13():
     m, last = first_body()
-    assert (last.kind, last.state, last.payload) == (Kind.BODY, State.ISS_DATA, REPLY[:31])
+    assert (last.kind, last.value) == (Kind.SHORT, 13)
 
 
-def test_ladder_entry_leaves_v27_to_a_later_normal_a_repeat():
+def test_ladder_entry_leaves_v27_to_a_word_yield_body_a_repeat():
     m, a = machine(role='irs', data='body', managed_application=True, turn_entry='ladder')
     a.on_host_data(REPLY + b'B' * 200)
     m._begin_data_turn(10 * FS, word_yield=True)
@@ -104,28 +106,37 @@ def answers_between(probe, start, end):
             for e in keyed(probe, start, end) if e['kind'] == 'word']
 
 
-def test_ws8eoc_2208_c3_run_flips_after_two_held_v27_repeats(monkeypatch):
+def test_ws8eoc_2208_c3_run_flips_after_two_held_x27_repeats(monkeypatch):
+    # c1 now draws X27 after the early V27 (test_p4_ack_rule_1121), so the
+    # chain reaches c3 under X27 where it reached it under V27 on air.
     held = answers_between(replay('ws8eoc-2208', monkeypatch), 31.9, 84.)
-    assert [w for _, w, _ in held] == ['V27'] * len(held) and len(held) == 42
+    assert [w for _, w, _ in held] == ['X27'] * len(held) and len(held) == 42
     run = answers_between(replay('ws8eoc-2208', monkeypatch, **STOCK_TURN),
                           31.9, 84.)
     assert run[:6] == [
-        (31.933, 'V27', 'new packet after X27'), (33.179, 'V27', 'repeat keeps V27'),
-        (34.429, 'V27', None), (35.68, 'V27', 'repeat keeps V27'), (36.93, 'V27', None),
-        (38.179, 'X27', 'flip after 2 repeats under V27')]
+        (31.933, 'X27', 'new packet after V27'), (33.179, 'X27', 'repeat keeps X27'),
+        (34.429, 'X27', None), (35.68, 'X27', 'repeat keeps X27'), (36.93, 'X27', None),
+        (38.179, 'V27', 'flip after 2 repeats under X27')]
     assert {w for _, w, _ in run} == {'V27', 'X27'}
 
 
 def test_ws8eoc_2208_first_body_of_the_turn_goes_on_to_13_under_the_ladder_entry(monkeypatch):
+    # The live turn: 0x40 break-in 100.675, turn 101.605, data body from 101.925,
+    # and no hand-back; the lone V27 after our v50 answer is not a hand-over.
     probe = replay('ws8eoc-2208', monkeypatch, **STOCK_TURN)
-    after = keyed(probe, 111.9, 114.)
+    assert not [e for e in keyed(probe, 98.5, 101.9) if e['state'] == 'ISS_HANDBACK'
+                or e['kind'] == 'normal' and not e['payload']]
+    after = keyed(probe, 103.1, 105.)
     assert [(e['kind'], e['state'], e['status']) for e in after[:2]] == [
         ('body', 'ISS_DATA', 0), ('short', 'ISS_LADDER', 0)]
+    assert round(after[0]['at'] / FS, 3) == 103.182
     assert after[0]['payload'] == REPLY.hex() and after[1]['value'] == 13
     assert any(e['event'] == 'IssAck' and e['word'] == 'V27' and e['verdict'] == 'ack'
-               and 112. < e['at'] / FS < 113. for e in probe.link_events)
+               and 103.9 < e['at'] / FS < 104.4 for e in probe.link_events)
     default = keyed(replay('ws8eoc-2208', monkeypatch), 101.9, 111.)
-    assert [(e['kind'], e['state']) for e in default] == [('body', 'ISS_DATA')] * 8
+    assert [(e['kind'], e['state'], e['status']) for e in default] == (
+        [('body', 'IRS_BREAKIN', 0x40)] + [('body', 'ISS_DATA', 0)] * 7)
+    assert round(default[0]['at'] / FS, 3) == 101.932
 
 
 def test_k4msu_2211_c0_run_flips_after_two_held_x27_repeats(monkeypatch):

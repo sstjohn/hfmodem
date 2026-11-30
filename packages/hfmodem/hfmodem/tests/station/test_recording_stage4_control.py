@@ -15,6 +15,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from hfhost.testing.clock_steps import waits_keep_time
 from hfmodem.tests.station.recording_support import TIMEOUT, bounded, flush, pcm, push, audio_files, readable
 
 
@@ -272,6 +273,7 @@ def test_console_launcher_maps_delayed_source_edges_and_replacement(stage4, monk
     monkeypatch.setenv('HFMODEM_RECORDING', 'contacts')
     monkeypatch.setattr(capture, 'CARD_RATE_HZ', 8)
     monkeypatch.setattr(recording.time, 'monotonic', stage4.clock)
+    waits_keep_time(monkeypatch)
     plan = dict(env={'HFMODEM_RECORDING': 'contacts'})
     env, rd, sender = station.attached_control(plan)
     monkeypatch.setenv('HFMODEM_RECORDING_CONTROL_OUT_FDS', plan['env']['HFMODEM_RECORDING_CONTROL_OUT_FDS'])
@@ -329,6 +331,7 @@ def test_adc_drift_preserves_contiguous_samples_and_child_bounds(sessions, monke
     sender = recording.ChildControlSender(wr)
     sender.bind(parent, anchors={})
     receiver = recording.ChildControlReceiver(child, rd)
+    waits_keep_time(monkeypatch)
     try:
         for n in range(400):
             adc = 100. + n * size / measured
@@ -430,3 +433,48 @@ def test_idling_with_an_end_still_queued_frees_its_contacts_slot():
     finally:
         sender.close(timeout=TIMEOUT)
         os.close(rd)
+
+
+def _witness_exits(sender, rd):
+    os.close(rd)
+    sender.send(dict(op='anchor', positions={}))
+    for _ in range(200):
+        if sender._fd is None:
+            return
+        threading.Event().wait(.01)
+    pytest.fail('a sender writing to an exited witness never went idle')
+
+
+def test_a_witness_that_exits_between_contacts_goes_quietly():
+    """The witness that places no receiver exits and says so itself; the launcher's
+    later controls must not each print a broken pipe."""
+    from hfmodem.core import recording
+    reports = []
+    rd, wr = os.pipe()
+    sender = recording.ChildControlSender(wr, report=reports.append)
+    try:
+        sender.send(dict(op='begin', contact_id='a', positions={}))
+        sender.send(dict(op='end', contact_id='a', positions={}))
+        assert [m['op'] for m in messages(rd, 2)] == ['begin', 'end']
+        _witness_exits(sender, rd)
+        sender.send(dict(op='begin', contact_id='b', positions={}))
+        sender.send(dict(op='end', contact_id='b', positions={}))
+    finally:
+        sender.close(timeout=TIMEOUT)
+    assert reports == []
+
+
+def test_a_witness_that_exits_mid_contact_says_so_once():
+    from hfmodem.core import recording
+    reports = []
+    rd, wr = os.pipe()
+    sender = recording.ChildControlSender(wr, report=reports.append)
+    try:
+        sender.send(dict(op='begin', contact_id='a', positions={}))
+        assert messages(rd, 1)[0]['contact_id'] == 'a'
+        _witness_exits(sender, rd)
+        sender.send(dict(op='end', contact_id='a', positions={}))
+        sender.send(dict(op='begin', contact_id='b', positions={}))
+    finally:
+        sender.close(timeout=TIMEOUT)
+    assert reports == ['Recording witness exited; its contact marks stop here']

@@ -24,7 +24,7 @@ from hfmodem.core.audio import host_api_name, playback_callback, timestamp_limit
 from hfmodem.core.devices import find_device
 from hfmodem.core.regulatory import Emission
 from hfmodem.core.recording import ContactBoundaries, RecordingSession, resolve_recording
-from hfmodem.core.waits import wait_until
+from hfhost.waits import wait_until
 from .audio import BLOCK, RATE, Segmenter, resample
 from .waveforms import select_waveform
 from .facts import facts_from
@@ -442,6 +442,13 @@ class Session:
             self.mark_codec.reset('self')
         self.event('tx_mark_changed', mark=tag.record())
 
+    @property
+    def voice_key_limit_s(self):
+        from hfmodem.core.rigs import RIGS, clamp_key_limit
+        return clamp_key_limit(self.cfg.rig.voice_max_key_s,
+            profile=RIGS.get(self.cfg.selected_rig, {}), name=self.cfg.selected_rig,
+            setting="[rig] voice_max_key_s")
+
     def _render_over(self, kind, text, revision, decision=None, *, candidate=None):
         source_text = self.codec.identify(text, self.contact.own_call)
         if self.waveform.name == 'voice':
@@ -471,8 +478,7 @@ class Session:
         options = {'compression': self.cfg.voice.compression} if self.waveform.name == 'voice' else {}
         audio = self.waveform.condition(audio, rate, self.cfg.voice.drive, **options)
         duration = len(audio) / RATE
-        ceiling = min(self.cfg.rig.max_key_s / 1.25 - self.cfg.rig.ptt.settle_s,
-                      self.cfg.rig.max_key_s - 2.1 - self.cfg.rig.ptt.settle_s)
+        ceiling = self.voice_key_limit_s - self.cfg.rig.ptt.settle_s
         if self.test and self.waveform.name == 'cw' and tag.mode != 'off':
             # Wording carries the mark, so computer-only CW can take longer.
             # The radio render ceiling and keyer timing are unchanged.
@@ -605,6 +611,12 @@ class Session:
                        audio_complete=False)
         self.playing = playing
         audio = draft['audio']
+        if self.rig is not None and not preview:
+            cap = self.voice_key_limit_s
+            frames = max(0, int((cap - self.cfg.rig.ptt.settle_s) * RATE))
+            if len(audio) > frames:
+                audio = audio[:frames]
+                playing['truncation'] = f"attended voice key reached its {cap:g} s limit; transmission truncated"
         tx_start = None
         def submitted(first, block):
             nonlocal tx_start
@@ -633,7 +645,7 @@ class Session:
                 lo, hi = self.waveform.emission_edges(self.dial_hz)
                 token = self.rig.key(Emission(self.dial_hz, lo, hi, power_w=self.tx_power_w,
                     designator=self.waveform.designator, technique=self.waveform.name), why='operator-approved voice over',
-                    duration_s=draft['duration_s'], settle_s=self.cfg.rig.ptt.settle_s)
+                    duration_s=len(audio) / RATE, settle_s=self.cfg.rig.ptt.settle_s, attended=True)
                 self.playing['token'] = token
                 time.sleep(self.cfg.rig.ptt.settle_s)
             self.output.start()
@@ -645,7 +657,8 @@ class Session:
         playing = self.playing
         if playing is None:
             return None
-        cancelled = cancelled or not playing.get('audio_complete', True) or bool(playing.get('audio_status'))
+        cancelled = (cancelled or not playing.get('audio_complete', True)
+                     or bool(playing.get('audio_status')) or bool(playing.get('truncation')))
         # The line goes down before any PortAudio stop, file or model request.
         failures = []
         if self.rig is not None and not playing['preview']:
@@ -673,7 +686,7 @@ class Session:
         draft = playing['draft']
         self.event('preview' if playing['preview'] else 'sent',
             started_utc=playing['started'], ended_utc=utc(), cancelled=cancelled,
-            audio_status=playing.get('audio_status', ''), script=draft['text'],
+            audio_status=playing.get('audio_status', ''), truncation=playing.get('truncation', ''), script=draft['text'],
             cleanup_errors=[str(exc) for exc in failures],
             transmission_mark=draft.get('tx_mark'),
             test=self.test, key_token=asdict(playing['token']) if playing['token'] else None)

@@ -18,7 +18,7 @@ from .operations import OperationGate, leased
 from .rig import IdentityMismatch, RigError
 from .rigs import RIGS
 from .rxreadiness import RadioMode
-from .waits import join, wait_until
+from hfhost.waits import join, sleep_until, wait_until
 from . import serialline
 
 
@@ -333,7 +333,7 @@ class SerialTransport(_Driver):
                 return None
             self._emergency = request
             self._condition.notify_all()
-        wait_until(request.done.wait, request.deadline)
+        sleep_until(request.done.is_set, request.deadline)
         return {'TX0;': False, 'TX1;': True, 'TX2;': True}.get(request.result)
 
     def _write(self, command, deadline):
@@ -704,6 +704,13 @@ class _Refused(RigError):
     pass
 
 
+_UNREPORTED_PTT_TYPE = (
+    'this rigctld does not report its PTT type ({}), as is typical of distro Hamlib '
+    'packages. Use the pinned Hamlib build, source commit '
+    'a475dad9d7c98eec52e7f818104af7b76c7cf41e, built by '
+    'publish/qualification_hamlib.py as publish/README.md describes')
+
+
 class RigctldCat(_Driver):
     def __init__(self, host='127.0.0.1', port=4532, *, profile='generic', max_watts=None):
         super().__init__(profile)
@@ -832,10 +839,16 @@ class RigctldCat(_Driver):
     def sole_ptt_owner(self, notes):
         try:
             data = self.get_conf('ptt_type', _arming=True)
+        except _Refused as exc:
+            notes.append(_UNREPORTED_PTT_TYPE.format(exc))
+            return False
         except RigError as exc:
             notes.append(f'rigctld PTT ownership is unverified: {exc}')
             return False
         values = re.findall(r'(?m)^ptt_type=([^\r\n]*)$', data)
+        if not values:
+            notes.append(_UNREPORTED_PTT_TYPE.format('it answered without a ptt_type'))
+            return False
         # Only an explicit None proves ownership; empty is unverified too.
         if len(values) != 1 or not values[0].strip():
             notes.append('rigctld did not name its PTT owner')

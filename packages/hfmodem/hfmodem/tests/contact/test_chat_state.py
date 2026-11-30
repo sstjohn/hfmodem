@@ -100,3 +100,9 @@ def test_action_metadata_has_one_registry_and_no_unused_read_page():
         assert s.effect(sample(cls)) is effect
     with pytest.raises(ValueError, match='unknown record'):
         s.from_wire({'_type': 'ReadPage'})
+
+
+def test_a_station_heard_on_an_off_grid_follow_keeps_its_monitor_channel_on_the_wire():
+    # After /follow to an off-grid dial, a heard beacon's slot is that channel's 'hz:N'.
+    row = s.HeardRow(1, 'K7QB', 'hz:7105500', 500, None, 0., True, 'CN87', 'V', 'hz:7105500', 40, 7105500)
+    assert s.decode(s.encode(row)) == row

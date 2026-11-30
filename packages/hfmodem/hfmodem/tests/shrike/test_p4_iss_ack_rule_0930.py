@@ -24,6 +24,7 @@ def test_iss_word_parity_property():
             m, a = machine(data='body',  normal_ack='parity')
             a.on_host_data(b'packet')
             m.counter = counter
+            m._first_data = False   # V27 acks a turn's first body (test_p4_ack_rule_1121)
             m._data(0)
             m.keyed()
             m.observe(word(name, T, responds_to=0), now=T+12000)
@@ -33,8 +34,22 @@ def test_iss_word_parity_property():
             assert m.outbox.inflight == (b'' if accepted else b'packet')
 
 
-def test_0058_v27_seed_never_delivers_counter_zero():
+def test_0058_v27_to_the_first_body_delivers_counter_zero():
+    # Re-anchored 11-21: V27 to a turn's first body is the ack, as stock k0003
+    # 1460.934 (test_p4_ack_rule_1121).
     m, a = sending(b'proposal'*15)
+    original = a._buffer_raw
+    first = m.last
+    m.observe(word('V27', first.stream_sample+T, responds_to=first.stream_sample),
+              now=first.stream_sample+T+12000)
+    assert m.counter == 1 and a._buffer_raw < original
+    p = m.decide(first.stream_sample+CYCLE-m.lead)
+    assert p is None or p.payload != first.payload
+
+
+def test_0058_v27_seed_never_delivers_a_later_packet():
+    m, a = sending(b'proposal'*15)
+    m._first_data = False
     original = a._buffer_raw
     for _ in range(12):
         last = m.last
@@ -73,6 +88,7 @@ def test_two_z27_refusals_close_without_committing():
 @pytest.mark.parametrize('answered', [False, True])
 def test_late_wrong_parity_never_commits(answered):
     m, a = sending()
+    m._first_data = False   # V27 acks a turn's first body (test_p4_ack_rule_1121)
     early = word('V27', T, partial=True, responds_to=0)
     m.observe(early)
     if answered:
@@ -180,8 +196,7 @@ def test_recorded_x27_repeat_through_real_iss_data_driver(monkeypatch, arm):
     assert [p.stream_sample-sent[0].stream_sample for p in sent[:5]] == [i*CYCLE for i in range(5)]
 
 
-@pytest.mark.parametrize('arm,counter,index,reply', [('0058', 0, 0, 'V27'), ('0117', 2, 2, 'Z27')])
-def test_recorded_refusals_end_data_loop_without_settlement(monkeypatch, arm, counter, index, reply):
+def replay_data_turn(monkeypatch, arm, counter, index):
     capture = CAPTURES/f'onair-0930-{arm}'
     if not (capture/'stream.flac').exists():
         pytest.skip(f'local {arm} recording absent')
@@ -225,26 +240,41 @@ def test_recorded_refusals_end_data_loop_without_settlement(monkeypatch, arm, co
         stream.pos = tx.tx_end
     tx._tx = transmit_audio
     onair._run_p4_link(tx, stream, GRID)
-    m = turns[0]
+    return turns[0], tx, sent, payload
+
+
+def test_0058_v27_to_the_recorded_first_body_settles_it_once(monkeypatch):
+    # Re-anchored 11-21 (test_p4_ack_rule_1121): the gateway's V27 at 39.095
+    # acks c0, where the old rule resent it eight times and closed unsettled.
+    m, tx, sent, payload = replay_data_turn(monkeypatch, '0058', 0, 0)
+    assert [p.payload for p in sent if p.payload] == [payload]
+    assert tx.p4_link_host.arq._buffer_raw == 0
+    after = sent[1]
+    assert (after.kind, after.state, after.status) == (Kind.NORMAL, State.ISS_HOLD, 1)
+    close = next(p for p in sent if p.state == State.ISS_CLOSE)
+    assert close.kind == Kind.BODY and close.status == 0x20
+    assert m.state == State.DOWN and m.reason == 'close acknowledged'
+    assert sum(r.get('word') == 'V27' and not r['provisional'] for r in tx.p4_probe.heard) >= 2
+
+
+@pytest.mark.parametrize('arm,counter,index,reply', [('0117', 2, 2, 'Z27')])
+def test_recorded_refusals_end_data_loop_without_settlement(monkeypatch, arm, counter, index, reply):
+    m, tx, sent, payload = replay_data_turn(monkeypatch, arm, counter, index)
+    start = sent[0].stream_sample
     assert m.counter == counter and tx.p4_link_host.arq._buffer_raw == len(payload)
     assert all(p.status == counter and p.payload == payload for p in sent if p.payload)
     assert not any(p.state == State.ISS_HOLD for p in sent)
     assert sum(r.get('word') == reply and not r['provisional'] for r in tx.p4_probe.heard) >= 2
-    if reply == 'Z27':
-        assert len([p for p in sent if p.payload]) == 2  # original + one resend
-        close = next(p for p in sent if p.state == State.ISS_CLOSE)
-        assert close.status == 0x20 and close.stream_sample == start+2*CYCLE
-    else:
-        assert m.state == State.DOWN
-        close = next(p for p in sent if p.state == State.ISS_CLOSE)
-        assert close.kind == Kind.BODY and close.status == 0x20 and not close.payload
-        assert close.stream_sample == start+8*CYCLE
+    assert len([p for p in sent if p.payload]) == 2  # original + one resend
+    close = next(p for p in sent if p.state == State.ISS_CLOSE)
+    assert close.status == 0x20 and close.stream_sample == start+2*CYCLE
 
 
 @pytest.mark.parametrize('speculative', [False, True])
 def test_deferred_iss_data_ack_resolution_requires_parity(speculative):
     m, a = machine(data='long')
     a.on_host_data(b'packet')
+    m._first_data = False   # V27 acks a turn's first body (test_p4_ack_rule_1121)
     m._data(0, State.ISS_DATA_ACK, Kind.BODY)
     m.keyed()
     early = word('X27' if speculative else 'V27', T, partial=True, responds_to=0)

@@ -34,6 +34,7 @@ from .report import write_session
 from .scenarios import CwpSession
 from hfhost.supervisor import Supervisor
 from hfhost.transcript import Transcript, read
+from hfhost.waits import Timer
 
 #: A host can refuse a probe for a moment while it releases the previous
 #: session's attachment; a modem that is really down fails after this.
@@ -92,7 +93,7 @@ def run_session(config: Config, modem_name: str, dst: str, scenario: str,
     cancel = threading.Event()
     # Every recv has a per-frame timeout, so a peer trickling one frame per
     # timeout would keep the session alive forever; this is the hard stop.
-    watchdog = threading.Timer(budget, cancel.set)
+    watchdog = Timer(budget, cancel.set)
     watchdog.daemon = True
     watchdog.start()
     owns_supervisor = supervisor is None
@@ -162,10 +163,10 @@ def run_session(config: Config, modem_name: str, dst: str, scenario: str,
 
 
 def _next(events: queue.Queue, kind: str, timeout: float,
-          cancel: threading.Event) -> LinkEvent | None:
+          cancel: threading.Event | None = None) -> LinkEvent | None:
     deadline = time.monotonic() + timeout
     while (remaining := deadline - time.monotonic()) > 0 \
-            and not cancel.is_set():
+            and not (cancel and cancel.is_set()):
         try:
             ev = events.get(timeout=min(remaining, 0.1))
         except queue.Empty:
@@ -176,11 +177,15 @@ def _next(events: queue.Queue, kind: str, timeout: float,
 
 
 def _disconnect(client: Link) -> None:
+    events: queue.Queue = queue.Queue()
+    client.subscribe(events)
     try:
         client.disconnect()
-        client.wait_for(DISCONNECTED, 10.0)
+        _next(events, DISCONNECTED, 10.0)
     except (ModemError, OSError):
         pass
+    finally:
+        client.unsubscribe(events)
 
 
 def _reason(exc: Exception) -> str:

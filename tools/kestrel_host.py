@@ -18,8 +18,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packages' / 'hfmodem'))
+from hfmodem.core import config
 from hfmodem.kestrel.host.server import VaraServer
 from hfmodem.kestrel.host.audio_runtime import AudioHostRuntime
+from hfmodem.kestrel.host import table_bank
 
 
 
@@ -37,11 +39,20 @@ def main(argv=None):
     ap.add_argument('--rx-device', default='BlackHole 64ch')
     ap.add_argument('--amplitude', type=float, default=0.5)
     ap.add_argument('--low-speed-only', action='store_true')
+    ap.add_argument('--table-bank', metavar='DIR', help=table_bank.HELP)
+    ap.add_argument('--answer-cipher-modes', choices=('none', 'obfuscated', 'all'), default='none',
+                    help='announced encryption modes this station answers')
     args = ap.parse_args(argv)
+    try:
+        table_bank.start(args.table_bank)
+    except ValueError as exc:
+        ap.error(str(exc))
     # Importing/parsing --help never opens a device.
     from kestrel_connect import AudioVaraIO
     transport = AudioVaraIO(args.tx_device, args.rx_device, args.amplitude)
-    runtime = AudioHostRuntime(transport, high_speed=not args.low_speed_only)
+    runtime = AudioHostRuntime(transport, high_speed=not args.low_speed_only,
+                               answer_cipher_modes=args.answer_cipher_modes,
+                               regulatory=config.regulatory())
     server = VaraServer(host=args.host, cmd_port=args.cmd_port, data_port=args.data_port,
                         kiss_port=args.kiss_port, modem_factory=runtime.modem_factory)
     try:

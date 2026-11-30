@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from hfmodem.shrike import pactor1
+from hfmodem.tests.float_reference import fingerprint, assert_fingerprint_values, assert_fingerprint
 from hfmodem.tests.evidence import CAPTURES
 
 TOOL = Path(__file__).resolve().parents[5] / 'tools' / 'tx_moni_lag.py'
@@ -225,7 +226,7 @@ def emission_trace(monkeypatch, bursts):
             key=lambda state: keys.append((state, round(clock.now * 48000))))
         trace.append((live._tx_at, first, end, keys))
     pcm = np.concatenate([a for _, a in outputs])
-    return trace, hashlib.sha256(pcm.tobytes()).hexdigest()
+    return trace, fingerprint(pcm)
 
 
 def test_recorded_p1_connect_emission_and_ptt_pin(monkeypatch):
@@ -234,7 +235,7 @@ def test_recorded_p1_connect_emission_and_ptt_pin(monkeypatch):
     path = Path(__file__).with_name('fixtures') / 'n9vc-0925-kiwi-connect.wav'
     audio = session.load_wav(str(path), 48000)[36000:82080].astype(np.float32)
     trace = emission_trace(monkeypatch, [(audio, None), (audio, 120000)])
-    assert trace[1] == '994c2d324a8f68b13e152062576a87a6a0f19b6a4c256de013f572d5ce882905'
+    assert_fingerprint_values(trace[1], json.loads(Path(__file__).with_name('tx_moni_references.json').read_text())['p1'])
     assert hashlib.sha256(json.dumps(trace[0]).encode()).hexdigest() == (
         '1d20cea3a5e3a8cf87d60d44616dfed519a664287c1733818e45fb722f8e3d37')
 
@@ -256,7 +257,7 @@ def test_recorded_p4_arm_emission_and_ptt_pin(monkeypatch):
     recorded.replay('2028', end=40.3)
     assert bursts
     trace = emission_trace(monkeypatch, bursts)
-    assert trace[1] == 'f2a336f82ef358d31d17ff5a6c5d316625a4214f341508704dfef5ab7f9e4e41'
+    assert_fingerprint_values(trace[1], json.loads(Path(__file__).with_name('tx_moni_references.json').read_text())['p4'])
     assert hashlib.sha256(json.dumps(trace[0]).encode()).hexdigest() == (
         '9587799f9c95038e1a1e98fe323abac2ace42ec6911a0a47df4077ca022da6c1')
 
@@ -339,3 +340,56 @@ def test_moni_retains_offset_baseline_uncertainty(tmp_path, capsys, host):
     else:
         assert 'nominal' not in text
         assert 'timestamp_limitation' not in report and 'timestamp_limitation' not in row
+
+
+def test_callback_reference_rejects_changed_block():
+    # WHY: shared 1e-9 policy clears libm/SIMD last bits and detects signal changes.
+    audio = pactor1.connect_signal('WS8EOC').astype(np.float64)
+    reference = fingerprint(audio)
+    at = int(np.argmax(np.abs(audio)))
+    audio[max(0, at-24):at+24] *= 1.001
+    with pytest.raises(AssertionError):
+        assert_fingerprint(audio, reference)
+
+
+def regenerate(*, overwrite=False):
+    """Record callback PCM fingerprints; cap reference generation at five CPU seconds."""
+    import sys
+    import resource
+    import signal
+    import io
+    from contextlib import redirect_stdout
+    from hfmodem.shrike import session
+    from hfmodem.tests.shrike import p4_after_handover_helpers as recorded
+    from hfmodem.tests.shrike.test_p4_link_0927 import Tx
+    if sys.platform != 'darwin':
+        raise SystemExit('record references on macOS')
+    path = Path(__file__).with_name('tx_moni_references.json')
+    if path.exists() and not overwrite:
+        raise SystemExit(f'{path} exists; pass --overwrite explicitly')
+    resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+    signal.alarm(10)
+    rows = {}
+    with pytest.MonkeyPatch.context() as patch:
+        source = Path(__file__).with_name('fixtures') / 'n9vc-0925-kiwi-connect.wav'
+        audio = session.load_wav(str(source), 48000)[36000:82080].astype(np.float32)
+        rows['p1'] = emission_trace(patch, [(audio, None), (audio, 120000)])[1]
+    with pytest.MonkeyPatch.context() as patch:
+        bursts = []
+        emit = Tx._tx
+        def remember(tx, audio, what):
+            emit(tx, audio, what)
+            bursts.append((audio.copy(), tx.tx_audio_start))
+        patch.setattr(Tx, '_tx', remember)
+        with redirect_stdout(io.StringIO()):
+            recorded.replay('2028', end=40.3)
+        rows['p4'] = emission_trace(patch, bursts)[1]
+    path.write_text(json.dumps(rows, indent=2, allow_nan=False) + '\n')
+    signal.alarm(0)
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description='Regenerate callback PCM references')
+    parser.add_argument('--overwrite', action='store_true')
+    regenerate(overwrite=parser.parse_args().overwrite)

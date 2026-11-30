@@ -289,19 +289,19 @@ def supervise_observer(monkeypatch, *, timeout=1.0, observe=False, output_observ
             setup += (
                 "\nimport os\nfrom hfmodem.core import claim\n"
                 "process_started = claim.process_started\n"
-                "def started(pid):\n"
+                "def started(pid, **kw):\n"
                 "    if str(pid) == os.environ['HFMODEM_OWNER_PID']:\n"
                 f"        return {owner_started!r}\n"
-                "    return process_started(pid)\n"
+                "    return process_started(pid, **kw)\n"
                 "claim.process_started = started\n")
         if owner_gone:
             setup += (
                 "\nfrom hfmodem.core import claim\n"
                 "process_started = claim.process_started\n"
-                "def started(pid):\n"
+                "def started(pid, **kw):\n"
                 "    if str(pid) == native.os.environ['HFMODEM_OWNER_PID']:\n"
                 "        raise claim.ClaimError('owner vanished')\n"
-                "    return process_started(pid)\n"
+                "    return process_started(pid, **kw)\n"
                 "claim.process_started = started\n")
         if registration_error:
             setup += (
@@ -1419,7 +1419,7 @@ def test_owner_watch_registration_precedes_identity_check_and_closes_handles(mon
             patch.setattr(native.os, "close", lambda fd: events.append("close"))
             patch.setattr(native.select, "select", lambda *a: events.append("wait"))
         def identity():
-            assert events == ["register"] * (1 if backend == "kqueue" else 2)
+            assert events == ["register"] * 2
             events.append("identity")
             if identity_error:
                 raise OSError("owner gone")
@@ -1430,6 +1430,95 @@ def test_owner_watch_registration_precedes_identity_check_and_closes_handles(mon
             native._wait_for_exit(123, 456, ready=identity)
     assert ("wait" in events) is not identity_error
     assert events.count("close") == (1 if backend == "kqueue" else 2)
+
+
+def zombie(pid):
+    if sys.platform == "linux":
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    return subprocess.run(["/bin/ps", "-p", str(pid), "-o", "stat="],
+                          capture_output=True, text=True).stdout.startswith("Z")
+
+
+@pytest.mark.parametrize("gone", ["child", "child-identity", "owner"])
+def test_owner_wait_on_an_exited_unreaped_process(gone):
+    with subprocess.Popen([sys.executable, "-c", ""]) as process:
+        wait_for(lambda: zombie(process.pid))
+        calls = []
+        def ready():
+            calls.append("ready")
+            if gone == "child-identity":
+                raise native.NativeSpawnError("owner identity changed")
+        pids = (process.pid, os.getpid()) if gone == "owner" else (os.getpid(), process.pid)
+        if gone == "child-identity":
+            with pytest.raises(native.NativeSpawnError, match="owner identity"):
+                native._wait_for_exit(*pids, ready=ready)
+        else:
+            native._wait_for_exit(*pids, ready=ready)
+        # pidfd_open accepts a zombie owner; the identity check in ready() refuses it.
+        kqueue_owner = gone == "owner" and hasattr(native.select, "kqueue")
+        assert calls == ([] if kqueue_owner else ["ready"])
+
+
+def exit_before_acknowledgement(tmp_path, monkeypatch, owned, code, held=None):
+    """Spawn an audio child that writes, then exits with `code` while its supervisor waits
+    to acknowledge. A `held` node is opened just after the write and before observation."""
+    points = ["native_before_acknowledgement"] + (["native_after_child_publication"] if held else [])
+    barriers, log, go, emit = (tmp_path / name for name in ("barriers", "events", "go", "emit"))
+    barriers.mkdir()
+    for point in points:
+        (barriers / point).touch()
+    monkeypatch.setenv("HFMODEM_COEXIST_BARRIERS", str(barriers))
+    monkeypatch.setenv("HFMODEM_COEXIST_LOG", str(log))
+    if held:
+        supervise_observer(monkeypatch, observe=True, timeout=5)
+        observation = native._observation
+        monkeypatch.setattr(native, "_observation", lambda argv, device: observation(
+            argv, device)._replace(nodes=(str(held),)))
+    wait = "while not os.path.exists({!r}): time.sleep(.01)\n"
+    ending = f"os.kill(os.getpid(), {-code})" if code < 0 else f"os._exit({code})"
+    body = ("import os, time\n" + (wait.format(str(emit)) if held else "")
+            + "os.write(1, b'audio')\n" + (f"node = open({str(held)!r}, 'w')\n" if held else "")
+            + wait.format(str(go)) + ending)
+    reached = lambda point: wait_for((barriers / (point + ".reached")).exists, timeout=20)
+    with ThreadPoolExecutor() as pool:
+        future = pool.submit(native.spawn_native, audio_command(tmp_path, body), claim_fd=owned)
+        if held:
+            # Output and the held node are both in place before the first observation.
+            reached(points[1])
+            emit.touch()
+            wait_for(held.exists)
+            (barriers / (points[1] + ".release")).touch()
+        reached(points[0])
+        spawned = next(json.loads(line) for line in log.read_text().splitlines()
+                       if json.loads(line)["event"] == "native_spawn")
+        go.touch()
+        wait_for(lambda: zombie(spawned["child_pid"]))
+        (barriers / (points[0] + ".release")).touch()
+        return future.result(timeout=20)
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["pipe", "held-node"])
+@pytest.mark.parametrize("code", [0, 3, -signal.SIGTERM])
+def test_child_exit_between_output_and_acknowledgement(owned, children, tmp_path, monkeypatch, code, held):
+    child = exit_before_acknowledgement(tmp_path, monkeypatch, owned, code,
+                                        held=tmp_path / "pcm" if held else None)
+    children.append(child)
+    assert child.returncode == code
+    assert not child.alive()
+    assert child.stdout.read() == b"audio"
+
+
+def test_child_exit_before_output_is_not_acknowledged(owned, tmp_path):
+    with pytest.raises(native.NativeSpawnError, match="exited before acknowledgement"):
+        native.spawn_native(audio_command(tmp_path, "import os; os._exit(0)"), claim_fd=owned)
+
+
+def test_exited_child_still_needs_its_owner(owned, tmp_path, monkeypatch):
+    monkeypatch.setenv("HFMODEM_OWNER_STARTED", "a previous incarnation")
+    with pytest.raises(native.NativeSpawnError, match="owner identity changed") as failure:
+        exit_before_acknowledgement(tmp_path, monkeypatch, owned, 0)
+    assert failure.value.child is not None
+    assert not failure.value.child.alive()
 
 
 def test_lost_supervisor_during_owner_readiness_ends_child(tmp_path):

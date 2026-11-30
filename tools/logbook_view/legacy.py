@@ -12,7 +12,8 @@ leave them. Each attempt in them becomes the converted legacy-arm directory<arm>
 provenance.json in the arms' own spelling, its milestones read with
 link.MILESTONES, the patterns the logbook reads a native arm's transcript with,
 so the logbook reads one format. The transcript stays where it is, and so does
-the audio; the record names both by their paths under the repository.
+the audio; the record names both by their paths under the repository, and a
+recording a transcript names in another checkout by its absolute path.
 
 Folder names are local time (CDT, UTC-5); a stamp ending in Z is UTC and wins.
 An attempt already recorded as an arm, or by another transcript within two
@@ -39,7 +40,7 @@ import audio
 import link
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from desk.face import Logbook, band_m, default_root, mail_words
+from desk.face import Logbook, an_object, band_m, default_root, mail_words, tried
 
 CONVERTER = 'tools/logbook_view/legacy.py'
 LOCAL = timezone(timedelta(hours=-5))  # every folder name was written in CDT
@@ -122,6 +123,8 @@ class Attempt:
     joined: dict = field(default_factory=dict)
     audio: list = field(default_factory=list)
     duplicates: list = field(default_factory=list)
+    # The attempts deduped onto this one, any of which stands in if this one cannot be read.
+    copies: list = field(default_factory=list)
     capture_reference: dict = field(default_factory=dict)
 
     @functools.cached_property
@@ -246,6 +249,8 @@ class Converter:
         self.mycall = self.book.station['call']
         self.skipped: Counter = Counter()
         self.skipped_names: dict[str, list[str]] = defaultdict(list)
+        # What could not be read while serving the log; None while writing, when nothing is skipped.
+        self.unread: dict[str, str] | None = {}
         self.deduped: Counter = Counter()
         self.parsed: dict[tuple, list[Attempt]] = {}
         from consolelib import vara_evidence
@@ -256,31 +261,35 @@ class Converter:
             raise InterruptedError("logbook conversion stopped")
 
     def rel(self, path: Path | str) -> str:
-        return str(Path(path).resolve().relative_to(self.root))
+        # A transcript can name a recording in another checkout; that name is kept whole.
+        path = Path(path).resolve()
+        return str(path.relative_to(self.root) if path.is_relative_to(self.root) else path)
 
     def skip(self, why: str, path: Path):
         self.skipped[why] += 1
         self.skipped_names[why].append(self.rel(path))
 
     def native(self) -> list[dict]:
+        def one(p: Path) -> dict | None:
+            r = an_object(recorded(*version(p)))
+            if not r.get('call'):
+                self.skip('arm with no peer callsign', p)
+                return None
+            return dict(protocol=r['arm'].split('-', 1)[0], base=r['call'].upper().split('-')[0],
+                        centre=r.get('centre_hz'), started=datetime.fromisoformat(r['started_utc']),
+                        arm=r['arm'], dir=p.parent, capture_id=r.get('capture_id'), registry_sha256=r.get('registry_sha256'))
+
         found = []
         for p in self.working.glob('*/arms/*/provenance.json'):
             self.check_cancelled()
-            if p.is_relative_to(self.out):
-                continue
-            r = recorded(*version(p))
-            if not r.get('call'):
-                self.skip('arm with no peer callsign', p)
-                continue
-            found.append(dict(protocol=r['arm'].split('-', 1)[0], base=r['call'].upper().split('-')[0],
-                              centre=r.get('centre_hz'), started=datetime.fromisoformat(r['started_utc']),
-                              arm=r['arm'], dir=p.parent, capture_id=r.get('capture_id'), registry_sha256=r.get('registry_sha256')))
+            if not p.is_relative_to(self.out) and (n := tried(self.unread, self.rel(p), one, p)):
+                found.append(n)
         return found
 
     def supervisor(self) -> dict[str, dict]:
         """The supervisor's flat records by label, which is the transcript's name."""
         return {r['label']: dict(r, record=self.rel(p)) for p in self.working.glob('*/arms/*.json')
-                if (r := recorded(*version(p))).get('label')}
+                if (r := tried(self.unread, self.rel(p), lambda p=p: an_object(recorded(*version(p))))) and r.get('label')}
 
     def sources(self) -> list[tuple[str, Path]]:
         arms = {p.parent.name for p in self.working.glob('*/arms/*/provenance.json')}
@@ -314,17 +323,17 @@ class Converter:
 
     def read(self) -> list[Attempt]:
         seen: dict[str, Path] = {}
-        for n in self.native():
+        for n in tried(self.unread, 'arms', self.native, default=[]):
             self.check_cancelled()
             if (log := n['dir'] / 'arm.log').is_file():
                 identity = n.get('capture_id')
                 key = ('bound', identity, n.get('registry_sha256')) if identity else transcript(*version(log))[0]
                 seen[key] = log
-        supervised = self.supervisor()
+        supervised = tried(self.unread, 'supervisor records', self.supervisor, default={})
         found = []
         parsed = {}
-        for family, path in self.sources():
-            self.check_cancelled()
+
+        def one(family: str, path: Path):
             key = version(path)
             digest, text = transcript(*key)
             from hfmodem.core.capture_identity import evidence_reference
@@ -332,15 +341,15 @@ class Converter:
                 identity = evidence_reference(path)
             except FileNotFoundError:
                 self.skip('capture directory missing', path)
-                continue
+                return
             if identity['status'] == 'bound':
                 if identity['kind'] != 'arm':
                     self.skip('registered non-arm evidence', path)
-                    continue
+                    return
                 digest = ('bound', identity['capture_id'], identity['registry_sha256'])
             if digest in seen:
                 self.skip('identical to another transcript', path)
-                continue
+                return
             seen[digest] = path
             s = supervised.get(path.stem)
             key += (family, s and json.dumps(s, sort_keys=True))
@@ -348,34 +357,38 @@ class Converter:
                 # Read before, and nothing it was read from has changed since.
                 parsed[key] = got = self.parsed[key]
                 for a in got:
-                    a.duplicates, a.audio = [], []
+                    a.duplicates, a.audio, a.copies = [], [], []
                     self.place(a, text, len(got) == 1)
-                found += got
-                continue
+                found.extend(got)
+                return
             if family == 'loose' and re.search(r'recording to \S*rig-session-', text):
                 self.skip('copy of a rig session', path)
-                continue
+                return
             got = attempts(text)
             # A claimed rig refuses before anything is ours; a later run appended to the same log may still key.
             claimed = 'THE RIG IS ALREADY CLAIMED' in text and not any('keyed' in a.reached for a in got)
             if NOT_ATTEMPTS.search(text) and (not got or claimed):
                 self.skip('hardware check, teardown, claimed rig or listen-only', path)
-                continue
+                return
             if not got and (s := supervised.get(path.stem)):
                 # The launcher refused its arguments before the header; the supervisor knew the channel.
                 got = [Attempt(s['command'][1].split('-')[0], s['gateway'], s['centre_hz'], s['usb_dial_hz'],
                                s.get('bw_hz'), text)]
             if not got:
                 self.skip('no attempt header', path)
-                continue
+                return
             for a in got:
                 a.source, a.family = path, family
                 if a.mode == 'sense' and re.search(r'-force\b', path.stem):
                     a.mode = 'force'
                 a.joined = s or {}
                 self.place(a, text, len(got) == 1)
-                found.append(a)
+            found.extend(got)
             parsed[key] = got
+
+        for family, path in tried(self.unread, 'transcripts', self.sources, default=[]):
+            self.check_cancelled()
+            tried(self.unread, self.rel(path), one, family, path)
         self.parsed = parsed
         return found
 
@@ -420,14 +433,14 @@ class Converter:
     def dedupe(self, found: list[Attempt]) -> list[Attempt]:
         """One record per attempt: an arm wins, then an onair transcript, a rig session, a loose log."""
         native = defaultdict(list)
-        for n in self.native():
+        for n in tried(self.unread, 'arms', self.native, default=[]):
             self.check_cancelled()
             native[n['protocol'], n['base']].append(n)
         order = {'onair': 0, 'rig-session': 1, 'loose': 2}
         kept: list[Attempt] = []
         same = defaultdict(list)
-        for a in sorted(found, key=lambda a: (order[a.family], a.started)):
-            self.check_cancelled()
+
+        def one(a: Attempt):
             identity = a.capture_reference.get('capture_id')
             if identity:
                 matching = [n for n in native[a.protocol, a.base] if n.get('capture_id') == identity]
@@ -435,31 +448,40 @@ class Converter:
                     raise ValueError('Capture registries disagree')
                 if matching:
                     self.deduped[a.family, 'arm'] += 1
-                    continue
+                    return
                 twin = next((k for k in kept if k.capture_reference.get('capture_id') == identity
                              and (k.protocol, k.base) == (a.protocol, a.base)), None)
                 if twin and twin.capture_reference['registry_sha256'] != a.capture_reference['registry_sha256']:
+                    if self.unread is not None:
+                        kept.remove(twin)
+                        self.unread.setdefault(self.rel(twin.source), 'ValueError: Capture registries disagree')
                     raise ValueError('Capture registries disagree')
                 if twin:
                     twin.duplicates.append(self.rel(a.source))
+                    twin.copies.append(a)
                     self.deduped[a.family, twin.family] += 1
-                    continue
+                    return
                 kept.append(a)
-                continue
+                return
             def near(protocol, base, centre, t):
                 return ((protocol, base) == (a.protocol, a.base) and centre in (a.centre_hz, None)
                         and abs((t - a.started).total_seconds()) <= SAME_ATTEMPT_S)
             if any(near(n['protocol'], n['base'], n['centre'], n['started']) for n in native[a.protocol, a.base] if not n.get('capture_id')):
                 self.deduped[(a.family, 'arm')] += 1
-                continue
+                return
             twin = next((k for k in same[a.protocol, a.base] if not k.capture_reference.get('capture_id') and k.family != a.family
                          and near(k.protocol, k.base, k.centre_hz, k.started)), None)
             if twin:
                 twin.duplicates.append(self.rel(a.source))
+                twin.copies.append(a)
                 self.deduped[(a.family, twin.family)] += 1
-                continue
+                return
             kept.append(a)
             same[a.protocol, a.base].append(a)
+
+        for a in sorted(found, key=lambda a: (order[a.family], a.started)):
+            self.check_cancelled()
+            tried(self.unread, self.rel(a.source), one, a)
         return kept
 
     def recordings(self) -> dict[str, list[Path]]:
@@ -507,6 +529,7 @@ class Converter:
                     break
         a.audio = [dict(path=path, kind=kind, **({'state': 'unavailable'} if path in unavailable else {}))
                    for path, kind in found.items()]
+        return a.audio
 
     def link(self, a: Attempt) -> dict:
         """How wide the link ran and how fast it got, as the arms' own readers would have it."""
@@ -551,14 +574,17 @@ class Converter:
 
     def grids(self, found: list[Attempt]) -> dict[str, str]:
         """Grids for the gateways the listings do not carry, as the transcripts and the ARDOP roster give them."""
-        located = self.book.gateways().keys()
+        located = self.book.gateways(self.unread).keys()
         missing = {a.base for a in found if a.base not in located and a.call.upper() not in located}
         said: dict[str, Counter] = defaultdict(Counter)
         peers = self.working / 'ardop-air-0922' / 'peers.json'
-        if peers.is_file():
-            for p in json.loads(peers.read_text()).get('peers', []):
+        roster = tried(self.unread, self.rel(peers), lambda: json.loads(peers.read_text()).get('peers', []),
+                       default=[]) if peers.is_file() else []
+        for i, p in enumerate(roster, 1):
+            def heard(p=p):
                 if p.get('grid'):
                     said[p['call'].upper().split('-')[0]][p['grid']] += 1
+            tried(self.unread, f'{self.rel(peers)} peer {i}', heard)
         for a in found:
             self.check_cancelled()
             if a.base in missing:
@@ -568,20 +594,33 @@ class Converter:
 
     def run(self, write: bool = True) -> dict:
         self.skipped, self.skipped_names, self.deduped = Counter(), defaultdict(list), Counter()
+        self.unread = None if write else {}
         self.check_cancelled()
         found = self.dedupe(self.read())
         self.check_cancelled()
         shared = {p for p, n in Counter(onair_folder(a.source) for a in found if a.family == 'onair').items() if n > 1}
-        tapes = self.recordings()
-        for a in found:
-            self.check_cancelled()
-            self.listen(a, shared, tapes)
-        grids = self.grids(found)
+        tapes = tried(self.unread, 'recordings', self.recordings, default={})
+        grids = tried(self.unread, 'grids', self.grids, found, default={})
         now = datetime.now(UTC).isoformat()
-        records = {}
+
+        def made(a: Attempt):
+            """The attempt's record. When it cannot be read (only serving the log; writing, that raises)
+            and has no record on disk either, the first copy deduped onto it that can be read stands in."""
+            for b in (a, *a.copies):
+                source = self.rel(b.source)
+                if tried(self.unread, source, self.listen, b, shared, tapes) is not None and (
+                        r := tried(self.unread, source, self.record, b, now, grids)):
+                    return b, r
+                if self.rel(a.source) in self.written():
+                    return None
+        listed = []
         for a in found:
             self.check_cancelled()
-            name, record = self.record(a, now, grids)
+            if m := made(a):
+                listed.append(m)
+        found = [a for a, _ in listed]
+        records = {}
+        for a, (name, record) in listed:
             # Two runs a minute apart in folders named to the minute can land on one stamp.
             n = 1
             while name in records:
@@ -597,6 +636,12 @@ class Converter:
         """What a run would write that is not written yet, under the names it would be written with."""
         return {name: r for name, r in self.run(write=False)['records'].items()
                 if not (self.out / name / 'provenance.json').is_file()}
+
+    def written(self) -> set[str]:
+        """The transcripts the records on disk were converted from."""
+        def source(path: Path) -> str:
+            return an_object(json.loads(path.read_text()))['source']['converted_from']
+        return {tried(self.unread, self.rel(p), source, p) for p in self.out.glob('*/provenance.json')}
 
     def write(self, records: dict[str, dict]):
         self.out.mkdir(parents=True, exist_ok=True)
@@ -627,6 +672,8 @@ def main():
         print(f'  {n} {family} attempt{"s" * (n != 1)} already recorded by {"an" if why == "arm" else "a"} {why}')
     for why, n in conv.skipped.most_common():
         print(f"  {n} skipped: {why}, e.g. {', '.join(conv.skipped_names[why][:2])}")
+    if conv.unread:
+        print(f"  {len(conv.unread)} could not be read, e.g. {', '.join(list(conv.unread)[:2])}")
 
 
 if __name__ == '__main__':

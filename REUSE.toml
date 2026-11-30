@@ -87,3 +87,9 @@ SPDX-License-Identifier = "AGPL-3.0-only AND MIT"
 path = "packages/hfmodem/hfmodem/bbs/recipes/frotz_hook.py"
 SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
 SPDX-License-Identifier = "GPL-2.0-or-later"
+
+# Edits applied to LORD.ts's GPL source, carrying fragments of it.
+[[annotations]]
+path = "packages/hfmodem/hfmodem/bbs/recipes/lord_hook.py"
+SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
+SPDX-License-Identifier = "GPL-3.0-only"

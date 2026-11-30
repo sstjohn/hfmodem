@@ -79,9 +79,9 @@ def barrier(point, *, timeout=30.0):
         return
     _note("barrier", point=point)
     (root / (point + ".reached")).touch()
-    deadline = time.monotonic() + timeout
+    deadline = None if timeout is None else time.monotonic() + timeout
     while not (root / (point + ".release")).exists():
-        if time.monotonic() >= deadline:
+        if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError(f"coexist barrier {point}")
         time.sleep(0.01)
 

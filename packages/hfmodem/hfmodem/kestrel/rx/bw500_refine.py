@@ -5,7 +5,7 @@ import numpy as np
 from scipy.signal import fftconvolve
 
 from . import varahf500 as rx
-from .bw500_features import LP, REF
+from .bw500_features import LP, references
 
 
 def demod(low, origin, start, onsets=None):
@@ -27,7 +27,7 @@ def demod(low, origin, start, onsets=None):
         if not len(offsets):
             return {}, (), 0.
         indices = center + offsets[:, None] + np.arange(rx.NSYM) * 64
-        values = bb[:, indices] * REF[:, None, :]
+        values = bb[:, indices] * references()[0][:, None, :]
         live = abs(values) > .3 * np.median(abs(values), axis=2)[:, :, None]
         d = values[:, :, 1:] * values[:, :, :-1].conj()
         mask = live[:, :, 1:] & live[:, :, :-1]

@@ -201,9 +201,9 @@ def test_our_answerer_grants_and_our_caller_reaches_pactor3(grant_only):
     assert MESSAGE in rx_of(link.b)
     # Entered at speed level 1, the granted level, and climbed off it on the
     # answerer's own CS4s: level 1 is for acquisition, not traffic. The traffic
-    # runs on the long cycle, where a CS4 asks for nothing above SL2
-    # (`PactorArq._climb_top`).
-    assert link.p3_rx[0] == 1 and max(link.p3_rx) == 2, link.p3_rx
+    # runs on the long cycle, where a CS4 asks for nothing above the receiver's
+    # SL4 ceiling (`PactorArq._climb_top`).
+    assert link.p3_rx[0] == 1 and 2 <= max(link.p3_rx) <= 4, link.p3_rx
     # The grant goes out twice: once for the announcement, and again in the
     # cycle carrying the entry, which a PACTOR-1 receiver cannot read before
     # its key. The caller re-keys the entry on that repeat and the answerer,

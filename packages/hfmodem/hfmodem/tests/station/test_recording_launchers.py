@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Launchers resolve before sensing and pass a policy independent of paths."""
+from collections import Counter
 from contextlib import contextmanager, nullcontext
 import importlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -95,10 +97,11 @@ else:
         assert total + sum(b-a for a,b in gaps) == count
 
 
-def station_file(tmp_path, policy):
+def station_file(tmp_path, policy, idcall=None):
     path = tmp_path / 'station.toml'
     path.write_text('schema=1\n[station]\nmycall="W0QXR"\ntransmit=false\n'
-                    'control="local"\nregulatory="unregulated"\nbecause="synthetic PCM"\ngrid="AA00aa"\n'
+                    + (f'idcall="{idcall}"\n' if idcall else '')
+                    + 'control="local"\nregulatory="unregulated"\nbecause="synthetic PCM"\ngrid="AA00aa"\n'
                     '[rig]\nmodel="ft891"\ncat="none"\n'
                     + (f'[recording]\npolicy="{policy}"\n' if policy else ''))
     return path
@@ -242,6 +245,7 @@ def test_standalone_launchers_expose_shared_policy_choices(tools, monkeypatch, c
 @pytest.fixture
 def shell_launch(tmp_path):
     trace = tmp_path / 'trace.jsonl'
+    helpers = tmp_path / 'helpers.log'
     guard_log = tmp_path / 'guard.log'
     guard_log.write_text('')
     guard_bin = tmp_path / 'guard-bin'
@@ -263,6 +267,13 @@ exit 97
 import json, os, shlex, shutil, subprocess, sys
 from pathlib import Path
 args = sys.argv[1:]
+def helper(name):
+    launcher = subprocess.run(['ps', '-o', 'args=', '-p', str(os.getppid())],
+                              capture_output=True, text=True).stdout
+    with open(os.environ['POLICY_HELPERS'], 'a') as out:
+        out.write(name + (' prepared' if '--capture-prepared' in launcher.split() else '') + '\\n')
+if args[:1] == ['-c'] and 'resolve_recording(a.recording' in args[1]:
+    helper('recording')
 if len(args) > 1 and args[0].endswith('capture_identity.py'):
     if os.environ.get('POLICY_REAL_CAPTURE') == '1':
         os.execv(sys.executable, [sys.executable, *args])
@@ -275,6 +286,8 @@ if len(args) > 1 and args[0].endswith('capture_identity.py'):
         fd = os.open(os.environ['POLICY_TRANSCRIPT'], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         os.set_inheritable(fd, True)
         os.environ['HFMODEM_CAPTURE_FD'] = str(fd)
+        for name in os.environ.get('POLICY_DROP', '').split():
+            del os.environ[name]
         bash = shutil.which('bash')
         os.execv(bash, [bash, script, '--capture-prepared', *command])
     if args[1] == 'prepared':
@@ -287,6 +300,7 @@ if len(args) > 1 and args[0].endswith('capture_identity.py'):
             print(key + '=' + shlex.quote(value))
     sys.exit(0)
 if args[:2] == ['-m', 'hfmodem.core.identification']:
+    helper('identification')
     os.execv(sys.executable, [sys.executable, *args])
 probe = args and args[0] == '--probe'
 child = ('hfmodem.shrike.onair' in args or 'hfmodem.besra.host.run_server' in args or 'hfmodem.sabir.onair' in args
@@ -331,22 +345,28 @@ if probe or child:
             index(Path(session), 'working/busy/stream.wav')
     with Path(os.environ['POLICY_TRACE']).open('a') as out:
         out.write(json.dumps({'kind': args[1] if probe else 'child', 'argv': args,
-                              'inherited': inherited, 'policy': resolved.policy,
+                              'env': dict(os.environ), 'inherited': inherited, 'policy': resolved.policy,
                               'session': session, 'registry': registry, 'busy': busy}) + '\\n')
     sys.exit(1 if busy else 0)
 os.execv(sys.executable, [sys.executable, *args])
 ''')
     shim.chmod(0o755)
+    shutil.copy2(ROOT / 'tools/lib/launcher_args.sh', tmp_path)
     ports = tmp_path / 'ports.sh'
     ports.write_text('\n'.join([
+        'source "$(dirname "${BASH_SOURCE[0]}")/launcher_args.sh"',
         'REPO=' + shlex.quote(str(ROOT)), 'VENV=/unused',
         'HFMODEM_PYTHON=' + shlex.quote(str(shim)), 'export HFMODEM_PYTHON',
-        'MYCALL=W0QXR; IDCALL=W0QXR; MYGRID=AA00aa',
+        'MYGRID=AA00aa',
         'CAT_PORT=/unused; PTT_PORT=/unused; AUDIO=synthetic; AUDIO_IN=synthetic; AUDIO_OUT=synthetic',
         'RIG_NAME=ft891; RIG_EXPECT_MODEL=synthetic',
         # Exported as ports.sh exports the resolver's port; nothing listens here.
         'RIGCTLD_PORT=14533; export RIGCTLD_PORT',
-        'station_mycall() { echo W0QXR; }', 'die() { echo "$*" >&2; exit 2; }',
+        'station_mycall() { case " $(ps -o args= -p $$) " in *" --capture-prepared "*) echo station_mycall prepared ;;'
+        ' *) echo station_mycall ;; esac >> "$POLICY_HELPERS"; _station_field mycall; }',
+        # The real reader, so a launch asks the station file as the rig's launcher does.
+        re.search(r'^_station_field\(\).*?^}\n', (ROOT / 'tools/lib/ports.sh').read_text(), re.M | re.S)[0],
+        'die() { echo "$*" >&2; exit 2; }',
     ]) + '\n')
     rig = tmp_path / 'rig.sh'
     rig.write_text('')
@@ -401,21 +421,25 @@ unkey_and_exit() { exit "$1"; }
     path.chmod(0o755)
 
     def run(verb='ardop', station=None, flags=(), inherited=None, leading=(), prepared=False,
-            real_capture=False, busy_once=False, contacts=False):
+            real_capture=False, busy_once=False, contacts=False, idcall=None, drop=()):
         trace.unlink(missing_ok=True)
-        env = dict(os.environ, HFMODEM_STATION=str(station_file(tmp_path, station)),
+        helpers.write_text('')
+        env = dict(os.environ, HFMODEM_STATION=str(station_file(tmp_path, station, idcall)),
                    HFMODEM_DATA_DIR=str(tmp_path / 'data'), POLICY_TRACE=str(trace),
                    POLICY_GUARD_LOG=str(guard_log), POLICY_PREPARED=str(int(prepared)),
                    POLICY_REAL_CAPTURE=str(int(real_capture)),
                    POLICY_BUSY_ONCE=str(int(busy_once)), POLICY_CONTACTS='1' if contacts else '',
                    POLICY_SESSION=str(tmp_path / 'prepared'),
                    POLICY_TRANSCRIPT=str(tmp_path / 'prepared.log'),
+                   POLICY_HELPERS=str(helpers), POLICY_DROP=' '.join(drop),
                    PATH=str(guard_bin) + os.pathsep + os.environ.get('PATH', os.defpath),
                    ONAIR_TREE='synthetic-tree', POUNCE_WAIT='0')
-        env.pop('HFMODEM_RECORDING', None)
+        for name in ('HFMODEM_RECORDING', 'MYCALL', 'IDCALL'):
+            env.pop(name, None)
         if inherited:
             env['HFMODEM_RECORDING'] = inherited
         args = ([verb, '7105000'] if verb == 'sabir' else
+                [verb, '7105000', '60'] if verb == 'pactor-answer' else
                 ['pounce', 'pactor', 'K9ZZT', '7105000'] if verb == 'pounce' else
                 [verb, 'K9ZZT', '7105000'] if verb == 'pactor' else
                 [verb, 'K9ZZT', '7105000', '500'])
@@ -429,6 +453,7 @@ unkey_and_exit() { exit "$1"; }
         finally:
             assert guard_log.read_text() == '', 'unexpected command: ' + guard_log.read_text()
         events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+        run.env, run.helpers = env, helpers.read_text().splitlines()
         return result, events
 
     return run
@@ -570,6 +595,104 @@ def test_record_destination_is_registered_through_real_capture_handoff(shell_lau
         rows = [json.loads(line) for line in (group.root('transcript') / 'children.jsonl').read_text().splitlines()]
         assert [row['child_capture_root'] for row in rows] == [str(root) for root in roots]
         assert [row['child_capture_id'] for row in rows] == [item.capture_id for item in captures]
+
+
+FIRST_PASS_ONLY = {'recording': 1, 'identification': 1, 'station_mycall': 1}
+
+
+@SHELL
+@pytest.mark.parametrize('verb,launch,expected', [
+    ('pactor', {'prepared': True}, FIRST_PASS_ONLY),
+    ('pactor', {'real_capture': True}, FIRST_PASS_ONLY),
+    ('pactor-answer', {'prepared': True}, FIRST_PASS_ONLY),
+    # The launch group's first pass, then the first pass of each of two attempts.
+    ('pounce', {'real_capture': True, 'busy_once': True},
+     {'recording': 3, 'identification': 2, 'station_mycall': 2}),
+    ('ardop', {}, FIRST_PASS_ONLY),
+])
+def test_prepared_pass_reuses_the_first_pass_recording_and_identity(shell_launch, verb, launch, expected):
+    result, events = shell_launch(verb, 'contacts', **launch)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert Counter(shell_launch.helpers) == expected, shell_launch.helpers
+    assert any(event['kind'] == 'child' for event in events)
+    if verb != 'ardop':
+        assert 'Recording: contacts (inherited)' in result.stdout.splitlines()
+
+
+@SHELL
+@pytest.mark.parametrize('launch', [{'prepared': True}, {'real_capture': True}])
+@pytest.mark.parametrize('flags,idcall,expected', [
+    ((), None, ('W0QXR', 'W0QXR')),
+    (('--mycall', 'TACTIC', '--idcall', 'K1ABC'), None, ('TACTIC', 'K1ABC')),
+    ((), 'K1ABC', ('W0QXR', 'K1ABC')),
+])
+def test_prepared_child_runs_as_the_first_pass_identity(shell_launch, launch, flags, idcall, expected):
+    result, events = shell_launch('pactor', 'contacts', flags, idcall=idcall, **launch)
+    assert result.returncode == 0, result.stdout + result.stderr
+    [child] = [event for event in events if event['kind'] == 'child']
+    assert (child['env']['MYCALL'], child['env']['IDCALL']) == expected
+    argv = child['argv']
+    assert argv[argv.index('--mycall') + 1] == expected[0]
+
+
+@SHELL
+@pytest.mark.parametrize('dropped', ('IDCALL', 'MYCALL', 'HFMODEM_RECORDING'))
+def test_prepared_launch_missing_a_first_pass_value_starts_no_child(shell_launch, dropped):
+    result, events = shell_launch('pactor', 'contacts', prepared=True, drop=(dropped,))
+    assert result.returncode != 0
+    assert f'prepared launch lost {dropped} from its first pass' in result.stderr, result.stderr
+    assert events == []
+
+
+MODEM = ['-m', 'hfmodem.shrike.onair', '--transmit', '--serial', '/unused', '--ptt-port', '/unused',
+         '--audio-out', 'synthetic', '--audio-in', 'synthetic', '--mycall', 'W0QXR']
+CAPTURED = ['--outdir', '<ROOT>', '--capture-id', '<ID>', '--capture-root', '<ROOT>', '--capture-role', 'modem']
+CALLING = ['--dxcall', 'K9ZZT', '--dial', '7103500', '--retries', '20', '--max-cycles', '48', '--hold', '12']
+LAUNCHED = {'HFMODEM_CAPTURE_FD', 'HFMODEM_CAPTURE_METADATA_FD', 'HFMODEM_CAPTURE_WITNESS_LOG_FD',
+            'HFMODEM_PYTHON', 'HFMODEM_RECORDING', 'IDCALL', 'MYCALL', 'RIGCTLD_PORT',
+            'WINLINK_PASSWORD'}
+SHELL_ENV = {'PWD', 'OLDPWD', 'SHLVL', '_'}
+GROUPED = {'HFMODEM_CAPTURE_GROUP_FD', 'HFMODEM_CAPTURE_GROUP_ID', 'HFMODEM_CAPTURE_GROUP_ROOT'}
+
+
+@SHELL
+@pytest.mark.parametrize('verb,launch,argv,added', [
+    ('pactor', {}, MODEM + CALLING + CAPTURED, LAUNCHED | {'DXCALL'}),
+    ('pactor-answer', {}, MODEM + ['--dial', '7103500', '--answer', '60'] + CAPTURED, LAUNCHED),
+    ('pounce', {'busy_once': True}, MODEM + CALLING + CAPTURED, LAUNCHED | GROUPED | {'DXCALL'}),
+])
+def test_modem_child_through_real_capture_handoff(shell_launch, verb, launch, argv, added):
+    result, events = shell_launch(verb, 'contacts', real_capture=True, **launch)
+    assert result.returncode == 0, result.stdout + result.stderr
+    [child] = [event for event in events if event['kind'] == 'child']
+    words = child['argv']
+    root, capture_id = words[words.index('--capture-root') + 1], words[words.index('--capture-id') + 1]
+    assert [{root: '<ROOT>', capture_id: '<ID>'}.get(word, word) for word in words] == argv
+    env = child['env']
+    assert {key for key, value in env.items() if shell_launch.env.get(key) != value and key not in SHELL_ENV} == added
+    assert (env['MYCALL'], env['IDCALL'], env['HFMODEM_RECORDING']) == ('W0QXR', 'W0QXR', 'contacts')
+
+
+HANDED = {'HFMODEM_PYTHON': '<tmp>/python', 'HFMODEM_RECORDING': 'contacts',
+           'IDCALL': 'W0QXR', 'MYCALL': 'W0QXR', 'RIGCTLD_PORT': '14533', 'WINLINK_PASSWORD': ''}
+PREPARED = ['--outdir', '<tmp>/data/captures/onair-MMDD-HHMM']
+
+
+@SHELL
+@pytest.mark.parametrize('verb,argv,handed', [
+    ('pactor', MODEM + CALLING + PREPARED, {**HANDED, 'DXCALL': 'K9ZZT'}),
+    ('pactor-answer', MODEM + ['--dial', '7103500', '--answer', '60'] + PREPARED, HANDED),
+    ('pounce', MODEM + CALLING + PREPARED, {**HANDED, 'DXCALL': 'K9ZZT'}),
+])
+def test_pactor_launch_hands_the_modem_its_environment_and_argv(shell_launch, tmp_path, verb, argv, handed):
+    result, events = shell_launch(verb, 'contacts')
+    assert result.returncode == 0, result.stderr
+    [child] = [e for e in events if e['kind'] == 'child']
+    def local(value):
+        return re.sub(r'onair-\d{4}-\d{4}$', 'onair-MMDD-HHMM', value.replace(str(tmp_path), '<tmp>'))
+    assert [local(a) for a in child['argv']] == argv
+    assert {k: local(v) for k, v in child['env'].items()
+            if shell_launch.env.get(k) != v and k not in SHELL_ENV} == handed
 
 
 @pytest.mark.parametrize('leading', [('--log', 'synthetic'),

@@ -3,12 +3,15 @@
 """Actual offline driver sinks and captured production guards; no clock repair."""
 from dataclasses import asdict
 import hashlib
+from itertools import takewhile
 import json
 from pathlib import Path
+import time
 from unittest.mock import patch
 import numpy as np
 import pytest
 from scipy.io import wavfile
+from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 from hfmodem.core import wav
 from hfmodem.shrike import onair, p4turn, p4robusttx
 from hfmodem.shrike.p4receiver import Clock, Expect
@@ -16,10 +19,11 @@ from hfmodem.tests.shrike.test_p4_link_0927 import Tx, FS
 from hfmodem.tests.shrike.test_p4_part_a_driver_1011 import AbsoluteStream
 from hfmodem.tests.shrike.test_p4_part_a_1011 import AT, KEY, CYCLE
 from hfmodem.tests.shrike.second_delta_support_1011 import freeze_guard, record
+from hfmodem.tests.timing import within
 
 # Required recording crop, pinned together with its metadata.
 CLIP_SHA256 = 'd592597ec6569cd2d8489a07a67b1e644d28bd46c5a66088f10e1c121f7279ba'
-SIDECAR_SHA256 = 'bba178f78904555d7304c3c529c1ffbfac8479af14167d95f8d57d2527018941'
+SIDECAR_SHA256 = 'c7e39646c4452eed89b00c484b58d5d61e47dc9e1cd095d37fb2e51262ed9638'
 CLIP_BITS = 16
 FIXTURE = Path(__file__).with_name('fixtures') / 'p4-reader-owner-c-1020.flac'
 SOURCE_SHA256 = '880a6ab6541fd0c22e0f747fa5a3f3270b2c82301c59eabe98b789d93056f47e'
@@ -49,12 +53,13 @@ def required_recording_c():
                                sha256=hashlib.sha256(pcm.tobytes()).hexdigest())
     audio = pcm.astype(np.float64) / -np.iinfo(pcm.dtype).min
     assert meta['float64'] == dict(dtype='<f8', shape=[1488000], endian='little',
-                                   sha256=hashlib.sha256(audio.astype('<f8').tobytes()).hexdigest())
+                                   fingerprint=fingerprint(audio))
     return audio, meta
 
+PACKET = 8568325  # The peer's LONG at 178.5 s that recovery answers.
 GRID = onair._MasterGrid(0,60000,0,packet_n=36000,cs_n=12000,d_max_n=4800)
 
-def lifecycle(managed, recovery):
+def lifecycle(managed, recovery, engine=None):
     source, meta = required_recording_c()
     start, stop = 8016000, (10040000 if recovery == 'exhaustion' else 9504000)
     if recovery == 'exhaustion':
@@ -65,8 +70,7 @@ def lifecycle(managed, recovery):
         audio = source
     assert meta['inputs'][recovery] == dict(
         dtype='<f4' if recovery == 'exhaustion' else '<f8', shape=[stop-start],
-        endian='little', sha256=hashlib.sha256(
-            audio.astype('<f4' if recovery == 'exhaustion' else '<f8').tobytes()).hexdigest())
+        endian='little', fingerprint=fingerprint(audio))
     live = AbsoluteStream(audio,start)
     tx = Tx(live)
     tx.settle = .025
@@ -88,6 +92,23 @@ def lifecycle(managed, recovery):
             reads.append((_name,owner,due,origin,origin+len(audio),live.sample_now()))
             return result
         setattr(rx,name,read)
+    if engine is not None:
+        advance_long = rx._advance_long
+        def advanced(entry, **kw):
+            seen = len(rx.live_events)
+            out = advance_long(entry, **kw)
+            event = rx.live_events[-1] if len(rx.live_events) > seen else {}
+            if event.get('event') == 'long-engine' and not event['relaxed']:
+                # Budgets only shrink, so what is left just after the call
+                # bounds what the publication check saw.
+                limits, obs = entry['limits'], entry['obs']
+                engine.append(dict(event, search=entry['search'], spent=entry['search'].elapsed,
+                    work_left=limits.work.remaining() if limits else None,
+                    publication_left=limits.publication.remaining() if limits else None,
+                    sf8_left=rx.sf8_deadline(obs.stream_sample)-.005-time.monotonic()
+                        if obs.sf8 and rx.sf8_deadline else None))
+            return out
+        rx._advance_long = advanced
     def factory(*args,**kw):
         kw.update(role='irs',managed_application=managed)
         m = cls(*args,**kw)
@@ -151,7 +172,7 @@ def lifecycle(managed, recovery):
                     captured=id(stale),prior_authorized_keys=sum(p is stale for p in keys),additional_keys=0,
                     freevars={n:id(v) for n,v in oldcells.items()},
                     code_sha256=hashlib.sha256(retained.__code__.co_code).hexdigest(),
-                    waveform_sha256=hashlib.sha256(oldwave.tobytes()).hexdigest(),current=id(current),
+                    waveform_fingerprint=fingerprint(oldwave),current=id(current),
                     count=m.peer_watch.attempts,state=m.state)
         emit(audio,what)
         keys.append(current)
@@ -162,7 +183,7 @@ def lifecycle(managed, recovery):
     m = machines[0]
     record('driver_lifecycle',managed=managed,recovery=recovery,
            input_label='constructed initial valid PCM plus synthetic misses' if recovery=='exhaustion' else 'unchanged recording C',
-           input_sha256=hashlib.sha256(audio.tobytes()).hexdigest(),
+           input_fingerprint=fingerprint(audio),
            keys=[asdict(p) for p in keys], counts_before_key=counts, reads=reads,
            first_owner=first_owner[0],
            feeds=[(a,b,asdict(c) if c else None,asdict(d) if d else None,e,f,g,h) for a,b,c,d,e,f,g,h in feeds],
@@ -186,7 +207,8 @@ def test_d1_actual_driver_empty_cooldown_slot():
 @pytest.mark.parametrize('managed',[False,True])
 @pytest.mark.parametrize('recovery',['continuation','exhaustion'])
 def test_c3_real_recovery_rejects_frozen_initial_and_final_guard(managed,recovery):
-    m,rx,tx,live,captures,keys,counts,feeds,replays = lifecycle(managed,recovery)
+    engine = []
+    m,rx,tx,live,captures,keys,counts,feeds,replays = lifecycle(managed,recovery,engine)
     assert captures and keys
     # Retain an actually authorized request. Exhaustion has four prior keys;
     # this replay is explicitly additional stale work, not a concurrent fifth.
@@ -201,12 +223,80 @@ def test_c3_real_recovery_rejects_frozen_initial_and_final_guard(managed,recover
         assert counts[:5] == [0,1,2,3,4]
         assert all(p.word=='Y27' for p in keys[:4]) and keys[4].word=='X27'
         assert not any(p.word=='Y27' for p in keys[4:] if p.stream_sample<keys[3].stream_sample+960000)
-    else:
-        assert any(g is not None and prior==p4turn.State.IRS_BREAKIN and state==p4turn.State.IRS_ANSWER
-                   for at,g,before,mstate,a,b,prior,state in feeds)
     assert replays==['initial','final']
     emitted=[e for e in tx.p4_probe.link_events if e['event']=='Keyed']
     assert len(emitted)==len(keys)==len(tx.p4_probe.emissions)
     for p,e,em in zip(keys,emitted,tx.p4_probe.emissions):
         assert e['at']==p.stream_sample==em['audio_start'] and e['word']==p.word==em['word']
         assert e['accepted_target']==p.accepted_target and e['current_slot']==p.current_slot
+    if recovery=='exhaustion':
+        return
+    here = [row for row in engine if abs(row['at']-PACKET) < FS//20]
+    if any(row['crc_valid'] and row['timely'] for row in here):
+        assert any(g is not None and prior==p4turn.State.IRS_BREAKIN and state==p4turn.State.IRS_ANSWER
+                   for at,g,before,mstate,a,b,prior,state in feeds)
+        return
+    # The LONG at 178.5 s was not read in time, so the link must go on as if
+    # unheard: never answer it, and key every slot on grid with the break-in
+    # repeat or the acked-repeat of the earlier answer until a later packet is heard.
+    assert not any(p.accepted_target is not None and abs(p.accepted_target-PACKET) < FS//20 for p in keys)
+    unheard = list(takewhile(lambda p: p.accepted_target is None or p.accepted_target < PACKET, keys))
+    assert len(unheard) > 3, 'the slot after the unheard packet went unkeyed'
+    assert [p.stream_sample for p in unheard] == [KEY+i*CYCLE for i in range(len(unheard))]
+    acked = {e['at'] for e in tx.p4_probe.link_events if e['event']=='acked-repeat'}
+    for p in unheard:
+        assert ((p.word,p.state)==('Y27',p4turn.State.IRS_BREAKIN) or
+                (p.word,p.state)==('X27',p4turn.State.IRS_ANSWER) and p.accepted_target in acked), p
+    assert all(b.stream_sample-a.stream_sample < CYCLE*3//2 for a,b in zip(keys,keys[1:])), \
+        [p.stream_sample for p in keys]
+    found = [row for row in here if row['crc_valid']]
+    if found:
+        left = min((found[0][n] for n in ('publication_left','sf8_left') if found[0][n] is not None), default=None)
+        assert left is not None and left < 0, f'a CRC-valid LONG went unpublished with {left} s left'
+        within(left, 'publication time left once the live engine held the LONG at 178.5 s', at_least=0)
+    assert here, 'no LONG engine job ran live on the packet at 178.5 s'
+    result = here[-1]['search'].advance()
+    assert result.frame is not None, 'no LONG search reads the packet at 178.5 s even without a deadline'
+    assert here[-1]['work_left'] <= .030, [row['work_left'] for row in here]
+    within(result.elapsed_seconds, 'engine time the LONG at 178.5 s needed, against what its live grant allowed',
+           at_most=here[-1]['spent'])
+
+
+def test_input_reference_rejects_changed_block():
+    # WHY: shared 1e-9 policy clears libm/SIMD last bits and detects signal changes.
+    audio, _ = required_recording_c()
+    reference = fingerprint(audio)
+    at = int(np.argmax(np.abs(audio)))
+    audio[max(0, at-24):at+24] *= 1.001
+    with pytest.raises(AssertionError):
+        assert_fingerprint(audio, reference)
+
+
+def regenerate(*, overwrite=False):
+    """Regenerate derived float pins from the exact integer PCM crop."""
+    import sys
+    if sys.platform != 'darwin':
+        raise SystemExit('record references on macOS')
+    side = FIXTURE.with_suffix('.json')
+    if side.exists() and not overwrite:
+        raise SystemExit(f'{side} exists; pass --overwrite explicitly')
+    meta = json.loads(side.read_text())
+    rate, raw = wavfile.read(wav.source(FIXTURE))
+    assert rate == FS and raw.dtype == np.dtype('<i2')
+    audio = raw.astype(np.float64) / 32768
+    exhausted = np.zeros(10040000-8016000, np.float32)
+    exhausted[:KEY-8016000] = audio[:KEY-8016000]
+    for row, samples in ((meta['float64'], audio),
+                         (meta['inputs']['continuation'], audio),
+                         (meta['inputs']['exhaustion'], exhausted)):
+        row.pop('sha256', None)
+        row['fingerprint'] = fingerprint(samples)
+    side.write_text(json.dumps(meta, indent=2, sort_keys=True, allow_nan=False) + '\n')
+    print('SIDECAR_SHA256 =', repr(hashlib.sha256(side.read_bytes()).hexdigest()))
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description='Regenerate derived recording references')
+    parser.add_argument('--overwrite', action='store_true')
+    regenerate(overwrite=parser.parse_args().overwrite)

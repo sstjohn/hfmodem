@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from hfmodem.tests.contact.test_varac import Host as FakeHost
-from hfmodem.tests.contact.test_varac_launcher import arguments, launch as launch  # noqa: F401
+from hfmodem.tests.contact.test_varac_launcher import arguments, launch as launch, session_in  # noqa: F401
 
 
 def test_stalled_owner_cannot_block_server_cleanup_before_keyer_shutdown(launch):
@@ -72,7 +72,7 @@ def test_startup_failure_always_retires_keyer(launch, monkeypatch, tmp_path, sta
     monkeypatch.setattr(launch, 'Host', fail)
     rig = SimpleNamespace(shutdown=lambda: order.append('keyer retired'))
     with pytest.raises(RuntimeError, match='startup failed'):
-        launch.run(arguments(launch, tmp_path), rig, SimpleNamespace(opened=lambda: None))
+        launch.run(arguments(launch, session_in(tmp_path)), rig, SimpleNamespace(opened=lambda: None))
     assert order[-1:] == ['keyer retired']
 
 
@@ -159,7 +159,7 @@ def test_failed_close_runs_terminal_finally_and_runtime_teardown_before_keyer(
         fake.replies['ABORT'] = ['OK', 'PTT OFF']
     try:
         with pytest.raises(TimeoutError, match='retune' if operation == 'quit-retune' else 'confirm ABORT'):
-            launch.run(arguments(launch, tmp_path), rig, SimpleNamespace(opened=lambda: None))
+            launch.run(arguments(launch, session_in(tmp_path)), rig, SimpleNamespace(opened=lambda: None))
         if operation == 'quit-retune':
             assert time.monotonic() - tty.quit_wall < .5
     finally:

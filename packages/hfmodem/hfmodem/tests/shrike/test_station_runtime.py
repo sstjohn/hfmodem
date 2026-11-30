@@ -13,7 +13,7 @@ from hfhost import ptc
 from hfmodem.core.audio import Block, StreamLane, BurstInvalidated
 from hfmodem.shrike.arq import State
 from hfmodem.shrike.station_runtime import StationPtcRuntime
-from hfmodem.station.arbiter import Identity, TxArbiter
+from hfmodem.station.arbiter import LIVE, Identity, TransmitHistory, TxArbiter, TxRequest
 from hfmodem.station.link import ShrikeLink
 from hfmodem.station import hosts
 from hfmodem.tests.shrike.test_station_io import Capture, Keyer
@@ -280,6 +280,36 @@ class Card(Capture):
             self.failure = exc
 
 
+def pace_to_wall_clock(card):
+    origin = []
+    def advance(link, owner):
+        # A real card does not wait for its reader.
+        with card.condition:
+            if not origin:
+                origin.append(time.monotonic() - card.samples / 48000)
+            if card.samples >= (time.monotonic() - origin[0]) * 48000:
+                return False
+            at = card.samples
+            card.samples += 128
+            link.lane.push(Block(0., at, card.source(at, 128)))
+            card.condition.notify_all()
+        owner.pump()
+        return True
+    card.advance = advance
+
+
+def produce_ids(station, stop):
+    """The station main thread's ID producer, on its 50 ms tick."""
+    from hfmodem.core.tx_events import TxEvents
+    from hfmodem.station.process import Station
+    main = SimpleNamespace(_stop=stop, arbiter=station.arbiter, audio=station.audio,
+        rig=station.rig, cfg=station.cfg, _ident_seq=0, _ident_events=TxEvents('ident'),
+        _held_dial=(None, None), _report_advisories=lambda: None)
+    main.identify = lambda **options: Station.identify(main, **options)
+    while not stop.wait(.05):
+        Station._identify_if_due(main)
+
+
 def test_virtual_card_pauses_at_one_queued_block_until_reader_advances():
     card = Card()
     port = SimpleNamespace(pos=0, closed=False)
@@ -387,7 +417,8 @@ def running(tmp_path, monkeypatch, request):
     monkeypatch.setattr(telemetry, 'bind', lambda tx, rx: bind(tx, rx, capacity=4))
     card, rig = Card(), Keyer()
     config = SimpleNamespace(enabled=True, host='ptc', options={}, pty=str(tmp_path / 'ptc'))
-    managed = getattr(request, 'param', None) == 'managed'
+    param = getattr(request, 'param', None)
+    managed = param == 'managed'
     if managed:
         token = tmp_path/'token'
         token.write_text(bytes(range(32)).hex())
@@ -405,6 +436,8 @@ def running(tmp_path, monkeypatch, request):
     station.lanes['pactor'] = link
     station.arbiter.active_protocols = lambda: tuple(
         name for name, lane in station.lanes.items() if lane.active)
+    if param == 'producer':
+        pace_to_wall_clock(card)
     feeder = threading.Thread(target=card.run, args=(link, runtime), daemon=True)
     feeder.start()
     link.start()
@@ -414,9 +447,17 @@ def running(tmp_path, monkeypatch, request):
     server = served.server
     server.start()
     assert served.endpoints == ((str(server.port),) if managed else (config.pty,))
+    stop = threading.Event()
+    producer = threading.Thread(target=produce_ids, args=(station, stop), daemon=True)
+    if param == 'producer':
+        producer.start()
     try:
         yield runtime, station, server
     finally:
+        stop.set()
+        if producer.ident is not None:
+            producer.join(2)
+            assert not producer.is_alive()
         server.stop()
         link.stop()
         card.halt.set()
@@ -994,3 +1035,381 @@ def test_binary_outgoing_peer_confirmation_and_echo_over_native_audio(running, m
     finally:
         if client is not None:
             client.close()
+
+
+@PTY
+@pytest.mark.realtime
+def test_unanswered_host_call_keeps_its_cycle_behind_a_slow_cat_read(running):
+    # Capture a40d02 (2026-11-22 2254Z, 0.6.1, rigctld CAT): ten host-driven
+    # Normal calls to four gateways each keyed one 0.97 s connect burst and
+    # then CW, where stock repeats the call every 1.25 s. A dial read on the
+    # path from a placed slot to its key made every retry late, and the late
+    # submission ended the contact.
+    from hfmodem.shrike import p1rx
+    runtime, station, server = running
+    card = station.audio
+    pace_to_wall_clock(card)
+    dial = station.rig.dial
+    def slow_dial():
+        time.sleep(.15)
+        return dial()
+    station.rig.dial = slow_dial
+    calls = []
+    finish = card.finish_burst
+    def emitted():
+        end = finish()
+        at, samples = card.sent[-1]
+        if p1rx.decode_connect(np.pad(samples, (4800, 4800))) is not None:
+            calls.append(at)
+        return end
+    card.finish_burst = emitted
+    client = Client(server.endpoint)
+    try:
+        assert client.command('C N0DX').code == ptc.OK
+        def calling():
+            assert runtime.failure is None and station.audio.failure is None
+            assert runtime.host.arq.state == State.CONNECTING, calls
+            return len(calls) >= 4
+        eventually(calling, timeout=10)
+        assert set(np.diff(calls)) == {60000}
+    finally:
+        client.close()
+
+
+SETTLE_N = 1920
+
+
+def evidence(raster):
+    return SimpleNamespace(cs=raster.peer_cs, onset=raster.peer_onset, p3=raster._p3_peer)
+
+
+def watch_submissions(monkeypatch, runtime, station, fail_after=None):
+    """Record what the contact leaves behind; optionally fail a later pactor
+    submission the way a late one ended the contacts of capture a40d02."""
+    seen = SimpleNamespace(pactor=0, end=None, ident=None, port=None)
+    submit = station.arbiter.submit
+    def watched(request):
+        if request.protocol == 'pactor':
+            if fail_after is not None and seen.pactor >= fail_after():
+                tx = runtime.tx
+                seen.end = SimpleNamespace(raster=tx.raster, slot=tx.slot,
+                                           evidence=evidence(tx.raster))
+                raise RuntimeError('pactor: submission failed')
+            seen.pactor += 1
+            seen.port = runtime._port
+        elif request.protocol == 'ident':
+            seen.ident = SimpleNamespace(at=request.at, port_closed=seen.port.closed,
+                                         contact_busy=runtime._busy)
+        return submit(request)
+    monkeypatch.setattr(station.arbiter, 'submit', watched)
+    return seen
+
+
+def station_id(station, timeout=20):
+    arbiter, card = station.arbiter, station.audio
+    eventually(lambda: 'ident' in arbiter.last_sent and not arbiter.identity.due, timeout)
+    end = arbiter.last_sent['ident']
+    assert end == arbiter.transmit_history().end
+    ident = next(at for at, samples in card.sent if at + len(samples) == end)
+    last = max(at + len(samples) for at, samples in card.sent if at + len(samples) < end)
+    return ident, last
+
+
+def assert_held_past_our_answer_windows(ident, last):
+    from hfmodem.shrike.onair import ISS_GUARD_CYCLES
+    assert ident - SETTLE_N >= last + 2 * 60000
+    assert ident - last <= (2 + ISS_GUARD_CYCLES + 3) * 60000
+
+
+@PTY
+@pytest.mark.parametrize('running', ['producer'], indirect=True)
+@pytest.mark.parametrize('failure', ['submission', 'hangup', 'hangup-at-the-call',
+                                     'hangup-in-call-wait', 'hangup-at-call-wait-end',
+                                     'closing-id', 'placement'])
+@pytest.mark.realtime
+def test_station_id_after_a_failed_call_waits_out_our_answer_windows_on_the_call_comb(
+        running, failure, monkeypatch):
+    # Capture a40d02 (2026-11-22 2254Z): after a host call failed, the station
+    # producer keyed its CW at once, about 1.1 s into the gateway's answer
+    # window, twice. The call burst opens that window whatever the link state.
+    from hfmodem.shrike import onair, station_runtime
+    runtime, station, server = running
+    if failure == 'closing-id':
+        def refused(tx, *args, **options):
+            raise ValueError('transmit guard refused identification')
+        monkeypatch.setattr(onair.RadioTx, 'identify', refused)
+    if failure == 'placement':
+        def unplaceable(*args):
+            raise RuntimeError('placement failed')
+        monkeypatch.setattr(station_runtime._IdHold, 'on_raster', unplaceable)
+    seen = watch_submissions(monkeypatch, runtime, station,
+                             (lambda: 1) if failure == 'submission' else None)
+    client = Client(server.endpoint)
+    if failure == 'hangup-at-the-call':
+        # The application hangs up as the first call's carrier drops, before
+        # the driver has built the comb that call anchors.
+        hung, caller = [], client
+        watched = station.arbiter.submit
+        def hangup(request):
+            end = watched(request)
+            if request.protocol == 'pactor' and not hung:
+                hung.append(caller)
+                caller.close()
+            return end
+        monkeypatch.setattr(station.arbiter, 'submit', hangup)
+    if failure in ('hangup-in-call-wait', 'hangup-at-call-wait-end'):
+        hung, caller = [], client
+        card = station.audio
+        wait = card.wait_until_dac
+        def hangup_in_wait(frame, **options):
+            if station.rig.keyed and not hung:
+                at, samples = card.pending
+                assert frame + card.loop_lat == at + len(samples)
+                target = (at + len(samples) // 2 if failure == 'hangup-in-call-wait'
+                          else at + len(samples))
+                card.wait_until(target, deadline=options['deadline'])
+                emitted = min(len(samples), card.samples - at)
+                assert 0 < emitted <= len(samples)
+                assert (emitted == len(samples)) == (failure == 'hangup-at-call-wait-end')
+                card.sent.append((at, samples[:emitted].copy()))
+                caller.close()
+                try:
+                    options['cancelled']()
+                except station_runtime._AttachmentEnded:
+                    assert runtime.tx.tx_end is None
+                    assert not runtime._port.capture_broken
+                    hung.append(at)
+                    raise
+                raise AssertionError('owner poll did not detect the application hangup')
+            return wait(frame, **options)
+        monkeypatch.setattr(card, 'wait_until_dac', hangup_in_wait)
+    try:
+        assert client.command('C N0DX').code == ptc.OK
+        if failure in ('hangup-in-call-wait', 'hangup-at-call-wait-end'):
+            eventually(lambda: hung and station.arbiter.transmit_history().sequence, timeout=10)
+            assert 'pactor' not in station.arbiter.last_sent
+        else:
+            eventually(lambda: 'pactor' in station.arbiter.last_sent, timeout=10)
+        if failure in ('hangup-at-the-call', 'hangup-in-call-wait', 'hangup-at-call-wait-end'):
+            client = None
+        if failure in ('hangup', 'placement'):
+            client.close()
+            client = None
+        elif failure == 'closing-id':
+            assert client.command('D').code == ptc.OK
+        ident, last = station_id(station)
+        first_call = station.audio.sent[0][0]
+        assert_held_past_our_answer_windows(ident, last)
+        if failure == 'placement':
+            assert seen.ident.at is None
+        else:
+            assert seen.ident.at == ident
+            assert (ident - first_call) % 60000 == 0
+        if failure in ('hangup', 'hangup-at-the-call', 'hangup-in-call-wait',
+                       'hangup-at-call-wait-end', 'placement'):
+            assert seen.ident.port_closed and not seen.ident.contact_busy
+            assert runtime.failure is None
+        else:
+            eventually(lambda: runtime.failure is not None)
+            assert isinstance(runtime.failure, RuntimeError if failure == 'submission'
+                              else ValueError)
+        assert not station.rig.keyed
+    finally:
+        if client is not None:
+            client.close()
+
+
+@PTY
+@pytest.mark.parametrize('running', ['producer'], indirect=True)
+@pytest.mark.realtime
+def test_station_id_after_a_failed_link_keys_on_its_raster_once_the_peer_ages_out(
+        running, monkeypatch):
+    from hfmodem.shrike import pactor1, p1rx, onair
+    runtime, station, server = running
+    card = station.audio
+    answers = []
+    finish = card.finish_burst
+    def emitted():
+        # A waveform-only peer: it acknowledges each burst it decodes in its
+        # answer window, as the binary outgoing test's peer does.
+        end = finish()
+        at, samples = card.sent[-1]
+        audio = np.pad(samples, (4800, 4800))
+        decoded = p1rx.decode_p1_packets(audio)
+        if decoded:
+            word, inverted = decoded[0].packet_count & 1, decoded[0].inverted
+        else:
+            call = p1rx.decode_connect(audio)
+            if call is None:
+                return end
+            word, inverted = pactor1.CS_ACK_A, call.inverted
+        answer = np.trim_zeros(pactor1.control_signal(word, invert=inverted))
+        nonzero = np.flatnonzero(samples)
+        answers.append((at + int(nonzero[-1]) + 1 + 5040, answer))
+        return end
+    card.finish_burst = emitted
+    def source(first, count):
+        block = np.zeros(count, np.float32)
+        for at, samples in tuple(answers):
+            lo, hi = max(first, at), min(first + count, at + len(samples))
+            if hi > lo:
+                block[lo-first:hi-first] += samples[lo-at:hi-at]
+        return block
+    card.source = source
+    # The link carries three acknowledged packets; the next submission fails.
+    linked = []
+    def fail_after():
+        if not runtime.host._link_up:
+            return float('inf')
+        if not linked:
+            linked.append(seen.pactor)
+        return linked[0] + 3
+    seen = watch_submissions(monkeypatch, runtime, station, fail_after)
+    client = Client(server.endpoint)
+    try:
+        assert client.command('#MYL 1').code == ptc.OK
+        assert client.command('#MODE 0').code == ptc.OK
+        assert client.command('C N0DX').code == ptc.OK
+        ident, last = station_id(station, timeout=30)
+        end = seen.end
+        assert end is not None and end.evidence.cs is not None
+        assert_held_past_our_answer_windows(ident, last)
+        assert seen.ident.at == ident
+        raster, slot = end.raster, end.slot
+        while raster.boundary(slot) < ident:
+            slot = raster.next_slot(slot)
+        assert raster.boundary(slot) == ident
+        carrier, cs = ident - SETTLE_N, end.evidence.cs
+        # The decoded control signal is what holds the ID here, not our own
+        # answer windows: it lives three cycles past its onset.
+        expiry = cs.at + onair.ISS_GUARD_CYCLES * raster.cycle_n + raster._peer_codeword_width(cs)
+        assert expiry > last + 2 * 60000
+        assert carrier >= expiry
+        raster.peer_cs, raster.peer_onset, raster._p3_peer = cs, end.evidence.onset, end.evidence.p3
+        raster.forget_stale(carrier)
+        air_n = SETTLE_N + len(station.arbiter.identity.burst())
+        assert raster.key_refusal(carrier, air_n) is None
+        eventually(lambda: isinstance(runtime.failure, RuntimeError))
+    finally:
+        client.close()
+
+
+@PTY
+@pytest.mark.parametrize('running', ['producer'], indirect=True)
+@pytest.mark.realtime
+def test_an_attended_transmission_during_a_held_station_id_keys_without_waiting(
+        running, monkeypatch):
+    from hfmodem.core import cwid
+    from hfmodem.core.regulatory import centred
+    runtime, station, server = running
+    arbiter = station.arbiter
+    arbiter._attended = lambda session: session == 'human'
+    seen = watch_submissions(monkeypatch, runtime, station)
+    client = Client(server.endpoint)
+    assert client.command('C N0DX').code == ptc.OK
+    eventually(lambda: 'pactor' in arbiter.last_sent, timeout=10)
+    client.close()
+    eventually(lambda: arbiter.identity.due and not runtime._busy)
+    tone = .3 * np.sin(2 * np.pi * 1500 * np.arange(4800) / 48000).astype(np.float32)
+    asked = station.audio.samples
+    end = arbiter.submit(TxRequest(LIVE, 0, protocol='voice', audio=tone,
+        emission=centred(7100000, cwid.BANDWIDTH_HZ, centre_hz=1500, power_w=10),
+        authority=('human', 0), settle_s=.04))
+    assert end - len(tone) - asked <= SETTLE_N + 4800
+    ident, _ = station_id(station)
+    assert end <= ident - SETTLE_N and seen.ident.at == ident
+    assert runtime.failure is None and not station.rig.keyed
+
+
+def held_after_a_call(card):
+    from hfmodem.shrike import onair
+    from hfmodem.shrike.station_runtime import _IdHold
+    from hfmodem.tests.shrike.test_station_io import Keyer
+    arbiter = TxArbiter(card, Keyer(), settle_s=.04, identity=Identity('K1ABC'))
+    raster = onair._MasterGrid(0, 60000, 0, packet_n=46080, cs_n=5760, d_max_n=6240)
+    clock = SimpleNamespace(pos=0, channel_epoch=0, key_notice=1536, capture_broken=False,
+                            capture_retired=False,
+                            clamp_late=lambda at: max(0, card.samples + 1536 - at))
+    tx = SimpleNamespace(raster=raster, slot=10, tx_end=10 * 60000 + 46080)
+    card.samples = tx.tx_end
+    history = TransmitHistory(1, tx.tx_end)
+    return _IdHold.on_raster(clock, tx, arbiter, history), arbiter, raster, clock, history
+
+
+def test_a_held_station_id_rolls_to_the_next_slot_it_can_still_key():
+    from hfmodem.core import cwid
+    from hfmodem.core.regulatory import centred
+    from hfmodem.shrike.station_runtime import ID_SUBMIT_MARGIN_S
+    from hfmodem.tests.shrike.test_station_io import Capture
+    card = Capture()
+    hold, arbiter, raster, _, _ = held_after_a_call(card)
+    submit_from, at = hold.place()
+    assert at == raster.boundary(13)
+    assert submit_from == at - SETTLE_N - round(ID_SUBMIT_MARGIN_S * 48000) - 1536
+    card.samples = at - SETTLE_N - 1536 + 1
+    submit_from, at = hold.place()
+    assert at == raster.boundary(14) and submit_from > card.samples
+    card.samples = submit_from
+    end = arbiter.identify(centred(7100000, cwid.BANDWIDTH_HZ, centre_hz=1500, power_w=10),
+                           at=at)
+    assert card.sent[-1][0] == at and end == at + len(card.sent[-1][1])
+    assert arbiter.dropped_late == 0
+
+
+def test_a_held_station_id_late_on_every_slot_goes_out_unplaced_within_the_native_bound():
+    from hfmodem.shrike.onair import ISS_GUARD_CYCLES
+    from hfmodem.tests.shrike.test_station_io import Capture
+    card = Capture()
+    hold, _, raster, _, history = held_after_a_call(card)
+    placed = []
+    # Its own slot, then as many rolls as the native ID's late-slot bound.
+    for _ in range(ISS_GUARD_CYCLES + 3):
+        _, at = hold.place()
+        placed.append(at)
+        card.samples = at - SETTLE_N - 1536 + 1
+    assert placed == [raster.boundary(13 + n) for n in range(ISS_GUARD_CYCLES + 3)]
+    assert hold.place() == (history.end + 120000, None)
+
+
+def test_a_placed_station_id_that_misses_its_index_goes_out_unplaced():
+    from hfmodem.tests.shrike.test_station_io import Capture
+    hold, _, _, _, history = held_after_a_call(Capture())
+    assert hold.place()[1] is not None
+    hold.missed('output cannot meet card index')
+    assert hold.place() == (history.end + 120000, None)
+
+
+@pytest.mark.parametrize('lost', ['capture_broken', 'capture_retired', 'epoch'])
+def test_a_held_station_id_leaves_a_raster_the_card_no_longer_continues(lost):
+    from hfmodem.tests.shrike.test_station_io import Capture
+    hold, arbiter, _, clock, history = held_after_a_call(Capture())
+    assert hold.place()[1] is not None
+    if lost == 'epoch':
+        arbiter._retire_receive()
+    else:
+        setattr(clock, lost, True)
+    assert hold.place() == (history.end + 120000, None)
+
+
+@PTY
+@pytest.mark.parametrize('running', ['producer'], indirect=True)
+@pytest.mark.realtime
+def test_a_slow_dial_read_does_not_make_the_placed_station_id_late(running, monkeypatch):
+    # A synchronous rig answers the ID's dial read over CAT once the contact
+    # has unpinned it; one slower than the submit margin made every slot late.
+    runtime, station, server = running
+    dial = station.rig.dial
+    def slow_dial():
+        time.sleep(.4)
+        return dial()
+    station.rig.dial = slow_dial
+    seen = watch_submissions(monkeypatch, runtime, station, lambda: 1)
+    client = Client(server.endpoint)
+    try:
+        assert client.command('C N0DX').code == ptc.OK
+        ident, last = station_id(station)
+        assert_held_past_our_answer_windows(ident, last)
+        assert seen.ident.at == ident
+        assert (ident - station.audio.sent[0][0]) % 60000 == 0
+    finally:
+        client.close()

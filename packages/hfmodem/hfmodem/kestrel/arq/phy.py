@@ -23,9 +23,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+import logging
+
 import numpy as np
 
 from ...core.cwid import MORSE
+from .. import banks
 from ..coding.crc import crc16_genibus
 from ..rx import varahf500 as _rx500
 from ..rx.observation import CaptureContext, FrameOrigin, LocatedFrame
@@ -146,6 +149,36 @@ TOP = {bw: max(levels) for bw, levels in FRAME_BYTES.items()}
 #: nothing above RX_CEILING and keys nothing above TX_CEILING.
 RX_CEILING = dict(TOP)
 TX_CEILING = dict(TOP)
+
+
+def rx_ceiling(bw) -> int:
+    """:data:`RX_CEILING`, held under the highest level the bank in effect covers."""
+    bank = banks.current()
+    top = RX_CEILING[str(bw)]
+    return top if bank is banks.BUILTIN else min(top, bank.ceiling(bw))
+
+
+def tx_ceiling(bw) -> int:
+    """:data:`TX_CEILING`, held under the highest level the bank in effect covers."""
+    bank = banks.current()
+    top = TX_CEILING[str(bw)]
+    return top if bank is banks.BUILTIN else min(top, bank.ceiling(bw))
+
+
+def uncovered(bw, level: int, direction: str) -> str | None:
+    """The refusal for host ``level`` at ``bw`` when the bank in effect has no
+    record for it, else None. The built-in bank covers every level."""
+    bank = banks.current()
+    if bank is banks.BUILTIN or bank.covers(bw, level):
+        return None
+    return (f"TABLE_COVERAGE {direction} BW{bw} level={level}: table bank {bank.revision} covers up to level "
+            f"{bank.ceiling(bw)} at BW{bw}; name a description that covers it or run without one")
+
+
+@banks.cached
+def _refused_rx(bw, level: int) -> None:
+    """Log the RX refusal once per bank in effect, bandwidth and level."""
+    logging.getLogger(__name__).warning(uncovered(bw, level, "RX"))
 
 _BW500_LOW = {1: 0, 2: 1, 3: 2}
 
@@ -352,29 +385,32 @@ def vara_payload(body: bytes, length: int | None = None,
 
     Without ``caller`` the end is inferred from the first 0x14 alone, which is
     wrong for any binary payload containing one: kept for the call sites that
-    predate the pattern and read text-only material.
+    predate the pattern and read text-only material. Explicit terminal kinds
+    still exclude their requested-level byte when the delimiter has no room.
     """
     b = bytes(body[:body_len - 1])
     if length is not None:
         return b[:length]
+    full = bytes(body).ljust(body_len, b"\0")
     if caller is None:
         i = b.find(bytes([_VARA_TRAILER]))
-        return b if i < 0 else b[:i]
-    full = bytes(body).ljust(body_len, b"\0")
-    key = crc16_genibus(caller.upper().encode()) >> 8
-    markers = (key, 1) if key in (0, 0x14) else (key,)
-    nonfinal = body[-1] & 3 == 0
-    if full[-1] & 3 == 1 and key & 3 != 1:
-        return b
-    trailer_end = body_len - (1 if nonfinal else 2)
-    for i in range(body_len - 1):
-        if (full[i] == _VARA_TRAILER and full[i + 1] in markers
-                and not any(full[i + 2:trailer_end])):
+        if i >= 0:
             return b[:i]
-    if nonfinal:
-        if b and b[-1] == _VARA_TRAILER:
-            return b[:-1]
-        raise ValueError('nonfinal short frame has no delimiter')
+    else:
+        key = crc16_genibus(caller.upper().encode()) >> 8
+        markers = (key, 1) if key in (0, 0x14) else (key,)
+        nonfinal = body[-1] & 3 == 0
+        if full[-1] & 3 == 1 and key & 3 != 1:
+            return b
+        trailer_end = body_len - (1 if nonfinal else 2)
+        for i in range(body_len - 1):
+            if (full[i] == _VARA_TRAILER and full[i + 1] in markers
+                    and not any(full[i + 2:trailer_end])):
+                return b[:i]
+        if nonfinal:
+            if b and b[-1] == _VARA_TRAILER:
+                return b[:-1]
+            raise ValueError('nonfinal short frame has no delimiter')
     # A short field with no room left for the trailer: the byte in front of the
     # field is the short end's own, not payload. A VARA HF station closed a
     # greeting at record 0 on 2026-09-23 as `0\rF> 56\r` then 04 0b, and read whole the
@@ -547,6 +583,9 @@ def decode_level(audio: np.ndarray, bw, expected_level: int,
     could not read. The base records are read ``hz`` off our grid, where the
     peer's carriers sit  [see rx.varahf2300.retune]; the families above them
     find their own."""
+    if uncovered(bw, expected_level, "RX"):
+        _refused_rx(bw, expected_level)
+        return None
     x = np.asarray(audio, float)
     context = context or CaptureContext(0, 0, 0, _rx500.FS)
     if expected_level <= 4:
@@ -983,6 +1022,8 @@ def render_level(bodies, bw, host: int, lead: _tx2300.VB6Rnd) -> np.ndarray:
     session's caller, then the per-frame field, which is the frame's control
     byte — and takes its CRC here. Two bodies make the double over a QAM row
     carries."""
+    if refusal := uncovered(bw, host, "TX"):
+        raise ValueError(refusal)
     family = _family(bw, host)
     if family is None or lead is None:
         raise ValueError(f"BW{bw} level {host} is keyed by a family renderer "
@@ -999,6 +1040,9 @@ def render_level(bodies, bw, host: int, lead: _tx2300.VB6Rnd) -> np.ndarray:
 # --------------------------------------------------------------------------- #
 def render(payload: bytes, marker: int, bw="500", level=None) -> np.ndarray:
     """(block payload, marker) -> one real 48 kHz transmit burst at ``bw``/``level``."""
+    host = host_level(bw, base_level(bw) if level is None else level) if _wideband(bw) else 4
+    if refusal := uncovered(bw, host, "TX"):
+        raise ValueError(refusal)
     if _wideband(bw):
         lv = base_level(bw) if level is None else level
         cap = _rx2300.payload_bytes(lv)

@@ -746,12 +746,16 @@ def _hamlib_endpoints(words, environment=None, *, daemon=False, cwd=None):
     if any(letter in 'hVl' for letter, _ in options):
         return None
     conf = {}
+    # These exact settings affect timing and low modem lines, never endpoints.
+    cat_settings = {'write_delay': '0', 'timeout': '1250', 'retry': '0',
+                    'timeout_retry': '0', 'rts_state': 'OFF', 'dtr_state': 'OFF'}
     for letter, value in options:
         if letter != 'C':
             continue
         for assignment in value.split(','):
             match = re.fullmatch(r'([a-z_]{1,99})=([^\s,=]{1,99})', assignment)
-            if not match or match[1] not in ('rig_pathname', 'ptt_type', 'poll_interval', 'cache_timeout'):
+            if not match or (match[1] not in ('rig_pathname', 'ptt_type', 'poll_interval', 'cache_timeout')
+                             and cat_settings.get(match[1]) != match[2]):
                 trip(f'Hamlib config refused: {assignment!r}')
             conf[match[1]] = match[2]
     model = values.get('m', '1')

@@ -1,0 +1,1208 @@
+{
+  "build": {
+    "arithmetic_id": "p1-f32-scalar-h64-stream-v1",
+    "binary_sha256": "a577a2042b44d0bdd94f58086435004dc2ef9b79cd122fe2d5aa2fbf31d3b84c",
+    "codegen_units": "1",
+    "git_dirty": false,
+    "git_revision": "f6ba4042af7da4bdb087324d58785d84c38ca73d",
+    "lock_sha256": "38a9c47c01d9495780d4f9a2ccf65285164476ff5272144bb5fd62008528dfbf",
+    "lto": "true",
+    "opt_level": "3",
+    "profile": "release",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13) (Homebrew)",
+    "rustflags": "",
+    "target": "aarch64-apple-darwin"
+  },
+  "evidence_class": "development",
+  "fixtures": [
+    {
+      "id": "ef8f6d378c81df93625688d6518c8b84ed73db5ea7d18bca8ee7a6f1e498ef49",
+      "role": "irs"
+    },
+    {
+      "id": "9b6cdc66ab39984af175973181bef186672b10bedec03297b750ce86ca7b3ba4",
+      "role": "iss"
+    },
+    {
+      "id": "182f8fea5e65b3db76365cd5cf15cf72ea368bca69600637ec7ac8c35d127348",
+      "role": "empty"
+    }
+  ],
+  "passes": {
+    "empty/rebuilt": {
+      "commit/-": {
+        "bytes": 0,
+        "calls": 30,
+        "count": 0
+      },
+      "drain_dispositions/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "finish/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "ingest/-": {
+        "bytes": 0,
+        "calls": 15000,
+        "count": 0
+      },
+      "release/acquire": {
+        "bytes": 0,
+        "calls": 2,
+        "count": 0
+      },
+      "release/packet": {
+        "bytes": 0,
+        "calls": 8,
+        "count": 0
+      },
+      "release/profile": {
+        "bytes": 0,
+        "calls": 6,
+        "count": 0
+      },
+      "release/rolling": {
+        "bytes": 0,
+        "calls": 14,
+        "count": 0
+      },
+      "reset/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "step/acquire": {
+        "bytes": 573680,
+        "calls": 687,
+        "count": 94
+      },
+      "step/packet": {
+        "bytes": 2893776,
+        "calls": 27493,
+        "count": 47
+      },
+      "step/profile": {
+        "bytes": 933896,
+        "calls": 36256,
+        "count": 2
+      },
+      "step/rolling": {
+        "bytes": 16088617,
+        "calls": 70122,
+        "count": 612
+      },
+      "submit/acquire": {
+        "bytes": 0,
+        "calls": 2,
+        "count": 0
+      },
+      "submit/packet": {
+        "bytes": 0,
+        "calls": 8,
+        "count": 0
+      },
+      "submit/profile": {
+        "bytes": 0,
+        "calls": 6,
+        "count": 0
+      },
+      "submit/rolling": {
+        "bytes": 0,
+        "calls": 14,
+        "count": 0
+      }
+    },
+    "empty/shared": {
+      "commit/-": {
+        "bytes": 0,
+        "calls": 30,
+        "count": 0
+      },
+      "drain_dispositions/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "finish/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "ingest/-": {
+        "bytes": 0,
+        "calls": 15000,
+        "count": 0
+      },
+      "release/acquire": {
+        "bytes": 0,
+        "calls": 2,
+        "count": 0
+      },
+      "release/packet": {
+        "bytes": 0,
+        "calls": 8,
+        "count": 0
+      },
+      "release/profile": {
+        "bytes": 0,
+        "calls": 6,
+        "count": 0
+      },
+      "release/rolling": {
+        "bytes": 0,
+        "calls": 14,
+        "count": 0
+      },
+      "reset/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "step/acquire": {
+        "bytes": 573680,
+        "calls": 500,
+        "count": 94
+      },
+      "step/packet": {
+        "bytes": 2893776,
+        "calls": 27386,
+        "count": 47
+      },
+      "step/profile": {
+        "bytes": 933896,
+        "calls": 33642,
+        "count": 2
+      },
+      "step/rolling": {
+        "bytes": 16088617,
+        "calls": 69876,
+        "count": 612
+      },
+      "submit/acquire": {
+        "bytes": 0,
+        "calls": 2,
+        "count": 0
+      },
+      "submit/packet": {
+        "bytes": 0,
+        "calls": 8,
+        "count": 0
+      },
+      "submit/profile": {
+        "bytes": 0,
+        "calls": 6,
+        "count": 0
+      },
+      "submit/rolling": {
+        "bytes": 0,
+        "calls": 14,
+        "count": 0
+      }
+    },
+    "irs/rebuilt": {
+      "commit/-": {
+        "bytes": 0,
+        "calls": 56,
+        "count": 0
+      },
+      "drain_dispositions/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "finish/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "ingest/-": {
+        "bytes": 0,
+        "calls": 27375,
+        "count": 0
+      },
+      "release/control": {
+        "bytes": 0,
+        "calls": 13,
+        "count": 0
+      },
+      "release/packet": {
+        "bytes": 0,
+        "calls": 15,
+        "count": 0
+      },
+      "release/profile": {
+        "bytes": 0,
+        "calls": 11,
+        "count": 0
+      },
+      "release/rolling": {
+        "bytes": 6168,
+        "calls": 16,
+        "count": 2
+      },
+      "release/timing": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "reset/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "step/control": {
+        "bytes": 74224,
+        "calls": 782,
+        "count": 11
+      },
+      "step/packet": {
+        "bytes": 2849712,
+        "calls": 29938,
+        "count": 41
+      },
+      "step/profile": {
+        "bytes": 0,
+        "calls": 19952,
+        "count": 0
+      },
+      "step/rolling": {
+        "bytes": 22293933,
+        "calls": 82356,
+        "count": 541
+      },
+      "step/timing": {
+        "bytes": 569938,
+        "calls": 138,
+        "count": 42
+      },
+      "submit/control": {
+        "bytes": 0,
+        "calls": 13,
+        "count": 0
+      },
+      "submit/packet": {
+        "bytes": 0,
+        "calls": 15,
+        "count": 0
+      },
+      "submit/profile": {
+        "bytes": 0,
+        "calls": 11,
+        "count": 0
+      },
+      "submit/rolling": {
+        "bytes": 0,
+        "calls": 16,
+        "count": 0
+      },
+      "submit/timing": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      }
+    },
+    "irs/shared": {
+      "commit/-": {
+        "bytes": 0,
+        "calls": 56,
+        "count": 0
+      },
+      "drain_dispositions/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "finish/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "ingest/-": {
+        "bytes": 0,
+        "calls": 27375,
+        "count": 0
+      },
+      "release/control": {
+        "bytes": 0,
+        "calls": 13,
+        "count": 0
+      },
+      "release/packet": {
+        "bytes": 0,
+        "calls": 15,
+        "count": 0
+      },
+      "release/profile": {
+        "bytes": 0,
+        "calls": 11,
+        "count": 0
+      },
+      "release/rolling": {
+        "bytes": 6168,
+        "calls": 16,
+        "count": 2
+      },
+      "release/timing": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "reset/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "step/control": {
+        "bytes": 74224,
+        "calls": 631,
+        "count": 11
+      },
+      "step/packet": {
+        "bytes": 2849712,
+        "calls": 29732,
+        "count": 41
+      },
+      "step/profile": {
+        "bytes": 671752,
+        "calls": 18539,
+        "count": 1
+      },
+      "step/rolling": {
+        "bytes": 22293933,
+        "calls": 82067,
+        "count": 541
+      },
+      "step/timing": {
+        "bytes": 569938,
+        "calls": 106,
+        "count": 42
+      },
+      "submit/control": {
+        "bytes": 0,
+        "calls": 13,
+        "count": 0
+      },
+      "submit/packet": {
+        "bytes": 0,
+        "calls": 15,
+        "count": 0
+      },
+      "submit/profile": {
+        "bytes": 0,
+        "calls": 11,
+        "count": 0
+      },
+      "submit/rolling": {
+        "bytes": 0,
+        "calls": 16,
+        "count": 0
+      },
+      "submit/timing": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      }
+    },
+    "iss/rebuilt": {
+      "commit/-": {
+        "bytes": 0,
+        "calls": 54,
+        "count": 0
+      },
+      "drain_dispositions/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "finish/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "ingest/-": {
+        "bytes": 0,
+        "calls": 20157,
+        "count": 0
+      },
+      "release/control": {
+        "bytes": 0,
+        "calls": 16,
+        "count": 0
+      },
+      "release/grid": {
+        "bytes": 0,
+        "calls": 4,
+        "count": 0
+      },
+      "release/packet": {
+        "bytes": 0,
+        "calls": 5,
+        "count": 0
+      },
+      "release/profile": {
+        "bytes": 0,
+        "calls": 15,
+        "count": 0
+      },
+      "release/rolling": {
+        "bytes": 6168,
+        "calls": 12,
+        "count": 2
+      },
+      "release/timing": {
+        "bytes": 0,
+        "calls": 2,
+        "count": 0
+      },
+      "reset/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "step/control": {
+        "bytes": 34096,
+        "calls": 1183,
+        "count": 6
+      },
+      "step/grid": {
+        "bytes": 3965952,
+        "calls": 867,
+        "count": 101
+      },
+      "step/packet": {
+        "bytes": 2717680,
+        "calls": 5823,
+        "count": 48
+      },
+      "step/profile": {
+        "bytes": 0,
+        "calls": 23223,
+        "count": 0
+      },
+      "step/rolling": {
+        "bytes": 18495787,
+        "calls": 69219,
+        "count": 464
+      },
+      "step/timing": {
+        "bytes": 711224,
+        "calls": 364,
+        "count": 55
+      },
+      "submit/control": {
+        "bytes": 0,
+        "calls": 16,
+        "count": 0
+      },
+      "submit/grid": {
+        "bytes": 0,
+        "calls": 4,
+        "count": 0
+      },
+      "submit/packet": {
+        "bytes": 0,
+        "calls": 5,
+        "count": 0
+      },
+      "submit/profile": {
+        "bytes": 0,
+        "calls": 15,
+        "count": 0
+      },
+      "submit/rolling": {
+        "bytes": 0,
+        "calls": 12,
+        "count": 0
+      },
+      "submit/timing": {
+        "bytes": 0,
+        "calls": 2,
+        "count": 0
+      }
+    },
+    "iss/shared": {
+      "commit/-": {
+        "bytes": 0,
+        "calls": 54,
+        "count": 0
+      },
+      "drain_dispositions/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "finish/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "ingest/-": {
+        "bytes": 0,
+        "calls": 20157,
+        "count": 0
+      },
+      "release/control": {
+        "bytes": 0,
+        "calls": 16,
+        "count": 0
+      },
+      "release/grid": {
+        "bytes": 0,
+        "calls": 4,
+        "count": 0
+      },
+      "release/packet": {
+        "bytes": 0,
+        "calls": 5,
+        "count": 0
+      },
+      "release/profile": {
+        "bytes": 0,
+        "calls": 15,
+        "count": 0
+      },
+      "release/rolling": {
+        "bytes": 6168,
+        "calls": 12,
+        "count": 2
+      },
+      "release/timing": {
+        "bytes": 0,
+        "calls": 2,
+        "count": 0
+      },
+      "reset/-": {
+        "bytes": 0,
+        "calls": 1,
+        "count": 0
+      },
+      "step/control": {
+        "bytes": 34096,
+        "calls": 834,
+        "count": 6
+      },
+      "step/grid": {
+        "bytes": 3965952,
+        "calls": 847,
+        "count": 101
+      },
+      "step/packet": {
+        "bytes": 2717680,
+        "calls": 5755,
+        "count": 48
+      },
+      "step/profile": {
+        "bytes": 671752,
+        "calls": 21586,
+        "count": 1
+      },
+      "step/rolling": {
+        "bytes": 18495787,
+        "calls": 69005,
+        "count": 464
+      },
+      "step/timing": {
+        "bytes": 711224,
+        "calls": 270,
+        "count": 55
+      },
+      "submit/control": {
+        "bytes": 0,
+        "calls": 16,
+        "count": 0
+      },
+      "submit/grid": {
+        "bytes": 0,
+        "calls": 4,
+        "count": 0
+      },
+      "submit/packet": {
+        "bytes": 0,
+        "calls": 5,
+        "count": 0
+      },
+      "submit/profile": {
+        "bytes": 0,
+        "calls": 15,
+        "count": 0
+      },
+      "submit/rolling": {
+        "bytes": 0,
+        "calls": 12,
+        "count": 0
+      },
+      "submit/timing": {
+        "bytes": 0,
+        "calls": 2,
+        "count": 0
+      }
+    }
+  },
+  "platform": {
+    "affinity": null,
+    "caps": {
+      "BLIS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "NUMEXPR_NUM_THREADS": "1",
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "VECLIB_MAXIMUM_THREADS": "1"
+    },
+    "cpu_model": "Apple M5 Max",
+    "frequency_khz": null,
+    "governor": null,
+    "load": [
+      3.43798828125,
+      3.58154296875,
+      4.25439453125
+    ],
+    "machine": "arm64",
+    "nice": 19,
+    "online_cpus": 18,
+    "os": "macos",
+    "threads": {
+      "end": 1,
+      "start": 1
+    }
+  },
+  "schema": "hfmodem-s1b-allocation-inventory-v1",
+  "sites": {
+    "engine/src/p1/mod.rs:37 < engine/src/p1/banks.rs:456": {
+      "allocations": {
+        "step/profile": {
+          "bytes": 2687008,
+          "count": 4
+        }
+      },
+      "frees": {
+        "outside": 4
+      },
+      "largest_bytes": 671752,
+      "live_max": 1
+    },
+    "engine/src/p1/mod.rs:37 < engine/src/p1/mod.rs:1172": {
+      "allocations": {
+        "release/rolling": {
+          "bytes": 24672,
+          "count": 8
+        }
+      },
+      "frees": {
+        "outside": 8
+      },
+      "largest_bytes": 6144,
+      "live_max": 2
+    },
+    "engine/src/p1/mod.rs:37 < engine/src/receive/p1_connect.rs:179": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 12336,
+          "count": 4
+        }
+      },
+      "frees": {
+        "outside": 4
+      },
+      "largest_bytes": 6144,
+      "live_max": 2
+    },
+    "engine/src/p1/mod.rs:37 < engine/src/receive/p1_hann.rs:379": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 1091728,
+          "count": 18
+        }
+      },
+      "frees": {
+        "outside": 10,
+        "step/rolling": 8
+      },
+      "largest_bytes": 83976,
+      "live_max": 3
+    },
+    "engine/src/p1/mod.rs:37 < engine/src/receive/p2_markers.rs:82": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 4536,
+          "count": 36
+        }
+      },
+      "frees": {
+        "step/rolling": 24
+      },
+      "largest_bytes": 208,
+      "live_max": 6
+    },
+    "engine/src/p1/mod.rs:37 < engine/src/receive/spectral.rs:424": {
+      "allocations": {
+        "step/acquire": {
+          "bytes": 2304,
+          "count": 20
+        },
+        "step/rolling": {
+          "bytes": 28640,
+          "count": 370
+        },
+        "step/timing": {
+          "bytes": 2000,
+          "count": 22
+        }
+      },
+      "frees": {
+        "step/acquire": 20,
+        "step/rolling": 370,
+        "step/timing": 22
+      },
+      "largest_bytes": 208,
+      "live_max": 4
+    },
+    "engine/src/p1/mod.rs:37 < engine/src/receive/spectral.rs:426": {
+      "allocations": {
+        "step/acquire": {
+          "bytes": 1696,
+          "count": 12
+        },
+        "step/rolling": {
+          "bytes": 15208,
+          "count": 126
+        },
+        "step/timing": {
+          "bytes": 1280,
+          "count": 10
+        }
+      },
+      "frees": {
+        "step/acquire": 12,
+        "step/rolling": 126,
+        "step/timing": 10
+      },
+      "largest_bytes": 208,
+      "live_max": 2
+    },
+    "engine/src/p1/mod.rs:37 < engine/src/receive/work.rs:330": {
+      "allocations": {
+        "step/grid": {
+          "bytes": 221184,
+          "count": 48
+        },
+        "step/packet": {
+          "bytes": 12827904,
+          "count": 170
+        },
+        "step/rolling": {
+          "bytes": 757920,
+          "count": 34
+        }
+      },
+      "frees": {
+        "outside": 252
+      },
+      "largest_bytes": 1048576,
+      "live_max": 57
+    },
+    "engine/src/receive/p1_connect.rs:297 < engine/src/receive/p1_rolling.rs:234": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 12,
+          "count": 2
+        }
+      },
+      "frees": {
+        "step/rolling": 2
+      },
+      "largest_bytes": 6,
+      "live_max": 1
+    },
+    "engine/src/receive/p1_connect.rs:298 < engine/src/receive/p1_rolling.rs:234": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 12,
+          "count": 2
+        }
+      },
+      "frees": {
+        "step/rolling": 2
+      },
+      "largest_bytes": 6,
+      "live_max": 1
+    },
+    "engine/src/receive/p1_hann.rs:376 < engine/src/receive/p1_grid.rs:173": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 6652800,
+          "count": 4
+        }
+      },
+      "frees": {
+        "outside": 4
+      },
+      "largest_bytes": 1663200,
+      "live_max": 1
+    },
+    "engine/src/receive/p1_hann.rs:376 < engine/src/receive/p1_rolling.rs:120": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 20217600,
+          "count": 12
+        }
+      },
+      "frees": {
+        "outside": 6,
+        "step/rolling": 6
+      },
+      "largest_bytes": 2246400,
+      "live_max": 1
+    },
+    "engine/src/receive/p1_hann.rs:377 < engine/src/receive/p1_grid.rs:173": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 98560,
+          "count": 4
+        }
+      },
+      "frees": {
+        "outside": 4
+      },
+      "largest_bytes": 24640,
+      "live_max": 1
+    },
+    "engine/src/receive/p1_hann.rs:377 < engine/src/receive/p1_rolling.rs:120": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 299520,
+          "count": 12
+        }
+      },
+      "frees": {
+        "outside": 6,
+        "step/rolling": 6
+      },
+      "largest_bytes": 33280,
+      "live_max": 1
+    },
+    "engine/src/receive/p1_hann.rs:378 < engine/src/receive/p1_grid.rs:173": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 12320,
+          "count": 4
+        }
+      },
+      "frees": {
+        "outside": 4
+      },
+      "largest_bytes": 3080,
+      "live_max": 1
+    },
+    "engine/src/receive/p1_hann.rs:378 < engine/src/receive/p1_rolling.rs:120": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 37440,
+          "count": 12
+        }
+      },
+      "frees": {
+        "outside": 6,
+        "step/rolling": 6
+      },
+      "largest_bytes": 4160,
+      "live_max": 1
+    },
+    "engine/src/receive/p1_hann.rs:380 < engine/src/receive/p1_grid.rs:173": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 12320,
+          "count": 4
+        }
+      },
+      "frees": {
+        "outside": 4
+      },
+      "largest_bytes": 3080,
+      "live_max": 1
+    },
+    "engine/src/receive/p1_hann.rs:380 < engine/src/receive/p1_rolling.rs:120": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 37440,
+          "count": 12
+        }
+      },
+      "frees": {
+        "outside": 6,
+        "step/rolling": 6
+      },
+      "largest_bytes": 4160,
+      "live_max": 1
+    },
+    "engine/src/receive/p1_hann.rs:381 < engine/src/receive/p1_grid.rs:173": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 12320,
+          "count": 4
+        }
+      },
+      "frees": {
+        "outside": 4
+      },
+      "largest_bytes": 3080,
+      "live_max": 1
+    },
+    "engine/src/receive/p1_hann.rs:381 < engine/src/receive/p1_rolling.rs:120": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 37440,
+          "count": 12
+        }
+      },
+      "frees": {
+        "outside": 6,
+        "step/rolling": 6
+      },
+      "largest_bytes": 4160,
+      "live_max": 1
+    },
+    "engine/src/receive/spectral.rs:368 < engine/src/receive/spectral.rs:327": {
+      "allocations": {
+        "step/acquire": {
+          "bytes": 672736,
+          "count": 4
+        },
+        "step/rolling": {
+          "bytes": 22602240,
+          "count": 84
+        },
+        "step/timing": {
+          "bytes": 826368,
+          "count": 6
+        }
+      },
+      "frees": {
+        "step/acquire": 2,
+        "step/rolling": 2
+      },
+      "largest_bytes": 768000,
+      "live_max": 17
+    },
+    "engine/src/receive/spectral.rs:381 < engine/src/receive/spectral.rs:327": {
+      "allocations": {
+        "step/acquire": {
+          "bytes": 160,
+          "count": 4
+        },
+        "step/rolling": {
+          "bytes": 3360,
+          "count": 84
+        },
+        "step/timing": {
+          "bytes": 240,
+          "count": 6
+        }
+      },
+      "frees": {
+        "step/acquire": 2,
+        "step/rolling": 2
+      },
+      "largest_bytes": 40,
+      "live_max": 17
+    },
+    "engine/src/receive/spectral.rs:424 < engine/src/receive/spectral.rs:333": {
+      "allocations": {
+        "step/acquire": {
+          "bytes": 51136,
+          "count": 46
+        },
+        "step/rolling": {
+          "bytes": 167504,
+          "count": 524
+        },
+        "step/timing": {
+          "bytes": 7552,
+          "count": 28
+        }
+      },
+      "frees": {
+        "step/acquire": 26,
+        "step/rolling": 262,
+        "step/timing": 12
+      },
+      "largest_bytes": 7296,
+      "live_max": 68
+    },
+    "engine/src/receive/spectral.rs:424 < engine/src/receive/spectral.rs:335": {
+      "allocations": {
+        "step/acquire": {
+          "bytes": 8816,
+          "count": 34
+        },
+        "step/rolling": {
+          "bytes": 163978,
+          "count": 588
+        },
+        "step/timing": {
+          "bytes": 13532,
+          "count": 48
+        }
+      },
+      "frees": {
+        "step/acquire": 20,
+        "step/rolling": 288,
+        "step/timing": 26
+      },
+      "largest_bytes": 4096,
+      "live_max": 72
+    },
+    "engine/src/receive/spectral.rs:426 < engine/src/receive/spectral.rs:333": {
+      "allocations": {
+        "step/acquire": {
+          "bytes": 50080,
+          "count": 26
+        },
+        "step/rolling": {
+          "bytes": 155808,
+          "count": 288
+        },
+        "step/timing": {
+          "bytes": 6976,
+          "count": 16
+        }
+      },
+      "frees": {
+        "step/acquire": 6,
+        "step/rolling": 26
+      },
+      "largest_bytes": 7296,
+      "live_max": 64
+    },
+    "engine/src/receive/spectral.rs:426 < engine/src/receive/spectral.rs:335": {
+      "allocations": {
+        "step/acquire": {
+          "bytes": 8080,
+          "count": 20
+        },
+        "step/rolling": {
+          "bytes": 151856,
+          "count": 336
+        },
+        "step/timing": {
+          "bytes": 12536,
+          "count": 28
+        }
+      },
+      "frees": {
+        "step/acquire": 6,
+        "step/rolling": 36,
+        "step/timing": 6
+      },
+      "largest_bytes": 4096,
+      "live_max": 71
+    },
+    "engine/src/receive/work.rs:351 < engine/src/receive/work.rs:349": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 1024,
+          "count": 4
+        }
+      },
+      "frees": {
+        "outside": 4
+      },
+      "largest_bytes": 256,
+      "live_max": 1
+    },
+    "engine/src/receive/work.rs:352 < engine/src/receive/work.rs:349": {
+      "allocations": {
+        "step/acquire": {
+          "bytes": 327680,
+          "count": 14
+        },
+        "step/control": {
+          "bytes": 167296,
+          "count": 18
+        },
+        "step/grid": {
+          "bytes": 7710720,
+          "count": 154
+        },
+        "step/packet": {
+          "bytes": 3995744,
+          "count": 70
+        },
+        "step/profile": {
+          "bytes": 524288,
+          "count": 2
+        },
+        "step/rolling": {
+          "bytes": 60233696,
+          "count": 414
+        },
+        "step/timing": {
+          "bytes": 1642496,
+          "count": 14
+        }
+      },
+      "frees": {
+        "outside": 560
+      },
+      "largest_bytes": 1048576,
+      "live_max": 163
+    },
+    "engine/src/receive/work.rs:400 < engine/src/receive/work.rs:266": {
+      "allocations": {
+        "step/acquire": {
+          "bytes": 24672,
+          "count": 8
+        },
+        "step/control": {
+          "bytes": 49344,
+          "count": 16
+        },
+        "step/packet": {
+          "bytes": 98688,
+          "count": 32
+        },
+        "step/rolling": {
+          "bytes": 703152,
+          "count": 228
+        },
+        "step/timing": {
+          "bytes": 49344,
+          "count": 16
+        }
+      },
+      "frees": {
+        "outside": 300
+      },
+      "largest_bytes": 6144,
+      "live_max": 56
+    },
+    "engine/src/receive/work.rs:507 < engine/src/receive/work.rs:266": {
+      "allocations": {
+        "step/rolling": {
+          "bytes": 245904,
+          "count": 12
+        }
+      },
+      "frees": {
+        "outside": 12
+      },
+      "largest_bytes": 40960,
+      "live_max": 2
+    }
+  },
+  "unit_policy": {
+    "id": "fixed-kind-k-v2",
+    "units_per_step": {
+      "acquire": 35,
+      "control": 25,
+      "grid": 41,
+      "packet": 16,
+      "profile": 5,
+      "rolling": 7,
+      "timing": 42
+    }
+  }
+}

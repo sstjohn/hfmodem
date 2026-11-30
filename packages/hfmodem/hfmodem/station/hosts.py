@@ -15,7 +15,7 @@ import threading
 import time
 
 from hfmodem.core.operations import LeaseTimeout
-from hfmodem.core.waits import join
+from hfhost.waits import join
 
 
 @dataclass

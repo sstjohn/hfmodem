@@ -44,6 +44,24 @@ def test_receive_gc_restores_policy(monkeypatch, gc_policy, enabled, failure):
     assert not collections
 
 
+@pytest.mark.parametrize('enabled', [False, True])
+@pytest.mark.parametrize('failure', [False, True])
+def test_a_session_scope_collects_once_after_it_closes(monkeypatch, gc_policy, enabled, failure):
+    collections = []
+    monkeypatch.setattr(gc, 'collect', lambda *args: collections.append(gc.isenabled()))
+    policy = contextlib.nullcontext() if enabled else onair._receive_gc()
+    with policy:
+        try:
+            with onair._receive_gc(collect=True):
+                assert not collections
+                if failure:
+                    raise ValueError('receive failed')
+        except ValueError:
+            assert failure
+    # Only a caller that allows collection gets one, and only once the scope is gone.
+    assert collections == ([True] if enabled else [])
+
+
 def test_receive_gc_nesting(gc_policy):
     with onair._receive_gc() as outer:
         assert outer and not gc.isenabled()
@@ -85,7 +103,7 @@ def loop_trace(monkeypatch, gc_policy):
             assert gc.isenabled() is scope['enabled']
             scope['steps'].append('exit')
 
-    def collecting(generation):
+    def collecting(generation=2):
         assert generation == 2 and gc.isenabled()
         assert trace.active is None
         scope = trace.last
@@ -167,7 +185,9 @@ def test_run_receive_gc_cycles(tmp_path, monkeypatch, loop_trace, held, hush, di
         assert gc.isenabled() is not disabled
     scopes = [s for s in trace.scopes if (s['tag'] == 'HOLD RX') is held]
     assert len(scopes) >= 2
-    assert all(s['normal'] and not s['collected'] and not s['enabled'] for s in scopes)
+    assert all(s['normal'] and not s['enabled'] for s in scopes)
+    # One collection for the whole session, after its last cycle has closed.
+    assert [s for s in trace.scopes if s['collected']] == ([] if disabled else [trace.scopes[-1]])
     assert all(s['steps'].index('listen') < s['steps'].index('exit') for s in scopes)
     assert any('scan' in s['steps'] for s in scopes)
     if hush:
@@ -177,7 +197,7 @@ def test_run_receive_gc_cycles(tmp_path, monkeypatch, loop_trace, held, hush, di
         assert keyed
         assert all(s['steps'].index('regrid') < s['steps'].index('emit')
                    < s['steps'].index('exit') for s in keyed)
-    assert all(s['steps'][-1] == 'exit' for s in scopes)
+    assert all(s['steps'][-1] == ('collect' if s['collected'] else 'exit') for s in scopes)
 
 
 @pytest.mark.parametrize('held', [False, True])
@@ -193,9 +213,9 @@ def test_run_receive_exception_restores_gc(tmp_path, monkeypatch, loop_trace, he
     assert caught.value is error
     assert gc.isenabled() and trace.active is None
     assert trace.lives[-1].closed
-    assert not trace.last['normal'] and not trace.last['collected']
-    assert trace.last['steps'][-1] == 'exit'
-    assert all(not s['collected'] for s in trace.scopes)
+    assert not trace.last['normal'] and trace.last['collected']
+    assert trace.last['steps'][-1] == 'collect'
+    assert [s for s in trace.scopes if s['collected']] == [trace.last]
 
 
 @pytest.mark.parametrize('held', [False, True])
@@ -224,11 +244,11 @@ def test_run_receive_early_exit(tmp_path, monkeypatch, loop_trace, held, handoff
     session(tmp_path, monkeypatch, '--max-cycles', '4', answer_from=1 if held else None)
     scope, = interrupted
     assert gc.isenabled() and trace.active is None
-    assert 'emit' not in scope['steps'] and not scope['collected']
+    assert 'emit' not in scope['steps']
+    assert [s for s in trace.scopes if s['collected']] == [trace.scopes[-1]]
     assert handed == ([True] if handoff else [])
     if not handoff:
         assert trace.scopes.index(scope) < len(trace.scopes) - 1
-        assert not trace.scopes[-1]['collected']
 
 
 @pytest.mark.parametrize('word', [False, True])
@@ -261,5 +281,6 @@ def test_run_receive_first_ack_handoff(tmp_path, monkeypatch, loop_trace, word):
     session(tmp_path, monkeypatch, '--max-cycles', '4', answer_from=1)
     scope, = interrupted
     assert gc.isenabled() and trace.active is None
-    assert 'emit' not in scope['steps'] and not scope['collected']
+    assert 'emit' not in scope['steps']
+    assert [s for s in trace.scopes if s['collected']] == [trace.scopes[-1]]
     assert len(words) == 1 and handed == [True]

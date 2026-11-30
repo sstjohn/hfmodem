@@ -21,6 +21,8 @@ import time
 from types import MappingProxyType
 import uuid
 
+from .launcher_args import mail_words
+
 SCHEMA = 1
 MANIFEST = 'capture-identity.json'
 DIRECTORY_OWNER = '.capture-directory-owner'
@@ -213,11 +215,13 @@ def _publish(path, raw, *, published=None):
 def effective_outdir(arguments, expected):
     """Check the final repeated option before witness or device startup."""
     selected = None
-    for at, word in enumerate(arguments):
+    iterator = iter(arguments)
+    for group in mail_words(iterator):
+        word = group[0]
         if word == '--outdir':
-            if at + 1 == len(arguments) or arguments[at + 1].startswith('--'):
+            selected = next(iterator, None)
+            if selected is None or selected.startswith('--'):
                 raise IdentityError('Missing output directory argument')
-            selected = arguments[at + 1]
         elif word.startswith('--outdir='):
             selected = word.split('=', 1)[1]
     expected = _absolute(expected)
@@ -610,6 +614,10 @@ def validate_artifact(path, *, clock_id=None):
     returned when an identity is absent, conflicted, or incomplete.
     """
     path = _absolute(path)
+    staged = re.fullmatch(r'\.(.+)\.pending\.wav', path.name)
+    if staged:
+        # A segment its writer died before publishing: its bytes, under the identity reserved for its name.
+        return _validate_artifact(path.with_name(staged[1] + '.wav'), clock_id=clock_id, physical=path)
     try:
         return _validate_artifact(path, clock_id=clock_id)
     except FileNotFoundError:
@@ -620,7 +628,8 @@ def validate_artifact(path, *, clock_id=None):
         return _validate_artifact(replacement, clock_id=clock_id)
 
 
-def _validate_artifact(path, *, clock_id=None):
+def _validate_artifact(path, *, clock_id=None, physical=None):
+    physical = physical or path
     root = next((p for p in (path.parent, *path.parents) if (p / MANIFEST).exists()), None)
     if root is None:
         if any((_requires_manifest(p) for p in path.parents)):
@@ -632,7 +641,7 @@ def _validate_artifact(path, *, clock_id=None):
                 raise IdentityError('Artifact identity has no root registry')
         return {'status': 'legacy-unbound'}
     artifact_binding(path)
-    if not stat.S_ISREG(path.lstat().st_mode):
+    if not stat.S_ISREG(physical.lstat().st_mode):
         raise IdentityError('Recording requires a regular declared artifact')
     capture = load(root)
     relative_path = str(path.relative_to(root))
@@ -654,7 +663,7 @@ def _validate_artifact(path, *, clock_id=None):
         raise IdentityError('Artifact clock differs from selected clock')
     recorded_hash = side.get('container_sha256') if path.suffix == '.flac' else side.get('sha256')
     if recorded_hash is not None:
-        with path.open('rb') as source:
+        with physical.open('rb') as source:
             if hashlib.file_digest(source, 'sha256').hexdigest() != recorded_hash:
                 raise IdentityError('Recording bytes differ from finalized sidecar')
     return {'status': 'bound', 'capture_id': capture.capture_id, 'artifact_id': reservation['artifact_id'], 'clock_id': reservation['clock_id']}
@@ -884,10 +893,10 @@ class Artifact:
         if _hash(self.reservation.read_bytes()) != self.reservation_sha256:
             raise IdentityError('Artifact reservation changed')
 
-    def open(self):
+    def open(self, buffering=-1):
         """Exclusive continuous file; callers retain this one handle."""
         self.check()
-        return self.path.open('xb')
+        return self.path.open('xb', buffering=buffering)
 
     def publish(self, raw, *, published=None):
         self.check()
@@ -979,6 +988,7 @@ class Recording:
     sidecar: MetadataSlot = field(repr=False)
     base: Path | None = None
     started: float | None = None
+    journal: Artifact | None = None
 
     @classmethod
     def reserve(cls, writer, name, *, clock_id, continuous=False):
@@ -1274,15 +1284,18 @@ class QueuedSegment:
     recording: Recording
     audio: Ticket
     container: Ticket
+    journal: Ticket | None = None
 
     @classmethod
-    def queue(cls, recording, path):
+    def queue(cls, recording, path, *, journal=False):
         writer = recording.audio.writer
         name = _absolute(path).relative_to(writer.root)
         clock = recording.audio.record['clock_id']
         return cls(recording, writer.ticket(name, clock_id=clock),
-                   writer.ticket(name.with_suffix('.flac'), clock_id=clock))
+                   writer.ticket(name.with_suffix('.flac'), clock_id=clock),
+                   writer.ticket(name.with_suffix('.extents'), clock_id=clock) if journal else None)
 
     def reserve(self):
         audio, container = self.audio.reserve(), self.container.reserve()
-        return Recording(audio, container, self.recording.sidecar.segment(audio))
+        journal = self.journal.reserve() if self.journal is not None else None
+        return Recording(audio, container, self.recording.sidecar.segment(audio), journal=journal)

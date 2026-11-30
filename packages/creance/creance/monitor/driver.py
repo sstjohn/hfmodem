@@ -36,6 +36,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from hfhost.audio import FS, SAMPLE_WIDTH, CommandSource
+from hfhost.waits import join
 
 from .activity import Detection
 
@@ -414,7 +415,7 @@ class ModemMonitor:
             self._closing = True
             self._cv.notify_all()
         if self._writer:
-            self._writer.join(timeout=max(0.0, deadline - time.monotonic()))
+            join(self._writer, deadline)
         clean = True
         try:
             self.proc.wait(timeout=max(0.0, deadline - time.monotonic()))
@@ -426,5 +427,5 @@ class ModemMonitor:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
         if self._reader:
-            self._reader.join(timeout=2)   # everything it read is on the queue
+            join(self._reader, time.monotonic() + 2)   # everything it read is on the queue
         return clean

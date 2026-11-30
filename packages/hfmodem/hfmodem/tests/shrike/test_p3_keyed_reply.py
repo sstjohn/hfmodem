@@ -275,6 +275,8 @@ def test_advanced_sender_keeps_unread_payload_after_gear(tmp_path, seq):
     receiver.cfg.p3_speed_up_after = 1
     sender, wire = pending(1, seq, b'abc', b'unread payload' * 4)
     sender.arq.cfg.p3_max_try = 9
+    # Our IRS puts CS4 on either parity; this pins its gear, not the ISS's reading.
+    sender.arq.cfg.p3_cs4_parity = False
     arm_reply(tx, live, grid, 3)
     sl, sent_seq, payload = wire.frames[-1]
     packet(s, tx, sent_seq, sl=sl, payload=payload)

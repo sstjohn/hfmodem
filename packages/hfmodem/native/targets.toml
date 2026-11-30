@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+# Every native crate. Each is a member of the native/ workspace except p4long
+# and tablefit, which build alone from their own dependency-free locks. setup.py and
+# build-native.sh build from this list, MANIFEST.in
+# must ship each crate's sources, and the darwin qualification leg retains and
+# allows exactly the listed artifacts: at least one per target, nothing else.
+# crate and artifacts are relative to packages/hfmodem; artifacts name what a
+# darwin build leaves.
+
+[dsp]
+crate = "native/adapter"
+kind = "pyo3"
+module = "hfmodem.core._dsp"
+artifacts = ["hfmodem/core/_dsp*.so"]
+
+# LONG replies need the native kernel to meet the slot; measured Python exceeds the budget.
+[p4long]
+crate = "native/p4long"
+kind = "cdylib"
+module = "hfmodem.shrike._p4long_native"
+library = "hfmodem_p4long"
+artifacts = ["hfmodem/shrike/_p4long_native.dylib", "native/p4long/target/release/libhfmodem_p4long.dylib"]
+
+# Table recovery's generator tiers 2 and 3 and its check search need the native kernel.
+[tablefit]
+crate = "native/tablefit"
+kind = "cdylib"
+module = "hfmodem.kestrel.banks._tablefit_native"
+library = "hfmodem_tablefit"
+artifacts = ["hfmodem/kestrel/banks/_tablefit_native.dylib", "native/tablefit/target/release/libhfmodem_tablefit.dylib"]

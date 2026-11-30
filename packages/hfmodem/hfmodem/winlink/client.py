@@ -122,15 +122,27 @@ class MailClient:
 
     def on_link_data(self, blob: bytes) -> None:
         """The link delivered payload: feed it, transmit the answer."""
-        self._push(self.session.feed(blob))
+        before = self.session.peer_progress
+        tx = self.session.feed(blob)
         if self.progress is not None:
-            self.progress.update(source=bool(blob))
+            self.progress.update(source=bool(blob),
+                                 b2_progress=self.session.peer_progress != before)
+        self._push(tx)
         self._watch()
 
     def on_empty_turn(self) -> None:
         """The link accepted a new empty invitation to take the channel."""
         self._push(self.session.empty_turn())
         self._watch()
+
+    @property
+    def empty_turn_recovery_ready(self) -> bool:
+        return (isinstance(self.session, B2FSession) and not self.done
+                and self.session.empty_turn_recovery_ready)
+
+    @property
+    def empty_turn_recovery_stage(self) -> str | None:
+        return self.session.stage if self.empty_turn_recovery_ready else None
 
     def _watch(self) -> None:
         for line in self.session.log_lines[self._logged:]:

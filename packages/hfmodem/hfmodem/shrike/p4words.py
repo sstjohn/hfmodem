@@ -219,6 +219,13 @@ def match(symbols: np.ndarray) -> tuple[str | None, float]:
     return (best if placed and score >= MATCH_KNEE else None), score
 
 
+@lru_cache(maxsize=256)
+def _residual_grid(n, hz_span, step, offset):
+    carriers = np.arange(-hz_span, hz_span + step / 2, step)
+    turns = np.arange(n) / SYMBOL_RATE
+    return np.exp(-2j * np.pi * turns[:, None] * (carriers + offset))
+
+
 def match_placed(
     symbols,
     *,
@@ -251,14 +258,7 @@ def match_placed(
             n = min(len(x), len(y))
             if n < 12:
                 continue
-            turns = np.arange(n) / SYMBOL_RATE
-            scores = (
-                abs(
-                    (x[:n].conj() * y[:n])
-                    @ np.exp(-2j * np.pi * turns[:, None] * (carriers + offsets.get(name, 0.)))
-                )
-                / n
-            )
+            scores = abs((x[:n].conj() * y[:n]) @ _residual_grid(n, hz_span, step, offsets.get(name, 0.))) / n
             k = int(scores.argmax())
             if scores[k] > best[1]:
                 best = name, float(scores[k]), shift, float(carriers[k])

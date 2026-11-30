@@ -29,6 +29,14 @@ def dsp():
     return module
 
 
+def receive_dsp():
+    module = dsp()
+    if not hasattr(module, 'rx_arithmetic_identity'):
+        _missing('hfmodem.core._dsp receive kernels',
+                 'cd packages/hfmodem && HFMODEM_NATIVE=1 python setup.py build_rust --inplace --release')
+    return module
+
+
 def p4long():
     from hfmodem.shrike import p4longnative
 
@@ -39,3 +47,14 @@ def p4long():
         _missing('hfmodem.shrike._p4long_native',
                  'cargo build --offline --release --manifest-path packages/hfmodem/native/p4long/Cargo.toml')
     return p4longnative.backend
+
+
+def tablefit():
+    from hfmodem.kestrel.banks import fit
+
+    if fit.backend is None:
+        assert not fit._library_path().is_file(), (
+            'Built table-fit library failed ABI validation or self-test')
+        _missing('hfmodem.kestrel.banks._tablefit_native',
+                 'cargo build --offline --release --manifest-path packages/hfmodem/native/tablefit/Cargo.toml')
+    return fit.backend

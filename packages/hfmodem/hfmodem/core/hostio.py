@@ -12,7 +12,7 @@ import socket
 import threading
 import time
 
-from .waits import join, wait_until
+from hfhost.waits import join, wait_until
 
 MAX_LINE = 4096
 MAX_PENDING = 64

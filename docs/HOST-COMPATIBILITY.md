@@ -28,6 +28,10 @@ managed station host. They open no radio or audio hardware themselves.
 
 Pat mail checks cover PTC, ARDOP and AGWPE over virtual audio. Native Windows
 checks cover application startup, attachment and binary component exchanges.
+Pat's PTC driver (ptc-go v2.2.4) checks one CRC per serial read and so rejects
+reads holding two frames or the plain banner. `contrib/pat/ptc-go-crc-frames.patch`
+makes it split reads into whole frames; `sh contrib/pat/build-pat.sh <pat-version>`
+builds Pat with it, for Pat versions that pin ptc-go v2.2.4.
 These checks do not establish complete Winlink Express mail compatibility,
 stock SCS interoperability or physical-radio timing.
 

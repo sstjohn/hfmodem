@@ -140,6 +140,10 @@ VARA's optional `kiss_port` enables its KISS beacon and UI broadcast interface.
 link may climb the bandwidth's full speed ladder; `false` keys the speed limited
 link-setup and holds levels 1 to 4. The `--low-speed-only` option of the VARA
 console and launchers makes the same choice for one run.
+`answer_cipher_modes` (default `"none"`) says which encrypted link requests the
+station answers: `"obfuscated"` answers mode 1 only, `"all"` modes 1 and 2.
+Answering also needs an installed payload cipher; every other encrypted request
+is declined with a warning.
 The live VARA host defaults to TEXT compression; legacy `COMPRESSION ON`
 selects TEXT. OFF and FILES remain available.
 

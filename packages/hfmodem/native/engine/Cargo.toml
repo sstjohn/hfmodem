@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+[package]
+name = "hfmodem-engine"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+arrayvec = { version = "=0.7.6", default-features = false }
+rustfft = { version = "=6.4.1", default-features = false }

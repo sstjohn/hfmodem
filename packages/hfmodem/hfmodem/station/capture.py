@@ -1,12 +1,55 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+import json
+import os
 from pathlib import Path
 import sys
 import uuid
 
+from hfhost.recordings import _session_holds
+from hfmodem.core import posix
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.contactlog import ContactLog
 from hfmodem.core.recording import ContactBoundaries, RecordingSession, publish_policy, resolve_recording
+
+
+_listed = set()
+
+
+def unsealed(root):
+    """Reports for captures under `root` that ended unsealed and were never recovered, once per process.
+
+    Only each index is read: no journal, no CRC and no repair, so a starting
+    writer is never raced and the card is never starved.
+    """
+    root = Path(root).expanduser().absolute()
+    if root in _listed:
+        return []
+    _listed.add(root)
+    try:
+        entries = sorted(entry.path for entry in os.scandir(root)
+                         if entry.name.startswith('capture-') and entry.is_dir())
+    except OSError:
+        return []
+    reports = []
+    for directory in map(Path, entries):
+        if _session_holds(directory):
+            continue
+        try:
+            index = json.loads((directory / 'recording.json').read_text())
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            index = None
+        facts = index if isinstance(index, dict) else {}
+        lanes, ended = facts.get('lanes', {}), facts.get('exit') or {}
+        if not (facts is index and isinstance(lanes, dict) and isinstance(ended, dict)
+                and all(isinstance(lane, dict) for lane in lanes.values())):
+            reports.append(f'capture {directory}: recording.json unreadable; not checked')
+        elif any(not lane.get('closed') for lane in lanes.values()) and 'recovered' not in ended:
+            reports.append(f'capture {directory} ended unsealed; recover it with: '
+                           f'python -m hfmodem.core.recording recover {directory}')
+    return reports
 
 
 class StationCapture:
@@ -66,6 +109,7 @@ class StationCapture:
                     estimated_lost_samples=getattr(self.audio, 'estimated_lost', 0),
                     continuous=False if lost else None)
         try:
-            self.session.close()
+            # Under the station's 5 s no-rig deadman the recorder takes 3 s of it, and never the rest.
+            self.session.close(3.0) if posix.itimer_left() > 0 else self.session.close()
         except Exception as exc:
             print(f'Recording close: {exc}', file=sys.stderr, flush=True)

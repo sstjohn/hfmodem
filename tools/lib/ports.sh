@@ -20,6 +20,7 @@
 # So: no default, and the unset case teaches instead. One export is enough on the
 # usual two-interface adapter, since the keying line is derived from the CAT one.
 
+source "$(dirname "${BASH_SOURCE[0]}")/launcher_args.sh"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VENV="$(dirname "${HFMODEM_PYTHON:-$REPO/.venv/bin/python}")"
 _rig_python="${HFMODEM_PYTHON:-$VENV/python}"
@@ -54,8 +55,15 @@ case "$RIG_NAME" in
   ft891) RIG_EXPECT_MODEL=FT-891 ;;
   ftdx10) RIG_EXPECT_MODEL=FTDX-10 ;;
   g90) RIG_EXPECT_MODEL=G90 ;;
-  x6100) RIG_EXPECT_MODEL=X6100 ;;
+  x6100|x6100_stock|x6100_relay) RIG_EXPECT_MODEL=X6100 ;;
 esac
+RIG_CAT_PTT=$(PYTHONPATH="$REPO/packages/hfmodem${PYTHONPATH:+:$PYTHONPATH}" "$_rig_python" -c '
+import sys
+from hfmodem.core.rigs import RIGS
+profile = RIGS[sys.argv[1]]
+print(int(profile.get("ptt_backend") == "cat" and profile.get("cat") == "x6100_pc"))' "$RIG_NAME") || exit 1
+if [ "$RIG_CAT_PTT" = 1 ]; then PTT_PORT=; fi
+export RIG_CAT_PTT CAT_PORT PTT_PORT
 AUDIO_IN="$AUDIO"
 export AUDIO_IN AUDIO_OUT
 export HFMODEM_RIG="$RIG_NAME"
@@ -75,25 +83,25 @@ _station_field() {
 # GRID_FALLBACK after them. The wspr beacon cannot be built without a grid, so a
 # station that declared none sends the presence beacon, which needs none.
 beacon_grid() {
-  local grid arg pending= beacon=presence effective_grid
+  local grid arg beacon=presence effective_grid
   grid="${MYGRID:-$(station_grid)}"
   GRID_ARGS=(); GRID_FALLBACK=()
   if [ -n "$grid" ]; then GRID_ARGS=(--grid "$grid"); fi
   effective_grid="$grid"
   # The tool receives these flags after GRID_ARGS, so its final explicit grid
   # and beacon choices win over station configuration, as argparse does.
-  for arg in "$@"; do
-    if [ -n "$pending" ]; then
-      case "$pending" in grid) effective_grid="$arg" ;; beacon) beacon="$arg" ;; esac
-      pending=
-    else
-      case "$arg" in
-        --grid) pending=grid ;;
-        --grid=*) effective_grid="${arg#--grid=}" ;;
-        --beacon) pending=beacon ;;
-        --beacon=*) beacon="${arg#--beacon=}" ;;
-      esac
-    fi
+  while [ "$#" -gt 0 ]; do
+    mail_word_count "$@"
+    arg="$1"; shift "$MAIL_WORD_COUNT"
+    case "$arg" in
+      --grid|--beacon)
+        if [ "$#" -gt 0 ]; then
+          case "$arg" in --grid) effective_grid="$1" ;; --beacon) beacon="$1" ;; esac
+          shift
+        fi ;;
+      --grid=*) effective_grid="${arg#--grid=}" ;;
+      --beacon=*) beacon="${arg#--beacon=}" ;;
+    esac
   done
   if [ -z "$effective_grid" ] && [ "$beacon" = wspr ]; then
     echo "warning: no grid, so the wspr beacon is sent as the presence beacon" >&2
@@ -163,6 +171,7 @@ require_cat() {
 # For anything that may key.
 require_ports() {
   require_cat
+  [ "${RIG_CAT_PTT:-0}" != 1 ] || return 0
   if [ -z "$PTT_PORT" ]; then
     PTT_PORT="$(derive_ptt "$CAT_PORT")" \
       || die "set PTT_PORT or [rig.profiles.<rig>] ptt_port to the line that keys this rig, and run again"
@@ -454,98 +463,19 @@ claim_processes() {
       "$MODEL" "$AUDIO_IN" "$AUDIO_OUT" "$CLAIM_CHILDREN" <<'CLAIM_PROCESSES'
 import os
 from pathlib import Path
-import re
-import signal
-import subprocess
 import sys
 import time
 import tomllib
-from hfmodem.core import claim
+from hfmodem.core import claim, down
+from hfmodem.core.down_posix import Processes, device_holders, listeners, station, within
 from hfmodem.core.hamlib import rigctld_port
 from hfmodem.core.rigs import CAT_BACKENDS, profile_cat
 from hfmodem.core.native import NativeChild, REAP_GRACE_S
 
 mode, *args = sys.argv[1:]
 root, repo, cat_port, ptt_port, model, capture, playback, records = args[-8:]
-root = int(root)
 args = args[:-8]
-# pid -> (identity, parent, parent identity) as first seen; ancestry is lost on reparenting.
-lineage = {}
-ended = {}
-
-
-def table(deadline=None):
-    deadline = time.monotonic() + 5 if deadline is None else deadline
-    error = 'deadline expired'
-    while time.monotonic() < deadline:
-        result = subprocess.run(['ps', '-axo', 'pid=,ppid=,uid=,lstart=,command='],
-                                capture_output=True, text=True,
-                                timeout=min(5, max(.001, deadline - time.monotonic())))
-        if result.returncode == 0 and not result.stderr.strip() and time.monotonic() < deadline:
-            break
-        # Exit 1 does not certify stdout as complete. Discard it and retake
-        # the table within the caller's bound, before recording any lineage.
-        error = f'ps exit {result.returncode}: {result.stderr.strip()}'
-        if result.returncode not in (0, 1):
-            raise claim.ClaimError('process inventory unavailable: ' + error)
-        time.sleep(min(.05, max(0, deadline - time.monotonic())))
-    else:
-        raise claim.ClaimError('process inventory unavailable: ' + error)
-    rows = {}
-    for line in result.stdout.splitlines():
-        pid, parent, uid, *fields = line.strip().split(None, 8)
-        if len(fields) != 6:
-            raise claim.ClaimError("partial process metadata")
-        rows[int(pid)] = (int(parent), int(uid), fields[-1], "_".join(fields[:5]))
-    if root not in rows:
-        raise claim.ClaimError('process inventory unavailable')
-    for pid, (parent, _, _, started) in rows.items():
-        lineage.setdefault(pid, (started, parent, rows[parent][3] if parent in rows else None))
-    return rows
-
-
-def inheritor(pid, matched, identities):
-    started, parent, parent_started = lineage.get(pid, (None, None, None))
-    return (pid in matched and started == identities[pid] and parent in ended
-            and parent_started in (None, ended[parent]))
-
-
-def within(pid, ancestor, rows):
-    seen = set()
-    while pid in rows and pid not in seen:
-        if pid == ancestor:
-            return True
-        seen.add(pid)
-        pid = rows[pid][0]
-    return False
-
-
-def station(command):
-    return bool(re.search(r'(?:^|[/\s])hfmodem(?:\.cli)?\s+station(?:\s|$)', command))
-
-
-def legacy_target(pid, rows, matched, delegated):
-    parent, uid, command, started = rows[pid]
-    if uid != os.getuid() or pid in delegated:
-        return False
-    words = command.split()
-    daemon = any(Path(w).name == 'rigctld' for w in words) and any(
-        w == '-m' and i + 1 < len(words) and words[i + 1] == model
-        for i, w in enumerate(words))
-    # A repository path and PPID 1 prove neither radio ownership nor a legacy
-    # modem identity. Detached corpus/analysis workers can have both. Unknown
-    # actual device holders remain fail-closed in inventory(), never signalled.
-    return (pid in matched or daemon or bool(re.search(
-        r'(?:hfmodem\.)?(?:besra\.host\.run_server|shrike\.onair|lanner\.qso|sabir\.onair)|'
-        r'(?:^|[/\s])(?:run_server|kestrel_connect|kiwi_witness)(?:\.py)?(?:\s|$)|creance\.cli', command)))
-
-
-def listeners(port):
-    result = subprocess.run(['lsof', '-t', '-nP', f'-iTCP:{port}', '-sTCP:LISTEN'],
-                            capture_output=True, text=True, timeout=5)
-    if result.returncode not in (0, 1) or result.stderr.strip():
-        raise claim.ClaimError('listener inventory unavailable: ' + result.stderr.strip())
-    return {int(pid) for pid in result.stdout.split()}
+processes = Processes(int(root), model)
 
 
 def settings():
@@ -566,22 +496,13 @@ def recorded():
             (line.split() for line in Path(records).read_text().splitlines())}
 
 
-def recorded_as(pid, started, identities):
-    """A CLAIM_CHILDREN record names this process: ps start times compare as listed, and a
-    native child's claim token through the claim's own identity."""
-    if started is None or started == identities[pid]:
-        return started is not None
-    try:
-        return started.startswith('linux:') and claim.process_matches(pid, started)
-    except claim.ClaimError:
-        return False
-
-
 def end(children):
+    stopped = False
     for child in children:
         if child.alive():
             print(f'pid {child.pid} -- SIGTERM', flush=True)
             child.terminate()
+            stopped = True
     deadline = time.monotonic() + REAP_GRACE_S
     for child in children:
         child.wait_gone(max(0, deadline - time.monotonic()))
@@ -592,7 +513,7 @@ def end(children):
             cleanup = {r.pid for r in claim.holders(fd, cleanup=True)}
     finally:
         os.close(fd)
-    rows = table()
+    rows = processes.table()
     for child in children:
         if child.alive():
             if any(within(pid, child.pid, rows) for pid in cleanup):
@@ -602,30 +523,29 @@ def end(children):
     for child in children:
         if not child.wait_gone(5):
             raise claim.ClaimError(f'termination unresolved for pid {child.pid}')
-        ended[child.pid] = child.started
+        processes.ended[child.pid] = child.started
+    return stopped
 
 
 def inventory():
     claim.inherited(9)
     path, station_port, backend, host, port = settings()
     devices = claim.Devices(cat_port, ptt_port, capture, playback, backend)
-    nodes = []
-    for endpoint in (devices.cat_port if backend == 'serial' else None, devices.ptt_port):
-        nodes.extend(claim.serial_nodes(endpoint))
-    audio = []
-    for endpoint, direction in ((capture, 'capture'), (playback, 'playback')):
-        try:
-            audio.extend(claim.audio_nodes(endpoint, direction))
-        except Exception:
-            pass
+    if backend == 'x6100_pc' and mode == 'daemon':
+        held = claim.settled_openers(list(claim.serial_nodes(devices.cat_port)),
+                                     deadline=time.monotonic() + 5)
+        if held:
+            raise claim.ClaimBusy('CAT endpoint contention: pid ' + ', '.join(str(row.pid) for row in held))
+        return
     issued = None
+    stopped = False
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
-        rows = table(deadline)
+        rows = processes.table(deadline)
         identities = {pid: row[3] for pid, row in rows.items()}
         if issued is None:
             issued = identities
-        ancestors = {pid for pid in rows if within(root, pid, rows)} | {os.getpid()}
+        ancestors = {pid for pid in rows if within(processes.root, pid, rows)} | {os.getpid()}
         delegates = listeners(port) if backend == 'rigctld' else set()
         for pid in delegates:
             if pid not in rows or 'rigctld' not in rows[pid][2]:
@@ -633,34 +553,32 @@ def inventory():
             print(f'delegated rigctld pid {pid} on {host}:{port}', flush=True)
         stations = {pid for pid, row in rows.items() if station(row[2])} | listeners(station_port)
         protected = {pid for pid in rows if any(within(pid, s, rows) for s in stations)}
-        device_rows = claim.settled_openers(nodes, deadline=deadline) if nodes else []
-        audio_rows = claim.settled_openers(audio, deadline=deadline) if audio else []
-        device_rows += [r for r in audio_rows if Path(r.command).name not in
-                        {'pipewire', 'pulseaudio', 'coreaudiod', 'wireplumber', 'jackd'}]
-        device_pids = {r.pid for r in device_rows} - delegates
+        device_pids = device_holders(devices, deadline) - delegates
         descriptor = claim.ClaimDescriptor(9)
         matched = {r.pid for r in claim.holders(descriptor, deadline=deadline)}
         if time.monotonic() >= deadline:
             raise claim.ClaimError('cleanup inventory deadline expired')
-        candidates = device_pids | matched | stations | (set(recorded()) & rows.keys()) | {
-            pid for pid in rows if legacy_target(pid, rows, set(), delegates)}
+        own = recorded()
+        candidates = device_pids | matched | stations | (own.keys() & rows.keys()) | {
+            pid for pid in rows if processes.legacy_target(pid, rows, set(), delegates)}
         if not candidates <= rows.keys():
             # A holder younger than this table: take the table again.
             continue
         targets, unknown = [], []
-        own = recorded()
         for pid in sorted(candidates - delegates - protected):
             if pid in ancestors:
                 if pid in device_pids:
                     unknown.append(pid)
                 continue
-            if not within(pid, root, rows) and not recorded_as(pid, own.get(pid), identities):
+            # A CLAIM_CHILDREN record holds process_started, the identity a table row carries.
+            ours = own.get(pid) == identities[pid]
+            if not within(pid, processes.root, rows) and not ours:
                 continue
             if mode == 'daemon' and 'rigctld' not in rows[pid][2]:
                 continue
-            if issued.get(pid) != identities[pid] and not inheritor(pid, matched, identities):
+            if issued.get(pid) != identities[pid] and not processes.inheritor(pid, matched, identities):
                 raise claim.ClaimError(f'pid {pid} started after this down was issued')
-            if legacy_target(pid, rows, matched, delegates) or recorded_as(pid, own.get(pid), identities):
+            if ours or processes.legacy_target(pid, rows, matched, delegates):
                 targets.append(NativeChild(pid, identities[pid], None, None, None))
             else:
                 unknown.append(pid)
@@ -669,8 +587,10 @@ def inventory():
         if time.monotonic() >= deadline:
             raise claim.ClaimError('cleanup inventory deadline expired')
         if not targets:
+            if mode == 'daemon' and stopped:
+                down.record_daemon_stop(claim.ClaimDescriptor(9))
             return
-        end(targets)
+        stopped |= end(targets)
     raise claim.ClaimError('cleanup inventory did not settle within 45 s')
 
 
@@ -688,13 +608,15 @@ try:
             raise SystemExit(0 if child.alive() else 1)
         # Snapshot inheritors before terminating their parent; ancestry is lost
         # on reparenting, so a later owner inventory cannot recover this scope.
-        rows = table()
+        rows = processes.table()
         matched = {r.pid for r in claim.holders(claim.ClaimDescriptor(9))}
         descendants = [NativeChild(p, rows[p][3], None, None, None)
                        for p in matched if p != pid and within(p, pid, rows)]
         end([child, *descendants])
     elif mode == 'settings':
         print('\n'.join(map(str, settings()[2:])))
+    elif mode == 'daemon-starting':
+        down.clear_daemon_stop()
     else:
         inventory()
 except Exception as exc:
@@ -709,6 +631,7 @@ CLAIM_PROCESSES
 # on other naming conventions would name a wholly different adapter, quite
 # possibly another radio's CAT port. Its refusal is the message printed here.
 derive_ptt() {
+  [ "${RIG_CAT_PTT:-0}" != 1 ] || return 0
   "${HFMODEM_PYTHON:-$VENV/python}" - "$1" <<'PY'
 import sys
 from hfmodem.core.ptt import derive_ptt_port

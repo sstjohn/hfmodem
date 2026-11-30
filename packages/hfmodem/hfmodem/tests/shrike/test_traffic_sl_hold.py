@@ -106,11 +106,23 @@ def test_the_peer_still_climbs_the_held_link():
     """CS4 is the receiving station's own gear command, and holding the traffic
     at the level the peer read does not take it away."""
     host, tx = _granted(traffic_sl=1)
+    host.arq.cfg.p3_cs4_parity = False          # a CS4 on every counter, as recorded
+    host.arq.on_host_data(MESSAGE * 8)          # a drained queue takes no step
     _answer(host)
-    for expected in (2, 3, 4):
+    pending = host.arq._inflight.payload + bytes(host.arq._outbuf)
+    credited = len(host.arq._inflight.payload)
+    fields = []
+    for expected in (2, 2, 2):
         _answer(host, arq.CS_SPEED_UP)
         assert host.arq.speed_level == expected
-    assert [sl for kind, sl in tx.p3 if kind == "packet"] == [1, 2, 3, 4]
+        packet = host.arq._inflight
+        fields.append((packet.sl, packet.status, packet.payload))
+    assert [sl for kind, sl in tx.p3 if kind == "packet"] == [1, 2, 2, 2]
+    assert fields == [(2, 0x20, pending[credited:credited + 5])] * 3
+    assert host.arq.tx_seq == 0 and host.arq._inflight.cs4_repeats == 2
+    assert host.arq._inflight.trial_from == 1 and len(host.arq._inflight.payload) == 5
+    assert host.arq.tx_acked_bytes == 12 and host.arq._buffer_raw == 373
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == pending[credited:]
 
 
 @pytest.mark.parametrize("sl", [1, 2, 3, 4, 5, 6])

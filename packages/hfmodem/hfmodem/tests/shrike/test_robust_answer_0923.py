@@ -27,7 +27,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from hfmodem.shrike import onair, p1rx, p3acquire, p3rx, p4probe, pactor1, placement, session, spec
+from hfmodem.shrike import onair, p1rx, p3acquire, p3rx, p4probe, pactor1, placement, robust, session, spec
 from hfmodem.shrike.arq import ISS, ArqIO, PactorArq, State
 
 FS = p1rx.FS
@@ -415,17 +415,38 @@ def test_k4mck_enters_p3_three_slots_after_the_answered_call():
     assert abs(p.start - q.start) < SPS // 2, (p.start, q.start)
 
 
-def test_direct_p3_experiment_keeps_recorded_entry_slot_without_p2(tmp_path, monkeypatch):
+def _recorded_p3_experiment(tmp_path, monkeypatch):
     peer = _k4mck()
     # K4MCK's own call and entry are where ours key, and a replay hears no TX.
     for k in range(4):
         peer[k*SLOT_N:k*SLOT_N+CALL_N] = 0
     session.write_wav(str(tmp_path / "peer.wav"), np.concatenate([peer, np.zeros(8 * SLOT_N)]))
     keyed = _keyed(monkeypatch)
-    after = _after(_air(tmp_path, "--after-robust", "p3"))
+    log = _air(tmp_path, "--after-robust", "p3")
+    return keyed, log, _after(log)
+
+
+def test_direct_p3_experiment_keeps_recorded_entry_slot_without_p2(tmp_path, monkeypatch):
+    """A declined P2 invite preserves the historical direct-entry experiment."""
+    monkeypatch.setattr(robust, 'p2_take', lambda *a: None)
+    keyed, log, after = _recorded_p3_experiment(tmp_path, monkeypatch)
+    assert 'slot 2 declined, keyed as scheduled' in log
     assert [(slot, what.split()[0]) for slot, what, _ in keyed[:2]] == [
         (0, "connect->K7ABC"), (3, "SL1")], keyed
     assert "status=0x1a field=0f8f87c7c31a6689" in keyed[1][1], keyed
+    assert "RX P3 CS4 SPEED-UP" in after, after
+    assert "the peer answered the entry packet -> SL1" in after, after
+
+
+def test_p3_experiment_takes_recorded_p2_invite(tmp_path, monkeypatch):
+    """The P3 path takes CS1, sends its callsign, then enters P3 on entry 6."""
+    keyed, log, after = _recorded_p3_experiment(tmp_path, monkeypatch)
+    assert [(slot, what.split()[0]) for slot, what, _ in keyed[:3]] == [
+        (0, "connect->K7ABC"), (2, "P2"), (3, "SL1")], keyed
+    assert 'slot 2 claimed by the P2 lane' in log
+    assert 'P2 ROBUST BRIDGE counter=1' in keyed[1][1]
+    assert "status=0x1a field=0f8f87c7c31a6689" in keyed[2][1], keyed
+    assert "the bridge's entry 6: PACTOR-2 -> PACTOR-3" in log
     assert "RX P3 CS4 SPEED-UP" in after, after
     assert "the peer answered the entry packet -> SL1" in after, after
 

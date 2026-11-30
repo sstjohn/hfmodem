@@ -21,7 +21,7 @@ from hfmodem.core.audio import BurstInvalidated, ReplayAudio, TxStream
 from hfmodem.core.operations import LeaseTimeout, ResourceClosed
 from hfmodem.core.regulatory import Control, Unregulated, centred
 from hfmodem.core.rig import Cat, Rig
-from hfmodem.station.arbiter import LIVE, Identity, Refused, TxArbiter, TxRequest, longest_burst_s, RequestState
+from hfmodem.station.arbiter import LIVE, Identity, MissedIndex, Refused, TxArbiter, TxRequest, longest_burst_s, RequestState
 from hfmodem.station.process import Station
 from hfmodem.tests.core.fakerig import FakePtt
 from hfmodem.tests.core.test_rig import SocketPairRig
@@ -67,8 +67,9 @@ def test_a_late_burst_is_dropped_rather_than_sent(arb):
     """A cycle that overran is absorbed, instead of displacing every cycle after
     it — shrike's take_until discipline applied to transmit."""
     arb.audio.samples = 50_000
-    with pytest.raises(Refused, match="has passed"):
+    with pytest.raises(MissedIndex, match="has passed") as missed:
         arb.submit(req(at=1000))
+    assert missed.value.shortfall == 49_000
     assert arb.dropped_late == 1 and arb.sent == 0
 
 
@@ -87,8 +88,9 @@ def test_output_notice_cannot_move_a_scheduled_burst_after_policy_admission(arb,
     monkeypatch.setattr(arb.audio, 'arm_burst', late_arm)
     monkeypatch.setattr(arb.audio, 'cancel_burst', cancelled)
     monkeypatch.setattr(arb.rig, 'key', lambda *a, **kw: keys.append(True))
-    with pytest.raises(Refused, match='output cannot meet card index 1000'):
+    with pytest.raises(MissedIndex, match='output cannot meet card index 1000') as missed:
         arb.submit(req(at=1000, on_ptt=notices.append))
+    assert missed.value.shortfall == 384
     assert cancels == [True]
     assert not keys and not notices and not arb.audio.transmitted
     assert arb.dropped_late == 1 and arb.sent == 0
@@ -915,7 +917,7 @@ def test_attended_policy_comes_from_registry_callback(bench):
     bench._attended = lambda session: session in (None, 'human')
     bench.identity = Identity('N0CALL', interval_s=0)
     with lease_of(bench, authority=bench.authority('human')) as lease:
-        assert lease.ceiling_s is None
+        assert lease.ceiling_s == 180.0
         assert bench.rig.calls[0][2]['open'] is True
         lease.end()
     assert bench.identify_if_free(centred(7_100_000, 500)) is False
@@ -1394,9 +1396,9 @@ def test_station_identification_declares_the_passband_of_its_actual_cw_audio(
     arb.identity.end()
     emissions = []
     identify = arb.identify
-    def record(emission):
+    def record(emission, **options):
         emissions.append(emission)
-        return identify(emission)
+        return identify(emission, **options)
     monkeypatch.setattr(arb, 'identify', record)
     station._identify_if_due()
     assert len(emissions) == len(arb.audio.transmitted) == 1
@@ -1410,3 +1412,98 @@ def test_station_identification_declares_the_passband_of_its_actual_cw_audio(
     event = read_line(record)
     assert event['protocol'] == 'ident' and event['outcome'] == 'sent'
     assert event['call'] == 'N0CALL' and event['unkey_confirmed'] is True
+
+
+@pytest.mark.parametrize("protocol,cap", [("voice", 180), ("tune", 20)])
+def test_attended_non_x6100_ceiling_truncates_once_and_next_key_works(bench, protocol, cap, caplog):
+    bench.rig.model = "ft891"
+    bench._attended = lambda session: session == "human"
+    lease = bench.lease(protocol=protocol, emission=centred(7_100_000, 500),
+                        authority=bench.authority("human"), idle="silence").__enter__()
+    lease.stream()
+    assert lease.ceiling_s == cap
+    assert bench.rig.calls[0][2]["key_limit_s"] == cap
+    assert bench.rig.calls[0][2]["key_kind"] == protocol
+    with bench._admit:
+        lease._flight.key_started -= cap + .01
+        lease.touch()
+    bench._wake.set()
+    assert lease._flight.drained.wait(2)
+    assert lease._flight.reason == "ceiling" and lease.state == "halted"
+    assert bench.audio.cancelled and not bench.rig.keyed and not bench.rig.retired
+    assert [call[0] for call in bench.rig.calls] == ["key", "unkey"]
+    record = bench.records.get_nowait()
+    assert record["outcome"] == "ceiling"
+    assert f"attended {protocol} key reached its {cap} s limit" in record["reason"]
+    assert "transmission truncated" in record["reason"] and record["reason"] in caplog.text
+    lease.halt("late callback")
+    with bench.lease(protocol=protocol, emission=centred(7_100_000, 500),
+                     authority=bench.authority("human")) as following:
+        assert bench.rig.keyed
+        following.end()
+    assert [call[0] for call in bench.rig.calls] == ["key", "unkey", "key", "unkey"]
+
+
+def test_arbiter_takes_the_rigs_resolved_attended_caps(bench):
+    bench.rig.voice_max_key_s, bench.rig.tune_max_key_s = 60.0, 20.0
+    arb = TxArbiter(bench.audio, bench.rig)
+    assert (arb.voice_max_key_s, arb.tune_max_key_s) == (60.0, 20.0)
+    configured = TxArbiter(bench.audio, bench.rig, voice_max_key_s=8, tune_max_key_s=3)
+    assert (configured.voice_max_key_s, configured.tune_max_key_s) == (8, 3)
+
+
+def test_end_publishes_the_id_hold_before_the_id_is_due_and_a_sent_id_clears_it():
+    order = []
+    class Watched(Identity):
+        def __setattr__(self, name, value):
+            if name in ('hold', '_last'):
+                order.append((name, value is None))
+            super().__setattr__(name, value)
+    identity, hold = Watched('N0CALL'), object()
+    order.clear()
+    identity.end(hold=hold)
+    assert [name for name, _ in order] == ['hold', '_last']
+    assert identity.due and identity.hold is hold
+    order.clear()
+    identity.note_sent()
+    assert order == [('_last', False), ('hold', True)]
+    assert not identity.due and identity.hold is None
+    identity.end(hold=hold)
+    identity.end(identified=True)
+    assert not identity.due and identity.hold is None
+
+
+def test_a_held_id_is_not_submitted_before_its_slot_and_then_keys_on_it(arb, monkeypatch, tmp_path):
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path))
+    station = Station(config.StationConfig(station=config.Station(), rig=config.Rig(power_w=10),
+                                           audio=config.Audio(), protocols={}))
+    station.arbiter, station.rig, station.audio = arb, arb.rig, arb.audio
+    submitted, dials = [], []
+    submit = arb.submit
+    monkeypatch.setattr(arb, 'submit', lambda request: submitted.append(request) or submit(request))
+    monkeypatch.setattr(arb.rig, 'dial', lambda: dials.append(arb.audio.samples) or 7_100_000)
+    arb.identity.end(hold=SimpleNamespace(place=lambda: (60000, 72000)))
+    arb.audio.samples = 59999
+    station._identify_if_due()
+    assert not submitted and arb._owner is None and arb.identity.due
+    arb.audio.samples = 60000
+    station._identify_if_due()
+    assert [request.at for request in submitted] == [72000]
+    # The dial is read once, ahead of the submit margin, not inside it.
+    assert dials == [59999]
+    assert arb.audio.transmitted[0][0] == 72000 and not arb.identity.due
+
+
+def test_a_placed_id_that_misses_its_index_tells_its_hold_and_then_goes_out(arb, monkeypatch, tmp_path):
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path))
+    station = Station(config.StationConfig(station=config.Station(), rig=config.Rig(power_w=10),
+                                           audio=config.Audio(), protocols={}))
+    station.arbiter, station.rig, station.audio = arb, arb.rig, arb.audio
+    missed = []
+    hold = SimpleNamespace(place=lambda: (0, None if missed else 1000), missed=missed.append)
+    arb.identity.end(hold=hold)
+    arb.audio.samples = 50_000
+    station._identify_if_due()
+    assert len(missed) == 1 and isinstance(missed[0], MissedIndex) and arb.identity.due
+    station._identify_if_due()
+    assert len(arb.audio.transmitted) == 1 and not arb.identity.due

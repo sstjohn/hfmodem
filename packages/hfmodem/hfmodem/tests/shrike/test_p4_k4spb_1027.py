@@ -168,8 +168,9 @@ def test_unmapped_control_repetitions_report_no_progress_and_reset_on_data():
     m, _ = machine(role='irs')
     for i in range(4):
         at = FS+i*60000
+        # v57, keyed by WS8EOC 11-14 05:36Z, has no measured answer.
         obs = Observation(Kind.SHORT, FS, 0, at, at, .76, 0., .9,
-                          value=5, header='B', placed=True)
+                          value=57, header='B', placed=True)
         m.observe(RegisteredObservation(obs, Registered.NEW), now=at+round(.81*FS))
         assert m.decide(at+round(.92*FS)-m.lead).word == 'X27'
         m.keyed()

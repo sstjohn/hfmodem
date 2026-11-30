@@ -1,19 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-[package]
-name = "hfmodem-native"
-version = "0.1.0"
-edition = "2024"
-license = "AGPL-3.0-only"
-publish = false
-
-[lib]
-name = "_dsp"
-crate-type = ["cdylib"]
-
-[dependencies]
-pyo3 = { version = "=0.30.1", features = ["abi3-py313"] }
+[workspace]
+resolver = "3"
+members = ["adapter", "engine"]
+exclude = ["p4long", "s1", "s1b", "tablefit"]
 
 [profile.release]
 codegen-units = 1
 lto = true
+
+# RustFFT computes its twiddles with separate cos and sin, instantiated in the
+# engine, and only an optimised engine fuses them into the platform sincos, whose
+# Darwin bits are the ones N's release build was validated with. The engine's
+# own oscillators call sincos by name (receive/sincos.rs); for the twiddles,
+# every build of the engine is optimised. receive::sincos's tests pin both.
+[profile.dev.package.hfmodem-engine]
+opt-level = 3

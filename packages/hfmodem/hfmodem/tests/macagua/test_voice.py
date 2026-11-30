@@ -254,3 +254,43 @@ def test_new_station_facts_do_not_duplicate_voice_identity():
     for overrides in (dict(drive=float('nan')), dict(silence_s=0), dict(voice_agc=0)):
         with pytest.raises(config.ConfigError):
             config.parse(dict(raw, voice=overrides), environ={})
+
+
+
+def test_direct_operator_voice_uses_voice_limit_and_reports_truncation(tmp_path, monkeypatch):
+    from dataclasses import replace
+    operations, keys, events = [], [], []
+    class Output:
+        def __init__(self, **kwargs): self.callback = kwargs["callback"]
+        def start(self): operations.append("audio")
+        def abort(self): operations.append("abort")
+        def close(self): pass
+    class Radio:
+        def key(self, emission, **kw):
+            keys.append(kw)
+            return KeyToken(len(keys), 0, 3, "voice")
+        def unkey(self, token): operations.append("unkey")
+        def close(self): pass
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(OutputStream=Output))
+    configuration = cfg()
+    configuration.rig = replace(configuration.rig, max_key_s=.1, voice_max_key_s=1,
+                                ptt=config.Ptt(settle_s=0))
+    session = Session(configuration, tmp_path, dial_hz=14285000, output_device=0)
+    session.rig = Radio()
+    session.event = lambda kind, **data: events.append((kind, data))
+    session.draft = dict(audio=np.ones(48000 * 2, np.float32), duration_s=2,
+                         kind="cq", text="test", wav="fake.wav")
+    session.play()
+    assert keys[0]["duration_s"] == 1 and keys[0]["attended"] is True
+    session.playing["audio_complete"] = True
+    result = session.finish_playback()
+    assert result["cancelled"] and "attended voice key reached its 1 s limit" in result["truncation"]
+    assert operations == ["audio", "unkey", "abort"]
+    assert events[-1][1]["truncation"] == result["truncation"]
+    assert session.contact.state == "CQ"
+    session.draft["audio"] = np.ones(480, np.float32)
+    session.draft["duration_s"] = .01
+    session.play()
+    session.finish_playback(cancelled=True)
+    assert len(keys) == 2 and operations.count("unkey") == 2
+    session.close()

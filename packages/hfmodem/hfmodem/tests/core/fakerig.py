@@ -65,7 +65,7 @@ class FakeRigctld:
     def __init__(self, *, model="Yaesu FT-891", freq=7_100_000, wedge=False,
                  refuse=False, delay=0.0, lie_ptt=False, chunk=64, ptt_line=None,
                  ptt_type="RIG", no_extended=False, no_cache=False,
-                 no_terminator=False):
+                 no_terminator=False, no_ptt_type=False):
         self.model, self.freq = model, freq
         self.mode, self.passband = "PKTUSB", 1700
         self.wedge, self.refuse, self.delay, self.lie_ptt = wedge, refuse, delay, lie_ptt
@@ -85,6 +85,8 @@ class FakeRigctld:
         self.no_cache = no_cache
         #: A daemon that ignores the `+`, so its gets carry no terminator.
         self.no_terminator = no_terminator
+        #: A distro rigctld that refuses `\\get_conf ptt_type` with ENAVAIL.
+        self.no_ptt_type = no_ptt_type
         self.ptt = False
         self.cache = True
         #: Every line as it arrived, `+` and all.
@@ -192,6 +194,8 @@ class FakeRigctld:
             self.cache = False
             return "set_cache", arg, [], [], 0
         if head == "\\get_conf":
+            if self.no_ptt_type and arg == "ptt_type":
+                return "get_conf", arg, [], [], _ENAVAIL
             value = self.ptt_type if arg == "ptt_type" else ""
             return "get_conf", arg, [f"{arg}={value}"], [value], 0
         if head == "\\dump_caps":

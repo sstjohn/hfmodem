@@ -67,13 +67,13 @@ def test_rollover_failure_invalidates_completed_contact(sessions):
 
 def test_initial_index_enospc_returns_usable_session(sessions, monkeypatch):
     reports = []
-    durable = module()._durable_json
+    publish = module()._publish_json
     def full(path, facts):
         if path.name == 'recording.json':
             raise OSError(errno.ENOSPC, 'synthetic startup full')
-        return durable(path, facts)
+        return publish(path, facts)
     with monkeypatch.context() as patch:
-        patch.setattr(module(), '_durable_json', full)
+        patch.setattr(module(), '_publish_json', full)
         rec, root = sessions('everything', report=reports.append)
         lane = rec.stream('rx', rate=RATE, clock='card')
         lane.push(1000, pcm(1000, 1008))
@@ -87,7 +87,7 @@ def test_initial_index_enospc_returns_usable_session(sessions, monkeypatch):
 def test_persistent_index_enospc_still_stops_workers(sessions, monkeypatch):
     def full(*args):
         raise OSError(errno.ENOSPC, 'synthetic permanent index full')
-    monkeypatch.setattr(module(), '_durable_json', full)
+    monkeypatch.setattr(module(), '_publish_json', full)
     rec, _ = sessions('everything', report=lambda msg: None)
     lane = rec.stream('rx', rate=RATE, clock='card')
     lane.push(0, pcm(0, RATE))
@@ -226,6 +226,10 @@ def blocked():
     assert release.wait(30)
 rec._enqueue(blocked)
 assert entered.wait(TIMEOUT)
+# The reader index is published apart from storage: hold it too, so it stays behind the files.
+shown = threading.Event()
+rec._visible.put(lambda: shown.set() or release.wait(30))
+assert shown.wait(TIMEOUT)
 consume = rec._consume
 def observed(*args):
     consume(*args)

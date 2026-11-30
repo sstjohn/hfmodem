@@ -13,6 +13,7 @@ from hfmodem.contact.radio import raw, verify
 from hfmodem.contact.terminal import Terminal
 from hfmodem.core.rig import Cat as RealCat, Rig
 from hfmodem.core import config
+from hfmodem.tests.core.fakerig import FakeRigctld
 
 
 class FakeCat(RealCat):
@@ -315,9 +316,38 @@ def test_missing_daemon_ptt_type_refuses_startup_before_line_open(live, monkeypa
     monkeypatch.setattr(core_rig, 'Cat', lambda *args: cat)
     monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args: line)
     monkeypatch.setattr(cat, 'get_conf', lambda *args, **kwargs: 'RPRT 0')
-    with pytest.raises(ValueError, match='did not name its PTT owner'):
+    with pytest.raises(ValueError, match='does not report its PTT type'):
         voice.radio(session, 7208000)
     assert not line.calls
+
+
+def test_distro_rigctld_refusing_ptt_type_names_the_pinned_hamlib(live, monkeypatch, tools):
+    from consolelib import voice
+    from hfmodem.core import rig as core_rig, ptt as core_ptt
+    session, cat, line, audio = live
+    session.rig.close()
+    session.rig = None
+    line.calls.clear()
+    monkeypatch.setattr(core_rig, 'Cat', lambda *args: cat)
+    monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args: line)
+    daemon = FakeRigctld(no_ptt_type=True)
+    wire = RealCat(port=daemon.port)
+    try:
+        wire.open()
+        monkeypatch.setattr(cat, 'get_conf', wire.get_conf)
+        with pytest.raises(ValueError) as refused:
+            voice.radio(session, 7208000)
+    finally:
+        wire.close()
+        daemon.close()
+    message = str(refused.value)
+    assert message.startswith('hfmodem will not key')
+    assert 'does not report its PTT type' in message and 'RPRT -11' in message
+    assert 'a475dad9d7c98eec52e7f818104af7b76c7cf41e' in message
+    assert 'publish/README.md' in message
+    assert not line.calls and not line.high
+    assert '+\\get_conf ptt_type' in daemon.log
+    assert not any(command.lstrip('+').startswith('T') for command in daemon.log)
 
 
 def test_band_recall_happens_before_voice_settings_are_applied(live, monkeypatch, tools):

@@ -86,6 +86,16 @@ def _sweep_floor(tree: Path, record: Path | None = None) -> tuple[int, int]:
 SWEEP_FLOOR = _sweep_floor(TREE, RECORD)
 
 
+def require_one_input(directory: Path | str, pattern: str) -> Path:
+    """Skip a missing optional glob, but fail an ambiguous capture."""
+    directory = Path(directory)
+    paths = sorted(directory.glob(pattern))
+    if not paths:
+        require_input(directory / pattern)
+    path, = paths
+    return require_input(path)
+
+
 def require_input(path: Path | str, *, allow_module_level: bool = False) -> Path:
     """Require an optional recording or its replay support before using it.
 

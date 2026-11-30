@@ -7,11 +7,20 @@ from pathlib import Path
 import pytest
 
 from hfmodem.shrike import arq, spec
-from hfmodem.tests.shrike.p3_arq_support import control, pending, remaining
+from hfmodem.tests.shrike import p3_arq_support
+from hfmodem.tests.shrike.p3_arq_support import control, remaining
 from hfmodem.tests.evidence import require_input
 
 RECORDINGS = json.loads(require_input(Path(__file__).with_name('fixtures') / 'p3_repeated_cs4_0924.json',
                                        allow_module_level=True).read_text())
+
+
+def pending(*args, **kwargs):
+    """The top-level CS4 rule alone: recorded below the top, every CS4 here
+    acknowledged, which is the reading --no-p3-cs4-parity keeps."""
+    host, seam = p3_arq_support.pending(*args, **kwargs)
+    host.arq.cfg.p3_cs4_parity = False
+    return host, seam
 
 
 def from_recording(recording):

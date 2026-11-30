@@ -119,8 +119,8 @@ class MessageUI:
     def skip(self):
         self.view.receipt = None
 
-    def _display(self, text):
-        self.core._display(text, kind='message-ui', payload={'stamp': self.stamp()})
+    def _display(self, text, *, budget=512):
+        self.core._display(text, budget=budget, kind='message-ui', payload={'stamp': self.stamp()})
 
     def _request(self, operation, function, *args, context=None, **kwargs):
         request, stamp = token(), self.stamp()
@@ -276,13 +276,16 @@ class MessageUI:
         if result.operation == 'areas':
             rows = [f'{slug} {name}: {value.get(slug, 0)} unread' for slug, name in self.core.config.message_areas.items()]
             rows += [f'sysop: {value.get("sysop", 0)} unread', 'AREA name; Q back.']
-            self._display('\n'.join(rows))
+            classic = not s.prefs.get('expert', True)
+            self._display(('Conferences\n--------------------\n' if classic else '') + '\n'.join(rows),
+                          budget=384 if classic else 512)
         elif result.operation == 'headers':
             view.cursor = value.next_cursor
             rows = [f'{" " if message.read else "*"}{message.id} {message.author}: {message.subject}'
                     for message in value.messages]
             footer = 'READ id; POST subject; REPLY id; Q areas.' + (' NEXT lists more.' if view.cursor is not None else '')
-            self._display(view.area + '\n' + ('\n'.join(rows) or 'No messages.') + '\n' + footer)
+            self._display(view.area + '\n' + ('\n'.join(rows) or 'No messages.') + '\n' + footer,
+                          budget=384 if view.area != 'sysop' and not s.prefs.get('expert', True) else 512)
         elif result.operation in ('read', 'reply'):
             correct = value.scope == 'sysop' if view.area == 'sysop' else value.scope == 'public' and value.area == view.area
             if not correct:

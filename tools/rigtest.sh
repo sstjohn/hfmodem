@@ -93,6 +93,7 @@ preflight() {
   note "PTT  $PTT_PORT"
   note "rigctl $(command -v rigctl)"
   for p in "$CAT_PORT" "$PTT_PORT"; do
+    [ -n "$p" ] || continue
     [ -c "$p" ] || die "$p is not a character device — is the adapter plugged in?"
   done
 

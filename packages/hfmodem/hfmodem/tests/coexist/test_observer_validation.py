@@ -531,7 +531,7 @@ def test_tracer_lifecycle_requires_whole_tree(tmp_path, monkeypatch, code, raw, 
 
     def popen(argv, **kwargs):
         assert '-f' in argv and '--seccomp-bpf' in argv and '-yy' in argv
-        assert 'trace=%process,%desc,%file,flock,ioctl' in argv
+        assert 'trace=%process,open,openat,openat2,creat,flock' in argv
         path = Path(argv[argv.index('-o') + 1])
         data = trace_text(tmp_path / 'device', ending=raw != 'incomplete')
         path.write_text(data[:-3] if raw == 'truncated' else data)
@@ -903,3 +903,44 @@ def test_partial_event_log_is_not_accepted(tmp_path):
     path.write_text('{"pid": 1}')
     with pytest.raises(OracleFailure, match='truncated'):
         read_events(path)
+
+
+def participant(harness, source):
+    argv = [sys.executable, '-c', source]
+    hermetic.guard.admit(argv, harness.env)
+    return harness.launch(argv)
+
+
+def test_barrier_wait_ends_when_every_participant_has_exited(harness):
+    participant(harness, 'import sys; sys.exit(0)').wait(timeout=10)
+    participant(harness, 'import sys; sys.exit("participant died early")')
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match='(?s)every participant exited.*exited 1:.*participant died early'):
+        harness.reached('never-reached')
+    assert time.monotonic() - started < 10
+
+
+def test_barrier_wait_continues_while_a_participant_lives(harness):
+    harness.pin('later')
+    participant(harness, 'import sys; sys.exit(3)').wait(timeout=10)
+    survivor = participant(harness, 'import time\n'
+                           'from hfmodem.core import coexist\n'
+                           'time.sleep(.5)\n'
+                           "coexist.checkpoint('later')\n")
+    assert harness.reached('later')['point'] == 'later'
+    harness.release('later')
+    assert survivor.wait(timeout=10) == 0
+
+
+def test_barrier_wait_continues_for_an_orphaned_descendant(harness):
+    harness.pin('orphan')
+    orphan = ('import time\n'
+              'from hfmodem.core import coexist\n'
+              'time.sleep(2)\n'
+              "coexist.checkpoint('orphan')\n")
+    parent = participant(harness, f'import subprocess, sys\nsubprocess.Popen([sys.executable, "-c", {orphan!r}])\n')
+    if sys.platform != 'linux':
+        # strace holds a traced root until its whole tree exits; ps finds the orphan here.
+        parent.wait(timeout=10)
+    assert harness.reached('orphan')['point'] == 'orphan'
+    harness.release('orphan')

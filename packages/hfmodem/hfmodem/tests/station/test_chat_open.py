@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 from hfmodem.station import chat
-from hfmodem.bbs import config as bbs_config, service as bbs_service
 from hfmodem.contact import slots
 from hfmodem.core import wav
 from hfmodem.kestrel.host import audio_runtime, station_runtime
@@ -219,6 +218,7 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
     cat = SimpleNamespace(clock=lambda: 0, read=lambda *args: f'{int(watts[0]):03d}',
                           set_power=lambda value: watts.__setitem__(0, value)) if with_cat else None
     station = SimpleNamespace(lanes={'vara': SimpleNamespace(runtime=runtime)},
+        bbs=SimpleNamespace(path='bbs.toml', config=lambda: None, borrow=lambda: bbs, release=bbs.close),
         audio=SimpleNamespace(samples=96000, close=forbidden),
         rig=SimpleNamespace(line_state='low', dial=lambda: 14_105_000, arm=forbidden, cat=cat,
             operations=SimpleNamespace(lease=nullcontext), hold=lambda deadline: nullcontext(True)),
@@ -251,8 +251,6 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
     monkeypatch.setattr(wav, 'CaptureRecorder', make_recorder)
     monkeypatch.setattr(chat_capture, 'ChatCapture', Capture)
     monkeypatch.setattr(contactlog, 'ContactLog', lambda path: object())
-    monkeypatch.setattr(bbs_config, 'load', lambda path: None)
-    monkeypatch.setattr(bbs_service, 'open_service', lambda path: bbs)
 
     try:
         adapter = attachment.open()

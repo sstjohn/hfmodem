@@ -1,0 +1,32 @@
+[
+  {
+    "file": "e08-p1mail.wav",
+    "source": "packages/hfmodem/hfmodem/tests/shrike/fixtures/slot-deadline-0910/e08-kb5lzk-p1mail.wav",
+    "source_sha256": "d2ebf27bd00f4ee9e7d2db9115a339cb9cf47e31885ad8068cc9f14219a2e2d3",
+    "start": 0,
+    "end": 768000,
+    "fs": 48000,
+    "note": "E08 KB5LZK 40 m PACTOR-1 mail, 2026-09-10 evening; itself a crop of captures/onair-0910-2300/stream.wav",
+    "sha256": "876b727f5a03d093d14de8f8cd617c6263a928e5a3c600320c9366984655f68a"
+  },
+  {
+    "file": "r02-wd1o.wav",
+    "source": "working/pactor-evening-en63bc-0910/evening-R02-wd1o-p1-20260911T035111Z-after-close.wav",
+    "source_sha256": "072b6f5d281bf419799abaaa2eb6c94ceecd8da232337b968413d2408310a194",
+    "start": 0,
+    "end": 240000,
+    "fs": 48000,
+    "note": "R02 WD1O 80 m PACTOR-1 arm, 2026-09-11 03:51 UTC: 5 s of receiver after the link closed, no transmission",
+    "sha256": "072b6f5d281bf419799abaaa2eb6c94ceecd8da232337b968413d2408310a194"
+  },
+  {
+    "file": "tap-wd1o.wav",
+    "source": "working/rig-session-20260909-morning/tap-pactor1-wd1o/rx-000.wav",
+    "source_sha256": "cc8029d956e8792638d1fc82cee8242a7e295a2300ddbec8eec74b6f7d0f510e",
+    "start": 0,
+    "end": 768000,
+    "fs": 48000,
+    "note": "WD1O 40 m PACTOR-1 Pat fetch, 2026-09-09 15:09 UTC, FT-891 receive tap",
+    "sha256": "d56e4dcfb6885a91ffd4475020e5c9f94535896a151b46ada825f48111af46f0"
+  }
+]

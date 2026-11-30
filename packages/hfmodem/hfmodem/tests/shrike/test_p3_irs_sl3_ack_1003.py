@@ -20,6 +20,9 @@ from hfmodem.core import audio as cardaudio, wav
 from hfmodem.shrike import arq, onair, p3acquire, placement, rxfront
 from hfmodem.shrike.p3trial import ReplyClock
 from hfmodem.tests import evidence
+from hfmodem.tests.float_reference import (
+    assert_fingerprint_values, assert_references, fingerprint as signal_fingerprint,
+)
 from hfmodem.tests.shrike.test_entry_answer import _Session
 from hfmodem.tests.shrike.test_p3_reply_placement import driver, irs_grid
 
@@ -27,6 +30,7 @@ PINS = json.loads(evidence.require_input(
     Path(__file__).with_name('fixtures') / 'p3-irs-sl3-ack-1003.json',
     allow_module_level=True).read_text())
 CROPS = {p['hold']: p for p in PINS['crops']}
+CLEAN_REFERENCE_PATH = Path(__file__).with_name('p3_clean_references.json')
 
 
 @contextlib.contextmanager
@@ -301,7 +305,7 @@ def test_nominal_crc_preserves_measured_rx_and_tx(hold, digest, status):
     at = p['row'] - p['origin']
     read = lambda a: s.rx.sync.sl2_packet_at(a, at)
     assert read(p3acquire.compensate(audio, -13.)) is None
-    ev = s.rx._p3_sl2_at_nominal(read, audio)
+    ev = s.rx._p3_sl2_at_nominal(read, audio, s.rx.P3_SL2_RESERVE_S[False])
     assert ev.packet[:2] == (2, status)
     assert hashlib.sha256(ev.packet[2]).hexdigest()[:12] == digest
     assert s.rx.p3_receive_offset_hz == s.rx.p3_transmit_offset_hz == -13.
@@ -576,12 +580,42 @@ def clean_replay(arm):
     return result
 
 
+def clean_reference(result):
+    """Keep packet/placement decisions exact, and carrier estimates numerical."""
+    return dict(discrete=[{key: value for key, value in row.items() if key != 'hz'}
+                          for row in result],
+                carrier=signal_fingerprint([row['hz'] for row in result]))
+
+
+def assert_clean_reference(result, reference):
+    actual = clean_reference(result)
+    assert_references(actual['discrete'], reference['discrete'])
+    # The shared 1e-9 WHY and SplitMix64 seed live in float_reference.py.
+    assert_fingerprint_values(actual['carrier'], reference['carrier'])
+
+
+@pytest.mark.parametrize('field,value', [('row', True), ('row', 1.), ('bounded', 1)])
+def test_clean_reference_preserves_discrete_types(field, value):
+    result = [dict(row=1, bounded=True, hz=0.)]
+    reference = clean_reference(result)
+    result[0][field] = value
+    with pytest.raises(AssertionError):
+        assert_clean_reference(result, reference)
+
+
 @pytest.mark.parametrize('arm', ['1003-0000', '1002-2349'])
 def test_clean_recorded_receives_unchanged(arm):
     with contextlib.redirect_stdout(io.StringIO()):
         result = clean_replay(arm)
-    digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
-    assert digest == PINS['clean_fingerprints'][arm]
+    assert_clean_reference(result, json.loads(CLEAN_REFERENCE_PATH.read_text())[arm])
+
+
+def test_clean_carrier_fingerprint_rejects_a_changed_receive():
+    with contextlib.redirect_stdout(io.StringIO()):
+        result = clean_replay('1003-0000')
+    result[0]['hz'] += 1.0
+    with pytest.raises(AssertionError):
+        assert_clean_reference(result, json.loads(CLEAN_REFERENCE_PATH.read_text())['1003-0000'])
 
 
 @pytest.mark.xfail(strict=True, reason='expects the CRC-qualified P3 transmit carrier lock, '
@@ -640,7 +674,7 @@ def test_carrier_requalification_waits_for_room_and_expires_on_turn_change(monke
     row = 4800 + (placement.protocol_config().pulse().size - 1) // 2 + 4320
     s = receiver(row, requested=False)
     read = lambda a: s.rx.sync.sl2_packet_at(a, row)
-    assert s.rx._p3_sl2_at_nominal(read, audio) is not None
+    assert s.rx._p3_sl2_at_nominal(read, audio, s.rx.P3_SL2_RESERVE_S[False]) is not None
     pending = s.rx._p3_carrier_pending
     s.host.peer.live = SimpleNamespace(clamp_late=lambda deadline: True)
     s.rx.nominate_p3_offset_after_control(48000)
@@ -678,14 +712,43 @@ def test_faded_sl2_keeps_fallback_budget_under_callback_load(audio_callback_load
             assert s.rx._p3_acquisition_fits(0)
 
 
+def test_short_narrow_reads_keep_their_admission(monkeypatch):
+    """Hold 60's SL2 misses at the followed -13 Hz and reads at 0 Hz; 10-03
+    00:00's first SL1 is a hit. On the short cycle each is admitted on its
+    short figure, SL2's unchanged since 10-03 and SL1's between its worst after
+    the warm-up (3.6 ms) and what W6IDS's first stint leaves it: the long
+    cycle's figures must not reach them."""
+    admitted = {'sl2_packet_at': [], 'sl1_packet_at': []}
+    asked = []
+    for build in ('retry', 'sl1'):
+        if build == 'retry':
+            audio, p = crop(60)
+            s, origin = receiver(p['row'], requested=False), p['origin']
+        else:
+            p = PINS['clean']['1003-0000'][0]
+            origin = p['row'] - 6500
+            audio = stream('1003-0000')[origin:p['row'] + 42000].astype(float) / 32768
+            s = receiver(p['row'], level=1, hz=p['hz'], requested=False)
+        monkeypatch.setattr(s.rx, '_p3_acquisition_fits',
+                            lambda reserve_s: asked.append(reserve_s) or True)
+        for name, seen in admitted.items():
+            read = getattr(s.rx.sync, name)
+            monkeypatch.setattr(s.rx.sync, name, lambda *a, _read=read, _seen=seen, **k:
+                                _seen.append(asked[-1]) or _read(*a, **k))
+        with contextlib.redirect_stdout(io.StringIO()):
+            onair._scan_frame(s.rx, audio, origin, tracked_only=True)
+        assert len(s.packets) == 1
+    assert admitted == {'sl2_packet_at': [.00751, .00751], 'sl1_packet_at': [.0037]}
+
+
 @pytest.mark.parametrize('level,hz,role,long_cycle,command,expected_ms', [
-    (None, 0., arq.IRS, False, False, 23.33),
-    (1, -13., arq.IRS, False, False, 30.84),
-    (2, 0., arq.IRS, False, False, 23.33),
-    (2, -13., arq.IRS, False, False, 30.84),
+    (None, 0., arq.IRS, False, False, 23.73),
+    (1, -13., arq.IRS, False, False, 31.24),
+    (2, 0., arq.IRS, False, False, 23.73),
+    (2, -13., arq.IRS, False, False, 31.24),
     (3, -13., arq.IRS, False, False, 12.52),
-    (2, -13., arq.ISS, False, False, 15.82),
-    (2, -13., arq.IRS, True, False, 15.82),
+    (2, -13., arq.ISS, False, False, 16.22),
+    (2, -13., arq.IRS, True, False, 16.22),
     (2, -13., arq.IRS, False, True, 12.52),
 ])
 def test_speculative_sl3_reserves_every_reachable_fallback(
@@ -718,8 +781,8 @@ def test_recorded_sl3_at_18_ms_is_declined_under_callback_load(audio_callback_lo
 
 
 @pytest.mark.parametrize('hz,allowance,admitted', [
-    (0., 29.32, False), (0., 29.35, True),
-    (-13., 36.82, False), (-13., 36.86, True),
+    (0., 29.70, False), (0., 29.75, True),
+    (-13., 37.22, False), (-13., 37.27, True),
 ])
 def test_speculative_sl3_admission_boundary_preserves_sl1(monkeypatch, hz, allowance, admitted):
     audio = np.pad(placement.link_packet(1, b'fresh', 0x23), (4800, 4800))

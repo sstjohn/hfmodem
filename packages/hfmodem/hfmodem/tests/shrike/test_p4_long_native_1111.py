@@ -121,6 +121,32 @@ def test_resume_every_tier(backend, monkeypatch, sl):
         np.testing.assert_array_equal(resumed._native.arrays[key], uninterrupted._native.arrays[key])
 
 
+@pytest.mark.parametrize('sl', [5, 6])
+def test_messages_match_python_bit_for_bit(backend, monkeypatch, sl):
+    # The kernel may reschedule its recursion, never its arithmetic: the final
+    # priors and every tier's hard decisions equal the reference exactly.
+    g = engine.geometry(sl)
+    fields = np.random.default_rng(1122).normal(0, 3, g.serialized_size)
+    fields[::97] = 0
+    members = [engine.LongMember(g, fields), engine.LongMember(g, -fields, polarity=-1)]
+    expected = engine.LongSearch(members, policy='exhaustive', iterations=2)
+    captured = {}
+    check = engine._check
+    def capture(bits, member, index, tier, found):
+        captured[tier, index] = np.asarray(bits).copy()
+        return check(bits, member, index, tier, found)
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, '_check', capture)
+        engine._python_advance(expected, None)
+    actual = engine.LongSearch(members, policy='exhaustive', iterations=2)
+    backend(actual, None)
+    np.testing.assert_array_equal(actual.priors, expected.priors)
+    np.testing.assert_array_equal(actual.first, expected.first)
+    for (tier, i), bits in captured.items():
+        np.testing.assert_array_equal(actual._native.arrays['bits'][tier, i, :g.systematic], bits)
+    assert len(captured) == 4 * len(members)
+
+
 @pytest.mark.parametrize('sl,sigma', [(2, .7), (3, .5), (4, .45), (5, .7),
                                        (6, .4), (7, .4), (8, .4), (9, .4), (10, .4)])
 def test_valid_frames_stop_tier_and_identity(backend, monkeypatch, sl, sigma):
@@ -161,10 +187,108 @@ def test_mixed_geometry_ambiguity(backend, monkeypatch):
     members = [engine.LongMember(reference.encoded(sl)[0], 10 * (1 - 2. * reference.encoded(sl)[2]))
                for sl in range(2, 11)]
     expected = run_python(engine.LongSearch(members))
+    expected_full = run_python(engine.LongSearch(members, policy='exhaustive'))
     monkeypatch.setattr(native, 'backend', backend)
     job = engine.LongSearch(members)
-    assert comparable(job.advance()) == comparable(expected)
-    assert len(job.found) == 9 and job._native.crossings == 1
+    live = job.advance()
+    full = engine.LongSearch(members, policy='exhaustive').advance()
+    assert comparable(live) == comparable(expected)
+    assert comparable(full) == comparable(expected_full)
+    # The live rule is first level wins: the recorded corpus has no supported
+    # identities at two levels of one tier, and skipping the rest pays for SL5.
+    assert live.state == 'unique' and live.frame == reference.encoded(2)[3]
+    assert live.completed_tier == 0 and live.level_stop == (2, 8)
+    assert len(job.found) == 1 and job._native.crossings == 1
+    assert full.state == 'ambiguous' and len(full.identities) == 9 and full.level_stop is None
+
+
+def test_level_stop_refunds_batched_members(backend, monkeypatch):
+    # The reference runs all fifteen SL3 members as one batch at tier 1; the SL2
+    # hit between them stops the tier, so fourteen batched results are unused.
+    g, _, coded, frame = reference.encoded(2)
+    fields = 8*(1-2.0*coded)
+    fields[:g.systematic] *= .25
+    fields[0] *= -1
+    rng = np.random.default_rng(1124)
+    sl3 = engine.geometry(3)
+    noise = [engine.LongMember(sl3, rng.normal(size=sl3.serialized_size)) for _ in range(15)]
+    members = [noise[0], engine.LongMember(g, fields), *noise[1:]]
+    batches = []
+    batch = engine._batch_step
+    def counted(job, indices, tier):
+        batches.append(len(indices))
+        return batch(job, indices, tier)
+    monkeypatch.setattr(engine, '_batch_step', counted)
+    python_job = engine.LongSearch(members)
+    expected = run_python(python_job)
+    assert batches == [15]
+    monkeypatch.setattr(native, 'backend', backend)
+    job = engine.LongSearch(members)
+    actual = job.advance()
+    assert not job.backend_failed and job._native.crossings == 1 and batches == [15]
+    assert comparable(actual) == comparable(expected)
+    assert actual.frame == frame and actual.completed_tier == 1 and actual.level_stop == (2, 14)
+    assert actual.component_calls == 2 and actual.constituent_positions == sl3.systematic + g.systematic
+    np.testing.assert_array_equal(job.priors, python_job.priors)
+    np.testing.assert_array_equal(job.first, python_job.first)
+    assert not python_job.pending
+
+
+def recorded_sl5_domains(backend, monkeypatch):
+    """Replay a recorded SL5 session through the real receiver, natively.
+
+    Returns its long-engine events and each live 24-member search with its result.
+    """
+    from hfmodem.tests.shrike import test_p4_long_replay_1111 as replay
+    monkeypatch.setattr(native, 'backend', backend)
+    searches = {}
+    advance = engine.LongSearch.advance
+    def spy(job, deadline=None):
+        result = advance(job, deadline)
+        if job.policy == 'live' and len(job.members) == 24 and result.complete:
+            searches[job] = result
+        return result
+    with monkeypatch.context() as patch:
+        patch.setattr(engine.LongSearch, 'advance', spy)
+        results = replay.replay_tape(SL5_TAPE)
+    assert all(r['passed'] for r in results)
+    return results, list(searches.items())
+
+
+SL5_TAPE = 'operator-data/captures/onair-20261027T063407663476Z-3435ae7d-f8b1-4b34-b8ea-b1b8e916e6f1/stream.flac'
+
+
+def test_recorded_sl5_level_stop_is_traced(backend, monkeypatch):
+    results, searches = recorded_sl5_domains(backend, monkeypatch)
+    first = next(r for r in results if r['onset_sample'] == 1548600)
+    event, = first['engine_events']
+    assert (event['state'], event['tier'], event['iteration'], event['polarity']) == ('unique', 4, 3, 1)
+    assert (event['level_stop'], event['skipped_members']) == (5, 18)
+    job, result = searches[0]
+    assert result.selected_provenance.member_index == 0 and result.selected_provenance.method == 'turbo'
+    assert job.members[0].geometry.speedlevel == 5 and job.members[0].polarity == 1
+    assert all(r.level_stop is not None and r.level_stop[0] == 5 for _, r in searches)
+
+
+@pytest.mark.parametrize('budget', [None, 7, 27, 37, 61])
+def test_recorded_sl5_level_stop_matches_python_bit_for_bit(backend, monkeypatch, budget):
+    _, searches = recorded_sl5_domains(backend, monkeypatch)
+    assert len(searches) == 5
+    for recorded, _ in searches:
+        jobs = [engine.LongSearch(recorded.members, component_budget=budget) for _ in range(2)]
+        native_job, python_job = jobs
+        while not native_job.done:
+            native_job.advance()
+            native_job.component_budget = None if budget is None else native_job.component_budget + budget
+        while not python_job.done:
+            engine._python_advance(python_job, None)
+            python_job.component_budget = None if budget is None else python_job.component_budget + budget
+        actual, expected = native_job.advance(), python_job.advance()
+        assert comparable(actual) == comparable(expected)
+        assert actual.level_stop is not None and actual.level_stop[0] == 5
+        assert list(native_job.found) == list(python_job.found)
+        np.testing.assert_array_equal(native_job.priors, python_job.priors)
+        np.testing.assert_array_equal(native_job.first, python_job.first)
 
 
 @pytest.mark.parametrize('delta', [-1e-12, 0., 1e-12])
@@ -270,7 +394,7 @@ def test_fallback_still_decodes(monkeypatch, tmp_path, failure):
             def __call__(self, *args):
                 return 77 if failure == 'abi' else native._ABI
         class Library:
-            p4long_advance_v2 = Entry()
+            p4long_advance_v3 = Entry()
         monkeypatch.setattr(native.ct, 'CDLL', lambda path: Library())
         if failure == 'self-test':
             def fail(self):
@@ -282,7 +406,7 @@ def test_fallback_still_decodes(monkeypatch, tmp_path, failure):
     assert engine.LongSearch([engine.LongMember(g, 8 * (1 - 2. * coded))]).advance().frame == frame
 
 
-@pytest.mark.parametrize('damage', ['length', 'alias', 'geometry', 'order', 'nan', 'tier', 'abi', 'size', 'alignment'])
+@pytest.mark.parametrize('damage', ['length', 'alias', 'geometry', 'order', 'nan', 'tier', 'hit-1', 'hit-11', 'abi', 'size', 'alignment'])
 def test_abi_rejects_bad_buffers_before_mutation(backend, damage):
     g = engine.geometry(2)
     job = engine.LongSearch([engine.LongMember(g, np.ones(g.serialized_size))])
@@ -302,6 +426,7 @@ def test_abi_rejects_bad_buffers_before_mutation(backend, damage):
         llrs[0, 0] = np.nan
         request.llrs = native._Buffer(llrs.ctypes.data, llrs.size)
     if damage == 'tier': owned.arrays['state'][0] = 11
+    if damage.startswith('hit-'): owned.arrays['state'][5] = int(damage[4:])
     if damage == 'abi': abi += 1
     if damage == 'size': size -= 1
     if damage == 'alignment': request.priors.data += 1

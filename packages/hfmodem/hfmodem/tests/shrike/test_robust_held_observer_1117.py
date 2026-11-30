@@ -49,6 +49,7 @@ def test_d20_to_d28_are_nine_exact_held_observations(capsys):
         'gateway held robust entry 3 (095AC5) in slots 20–28; no P3 control decoded')
 
 
+@pytest.mark.wall_clock
 def test_observer_local_cost():
     costs = []
     for slot in range(20, 29):
@@ -116,7 +117,7 @@ def test_failed_observation_is_reported_as_unread(capsys):
     rows = onair._observe_robust_held(SimpleNamespace(robust_observer=observer),
                                      np.zeros_like(audio), start)
     assert rows == [dict(slot=21, unread=True)]
-    assert 'slot=21 unread' in capsys.readouterr().out
+    assert 'slot=21 held entry 3 unread' in capsys.readouterr().out
     assert not observer.observations
 
 

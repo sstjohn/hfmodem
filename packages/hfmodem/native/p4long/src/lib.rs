@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-// ABI v2: all buffers are caller-owned, aligned, contiguous and disjoint.
+// ABI v3: all buffers are caller-owned, aligned, contiguous and disjoint.
 // No borrowed pointer survives the call.
 use std::{
     mem::{align_of, size_of},
@@ -25,6 +25,8 @@ const SUPPORTED_HIT: usize = 5;
 const TIMINGS_PER_TIER: usize = 2;
 const WHITENING_BYTES: usize = 2587;
 const MAX_MEMBERS: usize = 4096;
+// A live tier with a supported hit at level L skips its other levels' members.
+const SKIPPED: u8 = 2;
 const LENGTHS: [usize; LEVELS] = [348, 580, 1160, 1656, 4140, 8280, 12420, 16560, 20700];
 const BYTES: [usize; LEVELS] = [40, 69, 141, 203, 514, 1031, 1549, 2066, 2584];
 
@@ -71,6 +73,11 @@ fn next(s: usize, x: usize) -> usize {
 fn parity(s: usize, x: usize) -> usize {
     x ^ ((s >> 1) & 1) ^ ((s >> 2) & 1)
 }
+// Branch metrics depend on the state only through parity(s, 0).
+#[inline(always)]
+fn branch(s: usize) -> usize {
+    parity(s, 0)
+}
 fn probabilities(llr: f64) -> [f64; 2] {
     // Punctured parity supplies exact zero at most positions of SL6--10.
     // This is exactly exp(0)/(1+exp(0)), without a transcendental call.
@@ -84,7 +91,7 @@ fn probabilities(llr: f64) -> [f64; 2] {
 }
 
 struct Workspace {
-    gamma: Vec<[[f64; 2]; 8]>,
+    gamma: Vec<[[f64; 2]; 2]>,
     pp: Vec<[f64; 2]>,
     a: Vec<[f64; 8]>,
     b: Vec<[f64; 8]>,
@@ -96,7 +103,7 @@ struct Workspace {
 impl Workspace {
     fn new(n: usize) -> Self {
         Self {
-            gamma: vec![[[0.; 2]; 8]; n],
+            gamma: vec![[[0.; 2]; 2]; n],
             pp: vec![[0.; 2]; n],
             a: vec![[0.; 8]; n + 1],
             b: vec![[0.; 8]; n + 1],
@@ -122,7 +129,7 @@ impl Workspace {
             pp[t] = probabilities;
             let even = [ip[0] * probabilities[0], ip[1] * probabilities[1]];
             let odd = [ip[0] * probabilities[1], ip[1] * probabilities[0]];
-            gamma[t] = [even, even, odd, odd, odd, odd, even, even];
+            gamma[t] = [even, odd];
         }
         a[0] = [0.; 8];
         a[0][0] = 1.;
@@ -131,7 +138,19 @@ impl Workspace {
         } else {
             [0.125; 8]
         };
+        // Past the midpoint both passes have reached t and n-1-t, so those
+        // marginals run inside the recursion, overlapping its latency chain.
+        let half = n / 2;
         for t in 0..n {
+            if t >= half {
+                ext[t] = marginal(&a[t], &b[t + 1], pp[t]);
+                hard[t] = (ext[t] + local_llrs[t] < -TIE) as u8;
+                let u = n - 1 - t;
+                if u != t {
+                    ext[u] = marginal(&a[u], &b[u + 1], pp[u]);
+                    hard[u] = (ext[u] + local_llrs[u] < -TIE) as u8;
+                }
+            }
             let r = n - 1 - t;
             let previous = a[t];
             let following = b[r + 1];
@@ -143,9 +162,10 @@ impl Workspace {
                 let p0 = (s & 3) << 1;
                 let p1 = p0 | 1;
                 let x0 = ((s >> 2) & 1) ^ (s & 1);
-                anext[s] = previous[p0] * forward[p0][x0] + previous[p1] * forward[p1][x0 ^ 1];
-                bnext[s] =
-                    following[next(s, 0)] * backward[s][0] + following[next(s, 1)] * backward[s][1];
+                anext[s] = previous[p0] * forward[branch(p0)][x0]
+                    + previous[p1] * forward[branch(p1)][x0 ^ 1];
+                bnext[s] = following[next(s, 0)] * backward[branch(s)][0]
+                    + following[next(s, 1)] * backward[branch(s)][1];
             }
             let an: f64 = anext.iter().sum();
             let bn: f64 = bnext.iter().sum();
@@ -158,20 +178,18 @@ impl Workspace {
             a[t + 1] = anext;
             b[r] = bnext;
         }
-        for t in 0..n {
-            let alpha = a[t];
-            let beta = b[t + 1];
-            let probabilities = pp[t];
-            let mut marginal = [0.; 2];
-            for s in 0..8 {
-                for (x, value) in marginal.iter_mut().enumerate() {
-                    *value += alpha[s] * probabilities[parity(s, x)] * beta[next(s, x)];
-                }
-            }
-            ext[t] = marginal[0].ln() - marginal[1].ln();
-            hard[t] = (ext[t] + local_llrs[t] < -TIE) as u8;
+    }
+}
+
+#[inline(always)]
+fn marginal(alpha: &[f64; 8], beta: &[f64; 8], probabilities: [f64; 2]) -> f64 {
+    let mut marginal = [0.; 2];
+    for s in 0..8 {
+        for (x, value) in marginal.iter_mut().enumerate() {
+            *value += alpha[s] * probabilities[parity(s, x)] * beta[next(s, x)];
         }
     }
+    marginal[0].ln() - marginal[1].ln()
 }
 
 #[cfg(unix)]
@@ -377,7 +395,7 @@ unsafe fn advance(r: &Request, address: usize) -> Result<(), i32> {
         || input_state[COMPONENT_CALLS] > 16 * m as u64
         || input_state[TRELLIS_POSITIONS] > 16 * (m * w) as u64
         || input_state[MEMBER_INDEX] >= m as u64
-        || input_state[SUPPORTED_HIT] > 1
+        || !matches!(input_state[SUPPORTED_HIT], 0 | 2..=10)
     {
         return Err(-2);
     }
@@ -399,13 +417,18 @@ unsafe fn advance(r: &Request, address: usize) -> Result<(), i32> {
             2
         };
         while (state[MEMBER_INDEX] as usize) < m {
+            let i = state[MEMBER_INDEX] as usize;
+            if r.live != 0 && state[SUPPORTED_HIT] != 0 && gs[i] as u64 != state[SUPPORTED_HIT] {
+                flags[(tier * m + i) * FIELDS..(tier * m + i) * FIELDS + FIELDS].fill(SKIPPED);
+                state[MEMBER_INDEX] += 1;
+                continue;
+            }
             if (r.deadline_ns != 0 && monotonic_ns() >= r.deadline_ns)
                 || state[COMPONENT_CALLS] + calls as u64 > r.budget
             {
                 return Ok(());
             }
             let started = Instant::now();
-            let i = state[MEMBER_INDEX] as usize;
             let g = gs[i];
             let k = g as usize - 2;
             let n = LENGTHS[k];
@@ -472,8 +495,13 @@ unsafe fn advance(r: &Request, address: usize) -> Result<(), i32> {
                 pad as u8,
                 flush as u8,
             ]);
-            if crc && pad && flush {
-                state[SUPPORTED_HIT] |= supported(hard, f, order, period, phase) as u64;
+            if crc
+                && pad
+                && flush
+                && state[SUPPORTED_HIT] == 0
+                && supported(hard, f, order, period, phase)
+            {
+                state[SUPPORTED_HIT] = g as u64;
             }
             timings[tier * TIMINGS_PER_TIER + 1] += checked.elapsed().as_secs_f64();
             state[MEMBER_INDEX] += 1;
@@ -487,7 +515,7 @@ unsafe fn advance(r: &Request, address: usize) -> Result<(), i32> {
     Ok(())
 }
 
-/// Query with (0, null, 0) returns ABI 2. Otherwise returns 0 on success,
+/// Query with (0, null, 0) returns ABI 3. Otherwise returns 0 on success,
 /// -1 for ABI mismatch, -2 for invalid buffers/state, -3 for a caught panic.
 ///
 /// # Safety
@@ -495,11 +523,11 @@ unsafe fn advance(r: &Request, address: usize) -> Result<(), i32> {
 /// Its buffers must be valid allocations matching their declared extents and
 /// remain accessible for the call, with writable buffers exclusively borrowed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn p4long_advance_v2(abi: u32, request: *const Request, bytes: usize) -> i32 {
+pub unsafe extern "C" fn p4long_advance_v3(abi: u32, request: *const Request, bytes: usize) -> i32 {
     if abi == 0 && request.is_null() && bytes == 0 {
-        return 2;
+        return 3;
     }
-    if abi != 2 || bytes != size_of::<Request>() {
+    if abi != 3 || bytes != size_of::<Request>() {
         return -1;
     }
     if request.is_null() || (request as usize) % align_of::<Request>() != 0 {

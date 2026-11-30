@@ -30,10 +30,9 @@ base-level envelope, independently checked against VARA HF stations' own payload
 from __future__ import annotations
 
 from collections.abc import Sequence
-from functools import cache
-
 import numpy as np
 
+from .. import banks
 from ..coding import turbo as _turbo
 from ..coding.crc import crc16_genibus
 from ..rx import tablegen
@@ -54,7 +53,7 @@ OUT_SCALE = 178.0          # output-amplitude scalar [ours]; RX is scale-invaria
 grid480_index = _rx.grid480_index
 
 
-@cache
+@banks.cached
 def _cell_index(advance: int) -> dict:
     return {c: n for n, c in enumerate(_rx.frame_cells(advance))}
 

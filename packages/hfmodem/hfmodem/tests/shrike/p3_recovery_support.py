@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
 import contextlib
-import hashlib
 import math
 from unittest.mock import patch
 import time
@@ -10,6 +9,7 @@ import time
 import numpy as np
 
 from hfmodem.shrike import onair, p3acquire, rxfront
+from hfmodem.tests.float_reference import fingerprint
 from hfmodem.tests.shrike import p3_deadline_support as deadline
 
 
@@ -42,8 +42,12 @@ class _MeasuredCosts:
     @staticmethod
     def _identity(value):
         if isinstance(value, np.ndarray):
-            return (value.dtype.str, value.shape,
-                    hashlib.sha256(value.tobytes()).hexdigest())
+            if value.dtype.kind in 'fc':
+                # WHY: shared 1e-9 policy clears libm/SIMD last bits without merging signals.
+                samples = (np.ascontiguousarray(value).view(value.real.dtype)
+                           if value.dtype.kind == 'c' else value)
+                return (value.dtype.str, value.shape, fingerprint(samples))
+            return (value.dtype.str, value.shape, value.tobytes())
         if isinstance(value, (tuple, list)):
             return tuple(_MeasuredCosts._identity(item) for item in value)
         if isinstance(value, dict):
@@ -55,8 +59,14 @@ class _MeasuredCosts:
 
     def seconds(self, stage, args, kwargs, elapsed):
         identity = (stage, self._identity(args), self._identity(kwargs))
-        key = hashlib.sha256(repr(identity).encode()).hexdigest()
-        return self.values.setdefault(key, elapsed)
+        # Buckets keep only discrete stage identity in dictionary keys; signal
+        # identity is checked numerically instead of hashing float bytes.
+        bucket = self.values.setdefault(stage, [])
+        for previous, seconds in bucket:
+            if previous == identity:
+                return seconds
+        bucket.append((identity, elapsed))
+        return elapsed
 
 
 @contextlib.contextmanager

@@ -6,7 +6,7 @@ import threading
 import time
 
 from hfmodem.brubru.access import Access
-from hfmodem.tests.clock_steps import SteppedLock
+from hfhost.testing.clock_steps import SteppedLock
 
 
 def test_a_forward_step_does_not_deny_eligibility_to_a_briefly_held_lock():

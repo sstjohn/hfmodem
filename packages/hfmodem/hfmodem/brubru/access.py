@@ -17,7 +17,7 @@ import time
 import numpy as np
 
 from hfmodem.core.rates import CARD_RATE_HZ as RATE
-from hfmodem.core.waits import wait_until
+from hfhost.waits import wait_until
 
 
 class Access:

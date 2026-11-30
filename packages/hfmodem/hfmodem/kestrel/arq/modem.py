@@ -90,6 +90,7 @@ class KestrelModem(ModemCore, ArqIO):
 
         self._fsm = ArqFsm(self, self._cfg)
         self._events: queue.Queue = queue.Queue()
+        self._tick_pending = threading.Event()
         self._running = False
         self._threads = []
         self._busy_state: bool | None = None
@@ -167,6 +168,7 @@ class KestrelModem(ModemCore, ArqIO):
         elif kind == "rx_token":
             self._fsm.on_rx_token(ev[1])
         elif kind == "timer":
+            self._tick_pending.clear()
             self._fsm.on_timer()
 
     def _rx_loop(self) -> None:
@@ -199,7 +201,9 @@ class KestrelModem(ModemCore, ArqIO):
     def _timer_loop(self) -> None:
         while self._running:
             time.sleep(0.05)
-            self._events.put(("timer",))
+            if not self._tick_pending.is_set():
+                self._tick_pending.set()
+                self._events.put(("timer",))
 
     # ---- ArqIO (FSM -> host API + PHY) ----------------------------------
     def key(self, on: bool) -> None:

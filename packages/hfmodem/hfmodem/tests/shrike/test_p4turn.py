@@ -26,10 +26,17 @@ class IO(arq.ArqIO):
         self.counts.append(n)
 
 
+# The 11-25 entry these machine tests were written against: a 0.920 answer,
+# our own 1.25 s raster, a bare Y27 to a long peer and a V27 grant. The stock
+# entry is pinned in test_p4_client_turn_1125.
+ENTRY_1125 = dict(answer_offset=.920, turnaround=0., breakin='body')
+LINK_1125 = {f'p4_{name}': value for name, value in ENTRY_1125.items()}
+
+
 def machine(**kwargs):
     a = arq.PactorArq(IO())
     a.state = arq.State.CONNECTED
-    return P4Turn(P4Outbox(a), P4Host(), **kwargs), a
+    return P4Turn(P4Outbox(a), P4Host(), **{**ENTRY_1125, **kwargs}), a
 
 
 def word(
@@ -731,6 +738,20 @@ def test_the_operator_can_choose_the_word_for_any_ladder_value():
         m.keyed()
     obs = replace(body(1600000).observation, kind=Kind.SHORT, frame=None, value=51)
     assert propose_ack(m, RegisteredObservation(obs, Registered.NEW)).word == 'U27'
+
+
+@pytest.mark.parametrize('name', ['T27', 'Z27'])
+@pytest.mark.parametrize('value', [7, 38])
+def test_opening_word_logs_heard_repeat_without_advancing(name, value):
+    m, _ = machine()
+    m.seed_opening([dict(audio_start=0, value=value)], [], values=(value,))
+    m.observe(word(name, round(.92 * FS), responds_to=0))
+    event = [e for e in m.link_events if e['event'] == 'IssAck'][-1]
+    assert (event['word'], event['expected'], event['verdict']) == (
+        name, 'repeat-opening', 'heard-repeat-opening')
+    assert m.state == State.ISS_LADDER and m.index == 0
+    m.silence(round(1.25 * FS) - m.lead)
+    assert m._next.kind == Kind.SHORT and m._next.value == value
 
 
 @pytest.mark.parametrize('held,header', [(False, 'B'), (True, 'A')])

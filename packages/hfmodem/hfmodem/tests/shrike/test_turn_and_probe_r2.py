@@ -16,6 +16,7 @@ from hfmodem.shrike.p4receiver import Emission, Expect, P4Receiver, Role
 from hfmodem.shrike.p4turn import Proposal, State
 from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
 from hfmodem.tests.shrike.test_p4turn import body, machine
+from hfmodem.tests.float_reference import assert_references, fingerprint, assert_fingerprint
 from hfmodem.tests.shrike.r2_replay import (
     BoundaryError, ByteLedger, Clocks, FIXTURES, FS, KeyOutcomes,
     ReactivePeer, ReplayStream, Tape, canonical, digest, manifest,
@@ -253,7 +254,7 @@ def test_r2_default_driver_trace():
         # Keep word-render noise reduction off to preserve the pinned samples.
         assert emission.pop('word_render') == 'off'
         assert emission.pop('word_offset_hz') == 0
-    assert actual == expected
+    assert_references(actual, expected)
     assert expected['delivered'] == [{'hex': b'hello'.hex()}, {'hex': b'next'.hex()}]
 
 
@@ -1412,7 +1413,14 @@ def test_r2_v38_opening_wait():
     assert turn.state == State.ISS_LADDER and turn._opening_wait
     assert turn._opening and turn._next is None
     turn.silence(6*FS)
-    assert turn.state == State.ISS_LADDER and turn._next is None
+    assert turn.state == State.ISS_LADDER
+    assert (turn._next.kind, turn._next.value, turn._next.header) == (Kind.SHORT, 38, 'B')
+    turn.keyed()
+    for _ in range(2):
+        due = turn.last.stream_sample + round(1.25*FS)
+        proposal = turn.decide(due-turn.lead)
+        assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, 'B')
+        turn.keyed()
     turn.decide(round(12.5*FS))
     assert turn.state == State.DOWN and 'opening' in turn.reason
     assert arq._buffer_raw == len(arq._outbuf)
@@ -1469,6 +1477,11 @@ def test_r2_v38_recorded_x27(arm, at_s):
     turn.observe(ack, now=ack.observation.stream_sample+round(.275*FS))
     assert turn._opening_wait and turn.state == State.ISS_LADDER
     assert turn._next is None
+    due = following['audio_start']
+    assert turn._first_slot(round(1.25*FS)) == due
+    assert due-row['audio_start'] == round(1.25*FS)
+    obs = ack.observation
+    assert obs.stream_sample + round(max(obs.duration_s, obs.extent_s or 0.)*FS) <= due
 
 
 def test_r2_payload_ladder_completion_is_not_opening_wait():
@@ -1886,3 +1899,14 @@ def test_r2_saved_unassociated_body_keeps_its_association():
     rx.note_emission(Emission(Kind.SHORT, Role.ISS, 0, .75))
     completed = rx.register(decoded)
     assert completed.responds_to is None
+
+
+def test_driver_trace_reference_rejects_changed_block():
+    # WHY: shared 1e-9 policy clears libm/SIMD last bits, not signal changes.
+    from hfmodem.shrike import p4robusttx
+    wave = p4robusttx.robust_word('X27')
+    reference = fingerprint(wave)
+    start = max(0, int(np.argmax(np.abs(wave))) - 24)
+    wave[start:start + 48] *= 1.001
+    with pytest.raises(AssertionError):
+        assert_fingerprint(wave, reference)

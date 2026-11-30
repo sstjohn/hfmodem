@@ -116,7 +116,7 @@ def test_both_directions_read_off_one_raster():
         answer = p2rx.control_signal_at(
             audio[int(t * FS):int((t + 1.3) * FS)],
             int(round(pactor2.cs_slot(path) * FS)), FS, swapped=swapped)
-        codewords += answer == (cs, 0)
+        codewords += answer is not None and answer[:2] == (cs, 0)
     assert fields == 12, f"{fields} of 12 fields read byte-exact"
     assert codewords == 12, f"{codewords} of 12 codewords read at zero errors"
 

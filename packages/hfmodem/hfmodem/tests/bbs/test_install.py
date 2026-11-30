@@ -253,3 +253,33 @@ def test_crash_after_activation_does_not_clear_required_recovery(tmp_path, monke
     assert status["incomplete_update"]
     with pytest.raises(InstallError, match="recovery"):
         installer.enable("fixture", version)
+
+
+def test_toolchain_profile_keys_the_installation(tmp_path):
+    from dataclasses import replace
+
+    installer = Installer(tmp_path / "bbs")
+    recipe, inputs = make_recipe(tmp_path)
+    first = installer.install(replace(recipe, toolchain=lambda cwd: "macOS arm64; compiler A"), inputs)
+    second = installer.install(replace(recipe, toolchain=lambda cwd: "macOS arm64; compiler B"), inputs)
+    assert first != second
+    assert installer.verify("fixture", second)["toolchain_profile"] == "macOS arm64; compiler B"
+
+
+@pytest.mark.parametrize("system,machine,compiler,accepted", [
+    ("Darwin", "arm64", "Apple clang version 21.0.0 (clang-2100.1.1.101)", True),
+    ("Darwin", "arm64", "Apple clang version 21.0.0 (clang-2100.4.1.1)", True),
+    ("Darwin", "arm64", "Apple clang version 21.0.0 (clang-2100.9.9.9)", False),
+    ("Linux", "aarch64", "Apple clang version 21.0.0 (clang-2100.4.1.1)", False),
+])
+def test_zork_accepts_only_validated_toolchain_profiles(tmp_path, monkeypatch, system, machine, compiler, accepted):
+    from hfmodem.bbs.recipes import zork
+
+    monkeypatch.setattr(zork.platform, "system", lambda: system)
+    monkeypatch.setattr(zork.platform, "machine", lambda: machine)
+    monkeypatch.setattr(zork, "run_offline", lambda argv, cwd: compiler + "\nTarget: arm64-apple-darwin\n")
+    if accepted:
+        assert zork.toolchain(tmp_path) == "macOS arm64; " + compiler
+    else:
+        with pytest.raises(InstallError, match="no validated Zork toolchain"):
+            zork.toolchain(tmp_path)

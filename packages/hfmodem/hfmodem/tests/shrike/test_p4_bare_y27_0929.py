@@ -33,7 +33,7 @@ T = 44160
 
 
 def queued(**kwargs):
-    m, a = machine(role='irs', data='body', breakin='y27', **kwargs)
+    m, a = machine(role='irs', data='body', breakin='y27', answer_offset=.920, turnaround=.300, **kwargs)
     a.on_host_data(SID)
     return m, a
 
@@ -91,7 +91,7 @@ def test_checked_idle_packet_with_bytes_queued_draws_a_bare_y27():
 
 
 def test_body_policy_requests_the_idle_turn_with_a_body():
-    m, a = machine(role='irs', data='body')
+    m, a = machine(role='irs', data='body', breakin='body', answer_offset=.920)
     a.on_host_data(SID)
     m.first_body = False
     p = decide(m, normal(status=0, data=IDLE))
@@ -99,7 +99,7 @@ def test_body_policy_requests_the_idle_turn_with_a_body():
 
 
 def test_idle_packet_without_bytes_is_acked():
-    m, _ = machine(role='irs', data='body', breakin='y27')
+    m, _ = machine(role='irs', data='body', breakin='y27', answer_offset=.920)
     m.first_body = False
     assert decide(m, normal(status=0, data=IDLE)).word == 'X27'
 
@@ -164,6 +164,7 @@ def driver(audio, *, breakin, timeout):
     tx = Tx(stream)
     tx.p4_link_options.p4_data = 'body'
     tx.p4_link_options.p4_breakin = breakin
+    tx.p4_link_options.p4_answer_offset, tx.p4_link_options.p4_turnaround = .920, .300
     tx.p4_link_options.p4_link_timeout = timeout
     tx.p4_link_host.arq.on_host_data(SID)
     onair._run_p4_link(tx, stream, onair._MasterGrid(0, 60000, 0, packet_n=36000,
@@ -224,7 +225,8 @@ class Replay:
         got = []
         monkeypatch.setattr(sys, 'argv', ['onair', '--after-connect', 'p1-robust', '--p4-link',
                                          '--p4-data', 'body', '--mail-fetch', '--mail-wait-greeting',
-                                         '--no-qrm-guard', '--p4-breakin', breakin])
+                                         '--no-qrm-guard', '--p4-breakin', breakin,
+                                         '--p4-answer-offset', '0.920', '--p4-turnaround', '0.300'])
         monkeypatch.setattr(onair, 'run', lambda args: got.append(args) or 0)
         assert onair.main() == 0
         stream = Stream(session.load_wav(str(path/'stream.flac'), FS))

@@ -22,7 +22,10 @@ TAPES = {
     'B': ('onair-20261116T221907072730Z-78d033ab-a99b-4a03-bffb-6fcfa22be38e', 2795),
     'C': ('onair-20261117T043105948220Z-04ec851e-15cc-43c2-a59c-38d24696500f', 2800),
     'D': ('onair-20261117T043223037082Z-945bbd0f-6cd4-4e0a-95d6-a0df4a1de30f', 2774),
+    'E': ('onair-20261121T153808705827Z-a85589a5-9ea2-4f6b-90b3-1f7e02a529a4', 2766),
+    'F': ('onair-20261121T153926915270Z-1e3c278d-2c2e-4dbb-9b26-1c179a927ea7', 2793),
 }
+DXCALL = {'C': 'W6IDS', 'D': 'W6IDS', 'E': 'WS8EOC', 'F': 'WS8EOC'}
 
 
 @lru_cache(maxsize=4)
@@ -46,7 +49,7 @@ def _tape(peer):
     return audio[anchor:]
 
 
-def _replay(tmp_path, monkeypatch, peer, after, *, hold=0):
+def _replay(tmp_path, monkeypatch, peer, after, *, hold=0, flags=()):
     wav = tmp_path / 'peer.wav'
     session.write_wav(str(wav), _tape(peer))
     keyed, decision, elapsed = [], [], []
@@ -73,11 +76,11 @@ def _replay(tmp_path, monkeypatch, peer, after, *, hold=0):
     monkeypatch.setattr(p4probe, 'code_revision', lambda *_: None)
     monkeypatch.setattr(sys, 'argv', [
         'onair', '--replay', str(wav), '--mycall', 'W9SSJ',
-        '--dxcall', 'W6IDS' if peer in ('C', 'D') else 'VE3KPG',
+        '--dxcall', DXCALL.get(peer, 'VE3KPG'),
         '--dial', '3593500', '--hold', str(hold), '--connect', 'robust',
         '--after-robust', after, '--retries', '30',
         '--max-cycles', '40',
-        '--outdir', str(tmp_path / 'out')])
+        '--outdir', str(tmp_path / 'out'), *flags])
     log = io.StringIO()
     with contextlib.redirect_stdout(log):
         onair.main()

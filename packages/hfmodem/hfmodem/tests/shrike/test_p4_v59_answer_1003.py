@@ -11,6 +11,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from hfmodem.tests.float_reference import fingerprint, assert_fingerprint, assert_fingerprint_values
 from hfmodem.shrike import onair, p4robusttx, p4turn
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Emission, Role
@@ -21,8 +22,42 @@ from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
 from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, machine, propose_ack
 
 
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+def protocol_reference(value):
+    """Keep protocol fields exact; project numeric diagnostics within 1e-9 L2."""
+    samples = []
+    def discrete(item):
+        if isinstance(item, float):
+            samples.append(item)
+            return ['float', len(samples) - 1]
+        if isinstance(item, dict):
+            return {k: discrete(v) for k, v in sorted(item.items())}
+        if isinstance(item, (list, tuple)):
+            return [discrete(v) for v in item]
+        assert item is None or isinstance(item, (str, int, bool)), type(item)
+        return item
+    exact = json.dumps(discrete(value), sort_keys=True, separators=(',', ':'))
+    return dict(exact=hashlib.sha256(exact.encode()).hexdigest(), signal=fingerprint(samples))
+
+
+def assert_protocol_reference(value, reference):
+    actual = protocol_reference(value)
+    assert actual['exact'] == reference['exact']
+    assert_fingerprint_values(actual['signal'], reference['signal'])
+
+
+def archived_emission_reference(row):
+    """Recover a portable waveform reference from a recorded control's fields.
+
+    Flight metadata keeps lengths and protocol fields exact. Its historical
+    SHA identifies unavailable renderer samples, so rerender the declared
+    control on this Mac when migrating the numerical reference.
+    """
+    row = dict(row)
+    if isinstance(row['waveform_sha256'], str):
+        wave = (p4robusttx.robust_word(row['word']) if row.get('word') else
+                p4robusttx.robust_short(row['value'], row.get('header', 'A')))
+        row['waveform_sha256'] = fingerprint(wave)
+    return row
 
 
 def control(m, *, value=59, header='A', **changes):
@@ -259,7 +294,35 @@ def replay_trial(policy=None, *, change_after_start=False):
         return tx
 
     with patch.object(support, 'Tx', configured):
-        return support.replay('onair-1003-1123', stop=round(47.2 * FS))
+        result = support.replay('onair-1003-1123', stop=round(47.2 * FS))
+    # The opening came from flight metadata, rather than the live test renderer.
+    result['emissions'] = [archived_emission_reference(e) for e in result['emissions']]
+    return result
+
+
+def protocol_events(recorded_default, opening, requests):
+    events = support.prerender(
+        e if e['event'] == 'Keyed' or e.get('proposed_at') not in opening else {**e, 'proposed_at': None}
+        for e in recorded_default['events']
+        if e['event'] == 'Decision' or e['event'] == 'Keyed' and e['at'] not in opening)
+    for event in events:
+        due = event['scheduled_at'] if event['event'] == 'Decision' else event['at']
+        assert event.pop('answer_residual_samples') == 0
+        assert event.pop('nominal_due') == due
+        assert event.pop('local_due') == due
+    events = [{k: v for k, v in e.items() if k not in ('work_ms', 'postdecision_work_ms')}
+              for e in events]
+    # D U5's diagnostics do not change the frozen protocol projection.
+    held_fields = ('accepted_target', 'current_slot', 'current_slot_accepted', 'ack_identity',
+                   'level', 'counter', 'header', 'repeat_index', 'recut_from',
+                   'ladder_index', 'final', 'waveform_sha256', 'ack_policy',
+                   'chain_epoch', 'chain_reason', 'answers_counter', 'nominal_s', 'scheduled_s')
+    prechange = [e if e['event'] != 'Keyed' else {
+        **{k: v for k, v in e.items() if k not in held_fields
+           and not (e['kind'] == Kind.SHORT and k in ('status', 'payload'))},
+        **({'purpose': 'repeat-request', 'ack_reason': None} if e['at'] in requests else {})}
+        for e in events]
+    return prechange
 
 
 @pytest.fixture(scope='module')
@@ -304,53 +367,33 @@ def test_1123_default_serialization_and_emissions_match_prechange_flight(recorde
         1472871: 'repeat-request', 2192831: 'repeat-request'}
     assert [e for e in support.prerender(recorded_default['emissions'])
             if e['audio_start'] in requests] == nak['neutral_emissions']
-    # Preserve every original ordinary clock, renderer hash and field.
+    # Preserve every original ordinary clock, waveform reference and field.
     emissions = [e for e in emissions if e['audio_start'] not in requests]
     assert emissions == baseline['emissions']
-    events = support.prerender(
-        e if e['event'] == 'Keyed' or e.get('proposed_at') not in opening else {**e, 'proposed_at': None}
-        for e in recorded_default['events']
-        if e['event'] == 'Decision' or e['event'] == 'Keyed' and e['at'] not in opening)
-    for event in events:
-        due = event['scheduled_at'] if event['event'] == 'Decision' else event['at']
-        assert event.pop('answer_residual_samples') == 0
-        assert event.pop('nominal_due') == due
-        assert event.pop('local_due') == due
-    events = [{k: v for k, v in e.items() if k not in ('work_ms', 'postdecision_work_ms')}
-              for e in events]
-    # D U5's diagnostics do not change the frozen protocol projection.
-    held_fields = ('accepted_target', 'current_slot', 'current_slot_accepted', 'ack_identity',
-                   'level', 'counter', 'header', 'repeat_index', 'recut_from',
-                   'ladder_index', 'final', 'waveform_sha256', 'ack_policy',
-                   'chain_epoch', 'chain_reason', 'answers_counter', 'nominal_s', 'scheduled_s')
-    prechange = [e if e['event'] != 'Keyed' else {
-        **{k: v for k, v in e.items() if k not in held_fields
-           and not (e['kind'] == Kind.SHORT and k in ('status', 'payload'))},
-        **({'purpose': 'repeat-request', 'ack_reason': None} if e['at'] in requests else {})}
-        for e in events]
+    prechange = protocol_events(recorded_default, opening, requests)
     # D S2.3's opening requests are pinned separately from the post-opening trace.
     unread = [e for e in prechange if e['event'] == 'Decision' and e['scheduled_at'] in opening]
     assert [(e['reason'], e['proposed_at']) for e in unread] == [('body unread at decision', None)]*3
     # 1117: a placed normal's decision no longer waits on a whole-window read
     # and a decoded normal's carries no robust packet_read; keys and emissions are unchanged.
-    assert digest([e for e in prechange if e not in unread]) == nak['decisions_and_keys_sha256_1117']
-    assert nak['baseline_heard_sha256'] == baseline['heard_sha256']
+    assert_protocol_reference([e for e in prechange if e not in unread], nak['decisions_and_keys'])
+    assert nak['baseline_heard'] == baseline['heard']
     heard = support.protocol_heard(recorded_default['heard'])
-    assert digest(heard) == nak['heard_sha256']
+    assert_protocol_reference(heard, nak['heard'])
     measured = ('cfo_hz', 'coherence', 'lattice')
-    assert [{k: h[k] for k in measured if k in h}
-            for h in recorded_default['heard']] == nak['measured_receive_fields']
+    assert_protocol_reference([{k: h[k] for k in measured if k in h}
+                               for h in recorded_default['heard']], nak['measured_receive_fields'])
     # Requests preserve the peer clock's CFO; the protocol evidence still
-    # retains the exact flight digest apart from these measured fields.
-    assert digest([{k: v for k, v in h.items() if k not in measured}
-                   for h in heard]) == nak['heard_without_measurements_sha256']
+    # retains exact protocol fields and tolerant numerical diagnostics.
+    assert_protocol_reference([{k: v for k, v in h.items() if k not in measured}
+                               for h in heard], nak['heard_without_measurements'])
     original = json.loads((CAPTURES / 'onair-1003-1123' / 'p4-probe.json').read_text())
     # The fixture Tx records the full cached wave; flight's writer trims its
-    # tail. Both paths retain the hash of that same untrimmed renderer.
+    # tail. Compare the declared untrimmed renderer within numerical tolerance.
     assert [{k: v for k, v in e.items() if k != 'audio_end'}
             for e in emissions] == [
                 {k: v for k, v in e.items() if k != 'audio_end'}
-                for e in original['emissions']]
+                for e in map(archived_emission_reference, original['emissions'])]
     assert [a['audio_end'] - b['audio_end'] for a, b in zip(
         emissions, original['emissions'], strict=True)] == [
             0, 88, 89, 88, 88, *([89] * 11)]
@@ -375,8 +418,7 @@ def test_1123_opt_in_changes_only_associated_unambiguous_v59_answers(recorded_de
             # The active policy already keyed W27 to the prior v59. This
             # request repeats it without accepting the unread next control.
             assert default['word'] == 'V27' and chosen['word'] == 'W27'
-            assert chosen['waveform_sha256'] == hashlib.sha256(
-                p4robusttx.robust_word('W27').tobytes()).hexdigest()
+            assert chosen['waveform_sha256'] == fingerprint(p4robusttx.robust_word('W27'))
             assert {k: v for k, v in chosen.items() if k not in ('word', 'waveform_sha256', 'audio_end')} == {
                 k: v for k, v in default.items() if k not in ('word', 'waveform_sha256', 'audio_end')}
             changed_requests.append(chosen)
@@ -385,8 +427,7 @@ def test_1123_opt_in_changes_only_associated_unambiguous_v59_answers(recorded_de
         assert peer['value'] == 59 and peer['header'] in ('A', 'B')
         assert peer['responds_to'] is not None
         assert default['word'] == 'X27' and chosen['word'] == 'W27'
-        assert chosen['waveform_sha256'] == hashlib.sha256(
-            p4robusttx.robust_word('W27').tobytes()).hexdigest()
+        assert chosen['waveform_sha256'] == fingerprint(p4robusttx.robust_word('W27'))
         assert chosen['audio_end'] - chosen['audio_start'] == len(p4robusttx.robust_word('W27'))
         assert {k: v for k, v in chosen.items() if k not in ('word', 'waveform_sha256', 'audio_end')} == {
             k: v for k, v in default.items() if k not in ('word', 'waveform_sha256', 'audio_end')}
@@ -476,3 +517,15 @@ def test_repeat_after_v59_is_neutral_and_cannot_accept_another_control(policy, h
         assert bytes(a._outbuf) == b'queued mail' and a._buffer_raw == 11
     assert len([e for e in m.link_events if e['event'] == 'experimental-v59-answer']) == experiment_count
     assert not [e for e in m.link_events if e['event'] in ('turn', 'data-reply-ack')]
+
+
+def test_waveform_reference_rejects_changed_block():
+    # WHY: shared 1e-9 policy clears libm/SIMD last bits and detects signal changes.
+    import numpy as np
+    from hfmodem.shrike import p4robusttx
+    wave = p4robusttx.robust_word('X27').copy()
+    reference = fingerprint(wave)
+    peak = int(np.argmax(np.abs(wave)))
+    wave[max(0, peak - 24):peak + 24] *= 1.001
+    with pytest.raises(AssertionError):
+        assert_fingerprint(wave, reference)

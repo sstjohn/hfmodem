@@ -14,6 +14,7 @@ import time
 from ..model import BusyError, Presentation
 from ..presentation import plain
 from ...core import posix
+from .stream import GOODBYE_S
 
 fcntl = posix.module("fcntl")
 
@@ -110,6 +111,7 @@ def run(core, peer, *, incoming=None, outgoing=None, transcript=None, ansi=False
     sid = None
     pending = b''
     pending_event = None
+    goodbye = None
     input_buffer = bytearray()
     eof = False
     counter = 0
@@ -135,9 +137,14 @@ def run(core, peer, *, incoming=None, outgoing=None, transcript=None, ansi=False
             while True:
                 core.tick()
                 s = core.session
-                if s is None or s.id != sid or s.state == 'closed':
+                if s is None or s.id != sid:
                     cancelled()
-                    pending = b''
+                    return 0
+                if s.state == 'closed' and goodbye is None:
+                    cancelled()
+                    pending, pending_event = b'', None
+                if goodbye is not None and time.monotonic() >= goodbye:
+                    cancelled()
                     return 0
                 if pending:
                     try:
@@ -153,6 +160,8 @@ def run(core, peer, *, incoming=None, outgoing=None, transcript=None, ansi=False
                         event, pending_event = pending_event, None
                         core.output_done(sid, event.output_id, 'complete')
                         record('delivery', {'output_id': event.output_id, 'disposition': 'complete'})
+                        if event.kind in ('close', 'exit'):
+                            return 0
                         if core.session.state != 'closed' and core.session.paused:
                             pending = b'[Enter] Continue  [R] Repeat  [Q] Stop reading\n'
                     if pending:
@@ -163,11 +172,15 @@ def run(core, peer, *, incoming=None, outgoing=None, transcript=None, ansi=False
                     event = events[0]
                     record('out', asdict(event))
                     if event.kind in ('close', 'exit'):
-                        return 0
+                        if not event.farewell:
+                            return 0
+                        goodbye = time.monotonic() + GOODBYE_S
                     pending_event = event
-                    pending = (event.text + '\n').encode('utf-8')
+                    pending = ((event.farewell or event.text) + '\n').encode('utf-8')
                     continue
                 s = core.session
+                if s.state == 'closed':
+                    return 0
                 if s.state in ('loading', 'probing', 'starting', 'admitting', 'stopping') or core.message_ui.busy:
                     streams.wait(reading=False, writing=False)
                     continue

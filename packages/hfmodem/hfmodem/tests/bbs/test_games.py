@@ -77,7 +77,7 @@ def test_fixed_key_profile_does_not_append_enter(tmp_path):
 
 @DOOR
 def test_cp437_output_and_pause_profile(tmp_path):
-    adapter = fixture_process(tmp_path, "import os\nos.write(1,b'\\xb3')\nassert os.read(0,1)==b'\\r'\n", InputProfile(mode="pause", encoding="cp437", terminator=b"\r"))
+    adapter = fixture_process(tmp_path, "import os\nos.write(1,b'\\xb3')\nassert os.read(0,1)==b'\\r'\n", InputProfile(mode="pause", output_encoding="cp437", terminator=b"\r"))
     first = collect(adapter, "prompt")
     assert not adapter.submit("x", "pause")
     assert adapter.submit("", "pause")

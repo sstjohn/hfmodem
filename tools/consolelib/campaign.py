@@ -404,6 +404,7 @@ def preview(calls, heading, notes, now):
         if call.why:
             print(f'      {call.mode.name} -- {call.why}')
         print(f'      {arm.spelled(plan)}')
+        arm.warn_after_robust_p3(call.mode, plan)
     bands = list(dict.fromkeys(call.peer['band_m'] for call in calls))
     keys = list(dict.fromkeys(call.key for call in calls))
     cycles = calls[0].args.cycles

@@ -34,6 +34,7 @@ from scipy.fft import next_fast_len
 from scipy.signal import hilbert
 
 from . import tablegen
+from .. import banks
 from .observation import CaptureContext, LocatedFrame
 from .symbols import SymbolFrame
 from ..coding import turbo as _turbo
@@ -60,7 +61,7 @@ _POS = (1, 1, 1, 2, 2, 3, 4)
 LEAD, MARK, DATA = 0, 1, 2
 
 
-@cache
+@banks.cached
 def _pn():
     return (tablegen.whitener() & 1).astype(int)
 
@@ -116,47 +117,68 @@ class OfdmRecord:
         whose next row is the extra +1."""
         return tablegen.gap_cells(f"bw{self.bw}", self.rec)
 
-    @cached_property
+    @property
     def perms(self) -> tuple[np.ndarray, np.ndarray]:
-        """(channel interleaver, turbo interleaver): the record's two permutations."""
-        seed, coded, n = _SPECS[self.bw][self.rec]
-        chan, s = tablegen.permutation(coded, seed)
-        return chan, tablegen.permutation(n, s)[0]
+        """(channel interleaver, turbo interleaver): the record's two permutations.
+        The bank in effect supplies them; the built-in bank generates them."""
+        bank = banks.current()
+        if bank is not banks.BUILTIN:
+            return bank.record(self.bw, self.rec)[:2]
+        return _generated_perms(self)
 
-    @cached_property
+    @property
     def layout(self) -> tuple[np.ndarray, np.ndarray]:
         """(kind, fill) over one frame's rows, lead included: kind LEAD/MARK/DATA
         per (symbol, carrier), fill the data cell's coded index, bin-major."""
-        b = np.arange(self.carriers)
-        odd = (self.first_bin + b) % 2
-        if self.qam:
-            kind = np.full((QAM_LEAD + FRAME, self.carriers), DATA)
-            for j in range(PILOT_ROWS):
-                kind[QAM_LEAD + 8 * j + odd, b] = MARK
-            for j in self.gap_cells.T:
-                kind[QAM_LEAD + 8 * j + odd + 1, b] = MARK
-        else:
-            kind = np.full((PSK_SYMS, self.carriers), DATA)
-            kind[PSK_LEAD] = MARK
-            for s in self.gap_cells.T:
-                kind[s, b] = MARK
-        kind[:self.lead] = LEAD
-        fill = np.full(kind.shape, -1)
-        data = kind.T == DATA
-        fill.T[data] = np.arange(data.sum())
-        return kind, fill
+        return _layout(self)
 
-    @cached_property
+    @property
     def scramble(self) -> np.ndarray:
         """One frame's per-cell factor ``exp(-2j*pi*S/128)``; 1 on the lead rows."""
-        nsym = len(self.layout[0])
-        S = tablegen.scramble()[self.bins, :nsym - self.lead].T
-        out = np.ones((nsym, self.carriers), complex)
-        out[self.lead:] = np.exp(-2j * np.pi * S / 128)
-        return out
+        return _scramble(self)
 
     def nsym(self, frames: int = 1) -> int:
         return self.lead + (FRAME if self.qam else PSK_SYMS - PSK_LEAD) * frames
+
+
+@cache
+def _generated_perms(rec: OfdmRecord) -> tuple[np.ndarray, np.ndarray]:
+    seed, coded, n = _SPECS[rec.bw][rec.rec]
+    chan, s = tablegen.permutation(coded, seed)
+    return chan, tablegen.permutation(n, s)[0]
+
+
+# Both follow the bank in effect: its gap cells place the marks and its OFDM
+# scramble turns the cells.
+@banks.cached
+def _layout(rec: OfdmRecord) -> tuple[np.ndarray, np.ndarray]:
+    b = np.arange(rec.carriers)
+    odd = (rec.first_bin + b) % 2
+    if rec.qam:
+        kind = np.full((QAM_LEAD + FRAME, rec.carriers), DATA)
+        for j in range(PILOT_ROWS):
+            kind[QAM_LEAD + 8 * j + odd, b] = MARK
+        for j in rec.gap_cells.T:
+            kind[QAM_LEAD + 8 * j + odd + 1, b] = MARK
+    else:
+        kind = np.full((PSK_SYMS, rec.carriers), DATA)
+        kind[PSK_LEAD] = MARK
+        for s in rec.gap_cells.T:
+            kind[s, b] = MARK
+    kind[:rec.lead] = LEAD
+    fill = np.full(kind.shape, -1)
+    data = kind.T == DATA
+    fill.T[data] = np.arange(data.sum())
+    return kind, fill
+
+
+@banks.cached
+def _scramble(rec: OfdmRecord) -> np.ndarray:
+    nsym = len(rec.layout[0])
+    S = tablegen.scramble()[rec.bins, :nsym - rec.lead].T
+    out = np.ones((nsym, rec.carriers), complex)
+    out[rec.lead:] = np.exp(-2j * np.pi * S / 128)
+    return out
 
 
 ROWS = {(bw, lv0 + i): OfdmRecord(bw, lv0 + i, pos, fb, n)

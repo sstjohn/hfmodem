@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hfmodem"
-version = "0.6.2"
+version = "0.7.0"
 maintainers = [{ email = "hfmodem@ssj.lol" }]
 description = "Experimental HF modems, receive monitors and shared radio station tools."
 # Inline, not a file path: this package directory carries no README.md, and
@@ -28,7 +28,7 @@ communications. The project README records tested paths and remaining limits.
 """ }
 requires-python = ">=3.13"
 license = "AGPL-3.0-only"
-license-files = ["LICENSE", "NOTICE"]
+license-files = ["LICENSE", "NOTICE", "LICENSES/*.txt"]
 keywords = ["ham radio", "winlink", "hf", "modem", "arq", "pactor", "vara", "ardop",
             "mil-std-188-110", "stanag-4285"]
 # No `License ::` classifier: PyPI rejects metadata carrying both that and the
@@ -92,6 +92,8 @@ markers = [
     "hardware: needs the radio or the sound card (HFMODEM_RIG, HFMODEM_AUDIO)",
     "wheel: builds a real wheel and inspects its contents",
     "posix_only(reason): needs POSIX (fcntl, termios, ptys, signals, /proc, bash); skipped elsewhere with the reason",
+    "proof: requires the validated tty0tty line surrogate",
+    "noline: coexistence row without a line proof",
 ]
 
 [tool.ruff]

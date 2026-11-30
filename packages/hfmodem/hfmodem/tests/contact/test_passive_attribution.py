@@ -28,11 +28,12 @@ def passive(monkeypatch):
     heard = []
     monitor.heard = heard.append
     monkeypatch.setattr(S.B, 'parse_payload', lambda body: None)
-    monkeypatch.setattr(S.VF, 'is_link_setup', lambda body: False)
+    monkeypatch.setattr(S.VF, 'is_link_setup', lambda body, **kwargs: False)
     ch = SimpleNamespace(slot=1, excess=[], audio_hz=750, home=False)
     ev = S._Evidence(level=4)
     monitor._evidence = {1: ev}
-    frame = SimpleNamespace(frame_bytes=b'\x00' * 6, is_connect=False, level=4)
+    frame = SimpleNamespace(frame_bytes=S.VF.link_setup_frame('N0TEST', '500'),
+                            is_connect=False, level=4)
     def feed(text):
         raw = text.encode() if isinstance(text, str) else text
         monkeypatch.setattr(S.phy, 'vara_payload', lambda *args, **kwargs: raw)
@@ -107,7 +108,7 @@ def test_declaration_cannot_add_third_endpoint_to_known_link(passive):
 
 def test_setup_identity_is_preserved_without_payload_scanning(passive, monkeypatch):
     monitor, ch, ev, heard, feed = passive
-    monkeypatch.setattr(S.VF, 'is_link_setup', lambda body: True)
+    monkeypatch.setattr(S.VF, 'is_link_setup', lambda body, **kwargs: True)
     monkeypatch.setattr(S.VF, 'caller_from_link_setup', lambda body: 'N0TEST')
     said = feed('ignored setup bytes')
     assert ev.caller == 'N0TEST' and heard == ['N0TEST']

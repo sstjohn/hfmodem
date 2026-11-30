@@ -73,6 +73,19 @@ const LogSummary = (() => {
       for (const row of report[section]) rows.push([section, timeZone, ...columns.map(k => row[k])]);
     return rows.map(row => row.map(cell).join(',')).join('\r\n') + '\r\n';
   }
-  return {peer, outcome, radius, hourAt, inHours, tally, build, csv};
+  // The station answers a failure with a JSON {error}; that is a message to show, not a log.
+  async function load(response) {
+    const body = await response.json().catch(err => { if (response.ok) throw err; }) ?? {};
+    if (!response.ok) throw new Error(`${response.status}: ${body.error || response.statusText || 'no log'}`);
+    return {...body, entries: body.entries || [], station: {call: '', homes: [], ...body.station}};
+  }
+  // The public log carries only the count; the station's own lists what it left out and why.
+  function skipped(s, esc) {
+    if (!s?.count) return '';
+    const said = `${s.count} record${s.count === 1 ? '' : 's'} could not be read`;
+    if (!s.records?.length) return said;
+    return `<details><summary>${said}</summary><ul>${s.records.map(r => `<li>${esc(r.source)}: ${esc(r.why)}</li>`).join('')}</ul></details>`;
+  }
+  return {peer, outcome, radius, hourAt, inHours, tally, build, csv, load, skipped};
 })();
 if (typeof module !== 'undefined') module.exports = LogSummary;

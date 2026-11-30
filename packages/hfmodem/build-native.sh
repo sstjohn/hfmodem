@@ -21,21 +21,34 @@ if [[ -z "${PYTHON:-}" ]]; then
     fi
 fi
 
+# One "kind crate module-path library" line per target in native/targets.toml.
+targets="$("$PYTHON" -c '
+import sys, tomllib
+with open(sys.argv[1], "rb") as declarations:
+    for target in tomllib.load(declarations).values():
+        print(target["kind"], target["crate"], target["module"].replace(".", "/"), target.get("library", "-"))
+' "$SCRIPT_DIR/native/targets.toml")"
+
 (
     cd "$SCRIPT_DIR"
     HFMODEM_NATIVE=1 "$PYTHON" setup.py build_rust --inplace --release
 )
-for artifact in "$SCRIPT_DIR"/hfmodem/core/_dsp*.so; do
-    printf 'Built %s\n' "$artifact"
-done
-
-cargo build --offline --release --locked --manifest-path "$SCRIPT_DIR/native/p4long/Cargo.toml"
 if [[ "$(uname -s)" == Darwin ]]; then
-    library=libhfmodem_p4long.dylib
+    suffix=dylib
 else
-    library=libhfmodem_p4long.so
+    suffix=so
 fi
-destination="$SCRIPT_DIR/native/p4long/target/release"
-mkdir -p "$destination"
-cp "$CARGO_TARGET_DIR/release/$library" "$destination/$library"
-printf 'Built %s\n' "$destination/$library"
+while read -r kind crate module library; do
+    if [[ "$kind" == pyo3 ]]; then
+        for artifact in "$SCRIPT_DIR/$module"*.so; do
+            printf 'Built %s\n' "$artifact"
+        done
+        continue
+    fi
+    cargo build --offline --release --locked --manifest-path "$SCRIPT_DIR/$crate/Cargo.toml"
+    library=lib$library.$suffix
+    destination="$SCRIPT_DIR/$crate/target/release"
+    mkdir -p "$destination"
+    cp "$CARGO_TARGET_DIR/release/$library" "$destination/$library"
+    printf 'Built %s\n' "$destination/$library"
+done <<< "$targets"

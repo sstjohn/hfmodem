@@ -3,6 +3,7 @@
 
 import pytest
 
+from hfmodem.shrike import p4oracle
 from hfmodem.tests import fakeclaim
 
 
@@ -14,8 +15,24 @@ def admitted(monkeypatch):
     return fakeclaim.install(monkeypatch)
 
 
+@pytest.fixture(autouse=True)
+def fresh_despreads():
+    # A test that patches the baseband converter must not be served, or leave
+    # behind, a despread computed under another test's converter.
+    p4oracle._despread_samples.cache_clear()
+
+
 @pytest.fixture(scope="module")
 def long_encoder():
     """The private independent scalar normal-LONG encoder; skips where it is absent."""
     from hfmodem.tests.shrike import test_p4_long_rates_1003 as rates
     return rates.independent_encoder()
+
+
+@pytest.fixture(autouse=True)
+def numerical_probe_waveforms(monkeypatch):
+    # WHY: shared 1e-9 policy tolerates libm/SIMD rounding, not signal changes.
+    # Keep production SHA fields as provenance; replay equality uses references.
+    from hfmodem.shrike.p4probe import EntryProbe
+    from hfmodem.tests.float_reference import fingerprint
+    monkeypatch.setattr(EntryProbe, 'waveform_identity', staticmethod(fingerprint))

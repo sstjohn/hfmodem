@@ -114,7 +114,7 @@ def test_k4msu_0538_long_transition_keeps_the_aimed_phase_and_body_clear(tmp_pat
     # then first long at529281. Later rows are at713481,893601,1073601.
     frames = [(469281, False), (529281, True), (709161, True),
               (889281, True), (1069281, True)]
-    moves = []
+    moves, keyed = [], []
     for phase, long_cycle in frames:
         phase += first-349521
         width, period = (158160, 180000) if long_cycle else (39120, CYCLE)
@@ -137,11 +137,20 @@ def test_k4msu_0538_long_transition_keeps_the_aimed_phase_and_body_clear(tmp_pat
                 assert gap + min(tx.tx_pulse_offsets) == round(onair.P3_ANSWER_S * 48000)
             else:
                 assert pulse == entry + slot * CYCLE + ROTATION
+        elif len(moves) == 1:
+            # The first long reply keys where the short answer's comb stands.
+            # This scene's own raster stands 28 ms late of the peer's, off
+            # every long slot, so from there it goes to the long answer slot.
+            if instant == 'peer':
+                assert residue(pulse - keyed[-1]) == 0
+            else:
+                smoothed = tx.reply_clock.smoothed((False, 1), phase)
+                assert pulse == smoothed + round(onair.P3_LONG_ANSWER_S * 48000)
         else:
-            smoothed = tx.reply_clock.smoothed((False, 1), phase)
-            assert pulse == smoothed + round(onair.P3_LONG_ANSWER_S * 48000)
+            # Each after it follows the peer's drift a millisecond at most.
+            assert abs(residue(pulse - keyed[-1])) <= 48
+        keyed.append(pulse)
         moves.append(residue(tx.tx_audio_start-initial))
     # In the recording, the short ACK moved -60 samples and the first long
     # another -180; neither movement belongs to these same-phase packets.
-    # Long replies keep the peer aim under both short-instant policies.
     assert all(abs(m - moves[1]) <= 30 for m in moves[1:]), moves

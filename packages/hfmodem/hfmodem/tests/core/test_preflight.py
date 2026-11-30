@@ -1110,3 +1110,31 @@ def test_a_cat_timeout_is_not_retried(cfg, monkeypatch):
     p = preflight.Preflight(cfg)
     assert p._rig() is None and FlakyCatRig.built == 1
     assert "timed out" in p.lines[-1].detail
+
+
+@pytest.mark.parametrize('name', ['x6100', 'x6100_stock', 'x6100_relay'])
+def test_cat_preflight_arms_owner_without_proof_or_keying(monkeypatch, name):
+    cfg = config.parse(dict(schema=1, station=dict(control='local', regulatory='unregulated',
+        because='offline', transmit=True, mycall='K1ABC'), rig=dict(model=name)), environ={})
+    calls = []
+    line = NS(open=lambda: calls.append('line open'))
+    driver = NS(keying_line=lambda: line, reads_ptt=False, cache_free=False)
+    monkeypatch.setattr(preflight, 'cat_driver', lambda cfg: driver)
+    monkeypatch.setattr(preflight, 'RtsPtt', lambda *a: pytest.fail('RTS constructor'))
+    class CatRig:
+        def __init__(self, **kw):
+            assert kw['cat'] is driver and kw['ptt'] is line
+            self.cat, self.ptt = driver, line
+        def arm(self, *, prove_ptt):
+            calls.append(('proof', prove_ptt))
+            return ArmReport('Xiegu X6100', 7100000, False, True, ('lease unverified',))
+    monkeypatch.setattr(preflight, 'Rig', CatRig)
+    p = preflight.Preflight(cfg)
+    rig = p._rig()
+    assert rig is p.rig
+    p._keying(NS(), rig)
+    assert calls == ['line open', ('proof', False)]
+    assert 'CAT PTT helper owns' in p.lines[0].detail
+    assert 'ownership verified' in p.lines[0].detail
+    assert all('nothing was keyed' in line.detail for line in p.lines[-2:])
+    assert all(line.verdict == preflight.UNKNOWN for line in p.lines[-2:])

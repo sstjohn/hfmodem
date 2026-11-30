@@ -53,7 +53,7 @@ class VirtualRig:
 
     def key(self, emission, *, why, duration_s=None, settle_s=0.0,
             responding=False, sample_now=None, deadline_index=None,
-            attended=False, open=False):
+            attended=False, open=False, key_limit_s=None, key_kind="voice"):
         if duration_s is None and not open:
             raise TypeError("finite key requires duration_s")
         with self._lock:
@@ -66,10 +66,11 @@ class VirtualRig:
             if self.keyed:
                 raise RigError("already keyed")
             index = int(self.audio.sample_now())
-            duration = None if open else min(
+            cap = key_limit_s if key_limit_s is not None else self.max_key_s
+            duration = (cap + _WATCHDOG_SLACK_S if attended else None) if open else min(
                 self.max_key_s, settle_s + duration_s + max(
                     _WATCHDOG_SLACK_S, _WATCHDOG_FRACTION * duration_s))
-            end = None if open else index + int(duration * CARD_RATE_HZ)
+            end = None if duration is None else index + int(duration * CARD_RATE_HZ)
             self._seq += 1
             self._token = KeyToken(self._seq, time.monotonic(), duration, why, index, end)
             self.line_state = "high"

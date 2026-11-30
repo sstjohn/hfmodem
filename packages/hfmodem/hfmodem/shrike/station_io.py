@@ -20,7 +20,7 @@ import numpy as np
 from hfmodem.core.audio import StreamChunk
 from hfmodem.core import cwid
 from hfmodem.core.regulatory import centred
-from hfmodem.station.arbiter import LIVE, TxRequest
+from hfmodem.station.arbiter import LIVE, MissedIndex, TxRequest
 
 FS = 48000
 CHUNK = 4800
@@ -90,6 +90,8 @@ class StationInput:
         self._overflow = threading.Event()
         self._feed_lock = threading.Lock()
         self._owner = None
+        self._dial_pin = self._dial = None
+        self._dial_pin_lock = threading.Lock()
         self._rest = np.zeros(0, np.float32)
         self._flushes = deque(maxlen=128)
         self._fault = None
@@ -99,10 +101,14 @@ class StationInput:
         self._scan_token = None
         self.scan_epoch = 0
         self.capture_retired = False
+        #: A capture fault, gap or stall: card indices past it no longer
+        #: continue the contact's raster.
+        self.capture_broken = False
         self.owner_poll = owner_poll
         self._polling = False
         self._identifying = None
         self.keyed_at = None
+        self._keyed_start = None
         self.ever_keyed = False
         self.keyed_s = 0.0
         self.corrected_emission_start = self.corrected_emission_end = None
@@ -155,6 +161,36 @@ class StationInput:
     def sample_now(self):
         return self.audio.sample_now()
 
+    @property
+    def keyed_start(self):
+        arbiter = self.link.station.arbiter
+        if (self.keyed_at is None or self.capture_broken or self.capture_retired
+                or self._overflow.is_set() or arbiter is None
+                or arbiter.receive_boundary[0] != self.channel_epoch):
+            return None
+        return self._keyed_start
+
+    def pin_dial(self):
+        rig = self.link.station.rig
+        with self._dial_pin_lock:
+            if self.closed:
+                raise ConnectionAbortedError('PACTOR station input closed')
+            if self._dial_pin is None:
+                if not getattr(rig, "asynchronous", False):
+                    # A CAT round trip: taken once, before the contact keys,
+                    # because one between a placed slot and its key makes the
+                    # key late (capture a40d02).
+                    rig.dial()
+                pin = rig.pin_dial()
+                self._dial = pin.__enter__()
+                self._dial_pin = pin
+
+    def unpin_dial(self):
+        with self._dial_pin_lock:
+            pin, self._dial_pin = self._dial_pin, None
+            if pin is not None:
+                pin.__exit__(None, None, None)
+
     def begin_scan_hold(self):
         # This can run inside serial owner polling. It neither consumes capture
         # nor submits a key, and must not recursively service the endpoint.
@@ -170,6 +206,7 @@ class StationInput:
         if token is None:
             return False
         self._scan_token = token
+        self.unpin_dial()
         self.scan_epoch += 1
         self.capture_retired = True
         return True
@@ -207,6 +244,7 @@ class StationInput:
             except BaseException:
                 self._fault = 'PACTOR owner I/O failed'
                 self._stop.set()
+                self.unpin_dial()
                 raise
             finally:
                 self._polling = False
@@ -227,6 +265,7 @@ class StationInput:
 
     def _fail(self, reason):
         self._fault = reason
+        self.capture_broken = True
         self.close()
         raise ConnectionAbortedError(reason)
 
@@ -380,6 +419,8 @@ class StationInput:
         the station key. Producer admission is rechecked by the arbiter just
         before physical key-up. Output gain survives the arbiter's normalization.
         """
+        # Owner polling can fail before submission, and must not reuse the previous start.
+        self._keyed_start = None
         self._check()
         self.corrected_emission_start = self.corrected_emission_end = None
         samples = np.asarray(audio, np.float32)
@@ -419,10 +460,11 @@ class StationInput:
                 admit()
 
         current()
-        emission = (self.link.waveform.emission(station.rig.dial(),
+        self.pin_dial()
+        emission = (self.link.waveform.emission(self._dial,
                         power_w=station.cfg.declared_power_w)
                     if self._identifying is None else
-                    centred(station.rig.dial(), cwid.BANDWIDTH_HZ,
+                    centred(self._dial, cwid.BANDWIDTH_HZ,
                             centre_hz=self._identifying[1], power_w=station.cfg.declared_power_w))
         request = TxRequest(priority=LIVE, seq=0,
             protocol='pactor' if self._identifying is None else 'ident', audio=samples,
@@ -430,9 +472,22 @@ class StationInput:
             emission=emission,
             on_ptt=ptt, admit=current,
             owner_poll=self._check if self.owner_poll is not None else None)
-        end = station.arbiter.submit(request)
+        history = station.arbiter.transmit_history()
+        try:
+            end = station.arbiter.submit(request)
+        except MissedIndex as exc:
+            from .onair import _MissedTxSlot
+            raise _MissedTxSlot(exc.shortfall) from exc
+        except BaseException:
+            retired = station.arbiter.transmit_history()
+            if (self.keyed_at is not None and retired.sequence > history.sequence
+                    and retired.request_ref is not None and retired.request_ref() is request):
+                self.corrected_emission_start = retired.emission_start
+                self._keyed_start = retired.emission_start
+            raise
         first = end - len(samples)
         self.corrected_emission_start, self.corrected_emission_end = first, end
+        self._keyed_start = first
         self._completed_tx_end = end
         self._flushes.append(end)
         return first, end
@@ -440,12 +495,14 @@ class StationInput:
     def cancel(self):
         """Wake an owner from another thread without touching its host state."""
         self._stop.set()
+        self.unpin_dial()
 
     def close(self):
         self._check_owner()
         if self._polling:
             raise RuntimeError('PACTOR owner I/O poll must cancel instead of closing capture')
         self.end_scan_hold()
+        self.unpin_dial()
         with self._feed_lock:
             self._stop.set()
             self._rest = np.zeros(0, np.float32)

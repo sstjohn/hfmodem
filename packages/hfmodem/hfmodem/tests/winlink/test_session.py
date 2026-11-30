@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from hfmodem.winlink import (B2FSession, Message, compose, compress, mask_pr,
+from hfmodem.winlink import (B2FSession, Message, compose, compress,
                              secure_login_response, summarize)
 from hfmodem.winlink.lzhuf import crc16
 from hfmodem.winlink.session import EOT, SOH, STX, _is_forward
@@ -199,17 +199,20 @@ def _ww2mi_refused() -> B2FSession:
     return s
 
 
+WW2MI_ANSWER = ";PR: " + secure_login_response("90189792", "hunter2")
+
+
 def test_one_connect_spends_one_login_attempt():
     """A refused login ends this session without spending another attempt."""
     s = _ww2mi_refused()
-    assert s.sent_text.count(";PR: ########") == 1
+    assert s.sent_text.count(WW2MI_ANSWER) == 1
     assert s.feed(WW2MI_REFUSAL) == b""
-    assert s.sent_text.count(";PR: ########") == 1
+    assert s.sent_text.count(WW2MI_ANSWER) == 1
     assert s.done and s.stage == "failed"
     assert s.remote_refusal == WW2MI_REFUSAL.decode().split("\r")[-2]
     assert s.failure == f"remote reported: {s.remote_refusal}"
     assert s.feed(WW2MI_CHALLENGE) == b""
-    assert s.sent_text.count(";PR: ########") == 1
+    assert s.sent_text.count(WW2MI_ANSWER) == 1
 
 
 WS8EOC_REFUSAL_PARTS = (
@@ -270,7 +273,7 @@ def test_what_we_transmitted_is_in_the_record_beside_what_they_said():
     back out of the receive capture, frame by frame — four 4FSK.200.50S of
     sixteen bytes each, and these four lines are what they carried."""
     s = _ww2mi_refused()
-    assert s.sent_text == [";FW: W9SSJ", "[HFM-0.2-B2FHM$]", ";PR: ########",
+    assert s.sent_text == [";FW: W9SSJ", "[HFM-0.2-B2FHM$]", WW2MI_ANSWER,
                            "; WW2MI DE W9SSJ"]
 
 
@@ -281,39 +284,15 @@ def test_the_transcript_keeps_both_sides_in_the_order_they_spoke():
         (False, "CMS via WW2MI >"),
         (True, ";FW: W9SSJ"),
         (True, "[HFM-0.2-B2FHM$]"),
-        (True, ";PR: ########"),
+        (True, WW2MI_ANSWER),
         (True, "; WW2MI DE W9SSJ")]
 
 
-def test_the_challenge_response_is_recorded_as_sent_and_never_as_digits():
-    """`;PR:` is 30 bits of MD5 over the challenge, the password and a
-    published salt, and the challenge sits two lines above it in the same
-    transcript. The pair searches a password offline, and the digits answer no
-    question that the line's presence does not."""
+def test_the_challenge_response_is_recorded_as_sent():
+    """Evidence is never masked: the transcript holds the answer's digits."""
     s = _ww2mi_refused()
-    answer = secure_login_response("90189792", "hunter2")
     said = "\n".join(t for _, t in s.transcript)
-    assert answer not in said and "hunter2" not in said
-    assert ";PR: ########" in said
-
-
-def test_the_mask_holds_on_shapes_a_well_formed_answer_never_takes():
-    """`rehear` masks this station's own transmissions rejoined from the frames a
-    receiver read back, where the digits can arrive a byte short or a frame short,
-    so the rule is the `;PR:` prefix and not the shape. Character for character,
-    too: that caller cuts the joined stream back into frames by their lengths.
-    """
-    assert {said: mask_pr(said) for said in (
-        ";PR: 12345678", ";PR:12345678", ";PR: 1234567", ";PR: 123456789",
-        ";PR: 1234", ";PR: 1234x678")} == {
-        ";PR: 12345678": ";PR: ########",
-        ";PR:12345678": ";PR:########",
-        ";PR: 1234567": ";PR: #######",
-        ";PR: 123456789": ";PR: #########",
-        ";PR: 1234": ";PR: ####",
-        ";PR: 1234x678": ";PR: ########"}
-    assert (mask_pr(";FW: W9SSJ\r;PR: 12345678\r; WW2MI DE W9SSJ\r")
-            == ";FW: W9SSJ\r;PR: ########\r; WW2MI DE W9SSJ\r")
+    assert WW2MI_ANSWER in said and "hunter2" not in said
 
 
 def test_our_commands_are_no_more_transcript_than_theirs():
@@ -625,8 +604,7 @@ def test_the_answer_a_refusal_lands_on_is_in_the_record_the_operator_reads():
     assert "mail: we queued: FS +" in said
     assert "mail: peer sent: FC EM WKYC52O6ZESJ 640 524 0" in said
     assert "mail: peer said: CMS via KN4LQN >" in said
-    assert "mail: we said: ;PR: ########" in said
-    assert secure_login_response("30340143", "pw") not in "\n".join(said)
+    assert f"mail: we said: ;PR: {secure_login_response('30340143', 'pw')}" in said
 
 
 def test_a_doubled_frame_in_the_ww2mi_turn_never_reaches_the_inbox():

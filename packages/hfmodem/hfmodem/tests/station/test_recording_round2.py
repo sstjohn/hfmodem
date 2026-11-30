@@ -19,12 +19,13 @@ from hfmodem.tests.station.recording_support import (
 @pytest.mark.parametrize('damage', ['header', 'truncated'])
 def test_hashable_invalid_audio_remains_partial(sessions, monkeypatch, damage):
     rec, root = sessions('contacts')
-    segment = rec._segment
-    def damaged(lane, writer, path, contact):
+    store = rec._store
+    def damaged(job):
+        path = job[1]
         data = path.read_bytes()
         path.write_bytes(b'INVALID!' + data[8:] if damage == 'header' else data[:-2])
-        segment(lane, writer, path, contact)
-    monkeypatch.setattr(rec, '_segment', damaged)
+        store(job)
+    monkeypatch.setattr(rec, '_store', damaged)
     lane = rec.stream('rx', rate=RATE, clock='card')
     rec.begin('c1', {'card': 0})
     push(rec, lane, 0, 16)
@@ -69,25 +70,29 @@ def test_blocked_storage_metadata_does_not_block_pcm(sessions, monkeypatch, publ
         rec.begin('c1', {'card': 0}, provisional=True)
         push(rec, lane, 0, start)
     flush(rec)
-    durable, consume = module()._durable_json, rec._consume
-    worker_ids, publications = [], []
-    def blocked(path, facts):
-        worker = threading.current_thread() is rec._storage_thread
+    durable, publish, consume = module()._durable_json, module()._publish_json, rec._consume
+    workers, publications = [], []
+    def hold(path, facts):
         selected = (path.name == 'recording.json' if publication == 'index' else
                     path.name == 'candidate.json' and facts['state'] == 'keep')
-        if worker and selected and not entered.is_set():
-            worker_ids.append(threading.get_ident())
+        if selected and not entered.is_set():
+            workers.append(threading.current_thread().name)
             entered.set()
             assert release.wait(TIMEOUT)
-        result = durable(path, facts)
-        if path.name == 'recording.json':
-            publications.append(facts['lanes']['rx']['position'])
+    def blocked_index(path, facts):
+        hold(path, facts)
+        result = publish(path, facts)
+        publications.append(facts['lanes']['rx']['position'])
         return result
+    def blocked_metadata(path, facts):
+        hold(path, facts)
+        return durable(path, facts)
     def observed(lane, first, data):
         result = consume(lane, first, data)
         consumed.set()
         return result
-    monkeypatch.setattr(module(), '_durable_json', blocked)
+    monkeypatch.setattr(module(), '_publish_json', blocked_index)
+    monkeypatch.setattr(module(), '_durable_json', blocked_metadata)
     monkeypatch.setattr(rec, '_consume', observed)
     if publication == 'index':
         rec._enqueue(rec._save)
@@ -109,7 +114,7 @@ def test_blocked_storage_metadata_does_not_block_pcm(sessions, monkeypatch, publ
     finally:
         release.set()
     bounded(rec.close)
-    assert worker_ids == [rec._storage_thread.ident]
+    assert workers == ['recording-visible' if publication == 'index' else 'recording-store']
     assert index(root)['lanes']['rx']['gaps'] == []
     assert publications == sorted(publications)
     assert publications[-1] == start + 4 * RATE
@@ -154,7 +159,7 @@ def test_contact_sink_creation_enospc_disables_one_lane_without_retries(tmp_path
 
 
 @pytest.mark.parametrize('failure', ['wav-close', 'handle-close'])
-def test_segment_close_failure_is_visible_before_callback(sessions, monkeypatch, failure):
+def test_segment_close_failure_is_never_stored_and_reads_partial(sessions, monkeypatch, failure):
     rec, root = sessions('everything', report=lambda message: None)
     lane = rec.stream('rx', rate=RATE, clock='card')
     push(rec, lane, 0, 8)
@@ -162,8 +167,8 @@ def test_segment_close_failure_is_visible_before_callback(sessions, monkeypatch,
     seen, stores = [], []
     callback = writer._closed_segment
     def closed(path):
-        seen.append(writer._segment_failed)
         callback(path)
+        seen.append(rec.index['segments'][-1]['state'])
     monkeypatch.setattr(writer, '_closed_segment', closed)
     monkeypatch.setattr(wav, 'store', lambda *a, **kw: stores.append(a) or {})
     if failure == 'wav-close':
@@ -175,14 +180,18 @@ def test_segment_close_failure_is_visible_before_callback(sessions, monkeypatch,
     else:
         handle = writer._handle
         class FailedHandle:
+            def flush(self):
+                handle.flush()
             def close(self):
                 handle.close()
                 raise OSError(errno.ENOSPC, 'synthetic handle flush failure')
         writer._handle = FailedHandle()
     bounded(rec.close)
-    assert seen == [True]
+    # Closed on the drainer, sealed by storage: until then it claims no seal.
+    assert seen == ['sealing']
     assert stores == []
     assert index(root)['segments'][0]['state'] == 'partial'
+    assert index(root)['lanes']['rx']['gaps'] == [[0, 8]]
 
 
 def test_off_owner_teardown_uses_final_input_clock(sessions):

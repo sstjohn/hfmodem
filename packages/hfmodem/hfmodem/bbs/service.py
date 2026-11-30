@@ -5,7 +5,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import time
 
-from ..core.waits import join
+from hfhost.waits import join
 from .config import load
 
 
@@ -73,6 +73,24 @@ class Service:
                 raise ValueError(f'{field} cannot change during live policy reload')
         return updated
 
+    def retire_driver(self, *, deadline=None):
+        """Finish attachment work; the core and its workers stay for the next driver."""
+        end = time.monotonic() + 5 if deadline is None else min(deadline, time.monotonic() + 5)
+        if self.core.session is not None:
+            self.core.close(self.core.session.id, 'driver retired')
+        if not self._settle(end, lambda: all(future.done() for future in self._reload_futures)):
+            raise RuntimeError('BBS driver cleanup pending; lease retained')
+        self._reload_futures.clear()
+
+    def _settle(self, end, done=lambda: True):
+        while not (self.core.quiescent and done()):
+            if time.monotonic() >= end:
+                return False
+            self.core.tick()
+            if not self.core.quiescent:
+                time.sleep(min(.01, max(0, end - time.monotonic())))
+        return True
+
     def close(self, *, timeout=5, deadline=None):
         """Retire workers before releasing resources, within five seconds.
 
@@ -92,11 +110,7 @@ class Service:
         if self.store is None:
             return
         self.core.shutdown()
-        while not self.core.quiescent and time.monotonic() < end:
-            self.core.tick()
-            if not self.core.quiescent:
-                time.sleep(min(.01, max(0, end - time.monotonic())))
-        if not self.core.quiescent:
+        if not self._settle(end):
             # Never release the owner lock while a worker can mutate state.
             raise RuntimeError('BBS shutdown still pending; owner lock retained')
         self.core.shutdown()

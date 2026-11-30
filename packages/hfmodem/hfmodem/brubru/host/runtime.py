@@ -15,7 +15,7 @@ import time
 
 from hfmodem.ax25.connected import Connection
 from hfmodem.core.recording import inherit_boundaries
-from hfmodem.core.waits import join, result
+from hfhost.waits import join, result
 
 
 @dataclass

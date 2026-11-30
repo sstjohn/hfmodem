@@ -10,7 +10,7 @@ turn with its own traffic. The caller held the ask as unproven, and each end
 waited on the other until the answerer closed 78 s later.
 
 VARA HF confirms the repeated ACK at pair 135, and the caller's 850/1 and the
-grant follow (N5YYF lost-ACK bench, 2026-10-25).
+grant follow.
 
 Every burst here is generated. Nothing opens a device or keys a radio.
 """

@@ -1364,9 +1364,6 @@ def test_native_spawn_admission_shrike_handle(harness, request, with_line, fake_
 @pytest.mark.parametrize('kill_root', [False, True], ids=['root-live', 'root-killed'])
 def test_inherited_launch_admitted_before_cleanup(harness, request, with_line, point,
                                                  kill_launcher, kill_root):
-    if os.environ.get('GITHUB_ACTIONS') == 'true' and not (with_line or kill_launcher or kill_root):
-        pytest.skip('the fixed 30 s root and guardian hold outlasts the second down on the hosted '
-                    'runner; runs on macOS and in qualification')
     from .test_rows_ownership import down, inventory, shell_setup, station_file
 
     line = request.getfixturevalue('proof_line') if with_line else None
@@ -1426,7 +1423,7 @@ def test_inherited_launch_admitted_before_cleanup(harness, request, with_line, p
         env = dict(os.environ, RIG_CLAIMED=str(claim.claim_path()))
         child = subprocess.Popen({argv!r}, pass_fds=(9,), env=env)
         if not {kill_launcher!r}:
-            coexist.checkpoint('campaign-root-wait')
+            coexist.barrier('campaign-root-wait', timeout=None)
         child.wait(timeout=25)
         coexist.checkpoint('campaign-root-done')
         claim.release(9)
@@ -1434,7 +1431,7 @@ def test_inherited_launch_admitted_before_cleanup(harness, request, with_line, p
     guardian = launch(harness, f'''
         import subprocess, sys
         child = subprocess.Popen([sys.executable, '-c', {root_code!r}])
-        coexist.checkpoint('campaign-guardian-wait')
+        coexist.barrier('campaign-guardian-wait', timeout=None)
         assert child.wait(timeout=30) == {-9 if kill_root else 0}
     ''')
     barrier_event = harness.reached(point, quiescent=True)

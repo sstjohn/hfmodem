@@ -15,7 +15,7 @@ import time
 import numpy as np
 
 from hfmodem.core.rates import CARD_RATE_HZ
-from hfmodem.core.waits import join, result
+from hfhost.waits import join, result
 
 
 @dataclass(frozen=True)

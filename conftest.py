@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+import faulthandler
 import os
 import subprocess
 import sys
@@ -37,7 +38,7 @@ _inherited = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p
 os.environ["PYTHONPATH"] = os.pathsep.join(
     _PACKAGES + [p for p in _inherited if p not in _PACKAGES])
 
-from hfmodem.tests.hermetic import captures_untouched, rigctld_owner, station_kept_out  # noqa: F401  (autouse fixtures)
+from hfmodem.tests.hermetic import captures_untouched, rigctld_owner, signals_restored, station_kept_out  # noqa: F401  (autouse fixtures)
 
 
 def _reserve_claim_descriptor(config):
@@ -46,6 +47,9 @@ def _reserve_claim_descriptor(config):
     if os.name == "nt":
         return
     from hfmodem.core import claim
+    # A run rooted at the repo loads this file twice: here and through a package conftest.
+    if claim._reserved is not None:
+        return
     capture = config.pluginmanager.getplugin("capturemanager")
     if capture is None or not capture.is_globally_capturing():
         claim.reserve()
@@ -58,10 +62,50 @@ def _reserve_claim_descriptor(config):
         capture.suspend_global_capture()
 
 
+#: Longest one phase of a test may run before its process ends with every
+#: thread's stack. A test marked as running in real time keeps its own budget.
+HANG_S = 900
+_UNBOUNDED = ("slow", "wall_clock", "realtime")
+
+
+class _HangGuard:
+    """A hung test ends its process instead of holding the run: alone, pytest exits
+    1 after the stacks; under xdist the crash is reported against the test and a
+    fresh worker carries on. pytest's own faulthandler_timeout cannot stand in, as
+    any failure cancels it, and a test that fails and then hangs in teardown is the
+    usual case."""
+
+    def __init__(self):
+        if os.name == "nt":
+            self.stderr = os.dup(2)
+        else:
+            import fcntl
+            # Above descriptor 9, which the claim reservation takes over.
+            self.stderr = fcntl.fcntl(2, fcntl.F_DUPFD_CLOEXEC, 10)
+
+    def _bounded(self, item):
+        if any(item.get_closest_marker(name) for name in _UNBOUNDED):
+            return (yield)
+        faulthandler.dump_traceback_later(HANG_S, exit=True, file=self.stderr)
+        try:
+            return (yield)
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+
+    pytest_runtest_setup = pytest_runtest_call = pytest_runtest_teardown = (
+        pytest.hookimpl(wrapper=True)(_bounded))
+
+
+def guard_hangs(config):
+    if not config.pluginmanager.has_plugin("hang-guard"):
+        config.pluginmanager.register(_HangGuard(), "hang-guard")
+
+
 def pytest_configure(config):
     import importlib
     from hfmodem.tests.hermetic import GUARD
     _reserve_claim_descriptor(config)
+    guard_hangs(config)
     for arg in config.invocation_params.args:
         path = Path(config.invocation_params.dir, str(arg).split("::")[0]).resolve()
         if path == GUARD.resolve() or GUARD.resolve() in path.parents:
@@ -96,9 +140,19 @@ def isolated_claim_state(tmp_path_factory, monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
+WALL_CLOCK_SERIAL = "wall_clock runs serially at nice 0 (heavy-int wallclock slot)"
+
+
 def pytest_collection_modifyitems(config, items):
-    """`posix_only(reason)` is a visible skip off POSIX that says what is missing."""
+    """`posix_only(reason)` is a visible skip off POSIX that says what is missing.
+
+    A `wall_clock` test is a visible skip inside an xdist worker: its budget is
+    only meaningful alone at nice 0. `workerinput` rather than PYTEST_XDIST_WORKER,
+    because a worker's child pytest inherits the variable without being a worker."""
+    worker = hasattr(config, "workerinput")
     for item in items:
+        if worker and item.get_closest_marker("wall_clock"):
+            item.add_marker(pytest.mark.skip(reason=WALL_CLOCK_SERIAL))
         marker = item.get_closest_marker("posix_only")
         if marker is None:
             continue

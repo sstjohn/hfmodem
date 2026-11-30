@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-from hashlib import sha256
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +12,7 @@ from math import gcd
 
 from hfmodem.shrike import onair, p4breakintx, p4chirp, p4longtx, p4oracle, p4robusttx, p4rx, p4shorttx, p4sig, p4waveforms, p4words
 from hfmodem.shrike.p4receiver import Kind
+from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 from hfmodem.tests.shrike import p4_stock_peer as stock
 from hfmodem.tests.shrike import test_p4_placed_carrier_0929 as placed
 
@@ -39,18 +39,15 @@ def waves(fs, mode=None):
 @pytest.mark.parametrize('fs', RATES)
 def test_frozen_off_and_unaffected_families(fs):
     reference = json.loads(FROZEN.read_text())
-    assert reference['schema'] == 2 and reference['grid_bits'] == 24
+    assert reference['schema'] == 3
     frozen = reference['rates'][str(fs)]
     omitted, off, selected = (dict(waves(fs, mode)) for mode in (None, 'off', 'stock'))
     for name, wave in omitted.items():
         row = frozen[name]
         assert wave.dtype == np.dtype(row['dtype']) == np.dtype('float64')
         assert wave.shape == (row['samples'],) and np.isfinite(wave).all()
-        # Platform libm/FFT implementations differ below 8e-16. A full-wave
-        # fingerprint pins every sample to the fixed 2^-24 amplitude grid
-        # without treating float64 implementation noise as waveform drift.
-        canonical = np.rint(wave * (1 << reference['grid_bits'])).astype('<i8')
-        assert sha256(canonical.tobytes()).hexdigest() == row['sha256_int64_le']
+        # WHY: shared 1e-9 policy clears libm/SIMD last bits and detects signal changes.
+        assert_fingerprint(wave, row['fingerprint'])
         assert np.array_equal(wave, off[name])
         if name.startswith('word:'):
             np.testing.assert_allclose(selected[name], stock.word(name[5:], fs), rtol=0, atol=1e-12)
@@ -260,7 +257,36 @@ def test_driver_mode_records_and_prepared_emissions(mode, monkeypatch, capsys):
         assert event['word_offset_hz'] == row['word_offset_hz']
         assert row['word_render'] == mode
         assert row['word_offset_hz'] == (p4words.CARRIER_HZ.get(name, 0.) if mode == 'stock' else 0.)
-        assert row['waveform_sha256'] == sha256(wave.tobytes()).hexdigest()
+        assert row['waveform_sha256'] == fingerprint(wave)
         assert row['audio_start'] == row['keyed_at']
         if row['payload']:
             assert np.array_equal(wave, p4breakintx.changeover_packet(bytes.fromhex(row['payload']), row['status'], word_render=mode))
+
+
+def test_word_reference_rejects_changed_block():
+    wave = p4robusttx.robust_word('X27').copy()
+    reference = fingerprint(wave)
+    at = int(np.argmax(np.abs(wave)))
+    wave[max(0, at-24):at+24] *= 1.001
+    with pytest.raises(AssertionError):
+        assert_fingerprint(wave, reference)
+
+
+def regenerate(*, overwrite=False):
+    """Render all rate/family references without running tests."""
+    import sys
+    if sys.platform != 'darwin':
+        raise SystemExit('record references on macOS')
+    if FROZEN.exists() and not overwrite:
+        raise SystemExit(f'{FROZEN} exists; pass --overwrite explicitly')
+    rates = {str(fs): {name: dict(dtype=wave.dtype.str, samples=len(wave),
+                                 fingerprint=fingerprint(wave))
+                        for name, wave in waves(fs)} for fs in RATES}
+    FROZEN.write_text(json.dumps(dict(schema=3, rates=rates), indent=2, allow_nan=False) + '\n')
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description='Regenerate word render references')
+    parser.add_argument('--overwrite', action='store_true')
+    regenerate(overwrite=parser.parse_args().overwrite)

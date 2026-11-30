@@ -5,9 +5,11 @@ import threading
 import time
 from types import SimpleNamespace as NS
 
+from hfmodem.core.operations import LeaseTimeout
+from hfhost.waits import Timer
 from hfmodem.station import link, preflight
 from hfmodem.station.arbiter import TxArbiter
-from hfmodem.tests.clock_steps import SteppedLock
+from hfhost.testing.clock_steps import SteppedLock
 
 
 class Flight(NS):
@@ -96,3 +98,21 @@ def test_rpr_journal_admission_outlasts_a_forward_step():
     threading.Timer(0.05, rpr._journal_lock.release).start()
     rpr._record(request, 'sent')
     assert fatal == [] and request.completion == ('sent', '')
+
+
+def test_unkey_containment_panics_on_time_through_a_backward_step(backward_step):
+    panics, fatal = [], []
+    gate = threading.Event()
+    arbiter = object.__new__(TxArbiter)
+    arbiter.rig = NS(panic_unkey=lambda why: panics.append(time.monotonic()),
+                     fatal=fatal.append, line_state='low')
+    arbiter.audio = NS(finish_burst=gate.wait)
+    arbiter._admit, arbiter._halt_locked = threading.Lock(), lambda flight, why: fatal.append(why)
+    arbiter.records, arbiter._release = NS(put=lambda record: None), lambda flight: None
+    flight = Flight(stop=threading.Event(), key_done=threading.Event(), done=threading.Event(),
+                    drained=threading.Event(), request=NS(protocol='p', authority='a'))
+    Timer(1.5, gate.set).start()
+    start = time.monotonic()
+    arbiter._contain(flight)
+    assert len(panics) == 1 and 1.0 <= panics[0] - start < 1.4
+    assert isinstance(flight.error, LeaseTimeout)

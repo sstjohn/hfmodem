@@ -362,8 +362,8 @@ class ArqFsm:
             return
         # responder: reply connect-answer  [spec 05 §5.2/5.3 step 2]
         self.role = "responder"
-        # the connect-request carries the initiator's src/dst; from the
-        # responder's view src/dst swap for its own CONNECTED report.
+        # the connect-request carries the initiator's src/dst; the responder
+        # addresses its own frames the other way round.
         self.src, self.dst = c.dst, c.src
         self._set_bw(c.bw or self.bw or "500")
         self._to(State.CONNECTING)
@@ -393,7 +393,9 @@ class ArqFsm:
         self._next_seq = 0
         self._touch()
         self._t_keepalive = self._clock() + self.cfg.keepalive_s
-        self.io.on_connected(self.src, self.dst, self.bw)    # CONNECTED src dst bw
+        # CONNECTED names the caller first on both ends, as LinBPQ reads it.
+        caller, called = (self.src, self.dst) if self.role == "initiator" else (self.dst, self.src)
+        self.io.on_connected(caller, called, self.bw)
         # Bytes the host wrote before the link came up go over the air now
         # [spec 07 §7.4]. _buffer_raw already counts them, so re-queue through
         # the framing path without double-counting.

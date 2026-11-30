@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from hfmodem.core.operations import OperationGate
 from hfmodem.core.ptt import PttError
 from hfmodem.core.rig import RigError
+from hfhost.waits import sleep_until
 
 I2C_DEVICE = "/dev/i2c-0"
 I2C_ADDRESS = 0x72
@@ -240,7 +241,6 @@ class GuardLink:
         self.expect_ms = 0
         self.failure: BaseException | None = None
         self._latest: Report | None = None
-        self._changed = threading.Condition()
         self._stop = threading.Event()
         self._beat_lock = threading.Lock()
         # Four beats inside the guard's timeout, and never slower than 100 ms.
@@ -279,14 +279,10 @@ class GuardLink:
                                 bool(flags & FLAG_TRIPPED), power * 0.1, swr * 0.1, alc * 0.1,
                                 trip, fmt, lo_freq)
                 self.reports.append(report)
-                with self._changed:
-                    self._latest = report
-                    self._changed.notify_all()
+                self._latest = report
         except BaseException as exc:
             if not self._stop.is_set():
                 self.failure = exc
-            with self._changed:
-                self._changed.notify_all()
 
     def _beat(self) -> None:
         while not self._stop.wait(self._heartbeat_s):
@@ -334,16 +330,13 @@ class GuardLink:
     def wait_for(self, tx: bool, timeout_s: float) -> bool:
         """True once a report fresher than the call says `tx`."""
         start = time.monotonic_ns()
-        deadline = time.monotonic() + timeout_s
-        with self._changed:
-            while True:
-                report = self._latest
-                if report is not None and report.mono_ns >= start and report.tx == tx:
-                    return True
-                left = deadline - time.monotonic()
-                if left <= 0 or self.failure is not None:
-                    return False
-                self._changed.wait(left)
+
+        def answered() -> bool:
+            report = self._latest
+            return report is not None and report.mono_ns >= start and report.tx == tx
+
+        sleep_until(lambda: answered() or self.failure is not None, time.monotonic() + timeout_s)
+        return answered()
 
     def close(self) -> None:
         self._stop.set()

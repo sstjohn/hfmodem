@@ -62,7 +62,6 @@ from hfmodem.besra.phy.demodulator import (SAMPLE_RATE, _SHORT_CONTROL, DecodedF
                                            Demodulator, frame_span)
 from hfmodem.besra.radio import FS_RADIO, RollingDecoder
 from hfmodem.core.resample import from_card
-from hfmodem.winlink import mask_pr
 
 from . import UPSTREAM, Heard, Rehearing, sessionlog
 
@@ -273,12 +272,7 @@ def _spoken(heard: Sequence[tuple[float, DecodedFrame]],
 
     ARQ repeats collapse on the frame's own even/odd tag, which is what the far
     end dedupes on: on `20260819T024321Z` the third handshake frame goes out
-    three times and the gateway reads it once. Masking then runs over the joined
-    stream rather than over a frame, because a 16-byte frame splits `;PR:` down
-    the middle — `...\r;P` ends one and `R: <digits>` opens the next — and a
-    per-frame mask would print the digits and miss. `mask_pr` is the transcript's
-    own rule, and it strikes out character for character, so the chunks below still
-    fall on the frame boundaries the join was made from.
+    three times and the gateway reads it once.
 
     The fold judges the frames itself rather than trusting the caller to have done
     it. `_rolling` reports what did not decode alongside what did, and a frame the
@@ -292,13 +286,8 @@ def _spoken(heard: Sequence[tuple[float, DecodedFrame]],
     for at, f in said:
         if not (fresh and fresh[-1][1].name[-1] == f.name[-1]):
             fresh.append((at, f))
-    text = mask_pr("".join(f.payload.decode("latin-1") for _, f in fresh))
-    out, cut = [], 0
-    for at, f in fresh:
-        chunk = text[cut:cut + len(f.payload)]
-        cut += len(f.payload)
-        out.append(Heard(at, f.name, chunk.encode("unicode_escape").decode("ascii")))
-    return out
+    return [Heard(at, f.name, f.payload.decode("latin-1").encode("unicode_escape").decode("ascii"))
+            for at, f in fresh]
 
 
 def _capture(path: Path) -> np.ndarray:

@@ -76,11 +76,15 @@ def test_recorded_replay(tmp_path, monkeypatch):
 
     monkeypatch.setattr(onair.RadioTx, '_tx', capture_key)
     monkeypatch.setattr(onair._SessionRx, '_p3_cs', capture_answer)
-    log = _air(tmp_path, '--after-robust', 'p2', '--mycall', 'K4MCK')
+    # Recorded replies occupy slots 1/2/3; they cannot wait for 36 openings.
+    log = _air(tmp_path, '--after-robust', 'p2', '--mycall', 'K4MCK',
+               '--robust-p2-opening', 'none')
     (tmp_path/'replay.log').write_text(log)
     assert [(s, w.split()[0]) for s,w,n in keyed[:4]] == [(0,'connect->K7ABC'),(1,'P2'),(2,'P2'),(3,'SL1')], log
     assert 'phase-delay=18.75ms' in keyed[1][1]
-    assert 'P2 ROBUST OPENING counter=0' in keyed[1][1]
+    assert 'P2 ROBUST BRIDGE counter=1 (inverted)' in keyed[1][1]
+    assert f'field={FIELD.hex()}' in keyed[1][1]
+    assert 'marker=2 swap=0' in keyed[1][1]
     assert f'field={FIELD.hex()}' in keyed[2][1]
     assert 'status=0x1a' in keyed[3][1]
     assert 'RX P3 CS4 SPEED-UP' in log
@@ -146,13 +150,12 @@ def test_bounded_bridge_orders(tmp_path, monkeypatch, entries, force, p3slot):
     assert len(fields) == (p3slot-1 if p3slot is not None else 4)
 
 
-def test_p2_phase_applies_only_in_bridge(monkeypatch):
+def test_p2_waveform_epoch_does_not_depend_on_host_protocol(monkeypatch):
     from hfmodem.core import levels
     host, _ = bridge_host()
     tx = onair.RadioTx.__new__(onair.RadioTx)
     tx.drive = .2
     tx.host = host
-    tx.p2_phase_delay_n = 900
     wave = pactor2.data_burst(FIELD, pactor2.PATHS[1])
     leveled = levels.at_drive(wave, tx.drive)
     trim = np.flatnonzero(abs(leveled) > .02*max(abs(leveled)))[0]
@@ -162,7 +165,7 @@ def test_p2_phase_applies_only_in_bridge(monkeypatch):
     assert -seen[-1] + pactor2.pulse_lead()-trim == 900
     host.protocol = spec.Protocol.PACTOR3
     tx._tx_p2(wave,'outside bridge')
-    assert -seen[-1] + pactor2.pulse_lead()-trim == 0
+    assert -seen[-1] + pactor2.pulse_lead()-trim == 900
 
 
 def test_noise_does_not_grant():
@@ -208,7 +211,10 @@ def _traffic_peer():
 def test_continuation_banner_and_reply_clock(tmp_path):
     import re
     session.write_wav(str(tmp_path/'peer.wav'),_traffic_peer())
-    log = _air(tmp_path,'--after-robust','p2','--mycall','K4MCK','--hold','16')
+    # The tape answers the cycles flown; neither 36 openings nor a parity
+    # repeat can fit its fixed answer times.
+    log = _air(tmp_path,'--after-robust','p2','--mycall','K4MCK','--hold','16',
+               '--robust-p2-opening', 'none', '--no-p3-cs4-parity')
     assert 'Trimode 1.4.4.0 Welcome to AI4Y' in log
     assert 'CMS via AI4Y >' in log
     # Compare the codeword phase, not the shaped carrier's first sample.
@@ -245,19 +251,21 @@ def test_peer_grants_only_a_decoded_callsign_then_sends_banner(tmp_path, monkeyp
         return key(tx,audio,what,*a,**kw)
     monkeypatch.setattr(onair.RadioTx,'_tx',respond)
     log = _air(tmp_path,'--after-robust','p2','--hold','16',
-               '--robust-p2-opening','none','--robust-p2-marker-flag','parity')
+               '--robust-p2-opening','none','--robust-p2-marker-flag','parity',
+               '--no-p3-cs4-parity')
     assert seen == [(2,0x19,b'w9ssj\r')]*2
     assert 'Trimode 1.4.4.0 Welcome to AI4Y' in log
     assert 'CMS via AI4Y >' in log
 
 
 def test_unanswered_p3_entry_listens_without_p1_fallback(tmp_path, monkeypatch):
-    _bridge_peer(tmp_path,[6,6])
+    _bridge_peer(tmp_path, [None]*36 + [6,6])
     keyed = _keyed(monkeypatch)
     log = _air(tmp_path,'--after-robust','p2','--hold','12')
     assert 'robust P3 entry unanswered; listening for the observe window' in log
     assert not any('P1 pkt' in w for _,w,_ in keyed)
     assert sum('SL1 ENTRY' in w for _,w,_ in keyed) == 4
+    assert next(s for s,w,_ in keyed if 'SL1 ENTRY' in w) == 39
 
 
 def test_bridge_phase_hint_expires_after_corroborated_p3_acquisition(monkeypatch):
@@ -290,7 +298,7 @@ def test_bridge_phase_hint_expires_after_corroborated_p3_acquisition(monkeypatch
     assert preferred[-1] is None
 
 
-def _bridge_keys(bridge, cycles):
+def _bridge_keys(bridge, cycles, *, opening_cycles=0):
     tx = onair.RadioTx.__new__(onair.RadioTx)
     tx.seq_sent, tx.breakin_at, tx.refused = [], set(), False
     tx.p4_probe = None
@@ -298,7 +306,7 @@ def _bridge_keys(bridge, cycles):
     tx._tx_p2 = lambda audio, what: seen.append((audio, what))
     for n in range(cycles):
         bridge.cycles = n
-        onair._key_robust_bridge(tx, bridge)
+        onair._key_robust_bridge(tx, bridge, opening=n < opening_cycles)
     return seen
 
 
@@ -341,28 +349,29 @@ def test_k9_opening_precedes_the_callsign_packet(parser):
         args = console.parser_for(modes.resolve('pactor')).parse_args(['fly', 'AI4Y', '--sense'])
     bridge = Bridge('W9SSJ', 0)
     assert (bridge.opening, bridge.marker_flag) == (args.robust_p2_opening, args.robust_p2_marker_flag)
-    seen = _bridge_keys(bridge, 3)
-    path = pactor2.PATHS[1]
-    template = pactor2.build_field(placement.field_info(b'', 14, 0x18), path)
-    (first, opening), (_, call), (_, again) = seen
-    assert opening == f'P2 ROBUST OPENING counter=0 field={template.hex()} marker=9 swap=0'
-    assert call.startswith('P2 ROBUST BRIDGE counter=1 ') and 'marker=2 swap=1' in call
-    assert again.startswith('P2 ROBUST BRIDGE counter=1 ') and 'swap=0' in again
-    recorded = _k4mck()[SLOT-4800:2*SLOT+4800]
-    k4mck = max(p2rx.find_markers(recorded, FS, .8), key=lambda m: m[4])
-    assert _marker(first) == (k4mck[2], k4mck[5]) == (9, False)
-    recorded = _k4mck()[2*SLOT-4800:3*SLOT+4800]
-    k4mck = max(p2rx.find_markers(recorded, FS, .8), key=lambda m: m[4])
-    assert _marker(seen[1][0]) == (k4mck[2], k4mck[5]) == (2, True)
+    assert (bridge.opening, bridge.marker_flag) == ('k9', 'inverted')
+    assert args.robust_p2_opening_cycles is None
+    assert onair.K9_OPENING_CYCLES == 36
+    seen = _bridge_keys(bridge, 38, opening_cycles=36)
+    for n, (audio, what) in enumerate(seen[:36]):
+        assert what == 'P2 ROBUST OPENING k9 countdown'
+        np.testing.assert_array_equal(audio, pactor2.k9_opening(swapped=bool(n % 2)))
+    (_, call), (_, again) = seen[36:]
+    assert call.startswith('P2 ROBUST BRIDGE counter=1 ') and 'marker=2 swap=0' in call
+    assert again.startswith('P2 ROBUST BRIDGE counter=1 ') and 'marker=2 swap=1' in again
 
 
-def test_k9_opening_counts_as_a_bridge_slot(tmp_path, monkeypatch):
-    _bridge_peer(tmp_path, [0]*4)
+def test_k9_opening_does_not_count_as_a_callsign_slot(tmp_path, monkeypatch):
+    _bridge_peer(tmp_path, [0]*40)
     keyed = _keyed(monkeypatch)
     log = _air(tmp_path, '--after-robust', 'p2', '--robust-p2-max', '4',
-               '--robust-p2-opening', 'k9', '--robust-p2-marker-flag', 'inverted')
+               '--robust-p2-opening', 'k9', '--robust-p2-opening-cycles', '36',
+               '--robust-p2-marker-flag', 'inverted')
     p2 = [(s, w) for s, w, n in keyed if w.startswith('P2 ROBUST')]
-    assert [s for s, _ in p2] == [1, 2, 3, 4], log
-    assert 'OPENING counter=0' in p2[0][1] and 'marker=9 swap=0' in p2[0][1]
-    assert all('(inverted)' in w and 'marker=2' in w for _, w in p2[1:])
+    assert [s for s, _ in p2] == list(range(1, 41)), log
+    assert all(w.startswith('P2 ROBUST OPENING k9 countdown') for _, w in p2[:36])
+    assert all('ROBUST BRIDGE counter=1 (inverted)' in w and 'marker=2' in w
+               for _, w in p2[36:])
+    assert ['swap=1' in w for _, w in p2[36:]] == [False, True, False, True]
+    assert not any('SL1 ENTRY' in w for _, w, _ in keyed)
     assert 'P2 call packet never taken: 4 cycles' in log

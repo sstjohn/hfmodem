@@ -36,7 +36,7 @@ def test_every_rig_carries_what_a_keying_path_reads(name):
 
 def test_the_settle_values_are_per_rig():
     assert RIGS["ft891"]["settle"] == 0.04       # external dongle, no codec re-init
-    assert RIGS["x6100"]["settle"] == 0.40
+    assert RIGS["x6100"]["settle"] == 0.145
 
 
 def test_only_a_rig_with_a_second_serial_interface_declares_one():
@@ -58,7 +58,42 @@ def test_the_shell_rig_lookup_runs_silently(tmp_path):
 
 def test_x6100_profile_facts():
     r = RIGS["x6100"]
-    assert (r["model"], r["baud"], r["cat"]) == (3087, 19200, "civ")
+    assert (r["model"], r["baud"], r["cat"]) == (3087, 19200, "x6100_pc")
     assert (r["max_watts"], r["min_watts"]) == (10, 1)
     assert not {"ptt_type", "ptt_iface", "ptt_port", "audio_device"} & r.keys()
     assert r["tx_latency_status"] == "UNMEASURED"
+
+
+def test_g90_profile_facts():
+    r = RIGS["g90"]
+    assert (r["model"], r["baud"], r["cat"]) == (3088, 19200, "civ")
+    assert (r["max_watts"], r["min_watts"]) == (20, 1)
+    assert not {"ptt_type", "ptt_iface", "ptt_port", "audio_device"} & r.keys()
+    assert r["tx_latency_status"] == "UNMEASURED"
+    assert r["settle"] == 0.10 and r["tr_switch_s"] == 0.070
+    assert "VOX" in r["note"] and "receive-only" in r["note"]
+
+
+@pytest.mark.parametrize("name,settle,tr,ceiling", [
+    ("x6100", .145, .110, None), ("x6100_stock", .145, .110, None),
+    ("x6100_relay", .050, .065, 60.0),
+])
+def test_x6100_pc_profiles(name, settle, tr, ceiling):
+    from hfmodem.core.rigs import resolve_profile
+    assert RIGS["x6100"] is RIGS["x6100_stock"]
+    _, profile, _ = resolve_profile(name, environ={})
+    assert profile["identity"] == "x6100"
+    assert (profile["model"], profile["baud"], profile["mode"]) == (3087, 19200, "PKTUSB")
+    assert (profile["cat"], profile["ptt_backend"]) == ("x6100_pc", "cat")
+    assert (profile["settle"], profile["tr_switch_s"], profile["tr_recovery_slack_s"]) == (settle, tr, .020)
+    assert (profile["tx_latency_ms"], profile["tx_latency_status"]) == (0, "UNMEASURED")
+    assert profile.get("key_ceiling_s") == ceiling
+    assert profile["audio_chain"] == "x6100_usb" and profile["tune_carrier"]
+    assert (profile["min_watts"], profile["max_watts"]) == (1, 10)
+    assert profile["readback"] == RIGS["x6100"]["readback"]
+    assert profile["readback"]["rig_levels"] == (
+        "PREAMP", "ATT", "AF", "RF", "SQL", "AGC", "NR", "RFPOWER", "RAWSTR", "ALC", "SWR")
+    assert profile["readback"]["rig_funcs"] == ("NB", "NR", "ANF", "MN", "COMP", "MON", "VOX")
+    assert profile["readback"]["meters"] == ("RAWSTR", "ALC", "SWR")
+    assert "provisional" in profile["note"] and "PC CAT keying observed with the R1CBU GUI" in profile["note"]
+    assert "factory firmware unmeasured" in profile["note"]

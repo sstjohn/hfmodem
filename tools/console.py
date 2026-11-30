@@ -98,6 +98,15 @@ def help_text():
     return text
 
 
+def vara_gateways():
+    """The cached Winlink VARA gateway calls, never fetched: an offline scan
+    reads a handshake to an unlisted gateway as a candidate."""
+    from consolelib import operator
+    from hfmodem.kestrel.monitor import vara_gateways
+    cache = operator.data_root() / 'cache' / 'winlink-vara-gateways.csv'
+    return [call for call, _ in vara_gateways(cache.read_text(encoding='utf-8-sig'))] if cache.is_file() else []
+
+
 def watts(text):
     value = float(text)
     if not 0 < value <= 100:
@@ -131,6 +140,9 @@ def fly_arguments(parser, mode, own, flight):
     flight.add_argument('--send', metavar='FILE|delivery',
                         help='a message to send; `delivery` sends a test message addressed out of Winlink, '
                              'its subject naming this gateway and mode. Default is fetch-only')
+    if mode.name in modes.KNOWN:
+        flight.add_argument('--mail-sid', dest='client_sid', default='',
+                            help='client name and version to announce; defaults to [station] client_sid')
 
     recording = parser.add_argument_group('witness and recording')
     from hfmodem.core.recording import add_recording_argument
@@ -424,6 +436,7 @@ def dispatch(mode, args):
     if args.dry_run:
         print(json.dumps(plan, indent=2))
         print(arm.spelled(plan))
+        arm.warn_after_robust_p3(mode, plan)
         if args.qualify:
             print(f'A flight would put the snapshot {args.qualify} names on this arm\'s '
                   'PYTHONPATH and refuse, before the lock, anything the interpreter '
@@ -489,6 +502,9 @@ def run(argv):
             args.dry_run = not args.execute
             capability.flight('vara txcal', args)
             return txcal.run(argv[2:])
+        if argv[:2] == ['vara', 'tables']:
+            from hfmodem.kestrel.banks import cli
+            return cli.main(argv[2:], gateways=vara_gateways())
         if argv[:2] == ['pactor', 'collect']:
             import corpus_watch
             if corpus_watch.parser().parse_args(argv[2:]).execute:

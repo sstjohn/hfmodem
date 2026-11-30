@@ -32,6 +32,7 @@ from hfmodem.core import claim, coexist, hamlib
 from hfmodem.core.recording import control_fds
 from hfmodem.core import config as station_config
 from hfmodem.core.rigs import resolve_profile
+from hfmodem.core.rig import RigError
 
 ROOT = Path(__file__).resolve().parents[2]
 ONAIR = ROOT / 'tools/onair.sh'
@@ -53,6 +54,41 @@ def launcher_command(verb, *args):
     return [*head, verb, *args]
 
 
+def cat_ptt(profile):
+    return profile.get('ptt_backend') == 'cat' and profile.get('cat') == 'x6100_pc'
+
+
+def station_driver(selection):
+    from hfmodem.station.process import cat_driver
+    cfg = selection._STATION_CONFIG
+    rig = cfg.rig if cfg else SimpleNamespace(cat=selection.RIG_PROFILE['cat'],
+        max_key_s=30., voice_max_key_s=180., tune_max_key_s=20.)
+    profile = dict(selection.RIG_PROFILE, cat_port=selection.CAT_PORT)
+    return cat_driver(SimpleNamespace(rig=rig, resolved_profile=profile,
+                                      selected_rig=selection.RIG_NAME))
+
+
+@contextmanager
+def driver_session(selection, *, descriptor=None):
+    from hfcapture import device_claim, device_opened
+    devices = claim.Devices(cat_port=selection.CAT_PORT, cat='x6100_pc')
+    with device_claim('CAT', devices=devices, **({'descriptor': descriptor} if descriptor is not None else {})) as admission:
+        driver = station_driver(selection)
+        driver.claim_fd = admission.claim.fd
+        try:
+            driver.open()
+            device_opened()
+            yield driver
+        finally:
+            driver.close()
+
+
+def driver_command(words, *, selection=None, descriptor=None):
+    selection = selection or default_selection()
+    with driver_session(selection, descriptor=descriptor) as driver:
+        return driver.command(' '.join(map(str, words)))
+
+
 def resolve_selection(rig=None, *, environ=None, allow_missing=False):
     """Resolve one call's rig, endpoints, audio and tables without hardware I/O."""
     environ = os.environ if environ is None else environ
@@ -61,7 +97,7 @@ def resolve_selection(rig=None, *, environ=None, allow_missing=False):
     name, profile = ((cfg.selected_rig, cfg.resolved_profile) if cfg else
                      resolve_profile(rig, environ=environ)[:2])
     cat_port = environ.get('CAT_PORT') or profile.get('cat_port', '')
-    ptt_port = environ.get('PTT_PORT') or profile.get('ptt_port', '')
+    ptt_port = '' if cat_ptt(profile) else environ.get('PTT_PORT') or profile.get('ptt_port', '')
     audio_in = cfg.audio.input if cfg else profile.get('audio_device', '')
     audio_out = cfg.audio.output if cfg else profile.get('audio_device', '')
     rigctl = (hamlib.executable_path('rigctl', environ, required=False, prefer_local=True) or 'rigctl',
@@ -124,6 +160,21 @@ def cat(*words, joined=False, selection=None, descriptor=None):
     readback file already claimed to hold.
     """
     selection = selection or default_selection()
+    if cat_ptt(getattr(selection, 'RIG_PROFILE', {})):
+        arity = {'f': 0, 'm': 0, 'l': 1, 'u': 1, 'F': 1, 'M': 2, 'L': 2}
+        values = []
+        try:
+            with driver_session(selection, descriptor=descriptor) as driver:
+                at = 0
+                while at < len(words):
+                    count = arity[words[at]] + 1
+                    reply = driver.command(' '.join(map(str, words[at:at + count])))
+                    values.extend(line.partition(':')[2].strip() for line in reply.splitlines()
+                                  if line.partition(':')[0] in {'Frequency', 'Mode', 'Passband', 'Level Value', 'Func'})
+                    at += count
+        except (RigError, OSError):
+            return None
+        return ' '.join(values) if joined else (values[0] if values else None)
     try:
         result = native_command([*selection.RIGCTL, *words], timeout=4, descriptor=descriptor)
     except (subprocess.SubprocessError, OSError):
@@ -523,6 +574,21 @@ def rig_settings(*, selection=None, descriptor=None):
     wrong. Names are from `rigctl -m 1036 --dump-caps`.
     """
     selection = selection or default_selection()
+    if cat_ptt(getattr(selection, 'RIG_PROFILE', {})):
+        try:
+            with driver_session(selection, descriptor=descriptor) as driver:
+                dial = driver.freq()
+                mode = driver.mode()
+                levels = {name: driver._field(driver.command(f'l {name}'), 'Level Value')
+                          for name in selection.RIG_LEVELS}
+                funcs = {name: driver._field(driver.command(f'u {name}'), 'Func')
+                         for name in selection.RIG_FUNCS}
+            return dict(dial_hz=str(dial), mode=f'{mode.mode} {mode.passband_hz}',
+                        levels=levels, funcs=funcs, menu={}, raw={}, ptt=None,
+                        rit=None, xit=None, split=None, tx_vfo=None,
+                        unread='RF state unknown; helper owns CAT')
+        except (RigError, claim.ClaimError, OSError) as trouble:
+            return dict(levels={}, funcs={}, unread=str(trouble))
     script = ''.join(f'{c}\n' for c in
                      ['f', 'm', 't', 'j', 'z', 's',
                       *(f'l {name}' for name in selection.RIG_LEVELS),
@@ -680,13 +746,15 @@ def hold_power(plan, *, descriptor=None):
         if warning:
             print(warning, flush=True)
     try:
-        result = native_command([*selection.RIGCTL, 'L', 'RFPOWER', f'{wanted / full_scale_w(selection):g}'],
-                                timeout=4, descriptor=descriptor)
+        words = ['L', 'RFPOWER', f'{wanted / full_scale_w(selection):g}']
+        result = (subprocess.CompletedProcess(words, 0, driver_command(words, selection=selection,
+                  descriptor=descriptor), '') if cat_ptt(selection.RIG_PROFILE) else
+                  native_command([*selection.RIGCTL, *words], timeout=4, descriptor=descriptor))
         refused = result.returncode or re.search(r'RPRT -\d+', result.stdout + result.stderr)
         if refused:
             print(f'  !! the rig refused RFPOWER {wanted:g} W '
                   f'({(result.stdout + result.stderr).strip() or f"exit {result.returncode}"})', flush=True)
-    except (claim.ClaimError, subprocess.SubprocessError, OSError) as error:
+    except (claim.ClaimError, subprocess.SubprocessError, OSError, RigError) as error:
         print(f'  !! RFPOWER {wanted:g} W was not written ({error}); the rig stays where it was', flush=True)
     got = rfpower_w(selection, descriptor=descriptor)
     print(power_said(wanted, got, clamp_w), flush=True)

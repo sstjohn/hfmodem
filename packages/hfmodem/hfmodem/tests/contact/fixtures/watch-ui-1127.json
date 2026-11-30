@@ -1,0 +1,16 @@
+{
+  "source": "vara-chat/sessions/20261127T154204269907Z/events.jsonl",
+  "envelope": "Physical markers and CRCs were not logged; tests reconstruct them.",
+  "samples": [
+    {
+      "line": 59,
+      "utc": "2026-11-27T15:46:38.634+00:00",
+      "payload_hex": "d0b02e40483c002cc8"
+    },
+    {
+      "line": 61,
+      "utc": "2026-11-27T15:46:44.083+00:00",
+      "payload_hex": "509148003ca73683ef"
+    }
+  ]
+}

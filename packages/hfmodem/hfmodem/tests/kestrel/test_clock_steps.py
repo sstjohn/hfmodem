@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from hfmodem.kestrel.host.audio_runtime import RetuneRequest
 from hfmodem.kestrel.host.station_runtime import StationVaraRuntime
-from hfmodem.tests.clock_steps import SteppedLock
+from hfhost.testing.clock_steps import SteppedLock
 
 
 def test_a_forward_step_does_not_time_out_a_retune_cancellation():

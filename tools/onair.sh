@@ -132,6 +132,11 @@ WITNESS=
 recording_args=()
 global_args=()
 while [ "$#" -gt 0 ]; do
+  mail_word_count "$@"
+  if [ "$MAIL_WORD_COUNT" = 2 ]; then
+    recording_args+=("$1" "$2"); shift 2
+    continue
+  fi
   case "$1" in
     --log|--capture-id|--capture-root|--capture-parent-id|--capture-parent-kind)
       [ "$#" -gt 1 ] || die "$1 needs a value"
@@ -158,13 +163,23 @@ while [ "$#" -gt 0 ]; do
 done
 set -- "${recording_args[@]}" ${global_args[@]+"${global_args[@]}"}
 RECORDING_DESTINATION="${RECORDING_DESTINATION:-$RUN_DESTINATION}"
+relaunch=0
+[ "${1:-}" != --capture-prepared ] || relaunch=1
 recording_verb="${1:-}"
-[ "$recording_verb" != --capture-prepared ] || recording_verb="${2:-}"
+[ "$relaunch" = 0 ] || recording_verb="${2:-}"
 case "$recording_verb" in
   pactor*|vara*|ardop*|rpr-mail|sabir|rtty|pounce)
-    recording_selection=$("${HFMODEM_PYTHON:-$VENV/python}" -c '
+    # The prepared pass is the first pass's re-exec: its flags were consumed
+    # there and the policy it exported is the one this attempt runs under.
+    if [ "$relaunch" = 1 ]; then
+      case "${HFMODEM_RECORDING:-}" in
+        off|contacts|everything) recording_source=inherited ;;
+        *) die "prepared launch lost HFMODEM_RECORDING from its first pass" ;;
+      esac
+    else
+      recording_selection=$("${HFMODEM_PYTHON:-$VENV/python}" -c '
 import argparse, sys
-from hfmodem.core.recording import add_recording_argument, resolve_recording
+from hfmodem.core.recording_policy import add_recording_argument, resolve_recording
 p = argparse.ArgumentParser()
 add_recording_argument(p)
 p.add_argument("--record")
@@ -178,8 +193,9 @@ except ValueError as exc:
 print(result.policy)
 print(result.source)
 ' ${RECORDING_FLAGS[@]+"${RECORDING_FLAGS[@]}"}) || exit "$?"
-    { IFS= read -r HFMODEM_RECORDING; IFS= read -r recording_source; } <<< "$recording_selection"
-    export HFMODEM_RECORDING
+      { IFS= read -r HFMODEM_RECORDING; IFS= read -r recording_source; } <<< "$recording_selection"
+      export HFMODEM_RECORDING
+    fi
     ;;
 esac
 MYGRID="${MYGRID:-}"
@@ -190,6 +206,7 @@ if [ -n "$RECORDING_DESTINATION" ]; then
     pactor*) set -- "$@" --outdir "$RECORDING_DESTINATION" ;;
   esac
 fi
+if [ "$relaunch" = 0 ]; then
 case "$identity_verb" in
   pactor*|vara*|ardop*|rpr-mail|sabir)
     MYCALL="$(station_mycall)"
@@ -214,6 +231,15 @@ case "$identity_verb" in
     export MYCALL IDCALL
     ;;
 esac
+else
+  case "$identity_verb" in
+    pactor|pactor-answer)
+      # Pass 1 may settle on an empty digital call; only an unset one was lost.
+      [ -n "${MYCALL+set}" ] || die "prepared launch lost MYCALL from its first pass"
+      [ -n "${IDCALL:-}" ] || die "prepared launch lost IDCALL from its first pass"
+      ;;
+  esac
+fi
 OPERATOR_DATA="${HFMODEM_DATA_DIR:-$REPO/operator-data}"
 
 # PACTOR evidence is claimed before transcript/witness/modem/device work. The
@@ -293,6 +319,11 @@ fi
 LOG_NAME=
 log_args=()
 while [ $# -gt 0 ]; do
+  mail_word_count "$@"
+  if [ "$MAIL_WORD_COUNT" = 2 ]; then
+    log_args+=("$1" "$2"); shift 2
+    continue
+  fi
   case "$1" in
     --capture-id|--capture-root|--capture-parent-id|--capture-parent-kind) shift 2 ;;
     --capture-id=*|--capture-root=*|--capture-parent-id=*|--capture-parent-kind=*) shift ;;
@@ -404,12 +435,13 @@ fi
 # variable survives that where a stripped flag would not.
 pw_args=()
 while [ $# -gt 0 ]; do
+  mail_word_count "$@"
   case "$1" in
     --mail-password)      WINLINK_PASSWORD="${2:?the password must follow --mail-password}"; shift 2 ;;
     --mail-password=*)    WINLINK_PASSWORD="${1#*=}"; shift ;;
     --mail-password-file) WINLINK_PASSWORD="$(cat "${2:?--mail-password-file needs a path}")"; shift 2 ;;
     --mail-password-file=*) WINLINK_PASSWORD="$(cat "${1#*=}")"; shift ;;
-    *) pw_args+=("$1"); shift ;;
+    *) pw_args+=("${@:1:$MAIL_WORD_COUNT}"); shift "$MAIL_WORD_COUNT" ;;
   esac
 done
 set -- ${pw_args[@]+"${pw_args[@]}"}
@@ -483,7 +515,10 @@ otherwise it is read as $1 and every flag after it lands one place to the left."
 
 settle_port() { claim_twin inherited 9 7>&- 8>&- >/dev/null; }
 
-rigctld_stop() { claim_pending daemon; claim_processes daemon; }
+rigctld_stop() {
+  if [ "${RIG_CAT_PTT:-0}" = 1 ]; then cat_free_or_die; return; fi
+  claim_pending daemon; claim_processes daemon
+}
 
 rigctld_cleanup() {
   [ -z "${RIGCTLD_PID:-}" ] || claim_processes end "$RIGCTLD_PID" || return
@@ -492,6 +527,7 @@ rigctld_cleanup() {
 }
 
 rigctld_start() {
+  [ "${RIG_CAT_PTT:-0}" != 1 ] || return 0
   [ "$1" = none ] || die "rigctld never holds the key"
   rigctld_stop || die "CAT cleanup failed"
   claim_daemon_start "${TMPDIR:-/tmp}/rigctld.log" || die "rigctld startup failed"
@@ -507,7 +543,7 @@ require_hardware() {
   # the codecs or starting anything that can open CAT, audio or the keying line.
   require_ports
   [ -e "$CAT_PORT" ] || die "CAT port $CAT_PORT missing — is the rig on and cabled?"
-  [ -e "$PTT_PORT" ] || die "PTT port $PTT_PORT missing — set PTT_PORT if the key \
+  [ "${RIG_CAT_PTT:-0}" = 1 ] || [ -e "$PTT_PORT" ] || die "PTT port $PTT_PORT missing — set PTT_PORT if the key \
 is not on the second interface of the CAT adapter"
   claim_rig || exit $?
   echo "  CAT $CAT_PORT / PTT $PTT_PORT present"
@@ -800,7 +836,13 @@ gate_channel() {
   # hot input and a working one. After a flag the rule stops, because a flag's
   # value is a bare word too and it is the modem's business.
   KEY_ARGS=(); KEY_FORCE=; local flagged=
-  for a in "$@"; do
+  while [ "$#" -gt 0 ]; do
+    mail_word_count "$@"
+    if [ "$MAIL_WORD_COUNT" = 2 ]; then
+      KEY_ARGS+=("$1" "$2"); flagged=1; shift 2
+      continue
+    fi
+    a="$1"; shift
     case "$a" in
       --force) KEY_FORCE=--force; flagged=1 ;;
       force)   die "say --force -- a bare 'force' here used to be swallowed silently" ;;
@@ -904,6 +946,7 @@ gate_rx_level() {
 # 38400-baud adapter — 0.5 s that used to fall between the channel clearing and
 # key-down.
 rig_power() {
+  if [ "${RIG_CAT_PTT:-0}" = 1 ]; then cat_owner power; return; fi
   took daemon
   local dial="$1" level watts
   level="$(printf '\\get_level RFPOWER\nq\n' | nc -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null | sed -n 1p || true)"
@@ -1049,7 +1092,12 @@ pactor)  # shrike opens the CAT port ITSELF, so the daemon must let go of it, an
   # upgrade would key 380-2620 over a channel nobody measured. P2's two tones
   # also fit inside this band; --p2-mail enforces the ceiling in the modem.
   pbw=
-  for a in "${@:4}"; do case "$a" in --pactor1-only|--pactor2-only|--p2-mail) pbw=1 ;; esac; done
+  pactor_args=("${@:4}")
+  while [ "${#pactor_args[@]}" -gt 0 ]; do
+    mail_word_count "${pactor_args[@]}"
+    case "${pactor_args[0]}" in --pactor1-only|--pactor2-only|--p2-mail) pbw=1 ;; esac
+    pactor_args=("${pactor_args[@]:$MAIL_WORD_COUNT}")
+  done
   # The sense reads the destination out of any Robust Call in the window, and a
   # call addressed to the station we are about to call is worth saying so.
   export DXCALL="$gw"
@@ -1064,8 +1112,11 @@ pactor)  # shrike opens the CAT port ITSELF, so the daemon must let go of it, an
   # Let a mail arm select its own idle hold (96 cycles); passing the probe's
   # 12 here suppresses that default. Explicit --hold below still wins.
   pactor_hold=12
-  for a in "${KEY_ARGS[@]+"${KEY_ARGS[@]}"}"; do
-    case "$a" in --mail-fetch|--mail-send|--mail-send=*) pactor_hold=0 ;; esac
+  pactor_args=("${KEY_ARGS[@]+"${KEY_ARGS[@]}"}")
+  while [ "${#pactor_args[@]}" -gt 0 ]; do
+    mail_word_count "${pactor_args[@]}"
+    case "${pactor_args[0]}" in --mail-fetch|--mail-send|--mail-send=*) pactor_hold=0 ;; esac
+    pactor_args=("${pactor_args[@]:$MAIL_WORD_COUNT}")
   done
   # --serial/--ptt-port are the arm gate's demand: without them shrike refuses
   # at "NOT KEYING" before the rig object exists.
@@ -1230,15 +1281,16 @@ rpr-mail)
   mail_args=()
   bound_args=()
   while [ ${#KEY_ARGS[@]} -gt 0 ]; do
+    mail_word_count "${KEY_ARGS[@]}"
+    if [ "$MAIL_VALUE" = 1 ]; then
+      mail_args+=("${KEY_ARGS[@]:0:$MAIL_WORD_COUNT}"); KEY_ARGS=("${KEY_ARGS[@]:$MAIL_WORD_COUNT}")
+      continue
+    fi
     case "${KEY_ARGS[0]}" in
       --mycall|--idcall) KEY_ARGS=("${KEY_ARGS[@]:2}") ;;
       --mycall=*|--idcall=*) KEY_ARGS=("${KEY_ARGS[@]:1}") ;;
       --cwid-optional) bound_args+=("${KEY_ARGS[0]}"); mail_args+=("${KEY_ARGS[0]}"); KEY_ARGS=("${KEY_ARGS[@]:1}") ;;
       --mail-fetch) mail_args+=("${KEY_ARGS[0]}"); KEY_ARGS=("${KEY_ARGS[@]:1}") ;;
-      --mail-send|--mail-to|--mail-subject|--mail-sid|--mail-out|--mail-timeout)
-        mail_args+=("${KEY_ARGS[0]}" "${KEY_ARGS[1]:?mail flag needs a value}"); KEY_ARGS=("${KEY_ARGS[@]:2}") ;;
-      --mail-send=*|--mail-to=*|--mail-subject=*|--mail-sid=*|--mail-out=*|--mail-timeout=*)
-        mail_args+=("${KEY_ARGS[0]}"); KEY_ARGS=("${KEY_ARGS[@]:1}") ;;
       *) die "unknown rpr-mail flag ${KEY_ARGS[0]}" ;;
     esac
   done

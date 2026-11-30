@@ -15,6 +15,10 @@
 # garbled conversation rather than a refusal; `RPRT 0` says the command was
 tune() {
   local dial="$1" got tol reply rc=0 daemon=0 package commands width roof shift
+  if [ "${RIG_CAT_PTT:-0}" = 1 ]; then
+    cat_owner tune "$dial"
+    return
+  fi
   if [ "$RIG_NAME" = ftdx10 ]; then
     package="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}/packages/hfmodem"
     commands=$(PYTHONPATH="$package${PYTHONPATH:+:$PYTHONPATH}" "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.core.ftdx10 commands)
@@ -298,12 +302,14 @@ rx_level() {
 }
 
 claim_daemon_start() {
+  [ "${RIG_CAT_PTT:-0}" != 1 ] || return 0
   local log="$1" result pid started reply deadline
   case "${RIGCTLD_BIND:-}" in
     ''|127.0.0.1) ;;
     *) printf 'RIGCTLD_BIND must be 127.0.0.1 or unset\n' >&2; return 1 ;;
   esac
   if [ -n "${RIGCTLD_PID:-}" ] && claim_processes alive "$RIGCTLD_PID"; then return 0; fi
+  claim_processes daemon-starting || return
   local -a argv=(rigctld -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD"
                  --set-conf=ptt_type=None -t "$RIGCTLD_PORT")
   if [ -n "${RIGCTLD_BIND:-}" ]; then argv+=(-T "$RIGCTLD_BIND"); fi
@@ -324,4 +330,9 @@ claim_daemon_start() {
   claim_processes end "$pid" || return
   printf 'rigctld did not confirm ptt_type=None within 12 s\n' >&2
   return 1
+}
+
+cat_owner() {
+  PYTHONPATH="$REPO/tools${PYTHONPATH:+:$PYTHONPATH}" \
+    claim_worker "${HFMODEM_PYTHON:-$VENV/python}" -m consolelib.cat_owner "$@"
 }

@@ -31,7 +31,8 @@ def parser():
         if name in ('fly', 'test', 'monitor'):
             from hfmodem.core.recording import add_recording_argument
             add_recording_argument(sub)
-        sub.add_argument('--rig', choices=('ft891', 'ftdx10', 'g90', 'x6100'))
+        from hfmodem.core.rigs import RIGS
+        sub.add_argument('--rig', choices=tuple(RIGS))
         sub.add_argument('--dial', type=float, metavar='MHZ', help='radio dial in MHz, e.g. 14.285')
         sub.add_argument('--input', help='microphone in test mode; rig receive device otherwise')
         sub.add_argument('--output', help='speakers in test mode; rig codec otherwise')
@@ -184,22 +185,32 @@ def radio(session, dial):
     from hfmodem.core.regulatory import Control
     from hfmodem.contact.radio import FTDX10_AGC, FTDX10_ROUTE, verify, write_raw
     cfg = session.cfg
-    if not cfg.rig.ptt.port:
+    cat_keying = cfg.rig.ptt.backend == 'cat' and cfg.rig.cat == 'x6100_pc'
+    if not cat_keying and not cfg.rig.ptt.port:
         raise ValueError('[rig.ptt] port is unset; select the configured rig or set its RTS port.')
     if cfg.selected_rig == 'ftdx10' and cfg.voice.voice_agc not in FTDX10_AGC:
         raise ValueError('FTDX10 voice_agc supports Hamlib 2 (FAST), 3 (SLOW), or 5 (MID).')
-    cat = Cat(cfg.rig.host, cfg.rig.port)
-    line = RtsPtt(cfg.rig.ptt.port)
+    if cat_keying:
+        from hfmodem.station.process import cat_driver
+        cat = cat_driver(cfg)
+        line = cat.keying_line()
+    else:
+        cat = Cat(cfg.rig.host, cfg.rig.port)
+        line = RtsPtt(cfg.rig.ptt.port)
     session.rig = Rig(model=cfg.selected_rig, cat=cat, ptt=line, profile=cfg.profile,
         control=Control.LOCAL, mycall=cfg.station.mycall, transmit=cfg.station.transmit,
-        max_key_s=cfg.rig.max_key_s)
+        max_key_s=cfg.rig.max_key_s, voice_max_key_s=cfg.rig.voice_max_key_s,
+        tune_max_key_s=cfg.rig.tune_max_key_s)
     # No unapproved proof keying: identify/arm without asserting the line.
     cat.open()
     report = session.rig.arm(prove_ptt=False)
     notes = []
     if not session.rig._check_ptt_owner(notes):
-        raise ValueError('Cannot verify that rigctld leaves RTS keying to this session: ' + '; '.join(notes))
-    cat.command('\\set_vfo VFOA')
+        owner = ('the X6100 CAT helper confirms it is the sole keyer for this session' if cat_keying
+                 else 'rigctld confirms it leaves RTS keying to this session')
+        raise ValueError(f'hfmodem will not key until {owner}: ' + '; '.join(notes))
+    if not cat_keying:
+        cat.command('\\set_vfo VFOA')
     # Tune before setting mode/filter/routing: crossing a band can recall the
     # radio's saved settings. Rig.tune takes a centre; this CLI takes the dial.
     session.rig.tune(dial + 1500)
@@ -214,7 +225,7 @@ def radio(session, dial):
         write_raw(cat, 'RT0;')
         write_raw(cat, 'XT0;')
     else:
-        cat.set_mode('PKTLSB' if dial < 10_000_000 else 'PKTUSB', 3000)
+        cat.set_mode('PKTUSB' if cat_keying else 'PKTLSB' if dial < 10_000_000 else 'PKTUSB', 3000)
     cat.command(f'L AGC {cfg.voice.voice_agc}')
     watts = session_power(cat, cfg)
     if watts is not None:

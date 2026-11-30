@@ -74,10 +74,9 @@ GAP_S = 0.001
 # is 81 s, which it is meant to be impossible to sit under.
 SLIP_S = 1.0
 
-# The X6100 uses its native CI-V profile; g90/ft891 use the backend default
-# baud unless --rig-baud overrides.
-RIG_MODELS = {"g90": 3088, "x6100": RIGS["x6100"]["model"], "ft891": 1036}
-RIG_BAUD = {"x6100": RIGS["x6100"]["baud"]}
+# Xiegu rigs use their native CI-V profiles; --rig-baud can override the baud.
+RIG_MODELS = {"g90": RIGS["g90"]["model"], "ft891": 1036, **{name: profile["model"] for name, profile in RIGS.items() if profile.get("cat") == "x6100_pc"}}
+RIG_BAUD = {name: RIGS[name]["baud"] for name in RIG_MODELS if name != "ft891"}
 MIN_PASSBAND = 2700
 
 DEVICE_HELP = "capture input: a name as `devices` prints it, or its index there"
@@ -457,6 +456,8 @@ def cmd_check(args: argparse.Namespace) -> None:
 
 
 def start_rigctld(model: int, device: str, baud: int | None = None, *, claim_fd, log, children) -> NativeChild:
+    if any(profile.get('cat') == 'x6100_pc' and profile['model'] == model for profile in RIGS.values()):
+        raise ValueError('X6100 CAT requires the station helper owner')
     endpoint = ('127.0.0.1', rigctld_port())
     try:
         exe = hamlib.rigctld_path()
@@ -792,12 +793,60 @@ class Capture:
         return not self.gaps and elapsed - self.frames / RATE <= SLIP_S
 
 
+class HelperRig:
+    def __init__(self, args, descriptor):
+        from consolelib import station
+        selection = station.resolve_selection(helper_name(args))
+        if args.rig_device:
+            selection.CAT_PORT = args.rig_device
+        self.driver = station.station_driver(selection)
+        self.driver.claim_fd = descriptor.fd
+        try:
+            self.driver.open()
+        except BaseException:
+            self.driver.close()
+            raise
+
+    def shutdown(self):
+        self.driver.close()
+
+    def set_freq(self, hz):
+        self.driver.set_freq(int(hz))
+
+    def set_mode(self, mode, width):
+        return self.driver.set_mode(mode, width)
+
+    def state(self):
+        mode = self.driver.mode()
+        return dict(frequency_hz=self.driver.freq(), mode=mode.mode, passband_hz=mode.passband_hz)
+
+
+def helper_name(args):
+    name = (getattr(args, 'rig_model', None) or '').lower()
+    if not name and getattr(args, 'rigctld', None):
+        from hfmodem.core.rigs import resolve_rig
+        name = resolve_rig()
+    if RIGS.get(name, {}).get('cat') == 'x6100_pc':
+        return name
+    if name.isdecimal():
+        return next((key for key, profile in RIGS.items()
+                     if profile.get('cat') == 'x6100_pc' and profile['model'] == int(name)), None)
+    return None
+
+
+def helper_profile(args):
+    return helper_name(args) is not None
+
+
 def cmd_record(args: argparse.Namespace) -> None:
+    if helper_profile(args) and not args.rig_device:
+        from consolelib import station
+        args.rig_device = station.resolve_selection(helper_name(args)).CAT_PORT
     args.outdir = args.outdir or f"cap-{datetime.now():%Y%m%d-%H%M}"
     Path(args.outdir).mkdir(parents=True, exist_ok=True)
     with device_claim("hfcapture record", devices=claim.Devices(
             cat_port=args.rig_device, capture=args.device,
-            cat="rigctld" if args.rigctld else "serial")) as held:
+            cat="x6100_pc" if helper_profile(args) else "rigctld" if args.rigctld else "serial")) as held:
         with (Path(args.outdir or ".") / "rigctld.log").open("a") as log:
             children = []
             try:
@@ -828,7 +877,9 @@ def _record(args, descriptor, children, log, cleanup):
     if args.rig_model or args.rigctld:
         from rig_client import Rig
 
-        if args.rigctld:
+        if helper_profile(args):
+            rig = HelperRig(args, descriptor)
+        elif args.rigctld:
             host, _, port = args.rigctld.partition(":")
             hostport = f"{host}:{int(port) if port else rigctld_port()}"
         else:
@@ -840,7 +891,8 @@ def _record(args, descriptor, children, log, cleanup):
             start_rigctld(int(model), args.rig_device, baud, claim_fd=descriptor,
                         log=log, children=children)
             hostport = f"127.0.0.1:{rigctld_port()}"
-        rig = Rig(hostport, armed=False, log=print)
+        if rig is None:
+            rig = Rig(hostport, armed=False, log=print)
         cleanup.callback(rig.shutdown)
         if args.set_freq:
             rig.set_freq(float(args.set_freq) * 1000)
@@ -1088,10 +1140,10 @@ def main() -> None:
     p.add_argument("--bandwidth")
     p.add_argument("--rig")
     p.add_argument("--notes")
-    p.add_argument("--rig-model", help="g90 | x6100 | ft891 | a hamlib model number")
+    p.add_argument("--rig-model", help="g90 | x6100 | x6100_stock | x6100_relay | ft891 | a hamlib model number")
     p.add_argument("--rig-device", help="serial device for rigctld")
     p.add_argument("--rig-baud", type=int,
-                   help="CAT baud (default: 19200 for x6100, hamlib default otherwise)")
+                   help="CAT baud (default: 19200 for g90/x6100, hamlib default otherwise)")
     p.add_argument("--rigctld", help="host[:port] of an already-running rigctld")
     p.add_argument("--set-freq", help="dial frequency in kHz, e.g. 14109.0")
     p.add_argument("--set-mode", help="e.g. PKTUSB")

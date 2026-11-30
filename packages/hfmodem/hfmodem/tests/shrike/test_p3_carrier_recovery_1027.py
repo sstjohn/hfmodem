@@ -60,7 +60,7 @@ def test_quiet_current_deadline_allows_crc_carrier_requalification(room, monkeyp
                             remaining[0] >= reserve + onair.P3_DECODE_RESERVE_S)
         original = r.sync.sl2_packet_at
         def read(*args, **kwargs):
-            remaining[0] -= r.P3_SL2_RESERVE_S
+            remaining[0] -= r.P3_SL2_RESERVE_S[False]
             return original(*args, **kwargs)
         monkeypatch.setattr(r.sync, 'sl2_packet_at', read)
         a._rx_seen, a._expected_seq = True, 2

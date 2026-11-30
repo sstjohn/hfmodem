@@ -324,7 +324,7 @@ def test_station_capture_destination_does_not_select_policy(
             bounded(st.capture.close)
 
 
-def test_kestrel_barrier_and_future_completion_use_storage_worker(owner_factory, monkeypatch):
+def test_kestrel_barrier_and_future_completion_run_on_the_publisher(owner_factory, monkeypatch):
     owner, feed, root, sessions = owner_factory('kestrel', 'everything')
     release, entered = threading.Event(), threading.Event()
     calls, threads = [], []
@@ -364,7 +364,7 @@ def test_kestrel_barrier_and_future_completion_use_storage_worker(owner_factory,
     assert first.result(timeout=TIMEOUT) == 17
     second.result(timeout=TIMEOUT)
     assert calls == ['publication', 'second']
-    assert threads == [rec._storage_thread, rec._storage_thread]
+    assert threads == [rec._visible_thread, rec._visible_thread]
 
 
 @pytest.mark.parametrize('policy', recording.POLICIES)

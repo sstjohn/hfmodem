@@ -291,3 +291,11 @@ def test_recording_availability_resolves_storage_replacement(tmp_path, monkeypat
     assert process.recording(audio) == path
     assert replaced
     assert len(wav.read(path)) == 1000
+
+
+def test_replay_attended_token_has_finite_lease_backstop(replay):
+    audio, rig, _ = replay
+    token = rig.key(None, why="voice", attended=True, open=True, key_limit_s=180)
+    assert token.deadline == 182
+    assert token.card_deadline == token.card_index + 182 * 48000
+    rig.unkey(token)

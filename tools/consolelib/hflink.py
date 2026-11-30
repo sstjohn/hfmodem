@@ -359,7 +359,7 @@ def run(argv, *, family='hflink'):
     if description['pilot_khz']:
         print(f'Sounding pilots kHz: {description["pilot_khz"]}')
     cfg.require_audio('HFLINK station', input=True, output=True, drive=True)
-    if not cfg.rig.ptt.port:
+    if cfg.rig.ptt.backend != 'cat' and not cfg.rig.ptt.port:
         raise ValueError('HFLINK station needs the configured [rig.ptt] port')
     directory = args.log_dir
     if directory is None:

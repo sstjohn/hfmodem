@@ -68,6 +68,7 @@ paths = [
   "tools/kestrel_connect.py",
   "tools/kiwi_witness.py",
   "tools/lib/attempts.sh",
+  "tools/lib/launcher_args.sh",
   "tools/lib/ports.sh",
   "tools/lib/rig.sh",
   "tools/desk/face.py",

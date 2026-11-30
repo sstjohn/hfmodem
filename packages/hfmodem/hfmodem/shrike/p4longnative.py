@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-_ABI = 2
+_ABI = 3
 _WIDTH = 20700
 
 
@@ -57,7 +57,7 @@ class _State:
 class NativeBackend:
     def __init__(self, library):
         self.library = library
-        self.entry = library.p4long_advance_v2
+        self.entry = library.p4long_advance_v3
         self.entry.argtypes = [ct.c_uint32, ct.POINTER(_Request), ct.c_size_t]
         self.entry.restype = ct.c_int
         if self.entry(0, None, 0) != _ABI:
@@ -89,6 +89,9 @@ class NativeBackend:
             tier, i = divmod(index, len(job.members))
             checked = time.monotonic()
             member = job.members[i]
+            if native.arrays['flags'][tier, i, 0] == 2:
+                job.skipped += 1
+                continue
             crc, pad, flush = map(bool, native.arrays['flags'][tier, i])
             if crc:
                 bits = native.arrays['bits'][tier, i, :member.geometry.systematic]
@@ -124,6 +127,21 @@ class NativeBackend:
         for tier in range(3):
             bits, prior, first, _ = engine._member_step(g, fields, prior, first, tier)
             np.testing.assert_array_equal(actual._native.arrays['bits'][tier, 0], bits)
+        # A live hit at SL2 must skip the SL3 member behind it.
+        from . import p4frame
+        frame = p4frame.decode_field(p4frame.encode_field(bytes(g.data_bytes), p4frame.Status.from_byte(0)),
+                                     data_bytes=g.data_bytes)
+        coded = engine.codeword(frame, g)
+        other = engine.geometry(3)
+        members = [engine.LongMember(g, 8 * (1 - 2. * coded)),
+                   engine.LongMember(other, np.random.default_rng(1124).normal(size=other.serialized_size))]
+        expected = engine.LongSearch(members, iterations=1)
+        engine._python_advance(expected, None)
+        actual = engine.LongSearch(members, iterations=1)
+        self(actual, None)
+        if ((actual.tier, actual.outcomes, actual.skipped) != (expected.tier, expected.outcomes, expected.skipped)
+                or expected.skipped != 1 or actual._native.arrays['flags'][0, 1, 0] != 2):
+            raise ValueError('P4 LONG self-test level stop')
 
 
 def _library_path():

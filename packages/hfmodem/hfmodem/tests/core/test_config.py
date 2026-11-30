@@ -8,6 +8,8 @@ wrong, or to a way the merge makes it newly possible to get wrong.
 """
 from __future__ import annotations
 
+import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -69,6 +71,69 @@ assert rigctld_port(environ={}) == 4532
 assert 'hfmodem.core.config' not in sys.modules
 assert 'scipy' not in sys.modules
 """], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
+def _onair_recording_helper() -> str:
+    script = (REPO / 'tools/onair.sh').read_text()
+    return re.search(r"recording_selection=\$\(\"\$\{HFMODEM_PYTHON:-\$VENV/python\}\" -c '\n(.*?\n)'", script, re.S)[1]
+
+
+def _ports_station_field() -> str:
+    script = (REPO / 'tools/lib/ports.sh').read_text()
+    return re.search(r"_station_field\(\) \{.*?-c \\\n\s*'([^']*)' \"\$1\"", script, re.S)[1]
+
+
+# The helpers onair.sh runs before every arm, as it runs them: a modem's numpy
+# and scipy cost a quarter second here, paid six times over a PACTOR arm.
+@pytest.mark.parametrize('argv', [
+    pytest.param(['-c', _onair_recording_helper()], id='recording'),
+    pytest.param(['-c', _ports_station_field(), 'mycall'], id='station_mycall'),
+    pytest.param(['-m', 'hfmodem.core.identification', '--mycall', 'W9SSJ'], id='identification'),
+])
+def test_launcher_helpers_leave_numpy_and_scipy_unloaded(argv):
+    runner = """
+import runpy, sys
+flag, target, *sys.argv[1:] = sys.argv[1:]
+try:
+    if flag == '-c':
+        sys.argv[0] = '-c'
+        exec(compile(target, '<string>', 'exec'), {'__name__': '__main__'})
+    else:
+        runpy.run_module(target, run_name='__main__', alter_sys=True)
+except SystemExit as exc:
+    assert not exc.code, exc.code
+heavy = sorted(m for m in sys.modules if m.partition('.')[0] in ('numpy', 'scipy'))
+assert not heavy, heavy
+"""
+    env = {k: v for k, v in os.environ.items() if k not in ('MYCALL', 'IDCALL', 'HFMODEM_RECORDING')}
+    env[config.STATION_ENV] = str(EXAMPLE)
+    result = subprocess.run([sys.executable, '-c', runner, *argv], env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+
+
+_STARTUP = ('numpy', 'scipy.ndimage', 'hfmodem.core.busy')
+
+
+# Whatever a modem's receive path uses is imported before its first audio
+# callback, never by one. Owners that never sense the channel need only numpy.
+@pytest.mark.parametrize('module,loaded', [
+    *((m, _STARTUP) for m in ('hfmodem.shrike.onair', 'hfmodem.station.link', 'hfmodem.sabir.onair',
+                              'hfmodem.besra.radio', 'hfmodem.station.preflight', 'kestrel_connect')),
+    *((m, ('numpy',)) for m in ('hfmodem.shrike.live', 'hfmodem.contact.runtime', 'hfmodem.lanner.qso',
+                                'hfmodem.besra.host.run_server', 'hfmodem.kestrel.monitor',
+                                'hfmodem.core.audio')),
+])
+def test_audio_owners_import_their_receive_path_at_startup(module, loaded):
+    result = subprocess.run([sys.executable, '-c', """
+import importlib, sys, types
+sys.modules['sounddevice'] = types.SimpleNamespace()
+sys.path.append(sys.argv[1])
+importlib.import_module(sys.argv[2])
+missing = [m for m in sys.argv[3:] if m not in sys.modules]
+assert not missing, missing
+""", str(REPO / 'tools'), module, *loaded], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
 
 
@@ -184,6 +249,18 @@ def test_the_vara_host_keys_the_configured_link_setup():
         station = SimpleNamespace(lanes={"vara": link}, rig=None, arbiter=None)
         hosts.stop_all({"vara": hosts._build_one("vara", p, station)})
         assert owner.high_speed is high_speed
+
+
+def test_answer_cipher_modes_are_the_ones_kestrel_maps():
+    from hfmodem.kestrel.vara.cipher import ANSWER_MODES
+    assert set(config.ANSWER_CIPHER_MODES) == set(ANSWER_MODES)
+
+
+@pytest.mark.parametrize("value", ["yes", True])
+def test_answer_cipher_modes_takes_only_its_three_values(value):
+    raw = base(); raw["protocols"]["vara"]["answer_cipher_modes"] = value
+    with pytest.raises(ConfigError, match="answer_cipher_modes"):
+        config.parse(raw)
 
 
 def test_a_port_collision_across_protocols_is_an_error():
@@ -326,7 +403,8 @@ def test_config_still_reports_an_unset_port_as_unset(tmp_path, capsys):
 
 @pytest.mark.parametrize("name,backend,identity", [
     ("ft891", "yaesu", "ft891"), ("ftdx10", "yaesu", "ftdx10"),
-    ("generic", "rigctld", ""), ("x6100", "civ", "x6100"),
+    ("generic", "rigctld", ""), ("x6100", "x6100_pc", "x6100"),
+    ("g90", "civ", "g90"),
 ])
 def test_station_cat_profile_defaults(name, backend, identity):
     raw = base()
@@ -417,7 +495,7 @@ def test_tune_power_defaults_to_ten_watts_and_must_be_positive():
 def test_every_rig_profile_says_whether_a_tune_carrier_helps():
     from hfmodem.core.rigs import RIGS
     assert {name: profile["tune_carrier"] for name, profile in RIGS.items()} == dict(
-        generic=True, ft891=True, ftdx10=False, g90=True, x6100=True, x6100_onboard=True)
+        generic=True, ft891=True, ftdx10=False, g90=True, x6100=True, x6100_stock=True, x6100_relay=True, x6100_onboard=True)
     raw = base()
     raw["rig"]["profiles"] = {"ft891": {"tune_carrier": False}}
     assert config.parse(raw, environ={}).resolved_profile["tune_carrier"] is False
@@ -435,8 +513,17 @@ def test_x6100_cat_backend_and_full_scale():
     raw = base()
     raw["rig"].pop("cat", None)
     cfg = config.parse(raw, rig_name="x6100", environ={})
-    assert cfg.rig.cat == "civ" and CAT_BACKENDS[cfg.rig.cat] == "rigctld"
+    assert cfg.rig.cat == "x6100_pc" and CAT_BACKENDS[cfg.rig.cat] == "x6100_pc"
     assert cfg.full_scale_w == 10
+
+
+def test_g90_cat_backend_and_full_scale():
+    from hfmodem.core.rigs import CAT_BACKENDS
+    raw = base()
+    raw["rig"].pop("cat", None)
+    cfg = config.parse(raw, rig_name="g90", environ={})
+    assert cfg.rig.cat == "civ" and CAT_BACKENDS[cfg.rig.cat] == "rigctld"
+    assert cfg.full_scale_w == 20
 
 
 def test_a_clamp_below_the_rigs_minimum_is_held_at_the_minimum(capsys):
@@ -510,3 +597,72 @@ def test_closing_cwid_defaults_true_and_accepts_bools(value):
     assert config.parse(raw).station.closing_cwid is True
     raw['station']['closing_cwid'] = value
     assert config.parse(raw).station.closing_cwid is value
+
+
+@pytest.mark.parametrize("cat,backend", [("x6100_pc", "rts"), ("yaesu", "cat"), ("civ", "cat")])
+def test_pc_cat_and_ptt_must_be_selected_together(cat, backend):
+    raw = base()
+    raw["rig"].update(cat=cat, ptt=dict(backend=backend))
+    with pytest.raises(ConfigError, match='x6100_pc.*backend = "cat"'):
+        config.parse(raw, environ={})
+
+
+@pytest.mark.parametrize("name", ["x6100", "x6100_stock", "x6100_relay"])
+def test_x6100_rejects_explicit_old_civ_driver(name):
+    raw = base()
+    raw["rig"]["cat"] = "civ"
+    with pytest.raises(ConfigError, match="x6100_pc.*civ"):
+        config.parse(raw, rig_name=name, environ={})
+
+
+def test_pc_cat_pairing_is_valid_even_on_another_model():
+    raw = base()
+    raw["rig"].update(cat="x6100_pc", ptt=dict(backend="cat"))
+    cfg = config.parse(raw, environ={})
+    assert cfg.rig.cat == "x6100_pc" and cfg.rig.ptt.backend == "cat"
+
+
+@pytest.mark.parametrize("name,voice", [("x6100_relay", 60), ("x6100_stock", 180),
+                                       ("x6100", 180), ("ft891", 180), ("ftdx10", 180)])
+def test_attended_defaults_are_independent_of_data_limit(name, voice):
+    raw = base()
+    raw["rig"].pop("cat", None)
+    cfg = config.parse(raw, rig_name=name, environ={})
+    assert (cfg.rig.max_key_s, cfg.rig.voice_max_key_s, cfg.rig.tune_max_key_s) == (30, voice, 20)
+
+
+@pytest.mark.parametrize("name,limits,expected", [
+    ("x6100_relay", (90, 200, 70), (60, 60, 60)),
+    ("x6100_relay", (10, 12, 7), (10, 12, 7)),
+    ("x6100_stock", (90, 200, 70), (90, 200, 70)),
+    ("ft891", (90, 200, 70), (90, 200, 70)),
+])
+def test_profile_ceiling_clamps_the_shared_config(name, limits, expected, capsys):
+    raw = base()
+    raw["rig"].pop("cat", None)
+    keys = ("max_key_s", "voice_max_key_s", "tune_max_key_s")
+    raw["rig"].update(zip(keys, limits))
+    cfg = config.parse(raw, rig_name=name, environ={})
+    assert tuple(getattr(cfg.rig, key) for key in keys) == expected
+    warnings = capsys.readouterr().err
+    if limits != expected:
+        assert all(key in warnings for key in keys)
+        assert "profile x6100_relay" in warnings and "clamping to 60 s" in warnings
+    else:
+        assert "key limit" not in warnings
+
+
+@pytest.mark.parametrize("key", ["voice_max_key_s", "tune_max_key_s", "max_key_s"])
+@pytest.mark.parametrize("value", [0, -1, True, "20", float("inf"), float("nan")])
+def test_key_limits_must_be_finite_positive_numbers(key, value):
+    raw = base()
+    raw["rig"][key] = value
+    with pytest.raises(ConfigError, match=f"{key} must be finite and positive"):
+        config.parse(raw, environ={})
+
+
+def test_guard_clamp_updates_all_planner_limits(capsys):
+    raw = base()
+    cfg = config.clamp_key_limits(config.parse(raw, environ={}), ceiling_s=5, source="guard")
+    assert (cfg.rig.max_key_s, cfg.rig.voice_max_key_s, cfg.rig.tune_max_key_s) == (5, 5, 5)
+    assert "guard's 5 s key limit" in capsys.readouterr().err

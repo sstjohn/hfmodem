@@ -13,10 +13,13 @@ from pathlib import Path
 
 import pytest
 
+from hfhost.testing.clock_steps import STEP_S, step_backward, step_forward
 from hfmodem.core import x6100_base as xb
 from hfmodem.core.ptt import PttError
 from hfmodem.core.regulatory import Control, Emission, Unregulated
 from hfmodem.core.rig import Rig, RigError
+
+CONDITION_WAIT = threading.Condition.wait
 
 
 class Bus:
@@ -187,6 +190,30 @@ def test_cat_refuses_to_tune_and_its_emergency_unkey_waits_for_the_base(guard):
     threading.Timer(0.05, guard.report, args=(False,)).start()
     assert cat.emergency_unkey() is False
     assert bus.frames[-1] == xb.frame(0)
+
+
+STEPS = {
+    "backward": (step_backward, lambda self, timeout=None: CONDITION_WAIT(self)),
+    "forward": (step_forward, lambda self, timeout=None: CONDITION_WAIT(
+        self, None if timeout is None else min(timeout, STEP_S))),
+}
+
+
+@pytest.mark.parametrize("direction", STEPS)
+def test_an_unconfirmed_emergency_unkey_ends_on_the_monotonic_clock_through_a_step(
+        guard, monkeypatch, direction):
+    cat = xb.X6100Cat(guard.link, xb.Register12(0, Bus()), dial_hz=14_103_000)
+    step, condition_wait = STEPS[direction]
+    step(monkeypatch)
+    monkeypatch.setattr(threading.Condition, "wait", condition_wait)
+    answers = []
+    start = time.monotonic()
+    unkey = threading.Thread(target=lambda: answers.append(cat.emergency_unkey()), daemon=True)
+    unkey.start()
+    unkey.join(xb.EMERGENCY_S + 1)
+    elapsed = time.monotonic() - start
+    assert answers == [None], "no report confirms the unkey, so it ends unconfirmed"
+    assert xb.EMERGENCY_S <= elapsed < xb.EMERGENCY_S + 0.2
 
 
 def test_every_write_is_register_12():

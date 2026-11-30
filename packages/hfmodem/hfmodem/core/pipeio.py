@@ -10,7 +10,7 @@ import select
 import threading
 import time
 
-from .waits import join
+from hfhost.waits import join
 
 
 class Reader:

@@ -1,0 +1,13 @@
+{
+  "source": "seg-0049.wav",
+  "source_rate": 11998.908226,
+  "true_start_s": 285.0,
+  "true_end_s": 306.0,
+  "source_first_sample": 3419689,
+  "output_rate": 12000,
+  "resample": [
+    76939,
+    76932
+  ],
+  "sha256": "c3e10ef19bb79ff9074853fbc43870df53e82d994ec6e02be5ea93dfeebbe9fa"
+}

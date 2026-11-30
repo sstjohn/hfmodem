@@ -13,5 +13,5 @@ SLOT = 60000
 def test_recorded_p2_controls(slot, entry, swapped):
     x = _k4mck()[slot*SLOT:(slot+1)*SLOT]
     options = dict(entries=(0, 6)) if entry == 6 else {}
-    assert p2rx.control_signal_at(x, round(.971*FS), swapped=swapped,
-                                 **options) == (entry, 0)
+    got = p2rx.control_signal_at(x, round(.971*FS), swapped=swapped, **options)
+    assert got is not None and got[:2] == (entry, 0)

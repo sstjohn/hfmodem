@@ -138,7 +138,8 @@ class PtcOwner:
 
     @property
     def admitting_data(self):
-        return not self.retired and not self._closing
+        # A graceful disconnect still sends text written before its QRT [6.37].
+        return not self.retired and not self._abort_requested and not self._retire_requested
 
     def check(self, *, retired_ok=False):
         current = threading.current_thread()

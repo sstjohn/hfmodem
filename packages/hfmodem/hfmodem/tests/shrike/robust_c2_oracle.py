@@ -257,6 +257,12 @@ def verify_scalar_contract():
             raise ValueError("scalar whitening contradicts separate golden fact")
 
 
+def symbol_digest(symbols):
+    """The four QPSK phases are discrete protocol symbols, hashed as uint8."""
+    phases = {(1.0, 0.0): 0, (0.0, 1.0): 1, (-1.0, 0.0): 2, (0.0, -1.0): 3}
+    return digest(bytes(phases[(float(z.real), float(z.imag))] for z in symbols))
+
+
 def generate(sl, data, status, *, reference=1+0j):
     """Construct exact full-D fixtures, including SL3 order control only."""
     length, d, m, padding, period, phase = geometry(sl)
@@ -289,8 +295,8 @@ def generate(sl, data, status, *, reference=1+0j):
               "systematic": digest(systematic.tobytes()), "c1_full": digest(c1.tobytes()),
               "c2_inputs": digest(c2_inputs.tobytes()), "c2_full": digest(c2.tobytes()),
               "serialized": digest(serialized.tobytes()),
-              "logical_differentials": digest(labels.astype("<c16").tobytes()),
-              "symbols": digest(symbols.astype("<c16").tobytes())}
+              "logical_differentials": symbol_digest(labels),
+              "symbols": symbol_digest(symbols)}
     return Fixture(sl, status, data, wire, white, systematic, c1, c2_inputs, c2,
                    c2_final, serialized, labels, symbols, stages)
 

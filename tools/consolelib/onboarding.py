@@ -273,6 +273,7 @@ def winlink(argv=None):
     parser.add_argument('mode', nargs='?', choices=('pactor', 'vara'))
     parser.add_argument('peer', nargs='?', help='gateway callsign or full channel ID')
     parser.add_argument('--band', type=int)
+    parser.add_argument('--sid', default='', help='client name and version to announce; defaults to [station] client_sid')
     parser.add_argument('--refresh', action='store_true', help='reload current gateway channels')
     parser.add_argument('--csv', type=Path, help='load saved Winlink gateway CSV')
     parser.add_argument('--dry-run', action='store_true', help='preview the mail call without opening hardware')
@@ -294,6 +295,7 @@ def winlink(argv=None):
         raise ValueError('--subject and --body need --to.')
     if args.dry_run and args.execute:
         raise ValueError('Choose --dry-run or --execute.')
+    client_sid = config.client_sid(args.sid, path=operator.station_file()) if args.sid else None
     if not operator.station_file().is_file():
         setup(['--install-system-deps'] if args.install_system_deps else [])
     cfg = config.load(operator.station_file())
@@ -327,6 +329,8 @@ def winlink(argv=None):
         body = args.body if args.body is not None else ask('Message text')
         send = compose_mail(cfg, recipient, subject, body)
     words = [mode, 'fly', peer['id'], '--sense', '--no-witness', '--prepare-radio']
+    if client_sid is not None:
+        words += [f'--mail-sid={client_sid}']
     if mode == 'pactor':
         words += ['--p3-mail']
     else:

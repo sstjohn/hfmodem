@@ -31,6 +31,7 @@ import numpy as np
 from scipy import fft as _fft
 
 from . import tablegen
+from .. import banks
 from .observation import CaptureContext, LocatedFrame
 from .symbols import SymbolFrame
 from ..coding import turbo
@@ -49,7 +50,7 @@ _SPEC = {2300: "bw2300", 2750: "bw2750", 500: "bw500"}
 _LLR_CAP = 20.0
 
 
-@cache
+@banks.cached
 def _pn():
     return (tablegen.whitener() & 1).astype(int)
 
@@ -133,7 +134,7 @@ ROWS = {(r.bw, r.level): r for r in (
 )}
 
 
-@cache
+@banks.cached
 def grid(nb: int) -> np.ndarray:
     """Grid rows 0..nb-1 as lattice integers by column from the reference, -1 where
     unmeasured."""
@@ -145,15 +146,24 @@ def grid(nb: int) -> np.ndarray:
     return out
 
 
-@cache
 def _perms(rec: ToneRecord) -> tuple[np.ndarray, np.ndarray]:
+    """The record's (channel, turbo) permutations: the bank in effect supplies
+    them; the built-in bank generates them."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.record(rec.bw, rec.rec)[:2]
+    return _generated_perms(rec)
+
+
+@cache
+def _generated_perms(rec: ToneRecord) -> tuple[np.ndarray, np.ndarray]:
     seed, n1, n2 = getattr(tablegen, _SPEC[rec.bw].upper())[rec.rec]
     p1, s = tablegen.permutation(n1, seed)
     p2, _ = tablegen.permutation(n2, s)
     return p1, p2
 
 
-@cache
+@banks.cached
 def data_symbols(rec: ToneRecord) -> np.ndarray:
     """(bands, ndata) symbol index of each data cell, in fill order."""
     return np.array([[t for t in range(C0 + 1, rec.nsym) if t not in ps] for ps in rec.pilots])

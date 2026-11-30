@@ -9,7 +9,7 @@ import threading
 import time
 
 from hfmodem.core.hostio import Connection, listen
-from hfmodem.core.waits import join
+from hfhost.waits import join
 
 
 class AgwServer:

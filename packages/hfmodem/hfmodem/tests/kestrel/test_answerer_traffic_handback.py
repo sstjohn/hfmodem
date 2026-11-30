@@ -270,7 +270,7 @@ def test_a_caller_silent_behind_our_empty_hand_back_is_closed_on_the_stock_timeo
     close asks, took the empty turn the caller handed over after our answer to
     its 73<DISC>, gave it back, and missed the close frame. With nothing owed
     it waited on a caller that never keyed again. VARA HF closes 60 s after the
-    peer's last frame whatever the turn (BENCH-GATES-B2, answerer run)."""
+    peer's last frame whatever the turn."""
     hs, io = _answered(1)
     hs._txq.clear()
     feed(hs, np.r_[np.zeros(1200), _over(hs, b'73<DISC>', 4), np.zeros(4800)])

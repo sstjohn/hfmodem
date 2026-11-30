@@ -84,6 +84,18 @@ def test_final_options_and_end_of_options():
     assert args.idcall is None
 
 
+@pytest.mark.parametrize('flag', ['--mail-send', '--mail-to', '--mail-subject', '--mail-sid',
+                                 '--mail-out', '--mail-timeout', '--mail-password', '--mail-password-file'])
+@pytest.mark.parametrize('value', ['--idcall=W1AW', '--mycall=W1AW'])
+@pytest.mark.parametrize('inline', [False, True])
+def test_identity_options_ignore_mail_values(flag, value, inline):
+    words = [f'{flag}={value}'] if inline else [flag, value]
+    args = identification.options(words, mycall='W9SSJ')
+    assert (args.mycall, args.idcall) == ('W9SSJ', None)
+    args = identification.options([*words, '--mycall=N0CALL', '--idcall=K1ABC'], mycall='W9SSJ')
+    assert (args.mycall, args.idcall) == ('N0CALL', 'K1ABC')
+
+
 def test_station_resolves_before_devices_and_uses_only_config(monkeypatch):
     from hfmodem.station import process
     cfg = config.parse(base())

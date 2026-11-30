@@ -8,6 +8,7 @@ and N9PMI at +9 to +12 dB read within 1.4 dB of their headers)."""
 import numpy as np
 
 from ..rx import beacon as B
+from ..vara.vara_frames import broadcast_header
 from ..vara.vara_mfsk import synth_tones
 from .varahf500_tx import L3_OUT_SCALE, build_l3_frame, synth_l3_burst
 
@@ -15,7 +16,7 @@ GAP_S = .032
 
 
 def synth_beacon(text: str, *, amplitude: float = 0.5, marker: int = 0) -> np.ndarray:
-    header = synth_tones(B.HEADER, amplitude=amplitude)
+    header = synth_tones(broadcast_header('beacon'), amplitude=amplitude)
     frame = build_l3_frame(B.build_payload(text), marker, level=B.LEVEL)
     body = synth_l3_burst(frame, level=B.LEVEL, training=B.TRAINING) * (amplitude / L3_OUT_SCALE)
     gap = np.zeros(round(GAP_S * 48000) - (len(header) - len(B.HEADER) * 2048))

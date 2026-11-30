@@ -76,7 +76,7 @@ def test_offset_leaves_the_peers_answer_bracket_alone(offset):
                                           .24, 0, .9, word='V27')) == 96000
 
 
-@pytest.mark.parametrize('extra,offset', [((), .920), (('--p4-answer-offset', '0.9'), .900)])
+@pytest.mark.parametrize('extra,offset', [((), .926), (('--p4-answer-offset', '0.9'), .900)])
 def test_modem_flag_reaches_the_link_options(monkeypatch, extra, offset):
     assert options(monkeypatch, *extra).p4_answer_offset == offset
 

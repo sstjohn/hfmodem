@@ -739,9 +739,11 @@ def test_the_settle_decides_whether_a_peer_can_be_heard_at_all() -> None:
     seen = []
     for rig, cfg in sorted(RIGS.items()):
         settle = cfg["settle"]
-        fits, line = onair._budget(spec.CYCLE_SHORT_S, 0.15, settle)
+        timing = ({"tr_switch_s": cfg["tr_switch_s"]}
+                  if cfg.get("ptt_backend") == "cat" else {})
+        fits, line = onair._budget(spec.CYCLE_SHORT_S, 0.15, settle, **timing)
         keyed_n = int((spec.CYCLE_SHORT_S - settle - spec.P1_PACKET_S) * FS)
-        t0, span = onair._acquisition_window(keyed_n, 0, _d_max_n(settle))
+        t0, span = onair._acquisition_window(keyed_n, 0, _d_max_n(settle), **timing)
         print(f"  {rig}: settle {settle:.3f}, budget {'fits' if fits else 'REFUSES'}"
               f", band [{t0 * 1e3:.0f}, {(t0 + span) * 1e3:.0f}] ms")
         # THE PAIR. A schedule the budget passes must leave a band to search, and
@@ -753,21 +755,13 @@ def test_the_settle_decides_whether_a_peer_can_be_heard_at_all() -> None:
             (rig, line)
         seen.append((rig, fits))
     assert len(seen) >= 3, seen
-    # The table as it stands: the Yaesus and the X6100 keyed from its own board
-    # can call and hear an answer, the Xiegus over USB cannot, and neither can a generic rig on its unmeasured 0.1 s settle. Stated
-    # because it is a fact about this station's hardware and it is the reason a
-    # g90 session has never connected.
     assert dict(seen) == {"ft891": True, "ftdx10": True, "g90": False,
-                          "generic": False, "x6100": False, "x6100_onboard": True}, seen
+                          "generic": False, "x6100": False, "x6100_onboard": True,
+                          "x6100_stock": False, "x6100_relay": True}, seen
 
 
 def test_an_empty_acquisition_band_is_said_to_be_empty() -> None:
-    """The x6100's 0.400 settle drives `_d_max_n` NEGATIVE -- there is no `d`
-    at which an answer fits -- and the budget line printed that as "holds an
-    answer whole for d 55--230 ms": a phantom range an operator at arm time
-    reads as 55-230, over a band that does not exist. A band that is empty is
-    stated as the fact it is, in the one line the operator reads before the
-    refusal."""
+    """An empty band is stated explicitly instead of printed as a phantom range."""
     from hfmodem.core.rigs import RIGS  # noqa: E402
     from hfmodem.shrike import onair  # noqa: E402
 
@@ -801,8 +795,8 @@ def test_a_schedule_that_does_not_close_refuses_to_key(settle_of, refuses, tmp_p
     must never reach `ota.Rig`, and one it passes must, or the case above would be
     satisfied by a station that never keys for anybody.
 
-    The g90 and x6100 have no keying line and never reach the budget, so their
-    settles are tried on the ft891, which has one.
+    Slow settles are tried on the FT-891 to exercise its unchanged LINE refusal.
+    CAT profiles keep their requested mode and report this geometry as advisory.
     """
     from hfmodem.shrike import onair  # noqa: E402
 
@@ -835,7 +829,8 @@ def test_a_schedule_that_does_not_close_refuses_to_key(settle_of, refuses, tmp_p
 
 
 @pytest.mark.parametrize("rig", [name for name, row in RIGS.items()
-                                 if row.get("ptt_iface") is None and name != "generic"])
+                                 if row.get("ptt_iface") is None
+                                 and row.get("ptt_backend") != "cat" and name != "generic"])
 def test_a_rig_without_a_keying_line_listens_instead(rig, tmp_path, monkeypatch,
                                                      capsys) -> None:
     from hfmodem.shrike import onair  # noqa: E402

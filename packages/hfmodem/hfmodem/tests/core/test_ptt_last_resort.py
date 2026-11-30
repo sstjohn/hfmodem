@@ -858,8 +858,12 @@ def _launch(tmp_path, *argv, **env):
     refused before `require_hardware` stats anything, so nothing here opens a
     port, a codec or a transmitter, and RIG_CLAIMED says the claim was inherited,
     so a launch that got as far as claiming is refused for want of one on fd 9."""
-    return subprocess.run(["bash", str(_ONAIR), *argv],
-                          env={**os.environ, "RIG_CLAIMED": str(tmp_path / "claim"), **env},
+    command = ["bash", str(_ONAIR), *argv]
+    # ONAIR_TREE stands in for the tree line, which would otherwise run git.
+    environment = {**os.environ, "RIG_CLAIMED": str(tmp_path / "claim"),
+                   "ONAIR_TREE": "  tree: fixture", **env}
+    hermetic.guard.admit(command, environment, exact=True)
+    return subprocess.run(command, env=environment,
                           capture_output=True, text=True, timeout=120)
 
 

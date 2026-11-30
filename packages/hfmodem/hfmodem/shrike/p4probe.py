@@ -26,11 +26,12 @@ def probe_config(args):
     for key in ('after_connect', 'after_robust', 'p1_robust_stall', 'p1_status_bits45',
                 'hold', 'tx_latency_ms', 'qrm_guard', 'long_cycle', 'tx_drive', 'p1_drive'):
         knobs[key] = getattr(args, key, None)
-    from .p4turn import PEER_ACK
+    from .p4turn import ANSWER_S, LONG_ANSWER_S, PEER_ACK
     knobs['p4_peer_ack'] = dict(PEER_ACK) | dict(knobs.get('p4_peer_ack') or {})
     plan = getattr(args, 'tx_timing_plan', None)
     timing = asdict(plan) if plan is not None else {}
-    offset = knobs.get('p4_answer_offset', .920)
+    offset = knobs.get('p4_answer_offset', ANSWER_S)
+    long_offset = knobs.get('p4_long_answer_offset', LONG_ANSWER_S)
     latency = timing.get('tx_latency_ms', knobs['tx_latency_ms'] or 0.)
     residual = timing.get('p4_answer_residual_ms', 0.)
     correction = (timing.get('latency_samples', round(latency*48))
@@ -40,8 +41,8 @@ def probe_config(args):
     timing.update(answer_offset_s=offset, tx_latency_ms=latency,
                   p4_answer_residual_ms=residual,
                   scheduled_offset_s=offset-correction,
-                  long_answer_offset_s=3.400,
-                  long_scheduled_offset_s=3.400-correction)
+                  long_answer_offset_s=long_offset,
+                  long_scheduled_offset_s=long_offset-correction)
     return dict(knobs, timing_plan=timing,
                 revision=code_revision(Path(__file__).resolve().parent))
 
@@ -64,6 +65,11 @@ class EntryProbe:
     values: tuple = (7, 38)
 
     headers: tuple = field(init=False)
+
+    @staticmethod
+    def waveform_identity(samples):
+        """Capture provenance; replay tests substitute a numerical comparator."""
+        return hashlib.sha256(samples.tobytes()).hexdigest()
 
     def __post_init__(self):
         self.attempts = len(self.values)

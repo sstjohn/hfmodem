@@ -40,7 +40,7 @@ def test_geometry_is_sl1_short_on_the_pactor1_tones_inside_the_raster():
     audio, _, path = _entry()
     assert path is pactor2.PATHS[0]
     assert (path.n_symbols, path.bits_per_cell) == (72, 1)          # DBPSK, short
-    assert abs(onair.P2_ENTRY_END_N / FS - 0.815) < 1e-3
+    assert abs(onair.P2_ENTRY_END_N / FS - 0.84375) < 1e-3
     keyed_s = (audio.size + onair.P2_KEY_LEAD_N) / FS
     assert keyed_s < spec.CYCLE_SHORT_S - 0.210
     assert _band_power(audio, 1350, 1450) > 0.35
@@ -111,10 +111,10 @@ def test_a_grant_on_the_rung_keys_the_p2_entry_and_the_control_is_unchanged():
 
 def test_the_replay_names_the_family_and_the_extent(tmp_path):
     log = _log(tmp_path, "--p1-grant-only", "--p3-entry", "p2sl1")
-    assert "P2 SL1 COMPAT ENTRY 0B 815ms 1400/1600 Hz" in log, log
+    assert "P2 SL1 COMPAT ENTRY 0B 844ms 1400/1600 Hz" in log, log
     assert "SL1 ENTRY 0B" not in log
     # The P2 waveform owns its measured extent for this rung.
-    assert "entry we keyed ends 815.0 ms" in log, log
+    assert "entry we keyed ends 843.8 ms" in log, log
 
 
 def test_a_later_template_rung_owns_its_own_extent(tmp_path):

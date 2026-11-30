@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
+from hfhost.testing.clock_steps import waits_keep_time
 from hfmodem.core.audio import Block
 from hfmodem.lanner import qso
 from hfmodem.station.qsolog import QsoLog
@@ -27,6 +28,8 @@ def rtty_owner(stage4, monkeypatch):
         directory.mkdir()
         loop = Loopback(15)
         monkeypatch.setattr(qso.time, 'monotonic', lambda: loop.t)
+        from hfmodem.core import recording
+        waits_keep_time(monkeypatch, qso, recording)
         log = log or QsoLog(stage4.root / 'contacts.adi', LOCAL)
         keyer = Keyer(loop.sa)
         session = qso.Session(loop.sa, keyer, log, mycall=LOCAL, directory=directory,

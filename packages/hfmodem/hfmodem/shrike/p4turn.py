@@ -23,13 +23,28 @@ DATA_KINDS = (Kind.BODY, Kind.NORMAL, Kind.CHIRP, Kind.LONG)
 
 CYCLE = {Kind.WORD: 1.25, Kind.NORMAL: 1.25, Kind.SHORT: 1.25, Kind.BODY: 1.25,
          Kind.LONG: 3.75, Kind.CHIRP: 3.75}
-T = {Kind.SHORT: 0.920, Kind.BODY: 0.920,
-     Kind.NORMAL: 0.920, Kind.LONG: 3.400, Kind.CHIRP: 3.400}
+# KY2D answered N9VC's normals, shorts and bodies 0.926 after their onsets
+# (k0003 1457.826-1460.926); VA3ZTF answered VE3KPG's at 0.930-0.931.
+ANSWER_S = 0.926
+# Stock answers a long 3.427 (KY2D, k0003 1480.876, 1533.326) to 3.431
+# (VA3ZTF, 10-02 22:15Z 99.280, 103.031) after its onset. We stay at 3.400:
+# at 3.43 a word and the grid's 100 ms turnaround no longer fit before the
+# peer's next long, and the SF8 deadline misses, so K4MSU 11-25 15:05Z
+# replays with every long answer refused. Chirps share the long's slot.
+LONG_ANSWER_S = 3.400
+T = {Kind.SHORT: ANSWER_S, Kind.BODY: ANSWER_S, Kind.NORMAL: ANSWER_S,
+     Kind.LONG: LONG_ANSWER_S, Kind.CHIRP: LONG_ANSWER_S}
+# The station holding the turn keys its next packet 0.323-0.331 after the
+# other's word: N9VC after KY2D's (k0003 1483.049-1486.799), VA3ZTF after
+# VE3KPG's (10-02 22:15Z 104.280-108.630).
+TURNAROUND_S = 0.33
 ACK = {7: "X27", 8: "X27", 11: "X27", 12: "T27", 13: "X27",
        38: "X27", 49: "X27", 59: "X27", 60: "U27", 61: "U27"}
 # Trimode's opening v61 progresses on X27 (0451), not N9VC's U27.
+# X27 moved v5 on every good path: K9KDJ, K4MSU x3, WS8EOC 40 m x2 and
+# WS8EOC 80 m 11-25 13:24Z, whose v5/B run ended in its greeting chirps.
 PEER_ACK = {**{value: word for value, word in ACK.items() if value not in (8, 38, 59)},
-            49: "X27", 53: "U27", 61: "X27"}
+            5: "X27", 49: "X27", 53: "U27", 61: "X27"}
 # What follows a robust-short value on tape.
 # Transitions are SEEN; the value as a level is INFERRED, and v13 also opens
 # walks that end elsewhere.
@@ -50,6 +65,7 @@ LADDER_CHIRP = (13, 49, 53)
 # and an SL5 normal short offering the turn back.
 LADDER_SL5 = (13, 12, 11, 10)
 HANDBACK_REOFFER_SECONDS = 20.
+WEAK_COHERENCE = .09
 CLOSE_TIMEOUT_S = 30.
 # A late decode can owe a word or changeover reply one full peer cycle later.
 REPLY_DRAIN_S = max(T[kind] + CYCLE[kind] for kind in T) + CYCLE[Kind.BODY]
@@ -193,6 +209,7 @@ class CloseContext:
     grant_at: int | None = None
     receive_at: int | None = None
     progress_at: int | None = None
+    peer_at: int | None = None
     held_word_yield: HeldWordYield | None = None
     expired_at: int | None = None
 
@@ -215,14 +232,17 @@ class P4Turn:
         role="iss",
         app_done=False,
         managed_application=False,
-        answer_offset=T[Kind.SHORT],
-        breakin="body",
+        answer_offset=ANSWER_S,
+        long_answer_offset=LONG_ANSWER_S,
+        turnaround=TURNAROUND_S,
+        breakin="stock",
         normal_ack="toggle",
         long_ack="toggle",
         chirp_ack="toggle",
         first_ack="x27",
         chain_reset="turn,form",
         v53_hold=24,
+        v27_run_hold=24,
         y27_first_body="c0",
         turn_entry="current",
         ack_flip=0,
@@ -232,7 +252,7 @@ class P4Turn:
         session_end=None,
         session_wall_end=None,
     ):
-        if data not in ('none', 'body', 'chirp', 'long') or breakin not in ('body', 'y27'):
+        if data not in ('none', 'body', 'chirp', 'long') or breakin not in ('stock', 'body', 'y27'):
             raise ValueError("unknown P4 data or break-in policy")
         if ladder_admit not in ('u27', 'u27,x27') or iss_u27 not in ('repeat', 'ack'):
             raise ValueError('unknown P4 ladder admission or ISS U27 policy')
@@ -265,6 +285,8 @@ class P4Turn:
         self._ack_streak = None
         if v53_hold < 0:
             raise ValueError('P4 v53 hold bound must be nonnegative')
+        if v27_run_hold < 0:
+            raise ValueError('P4 V27 run hold bound must be nonnegative')
         if train_policy not in ("repeat", "passive"):
             raise ValueError("unknown P4 train policy")
         self.train_policy = train_policy
@@ -278,15 +300,21 @@ class P4Turn:
         self._ack_epoch = None
         self._ack_boundary = True
         self._chain_epoch = 0
+        self._keyed_words = []
+        self._read_at = {}
+        self._chain_start = None
+        self._grant_word = None
         self._chain_reason = 'opening'
         self.keyed_ack = {}
         self._answer_kinds = {}
         self.v53_hold = v53_hold
+        self.v27_run_hold = v27_run_hold
         self.y27_first_body = y27_first_body
         self.peer_ack = {**PEER_ACK, **(peer_ack or {})}
         self.fs = fs
-        self.t = {**T, Kind.SHORT: answer_offset, Kind.BODY: answer_offset,
-                  Kind.NORMAL: answer_offset}
+        self.t = {Kind.SHORT: answer_offset, Kind.BODY: answer_offset, Kind.NORMAL: answer_offset,
+                  Kind.LONG: long_answer_offset, Kind.CHIRP: long_answer_offset}
+        self.turnaround = round(turnaround * fs)
         self.outbox = outbox
         self.adapter = adapter
         self.sf8_eligible = None
@@ -297,6 +325,7 @@ class P4Turn:
                            LONG_LADDERS[long_level] if data == 'long' else LADDER_CHIRP)
         self.sends_data = data != 'none'
         self.data_kind = {'long': Kind.LONG, 'chirp': Kind.CHIRP}.get(data, Kind.BODY)
+        self._payload_kind = self.data_kind
         self._restart_packet = None
         self._awaiting_peer_turn = False
         self.require_long_crc = self.sends_data
@@ -321,6 +350,11 @@ class P4Turn:
         self.breakins = 0
         self._peer_cycle = 1.25
         self.peer_phase = None
+        self._gateway_raster = None
+        self._gateway_listen = None
+        self._gateway_first_data = False
+        self._retake_reply_onset = None
+        self._peer_present = False
         self.peer_watch = None
         self._peer_generation = 0
         self._peer_consumed = None
@@ -365,6 +399,8 @@ class P4Turn:
         self._close_refusals = 0
         self._peer_word = None
         self._peer_word_at = -1
+        self._turn_anchor = None
+        self._invited_at = None
         self._close_held_v27 = False
         self.close_context = None
         self._grant_receive_origin = None
@@ -389,8 +425,12 @@ class P4Turn:
         self.call_held = False
         self._opening_unread_head = None
         self._opening_breakin_head = None
-        self._opening_v27 = None
+        self._opening_answer_head = None
+        self._v27_run = None
+        self._held_v27_run = []
+        self._run_cadence = None
         self._opening_wait = False
+        self._opening_repeat = False
         self._opening_end = None
         self._opening_wall_end = None
         self._train_root = None
@@ -486,7 +526,7 @@ class P4Turn:
         self._observation_roots[id(obs)] = obs, root
         return root
 
-    def _accept_source(self, reg, *, handoff=False):
+    def _accept_source(self, reg, *, handoff=False, retake=False):
         obs = reg.observation
         root = self._source_root(reg)
         target = self._emissions.get(reg.responds_to)
@@ -512,6 +552,7 @@ class P4Turn:
                 and obs.stream_sample < self._last_source_onset
                 or reg.responds_to in self._emission_epoch
                 and self._emission_epoch[reg.responds_to] != self._receive_epoch
+                and not retake
                 and reg.responds_to != self._handoff_ticket
                 and not (self._awaiting_peer_turn and target is not None and target.final)
                 and not (self._receive_epoch == 0 and obs.kind == Kind.BODY
@@ -527,7 +568,7 @@ class P4Turn:
                 words.update(self.ladder_admit)
             if self._opening:
                 words.update(('T27', 'W27', 'X27'))
-            if self._repeating_opening_breakin():
+            if self._repeating_opening_breakin() or self._owes_opening_answer():
                 words.add('V27')
             if self.ladder[self.index] in (49, 53) or self._sl5_turn():
                 words.update(('X27', 'V27', 'T27', 'U27'))
@@ -538,12 +579,15 @@ class P4Turn:
                 words.add('U27')
         else:
             words.update(('V27', 'X27', 'Z27'))
+            if self.state == State.IRS_BREAKIN and self._invited():
+                words.add('W27')
         return words
 
     def seed_opening(self, emissions, observations, *, values=None):
         if not emissions:
             return
         self._opening = True
+        self._opening_repeat = False
         self.ladder = tuple(values or [e["value"] for e in emissions if e.get("value") is not None] or (7, 38))
         self.state = State.ISS_LADDER
         self.index = 0
@@ -577,7 +621,7 @@ class P4Turn:
             delta -= round(delta/cycle)*cycle
         return abs(delta) <= tolerance
 
-    def reply_pending_before(self, boundary, now, incoming=None):
+    def reply_pending_before(self, boundary, now, incoming=None, *, exclude_reply=None):
         if now >= boundary + round(REPLY_DRAIN_S*self.fs):
             return False
         packets = [(p.get('body') or p.get('word'), p.get('accepted'))
@@ -597,7 +641,7 @@ class P4Turn:
             if sample < boundary and now < pending['due'] + round(WORD_HORIZON_S*self.fs):
                 return True
         for reply in (self._next, self.last):
-            if reply is None:
+            if reply is None or reply is exclude_reply:
                 continue
             source = reply.accepted_target if reply.accepted_target is not None else reply.current_slot
             if source is None and self._accepted_proposal is not None and reply is self._next:
@@ -611,6 +655,9 @@ class P4Turn:
     def _close_expired(self, now, incoming=None):
         ctx = self.close_context
         if ctx is None:
+            return False
+        if (self._gateway_raster is not None and incoming is not None
+                and not incoming.weak and not incoming.unexpected):
             return False
         if ctx.expired_at is None:
             if now < ctx.end and self._wall_clock() - ctx.wall_started < CLOSE_TIMEOUT_S:
@@ -647,6 +694,35 @@ class P4Turn:
             return
         self._body(due, 0x20, State.ISS_CLOSE)
         self._next = replace(self._next, current_slot=reply_to)
+
+    def _close_resumes(self, ctx, now):
+        """A granted close resumes 5 s after the peer we granted last showed it
+        still holds the ISS seat, and two cycles before either close deadline,
+        sample or wall clock, when no answer to it is owed: an owed answer is
+        keyed, and a peer that keeps sending ends on the deadline. A peer still
+        keying its turn is asked for it (`_resume_close`), as over K4MSU's
+        05:05Z shorts.
+
+        VE3KPG 11-25 14:00Z keyed normals every cycle after our 101.282 grant,
+        unread, and the close resumed 5 s after the grant over them. A peer's
+        robust shorts in its turn do not hold the close off: it asks for the
+        turn over them, as over K4MSU's 05:05Z shorts."""
+        start = ctx.progress_at or ctx.grant_at or ctx.receive_at
+        if start is None:
+            return False
+        # Two of whichever cycle our next key waits on: a long peer's answer
+        # slots are 3.75 s apart.
+        margin = 2 * (self.peer_phase.cycle if self._long_peer_open() else round(1.25*self.fs))
+        quiet = max(start, ctx.peer_at or start)
+        if now >= quiet + 5*self.fs:
+            return True
+        owed = (self._deferred is not None
+                or any(s not in self._decided for s in self.pending)
+                or self._next is not None and (self._next.current_slot_accepted
+                                              or self._next.current_slot is not None))
+        return not owed and (
+            now >= ctx.end - margin
+            or self._wall_clock() - ctx.wall_started >= CLOSE_TIMEOUT_S - margin/self.fs)
 
     def _close_request(self, reg):
         ctx = self.close_context
@@ -741,7 +817,7 @@ class P4Turn:
     def offers_turn(self):
         return (self.state in (State.ISS_GRANT, State.IRS_BREAKIN) and self.last is not None
                 and self.last.kind == Kind.BODY and self.last.state == self.state
-                and not self.last.payload)
+                and (not self.last.payload or self.last.purpose == 'gateway-irs'))
 
     def _grant_ack(self, reg):
         target = self._emissions.get(reg.responds_to)
@@ -798,6 +874,8 @@ class P4Turn:
     def peer_span_fits(self, proposal, length, allowance):
         phase = self.peer_phase
         if phase is None or phase.kind not in (Kind.LONG, Kind.CHIRP):
+            return True
+        if proposal.kind == Kind.BODY and proposal.state == State.IRS_BREAKIN and self._invited():
             return True
         following = phase.onset + ((proposal.stream_sample-phase.onset)//phase.cycle+1)*phase.cycle
         return proposal.stream_sample + length + allowance <= following
@@ -974,7 +1052,10 @@ class P4Turn:
         return "B" if last is not None and last.kind == Kind.NORMAL and last.status == status else "A"
 
     def _begin_data_turn(self, at, state=State.ISS_DATA, *, word_yield=False,
-                         counted_continuation=False):
+                         counted_continuation=False, grant_word=None, offered_body=None):
+        if self.data_kind != self._payload_kind:
+            self.data_kind = self._payload_kind
+            self.ladder = self._payload_ladder
         if self.peer_watch is not None or self.peer_phase is not None and self.peer_phase.kind in (Kind.LONG, Kind.CHIRP):
             self.revoke_peer_watch()
             self.peer_phase = None
@@ -1007,6 +1088,7 @@ class P4Turn:
         self.counter = int(word_yield and self.y27_first_body == 'c1' and self.last is not None
                            and self.last.kind == Kind.WORD and self.last.word == 'Y27')
         self._first_data = True
+        self._grant_word = grant_word
         self._train_initial_data = not word_yield
         self._word_yield = word_yield
         self._ladder_returned = False
@@ -1023,7 +1105,22 @@ class P4Turn:
         self._clear_ack_wait()
         self._restart_packet = None
         self._awaiting_peer_turn = False
-        if word_yield and self.ladder and self.data_kind != Kind.LONG:
+        if offered_body is not None:
+            self._data_packet = offered_body
+            if grant_word == 'V27' and self._first_body_opens_ladder():
+                self._turn_body = offered_body
+                self._turn_values = self.ladder
+                self._data_packet = None
+                self.state = State.ISS_LADDER
+                self._short(at, 0)
+            else:
+                self._data_packet = None
+                self.data_kind = Kind.BODY
+                self.ladder = ()
+                self.counter = 1
+                self._first_data = False
+                self._data(at, kind=Kind.NORMAL)
+        elif word_yield and self.ladder and self.data_kind != Kind.LONG:
             self._short(at, 0)
         else:
             self._data(at, state, Kind.BODY)
@@ -1035,16 +1132,24 @@ class P4Turn:
                      and obs.word == "U27" and self.iss_u27 == "ack"
                      or self._turn_body_v27(obs)))
 
+    def _turn_body_v27_open(self):
+        return (self._first_data and self._data_packet is not None
+                and self._data_packet.kind == Kind.BODY and self._data_packet.status == 0
+                and (self._grant_word != 'V27'
+                     or self.turn_entry == 'ladder' and self.data_kind == Kind.LONG))
+
     def _turn_body_v27(self, obs):
-        """k0003 1460.934-1464.696: N9VC answered KY2D's first body of a turn
-        with V27 and KY2D went on 13, 60 and its long. Ours drew V27 in every
-        slot (WS8EOC and VE3KPG 11-16, K4MSU 11-14 and 11-17), so under the
-        ladder entry V27 acks it. The long then runs straight on at c1: KY2D's
-        1464.696 counter is unread (U0 sec. 1), and its one decoded turn long,
-        1491.503 after body and v61, is c1 (INFERRED)."""
-        return (self.turn_entry == 'ladder' and obs.word == 'V27' and not obs.weak
-                and self.data_kind == Kind.LONG and self._first_data
-                and self._data_packet.kind == Kind.BODY)
+        """k0003 1460.934: N9VC answered KY2D's first body with V27, after a
+        Y27 + idle 0x40 grant, and KY2D went on 13, 60 and its long. So V27
+        acks a status-0 first body whose turn was not granted by a V27 word.
+        After a V27 grant (WS8EOC 11-21 15:49Z: eight copies, all V27) a held
+        V27 may still be the grant word, and no tape shows the body was read.
+        That case stays open, and the body is kept, except under the ladder
+        entry for a long. The word-yield 0x40 body keeps its 09-30 held-V27
+        rule. The long runs straight on at c1: KY2D's 1464.696 counter is
+        unread, and its one decoded turn long (1491.503) is c1 (INFERRED)."""
+        return (obs.word == 'V27' and not obs.weak and self._turn_body_v27_open()
+                and not self._in_run_cadence(obs))
 
     def _expected_data_ack(self, *, idle=False):
         packet = self.last if idle else self._data_packet
@@ -1071,7 +1176,8 @@ class P4Turn:
             return False
         if self.state == State.ISS_HANDBACK:
             if (self.last.state != State.ISS_HANDBACK
-                    or reg.responds_to != self.last.stream_sample):
+                    or reg.responds_to != self.last.stream_sample
+                    or self._in_run_cadence(obs)):
                 return False
             if obs.word == 'Z27':
                 if obs.provisional:
@@ -1100,12 +1206,18 @@ class P4Turn:
                 event = 'handback-seed'
             self.link_events.append(dict(event=event, at=obs.stream_sample))
             return True
-        if (obs.word != 'V27' or obs.provisional or not self.sends_data
+        if (self.breakin == 'stock' or obs.word != 'V27' or obs.provisional or not self.sends_data
                 or self._handback_attempted or self.app_done
                 or self._bytes_waiting() or self._data_packet is not None):
             return False
         if self.state == State.IRS_ANSWER and self.last.kind == Kind.WORD:
             if self.last.state != State.IRS_ANSWER or self.last.word == 'Y27':
+                return False
+            # A peer that sent us data this turn and then keyed shorts is still
+            # mid-transfer: VE3KPG 11-21 (v60/B, V27 35.366), WS8EOC 11-14
+            # 05:36Z (v56, 39.111) and K4MSU 15:45Z (v52, 39.106) each keyed a
+            # lone V27 after our answer, halfway through the greeting.
+            if self.acked_counter is not None and self.last.peer_control is not None:
                 return False
             if not self._in_answer_slot(obs.stream_sample, self.last, repeated=True):
                 return False
@@ -1179,6 +1291,9 @@ class P4Turn:
         self._begin_data_turn(at, counted_continuation=True)
 
     def _commit_data(self, word=None):
+        self._gateway_raster = None
+        self._gateway_listen = None
+        self._gateway_first_data = False
         self._clear_held_word_yield()
         self._retire_data_episode()
         self._train_active = False
@@ -1297,14 +1412,20 @@ class P4Turn:
         )
 
     def armed_repeat(self):
-        """The next slot of an unacknowledged body or normal, which its repeat (or
-        the close its exhausted budget owes) holds until an ACK read in time
-        swaps it; None when nothing is owed."""
+        """The next slot held by an opening or data repeat (or the close its
+        exhausted budget owes), until an ACK read in time swaps it; None when
+        nothing is owed."""
+        if (self._opening and self._opening_wait and self._opening_repeat
+                and self.state == State.ISS_LADDER and self.last is not None
+                and self.last.kind == Kind.SHORT and self.last.value == 38
+                and self._next is None and not self.pending and self._deferred is None):
+            due = self._first_slot(round(CYCLE[Kind.SHORT] * self.fs))
+            return due if self._opening_end is None or due < self._opening_end else None
         if (self.state not in (State.ISS_DATA, State.ISS_DATA_ACK) or self._next is not None
                 or self._data_packet is None or self._data_packet.kind not in (Kind.BODY, Kind.NORMAL)
                 or self.last is None or self.last.payload != self._data_packet.payload):
             return None
-        return self.last.stream_sample + round(CYCLE[self.last.kind] * self.fs)
+        return self._first_slot(round(CYCLE[self.last.kind] * self.fs))
 
     def next_raster(self, now):
         if ((self._breaking_in() or self.peer_watch is not None)
@@ -1323,8 +1444,38 @@ class P4Turn:
         cycle = round((self._peer_cycle if self._requesting() or self.state == State.IRS_ANSWER
                        else CYCLE[self.last.kind]) * self.fs)
         floor = max(now + self.lead, self._refused_due or 0)
-        k = max(1, (floor - self.last.stream_sample + cycle - 1) // cycle)
-        return self.last.stream_sample + k * cycle
+        first = self._first_slot(cycle)
+        return first + max(0, (floor - first + cycle - 1) // cycle) * cycle
+
+    def _first_slot(self, cycle):
+        """Our next slot after our last packet: a cycle on, and in our turn
+        outside the opening no sooner than `turnaround` after its word."""
+        first = self.last.stream_sample + cycle
+        anchor = self._turn_anchor
+        if (anchor is not None and anchor[0] == self.last.stream_sample
+                and not (self._opening and self.state == State.ISS_LADDER
+                         and self.last.kind == Kind.SHORT)
+                and (self.state in ISS_TURN or self._requesting()
+                     or self.breakin == 'stock' and self.state == State.IRS_BREAKIN
+                     and self.offers_turn())):
+            first = max(first, anchor[1] + self.turnaround)
+        return first
+
+    def _note_turn_anchor(self, reg):
+        """The gateway's word to our last packet, which our next one keys
+        `turnaround` after. A provisional onset is good enough to time by."""
+        obs, anchor = reg.observation, self._turn_anchor
+        if (anchor is not None and reg.replaced is not None
+                and reg.replaced.stream_sample == anchor[1]
+                and reg.outcome in (Registered.EXPIRED, Registered.CONTRADICTED)):
+            self._turn_anchor = None
+        if (obs.kind == Kind.WORD and obs.word in p4words.STEPS and obs.word != 'Y27'
+                and not obs.weak and not obs.unexpected and self.last is not None
+                and reg.responds_to == self.last.stream_sample
+                and reg.outcome not in (Registered.EXPIRED, Registered.CONTRADICTED,
+                                        Registered.DUPLICATE)
+                and self._in_answer_slot(obs.stream_sample, self.last)):
+            self._turn_anchor = (self.last.stream_sample, obs.stream_sample)
 
     def _turn_raster(self, now):
         self.revoke_peer_watch()
@@ -1408,6 +1559,22 @@ class P4Turn:
 
     def observe(self, reg, *, now=None):
         obs = reg.observation
+        self._note_turn_anchor(reg)
+        if (self._v27_run is not None and obs.kind != Kind.WORD and not obs.provisional
+                and reg.outcome != Registered.EXPIRED and obs.stream_sample > self._v27_run):
+            self._v27_run = None
+        ctx = self.close_context
+        if (ctx is not None and self.state == State.IRS_ANSWER and not ctx.resumed
+                and (ctx.grant_at or ctx.receive_at) is not None
+                and obs.kind in DATA_KINDS and not obs.provisional
+                and not obs.weak and not obs.unexpected
+                and reg.outcome != Registered.EXPIRED
+                and obs.stream_sample > (ctx.grant_at or ctx.receive_at)):
+            ctx.peer_at = max(obs.stream_sample, ctx.peer_at or obs.stream_sample)
+        if (self._held_v27_run and obs.kind != Kind.WORD and not obs.provisional
+                and reg.outcome != Registered.EXPIRED
+                and obs.stream_sample > self._held_v27_run[-1]):
+            self._held_v27_run = []
         if (self._next is not None and obs.kind in DATA_KINDS
                 and reg.outcome not in (Registered.EXPIRED, Registered.CONTRADICTED,
                                         Registered.DUPLICATE)
@@ -1508,6 +1675,8 @@ class P4Turn:
             return
         if reg.peer_watch_generation is None and not self._current_response(reg):
             return
+        if obs.kind != Kind.LONG and self.chirp_follows(obs):
+            return
         if (self._long_peer_open() and obs.kind == Kind.BODY and obs.frame is not None
                 and obs.frame.status.protocol == 2 and not source_payload(obs.frame.status, obs.frame.data)
                 and (obs.provisional or obs.weak or obs.unexpected
@@ -1523,6 +1692,21 @@ class P4Turn:
                 and self._next.stream_sample != obs.stream_sample
                 + round(self.t[obs.kind] * self.fs)):
             self._next = None
+        retake = (self._gateway_listen is not None and obs.frame is not None
+                  and not obs.provisional and not obs.weak and not obs.unexpected
+                  and reg.outcome in (Registered.NEW, Registered.CONFIRMED,
+                                      Registered.ENRICHED)
+                  and abs(obs.stream_sample - self._gateway_listen) <= round(.035*self.fs))
+        if retake:
+            self._requeue()
+            self._clear_ack_wait()
+            self._data_packet = None
+            self._next = None
+            self.state = State.IRS_ANSWER
+            self._gateway_raster = self._gateway_listen = None
+            self._gateway_first_data = False
+            self._retake_reply_onset = obs.stream_sample
+            self._open_receive_epoch(obs.stream_sample)
         source = (obs.kind == Kind.CHIRP or obs.kind == Kind.BODY
                   and (obs.frame is None or bool(source_payload(obs.frame.status, obs.frame.data))))
         if source:
@@ -1533,7 +1717,7 @@ class P4Turn:
                        and supported and status.protocol in (0, 2)
                        and bool(source_payload(obs.frame.status, obs.frame.data))
                        and reg.responds_to == self._handoff_ticket)
-            accepted, root = self._accept_source(reg, handoff=handoff)
+            accepted, root = self._accept_source(reg, handoff=handoff, retake=retake)
             if not accepted:
                 if (obs.kind in (Kind.BODY, Kind.CHIRP) and obs.frame is None
                         and not obs.weak and not obs.unexpected
@@ -1565,7 +1749,7 @@ class P4Turn:
         elif (obs.kind in (Kind.NORMAL, Kind.LONG) and obs.frame is not None
               and not obs.provisional and not obs.weak and not obs.unexpected):
             self._last_source_onset = max(obs.stream_sample, self._last_source_onset or obs.stream_sample)
-        key = (obs.stream_sample, obs.kind, reg.outcome)
+        key = (obs.stream_sample, obs.kind, reg.outcome, obs.extent_s)
         if not source and key in self._seen:
             return
         if not source and reg.replaced and reg.replaced.stream_sample in self._expired_acks:
@@ -1599,6 +1783,7 @@ class P4Turn:
 
     def _observe_registered(self, reg, now):
         obs = reg.observation
+        self._follow_run_cadence(reg)
         root = self._observation_roots.get(id(obs), (obs, (obs.kind, obs.stream_sample)))[1]
         if (self.close_context is not None and reg.replaced is not None
                 and reg.outcome in (Registered.EXPIRED, Registered.CONTRADICTED)
@@ -1624,7 +1809,11 @@ class P4Turn:
                                 and target.value == self.ladder[self.index])
                     verdict = ('ambiguous' if not reliable or obs.word is None
                                else 'ack' if self._ack(obs, self.index)
+                               else 'heard-repeat-opening' if self._opening
+                               and obs.word in ('T27', 'Z27')
                                else 'refused' if obs.word == 'Z27' else 'repeat')
+                    if verdict == 'heard-repeat-opening':
+                        expected = 'repeat-opening'
                     self.link_events.append(dict(event='IssAck', at=obs.stream_sample,
                                                  responds_to=reg.responds_to, word=obs.word,
                                                  expected=expected, verdict=verdict))
@@ -1783,11 +1972,16 @@ class P4Turn:
                     return
                 self._weak_seen.add(obs.stream_sample)
                 self._clear_ack_wait()
+                speculation = (self._speculative.pop(reg.replaced.stream_sample, None)
+                               if reg.replaced is not None else None)
+                if speculation is not None:
+                    self.state, self.index, self.repeats = speculation
                 if reg.answered is not None:
                     self.weak_ack = None
-                    self._speculative.pop(reg.replaced.stream_sample, None)
-                    self.state = State.ISS_DATA_ACK
-                    self._rollback_until = reg.answered + round(1.25*self.fs)
+                    if speculation is None:
+                        self.state = State.ISS_DATA_ACK
+                    self._rollback_until = (max(reg.answered, self.last.stream_sample)
+                                            + round(1.25*self.fs))
                     self._retry_data(self._rollback_until)
                     return
                 pair = (self.weak_pairs and self._data_packet.kind == Kind.BODY
@@ -1795,7 +1989,10 @@ class P4Turn:
                         and self._emissions[reg.responds_to].retry_of == self.weak_ack)
                 if not pair:
                     self.weak_ack = reg.responds_to if self._data_packet.kind == Kind.BODY else None
-                    self._retry_data(self.next_raster(now))
+                    # A speculative short not yet keyed holds the slot the repeat takes.
+                    self._retry_data(self._next.stream_sample
+                                     if speculation is not None and self._next is not None
+                                     else self.next_raster(now))
                     return
                 obs = replace(obs, weak=False)
             elif obs.word in accepted_words and not qualifying and reg.outcome != Registered.EXPIRED:
@@ -1815,7 +2012,8 @@ class P4Turn:
                       and self._data_packet.status == 0 and self._first_data
                       and self._train_initial_data and not self._word_yield):
                     self._train_active = True
-                if self._train_active or self._opening_wait:
+                if ((self._train_active or self._opening_wait)
+                        and not (self._opening_wait and self._opening_repeat)):
                     self._next = None
         # A refinement can move the lock by a few samples. Carry the pending
         # decision across that refinement instead of inventing another packet.
@@ -1828,6 +2026,16 @@ class P4Turn:
             if reg.replaced.stream_sample in self._dropped:
                 self._dropped.remove(reg.replaced.stream_sample)
                 self._dropped.add(obs.stream_sample)
+        if (self.state == State.ISS_LADDER and self._opening and self.first_body
+                and obs.kind == Kind.WORD and obs.word == 'Y27'
+                and obs.extent_s is not None and obs.extent_s > .85
+                and not obs.provisional and not obs.weak and not obs.unexpected
+                and reg.outcome not in (Registered.EXPIRED, Registered.DUPLICATE)):
+            self.pending.setdefault(obs.stream_sample,
+                {'accepted': False, 'text': False})['opening_span'] = obs
+            if (self._next is not None and obs.stream_sample <= self._next.stream_sample
+                    < obs.stream_sample + round(obs.extent_s * self.fs)):
+                self._withdrawn, self._next = self._next, None
         if reg.outcome == Registered.EXTENDED:
             # WS8EOC 15:38Z: a chirp peer's V27 grant is measured only once the
             # confirmed word is extended, 0.945 s after our Y27.
@@ -1839,14 +2047,20 @@ class P4Turn:
                     and obs.extent_s is not None
                     and abs(obs.stream_sample - self._opening_unread_head) < self.fs//10):
                 self._opening_unread_head = None
+            if (self._opening_answer_head is not None and obs.word == 'Y27'
+                    and obs.extent_s is not None
+                    and abs(obs.stream_sample - self._opening_answer_head) < self.fs//10
+                    and not .50 < obs.extent_s <= .85):
+                self._opening_answer_head = None
             if (self._opening_breakin_head is not None and obs.word == 'Y27'
                     and obs.extent_s is not None
                     and abs(obs.stream_sample - self._opening_breakin_head) < self.fs//10):
+                if (self._repeating_opening_breakin()
+                        and not obs.provisional and not obs.weak and not obs.unexpected
+                        and .50 < obs.extent_s <= .85):
+                    self._opening_answer_head = obs.stream_sample
                 self._opening_breakin_head = None
-            if (
-                obs.stream_sample in self.pending
-                and obs.stream_sample not in self._decided
-            ):
+            if obs.stream_sample in self.pending:
                 self.pending[obs.stream_sample]["word"] = obs
             return
         resolution = reg.outcome in (
@@ -1895,6 +2109,16 @@ class P4Turn:
             self._commit_data()
             self._advance(reg.answered + round(1.25 * self.fs))
             return
+        if (resolution and self.state == State.ISS_DATA and reg.answered is not None
+                and self._armed_repeat_of_data(reg.answered)
+                and self._data_ack(obs) and qualifying and not obs.weak
+                and reg.outcome != Registered.EXPIRED and not obs.provisional
+                and reg.replaced.stream_sample not in self._speculative):
+            # VE3KPG 11-25 14:00Z: the ack confirmed after the armed repeat
+            # keyed, and the same first body went out 8 times.
+            self._after_data_ack(obs, max(reg.answered, self.last.stream_sample)
+                                 + round(1.25 * self.fs))
+            return
         if (
             resolution
             and reg.replaced
@@ -1903,15 +2127,15 @@ class P4Turn:
             prior, index, prior_repeats = self._speculative.pop(
                 reg.replaced.stream_sample
             )
-            ack = (
-                self._data_ack(obs)
-                if prior == State.ISS_DATA_ACK
-                else self._ack(obs, index)
-            )
+            data = prior in (State.ISS_DATA, State.ISS_DATA_ACK)
+            ack = self._data_ack(obs) if data else self._ack(obs, index)
             ack = ack and reg.outcome != Registered.EXPIRED and not obs.provisional
-            if prior == State.ISS_DATA_ACK:
+            if data:
                 ack = ack and qualifying and not obs.weak
             if ack:
+                if prior == State.ISS_DATA and self._data_packet is not None:
+                    self._commit_data(obs.word)
+                    return
                 if prior == State.ISS_DATA_ACK and reg.answered is not None:
                     self._commit_data()
                 if reg.answered is not None:
@@ -1919,12 +2143,16 @@ class P4Turn:
             elif reg.answered is not None:
                 self.index = index
                 self.repeats = prior_repeats
-                if obs.word == "Y27" and reg.outcome != Registered.EXPIRED:
+                # A Y27 head over a short speculated from data holds no ladder
+                # state its body could resume: the data repeats on grid, after
+                # the head's body.
+                if (obs.word == "Y27" and reg.outcome != Registered.EXPIRED
+                        and not data):
                     self._blocked_redue = True
                     self._next = None
                     return
-                at = reg.answered + round(1.25 * self.fs)
-                if prior == State.ISS_DATA_ACK:
+                at = max(reg.answered, self.last.stream_sample) + round(1.25 * self.fs)
+                if data:
                     self.state = prior
                     self._rollback_until = at
                     self._retry_data(at)
@@ -1937,11 +2165,18 @@ class P4Turn:
                     if self._next
                     else self.next_raster(now)
                 )
-                if prior == State.ISS_DATA_ACK:
+                if prior == State.ISS_DATA:
+                    self.state = prior
+                if data:
                     self._retry_data(at)
                 else:
                     self._short(at, index, "B", True)
                 return
+            elif data:
+                # Back to the data as if never speculated: the head registers
+                # below and owns its answer slot, as any Y27 to our data does.
+                self.state = prior
+                self._next = None
         if resolution and reg.answered is not None and obs.kind != Kind.NORMAL:
             return
         if resolution and reg.replaced and reg.replaced.kind != Kind.WORD:
@@ -1957,7 +2192,7 @@ class P4Turn:
             if reg.replaced and reg.replaced.word == "Y27":
                 self._blocked_redue = False
             return
-        if self._repeating_opening_breakin() and self._opening_turn(reg, now):
+        if self._v27_run_turn(reg, now):
             return
         if obs.unexpected and reg.outcome != Registered.EXPIRED:
             self.weak_ack = None
@@ -1971,6 +2206,8 @@ class P4Turn:
         if (self.state == State.IRS_YIELD and obs.kind in (Kind.NORMAL, Kind.LONG, Kind.CHIRP)
                 and obs.frame is None):
             return
+        if self._held_word_v27_run(reg, now):
+            return
         if self._handback_seed(reg, now):
             return
         if obs.kind == Kind.NORMAL and obs.stream_sample not in self._decided:
@@ -1981,6 +2218,8 @@ class P4Turn:
         if (obs.kind in (Kind.LONG, Kind.CHIRP) and obs.frame is None
                 and (self.require_long_crc or obs.kind == Kind.CHIRP
                      or self.long_ack.startswith('toggle'))):
+            if self.chirp_follows(obs):
+                return
             self.pending.setdefault(obs.stream_sample,
                 {'word': None, 'accepted': False, 'text': False})['body'] = obs
             if not obs.provisional:
@@ -1991,6 +2230,7 @@ class P4Turn:
                 return
             if obs.kind == Kind.BODY and not obs.provisional and not obs.weak:
                 self._opening_unread_head = self._opening_breakin_head = None
+                self._opening_answer_head = None
             if obs.kind == Kind.LONG and self.sf8_eligible is not None and not self.sf8_eligible(obs):
                 return
             if (self.close_context is not None and self.state in (State.ISS_CLOSE, State.IRS_ANSWER)
@@ -2202,6 +2442,8 @@ class P4Turn:
                     obs.stream_sample, {"accepted": False, "text": False}
                 )
                 pending["word"] = obs
+                if self._opening_wait and self._opening_repeat and self._next is not None:
+                    self._withdrawn = self._next
                 self._next = None
             return
         if reg.replaced and reg.replaced.word == "Y27":
@@ -2222,11 +2464,28 @@ class P4Turn:
                     and not obs.unexpected
                     and self.close_context is None
                     and reg.outcome not in (Registered.EXPIRED, Registered.DUPLICATE)
-                    and self.outbox.queued and self.allow_breakin
                     and self.last is not None and self.last.kind == Kind.WORD
                     and obs.stream_sample > self.last.stream_sample
                     and reg.responds_to in (None, self.last.stream_sample)):
-                if self._in_answer_slot(obs.stream_sample, self.last, repeated=True):
+                on_raster = self._in_answer_slot(obs.stream_sample, self.last, repeated=True)
+                if (self.breakin == 'stock' and on_raster
+                        and self.last.state == State.IRS_ANSWER
+                        and self.last.ack_identity is not None
+                        and self.last.peer_control is None):
+                    # Trimode goes IRS after its last normal packet without a 0x40 offer,
+                    # answering our word on our raster: we key at its turnaround
+                    # (K4MSU 17:11Z V27 24.107, our slot 24.434).
+                    # The request is always empty: its waveform is prepared before
+                    # the V27, and a request body's data is not counted delivered
+                    # (paper 1.4 step 5); the data follows the grant.
+                    self._turn_raster(now)
+                    self._body(max(self.last.stream_sample + round(1.25 * self.fs),
+                                   obs.stream_sample + self.turnaround),
+                               0x40, State.IRS_BREAKIN)
+                    self._next = replace(self._next, purpose='gateway-irs')
+                elif on_raster and self.outbox.queued and self.allow_breakin:
+                    # Any entry can request after a control answer too,
+                    # including v53/U27 (2031 and 0103).
                     self._break_in(self.next_raster(now))
                 return
             if obs.kind not in (Kind.SHORT, Kind.LONG, Kind.NORMAL):
@@ -2285,6 +2544,9 @@ class P4Turn:
                                                  at=obs.stream_sample, header=obs.header,
                                                  word=word, reason='experimental v59 answer'))
                 elif word is None and obs.value != 53:
+                    # X27 for v59 is inference, with no stock v59 answer: the
+                    # KF7RSF stock tape of 10-01 has only a weak X27 after v8/A
+                    # at 69.006 s.
                     word = 'X27'
                     self.link_events.append(dict(event='unmeasured-peer-ack',
                                                  at=obs.stream_sample, value=obs.value,
@@ -2313,7 +2575,8 @@ class P4Turn:
                 else:
                     self._idle(self.next_raster(now))
             return
-        if obs.word == "V27" and self._grant_ack(reg):
+        if (obs.word == "V27" and self._grant_ack(reg)
+                and self.breakin != 'stock'):
             if (self._long_peer_open() and (obs.weak or obs.unexpected
                     or reg.outcome not in (Registered.NEW, Registered.CONFIRMED, Registered.ENRICHED)
                     or not (obs.extent_s is not None and obs.extent_s >= .240
@@ -2326,14 +2589,21 @@ class P4Turn:
                                          word=obs.word, responds_to=reg.responds_to))
             due = self._turn_raster(now)
             if self.sends_data:
-                self._begin_data_turn(due, word_yield=True)
+                self._begin_data_turn(due, word_yield=True, grant_word=obs.word)
             else:
                 self._advance(due)
             return
         if self.state == State.IRS_BREAKIN:
-            if self._breakin_granted(reg):
+            if self._offered_turn_answer(reg, now):
+                self.link_events.append(dict(event='turn', at=obs.stream_sample,
+                                             word=obs.word, responds_to=reg.responds_to))
+                self._begin_data_turn(self._turn_raster(now), grant_word=obs.word,
+                                      offered_body=self.last)
+            elif self._breakin_granted(reg):
                 self._take_breakin_turn(reg, now)
-            elif not obs.provisional and obs.word != "V27":
+            elif (not obs.provisional and obs.word != "V27"
+                  and not self.reply_pending_before(obs.stream_sample + self.turnaround, now,
+                                                    exclude_reply=self.last)):
                 self.state = State.IRS_ANSWER
             return
         if self.state == State.ISS_CLOSE:
@@ -2349,12 +2619,14 @@ class P4Turn:
                 return
             if target is not self.last:
                 return
-            if self._opening_wait:
-                return
             if (self._opening and target.value == 38
                     and (obs.weak or obs.unexpected
                          or reg.outcome not in (Registered.NEW, Registered.CONFIRMED,
                                                 Registered.ENRICHED, Registered.EXTENDED))):
+                return
+            if self._opening_wait:
+                if not obs.provisional and self._ack(obs, self.index):
+                    self._opening_repeat = True
                 return
             if self._ack(obs, self.index):
                 if target.value != self.ladder[self.index]:
@@ -2370,16 +2642,17 @@ class P4Turn:
                             self.repeats,
                         )
                     self._short(self.next_raster(now), next_index)
-                elif obs.provisional:
-                    self._wait_for_ack(obs)
                 elif self._opening and target.value == 38:
                     self._opening_wait = True
+                    self._opening_repeat = True
                     if self._opening_end is None:
                         self._opening_end = min(
                             self._train_root + round(10*1.25*self.fs),
                             self.session_end or self._train_root + round(10*1.25*self.fs))
                     self._next = None
                     self._clear_ack_wait()
+                elif obs.provisional:
+                    self._wait_for_ack(obs)
                 elif self._turn_body is not None:
                     self._after_turn_ladder(self.next_raster(now))
                 else:
@@ -2397,30 +2670,54 @@ class P4Turn:
                     if obs.weak:
                         self._wait_for_ack(obs)
                     elif (self.state == State.ISS_DATA_ACK and self.ladder
-                          and self._data_packet.kind != Kind.LONG):
+                          and self._data_packet.kind != Kind.LONG
+                          or self.state == State.ISS_DATA and self._first_body_opens_ladder()):
+                        # The first body's ack ends 62 ms before our next
+                        # slot; the ladder short keys on its provisional read.
                         self._speculative[obs.stream_sample] = (
                             self.state,
-                            0,
+                            self.index,
                             self.repeats,
                         )
                         self._short(self.next_raster(now), 0)
                     else:
                         self._wait_for_ack(obs)
                     return
-                final = self._data_packet.final
-                first_body = self._data_packet.kind == Kind.BODY and self._first_data
-                self._commit_data(obs.word)
-                self._train_active = False
-                if final:
-                    self._finish_data_turn(obs.stream_sample)
-                elif first_body and self.data_kind == Kind.LONG:
-                    self._advance(self.next_raster(now))
-                elif self.state == State.ISS_DATA_ACK:
-                    self._advance(self.next_raster(now))
-                else:
-                    self._data(self.next_raster(now))
+                self._after_data_ack(obs, self.next_raster(now))
             elif not obs.provisional and not self._train_active:
                 self._repeat(now)
+
+    def _first_body_opens_ladder(self):
+        """A first body whose ack opens the turn's robust-short ladder."""
+        return (self._first_data and self.data_kind == Kind.LONG and bool(self.ladder)
+                and self._data_packet.kind == Kind.BODY and not self._data_packet.final
+                and not self._closing_failure and self.sends_data)
+
+    def _armed_repeat_of_data(self, at):
+        keyed = self._emissions.get(at)
+        packet = self._data_packet
+        return (keyed is not None and packet is not None
+                and keyed.kind == packet.kind and keyed.payload == packet.payload
+                and keyed.status == packet.status)
+
+    def _after_data_ack(self, obs, at):
+        final = self._data_packet.final
+        first_body = self._data_packet.kind == Kind.BODY and self._first_data
+        self._commit_data(obs.word)
+        if final:
+            self._finish_data_turn(obs.stream_sample)
+        elif first_body and self.data_kind == Kind.LONG or self.state == State.ISS_DATA_ACK:
+            self._advance(at)
+        else:
+            self._data(at)
+
+    def _close_on_hold(self, due, reason):
+        self._closing_failure = self.app_done = True
+        self.reason = reason
+        self._requeue()
+        self.revoke_peer_watch()
+        self.state = State.IRS_CLOSE
+        self._break_in(due)
 
     def _answer_53(self, obs, due):
         """The word for this v53 copy, or None once an unchanged hold reaches its bound."""
@@ -2435,12 +2732,7 @@ class P4Turn:
             if leave:
                 self._break_in(due)
             else:
-                self._closing_failure = self.app_done = True
-                self.reason = f'no progress after {copies} peer control 53 copies'
-                self._requeue()
-                self.revoke_peer_watch()
-                self.state = State.IRS_CLOSE
-                self._break_in(due)
+                self._close_on_hold(due, f'no progress after {copies} peer control 53 copies')
             return None
         key = '53/B' if obs.header == 'B' and '53/B' in self.peer_ack else 53
         return self.peer_ack.get(key, 'U27')
@@ -2463,8 +2755,8 @@ class P4Turn:
         return (eligible or self.app_done
                 or self.state == State.IRS_CLOSE)
 
-    def _break_in(self, due):
-        if self.peer_phase is not None:
+    def _break_in(self, due, *, peer_raster=True):
+        if peer_raster and self.peer_phase is not None:
             due = self.breakin_due(due - self.lead)
         if self.peer_watch is not None:
             if not self._wants_turn(due):
@@ -2477,8 +2769,11 @@ class P4Turn:
                 else:
                     self._recover_peer_turn(due)
                     return
-            self._next = Proposal(Kind.WORD, due, word='Y27', state=State.IRS_BREAKIN,
-                                  peer_watch_generation=self.peer_watch.generation)
+            self._next = (Proposal(Kind.BODY, due, status=0x40, state=State.IRS_BREAKIN,
+                                   peer_watch_generation=self.peer_watch.generation)
+                          if self._invited() else
+                          Proposal(Kind.WORD, due, word='Y27', state=State.IRS_BREAKIN,
+                                   peer_watch_generation=self.peer_watch.generation))
         elif self.breakins >= 4:
             self.link_down("break-in unanswered")
         elif self._closing_turn(due):
@@ -2487,12 +2782,21 @@ class P4Turn:
             # shorts at 05:05Z 88.781.
             self._next = Proposal(Kind.WORD, due, word='Y27', state=State.IRS_BREAKIN,
                                   purpose='close-request')
-        elif self.peer_phase is not None and self.peer_phase.kind in (Kind.LONG, Kind.CHIRP):
+        elif self._long_peer_open() and not self._invited():
             self._next = Proposal(Kind.WORD, due, word='Y27', state=State.IRS_BREAKIN)
         elif self.breakin == "y27":
             self._next = Proposal(Kind.WORD, due, word="Y27", state=State.IRS_BREAKIN)
         else:
             self._body(due, 0x40, State.IRS_BREAKIN)
+
+    def _invited(self):
+        """The stock entry answers a long that offers the turn with the body
+        request too: VA3ZTF keyed its Y27 body 3.431 after VE3KPG's c0 0x40
+        robust-long (10-02 22:15Z 99.600), and KY2D 3.426 after N9VC's c2
+        0x42 (k0003 1477.449). The gateway listens for it, not its next long."""
+        phase = self.peer_phase
+        return (self.breakin == 'stock' and phase is not None and self._invited_at is not None
+                and abs(self._invited_at - phase.onset) < self.fs // 10)
 
     def _closing_turn(self, now):
         """Closing while the peer holds the ISS raster (a close resumed into its
@@ -2508,8 +2812,11 @@ class P4Turn:
                 and now - phase.onset <= 2 * phase.cycle)
 
     def _breakin_granted(self, reg):
+        """A V27 to our bare Y27, under the 11-25 entries only. A stock gateway
+        grants with its own Y27 + idle 0x40 body (N9VC k0003 1460.000)."""
         obs = reg.observation
-        return (obs.kind == Kind.WORD and obs.word == "V27" and not obs.provisional and not obs.weak
+        return (self.breakin != 'stock'
+                and obs.kind == Kind.WORD and obs.word == "V27" and not obs.provisional and not obs.weak
                 and self._requesting() and reg.responds_to == self.last.stream_sample
                 and self._on_peer_carrier(obs)
                 and (not self._long_peer_open() or not obs.unexpected
@@ -2518,12 +2825,43 @@ class P4Turn:
                      and (obs.extent_s is not None and obs.extent_s >= .240
                           or obs.extent_s is None and obs.word_span_supported)))
 
+    def _offered_turn_answer(self, reg, now):
+        obs = reg.observation
+        # Inference (no stock tape): does the gateway answer our v13 with X27?
+        return (self._grant_ack(reg)
+                and (self._invited()
+                     and self.peer_phase.onset + round(self.t[self.peer_phase.kind]*self.fs)
+                     <= self.last.stream_sample
+                 or self.breakin == 'stock' and not self._long_peer_open()
+                 and (obs.word == 'V27' or self.last.purpose == 'gateway-irs'))
+                and not self.reply_pending_before(obs.stream_sample + self.turnaround, now,
+                                                  exclude_reply=self.last)
+                and self.sends_data
+                and (self._bytes_waiting() or self.last.purpose == 'gateway-irs')
+                and self.last.status == 0x40
+                and reg.peer_watch_generation is None
+                and self._current_response(reg) and self._bare_word(obs)
+                and obs.word in ('V27', 'W27') and not obs.provisional
+                and not obs.weak and not obs.unexpected
+                and reg.outcome in (Registered.NEW, Registered.CONFIRMED,
+                                    Registered.ENRICHED, Registered.EXTENDED)
+                and self._in_answer_slot(obs.stream_sample, self.last)
+                and now + self.lead <= max(
+                    self.last.stream_sample + round(CYCLE[self.last.kind] * self.fs),
+                    obs.stream_sample + self.turnaround)
+                and self._on_peer_carrier(obs)
+                and (obs.extent_s is not None and .240 <= obs.extent_s <= .50
+                     or obs.extent_s is None
+                     and (obs.word_span_supported or obs.symbols_read == 27)))
+
     def _on_peer_carrier(self, obs):
-        """K4MSU 1116 170.352: a V27 113 Hz off the peer's chirps took the turn."""
+        """A word off the peer's packet carrier cannot grant. K4MSU 1116 170.352
+        read 113 Hz off the gateway's chirps, one word symbol rate: its own V27,
+        which the receiver now reads again on the lock."""
         packet = next((r.observation for r in reversed(self.events)
                        if r.observation.kind not in (Kind.WORD, Kind.SHORT)
                        and not r.observation.provisional), None)
-        return (packet is None or abs(obs.cfo_hz - p4words.CARRIER_HZ['V27'] - packet.cfo_hz)
+        return (packet is None or abs(obs.cfo_hz - p4words.CARRIER_HZ.get(obs.word, 0.) - packet.cfo_hz)
                 <= PEER_WORD_CFO_HZ)
 
     def _take_breakin_turn(self, reg, now):
@@ -2531,7 +2869,7 @@ class P4Turn:
                                      word=reg.observation.word, responds_to=reg.responds_to))
         due = self._turn_raster(now)
         if self.sends_data:
-            self._begin_data_turn(due, word_yield=True)
+            self._begin_data_turn(due, word_yield=True, grant_word=reg.observation.word)
         else:
             self._advance(due)
 
@@ -2572,6 +2910,18 @@ class P4Turn:
                      and self._train_active and proposal.payload == self.outbox.inflight))):
             return self._train_root if proposal.repeat else proposal.stream_sample
         return None
+
+    def _repeat_opening(self, now):
+        if (not self._opening_repeat or not self._opening_wait
+                or self.state != State.ISS_LADDER or self.last is None
+                or self.last.kind != Kind.SHORT or self.last.value != 38
+                or self._next is not None or self.pending or self._deferred is not None):
+            return
+        due = self.next_raster(now)
+        if self._opening_end is not None and due >= self._opening_end:
+            return
+        self._next = replace(self.last, stream_sample=due, repeat=True,
+                             header='B')
 
     def _train_expired(self, now, *, decision=True):
         if self._opening_wait:
@@ -2661,6 +3011,28 @@ class P4Turn:
                                       dict(pending), self._peer_generation)
         return answer
 
+    def chirp_follows(self, obs):
+        """An open robust burst after a held v5/v53/v55 is that short, not a LONG.
+
+        K4MSU 11-21 59.758 and 66.008, K4MSU 11-16 69.754: every provisional
+        LONG after one of these controls expired and reads offline as the
+        short again; none has been confirmed there. Holding the answer for
+        its span skipped two slots each time. Nor is a normal that opens at
+        no coherence: WS8EOC 11-25 13:47Z read 0.084 at 128.553 and 0.090 at
+        129.775 and moved the held answer off its raster each time, while a
+        real VE3KPG 11-25 14:05Z normal at 34.746 registered at 0.101. A chirp
+        registers at 0.000 before its header is read, the greeting chirp
+        WS8EOC sent at 42.265 on 11-25 13:24Z among them, so it still holds."""
+        return (obs.provisional and obs.frame is None and self.holds_chirp_step()
+                and (obs.kind == Kind.LONG
+                     or obs.kind == Kind.NORMAL and obs.coherence < WEAK_COHERENCE))
+
+    def holds_chirp_step(self):
+        held = self._held_answer
+        return (held is not None and held.kind == Kind.SHORT
+                and held.generation == self._peer_generation
+                and LADDER_MEANING.get(held.answer.peer_control) == 'SL1 chirp next')
+
     def _hold_control(self, reg, proposal):
         obs = reg.observation
         root = self._source_root(reg)
@@ -2677,6 +3049,10 @@ class P4Turn:
         return word in ('X27', 'V27') or kind == Kind.LONG and word == 'T27'
 
     def _overtaken(self, proposal, obs):
+        if (self._opening_wait and self._opening_repeat
+                and proposal.kind == Kind.SHORT and proposal.value == 38):
+            return (obs.stream_sample <= proposal.stream_sample
+                    < obs.stream_sample + round(self.t[obs.kind] * self.fs))
         if proposal.purpose == 'repeat-request':
             return (obs.kind in (Kind.LONG, Kind.CHIRP) and obs.stream_sample <= proposal.stream_sample
                     < obs.stream_sample + round(self.t[Kind.LONG]*self.fs))
@@ -2705,11 +3081,28 @@ class P4Turn:
             repeat_word = 'V27'
         if unread is not None and (kind, form) == unread[1:3]:
             repeat_word = unread[3]
+        # WS8EOC 11-21 15:49Z advances c1/c2 after v13/B's X27: control
+        # answers are outside the data chain. Repeat the last keyed data
+        # answer (including a repeat request) in this receive epoch, even
+        # across a form change. With no such answer, keep the existing seed.
+        if toggle and self.last is not None and self.last.peer_control != 53:
+            data_answer = next((answer for answer in reversed(self._emissions.values())
+                if answer.kind == Kind.WORD and answer.state == State.IRS_ANSWER
+                and answer.peer_control is None
+                and answer.receive_epoch == self._receive_epoch
+                and (answer.ack_identity is not None or answer.purpose == 'repeat-request')),
+                None)
+            if data_answer is not None and self._acks_unread(data_answer.word, kind):
+                repeat_word = data_answer.word
+        if toggle and not self._acks_unread(repeat_word, kind):
+            # A long chain's T27 cannot answer a NORMAL; seed it instead.
+            repeat_word = 'X27' if self.first_ack == 'V27' else partner
         self._unread_data_due = due, kind, form, repeat_word
         if (held is None or held.answer.receive_epoch != self._receive_epoch
                 or held.generation != self._peer_generation):
             answer = Proposal(Kind.WORD, due, word=repeat_word, state=State.IRS_ANSWER,
-                              purpose='repeat-request', current_slot=slot, current_slot_accepted=False)
+                              purpose='repeat-request', current_slot=slot, current_slot_accepted=False,
+                              receive_epoch=self._receive_epoch)
             if log:
                 self._log_answer('repeat-request', slot, answer, kind, repeat=True)
             return answer
@@ -2731,7 +3124,9 @@ class P4Turn:
             answer = replace(answer, word=repeat_word, ack_identity=None,
                              purpose='repeat-request', peer_control=None)
         if answer.purpose == 'repeat-request':
-            answer = replace(answer, ack_reason=None)
+            answer = replace(answer,
+                             word=repeat_word if toggle else answer.word,
+                             ack_reason=None)
         self._answer_kinds[due] = (held.kind, answer.ack_identity,
                                   answer.receive_epoch, self._peer_generation,
                                   self._packet_form(held.context['body']))
@@ -2759,9 +3154,34 @@ class P4Turn:
         self.link_events.append(dict(event='answer-deferred', at=sample, due=later,
                                      kind=pending['body'].kind))
 
+    def _answer_in_slot(self, due, now):
+        slack = self.fs // 10
+        if (self._next is not None and not self._past(now, self._next.stream_sample)
+                and abs(self._next.stream_sample - due) <= slack):
+            return True
+        if self._deferred is not None:
+            pending = self._deferred[1]
+            answer_due = pending['due']
+            if (abs(answer_due - due) <= slack and not self._past(now, answer_due)
+                    and now >= answer_due - self.lead
+                    - round(CYCLE[pending['body'].kind] * self.fs) // 2):
+                return True
+        return any(sample not in self._decided and pending.get('accepted')
+                   and (incoming := pending.get('body')) is not None
+                   and (answer_due := sample + round(self.t[incoming.kind] * self.fs))
+                   <= now + self.lead and not self._past(now, answer_due)
+                   and abs(answer_due - due) <= slack
+                   for sample, pending in self.pending.items())
+
+    def _opening_owns_answer(self, due):
+        return any((opening := pending.get('opening_span')) is not None
+                   and opening.stream_sample <= due
+                   < opening.stream_sample + round(opening.extent_s * self.fs)
+                   for pending in self.pending.values())
+
     def _long_owns_answer(self, due):
-        """An undecided long packet owns its receive span until its answer."""
-        return any(sample not in self._decided
+        """A long packet or measured opening owns its receive span."""
+        return self._opening_owns_answer(due) or any(sample not in self._decided
                    and (incoming := pending.get('body')) is not None
                    and incoming.kind in (Kind.LONG, Kind.CHIRP)
                    and sample <= due < sample + round(self.t[Kind.LONG] * self.fs)
@@ -2777,45 +3197,139 @@ class P4Turn:
     def _repeating_opening_breakin(self):
         """Our repeat word stands for an opening break-in whose form is still unknown."""
         return (self.state == State.ISS_LADDER and self._opening and self.first_body
-                and self.normal_ack in ('toggle', 'x27')
                 and self._opening_breakin_head is not None
                 and self.last is not None and self.last.kind == Kind.WORD
                 and self.last.purpose == 'repeat-request')
 
-    def _opening_turn(self, reg, now):
-        """KO4HJO 1117 30.358-46.609: the gateway left its unread greeting and
-        keyed V27 on our repeat word's raster every cycle. A run of two hands
-        us the turn, as a peer V27 after our answer word does."""
+    def _owes_opening_answer(self):
+        return (self.state == State.ISS_LADDER and self._opening and self.first_body
+                and self._opening_answer_head is not None
+                and self.last is not None and self.last.kind == Kind.WORD
+                and self.last.purpose == 'repeat-request')
+
+    def _v27_run_turn(self, reg, now):
+        """Two peer V27s on our standing word's answer raster hand us the turn.
+
+        KO4HJO 1117 30.358-46.609: the gateway left its unread greeting and
+        keyed V27 on our repeat word's raster every cycle. K4MSU 1116 129.107
+        and KO4HJO 1027 184.112: a gateway that grants our Y27 keys V27 on its
+        raster every cycle until our data comes, though no single one of them
+        may show its span. A peer packet in between is a peer still sending."""
         obs = reg.observation
-        if (not self._bare_word(obs) or obs.word != 'V27' or obs.provisional or obs.weak
-                or reg.outcome in (Registered.EXPIRED, Registered.DUPLICATE)
-                or not any(e.kind == Kind.WORD and e.purpose == 'repeat-request'
-                           and self._in_answer_slot(obs.stream_sample, e, repeated=True)
-                           for e in self._emissions.values())):
+        opening = self._repeating_opening_breakin() or self._owes_opening_answer()
+        if self.breakin == 'stock' or not (opening or self._requesting()
+                                         and self._long_peer_open()):
             return False
-        prior = self._opening_v27
+        anchors = ([e for e in self._emissions.values()
+                    if e.kind == Kind.WORD and e.purpose == 'repeat-request']
+                   if opening else [self.last])
+        if (not self._bare_word(obs) or obs.word != 'V27' or obs.provisional or obs.weak
+                or not opening and obs.unexpected
+                or reg.outcome in (Registered.EXPIRED, Registered.DUPLICATE)
+                or not self._on_peer_carrier(obs)
+                or not any(self._in_answer_slot(obs.stream_sample, e, repeated=True)
+                           for e in anchors)):
+            return False
+        if not opening and self._breakin_granted(reg):
+            return False
+        prior = self._v27_run
         if prior is not None and abs(obs.stream_sample - prior) < self.fs//10:
-            return True
-        self._opening_v27 = obs.stream_sample
+            return opening
+        self._v27_run = obs.stream_sample
         cycle = round(1.25*self.fs)
         if prior is None or abs(obs.stream_sample - prior - cycle) > round(.035*self.fs):
+            return opening
+        if not opening:
+            self._take_breakin_turn(reg, now)
             return True
         self._opening = False
+        self._opening_unread_head = self._opening_breakin_head = None
+        self._opening_answer_head = None
         self.ladder = self._payload_ladder
         self.index = 0
         self.link_events.append(dict(event='turn', at=obs.stream_sample, word=obs.word,
                                      responds_to=reg.responds_to))
-        due = self._turn_raster(now)
+        self._take_word_turn(self._turn_raster(now), obs.word)
+        return True
+
+    def _take_word_turn(self, due, word):
         if not self.sends_data:
             self._advance(due)
         elif self._bytes_waiting():
-            self._begin_data_turn(due, word_yield=True)
+            self._begin_data_turn(due, word_yield=True, grant_word=word)
         elif self._closing_failure or self.app_done or self._handback_attempted:
             # A failing or finished session closes; one hand-back per turn.
             self._data(due)
         else:
             self._body(due, 0x40, State.ISS_HANDBACK)
             self._hold_until = due + round(4*1.25*self.fs)
+
+    def _in_run_cadence(self, obs):
+        """A V27 on the cadence of the run we took the turn from, before that
+        run breaks. WS8EOC 11-25 13:47Z kept its V27s at our key + 0.93 for 14 s
+        past the 24th copy: the answer slot of whatever we key next, so none of
+        them answers it."""
+        cadence = self._run_cadence
+        if cadence is None or obs.word != 'V27':
+            return False
+        late = (obs.stream_sample - cadence) % round(1.25*self.fs)
+        return min(late, round(1.25*self.fs) - late) <= round(.035*self.fs)
+
+    def _follow_run_cadence(self, reg):
+        obs = reg.observation
+        cadence = self._run_cadence
+        if (cadence is None or obs.provisional or obs.weak or obs.unexpected
+                or reg.outcome in (Registered.EXPIRED, Registered.DUPLICATE)
+                or obs.stream_sample <= cadence + self.fs//10):
+            return
+        if (obs.word == 'V27' and self._in_run_cadence(obs)
+                and obs.stream_sample - cadence <= round(1.285*self.fs)):
+            self._run_cadence = obs.stream_sample
+        elif (obs.word == 'V27' and self._in_run_cadence(obs)
+              or obs.kind == Kind.WORD and obs.word is not None
+              and reg.responds_to in self._emissions
+              or obs.kind != Kind.WORD and obs.frame is not None):
+            # A missed copy, another word answering us or a read packet ends
+            # the run; evidence the rest of observe rejects does not.
+            self._run_cadence = None
+
+    def _held_word_v27_run(self, reg, now):
+        """WS8EOC 80 m 11-25 13:47Z keyed V27 at our key + 0.93 every cycle from
+        76.609 to 119.109 while we held X27 to its v5/B, and neither side moved.
+        Two such copies with no peer packet between are a run; at its hold bound
+        the old ladder entry takes the turn and any other entry closes. WS8EOC 11-14
+        02:16Z keyed the same run to our hand-back body, which is not a word."""
+        obs = reg.observation
+        held = self.last
+        if (not self._bare_word(obs) or obs.word != 'V27' or obs.provisional or obs.weak
+                or obs.unexpected or reg.outcome in (Registered.EXPIRED, Registered.DUPLICATE)
+                or self.state != State.IRS_ANSWER or held is None or held.kind != Kind.WORD
+                or held.state != State.IRS_ANSWER or held.word == 'Y27'
+                or not self._in_answer_slot(obs.stream_sample, held, repeated=True)):
+            return False
+        run = self._held_v27_run
+        if run and abs(obs.stream_sample - run[-1]) < self.fs//10:
+            return False
+        if run and abs(obs.stream_sample - run[-1] - round(1.25*self.fs)) > round(.035*self.fs):
+            run.clear()
+        run.append(obs.stream_sample)
+        if len(run) == 2:
+            self.link_events.append(dict(event='peer-v27-run', at=obs.stream_sample,
+                                         first=run[0], held=held.word))
+        if not self.v27_run_hold or len(run) < self.v27_run_hold:
+            return False
+        turn = self.breakin != 'stock' and self.turn_entry == 'ladder'
+        self.link_events.append(dict(event='peer-v27-run-exit', at=obs.stream_sample,
+                                     copies=len(run), action='turn' if turn else 'close'))
+        run.clear()
+        due = self.next_raster(now)
+        if turn:
+            self._run_cadence = obs.stream_sample
+            self.link_events.append(dict(event='turn', at=obs.stream_sample, word=obs.word,
+                                         responds_to=reg.responds_to))
+            self._take_word_turn(self._turn_raster(now), obs.word)
+        else:
+            self._close_on_hold(due, f'no progress after {self.v27_run_hold} peer V27 copies')
         return True
 
     def _answer_unresolved(self, due, incoming, now, head=None):
@@ -2837,12 +3351,14 @@ class P4Turn:
                 slot=head.stream_sample if incoming is None else incoming.stream_sample)
         elif (self.state == State.ISS_LADDER and self._opening and self.first_body
               and head is not None and head.word == 'Y27'
+              and (head.extent_s is None or .50 < head.extent_s <= .85)
               and not head.provisional and not head.weak and not self._long_peer_open()):
             # WS8EOC 1107 17.242: the gateway's Y27 + body broke into our opening
             # and three unread copies drew silence. The opposite chain-start
             # word asks for a repeat; a 0x40 request's answer is our grant. The
             # role stays until the body is read, which decides it.
             self._blocked_redue = False
+            self._opening_wait = self._train_active = False
             # The 1114 break-in interrupted the first opening short, before
             # the v38 train. A completed opening retains its existing WORD
             # receive path, including when it later repeats the first short.
@@ -2853,10 +3369,13 @@ class P4Turn:
             self._opening_breakin_head = head.stream_sample if head.extent_s is None else None
             word = (('X27' if self.first_ack == 'V27' else 'V27') if self.normal_ack == 'toggle'
                     else 'V27' if self.normal_ack == 'x27' else 'U27')
+            if head.extent_s is not None and .50 < head.extent_s <= .85:
+                self._opening_answer_head = head.stream_sample
             self._next = Proposal(Kind.WORD, due, word=word, state=None,
                                   purpose='repeat-request', current_slot_accepted=False)
-        elif (self._unread_opening_breakin() and incoming is not None
-              and incoming.kind == Kind.NORMAL):
+        elif ((self._repeating_opening_breakin() or self._owes_opening_answer())
+              and incoming is not None
+              and incoming.kind in (Kind.NORMAL, Kind.BODY)):
             self._blocked_redue = False
             self._next = replace(self._held_proposal(due, incoming), state=None)
 
@@ -2896,7 +3415,9 @@ class P4Turn:
         self._cancel_deferred('different packet' if repeat else f'peer {obs.kind}')
         return False
 
-    def decide(self, now):
+    def decide(self, now, *, peer_present=False):
+        if self._gateway_listen is not None:
+            return None
         if self._turn_body is not None and self.state != State.ISS_LADDER:
             self._turn_body, self.index = None, 0
         if self._application_limits(now):
@@ -2911,13 +3432,11 @@ class P4Turn:
                 self._defer(sample, pending, sample+round(self.t[pending['body'].kind]*self.fs))
         if self.state == State.DOWN:
             return None
-        if self._close_expired(now):
+        if not (peer_present or self._peer_present) and self._close_expired(now):
             return None
         ctx = self.close_context
-        receive_at = None if ctx is None else ctx.grant_at or ctx.receive_at
-        if (ctx is not None and not ctx.resumed
-                and self.state == State.IRS_ANSWER and receive_at is not None
-                and now >= min(ctx.end, (ctx.progress_at or receive_at) + 5*self.fs)):
+        if (ctx is not None and not ctx.resumed and self.state == State.IRS_ANSWER
+                and self._close_resumes(ctx, now)):
             self._resume_close(now)
         # A current-slot decision must supersede an earlier slot's fallback.
         entries = list(self.pending.items())
@@ -3011,13 +3530,22 @@ class P4Turn:
                 self.unread += 1
                 self._answer_unresolved(due, incoming, now, word)
                 # k0003 1534.257: an unread grant draws the request again.
-                if (now <= due - self.lead and self._requesting() and word is not None
+                if (now <= due - self.lead and word is not None
                         and not word.provisional):
-                    self._break_in(due)
+                    if (self.breakin == 'stock' and self.state == State.IRS_BREAKIN
+                            and self.offers_turn() and not self._answer_in_slot(due, now)):
+                        self._blocked_redue = False
+                        self._body(due, 0x40, State.IRS_BREAKIN)
+                        self._next = replace(self._next, retry_of=self.last.stream_sample,
+                                             current_slot=sample, current_slot_accepted=False)
+                    elif self._requesting():
+                        self._break_in(due)
                 continue
             if self._opening:
                 self._opening = False
                 self._opening_wait = False
+                self._opening_unread_head = self._opening_breakin_head = None
+                self._opening_answer_head = None
                 self.ladder = self._payload_ladder
                 self.index = 0
             identity = ((incoming.frame.status.byte, incoming.frame.data)
@@ -3037,6 +3565,7 @@ class P4Turn:
             status = incoming.frame.status if accepted else None
             queued_turn = (
                 self.state == State.IRS_ANSWER
+                and sample != self._retake_reply_onset
                 and (self.identification_closing or (self.sends_data and self._bytes_waiting()
                      if self._long_peer_open()
                      else self.outbox.queued and self.allow_breakin))
@@ -3054,20 +3583,31 @@ class P4Turn:
                           and not status.extended and not status.source_mode and link_idle)
             long_invitation = (accepted and incoming.kind in (Kind.LONG, Kind.CHIRP)
                                and status.protocol == 2 and pending.get('answer') is not None)
-            if pending.get('peer_handover') and accepted and pending.get('answer') is not None:
+            if sample == self._retake_reply_onset and accepted:
+                self._next = (replace(pending['answer'], stream_sample=due)
+                              if pending.get('answer') is not None else
+                              Proposal(Kind.WORD, due, word='V27',
+                                       state=State.IRS_ANSWER))
+            elif pending.get('peer_handover') and accepted and pending.get('answer') is not None:
                 self._next = replace(pending['answer'], stream_sample=due)
             elif long_invitation:
                 if (queued_turn and not pending.get('watch_recovery')
                         and (self.next_offer_at is None or due >= self.next_offer_at)):
+                    self._invited_at = incoming.stream_sample
                     self._break_in(due)
                 else:
                     self._next = replace(pending['answer'], stream_sample=due)
             # Not on a repeat of a packet we acked: that gets the ack again.
             # WS8EOC 02:06Z and 04:48Z kept sending under every uninvited request.
             elif queued_turn and (idle or invitation or self.identification_closing):
+                if invitation:
+                    self._invited_at = incoming.stream_sample
                 self._break_in(due)
-            elif (self.state == State.IRS_BREAKIN and idle
+            elif (self.state == State.IRS_BREAKIN
+                  and (idle or self.breakin == 'stock' and invitation and incoming.kind == Kind.NORMAL)
                   and self.outbox.queued and self.allow_breakin):
+                if invitation:
+                    self._invited_at = incoming.stream_sample
                 self._break_in(due)
             elif (accepted and self.state == State.IRS_BREAKIN
                   and status.protocol != 2
@@ -3085,9 +3625,15 @@ class P4Turn:
                     and not source_payload(incoming.frame.status, incoming.frame.data)):
                 self._body(due, 0x40, State.ISS_GRANT)
             elif (accepted and self.state == State.IRS_BREAKIN and invitation
+                  and (self.breakin != 'stock' or status.byte == 0x40)
                   and incoming.kind == Kind.BODY and self.last is not None
-                  and pending.get('responds_to') == self.last.stream_sample
+                  and (pending.get('responds_to') == self.last.stream_sample
+                       or self.breakin == 'stock' and deferred
+                       and self.last.retry_of is not None
+                       and pending.get('responds_to') == self.last.retry_of)
                   and not incoming.provisional and not incoming.weak):
+                self._gateway_raster = incoming.stream_sample
+                self._gateway_first_data = False
                 self._begin_data_turn(due, State.ISS_DATA_ACK)
             elif (identity is not None and self._last_ack is not None
                     and identity == self._last_ack[0]
@@ -3119,7 +3665,9 @@ class P4Turn:
                 else:
                     self._next = replace(response, stream_sample=due)
             elif (accepted and incoming.frame.status.protocol == 2
+                    and (self.breakin != 'stock' or status.byte == 0x40)
                     and (incoming.kind == Kind.NORMAL and self.state == State.IRS_BREAKIN
+                    and self.breakin != 'stock'
                     and not self._long_peer_open() and self.peer_watch is None or
                     incoming.kind == Kind.BODY and not source_payload(incoming.frame.status, incoming.frame.data) and (
                     self.state == State.IRS_BREAKIN and (not self._long_peer_open()
@@ -3127,6 +3675,8 @@ class P4Turn:
                     self.state == State.ISS_GRANT and self.last is not None
                     and self.last.state == State.ISS_GRANT
                     and pending.get('responds_to') == self.last.stream_sample))):
+                self._gateway_raster = incoming.stream_sample
+                self._gateway_first_data = False
                 self._begin_data_turn(due, State.ISS_DATA_ACK)
             elif accepted and pending.get('answer') is not None:
                 self._next = replace(pending['answer'], stream_sample=due)
@@ -3134,6 +3684,8 @@ class P4Turn:
                 self._next = Proposal(Kind.WORD, due, word='V27', state=State.IRS_CLOSE,
                                       ack_identity=identity, current_slot=sample)
             elif bare or accepted and incoming.frame.status.protocol == 2:
+                if accepted and incoming.kind == Kind.NORMAL:
+                    self._invited_at = incoming.stream_sample
                 self._grant(due, incoming)
             answering_current = (self._next is not None
                                  and (self._next.accepted_target in (None, sample)
@@ -3179,7 +3731,8 @@ class P4Turn:
         if self._train_expired(now):
             return self._next
         if self._opening_wait and not self.pending:
-            return None
+            self._repeat_opening(now)
+            return self._next
         handback_due = (self._handback_attempted and self._hold_until is not None
                         and self.next_raster(now) >= self._hold_until)
         if (self.state in (State.ISS_HOLD, State.ISS_GRANT, State.ISS_HANDBACK)
@@ -3237,9 +3790,28 @@ class P4Turn:
             policy == 'toggle-t27' or policy == 'toggle'
             and form == 'normal long') else 'V27')
 
+    def _moved_by(self, counter):
+        """The first word we keyed after our last read of packet `counter`.
+
+        The peer can advance on a data answer to an unread slot. When
+        the next packet's first copy is unread, as after WS8EOC's changeover
+        body on 11-16 and 11-21 (a silent slot, then c1/B), the earliest word
+        it could have moved on is this one."""
+        read = self._read_at.get(counter)
+        if read is None:
+            return None
+        answer = read[0] + round(self.t[read[1]] * self.fs)
+        slack = round(.2 * self.fs)
+        first = next(((at, word) for at, word in self._keyed_words if at >= answer - slack), None)
+        if first is None or first[0] > answer + round(CYCLE[read[1]] * self.fs) + slack:
+            return None
+        return first[1]
+
     def _counted_ack(self, obs):
         status = obs.frame.status
         counter = status.counter
+        self._read_at[counter] = max(self._read_at.get(counter, (obs.stream_sample, obs.kind)),
+                                     (obs.stream_sample, obs.kind), key=lambda read: read[0])
         policy = self._ack_policy(obs.kind)
         if policy == 'x27':
             return 'X27', 'x27 every new packet'
@@ -3260,6 +3832,7 @@ class P4Turn:
             partner = 'V27'
             return (partner if counter & 1 else 'X27'), f'counter {counter}'
         if self._ack_boundary:
+            self._chain_start = counter
             return self.first_ack, 'chain start'
         if (self._ack_chain is not None and self._ack_epoch == self._receive_epoch
                 and counter == self._ack_chain[0]):
@@ -3275,8 +3848,14 @@ class P4Turn:
                 return partner, f'flip after {streak[2]} repeats under {word}'
             return word, f'repeat keeps {word}'
         if self._chain_starts(self._packet_form(obs)):
+            self._chain_start = counter
             return self.first_ack, 'chain start'
-        previous_word = self._ack_chain[1]
+        previous = self._ack_chain[0]
+        # Only the chain-start packet: past it, a repeat keyed for a late read
+        # did not move the peer, and crediting it costs about three cycles.
+        moved = self._moved_by(previous) if previous == self._chain_start else None
+        self._chain_start = None
+        previous_word = moved or self._ack_chain[1]
         partner = self._ack_partner(obs.kind, self._packet_form(obs))
         word = partner if previous_word == 'X27' else 'X27'
         return word, f'new packet after {previous_word}'
@@ -3310,9 +3889,14 @@ class P4Turn:
             return
         # Once we hold the turn, a peer's empty protocol-2 body is its grant
         # whatever it followed; as IRS the same body can be its invitation.
-        if self.breakin == 'y27' and self.state == State.IRS_ANSWER and self._wants_turn():
+        # A stock client asks for an offered turn: KY2D's 0x40 body answered
+        # N9VC's 'VC>' 0x41 normal (k0003 1459.076), and only N9VC's own
+        # 0x40 body then granted it.
+        if (self.breakin in ('y27', 'stock') and self.state == State.IRS_ANSWER
+                and self._wants_turn()):
             self._break_in(due)
         elif (incoming is not None and incoming.kind == Kind.BODY and self.sends_data and self.state in ISS_TURN
+                and (self.breakin != 'stock' or incoming.frame.status.byte == 0x40)
                 and not source_payload(incoming.frame.status, incoming.frame.data) and self._bytes_waiting()):
             self._begin_data_turn(due, State.ISS_DATA_ACK)
         elif self.grants >= 4 and self.ladder:
@@ -3321,12 +3905,41 @@ class P4Turn:
         else:
             self._body(due, 0x40, State.ISS_GRANT)
 
+    def gateway_packet_due(self, at, span):
+        anchor = self._gateway_raster
+        if (anchor is None or not self._gateway_first_data
+                or self.state not in (State.ISS_DATA_ACK, State.ISS_LADDER, State.ISS_CLOSE)):
+            return None
+        cycle = round(CYCLE[Kind.BODY]*self.fs)
+        due = anchor + cycle
+        while due + round(self.t[Kind.BODY]*self.fs) <= at:
+            due += cycle
+        return due if due < at + span else None
+
+    def listen_for_gateway(self, due):
+        self._next = None
+        self._accepted_proposal = None
+        self._gateway_listen = due
+
+    def gateway_listen_finished(self, silent):
+        if self._gateway_listen is None:
+            return
+        if silent:
+            self._gateway_listen = self._gateway_raster = None
+            self._gateway_first_data = False
+        else:
+            self._gateway_listen += round(CYCLE[Kind.BODY]*self.fs)
+
     def sf8_source(self, proposal):
         # A held ACK repeated in a later slot is not bound by the SF8 copy's own deadline.
         return self._sf8_acks.get(proposal.ack_identity) if proposal.current_slot_accepted else None
 
     def can_key(self, proposal):
         if self._application_limits(proposal.stream_sample):
+            return False
+        if self._opening_wait and self._train_expired(proposal.stream_sample):
+            return False
+        if self._opening_owns_answer(proposal.stream_sample):
             return False
         if proposal is self._withdrawn:
             return False
@@ -3387,6 +4000,13 @@ class P4Turn:
         proposal = replace(
             proposal, stream_sample=proposal.stream_sample if at is None else at
         )
+        if (self._gateway_raster is not None and proposal.state == State.ISS_DATA_ACK
+                and proposal.payload):
+            self._gateway_first_data = True
+        if (proposal.kind == Kind.WORD and proposal.word in ('X27', 'V27', 'T27')
+                and proposal.peer_control is None):
+            self._keyed_words.append((proposal.stream_sample, proposal.word))
+            del self._keyed_words[:-16]
         train_root = self.train_root_for(proposal)
         if train_root is not None:
             self._train_keyed[proposal.stream_sample] = train_root
@@ -3427,6 +4047,8 @@ class P4Turn:
             self.revoke_peer_watch()
         acquisition = ((proposal.state in ISS_TURN and not waiting_emission)
                        or proposal.state == State.IRS_BREAKIN)
+        if acquisition:
+            self._retake_reply_onset = None
         if self.peer_phase is not None and proposal.kind in (Kind.WORD, Kind.BODY):
             if proposal.state in (State.IRS_ANSWER, State.IRS_BREAKIN, State.IRS_CLOSE):
                 self._peer_consumed = proposal.stream_sample
@@ -3707,7 +4329,7 @@ class P4Turn:
             return
         if not self.last or self.last.kind == Kind.WORD:
             return
-        at = (self.last.stream_sample + round(CYCLE[self.last.kind] * self.fs)
+        at = (self._first_slot(round(CYCLE[self.last.kind] * self.fs))
               if now is None else self.next_raster(now))
         if (self.state == State.ISS_LADDER and not self._opening and self.data_kind == Kind.CHIRP
                 and self.ladder == LADDER_CHIRP and self.index < len(self.ladder) - 1
@@ -3773,12 +4395,17 @@ class P4Turn:
             chirp_slot=self._chirp_slot(at) if self.last.kind == Kind.CHIRP else 0,
         )
 
-    def silence(self, at, *, answer_due=None):
+    def silence(self, at, *, answer_due=None, peer_present=False):
+        if self._gateway_listen is not None or peer_present and self.state == State.ISS_CLOSE:
+            return
         if self._application_limits(at):
             return
         if self._close_expired(at):
             return
-        if self._train_expired(at) or self._opening_wait or self._train_active:
+        if self._train_expired(at) or self._train_active:
+            return
+        if self._opening_wait:
+            self._repeat_opening(at)
             return
         ctx = self.close_context
         if ctx is not None and self.state == State.ISS_CLOSE and ctx.first_request is not None:
@@ -3787,8 +4414,7 @@ class P4Turn:
                 return
         if (ctx is not None and self.state == State.IRS_ANSWER and not ctx.resumed
                 and (ctx.grant_at is not None or ctx.receive_at is not None)):
-            start = ctx.progress_at or ctx.grant_at or ctx.receive_at
-            if at < start + 5*self.fs:
+            if not self._close_resumes(ctx, at):
                 return
             self._resume_close(at)
             return
@@ -3808,7 +4434,10 @@ class P4Turn:
             self.observe(RegisteredObservation(expired, Registered.EXPIRED, expired), now=at)
             self._expired_acks.add(expired.stream_sample)
         if self._blocked_redue:
-            if (self.state != State.IRS_ANSWER or self.pending and
+            # A Y27 head to our data whose own body never reads blocks the
+            # data states only for that body's window; the data then repeats.
+            if (self.state not in (State.IRS_ANSWER, State.ISS_DATA, State.ISS_DATA_ACK)
+                    or self.pending and
                     max(self.pending) + round(self.t[Kind.BODY]*self.fs)
                     >= at + self.lead - self.fs//10):
                 return
@@ -3816,6 +4445,14 @@ class P4Turn:
         if self._deferred or self.pending and any(s not in self._decided for s in self.pending):
             return
         if self._next is not None:
+            return
+        if (self.breakin == 'stock' and self._breaking_in() and self.offers_turn()
+                and answer_due == self._first_slot(round(CYCLE[self.last.kind]*self.fs))
+                and (not self._long_peer_open() or self._invited()
+                     and self.peer_phase.onset + round(self.t[self.peer_phase.kind]*self.fs)
+                     <= self.last.stream_sample)
+                and not self.reply_pending_before(answer_due, at, exclude_reply=self.last)):
+            self._break_in(answer_due, peer_raster=False)
             return
         if self.peer_watch is not None and self.state in (State.ISS_GRANT, State.IRS_BREAKIN):
             self._repeat(at)
@@ -3843,7 +4480,8 @@ class P4Turn:
                 self.link_down("close silence")
         elif self._breaking_in():
             self._break_in(self.next_raster(at))
-        elif self.state == State.IRS_ANSWER or self._unread_opening_breakin():
+        elif (self.state == State.IRS_ANSWER or self._unread_opening_breakin()
+              or self._owes_opening_answer()):
             due = answer_due if answer_due is not None else self.next_raster(at)
             if self._long_owns_answer(due):
                 return
@@ -3853,12 +4491,13 @@ class P4Turn:
                 self._break_in(due)
             else:
                 self._next = self._held_proposal(due)
-                if self._unread_opening_breakin():
+                if self._unread_opening_breakin() or self._owes_opening_answer():
                     self._next = replace(self._next, state=None)
         elif self._repeating_opening_breakin():
-            # KO4HJO 1117 26.931: one repeat word, then sixteen silent slots.
-            self._next = replace(self.last, repeat=True, stream_sample=(
-                answer_due if answer_due is not None else self.next_raster(at)))
+            due = answer_due if answer_due is not None else self.next_raster(at)
+            if self._long_owns_answer(due):
+                return
+            self._next = replace(self.last, repeat=True, stream_sample=due)
         elif self.state not in (State.ISS_HOLD, State.IRS_YIELD, State.DOWN):
             self._repeat(at)
         if expired is not None and self._next is not None:

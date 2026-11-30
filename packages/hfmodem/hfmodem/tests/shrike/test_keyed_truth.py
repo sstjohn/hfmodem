@@ -623,6 +623,7 @@ def launcher(tmp_path, monkeypatch):
     library = tmp_path / "tools/lib/ports.sh"
     library.parent.mkdir(parents=True)
     library.write_bytes(_PORTS_LIB.read_bytes())
+    shutil.copy2(_TOOLS / "lib/launcher_args.sh", library.parent)
     interpreter = tmp_path / ".venv/bin/python"
     interpreter.parent.mkdir(parents=True)
     interpreter.symlink_to(sys.executable)

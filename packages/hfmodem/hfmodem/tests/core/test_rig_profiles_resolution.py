@@ -245,9 +245,60 @@ output="X6100 playback codec"
 ''', encoding="utf-8")
     cfg = config.load(path, environ={})
     assert cfg.selected_rig == "x6100" and cfg.station.transmit is False
-    assert cfg.rig.cat == "civ" and cfg.full_scale_w == 10
+    assert cfg.rig.cat == "x6100_pc" and cfg.rig.ptt.backend == "cat" and cfg.full_scale_w == 10
     assert cfg.audio_chain == "x6100_usb"
     assert cfg.audio.input == "X6100 capture codec"
     assert cfg.audio.output == "X6100 playback codec"
     assert cfg.resolved_profile["cat_port"] == "fixture-cat"
     assert cfg.rig.ptt.port == "" and "ptt_port" not in cfg.resolved_profile
+
+
+def test_receive_only_g90_station_loads_without_keying_port(tmp_path):
+    path = tmp_path / "station.toml"
+    path.write_text('''schema=1
+[station]
+control="local"
+regulatory="unregulated"
+because="offline fixture"
+transmit=false
+[rig]
+model="g90"
+[rig.profiles.g90]
+cat_port="fixture-cat"
+[audio.chains.g90_external]
+input="G90 capture codec"
+output="G90 playback codec"
+''', encoding="utf-8")
+    cfg = config.load(path, environ={})
+    assert cfg.selected_rig == "g90" and cfg.station.transmit is False
+    assert cfg.rig.cat == "civ" and cfg.full_scale_w == 20
+    assert cfg.audio_chain == "g90_external"
+    assert cfg.audio.input == "G90 capture codec"
+    assert cfg.audio.output == "G90 playback codec"
+    assert cfg.resolved_profile["cat_port"] == "fixture-cat"
+    assert cfg.rig.ptt.port == "" and "ptt_port" not in cfg.resolved_profile
+
+
+@pytest.mark.parametrize("name", ["x6100", "x6100_stock", "x6100_relay"])
+def test_cat_ptt_timing_overrides_warn_and_leave_rigs_authoritative(name, capsys):
+    overrides = dict(settle=.4, tr_switch_s=.5, tr_recovery_slack_s=.6, tx_latency_ms=20,
+                     calibration_status="MEASURED", calibration_evidence="local bench",
+                     cat_port="local-cat", ptt_port="local-ptt")
+    _, profile, sources = rigs.resolve_profile(name, environ={}, profiles={name: overrides})
+    warnings = capsys.readouterr().err
+    for key in set(overrides) - {"cat_port", "ptt_port"}:
+        assert profile.get(key) == rigs.RIGS[name].get(key)
+        assert f"{name}] {key}" in warnings and "override ignored" in warnings
+        assert sources.get(key, "rig-profile") == "rig-profile"
+    assert profile["cat_port"] == "local-cat" and profile["ptt_port"] == "local-ptt"
+    assert sources["cat_port"] == sources["ptt_port"] == "station-toml"
+
+
+def test_ft891_still_accepts_all_physical_timing_overrides(capsys):
+    overrides = dict(settle=.4, tr_switch_s=.5, tr_recovery_slack_s=.6, tx_latency_ms=20,
+                     calibration_status="MEASURED", calibration_evidence="local bench")
+    _, profile, sources = rigs.resolve_profile("ft891", environ={}, profiles={"ft891": overrides})
+    assert all(profile[key] == value for key, value in overrides.items())
+    assert all(sources[key] == "station-toml" for key in overrides)
+    assert profile["tx_latency_status"] == "MEASURED"
+    assert not capsys.readouterr().err

@@ -41,19 +41,22 @@ def recorded_controls():
 @pytest.mark.parametrize('enabled', [False,True])
 def test_recorded_climb_does_not_spend_two_extra_fields_in_hold_trial(enabled):
     host,seam = sender(enabled)
+    host.arq.cfg.p3_cs4_parity = False          # VE3KPG 0924-0033 as flown
     for ev in recorded_controls():
         host.on_rx_event(ev)
-    # CS4 acknowledges under the trial too (VE3KPG 0924-0033); only the
-    # repeated CS5 is held, so the trial keeps SL3 where the ladder walks down.
+    # The even trial holds CS4, so the later CS5s start their walk from SL3.
     if enabled:
-        assert [sl for sl,_,_ in seam.frames] == [2,3,4,4,3,3,3,3]
-        assert [status for _,status,_ in seam.frames] == [1,2,3,3,3,3,3,3]
-        assert host.arq._buffer_raw == len(BODY)-23-59
+        assert [sl for sl,_,_ in seam.frames] == [2,3,3,3,2,2,2,2]
+        assert [status for _,status,_ in seam.frames] == [1,2,2,3,3,3,3,3]
+        assert host.arq._buffer_raw == len(BODY)-23-23
     else:
-        assert [sl for sl,_,_ in seam.frames] == [2,3,4,4,3,2,1,1]
-        assert [status for _,status,_ in seam.frames] == [1,2,3,3,3,3,3,3]
-        assert host.arq._buffer_raw == len(BODY)-23-59
-        assert host.arq._inflight.payload + bytes(host.arq._outbuf) == BODY[23+59:]
+        assert [sl for sl,_,_ in seam.frames] == [2,3,3,3,2,1,1,1]
+        assert [status for _,status,_ in seam.frames] == [1,2,2,3,3,3,3,3]
+        assert host.arq._buffer_raw == len(BODY)-23-23
+        assert host.arq._inflight.payload + bytes(host.arq._outbuf) == BODY[23+23:]
+    assert seam.frames[1] == seam.frames[2] and len(seam.frames[1][2]) == 23
+    assert host.arq.tx_acked_bytes == 3+23+23
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == BODY[23+23:]
 
 
 def test_a_repeated_cs4_acknowledges_under_the_trial():

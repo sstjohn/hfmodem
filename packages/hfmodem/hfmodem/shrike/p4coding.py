@@ -19,11 +19,18 @@ from dataclasses import dataclass
 from numbers import Integral
 from typing import Iterable
 
+import numpy as np
+
 Bits = tuple[int, ...]
 State = tuple[int, int, int]
 
 
 def _bits(values: Iterable[int], name: str) -> Bits:
+    if isinstance(values, np.ndarray) and values.ndim == 1 and values.dtype.kind in 'iu':
+        # Decoders re-encode whole uint8 frames; per-element ABC checks cost more than the encoder.
+        if np.any((values != 0) & (values != 1)):
+            raise ValueError(f"{name} must contain integer bits (0 or 1)")
+        return tuple(values.tolist())
     result = tuple(values)
     if any(not isinstance(v, Integral) or v not in (0, 1) for v in result):
         raise ValueError(f"{name} must contain integer bits (0 or 1)")

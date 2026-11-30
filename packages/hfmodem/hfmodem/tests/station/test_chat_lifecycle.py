@@ -9,6 +9,7 @@ import pytest
 
 from hfmodem.bbs.store import Store
 from hfmodem.station.chat import Attachment, AttachmentGate
+from hfmodem.station.bbs import StationBBS
 from hfmodem.station.sessions import Refused
 from hfmodem.kestrel.host.server import HostSession
 
@@ -51,7 +52,10 @@ def attachment(tmp_path, monkeypatch, *, bbs_path=None, line='low'):
     chat = SimpleNamespace(station=station, fence=Fence(), session=None,
                            service=SimpleNamespace(incarnation='test-station'), generation=1)
     monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path))
-    return Attachment(chat), events
+    item = Attachment(chat)
+    station.bbs = (StationBBS(bbs_path) if bbs_path else
+                   SimpleNamespace(path=None, release=lambda **kwargs: item.bbs.close(**kwargs)))
+    return item, events
 
 
 def reserved(a):
@@ -85,14 +89,15 @@ def test_bbs_owner_conflict_refuses_before_modem_factory(tmp_path, monkeypatch):
     a, events = attachment(tmp_path, monkeypatch, bbs_path=str(config))
     with Store(tmp_path / 'state'):
         with pytest.raises(Refused, match='BBS|bbs|owner|owned'):
-            a.open()
+            a.station.bbs.submit(a.open, lambda deadline: None).result(3)
         assert a._closed
         assert_reserved(a)
         a.release()
+    a.station.bbs.close()
     assert events == ['gate-release']
 
 
-def test_startup_failure_after_bbs_acquisition_closes_store_before_release(tmp_path, monkeypatch):
+def test_startup_failure_after_bbs_acquisition_retains_station_store(tmp_path, monkeypatch):
     config = tmp_path / 'bbs.toml'
     config.write_text('[bbs]\nstate_root = "state"\n')
     a, events = attachment(tmp_path, monkeypatch, bbs_path=str(config))
@@ -102,12 +107,13 @@ def test_startup_failure_after_bbs_acquisition_closes_store_before_release(tmp_p
 
     a.station.sessions.start = fail
     with pytest.raises(ValueError, match='registration failed'):
-        a.open()
-    assert a.bbs.store is None
-    with Store(tmp_path / 'state'):
-        pass
+        a.station.bbs.submit(a.open, lambda deadline: None).result(3)
+    assert a.bbs.store is not None
     assert_reserved(a)
     a.release()
+    a.station.bbs.close()
+    with Store(tmp_path / 'state'):
+        pass
     assert events == ['gate-release']
 
 

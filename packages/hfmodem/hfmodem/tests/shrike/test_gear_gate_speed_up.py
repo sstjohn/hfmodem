@@ -211,6 +211,7 @@ def test_the_peers_own_gear_commands_are_untouched(speed_up):
     host, seam = linked_at(speed_up, speed_up_after=3)
     host.arq.role = arq.ISS
     host.arq.speed_level = 1
+    host.arq.on_host_data(b"x" * 200)       # an idle field takes no step (SCS 15.4.2)
     host.arq.on_rx_cs(arq.CS_SPEED_UP)
     assert host.arq.speed_level == 2
 

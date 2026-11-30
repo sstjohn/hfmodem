@@ -310,7 +310,8 @@ def test_a_cs5_train_on_the_first_packet_holds_the_link():
     acknowledge(host)
     first = tx.emissions[-1]
     assert first[1] == "packet" and first[3] == 0x5b
-    for _ in range(3 * arq.UNREAD_RUNG_REPEATS):
+    # Past the unread-rung bound, short of `arq.P3_REPEAT_COPIES`.
+    for _ in range(2 * arq.UNREAD_RUNG_REPEATS):
         host.on_rx_event(cs(arq.CS_NAK))
         host.tick()
         assert host.arq.state is arq.State.CONNECTED

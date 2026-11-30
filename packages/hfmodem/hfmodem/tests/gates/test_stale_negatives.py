@@ -586,8 +586,8 @@ REPORTS = "*-REPORT*.md"
 
 #: Every log in the tree, not just the ones at the top of `working/`. A shallow glob
 #: stood here and missed 34 quotations that a session directory or a capture holds
-#: verbatim -- `captures/onair-0825-2101/` alone answers ten. 869 files and 6.5 MB,
-#: enumerated and read in 0.1 s together, so the cost this was avoiding is not there.
+#: verbatim -- `captures/onair-0825-2101/` alone answers ten. It also reaches the
+#: record's run-output trees, so it is large: `_holds` reads a log's joined text first.
 LOG_TREES = ("working/**/*.log", "working/**/*.narr", "logs/**/*.log",
              "logs/**/*.narr", "captures/**/*.log", "captures/**/*.narr")
 
@@ -818,7 +818,7 @@ def test_output_immediately_after_a_commit_subject_is_still_a_quotation(tmp_path
 
 
 @pytest.fixture(scope="module")
-def logs() -> dict[str, list[str]]:
+def logs() -> dict[str, _Log]:
     """Every log the reports are written off, a line at a time, whitespace flat.
 
     Keyed by the path from the repository root. Bare name stood here and collapsed
@@ -832,10 +832,19 @@ def logs() -> dict[str, list[str]]:
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
         # Session transcripts echo source and pytest failures, including this
         # gate's own known misquotations. They are not independent run output.
-        if any(line.startswith("OpenAI Codex v") for line in lines[:32]):
+        if (any(line.startswith("workdir: ") for line in lines[:32])
+                and any(line.startswith("session id: ") for line in lines[:32])):
             continue
-        found[path.relative_to(evidence.RECORD).as_posix()] = [_flat(ln) for ln in lines]
+        found[path.relative_to(evidence.RECORD).as_posix()] = _Log(_flat(ln) for ln in lines)
     return found
+
+
+class _Log(list):
+    """A log's flattened lines, with their text joined once."""
+
+    def __init__(self, lines):
+        super().__init__(lines)
+        self.text = "\n".join(self)
 
 
 def test_a_transcript_echoing_the_gate_is_not_evidence(tmp_path, monkeypatch):
@@ -846,7 +855,8 @@ def test_a_transcript_echoing_the_gate_is_not_evidence(tmp_path, monkeypatch):
     (working / "renamed.log").write_text(
         "Reading additional input from stdin...\n"
         "ERROR: failed to refresh available models\n"
-        "ERROR: failed to refresh available models\nOpenAI Codex v0.159.1\n"
+        "ERROR: failed to refresh available models\n"
+        "workdir: /tmp/project\nsession id: example-session\n"
         f"E     {quote}\n")
     (working / "session.log").write_text("receiver rms 0.5 -> LIVE\n")
     found = logs.__wrapped__()
@@ -854,7 +864,10 @@ def test_a_transcript_echoing_the_gate_is_not_evidence(tmp_path, monkeypatch):
     assert not any(_holds(lines, quote) for lines in found.values())
 
 
-def _holds(lines: list[str], quote: str) -> bool:
+def _holds(lines: _Log, quote: str) -> bool:
+    # No line can hold a quotation, whole or abridged, whose words the log lacks.
+    if not all(word in lines.text for word in quote.split()):
+        return False
     return any(quote in line or _abridged(quote, line) for line in lines)
 
 

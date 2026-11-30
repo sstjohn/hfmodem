@@ -29,7 +29,7 @@ import numpy as np
 
 from hfmodem.core import posix, tx_events
 from hfmodem.core.audio import CARD_RATE_HZ, BurstInvalidated, StreamLane
-from hfmodem.core.waits import join, wait_until
+from hfhost.waits import join, wait_until
 from hfmodem.lanner import fsk, ita2, rtty
 
 FS = CARD_RATE_HZ

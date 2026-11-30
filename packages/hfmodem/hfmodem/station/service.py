@@ -22,7 +22,7 @@ import uuid
 
 from hfmodem.core import claim
 from hfmodem.core.operations import LeaseTimeout
-from hfmodem.core.waits import Timer, join
+from hfhost.waits import Timer, join
 from . import wire
 from .chat_transport import Events, MiB, TerminalResults, TokenBucket, encode_event
 from .sessions import Refused

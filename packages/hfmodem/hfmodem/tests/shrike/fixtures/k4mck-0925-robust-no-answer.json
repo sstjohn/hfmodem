@@ -1,0 +1,15 @@
+{
+  "source": "seg-0049.wav",
+  "source_rate": 11998.908226,
+  "first_call_s": 258.9303,
+  "cycle_s": 1.250039,
+  "calls": 18,
+  "window_start_s": 0.9,
+  "window_duration_s": 0.35,
+  "output_rate": 12000,
+  "resample": [
+    76939,
+    76932
+  ],
+  "sha256": "95d94e5d76e4f01b47e36ec6dec3e221719a9de7bf548d6a13986234957900aa"
+}

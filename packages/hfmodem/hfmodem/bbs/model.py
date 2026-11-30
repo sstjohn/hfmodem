@@ -34,6 +34,7 @@ class OutputEvent:
     policy_revision: int = 0
     more: bool = False
     payload: object = None
+    farewell: str | None = None
 
 
 class BusyError(RuntimeError):

@@ -23,6 +23,38 @@ launcher = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(launcher)
 
 
+@pytest.mark.parametrize('flag', ['--mail-send', '--mail-to', '--mail-subject', '--mail-sid',
+                                 '--mail-out', '--mail-timeout', '--mail-password', '--mail-password-file'])
+@pytest.mark.parametrize('value', ['--log=wrong', '--capture-id=wrong', '--run-dir=wrong'])
+@pytest.mark.parametrize('inline', [False, True])
+def test_launcher_options_preserve_mail_values(flag, value, inline):
+    mail = [f'{flag}={value}'] if inline else [flag, value]
+    words = ['pactor', 'synthetic-peer', *mail]
+    assert launcher.options(words) == ({}, words)
+    assert launcher.options([*words, '--log=actual']) == ({'log': 'actual'}, words)
+
+
+@pytest.mark.parametrize('inline', [False, True])
+def test_capture_verb_scan_preserves_witness_mail_value(inline):
+    mail = ['--mail-subject=--witness'] if inline else ['--mail-subject', '--witness']
+    words = ['pactor', 'synthetic-peer', *mail]
+    assert launcher.verb_arguments(words) == words
+    assert launcher.verb_arguments(['--witness', *words]) == words
+    assert launcher.pactor(words)
+
+
+@pytest.mark.parametrize('flag', ['--mail-send', '--mail-to', '--mail-subject', '--mail-sid',
+                                 '--mail-out', '--mail-timeout', '--mail-password', '--mail-password-file'])
+@pytest.mark.parametrize('inline', [False, True])
+def test_effective_outdir_ignores_mail_values(tmp_path, flag, inline):
+    mail = [f'{flag}=--outdir=/other'] if inline else [flag, '--outdir=/other']
+    expected = ci._absolute(tmp_path)
+    assert ci.effective_outdir(mail, tmp_path) == expected
+    assert ci.effective_outdir([*mail, '--outdir', str(tmp_path)], tmp_path) == expected
+    with pytest.raises(ci.IdentityError, match='conflicts'):
+        ci.effective_outdir([*mail, '--outdir=/other'], tmp_path)
+
+
 def test_launch_fake_exec_has_actual_owned_descriptor_and_unique_log(tmp_path):
     calls = []
     def fake_exec(script, words, environment):

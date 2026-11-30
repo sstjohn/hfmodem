@@ -352,6 +352,7 @@ class Event:
     baud: int | None = None
     """The rate a PACTOR-1 data packet was read at, which is the rate its sender
     is on -- the link's, whatever this end last commanded or assumed."""
+    combined: bool = False
 
 
 def load_wav(path: str) -> np.ndarray:
@@ -2350,6 +2351,26 @@ class _EarlySL3:
         return out
 
 
+def projected_cells(audio, at, level, long_cycle, rotation=0.0, *, shifts=p3rx.STORE_SHIFTS):
+    paths = {sw: p3rx.path_for(level, p3frame.PacketHeader(
+        0, level | 8 * long_cycle, 0.0, carrier_swapped=sw)) for sw in (False, True)}
+    rows = np.arange(-1, paths[False].n_symbols) * SPS
+    idx = np.unique(np.concatenate([
+        np.add.outer(at + d + rows + MATCHED_DELAY_N, path.clock_offsets(SPS)).ravel()
+        for d in shifts for path in paths.values()]))
+    tones = sorted(set(paths[False].tones) | set(paths[True].tones))
+    Z = _sampled_baseband(audio, tones, idx)
+    cells = {}
+    for d in shifts:
+        for sw, path in paths.items():
+            c = None
+            if at + d >= SPS and at + d + _packet_span(_frame_span(path)) <= len(audio):
+                rot, _ = p3rx.field_rotation(Z, at + d, path, rotation)
+                c = p3rx._cells(audio, at + d, path, rot, Z=Z)
+            cells[d, sw] = None if c is None else c.astype(np.float32)
+    return cells, paths[False]
+
+
 class SyncedRx:
     """In-session receiver: demodulate the frame that is DUE, where it is due.
 
@@ -2433,6 +2454,9 @@ class SyncedRx:
 
     def observe(self, ev: Event) -> None:
         """Take a lock from whatever the blind path decoded."""
+        if ev.combined:
+            self.memory.clear()
+            return
         if ev.kind == "packet":
             level = ev.packet[0] if ev.packet is not None else None
             if ev.protocol not in (None, "PACTOR-3") or level not in placement.SPEED_PATHS:
@@ -2560,14 +2584,15 @@ class SyncedRx:
         return None
 
     def sl2_packet_at(self, audio: np.ndarray, at: int, *,
-                      long_cycle: bool = False) -> "Event | None":
+                      long_cycle: bool = False, combine=None) -> "Event | None":
         """Bounded SL2 read after an emitted CS4 or an established SL2.
 
         The old pre-key path tried the last validated SL1 and speculative SL3,
         never the SL2 we had just requested. A weak SL2 header is common: keep
         the established packet clock and try both physical arrangements, with
         rotation measured from the field. One CRC per arrangement, no scan or
-        memory update on failure. A credible different header vetoes the trial.
+        memory update on failure; `combine` is offered the failed long-cycle
+        softs. A credible different header vetoes the trial.
 
         `long_cycle` reads the long field instead, for the same reason: every
         long-cycle CS4 on file drew an SL2 packet that decoded only behind the
@@ -2594,21 +2619,33 @@ class SyncedRx:
         idx = row + np.arange(-1, home.n_symbols) * SPS + delay
         idx = np.unique(np.add.outer(idx, home.clock_offsets(SPS)).ravel())
         z = _sampled_baseband(audio, home.tones, idx)
+        failed = {}
+        keep = combine is not None and row - at in p3rx.STORE_SHIFTS
         for swapped in (first, not first):
             h = p3frame.PacketHeader(row - lead, 2 | 8 * long_cycle, 0.0,
                                     carrier_swapped=swapped)
             path = p3rx.path_for(2, h)
             near = header.rot if header is not None else self.rotation or 0.0
             rot, _ = p3rx.field_rotation(z, row, path, near)
-            h = replace(h, rot=rot)
-            packet = p3rx.decode_at(audio, row, 2, Z=z, header=h)
-            if packet is None:
+            cells = p3rx._cells(audio, row, path, rot, Z=z)
+            if cells is None:
                 continue
+            field, ok = rx.decode_frame_softs(placement.deinterleave(cells, path), path)
+            if not ok:
+                if keep:
+                    reference, _ = p3rx.field_rotation(z, row, path, 0.0)
+                    stored = (cells if abs(reference - rot) < 1e-9 else
+                              p3rx._cells(audio, row, path, reference, Z=z))
+                    failed[row - at, swapped] = stored.astype(np.float32)
+                continue
+            packet = replace(p3rx.packet_of(field, path, row), phase_rotation=rot)
             self.packet_at, self.packet_level = row, 2
             self.rotation, self.misses = rot, 0
             self.tracked += 1
             self.memory.clear()
             return _packet_event(packet, tag=", SL2 pre-key")
+        if combine is not None:
+            return combine(audio, at, header if credible else None, first, failed)
         return None
 
     WIDEBAND_HEADER_BODY_N = round(.050 * FS)

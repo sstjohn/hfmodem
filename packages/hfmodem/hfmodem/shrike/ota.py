@@ -49,7 +49,7 @@ from ..core.ptt import (LineKeyer, PttError, derive_ptt_port,
                         require_char_device)
 from ..core.rig import arm_deadman
 from ..core.rigs import RIGS, flight_defaults, mode_passband
-from ..core.waits import sleep_until
+from hfhost.waits import sleep_until
 
 FS = spec.SAMPLE_RATE
 
@@ -552,7 +552,8 @@ def _warm_output(device) -> None:
         pass
 
 
-def _play(audio_f32, device, max_key, rig, settle=0.10, *, admit=None):
+def _play(audio_f32, device, max_key, rig, settle=0.10, *, admit=None,
+          attended_limit_s=None, attended_kind="voice", prepared_key=None):
     """Key PTT, let the codec settle, play, unkey — watchdog force-unkeys on overrun.
 
     `settle` is the pause between keying and pushing samples, and it is per rig --
@@ -566,12 +567,29 @@ def _play(audio_f32, device, max_key, rig, settle=0.10, *, admit=None):
     (110.6 s, against a 40 s default) once read as a dead antenna and cost a real
     hardware misdiagnosis.
     """
+    if getattr(rig, "asynchronous", False):
+        key = prepared_key or rig.prepare_playback(audio_f32, settle,
+            attended_limit_s=attended_limit_s, attended_kind=attended_kind)
+        try:
+            if admit is not None:
+                admit()
+            _warm_output(device)
+            if admit is not None:
+                admit()
+            return _play_cat(audio_f32, device, rig, settle, admit=admit,
+                attended_limit_s=attended_limit_s, attended_kind=attended_kind,
+                prepared_key=key)
+        finally:
+            key(False)
     if admit is not None:
         admit()
     _warm_output(device)
     if admit is not None:
         admit()
     import threading
+    if attended_limit_s is not None:
+        return _play_attended(audio_f32, device, rig, settle, attended_limit_s,
+                              attended_kind, admit=admit)
     dur = len(audio_f32) / FS
     if dur > max_key:
         raise SystemExit(f"refusing to transmit: {dur:.1f}s of audio exceeds "
@@ -616,6 +634,95 @@ def _play(audio_f32, device, max_key, rig, settle=0.10, *, admit=None):
     return dur, unkey
 
 
+def _play_cat(audio, device, rig, settle, *, admit=None,
+              attended_limit_s=None, attended_kind="voice", prepared_key=None):
+    cap = (rig.core.max_key_s if attended_limit_s is None else
+           min(attended_limit_s, getattr(rig.core, f"{attended_kind}_max_key_s")))
+    frames = max(0, int((cap - settle) * FS))
+    truncated = len(audio) > frames
+    if truncated:
+        print(f"!! emission exceeds {cap:g} s key limit; transmission truncated without rekey", flush=True)
+        audio = audio[:frames]
+    stopped = threading.Event()
+    key = prepared_key or rig.prepare_playback(audio, settle,
+        attended_limit_s=attended_limit_s, attended_kind=attended_kind)
+    key.bind_audio(stopped.set)
+    key.revise(len(audio)/FS, truncated=truncated)
+    try:
+        if admit is not None:
+            admit()
+        if key(True) is False:
+            key.cancel()
+            print("!! CAT key failed; burst cancelled; next request remains available", flush=True)
+            return 0., time.monotonic()
+        if not sleep_until(stopped.is_set, time.monotonic() + settle):
+            if admit is not None:
+                admit()
+            try:
+                play_drained(audio, FS, device, cancelled=stopped.is_set)
+            except InterruptedError:
+                if not stopped.is_set():
+                    raise
+        rig.check_alive()
+    finally:
+        key(False)
+    return len(audio)/FS, time.monotonic()
+
+
+def _play_attended(audio, device, rig, settle, cap, kind, *, admit=None):
+    import math
+    import threading
+    if type(cap) not in (int, float) or not math.isfinite(cap) or cap <= 0:
+        raise ValueError("attended key limit must be finite and positive")
+    frames = max(0, int((cap - settle) * FS))
+    truncated = len(audio) > frames
+    audio = audio[:frames]
+    done, expired = threading.Event(), threading.Event()
+    lock = threading.Lock()
+    unkeyed = False
+    def unkey():
+        nonlocal unkeyed
+        with lock:
+            if not unkeyed:
+                unkeyed = True
+                if rig:
+                    rig.ptt(False)
+    def ceiling():
+        if not sleep_until(done.is_set, deadline):
+            expired.set()
+            unkey()
+    if admit is not None:
+        admit()
+    deadline = time.monotonic() + cap
+    completed = False
+    timer = threading.Thread(target=ceiling, daemon=True)
+    timer.start()
+    try:
+        if expired.is_set():
+            return 0.0, time.monotonic()
+        if rig and rig.ptt(True) is False:
+            raise PttError("the key-down was not confirmed on the keying line")
+        if settle:
+            time.sleep(settle)
+        if admit is not None:
+            admit()
+        try:
+            play_drained(audio, FS, device, cancelled=expired.is_set)
+            completed = True
+        except InterruptedError:
+            if not expired.is_set():
+                raise
+    finally:
+        done.set()
+        try:
+            unkey()
+        finally:
+            timer.join()
+        if (truncated and completed) or expired.is_set():
+            print(f"attended {kind} key reached its {cap:g} s limit; transmission truncated", flush=True)
+    return len(audio) / FS, time.monotonic()
+
+
 def _record(seconds, device, out_wav, *, admit=None):
     import sounddevice as sd
     n = int(seconds * FS)
@@ -649,7 +756,7 @@ def _decode(wav_path, run_sh=None):
 
 
 def run(args):
-    if args.dry_run or (RIGS[args.rig].get("ptt_iface") is None and
+    if args.dry_run or (RIGS[args.rig].get("ptt_backend") != "cat" and RIGS[args.rig].get("ptt_iface") is None and
                         not os.environ.get("RIG_CLAIMED")):
         return _run(args)
     from ..core.claim import received
@@ -662,7 +769,9 @@ def run(args):
 
 def _run(args, *, admission=None):
     outdir = Path(args.outdir).expanduser(); outdir.mkdir(parents=True, exist_ok=True)
-    if not args.dry_run and RIGS[args.rig].get("ptt_iface") is None:
+    from .standalone_cat import resolve_run
+    cat_profile = resolve_run(args)
+    if not args.dry_run and not cat_profile and RIGS[args.rig].get("ptt_iface") is None:
         print(NO_KEYING_LINE, flush=True)
         in_dev = find_device(args.audio_in, "in")
         recording = str(outdir / "listen.wav")
@@ -671,6 +780,10 @@ def _run(args, *, admission=None):
         else:
             _record(args.listen, in_dev, recording, admit=admission.opened)
         return
+    from ..core.rigs import clamp_key_limit
+    if not cat_profile:
+        args.max_key = clamp_key_limit(args.max_key, profile=RIGS[args.rig], name=args.rig,
+                                       setting="--max-key")
     dx = args.dxcall.upper()
     if args.dial:                                    # operator gives the dial directly
         dial = args.dial
@@ -701,18 +814,23 @@ def _run(args, *, admission=None):
         print("DRY RUN — rendered TX only; no rig keyed. Plug a rig in and drop --dry-run to transmit.")
         return
 
-    out_dev = find_device(args.audio_out, "out")
-    in_dev = find_device(args.audio_in, "in")
+    out_dev = find_device(args.audio_out, "out", **({"required": True} if cat_profile else {}))
+    in_dev = find_device(args.audio_in, "in", **({"required": True} if cat_profile else {}))
     r = RIGS[args.rig]
     # The arm gate: refuse a keying path that is not there BEFORE the session
     # exists to be miscounted. Converted to a clean exit because the operator's
     # fix is a flag, not a stack trace.
-    try:
-        ptt_port = ptt_device(args.rig, args.serial)
-    except PttError as exc:
-        raise SystemExit(f"NOT KEYING: {exc}") from None
-    rig = Rig(r["model"], args.serial, args.baud or r["baud"],
-              ptt_type="LINE", ptt_port=ptt_port, descriptor=admission.claim)
+    if cat_profile:
+        from .standalone_cat import CatRig
+        args.transmit = True
+        rig = CatRig(args, descriptor=admission.claim, dial=dial)
+    else:
+        try:
+            ptt_port = ptt_device(args.rig, args.serial)
+        except PttError as exc:
+            raise SystemExit(f"NOT KEYING: {exc}") from None
+        rig = Rig(r["model"], args.serial, args.baud or r["baud"],
+                  ptt_type="LINE", ptt_port=ptt_port, descriptor=admission.claim)
     try:
         if not (rig.set_mode(r["mode"], mode_passband(r, FILTER_HZ)) and rig.set_freq(dial)):
             raise SystemExit(f"NOT KEYING: rigctl on {args.serial} did not take "
@@ -737,11 +855,17 @@ def _run(args, *, admission=None):
         time.sleep(3)
         for attempt in range(1, args.attempts + 1):
             print(f"--- attempt {attempt}/{args.attempts}: keying {dur:.1f}s ---")
-            _play(audio, out_dev, args.max_key, rig)
+            _play(audio, out_dev, args.max_key, rig,
+                  **({"settle": cat_profile["settle"],
+                      "prepared_key": rig.prepare_playback(audio, cat_profile["settle"])}
+                     if cat_profile else {}))
             # The burst is only a transmission if the channel that keyed it is
             # still standing. Stopping is cheaper than every later line of this
             # loop reporting a probe that never touched the radio.
             fail = rig.key_failure()
+            if fail is not None and cat_profile:
+                print(f"!! CAT attempt failed: {fail}; next request remains available", flush=True)
+                continue
             if fail is not None:
                 raise SystemExit(f"TRANSMISSION NOT CONFIRMED: {fail} -- "
                                  f"stopping rather than decoding replies to a "

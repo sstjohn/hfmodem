@@ -536,6 +536,9 @@ class SlowStore:
     def report(self):
         return "captures stored slowly"
 
+    def retire(self, capture_id):
+        return True
+
 
 onair._WRITER = SlowStore()
 onair._unkey_on_signal()

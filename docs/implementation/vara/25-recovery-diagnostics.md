@@ -175,7 +175,7 @@ Recorded tests cover both queries at three callback sizes and the clean L3
 retry, along with duplicate delivery prevention and fresh-history isolation.
 
 
-N5YYF's 2026-10-25 queued 28-byte QSY response exposed a receive-side final-ACK
+An observed queued 28-byte QSY response exposed a receive-side final-ACK
 recovery error. Repeated peer idles drew short turn requests even though the
 peer had not retired its last DATA. Between VARA HF stations, a BW500 CHAT
 link repeats caller-keyed long turn-idle (850/63) until delivery is

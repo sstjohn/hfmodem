@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import gc
 import logging
 import statistics
 import threading
@@ -83,7 +84,7 @@ import numpy as np
 
 from hfmodem.core import gil, levels, rates, resample
 from hfmodem.core.operations import LeaseTimeout, OperationGate, leased
-from .waits import join, wait_until
+from hfhost.waits import join, wait_until
 
 CARD_RATE_HZ = rates.CARD_RATE_HZ
 
@@ -1052,6 +1053,13 @@ class StationAudio:
             def make(latency):
                 return sd.Stream(device=(self.input_device, self.output_device),
                                  latency=latency, callback=self._callback, **options)
+        # What exists now lives as long as the station. Frozen, it drops out of
+        # every later collection, and a collection can land on the callback: a
+        # full pass over the unfrozen heap held the interpreter 7-18 ms against
+        # 2.7 ms blocks [see tests/station/test_callback_collections].
+        gc.collect()
+        gc.freeze()
+        self._frozen = True
         self._stream, in_lat = open_stream(make, self.input_device, self.blocksize)
         if in_lat != input_latency(self._stream.latency):
             logging.getLogger(__name__).info(
@@ -1109,6 +1117,11 @@ class StationAudio:
         deadline = time.monotonic() + self.close_budget_s
         self.operations.close(self.close_budget_s)
         self._breathing.close()
+        if getattr(self, "_frozen", False):
+            # A process may open many stations; what the last one froze and has
+            # since dropped would otherwise never be collected.
+            self._frozen = False
+            gc.unfreeze()
         stream = self._stream
         if stream is None:
             return

@@ -41,7 +41,7 @@ import numpy as np
 
 from hfmodem.core import claim
 from hfmodem.core.native import NativeSpawnError, spawn_native
-from hfmodem.core.waits import join
+from hfhost.waits import join
 from hfmodem.sabir import offair
 from hfmodem.sabir.arq import wire
 from hfmodem.sabir.arq.fsm import ArqConfig

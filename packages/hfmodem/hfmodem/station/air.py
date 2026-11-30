@@ -45,7 +45,7 @@ import numpy as np
 
 from hfmodem.core.audio import StreamLane
 from hfmodem.core.operations import LeaseTimeout
-from hfmodem.core.waits import join
+from hfhost.waits import join
 from hfmodem.sabir.monitor import Segmenter
 from hfmodem.sabir.offair import to_analytic, to_real
 from hfmodem.sabir.phy.modem import FS

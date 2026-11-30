@@ -8,6 +8,7 @@ import re
 import numpy as np
 
 from . import tablegen
+from .. import banks
 from ..coding import turbo
 from ..coding.crc import crc16_genibus
 from ..vara.vara_frames import _pack_callsign6, unpack_callsign6
@@ -36,11 +37,38 @@ DATA_BINS = 54 + (ALLOCATION[DATA, None] - 54 + 2 * GRAY[None, :]) % 21
 LABELS = (np.arange(8)[:, None] >> np.arange(2, -1, -1)) & 1
 
 
-@lru_cache(maxsize=1)
 def tables():
+    """``(place, perm, whitener)``: the cq record's channel and turbo permutations
+    and the whitener over its 64 bits. The bank in effect supplies the record;
+    the built-in bank generates it."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        place, perm, _ = bank.cq
+        return place, perm, tablegen.whitener(CQ.information_bits)
+    return _generated_tables()
+
+
+@lru_cache(maxsize=1)
+def _generated_tables():
     place, state = tablegen.permutation(CQ.coded_bits, CQ.seed)
     perm, _ = tablegen.permutation(CQ.information_bits, state)
     return place, perm, tablegen.whitener(CQ.information_bits)
+
+
+def layout():
+    """``(ALLOCATION, REFERENCE_BINS, DATA_BINS)`` of the cq record in the bank in
+    effect; the built-in bank's are the measured tables above."""
+    bank = banks.current()
+    if bank is banks.BUILTIN:
+        return ALLOCATION, REFERENCE_BINS, DATA_BINS
+    return _bank_layout(bank)
+
+
+@banks.cached
+def _bank_layout(bank):
+    t = bank.cq_tables
+    allocation = t['allocation']
+    return allocation, t['reference_bins'], 54 + (allocation[DATA, None] - 54 + 2 * GRAY[None, :]) % 21
 
 
 def build_frame(call: str, bandwidth: int) -> bytes:
@@ -80,13 +108,22 @@ def parse_frame(frame: bytes, *, sample=0, sn=0.0) -> CQResult | None:
     return CQResult(frame, call, bandwidth, sample, None if sn is None else float(sn))
 
 
-def decode_power(power: np.ndarray) -> bytes | None:
-    selected = power[DATA[:, None], DATA_BINS - 54]
+def _readings():
+    """``(place, perm, pn, data_bins)`` for each cq reading in effect."""
+    bank = banks.current()
+    if bank is banks.BUILTIN:
+        return (tables() + (DATA_BINS,),)
+    pn = tablegen.whitener(CQ.information_bits)
+    return tuple((place, perm, pn, 54 + (t['allocation'][DATA, None] - 54 + 2 * GRAY[None, :]) % 21)
+                 for (place, perm, _), t in zip(bank.cq_readings, bank.cq_reading_tables))
+
+
+def _decode(power, place, perm, pn, data_bins):
+    selected = power[DATA[:, None], data_bins - 54]
     noise = np.maximum(np.median(power[DATA], axis=1), 1e-20)
     ll = np.stack([(np.max(np.where(LABELS[:, b] == 0, selected, -np.inf), axis=1)
                     - np.max(np.where(LABELS[:, b] == 1, selected, -np.inf), axis=1))
                    / noise for b in range(3)], axis=1)
-    place, perm, pn = tables()
     coded = np.empty(CQ.coded_bits)
     coded[place] = np.clip(ll.ravel(), -8, 8)
     def check(bits):
@@ -94,3 +131,55 @@ def decode_power(power: np.ndarray) -> bytes | None:
         return crc16_genibus(frame[:6]) == int.from_bytes(frame[6:], 'big')
     bits = turbo.decode_r13(coded, CQ.information_bits, perm, iters=12, check=check)
     return np.packbits(bits ^ pn).tobytes() if check(bits) else None
+
+
+def decode_readings(power: np.ndarray) -> tuple:
+    """The frame each cq reading in effect decodes from ``power``, or ``None``
+    where its frame CRC fails."""
+    return tuple(_decode(power, *reading) for reading in _readings())
+
+
+def decode_power(power: np.ndarray) -> bytes | None:
+    """The frame the readings in effect agree on: where two readings decode
+    differently, the one whose CRC passes."""
+    passing = {frame for frame in decode_readings(power) if frame is not None}
+    return passing.pop() if len(passing) == 1 else None
+
+
+def _keyed(frame, place, perm, pn, data_bins):
+    bits = np.unpackbits(np.frombuffer(frame, np.uint8)) ^ pn
+    values = turbo.encode_r13(bits, perm)[place].reshape(-1, 3) @ np.array([4, 2, 1])
+    return data_bins[np.arange(len(DATA)), values]
+
+
+def settling_reading(power: np.ndarray) -> int | None:
+    """The cq reading this frame settles, or ``None``. The decoded frame must
+    pass its CRC, the two readings must key it differently, and the strongest
+    bin of every column where they differ must be the one reading's and never
+    the other's. The decoder corrects the few bits a wrong reading moves, so
+    CRC alone often passes both."""
+    readings = _readings()
+    if len(readings) != 2:
+        return None
+    passing = {frame for frame in (_decode(power, *reading) for reading in readings) if frame is not None}
+    if len(passing) != 1:
+        return None
+    frame = passing.pop()
+    a, b = (_keyed(frame, *reading) for reading in readings)
+    differ = np.flatnonzero(a != b)
+    if not len(differ):
+        return None
+    heard = 54 + np.argmax(power[DATA[differ]], axis=1)
+    if (heard == a[differ]).all():
+        return 0
+    if (heard == b[differ]).all():
+        return 1
+    return None
+
+
+def settle(bank, powers) -> banks.Bank:
+    """``bank`` with its cq reading settled by the frames in ``powers`` that
+    discriminate; unchanged when none does or when they settle both."""
+    with banks.using(bank):
+        found = {i for i in map(settling_reading, powers) if i is not None}
+    return bank.settle_cq(found.pop()) if len(found) == 1 else bank

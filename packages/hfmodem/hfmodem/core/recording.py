@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import bisect
 from collections import deque
+from contextlib import contextmanager, suppress
 from copy import deepcopy
-from dataclasses import dataclass
+from functools import partial
 from operator import itemgetter
 import hashlib
 import json
@@ -22,6 +24,7 @@ import threading
 import time
 import uuid
 import wave
+import weakref
 
 import numpy as np
 
@@ -31,9 +34,12 @@ if os.name == 'nt':
 else:
     import fcntl
 
-from hfmodem.core import gil, wav
+from hfmodem.core import gil, posix, wav
 from hfmodem.core.capture_identity import _absolute
-from .waits import join, wait_until
+from hfmodem.core.recording_policy import (  # noqa: F401 -- re-exported for existing importers
+    OFF_WARNING, POLICIES, ResolvedRecording, add_recording_argument, resolve_recording,
+)
+from hfhost.waits import join, wait_until
 
 _CLOSE_TIMEOUT = 30
 _WINDOWS = os.name == 'nt'
@@ -46,9 +52,52 @@ _INDEX_INTERVAL = 0.25
 # A block that woke the drainer on arrival put a GIL contender on every audio
 # callback; batched, the drainer runs ten times a second whatever the block size.
 _DRAIN_INTERVAL = 0.1
+_STOP = object()
 _CLOCK_KEYS = ('monotonic_origin', 'clock_uncertainty_s', 'measured_rate', 'adc_origin', 'uncertain')
-POLICIES = ('off', 'contacts', 'everything')
-OFF_WARNING = 'Recording off: session and contact audio will not be saved.'
+# Sessions not yet closed or sealed, for the exit paths that end the process without a close.
+_OPEN = weakref.WeakSet()
+
+
+def seal_open(why, total):
+    """Seal every open session within `total` seconds, each taking what the ones before it left.
+
+    The panic, fatal and interpreter-exit paths call this once their own work is
+    done; none of them can wait for a close and its FLAC storage.
+    """
+    deadline = time.monotonic() + total
+    def left():
+        return max(0., deadline - time.monotonic())
+    # A session whose directory is gone has nothing left to seal: a test's, mostly.
+    sessions = [session for session in list(_OPEN) if session._root.is_dir() or session.policy == 'off']
+    # Every live drainer starts its emergency now; then the work no drainer does (a dead drainer's
+    # emergency, owed headers, 'off'), so one wedged session costs the others no time.
+    exits = {}
+    for session in sessions:
+        if not session._interrupted():
+            with suppress(Exception):
+                exits[session] = session._post_emergency(why, left)
+    for session, exit in exits.items():
+        with suppress(Exception), session._within():
+            session._seal_step(exit, left)
+    unsealed = 0
+    for session in sessions:
+        if not left() and not session._seal_done.is_set():
+            unsealed += 1
+            continue
+        try:
+            session.seal(why, left(), exit=exits.get(session))
+        except Exception as exc:
+            _fatal(f'recording not sealed: {type(exc).__name__}: {exc}\n')
+    if unsealed:
+        _fatal(f'recording seal budget ran out; {unsealed} session{"s" * (unsealed > 1)} not sealed\n')
+
+
+def _fatal(message):
+    from hfmodem.core.rig import fatal_write
+    fatal_write(message.encode())
+
+
+atexit.register(seal_open, 'interpreter exit', 2.0)
 
 
 def publish_policy(session, *, write=None):
@@ -57,46 +106,6 @@ def publish_policy(session, *, write=None):
         session._root.mkdir(parents=True, exist_ok=True)
         (write or wav._write_json)(session._root / 'recording-policy.json', facts)
     session.after_pending(publish)
-
-
-def add_recording_argument(parser):
-    parser.add_argument('--recording', choices=POLICIES, default=None,
-                        help='what audio to keep: off, contacts or everything; default from the station file')
-
-
-@dataclass(frozen=True)
-class ResolvedRecording:
-    policy: str
-    source: str
-
-
-def resolve_recording(explicit=None, *, config=None, no_record=False, record=None,
-                      environ=None, report=print):
-    environ = os.environ if environ is None else environ
-    inherited = environ.get('HFMODEM_RECORDING')
-    if inherited is not None and inherited not in POLICIES:
-        raise ValueError('Invalid HFMODEM_RECORDING policy')
-    choices = [v for v in (explicit, 'off' if no_record else None,
-                           'everything' if record is not None else None) if v is not None]
-    if any(v not in POLICIES for v in choices):
-        raise ValueError('Invalid recording policy')
-    if len(set(choices)) > 1:
-        raise ValueError('Contradictory explicit recording selections')
-    if config is None and environ.get('HFMODEM_STATION'):
-        from hfmodem.core.config import load
-        config = load(environ['HFMODEM_STATION'], environ=environ)
-    if choices:
-        result = ResolvedRecording(choices[0], 'explicit')
-    elif inherited is not None:
-        result = ResolvedRecording(inherited, 'inherited')
-    elif config is not None:
-        result = ResolvedRecording(config.recording.policy, 'station')
-    else:
-        result = ResolvedRecording('everything', 'default')
-    environ['HFMODEM_RECORDING'] = result.policy
-    if result.policy == 'off' and inherited is None:
-        report(OFF_WARNING)
-    return result
 
 
 def _id():
@@ -143,7 +152,8 @@ def _local(root, name):
     return path
 
 
-def _durable_json(path, facts):
+def _publish_json(path, facts, *, sync=False):
+    """Temp, flush, rename: whole for every running reader, and after a crash only if `sync`."""
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', newline='\n', dir=path.parent,
@@ -156,12 +166,17 @@ def _durable_json(path, facts):
             # callback; the generator is preemptible at every switch interval.
             out.write(''.join(json.JSONEncoder(indent=2).iterencode(facts)) + '\n')
             out.flush()
-            os.fsync(out.fileno())
+            if sync:
+                os.fsync(out.fileno())
         temporary.replace(path)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    _sync_directory(path.parent)
+    if sync:
+        _sync_directory(path.parent)
+
+
+_durable_json = partial(_publish_json, sync=True)
 
 
 def _sync_directory(path):
@@ -190,26 +205,160 @@ def _lane_name(stem):
 
 
 def _retained_wav(path):
+    """Rate, whole frames through the end of the file, and whether either header size disagrees."""
     with path.open('rb') as stream, wave.open(stream, 'rb') as audio:
         rate = audio.getframerate()
         width = audio.getnchannels() * audio.getsampwidth()
+        stream.seek(4)
+        riff = struct.unpack('<I', stream.read(4))[0]
         stream.seek(12)
         while header := stream.read(8):
             tag, size = struct.unpack('<4sI', header)
             if tag == b'data':
                 start = stream.tell()
-                length = stream.seek(0, os.SEEK_END) - start
-                return rate, length // width, length != size or bool(length % width)
+                end = stream.seek(0, os.SEEK_END)
+                length = end - start
+                return rate, length // width, length != size or bool(length % width) or riff != end - 8
             stream.seek(size + (size & 1), os.SEEK_CUR)
     raise ValueError('Recording has no PCM payload')
 
 
-def load_recording_index(directory, *, report=print):
+def _journaled(descriptor, physical, path, report, live):
+    """Take a segment's length, state and spans from its journal and the CRC-verified runs.
+
+    A crashed segment's WAV is given the header for its verified samples, unless
+    `live(journal)` says its writer may still be writing. False for a recording
+    made before journals.
+    """
+    journal = next((j for j in (wav.journal_path(physical), wav.journal_path(path)) if j.is_file()), None)
+    if journal is None:
+        return False
+    audio = next((p for p in (physical, path) if p.suffix == '.wav' and p.is_file()), None)
+    try:
+        live = live(journal)
+        facts = wav.extents(journal, None if live else audio)
+        runs = facts.runs
+        if audio is not None:
+            frames = runs[-1][2] + runs[-1][1] if runs else 0
+            if live:
+                # Its writer owns it: never stored, sealed or repaired from here.
+                descriptor.update(rate=facts.rate, samples=frames, state='unsealed', live=True)
+            else:
+                if not wav.sealed(audio):
+                    kept = wav.repair(audio, facts.rate, frames)
+                    report(f'Recording recovery {audio}: unsealed; header rewritten for its {frames} '
+                           f'verified samples, as found in {kept.name}')
+                rate, samples, damaged = _retained_wav(audio)
+                descriptor.update(rate=rate, samples=samples)
+                if damaged or not facts.complete:
+                    descriptor['state'] = 'partial'
+    except (OSError, EOFError, ValueError, struct.error, wave.Error) as exc:
+        report(f'Recording recovery {journal}: {exc}')
+        return False
+    spans = []
+    for first, count, offset in runs:
+        last = spans[-1] if spans else None
+        if last and last['absolute'][1] == first and last['offset'] + first - last['absolute'][0] == offset:
+            last['absolute'][1] += count
+        else:
+            spans.append({'absolute': [first, first + count], 'offset': offset})
+    actual = [spans[0]['absolute'][0], spans[-1]['absolute'][1]] if spans else None
+    if actual is None and descriptor.get('live') and (named := re.search(r'-s(\d{20})\.', path.name)):
+        # Readers list a live segment that has no samples yet where its name says it starts.
+        actual = [int(named[1])] * 2
+    descriptor.update(spans=spans, actual=actual)
+    return True
+
+
+def _take_lock(root):
+    """`root`'s recording.lock held exclusively, or None and why it cannot be had.
+
+    A reader's probe holds it for an instant, so taking it retries for 2 s.
+    """
+    try:
+        handle = (root / 'recording.lock').open('a+b', buffering=0)
+    except OSError as exc:
+        return None, f'cannot lock: {exc}'
+    def attempt(remaining):
+        try:
+            wav._hold(handle)
+        except BlockingIOError:
+            time.sleep(min(remaining, .001))
+            return False
+        return True
+    try:
+        if wait_until(attempt, time.monotonic() + 2):
+            return handle, None
+        why = 'held by another live session'
+    except OSError as exc:
+        why = f'cannot lock: {exc}'
+    handle.close()
+    return None, why
+
+
+def _lock_directory(root, report):
+    """Hold `root`'s recording.lock for the session's life, which tells readers the session is live.
+
+    A lock that cannot be had, because another live session holds it or the
+    volume cannot lock, is reported and the session records unlocked: None.
+    """
+    handle, why = _take_lock(root)
+    if handle is None:
+        report(f'Recording lock {root / "recording.lock"}: {why}; recording unlocked')
+    return handle
+
+
+@contextmanager
+def _claimed(root):
+    """Hold `root`'s recording.lock for a recovery's run; yields None, or why it cannot be had.
+
+    A directory whose lock cannot be had is read as live.
+    """
+    handle, why = _take_lock(root)
+    try:
+        yield why
+    finally:
+        if handle is not None:
+            _unlock_directory(handle)
+
+
+def _always(journal):
+    return True
+
+
+def _unlock_directory(handle):
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            handle.seek(1 << 30)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    handle.close()
+
+
+def load_recording_index(directory, *, report=print, held=False):
     """Read the session cache and adopt unindexed recording artifacts as pending.
 
     Missing clock mappings stay unknown. Candidate lifetimes are not resumed.
+    Crashed segments are repaired only under the directory's recording.lock:
+    `held` when the caller has it, else taken for the run if it is free. While
+    another session holds it, every segment is read as live and left as found.
+    Under the lock only a writer from before recording.lock can be live, and it
+    holds its segment's journal; probing that cannot collide with a session's
+    writer, which takes its journal only once it has the lock.
     """
     root = _absolute(directory)
+    if held:
+        return _load_recording_index(root, report, wav.live)
+    with _claimed(root) as refused:
+        return _load_recording_index(root, report, _always if refused else wav.live)
+
+
+def _load_recording_index(root, report, live):
     def local(name):
         return _local(root, name)
     def read(path):
@@ -288,7 +437,7 @@ def load_recording_index(directory, *, report=print):
     descriptors = {str(Path(d['source']).with_suffix('')): d for d in index['segments']}
     for descriptor in descriptors.values():
         descriptor['recovered'] = True
-        if descriptor['state'] == 'storing':
+        if descriptor.pop('live', False) or descriptor['state'] in ('sealing', 'storing'):
             descriptor['state'] = 'pending'
     for base, (name, cid) in families.items():
         if not base.parent.is_dir():
@@ -366,6 +515,8 @@ def load_recording_index(directory, *, report=print):
                 descriptor['candidate_state'] = candidate_state
             if candidate_dir.name.startswith('contact-'):
                 descriptor['contact_directory'] = _relative(candidate_dir, root)
+            if _journaled(descriptor, physical, path, report, live):
+                continue
             if physical.suffix == '.wav' and physical.is_file():
                 try:
                     rate, samples, damaged = _retained_wav(physical)
@@ -379,7 +530,10 @@ def load_recording_index(directory, *, report=print):
                 first = int(match[1])
                 last = first + descriptor['samples']
                 if descriptor.get('actual') != [first, last] or not descriptor.get('spans'):
-                    descriptor.update(actual=[first, last], spans=[{'absolute': [first, last], 'offset': 0}])
+                    # A recording older than journals: nothing says which samples were fill.
+                    descriptor.update(actual=[first, last], spans=[{'absolute': [first, last], 'offset': 0}],
+                                      coverage='inferred')
+                    report(f'Recording recovery {physical}: coverage inferred from its length')
         if name is not None and cid is None and not candidate_dir.name.startswith('contact-'):
             lane = index['lanes'][name]
             coverage = sorted((d for d in descriptors.values() if d.get('lane') == name and
@@ -682,6 +836,18 @@ class ChildControlSender:
                                 except BlockingIOError:
                                     if os.name == 'nt':
                                         time.sleep(.01)
+                    except BrokenPipeError:
+                        # The recorder exited: a witness that never placed a receiver
+                        # does, and says so itself. Only an open contact loses marks.
+                        if fd == self._fd:
+                            with self._condition:
+                                open_contacts = bool(self._active)
+                            self.idle()
+                            if open_contacts:
+                                try:
+                                    self.report('Recording witness exited; its contact marks stop here')
+                                except Exception:
+                                    pass
                     except (OSError, TimeoutError) as exc:
                         # A retired pipe's close may find its recorder already gone.
                         if not (record['op'] == 'close' and fd != self._fd):
@@ -823,6 +989,37 @@ class ChildControlReceiver:
             self._finish()
 
 
+class _HeldLock:
+    """A plain lock that knows which threads are in it, so a seal on one of them can tell.
+
+    A thread counts from before it acquires until after it releases, so no bytecode on that
+    thread holds the lock uncounted; one still waiting to acquire counts too.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.threads = set()
+
+    def acquire(self, blocking=True, timeout=-1):
+        me = threading.get_ident()
+        self.threads.add(me)
+        if self._lock.acquire(blocking, timeout):
+            return True
+        self.threads.discard(me)
+        return False
+
+    def release(self):
+        self._lock.release()
+        self.threads.discard(threading.get_ident())
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+
 class _Inbox:
     """The drainer's queue: a producer may leave an item for the next tick."""
 
@@ -948,7 +1145,7 @@ class Lane:
 
     def unrecorded(self):
         """Delivered samples that no finalized segment of this lane holds."""
-        with self.session._state_lock:
+        with self.session._within(), self.session._state_lock:
             kept = sum(b - a for row in self.session.index['segments']
                        if row.get('lane') == self.name and 'contact_id' not in row
                        and row.get('state') == 'finalized'
@@ -1063,6 +1260,9 @@ class Lane:
         block = None if rec.policy == 'off' else np.array(pcm, copy=True)
         with rec._input_lock:
             if rec._closing:
+                if rec._exiting or rec._drainer_died:
+                    # What an exit path or a dead drainer loses; a normal close loses nothing to count.
+                    self.dropped += count
                 return
             if timing is not None:
                 self._timing = timing
@@ -1110,10 +1310,12 @@ class Lane:
 
 
 class RecordingSession:
-    """One PCM drainer and one storage worker; producers queue lane origins."""
+    """A PCM drainer, a storage worker, and a publisher of what is visible; producers queue lane origins."""
 
     # State -> input or job queue; neither takes state in return. Publication
-    # is storage-only and never nests with state, input or the job queue.
+    # is storage-only and never nests with state, input or the job queue. The
+    # reader index has its own lock, taken before state, so storage holding
+    # publication never delays what a barrier shows.
     def __init__(self, policy, directory, *, source='default', report=print,
                  publish=None, clock=time.monotonic, disk_usage=shutil.disk_usage, attached_children=True):
         if policy not in POLICIES:
@@ -1125,25 +1327,53 @@ class RecordingSession:
         self.report, self.publish = report, publish
         self.clock, self.disk_usage = clock, disk_usage
         self.lanes = {}
+        self._reserved = set()
         self.contacts = {}
         self._child_controls = []
         self.index = {'policy': policy, 'source': source, 'lanes': {}, 'contacts': {}, 'segments': []}
-        self._input_lock = threading.Lock()
+        self._input_lock = _HeldLock()
         self._state_lock = threading.RLock()
+        # Threads inside the recorder's own ending or lane setup, which a signal handler's seal
+        # on the same thread must not reenter: they may hold or have released what it needs.
+        self._inside = {}
         self._publication_lock = threading.Lock()
+        self._index_lock = threading.Lock()
         self._snapshot = None
+        self._seals = {}
+        self._finished = []
         self._stale = False
         self._snapshot_due = float('-inf')
-        self._closing = self._closed = False
+        self._closing = self._closed = self._resealed = self._waited = False
         self._check_at = self._warn_at = float('-inf')
         self._space_pending = False
         self._jobs = deque()
         self._storage_condition = threading.Condition()
         self._queued_descriptors = 0
+        self._deferred = deque()
         self._storage_stop = False
         self._faults = set()
+        self._lock = None
+        # No header is still owed: no writer opens again (`_ended`) and `_seals` is empty.
+        # Not `_sealed`, the storage step.
+        self._seal_done = threading.Event()
+        # The session ends once, by close ('close': the drainer's or close's own) or by an exit
+        # path's emergency ('exit'), claimed under state before any of its writes, which let other
+        # threads take state. `_ended` is set once that end has run; an emergency that fails ends too.
+        self._ending = None
+        self._ended = threading.Event()
+        self._drainer_died = False
+        self._exiting = False
+        # Close has decided it owns the end: an 'off' seal no longer takes it over.
+        self._close_committed = False
+        # recording.lock is released; nothing publishes the index after it.
+        self._released = False
+        self._exit = None
+        self._seal_failure = None
+        self._headers_writing = 0
         if policy != 'off':
-            self._pcm = _Inbox()
+            self._pcm, self._visible = _Inbox(), _Inbox()
+            self._visible_thread = threading.Thread(target=self._show, name='recording-visible', daemon=True)
+            self._visible_thread.start()
             self._start_storage()
             try:
                 self._storage_call(self._reserve_index)
@@ -1155,9 +1385,15 @@ class RecordingSession:
             self.index.update(load_recording_index(self._root, report=self.report))
         for fd in control_fds() if attached_children else ():
             ChildControlSender(os.dup(fd), report=report).bind(self, anchors={})
+        _OPEN.add(self)
 
     def _reserve_index(self):
-        recovered = load_recording_index(self._root, report=self.report)
+        # The lock before recovery reads or repairs anything: readers then see a live session.
+        self._root.mkdir(parents=True, exist_ok=True)
+        self._lock = _lock_directory(self._root, self.report) or False
+        recovered = load_recording_index(self._root, report=self.report, held=bool(self._lock))
+        if 'exit' in recovered:
+            recovered.setdefault('exits', []).append(recovered.pop('exit'))
         with self._state_lock:
             self.index.update(recovered)
         self._save()
@@ -1200,8 +1436,8 @@ class RecordingSession:
             self._audio_states()
             wake = self._snapshot is None
             self._snapshot = deepcopy(self.index)
-            if wake and threading.current_thread() is not self._storage_thread:
-                self._enqueue(lambda: None)
+            if wake and self.policy != 'off':
+                self._visible.put(None)
 
     def _touch(self):
         """Per-block progress: snapshot at most once per `_INDEX_INTERVAL`."""
@@ -1210,21 +1446,62 @@ class RecordingSession:
         else:
             self._stale = True
 
-    def _flush_index(self, *, wait=False):
-        with self._state_lock:
-            snapshot, self._snapshot = self._snapshot, None
-        if snapshot is None:
-            return
-        def publish():
-            self._root.mkdir(parents=True, exist_ok=True)
-            _durable_json(self._root / 'recording.json', snapshot)
+    def _flush_index(self, *, wait=False, timeout=-1):
+        """Publish the latest snapshot for readers: a cache, replaced whole and never synced.
+
+        False if the index lock was not had within `timeout`.
+        """
+        # Taken and written under one lock, so a later snapshot is never overwritten by an earlier.
+        until = None if timeout < 0 else time.monotonic() + timeout
+        if not self._index_lock.acquire(timeout=timeout):
+            return False
         try:
-            self._publish_io(publish)
-        except Exception:
-            with self._state_lock:
-                if self._snapshot is None:
-                    self._snapshot = snapshot
-            raise
+            if self._released:
+                return True
+            if not self._state_lock.acquire(timeout=-1 if until is None else max(0., until - time.monotonic())):
+                return False
+            try:
+                snapshot, self._snapshot = self._snapshot, None
+            finally:
+                self._state_lock.release()
+            if snapshot is None:
+                return True
+            try:
+                self._root.mkdir(parents=True, exist_ok=True)
+                if self._lock is None:
+                    # Taken once, before any writer opens: the first index publishes before streams exist.
+                    self._lock = _lock_directory(self._root, self.report) or False
+                _publish_json(self._root / 'recording.json', snapshot)
+            except Exception:
+                with self._state_lock:
+                    if self._snapshot is None:
+                        self._snapshot = snapshot
+                raise
+            return True
+        finally:
+            self._index_lock.release()
+
+    def _show(self):
+        """Publish the index, then run the barrier callbacks it covers; storage never holds either."""
+        _background(self._report)
+        with gil.joined():
+            while True:
+                items = self._visible.take(None)
+                for fn in [self._flush_index, *items]:
+                    if fn is _STOP:
+                        return
+                    if fn is not None:
+                        try:
+                            fn()
+                        except Exception as exc:
+                            self._storage_fault(exc, f'Recording storage: {exc}')
+
+    def _shown(self):
+        """Wait until readers see everything saved so far; only before live audio."""
+        shown = threading.Event()
+        self._visible.put(shown.set)
+        if not wait_until(shown.wait, time.monotonic() + 30):
+            raise TimeoutError('Recording index publication timed out')
 
     def _notice(self, lane, kind, message):
         if kind in lane._warnings:
@@ -1245,36 +1522,69 @@ class RecordingSession:
             self._storage_thread.start()
 
     def stream(self, name, *, rate, clock, ownership=None):
-        if name in self.index['lanes']:
-            raise ValueError(f'Duplicate recording lane {name}')
         if rate <= 0 or int(rate) != rate:
             raise ValueError('Recording rate must be a positive integer')
+        with self._within():
+            # The name is held from here until the lane is listed, so a refused
+            # caller makes no files and a racing one cannot share them.
+            with self._state_lock:
+                if self._closing:
+                    raise ValueError('Recording session is closing')
+                if name in self.index['lanes'] or name in self._reserved:
+                    raise ValueError(f'Duplicate recording lane {name}')
+                self._reserved.add(name)
+            try:
+                lane = self._new_lane(name, rate, clock, ownership)
+            finally:
+                with self._state_lock:
+                    self._reserved.discard(name)
+            if self.policy != 'off':
+                self._save()
+        if self.policy != 'off':
+            try:
+                self._shown()
+            except Exception as exc:
+                self._enqueue(lambda error=exc: self.report(f'Recording index: {error}'))
+        return lane
+
+    def _new_lane(self, name, rate, clock, ownership):
+        """A reserved lane's files, made before any other thread sees it, then the lane listed."""
         lane = Lane(self, name, rate, clock, ownership)
+        failed = marker = None
+        if self.policy != 'off':
+            path = ownership.base if ownership is not None else self._root / _id() / 'receive.wav'
+            lane.family = path.with_name(_lane_stem(name, path.stem) + '.wav')
+            if ownership is None:
+                path = lane.family
+            lane.row['source'] = _relative(path, self._root)
+            marker = lane._write_origin()
+            lane._sync_origin(marker)
+        if self.policy == 'everything':
+            try:
+                lane.writer = self._writer(lane, path)
+            except Exception as exc:
+                failed = exc
         # The drainer may be copying the index for another lane's blocks.
         with self._state_lock:
-            self.lanes[name] = lane
-            self.index['lanes'][name] = lane.row
-            if self.policy != 'off':
-                path = ownership.base if ownership is not None else self._root / _id() / 'receive.wav'
-                lane.family = path.with_name(_lane_stem(name, path.stem) + '.wav')
-                if ownership is None:
-                    path = lane.family
-                lane.row['source'] = _relative(path, self._root)
-                lane._sync_origin(lane._write_origin())
-            if self.policy == 'everything':
-                try:
-                    lane.writer = self._writer(lane, path)
-                except Exception as exc:
-                    self._failure(lane, exc, lane.consumed, lane.consumed)
+            # Close may have begun meanwhile; its seals would never reach this lane.
+            closing = self._closing
+            if not closing:
+                self.lanes[name] = lane
+                self.index['lanes'][name] = lane.row
+                if failed is not None:
+                    self._failure(lane, failed, lane.consumed, lane.consumed)
                     if not lane.disabled:
                         lane.disabled = True
                         lane.row['state'] = 'failed'
-        if self.policy != 'off':
-            self._save()
-            try:
-                self._storage_call(lambda: None)
-            except Exception as exc:
-                self._enqueue(lambda error=exc: self.report(f'Recording index: {error}'))
+        if closing:
+            if lane.writer is not None:
+                lane.writer.close()
+            if marker is not None:
+                Path(marker.name).unlink(missing_ok=True)
+            if ownership is None and lane.family is not None:
+                with suppress(OSError):
+                    lane.family.parent.rmdir()
+            raise ValueError('Recording session is closing')
         return lane
 
     def begin(self, contact_id, positions, *, provisional=False, **metadata):
@@ -1395,20 +1705,43 @@ class RecordingSession:
                 fn, descriptor = self._jobs.popleft()
                 if descriptor:
                     self._queued_descriptors -= 1
-            try:
-                fn()
-                self._flush_index(wait=True)
-            except Exception as exc:
-                self._storage_fault(exc, f'Recording storage: {exc}')
+            for step in (fn, self._refill) if descriptor else (fn,):
+                try:
+                    step()
+                except Exception as exc:
+                    self._storage_fault(exc, f'Recording storage: {exc}')
 
     def _drain(self):
-        with gil.joined():
-            self._drain_blocks()
+        try:
+            with gil.joined():
+                self._drain_blocks()
+        except BaseException as exc:
+            # Nothing is written after this, so nothing more is admitted; seal and close seal inline.
+            self._closing = True
+            self._drainer_died = True
+            where = ', '.join(f'{lane.name} at {lane.consumed}' for lane in list(self.lanes.values()))
+            self.report_later(f'RECORDING STOPPED -- {type(exc).__name__}: {exc}; recorded through {where}')
 
     def _drain_blocks(self):
         while True:
-            pending = {}
-            for item in self._pcm.take(_DRAIN_INTERVAL) + [None]:
+            pending, barriers = {}, []
+            items = self._pcm.take(_DRAIN_INTERVAL)
+            # Admission bounds what waits for the drainer, so a slow write never
+            # counts against the next blocks. The drainer takes again only once
+            # it has written all it took, which held no more than the bound: per
+            # lane, admitted PCM not yet written stays under twice it.
+            taken, room = {}, {}
+            for item in items:
+                if item[0] in ('pcm', 'window'):
+                    room[item[1]] = room.get(item[1], 0) + len(item[3])
+                if item[0] == 'pcm':
+                    taken[item[1]] = taken.get(item[1], 0) + len(item[3])
+            if taken:
+                with self._input_lock:
+                    for lane, samples in taken.items():
+                        lane.queued -= samples
+            self._make_room(room)
+            for item in items + [None]:
                 if item is not None and item[0] == 'pcm':
                     pending.setdefault(item[1], []).append(item[2:])
                     continue
@@ -1417,6 +1750,12 @@ class RecordingSession:
                     marker = lane._write_origin()
                     if marker is not None:
                         self._enqueue(lambda lane=lane, marker=marker: lane._sync_origin(marker))
+                    continue
+                if item is not None and item[0] == 'barrier':
+                    # Answered once the pass's PCM is written, so a barrier only
+                    # sees more and never splits a run: a pass costs each lane
+                    # one write however many barriers it holds.
+                    barriers.append(item[1])
                     continue
                 # Lanes are independent, so each lane's PCM is joined up to the
                 # next control item and the control item still sees all of it.
@@ -1430,39 +1769,64 @@ class RecordingSession:
                 pending.clear()
                 if item is None:
                     break
-                if self._handle(*item) == 'close':
+                action = self._handle(*item)
+                if action == 'close':
+                    self._flush_writers()
+                    self._publish_finished()
+                    self._answer(barriers)
                     return
-            if self._stale and time.monotonic() >= self._snapshot_due:
+                if action == 'emergency':
+                    # Its save woke the publisher, and the seal flushes once it sees the headers done.
+                    self._answer(barriers)
+                    return
+            self._flush_writers()
+            self._publish_finished()
+            if barriers:
+                self._answer(barriers)
+            elif self._stale and time.monotonic() >= self._snapshot_due:
                 try:
                     self._save()
                 except Exception as exc:
                     self._enqueue(lambda error=exc: self.report(f'Recording: {error}'))
 
+    def _answer(self, barriers):
+        """Every admitted block before these barriers is written and flushed: show it, then call them."""
+        try:
+            self._save()
+        except Exception as exc:
+            self._enqueue(lambda error=exc: self.report(f'Recording: {error}'))
+        for fn in barriers:
+            self._visible.put(fn)
+
     def _handle(self, action, *args):
         try:
             with self._state_lock:
                 if action == 'seal':
-                    for lane in self.lanes.values():
-                        writers = [lane.writer, *(c['writers'].get(lane.name) for c in self.contacts.values())]
-                        for writer in writers:
-                            if writer is not None:
-                                try:
-                                    writer.seal()
-                                except Exception as exc:
-                                    spans = list(writer.coverage.values())
-                                    if spans:
-                                        self._failure(lane, exc, *spans[-1]['actual'])
+                    self._seal_writers()
                 elif action == 'close':
-                    self._finish_session()
+                    if not (self._resealed or self._waited) and any(
+                            c['waiting'] for c in self.contacts.values() if not c['done']):
+                        # Their candidate-ready posts are already on the storage queue: one more hop
+                        # resumes that audio into open segments, which the reseal round then stores.
+                        self._waited = True
+                        self._enqueue(lambda: self._enqueue(self._settled))
+                        action = 'waited'
+                    elif not self._resealed and self._seal_writers():
+                        # A candidate resumed or activated after the seal opened these;
+                        # they store before close as settle arranged for the rest.
+                        self._resealed = True
+                        self._enqueue(lambda: self._enqueue(self._settled))
+                        action = 'resealed'
+                    else:
+                        self._close_end()
                 elif action == 'ready':
                     self._activate(*args)
                 elif action == 'candidate-ready':
                     self._resume_candidate(*args)
+                elif action == 'emergency':
+                    self._emergency(args[0])
                 if action in ('pcm', 'window'):
                     lane, first, block = args
-                    if action == 'pcm':
-                        with self._input_lock:
-                            lane.queued -= len(block)
                     try:
                         self._consume(lane, first, block)
                     finally:
@@ -1488,11 +1852,15 @@ class RecordingSession:
                         self.contacts[contact_id]['row'].update(metadata)
                 elif action == 'state':
                     self._state_change(*args)
-                elif action == 'barrier':
-                    self._enqueue(lambda fn=args[0]: self._pcm.put(('barrier-ready', fn)))
-                elif action == 'barrier-ready':
-                    self._save()
-                    self._enqueue(args[0])
+                elif action == 'settle':
+                    # Storage work queued before this (candidate preparation,
+                    # authorizations) posts its results back here, ahead of close.
+                    # The seals queue their segments' stores only as they run, so
+                    # close follows one hop later: a contact that finishes at close
+                    # then sees its segments stored. Segments the queue bound left
+                    # pending are stored on that hop too, or its coverage freezes them
+                    # pending.
+                    self._enqueue(lambda: self._enqueue(self._settled))
                 elif action == 'decided':
                     args[0]()
                 if action in ('pcm', 'window', 'advance'):
@@ -1504,6 +1872,81 @@ class RecordingSession:
             if action in ('pcm', 'window'):
                 self._lost(args[0], args[1] + len(args[2]))
         return action
+
+    def _seal_writers(self):
+        """Hand every open segment to storage; True if any was open."""
+        opened = False
+        for lane in list(self.lanes.values()):
+            for writer in (lane.writer, *(c['writers'].get(lane.name) for c in self.contacts.values())):
+                if writer is None:
+                    continue
+                opened = opened or writer._wav is not None
+                try:
+                    writer.seal()
+                except Exception as exc:
+                    spans = list(writer.coverage.values())
+                    if spans:
+                        self._failure(lane, exc, *spans[-1]['actual'])
+        return opened
+
+    def _make_room(self, samples):
+        """Before a pass writes anything, seal each segment its PCM would overflow, so a rollover costs no write.
+
+        A provisional contact keeps the capacity grid: its segment names are
+        authorized before they exist, and a name chosen here could not be.
+        """
+        with self._state_lock:
+            for lane, count in samples.items():
+                writers = [lane.writer, *(c['writers'].get(lane.name) for c in self.contacts.values()
+                                          if not c['provisional'] and not c['done'])]
+                for writer in writers:
+                    if writer is None:
+                        continue
+                    try:
+                        writer.make_room(count)
+                    except Exception as exc:
+                        spans = list(writer.coverage.values())
+                        if spans:
+                            self._failure(lane, exc, *spans[-1]['actual'])
+
+    def _flush_writers(self):
+        """Each open segment's PCM and journal out to the OS: one write and one journal chunk per drainer pass."""
+        with self._state_lock:
+            writers = [(lane, writer) for lane in self.lanes.values()
+                       for writer in (lane.writer, *(c['writers'].get(lane.name) for c in self.contacts.values()))
+                       if writer is not None and writer._wav is not None]
+        for lane, writer in writers:
+            try:
+                writer.flush()
+            except Exception as exc:
+                with self._state_lock:
+                    spans = list(writer.coverage.values())
+                    bounds = spans[-1]['actual'] if spans else (lane.consumed,) * 2
+                    self._failure(lane, exc, *bounds)
+                    if spans:
+                        # The live index claims only what the file holds.
+                        coverage, end = spans[-1], min(bounds[1], bounds[0] + writer._written)
+                        coverage['actual'][1] = end
+                        coverage['spans'] = [dict(s, absolute=[s['absolute'][0], min(s['absolute'][1], end)])
+                                             for s in coverage['spans'] if s['absolute'][0] < end]
+                    # Sealed like a hole: the segment goes partial and the next pass starts afresh.
+                    try:
+                        writer.seal()
+                    except Exception as error:
+                        self._failure(lane, error, *bounds)
+
+    def _publish_finished(self):
+        """Contacts finished this pass, published once their PCM is written and any write failure is in their gaps."""
+        if not self._finished:
+            return
+        with self._state_lock:
+            finished, self._finished = self._finished, []
+            try:
+                self._save()
+            except Exception as exc:
+                self._enqueue(lambda error=exc: self.report(f'Recording: {error}'))
+        for contact in finished:
+            self._enqueue(lambda c=contact: self._publish(c))
 
     def _lost(self, lane, last):
         """A block the drainer could not consume still advanced its source clock."""
@@ -1540,34 +1983,114 @@ class RecordingSession:
             self.report(f'Recording space low: {free} bytes available; threshold {threshold}')
 
     def _writer(self, lane, path, contact=None):
-        writer = wav.SegmentedWriter(path, rate=lane.rate, ownership=lane.ownership if contact is None else None,
+        ownership = lane.ownership if contact is None else None
+        writer = wav.SegmentedWriter(path, rate=lane.rate, ownership=ownership,
                                      defer_finalize=True, publication=self._queue_publication,
+                                     # An unowned segment list is a reader cache, shown
+                                     # with the index; owned metadata stays with storage.
+                                     listing=self._visible.put if ownership is None else None,
+                                     sealing=lambda p, seal: self._hand_off(lane, writer, p, seal),
                                      sample_clock=True,
                                      sample_stem=lane.family.stem if contact is None else None,
                                      # Every writer failure is raised into _failure, which reports it.
                                      report=lambda message: None,
                                      started=contact['started'] if contact else None,
-                                     closed=lambda p: self._segment(lane, writer, p, contact))
+                                     closed=lambda p: self._segment(lane, writer, p, contact),
+                                     writing=self._unlocked)
         writer.coverage = {}
         if contact is None:
             lane.row['expected'] = []
         return writer
 
+    @contextmanager
+    def _unlocked(self):
+        """A segment's disk write, with the state lock released however deeply the drainer holds it.
+
+        Only the drainer opens, flushes or seals a segment, and it writes only
+        between changes to what the lock guards: coverage, spans, `_seals` and
+        the index are never mid-change while storage, publication or a new
+        stream take the lock here. Input is never held across a write, so the
+        lock order stays state then input.
+        """
+        lock = self._state_lock
+        if not lock._is_owned():
+            yield
+            return
+        held = lock._release_save()  # as Condition.wait releases its RLock
+        try:
+            yield
+        finally:
+            lock._acquire_restore(held)
+
+    def _hand_off(self, lane, writer, path, seal):
+        """A closed segment's samples are all in its file; storage writes its header."""
+        # The drainer holds state and writes nothing between this and _segment
+        # (wav._finish), so _segment records the descriptor before _sealed can look.
+        with self._state_lock:
+            self._seals[path] = [lane, writer, seal]
+            if self._exit is not None:
+                # The process is ending: the header now, not behind a store that may never run.
+                self._sealed(path)
+                return
+        self._enqueue(lambda: self._sealed(path))
+
+    def _sealed(self, path):
+        # Storage, the emergency and a seal after the drainer stopped all claim here, so each header is written once.
+        with self._state_lock:
+            claimed = self._seals.pop(path, None)
+            if claimed is None:
+                return
+            self._headers_writing += 1
+        lane, writer, seal, *recorded = claimed
+        try:
+            seal()
+            error = None
+        except Exception as exc:
+            error = exc
+        finally:
+            with self._state_lock:
+                if error is not None and self._exiting:
+                    self._seal_failure = self._seal_failure or error
+                self._headers_writing -= 1
+                self._check_sealed()
+        if not recorded:
+            if error is not None:
+                raise error
+            return
+        descriptor, contact = recorded
+        with self._state_lock:
+            if error is not None:
+                writer.error = writer.error or error
+                self._failure(lane, error, *(descriptor['actual'] or (lane.consumed,) * 2))
+                descriptor['state'] = 'partial'
+            elif descriptor['state'] == 'sealing':
+                descriptor['state'] = 'pending'
+            self._save()
+        self._dispose(lane, path, writer, contact, descriptor)
+
     def _segment(self, lane, writer, path, contact):
         descriptor = writer.coverage.get(path, {'source': _relative(path, self._root),
                                                'actual': None, 'spans': []})
+        # Until storage has written its header, a handed-off segment is neither stored nor sealed.
+        sealing = self._seals.get(path)
         descriptor.update(lane=lane.name, samples=writer._written, rate=lane.rate,
                           source_id=lane.row['source_id'], index_id=lane.row['index_id'],
                           capture_state=lane.row.get('capture_state', 'finalized'),
-                          state='partial' if writer._segment_failed else 'pending')
+                          state='partial' if writer._segment_failed else 'sealing' if sealing else 'pending')
         if contact is not None:
             descriptor['contact_id'] = contact['row']['id']
         if path in writer._staged:
             descriptor['pending_source'] = _relative(writer._staged[path], self._root)
-        job = (descriptor, path, writer)
         with self._state_lock:
             self.index['segments'].append(descriptor)
             self._save()
+            if sealing is not None:
+                sealing += [descriptor, contact]
+                return
+        self._dispose(lane, path, writer, contact, descriptor)
+
+    def _dispose(self, lane, path, writer, contact, descriptor):
+        job = (descriptor, path, writer)
         if descriptor['state'] == 'partial':
             if descriptor['actual'] is not None:
                 with self._input_lock:
@@ -1585,15 +2108,37 @@ class RecordingSession:
             self._admit(job)
 
     def _admit(self, job):
-        descriptor, path, writer = job
         with self._state_lock:
-            with self._storage_condition:
-                if self._queued_descriptors >= 8:
-                    return
-                self._queued_descriptors += 1
-            descriptor['state'] = 'storing'
-            self._save()
-        self._enqueue(lambda: self._store(job), descriptor=True)
+            # Behind a deferred segment, a newer one waits its turn too.
+            if self._deferred or not self._queue_store(job):
+                self._deferred.append(job)
+            else:
+                self._save()
+
+    def _queue_store(self, job):
+        with self._storage_condition:
+            if self._queued_descriptors >= 8:
+                return False
+            self._queued_descriptors += 1
+            job[0]['state'] = 'storing'
+            self._enqueue(lambda: self._store(job), descriptor=True)
+        return True
+
+    def _refill(self):
+        with self._state_lock:
+            # A store queued now could land behind settle's _settled and freeze
+            # 'storing' into a closing contact; settle's _pending stores the rest.
+            if self._closing:
+                return
+            admitted = False
+            while self._deferred:
+                if self._deferred[0][0]['state'] == 'pending':
+                    if not self._queue_store(self._deferred[0]):
+                        break
+                    admitted = True
+                self._deferred.popleft()
+            if admitted:
+                self._save()
 
     def _store(self, job):
         descriptor, path, writer = job
@@ -1716,7 +2261,7 @@ class RecordingSession:
                 self._touch()
             try:
                 writer.queue_through(writer.samples + count)
-                writer.writeframes(pcm[offset:offset + count].tobytes())
+                (writer.fill if fill else writer.writeframes)(pcm[offset:offset + count].tobytes())
                 if writer._failed_index == segment_index:
                     self._failure(lane, writer.error, start, stop)
             except Exception as exc:
@@ -1838,7 +2383,8 @@ class RecordingSession:
             contact['candidate'] = {'candidate_id': _id(), 'contact_id': contact_id,
                                     'directory': str(self.directory / directory.name),
                                     'state': 'undecided', 'owned_files': []}
-        for lane in self.lanes.values():
+        # A pre-roll write lets stream() list a lane mid-loop.
+        for lane in list(self.lanes.values()):
             if lane.clock not in positions:
                 continue
             start = positions[lane.clock] - 60 * lane.rate
@@ -1893,7 +2439,8 @@ class RecordingSession:
             self._failure(lane, exc, ref['actual'][0], lane.consumed)
             return
         contact['writers'][lane.name] = writer
-        for first, data in blocks:
+        # The pre-roll ring holds a block per drainer pass; joined, it is one write per unbroken run.
+        for first, data in _runs(blocks):
             self._contact_pcm(contact, lane, first, data)
 
     def _prepare_candidate(self, contact):
@@ -1962,7 +2509,7 @@ class RecordingSession:
                 return
         else:
             writer = contact['writers'].get(lane.name)
-            if writer is not None and not lane.disabled:
+            if writer is not None and not lane.disabled and not self._resealed:
                 try:
                     writer.set_position(first)
                 except Exception as exc:
@@ -1980,10 +2527,16 @@ class RecordingSession:
                     contact['waiting'][lane.name] = [(first, pcm.copy())]
                     self._enqueue(lambda: self._pcm.put(('candidate-ready', contact, lane)))
                     return
+        self._drop(contact, lane, first, end, self._resealed)
+
+    def _drop(self, contact, lane, first, end, closing):
         _gap(contact['losses'].setdefault(lane.name, []), first, end)
         with self._input_lock:
             lane.dropped += end - first
-            self._notice(lane, 'candidate', f'Recording {lane.name}: candidate storage pending; dropped blocks')
+            if closing:
+                self._notice(lane, 'closing', f'Recording {lane.name}: closing; dropped candidate blocks')
+            else:
+                self._notice(lane, 'candidate', f'Recording {lane.name}: candidate storage pending; dropped blocks')
 
     def _reconcile(self, contact):
         for name, ref in contact['refs'].items():
@@ -2103,6 +2656,12 @@ class RecordingSession:
             # A finished contact is reconciled by every snapshot (_audio_states).
             if contact['done']:
                 continue
+            if closing and contact['decision'] is True:
+                # The drainer stops at close, so audio still waiting for candidate storage never resumes.
+                for name, blocks in contact['waiting'].items():
+                    for first, data in blocks:
+                        self._drop(contact, self.lanes[name], first, first + len(data), True)
+                contact['waiting'].clear()
             self._reconcile(contact)
             if contact['preparing'] or contact['waiting']:
                 continue
@@ -2126,7 +2685,7 @@ class RecordingSession:
                 ref['coverage'] = deepcopy([coverage for coverage in (writer.coverage.values() if writer else ())
                                             if coverage['actual'][0] < ref['actual'][1]
                                             and coverage['actual'][1] > ref['actual'][0]])
-            self._enqueue(lambda c=contact: self._publish(c))
+            self._finished.append(contact)
 
     def _audio_states(self):
         for contact in self.contacts.values():
@@ -2293,7 +2852,8 @@ class RecordingSession:
         paths = [path.with_suffix('.json')]
         for i in range(first // capacity, (max(first + 1, stop) - 1) // capacity + 1):
             stamp = time.strftime('%Y%m%dT%H%MZ', time.gmtime(contact['started']))
-            paths.append(path.with_name(f'{path.stem}-{stamp}-s{origin + i * capacity:020d}.wav'))
+            segment = path.with_name(f'{path.stem}-{stamp}-s{origin + i * capacity:020d}.wav')
+            paths += [segment, wav.journal_path(segment)]
         for item in paths:
             for p in (item, item.with_suffix('.json')):
                 name = _relative(p, contact['directory'])
@@ -2307,7 +2867,7 @@ class RecordingSession:
         if writer.position is None:
             return
         for _, path, _, _ in writer.layout(additional + 2 * writer.segment_samples):
-            for item in (path, path.with_suffix('.json')):
+            for item in (path, path.with_suffix('.json'), wav.journal_path(path)):
                 name = _relative(item, contact['directory'])
                 if name not in contact['candidate']['owned_files']:
                     contact['candidate']['owned_files'].append(name)
@@ -2341,13 +2901,221 @@ class RecordingSession:
                                     not contact['provisional'], 'owner teardown', {})
                 if publish is not None:
                     self._enqueue(lambda c=publish: self._publish(c))
-        for lane in self.lanes.values():
+        for lane in list(self.lanes.values()):
             if lane.writer is not None:
                 self._close_writer(lane, lane.writer)
         self._update_contacts(closing=True)
         for lane in self.lanes.values():
             lane.row['closed'] = True
         self._save()
+        self._ended.set()
+        self._check_sealed()
+
+    def _claim_end(self, who):
+        """True if `who` now owns the session's one ending; the caller holds state."""
+        if self._ending is not None:
+            return False
+        self._ending = who
+        return True
+
+    def _close_end(self, *, exit=None, claimed=False):
+        """Close's end of the session, if close owns it; the caller holds state.
+
+        An end that raises gives its claim up, so a later close or seal can take the end over.
+        """
+        if not (claimed or self._claim_end('close')):
+            return False
+        try:
+            with self._within():
+                if exit is not None:
+                    self.index['exit'] = exit
+                self._finish_session()
+        except BaseException:
+            self._ending = None
+            raise
+        return True
+
+    def _finish_off(self):
+        with self._state_lock:
+            # A seal may have taken over an end that had not started.
+            if self._ending == 'close' and not self._ended.is_set():
+                self._close_end(claimed=True)
+
+    @contextmanager
+    def _within(self):
+        me = threading.get_ident()
+        self._inside[me] = self._inside.get(me, 0) + 1
+        try:
+            yield
+        finally:
+            if self._inside[me] == 1:
+                del self._inside[me]
+            else:
+                self._inside[me] -= 1
+
+    def _interrupted(self):
+        """This thread is inside the recorder: a signal handler has interrupted it there."""
+        me = threading.get_ident()
+        return me in self._inside or me in self._input_lock.threads
+
+    def _check_sealed(self):
+        """The caller holds state."""
+        if self._ended.is_set() and not self._seals and not self._headers_writing:
+            self._seal_done.set()
+
+    def _emergency(self, exit):
+        """Every header written and the index told why, with no store and no publication; under state."""
+        with self._within():
+            if not self._claim_end('exit'):
+                return
+            if self._drainer_died:
+                # Admitted but never written: the positions on disk are where recording stopped.
+                exit = dict(exit, positions={lane.clock: lane.consumed for lane in self.lanes.values()})
+            self._exit = exit
+            self._emergency_body(exit)
+
+    def _emergency_body(self, exit):
+        try:
+            self._seal_writers()
+            for path in list(self._seals):
+                try:
+                    self._sealed(path)
+                except Exception as exc:
+                    self.report_later(f'Recording {path}: {exc}')
+            # A provisional contact stays undecided, its audio on disk, for discard-candidate to rule on.
+            for contact in self.contacts.values():
+                if contact['done'] or contact['provisional']:
+                    continue
+                self._reconcile(contact)
+                contact['row'].update(reason=f"process exit: {exit['why']}",
+                                      end_positions=exit['positions'], state='partial')
+            self.index['exit'] = exit
+            for lane in self.lanes.values():
+                lane.row['closed'] = True
+            self._save()
+        except BaseException as exc:
+            self._seal_failure = exc
+            raise
+        finally:
+            # Ended either way, so seal reports what failed rather than waiting on a drainer that has gone.
+            self._ended.set()
+            self._check_sealed()
+
+    def _post_emergency(self, why, left=lambda: .05):
+        """Close admission and queue the emergency behind the PCM already admitted.
+
+        Posted once per seal; the drainer ends at the first, and the claim makes the rest no-ops.
+        """
+        self._closing = self._exiting = True
+        # Bounded: another thread may be holding input; this one never is (`_interrupted`).
+        held = self._input_lock.acquire(timeout=min(.05, left()))
+        try:
+            # Read under input, so a push already past the closing check is inside them.
+            exit = {'why': why, 'utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                    'positions': {lane.clock: lane.position for lane in list(self.lanes.values())}}
+            if self.policy != 'off':
+                self._pcm.put(('emergency', exit))
+        finally:
+            if held:
+                self._input_lock.release()
+        return exit
+
+    def seal(self, why, budget, *, exit=None):
+        """Write every owed header and publish the index within `budget` seconds; True if done.
+
+        For a process that is ending: no contact is published, a provisional one
+        stays undecided, and a segment's store, if queued, runs only while the
+        process lives; recovery maps whatever it left. recording.lock stays held:
+        close releases it, and an exit path's process exit frees it.
+        """
+        deadline = time.monotonic() + budget
+        def left():
+            return max(0., deadline - time.monotonic())
+        if self._interrupted():
+            # The interrupted frame may hold, or have let go of, what a seal needs. Step 1's
+            # journal recovery reads what it wrote; the budget goes to the other sessions.
+            _fatal('recording not sealed: interrupted inside the recorder\n')
+            return False
+        with self._within():
+            sealed = self._seal(why, left, exit or self._post_emergency(why, left))
+        if sealed:
+            _OPEN.discard(self)
+        return sealed
+
+    def _seal_step(self, exit, left):
+        """The seal's work that needs no drainer: an 'off' end, a dead drainer's emergency, owed headers."""
+        if self.policy == 'off':
+            self._seal_off(left)
+            return
+        if self._pcm_thread.is_alive() or self._seal_done.is_set():
+            return
+        if not self._state_lock.acquire(timeout=left()):
+            return
+        try:
+            if self._ending is None:
+                # No end yet, or close's raised and gave its claim up.
+                self._emergency(exit)
+            elif self._ended.is_set():
+                # The end has run: its owed headers now, not behind storage's stores.
+                for path in list(self._seals):
+                    self._sealed(path)
+                self._check_sealed()
+        except Exception as exc:
+            self.report_later(f'Recording seal: {exc}')
+        finally:
+            self._state_lock.release()
+
+    def _seal_off(self, left):
+        # Close's end runs whole under state, so holding it, an end not yet run is not running.
+        # Unless close has committed to running it, this seal takes it over, as it does one never
+        # claimed or one that raised.
+        if not self._state_lock.acquire(timeout=left()):
+            return
+        try:
+            if self._ended.is_set():
+                mine = False
+            elif self._close_committed and self._ending == 'close':
+                return
+            else:
+                mine, self._ending = True, 'exit'
+        finally:
+            self._state_lock.release()
+        try:
+            if self.contacts:
+                # Close's end leaves its rows unpublished until its later index job.
+                self._save()
+                self._flush_index(timeout=left())
+        finally:
+            if mine:
+                self._ended.set()
+            self._seal_done.set()
+
+    def _seal(self, why, left, exit):
+        self._seal_step(exit, left)
+        # 'off' has no drainer to wait for: its end is this step's, or close's.
+        while self.policy != 'off' and not self._seal_done.is_set() and self._seal_failure is None and left():
+            self._seal_done.wait(min(.01, left()))
+            self._seal_step(exit, left)
+        if (failure := self._seal_failure) is not None:
+            _fatal(f'recording not sealed: {type(failure).__name__}: {failure}\n')
+            return False
+        if not self._seal_done.is_set():
+            waited = ('close still finishing' if self._ending == 'close'
+                      else 'drainer busy' if self.policy != 'off' else 'state busy')
+            _fatal(f'recording not sealed: {waited}\n')
+            return False
+        if self.policy != 'off':
+            with suppress(Exception):
+                self._flush_index(timeout=left())
+        return True
+
+    def _settled(self):
+        try:
+            self._pending()
+            with self._state_lock:
+                self._deferred.clear()
+        finally:
+            self._pcm.put(('close',))
 
     def _pending(self):
         for descriptor in self.index['segments']:
@@ -2365,53 +3133,131 @@ class RecordingSession:
             if contact is not None and contact['provisional'] and not contact.get('kept'):
                 continue
             path = self._root / descriptor['source']
-            writers = [l.writer for l in self.lanes.values()]
-            writers.extend(w for c in self.contacts.values() for w in c['writers'].values())
+            # Settle runs this while the drainer still opens contacts and writers,
+            # so iterate copies and claim the descriptor under the lock.
+            writers = [l.writer for l in list(self.lanes.values())]
+            writers.extend(w for c in list(self.contacts.values()) for w in list(c['writers'].values()))
             writer = next((w for w in writers if w is not None and path in w.owners), None)
             with self._state_lock:
+                if descriptor['state'] != 'pending':
+                    continue
                 descriptor['state'] = 'storing'
                 self._save()
             self._store((descriptor, path, writer))
 
-    def close(self):
+    def close(self, timeout=None):
+        """Seal, store and publish everything, within the caller's `timeout` share (default `_CLOSE_TIMEOUT`).
+
+        An armed deadman is only a ceiling: close ends 0.7 s before it, and a
+        close it cuts short seals what it can in its last half second.
+        """
+        now = time.monotonic()
+        deadline = now + (_CLOSE_TIMEOUT if timeout is None else timeout)
+        if (ceiling := posix.itimer_left()) > 0:
+            deadline = min(deadline, now + ceiling - .7)
+        try:
+            self._close(deadline)
+        except TimeoutError:
+            # Only a deadman ends the process after this; without one, storage still writes the headers.
+            if (budget := min(.5, posix.itimer_left() - .2)) > 0:
+                self.seal('close cut short', budget)
+            raise
+
+    def _close(self, deadline):
         for child in self._child_controls:
             child.close()
-        deadline = time.monotonic() + _CLOSE_TIMEOUT
         if not wait_until(lambda r: self._input_lock.acquire(True, r), deadline):
             raise TimeoutError('Recording input close timed out')
         try:
             if self._closed:
                 return
+            finish_off = False
             if not self._closing:
                 self._closing = True
                 if self.policy != 'off':
                     self._pcm.put(('seal',))
-                    self._pcm.put(('barrier', lambda: self._pcm.put(('close',))))
-                elif hasattr(self, '_storage_thread'):
-                    self._enqueue(self._finish_session)
+                    self._pcm.put(('settle',))
+                else:
+                    finish_off = hasattr(self, '_storage_thread')
         finally:
             self._input_lock.release()
+        if finish_off:
+            # Claimed here, before storage runs it, so a seal meanwhile leaves the end to close.
+            with self._within(), self._state_held(deadline):
+                if self._claim_end('close'):
+                    self._enqueue(self._finish_off)
         if self.policy != 'off':
             if not join(self._pcm_thread, deadline):
                 raise TimeoutError('Recording PCM close timed out')
-            self._enqueue(self._pending)
+            if not self._ended.is_set():
+                # The drainer stopped before close reached it, or its end raised: finish here, as its
+                # close would have, and keep the lock through the storage after it.
+                stopped = None
+                if self._drainer_died:
+                    stopped = {'why': 'recording stopped', 'utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                               'positions': {lane.clock: lane.consumed for lane in self.lanes.values()}}
+                with self._within():
+                    with self._state_held(deadline):
+                        ended_here = not self._ended.is_set() and self._close_end(exit=stopped)
+                    if ended_here:
+                        self._publish_finished()
+        # An exit path's emergency that claimed the end owns it: close waits for it, then stops
+        # the workers, adding no store, save or publication of its own. Decided under state, once:
+        # from here an 'off' seal no longer takes the end over.
+        with self._within(), self._state_held(deadline):
+            owned = self._ending == 'exit'
+            self._close_committed = not owned
+        if owned:
+            if not wait_until(self._ended.wait, deadline):
+                raise TimeoutError('Recording exit seal timed out')
+            if (failure := self._seal_failure) is not None:
+                self._report(f'Recording not sealed: {type(failure).__name__}: {failure}')
+        if self.policy != 'off':
+            # The drainer has answered its last barrier; a retried close finds storage still running.
+            self._visible.put(_STOP)
+            if not join(self._visible_thread, deadline):
+                raise TimeoutError('Recording publication close timed out')
+            if not owned:
+                self._enqueue(self._pending)
         if hasattr(self, '_storage_thread'):
-            finished = threading.Event()
-            def finish():
-                try:
-                    self._save()
-                    self._flush_index()
-                finally:
-                    finished.set()
-            self._enqueue(finish)
-            if not wait_until(finished.wait, deadline):
-                raise TimeoutError('Recording pending storage timed out')
+            if not owned:
+                finished = threading.Event()
+                def finish():
+                    try:
+                        with self._within():
+                            self._save()
+                            self._flush_index()
+                    finally:
+                        finished.set()
+                self._enqueue(finish)
+                if not wait_until(finished.wait, deadline):
+                    raise TimeoutError('Recording pending storage timed out')
             with self._storage_condition:
                 self._storage_stop = True
                 self._storage_condition.notify()
             if not join(self._storage_thread, deadline):
                 raise TimeoutError('Recording worker close timed out')
+        with self._within():
+            if not wait_until(lambda r: self._index_lock.acquire(timeout=r), deadline):
+                raise TimeoutError('Recording index close timed out')
+            try:
+                self._released = True
+                if self._lock:
+                    _unlock_directory(self._lock)
+                    self._lock = False
+            finally:
+                self._index_lock.release()
         self._closed = True
+        _OPEN.discard(self)
+
+    @contextmanager
+    def _state_held(self, deadline):
+        if not wait_until(lambda r: self._state_lock.acquire(timeout=r), deadline):
+            raise TimeoutError('Recording state close timed out')
+        try:
+            yield
+        finally:
+            self._state_lock.release()
 
 
 def lane_positions(session, positions=None):
@@ -2561,7 +3407,7 @@ def _remove_candidate(directory):
         path = directory / relative
         if any(p.is_symlink() for p in [path, *path.parents] if p != directory.parent):
             raise ValueError('Candidate owned path is a symlink')
-        if path.suffix not in ('.wav', '.json') or path.name == 'candidate.json':
+        if path.suffix not in ('.wav', '.json', '.extents') or path.name == 'candidate.json':
             raise ValueError('Unknown candidate temporary file')
         side = path.with_suffix('.json')
         if side.exists() and json.loads(side.read_text()).get('capture_state') == 'finalized':
@@ -2590,15 +3436,46 @@ def discard_candidate(directory):
         _remove_candidate(directory)
 
 
+def recover(directory, *, report=print):
+    """Repair a dead session's directory under its recording.lock and publish the index it holds.
+
+    The index as found stays beside it as recording.crashed.json.
+    """
+    root = _absolute(directory)
+    index = root / 'recording.json'
+    if not index.is_file():
+        raise ValueError(f'{root}: no recording.json')
+    with _claimed(root) as refused:
+        if refused:
+            raise ValueError(f'{root}: recording.lock {refused}')
+        # Under the lock only a writer from before recording.lock can be live, holding its journal.
+        if any(wav.live(journal) for journal in root.rglob('*.extents')):
+            raise ValueError(f'{root}: a segment journal is held by a live writer')
+        crashed = root / 'recording.crashed.json'
+        if not crashed.exists():
+            os.link(index, crashed)
+        reports = []
+        def note(message):
+            reports.append(message)
+            report(message)
+        recovered = load_recording_index(root, report=note, held=True)
+        recovered.setdefault('exit', {})['recovered'] = {
+            'utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'reports': reports}
+        _durable_json(index, recovered)
+    return recovered
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='command', required=True)
-    sub.add_parser('discard-candidate').add_argument('directory')
+    commands = {'discard-candidate': discard_candidate, 'recover': recover}
+    for name in commands:
+        sub.add_parser(name).add_argument('directory')
     args = parser.parse_args(argv)
     try:
-        discard_candidate(args.directory)
+        commands[args.command](args.directory)
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        print(f'Cannot discard candidate: {exc}', file=sys.stderr)
+        print(f"Cannot {args.command.replace('-', ' ')}: {exc}", file=sys.stderr)
         return 1
     return 0
 

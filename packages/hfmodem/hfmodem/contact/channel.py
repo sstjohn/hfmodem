@@ -17,7 +17,7 @@ from .language import Language
 from .runtime import Session, write_wav
 from .watermark import Encoder, GenerationFailure, carrier_text, detector, frame_from_symbols, pack, symbols, unpack
 from . import cover
-from ..core import waits
+from hfhost import waits
 
 TOPICS = (
     'Enjoying friendly conversations and sharing ideas about amateur radio.',

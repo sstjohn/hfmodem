@@ -24,6 +24,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from scipy.signal import fftconvolve, find_peaks, firwin
 
 from hfmodem.kestrel.rx import varahf2300 as RX
+from hfmodem.kestrel.vara import cipher as CIPHER
 from hfmodem.kestrel.vara import vara_control as VC
 from hfmodem.kestrel.vara import vara_frames as VF
 from hfmodem.kestrel.vara import vara_mfsk as MK
@@ -1390,7 +1391,10 @@ def classify(seg: np.ndarray, calls: list[str],
         link = next((f for f in good if _is_link_setup(f)), None)
         if link is not None:
             caller = VF.caller_from_link_setup(link.frame_bytes) or "?"
-            return Result("link-setup", f"from {caller}", "CRC ok", caller=caller)
+            mode = VF.link_setup_encryption(link.frame_bytes)
+            quality = ("CRC ok" if not mode or CIPHER.provider() is not None
+                       else f"CRC ok; {CIPHER.unsupported(mode)}")
+            return Result("link-setup", f"from {caller}", quality, caller=caller)
         if good:
             nb = sum(RX.payload_bytes(f.level) for f in good)
             more = f" in {len(good)}/{len(subs)} overs" if len(subs) > 1 else ""

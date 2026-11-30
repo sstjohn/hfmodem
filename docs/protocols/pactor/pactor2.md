@@ -334,11 +334,12 @@ reproduces Table 1's payload without rounding — the check
 check on all four short paths, so it is not a rubber stamp: K = 7 leaves 8.25,
 17.25, 26.25 and 35.25 bytes, never a whole number of them.
 
-The arbiter cannot yet judge the change. The two punctured levels ride 8-DPSK and
-16-DPSK, and `pactor2.modulate` carries only DBPSK and DQPSK, so no arm can be
-built for SL3 or SL4 at all; the SL1 and SL2 arms that can be built run into the
-§5 frame-marker wall as before — 4 of 4 runs on the corrected chain acquired the
-P1 connect and printed nothing for the P2 data.
+`pactor2.modulate` renders all four modulation orders. An independent decoder
+accepted SL1–3 transmit fields; shaped SL4 short and long renders self-decode
+through `p2rx`. No off-air SL4 recording exists; no independent decoder has
+positively decoded SL4; independent trials were silent and inconclusive
+(CANNOT SAY). The four earlier SL1/SL2 arms acquired the P1 connect and printed
+no P2 data.
 
 ---
 
@@ -370,26 +371,26 @@ codeword matches previously recorded here for the ARQ recording — 15 at distan
 on a clip that does not demodulate (§7.7), so it is withdrawn rather than
 weakened: it is not evidence either way.
 
-### 4.1 What is keyed and read, and on what basis  [HYPOTHESIS, 2026-09-02]
+### 4.1 What is keyed and read, and on what basis  [MEASURED short-cycle CS, 2026-11-22]
 
-`pactor2.control_signal` and `p2rx.control_signal_at` fill the three gaps above
-from **PACTOR-3**, which carries the same six codewords and whose keying of them
-is measured on a stranger's tape (`pactor3.md` §7):
+`pactor2.control_signal` and `p2rx.control_signal_at` use the P2 control
+alphabet recorded from AI4Y and the short-cycle answer placement recorded from
+HB9AK. The long-cycle placement lacks a stock P2 recording.
 
 | gap | what is keyed | where it comes from |
 |---|---|---|
-| bit → pulse | the codeword least significant bit first, one bit per pulse, DBPSK | `rx._cs_bits` and `placement.control_signal` read `spec.CONTROL_SIGNALS` this way for PACTOR-3; `p2rx.cs_table` is now the one orientation for the whole modem |
-| alphabet | this waveform's own measured DBPSK diagonals (`pactor2._DBPSK_STEP`), not PACTOR-3's on-axis pair | the P2 alphabet is measured at SL1 through an independent monitor (§7.12); the codeword rides the same carriers the field does |
-| position | `pactor2.cs_slot` — the packet's own keying plus a 70 ms turnaround, so **0.880 s** short and **3.360 s** long, from the answered packet's phase reference | PACTOR-3's is 0.890 s and 3.390 s over a keying one pulse longer, measured over sixteen short cycles of `PIII_Complete_1` |
+| bit → pulse | the codeword least significant bit first, one bit per pulse, DBPSK | AI4Y CS1 and bridge entry 6 in the K4MCK fixture; `test_p2_control_alphabet_0927.py` |
+| alphabet | inverse-data DBPSK diagonals | AI4Y CS1 and bridge entry 6; `pactor2.control_signal` |
+| position | `pactor2.cs_slot`: **0.892 s** short, **3.392 s** long, from the answered packet's phase reference | HB9AK short-cycle answers: median 892.15 ms (n=26); long-cycle placement is unmeasured on stock P2 |
 | stagger | the same T/2 the two virtual carriers carry everywhere else in PACTOR-2, and the swap with them | §1.4, §7.11 |
 
-**What is proven and what is not.** Our own renderer and our own reader close:
+**Local round trip.** Our own renderer and our own reader close:
 every codeword reads at zero bit errors in both arrangements at 48 and 12 kHz, no
 codeword is manufactured out of 400 windows of noise or out of 40 SL3 data
 fields, and a whole rendered link — connect, announcement, twelve PACTOR-2
 packets at three levels with the peer answering on the raster — returns 12 of 12
 fields byte-exact and 12 of 12 codewords at zero errors. That is a round trip and
-it says nothing about whether a PACTOR-2 station would answer this way.
+it does not establish a completed native link with a stock PACTOR-2 station.
 
 **An independent monitor cannot arbitrate it, and that is now measured rather
 than assumed.**
@@ -618,6 +619,21 @@ on this clip sit at 2.485, 6.077 and 9.670 s: two gaps of 3.592 s, the same peri
 reached here from symbol-quantised autocorrelation and there from a codeword
 correlator that knows nothing about it.
 
+**Coded blocks recovered, 2026-11-27.**
+Between the markers sit 320-symbol DQPSK blocks, although the markers read
+`k=1,0,1`, which the ARQ descriptor maps to SL1 short. All three markers share one
+carrier arrangement. At the measured 100.765 Bd, two complete blocks demodulate to
+1,280 hard bits each. Each is exactly a K=9 rate-1/2 codeword from the zero state
+with a free end: 640 source bits, 80 bytes, ending `3f` and `d8`, with no flush
+byte. One zero-syndrome labelling exists per block, against none in 460,800
+symbol-shuffled null candidates per block. The two blocks differ. No tested CRC
+layout, P3 whitening or status-byte variant accepts either one: 144,960 CRC
+comparisons, 2.2 expected false accepts, 4 isolated hits, none repeating. So the
+coding layer is recovered, but the unproto framing, checksum and text are not.
+`p2rx` misses these blocks for four reasons: the ARQ k-to-geometry map, the ARQ
+cadence and alternating arrangement, the nominal clock, and the zero-end flush.
+The ARQ path stays as it is; HB9AK's 31 fields are the control.
+
 **It is not the packet that repeats.** §7.9 correlates the three anchored
 72-symbol data windows against each other directly, with the per-lane rotation
 fitted and a rolled null: all twelve pairings sit below their own null. So the
@@ -746,13 +762,14 @@ resolve.
    FIRST frame once the constellation origin is right (§7.12). The confirm state
    was never reached because every CRC was failing. Everything between
    demodulation and CRC is PACTOR-3 backend reuse (§3).
-4. **Control-signal framing** (§4).
+4. **Control-signal framing.** AI4Y establishes the alphabet; HB9AK establishes
+   short-cycle answer placement. Long-cycle P2 answer placement is unmeasured (§4).
 5. **Soft-bit layout:** channel-order values alternate between the two
    carriers. A level-0 short frame contains 144 coded bits (§2, §5.10).
-6. **Payload decoding from off-air audio.** Still open, and the negative is now a
-   much stronger one — the front end of §1.3 and §1.1 and the interleaver of §3
-   were all wrong in the earlier rounds, and the scanner is now checked against a
-   planted frame rather than trusted.
+6. **Published-recording payload scans.** Neither published sample decodes.
+   `p2rx.decode_bursts` recovers 31 CRC-valid fields from 32 HB9AK SL3 bursts;
+   `monitor._p2_data_events` exposes their payload and status. The trial counts
+   below concern the published samples.
 
    The scan enumerates, per level and cycle length: every symbol start; both tone
    orders and both lane lags — two axes §5.12 has since **measured** on the FEC
@@ -1112,10 +1129,9 @@ a symbol's eight phases to its three bits came back at chance, and why 720
 arrangements of the six channel positions did too: they were all run against a
 chain whose puncture was one place out, and no labelling repairs that.
 
-**What is still open.** Three bursts of the 32 return nothing in either carrier
-arrangement (§7.11). And the 8-DPSK alphabet's ORIGIN is still inferred: receive
-enumerates every half-sector rotation, so it costs nothing there, but an SL3
-transmitter has no measured alphabet behind it.
+**Receive limit.** One of the 32 HB9AK bursts has no CRC-valid field. The
+8-DPSK alphabet's origin is measured against the marker on decoded HB9AK
+bursts (`pactor2.cell_steps`).
 
 **Every arm is plant-validated first.** An SL3 frame built by `pactor2`,
 transmitted with a 7.3 Hz carrier offset and noise, found through
@@ -1310,50 +1326,19 @@ excludes CRC-rejected frames; §7.13 gives the resulting comparison.
 
 ---
 
-## 8. What receive needs that we do not have
+## 8. Receive evidence and limits
 
-The coding chain is checked by the fixed vector in §5.10. The front end
-implements the carrier and symbol-grid conventions in §5.12 and is checked
-against reference vectors and synthetic frames.
+`p2rx.decode_bursts` recovers 31 CRC-valid fields from the 32 bursts of the
+HB9AK SL3 recording. All 31 match CRC-accepted fields from an independent
+decoder byte for byte (§7.10–§7.14). `monitor._p2_data_events` exposes the
+payload and status; the monitor reconstructs the HB9AK QSO text in order.
+Short and long shaped renders self-decode at SL1–4 in both carrier arrangements.
 
-Acquisition is closed as well, as of 2026-08-01: §5.4.1 specifies the marker,
-§5.6 the front end that scores it, and both directions are measured against a
-conforming receiver rather than against ourselves. §5.11's gap — a receiver
-arming on our energy and taking the frame's parameters from noise — is what the
-marker fills.
-
-The specification side is closed as far as the published material goes. The code,
-its polynomials, the puncturing vectors, the interleaver routine, the four
-depths, the payload table, the geometry arithmetic, the CRC's register preset and
-byte order, the phase alphabet and the carrier stagger are all published and all
-implemented as published. The front end measures its own symbol period, gives
-each carrier its own phase, removes the residual constellation angle per window,
-and locks the published recording in 17 of 17 packets. The scan spans every
-discrete unknown that remains — start, carrier order, differential sense,
-rotation, interleaver direction and boundary, cell layout, carrier pairing,
-whitening, level and cycle length — and is validated by planted frames at every
-level and both cycle lengths. It returns accepts at exactly the chance rate.
-
-What is missing is not another parameter. It is **material**:
-
-1. **A PACTOR-2 recording whose correct bytes are known.** There is none. The one
-   recording that demodulates is not decoded by any independent decoder either
-   (§5.7), so nothing can grade a candidate output but our own CRC, and a CRC
-   over a space this large is only believable if a hit repeats. A capture taken
-   alongside a decoder that prints its payload would end this in an afternoon.
-2. **A recording long enough, and stable enough, to carry repeats.** The usable
-   clip is 12.5 s and holds about four frames. `p2cand_14110k_150453.wav` is
-   116 s and has stretches as clean, but fades between its carriers and is not
-   identified (§7.8); a front end fitted per window would make it usable.
-3. ~~**Failing both, a transmit-side route.**~~ **OPEN, and now reachable.**
-   shrike emits the frame marker and a conforming receiver forms a descriptor off
-   it with the right parameters (§5.4.1), so its frames are acquired rather than
-   mis-parameterised. What stands between that and a decoder printing our payload
-   is the packet-confirm state of §7.3 — cycle counter and memory-ARQ pairing —
-   not the waveform.
-4. **An independent transmitter for receive testing.** A monitor can compare
-   decoding results, but a known-payload transmission from another implementation
-   is needed to test receive without sharing encoder assumptions.
+The two published sample recordings do not yield payload (§7.6, §7.9).
+No stock SL4 data recording exists; no independent decoder has positively
+decoded SL4; independent trials were silent and inconclusive (CANNOT SAY).
+The P1-to-P2 grant and a completed native P2 exchange with a stock peer remain
+unverified.
 
 ### 8.1 Repetition and combining
 

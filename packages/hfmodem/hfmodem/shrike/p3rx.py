@@ -1187,6 +1187,215 @@ class FieldMemory:
         return field
 
 
+STORE_SHIFTS = tuple(range(-240, 241, CONFIRM_STEP))
+SEARCH_SHIFTS = tuple(sorted(range(-180, 181, CONFIRM_STEP), key=lambda d: (abs(d), d)))
+
+
+@dataclass
+class _FieldCopy:
+    cycle: int
+    row: int
+    cells: dict
+    pin: bool | None = None
+    complete: bool = False
+
+
+@dataclass
+class _FieldTrial:
+    copies: tuple
+    swaps: tuple
+    shift: int
+    phase: int = 0
+    field: bytes | None = None
+    confirmed: bool = False
+
+
+def _cell_shape(cells: dict):
+    return next((c.shape for c in cells.values() if c is not None), None)
+
+
+class ProjectedMemory:
+    """Long-cycle SL2/SL3 copies read on the projected cycle grid, summed.
+
+    Channel-order cells undo each copy's carrier swap and rotation before
+    summing. The undecoded counter cannot identify a copy: geometry, the cycle
+    slot and the emitted control epoch do. The hypotheses tried, and how each
+    accept is corroborated, are the ones the 2026-11-21 negative control drew:
+    long-cycle copies at SL2 and SL3 only. `FieldMemory` keeps the
+    header-anchored sum on its own.
+    """
+
+    def __init__(self) -> None:
+        self._key: tuple[int, int] | None = None
+        self._copies: list[_FieldCopy] = []
+        self._epoch = None
+        self._pending: list[_FieldTrial] = []
+        self._planned = set()
+        self._prekey = set()
+        self._started_sums = set()
+        self.accept = None
+        self.trials = 0
+        self.used = 0
+        self.cut = False
+
+    @staticmethod
+    def admits(path: placement.Path) -> bool:
+        return (path.speed_level in (2, 3)
+                and path.n_symbols == placement.LONG_PATHS[path.speed_level].n_symbols)
+
+    def epoch(self, key) -> None:
+        if key != self._epoch:
+            self.clear()
+            self._epoch = key
+
+    def clear(self) -> None:
+        self._copies.clear()
+        self._pending.clear()
+        self._planned.clear()
+        self._prekey.clear()
+        self._started_sums.clear()
+
+    def _keep(self, copy) -> None:
+        if self._copies and copy.cycle != self._copies[-1].cycle + 1:
+            self.clear()
+        self._copies.append(copy)
+        del self._copies[:-MEMORY_COPIES]
+        held = {c.cycle for c in self._copies}
+        self._pending[:] = [t for t in self._pending
+                            if all(c.cycle in held for c in t.copies)]
+        self._planned.intersection_update(held)
+        self._prekey.intersection_update(held)
+        self._started_sums = {key for key in self._started_sums if set(key) <= held}
+
+    def store(self, cells, path, cycle: int, row: int, *, pin=None, complete=True) -> None:
+        if not self.admits(path):
+            self.clear()
+            return
+        cells = {key: None if value is None else np.asarray(value, dtype=np.float32)
+                 for key, value in cells.items()}
+        key = (path.speed_level, path.n_symbols)
+        shape = _cell_shape(cells)
+        held = next((_cell_shape(c.cells) for c in self._copies
+                     if _cell_shape(c.cells) is not None), None)
+        # Cells read on another geometry can never sum with these.
+        if key != self._key or (shape is not None and held is not None and shape != held):
+            self.clear()
+            self._key = key
+        old = next((c for c in self._copies if c.cycle == cycle), None)
+        if old is not None:
+            if not old.complete:
+                old.cells.update(cells)
+                old.complete = complete
+            if pin is not None:
+                old.pin = pin
+            return
+        self._keep(_FieldCopy(cycle, row, cells, pin, complete=complete))
+
+    def _verdict(self, field, path, copies) -> bool:
+        verdict = 'accept' if self.accept is None else self.accept(field, path)
+        if verdict == 'duplicate':
+            stale = {c.cycle for c in self._copies if c.cycle < copies[-1].cycle}
+            self._copies[:] = [c for c in self._copies if c.cycle not in stale]
+            self._pending[:] = [t for t in self._pending
+                                if not any(c.cycle in stale for c in t.copies)]
+        return verdict == 'accept'
+
+    @staticmethod
+    def _patterns(copies):
+        for middle in (False, True):
+            first = middle ^ (len(copies) == 3)
+            swaps = tuple(first ^ bool((c.cycle - copies[0].cycle) % 2) for c in copies)
+            if all(c.pin is None or c.pin == sw for c, sw in zip(copies, swaps)):
+                yield swaps
+
+    def _accepted(self, trial, field, path, newest):
+        if self._verdict(field, path, trial.copies):
+            self.used = len(trial.copies)
+            packet = dataclasses.replace(packet_of(
+                field, path, trial.copies[-1].row + trial.shift), combined=True)
+            self.clear()
+            return packet
+        self._pending.clear()
+        self._planned.add(newest.cycle)
+        return None
+
+    def search(self, path, deadline, *, clock, prekey_pin=None, sum_reserve=0.0):
+        self.trials, self.cut = 0, False
+        if not self.admits(path) or len(self._copies) < 2:
+            return None
+        newest = self._copies[-1]
+        if prekey_pin is not None:
+            if newest.cycle in self._prekey:
+                return None
+            self._prekey.add(newest.cycle)
+            pair = tuple(self._copies[-2:])
+            swaps = (prekey_pin ^ bool((pair[-1].cycle - pair[0].cycle) % 2),
+                     prekey_pin)
+            if any(c.pin is not None for c in pair):
+                patterns = list(self._patterns(pair))
+                if not patterns:
+                    return None
+                swaps = patterns[0]
+            queue = [_FieldTrial(pair, swaps, 0)]
+        else:
+            if newest.cycle not in self._planned:
+                self._planned.add(newest.cycle)
+                for n in (2, 3):
+                    if len(self._copies) >= n:
+                        copies = tuple(self._copies[-n:])
+                        for d in SEARCH_SHIFTS:
+                            for swaps in self._patterns(copies):
+                                self._pending.append(_FieldTrial(copies, swaps, d))
+            queue = self._pending
+        if deadline - clock() < sum_reserve:
+            self.cut = bool(queue)
+            return None
+        while queue:
+            trial = queue[0]
+            if clock() >= deadline or (self.trials >= 28 and trial.phase == 0):
+                self.cut = True
+                return None
+            key = tuple(c.cycle for c in trial.copies)
+            if prekey_pin is None and key not in self._started_sums:
+                if deadline - clock() < sum_reserve:
+                    self.cut = True
+                    return None
+                self._started_sums.add(key)
+            if trial.confirmed:
+                queue.pop(0)
+                return self._accepted(trial, trial.field, path, newest)
+            phase = trial.phase
+            d = trial.shift + (0, -CONFIRM_STEP, CONFIRM_STEP, 0)[phase]
+            members = list(zip(trial.copies, trial.swaps))
+            if phase == 3:
+                members = [members[0], members[-1]]
+            cells = [c.cells.get((d, sw)) for c, sw in members]
+            field = None
+            if all(c is not None for c in cells):
+                f, ok = rx.decode_frame_softs(
+                    placement.deinterleave(np.sum(cells, axis=0), path), path)
+                field = bytes(f) if ok else None
+                if phase == 0:
+                    self.trials += 1
+            if phase == 0:
+                trial.field = field
+                if field is None:
+                    queue.pop(0)
+                    continue
+            elif field == trial.field:
+                trial.confirmed = True
+                # Even a successful trellis may finish after the listening allowance.
+                if clock() >= deadline:
+                    self.cut = True
+                    return None
+                queue.pop(0)
+                return self._accepted(trial, field, path, newest)
+            trial.phase += 1
+            if trial.phase == (4 if len(trial.copies) == 3 else 3):
+                queue.pop(0)
+        return None
+
+
 def decode_headed(audio: np.ndarray, lo: int, hi: int, *,
                   fs: int = FS, levels: tuple[int, ...] | None = None,
                   memory: FieldMemory | None = None) -> tuple[Scan, int]:

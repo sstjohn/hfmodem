@@ -9,6 +9,7 @@ import numpy as np
 from scipy.ndimage import maximum_filter1d
 
 from . import varahf500 as rx
+from .. import banks
 from .bw500_features import FeatureTrack
 from .bw500_refine import demod as demod_local
 
@@ -186,6 +187,8 @@ class Receiver:
     unread partner incomplete. Default callers retain their ``may_pair`` contract.
     """
     def __init__(self, *, front=None, generation=0, observe_pairs=False, context=None):
+        # A streaming receiver reads with the bank in effect when it was built.
+        self.bank = banks.current()
         self.context = context or rx.CaptureContext(0, 0, 0, rx.FS)
         self.front = front if front is not None else FeatureTrack()
         self.front.feed(np.zeros(8192))
@@ -213,6 +216,7 @@ class Receiver:
         floor = self.context.sample_start - self.context.signal_delay + min(starts) - rx.BACKWARD_REACH
         return min([floor, *origins])
 
+    @banks.bound
     def feed(self, samples, *, batches=None, may_pair=False,
              eof=False, decision_sample=None, _budget=None):
         samples = np.asarray(samples, dtype=float)

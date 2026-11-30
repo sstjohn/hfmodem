@@ -7,7 +7,7 @@ import queue
 import time
 import threading
 
-from hfmodem.core.waits import wait_until
+from hfhost.waits import wait_until
 
 from .vara_modem import VaraHostModem
 from .modem_core import ModemObserver
@@ -62,7 +62,8 @@ class RetuneRequest:
 
 class AudioHostRuntime:
     """Single audio owner; the TCP accept thread only creates/queues adapters."""
-    def __init__(self, transport, *, high_speed=True, clock=time.monotonic):
+    def __init__(self, transport, *, high_speed=True, answer_cipher_modes='none',
+                 regulatory='', clock=time.monotonic):
         self.transport = transport
         self.receive_context = getattr(transport, 'receive_context', None) or ReceiveContext(
             sample_start=getattr(transport, 'input_clock', 0),
@@ -72,6 +73,7 @@ class AudioHostRuntime:
         if bind is not None:
             bind(self.receive_context)
         self.high_speed = high_speed
+        self.answer_cipher_modes, self.regulatory = answer_cipher_modes, regulatory
         self.clock = clock
         self._new = queue.Queue(maxsize=1)
         self.modem = None
@@ -104,6 +106,8 @@ class AudioHostRuntime:
 
     def _standing_modem(self):
         modem = VaraHostModem(self.transport, high_speed=self.high_speed, clock=self.clock,
+                              answer_cipher_modes=self.answer_cipher_modes,
+                              regulatory=self.regulatory,
                               kiss_tx_queue=self.kiss_tx_queue, receive_context=self.receive_context)
         modem.start(KissObserver(self))
         self._standing = modem
@@ -191,6 +195,8 @@ class AudioHostRuntime:
 
     def modem_factory(self, *, authority=None, fence=None):
         modem = VaraHostModem(self.transport, high_speed=self.high_speed, clock=self.clock,
+                              answer_cipher_modes=self.answer_cipher_modes,
+                              regulatory=self.regulatory,
                               kiss_tx_queue=self.kiss_tx_queue, receive_context=self.receive_context,
                               payload_boundary=self._record_payload_boundary,
                               authority=authority, control_fence=fence)

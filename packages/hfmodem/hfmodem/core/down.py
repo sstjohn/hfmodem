@@ -57,14 +57,17 @@ class Settings:
         cfg = config.load(path)
         return cls(path, cfg.station.port, CAT_BACKENDS[cfg.rig.cat], cfg.rig.host,
                    hamlib.rigctld_port(rig=cfg.rig), claim.serial_port(cfg.resolved_profile.get('cat_port')),
-                   claim.serial_port(cfg.rig.ptt.port), cfg.resolved_profile)
+                   claim.serial_port(cfg.rig.ptt.port) if cfg.rig.ptt.backend != "cat" else None, cfg.resolved_profile)
 
     @property
     def devices(self):
-        return {port for port in (self.cat_port if self.backend == 'serial' else None,
+        return {port for port in (self.cat_port if self.backend in ('serial', 'x6100_pc') else None,
                                   self.ptt_port) if port}
 
     def cat_proof(self):
+        if self.backend == 'x6100_pc':
+            print('CAT helper cleanup belongs to its owner; RF state unknown', flush=True)
+            return 'unverified'
         # The X6100 onboard guard owns the base's flow port and unkeys on its child's exit.
         if self.backend in ('none', 'guard'):
             print(f'CAT {self.backend}', flush=True)
@@ -109,6 +112,23 @@ class Settings:
             raise
         print('CAT ok', flush=True)
         return 'ok'
+
+
+def record_daemon_stop(descriptor):
+    # Bind the stop to this claim: a later session must still detect a dead daemon.
+    (claim.state_dir() / 'rigctld-stopped').write_text(str(claim.holder(descriptor).nonce), encoding='ascii')
+
+
+def clear_daemon_stop():
+    (claim.state_dir() / 'rigctld-stopped').unlink(missing_ok=True)
+
+
+def _daemon_stopped(descriptor):
+    try:
+        nonce = (claim.state_dir() / 'rigctld-stopped').read_text(encoding='ascii')
+    except FileNotFoundError:
+        return False
+    return nonce == str(claim.holder(descriptor).nonce)
 
 
 def _record(line, cat):
@@ -237,7 +257,13 @@ class Flow:
                 self.settle()
             with self.backend.proof():
                 line = claim.line_proof(claim.line_factory(self.settings.ptt_port))
-                cat = self.settings.cat_proof()
+                # CAT PTT has no line endpoint; a "none" verdict cannot confirm unkeying.
+                if (inherited and self.settings.backend == 'rigctld'
+                        and self.settings.ptt_port and line == 'low' and _daemon_stopped(descriptor)):
+                    print('CAT confirmation skipped: daemon intentionally stopped', flush=True)
+                    cat = 'skipped'
+                else:
+                    cat = self.settings.cat_proof()
             _record(line, cat)
             print('CLEANUP COMPLETE', flush=True)
             return 0

@@ -19,7 +19,7 @@ import pytest
 from hfmodem.core import wav
 from hfmodem.tests.station.recording_support import (
     RATE, TIMEOUT, audio_files, bounded, flush, index, interval, module, pcm,
-    push, restore, same_path, samples, snapshot,
+    push, restore, same_path, samples, shown, snapshot,
 )
 
 
@@ -275,7 +275,7 @@ def test_failed_publication_cannot_undo_keep_or_duplicate_storage(sessions, monk
     assert any('synthetic contact append failure' in str(r) for r in reports)
 
 
-def test_keep_barrier_waits_for_all_previously_closed_candidate_segments(sessions, monkeypatch):
+def test_keep_barrier_shows_closed_candidate_segments_without_waiting_to_store_them(sessions, monkeypatch):
     rec, root = sessions()
     lane = rec.stream('rx', rate=RATE, clock='card')
     rec.begin('c1', {'card': 0}, provisional=True)
@@ -291,11 +291,127 @@ def test_keep_barrier_waits_for_all_previously_closed_candidate_segments(session
         rec.end('c1', {'card': 130 * RATE}, keep=True)
         assert entered.wait(TIMEOUT)
         rec.after_pending(done.set)
-        assert not done.is_set()
+        assert done.wait(TIMEOUT)
+        segments = index(root)['segments']
+        assert segments and any(d['state'] == 'storing' for d in segments)
     finally:
         release.set()
-    assert done.wait(TIMEOUT)
+    flush(rec)
     assert all(d['state'] == 'finalized' for d in index(root)['segments'])
+
+
+# Nine candidates reseal more segments at close than the storage queue admits at once.
+@pytest.mark.parametrize('count', [1, 9])
+def test_candidate_audio_resumed_after_the_seal_is_stored_before_close_publishes(sessions, count):
+    published = []
+    rec, root = sessions(publish=published.append)
+    lane = rec.stream('rx', rate=RATE, clock='card')
+    contacts = [f'c{i}' for i in range(count)]
+    for contact in contacts:
+        rec.begin(contact, {'card': 0}, provisional=True)
+    push(rec, lane, 0, 60 * RATE)
+    held, release, settled = threading.Event(), threading.Event(), threading.Event()
+    rec._enqueue(lambda: held.set() or release.wait(TIMEOUT))
+    assert held.wait(TIMEOUT)
+    handle = rec._handle
+    def watched(action, *args):
+        try:
+            return handle(action, *args)
+        finally:
+            if action == 'settle':
+                settled.set()
+    rec._handle = watched
+    try:
+        # Authorization lags while storage is held, so audio past it waits for candidate storage.
+        for first in range(60 * RATE, 200 * RATE, RATE):
+            lane.push(first, pcm(first, first + RATE))
+            shown(rec)
+        waiting = {rec.contacts[c]['waiting']['rx'][0][0] for c in contacts}
+        for contact in contacts:
+            rec.end(contact, {'card': 200 * RATE}, keep=True)
+        closing = threading.Thread(target=rec.close, daemon=True)
+        closing.start()
+        assert settled.wait(TIMEOUT)
+    finally:
+        release.set()
+    closing.join(TIMEOUT)
+    assert not closing.is_alive()
+    segments = index(root)['segments']
+    assert segments and all(d['state'] == 'finalized' for d in segments)
+    assert len(published) == count
+    kept = waiting.pop() + 2 * RATE
+    assert not waiting
+    for row in published:
+        ref = row['lanes']['rx']
+        assert ref['coverage'] and all(c['state'] == 'finalized' for c in ref['coverage'])
+        assert ref['actual'] == [0, kept] and ref['gaps'] == [[kept, 200 * RATE]]
+        np.testing.assert_array_equal(samples(root, ref), np.arange(kept))
+
+
+def activated_after_settle(sessions, *, resumes=True):
+    """A kept candidate that activates only after settle, its one second of audio waiting for storage."""
+    published, reports = [], []
+    rec, root = sessions(publish=published.append, report=reports.append)
+    lane = rec.stream('rx', rate=RATE, clock='card')
+    held, release, closing, settled = (threading.Event() for _ in range(4))
+    rec._enqueue(lambda: held.set() or release.wait(TIMEOUT))
+    assert held.wait(TIMEOUT)
+    rec.begin('c1', {'card': 100 * RATE}, provisional=True)
+    shown(rec)
+    # Preparation authorizes paths from where the lane stood, so this audio waits for candidate storage.
+    lane.push(100 * RATE, pcm(100 * RATE, 101 * RATE))
+    shown(rec)
+    rec.end('c1', {'card': 101 * RATE}, keep=True)
+    settle, handle = rec._settled, rec._handle
+    def late():
+        try:
+            settle()
+        finally:
+            settled.set()
+    def watched(action, *args):
+        # Preparation finishes only after settle, and the contact activates only after close is posted.
+        if action == 'ready':
+            assert settled.wait(TIMEOUT)
+        if action == 'candidate-ready' and not resumes:
+            return action
+        try:
+            return handle(action, *args)
+        finally:
+            if action == 'settle':
+                closing.set()
+    rec._settled, rec._handle = late, watched
+    try:
+        closer = threading.Thread(target=rec.close, daemon=True)
+        closer.start()
+        assert closing.wait(TIMEOUT)
+    finally:
+        release.set()
+    closer.join(TIMEOUT)
+    assert not closer.is_alive()
+    closings = [r for r in map(str, reports) if 'closing; dropped' in r]
+    return root, lane, published, closings
+
+
+def test_candidate_audio_still_waiting_at_close_is_stored_before_close_publishes(sessions):
+    root, lane, published, closings = activated_after_settle(sessions)
+    ref = interval(root)
+    # Only the post-roll, which no candidate can hold before it activates, keeps it partial.
+    assert ref['state'] == 'partial' and ref['missing_post_roll'] == 5 * RATE
+    assert ref['gaps'] == [] and ref['segments']
+    np.testing.assert_array_equal(samples(root, ref), np.arange(100 * RATE, 101 * RATE))
+    assert all(d['state'] == 'finalized' for d in index(root)['segments'])
+    assert len(published) == 1
+    assert all(c['state'] == 'finalized' for c in published[0]['lanes']['rx']['coverage'])
+    assert lane.dropped == 0 and closings == []
+
+
+def test_candidate_audio_still_waiting_after_the_last_hop_is_a_gap_and_the_contact_partial(sessions):
+    root, lane, published, closings = activated_after_settle(sessions, resumes=False)
+    ref = interval(root)
+    assert ref['state'] == 'partial'
+    assert ref['gaps'] == [[100 * RATE, 101 * RATE]] and ref['segments'] == []
+    assert len(published) == 1 and published[0]['lanes']['rx']['state'] == 'partial'
+    assert lane.dropped == RATE and len(closings) == 1
 
 
 def test_cleanup_retries_after_identity_file_removal(sessions, monkeypatch):

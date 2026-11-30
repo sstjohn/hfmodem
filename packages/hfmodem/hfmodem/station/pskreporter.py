@@ -19,7 +19,7 @@ import struct
 import threading
 import time
 
-from hfmodem.core.waits import join
+from hfhost.waits import join
 
 
 SOFTWARE = 'hfmodem 0.4.0'

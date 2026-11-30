@@ -249,13 +249,12 @@ def test_summarize_says_what_this_station_transmitted_too():
     2026-08-18 WW2MI refused a login challenge and told this station two
     attempts remained; whether the session had spent one attempt or two could
     not be read back from anything it wrote, only from the modem's frame
-    count. The `;PR:` digits stay out — they are an offline oracle on the
-    password beside the `;PQ:` they answer — but that one went out does not."""
-    from hfmodem.tests.winlink.test_session import _ww2mi_refused
+    count."""
+    from hfmodem.tests.winlink.test_session import WW2MI_ANSWER, _ww2mi_refused
 
     text = summarize(_ww2mi_refused())
     assert "mail: peer said: ;PQ: 90189792" in text
-    assert text.count("mail: we said: ;PR: ########") == 1
+    assert text.count(f"mail: we said: {WW2MI_ANSWER}") == 1
     assert "hunter2" not in text
 
 
@@ -317,19 +316,17 @@ def test_the_stage_is_readable_while_the_session_is_still_running(caplog):
     assert not calling.done, "the reading is available before the exchange ends"
 
 
-def test_the_live_lines_carry_no_challenge_answer(caplog):
-    """A `;PR:` answer and the `;PQ:` it answers are, together, an offline search
-    for the password — `mask_pr` exists for that and the answering side puts a
-    caller's whole handshake through `log`. The digits must not reach a log line
-    that ships, so the masking is in `log` itself rather than at each caller."""
+def test_the_live_lines_carry_the_challenge_answer_as_heard(caplog):
+    """The answering side puts a caller's whole handshake through `log`, and the
+    log is evidence: the `;PR:` digits appear as they arrived."""
     caplog.set_level("INFO", logger="hfmodem.winlink.client")
     answering = B2FSession("K7ABC", role="answering", target="W9SSJ")
     ans = MailClient(answering, lambda _b: None)
     ans.link_up()
     ans.on_link_data(b"[Pat-1.0.0-B2FHM$]\r;PR: 12345678\r")
     text = "\n".join(r.getMessage() for r in caplog.records)
-    assert ";PR: ########" in text and "12345678" not in text
-    assert "12345678" not in "\n".join(answering.log_lines)
+    assert ";PR: 12345678" in text
+    assert ";PR: 12345678" in "\n".join(answering.log_lines)
 
 
 def test_write_inbox_keeps_the_block_a_stalled_transfer_got_part_of(tmp_path):

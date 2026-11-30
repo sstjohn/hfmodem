@@ -47,16 +47,16 @@ def test_any_blocked_index_publication_leaves_idle_pcm_draining(sessions, monkey
     lane = rec.stream('rx', rate=RATE, clock='card')
     flush(rec)
     entered, release, consumed = (threading.Event() for _ in range(3))
-    durable, consume = module()._durable_json, rec._consume
+    publish, consume = module()._publish_json, rec._consume
     def blocked(path, facts):
         if path.name == 'recording.json' and not entered.is_set():
             entered.set()
             assert release.wait(TIMEOUT)
-        return durable(path, facts)
+        return publish(path, facts)
     def observed(*args):
         consume(*args)
         consumed.set()
-    monkeypatch.setattr(module(), '_durable_json', blocked)
+    monkeypatch.setattr(module(), '_publish_json', blocked)
     monkeypatch.setattr(rec, '_consume', observed)
     try:
         lane.push(0, pcm(0, RATE))
@@ -183,9 +183,22 @@ def test_all_durable_publication_belongs_to_storage_worker(sessions, monkeypatch
         finally:
             marking.active = False
     monkeypatch.setattr(module().Lane, '_sync_origin', marker)
+    publish_index = module()._publish_json
+    def index_publication(path, facts):
+        marking.index = True
+        try:
+            return publish_index(path, facts)
+        finally:
+            marking.index = False
+    monkeypatch.setattr(module(), '_publish_json', index_publication)
     def watch(label, fn):
         def checked(*args, **kwargs):
-            if not getattr(marking, 'active', False):
+            thread = threading.current_thread().name
+            if getattr(marking, 'index', False) or thread == 'recording-visible':
+                # Reader caches (the index, an unowned segment list) are replaced unsynced off the drainer.
+                assert label in ('replace', '_write_json', 'dump')
+                assert thread in ('recording-visible', 'recording-store')
+            elif not getattr(marking, 'active', False):
                 calls.append((label, threading.current_thread().name))
             else:
                 assert label == 'fsync'
@@ -235,7 +248,7 @@ def test_publication_lock_never_nests_with_drainer_locks(sessions, monkeypatch, 
             return self
         def __exit__(self, *args):
             self.release()
-    for name in ('_input_lock', '_state_lock', '_publication_lock'):
+    for name in ('_input_lock', '_state_lock', '_publication_lock', '_index_lock'):
         monkeypatch.setattr(rec, name, CheckedLock(name, getattr(rec, name)))
     monkeypatch.setattr(owner.sidecar, 'lock', CheckedLock('ownership', owner.sidecar.lock))
     lane = rec.stream('rx', rate=RATE, clock='card',
@@ -320,6 +333,7 @@ def test_candidate_preparation_is_bounded_and_does_not_stall_other_lanes(session
     assert ref['gaps'] == [[2 * RATE, 4 * RATE]]
     assert ref['actual'] == [0, 2 * RATE]
     assert ref['missing_post_roll'] == 5 * RATE
+    assert [c['state'] for c in ref['coverage']] == ['finalized']
 
     if overlapping:
         assert interval(root, 'c0')['gaps'] == []

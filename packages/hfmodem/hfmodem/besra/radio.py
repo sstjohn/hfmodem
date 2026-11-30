@@ -56,7 +56,7 @@ from ..core.occupied import FILTER_HZ
 from ..core.ptt import LineKeyer
 from ..core.resample import from_card, to_card
 from ..core.rigs import RIGS
-from ..core.waits import sleep_until
+from hfhost.waits import sleep_until
 
 FS_RADIO = rates.CARD_RATE_HZ               # sound-card rate
 

@@ -11,7 +11,7 @@ import numpy as np
 
 from hfmodem.core import gil
 from hfmodem.core.recording import inherit_boundaries
-from hfmodem.core.waits import join, wait_until
+from hfhost.waits import join, wait_until
 
 from .audio_runtime import AudioHostRuntime
 from .ui_channel import UIChannel
@@ -285,6 +285,10 @@ class StationTransport(VaraIO):
         self.messages.append(message)
         log.debug('%s', message)
 
+    def warning(self, message):
+        self.messages.append(f'warning: {message}')
+        log.warning('%s', message)
+
     def delivery_lag(self, end):
         """How many samples capture has run past ``end``: the queueing between
         the card and the handshake, including the converter's input latency."""
@@ -391,7 +395,12 @@ class StationVaraRuntime:
         self.attachments = AttachmentGate()
         inherit_boundaries(self, link.station)
         self.transport = inherit_boundaries(StationTransport(link), self)
-        self.owner = AudioHostRuntime(self.transport)
+        cfg = getattr(link.station, 'cfg', None)
+        vara = getattr(cfg, 'protocols', {}).get('vara')
+        self.owner = AudioHostRuntime(
+            self.transport,
+            answer_cipher_modes=getattr(vara, 'answer_cipher_modes', 'none'),
+            regulatory=getattr(getattr(cfg, 'station', None), 'regulatory', ''))
         self._thread = None
         self.failure = None
         self._calls = queue.Queue(maxsize=1)

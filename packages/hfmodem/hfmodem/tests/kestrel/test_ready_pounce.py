@@ -5,6 +5,7 @@
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 from types import SimpleNamespace
 
@@ -118,7 +119,7 @@ def test_force_records_one_window_and_bypasses_wait_not_dead_receiver(ready):
 
 def shell_gate(modem, *args):
     function = re.search(r"(?ms)^gate_channel\(\).*?^}", _LAUNCHER.read_text()).group()
-    script = '''set -euo pipefail
+    script = f'source {shlex.quote(str(_LAUNCHER.parent / "lib/launcher_args.sh"))}\n' + '''set -euo pipefail
 POUNCE_WAIT=60
 AUDIO=mock
 CHANNEL_BUSY=4

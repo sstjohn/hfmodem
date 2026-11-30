@@ -22,6 +22,8 @@ def stock(queue=b'', inflight=None, policy='stock'):
     prefix = inflight.payload if inflight is not None else b'\x01/W'
     host, seam = sender(enabled=False, payload=prefix + queue)
     host.arq.cfg.p3_speed_policy = policy
+    # The arms replayed here were flown, and their CS4s read, without parity.
+    host.arq.cfg.p3_cs4_parity = False
     host.arq._outbuf = bytearray(queue)
     host.arq._buffer_raw = len(prefix) + len(queue)
     if inflight is not None:
@@ -85,12 +87,16 @@ def test_p3_stock_idle_cs4_after_offer_is_one_trial():
     sl, status, payload = seam.frames[-1]
     assert (sl, payload) == (1, b'') and not status & 0x40
 
-def test_current_cs4_climbs_on_an_idle_packet():
+def test_current_cs4_holds_an_idle_packet():
     host, seam = after_entry('current')
     control(host, 4)
     host.tick()
     sl, status, payload = seam.frames[-1]
-    assert host.arq.speed_level == 2 and (sl, status & 3, payload) == (2, 3, b'')
+    assert host.arq.speed_level == 1 and (sl, status & 3, payload) == (1, 3, b'')
+    assert '[speed] peer advises SL2; queue 0 B, staying at SL1' in host.log_lines
+    host.arq.on_host_data(b'abcde')
+    control(host, 4)
+    assert host.arq.speed_level == 2 and seam.frames[-1][::2] == (2, b'abcde')
 
 
 def test_stock_repeated_cs4_acknowledges_and_advances_the_counter():
@@ -109,15 +115,50 @@ def test_stock_max_try_is_one_and_current_keeps_its_own():
     host, seam = stock(BODY)
     control(host, 4)
     assert host.arq.p3_max_try == 1
+    original = seam.frames[-1]
+    packet = host.arq._inflight
+    queued = bytes(host.arq._outbuf)
+    credited = host.arq.tx_acked_bytes
     host.arq._on_nak(False, answered=False)
-    assert host.arq.speed_level == 1 and seam.frames[-1][0] == 1
+    assert host.arq.speed_level == 1 and seam.frames[-1] == original
+    assert host.arq._inflight is packet and packet.payload == original[2]
+    assert bytes(host.arq._outbuf) == queued
+    assert host.arq._buffer_raw == len(packet.payload) + len(queued)
+    assert host.arq.tx_acked_bytes == host.arq.payload_ledger.confirmed == credited
+    assert host.sent_total == host.wire_sent_total == credited
+    control(host, 2)                         # ACK counter 1, including its whole field
+    assert host.arq.tx_acked_bytes == host.arq.payload_ledger.confirmed == credited + len(original[2])
+    assert host.sent_total == host.wire_sent_total == credited + len(original[2])
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == queued
+    assert host.arq._buffer_raw == len(queued)
     host, seam = sender(enabled=False)
     control(host, 4)
     assert host.arq.p3_max_try == 2
+    original = seam.frames[-1]
+    packet = host.arq._inflight
+    queued = bytes(host.arq._outbuf)
+    credited = host.arq.tx_acked_bytes
     host.arq._on_nak(False, answered=False)
     assert host.arq.speed_level == 2
+    assert seam.frames[-1] == original
+    assert host.arq._inflight is packet and packet.payload == original[2]
+    assert bytes(host.arq._outbuf) == queued
+    assert host.arq._buffer_raw == len(packet.payload) + len(queued)
+    assert host.arq.tx_acked_bytes == host.arq.payload_ledger.confirmed == credited
+    assert host.sent_total == host.wire_sent_total == credited
     host.arq._on_nak(False, answered=False)
     assert host.arq.speed_level == 1
+    assert seam.frames[-1] == original
+    assert host.arq._inflight is packet and packet.payload == original[2]
+    assert bytes(host.arq._outbuf) == queued
+    assert host.arq._buffer_raw == len(packet.payload) + len(queued)
+    assert host.arq.tx_acked_bytes == host.arq.payload_ledger.confirmed == credited
+    assert host.sent_total == host.wire_sent_total == credited
+    control(host, 2)                         # ACK counter 1, including its whole field
+    assert host.arq.tx_acked_bytes == host.arq.payload_ledger.confirmed == credited + len(original[2])
+    assert host.sent_total == host.wire_sent_total == credited + len(original[2])
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == queued
+    assert host.arq._buffer_raw == len(queued)
 
 
 @pytest.mark.parametrize('policy', ['current', 'stock'])
@@ -215,10 +256,11 @@ def stint(name, limit=24):
     return events, frames
 
 
-def replay(name, policy):
+def replay(name, policy, queued=b''):
     _, opening = ARMS[name]
     if opening == 'entry':
         host, seam = after_entry(policy)
+        host.arq.on_host_data(queued)
     else:
         host, seam = stock(LOGIN, inflight=arq._Packet(0, b';FW', 1, breakin=True),
                            policy=policy)
@@ -243,17 +285,30 @@ def replay(name, policy):
 
 @pytest.mark.parametrize('name', list(ARMS))
 def test_current_replays_the_recorded_controls(name):
-    _, _, frames, keyed = replay(name, 'current')
+    _, seam, frames, keyed = replay(name, 'current')
     if ARMS[name][1] == 'changeover':
         assert frames[:15] == [(2, 1)] + [(3, 2)]*2 + [(2, 2)]*5 + [(1, 2)]*7
-    if name in ('VE3KPG-80 0921-0001', 'K0NTS-40 0921-0017'):
-        # The top's CS4 is no acknowledgement, so SL6 counter 3 goes out twice,
-        # returns to the CS4-established SL5 and CS5 walks it down from there.
-        top = frames.index((6, 3))
-        assert keyed[:top + 2] == frames[:top + 1] + [(6, 3)]
-        assert keyed[top + 2:] == [(sl, 3) for sl in (5, 4, 3, 2, 1, 1)]
+        assert keyed == frames
         return
-    assert keyed == frames
+    # These stints were idle from the entry on. Flown, the CS4s climbed the
+    # empty fields as far as SL6; an idle field now takes no step (SCS 15.4.2).
+    assert max(sl for sl, _ in frames) > 1
+    assert {sl for sl, _, _ in seam.frames} == {1}
+    assert not any(payload for _, _, payload in seam.frames)
+
+
+@pytest.mark.parametrize('name', ['VE3KPG-80 0921-0001', 'K0NTS-40 0921-0017'])
+def test_current_replays_the_even_trial_hold_with_traffic_queued(name):
+    # The even trial cannot credit the CS4s that formerly carried the climb to SL6.
+    host, seam, frames, keyed = replay(name, 'current', queued=BODY * 64)
+    assert frames[:2] == keyed[:2] == [(2, 3), (3, 0)]
+    assert keyed == [(2, 3)] + [(3, 0)] * 3 + [(2, 0)] + [(3, 1)] * 2 + [(2, 1)] + [(1, 1)] * 4
+    assert [len(payload) for _, _, payload in seam.frames[:5]] == [23] * 5
+    assert all(frame[1:] == seam.frames[1][1:] for frame in seam.frames[2:5])
+    assert 'CS4 on trial counter 0 after 2 parity repeats -> MAXTry' in host.log_lines
+    assert 'P3 MAXTry=2: seq=0 unacknowledged after 3 transmissions at SL3 -> return to SL2' in host.log_lines
+    assert host.arq.tx_acked_bytes == 46 and host.arq._buffer_raw == len(BODY * 64) - 46
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == (BODY * 64)[46:]
 
 
 @pytest.mark.parametrize('name', list(ARMS))
@@ -362,23 +417,35 @@ def test_new_turn_forgets_the_previously_established_level(minimum):
     assert host.arq._inflight.trial_from == minimum
 
 
-def test_ve3kpg_1107_failed_sl4_trial_returns_to_the_cs4_established_sl3():
+def test_ve3kpg_1107_even_sl3_trial_returns_to_sl2_before_cs1():
     """VE3KPG 40 m 11-07: CS4 took SL1, SL2 and SL3; SL4 drew silence, then CS1.
 
     We returned to SL1 and the IRS answered with three CS5s and no ACK until
-    SL1 was what it expected: it had walked down from SL3 one level a CS5."""
+    SL1 was what it expected: it had walked down from SL3 one level a CS5.
+    Flown on idle fields; with bytes queued here, since an idle field no
+    longer climbs."""
     host, seam = after_entry('current')
     a = host.arq
+    a.on_host_data(BODY)
     for _ in range(3):
         control(host, 4)
         host.tick()
-    assert [sl for sl, _, _ in seam.frames] == [2, 3, 4]
-    host.tick()                              # silence: the trial's second transmission
-    control(host, 1)                         # a repeat request for odd counter 1
-    assert seam.frames[-1][:2] == (3, 0x19) and a.tx_seq == 1
-    assert 'P3 MAXTry=2: seq=1 unacknowledged after 2 transmissions at SL4 -> return to SL3' in host.log_lines
+    assert [sl for sl, _, _ in seam.frames] == [2, 3, 3]
+    assert [status & 3 for _, status, _ in seam.frames] == [3, 0, 0]
+    assert seam.frames[-1] == seam.frames[-2]
+    trial = seam.frames[-1]
+    assert len(trial[2]) == 23 and a.tx_acked_bytes == 23
+    assert a._buffer_raw == len(BODY) - 23
+    assert a._inflight.payload + bytes(a._outbuf) == BODY[23:]
+    host.tick()
+    assert seam.frames[-1] == (2, trial[1], trial[2])
+    assert a.tx_seq == 0 and a.tx_acked_bytes == 23
+    assert 'P3 MAXTry=2: seq=0 unacknowledged after 2 transmissions at SL3 -> return to SL2' in host.log_lines
+    control(host, 1)
+    assert seam.frames[-1][0] == 2 and a.tx_seq == 1
+    assert a.tx_acked_bytes == 46
     control(host, 5)
-    assert seam.frames[-1][0] == 2
+    assert seam.frames[-1][0] == 1
     control(host, 5)
     assert seam.frames[-1][0] == 1
     control(host, 5)

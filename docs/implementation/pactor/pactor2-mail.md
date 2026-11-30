@@ -19,20 +19,20 @@ received packet/control events. No new console mode is introduced.
 | P2 modulation, FEC, CRC, markers | Implemented in `shrike/pactor2.py`; decoding in `p2rx.py`. |
 | SL1–3 transmit, short and long cycles | Independently decoded by SCS's own decoder with payload recovery in the September 17 grading. |
 | P2 SL1 entry waveform | SCS's decoder recovered it both cold and behind P1 setup. This establishes waveform readability, not successful negotiation. |
-| SL4 | Self-decoding works in the newer grading, but no independent positive at SL4 exists. The ARQ ladder caps adaptation at SL3. Older comments attributing this solely to our receiver are stale. |
-| Control signals and timing | Implemented and exercised in synthetic two-way audio tests; still a hypothesis without an independent responding peer. SCS's decoder cannot grade this reverse channel. |
+| SL4 | Shaped short and long renders self-decode in both carrier arrangements. No off-air SL4 recording exists; no independent decoder has positively decoded SL4; independent trials were silent and inconclusive (CANNOT SAY). The ARQ ladder caps adaptation at SL3. |
+| Control signals and timing | HB9AK carries P2 CS1/CS2; AI4Y carries CS1 and bridge entry 6. A completed native P2 link with a responding stock peer is unrecorded. |
 | Connected ARQ | Existing audio tests cover payload, speed changes, long cycles, changeover and QRT between two copies of our implementation. |
 | P1-to-P2 negotiation | `01` announcement / `0x6A9` response is the local capability hypothesis. The corpus search found established P2 traffic but no captured P1-to-P2 completion. |
 | Winlink mail | Existing B2F client is wired through P2. No real-peer P2 mail transfer was established in this review. |
 
-The central records: no captured session shows a PACTOR-2 entry, and the two
-recorded PACTOR-1-to-PACTOR-3 completions skip Level 2 in one step; SCS's decoder
-independently decoded every PACTOR-2 waveform this station can key except SL4
-and the control signals, for which it has no decoder at all, so no
-transmitter defect was found; the 1990 text-declared capability digit is dead
-on modern air, and gateway status-bit correlation remains a live hypothesis
-rather than a settled reading; and no arm flown here has ever logged a live
-PACTOR-2 upgrade.
+The recorded PACTOR-1-to-PACTOR-3 completions skip Level 2; K4MCK's robust-call
+bridge spends two slots in P2 before P3. No PACTOR-1-to-PACTOR-2 entry is
+recorded. SCS's decoder independently decoded our SL1-3 transmit fields. No
+off-air SL4 recording exists; no independent decoder has positively decoded SL4;
+independent trials were silent and inconclusive (CANNOT SAY). The 1990
+capability digit appears as `1` in recorded P1-to-P3 sessions; it neither
+expresses those stations' maximum capability nor gates their upgrade. Gateway
+status-bit correlation remains a hypothesis. No arm in this review logged a live P2 upgrade.
 The older `--offer-pactor2` tries P3 first and then P2; it does not implement a
 level-2 ceiling. The preset enters the actual P2 protocol and ladder.
 
@@ -143,22 +143,26 @@ CRC-valid stock HB9AK frames, including retransmissions.
 After an emitted P2 packet, the reply reader checks the P2 predicted instant
 relative to that emission's phase reference. It preserves the separate P1
 reply clock for repeated grants. It does not search across the listening
-window. The 0.880/3.360-second P2 response offsets and CS modulation remain
-hypotheses pending an independent responding-peer recording.
+window. HB9AK's short-cycle answers occur 892.15 ms after the data reference;
+the long-cycle 3.392-second offset lacks a stock P2 recording. AI4Y's P2 CS1
+and bridge entry 6 establish the control alphabet.
 
 TX descriptions now contain the exact field, marker index and carrier
 arrangement. Actual P2 transmissions also save the leveled, trimmed DAC waveform
 and its phase-lead/timing metadata. These are references, not RF measurements.
 
 Offline timing candidates at 0 and +18.75 ms were checked against recorded
-sample indices and hashes. The second offset comes from P3 evidence and is
-**not established for P2**. Those artifacts were initially prepared without changing production timing.
-After the 19:49 attempt, the user requested the +18.75 ms candidate as the
-`--p2-mail` default. The preset now delays native P2 phase by 900 samples at
-48 kHz throughout the P2 session, including after confirmation. P1 setup and
-fallback, ordinary P3, and the P3 `p2sl1` compatibility renderer keep their
-existing timing. The finite entry retry budget is unchanged. Console provenance
-records `p2_phase_delay_ms=18.75`; TX descriptions and DAC metadata also record
-the offset. P2 reply prediction follows the actual shifted emission.
-This remains an experimental timing hypothesis, not a confirmed interoperability
-fix. No contact was transmitted while implementing it.
+sample indices and hashes. The +18.75 ms placement was first tried in the
+`--p2-mail` preset. Native P2 now uses that single placement for ordinary
+upgrades, mail, robust bridges, data, and CS. The `p2sl1` compatibility entry
+uses it even while host state is P3. Its phase reference is 900 samples after
+the slot boundary at 48 kHz. P1 setup and fallback and ordinary P3 rendering
+retain their own timing. The finite entry retry budget is unchanged.
+
+The IRS reply grid compensates by 900 samples so the emitted CS phase reference
+still answers a decoded peer packet at the stock 892 ms turnaround. ISS CS
+reads follow the recorded emitted phase; pre-key receive deadlines reserve
+only the pulse lead still ahead of the shifted grid boundary. TX descriptions
+and DAC metadata record the offset. Console plan provenance no longer has a
+`p2_phase_delay_ms` adjustment. This placement remains an offline timing
+hypothesis pending a completed native P2 link with a responding stock peer.

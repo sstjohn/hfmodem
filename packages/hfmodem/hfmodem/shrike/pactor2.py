@@ -45,12 +45,9 @@ was rectangular until then -- 5.0 per cent of the power outside 1250-1750 Hz and
 speed levels 1, 2 and 3 exactly as it read the unshaped one, replica arm
 included.
 
-`control_signal` is the one thing here that is a HYPOTHESIS rather than a
-measurement, and it says so at length: nothing in the corpus carries a PACTOR-2
-control signal, so its keying is PACTOR-3's -- the same six codewords, measured
-on a stranger's tape -- put on PACTOR-2's two carriers. It closes with
-`p2rx.control_signal_at`, and an independent monitor cannot judge it: a monitor
-never answers.
+`control_signal` uses the inverse-data alphabet measured on AI4Y's P2 CS1 and
+bridge entry 6. HB9AK's P2 control signals establish the short-cycle answer
+placement. A completed native P2 link with a responding stock peer is unrecorded.
 
 Three things this file had wrong until 2026-08-01, all invisible to a round trip
 in the same way. The DQPSK alphabet was on multiples of 90 degrees where `p2rx`'s
@@ -493,14 +490,65 @@ def frame_marker(k: int, tones: tuple[float, float] = NOMINAL_TONES_HZ,
     return _render(list(marker_steps(k)), tones, fs, _stagger(fs))
 
 
+TRAILER_STEPS = {1: (3 * np.pi / 4, 3 * np.pi / 4),
+                 2: (3 * np.pi / 4, 3 * np.pi / 4),
+                 3: (5 * np.pi / 4, np.pi / 2),
+                 4: (3 * np.pi / 4, 3 * np.pi / 4)}
+"""The pulse every stock burst keys behind its field, as a step per lane.
+
+Keyed on bits per cell, (leading lane, lagging lane) -- channel rank 1, then 0,
+whichever tone each is on. Stock keys 82 pulses where the marker and a short
+field account for 81, on both lanes at full amplitude, and the carrier is gone
+one pulse later. It carries no coded bit: the field decodes without it, and the
+independent monitor read our 81-pulse bursts at levels 1-3 on both cycles.
+
+The step is constant whatever the field, so it is a trailer and not a 73rd cell.
+SL3 MEASURED, 40 CRC-valid bursts of `hb9ak_055246` and `hb9ak_055156`: +225 deg
+on the leading lane, +90 on the lagging one, each within 3 deg and at a
+resultant of 0.99 against the field's own data-aided rotation. SL2 measured on
+one burst, K4MCK's callsign packet in `k4mck-0925-kiwi-robust-p3.wav`: 119 and
+148 deg against a 15-20 deg field residual, which is +135 on both lanes and 74
+deg clear of the next cell. SL1 and SL4, and the long frames, have no stock tape
+here and key the SL2 step, which is on both of their alphabets."""
+
+
+K9_OPENING_PERIOD_S = 1.25
+"""Stock opening repeat raster in seconds; home and swapped alternate.
+
+Twenty-three countdowns in Kiwi 22446 seg-0080 fit 1.2499985 s per cycle,
+with at most 2.14 ms residual. This is not a repeat-count or timeout limit.
+"""
+
+
+def k9_opening(*, swapped: bool = False,
+               tones: tuple[float, float] = NOMINAL_TONES_HZ,
+               fs: int = FS_DEFAULT) -> np.ndarray:
+    """Stock's fieldless k9..k0 countdown and trailing reference, as audio.
+
+    Each virtual lane sends its ten eight-step marker codewords as one phase
+    walk. The initial reference and one trailer make 82 pulses per lane.
+    The trailer adds +135 degrees on the leading lane and +225 on the late
+    lane: four Kiwi seg-0080 copies measure 137.5..159.3 and 209.1..243.5
+    degrees; K4MCK's clean late lane measures 218.5 degrees. Its pulse 81 is
+    0.80 of normal amplitude, falling to 0.14 at pulse 82 (zero-based).
+
+    Like `data_burst`, swapping exchanges the tones, codebooks and half-symbol
+    stagger together. The caller owns repetition on `K9_OPENING_PERIOD_S`.
+    """
+    words = [marker_steps(k) for k in range(9, -1, -1)]
+    walks = [np.concatenate([word[lane] for word in words] + [[trailer]])
+             for lane, trailer in enumerate((3 * np.pi / 4, 5 * np.pi / 4))]
+    return _render(walks, tones[::-1] if swapped else tones, fs, _stagger(fs))
+
+
 def marker_index(level: int, long_frame: bool = False, flag: int = 0) -> int:
     """Speed level and frame length -> the codeword index a marker carries.
 
     A receiver reads the index straight back as the frame descriptor's parameter
     byte and takes `sl = (k >> 1) & 3` and `long = (k >> 3) & 1` off it (section 2).
-    Bit 0 follows the packet counter parity. All 30 matched CRC-valid fields
-    in hb9ak_055246_c1500.wav agree, including retransmissions; it is independent
-    of the alternating carrier arrangement."""
+    `flag` supplies bit 0. HB9AK's SL3 fields use status parity in both carrier
+    arrangements; K4MCK's SL2 entry uses bit 0 = 0 with status 0x19.
+    A universal status-to-flag rule is not established."""
     return (flag & 1) | ((level & 3) << 1) | (int(bool(long_frame)) << 3)
 
 
@@ -508,7 +556,7 @@ def frame(bits_lo: np.ndarray, bits_hi: np.ndarray, k: int,
           bits_per_cell: int = 2,
           tones: tuple[float, float] = NOMINAL_TONES_HZ,
           fs: int = FS_DEFAULT) -> np.ndarray:
-    """One complete frame: the marker, then the data symbols.
+    """One complete frame: the marker, the data symbols, then `TRAILER_STEPS`.
 
     This is the whole burst a receiver sees. Ahead of the marker it had nothing to
     acquire on and no way to learn the frame's level or length; behind it the
@@ -529,8 +577,9 @@ def frame(bits_lo: np.ndarray, bits_hi: np.ndarray, k: int,
     rank 1 of `p2rx.lane_tones`. Hand it the tone pair reversed for a swapped ARQ
     cycle and the rest of the involution follows."""
     walks = [np.concatenate([msteps, cell_steps(bits_per_cell)[
-                 _cell_values(bits, bits_per_cell)]])
-             for msteps, bits in zip(marker_steps(k), (bits_lo, bits_hi))]
+                 _cell_values(bits, bits_per_cell)], [trailer]])
+             for msteps, bits, trailer in zip(marker_steps(k), (bits_lo, bits_hi),
+                                              TRAILER_STEPS[bits_per_cell])]
     return _render(walks, tones, fs, _stagger(fs))
 
 
@@ -551,15 +600,15 @@ def data_burst(field: bytes, path: Path, *, swapped: bool = False,
     them -- which `frame` renders from nothing more than the tone pair reversed,
     because everything else is keyed on argument order.
 
-    Byte-exact through `p2rx.decode_expected_burst` at speed levels 1-3, short
-    and long frames, in BOTH arrangements -- and the arms that break the
-    involution do not decode, so the round trip is sensitive to what this
-    function is for. Speed level 4 renders but does not survive even our own
-    front end: its 16-DPSK cells sit closer together than the analysis kernel's
-    residual phase error on this unshaped waveform, so nothing at that level is
-    validated. `tests/shrike/test_p2.py`.
+    Byte-exact through `p2rx.decode_expected_burst` at speed levels 1-4, short
+    and long frames, in both arrangements. The SL4 result is a self-decode of
+    shaped renders. No off-air SL4 recording exists; no independent decoder has
+    positively decoded SL4; independent trials were silent and inconclusive
+    (CANNOT SAY).
+    `tests/shrike/test_p2.py`, `test_p2_sideband_sense_1127.py`.
 
-    `k` overrides the marker `marker_index` derives from the path and counter.
+    `k` overrides the default status-parity marker, measured on HB9AK's SL3
+    traffic but contradicted by K4MCK's SL2 entry.
     """
     channel = np.zeros(path.n_buf, np.uint8)
     channel[channel_of_code(path)] = encode_frame(field, path)
@@ -572,31 +621,32 @@ def data_burst(field: bytes, path: Path, *, swapped: bool = False,
                  tones[::-1] if swapped else tones, fs)
 
 
-TURNAROUND_S = 0.070
+TURNAROUND_S = 0.082
 """Seconds between a packet's last pulse and the answering codeword's first.
 
-PACTOR-3's, MEASURED: sixteen short cycles of `PIII_Complete_1` put a control
-signal's phase reference 889.4-891.9 ms after the answered packet's, against a
-0.820 s keying (pactor3.md s7). PACTOR-2 is not measured -- no recording in the
-corpus carries a PACTOR-2 answer slot at all -- and this is the assumption that
-the turnaround is the equipment's rather than the protocol's, which is what
-[SCS] s2 says in as many words: "The requirements to operate PACTOR-2 regarding
-the transmit delay and the receiver recovery time of the used equipment
-therefore remain unchanged in comparison with Level I."
+MEASURED on HB9AK's SL3 keyboard QSO (`rf-corpus/p2hunt/hb9ak_055246_c1500.wav`),
+heard by a third station: every answer's phase reference stands 892.15 ms
+behind the packet's (n=26, IQR 0.3 ms), so 82 ms past the 0.810 s this keys.
+That bounds the stock IRS's turnaround, and stock PACTOR-3 answers at 889-892.
 """
 
 
 def cs_slot(path: Path) -> float:
     """Seconds from a packet's phase-reference pulse to the answering codeword's.
 
-    The packet's own length plus `TURNAROUND_S`, so the short cycle answers at
-    0.880 s and the long one at 3.360 s. PACTOR-3 answers at 0.890 and 3.390 on a
-    keying one pulse longer than ours, which is the whole difference between the
-    two: [SCS] s2 shortens the standard packet "to 0.8 seconds in order not to
-    shorten the maximum possible propagation delay, which is thus still 170
-    milliseconds", and Figure 1's 8 header pulses plus 72 data pulses plus the
-    reference pulse are the 0.81 s this counts."""
-    return (MARKER_SYMBOLS + path.n_symbols) * spec.PULSE_SLOT_S + TURNAROUND_S
+    The short packet's own length plus `TURNAROUND_S`: 0.892 s. [SCS] s2
+    shortens the standard packet "to 0.8 seconds in order not to shorten the
+    maximum possible propagation delay, which is thus still 170 milliseconds",
+    and Figure 1's 8 header pulses plus 72 data pulses plus the reference pulse
+    are the 0.81 s this counts.
+
+    THE LONG ANSWER SITS ON THE CYCLE, two slots on: 3.392 s, not the 3.372 the
+    longer packet would give. No tape carries a long PACTOR-2 answer; stock
+    PACTOR-3 answers 2500 ms apart on a packet that grows 2480
+    (`onair._MasterGrid.regear`), and both ends here follow it."""
+    short = (MARKER_SYMBOLS + PATHS[0].n_symbols) * spec.PULSE_SLOT_S + TURNAROUND_S
+    long = path.n_symbols != PATHS[0].n_symbols
+    return short + (spec.CYCLE_LONG_S - spec.CYCLE_SHORT_S if long else 0.0)
 
 
 def control_signal(index: int, swapped: bool = False,

@@ -9,7 +9,7 @@ import re
 
 import numpy as np
 import pytest
-from scipy.signal import resample_poly
+from scipy.signal import hilbert, resample_poly
 
 from hfmodem.shrike import p4rx
 
@@ -68,6 +68,63 @@ def test_bounded_timing_cfo_noise_and_echo(sf, multipath):
     assert np.quantile(result.phase_margin, 0.05) > (0.70 if multipath else 0.85)
     assert result.chips.shape == (81, sf)
     assert result.candidates.shape == (55, 3)
+
+
+def test_offsets_rank_exactly_as_each_projected_alone():
+    z, start, expected = _channel(8)
+    # Offsets past either end of the support drop out of the candidates.
+    result = p4rx.recover_robust(z, reference_start=start, spread_factor=8,
+                                 data_symbols=len(expected), timing_offsets=range(-180, 200),
+                                 cfo_hz=(10, 13))
+    rows, energy = [], float(np.vdot(p4rx.SPREAD8, p4rx.SPREAD8).real)
+    chip_offsets = np.arange((len(expected)+1)*8)*p4rx.SAMPLES_PER_CHIP
+    for cfo in (10., 13.):
+        mf = p4rx.matched_filter(z*np.exp(-2j*np.pi*cfo*np.arange(z.size)/p4rx.SAMPLE_RATE))
+        for offset in range(-180, 200):
+            at = start+offset
+            if at < 0 or at+chip_offsets[-1]+len(p4rx.RRC_TAPS) > z.size:
+                continue
+            chips = mf[at+p4rx.MATCHED_DELAY+chip_offsets].reshape(-1, 8)
+            symbols = chips @ p4rx.SPREAD8.conj()/energy
+            projected = np.abs(symbols)**2*energy
+            rows.append((at, cfo, float(projected.sum()/max(np.sum(np.abs(chips)**2, axis=1).sum(), 1e-30))))
+            if (at, cfo) == (result.reference_start, result.cfo_hz):
+                assert chips.tobytes() == result.chips.tobytes()
+                assert symbols.tobytes() == result.symbols.tobytes()
+    assert np.asarray(rows).tobytes() == result.candidates.tobytes()
+    assert result.coherence == max(row[2] for row in rows)
+
+
+def test_baseband_mixes_from_one_table_per_size_class():
+    p4rx._cached_mixer.cache_clear()
+    rng = np.random.default_rng(1500)
+    for n in (100_000, 120_001, 131_072):
+        audio = rng.normal(size=n)
+        mixed = hilbert(audio)*np.exp(-2j*np.pi*p4rx.CENTRE_HZ*np.arange(n)/48000)
+        direct = resample_poly(mixed, 3, 5, window=p4rx._resample_taps(3, 5))
+        assert p4rx.audio_to_baseband(audio, 48000).tobytes() == direct.tobytes()
+    assert p4rx._cached_mixer.cache_info().misses == 1
+
+
+def test_offset_search_memory_does_not_grow_with_its_width():
+    import tracemalloc
+    z = np.random.default_rng(696).normal(size=697*8*16+129+4200)+0j
+    tracemalloc.start()
+    try:
+        p4rx.recover_robust(z, reference_start=2100, spread_factor=8, data_symbols=696,
+                            timing_offsets=range(-1024, 1025))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # The per-offset loop peaked near 10 MiB here; all 2049 offsets gathered
+    # at once peaked near 400 MiB.
+    assert peak < 24*2**20
+
+
+def test_whole_capture_mixes_without_keeping_its_carrier():
+    p4rx._cached_mixer.cache_clear()
+    p4rx.audio_to_baseband(np.zeros(p4rx._MIXER_CACHED+1), 48000)
+    assert p4rx._cached_mixer.cache_info().currsize == 0
 
 
 def test_audio_frequency_sign_and_resampling():

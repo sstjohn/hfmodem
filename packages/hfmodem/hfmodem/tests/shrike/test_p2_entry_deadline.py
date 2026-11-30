@@ -45,4 +45,4 @@ def test_entry_pulse_lead_is_reserved_before_the_renderer_runs(tmp_path):
         tx.send_p2_entry_packet(b"", 0x1a)
         assert tx.slots_used[-1] == slot
         assert (bench.emissions[-1][0] + onair.P2_KEY_LEAD_N - trim
-                == grid.boundary(slot))
+                == grid.boundary(slot) + onair.P2_PHASE_DELAY_N)

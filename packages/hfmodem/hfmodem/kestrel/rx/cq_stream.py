@@ -10,7 +10,8 @@ from scipy.signal import hilbert, resample_poly
 from . import beacon as B
 from . import broadcast as UI
 from . import varahf500 as _rx
-from .cq import HEADER, REFERENCES, REFERENCE_BINS, decode_power, parse_frame
+from .. import banks
+from .cq import HEADER, REFERENCES, decode_power, layout, parse_frame
 from .ui_spans import MAX_HORIZON, SpanPublished, SpanResolved, UISpan, UISpanLedger
 
 FS = 12000
@@ -32,7 +33,6 @@ REFERENCE_MIN = 14
 # The CQ frame and the KISS broadcast frame (VarAC's advanced beacon) share the
 # header grid and differ in their 32 tones; each is scored against its own.
 HEADERS = {'cq': HEADER, 'beacon': B.HEADER, 'ui1': UI.HEADERS[1], 'ui4': UI.HEADERS[4]}
-BAND = {kind: (int(h.min()), int(h.max()) + 1) for kind, h in HEADERS.items()}
 # Header shifts searched, in bins of FS / SYMBOL (23.4 Hz). A VARA HF station decodes a CQ or
 # a beacon keyed 140 Hz off the centre and neither at 150 (2026-10-23).
 # Six bins take both to 155 Hz; five stop at 135.
@@ -152,6 +152,13 @@ class CQDetector:
                  sample_start=0, tune_epoch=0):
         if not np.isfinite(sample_rate) or sample_rate < 8000:
             raise ValueError('CQ input rate must be at least 8000 Hz')
+        # A streaming receiver reads with the bank in effect when it was built.
+        # It listens for the header kinds that bank knows, and no others.
+        self.bank = banks.current()
+        self._headers = HEADERS if self.bank is banks.BUILTIN else {
+            kind: header for kind, header in self.bank.headers.items()
+            if (bool(self.bank.cq_readings) if kind == 'cq'
+                else self.bank.covers(500, 2 if kind == 'beacon' else int(kind[-1])))}
         self.ui_header = ui_header
         self.ui_deadline = ui_deadline
         self.sample_rate = float(sample_rate)
@@ -298,6 +305,7 @@ class CQDetector:
         self._output_count = stop
         return np.interp(positions, np.arange(len(x)), x)
 
+    @banks.bound
     def feed(self, samples, *, ui=True, sample_start=None):
         if sample_start is not None and sample_start != self.input_clock:
             self.gap(sample_start)
@@ -367,14 +375,17 @@ class CQDetector:
         if count <= 0:
             return
         center = 0 if self._iq else 64
-        variants = [(kind, sign, shift) for kind in HEADERS
+        variants = [(kind, sign, shift) for kind in self._headers
                     if self._ui_enabled or not kind.startswith('ui')
                     for sign in (1, -1) for shift in SHIFTS]
+        if not variants:
+            return
         scores = []
         indices = np.arange(count)[:, None] + 4 * np.arange(32)
         for kind, sign, shift in variants:
-            bins = (center + sign * (HEADERS[kind] - 64) + shift) % SYMBOL
-            band = (center + sign * (np.arange(*BAND[kind]) - 64) + shift) % SYMBOL
+            header = self._headers[kind]
+            bins = (center + sign * (header - 64) + shift) % SYMBOL
+            band = (center + sign * (np.arange(header.min(), header.max() + 1) - 64) + shift) % SYMBOL
             peak = np.maximum(power[:, band].max(1), 1e-30)
             scores.append((power[indices, bins] / peak[indices]).sum(1))
         scores = np.asarray(scores)
@@ -408,6 +419,16 @@ class CQDetector:
             self.ui_header(self._input_sample(candidate[1]), 2 if kind == 'beacon' else int(kind[-1]))
 
     def _decode(self, candidate):
+        references = ((layout()[1],) if self.bank is banks.BUILTIN else
+                      tuple(t['reference_bins'] for t in self.bank.cq_reading_tables))
+        results = {}
+        for reference_bins in references:
+            result = self._decode_reading(candidate, reference_bins)
+            if result is not None:
+                results[result.frame] = result
+        return next(iter(results.values())) if len(results) == 1 else None
+
+    def _decode_reading(self, candidate, reference_bins):
         sample, sign, shift = candidate[1:4]
         x = self._buffer.conj() if sign == -1 else self._buffer
         center = 0 if self._iq else sign * 64
@@ -423,7 +444,7 @@ class CQDetector:
             for hz in shift * sign * FS / SYMBOL + np.arange(-15, 16, 3):
                 rotation = np.exp(-2j * np.pi * hz * np.arange(SYMBOL) / FS)
                 power = abs(np.fft.fft(chunks * rotation, axis=-1)[..., bins]) ** 2
-                score = (power[:, np.arange(24), REFERENCE_BINS - 54]
+                score = (power[:, np.arange(24), reference_bins - 54]
                          / np.maximum(power.max(-1), 1e-30)).sum(1)
                 k = int(score.argmax())
                 if best is None or score[k] > best[0]:
@@ -445,17 +466,17 @@ class CQDetector:
         body = x[offset:offset + 92 * SYMBOL]
         rotation = np.exp(-2j * np.pi * hz * np.arange(SYMBOL) / FS)
         power = abs(np.fft.fft(body.reshape(92, SYMBOL) * rotation, axis=1)[:, bins]) ** 2
-        if np.count_nonzero(power[REFERENCES].argmax(1) == REFERENCE_BINS - 54) < REFERENCE_MIN:
+        if np.count_nonzero(power[REFERENCES].argmax(1) == reference_bins - 54) < REFERENCE_MIN:
             return None
         self.turbo_attempts += 1
         frame = decode_power(power)
         if frame is None:
             return None
-        sn = self._cq_quality(x, offset, hz, center)
+        sn = self._cq_quality(x, offset, hz, center, reference_bins)
         return parse_frame(frame, sample=sample, sn=sn)
 
     @staticmethod
-    def _cq_quality(x, offset, hz, center):
+    def _cq_quality(x, offset, hz, center, reference_bins=None):
         # Acquisition accepts a symbol-wide plateau of reference hits. That
         # is enough to decode, but mixed neighbouring symbols look like noise
         # to an SN estimator. Refine timing by reference energy concentration.
@@ -463,7 +484,7 @@ class CQDetector:
         offsets = offsets[(offsets >= 0) & (offsets + 92 * SYMBOL <= len(x))]
         chunks = x[offsets[:, None, None] + REFERENCES[None, :, None] * SYMBOL
                    + np.arange(SYMBOL)]
-        tones = REFERENCE_BINS - 64 + center
+        tones = (layout()[1] if reference_bins is None else reference_bins) - 64 + center
         bins = np.arange(54, 75) - 64 + center
         best = None
         for frequency in hz + np.arange(-18, 19, 3):

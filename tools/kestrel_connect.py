@@ -53,6 +53,8 @@ from hfmodem.core.busy import is_busy as _is_busy
 from hfmodem.core.occupied import FILTER_HZ, clipped, occupied_hz
 from hfmodem.core.ptt import arming_refusal
 from hfmodem.core.rigs import RIGS, mode_passband, resolve_rig
+from hfmodem.kestrel import banks
+from hfmodem.kestrel.host import table_bank
 from hfmodem.kestrel.host.busy_gate import BandGate
 from hfmodem.kestrel.host.ui_channel import UIChannel
 from hfmodem.kestrel.vara.vara_arq import (
@@ -2495,6 +2497,7 @@ def main() -> int:
                          "level 4 instead of the default high speed capable "
                          "gear-shift: levels 4 to the bandwidth's top, stepped by "
                          "the receiving station's continue frames")
+    ap.add_argument("--table-bank", metavar="DIR", help=table_bank.HELP)
     ap.add_argument("--tx-level", type=int, choices=(1, 2, 3, 4),
                     help="BW2750: outgoing DATA target host speed level. Each "
                          "delivery enters at level 4 and steps down one record "
@@ -2597,6 +2600,11 @@ def main() -> int:
         ap.error("--max-link-setups must be at least 1")
     args.amplitude = config.tx_drive(args.amplitude)
     args.mail_password = config.mail_password(args.mail_password, args.mail_password_file)
+    try:
+        peer_bank = table_bank.start(args.table_bank, path=os.environ.get(config.STATION_ENV),
+                                     peer=args.gateway)
+    except ValueError as exc:
+        ap.error(str(exc))
 
     if args.dry_run and args.arm:
         print("--dry-run keys nothing; it cannot be combined with --arm")
@@ -2655,13 +2663,13 @@ def main() -> int:
         print(f"CLAIM NOT ADMITTED: {exc}", flush=True)
         return 2
     try:
-        return _run(args, identity, admission=admission)
+        return _run(args, identity, admission=admission, bank=peer_bank)
     finally:
         if admission is not None:
             admission.failed()
 
 
-def _run(args, identity, *, admission=None) -> int:
+def _run(args, identity, *, bank, admission=None) -> int:
     rig = None
     if args.rigctld and not args.dry_run:
         host, _, port = args.rigctld.partition(":")
@@ -2741,16 +2749,20 @@ def _run(args, identity, *, admission=None) -> int:
                          trace_timing=args.trace_timing, resolved=getattr(args, 'recording_selection', None))
         print(f'  recording {io.rec.session.policy}: {io.rec.session.directory}', flush=True)
     io.progress = progress_watch()
-    hs = VaraStationHandshake([args.mycall], io, bw=args.bw, panel=calls,
-                              over_continue=args.over_continue,
-                              over_continue_after=args.over_continue_after,
-                              max_link_setups=args.max_link_setups,
-                              cr_retry_form=args.cr_retry_form,
-                              allow_data_retries=not args.no_data_retries,
-                              probe_intermediate_query=True,
-                              tx_level=args.tx_level,
-                              high_speed=not args.low_speed_only,
-                              compression=args.compression)
+    # The station keys this link under the peer's bank; the shared receive
+    # context the IO built, and its CQ detector, stay on the process bank.
+    with banks.using(bank):
+        hs = VaraStationHandshake([args.mycall], io, bw=args.bw, panel=calls,
+                                  over_continue=args.over_continue,
+                                  over_continue_after=args.over_continue_after,
+                                  max_link_setups=args.max_link_setups,
+                                  cr_retry_form=args.cr_retry_form,
+                                  allow_data_retries=not args.no_data_retries,
+                                  probe_intermediate_query=True,
+                                  tx_level=args.tx_level,
+                                  high_speed=not args.low_speed_only,
+                                  compression=args.compression,
+                                  regulatory=config.regulatory())
     identified = False
     id_owed = (identity.closing_required("vara", optional=args.cwid_optional) and not args.dry_run
                and rig is not None and args.arm)

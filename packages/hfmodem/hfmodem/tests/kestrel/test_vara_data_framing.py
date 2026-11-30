@@ -98,9 +98,7 @@ def test_the_per_frame_field_is_never_zero_and_its_low_bit_says_full(body, full)
 # The recordings run to tens of megabytes and are git-ignored, so the bodies are
 # inlined the way `test_turn_law`'s tone sequences are  [see that module's
 # preamble]. The B2F traffic is of the right SHAPE and nothing more — the
-# challenge, its response and the far-end call are invented, because a real
-# challenge/response pair recorded byte-exact is what `mask_pr` exists to keep out
-# of a shipping file, and a body carries it past any masking of the transcript.
+# challenge, its response and the far-end call are invented.
 _HANDOVER_SHORT = [
     # A -> B: a 65-byte B2F login block, and the over this station's own rendering
     # is diffed against.
@@ -122,7 +120,7 @@ _HANDOVER_SHORT = [
 
 
 @pytest.mark.parametrize("payload,body", _HANDOVER_SHORT)
-def test_a_short_over_is_built_exactly_as_a_real_4_9_0_builds_it(payload, body):
+def test_a_short_over_is_built_exactly_as_on_air_stations_build_it(payload, body):
     """The whole 90 bytes, not the first 88.
 
     The bodies come from outside this tree: two VARA HF stations keying at each

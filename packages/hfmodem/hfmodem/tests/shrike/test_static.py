@@ -7,6 +7,7 @@ Run: python -m hfmodem.tests.shrike.test_static
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from hfmodem.tests import hermetic
 from hfmodem.tests.evidence import require_input
 
 ROOT = Path(__file__).resolve().parents[5]
@@ -52,9 +54,12 @@ def check(label: str, passed: bool, detail: str = "") -> None:
     print(f"  [{'PASS' if passed else 'FAIL'}] {label}" + (f": {detail}" if detail else ""))
 
 
+def _ruff_argv(ruff: Path) -> list[str]:
+    return [str(ruff), "check", "--select", "F", str(SRC), str(SUITE)]
+
+
 def _ruff_check(ruff: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([str(ruff), "check", "--select", "F", str(SRC), str(SUITE)],
-                          cwd=ROOT, capture_output=True, text=True)
+    return subprocess.run(_ruff_argv(ruff), cwd=ROOT, capture_output=True, text=True)
 
 
 def _entry_point_help(mod: str) -> subprocess.CompletedProcess[str]:
@@ -142,6 +147,7 @@ def event_kinds_declared() -> None:
 
 def test_ruff() -> None:
     ruff = require_input(ROOT / ".venv/bin/ruff")
+    hermetic.guard.admit(_ruff_argv(ruff), os.environ, exact=True)
     r = _ruff_check(ruff)
     assert r.returncode == 0, r.stdout + r.stderr
 

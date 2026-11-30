@@ -15,13 +15,13 @@ import os
 import logging
 import sys
 import threading
-from dataclasses import replace
 import time
 from pathlib import Path
 
 from hfhost.config import ConfigError
 
 from hfmodem.core import claim, devices, posix, regulatory, wav, windeadman
+from hfmodem.core import rig as rig_module
 from hfmodem.core.cat import RigctldCat, YaesuCat
 from hfmodem.core.audio import ReplayAudio, StationAudio
 from hfmodem.core.config import ChainAudio, Audio, StationConfig, warn_config
@@ -29,10 +29,10 @@ from hfmodem.core.ptt import RtsPtt
 from hfmodem.core.operations import LeaseTimeout
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.rigs import CAT_BACKENDS
-from hfmodem.core.rig import FATAL_SIGNALS, Rig, RigError, arm_deadman, fatal_write
+from hfmodem.core.rig import FATAL_SIGNALS, Rig, RigError, arm_deadman, asked_again, fatal_write, seal_recordings
 from hfmodem.core.virtualrig import VirtualRig
-from hfmodem.core.waits import Timer, join, wait_until
-from hfmodem.station.arbiter import Identity, TxArbiter
+from hfhost.waits import Timer, join, sleep_until, wait_until
+from hfmodem.station.arbiter import Identity, MissedIndex, TxArbiter
 from hfmodem.station.qsolog import SessionRecords
 from hfmodem.station.sessions import Registry
 
@@ -103,6 +103,12 @@ def cat_driver(cfg: StationConfig):
                               profile=cfg.resolved_profile, max_watts=cfg.rig.max_watts)
         case "serial":
             return YaesuCat(cfg.resolved_profile.get("cat_port"), cfg.resolved_profile)
+        case "x6100_pc":
+            from hfmodem.core.x6100_pc import X6100PcCat
+            return X6100PcCat(cfg.resolved_profile.get("cat_port"), profile=cfg.resolved_profile,
+                             profile_name=cfg.selected_rig, baud=cfg.resolved_profile['baud'],
+                             max_key_s=cfg.rig.max_key_s, voice_max_key_s=cfg.rig.voice_max_key_s,
+                             tune_max_key_s=cfg.rig.tune_max_key_s, warning=warn_config)
         case "guard":
             from hfmodem.core import x6100_base
             return x6100_base.onboard(cfg.rig.dial_hz)
@@ -123,7 +129,11 @@ class Station:
         from hfmodem.core.tx_events import TxEvents
         self._ident_events = TxEvents('ident')
         self._ident_seq = 0
+        self._held_dial = (None, None)
         self.station_file = str(Path(station_file).resolve()) if station_file else None
+        from .bbs import StationBBS
+        self.bbs = StationBBS(getattr(getattr(cfg, "bbs", None), "config", None),
+                              station_file=self.station_file)
         self.service = None
         self.state = "observing"
         self.is_ready = False
@@ -157,6 +167,7 @@ class Station:
         self._stop = threading.Event()
         self._fatal_reason = None
         self._fatal_entered = False
+        self._fatal_confirmed = None
         self._signals = 0
         self._signal_seen = 0
         self._signal_number = None
@@ -201,10 +212,15 @@ class Station:
             inp = devices.find_device(cfg.audio.input, "in", required=True)
             out = (devices.find_device(cfg.audio.output, "out", required=True)
                    if may_transmit else None)
+            tx_latency_ms = cfg.audio.tx_latency_ms
+            if cfg.resolved_profile.get("ptt_backend") == "cat":
+                if tx_latency_ms is not None:
+                    warn_config("CAT PTT ignores audio transmit latency overrides; physical timing comes from RIGS")
+                tx_latency_ms = cfg.resolved_profile["tx_latency_ms"]
             self.audio = StationAudio(
                 input_device=inp, output_device=out,
                 gain=cfg.audio.input_gain, blocksize=cfg.audio.blocksize,
-                tx_latency_n=round((cfg.audio.tx_latency_ms if cfg.audio.tx_latency_ms is not None
+                tx_latency_n=round((tx_latency_ms if tx_latency_ms is not None
                                     else cfg.resolved_profile.get("tx_latency_ms", 0))
                                    * CARD_RATE_HZ / 1000),
                 channels=cfg.resolved_profile.get("audio_channels", 1))
@@ -237,14 +253,17 @@ class Station:
         if self._driver is None:
             return None
         try:
-            if cfg.rig.ptt.backend == "i2c":
+            if cfg.rig.ptt.backend == "cat":
+                self._driver.claim_fd = self.claim or 9
+                self._driver.lost = self.fatal_shutdown
+                if not self.receive:
+                    self._line = self._driver.keying_line()
+                    self._line.open()
+            elif cfg.rig.ptt.backend == "i2c":
                 self._driver.lost = self.fatal_shutdown
                 guard_s = self._driver.link.max_key_ms / 1000
-                if cfg.rig.max_key_s > guard_s:
-                    # Into the config every planner reads, not only the Rig's watchdog.
-                    warn_config(f"[rig] max_key_s {cfg.rig.max_key_s:g} s is over the guard's "
-                                f"{guard_s:g} s key limit; keying to {guard_s:g} s")
-                    cfg = self.cfg = replace(cfg, rig=replace(cfg.rig, max_key_s=guard_s))
+                from hfmodem.core.config import clamp_key_limits
+                cfg = self.cfg = clamp_key_limits(cfg, ceiling_s=guard_s, source="guard")
                 if not self.receive:
                     self._line = self._driver.keying_line()
                     self._line.open()
@@ -257,14 +276,17 @@ class Station:
                            profile=cfg.profile, control=cfg.control,
                            mycall=cfg.station.mycall, transmit=not self.receive,
                            max_key_s=cfg.rig.max_key_s, identity=cfg.rig.identity,
+                           voice_max_key_s=cfg.rig.voice_max_key_s,
+                           tune_max_key_s=cfg.rig.tune_max_key_s,
                            dial_max_age_s=cfg.rig.dial_max_age_s,
+                           configured_dial_hz=cfg.rig.dial_hz,
                            identity_advisory=not self.ownership_preflight)
             self.rig.fatal = self.fatal_shutdown
             self.rig.admission_cancel = self._own_cancel
             self._driver.open()
             self._check_own_cancelled()
             if not self.receive:
-                print(self.rig.arm(prove_ptt=prove_ptt))
+                print(self.rig.arm(prove_ptt=prove_ptt if cfg.rig.ptt.backend != "cat" else False))
         except BaseException:
             if self._line is not None:
                 self._line.release()
@@ -281,7 +303,9 @@ class Station:
                          else cfg.station.mycall, interval_s=cfg.station.id_interval_s,
                          mode=cfg.station.id_mode,
                          tone_hz=(cwid.TONE_HZ if self.ownership_preflight else band.DIAL_OFFSET_HZ))
-        self.arbiter = TxArbiter(self.audio, self.rig, identity=ident, attended=self.sessions.attended_chat,
+        self.arbiter = TxArbiter(self.audio, self.rig, identity=ident,
+                                 voice_max_key_s=cfg.rig.voice_max_key_s,
+                                 tune_max_key_s=cfg.rig.tune_max_key_s, attended=self.sessions.attended_chat,
                                  defer_identification=not self.ownership_preflight,
                                  drive=(cfg.audio.drive_for() if isinstance(cfg.audio, ChainAudio)
                                         else cfg.audio.tx_drive), settle_s=cfg.rig.ptt.settle_s)
@@ -509,7 +533,7 @@ class Station:
             self._claim_inherited = False
             self.claim = claim.acquire("station", "receive" if receive else "own",
                 devices=claim.Devices(cat_port=cfg.resolved_profile.get("cat_port"),
-                    ptt_port=cfg.rig.ptt.port if not receive else None,
+                    ptt_port=cfg.rig.ptt.port if not receive and cfg.rig.ptt.backend != "cat" else None,
                     capture=cfg.audio.input, playback=cfg.audio.output if not receive else None,
                     cat=cat_backend(cfg.rig.cat)))
 
@@ -582,6 +606,8 @@ class Station:
         for name, lane in self.lanes.items():
             if hasattr(lane, "stop"):
                 close(name, lane.stop)
+            if hasattr(lane, "release_dial_pin"):
+                close(f"{name} dial pin", lane.release_dial_pin)
         if identify and not failures:
             close("closing CW ID", self.identify)
         if self.arbiter is not None:
@@ -600,7 +626,7 @@ class Station:
                 worker = threading.Thread(target=lambda: close("line", line.release),
                                           name="station-line-close", daemon=True)
                 worker.start()
-                if not join(worker, time.monotonic() + .25):
+                if not sleep_until(lambda: not worker.is_alive(), time.monotonic() + .25):
                     failures.append("keying line still closing")
             driver = self._driver or getattr(self.rig, "cat", None)
             if driver is not None:
@@ -620,13 +646,15 @@ class Station:
         # After the devices close and any fatal escalation: a stalled transcript
         # must hold neither the rig open nor the deadman back.
         self._report_advisories()
-        if line is not None and getattr(line, "released_low", None) is not True:
+        if (line is not None and not getattr(line, "asynchronous", False)
+                and getattr(line, "released_low", None) is not True):
             self.sessions.finish_all(outcome="unconfirmed", returncode=1,
                                      verdict={"line": "unconfirmed"}, hand_stopped=True)
             self._state("failed", "keying line unconfirmed at close")
             return
         self.sessions.finish_all(outcome="stopped", hand_stopped=True,
-                                 verdict={"line": "down" if line is not None else None,
+                                 verdict={"line": ("RF unknown" if getattr(line, "asynchronous", False)
+                                                    else "down" if line is not None else None),
                                           "reason": reason})
         if self.claim is not None:
             (claim.close if self._claim_inherited else claim.release)(self.claim)
@@ -659,6 +687,9 @@ class Station:
             self.audio.breathe()
             while not self._poll_stop.is_set():
                 self._tick()
+                if (getattr(self.rig, "asynchronous", False)
+                        and not any(lane.active for lane in self.lanes.values())):
+                    self.rig.refresh_idle_dial()
                 if (self.rig is not None and self.rig.retired
                         and getattr(self.rig, "_panic_confirmed", None) is False
                         and self.state != "failed"):
@@ -670,6 +701,9 @@ class Station:
         except BaseException as exc:
             self._state("failed", str(exc))
             self.stop_transmit()
+            for lane in self.lanes.values():
+                if hasattr(lane, "release_dial_pin"):
+                    lane.release_dial_pin()
             self._stop.set()
 
     def _main_work(self, fn):
@@ -700,6 +734,7 @@ class Station:
 
     def run(self, *, on_ready=None, detach=False, preflight=False) -> int:
         self._install_signals()
+        self._report_unsealed()
         try:
             if not detach and (any(p.enabled for p in self.cfg.protocols.values()) or preflight):
                 self._main_work(self._start)
@@ -734,6 +769,12 @@ class Station:
                         raise
         return 128 + self._signal_number if self._signal_number else 0
 
+    def _report_unsealed(self):
+        from hfmodem.station.capture import unsealed
+        for message in unsealed(self.cfg.audio.capture_dir or self.recording_root):
+            print(message, file=sys.stderr)
+            self.sessions.warning(message)
+
     def replay_exhausted(self) -> bool:
         if not getattr(self.audio, "exhausted", lambda: False)():
             return False
@@ -754,22 +795,38 @@ class Station:
         arb = self.arbiter
         if self._stop.is_set() or arb is None or arb.identity is None or not arb.identity.due:
             return
+        at, hold = None, arb.identity.hold
         try:
-            self.identify()
+            if hold is not None:
+                if self._held_dial[0] is not hold:
+                    # Before the submit margin: a CAT round trip inside it
+                    # would make the placed ID late to its slot.
+                    self._held_dial = (hold, self.rig.dial())
+                # Submitting takes the transmitter at once and blocks this tick
+                # until the key, so a placed ID is submitted only just before it.
+                submit_from, at = hold.place()
+                if self.audio.samples < submit_from:
+                    return
+            self.identify(at=at, dial=None if at is None else self._held_dial[1])
+        except MissedIndex as exc:
+            hold.missed(exc)
+            print(f"identification missed its slot: {exc}", file=sys.stderr)
         except Exception as exc:            # noqa: BLE001
             print(f"identification failed: {exc}", file=sys.stderr)
 
-    def identify(self):
+    def identify(self, *, at=None, dial=None):
         from hfmodem.core import cwid
         from hfmodem.core.regulatory import centred
         if self.arbiter is not None and self.arbiter.identity is not None:
-            self.arbiter.identify(centred(self.rig.dial(), cwid.BANDWIDTH_HZ,
+            self.arbiter.identify(centred(self.rig.dial() if dial is None else dial,
+                                         cwid.BANDWIDTH_HZ,
                                          centre_hz=self.arbiter.identity.tone_hz,
-                                         power_w=self.cfg.declared_power_w))
+                                         power_w=self.cfg.declared_power_w), at=at)
             self._ident_seq += 1
             # identify() raises unless containment read the line back low.
             self._ident_events.record('completed', self._ident_seq, outcome='sent',
-                                      call=self.arbiter.identity.mycall, unkey_confirmed=True)
+                                      call=self.arbiter.identity.mycall,
+                                      unkey_confirmed=None if getattr(self.rig, "asynchronous", False) else True)
             self._report_advisories()   # its PTT ON and OFF ahead of its record
             for line in self._ident_events.lines():
                 print(line, flush=True)
@@ -804,7 +861,12 @@ class Station:
                 break
             poll = getattr(lane, "poll", None)
             if poll is not None:
+                sync_pin = getattr(lane, "sync_dial_pin", None)
+                if sync_pin is not None:
+                    sync_pin()
                 poll()
+                if sync_pin is not None:
+                    sync_pin()
 
     def _signal(self, signum, frame):
         # The arm's explicit stop request may duplicate a terminal interrupt.
@@ -821,8 +883,9 @@ class Station:
         if self._fatal_reason is not None and not self._fatal_entered:
             self.fatal_shutdown(self._fatal_reason)
         if self._panic_thread is not None:
-            fatal_write(b"!! asked again during a panic: unkey unconfirmed\n")
-            os._exit(1)
+            confirmed = (self._fatal_confirmed if self._fatal_entered
+                         else getattr(self.rig, "_panic_confirmed", None))
+            asked_again(confirmed, b"!! asked again during a panic: unkey unconfirmed\n")
         if (first and self._signals == 1 and self.graceful_signals and self._fatal_reason is None
                 and self._signal_number in (signal.SIGINT, signal.SIGTERM,
                                             getattr(signal, 'SIGHUP', None),
@@ -854,9 +917,13 @@ class Station:
         A worker hands off through the station's signal path without a new thread.
         """
         self._fatal_reason = why
+        # Nothing before the deadman is armed may depend on config the caller may lack.
+        deadman_message = (b"fatal_shutdown confirmed=false reason=deadman budget exhausted; OFF unavailable\n"
+                           if getattr(getattr(self, "rig", None), "asynchronous", False) else
+                           b"fatal_shutdown confirmed=false reason=deadman budget exhausted\n")
         if threading.current_thread() is not threading.main_thread():
             if os.name == "nt":
-                arm_deadman(5.0, message=b"fatal_shutdown confirmed=false reason=deadman budget exhausted\n")
+                arm_deadman(5.0, message=deadman_message)
                 if callable(signal.getsignal(signal.SIGTERM)):
                     signal.raise_signal(signal.SIGTERM)
                 windeadman.drop_lines()
@@ -871,7 +938,7 @@ class Station:
             finally:
                 os._exit(1)
         self._fatal_entered = True
-        arm_deadman(5.0, message=b"fatal_shutdown confirmed=false reason=deadman budget exhausted\n")
+        arm_deadman(5.0, message=deadman_message)
         self._panic_thread = threading.Thread(target=self._finish_fatal, args=(why,),
                                              name="station-fatal", daemon=True)
         self._panic_thread.start()
@@ -881,14 +948,44 @@ class Station:
 
     def _finish_fatal(self, why):
         confirmed = False
+        recovery = None
+        # The open driver declares its keying route; config a caller may not have
+        # built is never read on the fatal path.
+        cat_ptt = getattr(getattr(self, "_driver", None), "ptt_backend", None) == "cat"
         try:
-            if self.rig is not None:
+            if cat_ptt:
+                self._stop.set()
+                self._poll_stop.set()
+                self._own_cancel.set()
+                self.sessions.accepting = False
+                if self.audio is not None:
+                    cancel = threading.Thread(target=self.audio.cancel_burst,
+                                              name='fatal-audio-stop', daemon=True)
+                    cancel.start()
+                    sleep_until(lambda: not cancel.is_alive(), time.monotonic() + .05)
+                if (getattr(self.rig, "asynchronous", False)
+                        and not getattr(self._driver, "failure", None)):
+                    self.rig._retire(why)
+                    self.rig.panic_unkey(why)
+                    self._driver.close()
+                    recovery = "bounded OFF accounting complete; RF unknown"
+                else:
+                    recovery = self._driver.fatal_cleanup()
+            elif self.rig is not None:
                 self.rig._fatal_handoff = True
                 self.rig.panic_unkey(why)
                 confirmed = getattr(self.rig, "_panic_confirmed", None) is True
-        except BaseException:
+        except BaseException as exc:
             confirmed = False
+            if cat_ptt:
+                recovery = f"OFF unavailable: {exc}"
         message = f"fatal_shutdown confirmed={str(confirmed).lower()} reason={why}"
+        if recovery is not None:
+            message += f" recovery={recovery} RF=unknown"
+        # Both settled before the verdict is visible, so a second signal after it exits 1, never
+        # asked_again's 0, and reports this verdict.
+        rig_module._settled = (1, b"recording seal cut short\n")
+        self._fatal_confirmed = confirmed
         try:
             fatal_write((message + "\n").encode())
             logger = logging.getLogger(__name__)
@@ -908,6 +1005,8 @@ class Station:
                     link.flush_events(timeout=0.02)
         except BaseException:
             pass
+        try:
+            seal_recordings(f"fatal: {why}")
         finally:
             os._exit(1)
 
@@ -921,5 +1020,6 @@ class Station:
         with self._lifecycle:
             try:
                 self._release("")
+                self.bbs.close()
             except Exception as exc:
                 self.fatal_shutdown(f"shutdown release failed: {exc}")

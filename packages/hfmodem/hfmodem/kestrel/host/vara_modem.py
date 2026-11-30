@@ -121,6 +121,13 @@ class _HostIO:
                         marks[1](k)
                 self.transport.tx(samples)
 
+    def warning(self, message):
+        report = getattr(self.transport, 'warning', None)
+        if report is None:
+            self.transport.log(f'warning: {message}')
+        else:
+            report(message)
+
     def tx_went_out(self):
         if self._refused or self.modem._stopping:
             return False
@@ -204,7 +211,8 @@ class VaraHostModem(ModemCore):
     """Queue-based binding; ``poll`` belongs to the audio driver's owner thread."""
     default_compression = 'TEXT'
 
-    def __init__(self, transport, *, bandwidth='2300', high_speed=True, clock=time.monotonic,
+    def __init__(self, transport, *, bandwidth='2300', high_speed=True,
+                 answer_cipher_modes='none', regulatory='', clock=time.monotonic,
                  kiss_tx_queue=None, receive_context=None,
                  payload_boundary=None, authority=None, control_fence=None):
         inherit_boundaries(self, transport)
@@ -252,6 +260,7 @@ class VaraHostModem(ModemCore):
         self.attempt_caller = None
         self._bandwidth = bandwidth
         self._high_speed = high_speed
+        self._answer_cipher_modes, self._regulatory = answer_cipher_modes, regulatory
         self._compression = self.default_compression
         self._mycall = []
         self._wanted_calls = []
@@ -275,6 +284,8 @@ class VaraHostModem(ModemCore):
         station = VaraStationHandshake(self._mycall, _HostIO(self, self._transport),
                                        bw=self._bandwidth, high_speed=self._high_speed,
                                        compression=self._compression, chat=self._chat,
+                                       answer_cipher_modes=self._answer_cipher_modes,
+                                       regulatory=self._regulatory,
                                        cr_retry_form='rekey32' if self._session_mode else 'full')
         inherit_boundaries(station, self)
         station.receive_context = self.receive_context
@@ -853,6 +864,16 @@ class VaraHostModem(ModemCore):
         if self._stopping:
             self._poll()
             return
+        if (self._intent_active and not self._connected and self.station.role == 'initiator'
+                and self.station.state == VaraState.DISCONNECTED):
+            # Once the link negotiated, the writes live only in its framed queue.
+            self._replace_station(reason='call refused',
+                                  preserve_data=not self.station._compression_negotiated)
+            self._intent_active = self._admission_closing = False
+            if self._listen:
+                self.station.listen()
+            if self.observer:
+                self.observer.modem_disconnected()
         if self.incoming_pending and self.station.state in (VaraState.DISCONNECTED, VaraState.LISTENING):
             self._replace_station(reason='incoming acquisition failed')
             self._admission_closing = False

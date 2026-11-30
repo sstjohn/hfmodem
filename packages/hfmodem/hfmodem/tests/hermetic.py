@@ -39,6 +39,7 @@ import itertools
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -226,6 +227,17 @@ def _own_captures(monkeypatch, tmp_path):
             cfg = replace(cfg, audio=replace(cfg.audio, capture_dir=str(tmp_path / "captures")))
         return cfg
     monkeypatch.setattr(config, "parse", parsed)
+
+
+@pytest.fixture(autouse=True)
+def signals_restored():
+    """Handlers are process-wide. A `Station.run()` in one test left its own SIGINT
+    handler behind, and a later console test's SIGINT went to that dead station."""
+    saved = {sig: signal.getsignal(sig) for sig in signal.valid_signals()}
+    yield
+    for sig, handler in saved.items():
+        if handler is not None and signal.getsignal(sig) is not handler:
+            signal.signal(sig, handler)
 
 
 @pytest.fixture(autouse=True)

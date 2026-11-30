@@ -34,8 +34,8 @@ from hfmodem.core.regulatory import Control, Emission, Unregulated, centred
 from hfmodem.core.regulatory.part97 import Licence, Part97
 from hfmodem.core.rig import Cat, KeyToken, Rig, RigError, StuckTransmitter
 from hfmodem.tests.core.fakerig import FakePtt, FakeRigctld
-from hfmodem.core.waits import sleep_until
-from hfmodem.tests.clock_steps import JOIN, step_backward, step_forward
+from hfhost.waits import sleep_until
+from hfhost.testing.clock_steps import JOIN, step_backward, step_forward
 
 BENCH = Unregulated(because="unit test, no radio present")
 
@@ -1231,7 +1231,7 @@ def test_missing_owner_warns_and_continues_proof(fake, monkeypatch):
     report = rig.arm()
     assert report.ptt_owner_checked is False
     assert "ownership is unverified" in str(report)
-    assert "did not name its PTT owner" in str(report)
+    assert "does not report its PTT type" in str(report)
     assert "assert up" in line.calls and line.line is False
     assert rig._armed and not rig.retired
 
@@ -1477,3 +1477,80 @@ def test_a_forward_step_does_not_fail_a_close_whose_line_releases(fake, monkeypa
         step_forward(patcher, joins=True)
         r.close()
     assert "during close" not in (r.retired_why or "")
+
+
+@pytest.mark.parametrize("kind,voice,tune,limit,expected", [
+    ("voice", 180, 20, None, 182), ("tune", 180, 20, None, 22),
+    ("voice", 9, 4, 7, 9), ("tune", 9, 4, 3, 5),
+])
+def test_attended_open_key_has_watchdog_after_lease_cap(fake, kind, voice, tune, limit, expected):
+    rig = make(fake, voice_max_key_s=voice, tune_max_key_s=tune, max_key_s=1)
+    with patch.object(rig, '_arm_watchdog') as watchdog:
+        token = rig.key(burst(), why='attended', attended=True, open=True,
+                        key_kind=kind, key_limit_s=limit, sample_now=lambda: 1234)
+    assert token.deadline == expected
+    assert token.card_index == 1234 and token.card_deadline <= 1234 + expected * 48000
+    assert token.card_deadline >= 1234 + (expected - .1) * 48000
+    watchdog.assert_called_once_with(expected, 'attended')
+    assert rig.cat._intervals[rig._protection][1] is not None
+    rig.unkey(token)
+    assert not rig.keyed and not rig.retired
+    following = rig.key(burst(), why='next', duration_s=.1)
+    rig.unkey(following)
+
+
+def test_asynchronous_line_arms_with_unknown_attribution_without_proof(fake):
+    class AsyncPtt(FakePtt):
+        asynchronous = True
+        def sense(self):
+            return None
+    fake.ptt_type = 'None'
+    line = AsyncPtt()
+    cat = Cat('127.0.0.1', fake.port)
+    r = Rig(model='ft891', cat=cat, ptt=line, profile=BENCH,
+            control=Control.LOCAL, mycall='N0CALL', transmit=True)
+    report = r.arm(prove_ptt=False)
+    assert not report.ptt_proven and r.line_state == 'unconfirmed'
+    assert any('without a proof key' in note for note in report.notes)
+    assert not any('T 1' in entry for entry in fake.log)
+
+
+def hung_release(rig, monkeypatch, gate, seconds=2.0):
+    release = rig.ptt.release
+    monkeypatch.setattr(rig.ptt, "release",
+                        lambda: (sleep_until(gate.is_set, time.monotonic() + seconds), release())[1])
+
+
+def test_a_backward_step_does_not_hold_a_panic_on_a_hung_keying_line(fake, monkeypatch, capfd):
+    fake.ptt_type = "None"
+    r = make(fake)
+    r.key(burst(), why="test", duration_s=1.0)
+    gate = threading.Event()
+    hung_release(r, monkeypatch, gate, seconds=rig_module.PANIC_BUDGET_S + 1)
+    try:
+        with monkeypatch.context() as patcher:
+            step_backward(patcher, joins=True)
+            start = time.monotonic()
+            with pytest.raises(StuckTransmitter):
+                r.panic_unkey("bench")
+            assert time.monotonic() - start < rig_module.PANIC_BUDGET_S + 0.3
+    finally:
+        gate.set()
+    assert "the keying line has not answered" in capfd.readouterr().err
+
+
+def test_a_backward_step_does_not_stretch_a_close_whose_line_hangs(fake, monkeypatch):
+    from hfmodem.core.operations import LeaseTimeout
+
+    r = make(fake)
+    gate = threading.Event()
+    hung_release(r, monkeypatch, gate)
+    try:
+        with monkeypatch.context() as patcher:
+            step_backward(patcher, joins=True)
+            start = time.monotonic()
+            with pytest.raises(LeaseTimeout, match="during close"):
+                r.close()
+            assert time.monotonic() - start < rig_module.RELEASE_BUDGET_S + 0.5
+    finally:
+        gate.set()

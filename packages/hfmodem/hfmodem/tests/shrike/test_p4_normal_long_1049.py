@@ -13,6 +13,7 @@ from hfmodem.shrike import (p4frame, p4longdecode as engine,
                             p4longnative, p4longtx, p4rx, p4short, p4turn, session)
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Clock, Expect, P4Receiver
+from hfmodem.tests.float_reference import fingerprint, assert_references
 from hfmodem.tests import native as native_helpers
 from hfmodem.tests.evidence import CAPTURES, require_input
 from hfmodem.tests.shrike.p4_chirp_deadline_support import FS, prerender, protocol_heard, replay
@@ -96,6 +97,21 @@ def test_1049_pin_fails_without_the_lattice_candidate(monkeypatch):
         assert not [row for row in result['heard'] if row['kind'] == Kind.LONG
                     and row['onset_sample'] >= FIRST]
         assert any(count >= 2 for at, count in result['cycles'] if at >= round(45.574*FS))
+
+
+def preparation(result, at):
+    return [(e['event'], e['result'], e['reason']) for e in result['events']
+            if e['event'] in ('normal prepare', 'sf8 prepare') and abs(e['at']-at) <= 1680]
+
+
+def test_1049_normal_long_prepares_past_our_answer_tail():
+    # Our V27 ends 86 ms before FIRST: inside SF8's 100 ms pre-roll, clear of
+    # the normal frontend's 50 ms one. Unprepared, the finish runs the whole
+    # frontend in the 48 ms left after the complete read.
+    assert preparation(recorded('onair-1002-1049', 52*FS), FIRST) == [
+        ('sf8 prepare', 'retryable', 'capture-gap'),
+        ('normal prepare', 'prepared', 'filter-windows'),
+        ('normal prepare', 'finished', 'filter-windows')]
 
 
 @pytest.mark.wall_clock  # measured performance runs serially at nice 0
@@ -293,10 +309,10 @@ def test_failed_quick_decode_gets_eight_iteration_refine(monkeypatch):
     # Design 170: relaxed success is remembered, never delivered into an old
     # slot. The full repeat receives its own registration and deadline.
     assert rx.refine(deadline=unhurried()) == []
-    assert job['result'].frame is not None and job['result'].frame.status.byte == 2
+    assert job['result'].state == 'unique' and job['result'].frame.status.byte == 2
     assert job['result'].completed_tier == 9 and job['search'].done
-    assert job['result'].component_calls == 128
-    assert len(job['result'].provenance) == 80
+    chosen = job['result'].selected_provenance
+    assert (chosen.method, chosen.iteration) == ('turbo', 8)
     assert {p.iteration for p in job['result'].provenance if p.method == 'turbo'} == set(range(1, 9))
     assert job['obs'].frame is None and rx.registrations == []
     assert any(e['event'] == 'long-engine' and e['relaxed']
@@ -598,7 +614,33 @@ NEGATIVE_CONTROLS = [
 ]
 
 
+def trace_reference(value):
+    """Separate floating metrics from discrete trace structure and signal pins."""
+    floats = []
+    def canon(v):
+        if isinstance(v, dict):
+            if set(v) == {'length', 'projections', 'l2', 'peak'}:
+                return v
+            return {k: canon(x) for k, x in sorted(v.items())}
+        if isinstance(v, (list, tuple)):
+            return [canon(x) for x in v]
+        if isinstance(v, float):
+            floats.append(v)
+            return 'float'
+        return v
+    exact = canon(value)
+    return dict(exact=exact, metrics=fingerprint(floats))
+
+
 def trace_digest(value):
+    """Only discrete decision rows may retain exact trace hashes."""
+    def discrete(v):
+        if isinstance(v, dict):
+            return all(discrete(x) for x in v.values())
+        if isinstance(v, (tuple, list)):
+            return all(discrete(x) for x in v)
+        return not isinstance(v, (float, np.floating))
+    assert discrete(value), 'floating output needs a numerical reference'
     return hashlib.sha256(json.dumps(value,default=str,separators=(',', ':')).encode()).hexdigest()
 
 
@@ -616,15 +658,15 @@ def test_recorded_negative_controls_keep_their_decisions(arm, stop, digest, monk
     # The original no-request trace stays frozen; unread requests carry no stale ACK identity.
     assert pins['without_requests_decision_digest']==digest
     assert trace_digest(rows)==pins['decision_digest']
-    assert trace_digest(protocol_heard(result['heard']))==pins['heard_digest']
+    assert_references(trace_reference(protocol_heard(result['heard'])), pins['heard_reference'])
     assert neutral==pins['neutral']
     neutral_at={e['at'] for e in neutral}
     ordinary=[e for e in prerender(result['emissions']) if e['audio_start'] not in neutral_at]
     ordinary_waves=[e for e in waves if e['at'] not in neutral_at]
     assert len(ordinary)==pins['ordinary_emission_count']
-    assert trace_digest(ordinary)==pins['ordinary_emission_digest']
+    assert_references(trace_reference(ordinary), pins['ordinary_emission_reference'])
     assert len(ordinary_waves)==pins['ordinary_waveform_count']
-    assert trace_digest(ordinary_waves)==pins['ordinary_waveform_digest']
+    assert_references(trace_reference(ordinary_waves), pins['ordinary_waveform_reference'])
 
 
 @pytest.mark.parametrize('arm,stop,digest', NEGATIVE_CONTROLS)
@@ -641,8 +683,19 @@ def test_recorded_negatives_without_neutral_requests_keep_original_digest(arm,st
     assert trace_digest(rows)==digest
     pins=json.loads((Path(__file__).with_name('fixtures')/
                      'nak-stack1003e-controls.json').read_text())[arm]
-    assert trace_digest(protocol_heard(result['heard']))==pins['without_requests_heard_digest']
+    assert_references(trace_reference(protocol_heard(result['heard'])), pins['without_requests_heard_reference'])
     assert len(result['emissions'])==pins['ordinary_emission_count']
-    assert trace_digest(prerender(result['emissions']))==pins['ordinary_emission_digest']
+    assert_references(trace_reference(prerender(result['emissions'])), pins['ordinary_emission_reference'])
     assert len(waves)==pins['ordinary_waveform_count']
-    assert trace_digest(waves)==pins['ordinary_waveform_digest']
+    assert_references(trace_reference(waves), pins['ordinary_waveform_reference'])
+
+
+def test_normal_trace_reference_rejects_changed_block():
+    # WHY: shared 1e-9 policy clears libm/SIMD last bits and detects signal changes.
+    from hfmodem.shrike import p4robusttx
+    wave = p4robusttx.robust_word('X27').copy()
+    reference = trace_reference([dict(wave=fingerprint(wave))])
+    at = int(np.argmax(np.abs(wave)))
+    wave[max(0, at-24):at+24] *= 1.001
+    with pytest.raises(AssertionError):
+        assert_references(trace_reference([dict(wave=fingerprint(wave))]), reference)

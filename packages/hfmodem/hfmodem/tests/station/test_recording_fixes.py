@@ -4,7 +4,6 @@
 import json
 import os
 from pathlib import Path
-import stat
 import threading
 
 import numpy as np
@@ -13,7 +12,7 @@ import pytest
 from hfmodem.core import wav
 from hfmodem.tests.station.recording_support import (
     RATE, TIMEOUT, audio_files, bounded, flush, index, interval, module, pcm,
-    push, same_path, samples, snapshot,
+    push, same_path, samples, shown, snapshot,
 )
 
 
@@ -69,7 +68,7 @@ def test_off_publishes_metadata_and_index_without_audio(sessions, monkeypatch):
     assert row['positions'] == {'card': 1000} and row['end_positions'] == {'card': 1008}
     assert row['lanes'] == {} and index(root)['contacts']['c1'] == row
     assert lane.ring is None and lane.writer is None and not hasattr(rec, '_pcm')
-    assert [p.relative_to(root) for p in root.rglob('*')] == [Path('recording.json')]
+    assert sorted(p.relative_to(root) for p in root.rglob('*')) == [Path('recording.json'), Path('recording.lock')]
 
 
 @pytest.mark.parametrize('policy', ['contacts', 'everything'])
@@ -129,10 +128,20 @@ def test_open_continuous_segment_is_pending_with_fixed_bounds(sessions):
 
 def test_pending_overflow_keeps_contact_audio_pending_until_drain(sessions, monkeypatch):
     entered, release, consumed = (threading.Event() for _ in range(3))
+    reached, drain = threading.Event(), threading.Event()
+    contact_tail, second = f'-s{10 * 60 * RATE:020d}.wav', f'-s{60 * RATE:020d}.wav'
+    deferred = []
     store, write = wav.store, wav.SegmentedWriter.writeframes
     def blocked(path, **kwargs):
         entered.set()
         assert release.wait(TIMEOUT)
+        # Every seal admits its store before the second store starts, so the overflow is still waiting here.
+        if path.name.endswith(second):
+            deferred.append(len(rec._deferred))
+        # Storage running free could store the contact's last segment before a barrier looks.
+        if path.name.endswith(contact_tail):
+            reached.set()
+            assert drain.wait(TIMEOUT)
         return store(path, **kwargs)
     def observed(out, data):
         result = write(out, data)
@@ -155,41 +164,38 @@ def test_pending_overflow_keeps_contact_audio_pending_until_drain(sessions, monk
         assert entered.wait(TIMEOUT)
         with rec._state_lock:
             assert rec.index['contacts']['c1']['lanes']['rx']['state'] == 'pending'
+        release.set()
+        assert reached.wait(TIMEOUT)
+        assert deferred and deferred[0] > 0
+        shown(rec)
+        assert {row['state'] for row in index(root)['segments'] if row['actual'][1] <= 10 * 60 * RATE} == {'finalized'}
+        assert interval(root)['state'] == 'pending'
     finally:
         release.set()
-    flush(rec)
-    assert interval(root)['state'] == 'pending'
+        drain.set()
     bounded(rec.close)
     assert interval(root)['state'] == 'finalized'
 
 
-def test_every_index_replacement_syncs_file_and_directory(sessions, monkeypatch):
+def test_the_reader_index_is_replaced_whole_and_never_synced(sessions, monkeypatch):
     rec, root = sessions('everything')
     target = root / 'recording.json'
-    events = []
+    replaced_inodes, synced_inodes = [], []
     replace, fsync = os.replace, os.fsync
     def replaced(source, destination, **kwargs):
         inode = Path(source).stat().st_ino
         result = replace(source, destination, **kwargs)
         if same_path(destination, target):
-            events.append(('replace', inode))
+            replaced_inodes.append(inode)
+            json.loads(target.read_text())
         return result
     def synced(fd):
-        facts = os.fstat(fd)
-        if stat.S_ISREG(facts.st_mode):
-            events.append(('file', facts.st_ino))
-        elif stat.S_ISDIR(facts.st_mode) and facts.st_ino == root.stat().st_ino:
-            events.append(('directory', facts.st_ino))
+        synced_inodes.append(os.fstat(fd).st_ino)
         return fsync(fd)
     monkeypatch.setattr(os, 'replace', replaced)
     monkeypatch.setattr(os, 'fsync', synced)
     lane = rec.stream('rx', rate=RATE, clock='card')
     push(rec, lane, 0, 60 * RATE)
     bounded(rec.close)
-    replacements = [(i, inode) for i, (kind, inode) in enumerate(events) if kind == 'replace']
-    assert replacements
-    for i, inode in replacements:
-        assert events[i - 1] == ('file', inode)
-        # Windows cannot fsync a directory; NTFS journals the rename.
-        if os.name != 'nt':
-            assert events[i + 1] == ('directory', root.stat().st_ino)
+    assert replaced_inodes
+    assert not set(replaced_inodes) & set(synced_inodes)

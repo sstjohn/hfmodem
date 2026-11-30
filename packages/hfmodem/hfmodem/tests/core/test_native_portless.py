@@ -3,6 +3,7 @@
 
 import os
 import subprocess
+import time
 from types import SimpleNamespace as NS
 
 import pytest
@@ -159,3 +160,124 @@ def test_windows_table_resize_obeys_observation_budget(monkeypatch, ending):
     with pytest.raises(claim.ClaimError, match='interrupted or timed out'):
         down.listeners(4532, deadline=12, cancelled=lambda: interrupted[0])
     assert len(calls) == 2
+
+
+def test_x6100_listener_requires_exact_private_owner_settings():
+    command = native.x6100_rigctld_argv('rigctld', '/fake/cat3', 19200, 43123)
+    observed = native._observation(command, '/fake/cat3')
+    assert observed.listener == ('127.0.0.1', 43123)
+    assert observed.nodes == claim.serial_nodes('/fake/cat3')
+    for index, value in ((2, '1'), (4, '/other/cat3'), (7, '--set-conf=ptt_type=None'),
+                         (9, '0.0.0.0')):
+        altered = list(command)
+        altered[index] = value
+        assert native._observation(altered, '/fake/cat3').listener is None
+    assert native._observation(command + ['-v'], '/fake/cat3').listener is None
+
+
+def test_x6100_listener_alone_does_not_prove_serial_ownership(monkeypatch):
+    now = [0.]
+    monkeypatch.setattr(native, 'time', NS(monotonic=lambda: now[0],
+        sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+    monkeypatch.setattr(native, '_child_listener_ready', lambda *a, **kw: True)
+    monkeypatch.setattr(native, '_opened', lambda *a: False)
+    with pytest.raises(native.NativeSpawnError, match='0.5 s'):
+        native._observe_posix(NS(alive=lambda: True, pid=123),
+            dict(nodes=('/fake/cat3',), listener=('127.0.0.1', 43123), open_timeout=.5), lambda: False)
+    assert now[0] == .5
+
+
+def test_bounded_nonchild_stop_does_not_signal_reused_pid(monkeypatch):
+    monkeypatch.setattr(native.claim, 'process_started', lambda *a, **kw: 'new-owner')
+    signals = []
+    monkeypatch.setattr(native.os, 'kill', lambda pid, sig: signals.append(sig))
+    child = NS(pid=123, started='old-owner', _process=None)
+    assert native.end_bounded(child, .5)
+    assert signals == [0]
+
+
+def test_bounded_stop_passes_remaining_deadline_to_identity_and_state(monkeypatch):
+    monkeypatch.setattr(native.time, 'monotonic', lambda: 12.)
+    deadlines = []
+    monkeypatch.setattr(native.os, 'kill', lambda *args: None)
+    monkeypatch.setattr(native.claim, 'process_started',
+                        lambda pid, **kw: deadlines.append(kw['deadline']) or 'start')
+    monkeypatch.setattr(native, '_process_state',
+                        lambda pid, **kw: deadlines.append(kw['deadline']) or 'Z')
+    assert native.end_bounded(NS(pid=123, started='start', _process=None), .5)
+    assert deadlines == [12.5, 12.5]
+
+
+def test_posix_open_timeout_names_its_probe_history(monkeypatch):
+    from hfmodem.core import down_posix
+    def listeners(port, *, timeout):
+        time.sleep(.05)
+        return {1, 2, 3, 4, 5, 6}
+    monkeypatch.setattr(down_posix, 'listeners', listeners)
+    monkeypatch.setattr(native, '_listener_ready', lambda *a, **kw: pytest.fail('probed a foreign listener'))
+    child = NS(pid=123, alive=lambda: True, _process=None, returncode=None)
+    config = dict(argv=argv(), audio=False, nodes=(), listener=('127.0.0.1', 45999), open_timeout=.5)
+    with pytest.raises(native.NativeSpawnError, match=r'^native open timed out after 0\.5 s: [1-9]\d* owner probes, '
+                       r'0 timed out, slowest \d+\.\d\d s, last owners 1, 2, 3, 4 and 2 more, '
+                       r'Hamlib answer never seen, child 123 alive$'):
+        native._observe_posix(child, config, lambda: False)
+
+
+def test_windows_listener_timeout_names_its_probe_history(monkeypatch):
+    now = [0.]
+    monkeypatch.setattr(native, 'os', NS(**(vars(os) | {'name': 'nt'})))
+    monkeypatch.setattr(native, 'time', NS(monotonic=lambda: now[0],
+        sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+    calls = []
+    def listeners(port, host, **options):
+        calls.append(port)
+        now[0] += .3
+        return {123} if len(calls) == 1 else {7}
+    monkeypatch.setattr(down, 'listeners', listeners)
+    monkeypatch.setattr(native, '_listener_ready', lambda *a, **kw: True)
+    child = NS(pid=123, alive=lambda: True, _process=None, returncode=None)
+    config = dict(argv=argv(), audio=False, nodes=(), listener=('127.0.0.1', 45999))
+    with pytest.raises(native.NativeSpawnError, match=r"^rigctld never answered on \('127\.0\.0\.1', 45999\): "
+                       r'[1-9]\d* owner probes, 0 timed out, slowest 0\.30 s, last owners 7, '
+                       r'Hamlib answer seen, child 123 alive$'):
+        native._observe_windows(child, config, lambda: False)
+
+
+def test_posix_lsof_timeouts_are_counted_in_the_history(monkeypatch):
+    from hfmodem.core import down_posix
+    def listeners(port, *, timeout):
+        time.sleep(.05)
+        raise subprocess.TimeoutExpired(['lsof'], timeout)
+    monkeypatch.setattr(down_posix, 'listeners', listeners)
+    child = NS(pid=123, alive=lambda: True, _process=None, returncode=None)
+    config = dict(argv=argv(), audio=False, nodes=(), listener=('127.0.0.1', 45999), open_timeout=.5)
+    with pytest.raises(native.NativeSpawnError, match=r'^native open timed out after 0\.5 s: ([1-9]\d*) owner probes, '
+                       r'\1 timed out, slowest \d+\.\d\d s, last owners none, Hamlib answer never seen'):
+        native._observe_posix(child, config, lambda: False)
+
+
+def test_a_failing_history_never_replaces_the_timeout_reason(monkeypatch):
+    from hfmodem.core import down_posix
+    monkeypatch.setattr(down_posix, 'listeners', lambda port, *, timeout: time.sleep(.05) or {1, 'unsortable'})
+    child = NS(pid=123, alive=lambda: True, _process=None, returncode=None)
+    config = dict(argv=argv(), audio=False, nodes=(), listener=('127.0.0.1', 45999), open_timeout=.5)
+    with pytest.raises(native.NativeSpawnError, match=r'^native open timed out after 0\.5 s$'):
+        native._observe_posix(child, config, lambda: False)
+
+
+def test_windows_inventory_timeout_at_the_deadline_carries_the_history(monkeypatch):
+    now = [0.]
+    monkeypatch.setattr(native, 'os', NS(**(vars(os) | {'name': 'nt'})))
+    monkeypatch.setattr(native, 'time', NS(monotonic=lambda: now[0],
+        sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+    def listeners(port, host, **options):
+        now[0] = options['deadline'] + 1
+        raise claim.ClaimError('listener inspection interrupted or timed out')
+    monkeypatch.setattr(down, 'listeners', listeners)
+    child = NS(pid=123, alive=lambda: True, _process=None, returncode=None)
+    config = dict(argv=argv(), audio=False, nodes=(), listener=('127.0.0.1', 45999))
+    with pytest.raises(native.NativeSpawnError, match=r"^rigctld never answered on \('127\.0\.0\.1', 45999\): "
+                       r'1 owner probes, 1 timed out, slowest \d+\.\d\d s, last owners none, '
+                       r'Hamlib answer never seen, child 123 alive$') as raised:
+        native._observe_windows(child, config, lambda: False)
+    assert isinstance(raised.value.__cause__, claim.ClaimError)

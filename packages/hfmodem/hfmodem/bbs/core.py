@@ -15,7 +15,8 @@ import uuid
 
 from .model import BusyError, OutputEvent, Presentation
 from .policy import ConnectionLease, QuotaManager
-from .presentation import StyleParser, duration, menu, pages
+from .presentation import (StyleParser, classic_heading, classic_logon, classic_menu, classic_pages,
+                           duration, menu, pages)
 
 
 def _token():
@@ -67,6 +68,12 @@ class _Session:
     resume_text: object = None
     resume_bytes: int = 0
     message_view: object = None
+    door_pause: bool = False
+    door_text: str = ''
+    output_utf8: bool = True
+    opened: float = 0
+    door_seconds: float = 0
+    door_started: float | None = None
 
 
 class BBSCore:
@@ -118,6 +125,8 @@ class BBSCore:
         connection.accept(self.clock())  # Explicit entry is meaningful interaction, never a hard-deadline renewal.
         s = _Session(_token(), peer, callsign, mode, presentation or Presentation(), connection)
         self.session = s
+        s.output_utf8 = mode == 'local'
+        s.opened = self.clock()
         self.message_ui.attach()
         if not self._job('player', self.store.player, peer, mode=mode, aliases=self.config.aliases, run=False):
             self.close(s.id, 'work queue busy')
@@ -132,20 +141,33 @@ class BBSCore:
         s = self.session
         if s and s.state != 'closed':
             busy = bool(s.outstanding or s.state in ('loading', 'probing', 'admitting', 'starting', 'stopping', 'transfer')
-                        or s.waiting_save or s.adapter and not s.ready or self.message_ui.busy)
+                        or s.waiting_save or s.adapter and not s.ready and not s.door_pause or self.message_ui.busy)
             s.connection.set_busy(busy, self.clock())
 
-    def _display(self, text, *, kind='page', payload=None, hold=False):
+    def _display(self, text, *, kind='page', payload=None, hold=False, budget=512):
         s = self.session
         if not s or s.state == 'closed':
             return
-        presentation = replace(s.presentation, height=max(8, s.prefs.get('page_length', s.presentation.height)))
-        rendered = pages(text, presentation)
-        if len(rendered) > 1 and s.prefs.get('pause', True):
-            rendered = pages(text, presentation, continuation='\n[BBS MORE | R | Q]')
+        presentation = self._presentation()
+        classic = (not s.prefs.get('expert', True)
+                   and not (kind.startswith('message-') and s.message_view.area == 'sysop'))
+        if classic:
+            height = min(presentation.height, s.presentation.height)
+            presentation = replace(presentation, height=height,
+                                   page_bytes=min(presentation.page_bytes, budget))
+        if classic:
+            rendered = classic_pages(text, presentation, pause=s.prefs.get('pause', True),
+                                     force=kind == 'classic-logon')
+        else:
+            rendered = pages(text, presentation)
+            if len(rendered) > 1 and s.prefs.get('pause', True):
+                rendered = pages(text, presentation, continuation='\n[BBS MORE | R | Q]')
         held = s.leave_saved[0] if s.leave_saved else ()
         target = held if hold else s.pending
-        if sum(len(e.text.encode()) for e in (*s.pending, *held)) + sum(len(t.encode()) for t in rendered) > 32768:
+        retained = len(s.door_text.encode()) + getattr(s.adapter, 'retained_bytes', 0)
+        if s.outstanding:
+            retained += len(s.outstanding.text.encode())
+        if retained + sum(len(e.text.encode()) for e in (*s.pending, *held)) + sum(len(t.encode()) for t in rendered) > 32768:
             self._force_game('Game output exceeded the display limit.')
             return
         for i, chunk in enumerate(rendered):
@@ -165,10 +187,28 @@ class BBSCore:
                 values.append((key, getattr(factory, 'title', key)))
         return tuple(values)
 
+    def _classic_presentation(self):
+        s = self.session
+        return replace(s.presentation, height=min(s.presentation.height,
+            max(8, s.prefs.get('page_length', s.presentation.height))))
+
+    def _classic(self, text, *, budget=384, kind='page'):
+        s = self.session
+        self._display(classic_heading(text, colour=s.presentation.mode == 'ansi16'),
+                      budget=budget, kind=kind)
+
     def _menu(self, *, full=False):
         s = self.session
         if s.view == 'doors':
             s.game_snapshot = self._available()
+        if not s.prefs.get('expert', True) and s.view in ('main', 'doors'):
+            if s.view == 'doors':
+                self._job('door_status', self.quota.status, s.player.id, s.callsign, run=False)
+            else:
+                self._classic(classic_menu('main', title=self.config.title,
+                    left=duration(s.connection.remaining(self.clock())),
+                    presentation=self._classic_presentation(), pause=s.prefs.get('pause', True)), budget=320)
+            return
         self._display(menu(s.view, title=self.config.title,
                            games=[title for _, title in s.game_snapshot],
                            expert=s.prefs.get('expert', True) and not full))
@@ -261,7 +301,7 @@ class BBSCore:
                 self._notice('Read the current page first: BBS MORE, BBS REPEAT, or BBS SKIP.')
                 accepted = False
             elif not s.ready:
-                self._notice('Game is still working.')
+                self._notice('Use BBS MORE to continue.' if s.door_pause else 'Game is still working.')
                 accepted = False
             elif explicit and word in ('SAVE', 'RESTORE'):
                 capability = 'checkpoint' if word == 'SAVE' else 'restore'
@@ -320,8 +360,6 @@ class BBSCore:
                 self._lobby()
         elif word in ('D', 'DOORS'):
             self._lobby('doors')
-            if not s.prefs.get('expert', True):
-                self._job('door_status', self.quota.status, s.player.id, s.callsign, run=False)
         elif word == 'MENUS':
             if arg.upper() not in ('ON', 'OFF'):
                 self._notice('MENUS ON or MENUS OFF.')
@@ -334,7 +372,10 @@ class BBSCore:
             self.message_ui.navigate('files')
             s.view = 'bulletins' if word in ('B', 'BULLETINS') else 'files'
             if self.catalog is None:
-                self._notice('No shared catalog configured.')
+                if s.prefs.get('expert', True):
+                    self._notice('No shared catalog configured.')
+                else:
+                    self._classic(s.view.title() + '\nNo curated texts.\nQ returns to Main.')
             else:
                 self._job('files', self._list_files, s.peer, run=False)
         elif word in ('P', 'PREFERENCES') and s.view != 'preferences':
@@ -428,6 +469,9 @@ class BBSCore:
 
     def _pager(self, command):
         s = self.session
+        if command == 'SKIP' and s.door_pause:
+            self._notice('Read the remaining door pages with BBS MORE.')
+            return False
         if command == 'SKIP':
             self.message_ui.skip()
         if command == 'HELP':
@@ -438,6 +482,11 @@ class BBSCore:
             s.paused = False
         elif command == 'MORE':
             if s.outstanding:
+                return False
+            if not s.pending and s.door_pause:
+                if self._submit_game('', 'pause'):
+                    s.door_pause = False
+                    return True
                 return False
             if not s.pending:
                 self._notice('No more pages.')
@@ -457,6 +506,8 @@ class BBSCore:
                 return False
             s.pending.clear()
             s.paused = False
+            if s.last_page and s.last_page.kind == 'classic-logon':
+                self._menu()
             if s.adapter and 'structured_prompts' in s.adapter.capabilities and s.prompt:
                 self._display(s.prompt)
         return True
@@ -569,6 +620,12 @@ class BBSCore:
             else:
                 self._finish_leave(target)
             return True
+        if s.adapter and 'continuous_save' in s.adapter.capabilities:
+            if s.outstanding:
+                return False
+            s.leave_target = target
+            self._commit_leave()
+            return True
         if s.adapter:
             if s.outstanding:
                 self._notice('Wait for the current output handoff before leaving.')
@@ -631,11 +688,14 @@ class BBSCore:
         if s.usage:
             self._revoked[(s.id, s.usage.id)] = self.clock()
         s.parser = StyleParser()
+        s.door_pause, s.door_text = False, ''
         s.selection_factory, s.resume_phase, s.resume_text = None, None, None
         s.resume_available = False
         s.managed_operation = None
         s.renewal_pending, s.renewal_failed = False, False
         if s.usage:
+            s.door_seconds += max(0, self.clock() - s.door_started)
+            s.door_started = None
             self._job('release', self.quota.release, s.usage, stopped_at=self.clock())
             s.usage = None
         if s.adapter:
@@ -674,7 +734,12 @@ class BBSCore:
         s.state = 'closed'
         s.pending.clear()
         s.outstanding, s.last_page, s.paused = None, None, False
-        s.pending.append(OutputEvent('close', _token(), reason, s.id, policy_revision=self.quota.revision))
+        farewell = None
+        if reason in ('goodbye', 'exit') and not s.prefs.get('expert', True):
+            farewell = (f'Goodbye, {s.callsign}.\nSession: {duration(self.clock() - s.opened)}; '
+                    f'doors: {duration(s.door_seconds)}.\n73.')
+        s.pending.append(OutputEvent('close', _token(), reason, s.id,
+                                     policy_revision=self.quota.revision, farewell=farewell))
 
     def poll(self, session_id):
         self.tick()
@@ -710,7 +775,10 @@ class BBSCore:
             if event.kind != 'pager-help' and self.message_ui.current_event(event):
                 s.last_page = event
             self.message_ui.delivered(event)
-            s.paused = bool(event.more and s.pending and s.prefs.get('pause', True))
+            s.paused = bool(event.more and s.pending and
+                            (event.kind == 'classic-logon'
+                             or s.last_page and s.last_page.kind == 'classic-logon'
+                             or s.prefs.get('pause', True)))
             if event.kind == 'transfer':
                 self._lobby('files')
         elif event.kind == 'transfer' and disposition in ('refused', 'aborted', 'failed'):
@@ -751,7 +819,7 @@ class BBSCore:
                 # Renewal belongs to continuous occupancy, independent of a
                 # restore's new backend generation; it cannot restore output.
                 valid = bool(s.usage and s.usage.id == result.id)
-            if kind in ('admit', 'renew', 'saved_probe'):
+            if kind in ('admit', 'renew', 'saved_probe', 'door_context'):
                 valid = valid and revision == self.quota.revision
             if not valid:
                 if result is not None and kind in ('admit', 'renew'):
@@ -778,7 +846,7 @@ class BBSCore:
                 self._notice('Save is unconfirmed. BBS CANCEL returns; BBS CONFIRM leaves without a new confirmed save.')
             if s.state == 'starting' and now - s.started >= 10:
                 self._force_game('Resume timed out. Saved game retained.' if s.resume_phase else 'Game startup timed out.')
-            elif s.state == 'playing' and not s.ready and 'structured_prompts' in s.adapter.capabilities and now - s.turn_started >= 30:
+            elif s.state == 'playing' and s.adapter and not s.ready and not s.door_pause and 'structured_prompts' in s.adapter.capabilities and now - s.turn_started >= 30:
                 self._force_game('Game response timed out.')
         if s.usage and not s.renewal_pending and not s.renewal_failed and s.usage.deadline - now <= 5:
             s.renewal_pending = True
@@ -812,7 +880,7 @@ class BBSCore:
                 else:
                     s.state, s.ready, s.resume_available = 'choosing', True, False
                     self._notice(self._choice_prompt())
-            elif kind in ('admit', 'renew'):
+            elif kind in ('admit', 'renew', 'door_context'):
                 if kind == 'renew':
                     s.renewal_pending = False
                     s.renewal_failed = True
@@ -823,22 +891,34 @@ class BBSCore:
                 self._notice('That operation failed; no success was recorded.')
                 if kind == 'get':
                     s.state = 'lobby'
-                if kind == 'player':
+                if kind in ('player', 'classic_logon'):
                     self.close(s.id, 'player store unavailable')
             return
         if kind == 'player':
             s.player, s.prefs = result, dict(result.preferences)
-            verbose = not s.prefs.get('expert', True)
-            if verbose:
-                self._notice(f'Welcome, {s.callsign}. Connection: {duration(s.connection.remaining(self.clock()))} left.')
-                if self.config.sysop:
-                    self._notice(f'Sysop: {self.config.sysop}')
-                if self.config.news:
-                    self._display(self.config.news)
+            if s.prefs.get('expert', True):
+                self._lobby()
+            else:
+                self._job('classic_logon', self.quota.status, s.player.id, s.callsign, run=False)
+        elif kind == 'classic_logon':
+            presentation = replace(s.presentation,
+                height=min(s.presentation.height, max(8, s.prefs.get('page_length', s.presentation.height))),
+                page_bytes=min(s.presentation.page_bytes, 448))
+            text = classic_logon(title=self.config.title, callsign=s.callsign,
+                sysop=self.config.sysop, news=self.config.news,
+                left=duration(s.connection.remaining(self.clock())),
+                allowance=duration(result.remaining_seconds), presentation=presentation)
+            self._classic(text, budget=448, kind='classic-logon')
+            s.pending[-1] = replace(s.pending[-1], more=True)
             self._lobby()
-            if verbose:
-                self._job('status', self.quota.status, s.player.id, s.callsign, run=False)
-        elif kind in ('status', 'door_status'):
+        elif kind == 'door_status':
+            if s.view == 'doors' and s.state == 'lobby':
+                self._classic(classic_menu('doors',
+                    games=[title for _, title in s.game_snapshot],
+                    left=duration(s.connection.remaining(self.clock())),
+                    allowance=duration(result.remaining_seconds),
+                    presentation=self._classic_presentation(), pause=s.prefs.get('pause', True)), budget=256)
+        elif kind == 'status':
             self._notice(f'Doors today: {duration(result.remaining_seconds)} left; used {duration(result.used_seconds)}.\n'
                          f'Reset: {result.reset_at.isoformat()} {result.timezone}.')
         elif kind == 'preferences':
@@ -848,7 +928,11 @@ class BBSCore:
         elif kind == 'files':
             s.file_generation, s.file_snapshot = result
             listing = '\n'.join(f'[{n}] {e.name} ({e.size} bytes)' for n, e in enumerate(s.file_snapshot, 1))
-            self._notice(s.view.title() + '\n' + (listing or 'No exported files.') + '\nREAD N reads text; Q returns to Main.')
+            text = s.view.title() + '\n' + (listing or 'No exported files.') + '\nREAD N reads text; Q returns to Main.'
+            if s.prefs.get('expert', True):
+                self._notice(text)
+            else:
+                self._classic(text)
         elif kind == 'read':
             try:
                 if len(result.data) > 32768 or b'\0' in result.data:
@@ -874,23 +958,98 @@ class BBSCore:
                 self._admit_selected(False)
         elif kind == 'admit':
             s.usage = result
+            s.door_started = self.clock()
             if not self.quota.authorized(result):
                 self._force_game('Door admission expired before startup.')
                 return
             if self.games.get(s.view) is not s.selection_factory or s.view not in dict(self._available()):
                 self._force_game('Door changed; select again.')
                 return
-            try:
-                adapter = s.selection_factory()
-                if s.resume_phase and not {'restore', 'structured_prompts'} <= adapter.capabilities:
-                    raise ValueError('managed resume unavailable')
-                s.adapter = adapter
-                s.adapter.start(s.player.id, self._game_directory())
-                s.state, s.started = 'starting', self.clock()
-            except Exception:
-                self._force_game('Resume failed. Saved game retained.' if s.resume_phase else 'Game could not start.')
+            if hasattr(s.selection_factory, 'for_session'):
+                if not self._job('door_context', self._door_status, s.player.id, s.callsign):
+                    self._force_game('Door context unavailable.')
+            else:
+                self._start_game()
+        elif kind == 'door_context':
+            if (not s.usage or not self.quota.authorized(s.usage)
+                    or self.games.get(s.view) is not s.selection_factory or s.view not in dict(self._available())):
+                self._force_game('Door admission expired before startup.')
+                return
+            from .games.lord import LordContext
+            status, sampled_at = result
+            context = LordContext(s.player.id, s.mode, s.connection.limits.idle_seconds,
+                min(s.connection.deadline, sampled_at + status.remaining_seconds), s.output_utf8,
+                self._presentation(), s.prefs.get('pause', True))
+            self._start_game(context)
         elif kind == 'renew':
             s.usage, s.renewal_pending = result, False
+
+    def _door_status(self, player_id, callsign):
+        status = self.quota.status(player_id, callsign)
+        return status, status.sampled_at
+
+    def _presentation(self):
+        s = self.session
+        return replace(s.presentation, height=max(8, s.prefs.get('page_length', s.presentation.height)))
+
+    def _start_game(self, context=None):
+        s = self.session
+        try:
+            adapter = s.selection_factory.for_session(context) if context is not None else s.selection_factory()
+            if s.resume_phase and not {'restore', 'structured_prompts'} <= adapter.capabilities:
+                raise ValueError('managed resume unavailable')
+            s.adapter = adapter
+            s.adapter.start(s.player.id, self._game_directory())
+            s.state, s.started = 'starting', self.clock()
+        except Exception:
+            self._force_game('Resume failed. Saved game retained.' if s.resume_phase else 'Game could not start.')
+
+    def _door_events(self, events):
+        s = self.session
+        for event in events:
+            if event.kind == 'text':
+                s.door_text += event.text
+                size = len(s.door_text.encode()) + sum(len(e.text.encode()) for e in s.pending) + getattr(s.adapter, 'retained_bytes', 0)
+                if s.outstanding:
+                    size += len(s.outstanding.text.encode())
+                if size > 32768:
+                    self._force_game('Game output exceeded the display limit.')
+                    return
+            elif event.kind == 'notice':
+                self._notice(event.text)
+            elif event.kind == 'prompt':
+                s.state, s.input_mode = 'playing', event.mode
+                s.turn_started = self.clock()
+                if event.mode == 'pause':
+                    rendered = pages(s.door_text, self._presentation(), continuation='\n[BBS MORE | R | Q]')
+                    probe = pages(s.door_text+'x', self._presentation(), continuation='\n[BBS MORE | R | Q]')
+                    if len(rendered)<=1 and len(probe)<=1 and not s.pending and not s.outstanding:
+                        if s.usage and self.quota.authorized(s.usage) and s.adapter.submit('', 'pause'):
+                            s.ready = False
+                            continue
+                    s.door_pause, s.ready = True, False
+                    text, s.door_text = s.door_text, ''
+                    self._display(text+'\n[BBS MORE | R | Q]')
+                else:
+                    s.ready, s.door_pause = True, False
+                    text, s.door_text = s.door_text, ''
+                    self._display(text)
+            elif event.kind == 'exited':
+                if event.outcome == 'cleanup_uncertain':
+                    self._uncertain_cleanup = True
+                    self.close(s.id, 'Backend cleanup is uncertain; operator recovery required.')
+                    return
+                text, s.door_text = s.door_text, ''
+                if text:
+                    self._display(text)
+                s.adapter = None
+                self._stop_adapter('game exit')
+                self._lobby('doors')
+                return
+            elif event.kind == 'error':
+                self._force_game('Game failed; the last command may have taken effect.')
+                return
+        self._busy()
 
     def _game_events(self, events):
         adapter = self.session.adapter
@@ -904,6 +1063,9 @@ class BBSCore:
 
     def _apply_game_events(self, events):
         s = self.session
+        if s.adapter and 'door_pauses' in s.adapter.capabilities:
+            self._door_events(events)
+            return
         if s.resume_phase:
             self._resume_events(events)
             return

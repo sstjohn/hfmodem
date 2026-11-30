@@ -24,6 +24,7 @@ from hfmodem.shrike.p4receiver import Clock, Expect, P4Receiver
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike.test_p4_arm_replay_1112 import declared, preset
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
+from hfmodem.tests.shrike.test_p4turn import LINK_1125
 
 CAPTURES = {
     'k4spb': 'onair-20261117T053511891283Z-6820f821-e2c6-4071-b2bf-d57116dc1b2e',
@@ -71,7 +72,7 @@ def replay(name, stop_s):
     tx.settle = SETTLE
     tx.p4_probe.emissions = [opening.copy()]
     tx.p4_probe.values = recorded.get('values') or (7, 38)
-    for key, value in preset().items():
+    for key, value in {**preset(), **LINK_1125}.items():
         setattr(tx.p4_link_options, key, value)
     tx.p4_link_options.p4_link_timeout = (len(audio)-stream.pos)/FS
     schedule, seen = [], set()

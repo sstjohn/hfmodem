@@ -8,7 +8,7 @@ import tomllib
 import pytest
 from hfhost.config import ConfigError
 
-from hfmodem.core import config
+from hfmodem.core import config, recording, recording_policy
 
 
 def station():
@@ -68,3 +68,8 @@ def test_capture_destination_does_not_select_policy(destination, policy):
     cfg = config.parse(raw, environ={})
     assert cfg.recording.policy == policy
     assert cfg.audio.capture_dir == destination
+
+
+def test_recording_reexports_the_policy_objects():
+    for name in ('POLICIES', 'OFF_WARNING', 'add_recording_argument', 'ResolvedRecording', 'resolve_recording'):
+        assert getattr(recording, name) is getattr(recording_policy, name)

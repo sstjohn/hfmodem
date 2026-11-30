@@ -85,7 +85,8 @@ def run_arm(tmp_path, monkeypatch, route, kind, link=True, recording=None):
         '--outdir', str(tmp_path / 'out'), '--after-connect', 'p1-robust',
         '--p1-status-bits45', '2', '--p1-robust-stall', '12' if route == 'hold' else '4',
         '--p4-entry-timeout', '25',
-        *(['--p4-link', '--p4-data', 'none', '--p4-link-timeout', '3'] if link else [])])
+        *(['--p4-link', '--p4-data', 'none', '--p4-link-timeout', '3', '--p4-breakin', 'body',
+           '--p4-answer-offset', '0.920', '--p4-turnaround', '0'] if link else [])])
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         onair.main()

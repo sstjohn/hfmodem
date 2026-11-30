@@ -11,7 +11,6 @@ port belongs to the server and outlives attachments.
 """
 from __future__ import annotations
 
-import re
 import select
 import socket
 import threading
@@ -20,10 +19,11 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from hfmodem.ax25 import kiss
-from hfmodem.core.waits import join
+from hfhost.waits import join
+
+from ..rx.beacon import ADVANCED_TEXT
 
 BEACON = 2
-ADVANCED_BEACON = re.compile(r'2[01][A-Z][A-R]{2}[0-9]{2}[A-Xa-x]{2}[A-Z0-9]{3,7}')
 OUTPUT_FRAMES = 256
 FULL_TIMEOUT = 30
 
@@ -171,7 +171,7 @@ class KissPort:
         try:
             if command == BEACON:
                 text = payload.decode('ascii')
-                if len(text) > 20 or not ADVANCED_BEACON.fullmatch(text.rstrip(' ')):
+                if len(text) > 20 or not ADVANCED_TEXT.fullmatch(text.rstrip(' ')):
                     raise ValueError('not advanced beacon text')
                 self.on_text(text)
             elif command in (0, 1) and self.on_frame is not None:

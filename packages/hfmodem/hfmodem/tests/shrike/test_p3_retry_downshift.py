@@ -52,7 +52,8 @@ def test_recorded_ws8eoc_controls_bound_trial_then_hold_established_speed():
             assert_pending(host)
     assert [sl for sl, _, _ in seam.frames] == [2, 3, 3, 2, 2, 2, 2, 2]
     assert [status & 3 for _, status, _ in seam.frames] == [1] + [2]*7
-    assert [len(data) for _, _, data in seam.frames] == [23, 59, 59, 23, 23, 23, 23, 23]
+    # The SL3 trial is on an even counter, so it carries only the SL2 field.
+    assert [len(data) for _, _, data in seam.frames] == [23] * 8
     assert host.arq.state == arq.State.CONNECTED
 
 
@@ -71,7 +72,7 @@ def test_refused_slots_do_not_spend_either_levels_transmit_budget(answered):
     for _ in range(4):
         a._on_nak(False, answered=answered)
     assert a.speed_level == 2 and a._inflight.sent_sl == 3
-    assert len(a._inflight.payload) == 59
+    assert len(a._inflight.payload) == 23
     assert_pending(host)
     seam.refuse = False
     a._on_nak(False, answered=answered)

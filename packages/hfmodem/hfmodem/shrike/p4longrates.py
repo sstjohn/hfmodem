@@ -140,8 +140,9 @@ def demap(symbols, noise, speedlevel):
         weights = np.exp(metrics - np.max(metrics, axis=1)[:, None])
         sums = weights @ _demap_groups(speedlevel)
         paired = sums.reshape(len(z), g.width, 2)
-        stable = np.all(paired >= np.finfo(float).tiny, axis=2)
-        logs = np.log(np.maximum(paired, np.finfo(float).tiny))
+        tiny = np.finfo(float).tiny
+        stable = (paired[:, :, 0] >= tiny) & (paired[:, :, 1] >= tiny)
+        logs = np.log(np.maximum(paired, tiny))
         llr = logs[:, :, 0] - logs[:, :, 1]
         # Extreme finite inputs may underflow one whole bit class under
         # the shared normalization. Preserve separately shifted sums.
@@ -162,12 +163,12 @@ def build_members(observed):
     """Rank the complete normal domain using one training-fixed noise model."""
     noise = max(observed.noise(6), 1e-12)
     subset = observed.symbols[::16]
-    ranked = []
-    for sl in range(5, 11):
-        points = constellation(max(6, sl))
+    scores = {}
+    for modulation in range(6, 11):
+        points = constellation(modulation)
         metrics = -abs(subset[:, None] - points)**2 / noise
-        score = float(np.mean(logsumexp(metrics, axis=1) - np.log(len(points))))
-        ranked.append((score, sl))
+        scores[modulation] = float(np.mean(logsumexp(metrics, axis=1) - np.log(len(points))))
+    ranked = [(scores[max(6, sl)], sl) for sl in range(5, 11)]
     fields = {}
     members = []
     for _, sl in sorted(ranked, key=lambda row: (-row[0], row[1])):

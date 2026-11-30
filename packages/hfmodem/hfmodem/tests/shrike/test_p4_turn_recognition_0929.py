@@ -3,7 +3,6 @@
 
 """VE3KPG 2026-09-29 10:24: checked invitations and bounded requests."""
 
-import hashlib
 import json
 
 from hfmodem.tests.shrike import p4_stock_peer as stock
@@ -11,6 +10,7 @@ from hfmodem.tests.shrike import p4_stock_peer as stock
 import numpy as np
 import pytest
 
+from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 from hfmodem.shrike import onair, p4oracle, p4breakintx, p4frame, p4shorttx, p4turn
 from hfmodem.shrike.p4receiver import Clock, Emission, Expect, Kind, Observation, P4Receiver, Role
 from hfmodem.shrike.p4turn import State
@@ -202,7 +202,7 @@ def test_body_then_normals_through_counter_wrap_with_a_lost_ack():
             # Stock keys header B on every copy after the first (k0003 N9VC).
             header = "B" if i > 1 and sent[i - 1]["status"] == e["status"] else "A"
             expected = p4shorttx.short_packet(bytes.fromhex(e["payload"]), e["status"], header=header)
-        assert e["waveform_sha256"] == hashlib.sha256(expected.tobytes()).hexdigest()
+        assert e["waveform_sha256"] == fingerprint(expected)
         assert np.array_equal(wave, expected)
     gaps = np.diff([e["audio_start"] for e in sent]).tolist()
     assert gaps[2] == 60000 and all(g % 60000 == 0 for g in gaps)
@@ -436,3 +436,15 @@ def test_0936_crc_good_idle_breaks_in_when_bytes_wait(breakin, kind):
     p = m.decide(at+44160-m.lead)
     assert p.kind == kind and p.state == State.IRS_BREAKIN
     assert p.stream_sample == round(75.666*FS)
+
+
+def test_waveform_reference_rejects_changed_block():
+    # WHY: shared 1e-9 policy clears libm/SIMD last bits and detects signal changes.
+    import numpy as np
+    from hfmodem.shrike import p4robusttx
+    wave = p4robusttx.robust_word('X27').copy()
+    reference = fingerprint(wave)
+    at = int(np.argmax(np.abs(wave)))
+    wave[max(0, at-24):at+24] *= 1.001
+    with pytest.raises(AssertionError):
+        assert_fingerprint(wave, reference)

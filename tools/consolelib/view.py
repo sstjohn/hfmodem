@@ -417,6 +417,8 @@ class P4Link:
             elif event == 'peer-control-no-progress':
                 limit = f"/{row['limit']}" if 'limit' in row else ''
                 self._heard_at(row['at'])['progress'] = f"no progress {row['copies']}{limit}"
+            elif event == 'IssAck' and row.get('verdict') == 'heard-repeat-opening':
+                self._heard_at(row['at'])['progress'] = 'heard; repeating opening short'
 
     def _heard_at(self, at):
         for heard in self.cycle['heard']:

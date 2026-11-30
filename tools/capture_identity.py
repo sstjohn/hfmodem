@@ -19,6 +19,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packages/hfmodem'))
 from hfmodem.core import capture_identity as ci, posix
+from hfmodem.core.launcher_args import mail_words
 
 fcntl = posix.module("fcntl")
 
@@ -29,24 +30,21 @@ def options(arguments):
     names = {'--log': 'log', '--capture-id': 'capture_id', '--capture-root': 'capture_root',
              '--capture-parent-id': 'parent_id', '--capture-parent-kind': 'parent_kind',
              '--run-dir': 'run_dir'}
-    at = 0
-    while at < len(arguments):
-        word = arguments[at]
+    iterator = iter(arguments)
+    for group in mail_words(iterator):
+        word = group[0]
         head, separator, value = word.partition('=')
         if head not in names:
-            rest.append(word)
-            at += 1
+            rest.extend(group)
             continue
         if not separator:
-            at += 1
-            if at == len(arguments) or arguments[at].startswith('--'):
+            value = next(iterator, None)
+            if value is None or value.startswith('--'):
                 raise ci.IdentityError('Missing launcher identity argument')
-            value = arguments[at]
         key = names[head]
         if key != 'log' and key in selected and selected[key] != value:
             raise ci.IdentityError('Conflicting launcher identity arguments')
         selected[key] = value
-        at += 1
     if bool(selected.get('capture_id')) != bool(selected.get('capture_root')):
         raise ci.IdentityError('Delegation requires both capture identity and registered root')
     return selected, rest
@@ -54,7 +52,7 @@ def options(arguments):
 
 def verb_arguments(arguments):
     # onair.sh consumes this flag globally before selecting the verb.
-    return [word for word in arguments if word != '--witness']
+    return [word for group in mail_words(arguments) if group[0] != '--witness' for word in group]
 
 
 def pactor(arguments):

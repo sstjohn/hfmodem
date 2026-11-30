@@ -7,6 +7,7 @@ so a test that trips can be watched tripping. The shell side sources
 tools/tests/hermetic.sh in a scratch script.
 """
 import os
+import signal
 import subprocess
 import sys
 import textwrap
@@ -343,6 +344,12 @@ def test_only_this_runs_environment_marks_a_process_as_the_tests(tmp_path):
         adopted = {name: ps(p.pid) for name, p in procs.items()}
         assert adopted == {"marked": True, "command line": False, "stale orphan": False}
     finally:
-        for p in (root, *procs.values()):
-            p.kill()
+        # Each case leads its own session; the shell case forks its sleep, so kill the group, not just the leader.
+        for p in procs.values():
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             p.wait()
+        root.kill()
+        root.wait()

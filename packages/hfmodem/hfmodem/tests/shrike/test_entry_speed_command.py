@@ -56,6 +56,11 @@ def test_cs4_answering_entry_overrides_the_traffic_preset(traffic_sl, speed_up):
 def test_uninvited_entry_cs4_uses_actual_entry_speed(entry_sl):
     link = _uninvited(entry_sl=entry_sl)
     link.host.arq.cfg.traffic_sl = 1
+    link.host.arq.cfg.p3_cs4_parity = True
+    # An even counter, but the first packet of the stint: no earlier P3 word
+    # for the CS4 to be a repeat of, so parity exempts it as it does the entry.
+    assert link.host.arq.cfg.p3_cs4_parity and link.host.arq.tx_seq % 2 == 0
+    link.host.arq.on_host_data(b"x" * 600)      # an idle field takes no step (SCS 15.4.2)
     link.host.on_rx_event(_cs(arq.CS_SPEED_UP))
     assert not link.host._uninvited_entry
     assert link.host.arq.speed_level == min(entry_sl + 1, 6)
@@ -89,7 +94,8 @@ def test_entry_cs4_renders_decodable_sl2_with_pending_counter_and_payload():
     packet = packets[0]
     assert packet.sl == 2 and not packet.long_cycle
     assert packet.status & spec.STATUS_SEQ == (seq + 1) % arq.SEQ_MOD
-    assert packet.payload == body[:23]
+    # An even-counter trial under parity carries the SL1 field it may return to.
+    assert packet.payload == body[:5]
     assert host.arq._inflight.payload + bytes(host.arq._outbuf) == body
 
 

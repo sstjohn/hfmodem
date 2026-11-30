@@ -39,6 +39,10 @@ h1 span { color:var(--muted); font-weight:normal; font-family:var(--mono); font-
 .counts { display:flex; flex-wrap:wrap; gap:4px 22px; font-family:var(--mono); font-size:12px; color:var(--muted); }
 .counts b { color:var(--ink); font-weight:normal; font-size:14px; }
 .counts .hot b { color:var(--accent); }
+.skipped { font-family:var(--mono); font-size:12px; color:var(--muted); }
+.skipped:empty { display:none; }
+.skipped summary { cursor:pointer; }
+.skipped ul { margin:4px 0 0; padding-left:18px; }
 .controls { padding:10px 20px; display:flex; flex-wrap:wrap; gap:10px 14px; align-items:center; border-bottom:1px solid var(--line); font-size:13px; }
 select, input[type=search], input[type=date] { font:13px var(--sans); color:var(--ink); background:var(--bg); border:1px solid var(--line); padding:5px 8px; border-radius:3px; }
 input[type=search] { width:14em; }
@@ -153,6 +157,7 @@ td.audio { font-size:11px; color:var(--muted); }
 <header>
   <h1>Logbook <span id="me"></span></h1>
   <div class="counts" id="counts"></div>
+  <div class="skipped" id="skipped"></div>
 </header>
 <div class="controls">
   <button class="view-button" id="bookView" aria-pressed="true">Map &amp; log</button>
@@ -429,8 +434,9 @@ function renderSummary(rows) {
 
 function setup() {
   homes = new Map(log.station.homes.map(h => [h.grid, h]));
-  $('me').textContent = [log.station.call, ...homes.keys()].join(' ');
+  $('me').textContent = [log.station.call, ...homes.keys()].filter(Boolean).join(' ');
   $('export').hidden = !log.lotw;
+  $('skipped').innerHTML = LogSummary.skipped(log.skipped, esc);
   const opts = (id, vals, fmt) => $(id).insertAdjacentHTML('beforeend', vals.map(v => `<option value="${esc(v)}">${fmt(v)}</option>`).join(''));
   opts('protocol', [...new Set(log.entries.map(e => e.protocol))].sort(), v => v.toUpperCase());
   opts('band', [...new Set(log.entries.map(e => e.band_m).filter(Boolean))].sort((a, b) => b - a), v => `${v} m`);
@@ -493,7 +499,7 @@ function setup() {
   render();
 }
 
-fetch('log.json').then(r => r.json()).then(d => { log = d; setup(); })
+fetch('log.json').then(LogSummary.load).then(d => { log = d; setup(); })
   .catch(err => { $('counts').textContent = `Could not load log.json: ${err}`; });
 </script>
 </body>

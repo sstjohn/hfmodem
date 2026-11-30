@@ -448,7 +448,7 @@ def test_paired_conformant_choreography(tr):
                 fb.notify("PENDING")
                 fb.notify("PTT ON")
                 fb.notify("PTT OFF")
-                fb.notify(f"CONNECTED {parts[2]} {parts[1]} 500")
+                fb.notify(f"CONNECTED {parts[1]} {parts[2]} 500")
                 return ["OK", "PTT ON", "PTT OFF",
                         f"CONNECTED {parts[1]} {parts[2]} 500"]
             if parts[0] == "DISCONNECT":
@@ -605,3 +605,14 @@ def test_pair_known_chat_deficit_requires_exact_other_replies():
     custom = {'kestrel-pair': {'listen_semantics': FAIL}}
     assert conf.diff_golden('kestrel-pair', [Finding('listen_semantics', FAIL)],
                             tables=custom) == []
+
+
+@pytest.mark.parametrize("b_saw, verdict", [(("N0CRE", "K7CRE"), PASS), (("K7CRE", "N0CRE"), FAIL)])
+def test_connected_fields_wants_the_caller_first_at_both_ends(b_saw, verdict):
+    from types import SimpleNamespace
+    ev = {"connected": True,
+          "conn_a": {"src": "N0CRE", "dst": "K7CRE", "bw": "500"},
+          "conn_b": {"src": b_saw[0], "dst": b_saw[1], "bw": "500"}}
+    found = conf.probe_connected_fields(SimpleNamespace(mycall="N0CRE"),
+                                        SimpleNamespace(mycall="K7CRE"), ev, [], [])
+    assert found.verdict == verdict

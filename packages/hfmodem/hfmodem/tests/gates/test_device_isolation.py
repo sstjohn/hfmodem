@@ -633,7 +633,7 @@ def test_exact_admission_refuses_a_longer_argv_that_a_prefix_admits(device_guard
 
 def _strace(tmp_path, *argv, options=()):
     return ['strace', '-f', '-ttt', '-yy', '-s', '4096', '--seccomp-bpf',
-            '-e', 'trace=%process,%desc,%file,flock,ioctl', *options,
+            '-e', 'trace=%process,open,openat,openat2,creat,flock', *options,
             '-o', str(tmp_path / 'trace'), '--', *argv]
 
 

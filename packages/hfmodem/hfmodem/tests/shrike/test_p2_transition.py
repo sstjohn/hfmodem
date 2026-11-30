@@ -38,7 +38,8 @@ def test_transition_reads_p2_at_its_own_epoch(index, swap, phase_delay):
     events = []
     rx._on = lambda ev, **kw: events.append(ev)
     heard, where = rx.control_signal_in(audio, 0, grid)
-    assert heard == index and where == at
+    # `where` is the instant the word was read at, on the 1.25 ms analysis grid.
+    assert heard == index and abs(where - at) <= round(.0025 * onair.FS)
     assert len(events) == 1 and events[0].protocol == spec.Protocol.PACTOR2
 
 
@@ -102,21 +103,19 @@ def test_mail_and_over_wait_behind_native_p2_entry():
     assert bytes(host.arq._outbuf) == b'queued mail'
 
 
-@pytest.mark.parametrize('delay_ms', [0, 18.75])
 @pytest.mark.parametrize('long', [False, True])
-def test_real_transmit_path_records_p2_phase_and_reply(tmp_path, monkeypatch, long, delay_ms):
+def test_real_transmit_path_records_p2_phase_and_reply(tmp_path, monkeypatch, long):
     host, _, grid = receiver()
     grid.regear(long)
     tx = onair.RadioTx(None, transmit=False, outdir=tmp_path)
     tx.host = host
-    tx.p2_phase_delay_n = round(delay_ms * onair.FS / 1000)
     monkeypatch.setattr(onair.session, 'write_wav', lambda *args: None)
     tx.aim(grid, 4)
     phase = grid.boundary(4)
     send = tx.send_p2_long_packet if long else tx.send_p2_packet
     send(1, b'', 0x1a)
     slot, recorded_phase, end, cycle = grid._p2_keyed_reply
-    assert slot == 4 and recorded_phase == phase + tx.p2_phase_delay_n
+    assert slot == 4 and recorded_phase == phase + onair.P2_PHASE_DELAY_N
     assert phase < end < phase + cycle
     assert cycle == round((3.75 if long else 1.25) * onair.FS)
 
@@ -135,7 +134,7 @@ def test_valid_control_without_matching_keying_cannot_ack(keyed):
     assert not events
 
 
-def test_p3_compatibility_renderer_ignores_native_p2_delay(tmp_path):
+def test_p2_entry_renderer_keeps_stock_epoch_in_p3_host_state(tmp_path):
     host, _ = granted()
     host.protocol = spec.Protocol.PACTOR3
     tx = onair.RadioTx(None, transmit=False, outdir=tmp_path)
@@ -144,13 +143,16 @@ def test_p3_compatibility_renderer_ignores_native_p2_delay(tmp_path):
     calls = []
     tx._tx = lambda *args, **kwargs: calls.append(kwargs['lead_n'])
     tx._tx_p2(wave, 'baseline')
-    tx.p2_phase_delay_n = 900
     tx._tx_p2(wave, 'P3 compatibility')
     assert calls[0] == calls[1]
+    leveled = onair.levels.at_drive(wave, tx._psk_drive)
+    trim = int(np.flatnonzero(abs(leveled) > .02 * max(abs(leveled)))[0])
+    assert calls[0] == pactor2.pulse_lead() - trim - onair.P2_PHASE_DELAY_N
 
 
-def test_p2_mail_phase_does_not_move_other_presets():
+def test_native_p2_phase_is_independent_of_mail_preset():
     from types import SimpleNamespace
     args = SimpleNamespace(p2_mail=False)
     onair._p1_response_defaults(args)
-    assert args.p2_phase_delay_ms == 0
+    assert onair.P2_PHASE_DELAY_N == pactor2.pulse_lead()
+    assert not hasattr(args, 'p2_phase_delay_ms')

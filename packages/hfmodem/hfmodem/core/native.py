@@ -42,14 +42,15 @@ class NativeSpawnError(claim.ClaimError):
         self.child = child
 
 
-def _process_state(pid):
+def _process_state(pid, *, deadline=None):
     if sys.platform == "linux":
         try:
             return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
         except FileNotFoundError:
             return "gone"
     result = subprocess.run(["ps", "-p", str(pid), "-o", "stat="],
-                            capture_output=True, text=True, timeout=5)
+                            capture_output=True, text=True,
+                            timeout=claim._discovery_timeout(5, deadline))
     if result.returncode or not result.stdout.strip():
         raise claim.ClaimError(f"cannot inspect pid {pid}")
     return result.stdout.strip()
@@ -63,6 +64,8 @@ class NativeChild:
     stdout: object
     stderr: object
     _process: object = field(default=None, repr=False, compare=False)
+    # Set when the child had already exited, and been reaped, before its acknowledgement.
+    returncode: int | None = field(default=None, compare=False, kw_only=True)
     _identity_checked_at: float = field(default=-math.inf, init=False, repr=False, compare=False)
     _win_entry: object = field(default=None, repr=False, compare=False, kw_only=True)
 
@@ -97,12 +100,20 @@ class NativeChild:
     def alive(self):
         return self._alive()
 
+    @property
+    def exit_code(self):
+        if self.returncode is not None:
+            return self.returncode
+        return self._process.poll() if self._process is not None else None
+
     def _alive(self, *, refresh_identity=False):
         if os.name == "nt":
             gone = self._win_entry is None or self._win_entry.wait()
             if gone:
                 self._record_exit()
             return not gone
+        if self.returncode is not None:
+            return False
         # Our own child's pid is ours until we reap it, so poll() answers without
         # the ps calls an unwind's deadman would otherwise have to wait out.
         if self._process is not None:
@@ -212,7 +223,7 @@ class NativeChild:
         return True
 
 
-def _end(child, grace=None):
+def _end(child, grace=None, *, kill_wait=None):
     grace = REAP_GRACE_S if grace is None else grace
     if os.name == "nt":
         return bool(child._stop(grace))
@@ -221,7 +232,46 @@ def _end(child, grace=None):
     if child.wait_gone(grace):
         return True
     child.kill()
-    return child.wait_gone(KILL_WAIT_S)
+    return child.wait_gone(KILL_WAIT_S if kill_wait is None else kill_wait)
+
+
+def owner_alive(child, *, deadline):
+    """Check a pinned POSIX owner without an unbounded inventory call."""
+    if child._process is not None:
+        return child._process.poll() is None
+    try:
+        os.kill(child.pid, 0)
+        if claim.process_started(child.pid, deadline=deadline) != child.started:
+            return False
+        state = _process_state(child.pid, deadline=deadline)
+        return state != 'gone' and not state.startswith('Z')
+    except ProcessLookupError:
+        return False
+    except (claim.ClaimError, subprocess.TimeoutExpired):
+        try:
+            os.kill(child.pid, 0)
+        except ProcessLookupError:
+            return False
+        raise
+
+
+def end_bounded(child, timeout):
+    """Terminate a pinned POSIX owner, including bounded non-child discovery."""
+    deadline = time.monotonic() + timeout
+    def alive():
+        return owner_alive(child, deadline=deadline)
+    try:
+        for sig, until in ((signal.SIGTERM, deadline - timeout / 2), (signal.SIGKILL, deadline)):
+            if not alive():
+                return True
+            os.kill(child.pid, sig)
+            while time.monotonic() < until:
+                if not alive():
+                    return True
+                time.sleep(min(.01, max(0, until - time.monotonic())))
+        return not alive()
+    except (OSError, claim.ClaimError, subprocess.TimeoutExpired):
+        return False
 
 
 class _Descriptors:
@@ -263,7 +313,8 @@ def _helper(verb, config, **kwargs):
                              json.dumps(config)], close_fds=True, **kwargs)
 
 
-def _start(argv, claim_fd, hold_fd, cleanup, streams, own_session=False):
+def _start(argv, claim_fd, hold_fd, cleanup, streams, own_session=False, *,
+           open_timeout=OPEN_TIMEOUT_S, reap_grace=None, kill_wait=None):
     with _Descriptors() as stack:
         inherited = _dup(claim_fd, stack)
         hold = _dup(hold_fd, stack)
@@ -276,7 +327,8 @@ def _start(argv, claim_fd, hold_fd, cleanup, streams, own_session=False):
                           start_new_session=own_session)
         child = None
         try:
-            started = claim.process_started(process.pid)
+            started = (claim.process_started(process.pid) if open_timeout == OPEN_TIMEOUT_S else
+                       claim.process_started(process.pid, deadline=time.monotonic() + open_timeout))
             child = NativeChild(process.pid, started, process.stdin, process.stdout,
                                 process.stderr, process)
             coexist.event("native_spawn", child_pid=child.pid, child_started=started, argv=argv)
@@ -286,7 +338,7 @@ def _start(argv, claim_fd, hold_fd, cleanup, streams, own_session=False):
         except BaseException:
             # The unreleased gate prevents any device open when identification fails.
             process.kill()
-            process.wait(timeout=KILL_WAIT_S)
+            process.wait(timeout=KILL_WAIT_S if kill_wait is None else kill_wait)
             for stream in (process.stdin, process.stdout, process.stderr):
                 if stream is not None:
                     stream.close()
@@ -295,13 +347,13 @@ def _start(argv, claim_fd, hold_fd, cleanup, streams, own_session=False):
             for fd in (inherited, hold, gate_read, gate_write):
                 stack.close(fd)
         try:
-            if not select.select([error_read], [], [], OPEN_TIMEOUT_S)[0]:
-                gone = _end(child)
+            if not select.select([error_read], [], [], open_timeout)[0]:
+                gone = _end(child, reap_grace, kill_wait=kill_wait)
                 raise NativeSpawnError("native exec timed out" + (
                     "" if gone else "; termination unresolved"), child)
             error = os.read(error_read, 16384)
             if error:
-                process.wait(timeout=KILL_WAIT_S)
+                process.wait(timeout=KILL_WAIT_S if kill_wait is None else kill_wait)
                 raise NativeSpawnError(error.decode(errors="replace"), child)
             return child
         except NativeSpawnError:
@@ -458,37 +510,150 @@ def _observation(argv, device):
         except ValueError as exc:
             raise claim.ClaimError(f"invalid rigctld listen endpoint: {host}") from exc
         return _Observation((), None, False, (host, port))
+    pc_listener = _x6100_listener(argv, device)
     device = _serial_device(argv, device)
     if os.name == "nt":
         from . import winclaim
         return _Observation((winclaim.serial_target(device),), None, False)
-    return _Observation(claim.serial_nodes(device), None, False)
+    return _Observation(claim.serial_nodes(device), None, False, pc_listener)
 
 
-def _listener_owned(child, endpoint, *, deadline, cancelled):
+X6100_CONF = ('ptt_type=RIG,write_delay=0,timeout=1250,retry=0,timeout_retry=0,'
+              'rts_state=OFF,dtr_state=OFF')
+
+
+def x6100_rigctld_argv(program, device, baud, port):
+    return [program, '-m', '3087', '-r', device, '-s', str(baud),
+            '--set-conf=' + X6100_CONF, '-T', '127.0.0.1', '-t', str(port)]
+
+
+def _x6100_listener(argv, device):
+    if not (_rigctld(argv) and len(argv) == 12 and device
+            and argv == x6100_rigctld_argv(argv[0], device, argv[6], argv[11])):
+        return None
+    if (not argv[6].isdecimal() or int(argv[6]) <= 0 or
+            not argv[11].isdecimal() or not 0 < int(argv[11]) < 65536
+            or str(int(argv[11])) != argv[11]):
+        raise claim.ClaimError('invalid X6100 daemon endpoint or baud')
+    return ('127.0.0.1', int(argv[11]))
+
+
+#: Opening the X6100 helper and its daemon is startup, outside any keyed-time
+#: budget: lsof discovery and a daemon probing the radio take seconds on a busy
+#: machine. Only teardown (reap_grace, kill_wait) stays short for the fatal budget.
+X6100_OPEN_S = 10.0
+
+
+def spawn_owned_rigctld(argv, *, claim_fd, device, published):
+    """Direct child for the X6100 supervisor, with serial and listener evidence.
+
+    The caller retains parenting and teardown; the usual detached native
+    supervisor cannot reap a daemon on this owner's control-channel EOF.
+    """
+    if os.name != 'posix' or _x6100_listener(argv, device) is None:
+        raise claim.ClaimError('expected the dedicated POSIX X6100 daemon argv')
+    admission = claim.inherited(claim_fd, launch=True, deadline=time.monotonic() + X6100_OPEN_S)
+    child = None
+    try:
+        observation = _observation(argv, device)
+        child = _start(argv, claim._fd(claim_fd), admission.fd, False,
+                       (subprocess.DEVNULL,) * 3, True,
+                       open_timeout=X6100_OPEN_S, reap_grace=.25, kill_wait=.25)
+        published(child)
+        _observe_posix(child, dict(nodes=observation.nodes, audio=False,
+                                  listener=observation.listener, open_timeout=X6100_OPEN_S), lambda: False)
+        return child
+    except BaseException:
+        if child is not None:
+            _end(child, .25, kill_wait=.25)
+        raise
+    finally:
+        admission.failed()
+
+
+def spawn_control_helper(argv, *, claim_fd):
+    """Claimed direct helper with private stdio pipes and bounded exec/reap."""
+    admission = claim.inherited(claim_fd, launch=True, deadline=time.monotonic() + X6100_OPEN_S)
+    try:
+        return _start(argv, claim._fd(claim_fd), admission.fd, False,
+                      (subprocess.PIPE,) * 3, True,
+                      open_timeout=X6100_OPEN_S, reap_grace=.25, kill_wait=.25)
+    finally:
+        admission.failed()
+
+
+@dataclass
+class _Probes:
+    """Listener evidence gathered during one open, worded only if the open fails."""
+    count: int = 0
+    timeouts: int = 0
+    slowest: float = 0.
+    owners: set = field(default_factory=set)
+    answered: bool = False
+
+    def explain(self, reason, child):
+        """The reason with this history appended; the bare reason if wording it fails."""
+        try:
+            owners = sorted(self.owners)
+            shown = ", ".join(map(str, owners[:4])) or "none"
+            if len(owners) > 4:
+                shown += f" and {len(owners) - 4} more"
+            if child.alive():
+                state = "alive"
+            else:
+                code = child.exit_code
+                state = "exited" if code is None else f"exited {code}"
+            return (f"{reason}: {self.count} owner probes, {self.timeouts} timed out, "
+                    f"slowest {self.slowest:.2f} s, last owners {shown}, "
+                    f"Hamlib answer {'seen' if self.answered else 'never seen'}, child {child.pid} {state}")
+        except Exception:
+            return reason
+
+
+def _listener_owned(child, endpoint, *, deadline, cancelled, probes=None):
+    probes = probes or _Probes()
     if cancelled():
         raise NativeSpawnError("native supervisor interrupted", child)
-    remaining = deadline - time.monotonic()
+    started = time.monotonic()
+    remaining = deadline - started
     if remaining <= 0:
         return False
+    probes.count += 1
     host, port = endpoint
     if os.name == "nt":
         from .down import listeners
-        owners = listeners(port, host, deadline=deadline, cancelled=cancelled)
+        try:
+            owners = listeners(port, host, deadline=deadline, cancelled=cancelled)
+        except claim.ClaimError:
+            now = time.monotonic()
+            probes.slowest = max(probes.slowest, now - started)
+            if now >= deadline:
+                probes.timeouts += 1
+            raise
     else:
         from .down_posix import listeners
+        # lsof takes most of a second on a loaded machine, so a short probe can
+        # time out every attempt; the cap keeps one wedged lsof from taking the
+        # whole open. An interrupt waits for the running lsof, up to the cap.
         try:
-            owners = listeners(port, timeout=min(.5, remaining))
+            owners = listeners(port, timeout=min(2., remaining))
         except subprocess.TimeoutExpired:
+            probes.timeouts += 1
+            probes.slowest = max(probes.slowest, time.monotonic() - started)
             return False
-    return (not cancelled() and time.monotonic() < deadline
+    now = time.monotonic()
+    probes.slowest = max(probes.slowest, now - started)
+    probes.owners = owners
+    return (not cancelled() and now < deadline
             and owners == {child.pid} and child.alive())
 
 
-def _child_listener_ready(child, endpoint, *, deadline, cancelled):
-    return (_listener_owned(child, endpoint, deadline=deadline, cancelled=cancelled)
-            and _listener_ready(endpoint, deadline=deadline, cancelled=cancelled)
-            and _listener_owned(child, endpoint, deadline=deadline, cancelled=cancelled))
+def _child_listener_ready(child, endpoint, *, deadline, cancelled, probes):
+    if not (_listener_owned(child, endpoint, deadline=deadline, cancelled=cancelled, probes=probes)
+            and _listener_ready(endpoint, deadline=deadline, cancelled=cancelled)):
+        return False
+    probes.answered = True
+    return _listener_owned(child, endpoint, deadline=deadline, cancelled=cancelled, probes=probes)
 
 
 def _listener_ready(endpoint, *, deadline, cancelled):
@@ -585,36 +750,58 @@ def _reply(fd, data):
 
 
 def _observe_posix(child, config, interrupted):
-    deadline = time.monotonic() + OPEN_TIMEOUT_S
+    """Return whether the child's output was seen: only that evidence outlives the child."""
+    timeout = config.get('open_timeout', OPEN_TIMEOUT_S)
+    deadline = time.monotonic() + timeout
     observed = {}
+    probes = _Probes()
     while True:
         if interrupted():
             raise NativeSpawnError("native supervisor interrupted", child)
         if not child.alive():
             raise NativeSpawnError("native child exited before acknowledgement", child)
         if time.monotonic() >= deadline:
-            raise NativeSpawnError("native open timed out after 12 s", child)
+            reason = f"native open timed out after {timeout:g} s"
+            if config.get("listener") is not None:
+                reason = probes.explain(reason, child)
+            raise NativeSpawnError(reason, child)
+        output = False
         if config.get("listener") is not None:
-            ready = _child_listener_ready(child, config["listener"], deadline=deadline, cancelled=interrupted)
+            ready = _child_listener_ready(child, config["listener"], deadline=deadline,
+                                          cancelled=interrupted, probes=probes)
+            if config.get('nodes'):
+                ready = ready and _opened(child.pid, config['nodes'])
         else:
-            ready = _opened(child.pid, config["nodes"]) or (
-                config["audio"] and _output_ready(config["output_fd"], config["output"], observed))
+            ready = _opened(child.pid, config["nodes"])
+            # Sampled even when a held node already readies the child: only seen output
+            # lets a child that then exits be acknowledged.
+            output = config["audio"] and _output_ready(config["output_fd"], config["output"], observed)
+            ready = ready or output
         if ready:
             if interrupted() or time.monotonic() >= deadline:
                 continue
-            if not child.alive():
+            if not (output or child.alive()):
                 raise NativeSpawnError("native child exited before acknowledgement", child)
-            return
+            return output
         time.sleep(min(POLL_S, max(0, deadline - time.monotonic())))
 
 
-def _wait_for_exit(*pids, ready=lambda: None):
+def _wait_for_exit(owner, child, ready=lambda: None):
     if hasattr(select, "kqueue"):
         queue = select.kqueue()
-        try:
+        def watch(pid):
             queue.control([select.kevent(pid, filter=select.KQ_FILTER_PROC,
                            flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-                           fflags=select.KQ_NOTE_EXIT) for pid in pids], 0, 0)
+                           fflags=select.KQ_NOTE_EXIT)], 0, 0)
+        try:
+            watch(owner)
+            try:
+                watch(child)
+            except ProcessLookupError:
+                # kqueue refuses an exited, unreaped child, which pidfd_open accepts;
+                # there is nothing left to watch, but the owner must still be ours.
+                ready()
+                return
             ready()
             queue.control(None, 1, None)
         except ProcessLookupError:
@@ -624,7 +811,7 @@ def _wait_for_exit(*pids, ready=lambda: None):
     else:
         descriptors = []
         try:
-            for pid in pids:
+            for pid in (owner, child):
                 descriptors.append(os.pidfd_open(pid))
             ready()
             select.select(descriptors, [], [])
@@ -734,14 +921,19 @@ def _supervise(config):
         data.update(child_pid=child.pid, child_started=child.started)
         _record(record, data)
         coexist.checkpoint("native_after_child_publication")
-        _observe_posix(child, config, lambda: bool(interrupted))
+        output = _observe_posix(child, config, lambda: bool(interrupted))
         coexist.checkpoint("native_before_acknowledgement")
         if interrupted:
             raise NativeSpawnError("native supervisor interrupted")
-        if not child.alive():
+        # A short capture can finish once its output is seen; its exit then rides the reply.
+        if child.alive():
+            if owner is not None:
+                _owner_watchdog(child, *owner)
+        elif not output:
             raise NativeSpawnError("native child exited before acknowledgement", child)
-        if owner is not None:
-            _owner_watchdog(child, *owner)
+        elif owner is not None and claim.process_started(owner[0]) != owner[1]:
+            # The reaped pid may name another process now, so it gets no watchdog.
+            raise NativeSpawnError("owner identity changed", child)
         fcntl.flock(admission.fd, fcntl.LOCK_UN)
         completed = True
         record.unlink(missing_ok=True)
@@ -749,7 +941,8 @@ def _supervise(config):
         coexist.checkpoint("native_after_acknowledgement")
         if interrupted:
             raise NativeSpawnError("native supervisor interrupted")
-        _reply(config["status"], dict(pid=child.pid, started=child.started))
+        _reply(config["status"], dict(pid=child.pid, started=child.started,
+                                      returncode=child._process.poll()))
         return 0
     except BaseException as exc:
         if child is None and isinstance(exc, NativeSpawnError):
@@ -869,29 +1062,36 @@ def _observe_windows(child, config, interrupted):
     deadline = time.monotonic() + OPEN_TIMEOUT_S
     coexist.event("native_observing", child_pid=child.pid, deadline=deadline)
     observed = {}
+    probes = _Probes()
+    program = Path(config["argv"][0]).name
+    def timed_out():
+        reason = (f"{program} never produced audio" if config["audio"] else
+                  probes.explain(f"{program} never answered on {config['listener']}", child)
+                  if config.get("listener") is not None else
+                  f"{program} never opened {config['port']}")
+        return NativeSpawnError(reason, child)
     while True:
         if interrupted():
             raise NativeSpawnError("native supervisor interrupted", child)
         _check_windows_child(child)
         if time.monotonic() >= deadline:
-            program = Path(config["argv"][0]).name
-            reason = (f"{program} never produced audio" if config["audio"] else
-                      f"{program} never answered on {config['listener']}"
-                      if config.get("listener") is not None else
-                      f"{program} never opened {config['port']}")
-            raise NativeSpawnError(reason, child)
+            raise timed_out()
         ready = False
         try:
             if config["audio"]:
                 ready = _output_ready(config["output_fd"], config["output"], observed)
             elif config.get("listener") is not None:
-                ready = _child_listener_ready(child, config["listener"], deadline=deadline, cancelled=interrupted)
+                ready = _child_listener_ready(child, config["listener"], deadline=deadline,
+                                              cancelled=interrupted, probes=probes)
             else:
                 result = winproc.device_holders(
                     [child._win_entry], {config["port"]: config["nodes"][0]},
                     deadline=deadline, cancelled=interrupted)
-        except (claim.ClaimError, OSError):
+        except (claim.ClaimError, OSError) as exc:
             _check_windows_child(child)
+            if (isinstance(exc, claim.ClaimError) and config.get("listener") is not None
+                    and not interrupted() and time.monotonic() >= deadline):
+                raise timed_out() from exc
             raise
         if not config["audio"] and config.get("listener") is None:
             if interrupted() or time.monotonic() >= deadline:
@@ -1165,13 +1365,18 @@ def _spawn_native(argv, *, claim_fd, cleanup_fd=None, long_lived=False, device=N
                 pipes = (None, None, None) if streams is not None else [
                     os.fdopen(os.dup(fd), mode, buffering=0) for fd, mode in
                     ((stdin_write, "wb"), (stdout_read, "rb"), (stderr_read, "rb"))]
-                child = NativeChild(reply["pid"], reply["started"], *pipes)
+                child = NativeChild(reply["pid"], reply["started"], *pipes,
+                                    returncode=reply.get("returncode"))
             if "error" in reply:
                 raise NativeSpawnError(reply["error"], child)
             return child
     finally:
         if admission is not None:
             admission.failed()
+
+
+def _exit_status(code):
+    return code if code >= 0 else 128 - code
 
 
 def shell_spawn(args):
@@ -1191,7 +1396,7 @@ def shell_spawn(args):
                           streams=(None, None, None))
     if _long_lived(argv, args.long_lived):
         print(f"CLAIM NATIVE {child.pid} {child.started}", flush=True)
-        return 0
+        return _exit_status(child.returncode or 0)
     stopped = threading.Event()
     previous = {}
     for sig in (signal.SIGTERM, signal.SIGINT, posix.SIGHUP):
@@ -1206,8 +1411,7 @@ def shell_spawn(args):
             if not _end(child, grace=5.0):
                 raise NativeSpawnError(f"termination unresolved for pid {child.pid}", child)
             return 124
-        code = child._process.wait(timeout=KILL_WAIT_S)
-        return code if code >= 0 else 128 - code
+        return _exit_status(child._process.wait(timeout=KILL_WAIT_S))
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)

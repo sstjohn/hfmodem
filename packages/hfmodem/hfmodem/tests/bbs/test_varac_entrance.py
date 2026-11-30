@@ -95,6 +95,26 @@ def sent(d):
     return [raw.split(' ', 1)[1] for raw in d.texts]
 
 
+def test_stream_to_varac_preserves_canonical_player_and_preferences(board):
+    from hfmodem.bbs.frontends.stream import StreamPump
+    from hfmodem.tests.bbs.test_stream import Writer, settled
+
+    d, core, *_ = board
+    pump = StreamPump(core, Writer())
+    token = pump.up('ptc', 1, d.session.peer + '-2')
+    settled(pump)
+    player = core.session.player.id
+    pump.receive(token, b'MENUS OFF\r\n')
+    settled(pump)
+    pump.down(token)
+    settle(core)
+    enter(board)
+    assert core.session.player.id == player
+    assert core.session.prefs['expert']
+    assert core.session.presentation.page_bytes == 600
+    assert sent(d)[-1] == 'Radio Board\nMain: D doors; ? help'
+
+
 def test_explicit_entry_after_readiness_normal_chat_stays_chat(board):
     d, core, *_ = board
     d.receive('hello')
@@ -562,3 +582,87 @@ def test_bbs_allowance_closes_unacknowledged_mail_and_retains_the_remainder(boar
     assert not d.host.client.connected
     assert d.session.parking.store.get(first['id'])['state'] == 'uncertain'
     assert d.session.parking.store.get(second['id'])['state'] == 'queued'
+
+
+@pytest.mark.parametrize('command,reason', [('BBS EXIT', 'exit'), ('G', 'goodbye')])
+def test_classic_varac_exit_detaches_and_goodbye_delivers_summary(board, monkeypatch, command, reason):
+    d, core, *_ = board
+    enter(board)
+    d.receive('MENUS ON')
+    drive(d, core)
+    farewells = []
+
+    def farewell(text='73'):
+        farewells.append(text)
+        yield from ()
+
+    monkeypatch.setattr(d.session, '_farewell', farewell)
+    d.receive(command)
+    for _ in range(400):
+        d.tick()
+        if not d.host.client.data_writer.pending:
+            d.hear('BUFFER 0')
+        if not d.session.bbs.active:
+            break
+        time.sleep(.001)
+    assert not d.session.bbs.active
+    assert core.session.pending[0].text == reason
+    summary = core.session.pending[0].farewell
+    assert summary.startswith('Goodbye, ')
+    assert 'Session:' in summary and 'doors: 0 sec.' in summary
+    if reason == 'exit':
+        assert not d.session._closing
+        assert not farewells
+        # Detaching queues the acknowledgement; wait for its socket write too.
+        drive_writer(d)
+        drive_writer(d)
+        assert sent(d)[-2:] == [summary, 'BBS EXIT OK']
+    else:
+        assert farewells == [summary]
+
+
+def test_classic_varac_exit_returns_client_to_chat(board, tmp_path):
+    host, core, *_ = board
+    client = Desk(mailbox=tmp_path / 'client-mail')
+    client.flow.dial = 14_105_750
+    client.hear('CONNECTED W9SSJ N0BBS 500')
+    rendered = []
+    client.session.bbs.say = rendered.append
+    host_cursor, client_cursor = len(host.host.data.sent), 0
+
+    def request(text):
+        nonlocal host_cursor, client_cursor
+        client.session.command(text)
+        drive_writer(client)
+        host.host.data.incoming.extend(client.host.data.sent[client_cursor:])
+        client_cursor = len(client.host.data.sent)
+        if text == 'BBS EXIT':
+            for _ in range(400):
+                host.tick()
+                if not host.session.bbs.active:
+                    break
+                time.sleep(.001)
+            assert not host.session.bbs.active
+        else:
+            drive(host, core)
+        # EXIT sends a summary and then a queued protocol acknowledgement.
+        for _ in range(4):
+            drive_writer(host)
+        client.host.data.incoming.extend(host.host.data.sent[host_cursor:])
+        host_cursor = len(host.host.data.sent)
+        client.tick()
+
+    try:
+        request('/bbs enter')
+        assert client.session.bbs.remote_view and host.session.bbs.active
+        request('MENUS ON')
+        assert not core.session.prefs['expert']
+        before = len(host.host.data.sent)
+        request('BBS EXIT')
+        assert sent(host)[before:] == [core.session.pending[0].farewell, 'BBS EXIT OK']
+        assert any('Goodbye, ' in text and 'Session:' in text for text in rendered)
+        assert not host.session.bbs.active
+        assert not client.session.bbs.remote_view
+        assert not host.session._closing and not client.session._closing
+    finally:
+        client.host.client.close()

@@ -11,7 +11,7 @@ import socket
 import threading
 import time
 
-from .waits import join
+from hfhost.waits import join
 
 
 def hang_up(sock):

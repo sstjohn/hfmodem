@@ -17,12 +17,12 @@ from .client import (MailClient, MailExchange, load_outbound,
                      progress_to_stdout, summarize, write_inbox)
 from .lzhuf import LzhufError, compress, decompress
 from .message import Attachment, Message, MessageError, compose
-from .session import (CLIENT_SID, B2FSession, mask_pr, secure_login_response,
+from .session import (CLIENT_SID, B2FSession, secure_login_response,
                       sid_line)
 
 __all__ = [
     "Attachment", "B2FSession", "CLIENT_SID", "LzhufError", "MailClient",
     "MailExchange", "Message", "MessageError", "compose", "compress",
-    "decompress", "load_outbound", "mask_pr", "progress_to_stdout",
+    "decompress", "load_outbound", "progress_to_stdout",
     "secure_login_response", "sid_line", "summarize", "write_inbox",
 ]

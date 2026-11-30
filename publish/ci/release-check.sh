@@ -49,10 +49,12 @@ smoke() (
 import hfmodem
 import hfhost
 import creance
+from hfmodem.kestrel.banks import fit
 from hfmodem.shrike import p4longnative
 
 assert p4longnative.backend is None, p4longnative.backend
-for module in (hfmodem, hfhost, creance, p4longnative):
+assert fit.backend is None, fit.backend
+for module in (hfmodem, hfhost, creance, p4longnative, fit):
     print(module.__name__, getattr(module, "__version__", None), module.__file__)
 PY
 )

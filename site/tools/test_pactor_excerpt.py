@@ -7,14 +7,18 @@ import re
 import unittest
 import exchange_figure
 import repair_pactor_excerpt as excerpt
+from hfmodem.shrike import compress
+from hfmodem.winlink import lzhuf
 
 
 EXAMPLE = excerpt.ROOT/'site/examples/pactor3-long'
-# Our own message IDs may appear here in clear text; the subject is stored only as a digest.
-MIDS = ('WDPURMGSL24K', 'N7EMB1JPLLC4')
-SUBJECTS = {45: {'c590f5a4651ff49f33180cd7a879dd3332d21ab7af0839631b0780b6893e3a86'}}
-# Where every published payload copy shows "#". A change here means curation unmasked or moved a private span.
-MASKS = '892b3ae04864b4ad6746a4d7cc393b3a44b2fda4b67a0c817f156d0072525baf'
+# Every published payload copy as the example's own recordings decode it. A change here is a change to the evidence.
+PAYLOADS = 'f86d95ec090bd1a5e3f38fd05a4b5cc16c47dab5bf3172c14ca45657fb710b01'
+# The secure-login answer W9SSJ sent. The session log had masked it; these digits are what the receiver
+# and monitor recordings decode to.
+LOGIN_ANSWER = '16259359'
+# The message as the station delivered it (its delivery.b2f), which the published packets must rebuild.
+SENT_MESSAGE = '34249b306064cdb13deacbcb96e6d8b66f132eff6e36767cf8b6701b763a285e'
 # The session log's answers to our long-cycle packets, all reacquired from the receiver audio: (id, t0, CS).
 ANSWERS = [('excerpt-cs-rx-0', 94.734, 1), ('excerpt-cs-rx-1', 95.984, 6), ('excerpt-cs-rx-2', 99.735, 1),
            ('excerpt-cs-rx-3', 103.484, 2), ('excerpt-cs-rx-4', 107.234, 1), ('excerpt-cs-rx-5', 110.984, 2),
@@ -47,28 +51,28 @@ def reacquire(test, example, events):
                 test.assertTrue((example/'data'/view['signal']).is_file())
 
 
-def mask_rows(events):
-    return [f"{e['id']}/{source}:" + ''.join('#' if c == 0x23 else '.' for c in bytes.fromhex(p['hex']))
-            for e in events for source, p in payloads(e)]
+def payload_rows(events):
+    return [f"{e['id']}/{source}:{p['hex']}" for e in events for source, p in payloads(e)]
 
 
-def streams(events):
-    """Each recording's payload bytes in time order, so a field split across packets stays whole."""
-    copies = {}
-    for e in events:
-        for source, p in payloads(e):
-            copies.setdefault(source, []).append(p['hex'])
-    return {k: bytes.fromhex(''.join(v)).decode('latin-1') for k, v in copies.items()}
-
-
-def leaks(text, subjects=SUBJECTS):
-    """Private B2 fields that a published payload stream shows unmasked."""
-    found = re.findall(r';PR: (?!#{8})\S*|;PQ: (?!#)\S*|;PM: \S+ [^\r]*[^#\d \r][^\r]*|FC EM (?!#)\S*|SMTP:|@', text)
-    found += [mid for mid in MIDS if mid in text]
-    found += [text[i:i + n] for n, digests in subjects.items()
-              for i in range(len(text) - n + 1) if sha(text[i:i + n]) in digests]
-    # Compressed message bodies are binary, so an unmasked non-text byte is a leaked body.
-    return found + re.findall(r'[^\t\r\n\x20-\x7e]', text)
+def sent_message(events):
+    """W9SSJ's outbound B2F message, rebuilt from the published TX packets: compressed body and the byte after its blocks."""
+    decoder, supervisor, stream, last = compress.Decoder(), compress.Supervisor(), b'', None
+    for e in sorted(events, key=lambda e: e['t0']):
+        if e['direction'] != 'tx' or e.get('protocol') != 'PACTOR-3' or not e.get('payloads'):
+            continue
+        p = e['payloads'][0]
+        # A repeat carries the same bytes under the same status; it adds nothing to the stream.
+        if (p['hex'], p['status_byte']) == last:
+            continue
+        last = p['hex'], p['status_byte']
+        stream += supervisor.feed(decoder.feed(bytes.fromhex(p['hex']), (p['status_byte'] >> 2) & 7))
+    i = stream.index(b'\x01')
+    j, body = i + 2 + stream[i + 1], b''
+    while stream[j] == 2:
+        n = stream[j + 1] or 256
+        body, j = body + stream[j + 2:j + 2 + n], j + 2 + n
+    return body, stream[j]
 
 
 class HomepageFigure(unittest.TestCase):
@@ -101,33 +105,37 @@ class LongPacketExemplar(unittest.TestCase):
             self.assertGreaterEqual(len(long), 9, direction)
             self.assertTrue(any(p['length'] for e in long for _, p in payloads(e)), direction)
 
-    def test_published_bytes_keep_private_fields_masked(self):
-        self.assertNotIn('@', (EXAMPLE/'events.json').read_text())
-        found = streams(self.events)
-        self.assertGreater(len(found), 1)
-        for source, stream in found.items():
-            self.assertEqual(leaks(stream), [], source)
+    def test_published_bytes_are_the_decoded_bytes(self):
+        self.assertEqual(sha('\n'.join(payload_rows(self.events))), PAYLOADS)
 
-    def test_masked_bytes_stay_masked(self):
-        self.assertEqual(sha('\n'.join(mask_rows(self.events))), MASKS, '\n'.join(mask_rows(self.events)))
-
-    def test_mask_pin_covers_top_level_and_nested_copies(self):
+    def test_payload_pin_covers_top_level_and_nested_copies(self):
         for event_id, nested in (('source0-p3-00113', True), ('source0-p3-00119', False)):
             events = json.loads(json.dumps(self.events))
             e = next(e for e in events if e['id'] == event_id)
             p = (e['views']['rx']['decoded'][0]['payloads'] if nested else e['payloads'])[0]
             data = bytearray.fromhex(p['hex'])
-            data[data.index(0x23)] = 0x41
+            data[0] ^= 0x01
             p['hex'] = data.hex()
-            self.assertNotEqual(sha('\n'.join(mask_rows(events))), MASKS, event_id)
+            self.assertNotEqual(sha('\n'.join(payload_rows(events))), PAYLOADS, event_id)
 
-    def test_leak_check_catches_each_private_field(self):
-        stream = streams(self.events)['rx']
-        subject = 'A subject in the clear'
-        planted = {len(subject): {sha(subject)}}
-        for leaked in (';PR: #1234567\r', ';PQ: 12345678\r', ';PM: W9SSJ ABCDEFGHIJKL 475 #### test\r',
-                       'FC EM ABCDEFGHIJKL 608 450 0\r', 'To: SMTP:x\r', '\x1f\x8b\x00', 'WDPURMGSL24K', subject):
-            self.assertNotEqual(leaks(stream + leaked, planted), [], leaked)
+    def test_every_recording_of_a_packet_reads_the_same_bytes(self):
+        for e in self.events:
+            copies = {p['hex'] for source, p in payloads(e) if p['length']}
+            self.assertLessEqual(len(copies), 1, e['id'])
+
+    def test_login_answer_is_published_as_sent(self):
+        for e in self.events:
+            if e['direction'] == 'tx' and any(b';PR:' in bytes.fromhex(p['hex']) for _, p in payloads(e)):
+                for source, p in payloads(e):
+                    self.assertIn(f';PR: {LOGIN_ANSWER}\r', bytes.fromhex(p['hex']).decode('latin-1'), (e['id'], source))
+
+    def test_sent_message_decodes_whole_from_the_published_packets(self):
+        body, after = sent_message(self.events)
+        # FC EM WDPURMGSL24K 608 450 0: 608 bytes, 450 compressed, then EOT.
+        self.assertEqual((len(body), after), (450, 0x04))
+        message = lzhuf.decompress(body)
+        self.assertEqual(len(message), 608)
+        self.assertEqual(hashlib.sha256(message).hexdigest(), SENT_MESSAGE)
 
     def test_peer_answers_every_outbound_packet(self):
         answers = [e for e in self.events if e['id'].startswith('excerpt-cs-')]

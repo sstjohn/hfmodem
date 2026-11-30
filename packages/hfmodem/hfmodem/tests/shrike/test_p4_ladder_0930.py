@@ -122,10 +122,17 @@ def test_v38_x27_is_an_answer_but_does_not_release_data():
     m.keyed()
     at = FS+round(.94*FS)
     m.observe(word('X27', at, responds_to=FS), now=at+round(.3*FS))
-    assert m.decide(at+round(.866*FS)) is None
+    proposal = m.decide(at+round(.866*FS))
+    assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, 'B')
     assert m.state == State.ISS_LADDER and m._opening_wait
-    assert m._opening and m._next is None
+    assert m._opening and m._next is proposal
     assert m.repeats == 0
+    m.keyed()
+    for _ in range(2):
+        due = m.last.stream_sample + round(1.25*FS)
+        proposal = m.decide(due-m.lead)
+        assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, 'B')
+        m.keyed()
     deadline = FS+round(10*1.25*FS)
     m.silence(deadline-1)
     assert m.decide(deadline-1) is None

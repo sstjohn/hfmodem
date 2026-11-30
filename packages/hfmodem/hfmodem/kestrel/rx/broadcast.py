@@ -313,6 +313,68 @@ PERIOD = {1: 259584, 2: 239104, 4: 207872}
 BODY_SAMPLES = {level: period - 1536 for level, period in PERIOD.items()}
 
 
+class PacketGroup:
+    """A bounded passive UI group on one channel's physical packet grid."""
+
+    def __init__(self, frame):
+        self.frames = [bytes(frame.frame_bytes)]
+        self.level = frame.level
+        self.context, self.sample = self._origin(frame)
+        self.last = self.sample
+        self.finished = False
+
+    @staticmethod
+    def _origin(frame):
+        origin = getattr(frame, 'origin', None)
+        if origin is None:
+            return None, frame.start
+        return ((origin.tune_epoch, origin.decoder_epoch, origin.bandwidth_hz),
+                origin.training_origin)
+
+    @staticmethod
+    def _valid(frame):
+        raw = bytes(frame.frame_bytes)
+        size = {1: 9, 2: 22, 4: 43}.get(frame.level)
+        return (getattr(frame, 'crc_ok', False) and size is not None
+                and len(raw) == size + 3 and ui_type(raw[0])
+                and raw[-3] in ((8, 9) if frame.level == 1 else (0, 1))
+                and crc16_genibus(raw[:-2]) == int.from_bytes(raw[-2:], 'big'))
+
+    @classmethod
+    def start(cls, frame):
+        if (not cls._valid(frame) or not frame.frame_bytes[0] & 128
+                or not frame.frame_bytes[-3] & 1):
+            return None
+        raw = bytes(frame.frame_bytes)
+        fields = _Compact(bytes([raw[0] & 0x7F]) + raw[2:-3])
+        try:
+            fields.header()
+        except ValueError as exc:
+            if str(exc) != 'short compact field':
+                return None
+        return cls(frame)
+
+    def push(self, frame):
+        """Return (consumed, message); only a validated final packet delivers."""
+        raw = bytes(frame.frame_bytes)
+        context, sample = self._origin(frame)
+        if (self._valid(frame) and frame.level == self.level
+                and context == self.context and abs(sample - self.last) <= 4096
+                and raw == self.frames[-1]):
+            return True, None
+        self.finished = True
+        if (not self._valid(frame) or frame.level != self.level
+                or context != self.context or abs(sample - self.last - PERIOD[self.level]) > 4096
+                or raw[0] & 0x7f != self.frames[0][0] & 0x7f):
+            return False, None
+        self.frames.append(raw)
+        self.last = sample
+        if not raw[0] & 128:
+            return True, parse_packets(self.frames, level=self.level, sample=self.sample)
+        self.finished = len(self.frames) >= 18 or not raw[-3] & 1
+        return True, None
+
+
 def deadline(header, level, n=18):
     return header + 67072 + (n - 1) * PERIOD[level] + BODY_SAMPLES[level] + 2048 + 24000
 

@@ -10,6 +10,7 @@ import time
 import numpy as np
 import pytest
 
+from hfhost.testing.clock_steps import waits_keep_time
 from hfmodem.ax25.frame import ui_frame
 from hfmodem.ax25.kiss import Parser, encode
 from hfmodem.brubru import tx
@@ -131,6 +132,20 @@ def armed_rig(ptt):
                      control=None)
     rig.arm(prove_ptt=False)
     return rig
+
+
+# These tests check the callback watchdog itself, so they keep its real allowance.
+WATCHDOG_TESTS = {'test_callback_health_covers_lead_body_and_playback_tail',
+                  'test_completion_rechecks_callback_health_after_playback_wait',
+                  'test_callback_allowance_tracks_reported_output_latency',
+                  'test_callback_health_with_three_ms_rms_delivery_jitter'}
+
+
+@pytest.fixture(autouse=True)
+def card_steps_with_the_test(request, monkeypatch):
+    """This card steps only when the test thread does, so its callback age is scheduling, not a stall."""
+    if request.node.originalname not in WATCHDOG_TESTS:
+        monkeypatch.setattr('hfmodem.core.audio.CALLBACK_JITTER_ALLOWANCE_S', 30.0)
 
 
 def station(options=None, *, transmitter=True):
@@ -335,8 +350,6 @@ def test_launcher_aged_identity_completes_before_pending_rpr_burst(
 @pytest.mark.parametrize('limiter', [False, True])
 @pytest.mark.parametrize('key_delay', [0, 0.05])
 def test_ptt_to_first_card_sample_includes_keying_delay(limiter, key_delay, monkeypatch):
-    # This card steps only when the test thread does, so its callback age is scheduling, not a stall.
-    monkeypatch.setattr('hfmodem.core.audio.CALLBACK_JITTER_ALLOWANCE_S', 30.0)
     audio = Audio()
     rig = Rig(audio, key_delay=key_delay)
     arbiter = TxArbiter(audio, rig)
@@ -526,7 +539,7 @@ def test_options_validate_before_audio_and_rpr_is_registered():
     assert replace(ProtocolConfig(), options={}).options == {}
 
 
-def test_two_kiss_endpoints_move_ui_both_directions():
+def test_two_kiss_endpoints_move_ui_both_directions(monkeypatch):
     a, b = station({'persistence': 255, 'slot_ms': 1}), station({'persistence': 255, 'slot_ms': 1})
     for source, target in ((a, b), (b, a)):
         noise = np.random.default_rng(5)
@@ -777,7 +790,7 @@ def test_assessment_binds_rpr_sources_and_occupied_span():
     assert all(len(digest) == 64 for digest in rpr.values())
 
 
-def test_stop_during_committed_burst_waits_for_completion():
+def test_stop_during_committed_burst_waits_for_completion(monkeypatch):
     st = station({'persistence': 255, 'slot_ms': 1})
     feed(st.link, np.random.default_rng(11).normal(0, 0.001, 144000))
     st.audio.samples = 144000
@@ -975,6 +988,7 @@ def test_station_releases_ptt_when_rig_startup_fails(monkeypatch, failure):
         station=StationSettings(transmit=True, mycall='N0CALL'),
         rig=SimpleNamespace(ptt=SimpleNamespace(port='/dev/test', backend='rts'), model='ft891',
                             host='localhost', port=4532, max_key_s=40, cat='rigctld',
+                            voice_max_key_s=180, tune_max_key_s=20, dial_hz=0,
                             max_watts=100, identity='', dial_max_age_s=5),
         profile=None, control=None)
     with pytest.raises(RigError):
@@ -989,6 +1003,7 @@ def test_card_deadline_does_not_add_watchdog_setup_time(monkeypatch):
     def advance(*args):
         clock[0] += 0.05
     monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+    waits_keep_time(monkeypatch)
     line = [False]
     def drive(on):
         advance()

@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+[package]
+name = "hfmodem-s1b"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+arrayvec = { version = "=0.7.6", default-features = false }
+hfmodem-engine = { path = "../engine" }
+hfmodem-s1 = { path = "../s1" }
+libc = "=0.2.191"
+serde_json = "1"
+
+# As the shipped workspace and S1, so the bootstrap and this runner are one
+# build (tests/sources.rs keeps the three equal).
+[profile.release]
+codegen-units = 1
+lto = true
+
+# As the workspace: every build of the engine keeps N's optimised arithmetic.
+[profile.dev.package.hfmodem-engine]
+opt-level = 3

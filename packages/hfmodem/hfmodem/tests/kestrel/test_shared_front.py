@@ -355,3 +355,16 @@ def test_response_scan_keeps_original_raw_batching_boundary():
     assert len(station._st_track) == len(station._st_clear) == len(station._st_live) == nwin
     assert station._response_origin == nwin * arq._ACK_GRID
     assert station._control.effective_end < threshold
+
+
+@pytest.mark.parametrize('bw', ('2300', '2750'))
+def test_single_band_bank_receives_first_stream_chunk(bw):
+    from hfmodem.kestrel import banks
+    from hfmodem.tests.kestrel.banks.helpers import IO
+
+    bank = banks.Bank.from_generator('net', 'xara-keygen-v1',
+        dict(name='NET-7', parts=[f'tables-{bw}', 'psk', 'ofdm', 'seed-offset']))
+    with banks.using(bank):
+        station = arq.VaraStationHandshake(['W9SSJ'], IO(), bw=bw)
+        station.listen(True)
+    station.on_rx_stream(np.zeros(1024))

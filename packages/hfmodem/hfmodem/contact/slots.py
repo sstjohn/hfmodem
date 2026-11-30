@@ -30,7 +30,7 @@ from ..kestrel.broadcast import Broadcast
 from ..kestrel.ui import UIFrame
 from ..kestrel.rx.bw500_locator import Receiver
 from ..kestrel.rx.cq_stream import CQDetector
-from ..kestrel.vara import compression, vara_frames as VF
+from ..kestrel.vara import cipher as CIPHER, compression, vara_frames as VF
 from ..monitor.cw import CwReader
 from .passive import HighSpeed, IdleReplies
 from .varac import BEACON_TEXT, DEFAULT_CODEC, RESUMED, SHED, SLOT_WAIT_S, label
@@ -287,6 +287,7 @@ class Said:
     text: str
     station: str = ''
     duration_s: float | None = None
+    identity: str = ''
 
 
 @dataclass
@@ -309,6 +310,12 @@ class _Evidence:
     text: str = ''
     stage: str = ''
     last_chunk: tuple | None = None
+    cipher_mode: int = 0
+    cipher: object = None
+    cipher_for: tuple = (0, '', '', 0)
+    cipher_warned: tuple = ()
+    #: The called station as a decoded connect-request or CQ named it.
+    called_heard: str = ''
 
 
 class Mixer:
@@ -336,6 +343,8 @@ class _Channel:
         self.slot, self.audio_hz, self.home = slot, audio_hz, home
         self.mixer = Mixer(audio_hz)
         self.cq = CQDetector(FS)
+        self.ui_group = None
+        self.ui_seen = None
         self.frames = Receiver(observe_pairs=True)
         self.high = HighSpeed()
         # The scanner reads its tones off the spectra the idle reader's front has
@@ -447,6 +456,8 @@ class SlotMonitor:
         """`n` samples of audio the watch never got. A dropout up to GAP_FILL_S is read
         as silence, so a frame it falls outside the symbols of still decodes; a longer
         one is passed over, as filling it would only put the watch further behind."""
+        for ch in self._channels:
+            ch.ui_group = None
         for ev in self._evidence.values():
             ev.text, ev.last_chunk = '', None
         out = [self._said(ch, 'coverage', f'passive audio gap: {n / FS:.2f} seconds skipped', duration_s=n / FS)
@@ -536,8 +547,8 @@ class SlotMonitor:
             ev.text, ev.last_chunk = '', None
         return [self._said(ch, 'coverage', notice) for notice in notices]
 
-    def _said(self, ch, kind, text, station='', duration_s=None):
-        return 'qso', ch.slot, Said(ch.slot, self.now, kind, text, station, duration_s)
+    def _said(self, ch, kind, text, station='', duration_s=None, identity=''):
+        return 'qso', ch.slot, Said(ch.slot, self.now, kind, text, station, duration_s, identity)
 
     def _lit(self, ev, decoded=False):
         if self.now - ev.signal >= SIGNAL_HOLD_S:
@@ -564,7 +575,7 @@ class SlotMonitor:
         ev.since = self.now
         call, at = self._cqs.get(ch.slot, ('', -1e9))
         if self.now - at <= CQ_WAIT_S and not ev.called:
-            ev.called = call
+            ev.called = ev.called_heard = call
         return True
 
     def _read(self, ch, ev, y):
@@ -578,13 +589,14 @@ class SlotMonitor:
         out += self._coverage(ch, ev)
         for result in ch.cq.feed(y):
             kind = 'broadcast' if isinstance(result, (Broadcast, UIFrame)) else 'cq' if hasattr(result, 'call') else 'beacon'
+            if kind == 'broadcast':
+                out += self._broadcast(ch, ev, result, forward=not ch.home)
+                continue
             beacon = BEACON_TEXT.fullmatch(result.text) if kind == 'beacon' else None
-            name = result.source if kind == 'broadcast' else result.call if kind == 'cq' else beacon[3] if beacon else ''
+            name = result.call if kind == 'cq' else beacon[3] if beacon else ''
             # The watch is fed silence while we key, so a frame here is another
             # station's, even one that shares our base call: a CQ or beacon carries
-            # only the base. A broadcast names its source in full.
-            if kind == 'broadcast' and _station(name) == _station(self.mycall):
-                continue
+            # only the base.
             self._lit(ev, decoded=True)
             if name:
                 slot = None
@@ -605,8 +617,10 @@ class SlotMonitor:
                 # A CR names only the station called: the caller and calls left by an
                 # earlier link on this channel are not this attempt's.
                 ev.caller = ev.keyed = ''
+                ev.cipher_mode, ev.cipher, ev.cipher_for, ev.cipher_warned = 0, None, (0, '', '', 0), ()
                 ev.calls, ev.sent = [], {'caller'}
                 ev.called = result.gateway or ev.called
+                ev.called_heard = result.gateway or ev.called_heard
                 out.append(self._said(ch, 'stage', f'connect request: {ev.caller or "?"} calling {ev.called or "?"}'))
             else:
                 ev.sent.add('called')
@@ -629,6 +643,7 @@ class SlotMonitor:
             ch.frames, overs = Receiver(observe_pairs=True), []
         gap = ch.frames.overflows + ch.frames.expired > losses
         if gap:
+            ch.ui_group = None
             ev.text, ev.last_chunk = '', None
             out.append(self._said(ch, 'coverage',
                 'passive base-data gap: candidate budget exhausted; validated frames retained'))
@@ -641,22 +656,63 @@ class SlotMonitor:
                 ev.text, ev.last_chunk = '', None
         return out
 
+    def _broadcast(self, ch, ev, message, *, forward=True):
+        if _station(message.source) == _station(self.mycall):
+            return []
+        self._lit(ev, decoded=True)
+        key = (message.command, message.encode())
+        previous = getattr(ch, 'ui_seen', None)
+        if previous is not None and previous[0] == key and self.now - previous[1] < 2:
+            return []
+        ch.ui_seen = (key, self.now)
+        self.heard(message.source.split('-')[0], None)
+        return [('broadcast', ch.slot, message)] if forward else []
+
     def _frame(self, ch, ev, frame):
         body = frame.frame_bytes
-        if B.parse_payload(body) is not None or UI.is_broadcast_frame(frame):
+        group = getattr(ch, 'ui_group', None)
+        if group is not None:
+            consumed, message = group.push(frame)
+            if group.finished:
+                ch.ui_group = None
+            if consumed:
+                self._lit(ev, decoded=True)
+                if message is not None:
+                    return self._broadcast(ch, ev, message, forward=not ch.home)
+                return []
+        if B.parse_payload(body) is not None:
+            self._lit(ev, decoded=True)
+            return []
+        group = UI.PacketGroup.start(frame)
+        if group is not None:
+            ch.ui_group = group
+            self._lit(ev, decoded=True)
+            return []
+        if UI.is_broadcast_frame(frame):
             self._lit(ev, decoded=True)
             return []
         new = self._link(ch, ev)
         ev.frame = self.now
-        if frame.is_connect or VF.is_link_setup(body):
+        if VF.is_link_setup(body, passive=True):
             caller = VF.caller_from_link_setup(body)
             if CALL.fullmatch(caller):
                 ev.caller = caller
                 ev.sent.add('caller')
                 self.heard(caller.split('-')[0])
+            try:
+                level = VF.link_setup_level(body, '500')
+            except ValueError:
+                level = None
             ev.stage, ev.level = 'link up', frame.level
-            return [self._said(ch, 'stage', f'link up: {ev.caller or "?"} calling {ev.called or "?"}, '
-                                            f'level {frame.level}')]
+            mode = (f', {VF.link_setup_compression(body)} mode, '
+                    f'requested level {VF.link_setup_marks(body)[1]}' if len(body) >= 12 else '')
+            out = [self._said(ch, 'stage', f'link up: {ev.caller or "?"} calling {ev.called or "?"}, '
+                                           f'level {level or frame.level}{mode}',
+                              caller if CALL.fullmatch(caller) else '', identity='link setup')]
+            link = (VF.link_setup_encryption(body), caller, ev.called_heard, level)
+            if ev.cipher_for != link:
+                out += self._open_cipher(ch, ev, link, len(body))
+            return out
         sn = max(ch.excess, default=None)
         out = []
         if new:
@@ -668,7 +724,28 @@ class SlotMonitor:
         # A full frame's kind01 has no trailer. Compressed bytes can contain
         # a literal14, so delimiter-only extraction would truncate clean text.
         payload = (body[:-1] if body[-1] & 3 == 1 else
-                   phy.vara_payload(body, caller=ev.caller or ev.keyed or None, body_len=len(body)))
+                   phy.vara_payload(body, caller=ev.caller or ev.keyed or ev.cipher_for[1] or None,
+                                    body_len=len(body)))
+        if ev.cipher_mode and ev.cipher is None:
+            ev.text = ''
+            out.append(self._said(ch, 'payload', f'{CIPHER.kind(ev.cipher_mode)} payload '
+                                  f'({len(payload)} bytes), not decrypted'))
+            return out
+        if ev.cipher is not None:
+            try:
+                plain = bytes(ev.cipher.decrypt(payload, self._cipher_link(ev, frame.level)))
+                if len(plain) != len(payload):
+                    raise ValueError(f'decrypt turned a {len(payload)}-byte payload '
+                                     f'into {len(plain)} bytes')
+            except Exception as exc:
+                ev.text, ev.cipher = '', None
+                _, calling, called, _ = ev.cipher_for
+                out.append(self._said(ch, 'warning', f'{calling} ↔ {called or "?"}: '
+                                      f'the payload cipher failed ({exc!r})'))
+                out.append(self._said(ch, 'payload', f'{CIPHER.kind(ev.cipher_mode)} payload '
+                                      f'({len(payload)} bytes), not decrypted'))
+                return out
+            payload = plain
         text, detail = payload_text(payload, text_encoded=bool(body[-1] & compression.TEXT_FLAG))
         if text is None:
             ev.text = ''  # Never join text across an unresolved binary/compressed gap.
@@ -712,6 +789,41 @@ class SlotMonitor:
                 ev.stage = 'QSY'
                 out.append(self._said(ch, 'stage', 'QSY ' + re.search(rf'<{tag}[:>][^<>]*>?', ev.text)[0]))
         return out
+
+    @staticmethod
+    def _cipher_link(ev, level):
+        mode, calling, called, _ = ev.cipher_for
+        return CIPHER.LinkContext(mode, calling, called, 500, level, False, True)
+
+    def _open_cipher(self, ch, ev, link, size):
+        """The provider's cipher for ``link`` = (mode, calling, called, level of
+        the link-setup), opened afresh at each link-setup level, or a warning,
+        once per (mode, calling, called), that its payloads will not be read.
+        A called station not heard is ""."""
+        mode, calling, called, level = link
+        ev.cipher_mode, ev.cipher, ev.cipher_for = mode, None, link
+        if not mode:
+            return []
+        who = f'{calling or "?"} ↔ {called or "?"}'
+
+        def warn(text):
+            if ev.cipher_warned == link[:3]:
+                return []
+            ev.cipher_warned = link[:3]
+            return [self._said(ch, 'warning', f'{who}: {text}')]
+        provider = CIPHER.provider()
+        if provider is None:
+            return warn(CIPHER.unsupported(mode))
+        if level is None:
+            return warn(f'{CIPHER.kind(mode)} link-setup of {size} bytes matches no '
+                        'link-setup form: not decrypted')
+        try:
+            ev.cipher = provider.open(self._cipher_link(ev, level))
+        except Exception as exc:
+            return warn(f'{CIPHER.unsupported(mode)} (the payload cipher failed to open: {exc!r})')
+        if ev.cipher is None:
+            return warn(CIPHER.unsupported(mode))
+        return []
 
     def _keyed(self, ev, body):
         """The caller, by the trailer a short frame closes with: 0x14 and the high byte

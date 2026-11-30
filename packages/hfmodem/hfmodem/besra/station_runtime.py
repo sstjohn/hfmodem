@@ -13,7 +13,7 @@ import threading
 import time
 
 from hfmodem.core.recording import inherit_boundaries
-from hfmodem.core import waits
+from hfhost import waits
 
 from .arq.modem import BesraModem
 from .host.modem_core import ModemCore

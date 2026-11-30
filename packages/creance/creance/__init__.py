@@ -3,4 +3,4 @@
 
 """creance — conformance and performance harness for the radio flock."""
 
-__version__ = "0.6.2"
+__version__ = "0.7.0"

@@ -99,6 +99,48 @@ def test_strided_and_extreme_softs_agree(pinned, terminated):
         assert new.tobytes() == reference.tobytes()
 
 
+RANDOM_CODES = list(dict.fromkeys(CODES + [ConvCode(7, (0o133, 0o171)), ConvCode(9, (0o753, 0o561)),
+                                          ConvCode(3, (0o7, 0o5)), ConvCode(5, (0o23, 0o35))]))
+
+
+def _random_soft(rng, code, size):
+    """One soft vector of a randomly chosen kind; integer kinds make exact ties common."""
+    kind = rng.integers(8)
+    if kind == 0:
+        soft = rng.normal(size=size)
+    elif kind == 1:
+        soft = rng.integers(-2, 3, size=size).astype(float)
+    elif kind == 2:
+        soft = rng.choice([-1.0, -0.0, 0.0, 1.0], size=size)
+    elif kind == 3:
+        bits = rng.integers(0, 2, size=size // 2, dtype=np.uint8)
+        soft = (1.0 - 2.0 * code.encode(bits, terminate=False)) * rng.integers(1, 4, size=size)
+        soft[rng.random(size) < 0.3] = 0.0
+    elif kind == 4:
+        soft = rng.normal(size=size) * 10.0 ** rng.integers(-300, 300, size=size)
+    elif kind == 5:
+        soft = rng.normal(size=size) * rng.choice([1e150, 1e306, 1.7e308])
+    elif kind == 6:
+        soft = rng.normal(size=size)
+        soft[rng.random(size) < 0.05] = rng.choice([np.nan, np.inf, -np.inf])
+    else:
+        soft = rng.normal(size=size).round(1)
+    return soft
+
+
+@pytest.mark.parametrize('code', RANDOM_CODES, ids=lambda code: f'K{code.constraint_length}-{code.generators[0]:o}')
+def test_randomised_viterbi_matches_the_reference(code):
+    rng = np.random.default_rng(code.constraint_length * 1000 + code.generators[0])
+    for case in range(400):
+        size = 2 * int(rng.choice([rng.integers(0, 12), rng.integers(12, 200), rng.integers(200, 1200)]))
+        soft = _random_soft(rng, code, size)
+        terminated, pinned = bool(rng.integers(2)), bool(rng.integers(2))
+        new = viterbi_decode(soft, code, terminated, pinned)
+        reference = _reference_viterbi_decode(soft, code, terminated, pinned)
+        assert new.dtype == reference.dtype == np.uint8
+        assert new.tobytes() == reference.tobytes(), (case, size, terminated, pinned)
+
+
 @pytest.mark.wall_clock
 @pytest.mark.parametrize('long_cycle', [False, True], ids=['sl6-short', 'sl6-long'])
 def test_viterbi_batches_branch_metrics(long_cycle):

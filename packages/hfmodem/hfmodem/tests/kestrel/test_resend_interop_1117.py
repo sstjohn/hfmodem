@@ -46,7 +46,7 @@ def _accept(hs, level, index):
 
 
 @pytest.mark.parametrize('bw,climb,kinds,expected', CLIMBS)
-def test_bench_sender_climbs(bw, climb, kinds, expected, render):
+def test_observed_sender_climbs(bw, climb, kinds, expected, render):
     hs, _ = sender(bw, climb[0])
     for level in climb[1:]:
         _continue(hs, level)
@@ -56,7 +56,7 @@ def test_bench_sender_climbs(bw, climb, kinds, expected, render):
 
 
 @pytest.mark.parametrize('bw,climb,kinds,expected', CLIMBS)
-def test_bench_receiver_climbs(bw, climb, kinds, expected):
+def test_observed_receiver_climbs(bw, climb, kinds, expected):
     hs, _ = receiver(bw, 4)
     for index, level in enumerate(climb):
         _accept(hs, level, index)
@@ -591,7 +591,7 @@ def test_receiver_prediction_uses_learned_model(bw, start, normal, steep, learne
      ((14, 11), (14, 13), (14, 11), (14, 13), (14, 11, 8), (14, 11, 8)),
      ((13, 11), (13, 11), (13, 11), (13, 11), (13, 11, 8), (13, 11, 8)))])
 @pytest.mark.parametrize('learned', [None, False, True])
-def test_sender_model_chains_preserve_bench_default(bw, start, normal, steep, learned, render):
+def test_sender_model_chains_preserve_observed_default(bw, start, normal, steep, learned, render):
     for kinds, expected in zip(('NM', 'NN', 'MM', 'MN', 'NMM', 'MMM'),
                                steep if learned else normal):
         hs, _ = sender(bw, start)
@@ -603,7 +603,7 @@ def test_sender_model_chains_preserve_bench_default(bw, start, normal, steep, le
 @pytest.mark.parametrize('kinds,expected', [
     ('NM', (13, 11)), ('MM', (13, 11)), ('NMM', (13, 11, 8)),
     ('MN', (13, 11)), ('NNM', (13, 11, 8))])
-def test_unlearned_bench_chain_at_2750_level_16(kinds, expected, render):
+def test_unlearned_observed_chain_at_2750_level_16(kinds, expected, render):
     hs, _ = sender('2750', 16)
     assert tuple(tx_nak(hs, kind) for kind in kinds) == expected
     assert hs._tx_requested == expected[-1]
@@ -680,7 +680,7 @@ def test_first_unambiguous_model_is_learned_once(first, second, admitted_count):
     assert hs._peer_steep is (first == 12)
     learned = [msg for msg in io.msgs if 'peer retry model learned:' in msg]
     assert len(learned) == 1
-    assert ('steep' if first == 12 else 'bench (4.9.0)') in learned[0]
+    assert ('steep' if first == 12 else 'reference implementation') in learned[0]
     assert 'from level 16' in learned[0]
     admitted = [msg for msg in io.msgs if 'retry admitted at level' in msg]
     assert len(admitted) == admitted_count

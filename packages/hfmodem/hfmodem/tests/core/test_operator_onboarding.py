@@ -84,6 +84,62 @@ def test_password_restored_and_receive_first(onboarding, tmp_path, monkeypatch):
     assert os.environ['WINLINK_PASSWORD'] == 'fixture secret'
 
 
+@pytest.mark.parametrize('mode', ['pactor', 'vara'])
+@pytest.mark.parametrize('sid', [None, 'Other-2.0'])
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_winlink_client_sid(onboarding, tmp_path, monkeypatch, capsys, mode, sid, dry_run):
+    import console
+    from consolelib import arm
+    station(onboarding)
+    path = Path(os.environ['HFMODEM_STATION'])
+    path.write_text(path.read_text().replace('[station]\n', '[station]\nclient_sid="Pat-1.0.0"\n'))
+    before = path.read_bytes()
+    csv = tmp_path / 'peers.csv'
+    csv.write_text('Callsign,Frequency,Mode,Hours,GridSquare,QTH\n'
+                   f'W1AAA,7101.5 kHz,{"PACTOR 3" if mode == "pactor" else "VARA HF 2750"},00-24,FN31,Nearby\n')
+    monkeypatch.setenv('WINLINK_PASSWORD', 'fixture secret')
+    monkeypatch.setattr(onboarding.sys.stdin, 'isatty', lambda: False)
+    monkeypatch.setattr(onboarding, 'dependencies', lambda *args: None)
+    monkeypatch.setattr(arm, 'source_evidence', lambda: {})
+    monkeypatch.setattr(arm, 'git_head', lambda: {})
+    plans = []
+    real_plan = arm.plan
+    def plan(*args):
+        built = real_plan(*args)
+        plans.append(built)
+        return built
+    monkeypatch.setattr(arm, 'plan', plan)
+    monkeypatch.setattr(arm, 'fly', lambda *args: 0)
+    monkeypatch.setattr('hfmodem.operator.bootstrap.console', console.run)
+    words = [mode, 'W1AAA', '--csv', str(csv), '--dry-run' if dry_run else '--execute']
+    if sid is not None:
+        words += ['--sid', sid]
+    assert onboarding.winlink(words) == 0
+    command = plans[0]['command']
+    expected = sid or 'Pat-1.0.0'
+    assert command.count('--mail-sid') == 1
+    assert command[command.index('--mail-sid') + 1] == expected
+    if dry_run:
+        assert f'--mail-sid {expected}' in capsys.readouterr().out
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('sid', ['[Pat-1.0.0]', 'Pat-1.0.0$', 'Pat\rInjected', 'Pät-1.0', '--example'])
+@pytest.mark.parametrize('mode', ['pactor', 'vara'])
+def test_winlink_invalid_sid_before_setup(onboarding, monkeypatch, sid, mode):
+    def forbidden(*args, **kwargs):
+        pytest.fail('invalid SID reached setup or hardware')
+    monkeypatch.setattr(onboarding, 'setup', forbidden)
+    monkeypatch.setattr(onboarding, 'dependencies', forbidden)
+    monkeypatch.setattr('hfmodem.operator.bootstrap.console', forbidden)
+    with pytest.raises(config.ConfigError) as expected:
+        config.client_sid(sid)
+    with pytest.raises(config.ConfigError) as actual:
+        onboarding.winlink([mode, f'--sid={sid}', '--execute'])
+    assert str(actual.value) == str(expected.value)
+    assert not Path(os.environ['HFMODEM_STATION']).exists()
+
+
 def test_pactor_env_password_does_not_require_development_file(onboarding, monkeypatch):
     from consolelib import pactor
     monkeypatch.setenv('WINLINK_PASSWORD', 'fixture secret')

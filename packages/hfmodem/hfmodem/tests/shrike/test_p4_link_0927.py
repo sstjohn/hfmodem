@@ -9,8 +9,9 @@ import pytest
 from hfmodem.shrike import arq, onair, p4breakintx
 from hfmodem.shrike.p4probe import EntryProbe
 from hfmodem.shrike.p4receiver import P4Receiver
-from hfmodem.tests.shrike.test_p4turn import IO
+from hfmodem.tests.shrike.test_p4turn import IO, LINK_1125
 from hfmodem.tests.evidence import CAPTURES
+from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 
 FS = 48000
 
@@ -45,6 +46,7 @@ class Tx:
         self.p4_probe.request(0, b"", 0)
         self.p4_probe.emissions = [dict(audio_start=0, audio_end=round(0.758 * FS))]
         self._p4_link_options = onair.build_parser().parse_args([])
+        vars(self._p4_link_options).update(LINK_1125)
         self.p4_link_mail = None
         self.p4_link_host = SimpleNamespace(
             arq=arq.PactorArq(IO()), deliver=lambda b: None, supervisor=lambda *a: None
@@ -58,6 +60,7 @@ class Tx:
     @p4_link_options.setter
     def p4_link_options(self, options):
         self._p4_link_options = onair.build_parser().parse_args([])
+        vars(self._p4_link_options).update(LINK_1125)
         vars(self._p4_link_options).update(vars(options))
 
     def aim(self, raster, slot):
@@ -189,7 +192,7 @@ def test_driver_retransmits_unacknowledged_data_without_changing_its_waveform(mo
     assert np.array_equal(
         np.diff([r["audio_start"] for r in records[2:]]), [60000, 60000]
     )
-    assert len({r["waveform_sha256"] for r in records[2:]}) == 1
+    assert all(r["waveform_sha256"] == records[2]["waveform_sha256"] for r in records[2:])
     assert all(r["status"] == 0 for r in records[2:])
     assert tx.p4_link_host.arq._buffer_raw == len(tx.p4_link_host.arq._outbuf) > 0
 
@@ -349,3 +352,14 @@ def test_normal_ack_driver_policy_and_keyed_reason(policy, expected, arm, end):
     assert all(e['ack_policy'] == policy for e in choices)
     assert [e['ack_reason'] for e in keyed] == [e['reason'] for e in choices]
     assert any(e['counter'] == 2 and e['repeat'] for e in choices)
+
+
+def test_link_fingerprint_rejects_a_changed_sample_block():
+    from hfmodem.shrike import p4robusttx
+    wave = p4robusttx.robust_word('X27')
+    reference = fingerprint(wave)
+    changed = wave.copy()
+    peak = int(np.argmax(np.abs(changed)))
+    changed[max(0, peak - 24):peak + 24] *= 1.001
+    with pytest.raises(AssertionError):
+        assert_fingerprint(changed, reference)

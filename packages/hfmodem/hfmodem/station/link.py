@@ -33,7 +33,7 @@ import threading
 import time
 from dataclasses import dataclass
 from collections import deque
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 
 from hfmodem.bateleur.spec import FS as BATELEUR_RATE
 from hfmodem.bateleur.ale.fsk import FS as ALE_RATE
@@ -54,7 +54,7 @@ from hfmodem.core.recording import inherit_boundaries, contact_ended
 from hfmodem.core.regulatory import Emission
 from hfmodem.core.rig import RigError
 from hfmodem.core.tx_events import TxEvents
-from hfmodem.core.waits import join, wait_until
+from hfhost.waits import join, wait_until
 from hfmodem.station.arbiter import LIVE, ERRAND, Refused, RequestState, TxRequest, longest_burst_s
 
 
@@ -110,6 +110,48 @@ class ProtocolLink:
         self.lane = self.make_lane(depth)
         self.refusals = deque(maxlen=256)
         self.sent = 0
+        self._dial_pin = None
+        self._pin_users = 0
+        self._pin_lock = threading.RLock()
+
+    def pin_active(self):
+        return self.active
+
+    def sync_dial_pin(self):
+        rig = getattr(self.station, "rig", None)
+        if not getattr(rig, "asynchronous", False):
+            return
+        with self._pin_lock:
+            active = self._pin_users or self.pin_active()
+            if active and self._dial_pin is None:
+                pin = rig.pin_dial()
+                pin.__enter__()
+                self._dial_pin = pin
+            elif not active:
+                self.release_dial_pin()
+
+    def release_dial_pin(self):
+        if getattr(self, "_dial_pin", None) is None:
+            return
+        with self._pin_lock:
+            pin, self._dial_pin = self._dial_pin, None
+            if pin is not None:
+                pin.__exit__(None, None, None)
+
+    @contextmanager
+    def dial_exchange(self):
+        if not getattr(getattr(self.station, "rig", None), "asynchronous", False):
+            yield
+            return
+        with self._pin_lock:
+            self._pin_users += 1
+        try:
+            self.sync_dial_pin()
+            yield
+        finally:
+            with self._pin_lock:
+                self._pin_users -= 1
+            self.sync_dial_pin()
 
     def make_lane(self, depth: int):
         """How this protocol wants to be shown the stream.
@@ -144,6 +186,17 @@ class ProtocolLink:
 
         The refusal reason is retained for the protocol and its host events.
         """
+        try:
+            with self.dial_exchange():
+                return self._transmit(audio, why=why, at=at, responding=responding,
+                    power_w=power_w, on_ptt=on_ptt, gain=gain, marks=marks,
+                    authority=authority, fence=fence)
+        except RigError as exc:
+            self.refusals.append(str(exc))
+            return None
+
+    def _transmit(self, audio, *, why, at, responding, power_w, on_ptt, gain,
+                  marks, authority, fence):
         arb = self.station.arbiter
         if arb is None:
             self.refusals.append("no arbiter: this station cannot transmit")
@@ -463,6 +516,10 @@ class KestrelLink(ProtocolLink):
 class _ThreadedModemLink(ProtocolLink):
     indexed_audio = True
 
+    def pin_active(self):
+        ctl = getattr(self.modem, "ctl", None)
+        return (ctl.state != ctl.AVAILABLE if ctl is not None else self.active)
+
     def __init__(self, station, **kw):
         self._expect_audio = None
         super().__init__(station, **kw)
@@ -507,6 +564,7 @@ class _ThreadedModemLink(ProtocolLink):
         limit = rig.max_key_s + rig.ptt.settle_s + self.modem._audio_limit / self.modem.card_rate
         if not self.modem.stop(timeout=limit):
             raise LeaseTimeout(self.waveform.name)
+        self.release_dial_pin()
 
 
 class BateleurLink(_ThreadedModemLink):
@@ -627,12 +685,18 @@ class AleLink(_ThreadedModemLink):
 
     def _send(self, audio: np.ndarray, rate: int):
         rig = self.station.rig
-        try:
-            if rig is not None and abs(rig.dial() - self.dials[self.modem.ctl.channel]) > band.QSY_TOLERANCE_HZ:
-                return "rig dial differs from ALE channel"
-        except RigError as exc:
-            return f"dial read failed: {exc}"
-        return super()._send(audio, rate)
+        with self.dial_exchange():
+            try:
+                if rig is not None:
+                    dial = rig.dial()
+                    if abs(dial - self.dials[self.modem.ctl.channel]) > band.QSY_TOLERANCE_HZ:
+                        if getattr(rig, "asynchronous", False) and rig.dial_provenance != "read":
+                            rig.advisories.append(f"ALE channel dial differs from assumed {dial} Hz; CAT frequency unverified")
+                        else:
+                            return "rig dial differs from ALE channel"
+            except RigError as exc:
+                return f"dial read failed: {exc}"
+            return super()._send(audio, rate)
 
     def _tune(self, channel: int):
         if self._held():
@@ -645,6 +709,7 @@ class AleLink(_ThreadedModemLink):
                 if not held:
                     return None
                 if rig is not None:
+                    self.release_dial_pin()
                     try:
                         rig.tune(self.dials[channel] + band.DIAL_OFFSET_HZ)
                     finally:
@@ -1079,8 +1144,13 @@ class RprLink(ProtocolLink):
             finally:
                 with self._condition:
                     self._active = None
+                self.sync_dial_pin()
 
     def _serve(self, request):
+        with self.dial_exchange():
+            return self._serve_packet(request)
+
+    def _serve_packet(self, request):
         from hfmodem.brubru.tx import lead_s, transmit
 
         arbiter, rig = self.station.arbiter, self.station.rig

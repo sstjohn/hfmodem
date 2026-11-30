@@ -1,0 +1,327 @@
+diff --git a/go.mod b/go.mod
+--- a/go.mod
++++ b/go.mod
+@@ -6,4 +6,5 @@
+ 	github.com/albenik/go-serial/v2 v2.5.0
+ 	github.com/howeyc/crc16 v0.0.0-20171223171357-2b2a61e366a6
+ 	github.com/la5nta/wl2k-go v0.7.3
++	golang.org/x/sys v0.0.0-20211216021012-1d35b9e2eb4e
+ )
+diff --git a/pactor/device.go b/pactor/device.go
+new file mode 100644
+--- /dev/null
++++ b/pactor/device.go
+@@ -0,0 +1,7 @@
++package pactor
++
++import "io"
++
++type modemDevice interface {
++	io.ReadWriteCloser
++}
+diff --git a/pactor/device_darwin.go b/pactor/device_darwin.go
+new file mode 100644
+--- /dev/null
++++ b/pactor/device_darwin.go
+@@ -0,0 +1,90 @@
++package pactor
++
++import (
++	"errors"
++	"os"
++	"sync/atomic"
++	"time"
++	"unsafe"
++
++	"github.com/albenik/go-serial/v2"
++	"golang.org/x/sys/unix"
++)
++
++// IOSSIOSPEED = _IOW('T', 2, speed_t), from IOKit/serial/ioss.h.
++// Darwin's speed_t is 64 bits on both amd64 and arm64.
++const iosSioSpeed = 0x80085402
++
++type ptyDevice struct {
++	*os.File
++	closed int32
++}
++
++func openDevice(path string, baudRate int) (modemDevice, error) {
++	device, serialErr := serial.Open(path, serial.WithBaudrate(baudRate), serial.WithReadTimeout(SerialTimeout))
++	if serialErr == nil {
++		return device, nil
++	}
++
++	// Probe only the opened descriptor: sandbox rules can allow this exact
++	// path while denying metadata access to /dev and its parent directories.
++	fd, err := unix.Open(path, unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
++	if err != nil {
++		return nil, serialErr
++	}
++	settings, err := unix.IoctlGetTermios(fd, unix.TIOCGETA)
++	if err != nil {
++		unix.Close(fd)
++		return nil, serialErr
++	}
++	// A PTY is a terminal, but rejects the serial driver's speed ioctl.
++	// Probe the current speed to avoid changing a real serial port's baud rate.
++	speed := settings.Ospeed
++	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), iosSioSpeed, uintptr(unsafe.Pointer(&speed))); errno != unix.ENOTTY {
++		unix.Close(fd)
++		return nil, serialErr
++	}
++
++	settings.Iflag &^= unix.IGNBRK | unix.BRKINT | unix.PARMRK | unix.ISTRIP | unix.INLCR | unix.IGNCR | unix.ICRNL | unix.IXON | unix.IXOFF | unix.IXANY
++	settings.Oflag &^= unix.OPOST
++	settings.Lflag &^= unix.ECHO | unix.ECHONL | unix.ICANON | unix.ISIG | unix.IEXTEN
++	settings.Cflag &^= unix.CSIZE | unix.PARENB | unix.CSTOPB | unix.CRTSCTS
++	settings.Cflag |= unix.CS8 | unix.CREAD | unix.CLOCAL
++	settings.Cc[unix.VMIN] = 1
++	settings.Cc[unix.VTIME] = 0
++	if err := unix.IoctlSetTermios(fd, unix.TIOCSETA, settings); err != nil {
++		unix.Close(fd)
++		return nil, serialErr
++	}
++	return &ptyDevice{File: os.NewFile(uintptr(fd), path)}, nil
++}
++
++func (p *ptyDevice) Close() error {
++	atomic.StoreInt32(&p.closed, 1)
++	return p.File.Close()
++}
++
++func (p *ptyDevice) Read(buf []byte) (int, error) {
++	if atomic.LoadInt32(&p.closed) != 0 {
++		return 0, os.ErrClosed
++	}
++	if err := p.SetReadDeadline(time.Now().Add(SerialTimeout * time.Millisecond)); err != nil {
++		// SetReadDeadline can return an internal poll error after Close.
++		if atomic.LoadInt32(&p.closed) != 0 {
++			return 0, os.ErrClosed
++		}
++		return 0, err
++	}
++	n := 0
++	for n < len(buf) {
++		read, err := p.File.Read(buf[n:])
++		n += read
++		if errors.Is(err, os.ErrDeadlineExceeded) {
++			return n, nil
++		}
++		if err != nil {
++			return n, err
++		}
++	}
++	return n, nil
++}
+diff --git a/pactor/device_darwin_test.go b/pactor/device_darwin_test.go
+new file mode 100644
+--- /dev/null
++++ b/pactor/device_darwin_test.go
+@@ -0,0 +1,162 @@
++package pactor
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"io"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"reflect"
++	"strconv"
++	"testing"
++	"time"
++	"unsafe"
++
++	"github.com/albenik/go-serial/v2"
++	"golang.org/x/sys/unix"
++)
++
++func testPTY(t *testing.T) (*os.File, string) {
++	t.Helper()
++	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	master := os.NewFile(uintptr(fd), "/dev/ptmx")
++	t.Cleanup(func() { master.Close() })
++	for _, request := range []uint{unix.TIOCPTYGRANT, unix.TIOCPTYUNLK} {
++		if err := unix.IoctlSetInt(fd, request, 0); err != nil {
++			t.Fatal(err)
++		}
++	}
++	var name [128]byte
++	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), unix.TIOCPTYGNAME, uintptr(unsafe.Pointer(&name[0]))); errno != 0 {
++		t.Fatal(errno)
++	}
++	return master, string(bytes.TrimRight(name[:], "\x00"))
++}
++
++func TestPTYDevice(t *testing.T) {
++	master, path := testPTY(t)
++	alias := filepath.Join(t.TempDir(), "ptc")
++	if err := os.Symlink(path, alias); err != nil {
++		t.Fatal(err)
++	}
++	device, err := openDevice(alias, 57600)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { device.Close() })
++	if _, ok := device.(*ptyDevice); !ok {
++		t.Fatalf("PTY opened as %T", device)
++	}
++	if n, err := device.Read(make([]byte, 1)); n != 0 || err != nil {
++		t.Fatalf("idle read = %d, %v", n, err)
++	}
++	payload := []byte{0, '\r', '\n', 0x11, 0x13, 0xaa, 0xff}
++	if _, err := master.Write(payload); err != nil {
++		t.Fatal(err)
++	}
++	got := make([]byte, len(payload))
++	end := time.Now().Add(time.Second)
++	for read := 0; read < len(got); {
++		if time.Now().After(end) {
++			t.Fatal("PTY read timed out")
++		}
++		n, err := device.Read(got[read:])
++		if err != nil {
++			t.Fatal(err)
++		}
++		read += n
++	}
++	if !bytes.Equal(got, payload) {
++		t.Fatalf("PTY read = %x, want %x", got, payload)
++	}
++	if _, err := device.Write(payload); err != nil {
++		t.Fatal(err)
++	}
++	if err := master.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := io.ReadFull(master, got); err != nil {
++		t.Fatal(err)
++	}
++	if !bytes.Equal(got, payload) {
++		t.Fatalf("PTY write = %x, want %x", got, payload)
++	}
++	if err := device.Close(); err != nil {
++		t.Fatal(err)
++	}
++	for _, buf := range [][]byte{got, nil} {
++		if n, err := device.Read(buf); n != 0 || !errors.Is(err, os.ErrClosed) {
++			t.Fatalf("closed read = %d, %v", n, err)
++		}
++	}
++}
++
++func TestPTYDeviceSandbox(t *testing.T) {
++	_, path := testPTY(t)
++	executable, err := os.Executable()
++	if err != nil {
++		t.Fatal(err)
++	}
++	// Match the real-Pat gate: the literal PTY is allowed, /dev metadata is not.
++	profile := `(version 1) (allow default) (deny file-read* file-write* (subpath "/dev")) ` +
++		`(allow file-read* file-write* (literal ` + strconv.Quote(path) +
++		` "/dev/null" "/dev/zero" "/dev/random" "/dev/urandom"))`
++	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++	defer cancel()
++	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", "-p", profile, executable,
++		"-test.run=^TestPTYDeviceSandboxChild$")
++	cmd.Env = append(os.Environ(), "PTC_GO_TEST_SANDBOX_PTY="+path)
++	if output, err := cmd.CombinedOutput(); err != nil {
++		t.Fatalf("sandboxed PTY: %v\n%s", err, output)
++	}
++}
++
++func TestPTYDeviceSandboxChild(t *testing.T) {
++	path := os.Getenv("PTC_GO_TEST_SANDBOX_PTY")
++	if path == "" {
++		t.Skip("only run in the sandbox subprocess")
++	}
++	if _, err := os.Lstat("/dev"); !os.IsPermission(err) {
++		t.Fatalf("sandbox must deny /dev metadata: %v", err)
++	}
++	device, err := openDevice(path, 57600)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer device.Close()
++	if _, ok := device.(*ptyDevice); !ok {
++		t.Fatalf("sandboxed PTY opened as %T", device)
++	}
++	if n, err := device.Read(make([]byte, 1)); n != 0 || err != nil {
++		t.Fatalf("sandboxed idle read = %d, %v", n, err)
++	}
++}
++
++func TestOpenDevicePreservesSerialError(t *testing.T) {
++	file := filepath.Join(t.TempDir(), "regular")
++	if err := os.WriteFile(file, nil, 0600); err != nil {
++		t.Fatal(err)
++	}
++	for _, path := range []string{file, file + ".missing", "/dev/null"} {
++		t.Run(filepath.Base(path), func(t *testing.T) {
++			port, want := serial.Open(path, serial.WithBaudrate(57600), serial.WithReadTimeout(SerialTimeout))
++			if want == nil {
++				port.Close()
++				t.Fatal("expected go-serial to reject non-terminal")
++			}
++			device, got := openDevice(path, 57600)
++			if device != nil {
++				device.Close()
++				t.Fatal("non-terminal accepted as a modem device")
++			}
++			if !reflect.DeepEqual(got, want) {
++				t.Fatalf("openDevice error = %#v, want go-serial error %#v", got, want)
++			}
++		})
++	}
++}
+diff --git a/pactor/device_serial.go b/pactor/device_serial.go
+new file mode 100644
+--- /dev/null
++++ b/pactor/device_serial.go
+@@ -0,0 +1,10 @@
++//go:build !darwin
++// +build !darwin
++
++package pactor
++
++import "github.com/albenik/go-serial/v2"
++
++func openDevice(path string, baudRate int) (modemDevice, error) {
++	return serial.Open(path, serial.WithBaudrate(baudRate), serial.WithReadTimeout(SerialTimeout))
++}
+diff --git a/pactor/modem.go b/pactor/modem.go
+--- a/pactor/modem.go
++++ b/pactor/modem.go
+@@ -15,7 +15,6 @@
+ 	"sync"
+ 	"time"
+ 
+-	"github.com/albenik/go-serial/v2"
+ 	"github.com/howeyc/crc16"
+ )
+ 
+@@ -64,7 +63,7 @@
+ 	state    State
+ 	stateOld State
+ 
+-	device        *serial.Port
++	device        modemDevice
+ 	mux           pmux
+ 	wg            sync.WaitGroup
+ 	flags         pflags
+@@ -127,7 +126,7 @@
+ 	}
+ 
+ 	//Setup serial device
+-	if p.device, err = serial.Open(p.devicePath, serial.WithBaudrate(baudRate), serial.WithReadTimeout(SerialTimeout)); err != nil {
++	if p.device, err = openDevice(p.devicePath, baudRate); err != nil {
+ 		writeDebug(err.Error(), 1)
+ 		return nil, err
+ 	}

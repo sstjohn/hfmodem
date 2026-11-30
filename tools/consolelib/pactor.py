@@ -21,8 +21,10 @@ import re
 import shlex
 import subprocess
 
+from hfmodem.core.launcher_args import mail_words
 from hfmodem.shrike.arq import ArqConfig
 from hfmodem.shrike.compress import supervisor_block
+from hfmodem.shrike.p4turn import ANSWER_S
 from hfmodem.shrike.p3trial import reply_offsets
 from hfmodem.shrike.p4turn import chain_resets
 
@@ -210,9 +212,17 @@ def arguments(air):
                               'the error run after CS5 (default %(default)s)')
     traffic.add_argument('--repeat-gear', type=int, default=3,
                          help='after this many identical packets in a row, ask the gateway to change speed; 0 turns it off (default %(default)s)')
-    traffic.add_argument('--p3-cs4-parity', action='store_true',
-                         help='unflown: a CS4 acknowledges only an odd packet counter; on an even one it asks '
-                              'for the packet again (the IRS in PIII_Complete_1)')
+    traffic.add_argument('--p3-soft-combine', action=argparse.BooleanOptionalAction,
+                         default=ArqConfig.p3_soft_combine,
+                         help='combine failed P3 long-cycle SL2/SL3 receive cycles (default on)')
+    traffic.add_argument('--p3-cs4-parity', action=argparse.BooleanOptionalAction,
+                         default=ArqConfig.p3_cs4_parity,
+                         help='a CS4 acknowledges only an odd packet counter; on an even one it asks '
+                              'for the packet again, and the third CS4 on one counter acknowledges it '
+                              '(the IRS in PIII_Complete_1; default on)')
+    traffic.add_argument('--p3-repeat-bound', action=argparse.BooleanOptionalAction, default=True,
+                         help='end the link after 36 unacknowledged copies of one P3 counter, as stock '
+                              'ISSs do; --no-p3-repeat-bound repeats for as long as the gateway answers')
     traffic.add_argument('--p3-unread-after-gear', choices=('parity', 'repeat'), default=ArqConfig.p3_unread_after_gear,
                          help="IRS unread copies after CS4 below SL6 or CS6: answer the last accepted "
                               "counter's parity, or repeat the keyed command (default %(default)s)")
@@ -227,7 +237,7 @@ def arguments(air):
                               '(default %(default)s)')
     traffic.add_argument('--p3-irs-reply-offset-ms', type=reply_offsets, default=0.0, metavar='N',
                          help='with --p3-mail: shift IRS control pulses N ms from their selected short aim '
-                              '(raster or peer) and peer-relative long aim; short:N or long:N moves one, '
+                              '(raster or peer) and from where the first long ACK keyed; short:N or long:N moves one, '
                               'short:N,long:M each (negative is earlier; default %(default)s)')
     traffic.add_argument('--p3-qrt-confirm', action='store_true',
                          help='on by --p3-mail: send the terminal marker after the QRT ACK and await opposite '
@@ -276,10 +286,11 @@ def arguments(air):
     p4.add_argument('--p4-hold-cycles', type=int, default=None, metavar='N',
                     help='idle cycles before the hold gives up (default 6; 16 with --p4-mail)')
     p4.add_argument('--p4-answer-offset', type=float, default=None, metavar='SECONDS',
-                    help='answer after a peer short, body or normal onset (default 0.920 seconds)')
-    p4.add_argument('--p4-breakin', choices=('body', 'y27'), default='body',
-                    help='how we ask a sending peer for the turn: an idle 0x40 body, or a bare Y27 that waits '
-                         'for its grant (default %(default)s)')
+                    help=f'answer after a peer short, body or normal onset (default {ANSWER_S} seconds)')
+    p4.add_argument('--p4-breakin', choices=('stock', 'body', 'y27'), default='stock',
+                    help="how we ask a sending peer for the turn: stock asks with a Y27 + idle 0x40 body and "
+                         "takes only the gateway's own 0x40 body as the grant; body is the 11-25 entry (a bare "
+                         "Y27 to a long peer, and a V27 grants); y27 always asks bare (default %(default)s)")
 
     p4.add_argument('--p4-opening', metavar='V[,V...]', help='opening robust shorts (default 7,38; 6,9,8 with --after-robust p4-robust)')
     p4.add_argument('--p4-entry-timeout', type=float, default=20.,
@@ -310,8 +321,11 @@ def arguments(air):
                         help="bit 0 of the bridge's P2 marker: the counter's parity, or its complement "
                              "(keys k=2 as K4MCK's did); default %(default)s")
     robust.add_argument('--robust-p2-opening', choices=('none', 'k9'), default='k9',
-                        help="k9 keys K4MCK's counter-0 k=9 frame first, counted as one of --robust-p2-max's "
-                             "slots (default %(default)s)")
+                        help="k9 keys until the first P2 CS1 or entry 6, at most 36 countdown cycles; "
+                             "--robust-p2-max counts only the following callsign slots (default %(default)s)")
+    robust.add_argument('--robust-p2-opening-cycles', type=int, choices=range(1, 37),
+                        metavar='N', help='key exactly N k9 opening cycles, ignoring replies; '
+                             '1 through 36, off by default')
     robust.add_argument('--robust-p3-without-grant', type=int, metavar='K',
                         help='after K bridge cycles without a grant, go on to PACTOR-3 anyway; off by default')
 
@@ -546,11 +560,11 @@ def flags(peer, level, args, directory, send):
     p4_answer_offset = getattr(args, 'p4_answer_offset', None)
     if p4_answer_offset is None:
         p4_answer_offset = .900 if p4_mail_preset and arm_name == 'chain-b' and not getattr(
-            getattr(args, 'selected_audio', None), 'p4_answer_residual_ms', 0) else .920
-    p4_breakin = getattr(args, 'p4_breakin', 'body')
+            getattr(args, 'selected_audio', None), 'p4_answer_residual_ms', 0) else ANSWER_S
+    p4_breakin = getattr(args, 'p4_breakin', 'stock')
     if not p4_link and (p4_data != 'none'
                         or p4_link_timeout != 600. or p4_hold_cycles != 6
-                        or p4_answer_offset != .920 or p4_breakin != 'body'
+                        or p4_answer_offset != ANSWER_S or p4_breakin != 'stock'
                         or p4_train_policy != 'repeat'):
         raise ValueError('P4 policy (--p4-train-policy and other P4 knobs) requires --p4-link or --p4-mail')
     supervisor = _supervisor_channel(args, send)
@@ -564,7 +578,7 @@ def flags(peer, level, args, directory, send):
     # Both spellings would reach the parser and the last would win, but the line
     # is the record of what flew: one waveform per line or the tape is scored
     # against a guess.
-    if '--p3-control-waveform' in _said(args):
+    if any(group[0] == '--p3-control-waveform' for group in mail_words(_said(args))):
         words = _without(words, ('--p3-control-waveform', 1))
     speed_up = getattr(args, 'speed_up', 'auto')
     words[words.index('--p3-speed-up') + 1] = speed_up
@@ -591,8 +605,14 @@ def flags(peer, level, args, directory, send):
     breakin_cs5 = getattr(args, 'p3_breakin_cs5', ArqConfig.p3_breakin_cs5)
     if breakin_cs5 != ArqConfig.p3_breakin_cs5:
         words += ['--p3-breakin-cs5', breakin_cs5]
-    if getattr(args, 'p3_cs4_parity', False):
+    if getattr(args, 'p3_cs4_parity', ArqConfig.p3_cs4_parity):
         words += ['--p3-cs4-parity']
+    else:
+        words += ['--no-p3-cs4-parity']
+    if not getattr(args, 'p3_soft_combine', ArqConfig.p3_soft_combine):
+        words += ['--no-p3-soft-combine']
+    if not getattr(args, 'p3_repeat_bound', True):
+        words += ['--no-p3-repeat-bound']
     unread_after_gear = getattr(args, 'p3_unread_after_gear', ArqConfig.p3_unread_after_gear)
     if unread_after_gear != ArqConfig.p3_unread_after_gear:
         words += ['--p3-unread-after-gear', unread_after_gear]
@@ -692,8 +712,8 @@ def flags(peer, level, args, directory, send):
         for flag, value, default in (
                 ('--p4-link-timeout', p4_link_timeout, 600.),
                 ('--p4-hold-cycles', p4_hold_cycles, 6),
-                ('--p4-answer-offset', p4_answer_offset, .920),
-                ('--p4-breakin', p4_breakin, 'body'),
+                ('--p4-answer-offset', p4_answer_offset, ANSWER_S),
+                ('--p4-breakin', p4_breakin, 'stock'),
                 ('--p4-train-policy', p4_train_policy, 'repeat')):
             if p4_link and (p4_mail_preset or value != default):
                 words += [flag, str(value)]
@@ -737,6 +757,9 @@ def flags(peer, level, args, directory, send):
                 words += ['--robust-p3-without-grant', str(max(1, forced))]
             words += ['--robust-p2-marker-flag', getattr(args, 'robust_p2_marker_flag', 'inverted'),
                       '--robust-p2-opening', getattr(args, 'robust_p2_opening', 'k9')]
+            opening_cycles = getattr(args, 'robust_p2_opening_cycles', None)
+            if opening_cycles is not None:
+                words += ['--robust-p2-opening-cycles', str(opening_cycles)]
         if fallback is not None:
             if fallback < 1:
                 raise ValueError('--connect-fallback-after counts unanswered calls')
@@ -765,7 +788,7 @@ def flags(peer, level, args, directory, send):
                              'or long cycles')
         args.repeat_gear = 0
         args.observe_after_link_down = False
-        if '--p3-control-waveform' not in _said(args):
+        if not any(group[0] == '--p3-control-waveform' for group in mail_words(_said(args))):
             words[words.index('--p3-control-waveform') + 1] = 'historical'
         words = _without(words, ('--p3-speed-up', 1), ('--hold', 1))
         words += ['--p3-speed-up', 'hold', '--hold', '32',
@@ -848,7 +871,7 @@ def flags(peer, level, args, directory, send):
                   '--mail-out', str(directory / 'mail')]
     if send:
         words += ['--mail-send', str(send)]
-    if '--mail-fetch' in words:
+    if any(group[0] == '--mail-fetch' for group in mail_words(words)):
         words += _password_flags(args)
     words += supervisor
     idle_id = getattr(args, 'p1_idle_id_every', 0)
@@ -885,8 +908,10 @@ def flags(peer, level, args, directory, send):
         adjustments['p3_qrt_confirm'] = True
     if getattr(args, 'p3_tx_gear_hold', False):
         adjustments['p3_tx_gear_hold'] = True
-    if getattr(args, 'p3_cs4_parity', False):
-        adjustments['p3_cs4_parity'] = True
+    adjustments['p3_cs4_parity'] = getattr(args, 'p3_cs4_parity', ArqConfig.p3_cs4_parity)
+    adjustments['p3_soft_combine'] = getattr(args, 'p3_soft_combine', ArqConfig.p3_soft_combine)
+    if not getattr(args, 'p3_repeat_bound', True):
+        adjustments['p3_repeat_bound'] = False
     adjustments['p3_repeated_cs4'] = getattr(args, 'p3_repeated_cs4', ArqConfig.p3_repeated_cs4)
     adjustments['p3_unread_after_gear'] = getattr(args, 'p3_unread_after_gear', ArqConfig.p3_unread_after_gear)
     adjustments['p3_breakin_cs5'] = getattr(args, 'p3_breakin_cs5', ArqConfig.p3_breakin_cs5)
@@ -941,6 +966,8 @@ def flags(peer, level, args, directory, send):
                 adjustments['robust_p3_forced'] = max(1, args.robust_p3_without_grant)
             adjustments.update(robust_p2_marker_flag=getattr(args, 'robust_p2_marker_flag', 'inverted'),
                                robust_p2_opening=getattr(args, 'robust_p2_opening', 'k9'))
+            if getattr(args, 'robust_p2_opening_cycles', None) is not None:
+                adjustments['robust_p2_opening_cycles'] = args.robust_p2_opening_cycles
         if fallback is not None:
             adjustments['connect_fallback_after'] = fallback
     if after_connect != 'arq' and not (after_connect == 'p1-robust' and p4_link):
@@ -1068,7 +1095,6 @@ def _p2_mail_flags(level, args, directory, send):
     if send:
         words += ['--mail-send', str(send)]
     return words, dict(p2_mail=True, max_pactor_level=2,
-                       p2_phase_delay_ms=18.75,
                        p1_status_bits45=1, p1_entry_response='0x6A9',
                        entry_sl=1, max_speed_level=3, setup_phase='reply',
                        speed_up=args.speed_up,
@@ -1203,7 +1229,7 @@ PACKETS = re.compile(r'^packet counters sent: (.+)$', re.M)
 COUNTER = re.compile(r'#(\d+)')
 DECODED_FULL = re.compile(r'^control signals decoded (\d+) \(([^)]*)\)', re.M)
 NULL = re.compile(r'^connect candidates: (.+?) -- ', re.M)
-UPGRADED = re.compile(r'link upgraded to PACTOR-3')
+UPGRADED = re.compile(r'link upgraded to PACTOR-3(?: at SL\d+)?(?: ([^\n]+))?')
 GRANT = re.compile(r'0x59A')
 MAIL_MOVED = re.compile(r'^mail: (?:received|wrote|accepted) .+$', re.M)
 MAIL_STAGE = re.compile(r'^mail: stage (.+)$', re.M)
@@ -1291,8 +1317,8 @@ def readout(mode, record, text):
                             'the PACTOR-3 control reader only runs inside a PACTOR-3 link and '
                             'this arm never entered one, so the zero is the link state rather '
                             'than a reading of the channel'))
-    if UPGRADED.search(text):
-        did.append('the link upgraded to PACTOR-3 on the peer\'s grant')
+    if upgraded := UPGRADED.search(text):
+        did.append(f"the link upgraded to PACTOR-3 {upgraded.group(1) or ''}".rstrip())
     if 'link upgraded to PACTOR-2' in text:
         did.append('the link entered PACTOR-2')
     if said.get('p2_mail'):
@@ -1341,10 +1367,15 @@ def _password_flags(args):
 def ready(mode, plan):
     from contextlib import nullcontext
     from .station import winlink_password
-    words = plan['command']
-    if '--mail-fetch' not in words:
+    groups = list(mail_words(plan['command']))
+    if not any(group[0] == '--mail-fetch' for group in groups):
         return nullcontext()
-    named = words[words.index('--mail-password-file') + 1] if '--mail-password-file' in words else None
+    named = None
+    for group in groups:
+        flag, separator, value = group[0].partition('=')
+        if flag == '--mail-password-file':
+            named = value if separator else group[1]
+            break
     return winlink_password(named)
 
 

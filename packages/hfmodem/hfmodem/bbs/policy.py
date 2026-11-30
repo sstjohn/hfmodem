@@ -106,6 +106,7 @@ class QuotaStatus:
     reset_at: datetime
     timezone: str
     reserved_seconds: float = 0.0
+    sampled_at: float = 0.0
 
 
 class QuotaManager:
@@ -167,7 +168,7 @@ class QuotaManager:
             reserved = self._unused(player_id, day, now)
             used = max(0.0, charged - reserved)
             limit = self.config.effective_limits(canonical_callsign).door_seconds_per_day
-            return QuotaStatus(used, max(0.0, limit - used), reset, self.config.quota_timezone, reserved)
+            return QuotaStatus(used, max(0.0, limit - used), reset, self.config.quota_timezone, reserved, now)
 
     def _reserve(self, db, lease_id, player_id, callsign, start, now, wall):
         interval_wall = wall + timedelta(seconds=start - now)

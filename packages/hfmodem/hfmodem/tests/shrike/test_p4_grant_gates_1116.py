@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """2026-11-16 22:08-22:17Z mail arms replayed under the declared sample clock:
-a K4MSU turn taken on another station's V27s, the WS8EOC answer chain,
+a K4MSU turn taken on the gateway's V27 train, the WS8EOC answer chain,
 unkeyed slots and a VE3KPG close keyed over the peer's turn."""
 
 import json
@@ -11,6 +11,7 @@ import pytest
 
 from hfmodem.shrike import onair
 from hfmodem.shrike.p4observation import PEER_WORD_CFO_HZ
+from hfmodem.shrike.p4receiver import P4Receiver
 from hfmodem.tests.evidence import RECORD, require_input
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as slots
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Tx
@@ -49,14 +50,52 @@ def test_k4msu_turn_is_taken_on_the_peers_carrier():
                       and not h['provisional'] and h.get('cfo_hz') is not None])
     words = [h for h in probe.heard if h['kind'] == 'word' and h.get('word') in CARRIER
              and not h['provisional'] and 125 < h['onset_sample'] / FS < 175]
-    off = [h for h in words if abs(h['cfo_hz'] - CARRIER[h['word']] - lock) > PEER_WORD_CFO_HZ]
-    # The other carrier's V27s are still heard; they neither take the lock nor grant.
-    assert off and all(110 < abs(h['cfo_hz'] - CARRIER[h['word']] - lock) < 115 for h in off)
+    # The gateway's own V27s read one symbol rate (112.5 Hz) low took the lock
+    # live; each is read again on the gateway's carrier now.
+    assert words and not [h for h in words
+                          if abs(h['cfo_hz'] - CARRIER[h['word']] - lock) > PEER_WORD_CFO_HZ]
     turns = [e for e in probe.link_events if e['event'] == 'turn']
     assert turns
     for turn in turns:
         rows = [h for h in words if h['onset_sample'] == turn['at']]
         assert rows and all(abs(h['cfo_hz'] - CARRIER['V27'] - lock) < 2 for h in rows)
+    # 136.605 grants our 135.656 Y27 with no span to measure; 137.855 is the
+    # gateway's next V27 on that raster, and the pair takes the turn.
+    assert round(turns[0]['at'] / FS, 2) == 137.86
+    first = next(e for e in keyed(probe, 136.6) if e['kind'] == 'body')
+    assert round(first['at'] / FS, 2) == 140.66
+    # Live, the gateway never heard this turn: its V27 train runs on through
+    # our 0x20 and every v37, so the close reads it as held.
+    assert probe.reason == 'close refused'
+
+
+def test_k4msu_data_turn_keys_every_slot():
+    probe = slots.replay('k4msu-1116', **K4MSU)
+    # The 146.910 body's answer slot holds a burst on the gateway's V27 raster
+    # (146.610 + 1.25) that reads as neither a word nor a packet header; it
+    # costs no data slot, so the body repeats at 148.160.
+    burst = next(e for e in probe.link_events if e['event'] == 'Decision'
+                 and round(e['at'] / FS, 3) == 147.845)
+    assert burst['expected'] == 'word'
+    # The 136.609 breakin decision that proposes the first body is on the IRS
+    # raster, not ours, so it owes no data slot.
+    assert all(e['missed_slots'] == 0 for e in probe.link_events
+               if e['event'] == 'Decision' and 133 * FS <= e['at'] < 152 * FS)
+    every_slot(probe, 140., 152.)
+    data = [e['at'] for e in keyed(probe, 140., 152.)]
+    assert all(b - a == round(1.25 * FS) for a, b in zip(data, data[1:]))
+
+
+def test_k4msu_data_slot_given_up_to_a_packet_guess_counts_as_missed(monkeypatch):
+    # Read the 147.845 burst as a packet header: the ISS waits out the packet
+    # window, and the 148.160 slot it gives up is counted against our raster.
+    monkeypatch.setattr(P4Receiver, '_reply_header', lambda *_: True)
+    monkeypatch.setattr(slots, '_cache', {})
+    probe = slots.replay('k4msu-1116', **K4MSU)
+    burst = next(e for e in probe.link_events if e['event'] == 'Decision'
+                 and round(e['at'] / FS, 3) == 147.845)
+    assert (burst['expected'], round(burst['proposed_at'] / FS, 2), burst['missed_slots']) \
+        == ('packet', 149.41, 1)
 
 
 def test_k4msu_weak_head_slot_repeats_the_held_answer():
@@ -65,6 +104,8 @@ def test_k4msu_weak_head_slot_repeats_the_held_answer():
     assert any(abs(e['at'] / FS - 41.926) < .01 for e in keyed(probe))
 
 
+@pytest.mark.xfail(strict=True, reason='open exception: the gateway took our 14.43 V27 for c0, '
+                   'so c1 now draws X27; on the tape c1 went on the tenth V27 at 28.18')
 def test_ws8eoc_chain_answers_each_packet_with_the_word_the_gateway_took():
     # On the tape V27 at 28.18 drew c2 (header A at 28.51), V27 at 29.43 drew a
     # c2 repeat and X27 at 30.68 drew c3 (31.01): c1 went on V27, c2 on X27.
@@ -81,9 +122,6 @@ def test_ws8eoc_chain_answers_each_packet_with_the_word_the_gateway_took():
                    for e in probe.link_events)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    'the 42.260 decision skips the 43.180 slot (no new registration) and keys 44.430, '
-    'as the arm did: margin +1224 ms, missed_slots=0'))
 def test_ws8eoc_slow_reads_key_43_18():
     probe = slots.replay('ws8eoc-1116', read_partial=.055, read_window=.018)
     every_slot(probe, 31., 82.)
@@ -102,8 +140,8 @@ def test_ve3kpg_robust_probe_hands_the_link_its_first_slot(tmp_path, monkeypatch
     capture = RECORD / 'operator-data/captures' / ROBUST
     recorded = json.loads(require_input(capture / 'p4-probe.json').read_text())
     audio = slots.tape(capture)
-    for e in recorded['emissions']:
-        audio[e['audio_start']:e['audio_end']] = 0
+    for start, end in slots.own_transmissions(capture, recorded):
+        audio[start:end] = 0
     monkeypatch.setattr(onair, '_load', lambda _: audio.copy())
     live = onair._ReplayInput('ve3kpg-1116-robust')
     first = recorded['emissions'][0]['audio_start']

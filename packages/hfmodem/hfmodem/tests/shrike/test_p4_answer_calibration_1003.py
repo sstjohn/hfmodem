@@ -10,6 +10,7 @@ import pytest
 from hfmodem.core import config
 from hfmodem.core.rigs import RIGS, resolve_tx_timing
 from hfmodem.shrike import onair, p4turn
+from hfmodem.shrike.p4turn import ANSWER_S
 from hfmodem.shrike.p4receiver import Clock, Expect, Kind, Observation
 from hfmodem.tests.shrike.test_p4_link_0927 import Tx
 from hfmodem.tests.shrike.test_p4turn import ack_frame, machine, propose_ack
@@ -31,7 +32,7 @@ def plan(tmp_path, residual=31.4, *, rig='ftdx10', evidence='1112 and 1129 witne
 
 def scoped(stream, timing, call):
     tx = SimpleNamespace(p4_link_options=SimpleNamespace(tx_timing_plan=timing,
-        p4_answer_offset=.920), p4_probe=SimpleNamespace(link_events=[]))
+        p4_answer_offset=ANSWER_S), p4_probe=SimpleNamespace(link_events=[]))
     return onair._p4_answer_timing_scope(lambda *_: call())(tx, stream, GRID)
 
 
@@ -67,13 +68,13 @@ def test_evidence_is_required_and_zero_restores_prior_value(tmp_path):
 def test_offset_workaround_cannot_be_combined(tmp_path, offset):
     args = onair.build_parser().parse_args(['--p4-link', '--p4-answer-offset', str(offset)])
     args.tx_timing_plan = plan(tmp_path)
-    with pytest.raises(SystemExit, match='requires --p4-answer-offset 0.920'):
+    with pytest.raises(SystemExit, match=f'requires --p4-answer-offset {ANSWER_S}'):
         onair._p4_entry_defaults(args)
 
 
 @pytest.mark.parametrize('field', ['audio_in', 'audio_out'])
 def test_endpoint_override_requires_its_own_calibration(tmp_path, field):
-    args = SimpleNamespace(tx_timing_plan=plan(tmp_path), p4_answer_offset=.920,
+    args = SimpleNamespace(tx_timing_plan=plan(tmp_path), p4_answer_offset=ANSWER_S,
                            **{field: 'another device'})
     with pytest.raises(SystemExit, match='endpoints'):
         onair._p4_answer_timing_defaults(args)
@@ -88,7 +89,7 @@ def test_all_answer_forms_share_one_scheduler_correction(tmp_path, residual_ms, 
     baseline_lead = onair._prekey_lead(stream, SETTLE_N)
     notice = stream.key_notice
     onset = 10 * FS
-    due = onset + round((3.4 if kind in (Kind.LONG, Kind.CHIRP) else .920)*FS)
+    due = onset + round((3.4 if kind in (Kind.LONG, Kind.CHIRP) else ANSWER_S)*FS)
     original = _key(stream, due)
 
     def run():
@@ -96,7 +97,7 @@ def test_all_answer_forms_share_one_scheduler_correction(tmp_path, residual_ms, 
         assert lead == baseline_lead + delta
         assert stream.key_notice == notice + delta
         assert lead-stream.key_notice == baseline_lead-notice
-        m, _ = machine(role='irs', prekey_lead=lead/FS)
+        m, _ = machine(role='irs', prekey_lead=lead/FS, answer_offset=ANSWER_S)
         frame = ack_frame(onset, b'offline', 0, kind)
         if kind == Kind.SHORT:
             frame = replace(frame, observation=replace(frame.observation, frame=None, value=13))
@@ -188,6 +189,7 @@ def drive(monkeypatch, timing, kind, *, stall=0, geometry_n=0):
     tx.settle = .040
     tx.p4_probe.emissions.clear()
     tx.p4_link_options.tx_timing_plan = timing
+    tx.p4_link_options.p4_answer_offset = ANSWER_S
     tx.p4_link_options.audio_in = timing.p4_audio_input
     tx.p4_link_options.audio_out = timing.p4_audio_output
     tx.p4_link_options.p4_link_timeout = (1.3 if stall and kind not in (Kind.LONG, Kind.CHIRP) else 4.3)
@@ -241,7 +243,7 @@ def test_driver_nominal_and_local_clocks_and_earlier_decision(tmp_path, monkeypa
     with monkeypatch.context() as patch:
         tx, stream, _ = drive(patch, calibrated, kind)
     assert base.outputs and stream.outputs
-    nominal = FS+round((3.4 if kind in (Kind.LONG, Kind.CHIRP) else .920)*FS)
+    nominal = FS+round((3.4 if kind in (Kind.LONG, Kind.CHIRP) else ANSWER_S)*FS)
     assert base.outputs[0][0] == stream.outputs[0][0] == nominal
     assert stream.outputs[0][1] == base.outputs[0][1]-RESIDUAL
     for entry in tx.p4_probe.emissions:

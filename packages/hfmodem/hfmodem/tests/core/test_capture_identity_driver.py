@@ -147,10 +147,16 @@ def test_successful_native_run_reports_journal_failure(tmp_path, monkeypatch, jo
                 return broken()
             return original_status(self, writer)
         monkeypatch.setattr(onair._CaptureWriter, 'publish_status', failed_shutdown)
+    # The session forgets its registry entry on the way out; keep the writer it was given.
+    prepare, writers = ci.prepare_output, []
+    monkeypatch.setattr(ci, 'prepare_output',
+                        lambda *a, **k: writers.append(prepare(*a, **k)) or writers[-1])
     with pytest.raises(OSError, match='synthetic-journal-failure'):
         onair.run(args)
     assert cards[0].closed and rigs[0].stopped
-    assert onair._CAPTURE_ROOTS[Path(args.outdir)]._status['failed']
+    (capture, writer), = writers
+    assert writer.root == Path(args.outdir) and writer._status['failed']
+    assert Path(args.outdir) not in onair._CAPTURE_ROOTS
 
 
 @pytest.mark.realtime
@@ -196,6 +202,7 @@ def test_actual_native_deferred_work_finishes_only_its_original_capture(tmp_path
         assert not old_capture.lifecycle()['capture_complete']
         old_end = (old_root / '.capture-ended.json').read_bytes()
         assert old_cards[0].closed and old_rigs[0].stopped
+        assert onair._CAPTURE_ROOTS[old_root] is old_writer
 
         new_args, _, new_cards, new_rigs = _native(tmp_path / 'new', monkeypatch)
         assert onair.run(new_args) == 0
@@ -214,6 +221,7 @@ def test_actual_native_deferred_work_finishes_only_its_original_capture(tmp_path
         old_clock_id = old_recording.audio.record['clock_id']
         old_queue.store()
         assert old_capture.lifecycle()['capture_complete']
+        assert all(writer is not old_writer for writer, _ in old_queue._owned.values())
         assert (old_root / '.capture-ended.json').read_bytes() == old_end
         assert digests(new_root) == new_before
         assert new_capture.lifecycle()['capture_complete']

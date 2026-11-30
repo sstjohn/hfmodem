@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 from hashlib import sha256
+import gc
 import json
 import os
 from pathlib import Path
@@ -155,6 +156,18 @@ def test_station_opens_requested_channels(monkeypatch, output_device):
         assert sa.channels == made["s"].channels == 2
     finally:
         sa.close()
+
+
+def test_a_closed_station_leaves_nothing_frozen(monkeypatch):
+    sa, _ = station(monkeypatch)
+    monkeypatch.setattr(FakeStream, "start", lambda self: self.run(audio._LAT_MEDIAN_N))
+    gc.unfreeze()
+    sa.open()
+    try:
+        assert gc.get_freeze_count() > 0
+    finally:
+        sa.close()
+    assert gc.get_freeze_count() == 0
 
 
 @pytest.mark.parametrize("channels", [0, -1, 2.0, "2", None])

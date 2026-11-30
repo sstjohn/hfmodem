@@ -23,7 +23,7 @@ import time
 
 from .hostio import listen
 from .socketpair import hang_up
-from .waits import join
+from hfhost.waits import join
 
 # Version, deployment secret, role, supervisor lease, attachment. Role zero
 # holds the lease and sends one zero heartbeat byte; one/two carry command/data,

@@ -24,8 +24,8 @@ The three arms that are not the session:
 
   * THE GRID. Where a PACTOR-2 burst keys and where its answer is read, against
     the same `_MasterGrid` PACTOR-3 flies on. A shaped burst opens with the
-    leading tail of its own first pulse, so it goes out by the retained pulse
-    lead early, accounting for the transmit trim.
+    leading tail of its own first pulse; the native phase offset and transmit
+    trim determine where that tail meets the slot boundary.
   * THE CONTROL. A PACTOR-1 link that never hears a PACTOR-2 key, with its
     numbers pinned: nothing above may change what the one protocol every PACTOR
     station has does.
@@ -255,14 +255,12 @@ def test_a_pactor2_qso_from_the_connect_to_the_goodbye() -> None:
 # The grid: where a PACTOR-2 burst keys, and where its answer is read
 # --------------------------------------------------------------------------- #
 
-def _grid(*, long: bool, sending: bool = True, d_ms: float = 80.0):
-    """A settled PACTOR-2 grid, at PACTOR-3's own measured turnaround.
+def _grid(*, long: bool, sending: bool = True, d_ms: float = 92.0):
+    """A settled PACTOR-2 grid, at HB9AK's measured answer instant.
 
-    80 ms, because that is the only turnaround anything here has measured
-    (`_MasterGrid.data_n`) and [SCS] s2 says PACTOR-2 changes nothing about it:
-    "the transmit delay and the receiver recovery time of the used equipment
-    therefore remain unchanged in comparison with Level I". At that gap the
-    answer lands exactly where `pactor2.cs_slot` puts it.
+    The legacy grid's 0.800 s packet reference plus 92 ms gives the 892 ms
+    packet-relative turnaround measured on HB9AK. The live P2 reader uses the
+    emitted phase recorded by `_p2_keyed_reply`, including the native offset.
     """
     raster = onair._MasterGrid(0, SLOT_N, round(onair.TX_OFFSET_S * FS),
                                packet_n=round(spec.P1_PACKET_S * FS),
@@ -278,12 +276,11 @@ def _grid(*, long: bool, sending: bool = True, d_ms: float = 80.0):
 
 
 def test_the_grid_answers_a_pactor2_packet_at_the_slot_it_renders() -> None:
-    """0.880 s short and 3.360 s long -- `pactor2.cs_slot` from the other side.
+    """0.892 s short and 3.392 s long -- `pactor2.cs_slot` from the other side.
 
-    The two figures have to agree or the link is deaf in one direction with
-    nothing on the air to say so: `cs_slot` is where our own transmitter puts
-    the answer to a peer's packet, and `rx_due` is where our receiver looks for
-    the answer to ours.
+    These are the packet-relative turnaround numbers. The native TX reference
+    is 18.75 ms after the boundary; the live ISS P2 read uses that emitted
+    reference, while `rx_due` preserves the legacy P1 fallback clock.
     """
     short, long = _grid(long=False), _grid(long=True)
     assert short.data_n == onair.P2_PACKET_N == round(0.800 * FS)
@@ -295,8 +292,8 @@ def test_the_grid_answers_a_pactor2_packet_at_the_slot_it_renders() -> None:
     for raster, path in ((short, pactor2.PATHS[0]), (long, pactor2.PATHS_LONG[0])):
         due = raster.rx_due(0) - raster.boundary(0)
         assert due == round(pactor2.cs_slot(path) * FS), due
-    assert short.rx_due(0) - short.boundary(0) == round(0.880 * FS)
-    assert long.rx_due(0) - long.boundary(0) == round(3.360 * FS)
+    assert short.rx_due(0) - short.boundary(0) == round(0.892 * FS)
+    assert long.rx_due(0) - long.boundary(0) == round(3.392 * FS)
     # ...and 10 ms in front of PACTOR-3's at either length, which is the one
     # pulse the two combs differ by.
     assert (onair.P3_PACKET_N - onair.P2_PACKET_N
@@ -353,7 +350,7 @@ def test_p2_phase_reference_survives_production_transmit_trim(
     first = int(np.flatnonzero(abs(raw) > .02 * max(abs(raw)))[0])
     assert first > 0  # the old full-lead placement fails this nonzero trim
     np.testing.assert_array_equal(written[0], onair._trim_silence(raw))
-    assert tx.boundary + pactor2.pulse_lead() - first == epoch
+    assert tx.boundary + pactor2.pulse_lead() - first == epoch + onair.P2_PHASE_DELAY_N
 
 
 def test_a_pactor2_burst_keys_its_pulse_lead_early() -> None:
@@ -361,8 +358,8 @@ def test_a_pactor2_burst_keys_its_pulse_lead_early() -> None:
 
     `pactor2.tx_pulse` spans nearly four symbols, so the first pulse's leading
     tail begins 18.75 ms before its phase reference in the raw render. The
-    transmit trim removes part of that tail; only the retained lead should
-    precede the boundary, keeping the reference on the grid.
+    transmit trim removes part of that tail; the native phase reference is
+    18.75 ms past the grid boundary.
     """
     lead = pactor2.pulse_lead()
     assert lead == 900 == round(0.01875 * FS)
@@ -375,7 +372,8 @@ def test_a_pactor2_burst_keys_its_pulse_lead_early() -> None:
     what, at, slot = tx.at[-1]
     assert n == P2_LADDER.payload(1, False) == 5
     trimmed_lead = _trimmed_lead(tx.audio[-1])
-    assert (slot, at) == (4, raster.boundary(4) - trimmed_lead)
+    assert (slot, at) == (4, raster.boundary(4) - trimmed_lead
+                          + onair.P2_PHASE_DELAY_N)
     assert "SL1-short" in what, what
 
     # The long frame keys three slots on, accounting for its own trim.
@@ -385,7 +383,8 @@ def test_a_pactor2_burst_keys_its_pulse_lead_early() -> None:
     assert "SL3-long" in what and "156B" in what, what
     assert (slot, at) == (
         4 + LONG_TICKS,
-        raster.boundary(4 + LONG_TICKS) - _trimmed_lead(tx.audio[-1]))
+        raster.boundary(4 + LONG_TICKS) - _trimmed_lead(tx.audio[-1])
+        + onair.P2_PHASE_DELAY_N)
 
     # A codeword takes the same lead, and it takes the CYCLE's arrangement --
     # the one the packet it answers went out in. A fresh flip here would put our
@@ -395,7 +394,8 @@ def test_a_pactor2_burst_keys_its_pulse_lead_early() -> None:
     tx.aim(raster, slot)
     tx.send_p2_cs(0)
     what, at, _slot = tx.at[-1]
-    assert at == raster.boundary(slot) - _trimmed_lead(tx.audio[-1])
+    assert at == (raster.boundary(slot) - _trimmed_lead(tx.audio[-1])
+                  + onair.P2_PHASE_DELAY_N)
     assert np.array_equal(
         tx.audio[-1],
         pactor2.control_signal(0, swapped=bool(raster.shift(slot))))
@@ -425,7 +425,7 @@ def test_the_answer_slot_reads_the_codeword_our_own_renderer_keys() -> None:
             at = int(round(slot * FS))
             audio[at - lead:at - lead + cs.size] += 0.2 * cs
             got = p2rx.control_signal_at(audio, at, swapped=swapped)
-            assert got == (4, 0), (path.name, swapped, got)
+            assert got is not None and got[:2] == (4, 0), (path.name, swapped, got)
             # NEGATIVE: the home arrangement does not read a swapped cycle.
             assert p2rx.control_signal_at(audio, at, swapped=not swapped) is None
             # NEGATIVE: nor does the instant a PACTOR-3 grid would aim at.

@@ -7,8 +7,7 @@ decoded copies, not transmissions inferred through an unreadable interval.
 Control replies have their own counter so they cannot reset packet retries.
 """
 
-from ..winlink import mask_pr
-from . import compress, spec
+from . import spec
 
 
 class TrafficLog:
@@ -19,63 +18,7 @@ class TrafficLog:
         self.requested_rx_level = None
         self._request_reported = False
         self.generations = {"RX": 0, "TX": 0}
-        self._mask = []
-        self._line_prefix = bytearray()
-        self._login_line = False
         self._arq = None
-        self._mask_cursor = 0
-        self._pending = 0
-
-    def reset_login(self):
-        self._mask.clear()
-        self._line_prefix.clear()
-        self._login_line = False
-        self._mask_cursor = self._pending = 0
-
-    def _sync_pending(self):
-        pending = getattr(self._arq, "_buffer_raw", None)
-        if pending is not None:
-            consumed = self._pending - pending
-            if consumed > 0:
-                del self._mask[:consumed]
-            elif consumed < 0:
-                self._mask[:0] = [False] * -consumed
-            self._pending = pending
-            self._mask_cursor = 0
-        return pending
-
-    def queued(self, count):
-        self._sync_pending()
-        self._pending += count
-        self._mask.extend([False] * max(0, self._pending - len(self._mask)))
-
-    def withhold(self, blob):
-        pending = self._sync_pending()
-        if pending is not None:
-            del self._mask[pending:]
-        for byte in bytes(blob):
-            if byte in (10, 13):
-                self._line_prefix.clear()
-                self._login_line = False
-                hidden = False
-            else:
-                hidden = self._login_line and byte not in (9, 32)
-                if len(self._line_prefix) < 4:
-                    self._line_prefix.append(byte)
-                    self._login_line = self._line_prefix == b";PR:"
-            self._mask.extend([hidden] * len(compress.transparent(bytes((byte,)))))
-
-    def accepted(self, count):
-        self._mask_cursor += count
-
-    def _hidden(self, payload):
-        pending = getattr(self._arq, "_buffer_raw", None)
-        start = self._pending - pending if pending is not None else self._mask_cursor
-        if self._mask:
-            return [self._mask[i] if 0 <= i < len(self._mask) else False
-                    for i in range(start, start + len(payload))]
-        text = payload.decode("latin-1")
-        return [c != m for c, m in zip(text, mask_pr(text))]
 
     def _copy(self, stream, identity):
         old, count = self._copies.get(stream, (None, 0))
@@ -102,20 +45,11 @@ class TrafficLog:
                     f"SL{sl} {kind}")
         cycle = "long/3.75s" if long_cycle else "short/1.25s"
         crc = ("CRC-ENCODED" if direction == "TX" else "CRC-VALID") if crc_ok else "CRC-FAILED"
-        hidden = self._hidden(payload) if direction == "TX" else []
-        if any(hidden):
-            shown_hex = "".join("##" if h else f"{b:02x}"
-                                for b, h in zip(payload, hidden))
-            shown = bytes(0x23 if h else b for b, h in zip(payload, hidden))
-            field = information = None
-        else:
-            shown_hex, shown = payload.hex(), payload
         lines = [f"    [traffic] {direction} P3 {geometry} {cycle} "
                  f"seq={status & 3} type={(status >> 2) & 7} "
                  f"status=0x{status:02x} {counter} [{crc}]",
                  f"    [traffic] {direction} payload {len(payload)}B "
-                 f"hex={shown_hex} bytes={shown!r}"
-                 + (" <PR>" if any(hidden) else "")]
+                 f"hex={payload.hex()} bytes={payload!r}"]
         if field is not None:
             lines.append(f"    [traffic] {direction} field "
                          f"(data+fill+status+CRC, before FEC) hex={field.hex()}")

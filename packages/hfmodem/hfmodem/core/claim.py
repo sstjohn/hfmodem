@@ -541,7 +541,7 @@ def _mutex_busy(fd, **discovery):
         return True, "cleanup in progress (holder unknown)"
 
 
-def _shared(fd=None):
+def _shared(fd=None, *, deadline=None):
     if os.name == "nt":
         return winclaim.shared(fd)
     owned = fd is None
@@ -553,7 +553,8 @@ def _shared(fd=None):
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
-            _, message = _mutex_busy(fd)
+            _, message = (_mutex_busy(fd) if deadline is None else
+                          _mutex_busy(fd, deadline=deadline))
             if message.startswith("admission"):
                 message = "cleanup in progress (holder unknown)"
             raise ClaimBusy(message) from None
@@ -650,11 +651,13 @@ class Admission:
                 _close(fd)
 
 
-def inherited(fd, *, launch=False):
+def inherited(fd, *, launch=False, deadline=None):
     admission_fd = None
     try:
         if launch is not False:
-            admission_fd = _shared(None if launch is True else launch)
+            source = None if launch is True else launch
+            admission_fd = (_shared(source) if deadline is None else
+                            _shared(source, deadline=deadline))
         fd = _fd(fd)
         descriptor = ClaimDescriptor(fd)
         check_inode(descriptor)

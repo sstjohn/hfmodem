@@ -1,0 +1,449 @@
+diff --git a/pactor/crc_frames_test.go b/pactor/crc_frames_test.go
+new file mode 100644
+index 0000000..e49a840
+--- /dev/null
++++ b/pactor/crc_frames_test.go
+@@ -0,0 +1,196 @@
++package pactor
++
++import (
++	"bytes"
++	"encoding/hex"
++	"reflect"
++	"testing"
++)
++
++func TestSplitFrames(t *testing.T) {
++	makeFrame := func(body []byte) ([]byte, string) {
++		t.Helper()
++		wire, err := hex.DecodeString(docrc(hex.EncodeToString(body)))
++		if err != nil {
++			t.Fatal(err)
++		}
++		decoded, err := hex.DecodeString(unstuff(hex.EncodeToString(wire)))
++		if err != nil {
++			t.Fatal(err)
++		}
++		return wire, string(decoded)
++	}
++	first, firstFrame := makeFrame([]byte{0, 1, 'O', 'K', 0})
++	second, secondFrame := makeFrame([]byte{31, 7, 0, 'X'})
++	literalAA, literalAAFrame := makeFrame([]byte{31, 7, 0, 0xaa})
++	corrupt := append([]byte(nil), first...)
++	corrupt[2] ^= 1
++
++	tests := []struct {
++		name string
++		buf  []byte
++		want []string
++	}{
++		{"banner and two frames", bytes.Join([][]byte{[]byte("PTC terminal banner\r\n"), first, second}, nil), []string{firstFrame, secondFrame}},
++		{"literal AA", literalAA, []string{literalAAFrame}},
++		{"invalid frame before valid frame", append(corrupt, second...), []string{secondFrame}},
++		{"re-request", []byte{0xaa, 0xaa, 0xaa, 0x55}, []string{"\xaa\xaa\xaa\x55"}},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			frames, rest := splitFrames(tt.buf)
++			if !reflect.DeepEqual(frames, tt.want) || len(rest) != 0 {
++				t.Fatalf("splitFrames() = %x, rest %x; want %x, empty rest", frames, rest, tt.want)
++			}
++		})
++	}
++
++	// Exercise every split, including inside the header and a stuffed AA.
++	for split := 1; split < len(literalAA); split++ {
++		frames, rest := splitFrames(literalAA[:split])
++		if len(frames) != 0 || len(rest) == 0 {
++			t.Fatalf("split %d: got frames %x, rest %x", split, frames, rest)
++		}
++		frames, rest = splitFrames(append(rest, literalAA[split:]...))
++		if !reflect.DeepEqual(frames, []string{literalAAFrame}) || len(rest) != 0 {
++			t.Fatalf("split %d: got frames %x, rest %x; want %x, empty rest", split, frames, rest, literalAAFrame)
++		}
++	}
++	if !bytes.Equal([]byte(literalAAFrame)[2:6], []byte{31, 7, 0, 0xaa}) {
++		t.Fatal("literal AA did not round-trip")
++	}
++}
++
++func crcTestFrame(t *testing.T, body []byte) ([]byte, string) {
++	t.Helper()
++	wire, err := hex.DecodeString(docrc(hex.EncodeToString(body)))
++	if err != nil {
++		t.Fatal(err)
++	}
++	decoded, err := hex.DecodeString(unstuff(hex.EncodeToString(wire)))
++	if err != nil {
++		t.Fatal(err)
++	}
++	return wire, string(decoded)
++}
++
++func TestSelectResponseFrame(t *testing.T) {
++	_, other := crcTestFrame(t, []byte{2, 0})
++	_, stale := crcTestFrame(t, []byte{31, 1, 'A', 0})
++	_, latest := crcTestFrame(t, []byte{31, 1, 'B', 0})
++	tests := []struct {
++		name      string
++		frames    []string
++		want      string
++		reRequest bool
++	}{
++		{"mismatched channel keeps waiting", []string{other}, "", false},
++		{"last matching channel wins", []string{stale, other, latest}, latest, false},
++		{"second frame re-requests", []string{stale, reRequestFrame}, stale, true},
++		{"first frame re-requests", []string{reRequestFrame, latest}, latest, true},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			got, reRequest := selectResponseFrame(tt.frames, 31)
++			if got != tt.want || reRequest != tt.reRequest {
++				t.Fatalf("selection = %x, re-request %v; want %x, %v", got, reRequest, tt.want, tt.reRequest)
++			}
++		})
++	}
++}
++
++func TestSplitFramesHeaderResync(t *testing.T) {
++	wire, want := crcTestFrame(t, []byte{31, 0})
++	input := append([]byte{'x', 0xaa}, wire...)
++	// Include splits leaving a lone AA, AA AA, or AA AA AA in rest.
++	for split := 0; split <= len(input); split++ {
++		frames, rest := splitFrames(input[:split])
++		more, rest := splitFrames(append(rest, input[split:]...))
++		frames = append(frames, more...)
++		if !reflect.DeepEqual(frames, []string{want}) || len(rest) != 0 {
++			t.Fatalf("split %d: frames %x, rest %x; want %x", split, frames, rest, want)
++		}
++	}
++}
++
++func TestSplitFramesMisleadingCRC(t *testing.T) {
++	// These six body bytes declare ten data bytes but only contain three.
++	// Embed their CRC as data so the first ten wire bytes pass checkcrc.
++	prefix, decoded := crcTestFrame(t, []byte{31, 7, 9, 'a', 'b', 'c'})
++	if len(prefix) != 10 || !checkcrc(hex.EncodeToString([]byte(decoded))) {
++		t.Fatalf("misleading prefix must be ten bytes with a valid CRC: %x", prefix)
++	}
++	body := append([]byte(nil), []byte(decoded)[2:]...)
++	body = append(body, 'd', 'e', 'f', 'g', 'h')
++	wire, want := crcTestFrame(t, body)
++	if !bytes.Equal(wire[:10], prefix) || len(body[3:]) != 10 {
++		t.Fatalf("incorrect misleading frame: %x", wire)
++	}
++	frames, rest := splitFrames(wire[:10])
++	if len(frames) != 0 || !bytes.Equal(rest, wire[:10]) {
++		t.Fatalf("prefix: frames %x, rest %x; want no frames and retained prefix", frames, rest)
++	}
++	for _, input := range [][]byte{wire, append(rest, wire[10:]...)} {
++		frames, tail := splitFrames(input)
++		if !reflect.DeepEqual(frames, []string{want}) || len(tail) != 0 {
++			t.Fatalf("whole: frames %x, rest %x; want %x", frames, tail, want)
++		}
++		if !bytes.Equal([]byte(frames[0])[5:len(frames[0])-2], body[3:]) {
++			t.Fatal("ten data bytes did not round-trip")
++		}
++	}
++}
++
++func TestSplitFramesPendingCap(t *testing.T) {
++	for _, chunk := range [][]byte{
++		[]byte("junk"),
++		{0xaa},
++		append([]byte{0xaa, 0xaa, 31, 1}, bytes.Repeat([]byte{'x'}, 32)...),
++	} {
++		var pending []byte
++		for i := 0; i < maxStuffedFrameSize*2; i++ {
++			pending = append(pending, chunk...)
++			_, pending = splitFrames(pending)
++			if len(pending) > maxStuffedFrameSize {
++				t.Fatalf("iteration %d: retained %d bytes", i, len(pending))
++			}
++		}
++	}
++	pending := []byte{0xaa, 0xaa, 31, 1}
++	for i := 0; i < maxStuffedFrameSize*2; i++ {
++		pending = append(pending, 'x') // endless unterminated response
++		_, pending = splitFrames(pending)
++		if len(pending) > maxStuffedFrameSize {
++			t.Fatalf("unterminated response retained %d bytes", len(pending))
++		}
++	}
++}
++
++func TestSplitFramesCodesAndStuffing(t *testing.T) {
++	for code := byte(0); code <= 7; code++ {
++		body := []byte{0xaa, code} // channel AA must be stuffed, too
++		if code > 0 && code <= 5 {
++			body = append(body, 'X', 0xaa, 0)
++		} else if code >= 6 {
++			body = append(body, 255)
++			body = append(body, bytes.Repeat([]byte{0xaa}, 256)...)
++		}
++		wire, want := crcTestFrame(t, body)
++		for split := 1; split < len(wire); split++ {
++			frames, rest := splitFrames(wire[:split])
++			if len(frames) != 0 || len(rest) == 0 {
++				t.Fatalf("code %d split %d: frames %x, rest %x", code, split, frames, rest)
++			}
++			frames, rest = splitFrames(append(rest, wire[split:]...))
++			if !reflect.DeepEqual(frames, []string{want}) || len(rest) != 0 {
++				t.Fatalf("code %d split %d: frames %x, rest %x", code, split, frames, rest)
++			}
++		}
++	}
++	valid, want := crcTestFrame(t, []byte{31, 0})
++	invalid, _ := crcTestFrame(t, []byte{31, 8})
++	frames, rest := splitFrames(append(invalid, valid...))
++	if !reflect.DeepEqual(frames, []string{want}) || len(rest) != 0 {
++		t.Fatalf("invalid code resync: frames %x, rest %x", frames, rest)
++	}
++}
+diff --git a/pactor/modem.go b/pactor/modem.go
+index c563272..f5c6c4b 100755
+--- a/pactor/modem.go
++++ b/pactor/modem.go
+@@ -21,6 +21,11 @@ import (
+ 
+ const network = "pactor"
+ 
++const reRequestFrame = "\xaa\xaa\xaa\x55"
++
++// Header plus the maximum stuffed channel, code, length, data and CRC.
++const maxStuffedFrameSize = 2*262 + 2
++
+ type Addr struct{ string }
+ 
+ type cstate struct {
+@@ -70,6 +75,7 @@ type Modem struct {
+ 	sendBuf       chan byte
+ 	sendBufLen    int
+ 	packetcounter bool
++	pending       []byte
+ }
+ 
+ func (p *Modem) SetDeadline(t time.Time) error      { return nil }
+@@ -701,7 +707,33 @@ func (p *Modem) writeAndGetResponse(msg string, ch int, isCommand bool, chunkSiz
+ 	for {
+ 		n, str, err = p._read(chunkSize)
+ 		if err == nil {
+-			break
++			writeDebug("response: "+str+"\n"+hex.Dump([]byte(str)), 2)
++			if ch < 0 {
++				break
++			}
++
++			p.pending = append(p.pending, []byte(str)...)
++			var frames []string
++			frames, p.pending = splitFrames(p.pending)
++			var reRequest bool
++			str, reRequest = selectResponseFrame(frames, ch)
++			if reRequest {
++				writeDebug("Packet re-request received!", 2)
++				if err = p._writeChannel(msg, ch, isCommand); err != nil {
++					return 0, "", err
++				}
++				time.Sleep(200 * time.Millisecond)
++				i = 0
++				continue
++			}
++			if str != "" {
++				// Remove the header and CRC from the unstuffed frame.
++				str = str[2 : len(str)-2]
++				n = len(str)
++				p.packetcounter = !p.packetcounter
++				break
++			}
++			err = errors.New("No complete CRC hostmode frame received")
+ 		}
+ 		i += 1
+ 		if i > 9 {
+@@ -709,53 +741,7 @@ func (p *Modem) writeAndGetResponse(msg string, ch int, isCommand bool, chunkSiz
+ 			return 0, "", err
+ 		}
+ 	}
+-	writeDebug("response: "+str+"\n"+hex.Dump([]byte(str)), 2)
+-	if ch >= 0 {
+ 
+-		// check for re-request 	#170#170#170#85
+-		for {
+-			if str != fmt.Sprintf("%c%c%c%c", 170, 170, 170, 85) {
+-				break
+-			}
+-			// packet was re-requested!!
+-			writeDebug("Packet re-request received!", 2)
+-			err = p._writeChannel(msg, ch, isCommand)
+-			if err != nil {
+-				return 0, "", err
+-			}
+-			time.Sleep(200 * time.Millisecond)
+-			n, str, err = p._read(chunkSize)
+-		}
+-		// check then length to prevent out of range panics
+-		// if the answer is <=2 bytes, it's not a CRC hostmode packet
+-		if len(str) > 2 {
+-			// CRC Hostmode decoding
+-			// we "hexlify" it first, that makes it easier to debug
+-			// then we rely on helper functions
+-			hexstring := hex.EncodeToString([]byte(str))
+-			// Step 1: destuff
+-			hexstring = unstuff(hexstring)
+-			// Step 2: check CRC
+-			if checkcrc(hexstring) == false {
+-				writeDebug("Wrong checksum in package!", 1)
+-				return 0, "", errors.New("Checksum error at receiving packet")
+-			}
+-
+-			//remove #170#170 at the beginning at chksum at the end
+-			hexstring = hexstring[4 : len(hexstring)-4]
+-			r, err := hex.DecodeString(hexstring)
+-			if err != nil {
+-				return 0, "", err
+-			}
+-			p.packetcounter = !(p.packetcounter)
+-			str = string(r)
+-			n = len(str)
+-		} else {
+-			//packet is too short to be a real WA8DED packet
+-			return 0, "", errors.New("packet too short to be a WA8DED packet")
+-		}
+-
+-	}
+ 	return n, str, err
+ }
+ 
+@@ -808,6 +794,133 @@ func printhex(s string) {
+ 	writeDebug(string(t), 3)
+ }
+ 
++// selectResponseFrame selects the last matching frame. A re-request anywhere
++// in the read takes precedence; an empty selection tells the caller to retry.
++func selectResponseFrame(frames []string, ch int) (selected string, reRequest bool) {
++	for _, frame := range frames {
++		if frame == reRequestFrame {
++			reRequest = true
++		} else if int(frame[2]) == ch {
++			selected = frame
++		} else {
++			writeDebug("Dropping unsolicited frame:\n"+hex.Dump([]byte(frame)), 2)
++		}
++	}
++	return selected, reRequest
++}
++
++// splitFrames returns unstuffed, CRC-valid frames including their header and CRC.
++// Re-request packets are returned unchanged. Only a bounded incomplete tail is
++// kept for the next read; malformed frames are skipped one byte at a time.
++func splitFrames(buf []byte) (frames []string, rest []byte) {
++	header := []byte{0xaa, 0xaa}
++	for len(buf) > 0 {
++		start := bytes.Index(buf, header)
++		if start < 0 {
++			// Keep a possible split header. Extra AAs before a header are
++			// skipped below, so retaining this byte cannot hide a frame.
++			if buf[len(buf)-1] == 0xaa {
++				return frames, buf[len(buf)-1:]
++			}
++			return frames, nil
++		}
++		buf = buf[start:]
++		if bytes.HasPrefix(buf, []byte(reRequestFrame)) {
++			frames = append(frames, reRequestFrame)
++			buf = buf[len(reRequestFrame):]
++			continue
++		}
++		if len(buf) >= 4 && buf[2] == 0xaa && buf[3] != 0 {
++			// AA AA AA 55 was handled above. A channel AA must be
++			// stuffed as AA 00; otherwise this header starts too early.
++			buf = buf[1:]
++			continue
++		}
++
++		frame := []byte{0xaa, 0xaa}
++		pos := 2
++		invalid := false
++		// Read one unstuffed byte, distinguishing incomplete input from
++		// malformed stuffing. Unstuffed AAs may mark the next header.
++		next := func() (byte, bool) {
++			if pos >= maxStuffedFrameSize {
++				invalid = true
++				return 0, false
++			}
++			if pos >= len(buf) {
++				return 0, false
++			}
++			b := buf[pos]
++			if b == 0xaa {
++				if pos+1 >= len(buf) {
++					return 0, false
++				}
++				if buf[pos+1] != 0 {
++					invalid = true
++					return 0, false
++				}
++				pos++
++			}
++			pos++
++			frame = append(frame, b)
++			return b, true
++		}
++		complete := false
++		if _, ok := next(); ok { // channel
++			if code, ok := next(); ok {
++				switch {
++				case code == 0:
++					complete = true
++				case code <= 5:
++					for {
++						b, ok := next()
++						if !ok {
++							break
++						}
++						if b == 0 {
++							complete = true
++							break
++						}
++					}
++				case code <= 7:
++					if length, ok := next(); ok {
++						complete = true
++						for j := 0; j <= int(length); j++ {
++							if _, ok := next(); !ok {
++								complete = false
++								break
++							}
++						}
++					}
++				default:
++					invalid = true
++				}
++			}
++		}
++		if complete {
++			for j := 0; j < 2; j++ {
++				if _, ok := next(); !ok {
++					complete = false
++					break
++				}
++			}
++		}
++		if !complete && !invalid {
++			if len(buf) > maxStuffedFrameSize {
++				return frames, nil
++			}
++			return frames, buf
++		}
++		if complete && checkcrc(hex.EncodeToString(frame)) {
++			frames = append(frames, string(frame))
++			buf = buf[pos:]
++		} else {
++			buf = buf[1:]
++		}
++	}
++	return frames, nil
++}
++
+ // helper function: "unstuff" a string
+ func unstuff(s string) string {
+ 	//Expect: the string contains aa aa at the beginning, that should NOT be

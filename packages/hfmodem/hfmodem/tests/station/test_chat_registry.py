@@ -339,3 +339,30 @@ def test_operator_exit_retains_fence_until_owner_quit_but_lease_loss_revokes_fir
         release.set()
         until(lambda: service.chat.state == 'idle')
     assert not service.chat.fence()
+
+
+def test_bbs_retirement_failure_runs_cleanup_and_fails_close(service, monkeypatch):
+    from hfmodem.station.bbs import StationBBS
+    from hfmodem.station.chat import BBSController
+
+    owner = StationBBS(None)
+    def release(**kwargs):
+        raise RuntimeError('lease retained')
+    monkeypatch.setattr(owner, 'release', release)
+    service.chat.controller_factory = lambda port: BBSController(port, owner=owner)
+    stopped, unwatched = [], []
+    service.station.stop_transmit = lambda: stopped.append(True)
+    unwatch = service.station.sessions.unwatch_control
+    monkeypatch.setattr(service.station.sessions, 'unwatch_control',
+                        lambda update: (unwatched.append(update), unwatch(update)))
+    service.submit(start(service))
+    assert terminal(service, 'start')['state'] == 'done'
+    chat = service.chat
+    with pytest.raises(RuntimeError, match='cleanup incomplete') as error:
+        chat.close()
+    assert chat.state == 'failed' and stopped and not unwatched
+    assert str(error.value.__cause__) == 'lease retained'
+    assert chat.created[0]._closed
+    with pytest.raises(RuntimeError, match='retirement failed'):
+        owner.close()
+    service.chat = SimpleNamespace(start_barrier=Event(), revoke=lambda: None, close=lambda deadline=None: None)

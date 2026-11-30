@@ -7,7 +7,14 @@ FSK onset is only a search hint, and no prediction is a measured P3 answer.
 """
 from dataclasses import dataclass, field
 import numpy as np
-from . import compress, p1rx, p2rx, p3acquire, pactor2
+from . import compress, p1rx, p2rx, p3acquire, pactor2, placement
+
+
+OBSERVED = {1: 'CS2', 4: 'CS5'}
+"""P2 bridge words that advance tracking as silence and never grant."""
+
+P2_ENTRIES = (*p1rx.ROBUST_P2_ENTRIES, *OBSERVED)
+"""Heard bridge words, including observation-only P2 CS2 and CS5."""
 
 
 @dataclass(frozen=True)
@@ -16,38 +23,140 @@ class Control:
     at: int
     swapped: bool
     errors: int = 0
+    bits: int = p2rx.CS_BITS
 
 
-def acquire(audio, at: int, *, radius: int, fs: int = 48000,
-            preferred_swap: bool = False, lower: int | None = None) -> Control | None:
-    """Read heard P2 words over one bounded bracket, sharing its transform.
-
-    `at` and the returned instant name the upper virtual lane's reference,
-    as in p2rx.control_signal_at. Choose the exact alignment nearest the
-    prediction; its ordinary +/-2.5 ms tolerance is included by the caller.
-    """
+def _exact(audio, at: int, radius: int, fs: int, preferred_swap: bool,
+           lower: int | None, shortest: int = p2rx.CS_BITS,
+           sense: int = 1) -> list[tuple] | None:
+    """Exact unique words over the bracket, each alignment read at the longest
+    prefix the audio holds of at least `shortest` bits; None if none holds it."""
     z = p2rx.bin_phasors(audio, fs)
-    entries = p1rx.ROBUST_P2_ENTRIES
+    entries = P2_ENTRIES
     table = p2rx.cs_table(True)[list(entries)]
     frame = round(at / fs * p2rx.ACQ_RATE) + p2rx.CS_FRAME_LAG
     slack = round(radius / fs * p2rx.ACQ_RATE)
-    candidates = []
+    candidates, held = [], False
+    phasors = z if sense > 0 else np.conj(z)
     for d in range(-slack, slack + 1):
         if lower is not None and d < lower:
             continue
+        bits = min(p2rx.CS_BITS, (len(z) - 1 - frame - d) // p2rx.FRAMES_PER_SYMBOL)
+        if bits < shortest:
+            continue
+        held = True
         for swap in (preferred_swap, not preferred_swap):
-            soft = p2rx.cs_softs(z, p2rx.CENTRE_BIN_PAIR, frame+d, swap)
+            soft = p2rx.cs_softs(phasors, p2rx.CENTRE_BIN_PAIR, frame+d, swap, bits)
             if soft is None or not np.any(soft):
                 continue
-            dist = np.count_nonzero(table != (soft < 0), axis=1)
+            dist = np.count_nonzero(table[:, :bits] != (soft < 0), axis=1)
             found = np.flatnonzero(dist == 0)
             if len(found) == 1:
                 candidates.append((abs(d), swap != preferred_swap, d, swap,
-                                   entries[int(found[0])]))
+                                   entries[int(found[0])],
+                                   round((frame+d-p2rx.CS_FRAME_LAG)/p2rx.ACQ_RATE*fs), bits))
+    return candidates if held else None
+
+
+def acquire(audio, at: int, *, radius: int, fs: int = 48000,
+            preferred_swap: bool = False, lower: int | None = None,
+            bits: int = p2rx.CS_BITS, sense: int = 1) -> Control | None:
+    """Read heard P2 words over one bounded bracket, sharing its transform.
+
+    `at` and the returned instant name the upper virtual lane's reference,
+    as in p2rx.control_signal_at. Prefer actionable words, then the exact
+    alignment nearest the prediction; its ordinary +/-2.5 ms tolerance is
+    included by the caller.
+    """
+    candidates = _exact(audio, at, radius, fs, preferred_swap, lower, bits, sense)
     if not candidates:
         return None
-    _, _, d, swap, entry = min(candidates)
-    return Control(entry, round((frame+d-p2rx.CS_FRAME_LAG)/p2rx.ACQ_RATE*fs), swap)
+    *_, swap, entry, found, n = min(candidates, key=lambda c: (c[4] in OBSERVED, c))
+    return Control(entry, found, swap, bits=n)
+
+
+P2_BEFORE_S, P2_AFTER_S = .085, .215
+"""The crop around the held FSK answer's instant: Bridge.read's support, ending
+where tape F's exact words end (P+201 to P+210 ms) rather than at its +250,
+which ran past the window cut in front of a delayed P3 entry key."""
+
+P2_PREFIX_BITS = 18
+"""The shortest prefix a P2 word is read at in front of a key. At the flight
+endpoint, 55-57 ms ahead of the key, tape F's CS1 holds 19-20 bits; at 18 the
+noise false-accept union bound per acquisition is 41 alignments (-16..24)
+x 2 arrangements x 4 words (CS1, CS2, entry 6, CS5) x 2^-18 = 328 / 2^18
+(about 0.0012512). Tracked reads search fewer alignments."""
+
+
+def read_p2(audio, at: int, fs: int = 48000, *, offset_hz: float = 0.0,
+            bits: int = p2rx.CS_BITS, sense: int = 1) -> list[Control] | None:
+    """Every exact heard P2 word in Bridge.read's acquisition bracket, nearest
+    the predicted reference first.
+
+    `at` is the held FSK answer's predicted instant in `audio`. The crop ends at
+    `P2_AFTER_S`, where the whole word is there, or where the audio does: each
+    alignment reads the longest prefix it holds, up to the whole word, and none
+    shorter than `bits`. Never padded; None while no alignment holds `bits`.
+    """
+    lo, hi = at - round(P2_BEFORE_S * fs), at + round(P2_AFTER_S * fs)
+    if not 0 <= lo < len(audio):
+        return None
+    x = audio[lo:hi]
+    if offset_hz:
+        x = p3acquire.compensate(x, offset_hz)
+    reference = at - lo - round(.020 * fs)
+    found = _exact(x, reference, round(.030 * fs), fs, False, -16, bits, sense)
+    if found is None:
+        return None
+    return [Control(entry, lo + at_, swap, bits=n) for *_, swap, entry, at_, n
+            in sorted(found)]
+
+
+@dataclass(frozen=True)
+class P2Invite:
+    """A P2 CS1 the gateway sent after its robust answer, offered to the P2 lane.
+
+    `slot` held the CS1 and `offered` is the slot about to be keyed. `phase` is
+    the first alias's reference past `slot`'s boundary on the frozen answer
+    clock, in seconds; `aliases` is every exact one as (stream sample, swapped,
+    swapped ^ slot parity), nearest the predicted reference first. `offset_hz`,
+    `sense` and `entry` are the robust answer's, and `bits` the first alias's
+    prefix length."""
+    slot: int
+    offered: int
+    phase: float
+    offset_hz: float
+    sense: int
+    entry: int
+    aliases: tuple[tuple[int, bool, int], ...]
+    bits: int
+
+
+@dataclass(frozen=True)
+class P2Claim:
+    invite: P2Invite
+    bridge: 'Bridge'
+    swapped: bool
+    audio: np.ndarray
+    what: str
+
+
+def p2_take(invite: P2Invite, ready: 'Bridge | None' = None):
+    """The P2 lane's answer to an invitation. None declines, and the offered
+    slot keys what was scheduled. Anything else claims that slot and every one
+    after it: no PACTOR-3 entry and no robust-answer upgrade follow.
+
+    It returns within half of `onair.TX_ADMIT_RESERVE_S`: the FT-891
+    leaves about 8 ms in front of a key and ordinary work already measures 7-17
+    against it, so the lane renders its counter-1 packet per alias when the
+    answer is taken, and picks one here."""
+    if ready is None or not invite.aliases:
+        return None
+    swapped = bool(invite.aliases[0][1] ^ ((invite.offered - invite.slot) & 1))
+    packet = ready.packets.get(swapped)
+    if packet is None:
+        return None
+    return P2Claim(invite, ready, swapped, *packet)
 
 
 def read_held_prefix(audio, at: int, fs: int = 48000, *, entry: int,
@@ -91,6 +200,20 @@ class Bridge:
     silent: int = 0
     cycles: int = 0
     heard: list[dict] = field(default_factory=list)
+    swap_offset: bool = False
+    packets: dict = field(default_factory=dict, repr=False)
+
+    def prepare(self) -> None:
+        """Render both arrangements: alignment aliases share their waveform."""
+        path = pactor2.PATHS[1]
+        data = pactor2.build_field(placement.field_info(self.payload, path.crc_bytes - 3,
+                                                     self.status), path)
+        note = ' (inverted)' if self.marker_flag == 'inverted' else ''
+        for swapped in (False, True):
+            audio = pactor2.data_burst(data, path, swapped=swapped, k=self.marker)
+            audio.flags.writeable = False
+            self.packets[swapped] = (audio, f'P2 ROBUST BRIDGE counter=1{note}'
+                f' field={data.hex()} marker={self.marker} swap={int(swapped)}')
 
     @property
     def payload(self) -> bytes:
@@ -106,6 +229,7 @@ class Bridge:
 
     @property
     def marker(self) -> int:
+        """K4MCK's SL2 entry has k=2 at status 0x19; the general phase is unresolved."""
         flag = (self.status & 1) ^ (self.marker_flag == 'inverted')
         return pactor2.marker_index(pactor2.PATHS[1].level, False, flag)
 
@@ -117,7 +241,8 @@ class Bridge:
         low = self.fsk_phase - round(.040*self.fs)
         high = self.fsk_phase + round(.010*self.fs)
         phase = self.phase if not acquiring else self.fsk_phase-round(.020*self.fs)
-        # Crop once, with the acquisition filter's support and whole word.
+        # Crop once, with the acquisition filter's support; read only the
+        # exact prefix delivered before the next key, without extending wait.
         lo = max(0, boundary+low-origin-round(.045*self.fs))
         hi = min(len(audio), boundary+high-origin+round(.240*self.fs))
         x = audio[lo:hi]
@@ -131,10 +256,10 @@ class Bridge:
         # An asymmetric bracket expressed by a centre and radius; preferred
         # -20 ms is used for the subsequent tracked reads.
         got = acquire(x, at, radius=round((.030 if acquiring else .0025)*self.fs),
-                      fs=self.fs, preferred_swap=bool((self.cycles-1)%2),
-                      lower=-16 if acquiring else None)
+                      fs=self.fs, preferred_swap=bool((self.cycles-1)%2 ^ self.swap_offset),
+                      lower=-16 if acquiring else None, bits=P2_PREFIX_BITS, sense=1)
         grant = False
-        if got is not None:
+        if got is not None and got.entry not in OBSERVED:
             measured = origin+lo+got.at-boundary
             if (self.phase is None and self.candidate is not None
                     and slot == self.candidate[0]+1
@@ -143,17 +268,17 @@ class Bridge:
             self.candidate = (slot, measured)
             self.silent = 0
             grant = got.entry == 6 and self.phase is not None
-            report = f'P2 entry {got.entry} phase={measured/self.fs:.6f}s errors=0 confirmed={self.phase is not None}'
-            row = dict(slot=slot, form='P2', entry=got.entry, onset=origin+lo+got.at,
-                       phase=measured/self.fs, offset_hz=self.offset_hz, confirmed=self.phase is not None)
         else:
             # The held answer is read where the first one was measured, in the
             # polarity the slot's parity gives it: a peer still answering in FSK
             # is heard, not silent, so it never starts a re-acquisition.
             sense = (None if self.fsk_sense is None or self.fsk_slot is None
                      else self.fsk_sense ^ ((slot - self.fsk_slot) & 1))
-            fsk = read_held_prefix(audio, boundary+self.fsk_phase-origin, self.fs,
-                                  entry=self.fsk_entry, sense=sense, offset_hz=self.offset_hz)
+            # Observed words advance tracking exactly as silence,
+            # then retain its named observation below.
+            fsk = (read_held_prefix(audio, boundary+self.fsk_phase-origin, self.fs,
+                                   entry=self.fsk_entry, sense=sense, offset_hz=self.offset_hz)
+                   if got is None else None)
             if fsk is not None:
                 self.silent = 0
                 report = (f'FSK entry {fsk.entry} errors={fsk.errors} bits={fsk.bits} '
@@ -167,5 +292,12 @@ class Bridge:
                     self.phase = self.candidate = None
                 report = 'silence'
                 row = dict(slot=slot, form=None, entry=None)
+        if got is not None:
+            measured = origin+lo+got.at-boundary
+            name = 'CS1' if got.entry == 0 else OBSERVED.get(got.entry, f'entry {got.entry}')
+            label = f'{name} (entry {got.entry})' if got.entry == 0 or got.entry in OBSERVED else name
+            report = f'P2 {label} phase={measured/self.fs:.6f}s errors=0 confirmed={self.phase is not None}'
+            row = dict(slot=slot, form='P2', entry=got.entry, name=name, onset=origin+lo+got.at,
+                       phase=measured/self.fs, offset_hz=self.offset_hz, confirmed=self.phase is not None)
         self.heard.append(row)
         return grant, report

@@ -41,6 +41,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from hfhost.waits import join
+
 from . import config as config_mod
 from . import report
 from .metrics import SessionMetrics
@@ -419,7 +421,7 @@ class Selftest:
         if self.responder is not None:
             self.responder.stop()
             if self._responder_thread is not None:
-                self._responder_thread.join(timeout=10.0)
+                join(self._responder_thread, time.monotonic() + 10.0)
         for name, proc in self.procs:
             proc.terminate()
             try:

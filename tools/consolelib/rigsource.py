@@ -61,6 +61,8 @@ def input_device(cfg=None):
 
 def tune(dial_hz, run=None, *, descriptor=None):
     """Set only the frequency through the selected rig's CAT interface."""
+    if station.cat_ptt(station.RIG_PROFILE):
+        return station.driver_command(['F', str(int(dial_hz))], descriptor=descriptor)
     argv = [*station.RIGCTL, 'F', str(int(dial_hz))]
     done = (run(argv, text=True, capture_output=True, timeout=4) if run else
             station.native_command(argv, timeout=4, descriptor=descriptor))

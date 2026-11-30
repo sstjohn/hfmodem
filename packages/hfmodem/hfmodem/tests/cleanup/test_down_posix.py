@@ -398,6 +398,27 @@ def test_linux_down_publisher_identity_after_clock_shift(cleanup, reused):
     assert not cleanup.journal.read_text()
 
 
+@pytest.mark.parametrize('exits', [False, True])
+def test_a_publisher_that_exits_before_it_is_identified_is_looked_up_again(cleanup, monkeypatch, exits):
+    gone, matches = [], claim.process_matches
+    def identify(pid, started):
+        if pid != 101:
+            return matches(pid, started)
+        if exits:
+            gone.append(pid)
+        raise claim.ClaimError(f'cannot identify pid {pid}: no such process')
+    monkeypatch.setattr(claim, 'process_matches', identify)
+    monkeypatch.setattr(claim, '_exited', lambda pid: pid in gone)
+    result = cleanup({'held': True, 'rows': {'101': [1, 'unrelated']}, 'holders': [101], 'gone': gone})
+    if exits:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert 'CLEANUP COMPLETE' in result.stdout and 'holds the claim' not in result.stdout
+    else:
+        assert result.returncode == 1
+        assert 'cannot identify pid 101' in result.stdout
+    assert 'TERM' not in cleanup.journal.read_text()
+
+
 @pytest.mark.parametrize('body, evidence', [({'line': 'high'}, 'PTT LINE high'),
                                            ({'line': 'unreadable'}, 'PTT LINE unreadable'),
                                            ({'cat_fail': True}, 'CAT failed'),

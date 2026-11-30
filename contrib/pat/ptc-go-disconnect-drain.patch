@@ -1,0 +1,808 @@
+diff --git a/pactor/dial.go b/pactor/dial.go
+--- a/pactor/dial.go
++++ b/pactor/dial.go
+@@ -34,7 +34,7 @@ func (p *Modem) Read(d []byte) (int, error) {
+ 	p.mux.read.Lock()
+ 	defer p.mux.read.Unlock()
+ 
+-	if p.state != Connected {
++	if p.state != Connected && p.state != DisconnectReq && p.state != Disconnected {
+ 		return 0, fmt.Errorf("Read from closed connection")
+ 	}
+ 
+@@ -44,7 +44,23 @@ func (p *Modem) Read(d []byte) (int, error) {
+ 
+ 	data, ok := <-p.recvBuf
+ 	if !ok {
+-		return 0, io.EOF
++		p.mux.recv.Lock()
++		defer p.mux.recv.Unlock()
++		if len(p.recvTail) == 0 {
++			if p.recvErr != nil {
++				err := p.recvErr
++				p.recvErr = nil
++				return 0, err
++			}
++			// A late status callback may still drain data after teardown closes recvBuf.
++			if !p.recvDrainDone {
++				return 0, io.ErrUnexpectedEOF
++			}
++			return 0, io.EOF
++		}
++		n := copy(d, p.recvTail)
++		p.recvTail = p.recvTail[n:]
++		return n, nil
+ 	}
+ 
+ 	if len(data) > len(d) {
+@@ -106,7 +122,10 @@ func (p *Modem) Flush() (err error) {
+ // Will abort ("dirty disconnect") after 60 seconds if normal "disconnect" have
+ // not succeeded yet.
+ func (p *Modem) Close() error {
+-	if p.flags.closed {
++	p.mux.stop.Lock()
++	closed := p.flags.closed
++	p.mux.stop.Unlock()
++	if closed {
+ 		return nil
+ 	}
+ 
+@@ -120,14 +139,14 @@ func (p *Modem) Close() error {
+ 	}
+ 
+ 	if p.flags.closeCalled != true {
+-		defer p.mux.close.Unlock()
+-
+ 		p.flags.closeCalled = true
++		state := p.state
++		p.mux.close.Unlock()
++		defer p.close()
+ 
+-		if p.state == Connected {
++		if state == Connected {
+ 			// Connected to remote, try to send remaining frames and disconnect
+ 			// gracefully
+-			defer p.close()
+ 
+ 			// Wait for remaining data to be transmitted and acknowledged
+ 			if err := p.waitTransmissionFinish(90 * time.Second); err != nil {
+@@ -140,7 +159,7 @@ func (p *Modem) Close() error {
+ 			if err := p.waitTransmissionFinish(30 * time.Second); err != nil {
+ 				writeDebug(err.Error(), 2)
+ 			}
+-		} else {
++		} else if state != Disconnected {
+ 			// Link Setup (connection) not yet successful, force disconnect
+ 			p.forceDisconnect()
+ 		}
+@@ -156,7 +175,7 @@ func (p *Modem) Close() error {
+ 		}
+ 	}
+ 
+-	writeDebug("Should never reach this...", 1)
++	p.mux.close.Unlock()
+ 	return nil
+ }
+ 
+diff --git a/pactor/modem.go b/pactor/modem.go
+--- a/pactor/modem.go
++++ b/pactor/modem.go
+@@ -43,9 +43,12 @@ type pflags struct {
+ 	disconnected chan struct{}
+ 	connected    chan struct{}
+ 	closeWriting chan struct{}
++	disconnect   sync.Once
+ }
+ 
+ type pmux struct {
++	recv   sync.Mutex
++	stop   sync.Mutex
+ 	device sync.Mutex
+ 	pactor sync.Mutex
+ 	write  sync.Mutex
+@@ -70,6 +73,9 @@ type Modem struct {
+ 	channelState  cstate
+ 	goodChunks    int
+ 	recvBuf       chan []byte
++	recvTail      []byte
++	recvErr       error
++	recvDrainDone bool
+ 	cmdBuf        chan string
+ 	sendBuf       chan byte
+ 	sendBufLen    int
+@@ -277,10 +283,13 @@ func (p *Modem) receiveThread() {
+ 
+ 	for {
+ 		if p.flags.exit {
++			p.mux.recv.Lock()
+ 			close(p.recvBuf)
++			p.mux.recv.Unlock()
+ 			break
+ 		}
+ 
++		p.mux.recv.Lock()
+ 		if p.state == Connected {
+ 			var res []byte
+ 			chunkSize := 10240
+@@ -299,12 +308,50 @@ func (p *Modem) receiveThread() {
+ 			}
+ 		}
+ 
++		p.mux.recv.Unlock()
++
+ 		time.Sleep(1000 * time.Millisecond)
+ 	}
+ 	p.wg.Done()
+ 	writeDebug("exit receive thread", 2)
+ }
+ 
++func (p *Modem) drainReceive() {
++	p.drainReceiveUntil(time.Now().Add(30 * time.Second))
++}
++
++func (p *Modem) drainReceiveUntil(deadline time.Time) (err error) {
++	p.mux.recv.Lock()
++	defer func() {
++		p.recvErr = err
++		p.recvDrainDone = true
++		p.mux.recv.Unlock()
++	}()
++
++	for time.Now().Before(deadline) {
++		status, err := p.getChannelsStatus(PactorChannel, deadline)
++		if err != nil {
++			return err
++		}
++		if status.a == 0 && status.b == 0 {
++			return nil
++		}
++		_, data, err := p.writeAndGetResponse("G", PactorChannel, true, 10240, deadline)
++		if err != nil {
++			return err
++		}
++		if len(data) >= 2 && int(data[0]) == PactorChannel && data[1] < 7 && data[1] != 2 {
++			continue
++		}
++		_, res, err := p.checkResponse(data, PactorChannel)
++		if err != nil {
++			return err
++		}
++		p.recvTail = append(p.recvTail, res...)
++	}
++	return os.ErrDeadlineExceeded
++}
++
+ // Send thread: Write data or command into the transmit buffer of the modem
+ //
+ // Commands are sent imediately where as payload (e.g. written by Write()) is
+@@ -423,6 +470,9 @@ func (p *Modem) send(msg string) error {
+ 
+ // Close current serial connection. Stop all threads and close all channels.
+ func (p *Modem) close() (err error) {
++	p.mux.stop.Lock()
++	defer p.mux.stop.Unlock()
++
+ 	if p.flags.closed {
+ 		return nil
+ 	}
+@@ -430,7 +480,7 @@ func (p *Modem) close() (err error) {
+ 	p.flags.closed = true
+ 	p.flags.exit = true
+ 	close(p.flags.closeWriting)
+-	close(p.flags.disconnected)
++	p.signalDisconnected()
+ 	close(p.flags.connected)
+ 	close(p.cmdBuf)
+ 	close(p.sendBuf)
+@@ -527,17 +577,23 @@ func (p *Modem) eventHandler() {
+ 			writeDebug("Connection established", 1)
+ 		}
+ 		if p.stateOld == LinkSetup && p.state == Disconnected {
+-			setFlag(p.flags.disconnected)
++			p.signalDisconnected()
+ 			writeDebug("Link setup failed", 1)
+ 		}
+ 		if p.stateOld == Connected && p.state == Disconnected ||
+ 			p.stateOld == DisconnectReq && p.state == Disconnected {
+-			if p.flags.closeCalled != true {
++			p.mux.close.Lock()
++			owned := !p.flags.closeCalled
++			if owned {
+ 				p.flags.closeCalled = true
+ 				writeDebug("Connection lost", 1)
+-				go p.close() //run as separate thread in order not to block
+ 			}
+-			setFlag(p.flags.disconnected)
++			p.mux.close.Unlock()
++			p.drainReceive()
++			p.signalDisconnected()
++			if owned {
++				go p.close()
++			}
+ 			writeDebug("Disconnect occured", 1)
+ 		}
+ 		if p.stateOld == Connected && p.state == DisconnectReq {
+@@ -549,6 +605,10 @@ func (p *Modem) eventHandler() {
+ 	}
+ }
+ 
++func (p *Modem) signalDisconnected() {
++	p.flags.disconnect.Do(func() { close(p.flags.disconnected) })
++}
++
+ // Set specified flag (channel)
+ func setFlag(flag chan struct{}) {
+ 	flag <- struct{}{}
+@@ -608,12 +668,12 @@ func (p *Modem) getChannelsWithOutput() (channels []int, err error) {
+ // Query channel status ("L" command) of stated channel
+ //
+ // Returns struct of type cstate.
+-func (p *Modem) getChannelsStatus(ch int) (channelState cstate, err error) {
++func (p *Modem) getChannelsStatus(ch int, deadline ...time.Time) (channelState cstate, err error) {
+ 	if ch == 0 {
+ 		return cstate{}, fmt.Errorf("L-command for channel 0 not implemented")
+ 	}
+ 
+-	_, stat, err := p.writeAndGetResponse("L", ch, true, 1024)
++	_, stat, err := p.writeAndGetResponse("L", ch, true, 1024, deadline...)
+ 	if err != nil {
+ 		return cstate{}, err
+ 	}
+@@ -681,12 +741,19 @@ func (p *Modem) checkResponse(resp string, ch int) (n int, data []byte, err erro
+ // Can be used in both, normal and hostmode. If used in hostmode, provide
+ // channel (>=0). If used in normal mode, set channel to -1, isCommand is
+ // ignored.
+-func (p *Modem) writeAndGetResponse(msg string, ch int, isCommand bool, chunkSize int) (int, string, error) {
++func (p *Modem) writeAndGetResponse(msg string, ch int, isCommand bool, chunkSize int, deadline ...time.Time) (int, string, error) {
+ 	var err error
+ 
+ 	p.mux.pactor.Lock()
+ 	defer p.mux.pactor.Unlock()
+ 
++	expired := func() bool {
++		return len(deadline) > 0 && !time.Now().Before(deadline[0])
++	}
++	if expired() {
++		return 0, "", os.ErrDeadlineExceeded
++	}
++
+ 	if ch >= 0 {
+ 		err = p._writeChannel(msg, ch, isCommand)
+ 	} else {
+@@ -704,7 +771,13 @@ func (p *Modem) writeAndGetResponse(msg string, ch int, isCommand bool, chunkSiz
+ 	var str string
+ 	i := 0
+ 	for {
++		if expired() {
++			return 0, "", os.ErrDeadlineExceeded
++		}
+ 		n, str, err = p._read(chunkSize)
++		if err != nil && len(deadline) > 0 {
++			return 0, "", err
++		}
+ 		if err == nil {
+ 			writeDebug("response: "+str+"\n"+hex.Dump([]byte(str)), 2)
+ 			if ch < 0 {
+@@ -717,6 +790,9 @@ func (p *Modem) writeAndGetResponse(msg string, ch int, isCommand bool, chunkSiz
+ 			var reRequest bool
+ 			str, reRequest = selectResponseFrame(frames, ch)
+ 			if reRequest {
++				if expired() {
++					return 0, "", os.ErrDeadlineExceeded
++				}
+ 				writeDebug("Packet re-request received!", 2)
+ 				if err = p._writeChannel(msg, ch, isCommand); err != nil {
+ 					return 0, "", err
+diff --git a/pactor/disconnect_drain_test.go b/pactor/disconnect_drain_test.go
+new file mode 100644
+--- /dev/null
++++ b/pactor/disconnect_drain_test.go
+@@ -0,0 +1,508 @@
++package pactor
++
++import (
++	"bytes"
++	"encoding/hex"
++	"errors"
++	"fmt"
++	"io"
++	"os"
++	"reflect"
++	"testing"
++	"time"
++)
++
++type drainDevice struct {
++	replies  [][]byte
++	response []byte
++	commands []string
++	readErr  error
++	failAt   int
++	reads    int
++	endless  bool
++	closed   chan struct{}
++	started  chan struct{}
++	resume   chan struct{}
++}
++
++func (d *drainDevice) Write(wire []byte) (int, error) {
++	if bytes.Equal(wire, []byte("\r")) {
++		d.response = []byte("cmd:\r\n")
++		return len(wire), nil
++	}
++	body, err := hex.DecodeString(unstuff(hex.EncodeToString(wire)))
++	if err != nil || len(body) < 7 {
++		return 0, fmt.Errorf("invalid command: %x", wire)
++	}
++	cmd := string(body[5 : len(body)-2])
++	var reply []byte
++	switch cmd {
++	case "L":
++		if d.started != nil {
++			close(d.started)
++			<-d.resume
++			d.started = nil
++		}
++		d.commands = append(d.commands, cmd)
++		pending := 0
++		if len(d.replies) > 0 || d.endless {
++			pending = 1
++		}
++		reply = append([]byte{PactorChannel, 1}, []byte(fmt.Sprintf("1 %d 0 0 0 0\x00", pending))...)
++		if pending == 0 {
++			reply = append([]byte{PactorChannel, 1}, []byte("0 0 0 0 0 0\x00")...)
++		}
++	case "G":
++		d.commands = append(d.commands, cmd)
++		if len(d.replies) > 0 {
++			reply, d.replies = d.replies[0], d.replies[1:]
++		} else if d.endless {
++			reply = []byte{PactorChannel, 0}
++		} else {
++			return 0, errors.New("unexpected extra G")
++		}
++	case "JHOST0":
++		reply = []byte{0, 0}
++	default:
++		return 0, fmt.Errorf("unexpected command %q", cmd)
++	}
++	d.response, err = hex.DecodeString(docrc(hex.EncodeToString(reply)))
++	return len(wire), err
++}
++
++func (d *drainDevice) Read(buf []byte) (int, error) {
++	d.reads++
++	if d.readErr != nil && (d.failAt == 0 || d.reads == d.failAt) {
++		return 0, d.readErr
++	}
++	n := copy(buf, d.response)
++	d.response = d.response[n:]
++	return n, nil
++}
++
++func (d *drainDevice) Close() error { close(d.closed); return nil }
++
++func drainTestModem(t *testing.T, d *drainDevice) *Modem {
++	t.Helper()
++	file, err := os.CreateTemp(t.TempDir(), "device")
++	if err != nil {
++		t.Fatal(err)
++	}
++	file.Close()
++	return &Modem{
++		devicePath: file.Name(), device: d,
++		state: Disconnected, stateOld: Connected,
++		recvBuf: make(chan []byte), cmdBuf: make(chan string, 1), sendBuf: make(chan byte),
++		flags: pflags{
++			connected: make(chan struct{}, 1), disconnected: make(chan struct{}, 1),
++			closeWriting: make(chan struct{}),
++		},
++	}
++}
++
++func TestDisconnectDrainBeforeEOF(t *testing.T) {
++	for _, name := range []string{"remote", "requested", "Close first"} {
++		t.Run(name, func(t *testing.T) {
++			d := &drainDevice{closed: make(chan struct{}), replies: [][]byte{
++				append([]byte{PactorChannel, 3}, []byte("DISCONNECTED\x00")...),
++				{PactorChannel, 7, 0, 'F'},
++				{PactorChannel, 7, 1, 'Q', '\r'},
++			}}
++			started, resume := make(chan struct{}), make(chan struct{})
++			d.started, d.resume = started, resume
++			p := drainTestModem(t, d)
++			if name == "requested" {
++				p.stateOld = DisconnectReq
++			}
++			firstClose := make(chan error, 1)
++			if name == "Close first" {
++				go func() { firstClose <- p.Close() }()
++				// Keep the timeout outside the mutex acquisition so a leaked
++				// close lock fails this test without hanging the test process.
++				claimed := make(chan struct{})
++				cancel := make(chan struct{})
++				defer close(cancel)
++				go func() {
++					ticker := time.NewTicker(time.Millisecond)
++					defer ticker.Stop()
++					for {
++						p.mux.close.Lock()
++						owned := p.flags.closeCalled
++						p.mux.close.Unlock()
++						if owned {
++							close(claimed)
++							return
++						}
++						select {
++						case <-ticker.C:
++						case <-cancel:
++							return
++						}
++					}
++				}()
++				select {
++				case <-claimed:
++				case <-time.After(time.Second):
++					t.Fatal("Close did not release teardown ownership lock")
++				}
++			}
++			p.wg.Add(1)
++			go func() {
++				<-p.flags.closeWriting
++				p.receiveThread()
++			}()
++			p.mux.recv.Lock()
++			go func() {
++				p.recvBuf <- []byte("A")
++				p.mux.recv.Unlock()
++			}()
++			eventDone := make(chan struct{})
++			go func() {
++				p.eventHandler()
++				close(eventDone)
++			}()
++			result := make(chan struct{})
++			var got []byte
++			var err error
++			go func() {
++				for {
++					var buf [1]byte
++					n, readErr := p.Read(buf[:])
++					got = append(got, buf[:n]...)
++					if readErr != nil {
++						if readErr != io.EOF {
++							err = readErr
++						}
++						break
++					}
++				}
++				close(result)
++			}()
++			select {
++			case <-started:
++			case <-time.After(2 * time.Second):
++				close(resume)
++				t.Fatal("drain did not start")
++			}
++			closeResult := make(chan error, 2)
++			go func() {
++				closeResult <- p.Close()
++				closeResult <- p.Close()
++			}()
++			for i := 0; i < 2; i++ {
++				select {
++				case err := <-closeResult:
++					if err != nil {
++						close(resume)
++						t.Fatalf("concurrent Close: %v", err)
++					}
++				case <-time.After(time.Second):
++					close(resume)
++					t.Fatal("concurrent Close blocked during drain")
++				}
++			}
++			select {
++			case <-p.flags.closeWriting:
++				close(resume)
++				t.Fatal("teardown started before drain finished")
++			default:
++			}
++			select {
++			case cmd := <-p.cmdBuf:
++				close(resume)
++				t.Fatalf("Close sent command %q during drain", cmd)
++			default:
++			}
++			close(resume)
++			select {
++			case <-eventDone:
++			case <-time.After(2 * time.Second):
++				t.Fatal("event handler did not finish")
++			}
++			select {
++			case <-result:
++			case <-time.After(5 * time.Second):
++				t.Fatal("drain did not reach EOF")
++			}
++			if err != nil || string(got) != "AFQ\r" {
++				t.Fatalf("read = %x, %v; want 4146510d, EOF", got, err)
++			}
++			select {
++			case <-d.closed:
++			case <-time.After(2 * time.Second):
++				t.Fatal("device was not closed")
++			}
++			if name == "Close first" {
++				select {
++				case err := <-firstClose:
++					if err != nil {
++						t.Fatalf("first Close: %v", err)
++					}
++				case <-time.After(time.Second):
++					t.Fatal("first Close did not finish")
++				}
++			}
++			if want := []string{"L", "G", "L", "G", "L", "G", "L"}; !reflect.DeepEqual(d.commands, want) {
++				t.Fatalf("commands = %v, want %v", d.commands, want)
++			}
++		})
++	}
++}
++
++func TestDisconnectDrainBeyondTwoSeconds(t *testing.T) {
++	d := &drainDevice{}
++	for i := 0; i < 8; i++ {
++		d.replies = append(d.replies, []byte{PactorChannel, 7, 0, 'x'})
++	}
++	p := drainTestModem(t, d)
++	p.drainReceive()
++	close(p.recvBuf)
++	got, err := io.ReadAll(p)
++	if err != nil || string(got) != "xxxxxxxx" {
++		t.Fatalf("read = %q, %v; want eight bytes and EOF", got, err)
++	}
++	if len(d.replies) != 0 {
++		t.Fatal("drain left pending data")
++	}
++}
++
++func TestDisconnectDrainStops(t *testing.T) {
++	for _, name := range []string{"empty", "status error", "data error", "invalid data", "deadline"} {
++		t.Run(name, func(t *testing.T) {
++			d := &drainDevice{}
++			if name != "empty" {
++				d.replies = [][]byte{{PactorChannel, 7, 0, 'x'}, {PactorChannel, 7, 0, 'y'}}
++			}
++			var wantErr error
++			switch name {
++			case "status error", "data error":
++				d.readErr, d.failAt = io.ErrUnexpectedEOF, 3
++				if name == "data error" {
++					d.failAt = 4
++				}
++				wantErr = io.ErrUnexpectedEOF
++			case "invalid data":
++				d.replies[1] = []byte{PactorChannel, 2, 'b', 'a', 'd', 0}
++			case "deadline":
++				d.replies = d.replies[:1]
++				d.endless = true
++				wantErr = os.ErrDeadlineExceeded
++			}
++			p := drainTestModem(t, d)
++			if name == "deadline" {
++				p.drainReceiveUntil(time.Now().Add(1500 * time.Millisecond))
++			} else {
++				p.drainReceive()
++			}
++			close(p.recvBuf)
++			got, err := io.ReadAll(p)
++			if name == "empty" {
++				if len(got) != 0 || err != nil || d.reads != 1 {
++					t.Fatalf("empty drain = %q, %v (%d reads)", got, err, d.reads)
++				}
++				return
++			}
++			if string(got) != "x" || err == nil || errors.Is(err, io.EOF) {
++				t.Fatalf("incomplete drain = %q, %v; want x followed by an error", got, err)
++			}
++			if wantErr != nil && !errors.Is(err, wantErr) {
++				t.Fatalf("read error = %v, want %v", err, wantErr)
++			}
++		})
++	}
++}
++
++func TestCloseOwnsTeardownDuringRemoteDisconnect(t *testing.T) {
++	d := &drainDevice{closed: make(chan struct{})}
++	p := drainTestModem(t, d)
++	p.state = Connected
++	p.cmdBuf = make(chan string)
++	result := make(chan error, 1)
++	go func() {
++		defer func() {
++			if value := recover(); value != nil {
++				result <- fmt.Errorf("Close panicked: %v", value)
++			}
++		}()
++		result <- p.Close()
++	}()
++	deadline := time.Now().Add(time.Second)
++	for {
++		p.mux.close.Lock()
++		claimed := p.flags.closeCalled
++		p.mux.close.Unlock()
++		if claimed {
++			break
++		}
++		if time.Now().After(deadline) {
++			t.Fatal("Close did not claim teardown")
++		}
++		time.Sleep(time.Millisecond)
++	}
++	p.state = Disconnected
++	p.eventHandler()
++	select {
++	case <-p.flags.closeWriting:
++		t.Fatal("status handler started Close-owned teardown")
++	case cmd := <-p.cmdBuf:
++		if cmd != "D" {
++			t.Fatalf("disconnect command = %q, want D", cmd)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("Close did not send its disconnect command")
++	}
++	select {
++	case err := <-result:
++		if err != nil {
++			t.Fatal(err)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("Close did not finish its teardown")
++	}
++	select {
++	case <-d.closed:
++	default:
++		t.Fatal("Close did not close the device")
++	}
++}
++
++func TestCloseAfterInternalTeardown(t *testing.T) {
++	d := &drainDevice{closed: make(chan struct{})}
++	p := drainTestModem(t, d)
++	if err := p.close(); err != nil {
++		t.Fatal(err)
++	}
++	result := make(chan error, 1)
++	go func() { result <- p.Close() }()
++	select {
++	case err := <-result:
++		if err != nil {
++			t.Fatal(err)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("Close blocked after internal teardown")
++	}
++}
++
++func TestDisconnectDrainAfterTeardownStarts(t *testing.T) {
++	started, resume := make(chan struct{}), make(chan struct{})
++	d := &drainDevice{
++		closed: make(chan struct{}), started: started, resume: resume,
++		replies: [][]byte{{PactorChannel, 7, 0, 'F'}, {PactorChannel, 7, 1, 'Q', '\r'}},
++		readErr: io.ErrUnexpectedEOF, failAt: 5,
++	}
++	p := drainTestModem(t, d)
++	p.flags.closeCalled = true
++	p.wg.Add(2)
++	go func() {
++		<-p.flags.closeWriting
++		p.receiveThread()
++	}()
++	eventDone := make(chan struct{})
++	go func() {
++		p.eventHandler()
++		p.wg.Done()
++		close(eventDone)
++	}()
++	select {
++	case <-started:
++	case <-time.After(time.Second):
++		close(resume)
++		t.Fatal("drain did not start")
++	}
++	closeDone := make(chan error, 1)
++	go func() { closeDone <- p.close() }()
++	select {
++	case <-p.flags.disconnected:
++	case <-time.After(time.Second):
++		close(resume)
++		t.Fatal("teardown did not signal disconnection")
++	}
++	readDone := make(chan struct{})
++	var got []byte
++	var readErr, finalErr error
++	var finalN int
++	go func() {
++		got, readErr = io.ReadAll(p)
++		finalN, finalErr = p.Read(make([]byte, 1))
++		close(readDone)
++	}()
++	select {
++	case <-readDone:
++		t.Error("Read completed before the in-flight drain finished")
++	case <-time.After(50 * time.Millisecond):
++	}
++	close(resume)
++	select {
++	case <-eventDone:
++	case <-time.After(3 * time.Second):
++		t.Fatal("drain did not finish after teardown started")
++	}
++	select {
++	case err := <-closeDone:
++		if err != nil {
++			t.Fatal(err)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("teardown did not finish")
++	}
++	select {
++	case <-readDone:
++	case <-time.After(time.Second):
++		t.Fatal("Read did not finish after the drain")
++	}
++	if string(got) != "FQ\r" || !errors.Is(readErr, io.ErrUnexpectedEOF) {
++		t.Fatalf("read = %q, %v; want FQ\\r followed by the drain error", got, readErr)
++	}
++	if finalN != 0 || finalErr != io.EOF {
++		t.Fatalf("final read = %d, %v; want 0, EOF", finalN, finalErr)
++	}
++}
++
++func TestDisconnectDrainStartsAfterReceiveStops(t *testing.T) {
++	d := &drainDevice{
++		closed:  make(chan struct{}),
++		replies: [][]byte{{PactorChannel, 7, 0, 'F'}, {PactorChannel, 7, 1, 'Q', '\r'}},
++	}
++	p := drainTestModem(t, d)
++	p.flags.closeCalled = true
++	p.wg.Add(2)
++	receiveDone := make(chan struct{})
++	go func() {
++		<-p.flags.closeWriting
++		p.receiveThread()
++		close(receiveDone)
++	}()
++	resume := make(chan struct{})
++	go func() {
++		defer p.wg.Done()
++		<-resume
++		p.eventHandler()
++	}()
++	// A timed-out Close enters teardown while a status callback may still be pending.
++	closeDone := make(chan error, 1)
++	go func() { closeDone <- p.close() }()
++	select {
++	case <-receiveDone:
++	case <-time.After(time.Second):
++		close(resume)
++		t.Fatal("receive thread did not stop before the drain")
++	}
++	early, earlyErr := io.ReadAll(p)
++	close(resume)
++	select {
++	case err := <-closeDone:
++		if err != nil {
++			t.Fatal(err)
++		}
++	case <-time.After(3 * time.Second):
++		t.Fatal("teardown did not finish after the late drain")
++	}
++	if len(early) != 0 || !errors.Is(earlyErr, io.ErrUnexpectedEOF) {
++		t.Errorf("read before drain = %q, %v; want an incomplete-read error", early, earlyErr)
++	}
++	got, err := io.ReadAll(p)
++	if string(got) != "FQ\r" || err != nil {
++		t.Fatalf("read after drain = %q, %v; want FQ\\r and EOF", got, err)
++	}
++}

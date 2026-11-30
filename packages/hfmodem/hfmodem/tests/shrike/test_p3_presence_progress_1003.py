@@ -552,5 +552,5 @@ def test_presence_obeys_existing_admission_and_long_transform_reserve():
         raster = SimpleNamespace(boundary=lambda _:row+(156000 if long else 37000))
         onair._p3_qualify_presence(s.rx,raster,tx,audio,0)
         assert not s.host.arq.peer_qualified
-        assert observed == [s.rx.P3_SL1_RESERVE_S + (s.rx.P3_WIDEBAND_RESERVE_S if long else 0)]
+        assert observed == [onair.P3_NARROW_HEADER_RESERVE_S + (s.rx.P3_WIDEBAND_RESERVE_S if long else 0)]
         s.host.arq.finish_receive_opportunity(token)

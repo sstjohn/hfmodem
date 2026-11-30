@@ -177,7 +177,12 @@ def test_hold_driver_requests_the_next_slot_after_last_u27(arm, last_word, reque
 
 def test_2031_short_cadence_registers_at_least_thirty_held_v27(monkeypatch):
     # Receive-only continuation isolates cadence from the new request/ladder keys.
+    # With the seed refused the replay holds words where the arm keyed bodies,
+    # so the V27s land on a word's raster; the run bound is not in question.
     monkeypatch.setattr(p4turn.P4Turn, '_handback_seed', lambda self, reg, now: False)
+    init = p4turn.P4Turn.__init__
+    monkeypatch.setattr(p4turn.P4Turn, '__init__',
+                        lambda self, *a, **kw: init(self, *a, **{**kw, 'v27_run_hold': 0}))
     tx = replay('2031', end=116, queue_at=1e9)
     heard = {h['onset_sample'] for h in tx.p4_probe.heard
              if h.get('word') == 'V27' and not h['provisional']

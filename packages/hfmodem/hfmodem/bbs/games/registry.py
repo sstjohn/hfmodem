@@ -51,13 +51,22 @@ def configured_games(config) -> dict:
     for name, settings in config.games.items():
         if settings.get("enabled", True) is False:
             continue
-        if name != "zork":
-            continue  # LORD remains gated pending actual runtime/asset proof.
+        if name not in {"zork", "lord"}:
+            continue
         try:
             status = installer.inspect(name)
             if not status.get("enabled") or status.get("incomplete_update"):
                 continue
             receipt = installer.verify(name)
+            if name == 'lord':
+                from .lord import PROFILE as LORD_PROFILE, LordFactory
+                from ..recipes.lord import toolchain
+                folder = installer.installs / name / status['active']
+                if (receipt.get('profile') != LORD_PROFILE or not receipt.get('validated')
+                        or receipt.get('toolchain_profile') != toolchain(folder)):
+                    continue
+                result[name] = LordFactory(folder, Path(config.state_root)/'games/lord/world')
+                continue
             if receipt.get("profile") != PROFILE or not receipt.get("validated"):
                 continue
             folder = installer.installs / name / status["active"]

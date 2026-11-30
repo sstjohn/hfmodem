@@ -24,6 +24,8 @@ for pkg_dir in sorted(ROOT.glob("packages/*")):
 
 def pytest_configure(config):
     import importlib
+    _repo._reserve_claim_descriptor(config)
+    _repo.guard_hangs(config)
     for pkg_dir in sorted(ROOT.glob("packages/*")):
         if not (pkg_dir / "pyproject.toml").is_file():
             continue

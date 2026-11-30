@@ -18,6 +18,7 @@ from hfmodem.shrike import onair, p4hold, p4host, p4longdecode, p4longnative
 from hfmodem.shrike import p4receiver, p4shortlevels, p4turn
 from hfmodem.tests.evidence import OPERATOR_DATA, TREE, require_input
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
+from hfmodem.tests.shrike.test_p4turn import LINK_1125
 
 CAPTURES = {
     've3kpg': 'onair-20261013T023405134222Z-fbba7fb6-ec76-4336-a6c6-7a0e1bad7601',
@@ -25,6 +26,49 @@ CAPTURES = {
     'ws8eoc-1114-breakin': 'onair-20261114T023519566555Z-0f62a9ea-5514-43b2-893f-bc27f6e530cc',
     'ws8eoc-1114-hold': 'onair-20261114T023645733294Z-715111ea-1590-405d-a579-e73cb71ff177',
 }
+
+
+def tape(capture, lane='stream.json'):
+    metadata = json.loads(require_input(capture / lane).read_text())
+    assert metadata['samplerate'] == FS
+    audio = np.zeros(max(s['end_stream_sample'] for s in metadata['segment_artifacts'].values()),
+                     np.float32)
+    for segment in metadata['segment_artifacts'].values():
+        with (capture / segment['wav']).open('rb') as source, wav.decoded(source) as decoded:
+            rate, pcm = wavfile.read(decoded)
+        assert rate == FS
+        if pcm.ndim > 1:
+            pcm = pcm[:, 0]
+        part = pcm.astype(np.float32)
+        if np.issubdtype(pcm.dtype, np.integer):
+            part /= -np.iinfo(pcm.dtype).min
+        audio[segment['start_stream_sample']:segment['start_stream_sample'] + len(part)] = part
+    return audio
+
+
+def own_transmissions(capture, recorded):
+    """Every span we keyed, in receive-stream samples, merged.
+
+    The probe records its P4 emissions and its IDs; the submitted-tx lane holds
+    everything handed to the DAC, including a key the arm ended inside before
+    the probe could record it. The recorded spans fix the lane's lag into the
+    receive stream."""
+    spans = [(e['audio_start'], e['audio_end']) for e in recorded['emissions']]
+    spans += [(e['start_sample'], e['end_sample']) for e in recorded.get('id', [])]
+    if (capture / 'submitted-tx.json').exists():
+        sent = np.flatnonzero(tape(capture, 'submitted-tx.json'))
+        runs = np.split(sent, np.flatnonzero(np.diff(sent) > FS // 100) + 1)
+        bursts = np.array([(run[0], run[-1] + 1) for run in runs if run.size])
+        lags = {start - bursts[np.abs(bursts[:, 0] - start).argmin(), 0] for start, _ in spans}
+        assert len(lags) == 1, f'submitted-tx lane disagrees with the probe record: {lags}'
+        spans += [(start + lag, end + lag) for lag in lags for start, end in bursts]
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return [tuple(span) for span in merged]
 
 
 def preset():
@@ -89,7 +133,7 @@ def replay(name, **options):
     if np.issubdtype(pcm.dtype, np.integer):
         audio /= -np.iinfo(pcm.dtype).min
     assert len(audio) == metadata['samples']
-    intervals = [(e['audio_start'], e['audio_end']) for e in recorded['emissions']]
+    intervals = own_transmissions(capture, recorded)
     for start, end in intervals:
         audio[start:end] = 0
     opening = recorded['emissions'][0]
@@ -104,7 +148,7 @@ def replay(name, **options):
     tx.settle = .037
     tx.p4_probe.emissions = [opening.copy()]
     tx.p4_probe.values = recorded.get('values') or (7, 38)
-    for key, value in {**preset(), **options}.items():
+    for key, value in {**preset(), **LINK_1125, **options}.items():
         setattr(tx.p4_link_options, key, value)
     tx.p4_link_options.p4_link_timeout = (len(audio) - stream.pos) / FS
     schedule, seen = [], set()
@@ -169,10 +213,11 @@ def test_ve3kpg_greeting_opens_chain_and_reads_long_arm():
 
 
 def test_ws8eoc_unread_normal_long_word_and_ledger_onsets():
+    """The 10-10 data-chain rule repeats V27 even across the LONG form."""
     probe = replay('ws8eoc')
     keys = [e for e in probe.link_events if e['event'] == 'Keyed' and 24 < e['at'] / FS < 32]
     assert len(keys) == 3
-    assert [e['word'] for e in keys] == ['T27'] * 3
+    assert [e['word'] for e in keys] == ['V27'] * 3
     assert all(e['purpose'] == 'repeat-request' and e['ack_identity'] is None for e in keys)
     ledger = json.loads(require_input(Path(__file__).with_name('fixtures') /
                                       'p4-long-ledger-1111/frames.json').read_text())['frames']

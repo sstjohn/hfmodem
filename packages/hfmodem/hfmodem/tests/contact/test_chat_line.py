@@ -103,7 +103,11 @@ def replay(script, adapted, root):
 @pytest.mark.parametrize('scenario', SCRIPTS)
 def test_paired_legacy_replay_exact_stdout_screen_bbs_and_host_writes(tools, monkeypatch, tmp_path,
                                                                      scenario):
+    # varac_chat binds utc by name when first imported; importing it under the fake
+    # would keep the fake there for every later test in this process.
+    import varac_chat as launch
     monkeypatch.setattr(v, 'utc', lambda: '2026-10-28T00:00:00Z')
+    monkeypatch.setattr(launch, 'utc', v.utc)
     direct = replay(SCRIPTS[scenario], False, tmp_path / 'direct')
     adapted = replay(SCRIPTS[scenario], True, tmp_path / 'adapted')
     assert adapted == direct
@@ -171,7 +175,7 @@ def test_paired_launcher_stdout_screen_and_canonical_logs(tools, monkeypatch, tm
     Terminal = launch.Terminal
     logging_say = launch.logging_say
     def run(adapted, directory):
-        directory.mkdir()
+        directory.mkdir(parents=True)
         fake = Host(replies={'VERSION': ['VERSION test-host'], 'DISCONNECT': ['OK', 'DISCONNECTED']})
         fake.data.respond = lambda payload: fake.lines('BUFFER 0')
         class Tty(io.StringIO):
@@ -210,8 +214,9 @@ def test_paired_launcher_stdout_screen_and_canonical_logs(tools, monkeypatch, tm
                 (directory / 'host.jsonl').read_bytes(), (directory / 'contacts.jsonl').read_bytes(),
                 (directory / 'console.log').read_bytes().replace(str(directory).encode(), b'<session>'),
                 fake.command.sent, fake.data.sent)
-    direct = run(False, tmp_path / 'direct')
-    adapted = run(True, tmp_path / 'adapted')
+    # Each run keeps its VMail two levels up, apart from the other run and other tests.
+    direct = run(False, tmp_path / 'direct' / 'sessions' / 'one')
+    adapted = run(True, tmp_path / 'adapted' / 'sessions' / 'one')
     assert adapted == direct
     assert direct[0] == 'BAND 40 m 7105000 Hz\n'
     assert b'"kind": "contact"' in direct[4]

@@ -232,7 +232,7 @@ ID_TEXT_LEAD_S = 120.0
 # The CW ID holds the modem lock, so a frame still in the host queue cannot key
 # over it; this only lets a frame about to key go first, as long as any keyed frame.
 KISS_SUBMISSION_TIMEOUT_S = 20.0
-#: VarAC's three VARA HF widths, carried as CQ codes 1/2/3 (varac-p3 BENCH B1). VarAC's
+#: VarAC's three VARA HF widths, carried as CQ codes 1/2/3. VarAC's
 #: code of behaviour keeps the CF and slots at 500 (deck slide 23), so 500 is the default.
 BANDWIDTHS = (500, 2300, 2750)
 DEFAULT_BW = 500
@@ -1767,9 +1767,9 @@ def follow_line(said, *, frequency=None):
     channel = label(said.slot)
     if frequency is not None and not isinstance(said.slot, str):
         channel += f' {khz(frequency)} kHz'
-    if said.kind == 'coverage':
-        return f'[{channel}] coverage: {said.text}'
-    station = f'{said.station} (signed): ' if said.station else 'station unverified: '
+    if said.kind in ('coverage', 'warning'):
+        return f'[{channel}] {said.kind}: {said.text}'
+    station = f'{said.station} ({said.identity or "signed"}): ' if said.station else 'station unverified: '
     return f'[{channel}] ' + station + said.text
 
 
@@ -2871,7 +2871,7 @@ class Session:
         lines.append((now, said))
         while lines and now - lines[0][0] > REPLAY_S:
             lines.popleft()
-        if self._follow_selected(said.slot):
+        if said.kind == 'warning' or self._follow_selected(said.slot):
             self.say(self._follow_line(said))
 
     def _coverage_said(self, said):

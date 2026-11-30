@@ -24,6 +24,7 @@ import os
 import sys
 import tomllib
 import math
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
@@ -36,6 +37,7 @@ from hfmodem.core.regulatory import Control, Profile, profile
 from hfmodem.winlink.session import CLIENT_SID
 
 SCHEMA = 1
+_PEER_CALL = re.compile(r'[A-Za-z0-9]{3,7}(?:-(?:[0-9]|1[0-5]))?')
 
 #: Names the station file for the on-air tools, which take device flags from
 #: `tools/onair.sh` and no file of their own. Same contract as CAT_PORT and
@@ -117,6 +119,8 @@ class Rig:
     #: The CHANNEL CENTRE, as a gateway list publishes it. The dial is derived.
     centre_hz: int = 0
     max_key_s: float = 30.0
+    voice_max_key_s: float = 180.0
+    tune_max_key_s: float = 20.0
     #: PEP the transmitter is set to, in watts. The part97 profile requires it
     #: for segments with a specific power ceiling. Without this setting there
     #: was no way to supply power, so the profile refused every protocol on 30 m.
@@ -193,6 +197,10 @@ class ChainAudio:
         return _unit_interval(value, "tx_drive")
 
 
+#: `[protocols.vara] answer_cipher_modes` values; kestrel.vara.cipher maps each to modes.
+ANSWER_CIPHER_MODES = ("none", "obfuscated", "all")
+
+
 @dataclass(frozen=True, slots=True)
 class ProtocolConfig:
     enabled: bool = False
@@ -203,8 +211,15 @@ class ProtocolConfig:
     kiss_port: int = 0
     # vara only: whether the link-setup marks this station high speed capable.
     high_speed: bool = True
+    # vara only: the announced encryption modes this station answers: "none",
+    # "obfuscated" (mode 1) or "all".
+    answer_cipher_modes: str = "none"
     # VarAC opt-in export root; relative to station.toml. Empty disables hosting.
     bbs_directory: str = ""
+    # vara only: a table bank directory, relative to station.toml. Empty keeps the built-in tables.
+    table_bank: str = ""
+    # vara only: per-peer bank directories for outbound links kestrel_connect flies, by callsign.
+    table_banks: dict = field(default_factory=dict)
     port: int = 0
     pty: str = ""
     # Private broker credential for a supervised Windows TCP/serial adapter. This is
@@ -514,6 +529,17 @@ def tx_latency_ms(override: float | None = None) -> float:
     return resolve_tx_timing(override).tx_latency_ms
 
 
+def regulatory(path: str | None = None) -> str:
+    """`[station] regulatory` from the station file, or "" when none is named."""
+    path = path or os.environ.get(STATION_ENV)
+    if not path:
+        return ""
+    try:
+        return load(path).station.regulatory
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"{STATION_ENV} names {path}: {exc}") from exc
+
+
 def client_sid(override: str = "", path: str | None = None) -> str:
     """What this run announces itself as to a Winlink gateway: the flag if one
     was given, else the station file's `[station] client_sid`, else ours.
@@ -533,6 +559,50 @@ def client_sid(override: str = "", path: str | None = None) -> str:
         return load(path).station.client_sid
     except (OSError, ConfigError) as exc:
         raise ConfigError(f"{STATION_ENV} names {path}: {exc}") from exc
+
+
+def table_bank(override: str | None = None, path: str | None = None,
+               cfg: StationConfig | None = None) -> Path | None:
+    """The table bank directory: the flag if one was given, else the station
+    file at ``path``'s `[protocols.vara] table_bank`, relative to that file.
+    None means the built-in tables, as does an empty value. `cfg` is that file,
+    already loaded. Without ``path`` no station file is read, so a tool that
+    never read one does not start depending on it."""
+    if override is not None:
+        return Path(override).expanduser().absolute() if override else None
+    if not path:
+        return None
+    if cfg is None:
+        try:
+            cfg = load(path)
+        except (OSError, ValueError) as exc:
+            raise ConfigError(f"station file {path}: {exc}") from exc
+    vara = cfg.protocols.get('vara')
+    if vara is None or not vara.table_bank:
+        return None
+    return Path(path).expanduser().absolute().parent / Path(vara.table_bank).expanduser()
+
+
+def peer_table_bank(peer: str, path: str | None, cfg: StationConfig | None = None) -> tuple[str, Path | None] | None:
+    """The station file's `[protocols.vara.table_banks]` entry for an outbound
+    link to ``peer``, as ``(entry, directory)``: the entry with the peer's SSID
+    over the one without, and ``None`` as the directory for ``""``, the
+    built-in tables. None when no entry names the peer."""
+    if not path:
+        return None
+    if cfg is None:
+        try:
+            cfg = load(path)
+        except (OSError, ValueError) as exc:
+            raise ConfigError(f"station file {path}: {exc}") from exc
+    vara = cfg.protocols.get('vara')
+    entries = {call.upper(): bank for call, bank in (vara.table_banks if vara else {}).items()}
+    peer = peer.upper()
+    entry = next((call for call in (peer, peer.split('-')[0]) if call in entries), None)
+    if entry is None:
+        return None
+    bank = entries[entry]
+    return entry, Path(path).expanduser().absolute().parent / Path(bank).expanduser() if bank else None
 
 
 def mail_password(flag: str = "", path: str = "") -> str:
@@ -607,10 +677,12 @@ def grid(path: str | None = None) -> str:
 def _check_client_sid(value: str, where: str) -> str:
     # A CR here would not be a malformed SID; it would be a second protocol line
     # of the setter's choosing, injected into the handshake.
-    if not value or any(c < " " or c > "~" or c in "[]$" for c in value):
+    # A leading '-' would be read as an option by every command line it rides.
+    if (not value or value.startswith("-")
+            or any(c < " " or c > "~" or c in "[]$" for c in value)):
         raise ConfigError(
             f"{where}: client_sid is the NAME and VERSION only, as in "
-            f"{CLIENT_SID!r} — printable ASCII, no brackets and no '$'. "
+            f"{CLIENT_SID!r} — printable ASCII, no brackets, no '$' and no leading '-'. "
             "hfmodem writes the brackets and appends the B2F capability "
             "letters itself, because those state what this code can do and "
             "are not an identity to choose.")
@@ -800,8 +872,27 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
             raise ConfigError(f'[protocols.{name}]: bbs_directory must be a path string without NUL')
         if p.bbs_directory and name != 'vara':
             raise ConfigError(f'[protocols.{name}]: bbs_directory is only supported for vara')
+        if not isinstance(p.table_bank, str) or '\x00' in p.table_bank:
+            raise ConfigError(f'[protocols.{name}]: table_bank must be a path string without NUL')
+        if p.table_bank and name != 'vara':
+            raise ConfigError(f'[protocols.{name}]: table_bank is only supported for vara')
+        if p.table_banks and name != 'vara':
+            raise ConfigError(f'[protocols.{name}]: table_banks is only supported for vara')
+        if not isinstance(p.table_banks, dict):
+            raise ConfigError(f'[protocols.{name}.table_banks]: expected a table of callsigns')
+        if len({call.upper() for call in p.table_banks}) != len(p.table_banks):
+            raise ConfigError(f'[protocols.{name}.table_banks]: two entries name one callsign')
+        for call, bank in p.table_banks.items():
+            if not _PEER_CALL.fullmatch(call):
+                raise ConfigError(f'[protocols.{name}.table_banks]: {call!r} is not a callsign')
+            if not isinstance(bank, str) or '\x00' in bank:
+                raise ConfigError(f'[protocols.{name}.table_banks] {call}: must be a path string without NUL')
         if 'high_speed' in table and (name != 'vara' or type(p.high_speed) is not bool):
             raise ConfigError(f'[protocols.{name}]: high_speed is a true/false setting for vara only')
+        if 'answer_cipher_modes' in table and (name != 'vara' or p.answer_cipher_modes
+                                               not in ANSWER_CIPHER_MODES):
+            raise ConfigError(f'[protocols.{name}]: answer_cipher_modes is "none", '
+                              '"obfuscated" or "all", for vara only')
         if p.enabled:
             choice(p.host, _PROTOCOL_HOSTS[name], f"[protocols.{name}]", "host")
             if p.host.endswith('-managed') and not p.auth_token_file:
@@ -827,12 +918,22 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                         build_section(BBSReference, dict(body.get("bbs", {})), "[bbs]"),
                         build_section(Recording, dict(body.get("recording", {})), "[recording]"))
     _validate(cfg)
+    cfg = clamp_key_limits(cfg)
     floor = selected.get("min_watts")
     if cfg.rig.power_clamp_w is not None and floor and cfg.rig.power_clamp_w < floor:
         warn_config(f"[rig] power_clamp_w {cfg.rig.power_clamp_w:g} W is below the "
                     f"{cfg.selected_rig.upper()}'s {floor:g} W minimum; clamping at {floor:g} W")
         cfg = replace(cfg, rig=replace(cfg.rig, power_clamp_w=float(floor)))
     return cfg
+
+
+def clamp_key_limits(cfg, *, ceiling_s=None, source=None):
+    from .rigs import clamp_key_limit
+    limits = {key: clamp_key_limit(getattr(cfg.rig, key), profile=cfg.resolved_profile,
+                                  name=cfg.selected_rig, setting=f"[rig] {key}",
+                                  ceiling_s=ceiling_s, source=source)
+              for key in ("max_key_s", "voice_max_key_s", "tune_max_key_s")}
+    return replace(cfg, rig=replace(cfg.rig, **limits))
 
 
 def _validate(cfg: StationConfig) -> None:
@@ -933,8 +1034,15 @@ def _validate(cfg: StationConfig) -> None:
             "station would key RTS regardless — a transmitter keyed by a route "
             "other than the configured one. Use backend = \"rts\" with the PTT "
             "interface's own port.")
-    choice(rig.ptt.backend, ("rts", "i2c"), "[rig.ptt]", "backend")
+    choice(rig.ptt.backend, ("rts", "i2c", "cat"), "[rig.ptt]", "backend")
     # Register 12 belongs to the X6100's own board, and only under its guard.
     if (rig.ptt.backend == "i2c") != (rig.cat == "x6100_base"):
         raise ConfigError('[rig]: cat = "x6100_base" and [rig.ptt] backend = "i2c" '
                           'go together, as the x6100_onboard profile sets them')
+    if (cfg.resolved_profile.get("ptt_backend") == "cat"
+            and (rig.cat != "x6100_pc" or rig.ptt.backend != "cat")):
+        raise ConfigError(f'[rig]: profile {cfg.selected_rig} requires cat = "x6100_pc" '
+                          'and [rig.ptt] backend = "cat"; the old civ path is unsupported')
+    if (rig.ptt.backend == "cat") != (rig.cat == "x6100_pc"):
+        raise ConfigError('[rig]: cat = "x6100_pc" and [rig.ptt] backend = "cat" '
+                          'must be selected together; X6100 PC profiles no longer support cat = "civ"')

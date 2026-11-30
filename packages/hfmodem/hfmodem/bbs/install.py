@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -132,6 +133,7 @@ class Recipe:
     validated: bool = True
     data_schema: str = "1"
     dependency_identity: str = "no external dependencies"
+    toolchain: Callable[[Path], str] | None = None
 
     def __post_init__(self):
         _id(self.game)
@@ -249,6 +251,8 @@ class Installer:
         identity = {"recipe_revision": recipe.revision, "profile": recipe.profile,
                     "inputs": {item.name: item.sha256 for item in recipe.inputs},
                     "dependencies": recipe.dependency_identity}
+        if recipe.toolchain is not None:
+            identity["toolchain_profile"] = recipe.toolchain(directory)
         installation = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:32]
         final = directory / installation
         if final.exists():
@@ -311,6 +315,11 @@ class Installer:
             path = folder / name
             if not path.resolve().is_relative_to(folder.resolve()) or path.is_symlink() or digest(path) != expected:
                 raise InstallError("installed artifact identity changed")
+        if game == 'lord':
+            from .recipes.lord import verify_tree
+            if 'lord-tree.json' not in receipt['artifacts']:
+                raise InstallError('missing authenticated LORD manifest')
+            verify_tree(folder)
         return receipt
 
     def enable(self, game: str, installation: str | None = None) -> None:
@@ -385,26 +394,33 @@ class Installer:
             # Deliberately preserve root/games and the independent usage ledger.
 
 
-def run_offline(argv: list[str], *, cwd: Path, timeout: int = 60) -> str:
+def run_offline(argv: list[str], *, cwd: Path, timeout: int = 60, path: tuple[Path, ...] = ()) -> str:
     """Run only a curated compiler command with no package resolution.
 
     There is no generic external build manifest: these trusted recipes must be
     reviewed not to invoke downloaders. Proxy variables are defense in depth,
     not an OS network sandbox, and are never described as one.
     """
-    environment = {"PATH": "/usr/bin:/bin", "HOME": str(cwd), "LANG": "C", "LC_ALL": "C",
+    environment = {"PATH": ":".join((*map(str,path),"/usr/bin","/bin")), "HOME": str(cwd), "LANG": "C", "LC_ALL": "C",
         "http_proxy": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9",
         "npm_config_offline": "true", "PIP_NO_INDEX": "1", "CARGO_NET_OFFLINE": "true",
         "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
         "VECLIB_MAXIMUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1", "BLIS_NUM_THREADS": "1"}
     try:
         result = subprocess.run(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, check=True)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, check=True)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise InstallError("offline build command failed") from exc
-    if len(result.stdout) > 1048576:
+        stderr = getattr(exc, "stderr", None) or b""
+        if isinstance(stderr, bytes):
+            stderr = stderr[-16384:].decode("utf-8", "replace")
+        tail = "\n".join(stderr[-16384:].splitlines()[-40:])
+        message = f"offline build command failed: {shlex.join(argv)}\n{exc}"
+        if tail:
+            message += "\nstderr tail (last 40 lines, at most 16 KiB):\n" + tail
+        raise InstallError(message) from exc
+    if len(result.stdout) + len(result.stderr) > 1048576:
         raise InstallError("build diagnostic bound exceeded")
-    return result.stdout.decode("utf-8", "replace")
+    return (result.stdout + result.stderr).decode("utf-8", "replace")
 
 
 def main(argv=None) -> int:
@@ -415,7 +431,13 @@ def main(argv=None) -> int:
     parser.add_argument("game", nargs="?", default="zork")
     parser.add_argument("--installation")
     parser.add_argument("--input", action="append", default=[], metavar="NAME=FILE")
+    parser.add_argument("--lord-source", type=Path, help="operator LORD source tarball or pinned export tree")
+    parser.add_argument("--npm-cache", type=Path, help="operator offline npm cache for LORD")
     options = parser.parse_args(argv)
+    if options.lord_source is not None or options.npm_cache is not None:
+        if (options.operation != 'install' or options.game != 'lord' or options.input
+                or options.lord_source is None or options.npm_cache is None):
+            parser.error('--lord-source and --npm-cache require install lord and cannot be mixed with --input')
     installer = Installer(options.root)
     try:
         if options.operation == "list":
@@ -423,16 +445,24 @@ def main(argv=None) -> int:
         elif options.operation == "inspect":
             result = installer.inspect(options.game)
         elif options.operation in {"fetch", "install", "update"}:
-            if options.game != "zork":
-                raise InstallError("no validated recipe for this game; LORD candidate remains manual-only")
-            from .recipes.zork import recipe
+            if options.game == "zork":
+                from .recipes.zork import recipe
+            elif options.game == "lord":
+                from .recipes.lord import recipe
+            else:
+                raise InstallError("no curated recipe for this game")
             supplied = {}
             for item in options.input:
                 name, separator, path = item.partition("=")
                 if not separator or name in supplied:
                     raise InstallError("inputs must be unique NAME=FILE pairs")
                 supplied[name] = Path(path)
-            if options.operation == "fetch":
+            if options.lord_source is not None:
+                from .recipes.lord_operator import prepare
+                with tempfile.TemporaryDirectory(prefix='hfmodem-lord-inputs-') as temporary:
+                    definition, supplied = prepare(options.lord_source, options.npm_cache, Path(temporary))
+                    result = {"installation": installer.install(definition, supplied)}
+            elif options.operation == "fetch":
                 result = {name: str(path) for name, path in installer.fetch(recipe()).items()}
             else:
                 if not supplied:

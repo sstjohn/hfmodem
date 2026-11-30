@@ -33,6 +33,7 @@ MIGRATING = {
     "tools/onair_session.py": "6.5",
     "tools/alc_knee.py": "6.7",
     "tools/drive_sweep.py": "6.7",
+    "tools/g90_bench.py": "6.7",
 }
 #: The claim's line proof opens the line to read it low before admission and never
 #: raises it. claim.line_factory builds that opener for claim's CLI and hfcapture.

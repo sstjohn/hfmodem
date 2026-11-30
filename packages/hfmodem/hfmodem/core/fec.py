@@ -86,45 +86,68 @@ def _trellis(code: ConvCode) -> tuple[np.ndarray, ...]:
             amp[pred1, b_of, 0], amp[pred1, b_of, 1], pred0, pred1)
 
 
+@lru_cache(maxsize=None)
+def _branch_index(code: ConvCode) -> np.ndarray:
+    """Which of the four signed sums each branch takes, branch-0 states then branch-1."""
+    a0_0, a0_1, a1_0, a1_1 = _trellis(code)[:4]
+    return np.concatenate([2 * (a0_0 < 0) + (a0_1 < 0), 2 * (a1_0 < 0) + (a1_1 < 0)])
+
+
+_SIGN0 = np.array([1.0, 1.0, -1.0, -1.0])
+_SIGN1 = np.array([1.0, -1.0, 1.0, -1.0])
+
+
+def _select_unless_greater(c0: np.ndarray, c1: np.ndarray, out: np.ndarray) -> None:
+    np.copyto(out, np.where(c1 > c0, c1, c0))
+
+
 def viterbi_decode(soft: np.ndarray, code: ConvCode, terminated: bool = True,
                    pinned: bool = False) -> np.ndarray:
     """Soft Viterbi: positive values mean zero; zero values are erasures.
 
     Terminated removes K-1 tail bits. Pinned fixes both boundary states
-    at zero; otherwise both boundaries are free.
+    at zero; otherwise both boundaries are free. Ties keep predecessor 0, and a
+    free end takes the first state of the best metric.
     """
     K = code.constraint_length
     n_states = code.n_states
+    half = n_states >> 1
     soft = np.asarray(soft, dtype=np.float64)
     if soft.size % 2:
         raise ValueError("expected an even number of coded soft values")
     n_steps = soft.size // 2
-    a0_0, a0_1, a1_0, a1_1, pred0, pred1 = _trellis(code)
 
-    if pinned:
-        metric = np.full(n_states, -1e12)
-        metric[0] = 0.0
-    else:
-        metric = np.zeros(n_states)
-    decisions = np.empty((n_steps, n_states), dtype=bool)
+    # Every branch metric is one of four signed sums per step, formed exactly as
+    # amplitude * r0 + amplitude * r1, then laid out as cand[t, p, j, b]: the
+    # branch into state 2j+b from its predecessor p*half + j. The step loop adds
+    # the metrics in place and keeps every candidate, so the decisions come from
+    # one comparison after it.
     r0, r1 = soft[0::2].reshape(-1, 1), soft[1::2].reshape(-1, 1)
-    bm0 = a0_0 * r0 + a0_1 * r1
-    bm1 = a1_0 * r0 + a1_1 * r1
+    sums = _SIGN0 * r0 + _SIGN1 * r1
+    # The gather lays its index axis outermost in memory; the step loop wants
+    # each step's candidates contiguous.
+    cand = np.ascontiguousarray(sums[:, _branch_index(code)]).reshape(n_steps, 2, half, 2)
 
-    for t in range(n_steps):
-        cand0 = metric[pred0] + bm0[t]
-        cand1 = metric[pred1] + bm1[t]
-        take1 = cand1 > cand0
-        metric = np.where(take1, cand1, cand0)
-        decisions[t] = take1
+    metric = np.zeros(n_states)
+    if pinned:
+        metric[1:] = -1e12
+    # While every metric stays finite, the larger candidate is the one
+    # `cand1 > cand0` picks, up to the sign of a zero, which no later sum or
+    # comparison can see. NaN or overflow needs the comparison itself.
+    select = np.maximum if np.abs(soft).sum() < 1e300 else _select_unless_greater
+    by_pred, by_state = metric.reshape(2, half, 1), metric.reshape(half, 2)
+    for c, c0, c1 in zip(cand, cand[:, 0], cand[:, 1]):
+        np.add(by_pred, c, out=c)
+        select(c0, c1, out=by_state)
+    decisions = (cand[:, 1] > cand[:, 0]).tobytes()
 
-    pred0, pred1 = pred0.tolist(), pred1.tolist()
     state = 0 if pinned else int(np.argmax(metric))
-    bits = [0] * n_steps
+    shift = K - 2
+    bits = bytearray(n_steps)
     for t in range(n_steps - 1, -1, -1):
         bits[t] = state & 1          # the input bit is the low bit of the state
-        state = pred1[state] if decisions[t, state] else pred0[state]
-    bits = np.asarray(bits, dtype=np.uint8)
+        state = state >> 1 | decisions[t * n_states + state] << shift
+    bits = np.frombuffer(bits, dtype=np.uint8)
     if terminated:
         bits = bits[: n_steps - (K - 1)]
     return bits

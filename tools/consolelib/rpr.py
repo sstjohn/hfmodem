@@ -59,7 +59,8 @@ def head(mode, peer, args, name):
 
 
 def flags(peer, level, args, directory, send):
-    words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout)]
+    words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout),
+             '--mail-sid', args.client_sid]
     if send:
         words += ['--mail-send', str(send)]
     password = str(Path(args.mail_password_file).expanduser().resolve()) if args.mail_password_file else None

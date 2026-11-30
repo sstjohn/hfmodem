@@ -89,9 +89,6 @@ _F_COMMANDS = "ABCDFQS>"
 #: seen, but they are not the form the specification defines.
 _ACCEPT, _REJECT, _DEFER = "+", "-", "="
 
-#: A `;PR:` answer and the rest of the line it is on.
-_PR_ANSWER = re.compile(r"(?<=;PR:)[^\r\n]*")
-
 #: What a byte that was never a character is shown as, U+FFFD.
 _UNREADABLE = "\ufffd"
 
@@ -177,24 +174,6 @@ def secure_login_response(challenge: str, password: str) -> str:
     for i in (2, 1, 0):
         pr = (pr << 8) | digest[i]
     return f"{pr:08d}"[-8:]
-
-
-def mask_pr(text: str) -> str:
-    """`text` with every `;PR:` answer in it struck out, character for character.
-
-    The response is thirty bits of MD5 over the challenge, the password and a salt
-    this file publishes, and the `;PQ:` it answers is in the same record: kept
-    whole, the pair is an offline search for the password. That an answer went out,
-    and to which challenge, is what the record is for; the digits add nothing to it.
-
-    The rule is the `;PR:` prefix and not the eight digits a well-formed answer
-    carries, because not every record this masks is well formed — `rehear` masks a
-    stream rejoined from the frames a receiver read, where a frame it never read
-    leaves `;PR: 1234` behind and a shape rule prints what it did read. And `#` for
-    character rather than one fixed line, because that same caller slices the
-    joined stream back into frames by their own lengths.
-    """
-    return _PR_ANSWER.sub(lambda m: re.sub(r"\S", "#", m.group()), text)
 
 
 def sid_line(client_sid: str = CLIENT_SID) -> str:
@@ -338,6 +317,9 @@ class B2FSession:
         #: reached us afterwards.
         self.remote_refusal = ""
         self.log_lines: list[str] = []
+        # Monotonic evidence of peer parser progress, excluding blank lines
+        # and fragments that have merely entered the input buffer.
+        self.peer_progress = 0
         #: Every line either end spoke, in order: `(ours, text, protocol)`.
         self._script: list[tuple[bool, str, bool]] = []
 
@@ -366,6 +348,12 @@ class B2FSession:
     def stage(self) -> str:
         """Where the exchange has got to, in post-mortem terms."""
         return "failed" if self.failure else _STAGES[self._state]
+
+    @property
+    def empty_turn_recovery_ready(self) -> bool:
+        return (self._state == _THEIR_TURN and not self._waiting_after_ff
+                and not self._buf and not self._in_props and not self._rxq
+                and not self._rx_data and self._rx_head is None)
 
     @property
     def sid(self) -> str:
@@ -485,6 +473,7 @@ class B2FSession:
         """Consume bytes the link delivered; return bytes to transmit."""
         if self._state == _DONE:
             return b""
+        state = self._state
         self._buf += data
         out = bytearray()
         while self._state != _DONE:
@@ -494,15 +483,15 @@ class B2FSession:
                 made = self._line_step(out)
             if not made:
                 break
+        if self._state != state:
+            self.peer_progress += 1
         return bytes(out)
 
     # -- plumbing ------------------------------------------------------- #
     def log(self, msg: str) -> None:
         """One event of the exchange's own progress. `MailClient` emits these as
-        they are appended, so this is what a running log shows of a live session
-        and the masking is not optional: the answering side puts a caller's whole
-        handshake through here, `;PR:` answer and all."""
-        self.log_lines.append(mask_pr(msg))
+        they are appended, so this is what a running log shows of a live session."""
+        self.log_lines.append(msg)
 
     def _fail(self, why: str) -> None:
         self.failure = why
@@ -541,7 +530,7 @@ class B2FSession:
         return "".join(line + "\r" for line in lines).encode("latin-1")
 
     def _remember(self, line: str, *, ours: bool = False) -> None:
-        said = _readable(mask_pr(line))
+        said = _readable(line)
         if said:
             self._script.append((ours, said, _is_forward(line)))
 
@@ -592,6 +581,7 @@ class B2FSession:
                 line = self._buf[:i].decode("latin-1")
                 del self._buf[:i + 1]
                 if line.strip():
+                    self.peer_progress += 1
                     self._on_line(line.strip(), out)
                 return True
         return self._overlong()

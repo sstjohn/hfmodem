@@ -235,6 +235,7 @@ def campaign_arguments(many):
 
 def varied(air, link):
     """Everything past the width that an arm may vary. The defaults are what flew."""
+    from hfmodem.kestrel.host import table_bank
     link.add_argument('--direction', choices=('tx', 'rx'), default='tx',
                       help='tx sends to the gateway; rx only receives from it (default %(default)s)')
     link.add_argument('--mail-timeout', type=int, default=240, choices=range(60, 601),
@@ -243,6 +244,7 @@ def varied(air, link):
     link.add_argument('--low-speed-only', action='store_true',
                       help='key the speed limited link-setup and hold the L1-L4 ladder; the default is the high speed '
                            'capable form every user of this modem gets')
+    link.add_argument('--table-bank', metavar='DIR', help=table_bank.HELP)
     link.add_argument('--cr-retry-form', choices=RETRY_FORMS, default=None,
                       help="what a re-keyed connect-request goes out as: this station's 41-symbol request "
                            "(one arm's default) or the 32-symbol form a VARA HF caller re-keys (a campaign's)")
@@ -316,6 +318,9 @@ def flags(peer, level, args, directory, send):
         words += ['--probe-intermediate-query']
     if args.low_speed_only:
         words += ['--low-speed-only']
+    bank = args.table_bank and str(Path(args.table_bank).expanduser().resolve())
+    if bank is not None:
+        words += ['--table-bank', bank]
     password = (str(Path(args.mail_password_file).expanduser().resolve())
                 if args.mail_password_file else None)
     if password:
@@ -338,6 +343,8 @@ def flags(peer, level, args, directory, send):
                        connect_budget=budget, message=None,
                        mail_password_file=password,
                        diagnostic_only=args.bw != 2750, note=NOTE)
+    if bank is not None:
+        adjustments['table_bank'] = bank
     return words, adjustments
 
 

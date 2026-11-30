@@ -37,15 +37,16 @@ def test_disconnect_waits_for_outer_operation_and_does_not_age_prior_slots(forwa
         offered.append(inflight)
         assert client.cmd('#D' if forwarded else 'D').code == ptc.OK
         assert client.retry().code == ptc.OK
-        assert owner.pending_count == 1 and not owner.admitting_data
+        # A graceful D still takes text until its QRT is built [6.37].
+        assert owner.pending_count == 1 and owner.admitting_data
         assert not host.arq._qrt_pending and host.arq._inflight is inflight
         # A nested RF notification must not drain the outer operation's queue.
         host.arq.on_rx_ack_emitted()
         assert not host.arq._qrt_pending and owner.pending_count == 1
         assert client.cmd('L').data.split()[-1] == b'4'
         accepted = host.arq.payload_ledger.accepted
-        assert client.exchange(b'late', False).code == ptc.FAIL
-        assert host.arq.payload_ledger.accepted == accepted
+        assert client.exchange(b'late', False).code == ptc.OK
+        assert host.arq.payload_ledger.accepted == accepted + len(b'late')
     host.send_packet = packet
     host.arq.on_cycle(elapsed_ticks=7)
     assert len(offered) == 1 and host.arq._inflight is offered[0]

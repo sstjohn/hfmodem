@@ -57,7 +57,7 @@ empty packets before the greeting.
 
 ## Transcript excerpt
 
-The gateway's text, as decoded on air, with private fields replaced by `#`:
+The gateway's text, as decoded on air:
 
 ```
 RMS Trimode 1.4.4.2
@@ -70,7 +70,7 @@ Sysop is Harmen,VA3OU/VE3EMA
 MTD Connections: VARA=154 PACTOR=30
 ******************************************************
 [WL2K-5.0-B2FWIHJM$]
-;PQ: ########
+;PQ: 46338485
 CMS via VE3KPG >
 ```
 
@@ -79,14 +79,14 @@ W9SSJ's reply and the rest of the exchange:
 ```
 ;FW: W9SSJ
 [Pat-1.0.0-B2FHM$]
-;PR: ########
+;PR: 16259359
 ; VE3KPG DE W9SSJ (EN63bc)
-FC EM ############ 608 450 0
+FC EM WDPURMGSL24K 608 450 0
 F> 5B
-                                  ;PM: W9SSJ ############ 475 ##########
+                                  ;PM: W9SSJ N7EMB1JPLLC4 475 saul.stjohn@gmail.com test
                                   FS Y
 (outbound message, 450 bytes compressed)
-                                  FC EM ############ 569 475 0
+                                  FC EM N7EMB1JPLLC4 569 475 0
                                   F> 91
 FS +
                                   (inbound message, 475 bytes compressed)
@@ -115,12 +115,13 @@ offsets, residuals and replay limits.
   sent message rests on the operator's confirmation. This record includes no
   receipt.
 - The packet counts above come from the session log. The replay did not decode
-  every packet: it does not show the gateway's `FQ` packet or two SL2 packets of
+  every packet: it does not show the gateway's `FQ` packet or one SL2 packet of
   the inbound message.
 - Times in the timeline come from the session log and the receiver clock. They
   are accurate to about one second.
 - Transmit intervals come from the station's own transmit records, not measured
   RF edges.
-- The decoded bytes in the example and the excerpt above show message
-  identifiers, addresses, subjects, the login challenge and response, and
-  message contents as `#`.
+- Some transcript lines come from the session log, not the replay, which did
+  not decode their packets: the gateway's opening `RMS`, its 116-byte banner
+  packet with the Kawartha Packet Group lines, the 3-byte `;PM` and the `;PQ:`
+  challenge, and W9SSJ's 3-byte `;FW`.

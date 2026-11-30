@@ -7,9 +7,13 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from hfhost.testing.clock_steps import waits_keep_time
 from hfmodem.core.rigs import resolve_tx_timing
 from hfmodem.shrike import onair, p4breakintx, p4probe
+from hfmodem.shrike.p4turn import ANSWER_S
+from hfmodem.tests import native as native_helpers
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
+from hfmodem.tests.timing import within
 
 
 @pytest.fixture(autouse=True)
@@ -42,7 +46,7 @@ def test_schema_and_resolved_config():
     assert config['p4_peer_ack']['13'] == 'X27'
     assert config['p4_chain_reset'] == 'turn,form'
     timing = config['timing_plan']
-    assert timing['scheduled_offset_s'] == pytest.approx(.905)
+    assert timing['scheduled_offset_s'] == pytest.approx(ANSWER_S - .015)
     assert timing['long_scheduled_offset_s'] == pytest.approx(3.385)
     assert timing['p4_answer_residual_evidence'] == 'bench fixture'
     revision = config['revision']
@@ -194,26 +198,72 @@ def test_copy_index_resets_when_same_counter_starts_a_new_chain():
     assert [row['copy_index'] for row in probe.result()['heard']] == [1, 1]
 
 
-# The robust long is read by the LONG engine, whose Python fallback answers on
-# time only when the machine keeps up.
-@pytest.mark.parametrize('form', ['normal-short/SL5',
-                                  pytest.param('robust-long/SL3', marks=pytest.mark.realtime)])
-def test_heard_forms_through_link_writer(form):
+PACKET_AT = round(2.173*FS)
+
+
+def capture(form):
     from hfmodem.shrike import p4shorttx, p4robustlongtx
     audio = np.zeros(8*FS)
     greeting = p4breakintx.changeover_packet(b'hello', 0)
     packet = (p4shorttx.short_packet(b'next', 1) if form.startswith('normal')
               else p4robustlongtx.robust_long(b'next', 1, 3))
-    for onset, wave in ((round(.923*FS), greeting), (round(2.173*FS), packet)):
+    for onset, wave in ((round(.923*FS), greeting), (PACKET_AT, packet)):
         audio[onset:onset+len(wave)] = wave
-    stream = Stream(audio)
+    return Stream(audio)
+
+
+def heard_through_link(stream):
     tx = Tx(stream)
     onair._run_p4_link(tx, stream, onair._MasterGrid(
         0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
-    heard = tx.p4_probe.result()['heard']
+    return tx.p4_probe.result()['heard']
+
+
+@pytest.mark.parametrize('form', ['normal-short/SL5', 'robust-long/SL3'])
+def test_heard_forms_through_link_writer(form, monkeypatch):
+    from hfmodem.shrike import p4receiver, p4longdecode, p4longnative
+    # The LONG grant is ~90 ms of host time after the prefix is prepared, so a
+    # busy host misses it. Time follows the capture here: the record, not the
+    # host's speed, is under test. Rust reads the OS clock, so the reference
+    # engine decodes.
+    stream = capture(form)
+    base = onair.time.monotonic()
+    clock = lambda: base+stream.pos/FS
+    monkeypatch.setattr(onair.time, 'monotonic', clock)
+    monkeypatch.setattr(onair.time, 'perf_counter', clock)
+    waits_keep_time(monkeypatch)
+    monkeypatch.setattr(p4receiver, 'monotonic', clock)
+    monkeypatch.setattr(p4longnative, 'backend', None)
+    monkeypatch.setattr(p4longdecode, '_python_step_seconds', lambda *args: 0.)
+    monkeypatch.setattr(p4longdecode, '_python_check_seconds', lambda _: 0.)
+    heard = heard_through_link(stream)
     assert any(row.get('form') == 'body' and row.get('crc_ok') for row in heard)
     assert any(row.get('form') == form and row.get('counter') == 1
                and row.get('crc_ok') and row.get('copy_index') == 1 for row in heard)
+
+
+def test_link_despreads_each_window_once():
+    # Each read of a growing capture probes the slot's placed windows again;
+    # identical samples reuse their despread instead of spending the grant on it.
+    from hfmodem.shrike import p4oracle
+    heard_through_link(capture('robust-long/SL3'))
+    info = p4oracle._despread_samples.cache_info()
+    assert info.hits and info.misses == info.currsize
+
+
+# On the host's clock and the native engine, the robust long is heard only if
+# the machine keeps up with its live grant; a slow host never hears the copy.
+# The Python fallback is not the live engine, so its timing proves nothing here.
+@pytest.mark.realtime
+def test_robust_long_heard_within_live_grant():
+    native_helpers.p4long()
+    heard = heard_through_link(capture('robust-long/SL3'))
+    assert any(row.get('form') == 'body' and row.get('crc_ok') for row in heard)
+    copies = [row for row in heard if row.get('crc_ok') and abs(row['onset_sample']-PACKET_AT) < FS//10]
+    within(len(copies), 'CRC-valid SL3 copies heard within the live LONG grant', at_least=1)
+    assert len(copies) == 1, copies
+    assert copies[0]['form'] == 'robust-long/SL3'
+    assert copies[0]['counter'] == 1 and copies[0]['copy_index'] == 1
 
 
 @pytest.mark.parametrize('residual_ms', [0., 31.4, -31.4])
@@ -224,5 +274,5 @@ def test_config_schedule_matches_sample_quantized_scheduler(residual_ms, geometr
         p4_answer_residual_ms=residual_ms, p4_answer_residual_samples=round(residual_ms*48))
     timing = p4probe.probe_config(args)['timing_plan']
     correction = (336+round(residual_ms*48)-geometry)/FS
-    assert timing['scheduled_offset_s'] == pytest.approx(.920-correction)
+    assert timing['scheduled_offset_s'] == pytest.approx(ANSWER_S-correction)
     assert timing['long_scheduled_offset_s'] == pytest.approx(3.400-correction)

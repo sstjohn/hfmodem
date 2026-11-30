@@ -346,7 +346,17 @@ def main() -> int:
           f'{log.getvalue().count("ANSWER SLOT")} lines from six windows')
     check("...says which of the two things it stood on",
           "begins inside the window" in log.getvalue())
-    check("...and the cycle budget is told once", told == ["unreadable"], str(told))
+    check("...and the cycle budget is told once, as an answer begun at the "
+          "turnaround", told == ["unreadable answer"], str(told))
+    band, told = onair._AnswerBand(), []
+    with contextlib.redirect_stdout(io.StringIO()) as owed:
+        for seg in quiet + [edge]:
+            onair._report_answer_band(
+                band, _Host(told, spec.Protocol.PACTOR3, arq.IRS, arq.State.CONNECTED),
+                _Grid(True), seg, 0, D_MAX_N, read=False, seg_start=0)
+    check("the same edge where the peer owes us its packet is that packet, "
+          "not an answer", told == ["unreadable"]
+          and "PEER'S PACKET UNREAD" in owed.getvalue(), str(told))
     band, told = onair._AnswerBand(), []
     log = io.StringIO()
     with contextlib.redirect_stdout(log):
@@ -361,7 +371,8 @@ def main() -> int:
     check("...but the same reading again, in the same place, is an occupancy",
           log.getvalue().count("ANSWER SLOT OCCUPIED") == 1
           and "in the cycle before" in log.getvalue(), log.getvalue())
-    check("...and holds exactly one cycle", told == ["unreadable"], str(told))
+    check("...and holds exactly one cycle, and is no answer", told == ["unreadable"],
+          str(told))
     band, told = onair._AnswerBand(), []
     log = io.StringIO()
     with contextlib.redirect_stdout(log):
@@ -447,10 +458,13 @@ def main() -> int:
 
 
 class _Grid:
-    """The one thing `_report_answer_band` asks the raster."""
+    """What `_report_answer_band` asks of the raster."""
 
     def __init__(self, acquired: bool) -> None:
         self.acquired = acquired
+
+    def note_peer_unread(self, at: int) -> None:
+        pass
 
 
 class _Host:
@@ -467,8 +481,10 @@ class _Host:
         self.role = role
         self.state = state
 
-    def note_unreadable_answer(self) -> None:
-        self._told.append("unreadable")
+    peer_qualified = True
+
+    def note_unreadable_answer(self, *, answer: bool = False) -> None:
+        self._told.append("unreadable answer" if answer else "unreadable")
 
 
 class _Silent(arq.ArqIO):
@@ -522,27 +538,6 @@ def test_inert_host_has_no_optional_authority():
     assert not hasattr(io, "cancel_peer_transmissions")
     assert io.defer_rx_close() is False
     assert io.send_p3_terminal(0) is arq.REFUSED
-
-
-def test_terminal_accepts_absent_or_explicit_traffic_log():
-    class TrafficLog:
-        def __init__(self):
-            self.resets = 0
-
-        def reset_login(self):
-            self.resets += 1
-
-    for present in (False, True):
-        io = _Silent()
-        log = TrafficLog()
-        if present:
-            io._p3_traffic_log = log
-        a = arq.PactorArq(io, arq.ArqConfig())
-        a.role, a.state = arq.IRS, arq.State.CONNECTED
-        a._finish_disconnected()
-        assert a.state == arq.State.DISCONNECTED
-        assert a.role is None
-        assert log.resets == int(present)
 
 
 def test_unreadable_answer_is_not_qualified_progress():

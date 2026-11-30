@@ -45,7 +45,7 @@ log = logging.getLogger(__name__)
 
 
 from hfmodem.core.recording import contact_established, contact_ended
-from hfmodem.core.waits import join
+from hfhost.waits import join
 
 
 class _ObserverAdapter:

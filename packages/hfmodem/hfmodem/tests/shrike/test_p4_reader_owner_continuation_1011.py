@@ -2,12 +2,12 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Charged genuine-reader continuation after natural request render/selection."""
 from dataclasses import asdict
-import hashlib
 from unittest.mock import patch
 import numpy as np
 import pytest
 from hfmodem.shrike import onair, p4turn, p4receiver, p4chirp, p4robusttx, p4waveforms, p4longnative
 from hfmodem.shrike.p4receiver import Clock, Expect
+from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 from hfmodem.tests.shrike.test_p4_link_0927 import Tx, FS
 from hfmodem.tests.shrike.test_p4_opus_driver_1011 import ChargedStream, GRID
 from hfmodem.tests.shrike.reader_owner_support_1011 import record, freeze_guard
@@ -112,7 +112,7 @@ def test_c3_natural_zero_key_continuation_and_distinct_final_witness(managed, re
             p = m._next
             if wave is not None and p is not None:
                 event('render_selected', proposal=id(p), fields=asdict(p), cache_key=str(key),
-                      waveform=hashlib.sha256(wave.tobytes()).hexdigest(), authorized=m.can_key(p),
+                      waveform=fingerprint(wave), authorized=m.can_key(p),
                       counters=counters(m, a))
                 selected.append((p, wave, len(timeline)-1))
             return wave
@@ -175,7 +175,7 @@ def test_c3_natural_zero_key_continuation_and_distinct_final_witness(managed, re
                     prior_keys=sum(p is captured for p in keys), additional_keys=0, sink_entries=0,
                     before=before[0], after=counters(m, a), current=id(m._next)))
         event('sink_after_final_admit', proposal=id(current), fields=asdict(current),
-              waveform=hashlib.sha256(wave.tobytes()).hexdigest(), counters=counters(m, a))
+              waveform=fingerprint(wave), counters=counters(m, a))
         sink(wave, what)
         keys.append(current)
     tx._tx = key
@@ -192,7 +192,7 @@ def test_c3_natural_zero_key_continuation_and_distinct_final_witness(managed, re
     m = machines[0]
     record('c3_charged_continuation', managed=managed, timeline=timeline, probes=probes,
            charges=live.charges, lead=m.lead, driver_lead=onair._prekey_lead(live, round(tx.settle*FS)),
-           key_notice=live.key_notice, input_sha256=hashlib.sha256(audio.tobytes()).hexdigest(),
+           key_notice=live.key_notice, input_sha256=fingerprint(audio),
            keys=[dict(identity=id(p), fields=asdict(p)) for p in keys],
            events=tx.p4_probe.link_events, emissions=tx.p4_probe.emissions)
     canceled = [(p, wave, order) for p, wave, order in selected if p.word == 'Y27' and all(p is not k for k in keys)]
@@ -251,4 +251,14 @@ def test_c3_natural_zero_key_continuation_and_distinct_final_witness(managed, re
         assert k.stream_sample == e['at'] == emission['audio_start']
         assert k.word == e['word'] == emission['word']
         assert k.accepted_target == e['accepted_target'] and k.current_slot == e['current_slot']
-        assert hashlib.sha256(p4robusttx.robust_word(k.word).tobytes()).hexdigest() == emission['waveform_sha256']
+        assert fingerprint(p4robusttx.robust_word(k.word)) == emission['waveform_sha256']
+
+
+def test_reader_owner_fingerprint_rejects_a_changed_sample_block():
+    wave = p4robusttx.robust_word('Y27')
+    reference = fingerprint(wave)
+    changed = wave.copy()
+    peak = int(np.argmax(np.abs(changed)))
+    changed[max(0, peak - 24):peak + 24] *= 1.001
+    with pytest.raises(AssertionError):
+        assert_fingerprint(changed, reference)

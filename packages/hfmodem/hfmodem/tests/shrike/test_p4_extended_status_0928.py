@@ -212,8 +212,10 @@ def test_recorded_prompt_queues_b2f_login_and_leaves_through_driver(monkeypatch)
     path = CAPTURES/'onair-0928-2237/stream.flac'
     if not path.exists():
         pytest.skip('local WS8EOC recording absent')
+    # The scripted gateway grants our Y27 with V27: the 11-25 entry.
     args = options(monkeypatch, '--mail-fetch', '--mail-wait-greeting',
-                   '--p4-link-timeout', '90', '--p4-entry-timeout', '90')
+                   '--p4-link-timeout', '90', '--p4-entry-timeout', '90', '--p4-breakin', 'body',
+                   '--p4-answer-offset', '0.920', '--p4-turnaround', '0')
     audio = onair.session.load_wav(str(path), FS)
     stream = Stream(np.r_[audio, np.zeros(90*FS)])
     tx = Tx(stream)

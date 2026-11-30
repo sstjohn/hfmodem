@@ -23,6 +23,7 @@ import time
 
 from hfmodem.core import claim as hardware, down, ftdx10, hamlib, posix
 from hfmodem.core.hamlib import rigctld_port
+from hfmodem.core.launcher_args import MAIL_VALUES, mail_words
 from hfmodem.core.band import AMATEUR_HF_BANDS
 from hfmodem.core.native import KILL_WAIT_S, OPEN_TIMEOUT_S, REAP_GRACE_S, spawn_native
 from hfmodem.core.recording import control_launch
@@ -54,6 +55,8 @@ DAEMON_READY_S = 12.0
 DAEMON_POLL_S = .1
 TUNE_QUERY_S = 5.0
 TUNE_SETTLE_S = 1.0
+TUNE_ATTEMPTS = 3
+TUNE_RETRY_S = .2
 # A flight can unwind its worker and witness, sweep children twice (possession
 # and lease), and reap down. Native stopping includes its published grace,
 # escalation and the two subsequent waits in stop_native.
@@ -149,8 +152,13 @@ def environment(values):
     try:
         yield
     finally:
-        os.environ.clear()
-        os.environ.update(previous)
+        # Put back only what changed: a clear() would leave every variable briefly unset
+        # for any thread that reads the environment meanwhile.
+        for name in os.environ.keys() - previous.keys():
+            del os.environ[name]
+        for name, value in previous.items():
+            if os.environ.get(name) != value:
+                os.environ[name] = value
 
 
 def positional(label, value, *, integer=True):
@@ -162,7 +170,8 @@ def positional(label, value, *, integer=True):
 
 def key_arguments(words):
     arguments, force, flagged = [], False, False
-    for word in words:
+    for group in mail_words(words):
+        word = group[0]
         if word == '--force':
             force = flagged = True
         elif word == 'force':
@@ -174,25 +183,22 @@ def key_arguments(words):
                 raise Failure(f"'{word}' is one positional more than this verb takes, and nothing here knows "
                               'what to do with it -- the usage at the top of onair.sh says what each verb reads, '
                               'and its flags come after')
-            arguments.append(word)
+            arguments.extend(group)
     return arguments, force
 
 
 def rpr_arguments(words):
     result, iterator = [], iter(words)
-    values = {'--mail-send', '--mail-to', '--mail-subject', '--mail-sid', '--mail-out', '--mail-timeout'}
-    for word in iterator:
+    for group in mail_words(iterator):
+        word = group[0]
         flag, separator, _ = word.partition('=')
         if flag in {'--mycall', '--idcall'}:
             if not separator:
                 next(iterator, None)
-        elif word in {'--cwid-optional', '--mail-fetch'} or flag in values:
-            result.append(word)
-            if flag in values and not separator:
-                value = next(iterator, None)
-                if value is None:
-                    raise Failure('mail flag needs a value')
-                result.append(value)
+        elif word in {'--cwid-optional', '--mail-fetch'} or flag in MAIL_VALUES:
+            if word in MAIL_VALUES and len(group) == 1:
+                raise Failure('mail flag needs a value')
+            result.extend(group)
         else:
             raise Failure(f'unknown rpr-mail flag {word}')
     return result
@@ -294,15 +300,19 @@ def phase(name):
 def arguments(argv):
     words, log = [], None
     iterator = iter(argv)
-    for word in iterator:
+    for group in mail_words(iterator):
+        word = group[0]
         flag, separator, value = word.partition('=')
-        if flag in {'--log', '--mail-password', '--mail-password-file',
+        if flag in MAIL_VALUES and not flag.startswith('--mail-password'):
+            if word in MAIL_VALUES and len(group) == 1:
+                raise Failure(f'{word} needs a value', 2)
+            words.extend(group)
+        elif flag in {'--log', '--mail-password', '--mail-password-file',
                     '--capture-id', '--capture-root', '--capture-parent-id', '--capture-parent-kind'}:
             if not separator:
-                try:
-                    value = next(iterator)
-                except StopIteration:
-                    raise Failure(f'{flag} needs a value') from None
+                value = group[1] if len(group) == 2 else next(iterator, None)
+                if value is None:
+                    raise Failure(f'{flag} needs a value')
             if flag == '--log':
                 log = value
             elif flag.startswith('--mail-password'):
@@ -317,9 +327,14 @@ def recording_selection(argv):
     """Take the run-wide recording selection out of argv, wherever it stands, as onair.sh does."""
     words, explicit, record, run_dir, no_record = [], None, None, None, False
     iterator = iter(argv)
-    for word in iterator:
+    for group in mail_words(iterator):
+        word = group[0]
         flag, separator, value = word.partition('=')
-        if flag in {'--recording', '--record', '--run-dir'}:
+        if flag in MAIL_VALUES:
+            if word in MAIL_VALUES and len(group) == 1:
+                raise Failure(f'{word} needs a value', 2)
+            words.extend(group)
+        elif flag in {'--recording', '--record', '--run-dir'}:
             if not separator:
                 try:
                     value = next(iterator)
@@ -422,6 +437,9 @@ class Launcher:
                  self.cfg and self.cfg.resolution_sources.get(field) != 'rig-profile' else '')
                  for field, env in (('cat_port', 'CAT_PORT'), ('ptt_port', 'PTT_PORT'))]
         self.cat_port, self.ptt_port = ports
+        if self.cat_keying:
+            self.ptt_port = ''
+            ports[1] = ''
         refuse_device_in_test(*ports)
         self.audio_in = self.cfg.audio.input if self.cfg else self.profile.get('audio_device', '')
         self.audio_out = self.cfg.audio.output if self.cfg else self.profile.get('audio_device', '')
@@ -435,6 +453,29 @@ class Launcher:
         self.attempted = False
         self.after_down = None
         self.destination = None
+
+    @property
+    def cat_keying(self):
+        from .station import cat_ptt
+        return cat_ptt(self.profile)
+
+    def owner_commands(self, commands, *, extended=True):
+        from . import station
+        selection = station.resolve_selection(self.name)
+        with station.driver_session(selection, descriptor=self.descriptor) as driver:
+            from hfmodem.core.x6100_pc import HEADERS
+            aliases = {'\\' + name: short for short, name in HEADERS.items() if not short.startswith('\\')}
+            replies = []
+            for line in commands:
+                if not line or line == 'q':
+                    continue
+                head, _, args = line.lstrip('+').partition(' ')
+                replies.append(driver.command(aliases.get(head, head) + (' ' + args if args else '')))
+        if extended:
+            return '\n'.join(replies) + '\n'
+        return '\n'.join(line.partition(':')[2].strip() for reply in replies
+                         for line in reply.splitlines() if line.partition(':')[0] in
+                         {'Frequency', 'Mode', 'Passband', 'Level Value', 'Func', 'Power mW'}) + '\n'
 
     @property
     def rigctld_port(self):
@@ -625,7 +666,7 @@ class Launcher:
         self.require_cat(transmit=transmit)
         disabled = (self.cfg and self.cfg.resolved_profile.get('ptt_port') == ''
                     and self.cfg.resolution_sources.get('ptt_port') == 'station-toml')
-        if not self.ptt_port and not disabled:
+        if not self.ptt_port and not disabled and not self.cat_keying:
             from hfmodem.core.ptt import derive_ptt_port
             try:
                 self.ptt_port = derive_ptt_port(self.cat_port)
@@ -657,6 +698,8 @@ class Launcher:
 
     def tcp(self, commands, timeout=CAT_QUERY_S):
         requests = [line for line in commands.splitlines() if line and line != 'q']
+        if self.cat_keying:
+            return self.owner_commands(requests, extended=any(line.startswith('+') for line in requests))
         extended = bool(requests) and all(line.startswith('+') for line in requests)
         framed = os.name == 'nt' and (extended or len(requests) == 1)
         # Do not pipeline q on Windows: rigctld closes its socket immediately
@@ -699,6 +742,15 @@ class Launcher:
         return ftdx10.normal(reply.decode(errors='replace'))
 
     def native(self, *words):
+        if self.cat_keying:
+            arity = {'f': 0, 'm': 0, 'F': 1, 'M': 2, 'l': 1, 'L': 2, 'u': 1, '2': 3}
+            commands = []
+            at = 0
+            while at < len(words):
+                size = arity[words[at]] + 1
+                commands.append(' '.join(map(str, words[at:at + size])))
+                at += size
+            return subprocess.CompletedProcess(words, 0, self.owner_commands(commands, extended=False), '')
         from hfcapture import native_command
         argv = ['rigctl', '-P', 'NONE', '-m', str(self.profile['model']),
                 '-r', self.cat_port, '-s', str(self.profile.get('baud', 38400))]
@@ -719,6 +771,12 @@ class Launcher:
 
     def power(self, dial):
         self.pending('daemon')
+        if self.cat_keying:
+            from . import station
+            selection = station.resolve_selection(self.name)
+            watts = station.rfpower_w(selection, descriptor=self.descriptor)
+            print(f'  TX power: {watts} W setting (RF output unmeasured)', flush=True)
+            return
         if self.cfg and self.cfg.rig.cat == 'none':
             print('  TX power: CAT none; power setting unavailable', flush=True)
             return
@@ -735,6 +793,8 @@ class Launcher:
 
     @phase('rigctld startup')
     def start_daemon(self, *, dummy=False):
+        if self.cat_keying:
+            return
         bind = hamlib.rigctld_bind()
         if not dummy:
             self.require_cat(transmit=True)
@@ -750,6 +810,7 @@ class Launcher:
             argv += ['-T', bind]
         argv += ['-t', str(self.rigctld_port)]
         with phase('rigctld spawn/handle acknowledgement'):
+            down.clear_daemon_stop()
             self.daemon = spawn_native(argv, claim_fd=self.descriptor,
                 long_lived=not dummy, device=None if dummy else self.cat_port)
         self.daemon_readers = [DaemonReader(stream, sys.stderr)
@@ -766,14 +827,42 @@ class Launcher:
                 time.sleep(DAEMON_POLL_S)
             raise Failure('rigctld did not confirm ptt_type=None within 12 s')
 
+    def dial_exchange(self, dial):
+        """Set the dial through rigctld and return the reply that reads it back.
+
+        rigctld can close a finished client's descriptor twice, so a connection
+        accepted onto that number, such as one right after `tune_channel`'s probe,
+        loses its socket unanswered. Every command here is a setter or a query
+        that keys nothing, so the whole exchange is repeated, a bounded number of
+        times."""
+        def answered(commands, timeout=CAT_QUERY_S):
+            reply = self.tcp(commands, timeout)
+            if not reply.strip():
+                raise ConnectionResetError(f'rigctld closed {commands!r} unanswered')
+            return reply
+        for attempt in range(1, TUNE_ATTEMPTS + 1):
+            try:
+                if self.name == 'ftdx10':
+                    return answered(ftdx10.session_batch(dial), TUNE_QUERY_S)
+                answered(f'+\\set_freq {dial}\nq\n')
+                return answered('+\\get_freq\nq\n', TUNE_QUERY_S)
+            except OSError as exc:
+                if attempt == TUNE_ATTEMPTS:
+                    raise Failure(f'DIAL UNVERIFIED -- rigctld failed the dial exchange {attempt} times:\n'
+                                  f'   {exc}\n'
+                                  '   The channel this would key on is unknown.') from exc
+                print(f'  rigctld dropped the dial exchange ({exc}); attempt {attempt + 1} '
+                      f'of {TUNE_ATTEMPTS}', flush=True)
+                time.sleep(TUNE_RETRY_S)
+
     @phase('tune and verify')
     def tune(self, dial):
+        if self.cat_keying:
+            return self.tune_owner(dial)
+        reply = self.dial_exchange(dial)
         if self.name == 'ftdx10':
-            reply = self.tcp(ftdx10.session_batch(dial), TUNE_QUERY_S)
             got = ftdx10.session_frequency(reply, daemon=True)
         else:
-            self.tcp(f'+\\set_freq {dial}\nq\n')
-            reply = self.tcp('+\\get_freq\nq\n', TUNE_QUERY_S)
             match = re.search(r'^Frequency: (\d+)$', reply, re.M)
             got = match[1] if match else ''
         from hfmodem.core.band import QSY_TOLERANCE_HZ
@@ -821,6 +910,8 @@ class Launcher:
             with phase(f'{verb} worker spawn/admission acknowledgement'):
                 options = {'stdin': subprocess.PIPE} if control else {}
                 env, passed = control_launch(os.environ)
+                if self.cat_keying:
+                    env = dict(env, PTT_PORT='')
                 passed['handles'] = {**(handles or {}), **passed.get('handles', {})}
                 process = self.claim.spawn(self.descriptor, command or [sys.executable, '-u', str(ROOT / 'tools/onair.py'),
                     '--worker', verb, self.audio_in], role='python', env=env,
@@ -900,6 +991,9 @@ class Launcher:
                     process.stdout.close()
 
     def stop_daemons(self):
+        if self.cat_keying:
+            self.cat_free()
+            return
         self.pending('daemon')
         if os.name == 'nt':
             return
@@ -910,16 +1004,25 @@ class Launcher:
             inventory = Posix(settings, audio, client)
             rows = inventory.table()
             matched = {r.pid for r in hardware.holders(self.descriptor, deadline=deadline)}
+            stopped = False
             for pid in rows:
                 if time.monotonic() >= deadline:
                     raise hardware.ClaimError('daemon cleanup deadline expired')
                 if pid != os.getpid() and within(pid, os.getpid(), rows) and 'rigctld' in rows[pid][2] and pid in matched:
-                    self.claim.end_child(NativeChild(pid, rows[pid][3], None, None, None))
+                    child = NativeChild(pid, rows[pid][3], None, None, None)
+                    result = self.claim.end_child(child)
+                    if result is False:
+                        raise hardware.ClaimError(f'rigctld pid {pid} did not stop')
+                    stopped |= result is True
+            if stopped:
+                down.record_daemon_stop(self.descriptor)
 
     def cat_free(self):
         self.pending('cat-free')
         if not self.cat_port or self.cfg and self.cfg.rig.cat == 'none':
             return
+        if self.cat_keying and os.name == 'nt':
+            raise Failure('X6100 PC helper currently requires POSIX')
         if os.name == 'nt':
             import serial
             from hfmodem.core import serialline
@@ -937,6 +1040,8 @@ class Launcher:
                           '   or run tools/onair.sh down, and call again.')
 
     def tune_channel(self, dial):
+        if self.cat_keying:
+            return self.tune(dial)
         if self.cfg and self.cfg.rig.cat == 'none':
             print('  CAT none; dial unverified', flush=True)
             return
@@ -948,7 +1053,22 @@ class Launcher:
         else:
             self.tune(dial)
 
+    def tune_owner(self, dial):
+        from . import station
+        from hfmodem.core.rig import RigError
+        selection = station.resolve_selection(self.name)
+        with station.driver_session(selection, descriptor=self.descriptor) as driver:
+            driver.set_freq(dial)
+            try:
+                got = driver.freq()
+            except RigError as error:
+                print(f'  warning: dial {dial} configured; CAT readback unavailable: {error}', flush=True)
+            else:
+                print(f'  dial requested {dial}, CAT reads {got}; RF unverified', flush=True)
+
     def tune_native(self, dial):
+        if self.cat_keying:
+            return self.tune_owner(dial)
         if self.name == 'ftdx10':
             commands = ['-o', 'V', 'VFOA', 'F', 'VFOA', dial, 'f', 'VFOA', 'w', 'MD0C;',
                         'L', 'VFOA', 'AGC', 0, 'l', 'VFOA', 'AGC',
@@ -1103,7 +1223,7 @@ class Launcher:
             self.pending('witness')
             with evidence.witness(self, dial, gateway, enabled=witness):
                 if vara:
-                    expected = {'ft891': 'FT-891', 'ftdx10': 'FTDX-10', 'g90': 'G90', 'x6100': 'X6100'}[self.name]
+                    expected = {'ft891': 'FT-891', 'ftdx10': 'FTDX-10', 'g90': 'G90', 'x6100': 'X6100'}[self.profile.get('identity', self.name)]
                     data = Path(os.environ.get('HFMODEM_DATA_DIR', ROOT / 'operator-data'))
                     command = [sys.executable, str(ROOT / 'tools/kestrel_connect.py'),
                         '--gateway', gateway, '--mycall', os.environ['MYCALL'], '--bw', bandwidth,
@@ -1234,7 +1354,8 @@ class Launcher:
                 os.environ['DXCALL'] = words[1]
                 os.environ.pop('HOST_FREE_IDENT', None)
                 os.environ.pop('HOST_FREE_AT', None)
-                bandwidth = '1' if any(a in {'--pactor1-only', '--pactor2-only', '--p2-mail'} for a in extra) else ''
+                bandwidth = '1' if any(group[0] in {'--pactor1-only', '--pactor2-only', '--p2-mail'}
+                                       for group in mail_words(extra)) else ''
                 extra = self.gate_channel(dial, bandwidth, extra)
             self.cat_free()
             command = [sys.executable, '-m', 'hfmodem.shrike.onair', '--transmit',
@@ -1247,7 +1368,9 @@ class Launcher:
             if answer:
                 command += ['--answer', seconds]
             else:
-                hold = '0' if any(a in {'--mail-fetch', '--mail-send'} or a.startswith('--mail-send=') for a in extra) else '12'
+                hold = '0' if any(group[0] in {'--mail-fetch', '--mail-send'}
+                                  or group[0].startswith('--mail-send=')
+                                  for group in mail_words(extra)) else '12'
                 command += ['--retries', '20', '--max-cycles', '48', '--hold', hold]
             command += ['--outdir', str(evidence.session), *evidence.modem_args, *extra]
             self.pending('witness')
@@ -1283,16 +1406,14 @@ class Launcher:
             _, force = key_arguments(words[2:])
             grid = os.environ.get('MYGRID') or config.grid(path=os.environ.get('HFMODEM_STATION'))
             grid_args = ['--grid', grid] if grid else []
-            effective_grid, beacon, pending = grid, 'presence', None
-            for word in extra:
-                if pending:
-                    if pending == '--grid':
-                        effective_grid = word
-                    else:
-                        beacon = word
-                    pending = None
-                elif word in {'--grid', '--beacon'}:
-                    pending = word
+            effective_grid, beacon = grid, 'presence'
+            iterator = iter(extra)
+            for group in mail_words(iterator):
+                word = group[0]
+                if word == '--grid':
+                    effective_grid = next(iterator, effective_grid)
+                elif word == '--beacon':
+                    beacon = next(iterator, beacon)
                 elif word.startswith('--grid='):
                     effective_grid = word.split('=', 1)[1]
                 elif word.startswith('--beacon='):
@@ -1363,7 +1484,7 @@ class Launcher:
                 if owner is not None:
                     handles['owner'] = owner
             # The console names these; a verb typed at a prompt gets the console's own defaults.
-            given = {word.split('=', 1)[0] for word in words[2:]}
+            given = {group[0].split('=', 1)[0] for group in mail_words(words[2:])}
             if verb == 'rtty':
                 adif = [] if '--adif' in given else ['--adif', str(data_root() / 'working' / 'qso-log.adi')]
                 command = [sys.executable, '-m', 'hfmodem.lanner.qso', '--dial', str(dial),
@@ -1372,7 +1493,7 @@ class Launcher:
                     '--mycall', os.environ['MYCALL'], '--launcher', str(os.getpid()), *adif, *warning, *words[2:]]
                 label = 'lanner qso'
             else:
-                expected = {'ft891': 'FT-891', 'ftdx10': 'FTDX-10', 'g90': 'G90', 'x6100': 'X6100'}[self.name]
+                expected = {'ft891': 'FT-891', 'ftdx10': 'FTDX-10', 'g90': 'G90', 'x6100': 'X6100'}[self.profile.get('identity', self.name)]
                 script = 'kestrel_host.py' if verb == 'vara-chat' else 'vara_txcal.py'
                 defaults, destination = [], []
                 if verb == 'vara-txcal':
@@ -1557,6 +1678,14 @@ def worker(verb, device):
 
 
 def main(argv=None):
+    # Children and rpr_mail.derive_station read the run's exports (identity, recording policy,
+    # rig, claim) from the environment, as onair.sh's did; scoped so an in-process caller does
+    # not carry one run's exports into the next.
+    with environment({}):
+        return onair(argv)
+
+
+def onair(argv):
     hardware.reserve()
     launch_io.initialize()
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -1582,7 +1711,7 @@ def main(argv=None):
     try:
         argv, selection, destination = recording_selection(argv)
         parsed, _ = arguments(argv[1:] if argv[:1] == ['--capture-prepared'] else argv)
-        parsed = [word for word in parsed if word != '--witness']
+        parsed = [word for group in mail_words(parsed) if group[0] != '--witness' for word in group]
         recording = recording_line(parsed[0] if parsed else '', selection)
     except (Failure, OSError) as exc:
         print(f'\n!! {exc}', file=sys.stderr, flush=True)
@@ -1596,60 +1725,55 @@ def main(argv=None):
             print(pending.pop(), flush=True)
 
 
+def identity_exports(parsed):
+    verb = parsed[0] if parsed else ''
+    if verb not in MAIL_FLIGHTS | {'sabir', 'vara-chat', 'vara-txcal', 'rtty', 'pactor', 'pactor-answer'}:
+        return {}
+    from hfmodem.core import config, identification
+    mycall = config.mycall(path=os.environ.get('HFMODEM_STATION'))
+    if not mycall and verb != 'rtty':
+        raise Failure('set MYCALL or [station] mycall before calling')
+    if verb in {'sabir', 'vara-txcal', 'rtty'}:
+        return {'MYCALL': mycall}
+    effective = identification.options(parsed[1:], mycall=mycall)
+    identity = identification.resolve(effective.mycall, effective.idcall)
+    return {'MYCALL': identity.digital_call, 'IDCALL': identity.cw_call}
+
+
 def dispatch(argv, parsed, recording, destination):
-    if parsed and parsed[0] in MAIL_FLIGHTS | {'sabir', 'vara-chat', 'vara-txcal', 'rtty'}:
-        from hfmodem.core import config, identification
-        try:
-            mycall = config.mycall(path=os.environ.get('HFMODEM_STATION'))
-            if not mycall and parsed[0] != 'rtty':
-                raise Failure('set MYCALL or [station] mycall before calling')
-            if parsed[0] not in {'sabir', 'vara-txcal', 'rtty'}:
-                effective = identification.options(parsed[1:], mycall=mycall)
-                identity = identification.resolve(effective.mycall, effective.idcall)
-                os.environ.update(MYCALL=identity.digital_call, IDCALL=identity.cw_call)
-            else:
-                os.environ['MYCALL'] = mycall
-        except ValueError as exc:
-            print(f'identification: {exc}', file=sys.stderr, flush=True)
-            return 2
-        except Failure as exc:
-            print(f'\n!! {exc}', file=sys.stderr, flush=True)
-            return exc.code
+    try:
+        identity = identity_exports(parsed)
+    except ValueError as exc:
+        print(f'identification: {exc}', file=sys.stderr, flush=True)
+        return 2
+    except Failure as exc:
+        print(f'\n!! {exc}', file=sys.stderr, flush=True)
+        return exc.code
+    os.environ.update(identity)
     if parsed[:1] in (['pactor'], ['pactor-answer']) or parsed[:2] == ['pounce', 'pactor']:
-        from hfmodem.core import config, identification
-        from .launch_capture import Evidence
-        try:
-            if parsed[0] != 'pounce':
-                mycall = config.mycall(path=os.environ.get('HFMODEM_STATION'))
-                if not mycall:
-                    raise Failure('set MYCALL or [station] mycall before calling')
-                effective = identification.options(parsed[1:], mycall=mycall)
-                identity = identification.resolve(effective.mycall, effective.idcall)
-                os.environ.update(MYCALL=identity.digital_call, IDCALL=identity.cw_call)
-        except ValueError as exc:
-            print(f'identification: {exc}', file=sys.stderr, flush=True)
-            return 2
-        except Failure as exc:
-            print(f'\n!! {exc}', file=sys.stderr, flush=True)
-            return exc.code
-        evidence, code = None, 1
-        try:
-            if destination and parsed[0] != 'pounce':
-                # Bash appends the destination's --outdir before the capture is validated,
-                # so it wins over an operator --outdir.
-                argv = [*argv, '--outdir', destination]
-            evidence = Evidence([*argv, '--run-dir', destination] if destination else argv)
-            with evidence.transcript():
-                code = run_main(recording_selection(evidence.words)[0], evidence=evidence,
-                                recording=recording, destination=destination)
-            return code
-        except (OSError, ValueError) as exc:
-            print(f'\n!! {exc}', file=sys.stderr, flush=True)
-            return 1
-        finally:
-            if evidence is not None:
-                evidence.finish(code)
+        return pactor_flight(argv, recording, destination, pounce=parsed[0] == 'pounce')
     return run_main(argv, recording=recording, destination=destination)
+
+
+def pactor_flight(argv, recording, destination, *, pounce):
+    from .launch_capture import Evidence
+    evidence, code = None, 1
+    try:
+        if destination and not pounce:
+            # Bash appends the destination's --outdir before the capture is validated,
+            # so it wins over an operator --outdir.
+            argv = [*argv, '--outdir', destination]
+        evidence = Evidence([*argv, '--run-dir', destination] if destination else argv)
+        with evidence.transcript():
+            code = run_main(recording_selection(evidence.words)[0], evidence=evidence,
+                            recording=recording, destination=destination)
+        return code
+    except (OSError, ValueError) as exc:
+        print(f'\n!! {exc}', file=sys.stderr, flush=True)
+        return 1
+    finally:
+        if evidence is not None:
+            evidence.finish(code)
 
 
 def run_main(argv, *, evidence=None, recording=None, destination=None):
@@ -1664,8 +1788,9 @@ def run_main(argv, *, evidence=None, recording=None, destination=None):
         try:
             if argv[:1] == ['down']:
                 return down.run(None, client)
-            witness = '--witness' in words
-            words = [word for word in words if word != '--witness']
+            groups = list(mail_words(words))
+            witness = any(group[0] == '--witness' for group in groups)
+            words = [word for group in groups if group[0] != '--witness' for word in group]
             if not words or words[0] not in AVAILABLE:
                 raise Failure(f"{words[0] if words else 'launcher'} is not yet ported to the Python launcher", 2)
             if recording:

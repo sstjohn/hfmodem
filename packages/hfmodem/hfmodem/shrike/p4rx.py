@@ -11,10 +11,11 @@ spreading factor alone cannot identify speed or distinguish data from controls.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cache, lru_cache
 from math import gcd
 
 import numpy as np
-from scipy.signal import fftconvolve, hilbert, resample_poly
+from scipy.signal import fftconvolve, firwin, hilbert, resample_poly
 
 from .p4sig import CENTRE_HZ, CHIP_RATE, SPREAD16
 
@@ -46,6 +47,40 @@ def _vector(values, *, real=False):
     return x.astype(float if real else complex)
 
 
+@cache
+def _resample_taps(up, down):
+    # Designing the FIR per call costs ~5 ms at non-48k rates (47996 -> 239,981 taps).
+    m = max(up, down)
+    if m == 1:
+        return None  # 1:1 returns before any filter is used
+    return firwin(20 * m + 1, 1 / m, window=("kaiser", 5.0))
+
+
+_MIXER_CACHED = 1 << 19
+"""Longest cached carrier: about 11 s at 48 kHz, past any receiver window."""
+
+
+@lru_cache(maxsize=4)
+def _cached_mixer(fs, centre_hz, size):
+    mix = _carrier(fs, centre_hz, size)
+    mix.flags.writeable = False
+    return mix
+
+
+def _carrier(fs, centre_hz, size):
+    return np.exp(-2j * np.pi * centre_hz * np.arange(size) / fs)
+
+
+def _mixer(fs, centre_hz, size):
+    # Every read mixes the same carrier, and a prefix of a longer table holds
+    # the same floats. Power-of-two sizes let a growing capture reuse one
+    # table; whole-capture calls compute theirs rather than keep it.
+    fs, centre_hz, table = int(fs), float(centre_hz), 1 << (size - 1).bit_length()
+    if table > _MIXER_CACHED:
+        return _carrier(fs, centre_hz, size)
+    return _cached_mixer(fs, centre_hz, table)[:size]
+
+
 def audio_to_baseband(audio, fs: int, *, centre_hz: float = CENTRE_HZ):
     """Analytic real audio → complex baseband, resampled to SAMPLE_RATE.
 
@@ -56,9 +91,10 @@ def audio_to_baseband(audio, fs: int, *, centre_hz: float = CENTRE_HZ):
     x = _vector(audio, real=True)
     if not np.isfinite(fs) or fs <= 0 or int(fs) != fs or not np.isfinite(centre_hz):
         raise ValueError("fs must be a positive integer and centre_hz finite")
-    z = hilbert(x) * np.exp(-2j * np.pi * centre_hz * np.arange(x.size) / fs)
+    z = hilbert(x) * _mixer(fs, centre_hz, x.size)
     g = gcd(SAMPLE_RATE, int(fs))
-    return resample_poly(z, SAMPLE_RATE // g, int(fs) // g)
+    up, down = SAMPLE_RATE // g, int(fs) // g
+    return resample_poly(z, up, down, window=_resample_taps(up, down))
 
 
 def matched_filter(baseband):
@@ -70,6 +106,9 @@ def matched_filter(baseband):
     """
     z = _vector(baseband)
     return fftconvolve(z, RRC_TAPS[::-1], mode="full") / np.dot(RRC_TAPS, RRC_TAPS)
+
+
+_OFFSET_BLOCK = 32
 
 
 @dataclass(frozen=True)
@@ -133,26 +172,33 @@ def recover_robust(baseband, *, reference_start: int, spread_factor: int,
     energy = float(np.vdot(spread, spread).real)
     n_chips = (int(data_symbols) + 1) * spread_factor
     chip_offsets = np.arange(n_chips) * SAMPLES_PER_CHIP
+    starts = (reference_start + offsets).astype(int)
+    # Require complete TX support rather than accept convolution padding.
+    starts = starts[(starts >= 0) & (starts + chip_offsets[-1] + len(RRC_TAPS) <= z.size)]
+    if not starts.size:
+        raise ValueError("no candidate contains the complete reference and body")
     candidates, best = [], None
     for cfo in cfos:
         mf = matched_filter(z * np.exp(-2j * np.pi * cfo * np.arange(z.size) / SAMPLE_RATE))
-        for offset in offsets:
-            start = int(reference_start + offset)
-            # Require complete TX support rather than accept convolution padding.
-            if start < 0 or start + chip_offsets[-1] + len(RRC_TAPS) > z.size:
-                continue
-            indices = start + MATCHED_DELAY + chip_offsets
-            chips = mf[indices].reshape(-1, spread_factor)
+        # Neighbouring offsets share chips: square each sample once.
+        mf_energy = np.abs(mf) ** 2
+        # Blocks of offsets bound the gathered chips; a strict > across blocks
+        # keeps the first maximum.
+        for block in range(0, starts.size, _OFFSET_BLOCK):
+            at = starts[block:block + _OFFSET_BLOCK]
+            indices = at[:, None] + MATCHED_DELAY + chip_offsets
+            chips = mf[indices].reshape(len(at), -1, spread_factor)
             symbols = chips @ spread.conj() / energy
-            received_energy = np.sum(np.abs(chips) ** 2, axis=1)
+            received_energy = np.sum(mf_energy[indices].reshape(chips.shape), axis=2)
             projected = np.abs(symbols) ** 2 * energy
-            coherence = float(projected.sum() / max(received_energy.sum(), 1e-30))
-            candidates.append((start, cfo, coherence))
-            if best is None or coherence > best[0]:
-                best = (coherence, start, float(cfo), mf, indices, chips, symbols,
-                        projected / np.maximum(received_energy, 1e-30))
-    if best is None:
-        raise ValueError("no candidate contains the complete reference and body")
+            coherence = projected.sum(axis=1) / np.maximum(received_energy.sum(axis=1), 1e-30)
+            candidates += [(start, cfo, c) for start, c in zip(at.tolist(), coherence.tolist())]
+            k = int(coherence.argmax())
+            if best is None or coherence[k] > best[0]:
+                # Copies: an observation is retained, and views would hold the block.
+                best = (float(coherence[k]), int(at[k]), float(cfo), mf, indices[k].copy(),
+                        chips[k].copy(), symbols[k].copy(),
+                        projected[k] / np.maximum(received_energy[k], 1e-30))
     coherence, start, cfo, mf, indices, chips, symbols, symbol_coherence = best
     differential = symbols[1:] * symbols[:-1].conj()
     magnitude = np.abs(differential)

@@ -38,9 +38,10 @@ burst normalised to it before it reaches the card.
 """
 from __future__ import annotations
 
-import numpy as np
+from typing import TYPE_CHECKING
 
-from hfmodem.core.busy import occupancy_db
+if TYPE_CHECKING:
+    import numpy as np
 
 #: The measured codec input scalar for this station's chain.
 WORKING_POINT = 0.040
@@ -149,6 +150,8 @@ def at_drive(audio: np.ndarray, drive: float = TX_DRIVE) -> np.ndarray:
     clipping is what the radio punishes: ALC on a squared-off OFDM peak splatters
     across the band.
     """
+    import numpy as np
+
     a = np.asarray(audio, dtype=np.float64)
     peak = float(np.abs(a).max()) if a.size else 0.0
     return (a if peak == 0.0 else a * (drive / peak)).astype(np.float32)
@@ -157,6 +160,8 @@ def at_drive(audio: np.ndarray, drive: float = TX_DRIVE) -> np.ndarray:
 def sounding_rms(audio: np.ndarray) -> float:
     """RMS over the samples that sound: Morse's key-up spaces are exact zeros, and
     averaging them in would put the key-down tone above the level it is matched to."""
+    import numpy as np
+
     a = np.asarray(audio, dtype=np.float64)
     a = a[a != 0.0]
     return float(np.sqrt(np.mean(a ** 2))) if a.size else 0.0
@@ -170,6 +175,8 @@ def drive_for_rms(audio: np.ndarray, target: float, ceiling: float) -> float:
     hotter on average than the burst did. The ceiling is the drive the station
     is set for, so nothing matched this way out-peaks a data burst.
     """
+    import numpy as np
+
     level = sounding_rms(audio)
     if level == 0.0 or target == 0.0:
         return ceiling
@@ -180,6 +187,8 @@ def peak_dbfs(audio: np.ndarray) -> float:
     """Peak level in dBFS. `-inf` for digital silence, which is a real reading —
     a capture that stalls returns exactly this and it must not look like a
     quiet band."""
+    import numpy as np
+
     a = np.asarray(audio, float)
     peak = float(np.abs(a).max()) if a.size else 0.0
     return 20 * np.log10(peak) if peak > 0 else float("-inf")
@@ -192,6 +201,8 @@ def railed_ppm(audio: np.ndarray) -> float:
     normalising WAV writer destroys exactly this measurement: 9.60% railed off
     the codec reads 0.00% from a file scaled to 0.8 peak.
     """
+    import numpy as np
+
     a = np.asarray(audio, float)
     if not a.size:
         return 0.0
@@ -233,6 +244,9 @@ def rx_verdict(audio: np.ndarray, fs: int = 48000) -> tuple[str, str]:
     floor. Quiet is asked last of the three, so a window loud enough to rail is
     never reported as a quiet one.
     """
+    import numpy as np
+    from hfmodem.core.busy import occupancy_db
+
     a = np.asarray(audio, float).ravel()
     rms = float(np.sqrt(np.mean(a ** 2))) if a.size else 0.0
     if rms < RX_SILENT_RMS:

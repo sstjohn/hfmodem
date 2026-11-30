@@ -410,6 +410,40 @@ HOST_CHANGEOVER = _reg(Unknown(
          "shrike.ptc; the turnaround itself is ARQ_CHANGEOVER.",
 ))
 
+HOST_PDUPLEX = _reg(Unknown(
+    key="HOST_PDUPLEX",
+    what="What a PTC does on its own at PDUPLEX 1, and what it tells the client",
+    status=ASSUMED,
+    value="ISS with the transmit buffer sent and confirmed hands over; IRS with "
+          "data queued breaks in after PDTimer seconds as the IRS (2-30, default "
+          "12); an empty IRS declines the peer's bit-6 request; no OVER status "
+          "and no code-3 message for the turn; PACTOR-1 and PACTOR-3, not "
+          "PACTOR-2",
+    candidates=["an automatic over reports OVER (status 4)",
+                "a code-3 link message names the changeover",
+                "a stock IRS takes the peer's bit 6 with nothing queued",
+                "a stock IRS answers a declined offer on the peer's next packet"],
+    evidence="A hostmode capture of a real PTC at PDUPLEX 1 turning a link with "
+             "LinBPQ attached, and a stock IRS answering a bit-6 packet with and "
+             "without data queued.",
+    note="The two turn rules are the manual's, PTC-IIIusb 4.1 §5.12, §6.68 and "
+         "§6.69; LinBPQ's SCSPactor.c sends PDTIMER 5 and PDUPLEX 1 because its "
+         "node code relies on them and never sends %O, %I or %Q. 'Empty' is "
+         "read as %O's 'completely sent and confirmed' (§10.4.33). Still open: "
+         "whether the automatic over reports OVER, any link message, how a stock "
+         "IRS answers bit 6, and the timer's granularity -- counted here in "
+         "1.25 s base ticks, so PDTIMER 5 is four of them. Declining the empty "
+         "take is what keeps two PDUPLEX 1 ends from handing an empty turn back "
+         "and forth (the WS8EOC loop of 2026-09-24). Its cost: a PACTOR-3 peer "
+         "offers bit 6 once per turn, so a reply written just after a declined "
+         "offer waits for PDTimer counted from the turn to IRS, not for the "
+         "peer's next packet; the manual does not say which stock does "
+         "(test_ptc_pduplex pins four ticks at PDTIMER 5). With an empty "
+         "buffer from connect, the caller's PACTOR-1 packets after the first "
+         "carry the changeover bit before any upgrade has been decided; rule 1 "
+         "read literally does that too, so it is taken as likely stock.",
+))
+
 ARQ_CHANGEOVER = _reg(Unknown(
     key="ARQ_CHANGEOVER",
     what="How an ISS<->IRS turnaround is completed, beyond the two published "

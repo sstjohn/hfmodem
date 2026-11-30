@@ -12,6 +12,7 @@ def test_off_channel_ui_routes_as_broadcast_without_decoding_or_executing_info()
     message = Broadcast(1, "K1ABC", "ALL", b"\xff<Q:75>")
     monitor = object.__new__(S.SlotMonitor)
     monitor.mycall = "W9SSJ"
+    monitor.samples = 0
     monitor._coverage = lambda *a: []
     monitor._lit = lambda *a, **k: None
     heard = []

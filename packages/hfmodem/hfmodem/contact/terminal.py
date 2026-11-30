@@ -447,8 +447,9 @@ class Terminal:
                 self.notice = 'Receive failed; playback cancelled and unkeyed. Restart the session.'
         if self.session.output_done.is_set() and self.session.playing:
             playing = self.session.finish_playback()
-            self.notice = ('Playback failed or cancelled; draft retained for review.' if playing['cancelled'] else
-                           'Listening for the replying station. c prepares another CQ.')
+            self.notice = (playing.get('truncation') or
+                           ('Playback failed or cancelled; draft retained for review.' if playing['cancelled'] else
+                            'Listening for the replying station. c prepares another CQ.'))
             if not playing['cancelled'] and playing['draft']['kind'] == 'cq' and not self.auto:
                 self.notice = 'Listening. Enter repeats this CQ; c prepares a CQ; v confirms the caller.'
             if self.auto:

@@ -206,7 +206,8 @@ def the_repeat_is_not_silence(tmp: Path) -> None:
     print("\nThe peer answers every cycle after the entry packet")
     wav = tmp / "peer-retry-budget.wav"
     _peer_wav(wav, slots=24, grant=True)
-    log = _run(wav, tmp / "out-retry-budget", "--p1-grant-only", hold=18)
+    log = _run(wav, tmp / "out-retry-budget", "--p1-grant-only", "--no-p1-recall",
+               hold=18)
     trace = _trace(log)
     i = _first_grant(trace)
     after = log.split("link upgraded to PACTOR-3", 1)[-1]

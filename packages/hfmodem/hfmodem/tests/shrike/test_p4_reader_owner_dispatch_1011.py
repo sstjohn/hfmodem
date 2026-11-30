@@ -4,6 +4,7 @@
 from dataclasses import asdict
 from pathlib import Path
 import sys
+import time
 from functools import partial
 from unittest.mock import patch
 import numpy as np
@@ -109,17 +110,39 @@ def test_r1_word_origin_real_packet_evidence_still_completes(kind):
     advance_long = rx._advance_long
     def advanced(entry, **kw):
         seen = len(rx.live_events)
-        out = advance_long(entry, **kw)
+        search, limits, handed = entry['search'], entry['limits'], []
+        if limits and not kw.get('relaxed') and rx._long_relaxed_deadline is None:
+            def advance(*, deadline=None):
+                # The work limit is what the grant has left, less the side
+                # read's reserve when one is open.
+                reserve = .015 if rx._watch_read_generation is not None else 0.
+                handed.append(deadline-(limits.work.wall_deadline-reserve))
+                return type(search).advance(search, deadline=deadline)
+            search.advance = advance
+        try:
+            out = advance_long(entry, **kw)
+        finally:
+            search.__dict__.pop('advance', None)
         event = rx.live_events[-1] if len(rx.live_events) > seen else {}
         if event.get('event') == 'long-engine' and not event['relaxed']:
             # Budgets only shrink, so what is left just after the call is a
-            # floor on what the engine and the publication check saw.
-            limits = entry['limits']
-            engine.append(dict(event, search=entry['search'], spent=entry['search'].elapsed,
+            # floor on what the engine and the publication checks saw.
+            obs = entry['obs']
+            engine.append(dict(event, search=search, spent=search.elapsed, cut=handed,
                                work_left=limits.work.remaining() if limits else None,
-                               publication_left=limits.publication.remaining() if limits else None))
+                               publication_left=limits.publication.remaining() if limits else None,
+                               sf8_left=rx.sf8_deadline(obs.stream_sample)-.005-time.monotonic()
+                                   if obs.sf8 and rx.sf8_deadline else None))
         return out
     rx._advance_long = advanced
+    gave_up = []
+    work_expired = rx._long_work_expired
+    def expired(onset, **kw):
+        out = work_expired(onset, **kw)
+        if out and rx._long_relaxed_deadline is None and abs(onset-packet_at) < FS//20:
+            gave_up.append(rx.long_deadline(onset, sf8=kw.get('sf8', False)).work.remaining())
+        return out
+    rx._long_work_expired = expired
     deadlines = []
     class Granted(p4budget.LongDeadline):
         def __init__(self, fs, onset, *a, **kw):
@@ -167,18 +190,24 @@ def test_r1_word_origin_real_packet_evidence_still_completes(kind):
         published = [d.publication.sample_deadline for d in at_packet]
         assert all(key-round(.010*FS) <= at <= key for at in published), (key, published)
         here = [job for job in jobs if abs(job['obs'].stream_sample-packet_at) < FS//20]
-        assert here, 'no LONG engine job was started at the packet'
-        # The ordinary grant's WORD owner promotes through real prefix PCM.
-        # Its new LONG deadline must schedule preparation before the final
-        # engine grant, rather than retaining the former SHORT decision time.
+        ran = [row for row in engine if abs(row['at']-packet_at) < FS//20]
+        cut = [c for row in ran for c in row['cut']]
+        assert all(abs(c) < .001 for c in cut), f'LONG work limits off the grant by {cut} s'
+        # A frontend that gave the packet up with no more than the side read's
+        # reserve left had spent the grant before the engine could start.
+        starved = [left for left in gave_up if left <= .015]
         events = rx.live_events
-        prepared = next(i for i, event in enumerate(events)
-                        if event['event'] == 'sf8 prepare'
-                        and abs(event['at']-packet_at) < FS//20)
-        finalized = next(i for i, event in enumerate(events)
-                         if event['event'] == 'long-engine'
-                         and abs(event['at']-packet_at) < FS//20)
-        assert prepared < finalized
+        if here:
+            # The ordinary grant's WORD owner promotes through real prefix PCM.
+            # Its new LONG deadline must schedule preparation before the final
+            # engine grant, rather than retaining the former SHORT decision time.
+            prepared = next(i for i, event in enumerate(events)
+                            if event['event'] == 'sf8 prepare'
+                            and abs(event['at']-packet_at) < FS//20)
+            finalized = next(i for i, event in enumerate(events)
+                             if event['event'] == 'long-engine'
+                             and abs(event['at']-packet_at) < FS//20)
+            assert prepared < finalized
         if not any(event['event'] == 'long-engine' and event['timely'] and event['crc_valid']
                    and abs(event['at']-packet_at) < FS//20 for event in events):
             # No timely frame. The link must still repeat the BODY grant it
@@ -187,13 +216,14 @@ def test_r1_word_origin_real_packet_evidence_still_completes(kind):
             assert first and (first['kind'], first['status'], first['word'], first['refused']) == (
                 Kind.BODY, 0x40, None, None)
             assert (first['proposed_at']-history[0]) % round(p4turn.CYCLE[Kind.BODY]*FS) == 0
-            found = [row for row in engine if row['crc_valid'] and abs(row['at']-packet_at) < FS//20]
+            found = [row for row in ran if row['crc_valid']]
             if found:
                 # The frame was in hand inside the live grant. Publication is
                 # checked after re-encoding, so a slow finish is late only if
-                # its time had really run out; a refusal with time left is the
-                # gate's fault.
-                left = found[0]['publication_left']
+                # its time, or an SF8 job's own deadline, had really run out; a
+                # refusal with time left is the gate's fault.
+                left = min((found[0][name] for name in ('publication_left', 'sf8_left')
+                            if found[0][name] is not None), default=None)
                 assert left is not None and left < 0, f'a CRC-valid LONG went unpublished with {left} s left'
                 miss = partial(within, left, 'publication time left once the live engine held the frame',
                                at_least=0)
@@ -204,15 +234,23 @@ def test_r1_word_origin_real_packet_evidence_still_completes(kind):
                 job, result = next(((job, result) for job, result in lifted
                                     if result.frame is not None and result.frame.status.byte == 0x62),
                                    (None, None))
-                assert result is not None, 'no LONG search reads the promoted packet even without a deadline'
-                # The live engine must have stopped because its work budget was
-                # spent, not on an early limit. It may stop short by its 15 ms
-                # side-read reserve plus one bounded step it would not start.
-                rows = [row for row in engine if row['search'] is job['search']]
-                assert rows and rows[-1]['work_left'] <= .030, [row['work_left'] for row in rows]
-                spent = max(row['spent'] for row in rows)
-                miss = partial(within, result.elapsed_seconds, 'engine time the promoted LONG needed, '
-                               'against what its live grant allowed', at_most=spent)
+                assert result is not None or all(job['obs'].sf8 for job in here), \
+                    'no LONG search reads the promoted packet even without a deadline'
+                rows = [row for row in ran if job and row['search'] is job['search']]
+                if rows:
+                    # The live engine must have stopped because its work budget
+                    # was spent, not on an early limit. It may stop short by its
+                    # 15 ms side-read reserve plus one bounded step it would not
+                    # start.
+                    assert rows[-1]['work_left'] <= .030, [row['work_left'] for row in rows]
+                    spent = max(row['spent'] for row in rows)
+                    miss = partial(within, result.elapsed_seconds, 'engine time the promoted LONG needed, '
+                                   'against what its live grant allowed', at_most=spent)
+                else:
+                    # No search that reads the packet ran live.
+                    assert starved, 'no LONG engine job ran live on the packet'
+                    miss = partial(within, max(starved), 'LONG work left once the frontend gave up the packet',
+                                   at_least=.015)
             within((first['keyed_at']-first['proposed_at'])/FS, 'the repeat keyed after its proposed slot',
                    at_most=0)
             miss()

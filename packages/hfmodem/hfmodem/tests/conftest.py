@@ -30,8 +30,26 @@ import subprocess
 
 import pytest
 
-from hfmodem.tests.hermetic import captures_untouched, rigctld_owner, station_kept_out  # noqa: F401  (autouse fixtures)
-from hfmodem.tests.clock_steps import backward_step, forward_step  # noqa: F401
+from hfmodem.tests.hermetic import captures_untouched, rigctld_owner, signals_restored, station_kept_out  # noqa: F401  (autouse fixtures)
+from hfhost.testing.clock_steps import step_backward, step_forward
+
+
+@pytest.fixture(autouse=True)
+def unsettled(monkeypatch):
+    """A panic's settled exit status is process-wide; one test's never reaches the next."""
+    from hfmodem.core import rig
+    monkeypatch.setattr(rig, "_settled", None)
+
+
+@pytest.fixture
+def forward_step(monkeypatch):
+    step_forward(monkeypatch)
+
+
+@pytest.fixture
+def backward_step(monkeypatch):
+    step_backward(monkeypatch)
+
 
 _GATES = {
     "corpus": ("HFMODEM_CORPUS", "the off-air corpus"),

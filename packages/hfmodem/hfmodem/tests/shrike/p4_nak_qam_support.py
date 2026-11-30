@@ -3,7 +3,7 @@
 """Capture actual neutral keys while asserting history and byte neutrality."""
 from contextlib import contextmanager
 from unittest.mock import patch
-import hashlib
+from hfmodem.tests.float_reference import fingerprint
 from hfmodem.shrike.p4observation import Kind
 from hfmodem.shrike.p4receiver import P4Receiver
 from hfmodem.shrike.p4turn import P4Turn,State
@@ -104,13 +104,13 @@ def without_neutral_requests(monkeypatch):
 
 @contextmanager
 def waveform_keys():
-    """Hash the wave actually handed to the offline physical key seam."""
+    """Fingerprint the wave handed to the offline physical key seam."""
     from hfmodem.tests.shrike.test_p4_link_0927 import Tx
     original=Tx._tx
     rows=[]
     def keyed(self,audio,what):
         original(self,audio,what)
         rows.append(dict(at=self.tx_audio_start,samples=len(audio),dtype=audio.dtype.str,
-                         sha256=hashlib.sha256(audio.tobytes()).hexdigest()))
+                         fingerprint=fingerprint(audio)))
     with patch.object(Tx,'_tx',keyed):
         yield rows

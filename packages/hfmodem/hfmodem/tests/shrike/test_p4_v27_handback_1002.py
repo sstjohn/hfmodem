@@ -32,7 +32,7 @@ def handback(result, latest):
 def test_1013_chirp_handback_on_confirmed_train():
     result = replay('onair-1002-1013', stop=50*FS)
     body = handback(result, round(49.5*FS))
-    assert body['at'] > 2297472
+    assert body['at'] == 2252834  # the 46.934 s slot, keyed on grid
     assert not [e for e in result['events'] if e['event'] == 'Decision'
                 and e['at'] >= 46*FS
                 and e['reason'] == 'packet observed; no response selected']
@@ -55,9 +55,10 @@ def test_1013_pin_rejects_chirp_gate(monkeypatch):
     with pytest.raises(AssertionError):
         handback(result, round(49.5*FS))
     late = [e for e in result['events'] if e['event'] == 'Keyed' and e['at'] >= 46*FS]
-    # B1: unread slots repeat the held counter-1 ACK; neither slot is accepted.
+    # B1: unread slots, the 46.934 s one included, repeat the held counter-1 ACK; none is accepted.
     assert [(e['at'], e['kind'], e['word'], e['purpose'], e['ack_reason'], e['state'],
              e['current_slot_accepted']) for e in late] == [
+                (2252834, Kind.WORD, 'V27', 'repeat-request', None, State.IRS_ANSWER, False),
                 (2312834, Kind.WORD, 'V27', 'repeat-request', None, State.IRS_ANSWER, False),
                 (2372834, Kind.WORD, 'V27', 'repeat-request', None, State.IRS_ANSWER, False)]
     assert not [e for e in result['events'] if e['event'] == 'Keyed'
@@ -88,8 +89,10 @@ def test_2104_seeded_hold_closes_within_four_cycles():
     ('chirp', True, False),
     ('none', False, False),
 ])
-def test_queued_bytes_obey_the_greeting_gate(data, allow_breakin, handback_expected):
-    m, a = machine(role='irs', data=data,  normal_ack='parity')
+@pytest.mark.parametrize('breakin', ['stock', 'body'])
+def test_queued_bytes_and_stock_entry_obey_the_greeting_gate(
+        data, allow_breakin, handback_expected, breakin):
+    m, a = machine(role='irs', data=data, normal_ack='parity', breakin=breakin)
     sent = propose_ack(m, ack_frame(FS, b'greeting', 0x61))
     m.keyed()
     a.on_host_data(b'waiting')
@@ -98,7 +101,7 @@ def test_queued_bytes_obey_the_greeting_gate(data, allow_breakin, handback_expec
     m.observe(word('V27', at, extent=.245), now=at+round(.28*FS))
     p = m.decide(at+round(.30*FS))
     assert bool(p is not None and p.kind == Kind.BODY and p.status == 0x40
-                and p.state == 'ISS_HANDBACK') == handback_expected
+                and p.state == 'ISS_HANDBACK') == (handback_expected and breakin != 'stock')
     assert a._buffer_raw == 7
 
 

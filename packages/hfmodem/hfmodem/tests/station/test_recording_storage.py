@@ -8,13 +8,14 @@ from collections import namedtuple
 from pathlib import Path
 import sys
 import threading
+import time
 import wave
 
 import pytest
 
 from hfmodem.core import capture_identity as ci, wav
 from hfmodem.tests.station.recording_support import (
-    RATE, TIMEOUT, audio_files, bounded, flush, index, interval, pcm, push, same_path,
+    RATE, TIMEOUT, audio_files, bounded, drained, flush, index, interval, pcm, push, same_path, shown,
 )
 
 DiskUsage = namedtuple('DiskUsage', 'total used free')
@@ -110,7 +111,7 @@ def test_storage_and_publication_share_one_worker_after_pcm(sessions, monkeypatc
     elif block == 'store':
         monkeypatch.setattr(wav, 'store', lambda *a, **kw: gated(original_store, *a, **kw))
     barrier, barrier_thread = threading.Event(), []
-    def after_storage():
+    def shown():
         barrier_thread.append(threading.get_ident())
         barrier.set()
     try:
@@ -125,8 +126,9 @@ def test_storage_and_publication_share_one_worker_after_pcm(sessions, monkeypatc
             consumed.clear()
             lane.push(first, pcm(first, first + RATE))
             assert consumed.wait(TIMEOUT)
-        rec.after_pending(after_storage)
-        assert not barrier.is_set()
+        # A barrier shows the PCM written so far; it never waits for the held storage.
+        rec.after_pending(shown)
+        assert barrier.wait(TIMEOUT)
         assert lane.position == 64 * RATE
         assert len(audio_files(root)) == 2
         if block != 'publish':
@@ -135,16 +137,15 @@ def test_storage_and_publication_share_one_worker_after_pcm(sessions, monkeypatc
         assert not set(worker).intersection(rec_threads)
     finally:
         release.set()
-    assert barrier.wait(TIMEOUT)
     bounded(rec.close)
     assert index(root)['lanes']['rx']['gaps'] == []
     assert publications and len(set(worker)) == 1
-    assert barrier_thread == [worker[0]]
+    assert barrier_thread == [rec._visible_thread.ident] and worker[0] != rec._visible_thread.ident
     assert ci.audio_metadata(lane.writer.paths[0])['capture_state'] == 'finalized'
 
 
 def test_descriptor_overflow_is_durable_pending_and_drains_serially(sessions, monkeypatch):
-    entered, release, consumed = (threading.Event() for _ in range(3))
+    entered, first_released, second, release, consumed = (threading.Event() for _ in range(5))
     store = wav.store
     jobs, concurrent = [], []
     active = 0
@@ -154,8 +155,12 @@ def test_descriptor_overflow_is_durable_pending_and_drains_serially(sessions, mo
         concurrent.append(active)
         jobs.append((Path(path), threading.get_ident()))
         try:
-            entered.set()
-            assert release.wait(TIMEOUT)
+            if len(jobs) == 1:
+                entered.set()
+                assert first_released.wait(TIMEOUT)
+            elif len(jobs) == 2:
+                second.set()
+                assert release.wait(TIMEOUT)
             return store(path, **kwargs)
         finally:
             active -= 1
@@ -179,18 +184,24 @@ def test_descriptor_overflow_is_durable_pending_and_drains_serially(sessions, mo
         with rec._state_lock:
             descriptors = deepcopy(rec.index['segments'])
         assert len(descriptors) == 12
-        assert sum(row['state'] == 'storing' for row in descriptors) == 9
-        assert sum(row['state'] == 'pending' for row in descriptors) == 3
+        # Storage seals each segment before admitting it, so behind the held job they wait unsealed.
+        assert sum(row['state'] == 'storing' for row in descriptors) == 1
+        assert sum(row['state'] == 'sealing' for row in descriptors) == 11
         assert all((root / row['source']).exists() for row in descriptors)
         assert len(jobs) == 1
+        # Behind the first store the eleven seals admit eight; the second store holds the rest refused.
+        first_released.set()
+        assert second.wait(TIMEOUT)
+        shown(rec)
+        assert sum(d['state'] == 'pending' for d in index(root)['segments']) == 3
     finally:
+        first_released.set()
         release.set()
-    flush(rec)
-    assert sum(d['state'] == 'pending' for d in index(root)['segments']) == 3
-    bounded(rec.close)
+    assert set(drained(rec, root)) == {'finalized'}
     assert len(jobs) == 12 and max(concurrent) == 1
     assert len({thread for _, thread in jobs}) == 1
-    assert all(row['state'] == 'finalized' for row in index(root)['segments'])
+    bounded(rec.close)
+    assert all(d['state'] == 'finalized' for d in index(root)['segments'])
 
 
 def test_low_space_checks_each_minute_and_warns_every_ten_minutes(sessions):
@@ -337,7 +348,19 @@ def test_close_drains_more_than_one_full_queue_of_pending_descriptors(sessions, 
     monkeypatch.setattr(wav, 'store', blocked)
     monkeypatch.setattr(wav.SegmentedWriter, 'writeframes', observed)
     rec, root = sessions('everything')
+    pending, drain = [], rec._pending
+    def counted():
+        pending.append(sum(d['state'] == 'pending' for d in rec.index['segments']))
+        drain()
+    rec._pending = counted
     lane = rec.stream('rx', rate=RATE, clock='card')
+    errors = []
+    def close():
+        try:
+            rec.close()
+        except BaseException as exc:
+            errors.append(exc)
+    closing = threading.Thread(target=close, daemon=True)
     try:
         for first in range(0, 24 * 60 * RATE, 2 * RATE):
             consumed.clear()
@@ -347,12 +370,17 @@ def test_close_drains_more_than_one_full_queue_of_pending_descriptors(sessions, 
                 assert entered.wait(TIMEOUT)
         assert entered.wait(TIMEOUT) and len(jobs) == 1
         with rec._state_lock:
-            assert sum(d['state'] == 'pending' for d in rec.index['segments']) == 15
+            assert sum(d['state'] == 'sealing' for d in rec.index['segments']) == 23
+        # Storage catches up only after close begins, so close is left the segments past the bound.
+        closing.start()
+        deadline = time.monotonic() + TIMEOUT
+        while not rec._closing and time.monotonic() < deadline:
+            time.sleep(.01)
     finally:
         release.set()
-    flush(rec)
-    assert sum(d['state'] == 'pending' for d in index(root)['segments']) == 15
-    bounded(rec.close)
+    closing.join(TIMEOUT)
+    assert not closing.is_alive() and not errors, errors
+    assert pending[0] == 15
     assert len(jobs) == 24
     assert all(d['state'] == 'finalized' for d in index(root)['segments'])
 
@@ -379,8 +407,9 @@ def test_recording_workers_breathe_at_normal_priority(sessions, monkeypatch):
     rec, _ = sessions('everything')
     rec.stream('rx', rate=RATE, clock='card')
     flush(rec)
-    workers = {t.ident for t in threading.enumerate() if t.name in ('recording-pcm', 'recording-store')}
-    assert len(workers) == 2 and workers <= set(gil._due)
+    workers = {t.ident for t in threading.enumerate()
+               if t.name in ('recording-pcm', 'recording-store', 'recording-visible')}
+    assert len(workers) == 3 and workers <= set(gil._due)
 
 
 def test_a_full_disk_says_so_once_not_on_every_index_write(sessions, monkeypatch):
@@ -390,7 +419,7 @@ def test_a_full_disk_says_so_once_not_on_every_index_write(sessions, monkeypatch
     lane = rec.stream('rx', rate=RATE, clock='card')
     def full(path, facts):
         raise OSError(errno.ENOSPC, 'No space left on device')
-    monkeypatch.setattr(module(), '_durable_json', full)
+    monkeypatch.setattr(module(), '_publish_json', full)
     push(rec, lane, 0, 20 * RATE)
     bounded(rec.close)
     assert len([r for r in reports if 'Recording storage' in r]) == 1, reports

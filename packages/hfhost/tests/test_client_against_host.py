@@ -242,6 +242,29 @@ def test_d_twice_breaks_the_link_immediately(bench):
     assert client.status().state == DISCONNECTED
 
 
+
+@pytest.mark.parametrize("d_first", [False, True], ids=["data-then-D", "D-then-data"])
+def test_d_sends_the_last_text_before_the_link_closes(bench, d_first):
+    """"If any text is still in the transmit buffer, this is first transmitted,
+    then the PTC starts the QRT sequence" [6.37]. ptc-go writes the `D` it
+    queued ahead of the data it queued before it, in one serial write."""
+    client = bench.client
+    bench.open_hostmode()
+    client.ask("C N0DX")
+    bench.until(lambda: client.status().state == CONNECTED)
+    bench.drain()
+
+    tail = b"FQ\r"
+    first, second = ((Packet(bench.host.ptchn, True, b"D"), Packet(bench.host.ptchn, False, tail))
+                     if d_first else
+                     (Packet(bench.host.ptchn, False, tail), Packet(bench.host.ptchn, True, b"D")))
+    client.send(first)
+    client.send(second)
+    assert [r.code for r in client.poll()] == [OK, OK]
+    bench.until(lambda: client.status().state == DISCONNECTED)
+    assert bytes(bench.peer.received).endswith(tail)
+
+
 def test_data_and_status_survive_a_full_length_block(bench):
     """256 bytes is the dialect's limit and every byte value has to make it
     through the stuffing [10.9.2, 10.9.3]."""

@@ -9,14 +9,11 @@ from contextlib import ExitStack
 import json
 from unittest.mock import patch
 
-import numpy as np
-from scipy.io import wavfile
-
-from hfmodem.core import wav
 from hfmodem.shrike import onair, p4host, p4turn
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input
-from hfmodem.tests.shrike.test_p4_arm_replay_1112 import declared, preset
+from hfmodem.tests.shrike.test_p4_arm_replay_1112 import declared, own_transmissions, preset, tape
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
+from hfmodem.tests.shrike.test_p4turn import LINK_1125
 
 CAPTURES = {
     'k4msu': 'onair-20261114T050519328936Z-d7f28db7-e0ff-47f0-bd94-a4b765a5b009',
@@ -26,35 +23,25 @@ CAPTURES = {
 _cache = {}
 
 
-def tape(capture):
-    metadata = json.loads(require_input(capture / 'stream.json').read_text())
-    assert metadata['samplerate'] == FS
-    audio = np.zeros(max(s['end_stream_sample'] for s in metadata['segment_artifacts'].values()),
-                     np.float32)
-    for segment in metadata['segment_artifacts'].values():
-        with (capture / segment['wav']).open('rb') as source, wav.decoded(source) as decoded:
-            rate, pcm = wavfile.read(decoded)
-        assert rate == FS
-        if pcm.ndim > 1:
-            pcm = pcm[:, 0]
-        part = pcm.astype(np.float32)
-        if np.issubdtype(pcm.dtype, np.integer):
-            part /= -np.iinfo(pcm.dtype).min
-        audio[segment['start_stream_sample']:segment['start_stream_sample'] + len(part)] = part
-    return audio
-
-
-def replay(name, *, read_window=.004, read_partial=.003, fail_at=None, queued=None, **options):
-    key = (name, read_window, read_partial, fail_at, queued, tuple(sorted(options.items())))
+def replay(name, *, read_window=.004, read_partial=.003, fail_at=None, queued=None,
+           opening_rx_offset=0., **options):
+    key = (name, read_window, read_partial, fail_at, queued, opening_rx_offset,
+           tuple(sorted(options.items())))
     if key in _cache:
         return _cache[key]
     capture = OPERATOR_DATA / 'captures' / CAPTURES[name]
     recorded = json.loads(require_input(capture / 'p4-probe.json').read_text())
     audio = tape(capture)
-    intervals = [(e['audio_start'], e['audio_end']) for e in recorded['emissions']]
+    intervals = own_transmissions(capture, recorded)
     for start, end in intervals:
         audio[start:end] = 0
     opening = recorded['emissions'][0]
+    if opening_rx_offset:
+        offset = round(opening_rx_offset * FS)
+        end = next(e['audio_start'] for e in recorded['emissions'] if e.get('kind') == 'word')
+        start = opening['audio_end']
+        audio[start:end-offset] = audio[start+offset:end].copy()
+        audio[end-offset:end] = 0
     stream = Stream(audio)
     stream.pos = stream.wall = opening['audio_end']
     stream.sample_now = lambda: max(stream.pos, stream.wall)
@@ -66,7 +53,7 @@ def replay(name, *, read_window=.004, read_partial=.003, fail_at=None, queued=No
     tx.settle = .037
     tx.p4_probe.emissions = [opening.copy()]
     tx.p4_probe.values = recorded.get('values') or (7, 38)
-    for option, value in {**preset(), **options}.items():
+    for option, value in {**preset(), **LINK_1125, **options}.items():
         setattr(tx.p4_link_options, option, value)
     tx.p4_link_options.p4_link_timeout = (len(audio) - stream.pos) / FS
     schedule, seen = [], {queued[1].hex()} if queued is not None else set()
@@ -102,10 +89,10 @@ def replay(name, *, read_window=.004, read_partial=.003, fail_at=None, queued=No
             return result
 
         setattr(rx, method, timed)
-    key = tx._tx
+    transmit = tx._tx
 
     def emit(audio, what):
-        key(audio, what)
+        transmit(audio, what)
         stream.pos = max(stream.pos, tx.tx_end)
         stream.wall = max(stream.wall, stream.pos)
 

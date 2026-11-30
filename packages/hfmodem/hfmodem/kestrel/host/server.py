@@ -31,7 +31,7 @@ import threading
 from collections import deque
 from hfmodem.core.socketpair import SocketPairAcceptor
 from hfmodem.core.hostio import Connection, MAX_OUTPUT, MAX_PENDING
-from hfmodem.core.waits import join, wait_until
+from hfhost.waits import join, wait_until
 
 from .kiss import KissPort
 from .kiss_tx import KissTxQueue

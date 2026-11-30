@@ -15,6 +15,7 @@ import numpy as np
 from hfmodem.shrike import onair, p4turn
 from hfmodem.shrike.p4receiver import Clock, Emission, Expect, Kind, Role
 from hfmodem.tests.evidence import CAPTURES, WORKING, require_input
+from hfmodem.tests.shrike.test_p4_arm_replay_1112 import own_transmissions
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 
 FIRST = 2928503
@@ -41,7 +42,7 @@ def replay(*, queued=False, breakin=True, legacy=False, silent=False, stall_ms=0
     metadata = json.loads((cap / 'stream.json').read_text())
     audio = onair.session.load_wav(str(path), FS).astype(np.float32)
     assert len(audio) == metadata['samples']
-    intervals = [(e['audio_start'], e['audio_end']) for e in recorded['emissions']]
+    intervals = own_transmissions(cap, recorded)
     for left, right in intervals:
         audio[left:right] = 0
     if silent:

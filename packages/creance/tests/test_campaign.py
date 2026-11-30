@@ -89,7 +89,7 @@ class PeerService:
                 time.sleep(0.02)
             seen += 1
             self.bridge.a.notify("CONNECTED N0AAA K7XYZ 2300")
-            self.bridge.b.notify("CONNECTED N0BBB N0AAA 2300")
+            self.bridge.b.notify("CONNECTED N0AAA N0BBB 2300")
             while not cr.connected and time.monotonic() < deadline \
                     and not self._stop.is_set():
                 time.sleep(0.01)

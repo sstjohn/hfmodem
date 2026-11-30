@@ -68,6 +68,7 @@ from ..rx.receive_context import HOLD_SAMPLES
 from ..rx.ui_spans import CLEAR, CONTESTED, STALE
 
 import bisect
+import inspect
 import time
 
 from collections import deque
@@ -79,6 +80,7 @@ from functools import lru_cache, partial
 import numpy as np
 from scipy.signal import firwin, oaconvolve
 
+from .. import banks
 from ..arq import phy as _phy
 from ..rx import varahf500 as _RX500
 from ..rx import beacon as _BEACON
@@ -96,6 +98,7 @@ from . import vara_control as VC
 from . import vara_frames as VF
 from . import vara_mfsk as MK
 from . import vara_ofdm as OF
+from . import cipher as CIPHER
 from . import compression as COMP
 
 
@@ -203,10 +206,8 @@ _PRE_GREETING_MAX_S = 120.0
 # A VARA HF station's 30 s PENDING timeout was the control run without a link-setup;
 # at BW500 each re-ack restarts our bound.
 _ACK_UNHEARD_S = 30.0
-# How long an answerer waits on a caller that has gone silent before it closes. A
-# VARA HF station gives up about 60 s after the peer's last frame: "Disconnected
-# (Timeout)" 59-65 s on the bench pairs of 2026-08-26 to 2026-10-22, 54 s for an
-# on-air gateway holding the turn (VARA-RESPONDER-IDLE-BENCH-0830, BENCH-GATES).
+# A VARA HF station gives up about 60 s after the peer's last frame; an on-air
+# gateway holding the turn gave up after 54 s.
 _ANSWERER_SILENCE_S = 60.0
 # VARA HF wide responder, 2026-09-16 BW2300/BW2750 setups: one ack,
 # then an unbounded caller-keyed 1078/1 train at +5.7 s and every 3.64 s.
@@ -1108,8 +1109,8 @@ _PASSED_OVER = {"2300": frozenset({7, 8, 11, 14}),
 
 def _fall(bw: str, level: int, run: int, missing: bool, steep: bool = False) -> int:
     """One wideband fall, passing over records the peer does not land on.
-    ``steep`` is the 4.9.1 build's reported fall of 4 after a climb of 12 or
-    more (16 to 12 at BW2300, one unverified on-air report); the bench's 4.9.0
+    ``steep`` is the reported fall of 4 after a climb of 12 or more (16 to 12
+    at BW2300, one unverified on-air report); a reference implementation
     falls 3 there."""
     fall = 4 if steep and run >= 12 else 3 if run >= 6 else 2 if run >= 4 or missing else 1
     to = max(level - fall, 1)
@@ -1483,7 +1484,7 @@ _CONT_TAIL_HELD = MK.HOP // 2
 _STEP_CONT_MATCH = 2.0
 
 
-@lru_cache(maxsize=64)
+@banks.cached(maxsize=64)
 def _caller_idle_forms(called: str, bw: str) -> tuple:
     """The caller's 11-symbol idle handback at every pair phase a VARA HF caller
     has keyed it from: 133 to 141 of its answer stream  [VF._IDLE_ANSWER_PAIR]."""
@@ -1539,7 +1540,7 @@ _SOFT_PAIR_MARGIN = 0.4
 _SOFT_PAIR_HOP = 1.0
 
 
-@lru_cache(maxsize=64)
+@banks.cached(maxsize=64)
 def _control_family(caller: str, called: str, bw: str) -> tuple:
     """Every distinct 11-symbol two-tone frame either end of the link keys: both
     roles' control frames 0 and 1, the grants, and the idle handbacks."""
@@ -2326,6 +2327,9 @@ class VaraIO:
 
     def bitrate(self, level: int, bps: int, tx: bool) -> None: ...
 
+    def warning(self, message: str) -> None:
+        self.log(f"warning: {message}")
+
     def compression_error(self, message: str) -> None:
         """One warning per damaged receive direction; host adapters route to TCP."""
         self.log(message)
@@ -2393,10 +2397,13 @@ class VaraStationHandshake:
                  tx_level: int | None = None,
                  high_speed: bool = False,
                  compression: str = "OFF", payload_limit: int = 65536,
-                 chat: bool = False, low_confirm: bool = False):
+                 chat: bool = False, low_confirm: bool = False,
+                 answer_cipher_modes: str = "none", regulatory: str = ""):
         if tx_level is not None and (bw != "2750" or type(tx_level) is not int
                                      or tx_level not in (1, 2, 3, 4)):
             raise ValueError("tx_level requires BW2750 and host level 1, 2, 3 or 4")
+        # The station keys and reads under the bank it was built under, whoever calls it.
+        self.bank = banks.current()
         # The host's level number is one above the wideband index record.
         # An explicit choice fixes DATA geometry; link setup follows the peer's
         # offer independently.
@@ -2447,6 +2454,11 @@ class VaraStationHandshake:
         self._rx_compression = COMP.ReceiveCompression()
         self._rx_window = RW.ReceiveWindow()
         self._compression_negotiated = False
+        if answer_cipher_modes not in CIPHER.ANSWER_MODES:
+            raise ValueError(f"answer_cipher_modes must be one of {', '.join(CIPHER.ANSWER_MODES)}")
+        self._answered_cipher_modes = CIPHER.ANSWER_MODES[answer_cipher_modes]
+        self.regulatory = regulatory
+        self._cipher_mode, self._cipher, self._cipher_level = 0, None, 4
         self._preconnect_writes: list[bytes] = []
         from .ledger import PayloadLedger
         self.payload_ledger = PayloadLedger(payload_limit)
@@ -2551,7 +2563,7 @@ class VaraStationHandshake:
         self._lv_prompt = False     # ... keyed within the lead of our last sample
         self._level_read: _phy.LevelRead | None = None
         self._rx_resend: tuple[int, tuple[bool, ...], int | None] | None = None
-        # (climb run, last over's level), started at 4: every bench link began its
+        # (climb run, last over's level), started at 4: every observed link began its
         # data there, so a link put straight at a level falls as if it climbed to it.
         self._rx_climb: tuple[int, int | None] = (0, 4)
         self._rx_hold: tuple[int, int | None] | None = None
@@ -2964,6 +2976,14 @@ class VaraStationHandshake:
         """
         return self._answer_owed is not None or self.turn == _TURN_ASKED
 
+    def _uncovered_base(self, direction: str) -> str | None:
+        """The refusal when the table bank in effect lacks a level up to 4 at
+        this bandwidth: the handshake and keepalives key all of them."""
+        bank = banks.current()
+        if bank is banks.BUILTIN or bank.ceiling(self.bw) >= 4:
+            return None
+        return _phy.uncovered(self.bw, bank.ceiling(self.bw) + 1, direction)
+
     def _key(self, on: bool) -> None:
         """Key or unkey, and drop what the over search was holding.
 
@@ -2982,6 +3002,8 @@ class VaraStationHandshake:
         peer to repair a channel that was fine and spends a budget meant for a
         decoder that cannot read what arrived.
         """
+        if on and (refusal := self._uncovered_base("TX setup")):
+            raise ValueError(refusal)
         if on:
             self._hand_back_due = False
             self._held_final_request = None
@@ -3201,9 +3223,9 @@ class VaraStationHandshake:
         if initial or high and not idle:
             keyed = self._tx_responder_grant()
         elif high and recovered and self.bw == '500':
-            # The caller's 850/63 repeats a final ACK we never read. VARA HF
-            # confirms it at pair 135, and the caller's 850/1 and our grant
-            # follow (N5YYF lost-ACK bench, 2026-10-25). Pair 136 confirms
+            # The caller's 850/63 repeats a final ACK we never read.
+            # A VARA HF station confirms it on the next pair, and the caller's
+            # 850/1 and our grant follow. Pair 136 confirms
             # nothing a VARA HF caller recovering that ACK reads.
             keyed = self._tx_responder_reply(
                 VF.responder_recovery_confirmation(self.called, self.bw),
@@ -3371,6 +3393,8 @@ class VaraStationHandshake:
         over = self._over + 1
         lead = self._over_lead(first=not self._full_keyed)
         audio = self._render_over(bodies, over, level, lead)
+        if audio is None:
+            return True
         self._key(True)
         keyed_at = time.monotonic()
         try:
@@ -3440,6 +3464,13 @@ class VaraStationHandshake:
         return lead
 
     def _render_over(self, bodies, over: int, level: int, lead: VB6Rnd | None):
+        if self._cipher is not None:
+            try:
+                bodies = [self._encrypt_body(body, level) for body in bodies]
+            except Exception as exc:
+                self._cipher_failed(exc)
+                return None
+            self._keyed_bodies.update(bodies)
         if lead is None:
             return OF.data_over_tx(bodies, over=over, bw=self.bw, level=level)
         return OF.data_over_tx(bodies, over=over, bw=self.bw, level=level, lead=lead)
@@ -4113,8 +4144,8 @@ class VaraStationHandshake:
             return
         # Before the window's first DATA — an over owed, granted or NAKed, or an
         # empty turn handed back — only the caller's silence ends the link: VARA HF
-        # times out 60 s after the peer's last frame whoever holds the turn
-        # (BENCH-GATES-B2, answerer run). The setup greeting has its own cap.
+        # times out 60 s after the peer's last frame whoever holds the turn.
+        # The setup greeting has its own cap.
         before = self._rx_window.before_data
         since = time.monotonic() - (max(self._progress_at, self._peer_heard_at) if before
                                     else self._progress_at)
@@ -4635,7 +4666,7 @@ class VaraStationHandshake:
             failures += (missing,)
             host = _resend_level(self.bw, start, failures, run,
                                  steep=bool(self._peer_steep))
-            return _phy.level_key(self.bw, min(host, _phy.TX_CEILING[self.bw]))
+            return _phy.level_key(self.bw, min(host, _phy.tx_ceiling(self.bw)))
         return 0 if self.bw == "500" else _phy.lower_level(self.bw, level)
 
     def _took_data_nak(self) -> None:
@@ -4765,6 +4796,8 @@ class VaraStationHandshake:
         self._intermediate_query_for = None
         lead = self._over_lead()
         audio = self._render_over(bodies, over, level, lead)
+        if audio is None:
+            return
         self._key(True)
         keyed_at = time.monotonic()
         try:
@@ -5214,6 +5247,56 @@ class VaraStationHandshake:
     @property
     def session_compression(self) -> str:
         return self._rx_compression.mode
+
+    def _cipher_link(self, level: int | None = None) -> CIPHER.LinkContext:
+        return CIPHER.LinkContext(
+            self._cipher_mode, self.caller, self.called, int(self.bw),
+            _phy.host_level(self.bw, self._tx_level) if level is None else level,
+            self.role == "initiator", False)
+
+    def _cipher_open(self, setup_level: int):
+        """``(cipher, why not)`` for this link, opened at the level of the
+        link-setup both stations saw."""
+        mode, provider = self._cipher_mode, CIPHER.provider()
+        if provider is None:
+            return None, CIPHER.unsupported(mode)
+        try:
+            cipher = provider.open(self._cipher_link(setup_level))
+        except Exception as exc:
+            return None, f"{CIPHER.unsupported(mode)} (the payload cipher failed to open: {exc!r})"
+        return cipher, None if cipher is not None else CIPHER.unsupported(mode)
+
+    def _open_cipher(self, mode: int, setup_level: int) -> str | None:
+        """Attach the provider's cipher for a link announcing ``mode``; why
+        not, when no provider serves it."""
+        self._cipher_mode, self._cipher, self._cipher_level = mode, None, setup_level
+        if not mode:
+            return None
+        self._cipher, refused = self._cipher_open(setup_level)
+        if refused:
+            return refused
+        if self.regulatory == "part97":
+            peer = self.called if self.role == "initiator" else self.caller
+            self.io.warning(CIPHER.part97_notice(mode, peer))
+        return None
+
+    def _cipher_apply(self, op: str, payload: bytes, level: int) -> bytes:
+        out = bytes(getattr(self._cipher, op)(payload, self._cipher_link(level)))
+        if len(out) != len(payload):
+            raise ValueError(f"{op} turned a {len(payload)}-byte payload into {len(out)} bytes")
+        return out
+
+    def _encrypt_body(self, body: bytes, level: int) -> bytes:
+        payload = _phy.vara_payload(body, caller=self.caller, body_len=len(body))
+        return (self._cipher_apply("encrypt", payload, _phy.host_level(self.bw, level))
+                + body[len(payload):])
+
+    def _cipher_failed(self, exc: Exception) -> None:
+        peer = self.called if self.role == "initiator" else self.caller
+        self.io.warning(f"link with {peer}: the payload cipher failed ({exc!r}); dropping the link")
+        self._disconnected("payload cipher failed")
+        self._owe_nothing()
+        self.turn = _TURN_PEER
 
     def _start_compression(self, mode: str) -> None:
         self._perform_rx_actions(self._receive_window_event('T', new_session=True))
@@ -6926,9 +7009,13 @@ class VaraStationHandshake:
         peer's or a NAK's fall has put it  [see _note_close_level, _resend_level]; 1 to 4
         when not."""
         if not self._link_high_speed:
-            return 1, 4
-        low = min(4, self._close_low, _phy.host_level(self.bw, self._rec500))
-        return low, _phy.TOP[self.bw]
+            low, top = 1, 4
+        else:
+            low = min(4, self._close_low, _phy.host_level(self.bw, self._rec500))
+            top = _phy.TOP[self.bw]
+        bank = banks.current()
+        # A partial table bank holds the whole link under its coverage.
+        return low, top if bank is banks.BUILTIN else min(top, bank.ceiling(self.bw))
 
     def _level_keys(self) -> tuple[int, ...]:
         lo, top = self._level_space()
@@ -6945,7 +7032,7 @@ class VaraStationHandshake:
         lo, top = self._level_space()
         host = _phy.host_level(self.bw, key)
         asked = min(max(host + step, lo), top)
-        keyed = min(asked, _phy.TX_CEILING[self.bw])
+        keyed = min(asked, _phy.tx_ceiling(self.bw))
         if asked > keyed:
             self.io.log(f"peer asked level {asked}, keying {keyed} (ceiling)")
         self._relevel(_phy.level_key(self.bw, keyed),
@@ -6958,6 +7045,9 @@ class VaraStationHandshake:
 
         A pair's second frame is back at the head of the queue by the time a
         continue at frame 10 is taken, so the lower over re-sends it."""
+        if refusal := _phy.uncovered(self.bw, _phy.host_level(self.bw, level), "TX"):
+            self.io.log(refusal)
+            return
         if self.tx_level is not None:
             return
         moved, self._rec500 = level != self._rec500, level
@@ -7851,7 +7941,7 @@ class VaraStationHandshake:
             start = self._setup_ask
         elif self._link_high_speed and self._heard_db is not None and not low:
             start = next((lv for lv, floor in _START_FLOORS
-                          if lv <= _phy.RX_CEILING[self.bw] and self._heard_db >= floor), 4)
+                          if lv <= _phy.rx_ceiling(self.bw) and self._heard_db >= floor), 4)
         # Under CHAT the answerer greets at the link-setup's ask whatever the
         # confirm says  [_start_at], and that is where we read it.
         expect = self._setup_ask if low and self._chat_profile else start
@@ -7865,7 +7955,7 @@ class VaraStationHandshake:
     def _start_at(self, start: int, source: str = "confirm") -> None:
         """The level the caller's confirm starts our first over at, within what
         we key."""
-        keyed = min(start, _phy.TX_CEILING[self.bw])
+        keyed = min(start, _phy.tx_ceiling(self.bw))
         self.io.log(f"the caller's {source} starts our first over at level {start}"
                     + (f", keying {keyed} (ceiling)" if keyed < start else ""))
         self._rec500 = _phy.level_key(self.bw, keyed)
@@ -8016,7 +8106,7 @@ class VaraStationHandshake:
         if self.bw == "500" and level <= 4 and quality is not None:
             # Read on the P0 host scale; the index-law rule is on the channel's.
             quality = _RX500.channel_snr(quality)
-        frame = _irs_frame(level, quality, _phy.RX_CEILING[self.bw], self.bw)
+        frame = _irs_frame(level, quality, _phy.rx_ceiling(self.bw), self.bw)
         hint = self._peer_hint
         if self._link_high_speed and not closing and hint is not None and _LEVEL_STEP[frame] >= 0:
             if hint == 0:
@@ -8411,7 +8501,7 @@ class VaraStationHandshake:
             self._consume_located_unread()
             return self._perform_rx_actions(self._receive_window_event('Q',
                 budget=self._since_progress < _MAX_WITHOUT_PROGRESS), final_repeat=True)
-        # N5YYF reproduction, 2026-10-25: after losing the final ACK,
+        # After losing the final ACK,
         # a VARA HF caller repeats caller-keyed 850/63, then asks with 850/1 only after
         # the peer's idle-response. A short request skips that recovery stage.
         if not self._send_burst(VF.SESSION_TURN_IDLE):
@@ -8970,8 +9060,8 @@ class VaraStationHandshake:
                 # The peer took the turn back with a delivery we continued: the
                 # ask waits behind its last over, and an unanswered one draws
                 # the ladder rather than another request. Behind a NAK a VARA HF
-                # receiver keys nothing until the resend or the sender's query
-                # (bench pairs, 2026-10-21), so that wait spends the silence budget.
+                # receiver keys nothing until the resend or the sender's query,
+                # so that wait spends the silence budget.
                 keyed = False
                 if self._rx_resend is not None:
                     if not getattr(self.io, 'receiving', False):
@@ -9102,17 +9192,26 @@ class VaraStationHandshake:
             if self._lead is None:
                 self._lead = VB6Rnd(VF.lead_state(self.caller, False, self.bw))
             lead = VB6Rnd(self._lead.state)
+        cipher = self._cipher
+        if self._cipher_mode and self._cipher_level != self._setup_level:
+            cipher, refused = self._cipher_open(self._setup_level)
+            if refused:
+                self.io.warning(f"call to {self.called}: {refused}")
+                self._disconnected("encryption unsupported")
+                return False
         self._key(True)
         try:
             sent = self._transmit_audio(OF.link_setup_tx(self.caller, bw=self.bw, level=self._setup_level,
                                         ask=ask, grade=grade, high_speed=self.high_speed,
-                                        lead=lead, compression=self.session_compression), packet_kind="link-setup", level=self._setup_level, modulation="index modulation")
+                                        lead=lead, compression=self.session_compression,
+                                        encryption=self._cipher_mode), packet_kind="link-setup", level=self._setup_level, modulation="index modulation")
         finally:
             self._key(False)
         if sent and lead is not None:
             self._lead = lead
         if sent:
             self._setup_ask = ask
+            self._cipher, self._cipher_level = cipher, self._setup_level
         else:
             self._setup_level, self._next_500, self._expect_500 = prior
         self.io.log(f"tx link-setup caller={self.caller} level={self._setup_level} "
@@ -9204,7 +9303,29 @@ class VaraStationHandshake:
             return False
         self.caller = caller = VF.caller_from_link_setup(frame)
         marked, ask = VF.link_setup_marks(frame)
+        mode = VF.link_setup_encryption(frame)
+        if mode == CIPHER.UNDEFINED:
+            self.io.warning(CIPHER.undefined(mode, caller))
+            self._disconnected("encrypted link declined")
+            return False
+        if mode and CIPHER.provider() is not None and mode not in self._answered_cipher_modes:
+            self.io.warning(CIPHER.declined(mode, caller))
+            self._disconnected("encrypted link declined")
+            return False
         self._start_compression(VF.link_setup_compression(frame))
+        try:
+            setup_level = VF.link_setup_level(frame, self.bw)
+        except ValueError:
+            setup_level = None
+        if mode and setup_level is None:
+            refused = (f"{CIPHER.kind(mode)} link-setup of {len(frame)} bytes matches no "
+                       "link-setup form; the payload cipher is not opened")
+        else:
+            refused = self._open_cipher(mode, setup_level)
+        if refused:
+            self.io.warning(f"link request from {caller}: {refused}")
+            self._disconnected("encryption unsupported")
+            return False
         # The caller's marks say which level space it keys and reads; our flag
         # only says whether we may join it.
         self._link_high_speed = self.high_speed and marked
@@ -9326,17 +9447,32 @@ class VaraStationHandshake:
         up are the caller's, and `_connected` transmits them. Neither is
         `_cr_restarts`, which is this attempt's own ladder.]
         """
-        if not (retry and self._compression_negotiated):
-            self._start_compression(COMP.caller_mode(
-                self.compression, self.high_speed and not self.mfsk_only))
+        if refusal := self._uncovered_base("TX setup"):
+            self.io.log(refusal)
+            return False
         self.role = "initiator"
         self._chat_profile = False
         self.peer_high_speed = None
         self.called = called.upper()
         self.caller = (caller or (self.mycalls[0] if self.mycalls else "")).upper()
+        self._setup_level = 4
+        if not (retry and self._compression_negotiated):
+            self._cipher_mode = 0
+            provider = None if self.mfsk_only else CIPHER.provider()
+            try:
+                mode = (provider.offered_mode(self._cipher_link(self._setup_level))
+                        if provider is not None else 0)
+                refused = self._open_cipher(mode, self._setup_level)
+            except Exception as exc:
+                refused = f"the payload cipher failed to offer a mode: {exc!r}"
+            if refused:
+                self.io.warning(f"call to {self.called}: {refused}")
+                self._disconnected("encryption unsupported")
+                return False
+            self._start_compression(COMP.caller_mode(
+                self.compression, self.high_speed and not self.mfsk_only))
         self.state = VaraState.CONNECTING
         self._linksetup_tx = 0
-        self._setup_level = 4
         self._setup_nacked = False
         self._peer_shift = 0
         self._peer_offset = None
@@ -9456,6 +9592,7 @@ class VaraStationHandshake:
             self._acked_at = self._chat_opening = None
             self._compression_negotiated = False
             self._rx_compression = COMP.ReceiveCompression()
+            self._cipher_mode, self._cipher = 0, None
             self.peer_high_speed = None
             self.role = None
             self._stream_owns_connect_request = False
@@ -9709,6 +9846,8 @@ class VaraStationHandshake:
                        if self.step == _I_LINKSETUP_SENT else ""))
         if self._tx_link_setup(level):
             self._linksetup_tx += 1
+        elif self.state == VaraState.DISCONNECTED:
+            return
         self._ack_from = self._heard
         self.step = _I_LINKSETUP_SENT
         self._reset_stream()
@@ -11404,13 +11543,15 @@ class VaraStationHandshake:
     def _read_levels(self) -> tuple[int, ...]:
         """Where the peer's next over is decoded above 4: our prediction, then,
         in a wideband recovery, where each known sender's ladder stands at this
-        point. The 4.9.0 bench ladder (xara keys the same) and the reported
-        4.9.1 one; a sender that keys neither is not searched for."""
+        point. A reference implementation's ladder (xara keys the same) and
+        the reported steep one; a sender that keys neither is not searched for."""
         levels = (self._expect_level,)
         if self._rx_resend is not None and self.bw != "500" and self._link_high_speed:
             levels += tuple(_resend_level(self.bw, *self._rx_resend, steep=steep)
                             for steep in (False, True))
-        return tuple(level for level in dict.fromkeys(levels) if level > 4)
+        bank = banks.current()
+        return tuple(level for level in dict.fromkeys(levels)
+                     if level > 4 and (bank is banks.BUILTIN or bank.covers(self.bw, level)))
 
     def _lower_retry(self, level: int) -> bool:
         """On a wideband high speed link whose first failure was above 4,
@@ -12053,9 +12194,8 @@ class VaraStationHandshake:
     def _keep_audio_behind_hand_back(self, buf, end: int) -> None:
         """Keep what the stream holds past a hand-back we now hold, and heard
         since our last unkey. A caller asks straight behind its release, 0.016 s
-        on (a VARA HF caller on bench gate 4, 45.93 s); named with the ask's head already read, the
-        hand-back's reset dropped it and the ask went unheard (Kestrel pair,
-        2026-11-10, both kk3m seeds)."""
+        on; named with the ask's head already read, the hand-back's reset dropped
+        it and the ask went unheard (Kestrel pair, 2026-11-10, both kk3m seeds)."""
         if self._holding_idle():
             self._ans_buf = buf[max(0, end, len(buf) - self._heard):]
 
@@ -13486,7 +13626,7 @@ class VaraStationHandshake:
                 + trailing)
 
     def _reset_resend_models(self) -> None:
-        """A new link: both climb runs from level 4, where every bench link
+        """A new link: both climb runs from level 4, where every observed link
         began, no hold, and nothing learned of the peer's ladder."""
         self._tx_climb = self._rx_climb = (0, 4)
         self._rx_hold = None
@@ -13506,11 +13646,11 @@ class VaraStationHandshake:
                 normal = _resend_level(self.bw, start, failures, run)
                 steep = _resend_level(self.bw, start, failures, run, steep=True)
                 if normal != steep and self._rx_read[0] in (normal, steep):
-                    # The first unambiguous fall decides once per link: 4.9.0
-                    # never shows the steep fall as a sender, and the sender's
+                    # The first unambiguous fall decides once per link: a reference
+                    # implementation never shows the steep fall as a sender, and the sender's
                     # model is assumed to match its receiver's expectation.
                     self._peer_steep = self._rx_read[0] == steep
-                    model = "steep" if self._peer_steep else "bench (4.9.0)"
+                    model = "steep" if self._peer_steep else "reference implementation"
                     self.io.log(f"peer retry model learned: {model}, from level {start}")
 
     def _note_close_level(self, bodies: list[bytes]) -> None:
@@ -13525,7 +13665,7 @@ class VaraStationHandshake:
             self._nak_data_due = False
             self._delivery_read = not _phy.over_is_last(bodies[-1], self.caller)
         close = bodies[-1] if bodies else b""
-        top = _phy.TX_CEILING[self.bw] if self._link_high_speed else 4
+        top = _phy.tx_ceiling(self.bw) if self._link_high_speed else 4
         if (self.tx_level is None and close
                 and _phy.over_is_last(close, self.caller) and close[-2] >= 1):
             named = close[-2]
@@ -13798,6 +13938,12 @@ class VaraStationHandshake:
         prepared = []
         for frame in w.frames[:1] if w.partial else w.frames:
             payload = _phy.vara_payload(frame.body, caller=self.caller, body_len=len(frame.body))
+            if self._cipher is not None:
+                try:
+                    payload = self._cipher_apply("decrypt", payload, w.level)
+                except Exception as exc:
+                    self._cipher_failed(exc)
+                    return False
             if machine.mode == 'TEXT' and frame.compressed:
                 decoded = COMP.decode_text(payload)
                 prepared.append(RW.Prepared(decoded.data, decoded.error))
@@ -14811,3 +14957,11 @@ class VaraStationHandshake:
             return
         self.io.log(f"rx {kind.name} unexpected in state={self.state} "
                     f"role={self.role} step={self.step} — ignored")
+
+
+# Every entry point runs under the station's own bank, from any thread: a
+# context variable does not follow a call into a worker thread.
+for _name, _method in list(vars(VaraStationHandshake).items()):
+    if not _name.startswith("_") and inspect.isfunction(_method):
+        setattr(VaraStationHandshake, _name, banks.bound(_method))
+del _name, _method

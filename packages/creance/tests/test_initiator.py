@@ -14,7 +14,8 @@ import pytest
 from creance import scenarios
 from creance.config import (Config, InitiatorConfig, ModemConfig, Quirks,
                             ResponderConfig, SiteConfig)
-from creance.initiator import run_session
+from creance.initiator import _disconnect, run_session
+from creance.link import DISCONNECTED, LinkEvent
 from creance.metrics import SessionMetrics
 from creance.scenarios import CwpSession, SCENARIOS, Scenario, ScenarioResult, respond
 
@@ -239,3 +240,30 @@ def test_run_session_report_missing_still_disconnects(bridge, tmp_path,
     assert bridge.a.wait_command("DISCONNECT", timeout=1.0) is not None
     sid_dir = tmp_path / "results" / "home" / time.strftime("%Y-%m-%d") / m.sid
     assert (sid_dir / "session.json").is_file()
+
+
+def test_disconnect_hears_a_disconnected_sent_inside_the_command():
+    class Link:
+        def __init__(self):
+            self.subs, self.missed = [], []
+
+        def subscribe(self, q):
+            self.subs.append(q)
+
+        def unsubscribe(self, q):
+            self.subs.remove(q)
+
+        def disconnect(self):
+            ev = LinkEvent(DISCONNECTED, "a")
+            if not self.subs:
+                self.missed.append(ev)
+            for q in self.subs:
+                q.put(ev)
+
+        def wait_for(self, kind, timeout, cancel=None):
+            return None
+
+    link = Link()
+    _disconnect(link)
+    assert link.missed == []
+    assert link.subs == []

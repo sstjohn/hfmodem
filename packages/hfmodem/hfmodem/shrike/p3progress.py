@@ -30,7 +30,7 @@ class MailProgress:
         self._p3_effects_applied = False
         self._logged = None
 
-    def update(self, *, source=False, sent=False):
+    def update(self, *, source=False, sent=False, b2_progress=False):
         a, session = self.transport, self.client.session
         if a._link_generation != self.generation:
             self.generation = a._link_generation
@@ -40,15 +40,20 @@ class MailProgress:
             self._p3_effects_applied = False
         if self.expired:
             return
+        if b2_progress:
+            a._reset_empty_turn_recovery()
         state = session._state
         banner = state == _GREETING and (source or self.phase == _GREETING)
         phase = state if state in (_WAIT_FS, _THEIR_TURN) or banner else None
         if phase is None:
             self.phase = self.watermark = self.deadline = None
             return
-        if phase != self.phase or sent:
+        # Local writes in the same stalled wait do not extend its original
+        # bound. Only genuine B2 parser progress clears the ARQ episode.
+        stalled = getattr(a, '_empty_turn_stall_reason', None) is not None
+        if phase != self.phase or sent and not stalled:
             self.phase, self.watermark, self.deadline = phase, a.tx_queued_bytes, None
-        if source and (self.deadline is not None or phase == _GREETING):
+        if source and not stalled and (self.deadline is not None or phase == _GREETING):
             self.deadline = self.now() + self.seconds
 
     def check(self):
@@ -78,12 +83,15 @@ class MailProgress:
             return ProgressSnapshot(self.deadline, False, None)
         # The reason is decided now: a close below can end the link, and its
         # link_down must find the session already failed.
-        self.fail(f'application progress timeout while {session.stage}; '
-                  'transfer unconfirmed')
+        reason = f'application progress timeout while {session.stage}; transfer unconfirmed'
+        self.fail(reason)
         return ProgressSnapshot(self.deadline, True, self.failure_reason)
 
     def fail(self, reason):
         session = self.client.session
+        stall_reason = getattr(self.transport, '_empty_turn_stall_reason', None)
+        if stall_reason:
+            reason = f'{stall_reason}; {reason}'
         self.expired = True
         if self.phase == _GREETING:
             session.greeting_stalled()
@@ -122,5 +130,4 @@ class MailProgress:
     def link_down(self):
         self.phase = self.watermark = self.deadline = None
         if not self.client.session.done:
-            self.client.session._fail('P3 link ended; transfer unconfirmed')
-            self.client._watch()
+            self.fail('P3 link ended; transfer unconfirmed')

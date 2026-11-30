@@ -101,6 +101,10 @@ def key_packet(turn, at, status, kind=Kind.NORMAL, **tags):
 
 @pytest.mark.parametrize('first,control,expected', [('x27', 'X27', 'V27'), ('v27', 'V27', 'X27')])
 def test_unread_after_control_requests_repeat(first, control, expected):
+    """WS8EOC 2026-11-21 15:49Z (7a4af208) advances c1/c2 after control X27.
+    Control answers stay outside the data chain; repeat its last data CS,
+    or use the existing seed when this receive epoch has no data answer.
+    """
     turn, _ = machine(role='irs', first_ack=first, peer_ack={13: control})
     assert propose_ack(turn, short(FS)).word == control
     turn.keyed()
@@ -136,7 +140,12 @@ def test_unread_mid_chain_repeats_word():
 @pytest.mark.parametrize('control,control_answer', [
     (7, 'X27'), (13, 'X27'), (38, 'X27'), (49, 'X27'), (59, 'X27'), (59, 'W27'),
 ])
-def test_unread_after_mid_chain_control_keeps_repeat_word(kind, tags, repeat, control, control_answer):
+def test_unread_after_mid_chain_control_rekeys_last_data_word(
+        kind, tags, repeat, control, control_answer):
+    """WS8EOC 2026-11-21 15:49Z (7a4af208) advances c1/c2 after control X27.
+    Control answers stay outside the data chain; repeat its last data CS,
+    or use the existing seed when this receive epoch has no data answer.
+    """
     turn, _ = machine(role='irs', peer_ack={59: control_answer})
     assert key_packet(turn, FS, 1, kind, **tags).word == 'X27'
     assert key_packet(turn, 200000, 2, kind, **tags).word == repeat
@@ -154,8 +163,10 @@ def test_unread_after_mid_chain_control_keeps_repeat_word(kind, tags, repeat, co
     assert answer.purpose == 'repeat-request' and answer.peer_control is None
     turn.keyed()
     assert turn._ack_chain == (2, repeat)
-    assert key_packet(turn, 700000, 3, kind, **tags).word == 'X27'
-    assert turn._ack_chain == (3, 'X27')
+    # The next packet toggles the data chain, independently of the control CS.
+    advance = 'X27'
+    assert key_packet(turn, 700000, 3, kind, **tags).word == advance
+    assert turn._ack_chain == (3, advance)
 
 
 @pytest.mark.parametrize('control', [7, 13, 38, 49, 59])
@@ -185,6 +196,10 @@ def test_unread_control_repeat_keeps_held_control_answer(control):
 ])
 @pytest.mark.parametrize('first', ['x27', 'v27'])
 def test_unread_chain_start_uses_form_partner(held_state, tags, partner, first):
+    """WS8EOC 2026-11-21 15:49Z (7a4af208) advances c1/c2 after control X27.
+    Control answers stay outside the data chain; repeat its last data CS,
+    or use the existing seed when this receive epoch has no data answer.
+    """
     turn, _ = machine(role='irs', first_ack=first)
     if held_state != 'none':
         assert propose_ack(turn, short(FS)).word == 'X27'
@@ -213,6 +228,10 @@ def test_unread_chain_start_uses_form_partner(held_state, tags, partner, first):
 @pytest.mark.parametrize('first', ['x27', 'v27'])
 @pytest.mark.parametrize('held_control', [False, True])
 def test_unread_silence_chain_start_uses_long_policy(policy, form, partner, first, held_control):
+    """WS8EOC 2026-11-21 15:49Z (7a4af208) advances c1/c2 after control X27.
+    Control answers stay outside the data chain; repeat its last data CS,
+    or use the existing seed when this receive epoch has no data answer.
+    """
     turn, _ = machine(role='irs', long_ack=policy, first_ack=first,
                       peer_ack={13: first.upper()})
     if held_control:
@@ -309,6 +328,8 @@ def test_iss_commits_and_data_turn_reset(kind):
     turn, arq = machine(data='body')
     arq.on_host_data(b'ours'*40)
     turn._begin_data_turn(0)
+    # Past the turn's first body, which V27 acks too (test_p4_ack_rule_1121).
+    turn._first_data = False
     for i, expected in enumerate(('X27', 'V27', 'X27')):
         turn._data(i*180000, State.ISS_DATA_ACK, kind)
         sent = turn.keyed()
@@ -349,6 +370,7 @@ def test_iss_form_change_starts_x27(first):
     turn, arq = machine(data='body', first_ack=first)
     arq.on_host_data(b'ours'*100)
     turn._begin_data_turn(0)
+    turn._first_data = False   # past the turn's first body (test_p4_ack_rule_1121)
     for i, kind in enumerate((Kind.BODY, Kind.NORMAL, Kind.CHIRP, Kind.NORMAL)):
         turn._data(i*180000, State.ISS_DATA_ACK, kind)
         sent = turn.keyed()
@@ -536,7 +558,11 @@ def test_boundary_reack_preserves_partner_word(policy, boundary, kind, tags):
 
 @pytest.mark.parametrize('policy', CHAIN_RESETS)
 @pytest.mark.parametrize('tags,partner', [({}, 'V27'), ({'speedlevel': 'SL5-long'}, 'T27')])
-def test_unread_at_ladder_boundary_uses_packet_partner(policy, tags, partner):
+def test_unread_at_ladder_boundary_rekeys_last_data_word(policy, tags, partner):
+    """WS8EOC 2026-11-21 15:49Z (7a4af208) advances c1/c2 after control X27.
+    Here X27 also acked the preceding data packet in the same receive epoch,
+    so repeat that data CS even when the ladder resets the counted chain.
+    """
     turn, _ = machine(role='irs', chain_reset=policy)
     assert key_packet(turn, FS, 3, Kind.LONG, **tags).word == 'X27'
     assert propose_ack(turn, short(300000)).word == 'X27'
@@ -545,7 +571,7 @@ def test_unread_at_ladder_boundary_uses_packet_partner(policy, tags, partner):
     unread = replace(body(at).observation, kind=Kind.LONG, frame=None, **tags)
     turn.observe(RegisteredObservation(unread, Registered.NEW))
     answer = turn.decide(at+163200-turn.lead)
-    assert answer.word == (partner if 'ladder' in policy.split(',') else 'X27')
+    assert answer.word == 'X27'
     assert not answer.current_slot_accepted and answer.ack_identity is None
     turn.keyed()
     assert turn._ack_chain == (3, 'X27')

@@ -65,6 +65,10 @@ def blocked():
     assert release.wait(30)
 rec._enqueue(blocked)
 assert entered.wait(TIMEOUT)
+# The reader index is published apart from storage: hold it too, so it stays behind the files.
+shown = threading.Event()
+rec._visible.put(lambda: shown.set() or release.wait(30))
+assert shown.wait(TIMEOUT)
 consume = rec._consume
 def observed(*args):
     consume(*args)
@@ -115,10 +119,25 @@ def test_recovery_counts_payload_frames(tmp_path, promised):
 def test_crash_recovers_leading_drop_and_lane_identity(tmp_path, owned, cache):
     root = tmp_path / 'crashed'
     script = '''
-import os, sys, threading
-from hfmodem.core import capture_identity as ci
+import os, struct, sys, threading, time
+from hfmodem.core import capture_identity as ci, wav
 from hfmodem.core.recording import RecordingSession
 from hfmodem.tests.station.recording_support import RATE, TIMEOUT, pcm
+def journaled(end):
+    # Only the drainer may flush a sample-clock writer; it does so after each pass. Wait for
+    # the journal on disk to name `end` rather than flushing from this thread.
+    deadline = time.monotonic() + TIMEOUT
+    while True:
+        runs = []
+        for journal in wav.Path(sys.argv[1]).rglob('*.extents'):
+            try:
+                runs += wav.extents(journal).runs
+            except struct.error:
+                pass  # created, header not yet written
+        if any(first < end <= first + count for first, count, _ in runs):
+            return
+        assert time.monotonic() < deadline, 'journal never named the pushed samples'
+        time.sleep(.005)
 rec = RecordingSession('everything', sys.argv[1], report=lambda message: None)
 lanes = []
 for name in ['rx', 'submitted/tx']:
@@ -144,7 +163,7 @@ for lane, origin in zip(lanes, [1000, 2000]):
         consumed.clear()
         lane.push(first, pcm(first, first + RATE))
         assert consumed.wait(TIMEOUT)
-    lane.writer.flush()
+    journaled(origin + 48)
 if sys.argv[3] == 'False':
     (rec.directory / 'recording.json').unlink()
 os._exit(0)
@@ -165,9 +184,25 @@ os._exit(0)
 def test_crash_recovers_origin_while_storage_blocked_before_first_block(tmp_path):
     root = tmp_path / 'crashed'
     script = '''
-import os, sys, threading
+import os, struct, sys, threading, time
+from hfmodem.core import wav
 from hfmodem.core.recording import RecordingSession
 from hfmodem.tests.station.recording_support import RATE, TIMEOUT, flush, pcm
+def journaled(end):
+    # Only the drainer may flush a sample-clock writer; it does so after each pass. Wait for
+    # the journal on disk to name `end` rather than flushing from this thread.
+    deadline = time.monotonic() + TIMEOUT
+    while True:
+        runs = []
+        for journal in wav.Path(sys.argv[1]).rglob('*.extents'):
+            try:
+                runs += wav.extents(journal).runs
+            except struct.error:
+                pass  # created, header not yet written
+        if any(first < end <= first + count for first, count, _ in runs):
+            return
+        assert time.monotonic() < deadline, 'journal never named the pushed samples'
+        time.sleep(.005)
 rec = RecordingSession('everything', sys.argv[1], report=lambda message: None)
 lane = rec.stream('submitted/tx', rate=RATE, clock='output')
 flush(rec)
@@ -187,7 +222,7 @@ for first in [1024, 1032]:
     consumed.clear()
     lane.push(first, pcm(first, first + RATE))
     assert consumed.wait(TIMEOUT)
-lane.writer.flush()
+journaled(1040)
 os._exit(0)
 '''
     subprocess.run([sys.executable, '-c', script, str(root)], check=True, timeout=30)

@@ -321,9 +321,13 @@ class Watchdog:
                 self._fired = deadline
                 if self._word.value == deadline:
                     message, write = self._record
+                    status = 1
                     if self._stop_deadline and deadline == self._stop_deadline:
                         message = b"hfmodem: stop deadline expired\n"
                         write = _stop_write
+                    elif settled := getattr(sys.modules.get("hfmodem.core.rig"), "_settled", None):
+                        # An unkey verdict already said; the recording seal after it overran.
+                        status, message = settled
                     try:
                         if message is not None:
                             write(message)
@@ -334,6 +338,6 @@ class Watchdog:
                             self._clear_requested.set()
                             self._clear_done.wait(_CLEAR_TIMEOUT)
                         finally:
-                            os._exit(1)
+                            os._exit(status)
             time.sleep(0.05 if not deadline else min(0.05, max(0.0,
                        (deadline - self._clock()) / _TICKS_PER_SECOND)))

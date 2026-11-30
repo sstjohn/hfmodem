@@ -12,7 +12,9 @@ answer: CS1 at 0 bit errors, -14 Hz, starting 139 ms past TX[57]'s audio end
 closed (RX end 6625792), and the same CS1 every 1.25 s to the end of the tape.
 We read none of it: TX[58]-[59] re-keyed the changeover, TX[60] handed back
 (line 1180), and CS2 ACKs of the gateway's old counter 1 went out from TX[60]
-past TX[100] while the gateway, now the IRS, waited for our counter 1.
+past TX[100] while the gateway, now the IRS, waited for our counter 1. What
+the read did leave is TX[58]'s answer slot standing occupied (line 1175,
+`ANSWER SLOT OCCUPIED`, +10.5 dB), which is what a resumed turn stands on.
 """
 import pytest
 
@@ -46,10 +48,23 @@ def broke_in(**cfg):
     return a, io, logged
 
 
-def handed_back(**cfg):
+def occupied(a, *, answer=True):
+    """A receive window whose answer slot stood over its floor, read by nothing:
+    a burst begun at the turnaround (`answer`), or the peer's own packet."""
+    token = a.begin_receive_opportunity()
+    a.note_unreadable_answer(answer=answer)
+    a.qualify_peer(token, a._link_generation, None)
+    if a.settle_peer_presence():
+        a.on_cycle()
+    a.finish_receive_opportunity(token)
+
+
+def handed_back(answer=True, **cfg):
     """TX[58]-[59] unread, then TX[60]: the hand-back's ACK of counter 1."""
     a, io, logged = broke_in(**cfg)
-    for _ in range(a.cfg.p3_breakin_tries):
+    opportunity(a)
+    occupied(a, answer=answer)                  # hold 47, behind TX[58]
+    for _ in range(a.cfg.p3_breakin_tries - 2):
         opportunity(a)
     assert io.events[-1] == ("cs", arq.CS_ACK)
     assert a.role == arq.IRS and not a._resumed_unread
@@ -75,6 +90,16 @@ def test_silence_behind_an_unread_changeover_resumes_our_turn():
     assert a._inflight.seq == 1 and a.tx_acked_bytes == 3
     assert any(line.startswith("nothing read for 3 cycles behind our unread "
                                "changeover -> taking it as read") for line in logged)
+
+
+def test_the_peer_s_own_packet_behind_the_changeover_is_no_answer():
+    # The same window read as `PEER'S PACKET UNREAD`, or as a burst already
+    # standing there the cycle before: the peer still keying as the ISS.
+    a, io, logged = handed_back(answer=False)
+    for _ in range(a.cfg.p3_breakin_tries + 2):
+        opportunity(a)
+        assert a.role == arq.IRS and io.events[-1][0] == "cs"
+    assert not any("taking it as read" in line for line in logged)
 
 
 def test_the_resumed_turn_is_bounded_by_the_retry_budget():

@@ -479,20 +479,27 @@ def burst_grid(audio: np.ndarray, fs: int = FS_DEFAULT, level: int = 2,
     unanimous over 30 markers, and it covers the two anchors that faded below the
     arming threshold on both arrangements.
     """
+    return _burst_grid(audio, fs, level, long_frame)[:3]
+
+
+def _burst_grid(audio: np.ndarray, fs: int, level: int, long_frame: bool
+                ) -> tuple[list[float], int, list[bool], int]:
+    """The public grid plus the markers' majority sideband sense."""
     cycle = CYCLE_LONG_S if long_frame else CYCLE_S
-    marks = [(t, b, sw) for t, b, k, _s, sc, sw in find_markers(audio, fs, 0.90)
+    marks = [(t, b, s, sw) for t, b, k, s, sc, sw in find_markers(audio, fs, 0.90)
              if sc >= MARKER_ARM and (k >> 1) & 3 == level
              and bool((k >> 3) & 1) == long_frame]
     if not marks:
-        return [], -1, []
-    origin = float(np.median([t % cycle for t, _, _ in marks]))
-    bins = [b for _, b, _ in marks]
+        return [], -1, [], 1
+    origin = float(np.median([t % cycle for t, _, _, _ in marks]))
+    bins = [b for _, b, _, _ in marks]
     n = int((audio.size / fs - origin) / cycle)
-    votes = [sw ^ (int(round((t - origin) / cycle)) & 1) for t, _, sw in marks]
+    votes = [sw ^ (int(round((t - origin) / cycle)) & 1) for t, _, _, sw in marks]
     first = 2 * sum(votes) > len(votes)
+    sense = 1 if sum(s for _, _, s, _ in marks) >= 0 else -1
     return ([origin + cycle * k for k in range(n)],
             max(set(bins), key=bins.count),
-            [first ^ bool(k & 1) for k in range(n)])
+            [first ^ bool(k & 1) for k in range(n)], sense)
 
 
 def burst_window(phasors: np.ndarray, bin_pair: int, t: float, n_symbols: int,
@@ -521,6 +528,8 @@ def burst_window(phasors: np.ndarray, bin_pair: int, t: float, n_symbols: int,
 
     `swapped` is which tone each rank is on for this ARQ cycle, and the T/2
     stagger of s1.4 goes with the rank -- `lane_tones`.
+    `phasors` must have the marker's sideband sense normalized first, without
+    moving bins: `swapped` already describes the received tone arrangement.
     """
     f0 = int(round(t * ACQ_RATE))
     step = FRAMES_PER_SYMBOL
@@ -705,10 +714,12 @@ def decode_bursts(audio: np.ndarray, fs: int = FS_DEFAULT, level: int = 2,
     """
     from . import pactor2
 
-    grid, bin_pair, arms = burst_grid(audio, fs, level, long_frame)
+    grid, bin_pair, arms, sense = _burst_grid(audio, fs, level, long_frame)
     if not grid:
         return []
     phasors = bin_phasors(audio, fs)
+    if sense < 0:
+        phasors = np.conj(phasors)
     path = (pactor2.PATHS_LONG if long_frame else pactor2.PATHS)[level]
     memory = BurstMemory()
     out = []
@@ -732,8 +743,15 @@ def decode_bursts(audio: np.ndarray, fs: int = FS_DEFAULT, level: int = 2,
     return out
 
 
+MARKER_PHASE_LAG_S = 0.06625
+"""Seconds from a frame's phase-reference pulse to the instant
+`decode_expected_burst` reports for it: the marker's eight chips less the
+analysis frames `CS_FRAME_LAG` reads ahead by, measured on our own renderer."""
+
+
 def decode_expected_burst(audio: np.ndarray, fs: int = FS_DEFAULT,
-                          memory: BurstMemory | None = None) -> tuple | None:
+                          memory: BurstMemory | None = None, *,
+                          include_sense: bool = False) -> tuple | None:
     """The burst a single ARQ cycle carries: `(seconds, path, field, bin_pair)`.
 
     `path` is the `pactor2.Path` the marker named, unannotated here only because
@@ -742,7 +760,8 @@ def decode_expected_burst(audio: np.ndarray, fs: int = FS_DEFAULT,
     and it is returned because a station holding the link needs it for the OTHER
     read of the same cycle: `control_signal_at` takes a bin pair and has nothing
     but `CENTRE_BIN_PAIR` to guess with, and a peer 50 Hz off centre would have
-    its data read and its codeword missed.
+    its data read and its codeword missed. `include_sense` appends the decoded
+    marker's +1 or -1 sense for a session that will read later control signals.
 
     `decode_bursts` reads a RECORDING and this reads a CYCLE, and the whole
     difference is where the burst's placement comes from. A recording holds many
@@ -776,13 +795,16 @@ def decode_expected_burst(audio: np.ndarray, fs: int = FS_DEFAULT,
     marks = [m for m in find_markers(audio, fs, 0.90) if m[4] >= MARKER_ARM]
     if not marks:
         return None
-    t, bin_pair, k, _sense, _score, swapped = max(marks, key=lambda m: m[4])
+    t, bin_pair, k, sense, _score, swapped = max(marks, key=lambda m: m[4])
     paths = pactor2.PATHS_LONG if (k >> 3) & 1 else pactor2.PATHS
     path = paths[(k >> 1) & 3]
     # slack 1: the marker rides the audio, so anchor error reaches the comb only
     # as frame quantisation. More freedom is worse, not safer -- at 2 the faded
     # lane's concentration walks off the clock again and 33.15 s is lost.
-    wins = burst_window(bin_phasors(audio, fs), bin_pair, t, path.n_symbols,
+    phasors = bin_phasors(audio, fs)
+    if sense < 0:
+        phasors = np.conj(phasors)
+    wins = burst_window(phasors, bin_pair, t, path.n_symbols,
                         1 << path.bits_per_cell, swapped=swapped, slack=1)
     if wins is None:
         return None                     # the window does not hold the whole field
@@ -792,7 +814,10 @@ def decode_expected_burst(audio: np.ndarray, fs: int = FS_DEFAULT,
             memory.clear()
     elif memory is not None:
         field = memory.add(wins, path)
-    return None if field is None else (t, path, field, bin_pair)
+    if field is None:
+        return None
+    result = (t, path, field, bin_pair)
+    return (*result, sense) if include_sense else result
 
 
 @lru_cache
@@ -825,51 +850,103 @@ An answer arrives with no marker in front of it, so nothing in the burst names
 the pair the way a data frame does. A station holding a link has it from the
 frames it is already reading; this is what a caller that has not got one uses."""
 
-CS_MAX_ERRORS = 0
-"""Bit errors of twenty a codeword may carry and still be reported.
+CS_MAX_DISTANCE = 6.0
+"""Soft distance, in bits of the forty both carriers send, a word may stand at.
 
-Zero, which is `rxfront.CS_MAX_ERRORS` and the same rule PACTOR-1 and PACTOR-3
-are read under. The set is distance 12 and five errors are correctable, so
-spending that radius looks free and is not: the six words inside radius 4 cover
-3.5 per cent of the 20-bit space, and at radius 4 this reader accepted a codeword
-in 49 of 400 windows of noise. At radius 0 it accepted none, and every clean
-codeword still reads -- the accept costs the link nothing and the radius costs it
-the difference between an answer and a hallucination."""
+[SCS] s2 reads the codeword by correlation, and both carriers carry the same
+twenty bits, so the read is one coherent correlation over forty: one common
+rotation taken out (a 21 Hz offset turns each differential 76 degrees), each
+bit weighted by its amplitude. A bit at average amplitude read wrong costs one.
+
+CALIBRATED on every stock answer on file, searched over the ISS's cold reach:
+HB9AK's 41 read at 0.00-5.37 (the cycle at 15.58 s, one slicing error, at
+4.51), and WS8EOC's twelve of 2026-11-21 at 0.04-0.42, every one an exact
+word once the offset is taken out. The alphabet is 24 apart over forty bits."""
+
+CS_MAX_BIT_ERRORS = 6
+"""Sliced-error budget over forty bits, with diversity for exact combined words.
+
+A word needing correction counts both carriers' errors. An exact summed word
+may also use carrier-energy-weighted errors, normalized to forty bits: a faded
+carrier cannot veto its clean partner, but cannot supply correction evidence.
+A carrier's weight is its summed differential magnitude over the whole word."""
+
+CS_SPREAD = .55
+"""How far the weakest quarter of a codeword's amplitude may fall below the strongest.
+
+Amplitude, the root of each differential's magnitude, because the magnitude
+is a product of two pulses' and so a power. Through the Watterson channel
+(`bateleur.sim`, CCIR moderate and poor, -2 to +10 dB in 3 kHz) a word cut
+by a 65 ms T/R mute was read as another 170 times in 3 600 with no guard and
+3 with this one, at the cost of 4-5 % of true answers in poor fading."""
 
 CS_SLACK_FRAMES = 2
 """Analysis frames either side of the predicted instant that are also read.
 
 2.5 ms at 800 Hz. The anchor is the caller's cycle grid rather than a detection,
-and a quarter-symbol of grid error is what it is worth defending against; wider
-buys nothing and costs false accepts, which are charged per alignment."""
+and a quarter-symbol of grid error is what it is worth defending against. A
+caller that knows its answer may be further out says how far (`reach`)."""
+
+
+def _cs_lanes(phasors: np.ndarray, bin_pair: int, frame: int,
+              swapped: bool = False, bits: int = CS_BITS) -> np.ndarray | None:
+    """The codeword's one-symbol differentials, `(carrier, bit)`, at `frame`.
+
+    Rotated onto the real axis, positive a zero bit, in the conjugate sense
+    `decode_burst` reads a field in. `lane_tones` supplies the arrangement and
+    the T/2 stagger, exactly as it does for a data field: the codeword rides the
+    same two virtual carriers. `phasors` is in normalized sideband sense."""
+    lanes = []
+    for b, lead in zip(lane_tones(bin_pair, swapped), (0, LANE_LEAD_FRAMES)):
+        idx = frame - lead + np.arange(bits + 1) * FRAMES_PER_SYMBOL
+        if idx[0] < 0 or idx[-1] >= len(phasors):
+            return None
+        y = phasors[idx, b]
+        lanes.append(np.conj(y[1:] * np.conj(y[:-1])))
+    # Controls use the inverse of the data alphabet: zero at 315 degrees,
+    # one at 135. AI4Y's two controls in k4mck-0925-kiwi-robust-p3.wav
+    # read at zero errors on this alphabet; the data mapping mislabels CS1.
+    return -np.array(lanes) * np.exp(3j * np.pi / 4)
 
 
 def cs_softs(phasors: np.ndarray, bin_pair: int, frame: int,
-             swapped: bool = False) -> np.ndarray | None:
+             swapped: bool = False, bits: int = CS_BITS) -> np.ndarray | None:
     """Summed DBPSK soft bits of the codeword whose reference pulse is at `frame`.
 
     Both carriers carry the SAME twenty bits -- [SCS] s2, "All CS are always sent
     in DBPSK in order to obtain a maximum of robustness" -- so they are summed
-    before anything is sliced, which is what makes the 40-bit block a distance-24
-    code rather than two distance-12 ones. `lane_tones` supplies the arrangement
-    and the T/2 stagger, exactly as it does for a data field: the codeword rides
-    the same two virtual carriers.
+    before anything is sliced. Positive is a zero bit, `pactor2.soft_bits`'
+    convention. `bits` reads the word's first bits only, from the pulses that
+    carry them."""
+    lanes = _cs_lanes(phasors, bin_pair, frame, swapped, bits)
+    return None if lanes is None else lanes.real.sum(axis=0)
 
-    Positive is a zero bit, `pactor2.soft_bits`' convention, read in the conjugate
-    sense `decode_burst` reads a field in."""
-    from . import pactor2
 
-    acc = np.zeros(CS_BITS)
-    for b, lead in zip(lane_tones(bin_pair, swapped), (0, LANE_LEAD_FRAMES)):
-        idx = frame - lead + np.arange(CS_SYMBOLS) * FRAMES_PER_SYMBOL
-        if idx[0] < 0 or idx[-1] >= len(phasors):
-            return None
-        y = phasors[idx, b]
-        acc += pactor2.soft_bits(np.conj(y[1:] * np.conj(y[:-1])), 1)[:, 0]
-    # Controls use the inverse of the data alphabet: zero at 315 degrees,
-    # one at 135. AI4Y's two controls in k4mck-0925-kiwi-robust-p3.wav
-    # read at zero errors on this alphabet; the data mapping mislabels CS1.
-    return -acc
+def cs_distances(lanes: np.ndarray, table: np.ndarray
+                 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Each word's soft distance, error budget of forty and summed errors of twenty.
+
+    None where the window does not hold one codeword's worth of carrier in each
+    of its quarters. A word read off its own instant has silence for its first
+    or last pulses, and silence weighs nothing in the correlation, so what is
+    left of it correlates alone -- and two to four symbols on, one codeword is
+    within a few bits of another: CS1 shifted two is CS4's first eighteen at
+    four errors."""
+    lanes = lanes * np.exp(-.5j * np.angle(np.sum(lanes * lanes)))
+    energy = np.abs(lanes).sum(axis=0)
+    quarters = np.sqrt(np.abs(lanes)).sum(axis=0).reshape(4, -1).sum(axis=1)
+    if not quarters.min() > CS_SPREAD * quarters.max():
+        return None
+    sign = 1 - 2 * table.astype(float)
+    re = lanes.real
+    soft = CS_BITS * (1 - (sign[:, None, :] * re).sum(axis=(1, 2)) / energy.sum())
+    errors = (table[:, None, :] != (re < 0)).sum(axis=2)
+    weights = np.abs(lanes).sum(axis=1)
+    weighted = 2 * (errors * weights).sum(axis=1) / weights.sum()
+    forty = errors.sum(axis=1)
+    twenty = (table != (re.sum(axis=0) < 0)).sum(axis=1)
+    forty = np.where(twenty == 0, np.minimum(forty, weighted), forty)
+    return soft, forty, twenty
 
 
 CS_FRAME_LAG = -12
@@ -884,39 +961,63 @@ this is the centre of a six-frame plateau and `CS_SLACK_FRAMES` stays inside
 it."""
 
 
+CS_READ_BEFORE_S = (LANE_LEAD_FRAMES - CS_FRAME_LAG + 1) / ACQ_RATE
+"""Audio a read needs before a codeword's reference pulse: 21.25 ms.
+
+The leading lane is read four frames early and every pulse by a frame twelve
+ahead of its own (`CS_FRAME_LAG`), plus a frame of rounding."""
+
+CS_READ_AFTER_S = ((CS_SYMBOLS - 1) * FRAMES_PER_SYMBOL + CS_FRAME_LAG + 32 + 1) / ACQ_RATE
+"""...and after it: 226.25 ms, the last pulse's frame and the 32-frame
+transform behind it (`bin_phasors`), plus a frame of rounding. A window that
+ends sooner holds no alignment of the word at all."""
+
+
 def control_signal_at(audio: np.ndarray, at: int, fs: int = FS_DEFAULT, *,
                       bin_pair: int = CENTRE_BIN_PAIR, swapped: bool = False,
-                      max_errors: int = CS_MAX_ERRORS,
-                      entries: tuple[int, ...] = tuple(range(6))
-                      ) -> tuple[int, int] | None:
+                      entries: tuple[int, ...] = tuple(range(6)),
+                      reach: tuple[int, int] | None = None, sense: int = 1
+                      ) -> tuple[int, int, int] | None:
     """The codeword whose reference pulse the caller predicts at sample `at`.
 
-    Returns `(index into spec.CONTROL_SIGNALS, bit errors)`, or None when nothing
-    inside `max_errors` is there. The PACTOR-2 counterpart of
-    `rxfront.SyncedRx.control_signal_at` and of `p1rx.cs_anchored`, and it exists
-    for their reason: a station holding a cycle grid knows where the turnaround is
-    from the grid, and reading twenty bits at a point is the only decode a keyed
-    cycle can afford. `pactor2.cs_slot` is the offset from its own packet.
+    Returns `(index into spec.CONTROL_SIGNALS, bit errors of twenty, sample)`,
+    `sample` being where its reference pulse was read, or None when no word is
+    within `CS_MAX_DISTANCE` and `CS_MAX_BIT_ERRORS`. The PACTOR-2 counterpart
+    of `rxfront.SyncedRx.control_signal_at` and of `p1rx.cs_anchored`, and it
+    exists for their reason: a station holding a cycle grid knows where the
+    turnaround is from the grid, and reading twenty bits near a point is the only
+    decode a keyed cycle can afford. `pactor2.cs_slot` is the offset from its own
+    packet.
 
-    ANCHORED, NOT HUNTED. `hunt_control_signals` slides the codewords over a whole
-    bitstream and is an analysis tool; sliding a distance-12 code over noise
-    manufactures accepts in proportion to the alignments offered, and a cycle
-    offers one instant.
+    `reach` is how many samples before and after `at` the reference may stand,
+    `CS_SLACK_FRAMES` either side by default; of everything inside it the
+    nearest word at the smallest distance is the one read.
+    `sense` is the last decoded marker's sideband sense, or +1 before one is
+    available. A standalone CS has no marker to measure it.
+    `hunt_control_signals` slides the codewords over a whole bitstream and is an
+    analysis tool; a read takes the span the cycle can put an answer in.
     """
     phasors = bin_phasors(audio, fs)
     frame = int(round(at / fs * ACQ_RATE)) + CS_FRAME_LAG
+    early, late = ((CS_SLACK_FRAMES, CS_SLACK_FRAMES) if reach is None else
+                   (round(n / fs * ACQ_RATE) for n in reach))
     table = cs_table(True)[list(entries)]
-    best: tuple[int, int] | None = None
-    for d in range(-CS_SLACK_FRAMES, CS_SLACK_FRAMES + 1):
-        soft = cs_softs(phasors, bin_pair, frame + d, swapped)
-        if soft is None:
+    best = None
+    z = phasors if sense > 0 else np.conj(phasors)
+    for d in range(-early, late + 1):
+        lanes = _cs_lanes(z, bin_pair, frame + d, swapped ^ (sense < 0))
+        got = None if lanes is None else cs_distances(lanes, table)
+        if got is None:
             continue
-        bits = (soft < 0).astype(np.uint8)
-        dist = (table != bits).sum(axis=1)
-        j = int(np.argmin(dist))
-        if dist[j] <= max_errors and (best is None or dist[j] < best[1]):
-            best = (entries[j], int(dist[j]))
-    return best
+        soft, forty, twenty = got
+        soft = np.where(forty <= CS_MAX_BIT_ERRORS, soft, np.inf)
+        j = int(np.argmin(soft))
+        if soft[j] <= CS_MAX_DISTANCE and (best is None or (soft[j], abs(d)) < best[0]):
+            best = ((soft[j], abs(d)), entries[j], int(twenty[j]), d)
+    if best is None:
+        return None
+    _, cs, errors, d = best
+    return cs, errors, round((frame + d - CS_FRAME_LAG) / ACQ_RATE * fs)
 
 
 def hunt_control_signals(bitstream: np.ndarray, max_dist: int = 3):

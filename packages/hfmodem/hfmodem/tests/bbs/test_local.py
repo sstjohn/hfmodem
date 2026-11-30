@@ -30,6 +30,25 @@ def test_missing_config_clean_error(tmp_path, capsys):
     assert 'BBS local:' in capsys.readouterr().err
 
 
+def test_local_classic_goodbye_delivers_summary(tmp_path):
+    with Store(tmp_path / 'state') as store:
+        store.set_preferences(store.player('K1ABC').id, expert=False)
+        core = BBSCore(BBSConfig(state_root=store.root), store, clock=lambda: 0)
+        output = io.StringIO()
+        transcript = tmp_path / 'goodbye.jsonl'
+        assert run(core, 'K1ABC', incoming=io.StringIO('\nG\n'),
+                   outgoing=output, transcript=transcript) == 0
+        summary = 'Goodbye, K1ABC.\nSession: 0 sec; doors: 0 sec.\n73.\n'
+        assert output.getvalue().endswith(summary)
+        assert output.getvalue().count(summary) == 1
+        records = [json.loads(line) for line in transcript.read_text().splitlines()]
+        close = next(r for r in records if r.get('kind') == 'close')
+        assert close['text'] == 'goodbye' and close['farewell'] + '\n' == summary
+        assert any(r.get('output_id') == close['output_id'] and r.get('disposition') == 'complete'
+                   for r in records)
+        assert core.quiescent
+
+
 class _Clock:
     def __init__(self):
         self.now = 0

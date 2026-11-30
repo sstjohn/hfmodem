@@ -22,24 +22,44 @@ from functools import cache as _cache
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
+from .. import banks
+
+
+def _il():
+    # The bank in effect supplies BW500 record 3's turbo permutation; the
+    # built-in bank's is generated on first use rather than at import: the
+    # stage-2 walk costs 0.8 s, and a station that never opens a BW500 link never
+    # pays it. The import is deferred with it, which also keeps `kestrel.rx` out
+    # of this module's import graph while `kestrel.rx` is still initialising.
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.record(500, 3)[1]
+    return _generated_il()
+
 
 @_cache
-def _il():
-    # Built on first use rather than at import: the stage-2 walk costs
-    # 0.8 s, and a station that never opens a BW500 link never pays it. The import
-    # is deferred with it, which also keeps `kestrel.rx` out of this module's import
-    # graph while `kestrel.rx` is still initialising.
+def _generated_il():
     from ..rx.tablegen import interleaver as _generate       # noqa: PLC0415
     return _generate("bw500", 2, 3)
 
 
-@_cache
 def interleaver(N):
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        p = bank.record(500, 3)[1]
+        if N != len(p):
+            raise ValueError(f"the bank's turbo interleaver has {len(p)} bits, not {N}")
+        return p
+    return _generated_interleaver(N)
+
+
+@_cache
+def _generated_interleaver(N):
     # spec/03 §3.6.3: the N-bit turbo permutation is record 3's stage 2 (a full 0..N-1 perm).
     # Cached: the c0 scan re-encodes 72 candidate frames per burst, and this was
     # re-slicing the table and re-proving the bijection every time. The check is a
     # real assertion rather than an `assert`, which -O would remove after paying for it.
-    p = _il()[:N].copy()
+    p = _generated_il()[:N].copy()
     if not (p.min() == 0 and p.max() == N - 1 and len(np.unique(p)) == N):
         raise ValueError(f"interleaver column is not a 0..{N-1} permutation")
     p.setflags(write=False)

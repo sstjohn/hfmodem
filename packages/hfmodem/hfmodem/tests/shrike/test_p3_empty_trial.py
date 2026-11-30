@@ -25,7 +25,7 @@ def acceptance():
     return host, seam
 
 
-def deferred():
+def drained():
     host, seam = acceptance()
     control(host, 4)
     assert host.arq._buffer_raw == 2 and host.arq.acked == 1
@@ -33,11 +33,32 @@ def deferred():
     control(host, 4)
     assert host.arq._buffer_raw == 0 and host.arq.acked == 2
     assert host.arq._inflight is None
-    assert host.arq._p3_next_trial_from == 2      # the second CS4 acknowledged SL2
     return host, seam
 
 
-def test_recorded_empty_next_packet_falls_back_without_changing_the_counter():
+def deferred():
+    """The trial the flown second CS4 deferred to the next cut. Nothing queued
+    now takes no step, so the scene seeds what that climb left."""
+    host, seam = drained()
+    a = host.arq
+    assert a.speed_level == 2 and a._p3_next_trial_from is None
+    a._sl = a._peer_sl = 3
+    a._p3_next_trial_from = 2
+    return host, seam
+
+
+def test_recorded_drained_queue_holds_sl2():
+    """WS8EOC 1002: the second CS4 acknowledged the last 2 bytes, and the
+    empty seq=2 went out at SL3 twice before MAXTry took it back to SL2."""
+    host, seam = drained()
+    a = host.arq
+    assert '[speed] peer advises SL3; queue 0 B, staying at SL2' in host.log_lines
+    a.on_cycle()
+    assert seam.frames == [(2, 1, b'+\r'), (2, 0x1a, b'')]
+    assert a._inflight.trial_from is None
+
+
+def test_seeded_empty_trial_falls_back_without_changing_the_counter():
     host, seam = deferred()
     a = host.arq
     a.on_cycle()
@@ -75,7 +96,11 @@ def test_refused_deferred_trial_does_not_spend_maxtry():
     assert [sl for sl, _, _ in seam.frames] == [2, 3, 3, 2]
 
 
-def test_onair_1002_2057_controls_end_the_sl3_loop():
+@pytest.mark.parametrize('bound', [True, False])
+def test_onair_1002_2057_controls_end_the_sl3_loop(bound):
+    """WS8EOC answered CS2 to every SL2 copy of the empty seq=2 to the end of the
+    tape. The repeat bound ends that run with a QRT after the 36th copy; with it
+    off the tape's 69 copies go out, as flown."""
     meta = json.loads((FIXTURE / 'controls.json').read_text())
     path = evidence.CAPTURES / meta['recording']
     if not path.is_file():
@@ -86,6 +111,7 @@ def test_onair_1002_2057_controls_end_the_sl3_loop():
         assert hashlib.file_digest(stream, 'sha256').hexdigest() == meta['sha256']
     audio = rxfront.load_wav(str(path))
     host, seam = acceptance()
+    host.arq.cfg.p3_repeat_bound = bound
     levels = []
     for i, row in enumerate(meta['controls']):
         lo = row['phase_sample'] - meta['before_samples']
@@ -97,10 +123,12 @@ def test_onair_1002_2057_controls_end_the_sl3_loop():
         ev.start = row['onset_s']
         host.on_rx_event(ev)
         a = host.arq
+        if a._qrt_pending or a.state is not arq.State.CONNECTED:
+            continue
         if a._inflight is None:
-            assert i == 1 and a._p3_next_trial_from == 2
+            assert i == 1 and a._p3_next_trial_from is None
             a.on_cycle()
-            assert a._inflight.trial_from == 2
+            assert a._inflight.trial_from is None
         if a._buffer_raw == 0:
             a.on_host_over()
         levels.append(a.speed_level)
@@ -108,10 +136,17 @@ def test_onair_1002_2057_controls_end_the_sl3_loop():
         if i >= 1:
             assert (a._inflight.seq, a._inflight.status, a._inflight.payload) == (2, 0x1a, b'')
             assert not a._outbuf and a._buffer_raw == 0
-    assert len(levels) == 72 and levels == [2, 3, 3] + [2]*69
-    assert seam.frames == [(2, 1, b'+\r')] + [(3, 0x1a, b'')]*2 + [(2, 0x1a, b'')]*69
-    assert a.role == arq.ISS and a.state == arq.State.CONNECTED
-    assert a._inflight.trial_from is None
+    held = arq.P3_REPEAT_COPIES if bound else 71
+    assert levels == [2] * (held + 1)
+    trial = [(2, 1, b'+\r')] + [(2, 0x1a, b'')]*held
+    if bound:
+        assert seam.frames == trial + [(2, 0x9b, b'')]
+        assert a.transfer_unconfirmed['counter'] == 2
+        assert a.state is not arq.State.CONNECTED
+    else:
+        assert seam.frames == trial
+        assert a.role == arq.ISS and a.state == arq.State.CONNECTED
+        assert a._inflight.trial_from is None
 
 
 @pytest.mark.parametrize('long_cycle', [False, True])
@@ -191,9 +226,10 @@ def test_cs5_steps_down_from_the_level_an_empty_trial_returned_to():
 
 
 @pytest.mark.parametrize('immediate', [False, True])
-def test_empty_trial_returns_to_plainly_acknowledged_sl2(immediate):
+def test_idle_field_after_plainly_acknowledged_sl2_stays_there(immediate):
     host, _ = acceptance()
     a = host.arq
+    a.cfg.p3_cs4_parity = False
     control(host, 4)
     control(host, 2)
     assert a._established_sl == 2 and a._inflight is None
@@ -204,11 +240,26 @@ def test_empty_trial_returns_to_plainly_acknowledged_sl2(immediate):
     if not immediate:
         assert a._inflight is None
         a.on_cycle()
-    assert a._inflight.trial_from == 2 and a._inflight.payload == b''
+    assert a.speed_level == 2 and a._inflight.sl == 2
+    assert a._inflight.trial_from is None and a._inflight.payload == b''
+    assert a._buffer_raw == 0 and not a._outbuf and a.role == arq.ISS
+
+
+def test_cs4_over_an_idle_offer_is_a_maxtry_trial():
+    host, seam = acceptance()
+    a = host.arq
+    a.cfg.p3_cs4_parity = False
+    control(host, 4)
+    control(host, 2)
+    a.on_host_over()
+    a.on_cycle()
+    assert seam.frames[-1] == (2, 0x5a, b'')
+    control(host, 4)
+    assert a.speed_level == 3 and a._inflight.trial_from == 2 and a._inflight.idle_trial
     seq, status = a._inflight.seq, a._inflight.status
     control(host, 1)
-    assert a.speed_level == 3 and a._inflight.sent_at_level == 2
+    assert a.speed_level == 3
     control(host, 1)
     assert a.speed_level == 2 and a._inflight.trial_from is None
     assert (a._inflight.seq, a._inflight.status) == (seq, status)
-    assert a._buffer_raw == 0 and not a._outbuf and a.role == arq.ISS
+    assert [sl for sl, _, _ in seam.frames[-3:]] == [3, 3, 2]

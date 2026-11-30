@@ -12,7 +12,8 @@ from hfmodem.core import claim, config, hostio
 from hfmodem.core.audio import AudioError, StationAudio
 from hfmodem.core.operations import LeaseTimeout
 from hfmodem.station import hosts, process
-from hfmodem.tests.clock_steps import step_forward
+from hfhost.testing.clock_steps import step_backward, step_forward
+from hfhost.waits import sleep_until
 
 
 def configuration(*, transmit=True, cat='none', protocols=None):
@@ -845,6 +846,21 @@ def test_listener_remains_available_through_release(station, monkeypatch):
     assert station.calls.index('last-lane') < station.calls.index('audio-close') < station.calls.index('listener-close')
 
 
+def test_a_detached_start_reports_an_unsealed_capture_once_and_leaves_it(station, monkeypatch, capsys):
+    import json
+    dead = station.recording_root / 'capture-0123456789abcdef0123456789abcdef'
+    dead.mkdir(parents=True)
+    (dead / 'recording.json').write_text(json.dumps({'lanes': {'rx': {'state': 'ongoing'}}, 'segments': []}))
+    monkeypatch.setattr(station, '_install_signals', lambda: None)
+    expected = f'capture {dead} ended unsealed; recover it with: python -m hfmodem.core.recording recover {dead}'
+    for _ in range(2):
+        station._stop.set()
+        assert station.run(detach=True) == 0
+    assert capsys.readouterr().err.count(expected) == 1
+    assert station.sessions.warnings.count(expected) == 1
+    assert sorted(p.name for p in dead.iterdir()) == ['recording.json']
+
+
 def test_shutdown_failed_release_goes_fatal(station, monkeypatch):
     station.own()
     monkeypatch.setattr(station.rig.ptt, 'release', lambda: None)
@@ -1662,7 +1678,7 @@ def test_shutdown_stops_rf_producing_ticks(station, when, monkeypatch):
         'first': NS(poll=lambda: (calls.append('first'), station._stop.set())),
         'second': NS(poll=lambda: calls.append('second')),
     }
-    station.arbiter = NS(identity=NS(due=True, tone_hz=1500, mycall='K1ABC'), identify=lambda *a: calls.append('identify'))
+    station.arbiter = NS(identity=NS(due=True, hold=None, tone_hz=1500, mycall='K1ABC'), identify=lambda *a, **k: calls.append('identify'))
     station.rig = NS(dial=lambda: 7100000)
     if when == 'before':
         station._stop.set()
@@ -1723,3 +1739,170 @@ def test_line_close_outlasts_a_forward_step(station, monkeypatch, forward_step):
         station.release()
     assert 'keying line still closing' not in str(raised.value)
     assert line.released_low is True
+
+
+def test_x6100_pc_driver_is_lazy_and_uses_cat_keying(monkeypatch):
+    raw = dict(schema=1, station=dict(control="local", regulatory="unregulated", because="offline"),
+               rig=dict(model="x6100"))
+    cfg = config.parse(raw, environ={})
+    for name in ("RigctldCat", "YaesuCat", "RtsPtt"):
+        monkeypatch.setattr(process, name, lambda *a, **kw: pytest.fail("opened a transport"))
+    assert process.cat_backend("x6100_pc") == "x6100_pc"
+    from hfmodem.core.x6100_pc import X6100PcCat
+    driver = process.cat_driver(cfg)
+    assert isinstance(driver, X6100PcCat)
+    assert driver._helper is None
+    assert driver.keying_line().asynchronous is True
+    assert driver.limits == (30., 180., 20.)
+
+
+@pytest.mark.parametrize('receive', [False, True])
+def test_x6100_station_uses_owned_keyer_and_never_rts(monkeypatch, receive):
+    cfg = config.parse(dict(schema=1,
+        station=dict(control='local', regulatory='unregulated', because='offline',
+                     transmit=not receive, mycall='K1ABC'), rig=dict(model='x6100_relay')), environ={})
+    calls = []
+    line = NS(open=lambda: calls.append('line open'), release=lambda: None)
+    driver = NS(open=lambda: calls.append('CAT open'), close=lambda: None,
+                keying_line=lambda: line, lost=None)
+    monkeypatch.setattr(process, 'cat_driver', lambda cfg: driver)
+    monkeypatch.setattr(process, 'RtsPtt', lambda *a: pytest.fail('opened RTS'))
+    def rig(**kw):
+        assert kw['ptt'] is (None if receive else line)
+        assert kw['max_key_s'] == 30. and kw['voice_max_key_s'] == 60.
+        return NS(arm=lambda **kw: calls.append(('arm', kw['prove_ptt'])))
+    monkeypatch.setattr(process, 'Rig', rig)
+    st = process.Station(cfg)
+    st.receive = receive
+    st.claim = NS(fd=123)
+    st.open_rig(prove_ptt=True)
+    assert driver.claim_fd is st.claim
+    assert driver.lost == st.fatal_shutdown
+    assert calls == (['CAT open'] if receive else ['line open', 'CAT open', ('arm', False)])
+
+
+@pytest.mark.parametrize('failed', [False, True])
+def test_cat_fatal_stops_audio_and_recovers_without_line_panic(station, monkeypatch, failed):
+    from dataclasses import replace
+    station.cfg = replace(station.cfg, rig=replace(station.cfg.rig,
+                          ptt=replace(station.cfg.rig.ptt, backend='cat')))
+    calls = []
+    station.audio = NS(cancel_burst=lambda: calls.append('audio stopped'))
+    def cleanup():
+        calls.append('survivor recovery')
+        if failed:
+            raise process.RigError('exit unresolved')
+        return 'daemon accepted recovery OFF; RF unknown'
+    station._driver = NS(ptt_backend='cat', fatal_cleanup=cleanup)
+    station.rig = NS(panic_unkey=lambda *a: pytest.fail('CAT line panic'))
+    monkeypatch.setattr(process, 'fatal_write', lambda msg: calls.append(msg.decode()))
+    def exit_(code):
+        raise SystemExit(code)
+    monkeypatch.setattr(process.os, '_exit', exit_)
+    with pytest.raises(SystemExit) as exited:
+        station._finish_fatal('helper lost')
+    assert exited.value.code == 1
+    assert calls[:2] == ['audio stopped', 'survivor recovery']
+    assert station._stop.is_set() and station._poll_stop.is_set() and station._own_cancel.is_set()
+    assert 'confirmed=false' in calls[2] and 'RF=unknown' in calls[2]
+    assert ('OFF unavailable' in calls[2]) is failed
+
+
+@pytest.mark.parametrize('config_backend,declared', [('cat', False), ('rts', True)])
+def test_fatal_route_follows_the_driver_declaration_not_config(station, monkeypatch,
+                                                               config_backend, declared):
+    from dataclasses import replace
+    from unittest.mock import MagicMock
+    station.cfg = replace(station.cfg, rig=replace(station.cfg.rig,
+                          ptt=replace(station.cfg.rig.ptt, backend=config_backend)))
+    calls = []
+    driver = MagicMock()
+    driver.fatal_cleanup.side_effect = lambda: calls.append('survivor recovery') or 'recovered'
+    if declared:
+        driver.ptt_backend = 'cat'
+    station._driver = driver
+    station.audio = NS(cancel_burst=lambda: None)
+    def panic(why):
+        calls.append('line panic')
+    station.rig = NS(panic_unkey=panic, _panic_confirmed=True)
+    monkeypatch.setattr(process, 'fatal_write', lambda msg: None)
+    def exit_(code):
+        raise SystemExit(code)
+    monkeypatch.setattr(process.os, '_exit', exit_)
+    with pytest.raises(SystemExit):
+        station._finish_fatal('test')
+    assert calls == (['survivor recovery'] if declared else ['line panic'])
+
+
+@pytest.mark.parametrize('name,latency_n', [('x6100_stock', 0), ('x6100_relay', 0),
+                                          ('ft891', 1440), ('ftdx10', 1440)])
+def test_audio_timing_override_is_ignored_only_for_cat_ptt(tmp_path, monkeypatch, name, latency_n):
+    from hfmodem.core.rigs import RIGS
+    opened = []
+    class Audio:
+        def __init__(self, **kw):
+            opened.append(kw)
+        def subscribe(self, consumer):
+            pass
+        def open(self):
+            pass
+    monkeypatch.setattr(process, 'StationAudio', Audio)
+    monkeypatch.setattr(process.devices, 'find_device', lambda name, direction, **kw: name)
+    audio = {'input': 'fake-in', 'output': 'fake-out', 'input_gain': .04,
+             'tx_drive': .6, 'tx_latency_ms': 30}
+    raw = {'schema': 1, 'station': {'mycall': 'K1ABC', 'control': 'local',
+        'transmit': False, 'regulatory': 'unregulated', 'because': 'offline test'},
+        'rig': {'model': name}, 'audio': audio if name == 'ft891' else
+        {'chains': {RIGS[name]['audio_chain']: audio}}}
+    cfg = config.parse(raw, environ={})
+    station = process.Station(cfg)
+    station.recording_root = tmp_path / 'captures'
+    station.open_audio()
+    station.capture.close()
+    assert opened[0]['tx_latency_n'] == latency_n
+
+
+def test_line_close_gives_up_on_time_through_a_backward_step(station, monkeypatch):
+    station.own()
+    gate = threading.Event()
+
+    def hung():
+        sleep_until(gate.is_set, time.monotonic() + 1.5)
+
+    def fail():
+        raise LeaseTimeout('lane')
+
+    monkeypatch.setattr(station.rig.ptt, 'release', hung)
+    monkeypatch.setattr(station.rig, 'close', lambda: None)
+    station.lanes['fake'] = NS(stop=fail)
+    try:
+        with monkeypatch.context() as patcher:
+            step_backward(patcher, joins=True)
+            start = time.monotonic()
+            with pytest.raises(LeaseTimeout, match='keying line still closing'):
+                station.release()
+            assert time.monotonic() - start < 1
+    finally:
+        gate.set()
+
+
+def test_the_fatal_verdict_is_settled_and_confirmed_before_it_is_written(monkeypatch):
+    from hfmodem.core import rig
+    station = process.Station.__new__(process.Station)
+    station.rig = station._driver = None
+    station.lanes = {}
+    station._fatal_confirmed = None
+    seen = []
+    def write(message):
+        if message.startswith(b'fatal_shutdown'):
+            seen.append((rig._settled, station._fatal_confirmed))
+    monkeypatch.setattr(process, 'fatal_write', write)
+    monkeypatch.setattr(process, 'seal_recordings', lambda why: None)
+    class Exited(Exception):
+        pass
+    def exit_(status):
+        raise Exited(status)
+    monkeypatch.setattr(process.os, '_exit', exit_)
+    with pytest.raises(Exited):
+        station._finish_fatal('test')
+    assert seen == [((1, b'recording seal cut short\n'), False)]

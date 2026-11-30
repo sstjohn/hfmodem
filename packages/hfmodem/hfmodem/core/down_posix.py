@@ -31,6 +31,8 @@ def load_settings(path=None):
     ports = [os.environ.get(env) or (profile.get(field) if name != 'ft891' or
              cfg and cfg.resolution_sources.get(field) != 'rig-profile' else None)
              for field, env in (('cat_port', 'CAT_PORT'), ('ptt_port', 'PTT_PORT'))]
+    if profile.get('ptt_backend') == 'cat':
+        ports[1] = None
     refuse_device_in_test(*ports)
     backend = CAT_BACKENDS[rig.get('cat', profile_cat(name))]
     settings = Settings(Path(path) if path else None, body.get('station', {}).get('port', 8737),
@@ -61,6 +63,23 @@ def listeners(port, *, timeout=5):
         raise claim.ClaimError('listener inventory unavailable: ' + result.stderr.strip())
     return {int(pid) for pid in result.stdout.split()}
 
+
+def device_holders(devices, deadline):
+    """The pids holding the CAT and PTT serial nodes or the audio endpoints, the
+    sound servers that hold every audio device excepted."""
+    nodes = []
+    for endpoint in (devices.cat_port if devices.cat in ('serial', 'x6100_pc') else None, devices.ptt_port):
+        nodes.extend(claim.serial_nodes(endpoint))
+    sound = []
+    for endpoint, direction in ((devices.capture, 'capture'), (devices.playback, 'playback')):
+        try:
+            sound.extend(claim.audio_nodes(endpoint, direction))
+        except Exception:
+            pass
+    rows = claim.settled_openers(nodes, deadline=deadline) if nodes else []
+    rows += [r for r in (claim.settled_openers(sound, deadline=deadline) if sound else [])
+             if Path(r.command).name not in {'pipewire', 'pulseaudio', 'coreaudiod', 'wireplumber', 'jackd'}]
+    return {r.pid for r in rows}
 
 
 @dataclass(frozen=True)
@@ -107,51 +126,13 @@ class Stopper:
         return self.result
 
 
-class Posix:
-    reports_termination = True
+class Processes:
+    """The process table of a cleanup rooted at `root`, with the lineage each row
+    had when first seen: ancestry is lost on reparenting."""
 
-    def __init__(self, settings, audio, client):
-        self.settings, self.audio, self.client = settings, audio, client
-        self.root = os.getpid()
-        self.lineage, self.ended, self.issued, self.stopping = {}, {}, {}, {}
-        self.inherited = self.released = False
-        self.cleanup = self.descriptor = None
-        self.signals = {}
-
-    def received(self):
-        if os.environ.get('RIG_CLAIMED'):
-            self.descriptor = claim.received()
-        return self.descriptor
-
-    def recover(self):
-        def interrupted(signum, frame):
-            raise Refusal(f'cleanup interrupted by signal {signum}', 128 + signum)
-        self.signals = {sig: signal.signal(sig, interrupted)
-                        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
-
-    def gate(self):
-        try:
-            self.cleanup = claim.mutex(timeout=30)
-            return self.cleanup
-        except claim.ClaimBusy as exc:
-            raise Refusal(str(exc), 2) from exc
-
-    def issue(self):
-        self.issued = {pid: row[3] for pid, row in self.table().items()}
-
-    def stop(self, entry):
-        return Stopper(entry, self)
-
-    def wait(self, stoppers, timeout):
-        time.sleep(timeout)
-
-    def proof(self):
-        claim.verify_cleanup(self.cleanup)
-        return nullcontext()
-
-    def close(self):
-        for sig, handler in self.signals.items():
-            signal.signal(sig, handler)
+    def __init__(self, root, model):
+        self.root, self.model = root, model
+        self.lineage, self.ended, self.stopping = {}, {}, {}
 
     def table(self, deadline=None):
         deadline = time.monotonic() + 5 if deadline is None else deadline
@@ -222,14 +203,13 @@ class Posix:
         return (pid in matched and started == identities[pid] and parent in stopping
                 and parent_started in (None, stopping[parent]))
 
-
     def legacy_target(self, pid, rows, matched, delegated):
         parent, uid, command, started = rows[pid]
         if uid != os.getuid() or pid in delegated:
             return False
         words = command.split()
         daemon = any(Path(w).name == 'rigctld' for w in words) and any(
-            w == '-m' and i + 1 < len(words) and words[i + 1] == str(self.settings.profile["model"])
+            w == '-m' and i + 1 < len(words) and words[i + 1] == self.model
             for i, w in enumerate(words))
         # A repository path and PPID 1 prove neither radio ownership nor a legacy
         # modem identity. Detached corpus/analysis workers can have both. Unknown
@@ -239,19 +219,56 @@ class Posix:
             r'(?:^|[/\s])(?:run_server|kestrel_connect|kiwi_witness)(?:\.py)?(?:\s|$)|creance\.cli', command)))
 
 
+class Posix(Processes):
+    reports_termination = True
+
+    def __init__(self, settings, audio, client):
+        self.settings, self.audio, self.client = settings, audio, client
+        super().__init__(os.getpid(), settings and str(settings.profile['model']))
+        self.issued = {}
+        self.inherited = self.released = False
+        self.cleanup = self.descriptor = None
+        self.signals = {}
+
+    def received(self):
+        if os.environ.get('RIG_CLAIMED'):
+            self.descriptor = claim.received()
+        return self.descriptor
+
+    def recover(self):
+        def interrupted(signum, frame):
+            raise Refusal(f'cleanup interrupted by signal {signum}', 128 + signum)
+        self.signals = {sig: signal.signal(sig, interrupted)
+                        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+
+    def gate(self):
+        try:
+            self.cleanup = claim.mutex(timeout=30)
+            return self.cleanup
+        except claim.ClaimBusy as exc:
+            raise Refusal(str(exc), 2) from exc
+
+    def issue(self):
+        self.issued = {pid: row[3] for pid, row in self.table().items()}
+
+    def stop(self, entry):
+        return Stopper(entry, self)
+
+    def wait(self, stoppers, timeout):
+        time.sleep(timeout)
+
+    def proof(self):
+        claim.verify_cleanup(self.cleanup)
+        return nullcontext()
+
+    def close(self):
+        for sig, handler in self.signals.items():
+            signal.signal(sig, handler)
+
     def inventory(self, deadline):
         claim.verify_cleanup(self.cleanup)
         settings = self.settings
         devices = claim.Devices(settings.cat_port, settings.ptt_port, *self.audio, settings.backend)
-        nodes = []
-        for endpoint in (devices.cat_port if settings.backend == 'serial' else None, devices.ptt_port):
-            nodes.extend(claim.serial_nodes(endpoint))
-        audio = []
-        for endpoint, direction in zip(self.audio, ('capture', 'playback')):
-            try:
-                audio.extend(claim.audio_nodes(endpoint, direction))
-            except Exception:
-                pass
         rows = self.table(deadline)
         identities = {pid: row[3] for pid, row in rows.items()}
         ancestors = {pid for pid in rows if within(self.root, pid, rows)}
@@ -262,11 +279,7 @@ class Posix:
             print(f'delegated rigctld pid {pid} on {settings.host}:{settings.port}', flush=True)
         stations = {pid for pid, row in rows.items() if station(row[2])} | listeners(settings.station_port)
         protected = {pid for pid in rows if any(within(pid, s, rows) for s in stations)}
-        device_rows = claim.settled_openers(nodes, deadline=deadline) if nodes else []
-        audio_rows = claim.settled_openers(audio, deadline=deadline) if audio else []
-        device_rows += [r for r in audio_rows if Path(r.command).name not in
-                        {'pipewire', 'pulseaudio', 'coreaudiod', 'wireplumber', 'jackd'}]
-        device_pids = {r.pid for r in device_rows} - delegates
+        device_pids = device_holders(devices, deadline) - delegates
         probe = None
         try:
             descriptor = self.descriptor
@@ -313,7 +326,14 @@ class Posix:
             if (device_pids | matched) & protected:
                 raise claim.ClaimError('observing station still holds a device or claim')
         if not self.inherited and published and published.pid in rows:
-            if not claim.process_matches(published.pid, published.started):
+            try:
+                reused = not claim.process_matches(published.pid, published.started)
+            except claim.ClaimError:
+                if claim._exited(published.pid):
+                    # The publisher exited after this table: unsettled, so the next pass retakes it.
+                    return Inventory([], ('process metadata missing',))
+                raise
+            if reused:
                 raise claim.ClaimError('claim publisher pid reused; refusing cleanup')
             raise Refusal(f'pid {published.pid} ({published.command}) holds the claim; '
                           'interrupt it and run down again', 7)

@@ -34,11 +34,20 @@ termios = posix.module("termios")
 #: 2026-11-09), then rig.py's profile check exposed as permit() so the arbiter
 #: refuses before it arms the audio (reviewed 2026-11-19), then rig.py's watchdog,
 #: deadman fallback, STOP dwell and line joins timed on the monotonic clock
-#: (reviewed 2026-11-19). A change here is a change to the keying path:
-#: review it, then record the new digest.
+#: (reviewed 2026-11-19), then rig.py importing those waits from hfhost.waits,
+#: the same functions in their new home (reviewed 2026-11-20), then rig.py's
+#: keying-line release waits polled on the monotonic clock so a backward step
+#: cannot stretch them (reviewed 2026-11-20), then rig.py's X6100 PC CAT
+#: keying: attended voice/tune caps on every rig and the asynchronous CAT key,
+#: unkey, watchdog, drain and dial-pin path, bounded OFF retry and BaseException
+#: cleanup including protect cleanup (reviewed 2026-11-20), then rig.py's exit
+#: paths settling their verdict and sealing recordings after it (reviewed
+#: 2026-11-25), then its asynchronous CAT panic asking a second signal again
+#: instead of re-arming the deadman (reviewed 2026-11-25). A change here is a
+#: change to the keying path: review it, then record the new digest.
 REVIEWED = {
     'ptt': 'f864e83be5129991d4c3a59d33e2a3e848acf299ec9a400fcea6e6b6e46684c4',
-    'rig': '698377ab9def6fd9c9e160e373330607c22bcc827a9119675acd125fd97235ee',
+    'rig': 'c040f0f0879ebc0bb8831d57d1f5ad259e7aaffa2c6eff5676c72d0bb4b1f7f0',
 }
 GUARD = '''
 if os.environ.get("HFMODEM_COEXIST_HARNESS") == "1" and os.environ.get("HFMODEM_COEXIST_INSTRUMENT") == "1":
@@ -419,7 +428,8 @@ def test_key_fault_after_leaves_the_key_tracked(monkeypatch, logs, station, open
     with pytest.raises(RigError, match='after_Rig_key'):
         key(made, open_key)
     assert station.high() and made.keyed and made.line_state == 'high'
-    assert (made._timer is None) is open_key
+    # Attended keys, open ones included, are capped and carry a watchdog.
+    assert made._timer is not None
     assert events(logs)[-2:] == [rig_state('high', True), {'event': 'fault', 'point': 'after_Rig_key'}]
     monkeypatch.delenv('HFMODEM_COEXIST_FAULT')
     made.close()
@@ -465,7 +475,8 @@ def test_unwritable_event_log_never_reaches_the_key_path(monkeypatch, logs, stat
     made = station.rig()
     key(made, open_key)
     assert station.high() and made.keyed and made.line_state == 'high'
-    assert (made._timer is None) is open_key
+    # Attended keys, open ones included, are capped and carry a watchdog.
+    assert made._timer is not None
     assert (barriers / 'after_RtsPtt_assert_.reached').exists()
     made.unkey()
     assert not station.high() and not made.keyed and made.line_state == 'low'

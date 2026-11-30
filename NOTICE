@@ -74,6 +74,10 @@ The BBS game recipe's source edits (bbs/recipes/frotz_hook.py) patch Frotz, the
 Z-machine interpreter, which is under the GNU General Public License version 2
 or later. The file is distributed under that licence; its text is in LICENSES/.
 
+The BBS game recipe's source edits (bbs/recipes/lord_hook.py) patch LORD.ts
+(talisto/LORD.ts), which is under the GNU General Public License version 3
+only. The file is distributed under that licence; its text is in LICENSES/.
+
 Test fixtures under tests/shrike/fixtures/sigidwiki/ are excerpts of recordings
 published by the Signal Identification Wiki (https://www.sigidwiki.com); the
 notes tests/shrike/sigidwiki-*.md name each fixture's page, and REUSE.toml the

@@ -179,7 +179,9 @@ def _run_morning(monkeypatch, tmp_path, *, recovery=True, scale=None, measured_c
 
     monkeypatch.setattr(onair, "main", longer_listen)
     with _charged_morning(monkeypatch, peer, scale, measured_costs) as work:
-        got = loop.run_late(monkeypatch, tmp_path, 8, False)
+        # This scene pins in-link fallback and the peer's subsequent P3 return.
+        got = loop.run_late(monkeypatch, tmp_path, 8, False,
+                            options=("--no-p1-recall",))
     (tmp_path / "recovery-reads.json").write_text(json.dumps(reads, indent=2))
     (tmp_path / "peer-reference.json").write_text(json.dumps({
         "expected_answer_phase": ANSWER_OFFSET,

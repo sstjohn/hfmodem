@@ -535,11 +535,15 @@ def test_a_goodbye_field_stays_whole_through_a_repeat_request_and_cs5():
     a = host.arq
     a.on_host_disconnect()
     control(host, 4)
+    data = seam.frames[-1]
+    assert not data[1] & spec.STATUS_QRT and len(data[2]) == 20
+    control(host, 2)
+    # The QRT follows the acknowledged data in a field of its own [6.37].
     field = seam.frames[-1]
-    assert field[1] & spec.STATUS_QRT and len(field[2]) == 20
+    assert field[1] & spec.STATUS_QRT and not field[2]
     for cs in (4, 1, 5):
         control(host, cs)
         host.tick()
-        assert a._mail_cs4_wait is not None and seam.frames[-1] == field
+        assert seam.frames[-1] == field
     control(host, 2)
     assert a.state == arq.State.DISCONNECTED and a.transfer_unconfirmed is None

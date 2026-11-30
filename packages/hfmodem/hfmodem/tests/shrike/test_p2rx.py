@@ -269,8 +269,8 @@ def test_control_signals_round_trip():
                 sig = pactor2.control_signal(index, swapped=swapped, fs=fs)
                 start = at - pactor2.pulse_lead(fs)
                 audio[start:start + sig.size] += sig
-                clean += p2rx.control_signal_at(
-                    audio, at, fs, swapped=swapped) == (index, 0)
+                got = p2rx.control_signal_at(audio, at, fs, swapped=swapped)
+                clean += got is not None and got[:2] == (index, 0)
     check("every codeword reads at zero bit errors, both arrangements, both rates",
           clean == 24, f"{clean} of 24")
 

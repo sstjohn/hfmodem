@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Native-rate capacities and optional unhashed owned segment handoff."""
 import hashlib
+import json
 import wave
 
 import numpy as np
@@ -63,3 +64,34 @@ def test_owned_handoff_can_defer_hashing(tmp_path, monkeypatch, defer):
         assert hashed == closed
         assert side['capture_state'] == 'finalized'
         assert side['sha256'] == hashlib.sha256(closed[0].read_bytes()).hexdigest()
+
+
+def test_segments_named_by_first_sample_read_whole_short_of_capacity_but_never_across_a_hole(tmp_path):
+    from hfhost import recordings
+    family = tmp_path / 'run' / 'receive.wav'
+    family.parent.mkdir()
+    rows = []
+
+    def segment(first, frames):
+        path = family.with_name(f'receive-20261121T0000Z-s{first:020d}.wav')
+        with wave.open(str(path), 'wb') as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(8000)
+            out.writeframes(bytes(2 * frames))
+        rows.append(dict(lane='rx', source=str(path.relative_to(tmp_path)), source_id='s', index_id='i',
+                         actual=[first, first + frames], rate=8000, samples=frames, state='finalized'))
+
+    def index():
+        lane = dict(source='run/receive.wav', source_id='s', index_id='i', rate=8000)
+        (tmp_path / 'recording.json').write_text(json.dumps(dict(lanes=dict(rx=lane), contacts={}, segments=rows)))
+
+    # The index alone, before the family's segment list is written.
+    segment(0, 600)
+    segment(600, 500)
+    index()
+    assert [recordings.sample_offset(p) for p in recordings.segments(family)] == [0, 600]
+    segment(1200, 100)
+    index()
+    with pytest.raises(ValueError, match='gap'):
+        recordings.segments(family)

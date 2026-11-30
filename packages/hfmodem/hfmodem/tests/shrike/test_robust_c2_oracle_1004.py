@@ -8,8 +8,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 from hfmodem.tests.evidence import require_input
 from . import robust_c2_oracle as oracle
+from .robust_c2_oracle import DATA, noisy_case
 
 require_input(oracle.DATA, allow_module_level=True)
 
@@ -240,9 +242,10 @@ def test_fixed_panel_all_96_cases_stage_hashes_noise_and_reference(sl):
         assert oracle.digest(path.read_bytes())==row['file_sha256']
         fixture,noisy=oracle.noisy_case(sl,row['seed'],row['es_n0_db'])
         assert fixture.stage_hashes==row['stage_sha256']
-        assert oracle.digest(noisy.astype('<c16').tobytes())==row['noisy_symbols_sha256']
+        # WHY: shared 1e-9 policy clears libm/SIMD last bits and detects signal changes.
+        assert_fingerprint(noisy.view(np.float64), row['noisy_symbols_fingerprint'])
         with np.load(path,allow_pickle=False) as saved:
-            assert np.array_equal(saved['noisy_symbols'],noisy)
+            assert_fingerprint(noisy.view(np.float64), fingerprint(saved['noisy_symbols'].view(np.float64)))
             assert np.array_equal(saved['clean_symbols'],fixture.symbols)
             assert np.array_equal(saved['wire'],np.frombuffer(fixture.wire,dtype=np.uint8))
         clean=fixture.symbols/np.sqrt(np.mean(abs(fixture.symbols)**2))
@@ -301,3 +304,37 @@ def test_separate_whitening_golden_failure_precedes_codeword_construction(monkey
     monkeypatch.setattr(oracle,"whiten",lambda data:data)
     with pytest.raises(ValueError,match="whitening contradicts"):
         oracle.generate(4,bytes(141),0)
+
+
+def test_noisy_reference_rejects_changed_symbol_block():
+    _, noisy = noisy_case(2, 100300, 24)
+    reference = fingerprint(noisy.view(np.float64))
+    noisy = noisy.copy()
+    noisy[1:8] *= 1.001
+    with pytest.raises(AssertionError):
+        assert_fingerprint(noisy.view(np.float64), reference)
+
+
+def regenerate(*, overwrite=False):
+    """Regenerate signal references and discrete phase digests without tests."""
+    import sys
+    import json
+    if sys.platform != 'darwin':
+        raise SystemExit('record references on macOS')
+    path = DATA / 'FIXED-PANEL.json'
+    if path.exists() and not overwrite:
+        raise SystemExit(f'{path} exists; pass --overwrite explicitly')
+    panel = json.loads(path.read_text())
+    for row in panel['cases']:
+        fixture, noisy = noisy_case(row['speedlevel'], row['seed'], row['es_n0_db'])
+        row['stage_sha256'] = fixture.stage_hashes
+        row.pop('noisy_symbols_sha256', None)
+        row['noisy_symbols_fingerprint'] = fingerprint(noisy.view(np.float64))
+    path.write_text(json.dumps(panel, indent=2, sort_keys=True, allow_nan=False) + '\n')
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description='Regenerate the C2 noisy-symbol references')
+    parser.add_argument('--overwrite', action='store_true')
+    regenerate(overwrite=parser.parse_args().overwrite)

@@ -322,7 +322,7 @@ class Application:
 class HeardRow:
     n: int
     call: str
-    slot: int|None
+    slot: int|str|None
     bw: int
     sn: float|None
     at: float

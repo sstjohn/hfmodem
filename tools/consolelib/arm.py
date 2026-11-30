@@ -36,6 +36,7 @@ import time
 import threading
 
 from hfmodem.core.recording import control_launch
+from hfmodem.core.launcher_args import MAIL_VALUES, mail_words
 
 from . import operator, claim, cleanup, logbook, mail, modes, residency, roster, station, view
 
@@ -67,7 +68,7 @@ def source_evidence():
     files += [station.ROOT / 'tools' / name for name in (
         'console', 'console.py', 'onair.sh', 'onair.py', 'capture_identity.py', 'ardop_call.py', 'rpr_mail.py',
         'kestrel_connect.py', 'kiwi_witness.py', 'txwitness.py', 'codec_gain.py',
-        'lib/ports.sh', 'lib/rig.sh', 'lib/attempts.sh')
+        'lib/ports.sh', 'lib/rig.sh', 'lib/attempts.sh', 'lib/launcher_args.sh')
         if (station.ROOT / 'tools' / name).is_file()]
     actual = {p.relative_to(station.ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in sorted(files)}
@@ -170,10 +171,11 @@ def plan(mode, args, now):
             extra += ['--' + field, str(getattr(args, field))]
     if getattr(args, 'no_record', False):
         extra += ['--no-record']
+    controls = [group[0] for group in mail_words(extra)]
     requested = None
-    for i, word in enumerate(extra):
-        if word in ('--rig', '--radio') and i + 1 < len(extra):
-            requested = extra[i + 1]
+    for i, word in enumerate(controls):
+        if word in ('--rig', '--radio') and i + 1 < len(controls):
+            requested = controls[i + 1]
         elif word.startswith(('--rig=', '--radio=')):
             requested = word.split('=', 1)[1]
     selection = station.resolve_selection(requested)
@@ -185,7 +187,7 @@ def plan(mode, args, now):
     add_recording_argument(recording_parser)
     recording_parser.add_argument('--record')
     recording_parser.add_argument('--no-record', action='store_true')
-    recording_args, _ = recording_parser.parse_known_args(extra)
+    recording_args, _ = recording_parser.parse_known_args(controls)
     recording_env = dict(os.environ)
     recording = resolve_recording(recording_args.recording, config=selected_cfg,
         record=recording_args.record, no_record=recording_args.no_record, environ=recording_env)
@@ -195,9 +197,9 @@ def plan(mode, args, now):
     if selected_cfg or selected_name != 'ft891':
         for field in ('tx_drive', 'p1_drive', 'amplitude'):
             flag = '--' + field.replace('_', '-')
-            for i, word in enumerate(extra):
-                if word == flag and i + 1 < len(extra):
-                    setattr(args, field, float(extra[i + 1]))
+            for i, word in enumerate(controls):
+                if word == flag and i + 1 < len(controls):
+                    setattr(args, field, float(controls[i + 1]))
                 elif word.startswith(flag + '='):
                     setattr(args, field, float(word.split('=', 1)[1]))
     peer = roster.peer_for(mode, args.peer, args.band, args)
@@ -251,7 +253,7 @@ def plan(mode, args, now):
         config.warn_config(f"{config.STATION_ENV} is not set; using {station_file} "
                            "for the callsign, grid, rig and audio of this arm")
     present = station_file if Path(station_file).is_file() else None
-    args.client_sid = config.client_sid(path=present)
+    args.client_sid = config.client_sid(getattr(args, 'client_sid', ''), path=present)
     identity = None
     if mode.name in ('pactor', 'vara', 'ardop', 'rpr'):
         from hfmodem.core import identification
@@ -305,13 +307,13 @@ def plan(mode, args, now):
 
         override = None
         selected_rig = None
-        for i, word in enumerate(extra):
-            if word == '--tx-latency-ms' and i + 1 < len(extra):
-                override = float(extra[i + 1])
+        for i, word in enumerate(controls):
+            if word == '--tx-latency-ms' and i + 1 < len(controls):
+                override = float(controls[i + 1])
             elif word.startswith('--tx-latency-ms='):
                 override = float(word.split('=', 1)[1])
-            elif word == '--rig' and i + 1 < len(extra):
-                selected_rig = extra[i + 1]
+            elif word == '--rig' and i + 1 < len(controls):
+                selected_rig = controls[i + 1]
             elif word.startswith('--rig='):
                 selected_rig = word.split('=', 1)[1]
         timing_env = dict(os.environ)
@@ -319,7 +321,9 @@ def plan(mode, args, now):
         if timing_path and Path(timing_path).is_file():
             timing_env[config.STATION_ENV] = timing_path
         from hfmodem.shrike.onair import build_parser, p4_timing_plan
-        resolved = build_parser().parse_known_args(command[1:])[0]
+        timing_words = [group[0] for group in mail_words(command[1:])
+                        if group[0].split('=', 1)[0] not in MAIL_VALUES]
+        resolved = build_parser().parse_known_args(timing_words)[0]
         timing = asdict(p4_timing_plan(resolve_tx_timing(override, rig=selected_rig,
             command_path=command_path, environ=timing_env), resolved.p4_answer_residual_ms))
         if getattr(args, 'p4_mail', False):
@@ -345,6 +349,21 @@ def plan(mode, args, now):
                     '--idcall' if identification.options(extra, mycall='').idcall is not None
                     else 'IDCALL'))}
                    if identity is not None else {}))
+
+
+def warn_after_robust_p3(mode, plan):
+    if mode.name != 'pactor':
+        return
+    after = None
+    words = [group[0] for group in mail_words(plan['command'])]
+    for i, word in enumerate(words):
+        if word == '--after-robust' and i + 1 < len(words):
+            after = words[i + 1]
+        elif word.startswith('--after-robust='):
+            after = word.split('=', 1)[1]
+    if after == 'p3':
+        from hfmodem.shrike.onair import AFTER_ROBUST_P3_WARNING
+        print(AFTER_ROBUST_P3_WARNING)
 
 
 def spelled(plan):

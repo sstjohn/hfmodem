@@ -20,7 +20,8 @@ from .base import GameEvent
 @dataclass(frozen=True)
 class InputProfile:
     mode: str = "line"
-    encoding: str = "utf-8"
+    input_encoding: str = "utf-8"
+    output_encoding: str = "utf-8"
     terminator: bytes = b"\n"
     max_input_bytes: int = 256
     max_output_bytes: int = 32768
@@ -35,7 +36,8 @@ class InputProfile:
             raise ValueError("invalid process bounds")
         if self.write_timeout <= 0 or self.cleanup_seconds <= 0:
             raise ValueError("invalid lifecycle bounds")
-        codecs.lookup(self.encoding)
+        codecs.lookup(self.input_encoding)
+        codecs.lookup(self.output_encoding)
 
 
 class ProcessAdapter:
@@ -48,12 +50,20 @@ class ProcessAdapter:
     capabilities = frozenset()
 
     def __init__(self, argv: tuple[str, ...] | list[str], *, profile: InputProfile | None = None,
-                 env: dict[str, str] | None = None):
+                 env: dict[str, str] | None = None, world: Path | None = None,
+                 deadline: float | None = None):
         if not argv or not Path(argv[0]).is_absolute():
             raise ValueError("runtime executable must be an absolute installed path")
         self.argv = tuple(argv)
         self.profile = profile or InputProfile()
         self.env = dict(env or {})
+        self.world = Path(world) if world is not None else None
+        self.deadline = deadline
+        self._retire_lock = threading.Lock()
+        self._retired = threading.Event()
+        self._watcher = None
+        self._cleanup_failed = False
+        self.pid = None
         self._mutex = threading.Lock()
         self._events: list[GameEvent] = []
         self._event_bytes = 0
@@ -73,6 +83,7 @@ class ProcessAdapter:
     def start(self, player: str, directory: Path) -> None:
         if self._thread is not None:
             raise RuntimeError("adapter instances cannot be restarted")
+        self.player = player
         self.directory = Path(directory)
         self._thread = threading.Thread(target=self._run, name="bbs-game", daemon=True)
         self._thread.start()
@@ -96,7 +107,7 @@ class ProcessAdapter:
     def submit(self, text: str, mode: str = "default") -> bool:
         if not isinstance(text, str) or "\n" in text or "\r" in text or "\x00" in text:
             return False
-        if any(ord(c) < 32 or ord(c) == 127 for c in text):
+        if any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in text):
             return False
         actual = self._mode if mode == "default" else mode
         if actual == "unknown":
@@ -104,7 +115,7 @@ class ProcessAdapter:
         if actual not in {"line", "key", "pause"}:
             return False
         try:
-            data = text.encode(self.profile.encoding, "strict")
+            data = text.encode(self.profile.input_encoding, "strict")
         except UnicodeError:
             return False
         if len(data) > self.profile.max_input_bytes or (actual == "key" and len(text) != 1):
@@ -139,32 +150,106 @@ class ProcessAdapter:
         # Opaque stderr is diagnostics, never caller-facing text or readiness.
         pass
 
+    def _input_sent(self, data: bytes) -> None:
+        pass
+
+    def _output(self, text: str, *, final: bool = False) -> None:
+        if text:
+            self._emit(GameEvent("text", text=text))
+
+    def _capture_output(self, stream: str, data: bytes) -> None:
+        pass
+
+    def _retire(self, process) -> None:
+        with self._retire_lock:
+            if self._retired.is_set():
+                return
+            c = self.profile.cleanup_seconds
+            reap_by = None
+            def phase_deadline():
+                until = time.monotonic() + c
+                return min(until, self.deadline) if self.deadline is not None else until
+            def signal_group(sig, until):
+                while True:
+                    try:
+                        os.killpg(process.pid, sig)
+                        return True
+                    except ProcessLookupError:
+                        return False
+                    except PermissionError:
+                        # Darwin can return EPERM during the leader's exit,
+                        # even just before waitpid reports it as waitable.
+                        # Reap and retry within this phase's existing budget.
+                        # Persistent permission failures still fail cleanup.
+                        process.poll()
+                        if time.monotonic() >= until:
+                            raise
+                        time.sleep(min(.005, max(0, until-time.monotonic())))
+            def wait_group(until):
+                while True:
+                    process.poll()
+                    if not signal_group(0, until):
+                        return
+                    if time.monotonic() >= until:
+                        return
+                    time.sleep(min(.005, max(0, until-time.monotonic())))
+            try:
+                if process.stdin and not process.stdin.closed:
+                    process.stdin.close()
+                wait_group(phase_deadline())
+                term_by = phase_deadline()
+                if signal_group(signal.SIGTERM, term_by):
+                    wait_group(term_by)
+                reap_by = phase_deadline()
+                signal_group(signal.SIGKILL, reap_by)
+            except OSError:
+                self._cleanup_failed = True
+            finally:
+                try:
+                    process.wait(timeout=max(.001, (reap_by or phase_deadline())-time.monotonic()))
+                except (OSError, subprocess.TimeoutExpired):
+                    self._cleanup_failed = True
+                self._retired.set()
+
+    def _watch(self, process) -> None:
+        cutoff = None if self.deadline is None else self.deadline - (2*self.profile.cleanup_seconds+1)
+        delay = None if cutoff is None else max(0, cutoff-time.monotonic())
+        self._stop.wait(delay)
+        self._stop.set()
+        self._retire(process)
+
     def _run(self) -> None:
         from ..store import OwnershipError, WorldLock
-        process = None
-        world_lock = None
+        process = world_lock = selector = None
         outcome = "closed"
         try:
             assert self.directory is not None
             self.directory.mkdir(parents=True, exist_ok=True)
             self.directory = self.directory.resolve()
-            world_lock = WorldLock(self.directory / ".world.lock")
+            world = self.world if self.world is not None else self.directory
+            world_lock = WorldLock(world / ".world.lock")
             self._prepare()
             environment = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(self.directory),
+                "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1", "MKL_NUM_THREADS":"1",
+                "VECLIB_MAXIMUM_THREADS":"1", "NUMEXPR_NUM_THREADS":"1", "BLIS_NUM_THREADS":"1",
                            **self.env}
             if self._stop.is_set():
                 return
-            # No launch-time package runners or ambient environment inheritance.
+            if self.deadline is not None and time.monotonic() >= self.deadline-(2*self.profile.cleanup_seconds+1):
+                raise TimeoutError("backend admission expired")
             process = subprocess.Popen(self.argv, cwd=self.directory, env=environment,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 start_new_session=True, pass_fds=(world_lock.fileno(),), bufsize=0)
+            self.pid = process.pid
+            self._watcher = threading.Thread(target=self._watch, args=(process,), name="bbs-door-watchdog", daemon=True)
+            self._watcher.start()
             assert process.stdin and process.stdout and process.stderr
             for stream in (process.stdin, process.stdout, process.stderr):
                 os.set_blocking(stream.fileno(), False)
             selector = selectors.DefaultSelector()
             selector.register(process.stdout, selectors.EVENT_READ, "out")
             selector.register(process.stderr, selectors.EVENT_READ, "err")
-            decoder = codecs.getincrementaldecoder(self.profile.encoding)(errors="replace")
+            decoder = codecs.getincrementaldecoder(self.profile.output_encoding)(errors="strict")
             errors = bytearray()
             pending = b""
             write_started = 0.0
@@ -174,6 +259,7 @@ class ProcessAdapter:
                 if not pending:
                     try:
                         pending = self._commands.get_nowait()
+                        self._input_sent(pending)
                         write_started = time.monotonic()
                     except queue.Empty:
                         pass
@@ -188,6 +274,8 @@ class ProcessAdapter:
                     except BlockingIOError:
                         pass
                 for key, _ in selector.select(.02):
+                    if self._stop.is_set():
+                        break
                     try:
                         data = os.read(key.fileobj.fileno(), 4096)
                     except BlockingIOError:
@@ -195,20 +283,16 @@ class ProcessAdapter:
                     if not data:
                         selector.unregister(key.fileobj)
                         continue
+                    self._capture_output(key.data, data)
                     if key.data == "out":
-                        text = decoder.decode(data)
-                        if text:
-                            self._emit(GameEvent("text", text=text))
+                        self._output(decoder.decode(data))
                     else:
                         errors.extend(data)
                         if len(errors) > 8192:
                             raise RuntimeError("backend diagnostic flood")
-                        while b"\n" in errors:
+                        while b"\n" in errors and not self._stop.is_set():
                             line, _, rest = errors.partition(b"\n")
                             errors[:] = rest
-                            # Runtime flushes stdout before its control write.
-                            # Drain those already-readable bytes before exposing
-                            # the matching prompt, independent of select order.
                             while not self._stop.is_set():
                                 try:
                                     preceding = os.read(process.stdout.fileno(), 4096)
@@ -216,65 +300,50 @@ class ProcessAdapter:
                                     break
                                 if not preceding:
                                     break
-                                text = decoder.decode(preceding)
-                                if text:
-                                    self._emit(GameEvent("text", text=text))
+                                self._capture_output("out", preceding)
+                                self._output(decoder.decode(preceding))
                             if not self._stop.is_set():
                                 self._control(line.decode("ascii", "replace"))
                 if process.poll() is not None and not selector.get_map():
-                    tail = decoder.decode(b"", final=True)
-                    if tail:
-                        self._emit(GameEvent("text", text=tail))
+                    self._output(decoder.decode(b"", final=True), final=True)
                     outcome = "eof" if process.returncode == 0 else "crash"
                     break
-            selector.close()
             if self._overflow:
                 outcome = "output_limit"
         except Exception:
-            outcome = "error"
+            if not self._stop.is_set():
+                outcome = "error"
         finally:
+            self._stop.set()
+            if selector:
+                selector.close()
             if process is not None:
-                try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    process.wait(timeout=self.profile.cleanup_seconds)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    process.wait()
-                # The leader may already have exited while descendants ignore
-                # TERM; do not leave those writers running merely because wait
-                # on the direct child returned immediately.
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                self._retire(process)
+                if self._watcher:
+                    self._watcher.join()
                 for stream in (process.stdin, process.stdout, process.stderr):
                     if stream:
                         stream.close()
             if world_lock:
                 world_lock.close()
                 if process is not None:
-                    # KILL is asynchronous. Do not report successful cleanup
-                    # while an inherited writer still owns the world lock.
-                    deadline = time.monotonic() + self.profile.cleanup_seconds
+                    cutoff = time.monotonic() + self.profile.cleanup_seconds
+                    if self.deadline is not None:
+                        cutoff = min(cutoff, self.deadline)
                     while True:
                         try:
-                            probe = WorldLock(self.directory / ".world.lock")
+                            probe = WorldLock(world / ".world.lock")
                             probe.close()
                             break
                         except OwnershipError:
-                            if time.monotonic() >= deadline:
-                                outcome = "cleanup_uncertain"
+                            if time.monotonic() >= cutoff:
+                                self._cleanup_failed = True
                                 break
                             time.sleep(.005)
+            if self._cleanup_failed:
+                outcome = "cleanup_uncertain"
             with self._mutex:
                 self._ready = False
-                # Lifecycle delivery must survive a full display queue.
                 self._events.append(GameEvent("exited", outcome=outcome))
 
 

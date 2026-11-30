@@ -3,6 +3,7 @@
 """Figure-derived trellis plus independent polynomial and field-order checks."""
 from itertools import product
 
+import numpy as np
 import pytest
 
 from hfmodem.shrike.p4coding import (
@@ -100,10 +101,18 @@ def test_published_field_dimensions(length, rate, total):
     assert len(puncture(field, field, field, rate=rate).serialized) == total
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.int64])
+def test_array_bits_encode_as_their_list(dtype):
+    bits = [1, 0, 1, 1, 0, 0, 1, 0, 1, 1, 1]
+    result = rsc_encode(np.array(bits, dtype), initial_state=(0, 1, 1))
+    assert result == rsc_encode(bits, initial_state=(0, 1, 1))
+    assert all(type(v) is int for v in result.parity + result.final_state)
+
+
 def test_empty_inputs_and_validation():
     assert rsc_encode([], initial_state=(1, 0, 0)).final_state == (1, 0, 0)
     assert puncture([], [], [], rate="5/6").serialized == ()
-    for bits in ([2], [-1], [0.0], ["1"]):
+    for bits in ([2], [-1], [0.0], ["1"], np.array([2], np.uint8), np.array([-1]), np.array([0.])):
         with pytest.raises(ValueError):
             rsc_encode(bits, initial_state=(0, 0, 0))
     for state in ((0, 0), (0, 0, 0, 0), (0, 2, 0)):

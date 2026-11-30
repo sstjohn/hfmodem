@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from hfmodem.tests.station.recording_support import (
-    RATE, audio_files, bounded, flush, index, interval, pcm, push, samples,
+    RATE, TIMEOUT, audio_files, bounded, flush, index, interval, pcm, push, samples, shown,
     snapshot,
 )
 
@@ -98,16 +98,29 @@ def test_close_records_short_post_roll_without_padding(sessions):
     np.testing.assert_array_equal(samples(root, ref), np.arange(43))
 
 
-def test_barrier_does_not_wait_for_future_post_roll(sessions):
+@pytest.mark.parametrize('held', [False, True], ids=['idle', 'storage-held'])
+def test_barrier_does_not_wait_for_future_post_roll(sessions, held):
     rec, root = sessions()
     lane = rec.stream('rx', rate=RATE, clock='card')
-    push(rec, lane, 0, 16)
-    rec.begin('c1', {'card': 16})
-    rec.end('c1', {'card': 16})
-    flush(rec)
-    assert interval(root)['state'] != 'finalized'
-    push(rec, lane, 16, 56)
-    assert interval(root)['actual'] == [0, 56]
+    release = threading.Event()
+    if held:
+        rec._enqueue(lambda: release.wait(TIMEOUT))
+    def push(start, stop):
+        for first in range(start, stop, RATE):
+            lane.push(first, pcm(first, first + RATE))
+            shown(rec)
+    try:
+        push(0, 16)
+        rec.begin('c1', {'card': 16})
+        rec.end('c1', {'card': 16})
+        shown(rec)
+        assert interval(root)['state'] != 'finalized'
+        push(16, 56)
+        assert interval(root)['actual'] == [0, 56]
+        [path] = (root / interval(root)['segments'][0]).parent.glob('*.wav')
+        np.testing.assert_array_equal(np.frombuffer(path.read_bytes()[44:], '<i2'), np.arange(56))
+    finally:
+        release.set()
 
 
 def test_duplicate_events_and_overlapping_contacts_have_separate_sinks(sessions):

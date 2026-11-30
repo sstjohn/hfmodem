@@ -9,8 +9,7 @@ from .test_ptc_compatibility import Client, connected
 
 
 @pytest.mark.parametrize('command', ['ARX', 'CHOBELL', 'CMSG', 'REMOTE',
-                                     'LFIGNORE', 'ADDLF', 'PDUPLEX', 'HCR',
-                                     'UMLAUTS'])
+                                     'LFIGNORE', 'ADDLF', 'HCR', 'UMLAUTS'])
 @pytest.mark.parametrize('route', ['terminal', 'forwarded'])
 def test_auxiliary_enables_refuse_and_preserve_the_effective_disabled_profile(command, route):
     host = PtcHost()

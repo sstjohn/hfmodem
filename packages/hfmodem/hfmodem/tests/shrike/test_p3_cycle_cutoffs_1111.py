@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from hfhost.testing.clock_steps import waits_keep_time
 from hfmodem.shrike import onair
 from hfmodem.tests.shrike.onair_support import _Bench as _Bench
 from hfmodem.tests.shrike.p3_cycle_support import NativeCycleClock, _ClockDone as _ClockDone
@@ -29,6 +30,7 @@ def live(monkeypatch):
     native.submitted = []
     native._tx_end_time = 0.0
     monkeypatch.setattr(onair.time, 'monotonic', lambda: native.samples / FS)
+    waits_keep_time(monkeypatch)
     # The tests drive the keyer synchronously so no worker outlives the fixture.
     monkeypatch.setattr(onair.threading, 'Thread',
                         lambda **kwargs: SimpleNamespace(start=lambda: None))

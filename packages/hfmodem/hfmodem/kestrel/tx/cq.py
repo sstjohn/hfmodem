@@ -4,8 +4,8 @@
 import numpy as np
 
 from ..coding import turbo
-from ..rx.cq import (CQ, HEADER, TRAINING, ALLOCATION, REFERENCES, DATA,
-                     REFERENCE_BINS, GRAY, tables, build_frame)
+from ..rx.cq import CQ, HEADER, TRAINING, REFERENCES, DATA, GRAY, build_frame, layout, tables
+from ..vara.vara_frames import broadcast_header
 from ..vara.vara_mfsk import synth_tones
 
 
@@ -18,14 +18,15 @@ def column_bins(frame: bytes) -> np.ndarray:
     place, perm, pn = tables()
     bits = np.unpackbits(np.frombuffer(frame, np.uint8)) ^ pn
     values = turbo.encode_r13(bits, perm)[place].reshape(-1, 3) @ np.array([4, 2, 1])
+    allocation, reference_bins, _ = layout()
     bins = np.empty(CQ.columns, int)
-    bins[REFERENCES] = REFERENCE_BINS
-    bins[DATA] = 54 + (ALLOCATION[DATA] - 54 + 2 * GRAY[values]) % 21
+    bins[REFERENCES] = reference_bins
+    bins[DATA] = 54 + (allocation[DATA] - 54 + 2 * GRAY[values]) % 21
     return bins
 
 
 def synth_frame(frame: bytes, *, amplitude: float = 0.5, gap: float = .032) -> np.ndarray:
-    header = synth_tones(HEADER, amplitude=amplitude)
+    header = synth_tones(broadcast_header('cq'), amplitude=amplitude)
     body_bins = np.concatenate((TRAINING, column_bins(frame)))
     n = np.arange(CQ.symbol_samples)
     body = amplitude * BODY_LEVEL * np.sin(2 * np.pi * body_bins[:, None] * n / CQ.symbol_samples)

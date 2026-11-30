@@ -3,8 +3,7 @@
 """Unlinked KISS UI broadcast synthesis."""
 
 import numpy as np
-from ..rx import broadcast as B
-from ..rx.beacon import HEADER as LEVEL2_HEADER
+from ..vara.vara_frames import broadcast_header
 from ..vara.vara_mfsk import synth_tones
 from . import varahf500_tx as T
 from .ui import packetize
@@ -12,8 +11,8 @@ from .ui import packetize
 
 def synth_broadcast(message, *, amplitude=0.5):
     level, frames = packetize(message)
-    tones = LEVEL2_HEADER if level == 2 else B.HEADERS[level]
-    header = synth_tones(tones, amplitude=amplitude)
+    # Level 2 broadcasts key the beacon's header.
+    header = synth_tones(broadcast_header('beacon' if level == 2 else f'ui{level}'), amplitude=amplitude)
     parts = [header, np.zeros(32 * 2048 + 1536 - len(header))]
     for i, frame in enumerate(frames):
         if i:

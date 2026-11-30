@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+[package]
+name = "hfmodem-adapter"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "_dsp"
+crate-type = ["cdylib"]
+# The adapter has no Rust tests and pytest exercises it; an empty harness would
+# still need libpython at run time, which a Linux extension build never links.
+test = false
+doctest = false
+
+[dependencies]
+pyo3 = { version = "=0.30.1", features = ["abi3-py313"] }
+hfmodem-engine = { path = "../engine" }

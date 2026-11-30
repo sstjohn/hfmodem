@@ -363,3 +363,15 @@ def test_direct_namespace_caller_does_not_invent_a_typed_command():
     assert lines[0].startswith("  identity: ")
     assert lines[1] == "  argv: unavailable (run received a namespace)"
     assert "resolved args:" in output.getvalue()
+
+
+def test_after_robust_p3_header_warns_once():
+    said = _banner("--connect", "robust", "--after-robust", "p3")
+    assert said.count(onair.AFTER_ROBUST_P3_WARNING) == 1
+    lines = said.splitlines()
+    argv = next(i for i, line in enumerate(lines) if line.startswith("  argv: "))
+    assert lines[argv + 1] == "  " + onair.AFTER_ROBUST_P3_WARNING
+    assert lines[argv + 2].startswith("  resolved args: ")
+    for after in ("p2", "listen"):
+        assert onair.AFTER_ROBUST_P3_WARNING not in _banner(
+            "--connect", "robust", "--after-robust", after)

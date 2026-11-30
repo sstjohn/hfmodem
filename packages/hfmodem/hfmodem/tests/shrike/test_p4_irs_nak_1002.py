@@ -121,6 +121,7 @@ def test_late_provisional_long_cancels_proposed_empty_request():
 
 
 def test_closed_unread_long_replaces_earlier_empty_request_with_own_answer():
+    """The 10-10 data-chain rule re-keys X27 in the LONG's own slot."""
     m, _ = machine(role='irs')
     m.require_long_crc = True
     m.observe(body(FS, b'prior'))
@@ -139,11 +140,12 @@ def test_closed_unread_long_replaces_earlier_empty_request_with_own_answer():
         due, 'repeat-request', None)
     assert request.stream_sample < old.stream_sample
     sent = m.keyed()
-    assert (sent.stream_sample, sent.word) == (due, 'V27')
+    assert (sent.stream_sample, sent.word) == (due, 'X27')
     assert m.last is sent and m._next is None
 
 
 def test_contradicted_word_closed_long_replaces_earlier_empty_request():
+    """The 10-10 data-chain rule re-keys X27 after the contradiction."""
     m, _ = machine(role='irs')
     m.require_long_crc = True
     rx = P4Receiver(FS)
@@ -164,7 +166,7 @@ def test_contradicted_word_closed_long_replaces_earlier_empty_request():
     due = onset+round(m.t[Kind.LONG]*FS)
     request = m.decide(due-m.lead)
     assert (request.stream_sample, request.word, request.purpose, request.ack_identity) == (
-        due, 'V27', 'repeat-request', None)
+        due, 'X27', 'repeat-request', None)
     assert request.stream_sample < old.stream_sample
     assert m.keyed() == request
 
@@ -238,7 +240,8 @@ def test_registration_owns_queued_request_slot_and_device_notice(kind, form, old
     proposal = m.decide(decision)
     assert proposal is not None
     if kind == Kind.LONG:
-        expected_word = 'X27' if form == 'decoded' else 'V27'
+        # The 10-10 data-chain rule: an unread toggle LONG re-keys X27.
+        expected_word = 'X27'
     else:
         expected_word = 'V27' if form == 'decoded' else 'X27'
     assert (proposal.stream_sample, proposal.word) == (due, expected_word)
@@ -332,7 +335,8 @@ def test_unaccepted_packet_requests_last_keyed_word_without_ack(kind, prior):
     p = m.decide(due-m.lead)
     # AT Unread slots: counter policies need U27 before any counted ack.
     seed = 'V27' if kind == Kind.LONG else 'U27'
-    expected = seed if kind == Kind.LONG else prior or seed
+    # The 10-10 data-chain rule uses the prior X27 for a toggle LONG too.
+    expected = prior or seed
     assert p is not None and (p.kind, p.word, p.stream_sample) == (Kind.WORD, expected, due)
     assert p.state == State.IRS_ANSWER
     assert p.purpose == 'repeat-request'

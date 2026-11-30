@@ -135,7 +135,7 @@ def test_proof_and_descriptor_lifetime(monkeypatch, tmp_path, inherited, failure
     backend = NS(received=lambda: descriptor if inherited else None,
                  recover=lambda: actions.append('recover'), gate=lambda: gate,
                  proof=nullcontext, close=lambda: actions.append('backend-close'))
-    flow = down.Flow(NS(ptt_port='COM41', cat_proof=cat), backend)
+    flow = down.Flow(NS(ptt_port='COM41', backend='none', cat_proof=cat), backend)
     def settle(acquire=None):
         actions.append('settle')
         return acquire() if acquire else None
@@ -153,6 +153,22 @@ def test_proof_and_descriptor_lifetime(monkeypatch, tmp_path, inherited, failure
     assert ('acquire' in actions) != inherited
     assert actions[-3:] == [('close' if inherited else 'release', descriptor),
                             ('gate-release', gate), 'backend-close']
+
+
+def test_daemon_stop_evidence_is_claim_scoped(monkeypatch, tmp_path):
+    for name in ('record_daemon_stop', 'clear_daemon_stop', '_daemon_stopped'):
+        assert callable(getattr(down, name, None)), f'claim-scoped daemon stop evidence requires down.{name}'
+    owner = NS(nonce=123)
+    monkeypatch.setattr(claim, 'state_dir', lambda: tmp_path)
+    monkeypatch.setattr(claim, 'holder', lambda descriptor: owner)
+    descriptor = object()
+    assert not down._daemon_stopped(descriptor)
+    down.record_daemon_stop(descriptor)
+    assert down._daemon_stopped(descriptor)
+    owner.nonce = 456
+    assert not down._daemon_stopped(descriptor)
+    down.clear_daemon_stop()
+    assert not down._daemon_stopped(descriptor)
 
 
 def test_proof_uses_existing_port_evidence(monkeypatch):
@@ -1032,3 +1048,33 @@ cat="rigctld"
         return Connection()
     monkeypatch.setattr(down.socket, 'create_connection', connect)
     assert settings.cat_proof() == 'ok'
+
+
+@pytest.mark.parametrize('name', ('x6100', 'x6100_stock', 'x6100_relay'))
+def test_helper_cleanup_inventories_cat_without_ptt_or_external_cat_proof(name, tmp_path, monkeypatch, capsys):
+    from hfmodem.core import down_posix
+    path = tmp_path / 'station.toml'
+    path.write_text(f'''schema=1
+[station]
+mycall="N0CALL"
+control="local"
+regulatory="unregulated"
+because="offline cleanup fixture"
+[rig]
+model="{name}"
+''')
+    monkeypatch.setenv('CAT_PORT', str(tmp_path / 'cat3'))
+    monkeypatch.setenv('PTT_PORT', str(tmp_path / 'console1'))
+    monkeypatch.setenv('HFMODEM_STATION', str(path))
+    monkeypatch.delenv('HFMODEM_RIG', raising=False)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('helper cleanup opened an external CAT connection')
+
+    monkeypatch.setattr(down.socket, 'create_connection', forbidden)
+    for settings in (down.Settings.load(path), down_posix.load_settings(path)[0]):
+        assert settings.backend == 'x6100_pc'
+        assert settings.ptt_port is None
+        assert settings.devices == {str(tmp_path / 'cat3')}
+        assert settings.cat_proof() == 'unverified'
+    assert 'RF state unknown' in capsys.readouterr().out

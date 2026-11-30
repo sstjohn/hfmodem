@@ -8,6 +8,7 @@ import logging
 import queue
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from contextlib import contextmanager, nullcontext
 from typing import Callable
@@ -20,7 +21,7 @@ from hfmodem.core.operations import LeaseTimeout
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.regulatory import Emission
 from hfmodem.core.rig import Rig, RigError, _WATCHDOG_FRACTION, _WATCHDOG_SLACK_S
-from hfmodem.core.waits import join, wait_until
+from hfhost.waits import join, sleep_until
 
 #: Priorities. Two is enough; a third would need a reason.
 LIVE = 0
@@ -47,6 +48,18 @@ class Refused(Exception):
 
 class _IdentificationDue(Refused):
     pass
+
+
+class MissedIndex(Refused):
+    """The request's card index passed before it could be armed; nothing keyed.
+
+    A producer on a raster gives up that slot, not its contact. `shortfall` is
+    how many samples late the request was, always positive.
+    """
+
+    def __init__(self, message, shortfall):
+        super().__init__(message)
+        self.shortfall = shortfall
 
 
 class RequestState:
@@ -95,6 +108,10 @@ class TransmitHistory:
     sequence: int = 0
     end: int = 0
     receive_floor: int = field(default=0, compare=False)
+    emission_start: int | None = field(default=None, compare=False)
+    # Contact callbacks retain their birth history, so a strong request would chain contacts.
+    request_ref: weakref.ReferenceType[TxRequest | TxLease] | None = field(
+        default=None, compare=False, repr=False)
 
     @property
     def capture_floor(self):
@@ -150,21 +167,31 @@ class Identity:
         self.tone_hz = tone_hz
         self._last = time.monotonic()
         self._in_communication = False
+        #: Where an owed end-of-contact ID may key, or None for at once.
+        self.hold = None
 
     def note_sent(self) -> None:
+        # `due` clears before its hold does: the producer reads both unlocked.
         self._last = time.monotonic()
+        self.hold = None
 
     def begin(self) -> None:
         self._in_communication = True
 
-    def end(self, *, identified=False) -> None:
+    def end(self, *, identified=False, hold=None) -> None:
         """A communication ended, so an identification is owed now.
 
         The configured schedule includes a callsign at session end, so this
-        makes one due rather than merely noting the session closed.
+        makes one due rather than merely noting the session closed. `hold`
+        places that ID; it is published before the ID becomes due, because the
+        producer reads both without a lock.
         """
         self._in_communication = False
-        self._last = time.monotonic() if identified else time.monotonic() - self.interval_s
+        if identified:
+            self.note_sent()
+        else:
+            self.hold = hold
+            self._last = time.monotonic() - self.interval_s
 
     @property
     def due(self) -> bool:
@@ -187,6 +214,7 @@ class _Flight:
         self.finish = threading.Event()
         self.cut = None
         self.reason = ""
+        self.truncation = ""
         self.error = None
         self.end = None
         self.worker = None
@@ -203,8 +231,13 @@ class _Flight:
 class TxArbiter:
     def __init__(self, audio, rig: Rig, *, identity: Identity | None = None,
                  drive: float = levels.TX_DRIVE, settle_s: float = 0.0,
-                 attended=None, defer_identification=False) -> None:
+                 attended=None, defer_identification=False,
+                 voice_max_key_s=None, tune_max_key_s=None) -> None:
         self.audio, self.rig, self.identity = audio, rig, identity
+        self.voice_max_key_s = (voice_max_key_s if voice_max_key_s is not None
+                                else getattr(rig, "voice_max_key_s", 180.0))
+        self.tune_max_key_s = (tune_max_key_s if tune_max_key_s is not None
+                               else getattr(rig, "tune_max_key_s", 20.0))
         self.defer_identification = defer_identification
         self.drive, self.settle_s = drive, settle_s
         self._admit = threading.Condition(threading.Lock())
@@ -226,12 +259,66 @@ class TxArbiter:
         self.last_sent = {}
         self._history = TransmitHistory()
         self._polling = threading.local()
+        self._accounting_lock = threading.Lock()
         self._scan_hold = None
         self._contact_lock = threading.RLock()
         self._contact = None
         self._contact_authority = None
         self._contact_fence = None
         self._receive_boundary = (0, int(getattr(audio, "samples", 0)))
+        if getattr(rig, "asynchronous", False):
+            rig.stop_audio = self._stop_generation
+
+    def _stop_generation(self, token):
+        acquired = self._admit.acquire(blocking=False)
+        try:
+            flight = self._flight
+            if flight is None or flight.key_started is None or flight.done.is_set():
+                return
+            if flight.token is not None and flight.token.seq != token.seq:
+                return
+            if flight.token is None and token.seq != self.rig._seq:
+                return
+            if acquired:
+                self._halt_locked(flight, self.rig.attempt_failed(token) or "CAT key truncated")
+            else:
+                # A signal can interrupt this thread while it owns admission.
+                flight.stop.set()
+        finally:
+            if acquired:
+                self._admit.release()
+            self._wake.set()
+
+    def _account_cat(self, req, token, end):
+        attempt = self.rig.attempts.get(token.seq)
+        if attempt is None:
+            return
+        lock = threading.Lock()
+        accounted = False
+
+        def completed(_receipt):
+            nonlocal accounted
+            with lock:
+                if accounted:
+                    return
+                receipts = (attempt.on, attempt.off)
+                failed = bool(attempt.failure) or any(
+                    r is not None and r.done and r.state != 'accepted' for r in receipts)
+                if not failed and not all(r is not None and r.done for r in receipts):
+                    return
+                accounted = True
+                if not failed:
+                    with self._accounting_lock:
+                        self.sent += 1
+                self.records.put(dict(protocol=req.protocol, authority=req.authority,
+                    generation=token.seq, outcome='accounting failed' if failed else 'accounting accepted',
+                    end=end, rf_state='unknown', reason=attempt.failure))
+
+        self.records.put(dict(protocol=req.protocol, authority=req.authority,
+            generation=token.seq, outcome='accounting pending', end=end, rf_state='unknown'))
+        for receipt in (attempt.on, attempt.off):
+            if receipt is not None:
+                receipt.add_done_callback(completed)
 
     def _contact_authorized(self, authority, fence):
         if self._closed or fence is not None and not fence():
@@ -468,7 +555,8 @@ class TxArbiter:
                     and self._owner is None and self._flight is None
                     and self._scan_hold is None and protocol not in self.disabled
                     and not (set(self.active_protocols()) - {protocol})
-                    and getattr(self.rig, 'line_state', None) == 'low'):
+                    and (not self.rig.keyed if getattr(self.rig, 'asynchronous', False)
+                         else getattr(self.rig, 'line_state', None) == 'low')):
                 self._owner = TxRequest(ERRAND, -1, protocol='hold', authority=authority,
                                         control_fence=fence)
                 self._flight = flight = _Flight(self._owner)
@@ -571,12 +659,14 @@ class TxArbiter:
 
     def _send(self, req, flight):
         self._policy(req)
-        if req.at is not None and req.at < self.audio.sample_now():
+        now = self.audio.sample_now()
+        if req.at is not None and req.at < now:
             self.dropped_late += 1
-            raise Refused(f"{req.protocol}: scheduled index has passed")
+            raise MissedIndex(f"{req.protocol}: scheduled index has passed",
+                              int(now) - req.at)
         lead = max(req.settle_s, req.lead_s or 0)
         duration = req.duration_s + (0.1 if req.lead_s is not None else 0)
-        if duration > longest_burst_s(self.rig.max_key_s, lead):
+        if duration > longest_burst_s(self.rig.max_key_s, lead) and not getattr(self.rig, "asynchronous", False):
             self.refused += 1
             raise Refused("complete keyed interval exceeds max_key_s. Refused rather than truncated")
         self.audio.alive()
@@ -615,6 +705,12 @@ class TxArbiter:
                 flight.ptt_announced = True
             with self._admit:
                 flight.token = token
+                if getattr(self.rig, "asynchronous", False):
+                    failure = self.rig.attempt_failed(token)
+                    if not self.rig.owns_key(token):
+                        failure = failure or "an unkey overtook this CAT key"
+                    if failure:
+                        self._halt_locked(flight, failure)
                 try:
                     # Takeover accepts the already committed over, STOP does not.
                     if not flight.takeover:
@@ -670,11 +766,24 @@ class TxArbiter:
 
     def _transmit(self, req, flight, lead, duration):
         waveform = levels.at_drive(resample.for_card(req.audio, req.rate), self.drive * getattr(req, 'gain', 1.0))
+        if (getattr(self.rig, "asynchronous", False)
+                and lead + duration > self.rig.max_key_s):
+            tail = .1 if req.lead_s is not None else 0
+            permitted = max(0, int((self.rig.max_key_s - lead - tail) * CARD_RATE_HZ))
+            waveform = waveform[:permitted]
+            flight.truncation = f"finite key reached its {self.rig.max_key_s:g} s limit; transmission truncated"
+            self.rig.advisories.append(flight.truncation)
         loop_lat = getattr(self.audio, "loop_lat", 0)
         tx_latency = self.audio.tx_latency_n
         dac_lat = loop_lat - tx_latency
         settle = round(lead * CARD_RATE_HZ)
         deadline = time.monotonic() + lead + duration + 2
+        quiet = None
+        if getattr(self.rig, "asynchronous", False):
+            submission = (req.at - loop_lat - settle if req.at is not None
+                          else int(self.audio.sample_now()))
+            quiet = self.rig.cat.protect(int(self.rig.cat.clock()) +
+                                        submission - int(self.audio.sample_now()), None)
         try:
             # The card plays whatever is armed; a refusal inside key() arrives too late.
             if hasattr(self.rig, "permit"):
@@ -682,7 +791,10 @@ class TxArbiter:
             hold = self.rig.hold() if hasattr(self.rig, "hold") else nullcontext(True)
             with hold as held:
                 if not held:
-                    raise Refused("CAT hold missed the key deadline")
+                    if getattr(self.rig, "asynchronous", False):
+                        self.rig.advisories.append("CAT hold busy; ON queued; scheduled audio index unchanged, queue delay possible")
+                    else:
+                        raise Refused("CAT hold missed the key deadline")
                 if req.lead_s is None:
                     if req.at is None:
                         frame_at = getattr(self.audio, "dac_frame_at", None)
@@ -693,7 +805,8 @@ class TxArbiter:
                     at = self.audio.arm_burst(waveform, at=want)
                     if req.at is not None and at != want:
                         self.dropped_late += 1
-                        raise Refused(f'{req.protocol}: output cannot meet card index {req.at}')
+                        raise MissedIndex(f'{req.protocol}: output cannot meet card index {req.at}',
+                                          at - want)
                     flight.emission_start = at + tx_latency
                     flight.receive_end = flight.emission_start + len(waveform)
                     frame = at - dac_lat
@@ -716,6 +829,9 @@ class TxArbiter:
             if req.marks is not None:
                 offsets, callback = req.marks
                 for k, offset in enumerate(offsets):
+                    if (getattr(self.rig, "asynchronous", False)
+                            and offset * CARD_RATE_HZ / req.rate >= len(waveform)):
+                        break
                     self._wait_dac(frame + round(offset * CARD_RATE_HZ / req.rate),
                                    request=req, deadline=deadline, healthy=True,
                                    cancelled=lambda: self._cancelled(flight))
@@ -730,7 +846,16 @@ class TxArbiter:
                     raise BurstInvalidated("stopped")
                 if self.rig.retired:
                     raise BurstInvalidated("rig retired during burst")
-                self.sent += 1
+                if getattr(self.rig, "asynchronous", False):
+                    if flight.truncation:
+                        self.rig.record_truncation(token, flight.truncation)
+                    failure = self.rig.attempt_failed(token)
+                    if failure:
+                        raise Refused(failure)
+                if getattr(self.rig, "asynchronous", False):
+                    self._account_cat(req, token, end)
+                else:
+                    self.sent += 1
                 self.last_sent[req.protocol] = end
                 if self.identity is not None and req.protocol == 'ident':
                     self.identity.note_sent()
@@ -749,6 +874,9 @@ class TxArbiter:
             if stopped and isinstance(exc, BurstInvalidated):
                 raise BurstInvalidated("stopped") from exc
             raise
+        finally:
+            if quiet is not None:
+                self.rig.cat.unprotect(quiet)
 
     def _halt_locked(self, flight, why):
         if flight.done.is_set() or flight.stop.is_set():
@@ -758,8 +886,14 @@ class TxArbiter:
         flight.stop.set()
         if isinstance(flight.request, TxLease):
             flight.request.state_name = "halted"
+        report = ""
+        if why == "ceiling" and isinstance(flight.request, TxLease):
+            owner = flight.request
+            kind = f"attended {owner.key_kind}" if self._attended(owner.authority[0]) else "finite"
+            report = f"{kind} key reached its {owner.ceiling_s:g} s limit; transmission truncated"
+            flight.truncation = report
         self.records.put(dict(protocol=flight.request.protocol,
-                              authority=flight.request.authority, outcome=why,
+                              authority=flight.request.authority, outcome=why, reason=report or why,
                               end=flight.cut, cut=flight.cut,
                               key_index=getattr(flight.token, "card_index", None)))
         self._wake.set()
@@ -916,6 +1050,7 @@ class TxArbiter:
             self.audio.cancel_burst()
 
     def _contain(self, flight):
+        asynchronous = getattr(self.rig, "asynchronous", False)
         returned = threading.Event()
         unkeyed = threading.Event()
         settled_low = threading.Event()
@@ -957,15 +1092,15 @@ class TxArbiter:
 
         worker = threading.Thread(target=drop, name="tx-unkey", daemon=True)
         worker.start()
-        wait_until(returned.wait, time.monotonic() + 1.0)
+        sleep_until(returned.is_set, time.monotonic() + 1.0)
         confirmed = unkeyed.is_set() and getattr(self.rig, "line_state", None) == "low"
         pending_key = flight.key_started is not None and not flight.key_done.is_set()
         if flight.key_started is not None:
             # Only the unkey after the key finished can confirm; until it reads low, say no.
-            flight.unkey_confirmed = settled_low.is_set()
+            flight.unkey_confirmed = None if asynchronous else settled_low.is_set()
         # A key the rig refused has been unkeyed and fenced already: that refuses
         # this transmission, not the station, so an unconfirmed low here is not a panic.
-        fenced = (returned.is_set() and flight.token is None and not pending_key and not errors
+        fenced = (not asynchronous and returned.is_set() and flight.token is None and not pending_key and not errors
                   and getattr(self.rig, "keyed", True) is False
                   and getattr(self.rig, "retired", True) is False
                   and getattr(self.rig, "line_state", None) == "unconfirmed")
@@ -973,7 +1108,7 @@ class TxArbiter:
         if fenced and flight.key_started is not None:
             self.rig.advisories.append("*** PTT OFF NOT CONFIRMED — the keying line was not "
                                        "confirmed low; transmission refused ***")
-        if not returned.is_set() or (flight.key_started is not None and not fenced and
+        if not returned.is_set() or (not asynchronous and flight.key_started is not None and not fenced and
                                                (not confirmed or pending_key)):
             try:
                 self.rig.panic_unkey(flight.reason or "unkey unconfirmed or blocked")
@@ -995,7 +1130,7 @@ class TxArbiter:
                 # Ownership cannot pass a worker or ioctl still able to touch PTT.
                 returned.wait()
         if flight.key_started is not None:
-            flight.unkey_confirmed = settled_low.is_set()
+            flight.unkey_confirmed = None if asynchronous else settled_low.is_set()
         if errors and flight.error is None:
             flight.error = errors[0]
         if flight.error is not None:
@@ -1003,7 +1138,8 @@ class TxArbiter:
                 self._halt_locked(flight, str(flight.error))
         if flight.key_started is not None:
             self._history = TransmitHistory(self._history.sequence + 1,
-                flight.end or int(self.audio.sample_now()), flight.receive_end or 0)
+                flight.end or int(self.audio.sample_now()), flight.receive_end or 0,
+                flight.emission_start, weakref.ref(flight.request))
         if not flight.stop.is_set():
             self.records.put(dict(protocol=flight.request.protocol,
                                   authority=flight.request.authority,
@@ -1012,8 +1148,11 @@ class TxArbiter:
                                   keyed_s=flight.keyed_s, emission_start=flight.emission_start,
                                   emission_end=flight.end,
                                   cut=None))
+        if flight.truncation:
+            _log.warning(flight.truncation)
         if isinstance(flight.request, TxLease):
             flight.request.state_name = "halted" if flight.stop.is_set() else "released"
+            flight.request._unpin()
         flight.drained.set()
         flight.done.set()
         if isinstance(flight.request, TxLease) or flight.error is not None:
@@ -1031,14 +1170,14 @@ class TxArbiter:
               authority=None, capacity=CARD_RATE_HZ):
         return TxLease(self, protocol, emission, settle_s, idle, authority, capacity)
 
-    def identify(self, emission):
+    def identify(self, emission, *, at=None):
         self._not_from_owner_poll()
         if self.identity is None:
             raise Refused("no identity configured")
         if self._attended(None):
             raise Refused("attended session holds the rig")
         request = TxRequest(ERRAND, -1, protocol="ident", audio=self.identity.burst(),
-                            emission=emission, settle_s=self.settle_s)
+                            emission=emission, at=at, settle_s=self.settle_s)
         end = self.submit(request)
         self.identity.note_sent()
         return end
@@ -1110,6 +1249,14 @@ class TxLease:
         self._starved_since = None
         self._taking_over = False
         self._proxy = _LeaseStream(self)
+        self._dial_pin = None
+        self._dial_pin_lock = threading.Lock()
+
+    def _unpin(self):
+        with self._dial_pin_lock:
+            pin, self._dial_pin = self._dial_pin, None
+        if pin is not None:
+            pin.__exit__(None, None, None)
 
     @property
     def state(self):
@@ -1122,13 +1269,21 @@ class TxLease:
         self._flight = flight = arb._acquire(self, wait=True)
         try:
             arb._policy(self)
+            if getattr(arb.rig, "asynchronous", False):
+                pin = arb.rig.pin_dial()
+                pin.__enter__()
+                with self._dial_pin_lock:
+                    self._dial_pin = pin
             attended = arb._attended(self.authority[0])
-            self.ceiling_s = None if attended else arb.rig.max_key_s
+            self.key_kind = "tune" if self.protocol == "tune" else "voice"
+            self.ceiling_s = (arb.tune_max_key_s if self.key_kind == "tune"
+                              else arb.voice_max_key_s) if attended else arb.rig.max_key_s
             # The 5 s attended client acknowledgement belongs to the control
             # session; every lease holder/pump must still touch within 1 s.
             self.heartbeat_s = 1.0
             self.state_name = "keying"
-            token = arb._key(self, flight, open=True)
+            token = arb._key(self, flight, open=True, key_limit_s=self.ceiling_s,
+                             key_kind=self.key_kind)
             self.key_index = token.card_index
             if self.key_index is None:
                 raise BurstInvalidated("key did not report its card index")
@@ -1136,6 +1291,7 @@ class TxLease:
             self.state_name = "filling"
             return self
         except BaseException:
+            self._unpin()
             if flight.key_started is not None:
                 self.halt("key-up failed")
                 arb._await_finish(flight)

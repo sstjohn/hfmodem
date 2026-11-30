@@ -1022,11 +1022,21 @@ def word_tail(audio, fs=48000, *, origin=0, refine=False, work=None):
 
 
 def _despread_window(audio, fs, cfo_hz):
-    z = p4rx.audio_to_baseband(np.asarray(audio), fs)
+    # Each read of a growing capture probes the same placed windows again: the
+    # word head, the robust short and the normal head of one slot. Keyed on
+    # the samples themselves, a repeat is the identical result.
+    x = np.ascontiguousarray(audio)
+    return _despread_samples(x.tobytes(), x.dtype.str, fs, cfo_hz)
+
+
+@lru_cache(maxsize=16)
+def _despread_samples(samples, dtype, fs, cfo_hz):
+    z = p4rx.audio_to_baseband(np.frombuffer(samples, dtype), fs)
     tuned = z * np.exp(-2j * np.pi * cfo_hz * np.arange(len(z)) / p4rx.SAMPLE_RATE)
     chips = p4rx.matched_filter(tuned)[p4rx.MATCHED_DELAY : len(z) + p4rx.MATCHED_DELAY]
     spread = fftconvolve(chips, _SPREAD_KERNEL)[_SYMBOL_N - 1 :]
     power = fftconvolve(abs(chips) ** 2, abs(_SPREAD_TAPS[::-1]) ** 2)[_SYMBOL_N - 1 :]
+    spread.flags.writeable = power.flags.writeable = False
     return spread, power, len(chips)
 
 
@@ -1036,6 +1046,11 @@ def _despread_fraction(symbols, power, floor):
         np.maximum(power, 1e-30),
         out=np.zeros(power.shape),
         where=power > floor)
+
+
+def _sample_fractions(spread, power):
+    # The start bracket gathers each sample several times; divide once per sample.
+    return _despread_fraction(spread, power, max(float(power.max()) * 1e-9, 1e-30))
 
 
 def placed_despread(audio, fs, onset_s, cfo_hz, *, count=20, slack_s=0.035):
@@ -1054,12 +1069,7 @@ def placed_despread(audio, fs, onset_s, cfo_hz, *, count=20, slack_s=0.035):
         )
     )
     indices = starts[:, None] + _SYMBOL_N * np.arange(count)
-    fraction = np.divide(
-        abs(spread[indices]) ** 2 * _SPREAD_ENERGY,
-        np.maximum(power[indices], 1e-30),
-        out=np.zeros(indices.shape),
-        where=power[indices] > max(float(power.max()) * 1e-9, 1e-30),
-    ).mean(1)
+    fraction = _sample_fractions(spread, power)[indices].mean(1)
     best = int(fraction.argmax())
     return (
         float(fraction[best]),
@@ -1072,6 +1082,10 @@ LONG_OVERLAP_CORRELATION_MIN = .90
 """Guard against misaligned or foreign prefix buffers; not an SNR threshold."""
 
 
+def _prefix_rows(starts):
+    return starts[:, None]+_SYMBOL_N*np.arange(352)
+
+
 def prepare_despread_long(audio, fs, onset_s, cfo_hz):
     lo = round((onset_s-.035)*fs)
     hi = round((onset_s+3.230)*fs)
@@ -1079,12 +1093,23 @@ def prepare_despread_long(audio, fs, onset_s, cfo_hz):
         return None
     spread, power, size = _despread_window(audio[lo:hi], fs, cfo_hz)
     starts = np.arange(round(.070*p4rx.SAMPLE_RATE)+1)
-    indices = starts[:, None]+_SYMBOL_N*np.arange(352)
-    if indices[-1, -1]+_SYMBOL_N > size:
+    if starts[-1]+_SYMBOL_N*352 > size:
         return None
-    return dict(lo=lo, starts=starts, symbols=spread[indices], power=power[indices],
-                power_floor=max(float(power.max())*1e-9, 1e-30),
+    # Per sample, not per placement: the bracket's 2017 starts overlap, and
+    # the finish gathers only the rows it ranks.
+    floor = max(float(power.max())*1e-9, 1e-30)
+    return dict(lo=lo, starts=starts, spread=spread, power=power, power_floor=floor,
+                fraction=_despread_fraction(spread, power, floor),
                 cfo=cfo_hz, onset=round(onset_s*fs))
+
+
+def long_prefix_coherence(prepared):
+    """Best despread fraction of a prepared SF16 prefix.
+
+    Every fourth start of the bracket: the stride is a quarter chip and costs
+    under .01 of fraction on recorded copies, at a quarter of the work.
+    """
+    return float(prepared['fraction'][_prefix_rows(prepared['starts'][::4])].mean(1).max())
 
 
 def finish_despread_long(audio, fs, prepared, *, diagnostics=None, count=373):
@@ -1104,10 +1129,11 @@ def finish_despread_long(audio, fs, prepared, *, diagnostics=None, count=373):
         return 0., np.empty(0, complex), None, 'incomplete'
     indices, starts = indices[valid], starts[valid]
     tail = spread[indices]*np.exp(-2j*np.pi*(p4rx.CENTRE_HZ+cfo)*(begin-lo)/fs)
-    prefix = prepared['symbols'][valid]
-    overlap = np.sum(tail[:, :8].conjugate()*prefix[:, 344:352], axis=1)
+    rows = _prefix_rows(starts)
+    seam = prepared['spread'][rows[:, 344:352]]
+    overlap = np.sum(tail[:, :8].conjugate()*seam, axis=1)
     energy = np.sqrt(np.sum(abs(tail[:, :8])**2, axis=1)
-                     * np.sum(abs(prefix[:, 344:352])**2, axis=1))
+                     * np.sum(abs(seam)**2, axis=1))
     correlation = abs(overlap)/np.maximum(energy, 1e-30)
     usable = (abs(overlap) >= 1e-30) & (correlation >= LONG_OVERLAP_CORRELATION_MIN)
     if not np.any(usable):
@@ -1115,14 +1141,17 @@ def finish_despread_long(audio, fs, prepared, *, diagnostics=None, count=373):
             diagnostics['overlap_correlation'] = float(correlation.max())
         return 0., np.empty(0, complex), None, 'overlap'
     phase = overlap[usable]/abs(overlap[usable])
-    symbols = np.concatenate((prefix[usable], tail[usable, 8:]*phase[:, None]), axis=1)
-    powers = np.concatenate((prepared['power'][valid][usable], power[indices][usable, 8:]), axis=1)
+    rows = rows[usable]
+    body = tail[usable, 8:]*phase[:, None]
     floor = max(prepared['power_floor'], float(power.max())*1e-9, 1e-30)
-    fraction = _despread_fraction(symbols, powers, floor).mean(1)
+    head = (prepared['fraction'] if floor == prepared['power_floor'] else
+            _despread_fraction(prepared['spread'], prepared['power'], floor))
+    fraction = np.concatenate((head[rows], _despread_fraction(body, power[indices][usable, 8:], floor)),
+                              axis=1).mean(1)
     best = int(fraction.argmax())
     if diagnostics is not None:
         diagnostics['overlap_correlation'] = float(correlation[usable][best])
-    return (float(fraction[best]), symbols[best],
+    return (float(fraction[best]), np.concatenate((prepared['spread'][rows[best]], body[best])),
             lo+round(starts[usable][best]*fs/p4rx.SAMPLE_RATE), 'prepared')
 
 
@@ -1164,31 +1193,17 @@ def word_at(
         first = lo + round(first - shift * fs / p4words.SYMBOL_RATE)
     else:
         carrier = float(cfo_hz)
-        z = p4rx.audio_to_baseband(seg, fs)
-        tuned = z * np.exp(-2j * np.pi * carrier * np.arange(len(z)) / p4rx.SAMPLE_RATE)
-        chips = p4rx.matched_filter(tuned)[
-            p4rx.MATCHED_DELAY : len(z) + p4rx.MATCHED_DELAY
-        ]
+        # All sample phases in the small onset bracket, with one carrier.
+        spread, power, size = _despread_window(seg, fs, carrier)
         count = 20 if provisional else 27
         span = count * _SYMBOL_N
-        if len(chips) < span:
+        if size < span:
             return None
-        # All sample phases in the small onset bracket, with one carrier.
-        spread = fftconvolve(chips, _SPREAD_KERNEL)[_SYMBOL_N - 1 :]
-        power = fftconvolve(abs(chips) ** 2, abs(_SPREAD_TAPS[::-1]) ** 2)[
-            _SYMBOL_N - 1 :
-        ]
         starts = np.arange(
-            min(len(chips) - span + 1, round(2 * slack_s * p4rx.SAMPLE_RATE) + 1)
+            min(size - span + 1, round(2 * slack_s * p4rx.SAMPLE_RATE) + 1)
         )
         indices = starts[:, None] + _SYMBOL_N * np.arange(count)
-        fractions = np.divide(
-            abs(spread[indices]) ** 2 * _SPREAD_ENERGY,
-            np.maximum(power[indices], 1e-30),
-            out=np.zeros(indices.shape),
-            where=power[indices] > max(float(power.max()) * 1e-9, 1e-30),
-        )
-        ranks = fractions.mean(axis=1)
+        ranks = _sample_fractions(spread, power)[indices].mean(axis=1)
         recovery_ranks = ranks.copy() if reacquire else None
 
         def recover():

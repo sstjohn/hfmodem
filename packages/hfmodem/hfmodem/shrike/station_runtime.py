@@ -22,10 +22,10 @@ from types import SimpleNamespace
 from hfmodem.core import gil
 from hfmodem.core.identification import CallIdentity
 from hfmodem.core.operations import LeaseTimeout
-from hfmodem.core.waits import join, wait_until
+from hfhost.waits import join, wait_until
 
 from .arq import State, CONTYPE_ACCEPTS, parse_connect_arg
-from .station_io import StationInput
+from .station_io import FS, StationInput
 
 
 class _AttachmentEnded(ConnectionAbortedError):
@@ -44,6 +44,100 @@ def _apply_level(host, tx):
 
 
 from hfmodem.core.recording import contact_ended, inherit_boundaries
+
+
+ID_SUBMIT_MARGIN_S = .25
+"""How far ahead of its key a placed ID is submitted: one station tick, its
+lane polls and the arbiter's admission, with room to spare."""
+
+
+def _say(line):
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError):
+        pass        # a transcript that cannot take the line must not cost the ID
+
+
+class _IdHold:
+    """Where the CW ID owed by a contact that failed may key.
+
+    Our bursts open the peer's answer windows, so the ID first lets two cycles
+    pass after our last carrier, as FINAL CALL LISTEN does. On the raster the
+    contact leaves behind it then keys on our own comb, on the first slot the
+    native ID guard clears of the peer. Without that raster, or once placing
+    it has failed, it keys unplaced, two nominal cycles after our last output:
+    the ID always goes out.
+    """
+
+    def __init__(self, history_end):
+        self.earliest = self.cap = history_end + 2 * round(1.25 * FS)
+        self.raster = None
+
+    @classmethod
+    def on_raster(cls, port, tx, arbiter, history):
+        from .onair import _keyable_slot
+        hold = cls(history.end)
+        raster, slot = tx.raster, tx.slot
+        if raster is None or slot is None:
+            raise ValueError('the contact left no raster')
+        hold.clock, hold.arbiter, hold.epoch = port, arbiter, port.channel_epoch
+        hold._check_comb()
+        hold.settle_n = round(arbiter.settle_s * FS)
+        hold.air_n = hold.settle_n + len(arbiter.identity.burst(FS))
+        hold.lead_n = hold.settle_n + round(ID_SUBMIT_MARGIN_S * FS)
+        hold.rolls = 0
+        last = max(tx.tx_end or 0, history.end)
+        while raster.boundary(slot) - hold.settle_n < last + 2 * raster.cycle_n:
+            slot = raster.next_slot(slot)
+        hold.raster = raster
+        hold.slot = hold._guard(_keyable_slot(port, raster, slot, hold.lead_n, listen=False))
+        return hold
+
+    def _check_comb(self):
+        port = self.clock
+        if (port.capture_broken or port.capture_retired
+                or self.arbiter.receive_boundary[0] != self.epoch):
+            raise ValueError('the card clock no longer continues the contact raster')
+
+    def _guard(self, slot):
+        from .onair import ISS_GUARD_CYCLES, _id_guard_step
+        raster = self.raster
+        # Every piece of peer evidence ages out within this, so the guard
+        # cannot refuse past it.
+        self.cap = raster.boundary(slot) + (ISS_GUARD_CYCLES + 2) * raster.cycle_n
+        while True:
+            refusal, later = _id_guard_step(self.clock, raster, slot, raster.boundary(slot),
+                                            self.settle_n, self.air_n, self.lead_n)
+            if refusal is None:
+                return slot
+            slot = later
+            assert raster.boundary(slot) <= self.cap, f'station ID guard still refuses: {refusal}'
+
+    def place(self):
+        """The card index the ID may be submitted from, and its audio index
+        (None: unplaced). A slot the producer can no longer key rolls on, as
+        the native ID does, for as many slots as the native ID allows."""
+        if self.raster is not None:
+            from .onair import ISS_GUARD_CYCLES, _keyable_slot
+            try:
+                self._check_comb()
+                if _keyable_slot(self.clock, self.raster, self.slot, self.settle_n,
+                                 listen=False) != self.slot:
+                    self.rolls += 1
+                    if self.rolls > ISS_GUARD_CYCLES + 2:
+                        raise ValueError(f'late to {self.rolls} slots running')
+                    self.slot = self._guard(_keyable_slot(self.clock, self.raster,
+                        self.raster.next_slot(self.slot), self.lead_n, listen=False))
+                at = self.raster.boundary(self.slot)
+                return at - self.lead_n - self.clock.key_notice, at
+            except Exception as exc:
+                self.missed(exc)
+        return self.earliest, None
+
+    def missed(self, why):
+        """Placing failed, or a placed submission missed its index: no more slots."""
+        self.raster = None
+        _say(f'!! station ID leaves the contact raster: {why}')
 
 
 class StationPtcRuntime:
@@ -209,7 +303,7 @@ class StationPtcRuntime:
             call = arg if name == 'MYCALL' else self.host.mycall
             if call.upper() != self.link.station.arbiter.identity.mycall:
                 raise ValueError('PTC CWID requires the configured station CW identity')
-        if name == 'TXDELAY':
+        if name == 'TXDELAY' and not getattr(self.tx, 'cat_profile', False):
             from .onair import ANSWER_D_S
             if int(arg) * .005 + .010 > ANSWER_D_S:
                 raise ValueError('TXDelay exceeds the native call-answer turnaround')
@@ -249,8 +343,13 @@ class StationPtcRuntime:
         tx = onair.RadioTx(proxy, transmit=True, outdir=outdir,
             drive=station.arbiter.drive, settle=station.arbiter.settle_s,
             max_key=station.rig.max_key_s, drive_reference_mv=self.drive_reference_mv,
-            record_audio=False)
+            record_audio=False,
+            cat_profile=getattr(station.rig, "asynchronous", False),
+            tr_switch_s=(station.cfg.resolved_profile["tr_switch_s"]
+                         if getattr(station.rig, "asynchronous", False) else None))
         tx.live, tx.p4_probe, tx.defer_p3_cs = port, None, True
+        if tx.cat_profile:
+            port.cat_profile = True
         # Use the documented wire order and the native receiver's default.
         # Reversal swaps CS1/CS2 at zero errors; the CLI's MSB experiment is
         # not the station's control-word contract.
@@ -273,7 +372,10 @@ class StationPtcRuntime:
         inherit_boundaries(self.host.arq, self)
         self.tx = tx
         if tx.settle + .010 > onair.ANSWER_D_S:
-            raise ValueError('station PTT settle exceeds the native call-answer turnaround')
+            if tx.cat_profile:
+                print('!! station PTT settle exceeds the native call-answer turnaround; CAT timing advisory', flush=True)
+            else:
+                raise ValueError('station PTT settle exceeds the native call-answer turnaround')
         _apply_level(self.host, tx)
         tx.prepare_p1_setup()
         tx.sessrx = onair._SessionRx(self.host)
@@ -305,6 +407,7 @@ class StationPtcRuntime:
                     else:
                         self.tx.outdir = outdir
                     tx = self.tx
+                    port.pin_dial()
                     _apply_level(host, tx)
                     args = onair.build_parser().parse_args(['--transmit', '--mycall', host.arq.mycall
                         if called is None else host.mycall])
@@ -322,11 +425,14 @@ class StationPtcRuntime:
                         arbiter = self.link.station.arbiter
                         history = arbiter.transmit_history()
                         identified = arbiter.last_sent.get('ident') == history.end
-                        identity.end(identified=identified)
+                        hold = None if identified else self._id_hold(port, history)
+                        identity.end(identified=identified, hold=hold)
                         # On failed output, the station's existing ID producer
                         # owns the owed identification. Keep this contact busy
                         # while the main station discharges it; no new RF here.
-                        deadline = time.monotonic() + self.link.station.rig.max_key_s + 2
+                        wait_s = (0 if hold is None else
+                                  max(0, hold.cap - self.link.station.audio.samples) / FS)
+                        deadline = time.monotonic() + wait_s + self.link.station.rig.max_key_s + 2
                         while identity.due and not self._stop.is_set():
                             self._service()
                             if time.monotonic() >= deadline:
@@ -352,6 +458,17 @@ class StationPtcRuntime:
                 outdir.rmdir()          # only empty success directories are removed
             except OSError:
                 self._retained += 1    # preserve every file, including operator additions
+
+    def _id_hold(self, port, history):
+        # Runs while a failure unwinds: an error here must not cost the ID.
+        try:
+            if self.tx is None:
+                raise ValueError('the contact left no transmitter')
+            return _IdHold.on_raster(port, self.tx, self.link.station.arbiter, history)
+        except Exception as exc:
+            hold = _IdHold(history.end)
+            _say(f'!! station ID placed without the contact raster: {exc}')
+            return hold
 
     def _answer_timing_ready(self):
         try:
@@ -420,6 +537,9 @@ class StationPtcRuntime:
             self._serve.wait()
             if self._stop.is_set():
                 return
+            from . import onair
+            # Before the first transport opens capture: no call can be owed yet.
+            print(f'P3 readers warmed in {onair._p3_warm_readers() * 1e3:.0f} ms', flush=True)
             self._new_transport(self.recovery_root)
             if self._managed:
                 self._retire_port()

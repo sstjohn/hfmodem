@@ -43,7 +43,9 @@ def test_delayed_or_small_opening_obeys_the_speed_policy(policy, queue):
         assert a._inflight is None
         a.on_host_data(BODY)
         host.tick()
-    target, fallback = (3, 2) if policy == 'current' else (1, None)
+    # SCS 15.4.2 under either policy: an opening answered with nothing queued
+    # stays at SL1, and bytes written after it do not climb retroactively.
+    target, fallback = (3, 2) if policy == 'current' and queue else (1, None)
     packet = a._inflight
     assert packet.sl == seam.frames[-1][0] == target and packet.seq == 1
     assert packet.trial_from == fallback
@@ -61,7 +63,7 @@ def test_opening_maxtry_returns_one_rung_and_conserves_the_wire(policy, delayed,
     if delayed:
         a.on_host_data(BODY)
         host.tick()
-    target = 1 if delayed and policy == 'stock' else min(3, top)
+    target = 1 if delayed else min(3, top)
     assert a._inflight.sl == target
     if target == 1:
         assert a._inflight.trial_from is None
@@ -92,7 +94,7 @@ def test_next_preserves_the_existing_opening(policy, delayed):
     if delayed:
         a.on_host_data(BODY)
         host.tick()
-    target = 1 if delayed and policy == 'stock' else 2
+    target = 1 if delayed else 2
     packet = a._inflight
     assert packet.sl == seam.frames[-1][0] == target
     assert packet.seq == 1 and packet.trial_from == (1 if target == 2 else None)
@@ -131,7 +133,8 @@ def test_delayed_fallback_cannot_escape_its_turn(clear):
     host, seam = opening(queued=b'')
     a = host.arq
     control(host, 4)
-    assert a._p3_next_trial_from == a._p3_open_fallback == 2
+    assert a._p3_next_trial_from is None and a.speed_level == 1
+    a._p3_next_trial_from = a._p3_open_fallback = 2
     if clear == 'take':
         a._take_link()
     elif clear == 'give':

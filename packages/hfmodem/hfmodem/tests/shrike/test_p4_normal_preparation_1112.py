@@ -89,3 +89,18 @@ def test_changed_overlap_refuses_cached_normal_filter_splice(long_encoder):
     changed[onset+3*FS:] = np.random.default_rng(111214).normal(0, .1, len(changed)-onset-3*FS)
     assert rx._finish_normal_long(entry['prepared'], changed, 0) is None
     assert not rx._long_jobs
+
+
+@pytest.mark.parametrize('fs', [11025, 22050, 47996])
+def test_inexact_splice_phase_converts_nothing(monkeypatch, fs):
+    # The finish refuses a fractional 28.8 kHz splice, so preparing from that
+    # base would spend the 3.28 s conversion every cycle for nothing.
+    rx = P4Receiver(fs, admitted=True)
+    rx.clock = Clock(Expect.PACKET, fs, .33, 3.75, 0.)
+    entry = dict(kind='normal', start=0, base_origin=0, cfo=0., complete=False)
+    rx._long_cache[(fs, 0.)] = entry
+    monkeypatch.setattr(p4rx, 'audio_to_baseband', lambda *args: pytest.fail('converted'))
+    rx._prepare_normal_long_window(np.zeros(5*fs), 0)
+    assert 'prepared' not in entry
+    # SF8's 100 ms base is exact at 22050 and keeps its splice.
+    assert (rx._unprepared_normal_long(fs-round(.100*fs)) is entry) == (fs == 22050)

@@ -94,6 +94,18 @@ def _order(speedlevel):
     return np.frombuffer(order.astype(np.intp).tobytes(), dtype=np.intp)
 
 
+def codeword(frame, g):
+    """Serialized coded bits of a frame in geometry g."""
+    wire = p4frame.encode_field(frame.data, frame.status)
+    prefix = np.r_[np.unpackbits(np.frombuffer(wire, np.uint8), bitorder='little'),
+                   np.zeros(g.padding, np.uint8)]
+    state = p4coding.rsc_encode(prefix, initial_state=(0, 0, 0)).final_state
+    bits = np.r_[prefix, p4coding.rsc_terminate(state).systematic].astype(np.uint8)
+    c1 = p4coding.rsc_encode(bits, initial_state=(0, 0, 0)).parity
+    c2 = p4coding.rsc_encode(bits[g.order], initial_state=(0, 0, 0)).parity
+    return np.r_[bits, np.asarray(c1)[g.c1_slice], np.asarray(c2)[g.c2_slice]]
+
+
 @dataclass(frozen=True)
 class LongMember:
     geometry: LongGeometry
@@ -150,6 +162,7 @@ class LongResult:
     elapsed_seconds: float
     component_calls: int
     constituent_positions: int
+    level_stop: tuple[int, int] | None = None
 
     @property
     def complete(self):
@@ -176,13 +189,11 @@ def _check(bits, member, member_index, tier, found):
             # Scaling before summation keeps support finite for extreme LLRs.
             scale = np.max(abs(observed))
             weights = observed / scale if scale else observed
-            # Match the native left-to-right reduction at the strict zero boundary.
-            total = support = 0.0
-            for w, b in zip(weights, expected):
-                value = float(w)
-                total += abs(value)
-                support += value * (1 - 2 * int(b))
-            support = support / total if total else 0.0
+            # Match the native left-to-right reduction from zero at the strict
+            # zero boundary; accumulate, unlike sum, never reorders.
+            total = np.add.accumulate(np.r_[0., abs(weights)])[-1]
+            support = np.add.accumulate(np.r_[0., weights * (1 - 2. * expected)])[-1]
+            support = float(support / total) if total else 0.0
             rows.append(RegionAgreement(name, errors, 1 - errors / len(observed), support))
         agreements = tuple(rows)
         if padding and flush and all(r.weighted_support > 0 for r in agreements):
@@ -317,6 +328,16 @@ def _python_advance(job, deadline):
         calls = 0 if tier == 0 else 1 if tier in (1, 2) else 2
         while job.member_index < len(job.members):
             i = job.member_index
+            if (job.policy == 'live' and job.found
+                    and job.members[i].geometry.speedlevel != next(iter(job.found))[0]):
+                if i in job.pending:
+                    # A same-geometry batch ran this member ahead; it is not visited.
+                    job.pending.pop(i)
+                    job.calls -= calls
+                    job.positions -= calls * job.members[i].geometry.systematic
+                job.skipped += 1
+                job.member_index += 1
+                continue
             needed = 0 if i in job.pending else calls
             if (deadline is not None and time.monotonic() >= deadline
                     or job.component_budget is not None and job.calls + needed > job.component_budget):
@@ -394,7 +415,7 @@ class LongSearch:
         self.llrs = np.frombuffer(self.llrs.tobytes(), dtype=np.float64).reshape(self.llrs.shape)
         self.priors = np.zeros((len(self.members), width))
         self.first = np.zeros_like(self.priors)
-        self.tier = self.calls = self.positions = 0
+        self.tier = self.calls = self.positions = self.skipped = 0
         self.member_index = 0
         self.backend_failed = False
         self.pending = {}
@@ -429,9 +450,10 @@ class LongSearch:
         identities = tuple(self.found.values())
         state = 'incomplete' if not self.done else 'ambiguous' if len(identities) > 1 else 'unique' if identities else 'unread'
         selected = next((p for p in self.outcomes if p.identity_index == 0), None) if len(identities) == 1 else None
+        level_stop = (next(iter(self.found))[0], self.skipped) if self.skipped else None
         return LongResult(state, identities[0] if state == 'unique' else None, identities,
                           self.tier - 1, tuple(self.outcomes), selected, tuple(self.costs),
-                          self.elapsed, self.calls, self.positions)
+                          self.elapsed, self.calls, self.positions, level_stop)
 
 
 # Load and self-test before the first work grant, after the reference is defined.

@@ -465,10 +465,10 @@ def test_a_hold_places_a_comb_no_clock_has_placed(tmp_path):
 LONG_WIDTH, LONG_CYCLE = 158160, 180000
 
 
-def test_a_long_reply_sits_on_the_long_answer_slot(tmp_path):
-    """3402.25 ms past the long packet it answers, where the 69.5 ms aim put
-    long replies on air and K4MSU and WS8EOC took 116 of 155 of them. WS8EOC
-    11-07 17:50Z refused 38 of 45 at 3399, two short cycles past the short slot."""
+def test_a_long_reply_holds_the_short_answer_two_slots_on(tmp_path):
+    """Where the first long ACK keys: the short answer's comb, 3390 ms past the
+    long packet. Stock-to-stock long answers sit 3389.4-3392.5 ms
+    (`_MasterGrid.regear`)."""
     s, tx, live, grid, origin, index = mail_link(tmp_path)
     grid.regear(True)
     start = origin + (index + 1) * CYCLE
@@ -479,7 +479,21 @@ def test_a_long_reply_sits_on_the_long_answer_slot(tmp_path):
         # The long reply is the third slot on from its packet's.
         tx.aim(grid, grid.cycles + 3)
         slot = onair._p3_place_reply(grid, tx, grid.cycles + 3)
-        assert grid.boundary(slot) + LEAD == start + k * LONG_CYCLE + round(3.40225 * FS)
+        assert grid.boundary(slot) + LEAD == start + k * LONG_CYCLE + round(3.390 * FS)
+
+
+def test_an_unseated_long_reply_goes_to_the_long_answer_slot(tmp_path):
+    """3402.25 ms, where the 69.5 ms aim put long replies on air and K4MSU and
+    WS8EOC took 116 of 155 of them, for a comb no reply clock has placed."""
+    s, tx, live, grid, origin, index = mail_link(tmp_path)
+    tx.reply_clock.pulse_epoch = None
+    grid.regear(True)
+    start = origin + (index + 1) * CYCLE
+    grid.cycles = index + 1
+    grid.note_p3_packet(start, LONG_WIDTH, LONG_CYCLE, swapped=None, identity=(*FORM, 0, b'long'))
+    tx.aim(grid, grid.cycles + 3)
+    slot = onair._p3_place_reply(grid, tx, grid.cycles + 3)
+    assert grid.boundary(slot) + LEAD == start + round(onair.P3_LONG_ANSWER_S * FS)
 
 
 def test_the_cs6_window_arms_each_owed_long_boundary(tmp_path, monkeypatch):

@@ -9,6 +9,11 @@ Table values were derived from recorded on-air transmissions and match the
 publicly documented Visual Basic `Rnd` generator (Microsoft KB 231847). Each
 stream is confirmed by closure: its draws end exactly on the next record's seed.
 
+Every accessor here reads the table bank in effect (`kestrel.banks.current()`):
+the built-in bank takes the generator paths below, and any other bank supplies
+its own materialised tables. The generator states themselves (`_gap`,
+`_next_seed`, `_base_stream_gap`) exist only under the built-in bank.
+
 The table definitions are grouped by method:
 
   * **Computed from the `Rnd` stream** (`draw`/`permutation`/`whitener`): the
@@ -38,10 +43,13 @@ The table definitions are grouped by method:
 from __future__ import annotations
 
 import math
+import operator
 from fractions import Fraction
-from functools import cache
+from functools import cache, lru_cache
 
 import numpy as np
+
+from .. import banks
 
 
 # --------------------------------------------------------------------------- #
@@ -58,12 +66,41 @@ import numpy as np
 # 100000 draws, and each disagreement shifts every later value in the column,
 # desynchronising 9 of the interleaver columns. The witness is turbo column 7,
 # n=2104, s=5613669: shift-and-truncate gives 703, the binary32 multiply 704.
-_MULT, _INCR, _MOD = 0x43FD43FD, 0xC39EC3, 1 << 24
+MULT, INCR, PERIOD = 0x43FD43FD, 0xC39EC3, 1 << 24
+MASK = PERIOD - 1
 
 
 def step(s: int) -> int:
     """One LCG advance."""
-    return (s * _MULT + _INCR) & (_MOD - 1)
+    return (s * MULT + INCR) & MASK
+
+
+@lru_cache(maxsize=4096)
+def affine(k: int) -> tuple[int, int]:
+    """`(a, c)` with `k` advances taking any `s` to `(a*s + c) mod 2**24`. The
+    period is 2**24, so a negative `k` goes back."""
+    a, c, ma, mc = 1, 0, MULT, INCR
+    k %= PERIOD
+    while k:
+        if k & 1:
+            a, c = ma * a & MASK, (ma * c + mc) & MASK
+        ma, mc = ma * ma & MASK, (ma * mc + mc) & MASK
+        k >>= 1
+    return a, c
+
+
+def jump(s, k: int):
+    """The state `k` advances from `s`, an integer or an array of states."""
+    a, c = affine(int(k))
+    if isinstance(s, np.ndarray):
+        return (s.astype(np.uint64) * np.uint64(a) + np.uint64(c)) & np.uint64(MASK)
+    return (int(s) * a + c) & MASK
+
+
+def draws(states, n: int) -> np.ndarray:
+    """`draw` over an array of states, as the binary32 multiply itself."""
+    return (np.asarray(states).astype(np.float32) * np.float32(n)
+            * np.float32(2.0**-24)).astype(np.int64)
 
 
 def draw(s: int, n: int) -> int:
@@ -71,7 +108,7 @@ def draw(s: int, n: int) -> int:
 
     `float32(s*n / 2**24) = round24(s*n) / 2**24`, since dividing by a power of
     two only shifts the exponent; so the floored draw is `round24(s*n) >> 24`."""
-    p = s * n
+    p = operator.index(s) * n          # a float state would truncate silently
     width = p.bit_length()
     if width > 24:
         shift = width - 24
@@ -95,9 +132,8 @@ def permutation(n: int, seed: int) -> tuple[np.ndarray, int]:
     s, k = seed, 0
     a, c = _permutation_jumps()
     while k < n:
-        states = (a * np.uint64(s & (_MOD - 1)) + c) & np.uint64(_MOD - 1)
-        values = (states.astype(np.float32) * np.float32(n)
-                  * np.float32(2.0**-24)).astype(np.int64)
+        states = (a * np.uint64(s & MASK) + c) & np.uint64(MASK)
+        values = draws(states, n)
         _, first = np.unique(values, return_index=True)
         take = np.sort(first[~seen[values[first]]])[:n - k]
         out[k:k + len(take)] = values[take]
@@ -114,18 +150,22 @@ def _permutation_jumps() -> tuple[np.ndarray, np.ndarray]:
     # Affine jumps advance any starting state by j + 1 draws.
     mult, incr = 1, 0
     for j in range(len(a)):
-        mult, incr = (mult * _MULT) % _MOD, (incr * _MULT + _INCR) % _MOD
+        mult, incr = (mult * MULT) % PERIOD, (incr * MULT + INCR) % PERIOD
         a[j], c[j] = mult, incr
     return a, c
 
 
-def whitener(nbits: int | None = None, seed: int = 29318) -> np.ndarray:
+def whitener(nbits: int | None = None, seed: int | None = None) -> np.ndarray:
     """The additive pre-FEC PN whitener, one bit per byte: `bit = s >> 23`.
 
     One sequence whitens every record at every bandwidth, each over its own
-    information bits; the default length is the longest record's."""
+    information bits; the default length is the longest record's. The bank in
+    effect supplies the sequence; the built-in bank generates it from 29318."""
     nbits = _INFO_BITS if nbits is None else nbits
-    s = seed
+    bank = banks.current()
+    if seed is None and bank is not banks.BUILTIN:
+        return bank.whitener[:nbits].copy()
+    s = 29318 if seed is None else seed
     out = np.empty(nbits, dtype=np.uint8)
     for i in range(nbits):
         s = step(s)
@@ -137,14 +177,23 @@ def whitener(nbits: int | None = None, seed: int = 29318) -> np.ndarray:
 _S_BINS, _S_COLS = 62, 409
 
 
-@cache
 def scramble() -> np.ndarray:
     """The OFDM cell scramble `S[bin, column] = Int(Rnd*129)`, (62, 409).
 
     Drawn row-major from the whitener's own seed: bin k column c is draw
     `1 + 409*k + c`. One table serves every bandwidth and level; a cell goes on
     air as `value * exp(-j*2*pi*S/128)`, which is why the 2*pi/128 lattice shows
-    through at every OFDM level."""
+    through at every OFDM level.
+
+    The bank in effect supplies this table; the built-in bank generates it."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.ofdm_phase[:_S_BINS, :_S_COLS]
+    return _scramble()
+
+
+@cache
+def _scramble() -> np.ndarray:
     s, out = 29318, np.empty(_S_BINS * _S_COLS, dtype="<i4")
     for i in range(len(out)):
         s = step(s)
@@ -191,9 +240,19 @@ _SPECS = {"bw2300": BW2300, "bw500": BW500, "bw2750": BW2750}
 _INFO_BITS = max(n2 for spec in _SPECS.values() for _, _, n2 in spec)
 
 
-@cache
 def _columns(spec: tuple) -> tuple:
-    """Per record, the (stage-1, stage-2) permutation pair, stage 2 continuing."""
+    """Per record, the (stage-1, stage-2) permutation pair, stage 2 continuing.
+
+    The bank in effect supplies the pairs; the built-in bank generates them."""
+    bank = banks.current()
+    if bank is banks.BUILTIN:
+        return _generated_columns(spec)
+    bw = next(int(name[2:]) for name, rows in _SPECS.items() if rows == spec)
+    return tuple(bank.record(bw, r)[:2] for r in range(len(spec)))
+
+
+@cache
+def _generated_columns(spec: tuple) -> tuple:
     out = []
     for seed, n1, n2 in spec:
         p1, s = permutation(n1, seed)
@@ -208,7 +267,18 @@ def interleaver(bandwidth: str, stage: int, record: int) -> np.ndarray:
     """Record ``record``'s stage-1 (channel) or stage-2 (turbo) permutation."""
     if bandwidth not in _SPECS:
         raise ValueError(bandwidth)
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        if stage not in (1, 2):
+            raise ValueError(stage)
+        return bank.record(int(bandwidth[2:]), record)[stage - 1]
     return _columns(_SPECS[bandwidth])[record][stage - 1]
+
+
+def _generator_state(name: str) -> None:
+    if banks.current() is not banks.BUILTIN:
+        raise ValueError(f"{name} is a built-in generator state; a table bank supplies "
+                         "its tables materialised")
 
 
 # --------------------------------------------------------------------------- #
@@ -218,12 +288,17 @@ def interleaver(bandwidth: str, stage: int, record: int) -> np.ndarray:
 _REF_POS = np.array([(279 * k + 263) // 17 for k in range(24)])
 
 
-@cache
 def _base_stream_gap() -> int:
     """LCG state at the record-3 -> record-4 gap: after record 3's two permutations.
 
     Continuing the master interleaver stream to here, the base tables that follow
     are the next 419 draws, and they close exactly on record 4's own seed."""
+    _generator_state("_base_stream_gap")
+    return _base_gap_state()
+
+
+@cache
+def _base_gap_state() -> int:
     _, s = permutation(1484, 9947396)          # BW2300 record-3 stage 1
     _, s = permutation(736, s)                 # record-3 stage 2
     return s
@@ -242,7 +317,15 @@ def alloc_col3(span: int = 16, first_bin: int = 9) -> np.ndarray:
 
     (`9 + (state >> 20)` is `9 + draw(s, 16)`: `s*16` carries no bits below the
     rounding point, so round-half-even never fires at span 16.)
+
+    The bank in effect supplies this table; the built-in bank generates it.
     """
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        bw = {(16, 9): 2300, (20, 6): 2750}.get((span, first_bin))
+        if bw is None:
+            raise ValueError("a bank's allocation is the BW2300 or BW2750 comb")
+        return bank.tables(bw, 3)["allocation"]
     s = _base_stream_gap()
     out = np.empty(395, dtype="<i4")
     for i in range(395):
@@ -257,6 +340,9 @@ def map2_col3() -> np.ndarray:
     These 24 draws follow the 395 `alloc` draws in the same stream; the state lands
     on 15597635 after them -- record 4's stage-1 seed -- which is what fixes this
     as a continuation rather than a coincidence."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.tables(2300, 3)["map2"]
     s = _base_stream_gap()
     for _ in range(395):
         s = step(s)
@@ -327,11 +413,17 @@ def base_bins_col2() -> np.ndarray:
     stands as read off the air rather than fitted to a formula that does not
     close.
     """
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.tables(2300, 2)["base_bins"]
     return np.array(_REC2_BINS, dtype="<i4")
 
 
 def map1_col2() -> np.ndarray:
     """Reference gate for record 2: a 1 at each of its 24 pilot columns."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.tables(2300, 2)["map1"]
     out = np.zeros(228, dtype="<i4")
     out[_REF_POS2] = 1
     return out
@@ -399,6 +491,9 @@ def base_bins_col1() -> np.ndarray:
     over the 204 data columns against record 2's `{-1: 9, 0: 57, +1: 77, +2: 48,
     +3: 13}`. Near enough to be the same stream, not near enough to be the table.
     """
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.tables(2300, 1)["base_bins"]
     return np.array(_REC1_BINS, dtype="<i4")
 
 
@@ -409,11 +504,17 @@ def base_bins_col0() -> np.ndarray:
     values in 64 bins, so an allocation reaches a quarter of the comb and the
     columns are even more nearly self-determining than record 1's.
     """
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.tables(2300, 0)["base_bins"]
     return np.array(_REC0_BINS, dtype="<i4")
 
 
 def map1_col0() -> np.ndarray:
     """Reference gate for record 0: a 1 at each of its 24 pilot columns."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.tables(2300, 0)["map1"]
     out = np.zeros(124, dtype="<i4")
     out[_REF_POS0] = 1
     return out
@@ -529,9 +630,14 @@ _BW500_REC0_BINS = (
 )
 
 
-@cache
 def _gap(bw: str, rec: int) -> int:
     """LCG state at the gap after a record's two permutations."""
+    _generator_state("_gap")
+    return _gap_state(bw, rec)
+
+
+@cache
+def _gap_state(bw: str, rec: int) -> int:
     seed, n1, n2 = _SPECS[bw][rec]
     _, s = permutation(n1, seed)
     _, s = permutation(n2, s)
@@ -543,6 +649,7 @@ def _bw500_gap(rec: int) -> int:
 
 
 def _next_seed(bw: str, rec: int) -> int:
+    _generator_state("_next_seed")
     spec = _SPECS[bw]
     return spec[rec + 1][0] if rec + 1 < len(spec) else _CHAIN_END[bw]
 
@@ -560,6 +667,9 @@ def bw500_ref_cols(rec: int) -> np.ndarray:
     the data symbol the other column carries reads the same in both overs); 74 is
     the one the simpler form gives, and either choice decodes both overs to the
     same bytes."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.tables(500, rec)["references"]
     a, b, d = _BW500_INDEX[rec][3]
     return np.array([(a * k + b) // d for k in range(_BW500_NREF)])
 
@@ -581,6 +691,9 @@ def bw500_alloc(rec: int) -> np.ndarray:
     a 225-byte gateway greeting (the level-1 over carries its first nine
     bytes), both giving the same 124 numbers, 29 data and 6 reference
     columns wrapping the 21-bin comb, which is what fixes the modulus at 21."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.tables(500, rec)["allocation"]
     ncol, first, span, _ = _BW500_INDEX[rec]
     if rec == 0:
         return np.array(_BW500_REC0_BINS, dtype="<i4")
@@ -601,6 +714,9 @@ def bw500_map2(rec: int) -> np.ndarray:
     14955604, 7910701 for records 2, 1, 0 -- which is what fixes each pair as a
     continuation rather than a lucky reseed, and the column count as 226 / 228 /
     124 rather than any other split of the gap."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.tables(500, rec)["reference_classes"]
     ncol = _BW500_INDEX[rec][0]
     s = _bw500_gap(rec)
     for _ in range(ncol):
@@ -625,7 +741,6 @@ _OFDM = {"bw2300": (range(9, 16), 8, 49, 1, (14, 15)),
          "bw2750": (range(10, 17), 3, 59, 1, (15, 16))}
 
 
-@cache
 def gap_cells(bw: str, rec: int) -> np.ndarray:
     """An OFDM record's gap cells, (carriers, cells per carrier), in draw order.
 
@@ -633,7 +748,15 @@ def gap_cells(bw: str, rec: int) -> np.ndarray:
     values is drawn again (BW500's four per carrier; BW2300 and BW2750 have one,
     so never). The draws close exactly on the next record's seed -- 49 at BW2300,
     59 at BW2750, 44-49 at BW500 -- which is what fixes the gap as these cells and
-    nothing else."""
+    nothing else. The bank in effect supplies these; the built-in bank draws them."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.tables(int(bw[2:]), rec)["gap_cells"]
+    return _gap_cells(bw, rec)
+
+
+@cache
+def _gap_cells(bw: str, rec: int) -> np.ndarray:
     recs, _, ncar, per, qam = _OFDM[bw]
     if rec not in recs:
         raise ValueError(f"{bw} record {rec} is not OFDM")
@@ -663,7 +786,6 @@ _TONE = {("bw500", 3): (2, 18, 392), ("bw500", 4): (2, 18, 393), ("bw500", 5): (
     for bw in ("bw2300", "bw2750")}
 
 
-@cache
 def tone_pilots(bw: str, rec: int) -> tuple[tuple[int, ...], ...]:
     """A tone record's pilot columns per band, sorted, counted from the reference.
 
@@ -671,7 +793,15 @@ def tone_pilots(bw: str, rec: int) -> tuple[tuple[int, ...], ...]:
     distinct values, from the record's gap; the draws close on the next record's
     seed. A pilot column repeats the previous cell. BW500 records 3-5 (levels
     4-6), BW2300 records 4-8 (levels 5-9) and BW2750 records 4-9 (levels 5-10)
-    are the one law."""
+    are the one law. The bank in effect supplies these; the built-in bank draws them."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return bank.tables(int(bw[2:]), rec)["tone_pilots"]
+    return _tone_pilots(bw, rec)
+
+
+@cache
+def _tone_pilots(bw: str, rec: int) -> tuple[tuple[int, ...], ...]:
     nb, npil, ncols = _TONE[bw, rec]
     s, out = _gap(bw, rec), []
     for _ in range(nb):
@@ -831,9 +961,23 @@ _GRID480_CELLS = (
 )
 
 
-@cache
 def _grid480_k() -> np.ndarray:
+    """``(index, k)`` of every known grid480 cell. The bank in effect supplies
+    them from its PSK phase rows 0 and 1; the built-in bank's are measured."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        return _bank_grid480_k(bank)
+    return _measured_grid480_k()
+
+
+@cache
+def _measured_grid480_k() -> np.ndarray:
     return np.array(_GRID480_CELLS, dtype=np.int64)
+
+
+def _bank_grid480_k(bank) -> np.ndarray:
+    indices = np.flatnonzero((bank.psk_known[:2] & bank.grid480_keyed).ravel())
+    return np.column_stack((indices, bank.psk_phase[:2].ravel()[indices])).astype(np.int64)
 
 
 def grid480() -> np.ndarray:
@@ -1140,7 +1284,13 @@ _GRID_ROWS = {
 
 
 def grid_row(b: int) -> np.ndarray:
-    """Row b of the tone family's de-rotation grid, as lattice integers by column."""
+    """Row b of the tone family's de-rotation grid, as lattice integers by column.
+    The bank in effect supplies the rows; the built-in bank's are measured."""
+    bank = banks.current()
+    if bank is not banks.BUILTIN:
+        # A row runs to its last known cell, as a measured row runs as far as it was measured.
+        known = np.flatnonzero(bank.psk_known[b])
+        return bank.psk_phase[b, :known[-1] + 1 if len(known) else 0]
     if b < 2:
         k = _grid480_k()[:, 1]
         n = len(k) // 2

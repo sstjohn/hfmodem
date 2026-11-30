@@ -32,3 +32,6 @@ def test_unread_greeting_keys_every_slot_and_the_v27_run_takes_the_turn(monkeypa
     assert answer['at'] > turn['at']
     assert (answer['kind'], answer['state'], answer['status']) == ('body', 'ISS_HANDBACK', 0x40)
     assert probe.reason != 'peer silent'
+    # Our closing ID fills the tape from 48.181 to 51.840. It is ours, not the
+    # gateway's carrier, so the hold still keys every slot to the tape's end.
+    assert [round(e['at'] / FS, 3) for e in keyed(probe, 48.)] == [48.184, 49.434, 50.684, 51.934]

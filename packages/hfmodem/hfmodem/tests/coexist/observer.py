@@ -715,7 +715,7 @@ class TracedProcess:
         self._out = (directory / 'stdout').open('wb')
         self._err = (directory / 'stderr').open('wb')
         self.argv = [tracer, '-f', '-ttt', '-yy', '-s', '4096', '--seccomp-bpf',
-                     '-e', 'trace=%process,%desc,%file,flock,ioctl',
+                     '-e', 'trace=%process,open,openat,openat2,creat,flock',
                      '-o', str(self.path), '--', *map(str, argv)]
         try:
             self.process = subprocess.Popen(self.argv, env=env, pass_fds=pass_fds, cwd=cwd,

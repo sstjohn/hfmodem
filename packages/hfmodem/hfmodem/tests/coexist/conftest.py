@@ -18,7 +18,8 @@ import pytest
 from hfmodem.tests import hermetic
 from hfmodem.tests.core.fakeyaesu import FakeYaesu
 
-from .observer import Inotify, LinuxObserver, MacOSObserver, Trace, TracedProcess, linux_run_start_floor
+from .observer import (Inotify, LinuxObserver, MacOSObserver, Trace, TracedProcess, linux_participants,
+                       linux_run_start_floor, macos_participants)
 from .oracle import Evidence, read_events
 
 
@@ -27,11 +28,6 @@ HERE = Path(__file__).resolve().parent
 # A barrier wait only bounds a hang; no row asserts a barrier stays unreached.
 # WSL2 reaches some barriers in over 21 s under -n 4, and macOS in under 5 s.
 BARRIER_WAIT = 60
-
-
-def pytest_configure(config):
-    config.addinivalue_line('markers', 'proof: requires the validated tty0tty line surrogate')
-    config.addinivalue_line('markers', 'noline: coexistence row without a line proof')
 
 
 def pytest_itemcollected(item):
@@ -81,7 +77,7 @@ class Harness:
                         HFMODEM_COEXIST_BARRIERS=str(self.barriers),
                         HFMODEM_COEXIST_AUDIO=str(self.audio), HFMODEM_COEXIST_SHIM=str(self.shim),
                         PYTHONDONTWRITEBYTECODE='1',
-                        PYTHONPATH=os.pathsep.join(map(str, (bootstrap, TREE / 'packages/hfmodem', TREE))),
+                        PYTHONPATH=os.pathsep.join(map(str, (bootstrap, TREE / 'packages/hfmodem', TREE / 'packages/hfhost', TREE))),
                         PATH=str(binaries) + os.pathsep + self.env.get('PATH', ''))
         if self.process_start_floor is not None:
             self.env['HFMODEM_COEXIST_START_TICKS'] = str(self.process_start_floor)
@@ -166,7 +162,16 @@ class Harness:
 
     def reached(self, point, *, quiescent=False):
         deadline = time.monotonic() + BARRIER_WAIT
-        while not (self.barriers / (point + '.reached')).exists():
+        marker = self.barriers / (point + '.reached')
+        scan = 0
+        while not marker.exists():
+            # Any live participant may yet reach the barrier, an orphaned descendant included.
+            if (self.children and time.monotonic() >= scan
+                    and all(child.poll() is not None for child in self.children)):
+                scan = time.monotonic() + .25
+                if not self.participants() and not marker.exists():
+                    raise RuntimeError(f'barrier not reached: {point}; every participant exited\n'
+                                       + self.exits())
             if time.monotonic() >= deadline:
                 raise TimeoutError(f'barrier not reached: {point}')
             time.sleep(.005)
@@ -182,6 +187,30 @@ class Harness:
         if self.watcher is not None:
             self.watcher.drain()
         return event
+
+    def participants(self):
+        if sys.platform == 'linux':
+            return linux_participants(self.run_id, started_after=self.process_start_floor)
+        # ps would otherwise carry this test's run marker and find itself.
+        env = {key: value for key, value in os.environ.items() if key != 'HFMODEM_COEXIST_RUN'}
+        return macos_participants(self.run_id, lambda argv, **kwargs: subprocess.run(argv, env=env, **kwargs))
+
+    def exits(self):
+        stderr = {traced.process: Path(traced._err.name) for traced in self.traced}
+        reports = []
+        for child in self.children:
+            if child in stderr:
+                err = stderr[child].read_bytes()
+            elif child.stderr is not None:
+                try:
+                    err = child.communicate(timeout=2)[1]
+                except subprocess.TimeoutExpired:
+                    err = b'<stderr still held open by a descendant>'
+            else:
+                err = b''
+            reports.append(f'pid {child.pid} exited {child.returncode}:\n'
+                           + err.decode(errors='replace')[-4000:])
+        return '\n'.join(reports)
 
     def release(self, point):
         (self.barriers / (point + '.release')).touch()

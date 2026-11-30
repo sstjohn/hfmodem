@@ -62,14 +62,18 @@ def test_repeat_ack_allows_new_data_and_a_later_cycle_transition(old_long):
     packet(fsm, long=old_long, request=not old_long)
     assert io.controls == [arq.CS_CYCLE_TOG, arq.CS_ACK]
     assert fsm.cycle_request is None and not fsm.cycle_command_emitted
-    # The peer advances after the ACK. A new packet can negotiate normally.
-    packet(fsm, long=old_long, request=not old_long, seq=2, data=b'ode')
+    # The peer advances after the ACK. The repeat refused the CS6, so the
+    # next packets are acknowledged before a new one negotiates again.
+    for seq, data in enumerate((b'ode', b' 1'), 2):
+        packet(fsm, long=old_long, request=not old_long, seq=seq, data=data)
+        assert io.controls[-1] == arq.CS_ACK
+    packet(fsm, long=old_long, request=not old_long, seq=0, data=b'.4')
     assert io.controls[-1] == arq.CS_CYCLE_TOG
-    packet(fsm, long=not old_long, request=not old_long, seq=3, data=b' OK')
+    packet(fsm, long=not old_long, request=not old_long, seq=1, data=b' OK')
     assert io.controls[-1] == arq.CS_ACK
     assert fsm.cycle_long is (not old_long)
-    assert bytes(io.delivered) == b' Trimode OK'
-    assert fsm.rx_progress == 3
+    assert bytes(io.delivered) == b' Trimode 1.4 OK'
+    assert fsm.rx_progress == 5
 
 
 def test_old_cycle_header_ends_wait_for_command_but_preserves_request():

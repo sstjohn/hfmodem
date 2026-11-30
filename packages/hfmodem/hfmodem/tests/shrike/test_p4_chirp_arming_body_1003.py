@@ -15,6 +15,7 @@ import pytest
 from hfmodem.shrike import onair, p4chirp, p4chirprx
 from hfmodem.shrike.p4receiver import Clock, Expect, P4Receiver
 from hfmodem.shrike.p4turn import P4Turn, Proposal, State
+from hfmodem.tests.float_reference import fingerprint
 from hfmodem.tests.evidence import CAPTURES, require_input
 from hfmodem.tests.shrike import p4_chirp_deadline_support as support
 from hfmodem.tests.shrike.test_p4turn import ack_frame
@@ -305,7 +306,7 @@ def assert_word_waveforms(result, waves, pin):
     assert [row['at'] for row in waves] == [
         row['start'] for row in result['arming_observations']
         if row['stage'] == 'physical']
-    assert all({k: row[k] for k in ('samples', 'dtype', 'sha256')} == pin
+    assert all({k: row[k] for k in ('samples', 'dtype', 'fingerprint')} == pin
                for row in waves)
 
 
@@ -433,7 +434,13 @@ def test_word_waveform_digest_mutation_is_rejected():
                           'onair-1003-1110']['word_waveform']
     waves = [dict(at=100, **pin)]
     assert_word_waveforms(result, waves, pin)
-    waves[0]['sha256'] = '0'*64
+    import numpy as np
+    from hfmodem.shrike import p4robusttx
+    # WHY: shared 1e-9 policy clears libm/SIMD last bits and detects signal changes.
+    wave = p4robusttx.robust_word('X27').copy()
+    at = int(np.argmax(np.abs(wave)))
+    wave[max(0, at-24):at+24] *= 1.001
+    waves[0]['fingerprint'] = fingerprint(wave)
     with pytest.raises(AssertionError):
         assert_word_waveforms(result, waves, pin)
 

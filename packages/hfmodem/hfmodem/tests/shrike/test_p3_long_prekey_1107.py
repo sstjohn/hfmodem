@@ -47,6 +47,7 @@ def receiver(row):
     s.rx.p3_receive_offset_hz = row['offset_hz']
     if row['sl'] == 2:
         s.rx.note_p3_speedup_emitted(1, 2)
+        s.host.arq._p3_climb_from = 1
     return s
 
 
@@ -65,14 +66,18 @@ def test_long_packet_is_answered_from_its_own_cycle(row, monkeypatch):
     assert s.rx._p3_delivered_at == row['row0']
     # A long packet whose bit 5 has fallen is answered with the way back,
     # which acknowledges it too; one still asking for the long cycle, by parity.
-    word = (arq.CS_CYCLE_TOG if not row['status'] & spec.STATUS_LONG_CYCLE
+    # This row is the first SL2 packet after our CS4; the rule pinned on
+    # the 2026-11-25 13:18Z tape answers it with the alternation ACK.
+    trial = row['sl'] == 2
+    word = (arq.CS_CYCLE_TOG if not trial and not row['status'] & spec.STATUS_LONG_CYCLE
             else arq.CS_REQUEST if row['status'] & 1 else arq.CS_ACK)
     assert s.host.peer.sent[-1] == ('cs', word)
 
 
-@pytest.mark.parametrize('sl,climbs', [(1, True), (2, False)])
+@pytest.mark.parametrize('sl,climbs', [(1, True), (2, True), (3, True), (4, False)])
 def test_long_cycle_speed_up_stops_at_the_level_read_before_its_answer(sl, climbs):
-    """SL1 -> SL2 on the long cycle is read in front of its answer; SL3 is not."""
+    """Each rung to SL4 on the long cycle is read in front of its answer
+    (`test_p3_long_climb_1117`); SL5 is not."""
     from hfmodem.tests.shrike.test_changeover_progression import _linked
     link, air = _linked()
     link.role = arq.IRS

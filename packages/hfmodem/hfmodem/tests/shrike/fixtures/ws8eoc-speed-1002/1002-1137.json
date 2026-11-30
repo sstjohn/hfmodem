@@ -124,7 +124,7 @@
     ]
   ],
   "source_log": "working/onair-1002-1137/pactor-current-ws8eoc-40-force-20261002T163715Z.log",
-  "source_sha256": "8ea1263672833d87338177eca11668b4a14d34d134875a3807b99ffdfb612c2a",
+  "source_sha256": "5649dfe50fb64e73b730303ad18510d87ea78ca7edc304cca4212645bc074914",
   "opening": "changeover -> ISS",
   "stint": 2
 }

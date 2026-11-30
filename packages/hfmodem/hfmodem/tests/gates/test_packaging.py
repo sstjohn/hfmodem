@@ -72,7 +72,7 @@ SUB = {
     # Compact permutation recipes and their reproducible generator sources.
     "shrike": {"assets", "c2proof"},
     "lanner": set(),
-    "kestrel": {"arq", "coding", "host", "rx", "tx", "vara"},
+    "kestrel": {"arq", "banks", "coding", "host", "rx", "tx", "vara"},
     "besra": {"arq", "dsp", "fec", "frame", "host", "phy", "sim"},
     "sabir": {"arq", "compress", "dsp", "fec", "floor", "frame", "host", "phy", "sim"},
     # Physical layers are flat; ALE, STANAG 5066 and selcall have subpackages.
@@ -208,21 +208,17 @@ def test_wheel_ships_only_package_code_and_declared_data(dist, wheels):
 
 
 @pytest.mark.parametrize("dist", sorted(DISTS))
-@pytest.mark.parametrize("name", ["LICENSE", "NOTICE"])
+@pytest.mark.parametrize("name", ["LICENSE", "NOTICE",
+                                  *(f"LICENSES/{p.name}" for p in sorted((REPO / "LICENSES").glob("*.txt")))])
 def test_wheel_carries_the_licence(dist, name, wheels):
-    """AGPL-3.0-only, one text, three distributions. A wheel that declares
-    the licence in its metadata and does not carry it is not distributable.
-
-    NOTICE by the same rule and for a sharper reason: the MIT terms of the code
-    it credits require the copyright and permission notice to travel with every
-    copy, and NOTICE is the only place that text exists. By equality,
-    so a per-package copy cannot drift from the root."""
-    wheel = wheels(dist)
+    """Every package and wheel carries byte-identical root licence texts and NOTICE."""
     canonical = (REPO / name).read_bytes()
-    got = [n for n in wheel.namelist() if Path(n).name == name]
-    assert got, f"no {name} in the {dist} wheel"
-    for n in got:
-        assert wheel.read(n) == canonical, f"{dist}: {n} differs from the root {name}"
+    assert (REPO / "packages" / dist / name).read_bytes() == canonical
+    wheel = wheels(dist)
+    info, = {n.split("/")[0] for n in wheel.namelist() if ".dist-info/" in n}
+    path = f"{info}/licenses/{name}"
+    assert path in wheel.namelist(), f"no {name} in the {dist} wheel"
+    assert wheel.read(path) == canonical, f"{dist}: {path} differs from the root {name}"
 
 
 def test_hfhost_wheel_is_stdlib_only(wheels):

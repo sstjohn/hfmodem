@@ -94,8 +94,9 @@ def test_a_changeover_request_read_after_its_v27_draws_our_grant():
         Kind.BODY, 0x40, State.ISS_GRANT, repeat+round(.92*FS))
 
 
-def test_after_a_ladder_answer_with_no_counter_keys_the_chain_start_repeat_word():
-    # No counted packet was acknowledged, so X27 accepts and V27 requests a repeat.
+def test_after_a_ladder_x27_the_unread_slot_uses_the_seed():
+    # WS8EOC 11-21 15:49Z (7a4af208): control X27 is outside the data
+    # chain. With no data answer yet, an unread toggle slot uses its seed.
     m, _ = machine(role='irs')
     m.observe(short(FS, 13, 'A'), now=FS+round(.81*FS))
     assert m.decide(FS+round(.92*FS)-m.lead).word == 'X27'

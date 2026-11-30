@@ -55,66 +55,82 @@ def read(r, audio, at):
                for x in regs if x.observation.kind == Kind.NORMAL)
 
 
-def run(epochs=300):
-    assert p4short.NORMAL_COHERENCE_KNEE == .30
-    assert p4short.NORMAL_ACQUIRE_KNEE == .35
-    source = inputs()
+# Each part reads its own cases from the one seeded sequence, so the parts
+# together cover exactly the single sweep while each stays well inside the
+# per-test hang budget.
+PARTS = [*(f'corpus {i}' for i in range(5)), 'noise',
+         *(f'liveness {i}' for i in range(5)), 'displaced']
+
+
+def corpus_cases(source):
     rng = np.random.default_rng(SEED)
-    tally = Counter()
-    for epoch in range(epochs):
+    for epoch in range(300):
         if epoch < 200:
-            _, audio, phase = source[epoch % 5]
+            index = epoch % 5
+            _, audio, phase = source[index]
             span = len(audio)/FS-11*1.25-1.1
             while True:
                 start = .05*int(rng.integers(2, int(span/.05)))
                 if phase is None or abs(((start-phase)+.625) % 1.25-.625) >= .100:
                     break
             cfo = float(rng.uniform(-8, 8))
-            copies = [(audio, round((start+k*1.25)*FS)) for k in range(12)]
+            yield f'corpus {index}', [(audio, round((start+k*1.25)*FS)) for k in range(12)], cfo
         else:
-            copies = [(rng.normal(0, .1, round(1.2*FS)), round(.1*FS)) for _ in range(12)]
-            cfo = 0.
+            noise = [rng.normal(0, .1, round(1.2*FS)) for _ in range(12)]
+            yield 'noise', [(np.r_[np.zeros(k*60000), audio], round((.1+1.25*k)*FS))
+                            for k, audio in enumerate(noise)], 0.
+
+
+def liveness_cases(source):
+    rng = np.random.default_rng(SEED)
+    for index, (_, audio, phase) in enumerate(source):
+        for offset in np.arange(.05, 1.25, .05):
+            if phase is not None and abs(((offset-phase)+.625) % 1.25-.625) < .100:
+                continue
+            yield f'liveness {index}', audio, offset, float(rng.uniform(-8, 8))
+
+
+def run(part):
+    assert p4short.NORMAL_COHERENCE_KNEE == .30
+    assert p4short.NORMAL_ACQUIRE_KNEE == .35
+    source = inputs()
+    tally = Counter()
+    for name, copies, cfo in corpus_cases(source):
+        if name != part:
+            continue
         for wide in (False, True):
             name = 'wide' if wide else 'narrow'
             r = receiver(copies[0][1], cfo, wide)
-            for k, (audio, at) in enumerate(copies):
-                if epoch >= 200:
-                    at = round((.1+1.25*k)*FS)
-                    audio = np.r_[np.zeros(k*60000), audio]
+            for audio, at in copies:
                 live = read(r, audio, at)
                 tally[name+' corpus copies'] += 1
                 tally[name+' corpus normal'] += live
             assert not tally[name+' corpus normal'], dict(tally)
-        if epoch % 50 == 0:
-            print('normal corpus', epoch, dict(tally), flush=True)
-    rng = np.random.default_rng(SEED)
-    for path, audio, phase in source:
-        for offset in np.arange(.05, 1.25, .05):
-            if phase is not None and abs(((offset-phase)+.625) % 1.25-.625) < .100:
-                continue
-            cfo = float(rng.uniform(-8, 8))
-            for wide in (False, True):
-                name = 'wide' if wide else 'narrow'
-                r = receiver(round(offset*FS), cfo, wide)
-                for k in range(int((len(audio)/FS-offset-1.1)/1.25)):
-                    at = round((offset+k*1.25)*FS)
-                    live = read(r, audio, at)
-                    tally[name+' liveness cycles'] += 1
-                    tally[name+' false normal'] += live
-                assert not tally[name+' false normal'], dict(tally)
-        print('normal liveness', path.parent.name, dict(tally), flush=True)
-    audio = source[-1][1]
-    audio = onair.session.load_wav(str(source[-1][0]), FS)
-    for displacement in (-.2312, -.1156, .1156, .2312, .3, -.4, .625):
+    for name, audio, offset, cfo in liveness_cases(source):
+        if name != part:
+            continue
         for wide in (False, True):
-            at = 1667751+round(displacement*FS)
-            r = receiver(at, -.7, wide)
-            for k in range(15):
-                read(r, audio, at+k*60000)
-                tally['displaced copies'] += 1
-    return dict(seed=SEED, policy=dict(narrow_knee=.30, acquisition_knee=.35,
-                                     short_polarity=1, acked_counter=1,
-                                     precedence=True, complete_bracket=True),
+            name = 'wide' if wide else 'narrow'
+            r = receiver(round(offset*FS), cfo, wide)
+            for k in range(int((len(audio)/FS-offset-1.1)/1.25)):
+                at = round((offset+k*1.25)*FS)
+                live = read(r, audio, at)
+                tally[name+' liveness cycles'] += 1
+                tally[name+' false normal'] += live
+            assert not tally[name+' false normal'], dict(tally)
+    if part == 'displaced':
+        audio = onair.session.load_wav(str(source[-1][0]), FS)
+        for displacement in (-.2312, -.1156, .1156, .2312, .3, -.4, .625):
+            for wide in (False, True):
+                at = 1667751+round(displacement*FS)
+                r = receiver(at, -.7, wide)
+                for k in range(15):
+                    read(r, audio, at+k*60000)
+                    tally['displaced copies'] += 1
+    assert tally, f'no cases in part {part!r}'
+    return dict(part=part, seed=SEED, policy=dict(narrow_knee=.30, acquisition_knee=.35,
+                                                short_polarity=1, acked_counter=1,
+                                                precedence=True, complete_bracket=True),
                 longest_false_live_run=0,
                 inputs={str(p.relative_to(RECORD)): hashlib.sha256(p.read_bytes()).hexdigest()
-                                 for p, _, _ in source}, counts=dict(tally))
+                        for p, _, _ in source}, counts=dict(tally))

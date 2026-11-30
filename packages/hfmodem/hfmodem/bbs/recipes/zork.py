@@ -7,6 +7,7 @@ these exact local inputs; Frotz's dumb target has no external build libraries.
 """
 import hashlib
 from pathlib import Path
+import platform
 import shutil
 import time
 
@@ -25,11 +26,23 @@ INPUTS = (
         f"https://raw.githubusercontent.com/historicalsource/zork1/{ZORK_REVISION}/LICENSE", ZORK_REVISION, "MIT notice retained"),
 )
 
+# Toolchains on which the build and fresh-state smoke have been validated.
+TOOLCHAINS = frozenset({
+    ("macOS arm64", "Apple clang version 21.0.0 (clang-2100.1.1.101)"),
+    ("macOS arm64", "Apple clang version 21.0.0 (clang-2100.4.1.1)"),
+})
+
+
+def toolchain(cwd: Path) -> str:
+    target = "macOS arm64" if (platform.system(), platform.machine()) == ("Darwin", "arm64") else None
+    compiler = run_offline(["/usr/bin/cc", "--version"], cwd=cwd).splitlines()[0]
+    if (target, compiler) not in TOOLCHAINS:
+        raise InstallError(f"no validated Zork toolchain profile for {compiler!r} on this platform")
+    return f"{target}; {compiler}"
+
 
 def build(output: Path, inputs: dict[str, Path]) -> dict:
-    version = run_offline(["/usr/bin/cc", "--version"], cwd=output)
-    if "Apple clang version 21.0.0 (clang-2100.1.1.101)" not in version.splitlines():
-        raise InstallError("this validated recipe accepts Apple clang 21.0.0 only")
+    profile = toolchain(output)
     source_root = output.parent / "source"
     safe_extract(inputs["frotz-source"], source_root)
     source = source_root / ("frotz-" + FROTZ_REVISION)
@@ -44,7 +57,7 @@ def build(output: Path, inputs: dict[str, Path]) -> dict:
     shutil.copyfile(source / "COPYING", output / "FROTZ-COPYING")
     (output / "build.log").write_text(log)
     (output / "HF-FROTZ-HOOK.py").write_bytes(Path(frotz_hook.__file__).read_bytes())
-    return {"compiler": version, "platform": "macOS arm64", "make": "/usr/bin/make -j1", "external_dependencies": []}
+    return {"profile": profile, "make": "/usr/bin/make -j1", "external_dependencies": []}
 
 
 def smoke(output: Path, state: Path) -> None:
@@ -96,4 +109,4 @@ def recipe() -> Recipe:
     hook_identity = hashlib.sha256(Path(frotz_hook.__file__).read_bytes()).hexdigest()
     return Recipe("zork", "1", PROFILE, INPUTS,
         ("dfrotz", "zork1.z3", "ZORK-LICENSE", "FROTZ-COPYING", "HF-FROTZ-HOOK.py", "build.log"),
-        build, smoke, dependency_identity="bundled C only; Apple clang 21.0.0; hook=" + hook_identity)
+        build, smoke, dependency_identity="bundled C only; hook=" + hook_identity, toolchain=toolchain)

@@ -51,6 +51,7 @@ from .scenarios import CwpSession, ScenarioResult, SessionCancelled
 from hfhost.supervisor import Supervisor
 from hfhost.transcript import Transcript
 from hfhost.transcript import read as read_transcript
+from hfhost.waits import join, sleep_until
 from . import link as linkmod
 from .link import Link, LinkEvent, open_link
 
@@ -327,11 +328,11 @@ class Responder:
             self._cancel.set()
             worker = self._worker
         if self._ticker is not None:
-            self._ticker.join(timeout=self.tick_s + 1.0)
+            join(self._ticker, time.monotonic() + self.tick_s + 1.0)
         if worker is not None:
-            worker.join(timeout=self.join_timeout_s)
+            join(worker, time.monotonic() + self.join_timeout_s)
         if self._sweeper is not None:
-            self._sweeper.join(timeout=self.tick_s + 1.0)
+            join(self._sweeper, time.monotonic() + self.tick_s + 1.0)
         for client in self._links.values():
             client.set_transcript(None)
             client.close()
@@ -418,7 +419,7 @@ class Responder:
     # -- event loop --------------------------------------------------------
 
     def _tick_loop(self) -> None:
-        while not self._stop.wait(self.tick_s):
+        while not sleep_until(self._stop.is_set, time.monotonic() + self.tick_s):
             self._events.put((EV_TICK, None, None))
 
     def _dispatch(self, event) -> None:
@@ -681,11 +682,11 @@ class Responder:
         self._sweep_seen.pop(modem, None)
         worker, self._worker = self._worker, None
         if worker is not None:
-            worker.join(self.join_timeout_s)
+            join(worker, time.monotonic() + self.join_timeout_s)
         leftover = client.bump_epoch() if client is not None else b""
         if worker is not None and worker.is_alive():
             # the epoch bump fences its next read; give it a beat to die
-            worker.join(min(self.join_timeout_s, 1.0))
+            join(worker, time.monotonic() + min(self.join_timeout_s, 1.0))
         stuck = worker is not None and worker.is_alive()
         if t is not None:
             if stuck:

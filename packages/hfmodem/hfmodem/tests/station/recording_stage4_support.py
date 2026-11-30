@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
+from hfhost.testing.clock_steps import waits_keep_time
 from hfmodem.core import config, recording, wav
 from hfmodem.tests.station.recording_support import (
     audio_files, bounded, flush, samples,
@@ -177,6 +178,7 @@ def voice_owner(stage4, monkeypatch):
     monkeypatch.setattr(sd, 'CallbackStop', Output.Stop, raising=False)
     monkeypatch.setattr(sd, 'CallbackAbort', Output.Stop, raising=False)
     monkeypatch.setattr(runtime.time, 'monotonic', stage4.clock)
+    waits_keep_time(monkeypatch, runtime, recording)
     def make(policy='contacts', waveform='voice', name=None):
         monkeypatch.setenv('HFMODEM_RECORDING', policy)
         directory = stage4.root / (name or f'{waveform}-{len(owners)}')

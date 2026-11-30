@@ -503,7 +503,8 @@ def test_a_connect_request_is_not_credited_to_the_caller_of_an_earlier_link(monk
     ch.ident = types.SimpleNamespace(push=lambda y: [])
     queued = []
     ch.requests = types.SimpleNamespace(push=lambda y: [(0, queued.pop(0))], calls=[])
-    setup = types.SimpleNamespace(is_connect=True, frame_bytes=b'', level=1, crc_ok=True)
+    setup = types.SimpleNamespace(is_connect=True, frame_bytes=S.VF.link_setup_frame('WR9R', '500'),
+                                  level=1, crc_ok=True)
     monkeypatch.setattr(S.B, 'parse_payload', lambda body: None)
     monkeypatch.setattr(S.UI, 'is_broadcast_frame', lambda frame: False)
     monkeypatch.setattr(S.VF, 'caller_from_link_setup', lambda body: 'WR9R')

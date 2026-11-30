@@ -708,7 +708,9 @@ def test_the_identification_unkeys_before_the_device_claim_is_settled(monkeypatc
         query_devices=lambda *a: {"max_output_channels": 1}))
     monkeypatch.setattr(S, "play_drained", lambda *a: order.append("drained"))
     monkeypatch.setattr(S, "device_opened", lambda: order.append("opened"))
-    S.play(np.zeros(480, np.float32), "card", emitted=lambda: order.append("unkey"))
+    monkeypatch.setattr(S, "TX_IDLE_HOLD_S", 0)
+    cat = SimpleNamespace(key=lambda *a: True, unkey=lambda *a: order.append("unkey"))
+    assert S.send_id(cat, np.zeros(480, np.float32), "card")
     assert order == ["drained", "unkey", "opened", "claim settled"]
 
 
