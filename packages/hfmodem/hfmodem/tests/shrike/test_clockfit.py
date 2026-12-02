@@ -251,6 +251,12 @@ def test_rig_stamp_excursions_do_not_move_wasapi_grid(monkeypatch, tmp_path, hos
             live._stream.deliver(stamps[-1])
             assert live.driver_offset_samples == 1771
             assert "nominal" in capsys.readouterr().out
+        elif host == "ALSA":
+            # ALSA ADC advances beyond delivered samples are capture loss,
+            # even when recovery callbacks arrive on time without xrun flags.
+            assert live.lost == live.air_lost == sum(shifts) == 1920
+            assert live._lat == 368
+            assert "nominal" not in onair._clock_line(live, 1920)
         else:
             # Every block was handed over on time, so the four stamped jumps
             # are the stream clock and not air: counted, but the grid holds.

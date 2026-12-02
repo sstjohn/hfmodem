@@ -114,7 +114,7 @@ def test_shrike_detect_takes_its_protocol_from_the_decoder():
 def test_kestrel_matched_gateway_is_confirmed_and_named():
     got = kestrel.normalize(2.0, "CR", "calling N1CALL", "12/13", gateway="N1CALL")
     assert got["grade"] == CONFIRMED
-    assert got["station"] == "N1CALL" and got["role"] == "gateway"
+    assert got["station"] == "N1CALL" and got["role"] == "called"
 
 
 def test_kestrel_resolved_caller_is_confirmed():
@@ -262,6 +262,12 @@ BESRA = next(s for s in default_specs() if s.name == "besra")
 #: none of the recordings — six tests skipped there for that reason alone.
 CORPUS = Path(os.environ.get("CREANCE_CORPUS_DIR", evidence.CORPUS))
 FIXTURES = CORPUS / "regress" / "fixtures"
+# The full 40.708 s recording yields 31 fields; _055156 is a separate
+# 12.118 s recording with nine fields. Both remain external corpus inputs.
+P2_STREAM_RECORDING = FIXTURES / "pos_p2_sl3_hb9ak.wav"
+p2_stream_live = pytest.mark.skipif(
+    not P2_STREAM_RECORDING.is_file(),
+    reason="rf-corpus recording regress/fixtures/pos_p2_sl3_hb9ak.wav is not here")
 
 live = pytest.mark.skipif(
     not (BESRA.available() and Path(BESRA.interpreter).exists()
@@ -347,6 +353,38 @@ def test_p4_only_a_crc_valid_chirp_or_a_bank_word_is_confirmed():
 KESTREL = next(s for s in default_specs() if s.name == "kestrel")
 SHRIKE = next(s for s in default_specs() if s.name == "shrike")
 P4 = next(s for s in default_specs() if s.name == "p4")
+
+
+def test_registry_track_runner_keeps_indexed_transport(monkeypatch):
+    import queue
+    from hfhost.audio import Window
+    from creance.monitor.channelizer import Channelizer, _Track, tracker_spec
+    from creance.monitor.driver import ModemMonitor
+
+    monkeypatch.setattr(ModemMonitor, 'start', lambda self: None)
+    window = Window(300, 2900, 'test', 7100000)
+    tracker = tracker_spec(SHRIKE, window)
+    assert not tracker.indexed
+    fan = Channelizer(window, tracker, [SHRIKE], queue.Queue())
+    track = _Track(7, 5.0, 1500.0, 600.0, -30.0, '500-wide')
+    mon = fan._spawn('shrike', 'pair', track)
+    assert mon.spec.name == 'shrike#7/pair'
+    assert mon.spec.indexed and mon.indexed
+
+
+def test_legacy_shrike_name_and_relative_runner_are_raw(tmp_path):
+    import queue
+    from creance.monitor.driver import ModemMonitor, MonitorSpec, RUNNERS
+
+    legacy = tmp_path / 'shrike_runner.py'
+    legacy.write_text('')
+    relative_real_runner = os.path.relpath(RUNNERS / 'shrike_runner.py')
+    for runner in (str(legacy), relative_real_runner):
+        spec = MonitorSpec('shrike', sys.executable, runner, str(tmp_path))
+        assert not ModemMonitor(spec, queue.Queue()).indexed
+    assert not ModemMonitor(replace(spec, args=('--indexed-v1',)), queue.Queue()).indexed
+
+
 #: 2026-07-26: our eight connect requests to KB9MMT, its answers, and a third
 #: station calling somebody at BW500 two tone bins low at 100.81 s.
 KB9MMT_0726 = CORPUS / "offair" / "kb9mmt_reply_20260726" / "rig_rx.wav"
@@ -701,3 +739,376 @@ def test_the_device_source_spawns_that_runner_under_the_runners_interpreter():
     assert src.cmd[0] == sys.executable
     assert Path(src.cmd[1]).name == "capture_runner.py"
     assert src.cmd[2] == "USB Audio Device"
+
+
+def test_indexed_transport_roundtrip_and_truncation():
+    import io
+    from creance.monitor.transport import Record, read_records
+    records = [Record('pcm', 3, 480, 2, b'\x00\x01\x02\x03'),
+               Record('gap', 3, 482, 19), Record('eof', 3, 501, 0)]
+    wire = b''.join(r.encode() for r in records)
+    assert list(read_records(io.BytesIO(wire))) == records
+    with pytest.raises(ValueError):
+        list(read_records(io.BytesIO(wire[:-1])))
+
+
+@pytest.mark.parametrize('at_eof', [False, True])
+def test_driver_overflow_transports_gap_before_audio_or_eof(at_eof, monkeypatch):
+    import io
+    import queue
+    from types import SimpleNamespace
+    from creance.monitor.driver import ModemMonitor
+    from creance.monitor.transport import read_records
+    class Sink(io.BytesIO):
+        def close(self):
+            pass
+    sink = Sink()
+    mon = ModemMonitor(replace(SHRIKE, args=('--indexed-v1',)), queue.Queue(), backlog_s=.01)
+    mon.proc = SimpleNamespace(stdin=sink)
+    mon.alive = True
+    if at_eof:
+        mon.feed(0, bytes(1920))
+        mon.feed(960, b'')
+    else:
+        mon.feed(0, bytes(960))
+        mon.feed(480, bytes(960))
+    mon._closing = True
+    mon._write()
+    rows = list(read_records(io.BytesIO(sink.getvalue())))
+    expected = ([('gap', 0, 960), ('eof', 960, 0)] if at_eof else
+                [('gap', 0, 480), ('pcm', 480, 480), ('eof', 960, 0)])
+    assert [(r.kind, r.t0, r.count) for r in rows] == expected
+    lost = 960 if at_eof else 480
+    assert mon.dropped_samples == mon.lost_samples == lost and mon.gaps == 1
+    heard, calls = _runner_in_process(monkeypatch, rows)
+    assert calls[0] == ('gap', 0, lost)
+    assert heard[-1]['p2_stats']['lost_samples'] == lost
+
+
+@p2_stream_live
+@pytest.mark.wall_clock
+@pytest.mark.parametrize('options', [(), ('--shape', 'pair', '--centre', '1500'),
+                                     ('--shape', 'pair', '--centre', '1675')])
+def test_p2_runner_replays_ordered_bytes_and_text(options):
+    import hashlib
+    from creance.monitor.transport import Record
+    pcm = _pcm(P2_STREAM_RECORDING)
+    if '1675' in options:
+        pcm = _retuned(pcm, 175, pad_s=0)
+    records = [Record('pcm', 0, i // 2, len(pcm[i:i+4096]) // 2, pcm[i:i+4096])
+               for i in range(0, len(pcm), 4096)]
+    records.append(Record('eof', 0, len(pcm)//2, 0))
+    rows = _run(replace(SHRIKE, args=('--indexed-v1', *options)),
+                b''.join(r.encode() for r in records))
+    packets = [r for r in rows if r.get('protocol') == 'PACTOR-2' and r.get('kind') == 'HEADER']
+    assert len(packets) == 31
+    assert hashlib.sha256(b''.join(bytes.fromhex(r['monitor']['field']) for r in packets)).hexdigest() == '18cea0eb5c951d6bb0090e8fb3f81bfb9529835a6e2bc64f507f7b751527d96e'
+    assert [r['t'] for r in packets] == sorted(r['t'] for r in packets)
+    assert all('text_lines' in r and r['monitor']['ready'] - r['t'] - .72 <= 15.08 for r in packets)
+    assert not [r for r in rows if r.get('kind') == 'GAP']
+    costs = rows[-1]['p2_stats']['dispatch_seconds']
+    assert len(costs) == 7 and max(costs) <= 6
+    print('HB9AK runner dispatch seconds:', costs)
+
+
+def _runner_in_process(monkeypatch, records):
+    import io
+    from hfmodem.shrike import rxfront
+    from hfmodem.shrike.p2stream import P2Stream
+    monkeypatch.setattr(shrike.sys, 'stdin', type('Input', (), {'buffer': io.BytesIO(b''.join(r.encode() for r in records))})())
+    rows, calls = [], []
+    monkeypatch.setattr(shrike, '_emit', rows.append)
+    monkeypatch.setattr(rxfront, 'decode_events', lambda *a, **kw: iter(()))
+    push, gap = P2Stream.push, P2Stream.gap
+    def push_record(self, x, t0, **kw):
+        calls.append(('pcm', t0, len(x)))
+        return push(self, x, t0, **kw)
+    def gap_record(self, t0, count=0, **kw):
+        calls.append(('gap', t0, count))
+        return gap(self, t0, count, **kw)
+    monkeypatch.setattr(P2Stream, 'push', push_record)
+    monkeypatch.setattr(P2Stream, 'gap', gap_record)
+    assert shrike.main(['--indexed-v1', '--shape', 'pair', '--centre', '1500']) == 0
+    return rows, calls
+
+
+@pytest.mark.parametrize('boundary', ['gap', 'missing', 'overlap', 'restart', 'eof'])
+def test_runner_resets_before_later_audio(monkeypatch, boundary):
+    from creance.monitor.transport import Record
+    records = [Record('pcm', 0, 0, 4800, bytes(9600))]
+    epoch, t0 = 0, 9600
+    if boundary == 'gap':
+        records.append(Record('gap', 0, 4800, 4800))
+    elif boundary == 'overlap':
+        t0 = 2400
+    elif boundary == 'restart':
+        epoch, t0 = 1, 0
+    if boundary != 'eof':
+        records.append(Record('pcm', epoch, t0, 4800, bytes(9600)))
+        t0 += 4800
+    records.append(Record('eof', epoch, t0, 0))
+    rows, calls = _runner_in_process(monkeypatch, records)
+    gaps = [r for r in rows if r.get('kind') == 'GAP']
+    assert len(gaps) == 1
+    at = next(i for i, c in enumerate(calls) if c[0] == 'gap')
+    assert calls[0][0] == 'pcm'
+    if boundary != 'eof':
+        assert calls[at+1][0] == 'pcm' and calls[at+1][1] == t0-4800
+    assert rows[-1]['p2_stats']['gaps'] == 1
+    assert rows[-1]['p2_stats']['lost_samples'] == (0 if boundary == 'restart' else 2400 if boundary == 'overlap' else 4800)
+
+
+def test_runner_lag_skip_resets_before_decoding(monkeypatch):
+    from creance.monitor.transport import Record
+    n = 31 * 48000
+    rows, calls = _runner_in_process(monkeypatch, [Record('pcm', 0, 0, n, bytes(2*n)), Record('eof', 0, n, 0)])
+    assert calls[0] == ('gap', 0, 25*48000)
+    assert calls[1][0:2] == ('pcm', 25*48000)
+    assert rows[-1]['p2_stats']['lost_samples'] == 25*48000
+    assert rows[-1]['p2_stats']['gaps'] == 1
+
+
+def test_p2_monitor_never_constructs_a_transmitter(monkeypatch):
+    from hfmodem.shrike import onair, ptc, session
+    from creance.monitor.transport import Record
+    calls = []
+    def forbidden(*a, **kw):
+        calls.append((a, kw))
+        raise AssertionError('monitor entered a session/transmit path')
+    monkeypatch.setattr(onair, '_SessionRx', forbidden)
+    monkeypatch.setattr(ptc, 'PtcHost', forbidden)
+    for name in ('key', 'ptt', 'cat', 'transmit'):
+        monkeypatch.setattr(session, name, forbidden, raising=False)
+    _runner_in_process(monkeypatch, [Record('pcm', 0, 0, 48000, bytes(96000)), Record('eof', 0, 48000, 0)])
+    assert calls == []
+
+
+def test_dropped_ranges_survive_source_restart(monkeypatch):
+    import io
+    import queue
+    from types import SimpleNamespace
+    from creance.monitor.driver import ModemMonitor
+    from creance.monitor.transport import read_records
+    class Sink(io.BytesIO):
+        def close(self):
+            pass
+    sink = Sink()
+    mon = ModemMonitor(SHRIKE, queue.Queue(), backlog_s=.01)
+    mon.proc = SimpleNamespace(stdin=sink)
+    mon.alive = True
+    mon.feed(0, bytes(960))
+    mon.feed(480, bytes(960))
+    mon.feed(0, bytes(960))
+    mon._closing = True
+    mon._write()
+    rows = list(read_records(io.BytesIO(sink.getvalue())))
+    assert [(r.kind, r.epoch, r.t0, r.count) for r in rows] == [
+        ('gap', 0, 0, 960), ('gap', 1, 0, 0), ('pcm', 1, 0, 480), ('eof', 1, 480, 0)]
+    assert mon.dropped_samples == mon.lost_samples == 960
+    heard, calls = _runner_in_process(monkeypatch, rows)
+    assert calls[:2] == [('gap', 0, 960), ('gap', 0, 0)]
+    assert heard[-1]['p2_stats']['lost_samples'] == 960
+
+
+def test_p2_serialization_consumes_bytes_before_normalization():
+    from hfmodem.shrike.rxfront import Event
+    from hfmodem.shrike.p2stream import Metadata
+    calls = []
+    class Text:
+        def lines(self, ev):
+            assert ev.packet[2] == b'\x00\xffabc' and ev.monitor.field == b'\x80\x01'
+            calls.append(ev)
+            return ['decoded text']
+    event = Event(1.25, 'packet', 'P2 packet', protocol='PACTOR-2',
+                  packet=(3, 17, b'\x00\xffabc', True),
+                  monitor=Metadata(field=b'\x80\x01', ready=6.0))
+    row = shrike.event_record(event, Text())
+    assert calls == [event]
+    assert event.packet[2] == b'\x00\xffabc'
+    assert row['packet'] == [3, 17, '00ff616263', True]
+    assert row['monitor']['field'] == '8001' and row['text_lines'] == ['decoded text']
+
+
+def test_runner_measures_queue_age(monkeypatch):
+    import time
+    from creance.monitor.transport import Record
+    rows, _ = _runner_in_process(monkeypatch, [
+        Record('pcm', 0, 0, 4800, bytes(9600), time.time()-2), Record('eof', 0, 4800, 0)])
+    assert rows[-1]['p2_stats']['queue_age_seconds'] >= 2
+    assert rows[-1]['p2_stats']['gaps'] == 0
+
+
+def test_long_p2_slot_holds_heard_watermark_and_merge(monkeypatch):
+    import numpy as np
+    from creance.monitor.aggregate import _Merge
+    from creance.monitor.activity import Detection
+    from creance.monitor.transport import Record
+    from hfmodem.tests.shrike.test_p2_monitor_stream_1127 import plant
+    x, _ = plant(level=0, long=True, count=2, first=.25)
+    pcm = np.clip(x[:6*48000] * 32768, -32768, 32767).astype('<i2').tobytes()
+    rows, _ = _runner_in_process(monkeypatch, [
+        Record('pcm', 0, 0, 6*48000, pcm), Record('eof', 0, 6*48000, 0)])
+    heard = [r['heard'] for r in rows if 'heard' in r]
+    assert heard and heard[0] <= 4.0
+    class Fanout:
+        decoded_s = heard[0]
+        def place(self, d):
+            return d
+    merge = _Merge(Fanout())
+    marker = Detection(t=4.0, modem='shrike', kind='P2-PAIR',
+                       protocol='PACTOR-2', grade=TENTATIVE)
+    merge.held.append(marker)
+    assert merge.release(False) == []
+
+
+def test_runner_resets_text_on_p2_track_epoch_change(monkeypatch):
+    from creance.monitor.transport import Record
+    from hfmodem.shrike.p2stream import Metadata, P2Stream
+    from hfmodem.shrike.rxfront import Event
+    def packets_on_push(self, x, t0, **kw):
+        seen = getattr(self, '_test_packets', 0)
+        self._test_packets = seen + 1
+        if seen >= 2:
+            return []
+        return [Event(t0 / 48000, 'packet', 'P2 packet', protocol='PACTOR-2',
+                      packet=(3, 0, b'HELLO', True),
+                      monitor=Metadata(epoch=seen, ready=(t0 + len(x))/48000))]
+    monkeypatch.setattr(P2Stream, 'push', packets_on_push)
+    rows, _ = _runner_in_process(monkeypatch, [
+        Record('pcm', 0, 0, 4800, bytes(9600)),
+        Record('pcm', 0, 4800, 4800, bytes(9600)),
+        Record('eof', 0, 9600, 0)])
+    packets = [r for r in rows if r.get('packet')]
+    assert len(packets) == 2
+    assert packets[0]['text_lines']
+    assert packets[1]['text_lines'] == packets[0]['text_lines']
+
+
+def test_runner_detect_from_old_epoch_does_not_reset_packet_text(monkeypatch):
+    from creance.monitor.transport import Record
+    from hfmodem.shrike.p2stream import Metadata, P2Stream
+    from hfmodem.shrike.rxfront import Event
+
+    def events_on_push(self, x, t0, **kw):
+        seen = getattr(self, '_test_events', 0)
+        self._test_events = seen + 1
+        if seen == 0:
+            return [Event(5.25, 'packet', 'P2 packet', protocol='PACTOR-2',
+                          packet=(3, 0, b'HELLO', True),
+                          monitor=Metadata(epoch=1, ready=6))]
+        if seen == 1:
+            return [Event(6.5, 'detect', 'P2 marker', protocol='PACTOR-2',
+                          monitor=Metadata(epoch=0, ready=12)),
+                    Event(6.5, 'packet', 'P2 packet', protocol='PACTOR-2',
+                          packet=(3, 0, b'HELLO', True),
+                          monitor=Metadata(epoch=1, ready=12))]
+        return []
+
+    monkeypatch.setattr(P2Stream, 'push', events_on_push)
+    rows, _ = _runner_in_process(monkeypatch, [
+        Record('pcm', 0, 0, 12*48000, bytes(2*12*48000)),
+        Record('eof', 0, 12*48000, 0)])
+    packets = [r for r in rows if r.get('packet')]
+    assert len(packets) == 2
+    assert packets[0]['text_lines']
+    assert packets[1]['text_lines'] == []
+
+
+def test_driver_keeps_indexed_time_and_packet_metadata():
+    import io
+    import queue
+    from types import SimpleNamespace
+    from creance.monitor.activity import Detection
+    from creance.monitor.driver import ModemMonitor
+    row = shrike.normalize(10.5, 'packet', 'P2 field', protocol='PACTOR-2')
+    row.update(monitor={'field': '0001', 'epoch': 7, 'ready': 12},
+               packet=[3, 1, 'ffff', True], text_lines=['text'])
+    mon = ModemMonitor(SHRIKE, queue.Queue())
+    mon._clock.mark(10*48000, 1000., 48000)
+    mon.proc = SimpleNamespace(stdout=io.BytesIO((json.dumps(row)+'\n'+json.dumps({'heard': 12})+'\n').encode()))
+    mon._read()
+    got = mon.out.get_nowait()
+    assert got.t == 10.5 and got.wall == 1000.5
+    assert got.monitor == row['monitor'] and got.packet == row['packet']
+    assert got.text_lines == ['text']
+    assert Detection.from_json(got.to_json()) == got
+
+
+def test_lag_skip_includes_channel_filter_delay(monkeypatch):
+    from creance.monitor.transport import Record
+    first, last = 4800, 31*48000
+    rows, calls = _runner_in_process(monkeypatch, [
+        Record('pcm', 0, 0, first, bytes(2*first)),
+        Record('pcm', 0, first, last, bytes(2*last)),
+        Record('eof', 0, first+last, 0)])
+    lost = first + last - 6*48000
+    assert calls[1] == ('gap', 0, lost)
+    assert calls[2][0:2] == ('pcm', lost)
+    assert rows[-1]['p2_stats']['lost_samples'] == lost
+
+
+def test_indexed_writer_handles_short_pipe_writes():
+    import io
+    import queue
+    from types import SimpleNamespace
+    from creance.monitor.driver import ModemMonitor
+    from creance.monitor.transport import read_records
+    class Sink(io.BytesIO):
+        def write(self, data):
+            return super().write(data[:7])
+        def close(self):
+            pass
+    sink = Sink()
+    mon = ModemMonitor(SHRIKE, queue.Queue())
+    mon.proc = SimpleNamespace(stdin=sink)
+    mon.alive = True
+    mon.feed(0, bytes(960))
+    mon._closing = True
+    mon._write()
+    rows = list(read_records(io.BytesIO(sink.getvalue())))
+    assert [(r.kind, r.count) for r in rows] == [('pcm', 480), ('eof', 0)]
+
+
+@p2_stream_live
+def test_monitor_driver_replays_p2_stream():
+    import hashlib
+    import queue
+    from creance.monitor.driver import ModemMonitor
+    pcm = _pcm(P2_STREAM_RECORDING)
+    out = queue.Queue()
+    mon = ModemMonitor(replace(SHRIKE, args=('--centre', '1500', '--shape', 'pair')), out, lossy=False)
+    mon.start()
+    try:
+        for at in range(0, len(pcm), 9600):
+            mon.feed(at // 2, pcm[at:at+9600])
+    finally:
+        assert mon.stop(grace=120)
+    got = []
+    while not out.empty():
+        row = out.get_nowait()
+        if row.protocol == 'PACTOR-2' and row.kind == 'HEADER':
+            got.append(row)
+    assert len(got) == 31
+    assert hashlib.sha256(b''.join(bytes.fromhex(r.monitor['field']) for r in got)).hexdigest() == '18cea0eb5c951d6bb0090e8fb3f81bfb9529835a6e2bc64f507f7b751527d96e'
+    assert [r.t for r in got] == sorted(r.t for r in got)
+    assert mon.dropped_samples == mon.gaps == 0
+    assert mon.runner_stats['trials'] == 287 and mon.runner_stats['gaps'] == 0
+
+
+def test_other_runners_still_receive_raw_pcm():
+    import io
+    import queue
+    from types import SimpleNamespace
+    from creance.monitor.driver import ModemMonitor, MonitorSpec
+    class Sink(io.BytesIO):
+        def close(self):
+            pass
+    sink = Sink()
+    mon = ModemMonitor(MonitorSpec('shrike', SHRIKE.interpreter,
+                                   'legacy_runner.py', SHRIKE.cwd), queue.Queue())
+    mon.proc = SimpleNamespace(stdin=sink)
+    mon.alive = True
+    mon.feed(48000, b'\x01\x02' * 480)
+    mon._closing = True
+    mon._write()
+    assert sink.getvalue() == b'\x01\x02' * 480

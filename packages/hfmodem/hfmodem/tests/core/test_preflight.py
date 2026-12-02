@@ -148,7 +148,7 @@ class KeyedCard(QuietCard):
 def armed(tmp_path, monkeypatch, line: FakePtt, *, arms=True):
     """A `Preflight` whose rig is armed against a fake rigctld and `line`."""
     rigctld = FakeRigctld(ptt_line=line, ptt_type="None")
-    monkeypatch.setattr(preflight, "RtsPtt", lambda port: line)
+    monkeypatch.setattr(preflight, "RtsPtt", lambda port, **kwargs: line)
     # None of these tests is about the arm path's real-time bounds, so the CAT
     # deadline and the proof's watchdog slack are only hang bounds here.
     monkeypatch.setattr(cat_module, "EXCHANGE_S", 30.0)
@@ -419,7 +419,7 @@ def test_rig_arm_drives_the_station_cat_backend(tmp_path, monkeypatch, capsys, d
             pass
 
     monkeypatch.setattr(rig, "Rig", FakeRig)
-    monkeypatch.setattr(ptt, "RtsPtt", lambda port: FakeLine())
+    monkeypatch.setattr(ptt, "RtsPtt", lambda port, **kwargs: FakeLine())
     path = station_file(tmp_path, transmit=cat != "none", cat=cat)
     rc = cli.main(["rig", str(path), "--arm"])
     if driver is None:
@@ -874,7 +874,7 @@ def test_a_fault_at_rig_construction_is_a_finding_not_a_crash(cfg, monkeypatch):
     """The three constructors are lazy today, and nothing but this test says so.
     If one of them starts touching hardware, the fault must land as a 'cannot
     measure' line — reporting on absent hardware without crashing is the job."""
-    def eager(port):
+    def eager(port, **kwargs):
         raise preflight.PttError(f"cannot open PTT port {port}: no such tty")
 
     monkeypatch.setattr(preflight, "RtsPtt", eager)
@@ -894,7 +894,7 @@ def test_a_rig_that_could_not_be_armed_is_not_left_under_the_signal_guard(
     ladder and prints UNKEY NOT CONFIRMED for a station that never keyed."""
     line = FakeLine()
     rigctld = FakeRigctld(ptt_line=line, ptt_type="None", refuse=True)
-    monkeypatch.setattr(preflight, "RtsPtt", lambda port: line)
+    monkeypatch.setattr(preflight, "RtsPtt", lambda port, **kwargs: line)
     p = preflight.Preflight(config.load(
         station_file(tmp_path, transmit=True, port=rigctld.port, cat="rigctld")))
     try:
@@ -1138,3 +1138,31 @@ def test_cat_preflight_arms_owner_without_proof_or_keying(monkeypatch, name):
     assert 'ownership verified' in p.lines[0].detail
     assert all('nothing was keyed' in line.detail for line in p.lines[-2:])
     assert all(line.verdict == preflight.UNKNOWN for line in p.lines[-2:])
+
+
+def test_generic_preflight_reports_unverified_timing(cfg, monkeypatch, capsys):
+    cfg = replace(cfg, selected_rig="generic",
+                  rig=replace(cfg.rig, ptt=replace(cfg.rig.ptt, settle_s=.047)),
+                  resolved_profile={"tr_switch_s": .071, "tr_recovery_slack_s": .019})
+    monkeypatch.setattr(preflight.Preflight, "run", lambda self: 0)
+    assert preflight.run(cfg) == 0
+    assert "unverified generic profile (47 ms settle / 90 ms recovery)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("recovery_ms,verdict", [(80, preflight.OK), (81, preflight.STOP)])
+def test_generic_recovery_budget_uses_selected_profile(cfg, recovery_ms, verdict):
+    from hfmodem.core.rigs import RIGS
+    cfg = replace(cfg, selected_rig="generic", resolved_profile=RIGS["generic"])
+    p = preflight.Preflight(cfg)
+    p._recovery([recovery_ms] * 3)
+    assert p.lines[-1].verdict == verdict
+
+
+def test_generic_recovery_advice_names_station_key(cfg):
+    cfg = replace(cfg, selected_rig="generic",
+                  resolved_profile={"tr_switch_s": .071, "tr_recovery_slack_s": .019})
+    p = preflight.Preflight(cfg)
+    p._recovery([91] * 3)
+    assert p.lines[-1].verdict == preflight.STOP
+    assert "Raise [rig.profiles.generic] tr_switch_s to 0.095" in p.lines[-1].note
+    assert "TR_RECOVERY_S" not in p.lines[-1].note

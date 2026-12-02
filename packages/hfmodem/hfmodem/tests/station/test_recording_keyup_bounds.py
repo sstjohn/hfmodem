@@ -38,8 +38,15 @@ def test_a_push_inside_both_bounds_passes(push_ms, cpu_ms):
     keyups.check(_result(push_ms, cpu_ms))
 
 
+def test_a_missed_keyup_raises_timing_miss():
+    result = _result(0.5, 0.5)
+    result['missed_keyups'] = 1
+    with pytest.raises(TimingMiss, match='missed keyups'):
+        keyups.check(result)
+
+
 @pytest.mark.parametrize('field,value', [
-    ('errors', ['write failed']), ('callback_syncs', 1), ('missed_keyups', 1),
+    ('errors', ['write failed']), ('callback_syncs', 1),
     ('barriers_unfinished', 1), ('pass_writes_max', 4), ('drops', 1),
 ])
 def test_non_timing_failures_remain_plain_assertions(field, value):

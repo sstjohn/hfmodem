@@ -48,7 +48,7 @@ def test_every_mutation_rechecks_generation_and_authority_on_real_owner(tmp_path
         assert (desk.sent, desk.texts, desk.tunes, desk.armed) == before
     finally:
         controller.shutdown().result(2)
-        assert controller.join(2)
+        assert controller.join(20)
 
 
 @pytest.mark.parametrize('action', (

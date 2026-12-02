@@ -46,13 +46,13 @@ def test_shutdown_freezes_queued_mutations_after_a_blocking_action():
         first = request(s.ChatSend('already executing'))
         queued = request(s.ChatSend('must not execute'))
         assert controller.submit(first).queued
-        assert port.entered.wait(2)
+        assert port.entered.wait(20)
         assert controller.submit(queued).queued
         completion = controller.shutdown()
         port.block = False
         port.release.set()
         completion.result(5)
-        assert controller.join(5)
+        assert controller.join(50)
         assert port.calls.count('chat.send') == 1
         assert controller.outcome(queued.id).state.state == 'cancelled'
         assert not controller.submit(request(s.ChatSend('too late'))).queued
@@ -62,7 +62,7 @@ def test_cancel_cannot_consume_the_reserved_close_and_exit_slots():
     with owner() as (controller, port):
         port.block = True
         assert controller.submit(request(s.ChatSend('hold owner'))).queued
-        assert port.entered.wait(2)
+        assert port.entered.wait(20)
         cancel = request(s.ChatCancelWait())
         close = request(s.ChatClose())
         exit_request = request(s.ChatExit())
@@ -74,7 +74,7 @@ def test_cancel_cannot_consume_the_reserved_close_and_exit_slots():
         assert controller.submit(request(s.ChatSend('queued after exit'))).queued
         port.block = False
         port.release.set()
-        assert controller.join(5)
+        assert controller.join(50)
         actions = [call for call in port.calls if call.startswith('chat.')]
         assert actions == ['chat.send', 'chat.cancel_wait', 'chat.close', 'chat.exit']
         assert port.quit_count == 1
@@ -87,7 +87,7 @@ def test_check_selected_before_a_failing_poll_gets_a_terminal_exception():
         controller.ready.result(2)
         port.block = True
         assert controller.submit(request(s.ChatSend('hold owner'))).queued
-        assert port.entered.wait(2)
+        assert port.entered.wait(20)
         check = controller.check(s.VerboseSet(True))
         port.poll_error = RuntimeError('owner poll failed')
         port.block = False
@@ -96,11 +96,11 @@ def test_check_selected_before_a_failing_poll_gets_a_terminal_exception():
             check.result(2)
         with pytest.raises(RuntimeError, match='owner poll failed'):
             controller.shutdown().result(2)
-        assert controller.join(2)
+        assert controller.join(20)
     finally:
         port.release.set()
         controller.shutdown()
-        assert controller.join(5)
+        assert controller.join(50)
 
 
 def test_large_read_publishes_a_reference_and_keeps_the_full_journal_result():

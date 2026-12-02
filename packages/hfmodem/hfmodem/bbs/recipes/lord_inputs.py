@@ -1,6 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Darwin arm64 runtime tarballs authenticated against the pinned npm lock."""
+"""Runtime tarballs authenticated against the pinned npm lock."""
+
+# Replace with record-toolchain's linux_esbuild candidate in a reviewed commit.
+# No SHA256 or platform tarball is inferred or accepted during installation.
+LINUX_X64_ESBUILD = None
+
+
+def tarballs(target):
+    from ..install import InstallError
+    if target == 'macOS arm64':
+        return TARBALLS
+    if target == 'Linux x86_64' and LINUX_X64_ESBUILD is not None:
+        return (LINUX_X64_ESBUILD, *TARBALLS[1:])
+    raise InstallError('no reviewed LORD dependency closure for '+target)
+
+
 TARBALLS = (
     ('node_modules/@esbuild/darwin-arm64', 'https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.27.7.tgz', '53c75e00fc94e7c042b8711d623474f2f395821e5430874e20d772097641d0d5', 'sha512-5lckdqeuBPlKUwvoCXIgI2D9/ABmPq3Rdp7IfL70393YgaASt7tbju3Ac+ePVi3KDH6N2RqePfHnXkaDtY9fkw==', 'MIT'),
     ('node_modules/@fastify/otel', 'https://registry.npmjs.org/@fastify/otel/-/otel-0.18.0.tgz', 'faee7c3d2a98d19e68a93f3fc3e04d1410bab6a8afd59c0f43fd35c4e2270334', 'sha512-3TASCATfw+ctICSb4ymrv7iCm0qJ0N9CarB+CZ7zIJ7KqNbwI5JjyDL1/sxoC0ccTO1Zyd1iQ+oqncPg5FJXaA==', 'MIT'),

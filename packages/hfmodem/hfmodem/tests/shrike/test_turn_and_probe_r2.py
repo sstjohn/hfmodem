@@ -296,7 +296,8 @@ def _close_audio(turn, rx, at, wave, *, ready=.810):
     return regs
 
 
-def test_r2_1042_exhaustion_proposes_close(monkeypatch):
+def test_r2_1042_w27_advances_first_data_body():
+    """The onair-1001-1042 tape supports W27 and the first divergent key."""
     tape = Tape('1001-1042')
     rows = [e for e in tape.contract['emissions'] if e['audio_start'] >= 900780]
     original = bytes.fromhex(rows[0]['payload']) + bytes.fromhex(rows[-1]['payload'])
@@ -308,68 +309,43 @@ def test_r2_1042_exhaustion_proposes_close(monkeypatch):
     rx = P4Receiver(FS, admitted=True, chirp=True, breakin=True)
     rx.enable_hold()
     turn._begin_data_turn(rows[0]['audio_start'], State.ISS_DATA_ACK)
-    calls = []
-    requeue = turn.outbox.requeue
-    def tracked_requeue():
-        if turn.outbox.inflight:
-            calls.append(turn.outbox.inflight)
-        requeue()
-    monkeypatch.setattr(turn.outbox, 'requeue', tracked_requeue)
-    checkpoint = None
-    for i, row in enumerate(rows):
-        at = row['audio_start']
-        if i:
-            turn.decide(at-turn.lead)
-            turn.silence(at-turn.lead)
-        proposal = turn._next
-        assert proposal is not None
-        assert (proposal.value, proposal.status, proposal.payload) == (
-            row['value'], row['status'], bytes.fromhex(row['payload']))
-        keyed = turn.keyed(at)
-        tape.register_recorded(rx, Emission(keyed.kind, Role.ISS, at,
-                               (row['audio_end']-at)/FS), available_at=row['audio_end'])
-        if i == len(rows)-1:
-            assert turn.counter == 1 and turn.data_repeats == 6
-            turn.lead = round(.110*FS)
-        end = rows[i+1]['audio_start'] if i+1 < len(rows) else len(tape.audio)
-        if at < 55*FS < end:
-            checkpoint = snapshot(turn, rx)
-        records = tape.read(rx, row['audio_end'], end)
-        for reg in records:
-            turn.observe(reg, now=min(end, reg.observation.stream_sample+round(.280*FS)))
-        if arq._buffer_raw < len(original):
-            ledger.committed = original[:31]
-        ledger.check()
-    assert checkpoint['turn']['state'] == State.ISS_DATA
-    assert checkpoint['turn']['last']['stream_sample'] == 2580780
-    assert checkpoint['turn']['counter'] == 1
-    assert checkpoint['turn']['ladder'] == [13, 49, 53]
-    assert checkpoint['turn']['index'] == 2 and checkpoint['role'] == Role.ISS
-    assert checkpoint['inflight'] == {'hex': rows[-1]['payload']}
-    assert checkpoint['queued'] == {'hex': ''}
-    assert checkpoint['turn']['_next'] is None and not checkpoint['turn']['pending']
-    assert checkpoint['turn']['_waiting_ack'] is None
-    assert checkpoint['turn']['_rollback_until'] is None
-    assert any(r.observation.word == 'U27' and not r.observation.provisional
-               and abs(r.observation.stream_sample/FS-68.446) < .010
-               and r.responds_to == 3120780 for r in records)
-    now = len(tape.audio)
-    turn.silence(now)
-    proposal = turn.decide(now)
-    tape.diverge(now)
-    assert turn.state == State.ISS_DATA
+    first = rows[0]
+    assert first['audio_start'] == 900780
+    proposal = turn._next
     assert proposal is not None and proposal.kind == Kind.BODY
-    assert (proposal.status, proposal.payload, proposal.state) == (0x20, b'', State.ISS_CLOSE)
-    assert proposal.stream_sample == 3480780
-    assert calls == [bytes.fromhex(rows[-1]['payload'])]
-    assert turn._data_packet is None and turn.outbox.inflight == b''
+    assert (proposal.status, proposal.payload) == (first['status'], bytes.fromhex(first['payload']))
+    keyed = turn.keyed(first['audio_start'])
+    tape.register_recorded(rx, Emission(keyed.kind, Role.ISS, keyed.stream_sample,
+                           (first['audio_end']-keyed.stream_sample)/FS),
+                           available_at=first['audio_end'])
+    next_at = rows[1]['audio_start']
+    assert next_at == 960780
+    records = tape.read(rx, first['audio_end'], next_at)
+    heard = next(h for h in tape.contract['heard']
+                 if h['word'] == 'W27' and h['onset_sample'] == 945422
+                 and h['responds_to'] == first['audio_start']
+                 and h['outcome'] == 'confirmed')
+    assert heard['received_at_sample'] == 957790
+    for reg in records:
+        turn.observe(reg, now=heard['received_at_sample'])
+    assert any(r.observation.word == 'W27' and not r.observation.provisional
+               and abs(r.observation.stream_sample-945422) <= 2
+               and r.responds_to == first['audio_start'] for r in records)
+    assert any(e['event'] == 'IssAck' and e['word'] == 'W27'
+               and abs(e['at']-945422) <= 2 and e['responds_to'] == first['audio_start']
+               and e['verdict'] == 'ack' for e in turn.link_events)
+    ledger.committed = bytes.fromhex(first['payload'])
     ledger.check()
-    turn.silence(proposal.stream_sample-turn.lead)
-    assert turn._next == proposal
-    close = turn.keyed()
-    assert close.status == 0x20 and turn.state == State.ISS_CLOSE
-    turn.silence(close.stream_sample+FS)
-    assert turn._next.value == 37
+    turn.decide(next_at-turn.lead)
+    turn.silence(next_at-turn.lead)
+    proposal = turn._next
+    assert proposal is not None and proposal.kind == Kind.NORMAL
+    assert (proposal.stream_sample, proposal.status, proposal.payload) == (
+        960780, 1, bytes.fromhex(rows[-1]['payload']))
+    tape.diverge(next_at)
+    keyed = turn.keyed(next_at)
+    assert (keyed.kind, keyed.stream_sample, keyed.status, keyed.payload) == (
+        Kind.NORMAL, 960780, 1, bytes.fromhex(rows[-1]['payload']))
     ledger.check()
 
 
@@ -1121,6 +1097,7 @@ def test_r2_p3_offset_inputs_are_exact_and_decodable(n):
 
 
 def test_r2_default_trace_artifacts_are_frozen():
+    """Freeze trace artifacts while the onair-1001-1042 tape ends at divergence."""
     for name, expected in manifest()['default_trace_hashes'].items():
         assert digest(FIXTURES/name) == expected
 

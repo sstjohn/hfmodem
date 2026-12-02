@@ -396,10 +396,17 @@ def find_markers(audio: np.ndarray, fs: int = FS_DEFAULT, threshold: float = 0.8
     `hb9ak_055246_c1500.wav`, 3.36 s becomes 0.55 s, and the hits agree to 3.3e-16
     in the score with every discrete field identical.
     """
+    return markers_from_phasors(bin_phasors(audio, fs), threshold)
+
+
+def markers_from_phasors(z: np.ndarray, threshold: float = 0.80):
     from . import pactor2
 
+    if len(z) < 69:
+        return []
     codes = pactor2.marker_codewords()
-    d = bin_differentials(audio, fs)
+    ph = np.angle(z)
+    d = (ph[8:] - ph[:-8] + np.pi) % (2 * np.pi) - np.pi
     if len(d) == 0:
         return []
     u = np.exp(1j * d)
@@ -557,7 +564,7 @@ def burst_window(phasors: np.ndarray, bin_pair: int, t: float, n_symbols: int,
     return [w * a / (med + 1e-30) for w, a in lanes]
 
 
-def decode_burst(wins: list[np.ndarray], path, *, on_symbols=None) -> bytes | None:
+def decode_burst(wins: list[np.ndarray], path, *, on_symbols=None, on_trial=None) -> bytes | None:
     """A burst's two windows -> its CRC-valid field, or None.
 
     The differential is read in the CONJUGATE sense, which is the sense
@@ -576,6 +583,8 @@ def decode_burst(wins: list[np.ndarray], path, *, on_symbols=None) -> bytes | No
     rotations = 2 * m
     for r0 in range(rotations):
         for r1 in range(rotations):
+            if on_trial is not None:
+                on_trial()
             lanes = [pactor2.soft_bits(
                 np.conj(w) * np.exp(2j * np.pi * r / (2 * m)), path.bits_per_cell)
                 for w, r in zip(wins, (r0, r1))]
@@ -645,7 +654,7 @@ class BurstMemory:
     def clear(self) -> None:
         self._copies.clear()
 
-    def add(self, wins: list[np.ndarray], path) -> bytes | None:
+    def add(self, wins: list[np.ndarray], path, *, on_trial=None) -> bytes | None:
         """Absorb one undecoded burst's windows; return the combined field, if any.
 
         A CRC-valid combined decode clears the memory -- the field is delivered
@@ -660,7 +669,8 @@ class BurstMemory:
             return None
         combined = [np.sum([c[lane] for c in self._copies], axis=0)
                     for lane in range(len(wins))]
-        field = decode_burst(combined, path)
+        field = (decode_burst(combined, path) if on_trial is None else
+                 decode_burst(combined, path, on_trial=on_trial))
         if field is not None:
             self.clear()
         return field

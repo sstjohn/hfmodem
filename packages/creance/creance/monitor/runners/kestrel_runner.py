@@ -16,17 +16,22 @@ stream up), matching what vara_monitor does on ``--device``.
 that centre and moved to 1500 Hz before anything reads it, and the offset is
 reported from where the track sits.
 
-``normalize`` is pure and carries the confidence policy: a resolved caller or a
-gateway matched against the Winlink list, or a CRC-valid DATA over, is CONFIRMED;
-a recognised VARA waveform whose destination was not in the list, a bare control
-token, or an undecoded wideband over is TENTATIVE — a real signal, unproven
-identity. An unrecognised burst names no protocol at all.
+``normalize`` is pure and carries the confidence policy: a resolved caller, a
+callsign a handshake's payload regenerates, or a CRC-valid DATA over, is
+CONFIRMED; a recognised VARA waveform whose station no candidate regenerates, a
+bare control token, or an undecoded wideband over is TENTATIVE — a real signal,
+unproven identity. An unrecognised burst names no protocol at all.
+
+The candidates are this station's own callsign, the Winlink export and every
+caller decoded outright so far: a handshake payload is a callsign's generator
+output, so it can name only a station someone has already offered it.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -48,7 +53,13 @@ TILE_EDGE_HZ = 250.0
 BW_HZ = 3000.0
 READ_BYTES = 9600
 CONFIRMED, TENTATIVE = "confirmed", "tentative"
-GATEWAY_LIST = Path("winlink-vara-gateways.csv")
+#: The operator data cache every reader shares, resolved against the tree the
+#: runner starts in. A bare file name here resolved to a copy nobody kept, and
+#: every handshake on the live console read unattributed.
+GATEWAY_LIST = (Path(os.environ.get("HFMODEM_DATA_DIR", "operator-data"))
+                / "cache" / "winlink-vara-gateways.csv")
+#: What a callsign a handshake regenerates is to that handshake.
+_ROLE = {"CR": "called", "connect-response": "answering"}
 
 _HANDSHAKE = {"CR", "connect-response", "connected-ack"}
 # Kinds that name no protocol. `one-hot burst` is here because its test is a
@@ -74,7 +85,7 @@ def normalize(t: float, kind: str, info: str = "", quality: str = "",
     if caller:
         grade, proto, station, role = CONFIRMED, "VARA", caller, "caller"
     elif gateway:
-        grade, proto, station, role = CONFIRMED, "VARA", gateway, "gateway"
+        grade, proto, station, role = CONFIRMED, "VARA", gateway, _ROLE.get(kind, "gateway")
     elif kind == "DATA over":
         grade, proto, station, role = CONFIRMED, "VARA", "", ""
     elif kind in _HANDSHAKE or kind in ("wideband", "long burst", "high-SL over"):
@@ -106,6 +117,20 @@ def _load_calls(vm) -> list:
     return list(dict.fromkeys(call for call, _ in vm.vara_gateways(export)))
 
 
+def _own_calls() -> list:
+    """This station's callsign, which no gateway export lists and which every
+    station calling us keys into its request."""
+    call = os.environ.get("MYCALL", "")
+    path = os.environ.get("HFMODEM_STATION")
+    if not call and path:
+        from hfmodem.core import config
+        try:
+            call = config.load(path).station.mycall
+        except (OSError, ValueError):
+            pass
+    return [call.upper()] if call else []
+
+
 def main(argv: list[str] | None = None) -> int:
     import numpy as np
     from hfmodem.kestrel import monitor as vm
@@ -131,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
     chan = tuned(args.centre, args.bw)
     shift = chan.offset if chan else (lambda hz: hz)
 
-    calls = _load_calls(vm)
+    calls = list(dict.fromkeys(_own_calls() + _load_calls(vm)))
     # The traffic log's gate, not the connect tool's. `Segmenter`'s 4.0x enter
     # threshold is calibrated for MFSK handshake bursts, which put all their
     # power in one tone and stand ~12 dB proud of the broadband floor; a
@@ -178,6 +203,10 @@ def main(argv: list[str] | None = None) -> int:
 
     def _emit_all(events: list) -> None:
         for start, r in sorted(events, key=lambda e: e[0]):
+            if r.caller and r.caller not in calls:
+                calls.append(r.caller)
+                for _, _, scanner in tiles:
+                    scanner.calls.append(r.caller)
             _emit(normalize(start / FS, r.kind, r.info, r.quality,
                             r.gateway, r.caller, shift(r.offset_hz)))
 

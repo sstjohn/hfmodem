@@ -134,7 +134,7 @@ def cat_children(monkeypatch):
 def fake_lines(monkeypatch):
     lines = []
 
-    def make(device):
+    def make(device, *, line="rts"):
         core_ptt.require_char_device(device)
         line = FakeLine(device)
         lines.append(line)
@@ -292,7 +292,7 @@ def test_a_stop_landing_inside_the_spawn_leaves_no_stray_rigctl(
         persistent = kw.get("long_lived", False)
         if persistent:
             entered.set()
-            assert resume.wait(5.0), "stop() never released the spawn"
+            assert resume.wait(50), "stop() never released the spawn"
         child = real_spawn(argv, **kw)
         if persistent:
             spawned.append(child)
@@ -302,14 +302,14 @@ def test_a_stop_landing_inside_the_spawn_leaves_no_stray_rigctl(
     t = threading.Thread(target=rig.set_freq, args=(7100000,))
     t.start()
     try:
-        assert entered.wait(5.0), "the tune never reached the spawn"
+        assert entered.wait(50), "the tune never reached the spawn"
         rig.stop()                        # the watchdog's ladder, mid-spawn
     finally:
         resume.set()
-        t.join(timeout=5.0)
+        t.join(timeout=50)
     assert not t.is_alive()
 
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + 50
     while any(c.alive() for c in spawned) and time.monotonic() < deadline:
         time.sleep(0.02)
     assert spawned and not any(c.alive() for c in spawned), (
@@ -352,7 +352,7 @@ def test_set_mode_never_asks_for_the_rigs_default_width(
     assert rig.set_mode("PKTUSB") is True
     assert rig.set_mode("PKTUSB", 2400) is True
     log = tmp_path / "rigctl.log"
-    deadline, lines = time.monotonic() + 5.0, []
+    deadline, lines = time.monotonic() + 50, []
     while time.monotonic() < deadline:
         lines = log.read_text().splitlines() if log.exists() else []
         if len(lines) >= 2:

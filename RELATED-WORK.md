@@ -6,6 +6,7 @@ Software, standards and publications this project relied on, referred to, or sha
 
 ## PACTOR
 
+- K. Adomaitis, *OnAir* (software), 4.9. <https://www.on-air.dev/>
 - harenber, *ptc-go* (software), v2.2.4. <https://github.com/harenber/ptc-go>
 - H.-P. Helfert (DL6MAA) and U. Strate (DF4KV), *PACTOR — Einführende Protokollbeschreibung (Level 1)*, 1990; distributed with hf as `doc/pactor.txt`.
 - ITU-R, *Characteristics of HF radio equipment for the exchange of digital data and electronic mail in the maritime mobile service*, Recommendation M.1798-0, ITU, 2007. <https://www.itu.int/rec/R-REC-M.1798/en>
@@ -20,7 +21,10 @@ Software, standards and publications this project relied on, referred to, or sha
 
 - P. Kracík, *pyvara* (software), 2024. <https://github.com/petrkr/pyvara>
 - N8JJA, *Pat-Vara* (software), v1.2.0. <https://github.com/n8jja/Pat-Vara>
+- nmsgroup, *opennmsmodem* (software), v0.1.5. <https://gitlab.com/nmsgroup/opennmsmodem>
 - T. Reid, *varajs* (software), 2025. <https://github.com/taylorsreid/varajs>
+- Speedbird Foundation, *SPEEDBIRD* (software), 0.1.18. <https://speedbird.io/>
+- whatthebaud, *vara-by-ear* (software), 2026. <https://github.com/whatthebaud/vara-by-ear>
 - P. Wray, *VaraHuffmanNet* (software), 2024. <https://github.com/pengowray/VaraHuffmanNet>
 - x0rro, *Xara* (software), v0.1.3.
 
@@ -87,6 +91,8 @@ Publications on estimating coding, interleaving, scrambling and generator parame
 - A. Tixier, "Blind identification of an unknown interleaved convolutional code", *2015 IEEE International Symposium on Information Theory*, 2015, pp. 71–75. doi:[10.1109/ISIT.2015.7282419](https://doi.org/10.1109/ISIT.2015.7282419); preprint [arXiv:1501.03715](https://arxiv.org/abs/1501.03715)
   Estimates both an arbitrary block interleaver and the preceding convolutional code from low-weight parity checks on noisy codewords.
 
+- G. Sicot, S. Houcke and J. Barbier, "Blind detection of interleaver parameters", *Signal Processing* 89(4), 2009, pp. 450–462. doi:[10.1016/j.sigpro.2008.09.012](https://doi.org/10.1016/j.sigpro.2008.09.012)
+
 ### Permutation estimation
 
 - C. Li and K.-T. Lo, "Optimal quantitative cryptanalysis of permutation-only multimedia ciphers against plaintext attacks", *Signal Processing* 91(4), 2011, pp. 949–954. doi:[10.1016/j.sigpro.2010.09.014](https://doi.org/10.1016/j.sigpro.2010.09.014); preprint [arXiv:0912.1918](https://arxiv.org/abs/0912.1918)
@@ -103,7 +109,21 @@ Publications on estimating coding, interleaving, scrambling and generator parame
 - A. Valembois, "Detection and recognition of a binary linear code", *Discrete Applied Mathematics* 111(1–2), 2001, pp. 199–218. doi:[10.1016/S0166-218X(00)00353-X](https://doi.org/10.1016/S0166-218X(00)00353-X)
   Formulates detection and identification of a binary linear code from noisy received codewords.
 
+- M. Cluzeau and M. Finiasz, "Recovering a code's length and synchronization from a noisy intercepted bitstream", *2009 IEEE International Symposium on Information Theory*, 2009, pp. 2737–2741. doi:[10.1109/ISIT.2009.5205843](https://doi.org/10.1109/ISIT.2009.5205843)
+
+- M. Côte and N. Sendrier, "Reconstruction of convolutional codes from noisy observation", *2009 IEEE International Symposium on Information Theory*, 2009, pp. 546–550. doi:[10.1109/ISIT.2009.5205729](https://doi.org/10.1109/ISIT.2009.5205729)
+
+- E. Filiol, "Reconstruction of convolutional encoders over GF(q)", in M. Darnell (ed.), *Cryptography and Coding*, Lecture Notes in Computer Science 1355, Springer, 1997, pp. 101–109. doi:[10.1007/BFb0024454](https://doi.org/10.1007/BFb0024454)
+
+- M. Marazin, R. Gautier and G. Burel, "Blind recovery of k/n rate convolutional encoders in a noisy environment", *EURASIP Journal on Wireless Communications and Networking* 2011, article 168. doi:[10.1186/1687-1499-2011-168](https://doi.org/10.1186/1687-1499-2011-168)
+
+- M. Marazin, R. Gautier and G. Burel, "Algebraic method for blind recovery of punctured convolutional encoders from an erroneous bitstream", *IET Signal Processing* 6(2), 2012, pp. 122–131. doi:[10.1049/iet-spr.2010.0343](https://doi.org/10.1049/iet-spr.2010.0343)
+
+- R. Moosavi and E. G. Larsson, "Fast blind recognition of channel codes", *IEEE Transactions on Communications* 62(5), 2014, pp. 1393–1405. doi:[10.1109/TCOMM.2014.050614.130297](https://doi.org/10.1109/TCOMM.2014.050614.130297)
+
 ### Scrambler and shift-register estimation
+
+- M. Cluzeau, "Reconstruction of a linear scrambler", *IEEE Transactions on Computers* 56(9), 2007, pp. 1283–1291. doi:[10.1109/TC.2007.1055](https://doi.org/10.1109/TC.2007.1055)
 
 - R. Gautier, G. Burel, J. Letessier and O. Berder, "Blind estimation of scrambler offset using encoder redundancy", *Conference Record of the Thirty-Sixth Asilomar Conference on Signals, Systems and Computers*, vol. 1, 2002, pp. 626–630. doi:[10.1109/ACSSC.2002.1197256](https://doi.org/10.1109/ACSSC.2002.1197256)
   Estimates the offset of a known scrambling sequence by projecting the scrambled stream onto the encoder's orthogonal subspace.
@@ -146,6 +166,16 @@ Publications on estimating coding, interleaving, scrambling and generator parame
   Defines the SplitMix family of generators.
 - W. E. Thomson, "A modified congruence method of generating pseudo-random numbers", *The Computer Journal* 1(2), 83, 1958. doi:[10.1093/comjnl/1.2.83](https://doi.org/10.1093/comjnl/1.2.83)
   Adds a constant increment to the multiplicative congruence, the mixed congruential method.
+
+- J. Boyar, "Inferring sequences produced by pseudo-random number generators", *Journal of the ACM* 36(1), 1989, pp. 129–141. doi:[10.1145/58562.59305](https://doi.org/10.1145/58562.59305)
+
+- J. Boyar, "Inferring sequences produced by a linear congruential generator missing low-order bits", *Journal of Cryptology* 1(3), 1989, pp. 177–184. doi:[10.1007/BF02252875](https://doi.org/10.1007/BF02252875)
+
+- A. M. Frieze, J. Håstad, R. Kannan, J. C. Lagarias and A. Shamir, "Reconstructing truncated integer variables satisfying linear congruences", *SIAM Journal on Computing* 17(2), 1988, pp. 262–280. doi:[10.1137/0217016](https://doi.org/10.1137/0217016)
+
+- J. B. Plumstead, "Inferring a sequence generated by a linear congruence", *23rd Annual Symposium on Foundations of Computer Science*, IEEE, 1982, pp. 153–159. doi:[10.1109/SFCS.1982.73](https://doi.org/10.1109/SFCS.1982.73)
+
+- J. Stern, "Secret linear congruential generators are not cryptographically secure", *28th Annual Symposium on Foundations of Computer Science*, IEEE, 1987, pp. 421–426. doi:[10.1109/SFCS.1987.51](https://doi.org/10.1109/SFCS.1987.51)
 
 ## Standards, papers and books
 

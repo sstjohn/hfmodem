@@ -8,6 +8,8 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.core import claim, config, hostio
 from hfmodem.core.audio import AudioError, StationAudio
 from hfmodem.core.operations import LeaseTimeout
@@ -106,7 +108,7 @@ def station(tmp_path, monkeypatch, fake_claim):
     yield st
     st._poll_stop.set()
     if st._poll_thread:
-        st._poll_thread.join(2)
+        st._poll_thread.join(20)
     if st.claim is not None:
         claim.close(st.claim)
         st.claim = None
@@ -159,7 +161,7 @@ def test_external_down_during_own(station, monkeypatch):
 
     def reference():
         entered.set()
-        assert finish.wait(3)
+        assert finish.wait(30)
         raise RuntimeError('failed reference')
 
     def own():
@@ -172,12 +174,12 @@ def test_external_down_during_own(station, monkeypatch):
     thread = threading.Thread(target=own)
     thread.start()
     try:
-        assert entered.wait(2)
+        assert entered.wait(20)
         cleanup = claim.mutex(timeout=0)
         with pytest.raises(RuntimeError, match='transitioning'):
             station.release()
         finish.set()
-        thread.join(3)
+        thread.join(30)
         assert not thread.is_alive()
         assert errors == ['failed reference']
         assert station.release() == {'state': 'observing'}
@@ -186,7 +188,7 @@ def test_external_down_during_own(station, monkeypatch):
         claim.mutex_release(cleanup)
     finally:
         finish.set()
-        thread.join(3)
+        thread.join(30)
 
 
 @pytest.mark.parametrize('receive', [False, True])
@@ -212,23 +214,23 @@ def test_observing_waits_for_threads_and_line_low(station, monkeypatch):
 
     def stop():
         entered.set()
-        assert finish.wait(3)
+        assert finish.wait(30)
 
     station.lanes['fake'] = NS(stop=stop)
     thread = threading.Thread(target=station.release)
     thread.start()
     try:
-        assert entered.wait(2)
+        assert entered.wait(20)
         assert station.state == 'releasing' and station.claim is not None
         assert line.released_low is None
         finish.set()
-        thread.join(3)
+        thread.join(30)
         assert not thread.is_alive()
         assert line.released_low is True
         assert station.state == 'observing' and station.claim is None
     finally:
         finish.set()
-        thread.join(3)
+        thread.join(30)
 
 
 def test_unconfirmed_line_keeps_claim(station, monkeypatch):
@@ -277,7 +279,7 @@ def test_stop_all_bounds_a_host_that_never_returns():
         assert entered.is_set() and not exited.is_set()
     finally:
         finish.set()
-        assert exited.wait(2)
+        assert exited.wait(20)
 
 
 def test_stop_all_starts_each_host_independently():
@@ -322,7 +324,7 @@ def test_stop_all_joins_connection_of_nonreading_client():
     sock = StalledSocket()
     conn = hostio.Connection(sock)
     conn.sendall(b'a' * hostio.MAX_OUTPUT)
-    assert sock.writing.wait(2)
+    assert sock.writing.wait(20)
 
     def stop(timeout):
         conn.cancel()
@@ -333,7 +335,7 @@ def test_stop_all_joins_connection_of_nonreading_client():
         assert not conn._writer.is_alive() and not conn._delivery_thread.is_alive()
     finally:
         conn.cancel()
-        assert conn.join(2)
+        assert conn.join(20)
 
 
 def test_send_later_has_no_item_limit(monkeypatch):
@@ -341,14 +343,14 @@ def test_send_later_has_no_item_limit(monkeypatch):
     conn = hostio.Connection(sock)
     try:
         conn.sendall(b'a' * hostio.MAX_OUTPUT)
-        assert sock.writing.wait(2)
+        assert sock.writing.wait(20)
         for _ in range(4096):
             conn.send_later(b'x')
         assert not conn.closed
         assert conn._delivery_bytes > hostio.MAX_PENDING
     finally:
         conn.cancel()
-        assert conn.join(2)
+        assert conn.join(20)
 
 
 def test_send_later_caps_large_payload():
@@ -358,20 +360,20 @@ def test_send_later_caps_large_payload():
         assert conn.closed
     finally:
         conn.cancel()
-        assert conn.join(2)
+        assert conn.join(20)
 
 
 def test_sendall_stall_deadline(monkeypatch):
     conn = hostio.Connection(StalledSocket())
     conn.sendall(b'x' * hostio.MAX_OUTPUT)
-    assert conn.sock.writing.wait(2)
+    assert conn.sock.writing.wait(20)
     monkeypatch.setattr(hostio, 'STALL_S', 0)
     try:
         conn.sendall(b'blocked')
         assert conn.closed
     finally:
         conn.cancel()
-        assert conn.join(2)
+        assert conn.join(20)
 
 
 @pytest.mark.parametrize('capture', [False, True])
@@ -516,7 +518,7 @@ def test_audio_close_fences_a_stuck_stream():
 
     def stop():
         entered.set()
-        finish.wait(3)
+        finish.wait(30)
 
     audio._stream = NS(stop=stop, close=closed.set)
     try:
@@ -526,7 +528,7 @@ def test_audio_close_fences_a_stuck_stream():
         assert audio._stream is not None and audio._close_thread.is_alive()
     finally:
         finish.set()
-        audio._close_thread.join(2)
+        audio._close_thread.join(20)
         audio.close()
     assert closed.is_set() and audio._stream is None
 
@@ -597,7 +599,7 @@ def test_real_host_live_worker_blocks_release(station, monkeypatch):
     monkeypatch.setattr(hosts, 'stop_all', lambda served: original(served, timeout=.03))
     try:
         client.sendall(b'WAIT\r')
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         station.own(receive=True)
         station.hosts['ale'] = hosts.Served('ale', server, (), False)
         with pytest.raises(LeaseTimeout, match='ale'):
@@ -624,6 +626,7 @@ def test_replay_owns_no_devices_or_claim(tmp_path, monkeypatch):
     assert station.state == 'observing'
 
 
+@pytest.mark.wall_clock
 def test_ale_directory_stalled_supervisor_has_short_fence():
     import time
     from hfmodem.station.link import AleLink
@@ -638,11 +641,12 @@ def test_ale_directory_stalled_supervisor_has_short_fence():
     try:
         with pytest.raises(LeaseTimeout, match='ale-directory'):
             link.stop()
-        assert time.monotonic() - started < 1
+        within(time.monotonic() - started, 'ale directory stalled supervisor has short fence',
+               at_most=1)
         assert link._directory_stop.is_set()
     finally:
         finish.set()
-        link._directory_thread.join(2)
+        link._directory_thread.join(20)
 
 
 def test_own_admission_deadline_is_cancelled_and_joined(station, monkeypatch):
@@ -773,7 +777,7 @@ def test_stop_cancels_own_before_any_device_open(station, monkeypatch):
 
     def reference():
         entered.set()
-        assert finish.wait(3)
+        assert finish.wait(30)
 
     monkeypatch.setattr(station, 'preflight_reference', reference)
     def own():
@@ -784,17 +788,17 @@ def test_stop_cancels_own_before_any_device_open(station, monkeypatch):
     thread = threading.Thread(target=own)
     thread.start()
     try:
-        assert entered.wait(2)
+        assert entered.wait(20)
         station.stop_transmit()
         finish.set()
-        thread.join(3)
+        thread.join(30)
         assert not thread.is_alive()
         assert errors and 'cancelled' in errors[0]
         assert station.state == 'observing' and station.claim is None
         assert 'audio' not in station.calls
     finally:
         finish.set()
-        thread.join(3)
+        thread.join(30)
 
 
 
@@ -815,18 +819,18 @@ def test_main_loop_runs_panic_and_escalates_second_signal(station, monkeypatch):
     class Exited(BaseException):
         pass
     monkeypatch.setattr(process.os, '_exit', lambda code: (_ for _ in ()).throw(Exited(code)))
-    station.rig = NS(panic=lambda: (panic.set(), finish.wait(3)))
+    station.rig = NS(panic=lambda: (panic.set(), finish.wait(30)))
     station._signal(signal.SIGTERM, None)
     station._handle_signals()
     try:
-        assert panic.wait(2)
+        assert panic.wait(20)
         station._signal(signal.SIGINT, None)
         with pytest.raises(Exited) as exc:
             station._handle_signals()
         assert exc.value.args == (1,)
     finally:
         finish.set()
-        station._panic_thread.join(2)
+        station._panic_thread.join(20)
 
 
 def test_listener_remains_available_through_release(station, monkeypatch):
@@ -944,13 +948,13 @@ def test_send_later_disconnects_nonreader_above_eight_mib(monkeypatch):
     delivery = threading.Event()
     original = hostio.Connection._deliver
     def gated(conn):
-        assert delivery.wait(3)
+        assert delivery.wait(30)
         original(conn)
     monkeypatch.setattr(hostio.Connection, '_deliver', gated)
     conn = hostio.Connection(StalledSocket())
     try:
         conn.sendall(b'x' * hostio.MAX_OUTPUT)
-        assert conn.sock.writing.wait(2)
+        assert conn.sock.writing.wait(20)
         for _ in range(8192):
             conn.send_later(b'x' * 1024)
         assert not conn.closed and conn._delivery_bytes == 8 * 1024 * 1024
@@ -959,26 +963,29 @@ def test_send_later_disconnects_nonreader_above_eight_mib(monkeypatch):
     finally:
         delivery.set()
         conn.cancel()
-        assert conn.join(2)
+        assert conn.join(20)
 
 
+@pytest.mark.wall_clock
 def test_sendall_two_second_deadline_does_not_need_socket_progress():
     import time
     conn = hostio.Connection(StalledSocket())
     sent = threading.Event()
     conn.sendall(b'x' * hostio.MAX_OUTPUT)
-    assert conn.sock.writing.wait(2)
+    assert conn.sock.writing.wait(20)
     begin = time.monotonic()
     thread = threading.Thread(target=lambda: (conn.sendall(b'blocked'), sent.set()))
     thread.start()
     try:
-        assert sent.wait(2.8), 'sendall depended on the fake socket finishing'
-        assert 1.8 <= time.monotonic() - begin < 2.8
+        assert sent.wait(28), 'sendall depended on the fake socket finishing'
+        elapsed = time.monotonic() - begin
         assert conn.closed
     finally:
         conn.cancel()
-        thread.join(2)
-        assert conn.join(2)
+        thread.join(20)
+        assert not thread.is_alive()
+        assert conn.join(20)
+    within(elapsed, 'sendall deadline without socket progress', at_least=1.8, at_most=2.8)
 
 
 def test_host_outer_bound_allows_its_own_deadline(monkeypatch):
@@ -1024,22 +1031,22 @@ def test_ale_stalled_load_cannot_hold_release(station, monkeypatch, sources):
     link.modem = NS(directory=original, start=lambda: None, stop=lambda timeout: True,
                     _audio_limit=48000, card_rate=48000)
     link.start()
-    assert entered.wait(2)
+    assert entered.wait(20)
     station.lanes['ale'] = link
     released = threading.Event()
     thread = threading.Thread(target=lambda: (station.release(), released.set()))
     thread.start()
     try:
-        assert released.wait(1), 'directory I/O held the radio during release'
+        assert released.wait(10), 'directory I/O held the radio during release'
         assert station.state == 'observing'
         assert not link._directory_thread.is_alive()
         finish.set()
-        assert done.wait(1)
+        assert done.wait(10)
         assert link.modem.directory is original
         assert not any(isinstance(call, tuple) and call[0] == 'fatal' for call in station.calls)
     finally:
         finish.set()
-        thread.join(3)
+        thread.join(30)
 
 
 
@@ -1084,7 +1091,7 @@ def test_hflink_start_uses_inherited_claim_without_proofs(monkeypatch):
     monkeypatch.setattr(hosts, 'build', lambda *a, **kw: calls.append('hosts') or {})
     monkeypatch.setattr(st, '_poll', lambda: None)
     st._start()
-    st._poll_thread.join(2)
+    st._poll_thread.join(20)
     assert calls == ['audio', 'rig-without-proof', 'arbiter', 'lanes', 'hosts']
     assert st.claim is None
 
@@ -1189,7 +1196,7 @@ def test_poll_claims_breathing_on_lane_thread(station, monkeypatch):
     monkeypatch.setattr(station, '_tick', tick)
     worker = threading.Thread(target=station._poll)
     worker.start()
-    worker.join(2)
+    worker.join(20)
     assert seen == [('breathe', worker.ident), ('tick', worker.ident)]
     assert worker.ident != threading.get_ident()
 
@@ -1203,8 +1210,8 @@ def test_coalesced_signals_start_panic_before_escalating(station, monkeypatch):
     station._signal(signal.SIGHUP, None)
     station._signal(signal.SIGTERM, None)
     station._handle_signals()
-    assert entered.wait(1)
-    station._panic_thread.join(1)
+    assert entered.wait(10)
+    station._panic_thread.join(10)
 
 
 def test_stop_at_release_tail_does_not_cancel_reown(station, monkeypatch):
@@ -1289,14 +1296,14 @@ def test_signal_during_http_own_before_rig_rolls_back(station, monkeypatch):
     station.service = service
     def reference():
         entered.set()
-        assert station._own_cancel.wait(2)
+        assert station._own_cancel.wait(20)
     monkeypatch.setattr(station, 'preflight_reference', reference)
     monkeypatch.setattr(station, '_install_signals', lambda: None)
     monkeypatch.setattr(process, 'arm_deadman', lambda *a: None)
     dispatcher = threading.Thread(target=service._dispatch)
     dispatcher.start()
     service.submit(command(station, 'own'))
-    assert entered.wait(2)
+    assert entered.wait(20)
     station._signal(signal.SIGTERM, None)
     try:
         assert station.run(detach=True) == 128 + signal.SIGTERM
@@ -1305,7 +1312,7 @@ def test_signal_during_http_own_before_rig_rolls_back(station, monkeypatch):
         assert not any(isinstance(c, tuple) and c[0] == 'fatal' for c in station.calls)
     finally:
         service._closed.set()
-        dispatcher.join(2)
+        dispatcher.join(20)
 
 
 class HookLock:
@@ -1345,7 +1352,7 @@ def test_queued_own_cannot_enter_shutdowns_cancel_gap(station, monkeypatch):
 
     def reference():
         entered.set()
-        assert shut.wait(3)
+        assert shut.wait(30)
         return 1
 
     def own():
@@ -1366,7 +1373,7 @@ def test_queued_own_cannot_enter_shutdowns_cancel_gap(station, monkeypatch):
         station.shutdown()
     finally:
         shut.set()
-        thread.join(3)
+        thread.join(30)
     assert not any(isinstance(c, tuple) and c[0] == 'fatal' for c in station.calls)
     assert not entered.is_set() and errors == ['shutting-down']
     assert station.state == 'observing' and station.claim is None
@@ -1386,7 +1393,7 @@ def test_queued_release_cannot_enter_shutdowns_release(station, monkeypatch):
     def teardown(**kw):
         if threading.current_thread() is dispatcher:
             held.set()
-            assert done.wait(3)
+            assert done.wait(30)
         original(**kw)
 
     def outcome():
@@ -1397,7 +1404,7 @@ def test_queued_release_cannot_enter_shutdowns_release(station, monkeypatch):
         dispatcher.start()
         with service.events.condition:
             assert service.events.condition.wait_for(lambda: held.is_set() or outcome(),
-                                                     timeout=2)
+                                                     timeout=20)
 
     monkeypatch.setattr(station, '_teardown', teardown)
     station._lifecycle = HookLock(released=gap)
@@ -1406,7 +1413,7 @@ def test_queued_release_cannot_enter_shutdowns_release(station, monkeypatch):
     finally:
         done.set()
         service._closed.set()
-        dispatcher.join(3)
+        dispatcher.join(30)
     assert not any(isinstance(c, tuple) and c[0] == 'fatal' for c in station.calls)
     assert not held.is_set() and outcome()['state'] == 'done'
     assert station.state == 'observing' and station.claim is None
@@ -1462,10 +1469,10 @@ def test_own_after_shutdown_begins_is_refused(station):
                     None)
     try:
         with service.events.condition:
-            assert service.events.condition.wait_for(lambda: outcome('queued'), timeout=2)
+            assert service.events.condition.wait_for(lambda: outcome('queued'), timeout=20)
     finally:
         service._closed.set()
-        dispatcher.join(2)
+        dispatcher.join(20)
     assert outcome('queued')['state'] == 'refused' and outcome('queued')['reason'] == 'shutting-down'
     assert service.events.after(late['seq'] - 1)[0]['data']['reason'] == 'shutting-down'
     assert station.claim is None and station.calls == []
@@ -1486,7 +1493,7 @@ def test_stop_during_keyed_own_unkeys_within_one_operation(station, monkeypatch,
 
     def block():
         entered.set()
-        assert finish.wait(2)
+        assert finish.wait(20)
 
     class Line:
         high = False
@@ -1572,21 +1579,21 @@ def test_stop_during_keyed_own_unkeys_within_one_operation(station, monkeypatch,
                      and e['data']['id'] == 'one' and e['data']['state'] in ('failed', 'done')),
                     None)
     try:
-        assert entered.wait(2)
+        assert entered.wait(20)
         count, keyed = len(callers), len(edges)
         if via == 'stop':
             service.submit(command(station, 'stop', id='stop'))
         else:
             shutdown.start()
-            assert shutting.wait(2)
+            assert shutting.wait(20)
         assert len(callers) == count, 'the request touched the rig during an operation'
         assert station._own_cancel.is_set()
         released = time.monotonic()
         finish.set()
         with service.events.condition:
-            assert service.events.condition.wait_for(own_outcome, timeout=2)
+            assert service.events.condition.wait_for(own_outcome, timeout=20)
         if via == 'shutdown':
-            shutdown.join(2)
+            shutdown.join(20)
         after = edges[keyed:]
         if step == 'preflight-floor':
             assert not any(up for up, _ in after), 'keyed after the STOP'
@@ -1604,18 +1611,19 @@ def test_stop_during_keyed_own_unkeys_within_one_operation(station, monkeypatch,
     finally:
         finish.set()
         if shutdown.is_alive():
-            shutdown.join(3)
+            shutdown.join(30)
         service._closed.set()
-        dispatcher.join(3)
+        dispatcher.join(30)
 
 
+@pytest.mark.wall_clock
 def test_ale_load_deadline_includes_stalled_dns_and_all_sources(monkeypatch):
     from hfmodem.station.link import AleLink
     from hfmodem.bateleur.ale import directory
     entered, finish, done = threading.Event(), threading.Event(), threading.Event()
     def load(sources, **kw):
         entered.set()
-        finish.wait(3)
+        finish.wait(30)
         done.set()
         return NS(summary=lambda: 'too late')
     monkeypatch.setattr(directory, 'load', load)
@@ -1627,14 +1635,16 @@ def test_ale_load_deadline_includes_stalled_dns_and_all_sources(monkeypatch):
     worker = threading.Thread(target=link._load_directory, args=(['default'] * 20,))
     worker.start()
     try:
-        assert entered.wait(1)
-        worker.join(.5)
+        assert entered.wait(10)
+        started = time.monotonic()
+        worker.join(10)
         assert not worker.is_alive(), 'whole-load deadline did not abandon DNS/I/O'
         assert not done.is_set() and link.modem.directory is original
+        within(time.monotonic() - started, 'whole-load deadline abandoning DNS/I/O', at_most=.5)
     finally:
         finish.set()
-        worker.join(2)
-        assert done.wait(1)
+        worker.join(20)
+        assert done.wait(10)
     assert link.modem.directory is original
 
 

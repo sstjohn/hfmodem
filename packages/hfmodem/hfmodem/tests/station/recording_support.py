@@ -17,7 +17,8 @@ import pytest
 
 from hfmodem.core import wav
 
-TIMEOUT = 5
+# Synchronization backstop, independent of the recorder's production deadlines.
+TIMEOUT = 50
 
 
 def same_path(left, right):

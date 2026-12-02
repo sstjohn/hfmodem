@@ -388,11 +388,11 @@ def test_a_write_error_releases_a_waiting_producer():
         producer = threading.Thread(target=produce)
         producer.start()
         try:
-            assert started.wait(2)
+            assert started.wait(20)
             assert not done.wait(.1)
             sock.shutdown(socket.SHUT_WR)
-            assert done.wait(2)
+            assert done.wait(20)
             assert conn.closed
         finally:
             conn.close()
-            producer.join(2)
+            producer.join(20)

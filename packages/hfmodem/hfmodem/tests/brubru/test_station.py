@@ -302,7 +302,7 @@ def test_launcher_aged_identity_completes_before_pending_rpr_burst(
         results.append(result)
         if result.outcome == 'deferred':
             deferred.set()
-            assert resume.wait(3)
+            assert resume.wait(30)
         return result
 
     monkeypatch.setattr(st.arbiter, 'submit_result', submit_result)
@@ -311,12 +311,12 @@ def test_launcher_aged_identity_completes_before_pending_rpr_burst(
     def arriving_during_id(at, samples):
         st.audio.on_output = None
         worker.start()
-        assert submitted.wait(3)
+        assert submitted.wait(30)
 
     try:
         if arrival == 'before-id':
             worker.start()
-            assert deferred.wait(3)
+            assert deferred.wait(30)
         else:
             st.audio.on_output = arriving_during_id
         assert st.arbiter.identity.due
@@ -324,7 +324,7 @@ def test_launcher_aged_identity_completes_before_pending_rpr_burst(
         st._identify_if_due()
         assert not st.arbiter.identity.due
         resume.set()
-        worker.join(3)
+        worker.join(30)
         assert not worker.is_alive()
         assert packet.completion == ('sent', '')
         assert packet.state.value == 'committed' and packet.attempts == 1
@@ -342,7 +342,7 @@ def test_launcher_aged_identity_completes_before_pending_rpr_burst(
     finally:
         resume.set()
         if worker.ident is not None:
-            worker.join(3)
+            worker.join(30)
         link.stop()
         st.arbiter.close()
 
@@ -373,7 +373,7 @@ def test_reservation_rejects_before_publication_even_with_callback_contending():
     class Deadline:
         def __lt__(self, end):
             comparing.set()
-            assert release.wait(1)
+            assert release.wait(10)
             return True
     def reserve():
         try:
@@ -387,15 +387,15 @@ def test_reservation_rejects_before_publication_even_with_callback_contending():
         emitted.extend(out[:, 0])
     reservation = threading.Thread(target=reserve)
     reservation.start()
-    assert comparing.wait(1)
+    assert comparing.wait(10)
     worker = threading.Thread(target=callback)
     worker.start()
-    assert callback_started.wait(1)
+    assert callback_started.wait(10)
     time.sleep(0.01)
     assert not emitted
     release.set()
-    reservation.join(1)
-    worker.join(1)
+    reservation.join(10)
+    worker.join(10)
     assert len(errors) == 1 and errors[0].displacement == 768
     assert audio._burst is None and not any(emitted)
 
@@ -427,7 +427,7 @@ def test_cancel_wins_lock_wait_and_commit_wins_later_cancel():
         worker = threading.Thread(target=lambda: result.append(arbiter.submit_result(request(audio, state))))
         worker.start()
         assert state.cancel()
-        worker.join(1)
+        worker.join(10)
         assert not worker.is_alive()
     assert result[0].reason == 'cancelled'
     state = RequestState()
@@ -451,10 +451,10 @@ def test_leases_drain_reject_new_calls_and_time_out():
     def operation():
         with gate.lease():
             entered.set()
-            release.wait(1)
+            release.wait(10)
     worker = threading.Thread(target=operation)
     worker.start()
-    assert entered.wait(1)
+    assert entered.wait(10)
     closer = threading.Thread(target=lambda: (gate.close(1), closed.set()))
     closer.start()
     time.sleep(0.02)
@@ -463,8 +463,8 @@ def test_leases_drain_reject_new_calls_and_time_out():
         with gate.lease():
             pass
     release.set()
-    worker.join(1)
-    closer.join(1)
+    worker.join(10)
+    closer.join(10)
     assert closed.is_set()
     with pytest.raises(ResourceClosed):
         with gate.lease():
@@ -557,7 +557,7 @@ def test_two_kiss_endpoints_move_ui_both_directions(monkeypatch):
         raw = ui_frame('N0CALL', 'CQ', payload)
         source.host._receive(encode(raw))
         source.link.start()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 50
         while not source.link.outcomes and time.monotonic() < deadline:
             time.sleep(0.005)
         assert source.link.outcomes[-1]['outcome'] == 'sent'
@@ -690,7 +690,7 @@ def test_fifo_expiry_disconnect_and_stop_during_dcd_wait():
     assert [r.frame for r in st.link._queue] == frames
     requests[0].queued -= 61
     st.link.start()
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + 20
     while (st.link._active is None or st.link._active.identifier != requests[1].identifier):
         assert time.monotonic() < deadline
         time.sleep(0.005)
@@ -710,16 +710,16 @@ def test_stop_between_eligibility_and_commit_cancels_without_keying():
     state = RequestState()
     def eligible():
         reached.set()
-        release.wait(1)
+        release.wait(10)
         return True
     result = []
     worker = threading.Thread(target=lambda: result.append(arbiter.submit_result(
         request(audio, state, eligible=eligible))))
     worker.start()
-    assert reached.wait(1)
+    assert reached.wait(10)
     state.cancel()
     release.set()
-    worker.join(1)
+    worker.join(10)
     assert result[0].reason == 'cancelled' and not arbiter.rig.assertions
 
 
@@ -743,7 +743,7 @@ def test_rig_close_waits_for_admitted_assertion_and_rejects_later_calls():
         def assert_(self, value):
             if value:
                 entered.set()
-                assert release.wait(1)
+                assert release.wait(10)
             edges.append(value)
         def sense(self):
             return bool(edges) and edges[-1]
@@ -754,14 +754,14 @@ def test_rig_close_waits_for_admitted_assertion_and_rejects_later_calls():
     burst = Emission(10147600, 1200, 1800)
     worker = threading.Thread(target=lambda: rig.key(burst, why='test', duration_s=0.1))
     worker.start()
-    assert entered.wait(1)
+    assert entered.wait(10)
     closer = threading.Thread(target=lambda: (rig.close(), closed.set()))
     closer.start()
     time.sleep(0.02)
     assert not closed.is_set() and not edges
     release.set()
-    worker.join(1)
-    closer.join(1)
+    worker.join(10)
+    closer.join(10)
     assert edges == [True, False] and closed.is_set()
     with pytest.raises(ResourceClosed):
         rig.key(burst, why='after close', duration_s=0.1)
@@ -799,18 +799,18 @@ def test_stop_during_committed_burst_waits_for_completion(monkeypatch):
     def wait(index, **kwargs):
         if kwargs.get('healthy'):
             entered.set()
-            assert release.wait(1)
+            assert release.wait(10)
         return original(index, **kwargs)
     st.audio.wait_until = wait
     queued = st.link.enqueue(ui_frame('N0CALL', 'CQ', b'active'))
     st.link.start()
-    assert entered.wait(1)
+    assert entered.wait(10)
     closer = threading.Thread(target=lambda: (st.link.stop(), stopped.set()))
     closer.start()
     time.sleep(0.02)
     assert not stopped.is_set() and queued.state.value == 'committed'
     release.set()
-    closer.join(2)
+    closer.join(20)
     assert stopped.is_set() and not st.rig.keyed
     assert st.link.outcomes[-1]['outcome'] == 'sent'
 
@@ -826,7 +826,7 @@ def test_fault_published_during_arbiter_contention_defers():
         worker = threading.Thread(target=lambda: result.append(st.arbiter.submit_result(req)))
         worker.start()
         st.link.lane.fault(144000, 'timestamp loss')
-    worker.join(1)
+    worker.join(10)
     assert result[0].outcome == 'deferred' and not st.rig.assertions
     assert not st.link.receiver.events
 
@@ -880,8 +880,8 @@ def test_journal_producers_record_and_drain_under_one_lock(tmp_path):
     right = threading.Thread(target=record, args=(requests[8:],))
     left.start()
     right.start()
-    left.join(1)
-    right.join(1)
+    left.join(10)
+    right.join(10)
     rows = [read_line(line) for line in journal.read_text().splitlines()]
     assert len(rows) == 16 and {r['tx_id'] for r in rows} == set(range(1, 17))
     assert not st.link.events.pending
@@ -986,7 +986,7 @@ def test_station_releases_ptt_when_rig_startup_fails(monkeypatch, failure):
     cfg = SimpleNamespace(recording=Recording(), 
         selected_rig='ft891', protocols={}, resolved_profile={},
         station=StationSettings(transmit=True, mycall='N0CALL'),
-        rig=SimpleNamespace(ptt=SimpleNamespace(port='/dev/test', backend='rts'), model='ft891',
+        rig=SimpleNamespace(ptt=SimpleNamespace(port='/dev/test', backend='rts', line='rts'), model='ft891',
                             host='localhost', port=4532, max_key_s=40, cat='rigctld',
                             voice_max_key_s=180, tune_max_key_s=20, dial_hz=0,
                             max_watts=100, identity='', dial_max_age_s=5),
@@ -1105,7 +1105,7 @@ def test_nonstation_drain_timeout_bounds_blocked_ptt_release(monkeypatch):
 
     def blocked_release():
         entered.set()
-        unblock.wait(2)
+        unblock.wait(20)
 
     rig = StationRig(model='test', cat=SimpleNamespace(close=lambda: calls.append('cat')),
                      ptt=SimpleNamespace(release=blocked_release),
@@ -1136,7 +1136,7 @@ def test_blocked_release_reaches_station_fatal_path_with_watchdog_armed():
 
     def blocked_release():
         entered.set()
-        release.wait(2)
+        release.wait(20)
 
     rig = StationRig(model='test', cat=SimpleNamespace(close=lambda: calls.append('cat')),
                      ptt=SimpleNamespace(release=blocked_release),

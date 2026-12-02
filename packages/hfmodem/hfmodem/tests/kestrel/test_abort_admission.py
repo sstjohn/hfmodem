@@ -157,8 +157,8 @@ def test_owner_completion_does_not_wait_for_command_operation_lock(endpoint):
     with host._operation_lock:
         owner = threading.Thread(target=consume)
         owner.start()
-        completed = done.wait(1)
-    owner.join(1)
+        completed = done.wait(10)
+    owner.join(10)
     assert completed, 'abort callback introduced an operation-lock/modem-lock inversion'
     assert not owner.is_alive()
 

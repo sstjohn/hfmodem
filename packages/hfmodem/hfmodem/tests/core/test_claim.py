@@ -1405,7 +1405,7 @@ def test_line_factory_opens_the_configured_line(monkeypatch):
     from hfmodem.core import ptt
     opened = []
     class Line:
-        def __init__(self, port):
+        def __init__(self, port, *, line):
             self.port = port
         def open(self):
             opened.append(self.port)
@@ -1728,3 +1728,28 @@ def test_bounded_inherited_launch_passes_deadline_to_admission(monkeypatch):
     with pytest.raises(claim.ClaimBusy, match='bounded contention'):
         claim.inherited(9, launch=True, deadline=12.5)
     assert calls == [(None, 12.5)]
+
+
+@pytest.mark.parametrize("line", [None, "dtr"])
+def test_line_proof_factory_uses_station_line(tmp_path, monkeypatch, line):
+    from hfmodem.core import ptt
+    path = tmp_path / "station.toml"
+    path.write_text('schema=1\n[station]\ncontrol="local"\nregulatory="unregulated"\nbecause="offline fixture"\n[rig]\nmodel="ft891"\n[rig.ptt]\n' +
+                    (f'line="{line}"\n' if line else ''))
+    monkeypatch.setenv("HFMODEM_STATION", str(path))
+    monkeypatch.delenv("HFMODEM_RIG", raising=False)
+    seen = []
+
+    class Constructed(Exception):
+        pass
+
+    def construct(port, *, line):
+        seen.append((port, line))
+        raise Constructed
+
+    monkeypatch.setattr(ptt, "RtsPtt", construct)
+    factory = claim.line_factory("/dev/cu.fake")
+    assert not seen
+    with pytest.raises(Constructed):
+        factory()
+    assert seen == [("/dev/cu.fake", line or "rts")]

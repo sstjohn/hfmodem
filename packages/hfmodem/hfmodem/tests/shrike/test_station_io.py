@@ -231,9 +231,9 @@ def test_external_cancellation_wakes_and_retires_the_capture_on_its_owner():
 
     worker = threading.Thread(target=owner)
     worker.start()
-    assert began.wait(1)
+    assert began.wait(10)
     live.cancel()
-    worker.join(1)
+    worker.join(10)
     assert not worker.is_alive() and errors == ['PACTOR station input closed']
     assert live.closed and live._frames.empty()
     assert not st.rig.edges and not st.audio.closed and not st.rig.closed

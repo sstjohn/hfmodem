@@ -233,12 +233,12 @@ def test_owner_crash_after_keep_before_storage_remains_protected(voice_owner, st
     store = wav.store
     def blocked(path, **kwargs):
         entered.set()
-        assert release.wait(5), 'candidate storage was not released'
+        assert release.wait(50), 'candidate storage was not released'
         return store(path, **kwargs)
     monkeypatch.setattr(wav, 'store', blocked)
     try:
         owner.session.log_contact()
-        assert entered.wait(5), 'kept candidate did not reach deferred storage'
+        assert entered.wait(50), 'kept candidate did not reach deferred storage'
         assert json.loads((directory / 'candidate.json').read_text())['state'] == 'keep'
         saved = snapshot(directory)
     finally:
@@ -293,7 +293,7 @@ def test_queued_receive_cannot_prove_a_reselected_generation(voice_owner, stage4
         return result
     monkeypatch.setattr(session.speech, 'request', once)
     bounded(session._receive)
-    event = session.events.get(timeout=5)
+    event = session.events.get(timeout=50)
     assert event['kind'] == 'heard'
     owner.terminal.heard_event(event)
     session.stop.clear()

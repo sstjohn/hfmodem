@@ -335,7 +335,7 @@ def test_origin_markers_precede_pcm_off_producer(sessions, monkeypatch, policy):
     monkeypatch.setattr(rec, '_consume', check)
     producer = threading.Thread(target=lambda: lane.push(1000, pcm(1000, 1008)), name='test-producer')
     producer.start()
-    producer.join(5)
+    producer.join(50)
     assert not producer.is_alive()
     flush(rec)
     assert len(list(root.rglob(f'*-o{1000:020d}.lane'))) == 1

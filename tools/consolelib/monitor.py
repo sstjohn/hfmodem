@@ -389,9 +389,23 @@ class Channel:
         said += f'   dial {dial_khz(self.dial())}'
         if levels.railed_ppm(a) > 0:
             said += '   RAILED'
-        elif fault is not None:
-            said += '   ' + ('DEAF' if fault.kind == 'deaf' else 'MUTED')
+        elif fault is not None and fault.kind == 'deaf':
+            said += '   DEAF'
+        elif fault is not None and self.muted(a, loud, quiet):
+            said += '   MUTED'
         return said
+
+    def muted(self, a, loud, quiet):
+        """Whether the input fell below the band it was hearing by a mute's depth.
+
+        Measured from the band, not from the loudest moment: a strong over raises
+        the top, and the receiver's AGC then dips by about what that over stood
+        above the band and climbs back over seconds. On the 2026-12-01 X6100 tape
+        an FT-891's requests stood 14 dB over a -32 dBFS band and left a 15 dB dip
+        behind each, which the loud-to-quiet spread read as a mute on every line.
+        """
+        band = float(np.median(self.busy.tenth_levels(a)))
+        return band - quiet - max(0.0, loud - band) >= self.busy.MUTE_DROP_DB
 
 
 class Cat:

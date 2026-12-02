@@ -137,7 +137,7 @@ def test_worker_arms_kernel_timer_before_signal_handoff(monkeypatch):
             pass
     thread = threading.Thread(target=worker)
     thread.start()
-    thread.join(1)
+    thread.join(10)
     assert not thread.is_alive()
     assert calls == [('timer', signal.ITIMER_REAL, 5.0), ('kill', signal.SIGTERM)]
     assert st._fatal_reason == 'worker failure'

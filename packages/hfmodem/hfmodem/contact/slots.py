@@ -23,7 +23,6 @@ import numpy as np
 from scipy.signal import firwin, hilbert, lfilter, oaconvolve, remez
 
 from ..kestrel.arq import phy
-from ..kestrel.coding.crc import crc16_genibus
 from ..kestrel.monitor import HandshakeScanner
 from ..kestrel.rx import beacon as B, broadcast as UI
 from ..kestrel.broadcast import Broadcast
@@ -836,7 +835,7 @@ class SlotMonitor:
         mine = _station(self.mycall)
         for pool in (ev.calls, self.calls):
             fits = [c for c in dict.fromkeys(pool)
-                    if c != ev.called and _station(c) != mine and crc16_genibus(c.encode()) >> 8 == tail[-1]]
+                    if c != ev.called and _station(c) != mine and VF.trailer_marker(c) == tail[-1]]
             if fits:
                 ev.keyed = fits[0] if len(fits) == 1 else ''
                 return

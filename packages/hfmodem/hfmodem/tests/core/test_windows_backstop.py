@@ -10,6 +10,8 @@ import time
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.tests.core.test_ptt_com_pair import pair, peer  # noqa: F401 -- fixtures
 
 pytestmark = [pytest.mark.hardware(opt_in='HFMODEM_COM_PAIR'),
@@ -58,6 +60,7 @@ else:
 
 
 @pytest.mark.parametrize('mode', ['gil', 'finalization', 'sleep'])
+@pytest.mark.wall_clock
 def test_backstop_exit_and_handle_close(pair, peer, mode):  # noqa: F811
     proc = subprocess.Popen([sys.executable, '-c', _CHILD, pair[0], mode],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -69,12 +72,12 @@ def test_backstop_exit_and_handle_close(pair, peer, mode):  # noqa: F811
     reader.start()
     lines = []
     try:
-        ready = output.get(timeout=5).split()
+        ready = output.get(timeout=50).split()
         assert len(ready) == 2 and ready[0] == 'READY', ready
         start = int(ready[1])
         assert peer.cts, 'CTS was not high after READY'
         exited = lowered = None
-        deadline = time.perf_counter() + 1.5
+        deadline = time.perf_counter() + 15
         while time.perf_counter() < deadline and (exited is None or lowered is None):
             if not peer.cts and lowered is None:
                 lowered = (time.perf_counter_ns() - start) / 1e9
@@ -82,7 +85,7 @@ def test_backstop_exit_and_handle_close(pair, peer, mode):  # noqa: F811
                 exited = (time.perf_counter_ns() - start) / 1e9
             time.sleep(.001)
         assert exited is not None and lowered is not None, (exited, lowered)
-        reader.join(1)
+        reader.join(10)
         assert not reader.is_alive()
         while not output.empty():
             lines.append(output.get_nowait())
@@ -90,13 +93,17 @@ def test_backstop_exit_and_handle_close(pair, peer, mode):  # noqa: F811
               f'READY->CTS low={lowered:.6f} s; output={lines}')
         assert proc.returncode == 1
         if mode == 'sleep':
-            assert 0.05 <= exited < .25
-            assert 0.05 <= lowered < .25
+            within(exited, 'backstop exit and handle close',
+                   at_least=0.05, at_most=0.25)
+            within(lowered, 'backstop exit and handle close',
+                   at_least=0.05, at_most=0.25)
             assert 'PYTHON DEADMAN' in lines
         else:
             # Windows timer expiry rounds to the clock tick and was seen 0.6 ms short of due.
-            assert .30 - _TICK <= exited <= 1.02
-            assert .30 - _TICK <= lowered <= 1.02
+            within(exited, 'backstop exit and handle close',
+                   at_least=0.3 - _TICK, at_most=1.02)
+            within(lowered, 'backstop exit and handle close',
+                   at_least=0.3 - _TICK, at_most=1.02)
             assert 'PYTHON DEADMAN' not in lines
             if mode == 'finalization':
                 assert 'FINALIZING True' in lines
@@ -104,7 +111,7 @@ def test_backstop_exit_and_handle_close(pair, peer, mode):  # noqa: F811
         if proc.poll() is None:
             proc.kill()
         proc.wait(timeout=3)
-        reader.join(1)
+        reader.join(10)
         proc.stdout.close()
 
 

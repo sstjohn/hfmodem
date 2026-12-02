@@ -251,7 +251,7 @@ def test_a_held_turns_repeated_frame_0_behind_a_lost_grant_is_granted_again():
     assert len(io.sent) == granted + 1 and hs._granted_over_unread(), io.msgs[-3:]
 
 
-def test_a_caller_silent_behind_its_last_over_is_closed_on_the_stock_timeout():
+def test_a_caller_silent_behind_its_last_over_is_closed_on_the_60_s_timeout():
     """Kestrel self-pair, 3/moderate, 2026-11-10: the caller aborted behind
     its 73<DISC>, and the answerer was still up 72 s after answering it. A VARA
     HF station gives up about 60 s after the peer's last frame."""
@@ -265,7 +265,7 @@ def test_a_caller_silent_behind_its_last_over_is_closed_on_the_stock_timeout():
     assert 59 <= _Clock.t - heard <= 61, io.msgs[-4:]
 
 
-def test_a_caller_silent_behind_our_empty_hand_back_is_closed_on_the_stock_timeout():
+def test_a_caller_silent_behind_our_empty_hand_back_is_closed_on_the_60_s_timeout():
     """Same pair, the caller now closing gracefully: our answerer missed its
     close asks, took the empty turn the caller handed over after our answer to
     its 73<DISC>, gave it back, and missed the close frame. With nothing owed

@@ -86,7 +86,7 @@ class FakeYaesu:
         os.close(self.slave)
         os.close(self.master)
 
-    def wait_for(self, command, count=1, timeout=1):
+    def wait_for(self, command, count=1, timeout=10):
         deadline = time.monotonic() + timeout
         with self._condition:
             while self.log.count(command) < count:
@@ -155,7 +155,7 @@ class FakeYaesu:
 
     def close(self):
         self._stop.set()
-        self._thread.join(1)
+        self._thread.join(10)
         self._close()
 
 

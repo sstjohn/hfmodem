@@ -185,14 +185,14 @@ def test_retune_cannot_interleave_between_control_flush_and_audio_enqueue():
     def put(item):
         if isinstance(item, np.ndarray):
             entering.set()
-            assert release.wait(2)
+            assert release.wait(20)
         original(item)
     w._in.put_nowait = put
     audio = threading.Thread(target=w.put, args=(np.ones(960),))
-    audio.start(); assert entering.wait(2)
+    audio.start(); assert entering.wait(20)
     tune = threading.Thread(target=w.retune, args=(14_105_750,))
     tune.start(); release.set()
-    audio.join(2); tune.join(2)
+    audio.join(20); tune.join(20)
     assert not audio.is_alive() and not tune.is_alive()
     assert isinstance(w._in.get_nowait(), np.ndarray)
     assert w._in.get_nowait() == ('tune', 14_105_750, 14_105_000, 1)

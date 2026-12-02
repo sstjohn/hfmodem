@@ -17,6 +17,7 @@ import socket
 import tempfile
 import threading
 import time
+import tomllib
 
 from . import claim, hamlib
 
@@ -47,17 +48,11 @@ class Settings:
 
     @classmethod
     def load(cls, path=None):
-        from . import config
-        from .rigs import CAT_BACKENDS
         if path is None:
             root = Path(__file__).resolve().parents[4]
             default = root / 'station.toml' if (root / 'packages/hfmodem').is_dir() else Path('station.toml')
-            path = os.environ.get(config.STATION_ENV) or default
-        path = Path(path).expanduser().resolve()
-        cfg = config.load(path)
-        return cls(path, cfg.station.port, CAT_BACKENDS[cfg.rig.cat], cfg.rig.host,
-                   hamlib.rigctld_port(rig=cfg.rig), claim.serial_port(cfg.resolved_profile.get('cat_port')),
-                   claim.serial_port(cfg.rig.ptt.port) if cfg.rig.ptt.backend != "cat" else None, cfg.resolved_profile)
+            path = os.environ.get('HFMODEM_STATION') or default
+        return endpoint_inventory(Path(path).expanduser().resolve())[0]
 
     @property
     def devices(self):
@@ -112,6 +107,65 @@ class Settings:
             raise
         print('CAT ok', flush=True)
         return 'ok'
+
+
+def endpoint_inventory(path=None):
+    """Best-effort endpoint hints, independent of startup configuration validation.
+
+    A station file under edit is not authority to prevent stopping its workers.
+    Keep usable endpoint hints, ignore incomplete values, and give the running
+    process's endpoint overrides precedence. Never coerce station field types.
+    """
+    from .rigs import CAT_BACKENDS, resolve_profile, refuse_device_in_test, profile_cat
+
+    def table(value):
+        return value if isinstance(value, dict) else {}
+
+    def string(value, default=None):
+        return value if isinstance(value, str) else default
+
+    def port(value, default):
+        return value if type(value) is int and 1 <= value <= 65535 else default
+
+    path = path or os.environ.get('HFMODEM_STATION')
+    try:
+        body = tomllib.loads(Path(path).read_text()) if path else {}
+    except (OSError, ValueError):
+        body = {}
+    rig = table(body.get('rig'))
+    try:
+        name, profile, sources = resolve_profile(
+            legacy_model=string(rig.get('model')), profiles=table(rig.get('profiles')))
+    except ValueError:
+        name, profile, sources = resolve_profile('generic', environ={})
+    ports = [os.environ.get(env) or (profile.get(field) if name != 'ft891' or
+             sources.get(field) != 'rig-profile' else None)
+             for field, env in (('cat_port', 'CAT_PORT'), ('ptt_port', 'PTT_PORT'))]
+    ptt = table(rig.get('ptt'))
+    if (name in ('ft891', 'generic') or 'line' in ptt) and not os.environ.get('PTT_PORT'):
+        ports[1] = string(ptt.get('port')) or ports[1]
+    backend = string(ptt.get('backend'), 'rts' if name == 'generic' and 'line' in ptt
+                     else profile.get('ptt_backend', 'rts'))
+    if ((backend == 'cat' and not os.environ.get('PTT_PORT'))
+            or profile.get('ptt_iface') is None):
+        ports[1] = None
+    ports = [claim.serial_port(value) for value in ports]
+    refuse_device_in_test(*ports)
+    cat = CAT_BACKENDS.get(string(rig.get('cat'), profile_cat(name)), 'none')
+    cat_port = port(rig.get('port'), hamlib.RIGCTLD_PORT)
+    if 'RIGCTLD_PORT' in os.environ:
+        try:
+            cat_port = port(int(os.environ['RIGCTLD_PORT']), cat_port)
+        except (TypeError, ValueError):
+            pass
+    settings = Settings(Path(path) if path else None,
+                        port(table(body.get('station')).get('port'), 8737),
+                        cat, string(rig.get('host'), '127.0.0.1'), cat_port, *ports, profile)
+    audio = table(body.get('audio'))
+    if name != 'ft891':
+        audio = table(table(audio.get('chains')).get(profile.get('audio_chain')))
+    return settings, tuple(string(audio.get(key), profile.get('audio_device', ''))
+                           for key in ('input', 'output'))
 
 
 def record_daemon_stop(descriptor):
@@ -256,7 +310,9 @@ class Flow:
             else:
                 self.settle()
             with self.backend.proof():
-                line = claim.line_proof(claim.line_factory(self.settings.ptt_port))
+                # Cleanup does not load station configuration. RtsPtt.open clears
+                # both outputs; release verifies both low, including DTR.
+                line = claim.line_proof(claim.line_factory(self.settings.ptt_port, line="rts"))
                 # CAT PTT has no line endpoint; a "none" verdict cannot confirm unkeying.
                 if (inherited and self.settings.backend == 'rigctld'
                         and self.settings.ptt_port and line == 'low' and _daemon_stopped(descriptor)):
@@ -547,7 +603,7 @@ class Windows:
     def station(self, deadline):
         client = self.client
         pids = listeners(self.settings.station_port)
-        service = client.Client(self.settings.path, port=self.settings.station_port)
+        service = client.Client(self.settings.path, port=self.settings.station_port, read_station=False)
         try:
             snapshot = service.state(timeout=min(2, max(.001, deadline - time.monotonic())))
         except OSError:

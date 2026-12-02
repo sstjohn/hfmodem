@@ -138,19 +138,24 @@ read the transfer and teardown results. Use `hfmodem console setup --replace`
 to change the saved station settings. Read received messages offline
 with `hfmodem winlink --inbox`.
 
+With Rust installed, `HFMODEM_NATIVE=1 python3 -m pip install --pre --no-binary hfmodem hfmodem`
+builds the native kernels from source; cargo fetches the locked crates from crates.io.
+
 The [operator guide](docs/CONSOLE.md) covers named gateways, sending mail,
 monitoring and the logbook. Installation time depends on downloads and system
 dependencies; making a contact also depends on the channel and propagation.
 
-## Offline validation against Xara
+## Offline validation against other modems
 
-The complete source release includes an explicitly invoked
-[Kestrel/Xara validation kit](tools/interop/xara/README.md). Its quickstart creates
-a clean Python environment, fetches the tested Xara version on request, and
-exchanges exact payloads through generated PCM without hardware or station setup.
-The kit also accepts an explicit tag, commit hash or HEAD for peer comparisons.
-It is a source-release tool, not an installed wheel command; normal installation,
-builds and tests do not fetch Xara or Rust or run interoperability checks.
+The complete source release includes explicitly invoked validation kits for
+[Xara](tools/interop/xara/README.md), [opennmsmodem](tools/interop/opennms/README.md)
+and [SPEEDBIRD](tools/interop/speedbird/README.md). Each quickstart creates a clean
+Python environment, fetches the tested peer version on request, and exchanges
+exact payloads with Kestrel through generated PCM without hardware or station
+setup. The kits also accept another explicit peer version, and the SPEEDBIRD kit
+runs the peers against each other. They are source-release tools, not installed
+wheel commands; normal installation, builds and tests fetch no peer, toolchain or
+peer environment and run no interoperability checks.
 
 ## Developing from a checkout
 

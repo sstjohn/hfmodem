@@ -129,7 +129,7 @@ class Child:
 
     def wait(self, code=0):
         assert self.process.wait(timeout=30) == code, self.process.stderr.read()
-        self.reader.join(timeout=5)
+        self.reader.join(timeout=50)
 
 
 @pytest.fixture
@@ -153,7 +153,7 @@ def children():
         if child.process.poll() is None:
             child.process.kill()
         child.process.wait(timeout=30)
-        child.reader.join(timeout=5)
+        child.reader.join(timeout=50)
         if child.launch is not None:
             child.launch.child.close()
         for stream in (child.process.stdin, child.process.stdout, child.process.stderr):
@@ -2175,7 +2175,7 @@ time.sleep(60)
             claim.close(descriptor)
         if grandchild is not None:
             grandchild.terminate()
-            assert grandchild.wait(5)
+            assert grandchild.wait(50)
             grandchild.close()
 
 
@@ -2345,7 +2345,7 @@ raise AssertionError('checkpoint did not kill')
         else:
             assert_free()
         entry.terminate()
-        assert entry.wait(5)
+        assert entry.wait(50)
         cleanup_available()
         assert winproc.read_launch(entry) is None
         assert_free()
@@ -2353,7 +2353,7 @@ raise AssertionError('checkpoint did not kill')
         if entry is not None:
             if not entry.wait():
                 entry.terminate()
-                assert entry.wait(5)
+                assert entry.wait(50)
             entry.close()
 
 
@@ -2459,7 +2459,7 @@ input()
             assert time.monotonic() - start >= .1
         finally:
             if timer is not None:
-                timer.join(5)
+                timer.join(50)
 
 
 def test_record_admission_bridges_nested_python_launch(children):

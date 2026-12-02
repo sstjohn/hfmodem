@@ -148,7 +148,7 @@ def test_recovered_bank_links_where_it_covers_and_refuses_elsewhere(tmp_path):
     assert proof['chain']['cq']['status'] == 'unconfirmed'
     assert proof['control']['prediction'] is not None
     for bw in ('500', '2300'):
-        assert proof['chain']['bandwidths'][bw]['status'] == 'pinned'
+        assert proof['chain']['bandwidths'][bw]['status'] == 'assumed'
         assert len(proof['chain']['bandwidths'][bw]['classes']) == 1
 
 

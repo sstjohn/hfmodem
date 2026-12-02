@@ -30,7 +30,7 @@ from hfmodem.kestrel.host.server import VaraServer
 
 FIXTURE = Path(__file__).with_name("fixtures") / "linbpq-post-office-1120.jsonl"
 pytestmark = pytest.mark.skipif(not FIXTURE.is_file(), reason="host transcript fixtures are not in this tree")
-TIMEOUT = 3.0
+TIMEOUT = 30.0
 
 
 class ScriptedModem(ModemCore):

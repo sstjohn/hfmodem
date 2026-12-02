@@ -178,13 +178,13 @@ def test_watchdog_unkeys_while_the_key_path_holds_the_lock(monkeypatch, rig):
     keyer = threading.Thread(target=r.key, args=(True,), daemon=True)
     keyer.start()
     try:
-        assert line.key_started.wait(1)
-        assert line.unkeyed.wait(2), "watchdog queued behind key-up"
+        assert line.key_started.wait(10)
+        assert line.unkeyed.wait(20), "watchdog queued behind key-up"
         assert any("WATCHDOG" in m for m in r.logged)
     finally:
         r._no_tx.set()
         line.key_release.set()
-        keyer.join(2)
+        keyer.join(20)
     assert not keyer.is_alive()
     assert not line.high
 
@@ -234,13 +234,13 @@ def test_a_forced_unkey_wins_a_race_with_an_in_flight_key_up(rig):
     keyer = threading.Thread(target=lambda: result.append(r.key(True)), daemon=True)
     keyer.start()
     try:
-        assert line.key_started.wait(1)
+        assert line.key_started.wait(10)
         r._no_tx.set()
         assert r.unkey_hard("test")
         assert not line.high
     finally:
         line.key_release.set()
-        keyer.join(2)
+        keyer.join(20)
     assert not keyer.is_alive()
     assert result == [False]
     assert not line.high and not r.keyed

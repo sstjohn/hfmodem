@@ -433,14 +433,21 @@ def level_range(audio: np.ndarray, fs: int = FS) -> tuple[float, float]:
     nan is below no threshold and above none either, so `receiver_fault` reads it
     as a receiver worth believing.
     """
+    db = tenth_levels(audio, fs)
+    if db.size == 0:
+        return -np.inf, -np.inf
+    return float(db.max()), float(db.min())
+
+
+def tenth_levels(audio: np.ndarray, fs: int = FS) -> np.ndarray:
+    """The level of each 100 ms of a window, in dBFS; empty for no samples."""
     audio = np.asarray(audio, float)
     if audio.size == 0:
-        return -np.inf, -np.inf
+        return np.zeros(0)
     win = max(1, fs // 10)
     rms = [np.sqrt((audio[i * win:(i + 1) * win] ** 2).mean())
            for i in range(max(len(audio) // win, 1))]
-    db = 20 * np.log10(np.maximum(rms, 1e-12))
-    return float(db.max()), float(db.min())
+    return 20 * np.log10(np.maximum(rms, 1e-12))
 
 
 @dataclass(frozen=True, slots=True)

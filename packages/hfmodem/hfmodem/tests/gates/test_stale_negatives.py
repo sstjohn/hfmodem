@@ -817,6 +817,10 @@ def test_output_immediately_after_a_commit_subject_is_still_a_quotation(tmp_path
         "PermissionError: [Errno 1] Operation not permitted"]
 
 
+#: Terminal colour codes, which a captured transcript keeps around its header labels.
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
 @pytest.fixture(scope="module")
 def logs() -> dict[str, _Log]:
     """Every log the reports are written off, a line at a time, whitespace flat.
@@ -832,8 +836,9 @@ def logs() -> dict[str, _Log]:
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
         # Session transcripts echo source and pytest failures, including this
         # gate's own known misquotations. They are not independent run output.
-        if (any(line.startswith("workdir: ") for line in lines[:32])
-                and any(line.startswith("session id: ") for line in lines[:32])):
+        head = [_ANSI.sub("", line) for line in lines[:32]]
+        if (any(line.startswith("workdir: ") for line in head)
+                and any(line.startswith("session id: ") for line in head)):
             continue
         found[path.relative_to(evidence.RECORD).as_posix()] = _Log(_flat(ln) for ln in lines)
     return found
@@ -847,7 +852,10 @@ class _Log(list):
         self.text = "\n".join(self)
 
 
-def test_a_transcript_echoing_the_gate_is_not_evidence(tmp_path, monkeypatch):
+@pytest.mark.parametrize("bold", ["", "\x1b[1m"])
+def test_a_transcript_echoing_the_gate_is_not_evidence(tmp_path, monkeypatch, bold):
+    # Terminal-captured transcripts set their header labels in bold.
+    plain = "\x1b[0m" if bold else ""
     monkeypatch.setattr(evidence, "RECORD", tmp_path)
     working = tmp_path / "working"
     working.mkdir()
@@ -856,7 +864,7 @@ def test_a_transcript_echoing_the_gate_is_not_evidence(tmp_path, monkeypatch):
         "Reading additional input from stdin...\n"
         "ERROR: failed to refresh available models\n"
         "ERROR: failed to refresh available models\n"
-        "workdir: /tmp/project\nsession id: example-session\n"
+        f"{bold}workdir:{plain} /tmp/project\n{bold}session id:{plain} example-session\n"
         f"E     {quote}\n")
     (working / "session.log").write_text("receiver rms 0.5 -> LIVE\n")
     found = logs.__wrapped__()

@@ -56,7 +56,7 @@ Frame → MSB-first bits, zero-pad to N → **XOR whitener** → **turbo** → *
 - **CRC:** CRC-16/GENIBUS over the frame minus its last 2 bytes, big-endian (rx/varahf2300.py:399-404).
 - **Symbol mapping:** `gray_map(bpc)` closed form, bpc 2/3/4. Index law: `bin = ((alloc + stride·gray − first_bin) mod span) + first_bin`. Const law: PSK columns go through Gray, QAM columns are per-axis labelled (rx/varahf2300.py:326-341).
 - **Constellations:** `constellation(pos)` gives QPSK, 8PSK, 16QAM (corner 1.1) and 32-cross (1.5) (rx/tablegen.py:494-500). **pos=4 quadrant 2/3 labels (22 of 32) are adopted, not observed** (:470-482).
-- **Regenerated tables:** whitener, both interleavers and `alloc_col3`/`map2_col3` come from the Rnd stream. `map1`, reference positions and Gray are closed form. `base_bins_col0/1/2`, `bw500_alloc(0)`, `grid480` and the BW2750 rec0-2 allocations (rx/bw2750_allocations.py) are measured literals.
+- **Regenerated tables:** whitener, both interleavers and `alloc_col3`/`map2_col3` come from the Rnd stream. `map1`, reference positions and Gray are closed form. `base_bins_col0/1/2`, `bw500_alloc(0)` and the BW2750 rec0-2 allocations are drawn from each record's gap (`tablegen.index_draws`); `grid480` is a measured literal.
 
 ## 4. What rows 9-15 assume, and what is unknown
 

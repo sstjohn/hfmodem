@@ -255,3 +255,27 @@ def test_line_keyer_reads_low_after_open_before_assert(port, recorder):
     finally:
         keyer.hand_back()
     assert keyer.transport._ptt.released_low is True
+
+
+@PTY
+@pytest.mark.parametrize("line", ["rts", "dtr"])
+def test_the_configured_line_keys_and_release_leaves_both_lines_down(port, recorder, line):
+    """A rig keyed by DTR is keyed on DTR alone, read back on DTR, and released with
+    RTS and DTR both down whichever line it keys."""
+    calls, state = recorder
+    bit = termios.TIOCM_DTR if line == "dtr" else termios.TIOCM_RTS
+    both = termios.TIOCM_RTS | termios.TIOCM_DTR
+    p = RtsPtt(port, line=line)
+    p.open()
+    assert state["lines"] == 0
+    p.assert_(True)
+    assert state["lines"] == bit
+    assert p.sense() is True
+    p.assert_(False)
+    assert state["lines"] == 0
+    assert p.sense() is False
+    p.assert_(True)
+    state["lines"] = both          # the other line raised behind our back
+    p.release()
+    assert state["lines"] == 0
+    assert p.released_low is True

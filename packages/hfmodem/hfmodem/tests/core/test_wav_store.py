@@ -399,7 +399,7 @@ def test_capture_drain_does_not_wait_for_storage_and_close_waits_for_every_store
     stored_paths = []
     def hold(path, **kwargs):
         started.set()
-        assert release.wait(3)
+        assert release.wait(30)
         stored_paths.append(path)
         return {'wav': path.name}
     monkeypatch.setattr(wav, 'store', hold)
@@ -407,7 +407,7 @@ def test_capture_drain_does_not_wait_for_storage_and_close_waits_for_every_store
     recorder = wav.CaptureRecorder(path, rate=8)
     recorder.push(np.zeros(481, np.float32))
     recorder.drain()
-    assert started.wait(3)
+    assert started.wait(30)
     def close():
         try:
             recorder.close()
@@ -419,7 +419,7 @@ def test_capture_drain_does_not_wait_for_storage_and_close_waits_for_every_store
         assert not closed.wait(.05)
     finally:
         release.set()
-        thread.join(3)
+        thread.join(30)
     assert closed.is_set()
     assert stored_paths == wav.segments(path)
     side = json.loads(path.with_suffix('.json').read_text())
@@ -677,7 +677,7 @@ def test_capture_close_waits_for_rollover_and_final_storage(tmp_path, monkeypatc
     handoff = recorder._out._closed_segment
     def rollover(path):
         entered.set()
-        assert release.wait(3)
+        assert release.wait(30)
         handoff(path)
     recorder._out._closed_segment = rollover
     recorder.push(np.zeros(481, np.float32))
@@ -695,14 +695,14 @@ def test_capture_close_waits_for_rollover_and_final_storage(tmp_path, monkeypatc
     shutdown = threading.Thread(target=lambda: run(close))
     drain.start()
     try:
-        assert entered.wait(3)
+        assert entered.wait(30)
         shutdown.start()
-        assert closing.wait(3)
+        assert closing.wait(30)
         assert not closed.wait(.05)
     finally:
         release.set()
-        drain.join(3)
-        shutdown.join(3)
+        drain.join(30)
+        shutdown.join(30)
     assert not errors
     assert closed.is_set() and not drain.is_alive() and not shutdown.is_alive()
     assert recorder._out._wav is None

@@ -45,10 +45,7 @@ def control_tones(bw):
         out += [tuple(vf.handshake_tones(call, kind)) for kind in kinds(bw)]
         out += [vf.control_bursts(call, bw, frame) for frame in range(3)]
         out += [vf.over_continue(call, bw), vf.turn_grant(call, bw), vf.caller_turn_grant(call, bw),
-                vf.responder_post_delivery_idle(call, bw), vf.caller_idle_answer(call, bw),
-                vf.lead_state(call, False, bw), vf.lead_state(call, True, bw)]
-        if bw == '500':
-            out += [vf.responder_recovery_confirmation(call, bw), vf.responder_idle_answer(call, bw)]
+                vf.idle_answer(call, bw), vf.lead_state(call, False, bw), vf.lead_state(call, True, bw)]
         out += [vf.answer_pairs(call, seed, bw, 7 * i) for seed in vf._ANSWER_SEED for i in range(3)]
     return repr(out).encode()
 
@@ -89,9 +86,9 @@ DECODES = {
 }
 
 GOLDEN = {
-    'tones-bw500': '4c7fdbfad820cdca',
-    'tones-bw2300': '174eecce076fc8bd',
-    'tones-bw2750': 'c1a0e0b28e016985',
+    'tones-bw500': '05ed474c74ad548e',
+    'tones-bw2300': '97e8c3fac4e43a92',
+    'tones-bw2750': '3d1360d171f45bdd',
     'decode-bw2750-floor/record100-v0': '149bb96c17f9ce5c',
     'decode-bw2750-floor/record100-v1': '27fa8e34411482c1',
     'decode-weak-data-0920/kc9ghz-record101': '590777fbfe6507c5',

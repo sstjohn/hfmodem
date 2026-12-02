@@ -50,6 +50,7 @@ PROP_DEVICES = _fourcc("dev#")
 PROP_NAME = _fourcc("lnam")
 PROP_VOLUME = _fourcc("volm")
 PROP_STREAMS = _fourcc("stm#")
+PROP_UID = _fourcc("uid ")
 
 
 def _get(obj: int, addr: _Addr, size: int, buf):
@@ -92,6 +93,16 @@ def devices() -> list[tuple[int, str]]:
             raise OSError(f"device name query OSStatus {err}")
         out.append((int(did), _cfstr_to_py(ref) if not err and ref else f"<{did}>"))
     return out
+
+
+def uid(did: int) -> str:
+    """The device's persistent UID; a USB card's ends in its port location in hex."""
+    ref = ctypes.c_void_p()
+    err, _ = _get(did, _Addr(PROP_UID, SCOPE_GLOBAL, 0), ctypes.sizeof(ref),
+                  ctypes.byref(ref))
+    if err or not ref:
+        raise OSError(f"device {did} UID query OSStatus {err}")
+    return _cfstr_to_py(ref)
 
 
 def streams(did: int, scope: int) -> int:

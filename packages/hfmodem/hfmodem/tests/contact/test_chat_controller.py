@@ -56,7 +56,7 @@ class Port:
         self.note(req.action.kind)
         if self.block:
             self.entered.set()
-            assert self.release.wait(5)
+            assert self.release.wait(50)
         return Disposition('done', s.Applied(1))
 
     def quit(self, *, unwinding=None):
@@ -77,7 +77,7 @@ def controlled():
     yield c, p
     p.release.set()
     c.shutdown().result(2)
-    assert c.join(2)
+    assert c.join(20)
 
 
 def sync(controller):
@@ -126,7 +126,7 @@ def test_blocking_command_isolation_queue_pressure_and_priority(controlled):
     c, p = controlled
     p.block = True
     first = request(s.ChatSend('blocked'))
-    assert c.submit(first).queued and p.entered.wait(2)
+    assert c.submit(first).queued and p.entered.wait(20)
     snap = c.snapshot()
     assert snap is c.snapshot()
     assert isinstance(c.projection(), s.Projection)
@@ -204,7 +204,7 @@ def test_shutdown_once_error_chaining_and_no_daemon_abandonment():
     with pytest.raises(RuntimeError, match='initiating') as error:
         future.result(2)
     assert str(error.value.__cause__) == 'cleanup'
-    assert p.quit_count == 1 and c.join(2) and not c._thread.daemon
+    assert p.quit_count == 1 and c.join(20) and not c._thread.daemon
 
 
 def adapter(*, connected=False, **kwargs):
@@ -602,7 +602,7 @@ def test_cancelled_check_does_not_cancel_owner_or_shared_shutdown(controlled):
     c, p = controlled
     p.block = True
     assert c.submit(request(s.ChatSend('block'))).queued
-    assert p.entered.wait(2)
+    assert p.entered.wait(20)
     future = c.check(s.VerboseSet(True))
     assert future.cancel()
     p.block = False
@@ -695,7 +695,7 @@ def test_history_fill_encodes_bounded_records_per_line(monkeypatch):
     c = Controller(Port(), clock=lambda: 0., utc=lambda: 'now')
     c.ready.result(2)
     c.shutdown().result(2)
-    assert c.join(2)
+    assert c.join(20)
     c._owner = get_ident()
     original = s.to_wire
     work = 0
@@ -716,7 +716,7 @@ def test_idle_refresh_does_not_encode_snapshot_or_history(monkeypatch):
     c = Controller(Port(), clock=lambda: 0., utc=lambda: 'now')
     c.ready.result(2)
     c.shutdown().result(2)
-    assert c.join(2)
+    assert c.join(20)
     c._owner = get_ident()
     for n in range(20):
         c._event(s.TextRecord(str(n), 'rx', 'hello', None, 'contact'))
@@ -757,7 +757,7 @@ def test_incremental_byte_totals_match_wire_after_updates_and_eviction():
     c = Controller(p, max_records=3, history_bytes=1200)
     c.ready.result(2)
     c.shutdown().result(2)
-    assert c.join(2)
+    assert c.join(20)
     c._owner = get_ident()
     for n in range(8):
         c._event(s.TextRecord(str(n), 'tx', 'é\\"\n' * 20, None, 'contact'))

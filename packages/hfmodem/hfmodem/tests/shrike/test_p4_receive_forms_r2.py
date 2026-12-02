@@ -407,8 +407,8 @@ def test_timing_1059_ledger(arm, capsys, monkeypatch):
     assert fresh['reason'] == 'proposal' and fresh['proposed_at'] == due
     assert repeat['received_at_sample'] == fresh['start'] <= fresh['deadline']
     answer, = [e for e in late['emissions'] if e[2] == due]
-    assert answer == ['word', 'X27', 2971141, 0, '',
-        '65ec8dcda8ce7f28eb29896977ad16ea1381d91d0ed85e65230affa7c6bff469']
+    _check_saved_result(answer, ['word', 'X27', 2971141, 0, '',
+        '65ec8dcda8ce7f28eb29896977ad16ea1381d91d0ed85e65230affa7c6bff469'])
     assert not any(e[2] == 2791229+180000 for e in late['emissions'])
     charged = [r for r in late['ledger'] if r['stage']=='read_window' and r['end']-r['start']==5760]
     assert len(charged) == 1

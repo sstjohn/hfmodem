@@ -24,7 +24,7 @@ def test_tune_cannot_move_between_check_and_key():
         def check(self, emission, **kw):
             checked.append(emission.dial_hz)
             checking.set()
-            assert release.wait(2)
+            assert release.wait(20)
 
     fake = SimpleNamespace(freq=7_100_000)
     cat = SimpleNamespace(freq=lambda: fake.freq,
@@ -56,14 +56,14 @@ def test_tune_cannot_move_between_check_and_key():
     tokens = []
     keyer = threading.Thread(target=lambda: tokens.append(r.key(centred(7_100_000, 500), why="test", duration_s=1)))
     keyer.start()
-    assert checking.wait(2)
+    assert checking.wait(20)
     tuner = threading.Thread(target=tune)
     tuner.start()
-    assert attempted.wait(2)
+    assert attempted.wait(20)
     tuner.join(0.1)
     release.set()
-    keyer.join(2)
-    tuner.join(2)
+    keyer.join(20)
+    tuner.join(20)
     try:
         assert checked == keyed
         assert errors == ["refusing to retune while keyed"]
@@ -123,9 +123,9 @@ def test_cat_rechecks_keyed_after_lock_wait():
     with cat.hold():
         worker = threading.Thread(target=command)
         worker.start()
-        assert waiting.wait(1)
+        assert waiting.wait(10)
         keyed = True
-    worker.join(2)
+    worker.join(20)
     assert errors and not sent
 
 

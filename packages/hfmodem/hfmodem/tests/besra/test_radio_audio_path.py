@@ -989,7 +989,8 @@ def _stuck_line_rig(monkeypatch):
     from hfmodem.core import ptt as core_ptt
 
     class StuckLine:
-        def __init__(self, device):
+        def __init__(self, device, *, line="rts"):
+            assert line == "rts"
             self.high = False
             self.calls = []
 

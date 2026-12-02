@@ -96,8 +96,16 @@ def _sn(args: list[str]) -> dict | None:
         return None
 
 
-def _registered(args: list[str]) -> dict | None:
-    return {"call": args[0]} if len(args) == 1 else None
+def _registered(args: list[str]) -> dict:
+    return {"calls": args}
+
+
+def _encryption(args: list[str]) -> dict | None:
+    return {"enabled": args == ["ENABLED"]} if args in (["ENABLED"], ["DISABLED"]) else None
+
+
+def _unencrypted(args: list[str]) -> dict | None:
+    return {} if args == ["LINK"] else None
 
 
 def _link(args: list[str]) -> dict | None:
@@ -122,6 +130,8 @@ _NOTIFICATIONS = {
     "BUSY": _on_off,
     "IAMALIVE": _bare,
     "REGISTERED": _registered,
+    "ENCRYPTION": _encryption,
+    "UNENCRYPTED": _unencrypted,
     "LINK": _link,
     "BITRATE": _bitrate,
     "SN": _sn,

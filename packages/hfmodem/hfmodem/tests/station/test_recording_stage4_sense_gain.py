@@ -199,9 +199,9 @@ def test_acquired_windows_advance_while_storage_is_blocked(sessions, monkeypatch
     entered, release = threading.Event(), threading.Event()
     def blocked():
         entered.set()
-        assert release.wait(5)
+        assert release.wait(50)
     rec.after_pending(blocked)
-    assert entered.wait(5)
+    assert entered.wait(50)
     # Only the blocked phase runs on the short timeout: closing waits on a real
     # storage worker join, which a loaded Windows box does not finish in 10 ms.
     with monkeypatch.context() as patch:
@@ -223,9 +223,9 @@ def block_storage(rec, release):
     entered = threading.Event()
     def blocked():
         entered.set()
-        assert release.wait(5)
+        assert release.wait(50)
     rec.after_pending(blocked)
-    assert entered.wait(5)
+    assert entered.wait(50)
 
 
 @pytest.mark.parametrize('stalled', (False, True))

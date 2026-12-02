@@ -508,9 +508,9 @@ class LineTransport:
     paced = False
     reads_back = True
 
-    def __init__(self, device: str) -> None:
+    def __init__(self, device: str, *, line: str = "rts") -> None:
         self.device = device
-        self._ptt = RtsPtt(device)
+        self._ptt = RtsPtt(device, line=line)
 
     def arm(self) -> None:
         self._ptt.open()
@@ -655,9 +655,10 @@ class Keyer:
 class LineKeyer(Keyer):
     def __init__(self, device: str, log: Callable[[str], None],
                  alarm: Callable[[str], None] | None = None, *,
+                 line: str = "rts",
                  abort: Callable[[], bool] | None = None,
                  on_retire: Callable[[], None] | None = None) -> None:
-        super().__init__(LineTransport(device), log, alarm,
+        super().__init__(LineTransport(device, line=line), log, alarm,
                          abort=abort, on_retire=on_retire)
         self.device = device
 

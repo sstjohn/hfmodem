@@ -110,21 +110,23 @@ def audio_choices(kind, devices=None):
 
 
 def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licence,
-                  regulatory, because, drive, power, transmit):
+                  regulatory, because, drive, power, transmit, model=None, baud=None, ptt_line=None):
     from hfmodem.core import config
     quote = json.dumps
+    backend = "cat" if rig == "generic" and ptt_line is None else "rts"
     body = ('schema = 1\n[station]\n' + f'mycall = {quote(call)}\ngrid = {quote(grid)}\n'
             'control = "local"\n' + f'regulatory = {quote(regulatory)}\n'
             + (f'licence = {quote(licence)}\n' if regulatory == 'part97' else f'because = {quote(because)}\n')
             + f'transmit = {str(transmit).lower()}\n\n[rig]\nmodel = {quote(rig)}\n'
             'centre_hz = 28150000\nmode = "PKTUSB"\n' + f'power_w = {power:g}\n'
-            '[rig.ptt]\nbackend = "rts"\n' + f'port = {quote(ptt)}\n'
-            f'\n[rig.profiles.{rig}]\ncat_port = {quote(cat)}\nptt_port = {quote(ptt)}\n'
+            f'[rig.ptt]\nbackend = {quote(backend)}\nport = {quote(ptt)}\n' + (f'line = {quote(ptt_line)}\n' if ptt_line is not None else '')
+            + f'\n[rig.profiles.{rig}]\ncat_port = {quote(cat)}\nptt_port = {quote(ptt)}\n'
             'calibration_status = "PROVISIONAL"\n'
-            f'\n[audio]\ninput = {quote(audio_in)}\noutput = {quote(audio_out)}\n'
+            + (f'model = {model}\nbaud = {baud}\n' if rig == 'generic' else '')
+            + f'\n[audio]\ninput = {quote(audio_in)}\noutput = {quote(audio_out)}\n'
             f'rate = 48000\ntx_drive = {drive:g}\n'
-            + (f'\n[audio.chains.ftdx10_usb]\ninput = {quote(audio_in)}\noutput = {quote(audio_out)}\n'
-               f'rate = 48000\ntx_drive = {drive:g}\ncalibration_status = "PROVISIONAL"\n' if rig == 'ftdx10' else ''))
+            + (f'\n[audio.chains.{"generic" if rig == "generic" else "ftdx10_usb"}]\ninput = {quote(audio_in)}\noutput = {quote(audio_out)}\n'
+               f'rate = 48000\ntx_drive = {drive:g}\ncalibration_status = "PROVISIONAL"\n' if rig in ('ftdx10', 'generic') else ''))
     config.parse(__import__('tomllib').loads(body))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.station-', dir=path.parent)
@@ -138,8 +140,11 @@ def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licen
 
 
 def setup(argv=None):
-    parser = argparse.ArgumentParser(prog='hfmodem console setup', description='Set up a connected FTDX10 or FT-891. Nothing here transmits.')
-    parser.add_argument('--rig', choices=('ftdx10', 'ft891'))
+    parser = argparse.ArgumentParser(prog='hfmodem console setup', description='Set up a Hamlib radio. Nothing here transmits.')
+    parser.add_argument('--rig', choices=('ftdx10', 'ft891', 'generic'))
+    parser.add_argument('--hamlib-model', type=int)
+    parser.add_argument('--cat-baud', type=int)
+    parser.add_argument('--ptt-line', choices=('rts', 'dtr'))
     for name in ('mycall', 'grid', 'cat-port', 'ptt-port', 'audio-in', 'audio-out'):
         parser.add_argument('--' + name)
     parser.add_argument('--licence', choices=('technician', 'general', 'advanced', 'extra'))
@@ -161,7 +166,18 @@ def setup(argv=None):
         raise ValueError('Drive must be greater than zero and at most 1; radio power must be 1–100 W.')
     dependencies(args.install_system_deps)
     rig = args.rig or choose('Your radio', [('Yaesu FTDX10 (USB audio)', 'ftdx10'),
-                                          ('Yaesu FT-891 (external sound card)', 'ft891')])
+                                          ('Yaesu FT-891 (external sound card)', 'ft891'),
+                                          ('Other radio (Hamlib, unverified)', 'generic')])
+    model = baud = None
+    ptt_line = args.ptt_line if rig == 'generic' else args.ptt_line or 'rts'
+    if rig == 'generic':
+        print('The generic profile is unverified for untested Hamlib rigs.')
+        model = args.hamlib_model if args.hamlib_model is not None else int(ask('Hamlib model number'))
+        baud = args.cat_baud if args.cat_baud is not None else int(ask('CAT baud rate'))
+        if args.rig is None and args.ptt_line is None:
+            ptt_line = choose('PTT method', [('CAT (default)', None), ('RTS (PACTOR only)', 'rts'), ('DTR (PACTOR only)', 'dtr')])
+        if model <= 0 or baud <= 0:
+            raise ValueError('Hamlib model number and CAT baud rate must be positive integers.')
     call = (args.mycall or ask('Your callsign')).upper()
     grid = (args.grid if args.grid is not None else ask('Your grid square, if known (nearby gateways)', '')).upper()
     if not re.fullmatch(r'[A-Z0-9]+(?:/[A-Z0-9]+)?', call) or (grid and not re.fullmatch(r'[A-R]{2}\d{2}(?:[A-X]{2})?', grid)):
@@ -172,8 +188,9 @@ def setup(argv=None):
                              ('technician', 'general', 'advanced', 'extra')]) if regulatory == 'part97' else None)
     because = args.because or (ask('How are your operating limits applied?') if regulatory == 'unregulated' else '')
     cat = args.cat_port or choose('Radio USB control connection', serial_choices())
-    ptt = args.ptt_port
-    if not ptt:
+    cat_keying = rig == "generic" and ptt_line is None
+    ptt = "" if cat_keying else args.ptt_port
+    if not ptt and not cat_keying:
         from hfmodem.core.ptt import derive_ptt_port
         try:
             candidate = derive_ptt_port(cat)
@@ -181,8 +198,10 @@ def setup(argv=None):
             candidate = None
         ptt = candidate if candidate and Path(candidate).exists() else choose('Radio PTT connection',
               [(label, port) for label, port in serial_choices() if port != cat])
-    if ptt == cat:
+    if not cat_keying and ptt == cat:
         raise ValueError('Choose the separate PTT interface; the CAT connection cannot also be RTS PTT.')
+    if cat_keying:
+        print('CAT PTT uses your operator-managed rigctld; reserve it for this station and configure CAT PTT there.')
     audio_in = args.audio_in or choose('Radio sound card input', audio_choices('input'))
     audio_out = args.audio_out or choose('Radio sound card output', audio_choices('output'))
     print(f'{rig.upper()} · {call} · {grid}\nControl: {cat} · PTT: {ptt}\nAudio: {audio_in} → {audio_out}\n'
@@ -193,7 +212,8 @@ def setup(argv=None):
         transmit = ask('Enable later mail calls from this station? (y/n)', 'y').lower() in ('y', 'yes')
     write_station(path, rig=rig, call=call, grid=grid, cat=cat, ptt=ptt, audio_in=audio_in,
                   audio_out=audio_out, licence=licence, regulatory=regulatory, because=because,
-                  drive=args.drive, power=args.power, transmit=transmit)
+                  drive=args.drive, power=args.power, transmit=transmit,
+                  model=model, baud=baud, ptt_line=ptt_line)
     print(f'Saved {path}. Setup has not transmitted.')
     return 0
 

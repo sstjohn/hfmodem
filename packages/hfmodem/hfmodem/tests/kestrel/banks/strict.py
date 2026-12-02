@@ -12,7 +12,7 @@ import pytest
 
 from hfmodem.kestrel import banks
 from hfmodem.kestrel.coding import turbo
-from hfmodem.kestrel.rx import cq, tablegen as tg, varahf2300, varaofdm, varatone
+from hfmodem.kestrel.rx import cq, tablegen as tg, varaofdm, varatone
 
 
 class LegacyRead(AssertionError):
@@ -45,12 +45,10 @@ class Sentinel:
 
 
 GENERATORS = (tg.permutation, tg._scramble, tg._generated_columns, tg._gap_state, tg._base_gap_state,
-              tg._gap_cells, tg._tone_pilots, tg._measured_grid480_k, turbo._generated_il,
+              tg._gap_cells, tg._tone_pilots, tg._measured_grid480_k, tg._grid_draws, tg._index_bins, turbo._generated_il,
               turbo._generated_interleaver, varatone._generated_perms, varaofdm._generated_perms,
               cq._generated_tables)
-DATA = {tg: ('_GRID_ROWS', '_GRID480_CELLS', '_GRID480_TAIL', '_CHAIN_END', '_REC0_BINS',
-             '_REC1_BINS', '_REC2_BINS', '_BW500_REC0_BINS'),
-        varahf2300: ('ALLOC_REC0', 'ALLOC_REC1', 'ALLOC_REC2'),
+DATA = {tg: ('_GRID_LAW', '_GRID480_CELLS', '_GRID480_TAIL', '_CHAIN_END'),
         cq: ('ALLOCATION', 'REFERENCE_BINS', 'DATA_BINS', 'REFERENCE_CLASSES')}
 
 

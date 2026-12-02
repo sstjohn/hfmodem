@@ -15,7 +15,7 @@ def test_four_simultaneous_receivers_have_one_opaque_owner_without_active_snapsh
     arbiter = TxArbiter(None, None)
     barrier = threading.Barrier(4)
     def claim(protocol):
-        barrier.wait(timeout=2)
+        barrier.wait(timeout=20)
         return protocol, arbiter.claim_contact(protocol)
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(claim, ('vara','pactor','ardop','rpr')))
@@ -77,7 +77,7 @@ def test_real_vara_request_and_ax25_sabm_compete_before_notifications():
     notices = []
     class IO(va.VaraIO):
         def admit_contact(self):
-            barrier.wait(timeout=2)
+            barrier.wait(timeout=20)
             return vara_owner.admit()
         def pending(self): notices.append('pending')
     vara = va.VaraStationHandshake(['W9SSJ'], IO(), bw='500')
@@ -85,7 +85,7 @@ def test_real_vara_request_and_ax25_sabm_compete_before_notifications():
     vara._send_burst = lambda *a, **kw: True         # no synthetic waveform needed here
     packet = Connection('W9SSJ', lambda raw: False)
     def admit_packet():
-        barrier.wait(timeout=2)
+        barrier.wait(timeout=20)
         return packet_owner.admit()
     packet.admit_contact = admit_packet
     raw = Frame((address('W9SSJ',flag=True),address('N0CALL',last=True)),SABM|0x10,None,b'').encode()

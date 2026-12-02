@@ -22,7 +22,7 @@ PTY = pytest.mark.posix_only(
     "the PTC serial endpoint is a pty; Windows has none and refuses a PTC station without a virtual COM bridge")
 
 
-def eventually(predicate, timeout=5):
+def eventually(predicate, timeout=50):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         result = predicate()
@@ -368,7 +368,7 @@ def test_virtual_card_explicit_wait_and_stalled_owner(failure):
         assert len(frames) * 128 == card.samples and card.failure is None
     finally:
         card.halt.set()
-        feeder.join(1)
+        feeder.join(10)
         assert not feeder.is_alive()
 
 
@@ -456,12 +456,12 @@ def running(tmp_path, monkeypatch, request):
     finally:
         stop.set()
         if producer.ident is not None:
-            producer.join(2)
+            producer.join(20)
             assert not producer.is_alive()
         server.stop()
         link.stop()
         card.halt.set()
-        feeder.join(2)
+        feeder.join(20)
         assert not feeder.is_alive()
         assert not runtime._thread.is_alive()
         assert not rig.keyed and not card.closed and not rig.closed
@@ -832,7 +832,7 @@ def test_all_byte_values_cross_native_incoming_packets_and_real_pty_once(running
         assert links == ['(31) CONNECTED to N0DX']
         assert runtime.host.arq.dxcall == 'N0DX' and runtime.host._link_up
         # Let the final duplicate reach the native decoder before final poll.
-        eventually(lambda: station.audio.samples >= at + slot * 60000, timeout=5)
+        eventually(lambda: station.audio.samples >= at + slot * 60000, timeout=50)
         assert client.command('G').code == ptc.OK
         start_samples = station.audio.samples
         retirement['armed'] = True

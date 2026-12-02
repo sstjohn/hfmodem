@@ -12,8 +12,11 @@ bank; a field the evidence leaves open is never written.
 
 Generator states always denote the state *before* draw 1. Every state search
 covers the whole of [0, 2**24) in ascending order and accepts only a unique
-consistent state. Seed-initialization metadata is reported separately
-and does not affect state selection.
+consistent state. Seed-initialization metadata is reported separately and does
+not affect state selection, with one exception, which is reported as an
+assumption: by default a chain head is first sought among the record-0 classes
+the 65,536 heads Randomize reaches, which is fast but leaves open a head outside
+them that fits as well, and ``full_scan`` searches the whole range instead.
 """
 from __future__ import annotations
 
@@ -79,6 +82,29 @@ def randomize_preimages(state):
         if n not in result:
             result.append(n)
     return result
+
+
+def _permutation_ends(states, n):
+    """The state each of ``states`` is left in once it has drawn a permutation of ``n``."""
+    s, live = np.asarray(states, dtype=np.uint64), np.arange(len(states))
+    seen, count = np.zeros((len(s), n), dtype=bool), np.zeros(len(s), dtype=np.int64)
+    end = np.empty(len(s), dtype=np.uint64)
+    while len(live):
+        s = jump(s, 1)
+        values = draws(s, n)
+        count[live] += ~seen[live, values]
+        seen[live, values] = True
+        done = count[live] == n
+        end[live[done]] = s[done]
+        live, s = live[~done], s[~done]
+    return end
+
+
+@lru_cache(maxsize=2)
+def randomize_gaps(n1, n2):
+    """The record-0 gap state of every head Randomize reaches, ascending and distinct."""
+    heads = np.flatnonzero(R).astype(np.uint64)
+    return np.unique(_permutation_ends(_permutation_ends(heads, n1), n2))
 
 
 def stream(seed, count, n):
@@ -828,10 +854,11 @@ def fast_stream(frames, modules=None):
     return result
 
 
-def index_states(frame, *, chunk_size=1 << 20):
-    """Every gap state in [0, 2**24), ascending, whose draws fit ``frame``'s lit
-    bins within a tenth of its observed columns, under any allocation law,
-    reference stride and column offset, as ``(state, fewest errors)``."""
+def index_states(frame, candidates=None, *, chunk_size=1 << 20):
+    """Every gap state in [0, 2**24), or among ascending ``candidates``, whose
+    draws fit ``frame``'s lit bins within a tenth of its observed columns, under
+    any allocation law, reference stride and column offset, ascending, as
+    ``(state, fewest errors)``."""
     bw, rec = frame["bw"], frame.get("record") or 0
     first, span = frame["first"], frame["span"]
     ncols, data_stride, bits = INDEX[bw][rec][2:]
@@ -850,8 +877,10 @@ def index_states(frame, *, chunk_size=1 << 20):
         cells = [(col, v) for j, v in observed if 0 <= (col := j + offset) < ncols]
         if not cells:
             continue
-        for lo in range(0, SIZE, chunk_size):
-            states = np.arange(lo, lo + chunk_size, dtype=np.uint32)
+        total = SIZE if candidates is None else len(candidates)
+        for lo in range(0, total, chunk_size):
+            states = (np.arange(lo, min(lo + chunk_size, total), dtype=np.uint32) if candidates is None
+                      else np.asarray(candidates[lo:lo + chunk_size], dtype=np.uint32))
             # Errors per law (plain, paired) on data columns, and per law and
             # reference stride on reference columns.
             data = np.zeros((2, len(states)), dtype=np.int16)
@@ -971,10 +1000,15 @@ def _fast_confirm_class(bw, head, frames, stream, modules):
     return result
 
 
-def _fast_recover_head(bw, frames, stream_evidence, modules):
-    """The chain head over all of [0, 2**24): every record-0 gap state the
-    index frames fit, each with every head that reaches it, and a head only
-    when one class and then one of its heads alone is consistent."""
+def _fast_recover_head(bw, frames, stream_evidence, modules, full_scan=False):
+    """The chain head: every record-0 gap state the index frames fit, each with
+    every head that reaches it, and a head only when one class and then one of
+    its heads alone is consistent.
+
+    Unless ``full_scan``, the gap states the 65,536 Randomize heads reach are
+    searched first. A head found there is ``assumed``, not pinned: a class no
+    Randomize head reaches could fit as well, and only the search over all of
+    [0, 2**24) that runs when the prepass finds none rules that out."""
     frames = [f for f in frames if f.get('kind') == 'index' and f.get('bw') == bw
               and f.get('record') in range(min(3, len(LENGTHS[bw]))) and any(v is not None for v in f.get('lit', []))]
     result = dict(status='unresolved', head=None, classes=[], class_margin=None, trials=[])
@@ -991,12 +1025,27 @@ def _fast_recover_head(bw, frames, stream_evidence, modules):
         if identity not in seen:
             seen.add(identity)
             zero.append(frame)
+    if not full_scan:
+        result, stream = _recover_head_among(bw, frames, zero, stream_evidence, modules,
+                                             randomize_gaps(*LENGTHS[bw][0]))
+        if result['status'] == 'pinned':
+            result.update(status='assumed', search='randomize', assumes='randomize-class',
+                          reason='Unique among the classes Randomize heads reach; a head outside '
+                                 'them was not searched for (full scan settles it).')
+            return result, stream
+    result, stream = _recover_head_among(bw, frames, zero, stream_evidence, modules, None)
+    result['search'] = 'full'
+    return result, stream
+
+
+def _recover_head_among(bw, frames, zero, stream_evidence, modules, candidates):
+    result = dict(status='unresolved', head=None, classes=[], class_margin=None, trials=[])
     # A state consistent with the evidence fits every frame, so one frame's
     # fits hold them all; a later frame is scanned only when an earlier one is
     # too damaged to hold any.
     states = []
     for frame in zero:
-        states = index_states(frame)
+        states = index_states(frame, candidates)
         if states:
             break
     classes = [(gap, [s for s, _ in origins]) for gap, _ in states
@@ -1045,12 +1094,17 @@ def _fast_cq(head, seed, frames, modules):
     return dict(seed=cq_seed, status='confirmed' if confirmed else 'unconfirmed', evidence=evidence)
 
 
-def fast_chain(frames, stream):
+def settled(band):
+    """Whether a chain entry's head stands, as found or under the Randomize assumption."""
+    return band.get('status') in ('pinned', 'shared') or band.get('assumes') == 'randomize-class'
+
+
+def fast_chain(frames, stream, full_scan=False):
     """Each bandwidth's chain head, confirmed by decodes under candidate banks."""
     modules = _receiver_modules()
     bands = {}
     chain = dict(status='unresolved', bandwidths=bands, cq=dict(seed=None, status='unresolved'))
-    bands['500'], stream = _fast_recover_head(500, frames, stream, modules)
+    bands['500'], stream = _fast_recover_head(500, frames, stream, modules, full_scan)
     head = bands['500']['head']
     for bw in (2300, 2750):
         default = head if bw == 2300 else bands['2300']['head']
@@ -1073,11 +1127,14 @@ def fast_chain(frames, stream):
             if origin is not None and origin['head'] == head:
                 entry.update(status='shared', head=head, predicted_error=error, confirmation=confirmation, origin=origin)
             else:
-                entry, _ = _fast_recover_head(bw, evidence, stream, modules)
+                entry, _ = _fast_recover_head(bw, evidence, stream, modules, full_scan)
                 entry.update(predicted_error=error, confirmation=confirmation, origin=origin)
                 bands[str(bw)] = entry
     if all(v['head'] is not None for v in bands.values()):
         chain['status'] = 'pinned' if any(v['status'] == 'pinned' for v in bands.values()) else bands['500']['status']
+    assumed = sorted(bw for bw, v in bands.items() if v.get('assumes'))
+    if assumed:
+        chain['assumes'] = dict(heads=assumed, what='randomize-class')
     if head is not None and stream['status'] == 'pinned':
         chain['cq'] = _fast_cq(head, stream['seed'], frames, modules)
     return chain, stream
@@ -1491,7 +1548,7 @@ def register_bw500_phases(phases, evidence, observations, chain, stream):
     if np.all(phases['mod2_res'][:2, :393] == 128) or stream['status'] != 'pinned':
         return phases
     band = chain['bandwidths'].get('500', {})
-    if band.get('status') not in ('pinned', 'shared') or band.get('head') is None:
+    if not settled(band) or band.get('head') is None:
         return phases
     # Only a stage-2 leader that holds its margin offers its origin and bit-5
     # XOR alternatives: 10 per row, 100 combinations.
@@ -1560,7 +1617,7 @@ def plaintext_entries(bw, slot, result):
 
 
 def write_recovered_bank(out, *, control, stream, chain, phases, phase_evidence,
-                         observations, known_plaintext=None, record_fit=None, handshakes=()):
+                         observations, frame_fit=None, record_fit=None, handshakes=()):
     """Write every record the evidence confirms as a partial bank at ``out``.
     A record enters when CRC-clean frames decode under it, or when its chain
     head is pinned by such frames at another record."""
@@ -1601,7 +1658,7 @@ def write_recovered_bank(out, *, control, stream, chain, phases, phase_evidence,
                 confirmations[f'{bw}/r{rec:02d}'] = confirmation
                 clean += confirmation['crc_clean']
             verified = confirmation is not None and confirmation['crc_clean'] > 0
-            if verified or band.get('status') in ('pinned', 'shared'):
+            if verified or settled(band):
                 records[bw][rec] = record
                 provenance[f'{bw}/r{rec:02d}'] = 'measured' if verified else 'generated'
     cq_chain = chain.get('cq', {})
@@ -1613,7 +1670,7 @@ def write_recovered_bank(out, *, control, stream, chain, phases, phase_evidence,
     # under it, where no generator chain has supplied one; else the record a
     # generator behind its exact entries draws, marked generated.
     generators = {}
-    for name, result in (known_plaintext or {}).items():
+    for name, result in (frame_fit or {}).items():
         bw, rec = int(name.split('/r')[0]), int(name.split('/r')[1])
         is_cq = (bw, rec) == (500, CQ_SLOT)
         if readings if is_cq else records[bw][rec] is not None:
@@ -1760,14 +1817,15 @@ def _cq_record(seed):
     return chan, turbo_order, generate_other(500, CQ_SLOT, take)
 
 
-def fast(paths, scan_paths, *, out, phase_fit_options=None, record_fit=None, heard=None):
+def fast(paths, scan_paths, *, out, phase_fit_options=None, record_fit=None, heard=None, full_scan=False):
     """Recover a bank from observation files ``paths`` and scan rows
     ``scan_paths``; write it to ``out`` and the evidence beside it. Returns the
     write result, whose ``written`` says whether a bank was written.
 
     ``heard`` is the ``(texts, calls)`` this station's host logs report hearing
     (:func:`plaintext.heard_content`); with it, estimation from frame constraints runs
-    under the recovered whitener on the records it reads."""
+    under the recovered whitener on the records it reads. ``full_scan`` settles
+    every chain head over the whole state range rather than assuming one."""
     vacant(out)
     Path(str(out) + '.candidates.json').unlink(missing_ok=True)
     # Tiers above 1 need the native kernel, so they run only when asked for.
@@ -1791,7 +1849,7 @@ def fast(paths, scan_paths, *, out, phase_fit_options=None, record_fit=None, hea
     control = recover_control(observations, frames, calls)
     log.info('recover: control offset %s; whitener and chain heads', control['status'])
     stream = dict(status='unresolved', seed=None, candidates=[], records={})
-    chain, stream = fast_chain(observations, stream)
+    chain, stream = fast_chain(observations, stream, full_scan)
     log.info('recover: whitener %s; phase cells', stream['status'])
     phases, phase_evidence = recover_phases(observations, **phase_fit_options)
     log.info('recover: phase cells fitted; BW500 registration')
@@ -1806,11 +1864,11 @@ def fast(paths, scan_paths, *, out, phase_fit_options=None, record_fit=None, hea
     log.info('recover: confirming records, header literals and writing the bank')
     result = write_recovered_bank(out, control=control, stream=stream,
                                   chain=chain, phases=phases, phase_evidence=phase_evidence,
-                                  observations=observations, known_plaintext=known or None,
+                                  observations=observations, frame_fit=known or None,
                                   record_fit=record_fit, handshakes=frames)
     _write(str(out) + '.evidence.json', dict(stream=stream, chain=chain, control=control,
                                            phases=phase_evidence, phase_conflicts=phases['conflicts'],
-                                           known_plaintext={name: r.get('status') for name, r in known.items()},
+                                           frame_fit={name: r.get('status') for name, r in known.items()},
                                            **result))
     log.info('recover: %s', 'bank written' if result['written'] else f"no bank: {result['reason']}")
     if result.get('failed'):

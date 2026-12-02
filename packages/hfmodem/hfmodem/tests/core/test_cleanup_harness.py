@@ -16,6 +16,30 @@ from hfmodem.tests.coexist.test_rows_cleanup import CleanupRun, HEADER, _console
 BASH = pytest.mark.posix_only('the launchers and their participants are bash scripts')
 
 
+def test_shell_profile_can_reload_receive_only_station(tmp_path):
+    from hfmodem.core import config
+    from hfmodem.tests.coexist.test_rows_ownership import shell_setup, station_file
+
+    harness = Harness(tmp_path)
+    try:
+        path = station_file(harness)
+        shell_setup(harness)
+        harness.env.update(CAT_PORT=str(tmp_path / 'absent-cat'),
+                           PTT_PORT=str(tmp_path / 'absent-ptt'), HFMODEM_STATION=str(path))
+        argv = [sys.executable, harness.env['HFMODEM_PYTHON'], '-m', 'hfmodem.core.rigs']
+        hermetic.guard.admit(argv, harness.env)
+        result = subprocess.run(argv, env=harness.env, capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, result.stderr
+        # ports.sh exports this field as HFMODEM_RIG before recording and
+        # assessment reload the same station file.
+        env = {'HFMODEM_RIG': result.stdout.splitlines()[0]}
+        cfg = config.load(path, environ=env)
+        assert cfg.selected_rig == 'ft891'
+        assert cfg.rig.cat == 'none'
+    finally:
+        harness.close()
+
+
 @pytest.fixture
 def run(tmp_path):
     harness = Harness(tmp_path)
@@ -54,6 +78,16 @@ print(json.dumps([line.port, line._fd, hasattr(ptt.RtsPtt.assert_, '__wrapped__'
     assert result.returncode == 0 and not result.stderr, result.stderr
     assert json.loads(result.stdout) == [standin, None, True, 'key']
     assert not Path(standin).exists()
+
+
+@pytest.mark.parametrize('line', ['rts', 'dtr'])
+def test_port_mapping_accepts_explicit_cleanup_line(run, line):
+    result = subprocess.run([sys.executable, '-c', f'''
+import os
+from hfmodem.core import claim
+assert claim.line_factory(os.environ['PTT_PORT'], line={line!r}) is None
+'''], env=run.env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize('point', ['preparation', 'spawn', 'recorder_start', 'recorder_wait',

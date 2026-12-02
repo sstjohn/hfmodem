@@ -25,7 +25,7 @@ from .test_responder_control_stream import feed
 def _hand_back(hs, form):
     if form == 'f20':
         return M.synth_burst(hs.called, F.for_bw(F.SESSION_TURN_IDLE_SHORT, '500'))
-    return M.synth_tone_pairs(A._caller_idle_forms(hs.called, '500')[0])
+    return M.synth_tone_pairs(A._idle_forms(hs.called, '500', 0)[0])
 
 
 @pytest.mark.parametrize('form', ['f20', 'idle-pair'])

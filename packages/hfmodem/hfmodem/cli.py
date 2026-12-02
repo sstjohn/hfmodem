@@ -92,6 +92,10 @@ def cmd_rig(args) -> int:
     from hfmodem.core.rigs import CAT_BACKENDS
 
     cfg = _config(args.file)
+    if args.arm:
+        from hfmodem.core.config import require_supported_line_ptt
+        from hfmodem.core.rig import RigError
+        require_supported_line_ptt(cfg, error=RigError)
     if (args.arm or args.preflight) and not cfg.station.transmit:
         what = ("proving the PTT line" if args.arm
                 else "measuring what the rig does when it is keyed")
@@ -100,7 +104,7 @@ def cmd_rig(args) -> int:
               file=sys.stderr)
         return 2
 
-    if (args.arm or args.preflight) and not cfg.rig.ptt.port:
+    if (args.arm or args.preflight) and cfg.rig.ptt.backend == "rts" and not cfg.rig.ptt.port:
         print("[rig.ptt] port is unset; nothing to key.", file=sys.stderr)
         return 2
 
@@ -111,9 +115,10 @@ def cmd_rig(args) -> int:
 
     descriptor = claim.acquire("tool", "rig-preflight" if args.preflight else "rig",
         devices=claim.Devices(cat_port=cfg.resolved_profile.get("cat_port"),
-            ptt_port=cfg.rig.ptt.port if args.arm or args.preflight else None,
+            ptt_port=cfg.rig.ptt.port if cfg.rig.ptt.backend == "rts" and (args.arm or args.preflight) else None,
             capture=cfg.audio.input if args.preflight else None,
             playback=cfg.audio.output if args.preflight else None, cat=CAT_BACKENDS[cfg.rig.cat]))
+    args._rig_claim = descriptor
     try:
         result = _claimed_rig(args, cfg)
     except BaseException:
@@ -129,12 +134,19 @@ def _claimed_rig(args, cfg) -> int:
     from hfmodem.core.rig import Rig, RigError, unkey_on_signal
     from hfmodem.station.process import cat_driver
 
+    if args.arm:
+        from hfmodem.core.config import require_supported_line_ptt
+        require_supported_line_ptt(cfg, error=RigError)
     if args.preflight:
         from hfmodem.station import preflight
-        return preflight.run(cfg)
+        return preflight.run(cfg, **({"claim_fd": getattr(args, "_rig_claim", 9)}
+                                    if cfg.rig.ptt.backend == "cat" else {}))
 
     cat = cat_driver(cfg)
-    line = pttmod.RtsPtt(cfg.rig.ptt.port) if args.arm else None
+    if cfg.rig.ptt.backend == "cat":
+        cat.claim_fd = getattr(args, "_rig_claim", 9)
+    line = (cat.keying_line() if cfg.rig.ptt.backend == "cat" else
+            pttmod.RtsPtt(cfg.rig.ptt.port)) if args.arm else None
 
     rig = Rig(model=cfg.rig.model, cat=cat, ptt=line, profile=cfg.profile,
               control=cfg.control, mycall=cfg.station.mycall,

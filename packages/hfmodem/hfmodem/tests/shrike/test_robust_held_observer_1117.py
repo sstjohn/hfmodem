@@ -195,9 +195,10 @@ def test_linked_replay_observes_d_without_changing_the_link(tmp_path, monkeypatc
 
             def update(self, *a, **kw):
                 result = original_update(self, *a, **kw)
+                witnesses = ('evidence', 'caller_evidence')
                 grids.append({k: repr(v) for k, v in vars(self).items()
-                              if k not in ('evidence', 'sessrx')})
-                grids[-1]['evidence'] = repr(vars(self.evidence))
+                              if k not in (*witnesses, 'sessrx')})
+                grids[-1].update((k, repr(vars(getattr(self, k)))) for k in witnesses)
                 return result
 
             patch.setattr(onair._SessionRx, '_on', event)

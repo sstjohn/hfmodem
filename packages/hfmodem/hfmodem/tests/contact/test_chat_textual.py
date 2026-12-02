@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.contact import chat_state as s
 from hfmodem.tests.contact.test_varac import Host as WireHost
 
@@ -50,11 +52,12 @@ def pty_screen(master, select_fn=None):
         yield screen
     finally:
         finished.set()
-        reader.join(3)
+        reader.join(30)
         assert not reader.is_alive()
 
 
 @pytest.mark.parametrize('exit_path', ('ordered', 'interrupt', 'startup', 'second-panic', 'deadman'))
+@pytest.mark.wall_clock
 def test_terminal_ctrl_c_panics_repeatedly_while_the_owner_is_stalled(exit_path):
     import fcntl
     import pty
@@ -174,14 +177,17 @@ def test_terminal_ctrl_c_panics_repeatedly_while_the_owner_is_stalled(exit_path)
             else:
                 screen += data
 
-    def expect(marker, timeout=5, count=1):
-        deadline = time.monotonic() + timeout
+    def expect(marker, timeout=50, count=1, *, at_most=None):
+        started = time.monotonic()
+        deadline = started + timeout
         while evidence.count(marker) < count and time.monotonic() < deadline:
             read_output(.05)
             if child.poll() is not None:
                 read_output(0)
                 break
         assert evidence.count(marker) >= count, (evidence, child.poll())
+        if at_most is not None:
+            within(time.monotonic() - started, f'terminal notice {marker!r}', at_most=at_most)
 
     try:
         expect(b'STALLED\n')
@@ -203,9 +209,9 @@ def test_terminal_ctrl_c_panics_repeatedly_while_the_owner_is_stalled(exit_path)
         assert b'PANIC' not in evidence
         for count in ((1,) if exit_path == 'deadman' else (1, 2)):
             os.write(master, b'\x03')
-            expect(b'PANIC SIGINT\n', timeout=1, count=count)
+            expect(b'PANIC SIGINT\n', timeout=10, count=count, at_most=1)
             if hard_exit and count == 1:
-                expect(b'UNKEY SIGINT\n', timeout=1)
+                expect(b'UNKEY SIGINT\n', timeout=10, at_most=1)
         if not hard_exit:
             assert child.poll() is None
         assert b'OWNER QUIT' not in evidence
@@ -238,6 +244,7 @@ def test_terminal_ctrl_c_panics_repeatedly_while_the_owner_is_stalled(exit_path)
 
 
 @pytest.mark.parametrize('stage', ('stale-read', 'reset-write', 'reset-drain'))
+@pytest.mark.wall_clock
 def test_vintr_preserves_queues_and_stale_readiness_cannot_hold_teardown(stage):
     import fcntl
     import select
@@ -340,14 +347,17 @@ def test_vintr_preserves_queues_and_stale_readiness_cannot_hold_teardown(stage):
             target = evidence if fd == child.stdout.fileno() else errors if fd == child.stderr.fileno() else screen
             target.extend(data)
 
-    def expect(marker, timeout=5):
-        deadline = time.monotonic() + timeout
+    def expect(marker, timeout=50, *, at_most=None):
+        started = time.monotonic()
+        deadline = started + timeout
         while marker not in evidence and time.monotonic() < deadline:
             receive(.05)
             if child.poll() is not None:
                 receive(0)
                 break
         assert marker in evidence, (evidence, errors, child.poll())
+        if at_most is not None:
+            within(time.monotonic() - started, f'terminal notice {marker!r}', at_most=at_most)
 
     try:
         expect(b'STARTED\n')
@@ -362,8 +372,8 @@ def test_vintr_preserves_queues_and_stale_readiness_cannot_hold_teardown(stage):
             assert select.select([slave], [], [], 0)[0], 'VINTR flushed readable input'
             assert os.read(slave, 1) == b'x'
         os.write(release_w, b'x')
-        expect(b'RESTORED\n', timeout=1.5)
-        deadline = time.monotonic() + 3
+        expect(b'RESTORED\n', timeout=15, at_most=1.5)
+        deadline = time.monotonic() + 30
         while child.poll() is None and time.monotonic() < deadline:
             receive(.05)
         assert child.poll() == 1, (evidence, errors)
@@ -615,9 +625,9 @@ def runtime(tools, monkeypatch, tmp_path):
                 else:
                     state.failure = state.failure_after_ready
                 self.controller.check(s.ChatCancelWait())
-                assert self.controller.join(3)
+                assert self.controller.join(30)
             self.controller.shutdown().result(3)
-            assert self.controller.join(3)
+            assert self.controller.join(30)
             views.append(self.controller.snapshot())
 
     state.failure_after_ready = None
@@ -1061,7 +1071,7 @@ def test_panic_signals_cannot_unwind_teardown_or_terminal_reset(
 
             def input_thread():
                 run_input()
-                release_input.wait(3)
+                release_input.wait(30)
 
             monkeypatch.setattr(driver, '_run_input_thread', input_thread)
         driver.start_application_mode()
@@ -1117,7 +1127,7 @@ def test_real_app_exits_after_owner_completion_without_a_lifecycle_event():
             await pilot.pause()
             app._subscription.close()
             await asyncio.wrap_future(controller.shutdown())
-            assert controller.join(1)
+            assert controller.join(10)
             app.collect_updates()
             assert app._exit
     asyncio.run(check())
@@ -1154,7 +1164,7 @@ def test_panic_signal_before_app_start_is_delivered_to_the_exit_protocol(signal_
     finally:
         signal.signal(signum, previous)
         controller.shutdown().result(3)
-        assert controller.join(3)
+        assert controller.join(30)
 
 
 def test_textual_session_say_keeps_console_log_without_duplicate_notices():

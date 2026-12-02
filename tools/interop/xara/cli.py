@@ -30,7 +30,9 @@ def main():
     if kind == 'selftest':
         import paths
         import pytest
-        return pytest.main([str(paths.HERE / 'checks.py'),
+        # Like the opennms and SPEEDBIRD kits, these explicit selftests launch
+        # native peers and Git; the repository conftest forbids those launches.
+        return pytest.main(['--noconftest', '-p', 'no:cacheprovider', str(paths.HERE / 'checks.py'),
                             str(paths.HERE / 'checks_ipc.py'), *sys.argv[2:]])
     if kind not in ('phy', 'session', 'control', 'ladder'):
         print(f'unknown command: {kind}', file=sys.stderr)

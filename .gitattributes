@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+*.py text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+*.mjs text eol=lf
+*.js text eol=lf
+console text eol=lf
+*.npz binary
+*.npy binary
+*.i32 binary
+*.z binary
+# Source identity hashes the bytes shipped in the unversioned native tree.
+packages/hfmodem/native/** -text -eol -filter -ident -working-tree-encoding

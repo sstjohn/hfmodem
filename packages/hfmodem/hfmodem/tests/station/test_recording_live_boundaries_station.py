@@ -190,10 +190,10 @@ def test_source_edges_do_not_wait_for_blocked_publication(live):
 
     def blocked():
         entered.set()
-        assert release.wait(5), 'synthetic publication was not released'
+        assert release.wait(50), 'synthetic publication was not released'
 
     owner.session.after_pending(blocked)
-    assert entered.wait(2), 'storage barrier did not enter'
+    assert entered.wait(20), 'storage barrier did not enter'
     try:
         bounded(lambda: n.cas.cpdu_received(2, 1, bytes([C.LINK_REQUEST << 4]),
                                             expedited=True, arq=False))

@@ -184,7 +184,7 @@ def rx_level(*, device=None, opened=lambda: None):
         audio, overflow = stream.read(int(2.0 * 48000))
     state, line = rx_verdict(audio, 48000)
     print('  ' + line, flush=True)
-    return {'live': 0, 'silent': 2}.get(state, 1)
+    return {'live': 0, 'silent': 2, 'quiet': 3}.get(state, 1)
 
 
 def main(argv=None):

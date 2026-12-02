@@ -10,11 +10,15 @@ import hashlib
 import json
 import re
 import importlib.util
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError, URLError
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
 import build
 import exchange_figure
+import indexnow
 
 
 class Links(HTMLParser):
@@ -38,6 +42,98 @@ class Links(HTMLParser):
 
 
 class SiteBuild(unittest.TestCase):
+    def test_indexnow_key_and_payload_match_the_built_site(self):
+        self.assertRegex(build.INDEXNOW_KEY, r'\A[0-9a-f]{32}\Z')
+        host = (build.ROOT / 'site/CNAME').read_text().strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build.build(root)
+            key_file = f'{build.INDEXNOW_KEY}.txt'
+            self.assertEqual((root / key_file).read_bytes(), build.INDEXNOW_KEY.encode())
+            sitemap = root / 'sitemap.xml'
+            urls = [node.text for node in ET.parse(sitemap).iter(
+                '{http://www.sitemaps.org/schemas/sitemap/0.9}loc')]
+            self.assertNotIn(key_file, sitemap.read_text())
+            data = indexnow.payload(sitemap)
+            self.assertEqual(set(data), {'host', 'key', 'keyLocation', 'urlList'})
+            self.assertEqual(data['host'], host)
+            self.assertEqual(data['key'], build.INDEXNOW_KEY)
+            self.assertEqual(data['keyLocation'], f'https://{host}/{key_file}')
+            self.assertTrue(data['urlList'])
+            self.assertEqual(data['urlList'], urls)
+            self.assertTrue(all(urlsplit(url).netloc == host for url in data['urlList']))
+
+    def test_indexnow_rejects_foreign_or_invalid_sitemap_urls(self):
+        host = (build.ROOT / 'site/CNAME').read_text().strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            sitemap = Path(tmp) / 'sitemap.xml'
+            for url in (f'https://{host}.example.org/', f'https://user@{host}/',
+                        f'https://{host}:443/', f'http://{host}/', '/local/',
+                        f'https://{host}/#fragment', ''):
+                with self.subTest(url=url):
+                    sitemap.write_text(
+                        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                        f'<url><loc>https://{host}/</loc></url>'
+                        f'<url><loc>{url}</loc></url></urlset>')
+                    with self.assertRaises(ValueError):
+                        indexnow.payload(sitemap)
+            sitemap.write_text('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>')
+            with self.assertRaises(ValueError):
+                indexnow.payload(sitemap)
+
+    def test_indexnow_posts_once_without_logging_response_bodies(self):
+        data = {'host': 'example.org', 'key': build.INDEXNOW_KEY,
+                'keyLocation': f'https://example.org/{build.INDEXNOW_KEY}.txt',
+                'urlList': ['https://example.org/']}
+        with patch.object(indexnow, 'payload', return_value=data), \
+                patch('sys.argv', ['indexnow.py', 'sitemap.xml']), \
+                patch.object(indexnow, 'build_opener') as opener, \
+                patch('builtins.print') as output:
+            transport = opener.return_value
+            transport.open.return_value.__enter__.return_value.status = 202
+            self.assertEqual(indexnow.main(), 0)
+            transport.open.assert_called_once()
+            request = transport.open.call_args.args[0]
+            self.assertEqual(request.full_url, 'https://api.indexnow.org/indexnow')
+            self.assertEqual(request.get_method(), 'POST')
+            self.assertEqual(request.get_header('Content-type'), 'application/json')
+            self.assertEqual(json.loads(request.data), data)
+            self.assertEqual(transport.open.call_args.kwargs, {'timeout': 30})
+            self.assertIsInstance(opener.call_args.args[0], indexnow.NoRedirects)
+            output.assert_called_once_with('IndexNow HTTP 202')
+            for error in (HTTPError(request.full_url, 429, 'private response', {}, MagicMock()),
+                          URLError('private response')):
+                transport.open.reset_mock()
+                output.reset_mock()
+                transport.open.side_effect = error
+                self.assertEqual(indexnow.main(), 1)
+                transport.open.assert_called_once()
+                self.assertNotIn('private response', str(output.call_args_list))
+        self.assertIsNone(indexnow.NoRedirects().redirect_request(
+            request, None, 302, 'Found', {}, 'https://example.org/'))
+
+    def test_indexnow_workflow_uses_the_shared_key_and_built_sitemap(self):
+        workflow = (build.ROOT / '.github/workflows/pages.yml').read_text()
+        build_job, rest = workflow.split('\n  deploy:\n')
+        deploy_job, indexnow_job = rest.split('\n  indexnow:\n')
+        # Optional all the way: its upload cannot stop the deploy, and its own job cannot fail it.
+        self.assertIn('uses: actions/upload-artifact@v4\n        continue-on-error: true\n'
+                      '        with:\n          name: indexnow-sitemap\n          path: _site/sitemap.xml',
+                      build_job)
+        self.assertNotIn('indexnow', deploy_job)
+        self.assertIn('    needs: deploy\n', indexnow_job)
+        self.assertIn('    continue-on-error: true\n', indexnow_job)
+        self.assertIn('uses: actions/checkout@v4', indexnow_job)
+        self.assertIn('uses: actions/setup-python@v5', indexnow_job)
+        self.assertIn('name: indexnow-sitemap\n          path: _indexnow', indexnow_job)
+        self.assertIn('run: python site/tools/indexnow.py _indexnow/sitemap.xml', indexnow_job)
+        self.assertNotIn('always()', workflow)
+        self.assertNotIn(build.INDEXNOW_KEY, workflow)
+        source = (build.ROOT / 'site/tools/indexnow.py').read_text()
+        self.assertIn("ROOT / 'site/tools/build.py'", source)
+        self.assertIn("target.id == 'INDEXNOW_KEY'", source)
+        self.assertNotIn(build.INDEXNOW_KEY, source)
+
     def test_visible_guides_share_mode_navigation_and_current_page(self):
         expected_routes = ['compared', 'pactor', 'pactor-4', 'vara', 'ardop', 'sabir',
                            'robust-packet', 'stanag', 'rtty']

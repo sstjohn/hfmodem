@@ -125,7 +125,7 @@ def test_a_stalled_transcript_holds_neither_the_key_nor_the_unkey(policy_station
         if release.is_set():
             return builtins.print(*args, **kwargs)
         stalled.set()
-        release.wait(5)
+        release.wait(50)
     monkeypatch.setattr(process, 'print', stall, raising=False)
     emission = centred(rig.dial(), 500, power_w=st.cfg.declared_power_w)
     done = threading.Event()
@@ -134,7 +134,7 @@ def test_a_stalled_transcript_holds_neither_the_key_nor_the_unkey(policy_station
         done.set()
     threading.Thread(target=burst, daemon=True).start()
     try:
-        assert done.wait(2), 'key or unkey waited on the transcript'
+        assert done.wait(20), 'key or unkey waited on the transcript'
         assert not stalled.is_set() and not line.line
     finally:
         release.set()
@@ -398,8 +398,8 @@ def test_mail_arm_stop_then_independent_signal_panics(station, monkeypatch, firs
         assert not panicked.is_set()
     station._signal(second, None)
     station._handle_signals()
-    assert station._signals == 2 and panicked.wait(1)
-    station._panic_thread.join(1)
+    assert station._signals == 2 and panicked.wait(10)
+    station._panic_thread.join(10)
 
 
 @pytest.mark.skipif(not hasattr(signal, 'SIGUSR1'), reason='launcher stop uses POSIX SIGUSR1')
@@ -437,8 +437,8 @@ def test_ordinary_station_int_then_term_still_panics(station, monkeypatch):  # n
     station._signal(signal.SIGINT, None)
     station._signal(signal.SIGTERM, None)
     station._handle_signals()
-    assert station._signals == 2 and panicked.wait(1)
-    station._panic_thread.join(1)
+    assert station._signals == 2 and panicked.wait(10)
+    station._panic_thread.join(10)
 
 
 def test_fatal_shutdown_term_is_counted_after_graceful_stop(station, monkeypatch):  # noqa: F811

@@ -41,6 +41,9 @@ def parser():
                    help='highest generator tier (2 and 3 need the native kernel)')
     v.add_argument('--phase-floor', type=float, default=fit.PHASE_FLOOR, metavar='F',
                    help='median confidence below which a PSK phase row is not searched (0 searches all)')
+    v.add_argument('--full-scan', action='store_true',
+                   help='settle chain heads over all 2**24 states (slow) rather than assume one a Randomize '
+                        'head reaches when that is the only class found among them')
 
     v = verbs.add_parser('inspect', help='digest, coverage, cq readings, parts that differ from the built-in tables '
                          'and phase candidates beside the bank')
@@ -107,7 +110,7 @@ def _recover(args, gateways):
     heard = (plaintext.heard_content(args.host_logs, before=args.heard_before)
              if args.host_logs else None)
     return recovery.fast(observed, scans, out=args.out, phase_fit_options=dict(options, floor=args.phase_floor),
-                         record_fit=options, heard=heard)
+                         record_fit=options, heard=heard, full_scan=args.full_scan)
 
 
 def _differences(bank):
@@ -152,6 +155,12 @@ def _inspect(args, gateways):
         report['control'] = dict(seed_offset=bank.control_offset, **control)
     if len(bank.cq_readings) == 2:
         report['cq_separation'] = plaintext.cq_separation(*bank.cq_readings, bank.whitener[:64])
+    evidence = Path(str(args.bank) + '.evidence.json')
+    assumes = json.loads(evidence.read_text()).get('chain', {}).get('assumes') if evidence.is_file() else None
+    if assumes:
+        report['assumed'] = (f"chain head at {', '.join(assumes['heads'])} Hz assumed from the Randomize "
+                             f"classes alone; this bank can be flown, but a head outside them could fit "
+                             f"as well (recover --full-scan settles it)")
     candidates = Path(str(args.bank) + '.candidates.json')
     if candidates.is_file():
         report['candidates'] = json.loads(candidates.read_text())

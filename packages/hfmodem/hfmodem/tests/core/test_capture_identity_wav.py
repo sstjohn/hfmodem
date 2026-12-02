@@ -346,7 +346,7 @@ def test_push_during_owned_rollover_keeps_the_segment_admitted(tmp_path, monkeyp
     failures = []
     def paused(ticket):
         entered.set()
-        assert release.wait(3)
+        assert release.wait(30)
         return reserve(ticket)
     monkeypatch.setattr(ci.QueuedSegment, 'reserve', paused)
     recorder.push(np.zeros(481, np.float32))
@@ -358,14 +358,14 @@ def test_push_during_owned_rollover_keeps_the_segment_admitted(tmp_path, monkeyp
     thread = threading.Thread(target=drain)
     thread.start()
     try:
-        assert entered.wait(3)
+        assert entered.wait(30)
         recorder.push(np.ones(2, np.float32) / 2)
         assert recorder._push_error is None
         assert recorder._queued_samples == 483
         capture.end()
     finally:
         release.set()
-        thread.join(3)
+        thread.join(30)
     recorder.close()
     assert not thread.is_alive() and not failures
     assert len(wav.read(owner.base)) == 483

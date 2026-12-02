@@ -163,7 +163,7 @@ class PtyRig:
 
     def close(self) -> None:
         self._run = False
-        self._thread.join(timeout=1.0)
+        self._thread.join(timeout=10)
         for fd in (self._controller, self._device):
             try:
                 os.close(fd)

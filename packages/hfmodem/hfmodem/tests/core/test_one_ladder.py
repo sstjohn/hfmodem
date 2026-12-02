@@ -68,7 +68,7 @@ def test_unconfirmed_line_unkey_alarms_and_retires_without_retry(monkeypatch, re
     """No daemon retry budget remains (§4.5); high and unknown both retire."""
     from hfmodem.tests.shrike.test_p1_line_keyer import FakeLine
     port = FakeLine(LINE)
-    monkeypatch.setattr(core_ptt, "RtsPtt", lambda _: port)
+    monkeypatch.setattr(core_ptt, "RtsPtt", lambda _, **kwargs: port)
     said = []
     keyer = core_ptt.LineKeyer(LINE, said.append)
     keyer.arm()
@@ -88,7 +88,7 @@ def test_unconfirmed_line_unkey_alarms_and_retires_without_retry(monkeypatch, re
 def test_shrike_meets_the_one_ladder(tmp_path, capsys, monkeypatch):
     from hfmodem.tests.shrike.test_p1_line_keyer import FakeLine
     port = FakeLine(LINE)
-    monkeypatch.setattr(core_ptt, "RtsPtt", lambda _: port)
+    monkeypatch.setattr(core_ptt, "RtsPtt", lambda _, **kwargs: port)
     exe = _dead_rigctl(tmp_path)
     rig = ota.Rig(1036, LINE, 38400, ptt_port=LINE,
                   rigctl_dir=str(exe.parent))
@@ -109,7 +109,7 @@ def test_besra_meets_the_one_ladder(tmp_path, caplog, monkeypatch):
     from hfmodem.besra.radio import Rig
     from hfmodem.tests.shrike.test_p1_line_keyer import FakeLine
     port = FakeLine(LINE)
-    monkeypatch.setattr(core_ptt, "RtsPtt", lambda _: port)
+    monkeypatch.setattr(core_ptt, "RtsPtt", lambda _, **kwargs: port)
     exe = _dead_rigctl(tmp_path)
     rig = Rig(1036, LINE, 38400, rigctl=str(exe), ptt_device=LINE, line_ptt=True)
     atexit.unregister(rig._atexit_unkey)

@@ -39,7 +39,7 @@ def answered(bw):
 
 
 def hand_back(bw, high):
-    return (M.synth_tone_pairs(F.responder_post_delivery_idle(CALLED, bw)) if high
+    return (M.synth_tone_pairs(F.idle_answer(CALLED, bw)[1]) if high
             else M.synth_burst(CALLED, F.for_bw(F.SESSION_TURN_IDLE_RESPONDER_SHORT, bw)))
 
 

@@ -11,6 +11,8 @@ Select the radio with `HFMODEM_RIG=ftdx10` or `--rig ftdx10` where offered;
 use `ft891` for the FT-891. `HFMODEM_STATION` selects the station TOML. Explicit
 CAT/PTT and device options take precedence over the selected profile.
 
+For `[rig.ptt] line = "rts"` (default) or `"dtr"` (PACTOR-only), set the rig's own PTT menu to match the configured line.
+
 The FTDX10 profile uses Hamlib model 1042 at 38400 baud and its built-in USB
 audio codec. The FT-891 profile uses model 1036 with an external audio interface.
 Configure your own serial endpoints rather than copying another station's

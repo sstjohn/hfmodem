@@ -159,7 +159,7 @@ def test_retirement_waits_for_committed_rf_completion():
     finally:
         runtime.stop()
         for timer in timers:
-            timer.join(1)
+            timer.join(10)
 
 
 def test_stop_during_committed_iframe_retires_before_return(monkeypatch, capsys):

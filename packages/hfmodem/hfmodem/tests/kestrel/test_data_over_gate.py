@@ -411,7 +411,7 @@ def test_a_body_we_keyed_stops_being_ours_once_another_station_has_transmitted()
 
     Short payloads frame identically in both directions: ``arq.phy.vara_body``
     ends a short body with 0x14, the high byte of the CALLER callsign's CRC-16,
-    and zeros — the caller's from either end — so a gateway echoing `FQ\\r` back
+    and zeros — the caller's from either end — so a gateway echoing `FF\\r` back
     at us produces byte for byte the body we sent. Kept forever, that byte
     pattern is refused for the rest of the session and the link stalls on it.
 
@@ -422,16 +422,16 @@ def test_a_body_we_keyed_stops_being_ours_once_another_station_has_transmitted()
     """
     hs, io = _connected()
     hs.turn = VA._TURN_OURS
-    hs.send(b"FQ\r")
+    hs.send(b"FF\r")
     keyed, = hs._keyed_bodies
     # What the gateway frames for the same three bytes: the trailer is keyed to
     # the CALLER, and on this link the caller is us.
-    theirs = _phy.vara_body(b"FQ\r", hs.caller)
-    assert theirs == keyed, "the two directions should frame `FQ` identically"
+    theirs = _phy.vara_body(b"FF\r", hs.caller)
+    assert theirs == keyed, "the two directions should frame `FF` identically"
     hs.on_rx_audio(_on_air(MK.synth_tone_pairs(VF.CONNECTED_ACK_2300), 0.2, 0.2))
     io.keys, io.sent, io.host, io.msgs = 0, [], [], []
     hs.on_rx_audio(_on_air(OF.data_over_tx(theirs, over=9)))
-    assert io.host == [b"FQ\r"], f"the peer's own `FQ` was refused: {io.msgs}"
+    assert io.host == [b"FF\r"], f"the peer's own `FF` was refused: {io.msgs}"
     assert io.keys == 1, io.msgs
 
 

@@ -8,7 +8,7 @@ import pytest
 from hfmodem.kestrel.host.audio_runtime import AudioHostRuntime
 from hfmodem.kestrel.host.server import HostSession
 from hfmodem.tests.kestrel.test_compression import IO
-from hfmodem.tests.kestrel.test_vara_host_modem import Observer, command_line
+from hfmodem.tests.kestrel.test_vara_host_modem import Observer
 
 
 class Clock:
@@ -151,7 +151,6 @@ def test_host_acknowledges_only_admitted_selection_and_preserves_it_on_refusal()
         assert session.session_mode == 'WINLINK'
         assert modem.connect_retry_quiet_seconds is None  # owner has not applied it
         modem.poll()
-        assert command_line(client) == b'REGISTERED HFMODEM\r'
         assert modem.connect_retry_quiet_seconds == 1.30
         modem.connect('W9SSJ', 'WI9YZA')
         session._dispatch('P2P SESSION')

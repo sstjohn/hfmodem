@@ -210,7 +210,7 @@ def test_ale_event_card_clock_maps_lanes_behind_capture(live, monkeypatch, path)
 
     def send(audio, rate):
         entered.set()
-        assert release.wait(2)
+        assert release.wait(20)
         return 100 * 48000
 
     modem = AleModem(Config([LOCAL], ['C0'], scanning=False), send=send,
@@ -230,10 +230,10 @@ def test_ale_event_card_clock_maps_lanes_behind_capture(live, monkeypatch, path)
                 errors.append(exc)
         worker = threading.Thread(target=call, daemon=True)
         worker.start()
-        assert entered.wait(2)
+        assert entered.wait(20)
         owner.feed(owner.rx, 640, 800)
         release.set()
-        worker.join(2)
+        worker.join(20)
         assert not worker.is_alive() and not errors
     row = owner.one()
     assert row['positions'] == {'card': 520, 'dac': 175}
@@ -271,7 +271,7 @@ def test_station_capture_maps_ale_tx_lane_to_the_event_card_time(tmp_path, path)
 
     def send(audio, rate):
         entered.set()
-        assert release.wait(2)
+        assert release.wait(20)
         return 100 * R
 
     modem = AleModem(Config([LOCAL], ['C0'], scanning=False), send=send,
@@ -295,10 +295,10 @@ def test_station_capture_maps_ale_tx_lane_to_the_event_card_time(tmp_path, path)
                     errors.append(exc)
             worker = threading.Thread(target=call, daemon=True)
             worker.start()
-            assert entered.wait(2)
+            assert entered.wait(20)
             callback(110 * R)
             release.set()
-            worker.join(2)
+            worker.join(20)
             assert not worker.is_alive() and not errors
         [row] = rows()
         assert row['positions'] == {'card': 65 * R, 'dac': 65 * R}

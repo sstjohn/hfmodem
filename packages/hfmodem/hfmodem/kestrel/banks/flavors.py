@@ -18,8 +18,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .bank import (BANDWIDTHS, CQ_SLOT, PHASES, UNKNOWN_PHASE, WHITENER_SEED, _freeze, _integer, _plain,
-                   generate_other, layouts, measured_psk, phase_array, range_text, ranges)
+from .bank import (BANDWIDTHS, CQ_SLOT, GRID480_ROWS, PHASES, UNKNOWN_PHASE, WHITENER_SEED, _freeze, _integer, _plain,
+                   builtin_psk, generate_other, layouts, phase_array, range_text, ranges)
 
 GENERATOR_FLAVORS = ('vb6-rnd', 'xara-keygen-v1')
 RECORD_ORDERS = ('chan,turbo,other', 'turbo,chan,other')
@@ -295,21 +295,20 @@ def _expand_keygen(g, draw):
 @cache
 def builtin_generator():
     """The built-in bank's 24-bit linear congruential generator. Its PSK row constants and known
-    columns turn the drawn PSK rows into the measured rows the built-in bank
-    keys from, computed here against its own draw."""
+    columns turn its drawn PSK rows into the rows the built-in bank keys from,
+    checked here against them."""
     from hfmodem.kestrel.rx import cq, tablegen as tg
     g = dict(heads={str(bw): getattr(tg, f'BW{bw}')[0][0] for bw in BANDWIDTHS},
              segments=[dict(part='cq', state=cq.CQ.seed)], record_order=RECORD_ORDERS[0],
              construction='reject', mapping='int129-b32',
              phase=dict(ofdm=WHITENER_SEED, psk=WHITENER_SEED, order='row-major'), post=[])
     drawn = expand('vb6-rnd', g, draw=()).psk.astype(np.int64)
-    measured, res = measured_psk()
-    add, known = [], []
-    for row in range(len(measured)):
+    rows, res = builtin_psk()
+    add = [0] * GRID480_ROWS + [c for c, _ in tg._GRID_LAW.values()]
+    known = []
+    for row, c in enumerate(add):
         cols = np.flatnonzero(res[row])
-        c = int(measured[row, cols[0]] - drawn[row, cols[0]]) % 128 if len(cols) else 0
-        if np.any((drawn[row, cols] + c) % 128 != measured[row, cols]):
-            raise ValueError(f'psk row {row}: the measured row is not the drawn row plus one constant')
-        add.append(c)
+        if np.any((drawn[row, cols] + c) % 128 != rows[row, cols]):
+            raise ValueError(f'psk row {row}: the built-in row is not the drawn row plus its constant')
         known.append(range_text(cols))
     return _freeze(dict(g, row_add=dict(psk=add), known=dict(psk=known)))

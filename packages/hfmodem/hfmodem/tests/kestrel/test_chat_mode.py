@@ -185,7 +185,7 @@ def test_no_buffer_line_while_no_link_is_up():
     for _ in range(2):
         session._dispatch('CLEANTXBUFFER')
         modem.poll()
-    assert cmd.data.split(b'\r') == [b'CLEANTXBUFFER BUFFEREMPTY', b'REGISTERED HFMODEM',
+    assert cmd.data.split(b'\r') == [b'CLEANTXBUFFER BUFFEREMPTY',
                                      b'CLEANTXBUFFER FAILED ', b'CLEANTXBUFFER FAILED ', b'']
     cmd.data.clear()
     hs = modem.station
@@ -193,7 +193,7 @@ def test_no_buffer_line_while_no_link_is_up():
     hs.io.connected('W9SSJ', 'WI9YZA', '500')
     hs.retire_payload()
     modem.poll()
-    assert cmd.data == b'CONNECTED W9SSJ WI9YZA 500\rBUFFER 0\r'
+    assert cmd.data == b'UNENCRYPTED LINK\rCONNECTED W9SSJ WI9YZA 500\rBUFFER 0\r'
 
 
 def test_chat_survives_station_replacement():
@@ -446,7 +446,7 @@ def test_data_delivery_retains_blocking_backpressure():
     class BlockedWire:
         def sendall(self, blob):
             entered.set()
-            assert release.wait(5)
+            assert release.wait(50)
 
     session._data = BlockedWire()
 
@@ -457,11 +457,11 @@ def test_data_delivery_retains_blocking_backpressure():
     worker = threading.Thread(target=deliver)
     worker.start()
     try:
-        assert entered.wait(5)
+        assert entered.wait(50)
         assert not finished.is_set()
     finally:
         release.set()
-        worker.join(5)
+        worker.join(50)
     assert finished.is_set()
 
 

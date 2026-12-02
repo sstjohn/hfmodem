@@ -523,7 +523,9 @@ def k4msu_1125(**options):
 
 
 def test_k4msu_offered_turn_replay_stops_at_the_divergent_body_request():
-    """The bare-V27-grants-nothing rule from 2f471beee is superseded.
+    """K4MSU 11-25 15:05Z (a6dbde1e) stops at our divergent request.
+
+    The bare-V27-grants-nothing rule from 2f471beee is superseded.
 
     Stock evidence: monitor-20261128T045217Z (N9VC, 80 m, 04:52Z):
     V27 answered the offered-turn request 5 of 5

@@ -82,7 +82,9 @@ class ConformantModem:
         parts = cmd.split()
         verb = parts[0].upper()
         if verb == "MYCALL":
-            return "OK" if 1 <= len(parts) - 1 <= 5 else "WRONG"
+            if len(parts) == 1:
+                return "WRONG"
+            return "OK" if len(parts) <= 6 else ["WRONG", "OK"]
         if verb == "BW":
             return "OK" if parts[1:] and parts[1] in BANDS else "WRONG"
         if verb.startswith("BW") and verb[2:].isdigit():
@@ -201,6 +203,28 @@ def test_mycall_arity_catches_lax_modem(fake, tr):
         c.close()
     assert f.verdict == FAIL
     assert any("'MYCALL' -> OK (expected WRONG)" in e for e in f.evidence)
+
+
+def test_mycall_stock_exchange_keeps_compression_in_sync(fake, tr):
+    def stock(cmd):
+        if cmd == "MYCALL":
+            return "WRONG"
+        if cmd.startswith("MYCALL ") and len(cmd.split()) > 6:
+            return ["WRONG", "OK"]
+        if cmd in ("COMPRESSION", "COMPRESSION ZIP"):
+            return "WRONG"
+        return None
+
+    fake.on_command = stock
+    c = attached(fake, tr)
+    try:
+        arity = probe("mycall_arity")(make_ctx(c))
+        compression = probe("compression_args")(make_ctx(c))
+    finally:
+        c.close()
+    assert arity.verdict == PASS
+    assert arity.evidence[-1].endswith("-> WRONG + OK")
+    assert compression.verdict == PASS, compression
 
 
 def test_bw_forms_requires_both_spellings(fake, tr):
@@ -552,13 +576,15 @@ def test_golden_table_ids_and_verdicts_are_valid():
 
 def test_diff_golden():
     table = conf.GOLDEN["kestrel-loopback"]
-    findings = [Finding(pid, v) for pid, v in table.items()]
+    findings = [Finding(pid, v, conf.FAILURE_EVIDENCE.get(pid, ()))
+                for pid, v in table.items()]
     assert conf.diff_golden("kestrel-loopback", findings) == []
 
-    flipped = [Finding(f.probe, FAIL if f.probe == "bw_forms" else f.verdict)
+    flipped = [Finding(f.probe, PASS if f.probe == "bw_forms" else f.verdict,
+                       f.evidence)
                for f in findings]
     assert conf.diff_golden("kestrel-loopback", flipped) == \
-        ["bw_forms: expected PASS, got FAIL"]
+        ["bw_forms: expected FAIL, got PASS"]
 
     missing = [f for f in findings if f.probe != "abort_prompt"]
     assert conf.diff_golden("kestrel-loopback", missing) == \
@@ -567,6 +593,31 @@ def test_diff_golden():
     extra = findings + [Finding("mystery_probe", PASS)]
     assert conf.diff_golden("kestrel-loopback", extra) == \
         ["mystery_probe: unexpected probe (not in golden table)"]
+
+
+def test_loopback_known_bw_difference_requires_exact_evidence():
+    findings = [Finding(pid, verdict, conf.FAILURE_EVIDENCE.get(pid, ()))
+                for pid, verdict in conf.GOLDEN['kestrel-loopback'].items()]
+    changed = [Finding(f.probe, f.verdict, ("'BW500' -> WRONG",))
+               if f.probe == 'bw_forms' else f for f in findings]
+    assert conf.diff_golden('kestrel-loopback', changed) == [
+        'bw_forms: evidence differs from the known capability deficit']
+
+
+def test_golden_regeneration_requires_explicit_overwrite():
+    from creance.regenerate_golden import main
+    with pytest.raises(SystemExit) as exc:
+        main([])
+    assert exc.value.code == 2
+
+
+def test_incomplete_regeneration_preserves_previous_table(tmp_path):
+    from creance.regenerate_golden import write_golden
+    path = tmp_path / 'golden.py'
+    path.write_text('previous table\n')
+    with pytest.raises(ValueError, match='incomplete'):
+        write_golden(path, [Finding('mycall_arity', FAIL, ('no reply',))])
+    assert path.read_text() == 'previous table\n'
 
 
 def test_render_shape():
@@ -584,7 +635,9 @@ def test_render_shape():
 def test_pair_known_chat_deficit_requires_exact_other_replies():
     expected = ("'LISTEN ON' -> OK", "'LISTEN OFF' -> OK",
                 "'CHAT ON' -> WRONG (expected OK)", "'CHAT OFF' -> OK")
-    findings = [Finding(pid, verdict, expected if pid == 'listen_semantics' else ())
+    evidence = {'listen_semantics': expected,
+                'bw_forms': conf.FAILURE_EVIDENCE['bw_forms']}
+    findings = [Finding(pid, verdict, evidence.get(pid, ()))
                 for pid, verdict in conf.GOLDEN['kestrel-pair'].items()]
     assert conf.diff_golden('kestrel-pair', findings) == []
     for evidence in ((), expected + ('unexpected reply',),

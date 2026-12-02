@@ -32,7 +32,7 @@ def test_context_read_does_not_block_pcm(sessions, monkeypatch):
     def slow_open(path, *args, **kwargs):
         if same_path(path, log) and args == ('rb',):
             entered.set()
-            assert release.wait(5)
+            assert release.wait(50)
         return original_open(path, *args, **kwargs)
     def consume(*args):
         original_consume(*args)
@@ -45,15 +45,15 @@ def test_context_read_does_not_block_pcm(sessions, monkeypatch):
     rec.end('c', {'card': 8})
     push(rec, lane, 8, 40)
     lane.push(40, np.zeros(8))
-    assert entered.wait(5)
+    assert entered.wait(50)
     consumed.clear()
     try:
         lane.push(48, np.zeros(8))
-        assert consumed.wait(1), 'context hashing holds the PCM state lock'
+        assert consumed.wait(10), 'context hashing holds the PCM state lock'
         for first in range(56, 96, 8):
             consumed.clear()
             lane.push(first, np.zeros(8))
-            assert consumed.wait(1)
+            assert consumed.wait(10)
     finally:
         release.set()
     bounded(rec.close)

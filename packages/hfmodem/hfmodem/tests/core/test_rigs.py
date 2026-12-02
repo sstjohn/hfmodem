@@ -41,7 +41,10 @@ def test_the_settle_values_are_per_rig():
 
 def test_only_a_rig_with_a_second_serial_interface_declares_one():
     for name, r in RIGS.items():
-        if r.get("ptt_type") == "RTS":
+        if name == "generic":
+            # This is optional line wiring, not a measured hardware assertion.
+            assert r["ptt_backend"] == "cat" and r["ptt_iface"] == 1
+        elif r.get("ptt_type") == "RTS":
             assert "ptt_iface" in r, name
         else:
             assert "ptt_iface" not in r, name

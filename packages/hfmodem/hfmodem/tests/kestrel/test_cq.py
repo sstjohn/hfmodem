@@ -230,8 +230,7 @@ def session_mock():
     session._send_cmd = commands.append
     modem.start(session)
     modem.poll()
-    assert commands == ['REGISTERED HFMODEM']
-    commands.clear()
+    assert commands == []
     return session, commands, modem
 
 
@@ -696,7 +695,7 @@ def test_fix2_duplicate_admission_does_not_wait_for_owner_key():
     try:
         assert entered.wait(10)
         duplicate.start()
-        duplicate.join(2)
+        duplicate.join(20)
         assert not duplicate.is_alive()
         assert commands == ['OK', 'PENDING']
     finally:

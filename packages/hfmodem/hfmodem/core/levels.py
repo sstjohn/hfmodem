@@ -101,11 +101,10 @@ RX_FLOOR_DBFS = -34.9
 #: lowest railing one, where every threshold in `core.busy` sits.
 RX_HOT_RMS = 0.30
 
-#: Below this the codec is delivering nothing. A dead one reads about 0.00007
-#: against a live receiver's 0.05 to 0.20, and the decade between the two is a
-#: codec delivering quiet audio -- a different fault, at the other end of the
-#: station, and naming the wrong one sends the operator to the keying line when
-#: the answer was the radio's own gain.
+#: Below this a receiver is reported as quiet rather than live. It is not, by
+#: itself, a dead codec: a real floor behind 100 dB of pads reads 0.0005 and
+#: still varies sample to sample. Only a window with no variation at all is
+#: delivering nothing -- see :func:`is_digital_silence`.
 RX_SILENT_RMS = 0.001
 
 #: What that reading means, in one place, so the launcher's teardown and its
@@ -227,6 +226,16 @@ def usable(audio: np.ndarray) -> tuple[bool, str]:
     return True, f"peak {p:.1f} dBFS, nothing railed"
 
 
+def is_digital_silence(audio) -> bool:
+    """A codec delivering nothing: no samples, all zeros, or one constant value.
+
+    Any variation at all means the converter is live, however low its floor.
+    """
+    import numpy as np
+    a = np.asarray(audio, float).ravel()
+    return a.size == 0 or float(np.ptp(a)) == 0.0
+
+
 def rx_verdict(audio: np.ndarray, fs: int = 48000) -> tuple[str, str]:
     """What the receiver is delivering, before anything is keyed against it.
 
@@ -249,7 +258,7 @@ def rx_verdict(audio: np.ndarray, fs: int = 48000) -> tuple[str, str]:
 
     a = np.asarray(audio, float).ravel()
     rms = float(np.sqrt(np.mean(a ** 2))) if a.size else 0.0
-    if rms < RX_SILENT_RMS:
+    if is_digital_silence(a):
         return "silent", f"receiver rms {rms:.5f} -> NO AUDIO: {NO_AUDIO_CAUSE}"
     # ANY sample on the rail, because the level at which this station stops
     # decoding barely moves the railed fraction. 2026-08-29 flew one arm twice

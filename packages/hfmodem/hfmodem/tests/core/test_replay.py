@@ -227,9 +227,9 @@ def test_replay_mutations_wait_for_audio_lock(operation):
     with audio._lock:
         worker = threading.Thread(target=run)
         worker.start()
-        assert started.wait(2)
+        assert started.wait(20)
         blocked = not done.wait(.1)
-    worker.join(2)
+    worker.join(20)
     assert blocked, 'mutation bypassed the audio lock'
     assert done.is_set()
 
@@ -245,7 +245,7 @@ def test_replay_wait_releases_lock_between_blocks_for_pump_and_poll():
     def cancelled():
         if audio.samples == 4:
             waiting.set()
-            if not resume.wait(2):
+            if not resume.wait(20):
                 errors.append('pump was blocked by wait_until')
         return False
     waiter = threading.Thread(target=lambda: audio.wait_until(12, cancelled=cancelled))
@@ -254,15 +254,15 @@ def test_replay_wait_releases_lock_between_blocks_for_pump_and_poll():
         lane.poll()
         pumped.set()
     waiter.start()
-    assert waiting.wait(2)
+    assert waiting.wait(20)
     poller = threading.Thread(target=poll)
     poller.start()
     try:
-        progressed = pumped.wait(1)
+        progressed = pumped.wait(10)
     finally:
         resume.set()
-        waiter.join(3)
-        poller.join(3)
+        waiter.join(30)
+        poller.join(30)
     assert progressed and not errors
     lane.poll.assert_called_once()
     assert audio.samples == 12

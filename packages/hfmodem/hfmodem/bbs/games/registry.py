@@ -59,13 +59,17 @@ def configured_games(config) -> dict:
                 continue
             receipt = installer.verify(name)
             if name == 'lord':
-                from .lord import PROFILE as LORD_PROFILE, LordFactory
+                from .lord import NODE, PROFILE as LORD_PROFILE, LordFactory
                 from ..recipes.lord import toolchain
                 folder = installer.installs / name / status['active']
+                tools = receipt.get('toolchain', {})
+                selection = ({'node': Path(tools['node']), 'node_version': tools['node_version']}
+                             if 'node_version' in tools else {})
                 if (receipt.get('profile') != LORD_PROFILE or not receipt.get('validated')
-                        or receipt.get('toolchain_profile') != toolchain(folder)):
+                        or receipt.get('toolchain_profile') != toolchain(folder, **selection)):
                     continue
-                result[name] = LordFactory(folder, Path(config.state_root)/'games/lord/world')
+                result[name] = LordFactory(folder, Path(config.state_root)/'games/lord/world',
+                                           node=selection.get('node', NODE))
                 continue
             if receipt.get("profile") != PROFILE or not receipt.get("validated"):
                 continue

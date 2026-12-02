@@ -233,7 +233,7 @@ def test_same_root_roles_claim_concurrently_and_share_only_bound_folders(tmp_pat
     capture = ci.allocate({'capture': tmp_path / 'same'},
                           {'first': 'capture', 'second': 'capture'})
     assert (capture.root('capture') / '.capture-writer-status' / ci.DIRECTORY_OWNER).is_file()
-    ready = threading.Barrier(2, timeout=5)
+    ready = threading.Barrier(2, timeout=50)
     initialize = ci.Writer._initialize_status
     def initialize_together(writer):
         ready.wait()

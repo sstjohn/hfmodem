@@ -32,7 +32,11 @@ def test_replies():
     ("IAMALIVE", "IAMALIVE", {}),
     ("LINK REGISTERED", "LINK", {"registered": True}),
     ("LINK UNREGISTERED", "LINK", {"registered": False}),
-    ("REGISTERED K7ABC", "REGISTERED", {"call": "K7ABC"}),
+    ("REGISTERED", "REGISTERED", {"calls": []}),
+    ("REGISTERED K7ABC", "REGISTERED", {"calls": ["K7ABC"]}),
+    ("REGISTERED K7ABC K7ABC-10", "REGISTERED", {"calls": ["K7ABC", "K7ABC-10"]}),
+    ("ENCRYPTION DISABLED", "ENCRYPTION", {"enabled": False}),
+    ("UNENCRYPTED LINK", "UNENCRYPTED", {}),
     ("VERSION 4.9.0.KestrelOpen", "VERSION", {"version": "4.9.0.KestrelOpen"}),
     ("VERSION 4.9.0.harrier", "VERSION", {"version": "4.9.0.harrier"}),
     ("BITRATE (7) 1329 bps TX", "BITRATE",
@@ -63,6 +67,8 @@ def test_notifications(line, name, fields):
     "PENDING NOW",               # unexpected argument
     "IAMALIVE 2",
     "LINK",                      # missing REGISTERED/UNREGISTERED
+    "ENCRYPTION",
+    "UNENCRYPTED",
     "VERSION",                   # reply always carries a version string
     "BITRATE 1329 bps TX",       # missing (N)
     "BITRATE (7) fast bps TX",

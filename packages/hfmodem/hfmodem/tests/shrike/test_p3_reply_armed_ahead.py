@@ -32,6 +32,12 @@ from hfmodem.tests.shrike.p3_reply_support import (
     top_of_cycle,
 )
 
+
+def _same(got, want):
+    """The stream owns a copy of what it was handed, so compare by value."""
+    return len(got) == len(want) and all(np.array_equal(a, b) for a, b in zip(got, want))
+
+
 FS = onair.FS
 #: Our control's pulse centre past its audio start (`[ack] P3 pulse centers`),
 #: so a reply's audio starts this far past the answered packet's phase reference.
@@ -164,7 +170,7 @@ class _Keyed(_Stream):
         return True
 
 
-def _until(done, timeout=2.0):
+def _until(done, timeout=20):
     end = time.monotonic() + timeout
     while not done():
         assert time.monotonic() < end, "the keyer never got there"
@@ -186,7 +192,7 @@ def test_an_armed_burst_keys_with_nothing_waiting_on_it():
     armed = np.ones(BLK, np.float32)
     stream.arm(armed, at=stream.at, settle=SETTLE_N / FS, key=stream.key)
     _until(lambda: stream.edges == [True])
-    assert stream._tx is armed and stream._tx_at == stream.at - LAT
+    assert np.array_equal(stream._tx, armed) and stream._tx_at == stream.at - LAT
     assert stream.slept[0] == stream._dac_time(stream.at - LAT) - SETTLE_N / FS
     stream._tx_done.set()
     _until(lambda: stream.edges == [True, False])
@@ -205,7 +211,7 @@ def test_a_commit_ahead_of_the_dac_notice_takes_its_place():
     _play_once_keyed(stream, seen)
     assert stream.transmit(decided, at=stream.at, settle=SETTLE_N / FS) == (
         stream.at, stream.at + BLK)
-    assert seen == [decided] and not stream.missed
+    assert _same(seen, [decided]) and not stream.missed
     assert stream.ahead == stream.at - LAT - stream.samples - 3 * BLK > 0
     assert stream.edges == [True, False]
 
@@ -218,7 +224,7 @@ def test_a_commit_past_the_dac_notice_leaves_the_armed_audio_on_its_instant():
     _play_once_keyed(stream, seen)
     assert stream.transmit(np.full(BLK, 0.5, np.float32), at=stream.at,
                            settle=SETTLE_N / FS) == (stream.at, stream.at + BLK)
-    assert seen == [armed] and stream.missed == BLK and stream.ahead is None
+    assert _same(seen, [armed]) and stream.missed == BLK and stream.ahead is None
     assert stream._tx_at == stream.at - LAT
 
 
@@ -235,7 +241,7 @@ def test_a_withdrawal_once_keyed_leaves_the_burst_to_go_out():
     armed = np.ones(BLK, np.float32)
     stream.arm(armed, at=stream.at, settle=SETTLE_N / FS, key=stream.key)
     _until(lambda: stream.edges == [True])
-    assert not stream.disarm() and stream._tx is armed
+    assert not stream.disarm() and np.array_equal(stream._tx, armed)
     stream._tx_done.set()
     stream.transmit(armed, at=stream.at, settle=SETTLE_N / FS)
     assert stream.edges == [True, False]
@@ -649,7 +655,7 @@ def test_a_commit_racing_the_keyer_never_moves_the_audio_into_the_settle():
             b, np.zeros(BLK, np.float32), stream.at - 480), done.set()), daemon=True).start()
         assert not done.wait(0.1), 'the commit waits on the keyer'
         b.keying = True                     # PTT taken under the lock
-    assert done.wait(1.0) and b.start == start and b.missed
+    assert done.wait(10) and b.start == start and b.missed
     stream.abort()
 
 

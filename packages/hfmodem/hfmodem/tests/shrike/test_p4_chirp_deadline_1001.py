@@ -270,7 +270,6 @@ def test_r2_cache_form_roundtrip(monkeypatch):
 
 
 @pytest.mark.parametrize('arm,stop,expected,status', [
-    ('1042', 40, 1860780, 0x61),
     ('1045', 56, 2611874, 0x60),
     ('1103', 31, 1411958, 0x60),
     ('1103', 64, 3000755, 0x61),
@@ -289,6 +288,23 @@ def test_recorded_chirp_prefix(arm, stop, expected, status):
                     if e.get('status') == status and e['audio_start'] >= expected)
     assert keyed['payload'] == original['payload']
     assert not [m for m in result['misses'] if expected-result['lead']-1200 <= m['at'] <= expected]
+
+
+def test_1042_w27_to_first_data_body_advances_before_the_chirp():
+    from hfmodem.tests.shrike.p4_chirp_deadline_support import replay
+    result = replay('onair-1001-1042', stop=round(40*FS))
+    ack = [e for e in result['events'] if e['event'] == 'IssAck'
+           and e['word'] == 'W27' and e['verdict'] == 'ack'
+           and abs(e['at']-round(19.696*FS)) < round(.020*FS)]
+    assert ack
+    first = next(e for e in result['emissions'] if e.get('proposed_at') == 900780)
+    assert first['kind'] == Kind.BODY and first['status'] == 0
+    normal = next(e for e in result['emissions'] if e.get('proposed_at') == 960780)
+    assert normal['kind'] == Kind.NORMAL and normal['status'] == 1
+    assert normal['proposed_at'] == normal['keyed_at']
+    assert not [e for e in result['events'] if e['event'] == 'Refused'
+                and e['at'] == 960780]
+    assert not [e for e in result['emissions'] if e.get('status') == 0x61]
 
 
 def test_1056_unread_normal_cannot_start_a_queued_turn():

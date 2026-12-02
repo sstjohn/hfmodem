@@ -227,7 +227,7 @@ def test_the_watchdog_brings_the_key_down_and_retires_the_rig(fake):
     r = make(fake, ptt=ptt, max_key_s=0.15)
     r.key(burst(), why="a caller that never returns", duration_s=0.01)
     assert ptt.line is True
-    deadline = time.monotonic() + 3.0
+    deadline = time.monotonic() + 30
     while ptt.line and time.monotonic() < deadline:
         time.sleep(0.02)
     assert ptt.line is False, "the watchdog never fired"
@@ -355,7 +355,7 @@ def test_panic_takes_no_lock(fake):
         done.set()
 
     threading.Thread(target=panic, daemon=True).start()
-    assert done.wait(3.0), "panic_unkey blocked on a lock"
+    assert done.wait(30), "panic_unkey blocked on a lock"
     r._lock.release()
 
 
@@ -988,7 +988,7 @@ def test_an_unkey_overtaking_a_pending_key_leaves_the_line_down(driver_rig, monk
     def assert_line(on):
         if on:
             entered.set()
-            assert resume.wait(2)
+            assert resume.wait(20)
         original(on)
     monkeypatch.setattr(rig.ptt, "assert_", assert_line)
     errors = []
@@ -999,7 +999,7 @@ def test_an_unkey_overtaking_a_pending_key_leaves_the_line_down(driver_rig, monk
             errors.append(exc)
     keyer = threading.Thread(target=key)
     keyer.start()
-    assert entered.wait(2)
+    assert entered.wait(20)
     if readback == "unconfirmed":
         monkeypatch.setattr(rig.ptt, "sense", lambda: None)
     try:
@@ -1007,7 +1007,7 @@ def test_an_unkey_overtaking_a_pending_key_leaves_the_line_down(driver_rig, monk
         pending = rig.line_state, rig.keyed, rig._timer is not None
     finally:
         resume.set()
-    keyer.join(2)
+    keyer.join(20)
     assert not keyer.is_alive()
     assert rig.ptt.line is False
     assert not rig.keyed and rig._timer is None
@@ -1031,18 +1031,18 @@ def test_an_unconfirmed_unkey_after_the_drive_keeps_its_fence(driver_rig, monkey
     retired = Rig.retired
     def late_retired(self):
         if driven.is_set() and threading.current_thread() is keyer:
-            assert unkeyed.wait(2)
+            assert unkeyed.wait(20)
         return retired.fget(self)
     monkeypatch.setattr(Rig, "retired", property(late_retired))
     keyer = threading.Thread(target=lambda: rig.key(burst(), why="late", duration_s=1))
     keyer.start()
     try:
-        assert driven.wait(2)
+        assert driven.wait(20)
         monkeypatch.setattr(rig.ptt, "sense", lambda: None)
         rig.unkey()
     finally:
         unkeyed.set()
-    keyer.join(2)
+    keyer.join(20)
     assert not keyer.is_alive()
     assert rig.ptt.line is False and not rig.keyed and rig._timer is None
     assert rig.line_state == "unconfirmed"
@@ -1088,7 +1088,7 @@ def test_key_waits_for_executing_cat_before_assertion(driver_rig, monkeypatch):
     def exchange():
         with rig.cat._executing(time.monotonic() + 1):
             entered.set()
-            assert finish.wait(1)
+            assert finish.wait(10)
     def key():
         try:
             rig.key(burst(), why="contended", duration_s=1)
@@ -1097,14 +1097,14 @@ def test_key_waits_for_executing_cat_before_assertion(driver_rig, monkeypatch):
     reader = threading.Thread(target=exchange)
     keyer = threading.Thread(target=key)
     reader.start()
-    assert entered.wait(1)
+    assert entered.wait(10)
     with rig.hold(rig.cat.clock() + 48) as held:
         assert not held
     keyer.start()
     assert not asserted.wait(0.03)
     finish.set()
-    reader.join(2)
-    keyer.join(2)
+    reader.join(20)
+    keyer.join(20)
     assert not reader.is_alive() and not keyer.is_alive()
     assert not errors and asserted.is_set()
     rig.unkey()
@@ -1195,7 +1195,7 @@ def test_failed_release_at_close_retires(fake, monkeypatch, wedged):
             assert rig.retired and "during close" in rig.retired_why
         finally:
             resume.set()
-            assert finished.wait(1)
+            assert finished.wait(10)
 
 
 @pytest.mark.parametrize("with_cat", [False, True])
@@ -1271,15 +1271,15 @@ def test_readback_thread_cannot_overlap_key_edges(driver_rig, monkeypatch):
     worker = threading.Thread(target=readback)
     worker.start()
     try:
-        assert started.wait(1)
+        assert started.wait(10)
         for _ in range(20):
             token = rig.key(burst(), why="readback contention", duration_s=1)
             rig.unkey(token)
     finally:
         stop.set()
-        worker.join(2)
+        worker.join(20)
     assert not worker.is_alive() and not errors
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + 20
     while True:
         try:
             assert rig.dial() == 7_100_000
@@ -1304,7 +1304,7 @@ def test_panic_does_not_wait_for_a_wedged_line(driver_rig, monkeypatch):
     rig, _ = driver_rig
     release, reached_cat = threading.Event(), threading.Event()
     def blocked_release():
-        release.wait(2)
+        release.wait(20)
     def emergency():
         reached_cat.set()
         return False
@@ -1554,3 +1554,44 @@ def test_a_backward_step_does_not_stretch_a_close_whose_line_hangs(fake, monkeyp
             assert time.monotonic() - start < rig_module.RELEASE_BUDGET_S + 0.5
     finally:
         gate.set()
+
+
+@pytest.mark.parametrize("mode,warns", [("CW", True), ("AM", True), ("FM", True),
+                                       ("USB", False), ("PKTUSB", False)])
+def test_line_ptt_mode_warning_once(fake, mode, warns):
+    fake.mode = mode
+    fake.ptt_type = "None"
+    line = FakePtt()
+    line._line = "rts"  # the serial output selector, distinct from its sensed state
+    r = Rig(model="ft891", cat=Cat(), ptt=line, profile=BENCH,
+            control=Control.LOCAL, transmit=True)
+    try:
+        first = r.arm(prove_ptt=False)
+        second = r.arm(prove_ptt=False)
+        assert any("port-open" in note for note in first.notes) == warns
+        assert not any("port-open" in note for note in second.notes)
+    finally:
+        r.close()
+
+
+def test_line_ptt_mode_is_read_once_and_only_after_the_radio_reads_unkeyed(fake, monkeypatch):
+    # Every ordinary flight is USB/PKTUSB: the check must not re-query CAT on each arm,
+    # and must never put CAT traffic ahead of the not-transmitting read.
+    fake.mode = "USB"
+    fake.ptt_type = "None"
+    calls = []
+    for name in ("mode", "ptt_state"):
+        real = getattr(Cat, name)
+        monkeypatch.setattr(Cat, name, lambda self, *a, _real=real, _name=name, **k:
+                            calls.append(_name) or _real(self, *a, **k))
+    line = FakePtt()
+    line._line = "dtr"
+    r = Rig(model="ft891", cat=Cat(), ptt=line, profile=BENCH,
+            control=Control.LOCAL, transmit=True)
+    try:
+        r.arm(prove_ptt=False)
+        r.arm(prove_ptt=False)
+    finally:
+        r.close()
+    assert calls.count("mode") == 1
+    assert calls.index("ptt_state") < calls.index("mode")

@@ -847,9 +847,13 @@ class _ScanPlan:
     off: np.ndarray               # lattice index of each symbol, from the burst start
     lsb: np.ndarray               # parity the BW2300 alphabet fixes per payload tone
     need: int                     # payload tones an acceptance takes
+    # Bandwidths that key this burst on BW2300's own alphabet from another
+    # generator state. No lattice tells them apart, so each is regenerated too.
+    same: tuple[VF.BurstKind, ...] = ()
 
     @classmethod
-    def build(cls, kind: VF.BurstKind, alt: VF.BurstKind | None = None) -> _ScanPlan:
+    def build(cls, kind: VF.BurstKind, alt: VF.BurstKind | None = None,
+              same: tuple[VF.BurstKind, ...] = ()) -> _ScanPlan:
         n = len(kind.preamble) + kind.n_payload
         off = np.rint((np.arange(n) * MK.HOP + MK._WOFF) / SCAN_GRID).astype(np.int64)
         # carrier = base + parity + 14P + 2D, so the symbol index alone fixes the
@@ -869,7 +873,16 @@ class _ScanPlan:
         lsb = np.array([(kind.tones.base + kind.tones.parity(i, kind.par0)) & 1
                         for i in range(kind.n_payload)])
         return cls(kind, alt, off, lsb,
-                   int(np.ceil(ACCEPT * kind.n_payload)))
+                   int(np.ceil(ACCEPT * kind.n_payload)), same)
+
+    def best_match(self, heard: np.ndarray, npre: int,
+                   calls: Sequence[str]) -> tuple[str, int, int, VF.BurstKind]:
+        """The best candidate callsign under every reading of HEARD's alphabet."""
+        kinds = [self.kind_for(heard, npre)]
+        if kinds[0] is self.kind:
+            kinds += self.same
+        return max((VF.best_match(list(heard), calls, k) + (k,) for k in kinds),
+                   key=lambda r: r[1])
 
     def kind_for(self, heard: np.ndarray, npre: int) -> VF.BurstKind:
         """Which bandwidth's alphabet to regenerate a callsign against.
@@ -919,7 +932,7 @@ class HandshakeScanner:
         self.calls = list(calls)
         self._frontend = frontend
         self._pushed = 0
-        self._plan = [_ScanPlan.build(VF.CR, VF.CR500),
+        self._plan = [_ScanPlan.build(VF.CR, VF.CR500, (VF.CR2750,)),
                       _ScanPlan.build(VF.CONNECT_RESPONSE, VF.CONNECT_RESPONSE_500)]
         self._span = max(int(p.off[-1]) for p in self._plan)
         self._buf = np.zeros(0)
@@ -988,9 +1001,7 @@ class HandshakeScanner:
             # SCAN_PRE_SLACK.
             scored = []
             for a in group:
-                shifted = heard[a] - found[a]
-                at = plan.kind_for(shifted, npre)
-                scored.append((VF.best_match(list(shifted), self.calls, at) + (at,),
+                scored.append((plan.best_match(heard[a] - found[a], npre, self.calls),
                                lock(a), a))
             (cs, m, tot, at), locked, align = max(
                 scored, key=lambda s: (s[0][1] if s[0][1] >= plan.need else 0, s[1]))
@@ -1027,14 +1038,18 @@ def _bw500_payload(heard: np.ndarray, npre: int) -> tuple[int, int] | None:
     return (on, len(pay)) if on >= SCAN_BW500_ACCEPT * len(pay) else None
 
 
+_BW_OF = {k: bw for bw, pair in VF.HANDSHAKE_BY_BW.items() for k in pair.values()}
+
+
 def _scan_result(kind: VF.BurstKind, cs: str, m: int, tot: int,
                  pre: int, npre: int, shift: int,
                  bw500: tuple[int, int] | None = None) -> Result:
-    name, verb = (("CR", "calling") if kind in (VF.CR, VF.CR500)
+    name, verb = (("CR", "calling") if kind in (VF.CR, VF.CR500, VF.CR2750)
                   else ("connect-response", "to"))
     hz = MK.carrier_to_hz(shift)
     off = f", {hz:+.0f} Hz off frequency" if shift else ""
-    at = " at BW500" if kind.tones is VF.BW500_TONES else ""
+    bw = _BW_OF.get(kind, "2300")
+    at = "" if bw == "2300" else f" at BW{bw}"
     if m >= ACCEPT * tot:
         return Result(name, f"{verb} {cs}{at}{off}",
                       f"{m}/{tot} payload, {pre}/{npre} preamble", gateway=cs,

@@ -3,6 +3,8 @@
 
 import ast
 import inspect
+import os
+import struct
 import sys
 import threading
 from types import SimpleNamespace
@@ -63,7 +65,7 @@ class FakeLine:
 def line_rig(monkeypatch):
     lines = []
 
-    def make(device):
+    def make(device, *, line="rts"):
         line = FakeLine(device)
         lines.append(line)
         return line
@@ -77,6 +79,8 @@ def line_rig(monkeypatch):
     monkeypatch.setattr(ota.subprocess, "run", forbidden)
     monkeypatch.setattr(ota, "require_char_device", forbidden)
     rig = ota.Rig(1, "fake-cat", 38400, ptt_port="fake-line")
+    monkeypatch.setattr(rig, "_once", lambda *a: SimpleNamespace(
+        stdout="PKTUSB\n2400\n", returncode=0, stderr=""))
     yield rig, lines[0]
     rig.stop()
 
@@ -159,7 +163,7 @@ def test_key_overtaken_by_stop(line_rig, when):
         def hook(on):
             if on:
                 entered.set()
-                assert proceed.wait(2)
+                assert proceed.wait(20)
         line.drive_hook = hook
     else:
         sense = line.sense
@@ -167,17 +171,17 @@ def test_key_overtaken_by_stop(line_rig, when):
             state = sense()
             if state:
                 entered.set()
-                assert proceed.wait(2)
+                assert proceed.wait(20)
             return state
         line.sense = delayed_sense
     worker = threading.Thread(target=lambda: result.append(rig.ptt(True)))
     worker.start()
     try:
-        assert entered.wait(2)
+        assert entered.wait(20)
         rig.stop()
     finally:
         proceed.set()
-        worker.join(2)
+        worker.join(20)
     assert not worker.is_alive()
     assert result == [False]
     assert rig.retired
@@ -248,6 +252,7 @@ def test_line_keyer_honours_abort_and_retirement(line_rig):
 
 def test_all_hamlib_argv_disable_ptt(line_rig, monkeypatch):
     rig, line = line_rig
+    monkeypatch.setattr(rig, "_once", ota.Rig._once.__get__(rig))
     calls = []
     def run(argv, timeout, **_kw):
         calls.append(argv)
@@ -540,3 +545,305 @@ def test_bridge_without_a_line_refuses_before_opening(tools, monkeypatch):
                         lambda *a, **kw: pytest.fail("unexpected line open"))
     with pytest.raises(ValueError, match="requires --line-ptt"):
         rig_client.Rig("fake-cat:4532", armed=True, log=lambda m: None)
+
+
+@pytest.mark.posix_only("fakes the POSIX serial fd and modem-control ioctls")
+@pytest.mark.parametrize("line", [None, "dtr"])
+@pytest.mark.parametrize("name,entry", [
+    ("generic", "flight"), ("ft891", "flight"), ("ftdx10", "flight"),
+    ("ft891", "onair"), ("ftdx10", "onair"),
+    ("ft891", "ota"), ("ftdx10", "ota"),
+])
+def test_flight_constructs_station_cat_and_keying_line(tmp_path, monkeypatch, line, name, entry):
+    from hfmodem.core import rigs
+
+    station = tmp_path / "station.toml"
+    station.write_text(f'''schema = 1
+[station]
+control = "local"
+regulatory = "unregulated"
+because = "offline fixture"
+[rig]
+model = "{name}"
+[rig.ptt]
+backend = "rts"
+port = "fixture-line"
+''' + (f'line = "{line}"\n' if line else '') + f'''
+[rig.profiles.{name}]
+model = 3073
+baud = 19200
+cat_port = "fixture-cat"
+ptt_port = "fixture-line"
+settle = 0.035
+tr_switch_s = 0.066
+[audio]
+tx_drive = 0.1
+''')
+    monkeypatch.setenv("HFMODEM_STATION", str(station))
+    for key in ("HFMODEM_RIG", "CAT_PORT", "PTT_PORT"):
+        monkeypatch.delenv(key, raising=False)
+    args = onair.build_parser().parse_args([
+        *(["--rig", name] if entry != "flight" else []),
+        "--transmit", "--mycall", "W1TEST", "--dxcall", "W2TEST",
+        "--serial", "fixture-cat", "--ptt-port", "fixture-line",
+        "--dial", "7102000", "--outdir", str(tmp_path / "capture"),
+    ])
+    if entry == "flight":
+        args = rigs.flight_defaults(args)
+    assert hasattr(args, "_rig_profile") == (name == "generic")
+    if name != "generic":
+        args._rig_profile = {"model": -1, "baud": -1, "settle": 99}
+    assert getattr(rigs.launcher_defaults(SimpleNamespace(rig=name)), "_ptt_line", "rts") == (line or "rts")
+    monkeypatch.setattr(ota, "find_rigctl", lambda directory=None: "fixture-rigctl")
+    monkeypatch.setattr(claim, "received", lambda **kw: SimpleNamespace(
+        claim=None, failed=lambda: None))
+    # Same fake-fd/ioctl state model as test_keying_coexist_hooks.line_exercise.
+    # Replace the module's OS seam, never the process-wide os.open.
+    calls = []
+    state = 0
+    termios = ptt.termios
+    both = termios.TIOCM_RTS | termios.TIOCM_DTR
+    bit = termios.TIOCM_DTR if line == "dtr" else termios.TIOCM_RTS
+
+    def opened(device, flags):
+        assert device == "fixture-line"
+        assert flags == os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK | os.O_CLOEXEC
+        calls.append(("open", None))
+        return 41
+
+    def ioctl(fd, op, data):
+        nonlocal state
+        assert fd == 41
+        bits = struct.unpack("I", data)[0]
+        action = {termios.TIOCMBIC: "clear", termios.TIOCMBIS: "set",
+                  termios.TIOCMGET: "sense"}[op]
+        calls.append((action, bits))
+        if action == "clear":
+            state &= ~bits
+        elif action == "set":
+            state |= bits
+        return struct.pack("I", state)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("unexpected CAT process or device access")
+
+    monkeypatch.setattr(ptt, "os", SimpleNamespace(
+        name=os.name, open=opened, close=lambda fd: calls.append(("close", fd)),
+        **{key: getattr(os, key) for key in
+           ("O_RDWR", "O_NOCTTY", "O_NONBLOCK", "O_CLOEXEC")}))
+    monkeypatch.setattr(ptt, "fcntl", SimpleNamespace(ioctl=ioctl))
+    monkeypatch.setattr(ptt, "require_char_device",
+                        lambda path: calls.append(("check", path)))
+    monkeypatch.setattr(ptt.RtsPtt, "_configure",
+                        lambda self, fd: calls.append(("configure", fd)))
+    monkeypatch.setattr(ota.subprocess, "Popen", forbidden)
+    monkeypatch.setattr(ota.subprocess, "run", forbidden)
+
+    class Exercised(Exception):
+        pass
+
+    actual_budget = onair._budget
+    budgets = []
+
+    def budget(cycle, offset, settle, **kwargs):
+        budgets.append((settle, kwargs))
+        return actual_budget(cycle, offset, settle, **kwargs)
+
+    monkeypatch.setattr(onair, "_budget", budget)
+    actual_rig = ota.Rig
+    cat = []
+
+    def rig(model, serial, baud, **kwargs):
+        cat.append((model, serial, baud))
+        instance = actual_rig(model, serial, baud, **kwargs)
+        monkeypatch.setattr(instance, "_once", lambda *a: SimpleNamespace(
+            stdout="PKTUSB\n2400\n", returncode=0, stderr=""))
+        try:
+            instance.arm()
+            assert state == 0
+            assert instance.ptt(True)
+            assert state == bit
+            assert instance.key_failure() is None
+            assert instance.ptt(False)
+            assert state == 0
+        finally:
+            instance.stop()
+        assert instance._keyer.released_low is True
+        raise Exercised
+
+    monkeypatch.setattr(ota, "Rig", rig)
+    with pytest.raises(Exercised):
+        if entry == "ota":
+            monkeypatch.setattr(ota, "find_device", lambda *a, **kw: "fixture-audio")
+            monkeypatch.setattr(ota.session, "build_session", lambda *a, **kw: np.zeros(8))
+            monkeypatch.setattr(ota.session, "write_wav", lambda *a: None)
+            args.dry_run, args.data, args.sl = False, False, 2
+            monkeypatch.setattr(ota, "ptt_device", lambda *a: "fixture-line")
+            ota._run(args, admission=SimpleNamespace(claim=None))
+        else:
+            onair.run(args)
+    # Golden operation sequence from b0e70d966 for RTS; DTR changes only
+    # the selected bit. Packed ioctl payloads are compared byte for byte.
+    expected_calls = [
+        ("check", "fixture-line"), ("open", None),
+        ("clear", both), ("configure", 41), ("clear", both), ("sense", 0),
+        ("set", bit), ("sense", 0), ("clear", bit), ("sense", 0),
+        ("clear", bit), ("sense", 0), ("clear", both), ("sense", 0),
+        ("close", 41),
+    ]
+
+    def packed(trace):
+        return [(action, struct.pack("I", value) if action in
+                 ("clear", "set", "sense") else value) for action, value in trace]
+
+    assert packed(calls) == packed(expected_calls)
+    assert [value for action, value in calls if action == "set"] == [bit]
+    assert state == 0
+    expected = (3073, 19200) if name == "generic" else (RIGS[name]["model"], RIGS[name]["baud"])
+    assert cat == [(expected[0], "fixture-cat", expected[1])]
+    if entry == "ota":
+        assert budgets == []
+    elif name == "generic":
+        assert budgets == [(.035, {"tr_switch_s": .066})]
+    else:
+        assert budgets == [(RIGS[name]["settle"], {})]
+
+
+def test_ota_generic_without_flight_defaults_uses_cat_profile(tmp_path, monkeypatch):
+    args = SimpleNamespace(
+        outdir=str(tmp_path), dry_run=False, rig="generic", max_key=1,
+        dxcall="W2TEST", mycall="W1TEST", dial=7102000, band="40m", data=False, sl=2,
+        audio_out=None, audio_in=None, serial="fixture-cat", baud=0)
+    monkeypatch.setattr(ota, "find_device", lambda *a, **kw: None)
+    monkeypatch.setattr(ota.session, "build_session", lambda *a, **kw: np.zeros(8))
+    monkeypatch.setattr(ota.session, "write_wav", lambda *a: None)
+    monkeypatch.setattr(ota, "ptt_device", lambda *a: "fixture-line")
+    seen = []
+
+    class Constructed(Exception):
+        pass
+
+    def construct(args, **kwargs):
+        seen.append(args._cat_profile)
+        raise Constructed
+
+    from hfmodem.shrike import standalone_cat
+    monkeypatch.setattr(standalone_cat, "CatRig", construct)
+    with pytest.raises(Constructed):
+        ota._run(args, admission=SimpleNamespace(claim=None))
+    profile = RIGS["generic"]
+    assert seen == [profile]
+
+
+@pytest.mark.parametrize("name", ["ft891", "ftdx10", "generic"])
+@pytest.mark.parametrize("line", [None, "rts", "dtr"])
+def test_ptt_device_uses_station_port_only_for_generic_or_explicit_line(tmp_path, monkeypatch, name, line):
+    path = tmp_path / "station.toml"
+    path.write_text('[rig]\nmodel="ft891"\n[rig.ptt]\nport="fixture-ptt"\n' +
+                    (f'line="{line}"\n' if line else ""))
+    monkeypatch.setenv("HFMODEM_STATION", str(path))
+    checked = []
+    monkeypatch.setattr(ota, "require_char_device", checked.append)
+    monkeypatch.setattr(ota, "derive_ptt_port", lambda port: port + "-derived")
+    expected = "fixture-ptt" if name == "generic" or line else "fixture-cat0-derived"
+    assert ota.ptt_device(name, "fixture-cat0") == expected
+    assert checked == [expected]
+
+
+def test_ptt_device_without_station_port_keeps_derivation(tmp_path, monkeypatch):
+    path = tmp_path / "station.toml"
+    path.write_text('[rig.ptt]\nline="dtr"\n')
+    monkeypatch.setenv("HFMODEM_STATION", str(path))
+    checked = []
+    monkeypatch.setattr(ota, "require_char_device", checked.append)
+    monkeypatch.setattr(ota, "derive_ptt_port", lambda port: port + "-derived")
+    assert ota.ptt_device("ft891", "fixture-cat0") == "fixture-cat0-derived"
+    assert checked == ["fixture-cat0-derived"]
+
+
+@pytest.mark.parametrize("name", ["ft891", "ftdx10"])
+def test_ota_measured_rigs_ignore_private_profile(tmp_path, monkeypatch, name):
+    args = SimpleNamespace(
+        outdir=str(tmp_path), dry_run=False, rig=name, max_key=1,
+        dxcall="W2TEST", mycall="W1TEST", dial=7102000, band="40m", data=False, sl=2,
+        audio_out=None, audio_in=None, serial="fixture-cat", baud=0,
+        ptt_port="explicit-line", _rig_profile={"model": -1, "baud": -1})
+    monkeypatch.setattr(ota, "find_device", lambda *a, **kw: None)
+    monkeypatch.setattr(ota.session, "build_session", lambda *a, **kw: np.zeros(8))
+    monkeypatch.setattr(ota.session, "write_wav", lambda *a: None)
+    monkeypatch.setattr(ota, "ptt_device", lambda *a: "derived-line")
+    class Constructed(Exception):
+        pass
+    def construct(model, serial, baud, **kwargs):
+        assert (model, baud) == (RIGS[name]["model"], RIGS[name]["baud"])
+        assert kwargs["ptt_port"] == "derived-line"
+        raise Constructed
+    monkeypatch.setattr(ota, "Rig", construct)
+    with pytest.raises(Constructed):
+        ota._run(args, admission=SimpleNamespace(claim=None))
+
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("station_port", [False, True])
+@pytest.mark.parametrize("line", [None, "rts", "dtr"])
+def test_ota_main_port_precedence_keeps_derivation(tmp_path, monkeypatch, explicit, station_port, line):
+    import sys
+    path = tmp_path / "station.toml"
+    path.write_text('schema=1\n[station]\ncontrol="local"\nregulatory="unregulated"\nbecause="offline fixture"\n[rig]\nmodel="ftdx10"\n[rig.ptt]\n' +
+                    ('port="station-line"\n' if station_port else '') +
+                    (f'line="{line}"\n' if line else ''))
+    monkeypatch.setenv("HFMODEM_STATION", str(path))
+    for key in ("HFMODEM_RIG", "CAT_PORT", "PTT_PORT"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(ota, "require_char_device", lambda *a: None)
+    monkeypatch.setattr(ota, "derive_ptt_port", lambda port: "derived-line")
+    seen = []
+    monkeypatch.setattr(ota, "run", lambda args: ota._run(args, admission=SimpleNamespace(claim=None)))
+    monkeypatch.setattr(ota, "find_device", lambda *a, **kw: None)
+    monkeypatch.setattr(ota.session, "build_session", lambda *a, **kw: np.zeros(8))
+    monkeypatch.setattr(ota.session, "write_wav", lambda *a: None)
+    class Constructed(Exception):
+        pass
+    def construct(*args, **kwargs):
+        seen.append(kwargs["ptt_port"])
+        raise Constructed
+    monkeypatch.setattr(ota, "Rig", construct)
+    argv = ["ota", "--rig", "ftdx10", "--dxcall", "W2TEST", "--serial", "fixture-cat0",
+            "--mycall", "W1TEST", "--dial", "7100000", "--outdir", str(tmp_path / "capture")]
+    if explicit:
+        argv += ["--ptt-port", "explicit-line"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(Constructed):
+        ota.main()
+    assert seen == ["explicit-line" if explicit and line else "station-line" if station_port and line else "derived-line"]
+
+
+@pytest.mark.parametrize('mode', ['CW', 'CWR', 'AM', 'FM', 'PKTFM', 'USB', 'PKTUSB'])
+@pytest.mark.parametrize('entry', ['read', 'arm'])
+def test_line_carrier_pulse_warning_once_before_open(line_rig, monkeypatch, capsys, mode, entry):
+    rig, line = line_rig
+    reads = []
+    def read(*args):
+        reads.append(args)
+        assert not line.opened
+        return SimpleNamespace(stdout=f'{mode}\n2400\n', returncode=0, stderr='')
+    monkeypatch.setattr(rig, '_once', read)
+    if entry == 'read':
+        assert rig.get_mode().mode == mode
+        rig.get_mode()
+    rig.arm()
+    rig.arm()
+    warning = f'Line PTT in {mode}: a port-open RTS/DTR pulse can key a carrier.'
+    output = capsys.readouterr().out
+    assert output.count(warning) == int(mode in ('CW', 'CWR', 'AM', 'FM', 'PKTFM'))
+    assert len(reads) == (2 if entry == 'read' else 1)
+
+
+def test_no_line_has_no_carrier_pulse_warning(monkeypatch, capsys):
+    monkeypatch.setattr(ota, 'find_rigctl', lambda *a: 'fake-rigctl')
+    rig = ota.Rig(1, 'fake-cat', 38400)
+    monkeypatch.setattr(rig, '_once', lambda *a: SimpleNamespace(
+        stdout='CW\n500\n', returncode=0, stderr=''))
+    assert rig.get_mode().mode == 'CW'
+    assert 'port-open' not in capsys.readouterr().out

@@ -55,14 +55,15 @@ def launcher_command(verb, *args):
 
 
 def cat_ptt(profile):
-    return profile.get('ptt_backend') == 'cat' and profile.get('cat') == 'x6100_pc'
+    return profile.get('ptt_backend') == 'cat'
 
 
 def station_driver(selection):
     from hfmodem.station.process import cat_driver
     cfg = selection._STATION_CONFIG
     rig = cfg.rig if cfg else SimpleNamespace(cat=selection.RIG_PROFILE['cat'],
-        max_key_s=30., voice_max_key_s=180., tune_max_key_s=20.)
+        max_key_s=30., voice_max_key_s=180., tune_max_key_s=20.,
+        host="127.0.0.1", port=hamlib.rigctld_port(), ptt=SimpleNamespace(backend="cat"), max_watts=None)
     profile = dict(selection.RIG_PROFILE, cat_port=selection.CAT_PORT)
     return cat_driver(SimpleNamespace(rig=rig, resolved_profile=profile,
                                       selected_rig=selection.RIG_NAME))
@@ -71,7 +72,7 @@ def station_driver(selection):
 @contextmanager
 def driver_session(selection, *, descriptor=None):
     from hfcapture import device_claim, device_opened
-    devices = claim.Devices(cat_port=selection.CAT_PORT, cat='x6100_pc')
+    devices = claim.Devices(cat_port=selection.CAT_PORT, cat=selection.RIG_PROFILE['cat'])
     with device_claim('CAT', devices=devices, **({'descriptor': descriptor} if descriptor is not None else {})) as admission:
         driver = station_driver(selection)
         driver.claim_fd = admission.claim.fd
@@ -169,8 +170,11 @@ def cat(*words, joined=False, selection=None, descriptor=None):
                 while at < len(words):
                     count = arity[words[at]] + 1
                     reply = driver.command(' '.join(map(str, words[at:at + count])))
-                    values.extend(line.partition(':')[2].strip() for line in reply.splitlines()
-                                  if line.partition(':')[0] in {'Frequency', 'Mode', 'Passband', 'Level Value', 'Func'})
+                    if words[at] in 'lu':
+                        values.append(driver._reading(reply, 'Level Value' if words[at] == 'l' else 'Func'))
+                    else:
+                        values.extend(line.partition(':')[2].strip() for line in reply.splitlines()
+                                      if line.partition(':')[0] in {'Frequency', 'Mode', 'Passband'})
                     at += count
         except (RigError, OSError):
             return None
@@ -579,9 +583,9 @@ def rig_settings(*, selection=None, descriptor=None):
             with driver_session(selection, descriptor=descriptor) as driver:
                 dial = driver.freq()
                 mode = driver.mode()
-                levels = {name: driver._field(driver.command(f'l {name}'), 'Level Value')
+                levels = {name: driver._reading(driver.command(f'l {name}'), 'Level Value')
                           for name in selection.RIG_LEVELS}
-                funcs = {name: driver._field(driver.command(f'u {name}'), 'Func')
+                funcs = {name: driver._reading(driver.command(f'u {name}'), 'Func')
                          for name in selection.RIG_FUNCS}
             return dict(dial_hz=str(dial), mode=f'{mode.mode} {mode.passband_hz}',
                         levels=levels, funcs=funcs, menu={}, raw={}, ptt=None,

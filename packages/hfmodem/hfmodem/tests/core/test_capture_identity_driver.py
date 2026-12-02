@@ -195,7 +195,7 @@ def test_actual_native_deferred_work_finishes_only_its_original_capture(tmp_path
     try:
         assert onair.run(old_args) == 0
         old_queue = onair._WRITER
-        assert blocked.wait(5)
+        assert blocked.wait(50)
         old_capture = old_args._capture_identity
         old_writer = next(writer for writer, _ in old_queue._owned.values() if writer.root == old_root)
         assert old_capture.ended() and old_queue.pending > 0

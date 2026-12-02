@@ -188,7 +188,7 @@ def test_native_acquisition_and_failure_reach_the_actual_command_socket(monkeypa
                 wire.extend(peer.recv(4096))
             except socket.timeout:
                 break
-        assert wire.split(b'\r') == [b'OK', b'OK', b'REGISTERED HFMODEM',
+        assert wire.split(b'\r') == [b'OK', b'OK',
                                      b'PENDING', b'CANCELPENDING', b'']
     finally:
         session.close()

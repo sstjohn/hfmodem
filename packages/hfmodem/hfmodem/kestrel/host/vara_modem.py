@@ -19,6 +19,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from .modem_core import ModemCore
+from ..vara.vara_frames import on_air_callsign
 from .kiss_tx import KissTxDisposition as TxDisposition
 from ..rx import beacon as B
 from ..rx.cq import build_frame
@@ -26,6 +27,7 @@ from ..rx.cq_stream import CQDetector
 from ..rx.receive_context import ReceiveContext
 from ..tx.beacon import synth_beacon
 from ..tx.cq import synth_frame
+from ..vara import cipher as CIPHER
 from ..vara.vara_arq import CALLER_UNKNOWN, VaraStationHandshake, VaraState
 
 #: VARA's BUSY (an idle VARA HF station hearing 14 CQFRAMEs): ON
@@ -142,7 +144,11 @@ class _HostIO:
         self.modem._connected = True
         self.modem._intent_active = True
         if self.modem.observer:
+            caller = on_air_callsign(caller)
             self.modem._report_payload_boundary(caller, called, bw)
+            report = getattr(self.modem.observer, 'modem_registered', None)
+            if report is not None and not self.modem.station._cipher_mode:
+                report('UNENCRYPTED LINK')
             self.modem.observer.modem_connected(caller, called, bw)
             # VARA reports the received caller's capability after CONNECTED.
             # Our local high-speed enable is not evidence about that caller.
@@ -254,7 +260,7 @@ class VaraHostModem(ModemCore):
         self._stopping = False
         self._retired_attachment = False
         self._heartbeat_reply = None
-        self._registration_pending = True
+        self._registration_due = None
         self._channel_busy = None
         self._activity = self._activity_since = None
         self.attempt_caller = None
@@ -753,13 +759,16 @@ class VaraHostModem(ModemCore):
             self._connected = False
             self.observer = None
             return
-        if self._registration_pending and self.observer is not None:
-            # Map the high speed setting onto the host grammar's full/limited
-            # report. HFMODEM names this implementation.
+        due = self._registration_due
+        if due is not None and self.observer is not None and self._clock() >= due:
+            # A VARA HF modem answers each MYCALL five seconds later, naming the
+            # calls when high speed capable, then reports its encryption.
+            self._registration_due = None
             report = getattr(self.observer, 'modem_registered', None)
             if report is not None:
-                report('REGISTERED HFMODEM' if self._high_speed else 'REGISTERED')
-            self._registration_pending = False
+                report(' '.join(['REGISTERED', *self._mycall]) if self._high_speed else 'REGISTERED')
+                if CIPHER.provider() is None:
+                    report('ENCRYPTION DISABLED')
         pending_cq = None
         for _ in range(64):
             if self._stopping:
@@ -790,6 +799,7 @@ class VaraHostModem(ModemCore):
                     pending_cq = ev
             elif kind == 'calls':
                 self._mycall = ev[1]
+                self._registration_due = self._clock() + 5.0
                 self.station.mycalls = list(self._mycall)
             elif kind == 'compression':
                 self.station.set_compression(ev[1])

@@ -400,6 +400,17 @@ class Rig:
         if not self.asynchronous and self.cat.ptt_state(_arming=True) is True:
             raise RigError("the radio is already transmitting. Someone else has it.")
 
+        # Once per rig, and only after the radio reads unkeyed: no CAT traffic while transmitting.
+        if (not self.asynchronous and getattr(self.ptt, "_line", None) in ("rts", "dtr")
+                and not getattr(self, "_line_mode_checked", False)):
+            self._line_mode_checked = True
+            try:
+                mode = self.cat.mode().mode.upper()
+            except (RigError, OSError, AttributeError):
+                mode = ""
+            if mode in ("CW", "CWR", "AM", "FM", "PKTFM"):
+                notes.append(f"Line PTT in {mode}: a port-open RTS/DTR pulse can key a carrier.")
+
         proven = owner_checked = False
         if prove_ptt:
             # No callsign is required for the proof: keying a sideband

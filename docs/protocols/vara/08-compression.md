@@ -71,6 +71,12 @@ numeric and FW forms. Line prefixes select a dictionary and may insert a
 literal or a complete line. The tables are in
 `hfmodem.kestrel.vara.compression`.
 
+Read as one machine, the eight headers open eight books, and every code names
+its literal and the book that follows. The books hold 515 codes: 259 coded
+entries, escapes included, and the raw book's 256 bytes. Each book is a
+complete prefix code, so any bit string reads to the end of its over or stops
+on an unfinished code.
+
 ESC introduces raw eight-bit bytes until and including the first byte having
 a code in the table. CR introduces framing: optional `10000` for LF, then a
 variable line prefix unless the over ends there. This applies to raw CR too.

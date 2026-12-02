@@ -249,6 +249,43 @@ class BreakinHold:
                     return accepted
         return None
 
+    def partial(self, deadline):
+        """Run the SL5 iterations that fit when the whole decode does not.
+
+        On a slow host the whole decode can miss every answer allowance while
+        a decodable copy usually passes CRC in a few iterations. Spending the
+        allowance here, before unestablished level candidates, answers it in
+        its own cycle; the refine still owns the whole decode.
+        """
+        if self.kind != 'normal' or self.frame is not None or not self.members:
+            return self.frame
+        identity = tuple((m.onset, m.offset, m.cfo, m.llr.tobytes()) for m in self.members)
+        if any(key[1] == identity and key[0] >= 8 for key in self._normal_results):
+            return None
+        start = self.now()
+        allowance = deadline-start
+        iterations = min(7, int(allowance // (self.decode_budget/8)))
+        if iterations < 2 or any(key[1] == identity and key[0] >= iterations
+                                 for key in self._normal_results):
+            return None
+        event = dict(event='normal-decode', at=self.last, stage='partial',
+                     copies=len(self.members), iterations=iterations,
+                     allowance_ms=1000*allowance, budget_ms=1000*self.decode_budget*iterations/8)
+        frame = self._decode_normal(sum(m.llr for m in self.members), iterations=iterations)
+        self._normal_results[(iterations, identity)] = frame
+        event.update(elapsed_ms=1000*max(0., self.now()-start), crc_valid=self._normal_crc_valid,
+                     reason='CRC' if not self._normal_crc_valid else 'polarity')
+        self.events.append(event)
+        if frame is None:
+            return None
+        if not self.status_ok(frame, combined=len(self.members) > 1):
+            event['reason'] = 'status'
+            self.events.append(dict(event='status-rejected', status=frame.status.byte))
+            return None
+        accepted = self._accept(frame)
+        event['reason'] = 'accepted' if accepted is not None else 'distance'
+        return accepted
+
     def refine(self, *, deadline=None):
         if self.kind == 'normal':
             deadline = self.now()+.250 if deadline is None else deadline

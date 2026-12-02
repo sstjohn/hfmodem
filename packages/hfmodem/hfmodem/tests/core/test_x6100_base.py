@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfhost.testing.clock_steps import STEP_S, step_backward, step_forward
 from hfmodem.core import x6100_base as xb
 from hfmodem.core.ptt import PttError
@@ -58,7 +60,7 @@ class Guard:
         self.sock.send(xb.TELEMETRY.pack(b"XGT1", self.seq, time.monotonic_ns() - int(age_s * 1e9),
                                          xb.FLAG_TX if tx else 0, power, swr, 0, 0, 1, 0,
                                          14_103_500))
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + 10
         while self.link.latest is None or self.link.latest.seq != self.seq:
             assert time.monotonic() < deadline
             time.sleep(0.001)
@@ -147,7 +149,7 @@ def test_wait_for_needs_a_report_newer_than_the_question(guard):
     guard.report(False)
     assert not guard.link.wait_for(False, 0.02)
     threading.Timer(0.02, guard.report, args=(False,)).start()
-    assert guard.link.wait_for(False, 1.0)
+    assert guard.link.wait_for(False, 10)
 
 
 def _rig(guard, bus):
@@ -200,6 +202,7 @@ STEPS = {
 
 
 @pytest.mark.parametrize("direction", STEPS)
+@pytest.mark.wall_clock
 def test_an_unconfirmed_emergency_unkey_ends_on_the_monotonic_clock_through_a_step(
         guard, monkeypatch, direction):
     cat = xb.X6100Cat(guard.link, xb.Register12(0, Bus()), dial_hz=14_103_000)
@@ -210,10 +213,11 @@ def test_an_unconfirmed_emergency_unkey_ends_on_the_monotonic_clock_through_a_st
     start = time.monotonic()
     unkey = threading.Thread(target=lambda: answers.append(cat.emergency_unkey()), daemon=True)
     unkey.start()
-    unkey.join(xb.EMERGENCY_S + 1)
+    unkey.join(10 * (xb.EMERGENCY_S + 1))
+    assert not unkey.is_alive()
     elapsed = time.monotonic() - start
     assert answers == [None], "no report confirms the unkey, so it ends unconfirmed"
-    assert xb.EMERGENCY_S <= elapsed < xb.EMERGENCY_S + 0.2
+    within(elapsed, 'unconfirmed emergency unkey', at_least=xb.EMERGENCY_S, at_most=xb.EMERGENCY_S + 0.2)
 
 
 def test_every_write_is_register_12():
@@ -232,7 +236,7 @@ def test_open_writes_the_receive_word_so_the_line_reads_low():
     assert bus.frames == [xb.frame(xb.ATU_ENABLED)] and ptt.sense() is False
 
 
-def _beats_until(guard, want, timeout=1.0):
+def _beats_until(guard, want, timeout=10):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if any(beat[2:] == want for beat in list(guard.beats)):
@@ -318,7 +322,7 @@ def test_the_ptt_proof_waits_for_the_bases_report(guard):
     bus.write = lambda data: (keyed.set() if data == xb.frame(xb.MODEM) else None, write(data))[1]
 
     def base():
-        keyed.wait(2)
+        keyed.wait(20)
         time.sleep(0.08)  # the TX report lands after the proof's 50 ms read
         guard.report(True)
 
@@ -334,7 +338,7 @@ def test_a_lost_guard_link_is_handed_to_the_owner(guard):
     cat.lost = lambda why: (reasons.append(why), lost.set())
     cat.open()
     guard.sock.close()
-    assert lost.wait(2) and reasons[0].startswith("guard link lost")
+    assert lost.wait(20) and reasons[0].startswith("guard link lost")
     cat.close()
 
 

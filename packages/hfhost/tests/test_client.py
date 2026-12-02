@@ -171,6 +171,63 @@ def test_send_data_requires_attach(client):
 
 # -- command / pub-sub -------------------------------------------------------
 
+@pytest.mark.parametrize("text", ["MYCALL N0/CALL", "MYCALL A B C D E F",
+                                  "MYCALL  N0CAL"])
+def test_mycall_consumes_trailing_ok_before_next_command(fake, client, text):
+    client.attach()
+    first = threading.Event()
+    release = threading.Event()
+    done = threading.Event()
+    result = []
+
+    def script(cmd):
+        if cmd == text:
+            fake.notify("WRONG")
+            first.set()
+            assert release.wait(2)
+            return ["BUSY OFF", "OK"]
+        return "WRONG"
+
+    def command():
+        result.append(client.command(text, timeout=1))
+        done.set()
+
+    fake.on_command = script
+    worker = threading.Thread(target=command)
+    worker.start()
+    try:
+        assert first.wait(1)
+        assert not done.wait(.05), "MYCALL returned before its terminating OK"
+    finally:
+        release.set()
+        worker.join(2)
+    assert done.is_set()
+    assert result[0].kind == wire.REPLY_WRONG
+    assert client.command("COMPRESSION").kind == wire.REPLY_WRONG
+
+
+def test_mycall_missing_terminator_times_out(fake, client):
+    client.attach()
+    fake.on_command = lambda cmd: "WRONG"
+    with pytest.raises(TimeoutError):
+        client.command("MYCALL N0/CALL", timeout=.1)
+
+
+@pytest.mark.parametrize("dialect,text,connected", [("vara", "MYCALL", False),
+    ("ardop", "MYCALL N0/CALL", False), ("vara", "MYCALL N0/CALL", True)])
+def test_single_wrong_mycall_reply(fake, tr, dialect, text, connected):
+    cfg = ModemConfig(name="fake", cmd_port=fake.cmd_port,
+                      data_port=fake.data_port, dialect=dialect)
+    c = ModemClient(cfg, "127.0.0.1", tr)
+    try:
+        c.attach()
+        c.connected = connected
+        fake.on_command = lambda cmd: "WRONG"
+        assert c.command(text, timeout=.2).kind == wire.REPLY_WRONG
+    finally:
+        c.close()
+
+
 def test_command_exactly_one_reply_with_interleaved_notifications(fake, tr):
     def script(cmd):
         if cmd.startswith("CONNECT"):

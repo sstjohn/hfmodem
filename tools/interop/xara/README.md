@@ -126,6 +126,26 @@ per-case traces; `--record-audio` adds directional PCM16 WAV recordings before
 channel delay/noise. Successful PHY PCM is removed unless `--keep-audio` is set;
 failed PCM remains. Retain the whole result directory when reporting a failure.
 
+On a clean or `inf` channel a session also fails as `idle-unanswered` when Xara
+keys its 11-symbol IDLE and reads no answer before keying it again;
+`unanswered_idles` lists the times. `--kestrel-call` and `--xara-call` (default
+N0CALL and N1CALL) set the two callsigns, in sessions and controls alike. The
+idle answer, the short-frame trailer and the SSID packing all depend on them:
+
+```sh
+# Idle exchanges keyed to calls other than the defaults, then a caller whose
+# trailer marker is substituted (K0ABS), then letter and zero-padded SSIDs.
+bash tools/interop/xara/check.sh session --bw 2750 --registered --bytes 1024 \
+  --application-gap 30 --kestrel-call KC9GHZ --xara-call W1AW --out /tmp/hfmodem-xara-idle
+bash tools/interop/xara/check.sh session --bw 500 --registered --bytes 1024 \
+  --kestrel-call K0ABS --xara-call KC9GHZ --out /tmp/hfmodem-xara-marker
+bash tools/interop/xara/check.sh session --bw 500 --registered --bytes 1024 \
+  --kestrel-call W1AW-01 --xara-call KC9GHZ-T --out /tmp/hfmodem-xara-ssid
+```
+
+`selftest -k host_idle --noconftest` replays the checkout's recorded idle
+command-port replies through Kestrel's host session.
+
 Provenance records the requested and resolved Xara version, source URL, adapter
 and harness hashes, interpreter/platform, case arguments, process nice value and
 thread caps. A Kestrel Git checkout additionally reports its actual commit and

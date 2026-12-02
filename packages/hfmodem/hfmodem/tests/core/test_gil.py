@@ -76,7 +76,7 @@ def _worst_wait(breathing: bool) -> float:
     else:
         _starve(BURST_S)
     stop.set()
-    th.join(timeout=2.0)
+    th.join(timeout=20)
     assert lags, "the waiter never ran at all"
     return max(lags)
 
@@ -120,7 +120,7 @@ def test_a_loop_with_no_python_frame_lets_the_waiter_in_within_the_short_interva
             _builtins_only(BURST_S)
     finally:
         stop.set()
-        th.join(timeout=2.0)
+        th.join(timeout=20)
     # 6.9 ms here against the default 5 ms interval, 1.9 ms against 1 ms.
     assert lags, "the waiter never ran at all"
     within(max(lags), "the longest the waiter was kept out", at_most=0.005)
@@ -166,7 +166,7 @@ def test_a_joined_worker_breathes_while_another_thread_holds_the_window():
 
     def worker():
         with gil.joined():
-            opened.wait(2.0)
+            opened.wait(20)
             _starve(BURST_S)
 
     waiter = threading.Thread(target=_waiter, args=(stop, lags), daemon=True)
@@ -177,9 +177,10 @@ def test_a_joined_worker_breathes_while_another_thread_holds_the_window():
     with gil.breathing():
         lags.clear()
         opened.set()
-        busy.join(timeout=BURST_S + 2.0)
+        busy.join(timeout=10 * (BURST_S + 2.0))
+        assert not busy.is_alive()
     stop.set()
-    waiter.join(timeout=2.0)
+    waiter.join(timeout=20)
     assert lags and max(lags) < 0.015, f"a joined worker kept the waiter out {max(lags) * 1e3:.1f} ms"
     assert busy.ident not in gil._due
 

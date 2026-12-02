@@ -169,7 +169,7 @@ def test_a_reply_written_while_holding_asks_with_frame_0_and_goes_out_on_peers_d
 def test_the_callers_frame_1_draws_the_bandwidths_idle_handback_and_its_poll_the_idle_response(bw):
     hs, io = delivered(bw)
     feed(hs, audio(f's{bw}-caller-f1'))
-    assert keyed_pairs(io, F.responder_post_delivery_idle(KESTREL, bw)), io.logs[-3:]
+    assert keyed_pairs(io, F.idle_answer(KESTREL, bw)[1]), io.logs[-3:]
     assert hs.turn == A._TURN_PEER and hs._tx_pending is None
     feed(hs, audio(f's{bw}-caller-poll'))
     assert keyed_burst(io, KESTREL, F.SESSION_IDLE_RESPONSE, bw), io.logs[-3:]

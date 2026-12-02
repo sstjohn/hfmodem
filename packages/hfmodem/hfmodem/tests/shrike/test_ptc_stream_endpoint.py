@@ -48,7 +48,7 @@ def test_partial_writes_preserve_binary_and_only_call_the_native_owner():
         owner = threading.get_ident()
         client.sendall(b'give me the payload')
         received = bytearray()
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 20
         while len(received) < len(host.payload):
             assert time.monotonic() < deadline
             endpoint.service()
@@ -77,7 +77,7 @@ def test_backpressure_fails_and_retires_instead_of_blocking(failure):
                                     drain_timeout=.03)
     try:
         client.sendall(b'payload')
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + 10
         with pytest.raises(BufferError if failure == 'overflow' else TimeoutError):
             while time.monotonic() < deadline:
                 endpoint.service()

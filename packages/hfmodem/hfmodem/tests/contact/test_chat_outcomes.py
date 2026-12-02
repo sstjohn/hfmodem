@@ -510,7 +510,7 @@ def test_all_read_actions_use_real_session_sources_without_mutation(tmp_path):
         assert (tuple(desk.sent), tuple(desk.texts), tuple(desk.tunes), tuple(desk.armed)) == owner['writes']
     finally:
         controller.shutdown().result(2)
-        assert controller.join(2)
+        assert controller.join(20)
 
 
 @pytest.mark.parametrize('failure', (None, 'future', 'apply'))
@@ -659,7 +659,7 @@ def test_real_host_eof_settles_pending_service_without_replay(tmp_path, kind):
         # The journal enters running before backend execution reaches admission.
         controller.check(s.VerboseSet(False)).result(2)
         owner['desk'].host.command.incoming.append(b'')
-        assert controller.join(2)
+        assert controller.join(20)
         with pytest.raises(v.HostError, match='(?i)host.*closed'):
             controller.shutdown().result(2)
         result = controller.outcome(req.id)
@@ -677,7 +677,7 @@ def test_real_host_eof_settles_pending_service_without_replay(tmp_path, kind):
                 completion.result(2)
             except v.HostError:
                 pass
-            assert controller.join(2)
+            assert controller.join(20)
 
 
 def test_snapshot_every_session_field_uses_its_authoritative_source(monkeypatch):

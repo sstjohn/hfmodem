@@ -64,6 +64,7 @@ from hfmodem.core.audio import WARM_S, play_drained
 from hfmodem.core.occupied import FILTER_HZ
 from hfmodem.core.ptt import LineKeyer
 from hfmodem.core.regulatory import Control, Emission, NotPermitted, Profile
+from hfmodem.core.config import require_supported_line_ptt
 from hfmodem.core.rigs import RIGS, mode_passband
 from hfhost.waits import sleep_until
 from hfmodem.sabir.phy.rate import FS
@@ -115,6 +116,7 @@ class Rig:
     def __init__(self, radio: str, ptt_device: str, *, profile: Profile,
                  control: Control, serial: str | None = None,
                  rigctld: str | None = None, log=print, descriptor=None) -> None:
+        require_supported_line_ptt(rig_name=radio, error=SystemExit)
         if radio not in RIGS:
             raise ValueError(f"unknown radio {radio!r}; known: {', '.join(RIGS)}")
         if not (serial or rigctld):

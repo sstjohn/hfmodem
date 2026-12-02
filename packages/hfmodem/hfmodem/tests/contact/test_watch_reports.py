@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from hfmodem.contact import slots as S
+from hfmodem.kestrel.coding.crc import crc16_genibus
 from hfmodem.kestrel.rx.varahf500 import FrameResult
 
 SAMPLES = json.loads((Path(__file__).parent / 'fixtures/watch-reports-1127.json').read_text())['samples']
@@ -22,7 +23,7 @@ def test_logged_report_terminal_level_is_not_displayed(sample, report, marker):
     monitor.heard = lambda call: None
     ev = S._Evidence()
     frame = FrameResult(0, (), 0, 1., True,
-                        body + S.crc16_genibus(body).to_bytes(2, 'big'), level=1)
+                        body + crc16_genibus(body).to_bytes(2, 'big'), level=1)
     said = [item[2] for item in monitor._frame(SimpleNamespace(slot=1, excess=[]), ev, frame)]
     assert [(s.kind, s.text) for s in said if s.kind in ('text', 'payload')] == [('text', report)]
     assert all(not s.station for s in said) and not ev.caller and not ev.called

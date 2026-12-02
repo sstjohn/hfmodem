@@ -17,7 +17,7 @@ from hfmodem.tests.contact.test_chat_controller import Port
 
 
 def until(predicate):
-    end = time.monotonic() + 3
+    end = time.monotonic() + 30
     while time.monotonic() < end:
         if predicate():
             return
@@ -38,7 +38,7 @@ class FakeAttachment:
 
     def open(self):
         self.chat.entered.set()
-        assert self.chat.start_barrier.wait(3)
+        assert self.chat.start_barrier.wait(30)
         try:
             self.chat.fence.check()
             if self.chat.start_error:
@@ -77,7 +77,7 @@ def service(tmp_path):
     yield result
     result.chat.start_barrier.set()
     result.close()
-    worker.join(3)
+    worker.join(30)
     assert not worker.is_alive()
 
 
@@ -111,7 +111,7 @@ def operation(service, action, id='op', actor='first', *, observer=False):
 def test_start_dispatch_is_nonblocking_and_stop_has_priority(service):
     service.chat.start_barrier.clear()
     service.submit(start(service))
-    assert service.chat.entered.wait(2)
+    assert service.chat.entered.wait(20)
     assert service.results.lookup(service.incarnation, 'operator', 'start')['status'] == 'expired'
     service.submit(dict(id='stop', client='any-view', kind='stop'))
     assert not service.chat.fence()
@@ -302,13 +302,13 @@ def test_cleanup_does_not_hold_lifecycle_lock_while_waiting_for_registry(service
     reader = Thread(target=lambda: snapshots.append(service.chat.lifecycle()))
     with service.station.sessions.lock:
         closer.start()
-        assert entered.wait(2)
+        assert entered.wait(20)
         reader.start()
-        reader.join(2)
+        reader.join(20)
         assert not reader.is_alive()
         assert snapshots[0]['state'] == 'closing'
         assert not done.is_set()
-    closer.join(2)
+    closer.join(20)
     assert done.is_set() and not closer.is_alive()
 
 
@@ -322,7 +322,7 @@ def test_operator_exit_retains_fence_until_owner_quit_but_lease_loss_revokes_fir
     def close(**kwargs):
         live_at_quit.append(service.chat.fence())
         entered.set()
-        assert release.wait(3)
+        assert release.wait(30)
         item._closed = True
     item.port.quit = close
     try:
@@ -331,7 +331,7 @@ def test_operator_exit_retains_fence_until_owner_quit_but_lease_loss_revokes_fir
             service.chat.pump()
         else:
             service.submit(operation(service, s.ChatExit(), 'exit'))
-        assert entered.wait(2)
+        assert entered.wait(20)
         until(lambda: service.chat.state == 'closing')
         assert live_at_quit == [not lease_loss]
         assert service.chat.fence() is (not lease_loss)

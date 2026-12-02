@@ -10,6 +10,8 @@ from collections import deque
 from contextlib import contextmanager, suppress
 from copy import deepcopy
 from functools import partial
+from heapq import merge
+from itertools import pairwise
 from operator import itemgetter
 import hashlib
 import json
@@ -128,6 +130,19 @@ def _gap(gaps, first, last):
     if j > i:
         first, last = min(first, gaps[i][0]), max(last, gaps[j - 1][1])
     gaps[i:j] = [[first, last]]
+
+
+def _coalesced(intervals):
+    """Union intervals ordered by their starts without changing the inputs."""
+    merged = []
+    for first, last in intervals:
+        if last <= first:
+            continue
+        if merged and first <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], last)
+        else:
+            merged.append([first, last])
+    return merged
 
 
 def _holes(descriptor):
@@ -1163,6 +1178,9 @@ class Lane:
 
         `times` is None where the host's stamps carry no converter time: blocks
         are then contiguous and only a reported overflow is loss.
+        Otherwise it may be an owned copy of the callback stamp fields, exposing
+        inputBufferAdcTime and currentTime; captured_at stays callback wall time
+        even when the producer defers this work to its reader.
         """
         adc = getattr(times, 'inputBufferAdcTime', None)
         current = getattr(times, 'currentTime', None)
@@ -2550,8 +2568,9 @@ class RecordingSession:
                 elif stop is not None and self._closing:
                     _gap(lane.gaps, edge, stop)
                 gaps = [list(g) for g in lane.gaps]
-            for first, last in contact['losses'].get(name, ()):
-                _gap(gaps, first, last)
+            losses = contact['losses'].get(name, ())
+            if losses:
+                gaps = _coalesced(merge(gaps, losses, key=itemgetter(0)))
             ref['gaps'] = [[max(a, start), min(b, limit)] for a, b in gaps if a < limit and b > start]
             writer = contact['writers'].get(name, lane.writer)
             spans = [span['absolute'] for coverage in (writer.coverage.values() if writer else ())
@@ -2560,14 +2579,21 @@ class RecordingSession:
             if 'selection' in ref:
                 first, last = ref['selection']
                 spans = [[max(a, first), min(b, last)] for a, b in spans if a < last and b > first]
+            if any(a[0] > b[0] for a, b in pairwise(spans)):
+                spans.sort(key=itemgetter(0))
             available = []
-            for first, last in spans:
-                for a, b in gaps:
-                    if b <= first or a >= last:
-                        continue
+            cursor = 0
+            for first, last in _coalesced(spans):
+                while cursor < len(gaps) and gaps[cursor][1] <= first:
+                    cursor += 1
+                while cursor < len(gaps) and gaps[cursor][0] < last:
+                    a, b = gaps[cursor]
                     if a > first:
                         available.append([first, a])
                     first = max(first, b)
+                    if first >= last:
+                        break
+                    cursor += 1
                 if first < last:
                     available.append([first, last])
             spans = available

@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 
 from hfmodem.monitor import CALLSIGN, FS
 
@@ -293,13 +294,32 @@ def _emit(obj: dict) -> None:
     sys.stdout.flush()
 
 
+def event_record(ev, text, shift=lambda hz: hz):
+    from dataclasses import asdict
+
+    lines = text.lines(ev)
+    meta = ev.monitor
+    offset = shift(1200 + 25 * meta.bin_pair - 1500) if meta and ev.kind != 'gap' else None
+    obj = normalize(ev.t, ev.kind, ev.text, protocol=ev.protocol, offset_hz=offset)
+    if meta:
+        obj['monitor'] = asdict(meta)
+        obj['monitor']['field'] = meta.field.hex()
+    if ev.packet:
+        sl, status, payload, ok = ev.packet
+        obj['packet'] = [sl, status, payload.hex(), ok]
+        obj['text_lines'] = lines
+    return obj
+
+
 def main(argv: list[str] | None = None) -> int:
     import numpy as np
-    from hfmodem.shrike import p3acquire, rxfront
+    from hfmodem.shrike import monitor, p2stream, p3acquire, rxfront
+    from creance.monitor.transport import raw_records, read_records
 
     from hfmodem.monitor.channel import tuned
 
     ap = argparse.ArgumentParser()
+    ap.add_argument("--indexed-v1", action="store_true")
     ap.add_argument("--centre", type=float)
     ap.add_argument("--bw", type=float, default=BW_HZ)
     ap.add_argument("--shape", choices=sorted(SHAPES))
@@ -308,6 +328,14 @@ def main(argv: list[str] | None = None) -> int:
     shift = chan.offset if chan else (lambda hz: hz)
     prune = dict(SHAPES.get(args.shape, {}), p3_envelope=False) if chan else {}
     p3 = P3Controls() if prune.get("p3_headers", True) else None
+    p2 = p2stream.P2Stream(channel=str(args.centre or 'band'))
+    text = monitor._Text()
+    text_epoch = None
+    source_end = channel_end = None
+    source_epoch = 0
+    queue_age = 0.0
+    dispatch_costs = []
+    pending_cost = 0.0
     buf = np.zeros(0, dtype=float)
     base = 0                       # global sample index of buf[0]
     done = 0                       # samples from base already decoded
@@ -316,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def decode(lo: int, hi: int) -> None:
         nonlocal emitted
+        started = time.monotonic()
         if hi - lo < FS // 2:
             return
         t0 = (base + lo) / FS
@@ -341,7 +370,9 @@ def main(argv: list[str] | None = None) -> int:
         # headers at -15..+15 Hz, 14 at +30, 7 at +45.
         if chan and heard_hz is not None and abs(heard_hz) >= COMPENSATE_HZ:
             audio = p3acquire.compensate(audio, heard_hz)
-        for ev in rxfront.decode_events(audio, hop_s=HOP_S, **prune):
+        options = dict(prune, p2_markers=False, p1_marker_veto=True,
+                       monitor_p2_frames=p2.frames(t0, (base + hi) / FS))
+        for ev in rxfront.decode_events(audio, hop_s=HOP_S, **options):
             t = t0 + ev.t
             proto = protocol_of(ev.kind, ev.text, getattr(ev, "protocol", None))
             if said(t, ev.kind, proto):
@@ -350,9 +381,11 @@ def main(argv: list[str] | None = None) -> int:
             offset = shift(offset_of(buf, lo + max(0, int(ev.t * FS)), ev.kind, proto))
             _emit(normalize(t, ev.kind, ev.text, station, proto, offset, cs=ev.cs))
         if chan:
-            _emit({"heard": round((base + hi) / FS - LOOKBACK_S, 3)})
+            _emit({"heard": round(min((base + hi) / FS - LOOKBACK_S, p2.decoded_s), 3)})
         cutoff = (base + hi) / FS - (BLOCK_S + LOOKBACK_S)
         emitted = [(t, k) for t, k in emitted if t > cutoff]
+        dispatch_costs.append(time.monotonic() - started)
+        del dispatch_costs[:-4096]
 
     def compact() -> None:
         nonlocal buf, base, done
@@ -362,28 +395,100 @@ def main(argv: list[str] | None = None) -> int:
             base += keep
             done -= keep
 
-    stdin = sys.stdin.buffer
-    while True:
-        raw = stdin.read(READ_BYTES)
-        if not raw:
-            break
-        x = np.frombuffer(raw, "<i2").astype(float) / 32768.0
-        buf = np.concatenate([buf, chan.push(x) if chan else x])
-        if len(buf) - done > MAX_LAG_S * FS:      # slower than realtime: skip stale
-            skipped = (len(buf) - block) - done
-            done = len(buf) - block
-            print(f"falling behind; skipped {skipped / FS:.1f}s to stay current",
-                  file=sys.stderr, flush=True)
-        while len(buf) - done >= block:
-            lo = max(0, done - lookback)
-            hi = done + block
-            decode(lo, hi)
-            done = hi
-            compact()
+    def emit_p2(events):
+        nonlocal text, text_epoch
+        for ev in events:
+            if (ev.kind == 'packet' and ev.monitor and text_epoch is not None
+                    and ev.monitor.epoch != text_epoch):
+                text = monitor._Text()
+            if ev.kind == 'packet' and ev.monitor:
+                text_epoch = ev.monitor.epoch
+            _emit(event_record(ev, text, shift))
+            if ev.kind == 'gap':
+                text = monitor._Text()
+                text_epoch = None
+
+    def reset(t0, count, reason, epoch, resume=None):
+        nonlocal buf, base, done, chan, p3, source_end, channel_end, source_epoch, emitted, text, pending_cost
+        emit_p2(p2.gap(t0, count, reason=reason, epoch=epoch, resume=resume))
+        buf = np.empty(0)
+        pending_cost = 0.0
+        base, done = t0 + count if resume is None else resume, 0
+        source_end = channel_end = base
+        source_epoch = epoch
+        chan = tuned(args.centre, args.bw)
+        p3 = P3Controls() if prune.get('p3_headers', True) else None
+        emitted.clear()
+        text = monitor._Text()
+
+    def accept(x):
+        nonlocal buf, done, channel_end, pending_cost
+        while len(x):
+            n = min(len(x), block - (len(buf) - done))
+            part, x = x[:n], x[n:]
+            started = time.monotonic()
+            emit_p2(p2.push(part, channel_end, epoch=source_epoch))
+            pending_cost += time.monotonic() - started
+            channel_end += n
+            buf = np.concatenate((buf, part))
+            if len(buf) - done >= block:
+                decode(max(0, done - lookback), done + block)
+                dispatch_costs[-1] += pending_cost
+                pending_cost = 0.0
+                done += block
+                compact()
+
+    records = read_records(sys.stdin.buffer) if args.indexed_v1 else raw_records(sys.stdin.buffer, READ_BYTES)
+    try:
+        for record in records:
+            if record.queued_at:
+                queue_age = max(queue_age, time.time() - record.queued_at)
+            if record.kind == 'gap':
+                reset(record.t0, record.count, 'transport', record.epoch)
+                continue
+            if source_end is None:
+                source_end = channel_end = base = record.t0
+                source_epoch = record.epoch
+            elif record.epoch != source_epoch or record.t0 != source_end:
+                restart = record.epoch != source_epoch
+                reset(record.t0 if restart else min(record.t0, source_end),
+                      0 if restart else abs(record.t0-source_end),
+                      'restart' if restart else 'range', record.epoch, resume=record.t0)
+                source_end = channel_end = base = record.t0
+            if record.kind == 'eof':
+                break
+            x = np.frombuffer(record.pcm, '<i2').astype(float) / 32768.0
+            if len(buf) - done + len(x) > MAX_LAG_S * FS:
+                start = base + done
+                skipped = record.t0 + record.count - block - start
+                reset(start, skipped, 'lag', record.epoch)
+                x = x[-block:]
+            source_end = record.t0 + record.count
+            started = time.monotonic()
+            fresh = chan.push(x) if chan else x
+            pending_cost += time.monotonic() - started
+            accept(fresh)
+    except ValueError:
+        reset(source_end or 0, 0, 'transport-error', source_epoch)
+        raise
     if chan:
-        buf = np.concatenate([buf, chan.flush()])
+        accept(chan.flush())
+    started = time.monotonic()
+    emit_p2(p2.flush())
+    pending_cost += time.monotonic() - started
     if len(buf) > done:
+        count = len(dispatch_costs)
         decode(max(0, done - lookback), len(buf))
+        if len(dispatch_costs) > count:
+            dispatch_costs[-1] += pending_cost
+    emit_p2(p2.eof())
+    if args.indexed_v1 or chan:
+        _emit({'heard': (source_end or 0) / FS,
+           'p2_stats': {'gaps': p2.stats.gaps, 'lost_samples': p2.stats.lost_samples,
+                        'overloads': p2.stats.overloads, 'trials': p2.stats.trials,
+                        'acquisition_seconds': p2.stats.acquisition_seconds,
+                        'slot_seconds': [s.seconds for s in p2.stats.slots],
+                        'dispatch_seconds': dispatch_costs, 'queue_age_seconds': queue_age}})
     return 0
 
 

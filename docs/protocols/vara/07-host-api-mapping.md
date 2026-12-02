@@ -78,7 +78,8 @@ Its BUFFER count uses original bytes for OFF/TEXT and container bytes for FILES.
 | `IAMALIVE` | host-facing keepalive | ~every 60 s while connected |
 | `SN x.x` | signal report in dB, independent of chat mode | once per received data over, connect frame or CQ frame; no short-control reports |
 | `CQFRAME src bw` | a CQ frame was decoded | with CQ reports enabled, after `BITRATE (1)  18 bps RX` and `SN` |
-| `ENCRYPTION …` / `ENCRYPTED/UNENCRYPTED LINK` | link encryption status (newer builds) | at connect |
+| `REGISTERED [calls]` then `ENCRYPTION DISABLED` | registration (calls named when high speed capable) and station encryption setting | 5 s after each `MYCALL` |
+| `UNENCRYPTED LINK` | the link carries no payload cipher | at link-up: the caller as it keys its link-setup, the callee just before `CONNECTED` |
 
 ## 7.4 Data-path semantics
 

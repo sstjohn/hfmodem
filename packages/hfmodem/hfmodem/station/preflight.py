@@ -145,11 +145,18 @@ def _long_paths_enabled() -> bool:
         return False
 
 
-def run(cfg: StationConfig) -> int:
+def run(cfg: StationConfig, *, claim_fd=9) -> int:
     """Measure the station. 0 only when every line was measured and passed."""
+    if cfg.selected_rig == "generic":
+        profile = cfg.resolved_profile
+        recovery = profile["tr_switch_s"] + profile["tr_recovery_slack_s"]
+        print(f"Timing: unverified generic profile ({cfg.rig.ptt.settle_s * 1e3:.0f} ms settle / "
+              f"{recovery * 1e3:.0f} ms recovery)", flush=True)
     if cfg.selected_rig != "ft891":
         cfg.require_audio("preflight", input=True, output=True, drive=True, floor=True)
-    return Preflight(cfg).run()
+    check = Preflight(cfg)
+    check.claim_fd = claim_fd
+    return check.run()
 
 
 class Preflight:
@@ -162,6 +169,7 @@ class Preflight:
 
     def __init__(self, cfg: StationConfig) -> None:
         self.cfg = cfg
+        self.claim_fd = 9
         self.cancelled = lambda: False
         self.cancel_event = threading.Event()
         self.lines: list[Line] = []
@@ -365,7 +373,8 @@ class Preflight:
         """
         cfg = self.cfg
         cat_ptt = cfg.rig.ptt.backend == "cat"
-        wire = (f"CAT PTT helper owns {cfg.resolved_profile.get('cat_port')}"
+        wire = ((f"CAT PTT via rigctld at {cfg.rig.host}:{cfg.rig.port}" if cfg.selected_rig == "generic"
+                 else f"CAT PTT helper owns {cfg.resolved_profile.get('cat_port')}")
                 if cat_ptt else f"{cfg.rig.ptt.backend.upper()} on {cfg.rig.ptt.port}, "
                 + (f"CAT on {cfg.resolved_profile.get('cat_port')}"
                    if cat_backend(cfg.rig.cat) == "serial"
@@ -378,7 +387,9 @@ class Preflight:
                 # surfacing at construction must be a line that could not be
                 # measured, not the end of the run.
                 driver = cat_driver(cfg)
-                line = driver.keying_line() if cat_ptt else RtsPtt(cfg.rig.ptt.port)
+                if cat_ptt:
+                    driver.claim_fd = self.claim_fd
+                line = driver.keying_line() if cat_ptt else RtsPtt(cfg.rig.ptt.port, line=cfg.rig.ptt.line)
                 rig = self.rig = Rig(
                     model=cfg.rig.model, cat=driver,
                     ptt=line, profile=cfg.profile,
@@ -576,20 +587,23 @@ class Preflight:
                      f"(settle_s is {settle_ms:.0f} ms)")
 
     def _recovery(self, values: list[float]) -> None:
-        budget_ms = TR_RECOVERY_S * 1e3
+        profile = self.cfg.resolved_profile if self.cfg.selected_rig == "generic" else {}
+        budget_ms = profile.get("tr_switch_s", TR_RECOVERY_S) * 1e3
+        slack_ms = profile.get("tr_recovery_slack_s", TR_RECOVERY_SLACK_S) * 1e3
+        setting = "[rig.profiles.generic] tr_switch_s" if self.cfg.selected_rig == "generic" else "TR_RECOVERY_S"
         median = _median_ms(values)
         if np.isnan(median):
             self.say("T/R recovery", UNKNOWN,
                      f"{len(values)} keyings, none of them measurable",
                      "the band is too quiet to see the receiver come back, so the "
                      "earliest answer this station could hear is unknown")
-        elif median > budget_ms + TR_RECOVERY_SLACK_S * 1e3:
+        elif median > budget_ms + slack_ms:
             self.say("T/R recovery", STOP,
                      f"{median:.0f} ms median of {len(values)} "
                      f"(the turnaround assumes {budget_ms:.0f} ms)",
                      "this rig is deaf longer than the turnaround assumes, so a "
                      "peer answering promptly answers into a receiver that is not "
-                     f"back yet. Raise TR_RECOVERY_S to {np.ceil(median / 5) * 5 / 1e3:.3f}.")
+                     f"back yet. Raise {setting} to {np.ceil(median / 5) * 5 / 1e3:.3f}.")
         else:
             self.say("T/R recovery", OK,
                      f"{median:.0f} ms median of {len(values)} "

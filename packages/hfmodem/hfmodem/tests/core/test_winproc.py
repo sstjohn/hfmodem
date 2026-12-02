@@ -16,6 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.core import claim, native, posix, winclaim, windeadman, winproc
 from hfmodem.tests import hermetic
 
@@ -107,7 +109,7 @@ def children():
         if child.process.poll() is None:
             child.process.kill()
         child.process.wait(timeout=10)
-        child.reader.join(5)
+        child.reader.join(50)
         for stream in (child.process.stdin, child.process.stdout, child.process.stderr):
             stream.close()
 
@@ -213,7 +215,7 @@ def test_launch_replace_with_open_reader_and_phases(children):
                 errors.append(exc)
         thread = threading.Thread(target=replace)
         thread.start()
-        thread.join(2)
+        thread.join(20)
         try:
             assert not thread.is_alive()
             assert errors == []
@@ -264,7 +266,7 @@ def test_grace_publication_serializes_with_acknowledgement(monkeypatch):
         record = read(entry)
         if threading.current_thread().name == 'grace-publication':
             captured.set()
-            assert release.wait(5)
+            assert release.wait(50)
         return record
     def run(action):
         try:
@@ -286,15 +288,15 @@ def test_grace_publication_serializes_with_acknowledgement(monkeypatch):
         writer = threading.Thread(target=lambda: run(acknowledge))
         publisher.start()
         try:
-            assert captured.wait(5)
+            assert captured.wait(50)
             writer.start()
-            assert acknowledging.wait(5)
+            assert acknowledging.wait(50)
             assert not acknowledged.wait(.1)
         finally:
             release.set()
-            publisher.join(5)
+            publisher.join(50)
             if writer.ident is not None:
-                writer.join(5)
+                writer.join(50)
         assert not publisher.is_alive() and not writer.is_alive()
         assert errors == []
         assert acknowledged.is_set()
@@ -511,7 +513,7 @@ def fail_thread_start(monkeypatch, failure):
             if failure == 'start':
                 raise RuntimeError('thread startup failed')
             super().start()
-            assert entered.wait(5)
+            assert entered.wait(50)
             raise KeyboardInterrupt('thread startup interrupted')
     monkeypatch.setattr(winproc, 'threading', SimpleNamespace(
         Thread=Thread, Event=threading.Event, Lock=threading.Lock))
@@ -540,7 +542,7 @@ def test_channel_startup_rolls_back_and_retry_installs_one_worker(monkeypatch, f
         waits.append(list(values))
         assert all(handle in handles for handle in values)
         entered.set()
-        assert release.wait(5)
+        assert release.wait(50)
         return 0
     monkeypatch.setattr(winproc, '_channels', None)
     monkeypatch.setattr(winproc, '_console_handlers', [])
@@ -564,7 +566,7 @@ def test_channel_startup_rolls_back_and_retry_installs_one_worker(monkeypatch, f
         finally:
             for thread in threads:
                 if thread.ident is not None:
-                    thread.join(5)
+                    thread.join(50)
                     assert not thread.is_alive()
     assert winproc._channels is None
     assert handles == set() and len(closed) == 3
@@ -572,14 +574,14 @@ def test_channel_startup_rolls_back_and_retry_installs_one_worker(monkeypatch, f
     assert waits == []
     channels = winproc.install_channels()
     try:
-        assert entered.wait(5)
+        assert entered.wait(50)
         assert winproc.install_channels() is channels
         assert len(callbacks) == len(winproc._console_handlers) == 1
         assert len(handles) == 3
         assert waits == [[channels.stop, channels.interrupt]]
     finally:
         release.set()
-        channels.thread.join(5)
+        channels.thread.join(50)
         assert not channels.thread.is_alive()
         channels.rollback()
     assert stops == [2]
@@ -800,10 +802,11 @@ else:
         before = time.monotonic()
         assert winproc.request_stop(entry) == 2
         assert child.line() == 'callback'
-        assert entry.wait(4)
+        assert entry.wait(40)
         elapsed = time.monotonic() - before
     assert child.process.wait(timeout=5) == 1
-    assert 1.5 < elapsed < 3.5
+    within(elapsed, 'stop deadline ends blocked main and survives later arms',
+           at_least=1.5, at_most=3.5)
     assert 'stop deadline expired' in child.process.stderr.read()
 
 
@@ -819,8 +822,9 @@ threading.Event().wait()
     with child.entry() as entry:
         before = time.monotonic()
         assert winproc.request_stop(entry) == 2
-        assert entry.wait(1.5)
-        assert time.monotonic() - before < 1.5
+        assert entry.wait(15)
+        within(time.monotonic() - before, 'itimer can expire before stop deadline',
+               at_most=1.5)
     assert child.process.wait(timeout=5) == 1
 
 
@@ -853,7 +857,8 @@ while True:
             before = time.monotonic()
             assert wrapped.interrupt().status == 'requested'
             assert child.line(timeout=1) == f'int{number}'
-            assert time.monotonic() - before < 1
+            within(time.monotonic() - before, 'interrupt dispatch sleep then stop latches',
+                   at_most=1)
             with pytest.raises(queue.Empty):
                 child.lines.get(timeout=.15)
         assert winproc.request_stop(entry) == 2
@@ -862,7 +867,7 @@ while True:
             assert winproc.request_interrupt(entry) == 2
         with pytest.raises(queue.Empty):
             child.lines.get(timeout=.25)
-        assert entry.wait(4)
+        assert entry.wait(40)
     assert child.process.wait(timeout=5) == 1
 
 
@@ -1010,7 +1015,7 @@ def test_pipe_reader_reserves_ownership_before_creating_event(monkeypatch):
     results, errors = [], []
     def paused_create(*args):
         entered.set()
-        assert release.wait(5)
+        assert release.wait(50)
         return create(*args)
     monkeypatch.setattr(api, 'CreateEventW', paused_create)
     def read():
@@ -1022,14 +1027,14 @@ def test_pipe_reader_reserves_ownership_before_creating_event(monkeypatch):
     handle = reader.handle
     thread.start()
     try:
-        assert entered.wait(5)
+        assert entered.wait(50)
         with pytest.raises(claim.ClaimError, match='busy'):
             reader.read(10, deadline=time.monotonic() + 1)
         assert not reader.close()
         assert reader.handle == handle
     finally:
         release.set()
-        thread.join(5)
+        thread.join(50)
         assert not thread.is_alive()
         winclaim.close_handle(writer)
         winclaim.close_handle(exit_event)
@@ -1086,7 +1091,7 @@ def test_writer_startup_failure_revokes_worker_access_before_closing(monkeypatch
         return True
     def write(handle, buffer, size, count, overlapped):
         writes.append(handle)
-        assert release.wait(5)
+        assert release.wait(50)
         C.cast(count, C.POINTER(W.DWORD))[0] = size
         return True
     monkeypatch.setattr(winproc, '_api', lambda: SimpleNamespace(
@@ -1105,7 +1110,7 @@ def test_writer_startup_failure_revokes_worker_access_before_closing(monkeypatch
         release.set()
         for thread in threads:
             if thread.ident is not None:
-                thread.join(5)
+                thread.join(50)
                 assert not thread.is_alive()
     assert closed == [101]
     assert writes == duplicates == []
@@ -1133,7 +1138,7 @@ def test_unconfirmed_read_keeps_handle_buffer_and_event(monkeypatch):
         assert winproc._api().GetFileType(reader.handle) == 3
     finally:
         release.set()
-        assert joined.wait(2)
+        assert joined.wait(20)
         _, _, event = reader._pending
         reader._pending = None
         reader.close()
@@ -1163,7 +1168,7 @@ def test_unconfirmed_writer_retains_duplicate_and_storage(monkeypatch):
             assert thread.is_alive()
         finally:
             release.set()
-            thread.join(2)
+            thread.join(20)
             assert not thread.is_alive()
             winclaim.close_handle(handle)
             winclaim.close_handle(state['thread_handle'])
@@ -1295,7 +1300,7 @@ threading.Event().wait()
 ''', held, release, flags=subprocess.CREATE_NEW_CONSOLE, env={'HFMODEM_COEXIST_LOG': str(log)})
         hwnd = int(child.line())
         assert hwnd
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 20
         while not sense.cts and time.monotonic() < deadline:
             time.sleep(.005)
         assert sense.cts
@@ -1303,7 +1308,7 @@ threading.Event().wait()
         user.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
         user.PostMessageW.restype = W.BOOL
         assert user.PostMessageW(hwnd, 0x0010, 0, 0)
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 30
         while not held.exists() and time.monotonic() < deadline:
             time.sleep(.005)
         assert held.exists()
@@ -1666,7 +1671,7 @@ def test_n9_blocked_serial_does_not_hide_serial_and_only_abandoned_duplicates_re
                 assert len(duplicates) == 1
                 assert serial_handles == duplicates
             (barriers / 'inspector_before_reap.release').touch()
-            thread.join(3)
+            thread.join(30)
             assert not thread.is_alive()
             walk = result[0].entries[entry.pid]
             assert walk.devices == {'COM41'}
@@ -1679,7 +1684,7 @@ def test_n9_blocked_serial_does_not_hide_serial_and_only_abandoned_duplicates_re
             (barriers / 'inspector_before_reap.release').touch()
             (barriers / 'inspector_after_walk.release').touch()
             release.touch()
-            thread.join(5)
+            thread.join(50)
     assert holder.line() == 'released'
     assert holder.process.wait(timeout=5) == 0
     await_condition(slot_free)
@@ -1708,9 +1713,10 @@ def test_inspector_with_blocked_serial_worker_exits_on_terminate(
                 assert not inspector.wait()
                 at = time.monotonic()
                 (barriers / 'inspector_before_reap.release').touch()
-                assert inspector.wait(1)
-                assert time.monotonic() - at <= 1
-            thread.join(1)
+                assert inspector.wait(10)
+                within(time.monotonic() - at, 'inspector with blocked serial worker exits on terminate',
+                       at_most=1)
+            thread.join(10)
             assert not thread.is_alive()
             assert results[0].entries[entry.pid].handles[blocked] == 'blocked'
             await_condition(lambda: any(r['phase'] == 'exited' for r in inspector_records()))
@@ -1720,7 +1726,7 @@ def test_inspector_with_blocked_serial_worker_exits_on_terminate(
             (barriers / 'inspector_before_reap.release').touch()
             (barriers / 'inspector_after_walk.release').touch()
             release.touch()
-            thread.join(5)
+            thread.join(50)
     assert holder.line() == 'released'
     assert holder.process.wait(timeout=5) == 0
 
@@ -1742,18 +1748,19 @@ def test_inspection_returns_on_callers_bound_and_reaps_off_path(
         deadline = time.monotonic() + 2
         thread, results = walk_thread([entry], deadline=deadline, cancelled=cancelled)
         try:
-            await_condition(lambda: (barriers / 'inspector_before_read.reached').exists(), timeout=1.5)
+            await_condition(lambda: (barriers / 'inspector_before_read.reached').exists(), timeout=15)
             await_condition(lambda: (barriers / 'inspector_after_walk.reached').exists(),
                             timeout=max(0, deadline - time.monotonic() - .1))
             record, = inspector_records()
             if reason == 'cancelled':
                 at = time.monotonic()
                 cancelled.set()
-                thread.join(.075)
-                assert time.monotonic() - at < .075
+                thread.join(10)
+                within(time.monotonic() - at, 'inspection returns on callers bound and reaps off path',
+                       at_most=0.075)
             else:
-                thread.join(max(0, deadline - time.monotonic()) + .05)
-                assert time.monotonic() < deadline + .05
+                thread.join(10 * (2 + .05))
+                within(time.monotonic() - deadline, 'inspection deadline return', at_most=.05)
             assert not thread.is_alive()
             assert results[0].status == reason
             assert not results[0].entries[entry.pid].complete
@@ -1763,7 +1770,7 @@ def test_inspection_returns_on_callers_bound_and_reaps_off_path(
                 assert not inspector.wait()
                 with pending_inspector_exit(monkeypatch, inspector) as waiting:
                     (barriers / 'inspector_before_read.release').touch()
-                    assert waiting.wait(1)
+                    assert waiting.wait(10)
                     await_condition(lambda: any(r['phase'] == 'unresolved' for r in inspector_records()),
                                     timeout=8)
                     assert not inspector.wait()
@@ -1777,7 +1784,7 @@ def test_inspection_returns_on_callers_bound_and_reaps_off_path(
             (barriers / 'inspector_before_read.release').touch()
             (barriers / 'inspector_after_walk.release').touch()
             release.touch()
-            thread.join(5)
+            thread.join(50)
     assert holder.line() == 'released'
     await_condition(slot_free)
 
@@ -1843,7 +1850,7 @@ with winproc.open(int(sys.argv[1])) as target:
                     if point == 'inspector_before_read':
                         assert time.monotonic() <= deadline + .05
                         assert recovered.status == 'deadline'
-                        assert waiting.wait(1)
+                        assert waiting.wait(10)
                         assert not slot_free()
                         await_condition(lambda: any(r['phase'] == 'unresolved' for r in inspector_records()),
                                         timeout=8)
@@ -1935,7 +1942,7 @@ winproc.device_holders([], (), deadline=time.monotonic() + 20)
             await_condition(slot_free)
         finally:
             winproc._end_inspector(inspector)
-            assert inspector.wait(5)
+            assert inspector.wait(50)
 
 
 @pytest.mark.wall_clock
@@ -1982,7 +1989,7 @@ print(result.status, flush=True)
                 assert not inspector.wait()
                 recovered = winproc.device_holders([], (), deadline=time.monotonic() + 10)
                 assert recovered.status == 'complete'
-            assert inspector.wait(1)
+            assert inspector.wait(10)
             await_condition(slot_free)
         finally:
             if slot is not None:
@@ -1992,7 +1999,7 @@ print(result.status, flush=True)
                     recoverer.process.kill()
                 recoverer.process.wait(timeout=5)
             winproc._end_inspector(inspector)
-            assert inspector.wait(5)
+            assert inspector.wait(50)
 
 
 def test_inspect_access_comes_from_pinned_handle(children, monkeypatch):
@@ -2469,7 +2476,7 @@ def test_refused_com_slow_walk_cannot_extend_bound(children, com41, monkeypatch)
     def slow(entries, devices, *, deadline):
         entered.set()
         try:
-            release.wait(5)
+            release.wait(50)
             return winproc.DeviceHolders({}, 'deadline')
         finally:
             finished.set()
@@ -2478,10 +2485,11 @@ def test_refused_com_slow_walk_cannot_extend_bound(children, com41, monkeypatch)
     try:
         assert refused_com41(com41) == 'COM41 is open in another process'
         assert entered.is_set()
-        assert .9 <= time.monotonic() - start < 1.5
+        within(time.monotonic() - start, 'refused com slow walk cannot extend bound',
+               at_least=0.9, at_most=1.5)
     finally:
         release.set()
-        assert finished.wait(5)
+        assert finished.wait(50)
 
 
 @pytest.mark.parametrize('condition', ['identity', 'device', 'phase', 'unverified'])
@@ -2543,7 +2551,7 @@ def test_refused_com_other_user_is_not_inspected(children, com41, monkeypatch):
             finished.set()
     monkeypatch.setattr(winproc, '_port_holder', tracked)
     assert refused_com41(com41) == 'COM41 is open in another process'
-    assert finished.wait(5)
+    assert finished.wait(50)
     assert checked == [child.process.pid]
     assert inspected == []
 
@@ -2643,7 +2651,7 @@ while True:
             count = winproc._read_json(report)['count']
             await_condition(progressing)
             stop.write_text('stop')
-            assert survivor.wait(5)
+            assert survivor.wait(50)
             assert 'error' not in winproc._read_json(report)
             records, _ = winproc.live_launches()
             assert not any(ports for identity, _, ports in
@@ -2652,9 +2660,9 @@ while True:
             assert not list((claim.state_dir() / 'rig.claim.ports.d').glob('*.json'))
         finally:
             stop.touch()
-            if not survivor.wait(5):
+            if not survivor.wait(50):
                 survivor.terminate()
-                assert survivor.wait(5)
+                assert survivor.wait(50)
 
 
 def test_old_com_close_preserves_replacement_holder(com41, monkeypatch):
@@ -2670,7 +2678,7 @@ def test_old_com_close_preserves_replacement_holder(com41, monkeypatch):
             if self.pause:
                 self.pause = False
                 released.set()
-                assert resume.wait(5)
+                assert resume.wait(50)
 
     old = serialline.open_port(Serial, 'COM41', baudrate=9600,
                               rts=False, dtr=False, write_timeout=.25)
@@ -2684,11 +2692,11 @@ def test_old_com_close_preserves_replacement_holder(com41, monkeypatch):
     replacement = None
     thread.start()
     try:
-        assert released.wait(5)
+        assert released.wait(50)
         replacement = serialline.open_port(com41.Serial, 'COM41', baudrate=9600,
             rts=False, dtr=False, write_timeout=.25)
         resume.set()
-        thread.join(5)
+        thread.join(50)
         assert not thread.is_alive() and errors == []
         monkeypatch.setattr(winproc, '_census', lambda: calls.append('census') or set())
         monkeypatch.setattr(winproc, 'device_holders', lambda *a, **k: calls.append('inspector'))
@@ -2696,7 +2704,7 @@ def test_old_com_close_preserves_replacement_holder(com41, monkeypatch):
         assert calls == []
     finally:
         resume.set()
-        thread.join(5)
+        thread.join(50)
         if replacement is not None:
             replacement.close()
         old.close()

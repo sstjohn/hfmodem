@@ -22,9 +22,8 @@ BW500 receiver ``kestrel/rx/varahf500.py``.
     bins at stride 2 on 1024-sample symbols, 228 columns, four bits a column;
     record 1 (``BITRATE (2)``) the same comb at three bits; record 0
     (``BITRATE (1)``) 64 bins at stride 2 on 2048-sample symbols, 124 columns,
-    three bits. This is the whole ladder below the base, and none of it could be read here
-    until each record's bin table was reversed off tape (see
-    ``tablegen.base_bins_col2`` and its two neighbours).
+    three bits. This is the whole ladder below the base; each record's bin table
+    is drawn from its own gap (``tablegen.index_draws``).
 
     BW2750's base level is the third index record, and it is record 3's law on a
     wider comb: 20 bins at 6..25 rather than 16 at 9..24, everything else the
@@ -53,7 +52,6 @@ from scipy import fft as _fft
 from . import tablegen
 from .. import banks
 from .observation import CaptureContext, FrameOrigin, LocatedFrame
-from .bw2750_allocations import ALLOC_REC0, ALLOC_REC1, ALLOC_REC2
 from ..coding import turbo as _turbo
 from ..coding.crc import crc16_genibus
 
@@ -69,9 +67,7 @@ _REC0_2750, _REC1_2750, _REC2_2750, _REC3_2750 = 100, 101, 102, 103
 @banks.cached
 def _load():
     # The bank in effect supplies these tables; the built-in bank's are the
-    # whitener and interleavers from the VB6 Rnd stream, record 3's
-    # bin-placement tables in closed form, and record 2's bin table measured
-    # off recorded VARA audio.
+    # whitener, interleavers and bin-placement tables from the VB6 Rnd stream.
     pn = (tablegen.whitener() & 1).astype(int)
     bank = banks.current()
     if bank is not banks.BUILTIN:
@@ -87,11 +83,11 @@ def _load():
     base = {3: (tablegen.alloc_col3(), tablegen.map1_col3(), tablegen.map2_col3()),
             _REC3_2750: (tablegen.alloc_col3(span=20, first_bin=6),
                          tablegen.map1_col3(), tablegen.map2_col3()),
-            _REC0_2750: (np.array(ALLOC_REC0, dtype=int), tablegen.map1_col0(),
+            _REC0_2750: (tablegen.bw2750_base_bins(0), tablegen.map1_col0(),
                          np.zeros(124, int)),
-            _REC1_2750: (np.array(ALLOC_REC1, dtype=int), tablegen.map1_col2(),
+            _REC1_2750: (tablegen.bw2750_base_bins(1), tablegen.map1_col2(),
                          np.zeros(228, int)),
-            _REC2_2750: (np.array(ALLOC_REC2, dtype=int), tablegen.map1_col2(),
+            _REC2_2750: (tablegen.bw2750_base_bins(2), tablegen.map1_col2(),
                          np.zeros(228, int)),
             2: (tablegen.base_bins_col2(), tablegen.map1_col2(),
                 np.zeros(228, int)),
@@ -188,8 +184,7 @@ class Record:
 # Their training symbol counts came off the same tapes: the preamble is 2/4/6/12
 # symbols at records 0/1/2/3, which is 4096 samples at the two low records and
 # 6144 at the two high ones, not one constant.
-# Records 4-8 are absent: no recording of this project holds one, and their bin
-# tables are not derivable from the ones that are (see `tablegen.base_bins_col2`).
+# Records 4-8 are absent: no recording of this project holds one.
 # frame_bytes = payload capacity + 2-byte CRC-16/GENIBUS (no marker: the ARQ layer
 # carries its own control byte inside the payload, uniformly across all levels).
 #

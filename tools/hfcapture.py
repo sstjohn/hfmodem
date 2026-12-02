@@ -98,6 +98,9 @@ def inherited_claim(descriptor=None):
 
 @contextmanager
 def device_claim(operation, *, devices=None, descriptor=_ENTRY):
+    if devices is not None and devices.ptt_port:
+        from hfmodem.core.config import require_supported_line_ptt
+        require_supported_line_ptt()
     stack = getattr(_tool_claims, "stack", [])
     source = stack[-1].claim if stack else None
     acquired = False
@@ -324,6 +327,14 @@ def cmd_devices(args: argparse.Namespace) -> None:
     if system == "Darwin":
         for index, name in avfoundation_inputs():
             print(f"  {index:>3}  {name}")
+        try:
+            ports = [(n, loc) for n, loc in coreaudio_inputs() if loc is not None]
+        except (OSError, ImportError):
+            ports = []
+        if ports:
+            print("\nUSB inputs, selectable as --device @<location>:\n")
+            for n, loc in ports:
+                print(f"  {n}@{loc:08X}")
     else:
         probe = ([ffmpeg(), "-hide_banner", "-f", "dshow", "-list_devices",
                   "true", "-i", "dummy"] if system == "Windows"
@@ -345,6 +356,46 @@ def portaudio():
     return sounddevice
 
 
+def usb_location(uid: str) -> int | None:
+    """The USB port location a CoreAudio UID carries, or None for non-USB cards.
+
+    `AppleUSBAudioEngine:<maker>:<product>:151000:2,1` -- the hex field is the
+    ioreg locationID with its trailing zero nibbles dropped, so `00151000` and
+    `151000` are the same port.
+    """
+    m = re.fullmatch(r"AppleUSBAudioEngine:.*:([0-9A-Fa-f]+):\d+(?:,\d+)*", uid)
+    return int(m[1], 16) if m else None
+
+
+def coreaudio_inputs() -> list[tuple[str, int | None]]:
+    """``(name, USB location)`` per capture-capable device, in CoreAudio order."""
+    import codec_gain
+    return [(name, usb_location(codec_gain.uid(did)))
+            for did, name in codec_gain.devices()
+            if codec_gain.streams(did, codec_gain.SCOPE_INPUT)]
+
+
+def location_inputs(sd) -> list[tuple[int, str, int]]:
+    """``(PortAudio index, name, USB location)`` for every USB capture input.
+
+    PortAudio exposes no UID, so its entry is matched to CoreAudio's by name and
+    by rank among the same-named inputs: both walk the device list in one order,
+    which is what separates two identical codecs.
+    """
+    ours = [(i, d["name"]) for i, d in enumerate(sd.query_devices())
+            if d["max_input_channels"] > 0]
+    theirs = coreaudio_inputs()
+    found = []
+    for name in {n for _, n in ours}:
+        mine = [i for i, n in ours if n == name]
+        locs = [loc for n, loc in theirs if n == name]
+        if len(mine) != len(locs):
+            die(f"PortAudio lists {len(mine)} inputs named {name!r} but CoreAudio "
+                f"lists {len(locs)}; cannot tell them apart by location")
+        found += [(i, name, loc) for i, loc in zip(mine, locs) if loc is not None]
+    return sorted(found)
+
+
 def sound_input(sd, device: str) -> tuple[int, str]:
     """The capture input ``--device`` names, as ``(PortAudio index, card name)``.
 
@@ -353,17 +404,38 @@ def sound_input(sd, device: str) -> tuple[int, str]:
     Audio Device". A bare index keeps meaning the one `devices` prints, resolved
     through that listing first, because PortAudio orders the same cards
     differently and `rx_levels.py` sends operators to `hfcapture.py devices` for
-    the number. Two matches is an error rather than a pick: guessing between two
-    inputs is how a session records the wrong one.
+    the number. `@<location>` picks a USB card by port, the only handle two
+    identical codecs have. Two matches is an error rather than a pick: guessing
+    between two inputs is how a session records the wrong one.
     """
+    if m := re.fullmatch(r"(.*)@(?:0[xX])?([0-9A-Fa-f]+)", device):
+        if platform.system() != "Darwin":
+            die("--device @<location> selects by USB port and is macOS-only")
+        want = int(m[2], 16)
+        hits = [(i, n) for i, n, loc in location_inputs(sd)
+                if loc == want and m[1].lower() in n.lower()]
+        if len(hits) != 1:
+            known = ", ".join(f"@{loc:08X} ({n})" for _, n, loc in location_inputs(sd))
+            die(f"no single USB audio input at location {m[2]!r}"
+                + (f"; USB inputs: {known}" if known else ""))
+        return hits[0]
     name = device
     if device.isdigit() and platform.system() == "Darwin":
         name = next((n for i, n in avfoundation_inputs() if i == device), device)
     hits = [(i, d["name"]) for i, d in enumerate(sd.query_devices())
             if d["max_input_channels"] > 0 and name.lower() in d["name"].lower()]
     if len(hits) > 1:
-        die(f"{device!r} matches more than one audio input: "
-            + ", ".join(repr(n) for _, n in hits))
+        msg = (f"{device!r} matches more than one audio input: "
+               + ", ".join(repr(n) for _, n in hits))
+        if platform.system() == "Darwin":
+            try:
+                at = [f"@{loc:08X}" for i, _, loc in location_inputs(sd)
+                      if any(i == j for j, _ in hits)]
+            except (OSError, ImportError, SystemExit):
+                at = []
+            if at:
+                msg += "; pick one by USB port with --device " + " or ".join(at)
+        die(msg)
     if not hits:
         die(f"no audio input matching {device!r} — run `hfcapture.py devices`")
     return hits[0]

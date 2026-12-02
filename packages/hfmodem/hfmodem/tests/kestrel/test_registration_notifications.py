@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Registration grammar and received link capability have different sources."""
+import json
 import socket
+from pathlib import Path
 
 import pytest
 
@@ -12,10 +14,27 @@ from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F
 from hfmodem.tests.kestrel.test_compression import IO
 
 
+#: Two reference instances on the audio bench, each sent MYCALL.
+STOCK_P0 = Path(__file__).parents[1] / 'contact' / 'fixtures' / 'varac-p0.json'
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
 @pytest.fixture
-def endpoint():
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def endpoint(clock):
     pairs = [socket.socketpair(), socket.socketpair()]
-    modem = VaraHostModem(IO(), bandwidth='500')
+    modem = VaraHostModem(IO(), bandwidth='500', clock=clock)
     session = HostSession(pairs[0][0], pairs[1][0], modem)
     lines = []
     session._send_cmd = lines.append
@@ -28,15 +47,50 @@ def endpoint():
         peer.close()
 
 
+def registration_after(session, modem, lines, clock, mycall, wait):
+    session._dispatch(mycall)
+    modem.poll()
+    clock.now += wait
+    modem.poll()
+    return [line for line in lines if line.startswith(('REGISTERED', 'ENCRYPTION'))]
+
+
 @pytest.mark.parametrize('full', [False, True])
-def test_local_capability_is_once_per_attachment_without_a_license_callsign(endpoint, full):
-    _, modem, lines = endpoint
+def test_registration_names_the_calls_five_seconds_after_each_mycall(endpoint, clock, full):
+    session, modem, lines = endpoint
     modem._high_speed = full
+    modem.poll()
+    assert not [line for line in lines if line.startswith('REGISTERED')]
+    assert not registration_after(session, modem, lines, clock, 'MYCALL N0CALL N0CALL-10', 4.9)
+    clock.now += .1
+    modem.poll()
+    expected = ['REGISTERED N0CALL N0CALL-10' if full else 'REGISTERED', 'ENCRYPTION DISABLED']
+    assert [line for line in lines if line.startswith(('REGISTERED', 'ENCRYPTION'))] == expected
+    lines.clear()
+    modem.poll()
     assert not lines
-    modem.poll()
-    modem.poll()
-    assert [line for line in lines if line.startswith('REGISTERED')] == [
-        'REGISTERED HFMODEM' if full else 'REGISTERED']
+    assert registration_after(session, modem, lines, clock, 'MYCALL N0DX', 5) == [
+        'REGISTERED N0DX' if full else 'REGISTERED', 'ENCRYPTION DISABLED']
+
+
+@pytest.mark.skipif(not STOCK_P0.exists(), reason='bench transcript not present')
+def test_registration_matches_the_stock_bench_transcript(endpoint, clock):
+    session, modem, lines = endpoint
+    events = json.loads(STOCK_P0.read_text())['item4/20261018-135808-chat.jsonl']
+    mycall = next(e for e in events if e['who'] == 'A' and e['text'].startswith('MYCALL'))
+    stock = [e for e in events if e['who'] == 'A' and e['kind'] == 'cmd_rx'
+             and e['text'].startswith(('REGISTERED', 'ENCRYPTION'))]
+    assert [e['text'] for e in stock] == ['REGISTERED W9SSJ', 'ENCRYPTION DISABLED']
+    assert 5 <= stock[0]['t'] - mycall['t'] < 5.1
+    assert registration_after(session, modem, lines, clock, mycall['text'], 5) == [
+        e['text'] for e in stock]
+
+
+def test_an_installed_cipher_provider_withholds_encryption_disabled(endpoint, clock, monkeypatch):
+    session, modem, lines = endpoint
+    monkeypatch.setattr(A.CIPHER, 'provider', lambda: object())
+    assert registration_after(session, modem, lines, clock, 'MYCALL N0CALL', 5) == [
+        'REGISTERED N0CALL']
 
 
 @pytest.mark.parametrize('caller_high_speed', [False, True])
@@ -56,7 +110,7 @@ def test_link_notification_uses_received_caller_marker_after_actual_answer(endpo
     assert not lines
     monkeypatch.setattr(hs, '_tx_connected_ack', lambda: True)
     assert hs._rx_link_setup([])
-    assert lines == ['CONNECTED N0DX-10 N0CALL 500',
+    assert lines == ['UNENCRYPTED LINK', 'CONNECTED N0DX-10 N0CALL 500',
                      'LINK REGISTERED' if caller_high_speed else 'LINK UNREGISTERED']
     assert hs._link_high_speed == (caller_high_speed and local_high_speed)
 
@@ -69,12 +123,26 @@ def test_outgoing_connect_cannot_invent_peer_registration_from_its_own_flag(endp
     hs.role, hs.caller, hs.called = 'initiator', 'N0CALL', 'N0DX'
     hs._link_high_speed = True
     hs._connected(confirm=False)
+    assert lines == ['UNENCRYPTED LINK', 'CONNECTED N0CALL N0DX 500']
+
+
+def test_a_ciphered_link_is_not_reported_unencrypted(endpoint):
+    _, modem, lines = endpoint
+    modem.poll()
+    lines.clear()
+    hs = modem.station
+    hs.role, hs.caller, hs.called = 'initiator', 'N0CALL', 'N0DX'
+    hs._cipher_mode = 1
+    hs._connected(confirm=False)
     assert lines == ['CONNECTED N0CALL N0DX 500']
 
 
-def test_detached_unserviced_attachment_emits_no_registration(endpoint):
+def test_detached_unserviced_attachment_emits_no_registration(endpoint, clock):
     session, modem, lines = endpoint
+    session._dispatch('MYCALL N0CALL')
+    lines.clear()
     session.close()
+    clock.now += 5
     modem.poll()
     assert not lines
 

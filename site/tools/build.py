@@ -20,6 +20,8 @@ import accessibility
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE = 'https://' + (ROOT / 'site/CNAME').read_text().strip() + '/'
+# Public ownership token: IndexNow fetches the matching file from the site root.
+INDEXNOW_KEY = '7603ce4f7a7cd83c99e9971c5c1536bc'
 ROUTES = {'flock-compared.html': 'compared', 'pactor-explained.html': 'pactor',
           'vara-explained.html': 'vara', 'ardop-explained.html': 'ardop',
           'sabir-explained.html': 'sabir',
@@ -514,6 +516,7 @@ def build(output):
                         f'<meta http-equiv="refresh" content="0; url={target}">'
                         f'<script>location.replace({json.dumps(target)} + location.hash)</script>')
     write_sitemap(output)
+    (output / f'{INDEXNOW_KEY}.txt').write_text(INDEXNOW_KEY)
 
 
 def write_sitemap(output):

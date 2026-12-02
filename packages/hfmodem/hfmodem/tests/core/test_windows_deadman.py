@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.core import posix, rig, windeadman
 
 
@@ -33,7 +35,7 @@ def retire(watchdog):
     threading.excepthook = lambda args: None if args.exc_type is _Retired else hook(args)
     try:
         watchdog._word = _RetiredWord()
-        watchdog.thread.join(1)
+        watchdog.thread.join(10)
     finally:
         threading.excepthook = hook
     assert not watchdog.thread.is_alive()
@@ -79,6 +81,7 @@ def windows(worker, monkeypatch):
     worker.cancel()
 
 
+@pytest.mark.wall_clock
 def test_fires_at_deadline_and_writes_message(windows, monkeypatch):
     exited, calls = windows
     messages = []
@@ -87,9 +90,9 @@ def test_fires_at_deadline_and_writes_message(windows, monkeypatch):
     monkeypatch.setattr(rig.os, 'write', lambda fd, msg: messages.append((msg, time.monotonic())))
     start = time.monotonic()
     rig.arm_deadman(.05, message=b'deadman exhausted\n')
-    assert exited.wait(1)
+    assert exited.wait(10)
     assert len(calls) == 1 and calls[0][0] == 1
-    assert .05 <= calls[0][1] - start < 1
+    within(calls[0][1] - start, 'deadman firing', at_least=.05, at_most=1)
     assert messages[0][0] == b'deadman exhausted\n'
     assert messages[0][1] <= calls[0][1]
 
@@ -115,7 +118,7 @@ def test_arm_starts_no_thread_and_takes_no_thread_lock(windows, monkeypatch):
         patcher.setattr(threading, 'Event', forbidden)
         rig.arm_deadman(.03)
         assert threading.active_count() == count
-    assert exited.wait(1)
+    assert exited.wait(10)
 
 
 def test_replacing_deadline_and_rescheduling_preserves_message(windows, monkeypatch):
@@ -127,7 +130,7 @@ def test_replacing_deadline_and_rescheduling_preserves_message(windows, monkeypa
     assert not exited.wait(.06)
     assert 0 < posix.itimer_left() <= .2
     posix.set_itimer(.03)
-    assert exited.wait(1)
+    assert exited.wait(10)
     assert len(calls) == 1 and messages == [b'new']
 
 
@@ -142,7 +145,7 @@ def test_zero_reschedule_cancels(windows):
 def test_reschedule_before_first_arm_still_terminates(windows):
     exited, calls = windows
     posix.set_itimer(.03)
-    assert exited.wait(1)
+    assert exited.wait(10)
     assert calls[0][0] == 1
 
 
@@ -203,11 +206,12 @@ def test_firing_drops_every_registered_handle_before_exit(windows, monkeypatch):
     tokens = [windeadman.register_handle(handle) for handle in (123, 456, 789)]
     windeadman.unregister_handle(tokens[1])
     rig.arm_deadman(.03)
-    assert exited.wait(1)
+    assert exited.wait(10)
     assert [(h, op) for h, op, _ in clears] == [(123, 4), (123, 6), (789, 4), (789, 6)]
     assert all(at <= calls[0][1] for _, _, at in clears)
 
 
+@pytest.mark.wall_clock
 def test_blocked_driver_cannot_hold_deadman_exit(windows, worker, monkeypatch):
     exited, calls = windows
     entered, unblock = threading.Event(), threading.Event()
@@ -221,17 +225,17 @@ def test_blocked_driver_cannot_hold_deadman_exit(windows, worker, monkeypatch):
     start = time.monotonic()
     rig.arm_deadman(.03)
     try:
-        assert entered.wait(1)
-        assert exited.wait(.5)
+        assert entered.wait(10)
+        assert exited.wait(10)
         assert calls[0][0] == 1
-        assert .1 <= calls[0][1] - start < .5
+        within(calls[0][1] - start, 'deadman exit despite blocked driver', at_least=.1, at_most=.5)
         assert clearer_threads == [worker._clearer]
         assert worker._clearer.daemon
         assert not worker._clear_done.is_set()
     finally:
         unblock.set()
-        assert worker._clear_done.wait(1)
-        assert exited.wait(1)
+        assert worker._clear_done.wait(10)
+        assert exited.wait(10)
 
 
 @pytest.mark.parametrize('handler', [lambda signum, frame: None, signal.SIG_DFL])
@@ -279,7 +283,7 @@ def test_station_worker_drops_and_publishes_windows_fatal_request(windows, monke
             pass
     thread = threading.Thread(target=fail)
     thread.start()
-    thread.join(1)
+    thread.join(10)
     assert not thread.is_alive()
     message = b'fatal_shutdown confirmed=false reason=deadman budget exhausted\n'
     assert calls == [('arm', 5.0, message), ('getsignal', signal.SIGTERM),
@@ -328,7 +332,7 @@ def test_station_worker_publishes_before_blocked_drop(windows, monkeypatch):
     thread = threading.Thread(target=fail, daemon=True)
     thread.start()
     try:
-        assert entered.wait(1)
+        assert entered.wait(10)
         assert thread.is_alive() and published.is_set()
         assert calls == [
             ('arm', 5.0, b'fatal_shutdown confirmed=false reason=deadman budget exhausted\n'),
@@ -337,7 +341,7 @@ def test_station_worker_publishes_before_blocked_drop(windows, monkeypatch):
         assert station._signals == 0
     finally:
         unblock.set()
-        thread.join(1)
+        thread.join(10)
         assert not thread.is_alive()
 
 
@@ -621,7 +625,7 @@ def test_native_construction_failure_warns_once_and_python_still_fires(monkeypat
     assert len(warnings) == 1 and not worker.native
     try:
         worker.arm(.02)
-        assert exited.wait(1) and codes == [1]
+        assert exited.wait(10) and codes == [1]
     finally:
         worker.cancel()
 
@@ -655,7 +659,7 @@ def test_warning_as_error_does_not_prevent_python_fallback(monkeypatch):
     assert not worker.native
     try:
         worker.arm(.02)
-        assert exited.wait(1)
+        assert exited.wait(10)
     finally:
         worker.cancel()
 

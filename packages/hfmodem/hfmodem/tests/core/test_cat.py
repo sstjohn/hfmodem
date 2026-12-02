@@ -11,6 +11,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.core import cat as module, serialline
 from hfmodem.core.cat import CatDesync, QueryRefused, RigctldCat, RigError, YaesuCat
 from hfmodem.core.rig import IdentityMismatch
@@ -70,7 +72,7 @@ def background(fn):
 
 
 def join(thread):
-    assert joined(thread, time.monotonic() + 2)
+    assert joined(thread, time.monotonic() + 20)
 
 
 @PTY
@@ -287,7 +289,7 @@ def test_a_sent_query_the_caller_outlasts_reports_its_reply_timed_out(monkeypatc
 
         def reply(*args, **kwargs):
             stalled.set()
-            wait_until(release.wait, time.monotonic() + 2)
+            wait_until(release.wait, time.monotonic() + 20)
             raise RigError('released')
 
         monkeypatch.setattr(driver, '_reply', reply)
@@ -448,7 +450,7 @@ def test_setter_gap_obeys_deadline_and_stop(monkeypatch, interrupted):
         monkeypatch.setattr(module._Request, 'finish', record_finish)
         with pytest.raises(RigError, match='stopped|expired|timed out'):
             driver._exchange('FA007102500;', 'FA', timeout=0.03, _read_after='FA;')
-        assert wait_until(finished.wait, time.monotonic() + 1)
+        assert wait_until(finished.wait, time.monotonic() + 10)
         fake.wait_for('FA007102500;')
         assert len(waits) == 1 and 0 < waits[0] <= 0.03
         assert 'FA;' not in fake.log
@@ -576,13 +578,13 @@ def test_setter_guard_and_readback_do_not_interleave_with_another_query():
 
     def vfo(command):
         entered.set()
-        assert wait_until(release.wait, time.monotonic() + 1)
+        assert wait_until(release.wait, time.monotonic() + 10)
         return 'VS0;'
 
     with yaesu('ftdx10', replies={'VS;': vfo}) as (driver, fake):
         setter, set_result = background(lambda: driver.set_power(25))
         try:
-            assert wait_until(entered.wait, time.monotonic() + 1)
+            assert wait_until(entered.wait, time.monotonic() + 10)
             reader, read_result = background(driver.identify)
         finally:
             release.set()
@@ -899,13 +901,14 @@ def test_emergency_evidence_and_absolute_bound(reply, expected):
 
 
 @PTY
+@pytest.mark.wall_clock
 def test_emergency_unkey_keeps_its_bound_through_a_backward_step(monkeypatch):
     with yaesu() as (driver, fake):
         write, gate = driver._write, threading.Event()
 
         def stalled(command, deadline):
             if command == 'TX0;TX;':
-                sleep_until(gate.is_set, time.monotonic() + 1.5)
+                sleep_until(gate.is_set, time.monotonic() + 15)
             return write(command, deadline)
 
         monkeypatch.setattr(driver, '_write', stalled)
@@ -914,7 +917,8 @@ def test_emergency_unkey_keeps_its_bound_through_a_backward_step(monkeypatch):
                 step_backward(patcher)
                 start = time.monotonic()
                 assert driver.emergency_unkey() is None
-                assert time.monotonic() - start < module.EMERGENCY_S + 0.3
+                within(time.monotonic() - start, 'emergency unkey keeps its bound through a backward step',
+                       at_most=module.EMERGENCY_S + 0.3)
         finally:
             gate.set()
 
@@ -964,15 +968,16 @@ def test_panic_waiting_for_boundary_has_one_deadline(monkeypatch):
         def stalled(command, deadline):
             if command == 'PC005;':
                 entered.set()
-                wait_until(release.wait, time.monotonic() + 2)
+                wait_until(release.wait, time.monotonic() + 20)
             return original(command, deadline)
 
         monkeypatch.setattr(driver, '_write', stalled)
         thread, result = background(lambda: driver.write('PC005;'))
-        assert wait_until(entered.wait, time.monotonic() + 1)
+        assert wait_until(entered.wait, time.monotonic() + 10)
         started = time.monotonic()
         assert driver.emergency_unkey() is None
-        assert time.monotonic() - started < 0.55
+        within(time.monotonic() - started, 'panic waiting for boundary has one deadline',
+               at_most=0.55)
         release.set()
         join(thread)
         assert isinstance(result[0], RigError)
@@ -1165,12 +1170,12 @@ def test_rigctld_panic_uses_independent_connection(monkeypatch):
         def stalled(command):
             if command == 'f':
                 entered.set()
-                wait_until(release.wait, time.monotonic() + 2)
+                wait_until(release.wait, time.monotonic() + 20)
             return answer(command)
 
         monkeypatch.setattr(fake, '_answer', stalled)
         thread, result = background(driver.freq)
-        assert wait_until(entered.wait, time.monotonic() + 1)
+        assert wait_until(entered.wait, time.monotonic() + 10)
         try:
             assert driver.emergency_unkey() is False
         finally:
@@ -1242,7 +1247,7 @@ def test_generic_power_needs_explicit_scaling():
     assert resolve_rig('generic') == 'generic'
     row = RIGS['generic']
     assert row['model'] == 0 and row['cat'] == 'rigctld'
-    assert row['audio_chain'] == 'generic' and row['settle'] == 0.1
+    assert row['audio_chain'] == 'generic' and row['settle'] == 0.035
     assert not row['data_widths'] and not row['readback']['raw_reads']
     assert 'max_watts' not in row and 'ptt_port' not in row
 

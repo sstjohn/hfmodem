@@ -59,12 +59,35 @@ def _pack_callsign6(call: str) -> bytes:
     return bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
 
 
+# SSID codes 16 to 19 are spelled with letters on the air.
+_LETTER_SSIDS = "TRXL"
+
+
+def _ssid_code(ssid: str) -> int | None:
+    """The 6-bit code of an SSID: 1 to 19, ``T``/``R``/``X``/``L`` as 16 to 19."""
+    if len(ssid) == 1 and ssid in _LETTER_SSIDS:
+        return 16 + _LETTER_SSIDS.index(ssid)
+    return int(ssid) if ssid.isascii() and ssid.isdigit() and 1 <= int(ssid) <= 19 else None
+
+
+def _ssid_text(code: int) -> str:
+    return _LETTER_SSIDS[code - 16] if 16 <= code <= 19 else str(code)
+
+
 def _split_ssid(call: str) -> tuple[str, int]:
     """Split "W1AW-10" into ("W1AW", 10); a bare call yields SSID 0. VARA packs
-    the base call into the 6-bit field and carries the SSID as an integer in
-    body[5]  [spec 04 §4.2A]."""
+    the base call into the 6-bit field and carries the SSID code in the low
+    six bits of body[5]  [spec 04 §4.2A]."""
     base, _, ssid = call.upper().partition("-")
-    return base, int(ssid) if ssid.isdigit() else 0
+    return base, _ssid_code(ssid) or 0
+
+
+def valid_callsign(call: str) -> bool:
+    """A call the host takes: one to eight letters and digits, and an SSID of
+    1 to 19 or T, R, X or L, as a VARA HF station's MYCALL does."""
+    base, dash, ssid = call.upper().partition("-")
+    return (0 < len(base) <= 8 and base.isascii() and base.isalnum()
+            and (not dash or _ssid_code(ssid) is not None))
 
 
 _CS6_INV = {v: k for k, v in _CS6.items()}
@@ -101,13 +124,26 @@ def unpack_callsign6(data: bytes) -> str:
 LINK_SETUP_BODY = {"2300": 90, "2750": 90, "500": 44}
 
 
+def trailer_marker(caller: str) -> int:
+    """The byte behind a short frame's 0x14 delimiter: the high byte of the
+    caller's CRC-16/GENIBUS, keyed as 1 where it would be 0x00 or 0x14."""
+    key = crc16_genibus(caller.upper().encode()) >> 8
+    return 1 if key in (0, 0x14) else key
+
+
+def trailer_markers(caller: str) -> tuple[int, ...]:
+    """Markers read for ``caller``: the keyed one, and the raw CRC byte
+    released Kestrel keyed in its place."""
+    return tuple(dict.fromkeys((trailer_marker(caller), crc16_genibus(caller.upper().encode()) >> 8)))
+
+
 def link_setup_frame(caller: str, bw: str = "2300", level: int = 4,
                      ask: int = 4, grade: int = 0x80, high_speed: bool = False,
                      compression: str = "OFF", encryption: int = 0) -> bytes:
     """Caller-ID setup at the negotiated host speed level (1..4).
 
     Eight identity bytes are followed by the short-frame trailer. At levels
-    2..4 this is ``14 <call CRC high>``, zero fill, and ``04 82``. Level 1
+    2..4 this is ``14 <marker>``, zero fill, and ``04 82``  [trailer_marker]. Level 1
     has only ten body bytes and ends directly in ``04 8b``. Append the body's
     CRC-16/GENIBUS in both cases. VARA HF callers' output independently fixes these
     formats (2026-09-20; docs/protocols/vara/30-connect-speed-negotiation.md).
@@ -131,7 +167,7 @@ def link_setup_frame(caller: str, bw: str = "2300", level: int = 4,
     body[7] = encryption << 4 | ((0x81 | MODE_BITS[compression]) if high_speed else 0x80)
     if level > 1:
         body[8] = 0x14
-        body[9] = crc16_genibus(caller.upper().encode()) >> 8
+        body[9] = trailer_marker(caller)
     body[-2] = 6 if high_speed and ask >= 4 else ask
     body[-1] = grade | (0x0b if level == 1 else 0x02)
     return bytes(body) + crc16_genibus(bytes(body)).to_bytes(2, "big")
@@ -150,7 +186,7 @@ def link_setup_level(frame_bytes: bytes, bw: str) -> int:
 
 def _identity(caller: str) -> bytes:
     """The seven bytes that open a link-setup: the base call packed six bits a
-    character, the SSID in body[5]'s low nibble, zero behind both."""
+    character, the SSID code in body[5]'s low six bits, zero behind both."""
     base, ssid = _split_ssid(caller)
     packed = _pack_callsign6(base)
     ident = bytearray(7)
@@ -159,12 +195,22 @@ def _identity(caller: str) -> bytes:
     return bytes(ident)
 
 
+def _dialled(call: str) -> tuple[str, ...]:
+    """The spellings a caller packed as ``call`` may have keyed its trailer
+    with: as packed, numerically, and with a leading zero below 10."""
+    base, dash, ssid = call.partition("-")
+    code = _ssid_code(ssid) if dash else None
+    if not code:
+        return (call,)
+    return tuple(dict.fromkeys((call, f"{base}-{code}", f"{base}-{code:02d}")))
+
+
 def caller_from_link_setup(frame_bytes: bytes) -> str:
     """The full caller "CALL-SSID" from a decoded link-setup frame: base call
-    from the 6-bit field, SSID from body[5]'s low nibble (dropped when 0)."""
+    from the 6-bit field, SSID from body[5]'s low six bits (dropped when 0)."""
     base = unpack_callsign6(frame_bytes[:5] + bytes([frame_bytes[5] & 0xc0]))
-    ssid = frame_bytes[5] & 15
-    return f"{base}-{ssid}" if ssid else base
+    ssid = frame_bytes[5] & 0x3f
+    return f"{base}-{_ssid_text(ssid)}" if ssid else base
 
 
 def is_link_setup(frame_bytes: bytes, *, passive: bool = False) -> bool:
@@ -196,7 +242,7 @@ def is_link_setup(frame_bytes: bytes, *, passive: bool = False) -> bool:
     caller = caller_from_link_setup(b)
     return (len(b) >= 25 and b[8] == 0x14 and not any(b[10:-4])
             and caller[:1].isalnum() and b[:7] == _identity(caller)
-            and b[9] == crc16_genibus(caller.encode()) >> 8)
+            and any(b[9] in trailer_markers(spelling) for spelling in _dialled(caller)))
 
 
 def link_setup_compression(frame_bytes: bytes) -> str:
@@ -739,20 +785,21 @@ def answer_pairs(callsign: str, seed_off: int, bw: str, start: int, n: int = 7) 
     """``n`` pairs of the answer stream from pair ``start``, as a burst keys them:
     the draws are the stream's, the parity is the burst position's.
 
-    Frame-aligned starts give the frames; the idle handbacks start mid-frame
-    [_IDLE_ANSWER_PAIR], and on the two-parity alphabets their pairs read one bin
-    off at every odd offset until the parity follows the burst (BW2750,
-    2026-10-22, pair 141: 7/7 so, 1/7 spliced from the frames)."""
+    Frame-aligned starts give the frames; a burst that starts mid-frame takes
+    its parity from its own position, not the stream's (BW2750, 2026-10-22,
+    pair 141: 7/7 so, 1/7 spliced from the frames)."""
     alpha = ALPHABETS[str(bw)]
     draws = _answer_draws(callsign, seed_off, bw)
     for _ in range(start):
         next(draws)
-    pairs = []
+    return tuple(_burst_pairs(draws, alpha, n))
+
+
+def _burst_pairs(draws, alpha, n: int):
     for k in range(n):
         (pa, pb, da, db), _ = next(draws)
         base = alpha.base + alpha.parity(k, 1)
-        pairs.append(tuple(sorted((base + 14 * pa + 2 * da, base + 14 * pb + 2 * db))))
-    return tuple(pairs)
+        yield tuple(sorted((base + 14 * pa + 2 * da, base + 14 * pb + 2 * db)))
 
 
 @banks.cached(maxsize=1024)
@@ -836,63 +883,47 @@ def answer_query(called: str, bw: str, phase: int = 0) -> tuple:
     return _answers(called, bw, 11 + phase)[1]
 
 
-#: Where on the called station's answer streams the 11-symbol idle handback
-#: starts, ``(responder's, caller's)`` pair, by bandwidth. The phase is the
-#: bandwidth's and the role's, not a frame boundary: BW500 11/11 at L6 and twice
-#: at L13 (VARA HF pairs of 2026-10-18; pair 137 reads 6/11 for the responder's),
-#: BW2300 and BW2750 three answerer handbacks and one caller handback each behind
-#: level-5 overs (2026-10-22; the next phase
-#: either side scores under 1.9 against 2.6-3.2).
-_IDLE_ANSWER_PAIR = {"500": (136, 137), "2300": (140, 140), "2750": (139, 141)}
+# Frames 14 to 17 of an answer stream draw onto the BW2300 alphabet at every
+# bandwidth, so their redraws of a repeated first value are that alphabet's and
+# not the link's. Every frame past them starts wherever a callsign's own draws
+# leave the stream: at BW2300 a frame boundary, at BW500 and BW2750 a place of
+# the callsign's, often between pairs.
+_WIDE_FRAMES = range(14, 18)
+_IDLE_FRAME = 20
 
 
-def _idle_answer(called: str, seed: int, bw: str, pair: int) -> tuple:
-    return CONNECTED_ACK_PREAMBLE + answer_pairs(called, seed, bw, pair)
+@banks.cached(maxsize=1024)
+def answer_frame(callsign: str, seed_off: int, bw: str, idx: int) -> tuple[Pair, ...]:
+    """Frame ``idx`` of the answer stream of ``callsign`` at ``seed_off``, the
+    frames before it drawn on the alphabets they are keyed on  [_WIDE_FRAMES]."""
+    s = _keyed_state(normalize_callsign(callsign), seed_off, 1)
+    for frame in range(idx):
+        draws = _answer_stream(s, ALPHABETS["2300" if frame in _WIDE_FRAMES else str(bw)])
+        for _ in range(7):
+            _, s = next(draws)
+    alpha = ALPHABETS[str(bw)]
+    return tuple(_burst_pairs(_answer_stream(s, alpha), alpha, 7))
 
 
-def responder_post_delivery_idle(called: str, bw: str) -> tuple:
-    """The answerer's reply to the caller's frame-1 final ACK of a delivery whose
-    last over was above the base level: seven pairs of the called station's
-    responder answer stream from the bandwidth's pair  [_IDLE_ANSWER_PAIR]."""
-    return _idle_answer(called, _ANSWER_SEED[1], bw, _IDLE_ANSWER_PAIR[str(bw)][0])
+def idle_answer(called: str, bw: str) -> tuple:
+    """``(caller's, responder's)`` 11-symbol idle answer, answer-stream frame 20
+    keyed to the called station: either end's answer to the other's frame-1
+    poll or final ACK when it has nothing to send, the answerer's confirmation
+    of a repeated final ACK, and the CHAT ON hand-back behind a delivery closed
+    above the base level.
+
+    Every one recorded matches it 7/7, from eight callsigns: BW500 WI9YZA,
+    W9SSJ, W9SSJ-1, -12 and -15 (2026-10-18 to 10-21), N5YYF and KI5IXX
+    (2026-10-25 bench links); BW2300 and BW2750 W9SSJ (2026-10-22) and BW2750
+    WI9YZA (2026-10-20). One pair offset per bandwidth fits only some of them."""
+    return tuple(CONNECTED_ACK_PREAMBLE + answer_frame(called, seed, str(bw), _IDLE_FRAME)
+                 for seed in _ANSWER_SEED)
 
 
 def caller_turn_grant(called: str, bw: str) -> tuple:
     """The caller's frame-13 handover, measured at BW500 after a high-speed final
     DATA over and behind the answerer's short close ask (item7, 2026-10-18)."""
     return CONNECTED_ACK_PREAMBLE + answer_tail(called, _ANSWER_SEED[0], bw, 13)
-
-
-def responder_recovery_confirmation(called: str, bw: str) -> tuple:
-    """A BW500 VARA HF station confirms a repeated final DATA ACK at pair 135.
-
-    All eleven pairs match in observed lost-ACK links.
-    This confirms delivery; a separate turn request and grant follow it.
-    """
-    if bw != '500':
-        raise NotImplementedError('recovery confirmation measured only at BW500')
-    return _idle_answer(called, _ANSWER_SEED[1], bw, 135)
-
-
-def responder_idle_answer(called: str, bw: str) -> tuple:
-    """BW500 reply to the caller's control-frame-1 idle poll.
-
-    Three independent VARA HF calls (2026-10-20), including a held-out
-    callsign distinguishing draw offsets from pair offsets, select seven pairs
-    starting at pair 137 of the called station's responder answer stream. This
-    is not aligned to the seven-pair frames used by continue and turn-grant.
-    """
-    if bw != '500':
-        raise NotImplementedError('responder idle answer measured only at BW500')
-    return _idle_answer(called, _ANSWER_SEED[1], bw, 137)
-
-
-def caller_idle_answer(called: str, bw: str) -> tuple:
-    """The caller's answer stream's seven pairs from the bandwidth's pair: a
-    VARA HF CHAT ON caller's answer to the frame-1 acknowledgement of a delivery
-    that closed above the base level (2026-10-18 data runs, 11/11 on four BW500
-    tapes; one each at BW2300 and BW2750 on 2026-10-22)  [_IDLE_ANSWER_PAIR]."""
-    return _idle_answer(called, _ANSWER_SEED[0], bw, _IDLE_ANSWER_PAIR[str(bw)][1])
 
 
 def over_continue_state(called: str, level: int, field: int) -> tuple | None:
@@ -1496,16 +1527,57 @@ BURSTS = {b.name: b for b in (CR, CR500, CR2750, CONNECT_RESPONSE,
                               SESSION_DATA_NAK_SHORT, SESSION_DATA_NAK_QUERY)}
 
 
-def normalize_callsign(callsign: str) -> str:
-    """ASCII, uppercase, including any SSID characters  [spec 04 §4.2.3].
+# --------------------------------------------------------------------------- #
+# The control codebook. Every burst above is one numbered code, 1-58, drawn on a
+# stream its SEED_OFF names: a 32-symbol codeword takes 62 draws and its 16-symbol
+# form 30 on a stream one SEED_OFF up, so PREADV is 1 + draws * position and the
+# code is the stream's first code plus the position. Responder streams sit 228
+# above the caller's.
+_CODE_STREAMS = {60: 1, 288: 1, 350: 41, 578: 41, 850: 49, 1078: 49, 1550: 51, 1778: 51,
+                 50: 26, 57: 31, 58: 36}
 
-    The generator is keyed to the destination callsign string exactly as
-    dialled (e.g. ``"W1AW-7"`` keeps the ``-7``). Only ASCII uppercasing is
-    applied here; the spec does not define further canonicalisation, so none is
-    performed  [ours: minimal normalization, spec silent on '-'/SSID splitting
-    for the tone key].
-    """
+#: The codes the tapes behind the bursts above settle. The burst names keep what
+#: each was first heard doing; these say what the code means. Codes 12 and 13
+#: alternate per over (683, 745, 683, 745 on the caller's stream), which is why
+#: the responder's "idle" pair asks for an answer. Codes 51-57 are the confirm's
+#: start level, so keepalive-a is the 32-symbol confirm at level 4. Codes 5-7 and
+#: 46 are held but unsettled.
+CODE_MEANINGS = {
+    1: 'ack', 2: 'nak', 3: 'disconnect', 12: 'ack-request-0', 13: 'ack-request-1',
+    14: 'go-ahead', 18: 'connect-reply-2300-level-4', 19: 'nak-missed', 21: 'no-traffic',
+    25: 'connect-reply-500-level-4', 26: 'connect-request-2300', 31: 'connect-request-500',
+    36: 'connect-request-2750', 44: 'connect-reply-2750-level-4', 49: 'break', 50: 'idle',
+    **{50 + level: f'start-level-{level}' for level in range(1, 8)}}
+
+
+def control_code(kind: BurstKind) -> int:
+    """The codebook number ``kind`` keys."""
+    short = kind.n_payload == 15
+    position, rest = divmod(kind.preadv - 1, 30 if short else 62)
+    if rest:
+        raise ValueError(f'{kind.name}: PREADV {kind.preadv} is between codewords')
+    return _CODE_STREAMS[kind.seed_off - short] + position
+
+
+def meaning(kind: BurstKind) -> str | None:
+    return CODE_MEANINGS.get(control_code(kind))
+
+
+def normalize_callsign(callsign: str) -> str:
+    """ASCII uppercase, the SSID as dialled: what keys the generator and the
+    trailer. ``W1AW-01`` and ``W1AW-1`` key different bursts, as both open
+    VARA-compatible peers key them  [on_air_callsign]."""
     return callsign.upper()
+
+
+def on_air_callsign(callsign: str) -> str:
+    """The callsign as the link-setup packs it and a host reports it: a numeric
+    SSID without leading zeros, 16 to 19 as ``T``, ``R``, ``X`` and ``L``
+    [_ssid_code]. Any other SSID is left as dialled."""
+    call = callsign.upper()
+    base, dash, ssid = call.partition("-")
+    code = _ssid_code(ssid) if dash else None
+    return f"{base}-{_ssid_text(code)}" if code else call
 
 
 # --------------------------------------------------------------------------- #

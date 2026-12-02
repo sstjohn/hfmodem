@@ -55,6 +55,7 @@ from ..core.native import NativeChild
 from ..core.occupied import FILTER_HZ
 from ..core.ptt import LineKeyer
 from ..core.resample import from_card, to_card
+from ..core.config import require_supported_line_ptt
 from ..core.rigs import RIGS
 from hfhost.waits import sleep_until
 
@@ -100,7 +101,7 @@ class Rig:
     def __init__(self, model: int, serial: str, baud: int,
                  rigctl: str = "rigctl", rigctld: str | None = None,
                  settle: float = 0.0, ptt_device: str | None = None,
-                 line_ptt: bool = False, descriptor=None) -> None:
+                 line_ptt: bool = False, descriptor=None, rig_name=None) -> None:
         """`settle` is the pause between key-down and the first sample. It is a
         property of the radio, so it lives on the radio; `core.rigs.RIGS` holds the
         value and the reason each one is what it is, and `named` is the only thing
@@ -109,6 +110,8 @@ class Rig:
         # A bare command name resolves on PATH; pass a full path for a private
         # build. Either way `find_rigctl` refuses here, before any audio device
         # is open, when there is no rigctl to be had.
+        if line_ptt:
+            require_supported_line_ptt(rig_name=rig_name, error=SystemExit)
         self.rigctl = str(find_rigctl(rigctl))
         self.model, self.serial, self.baud = model, serial, baud
         self.settle = settle
@@ -143,7 +146,7 @@ class Rig:
         if "baud" not in r and not kw.get("rigctld"):
             raise ValueError(f"the {name} profile reaches its rig through rigctld; "
                              "name the daemon")
-        return cls(r["model"], serial, r.get("baud", 0), settle=r["settle"], **kw)
+        return cls(r["model"], serial, r.get("baud", 0), settle=r["settle"], rig_name=name, **kw)
 
     def _base(self) -> list[str]:
         if self.rigctld:

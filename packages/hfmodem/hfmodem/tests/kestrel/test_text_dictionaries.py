@@ -3,6 +3,7 @@
 """TEXT grammar completeness and generated cross-table continuation cases."""
 import pytest
 
+from hfmodem.kestrel.coding.crc import crc16_genibus
 from hfmodem.kestrel.vara import compression as C
 from hfmodem.tests.kestrel.test_compression import packed
 
@@ -90,3 +91,32 @@ def test_new_table_truncations_preserve_the_damage_latch(table, tail):
 def test_previously_unknown_prose_leaf_is_now_a_verified_literal():
     result = C.decode_text(bytes.fromhex('29b8ff'))
     assert result.error is None and result.data == b'a through the Internet '
+
+
+def test_the_eight_books_hold_515_codes():
+    coded = (len(C.LINE_SYMBOLS) + len(C.SYMBOLS) + 1 + len(C.SFI_SYMBOLS) + 1
+             + len(C.SID_SYMBOLS) + 2 + len(C.WORD_SYMBOLS) + 1
+             + len(C.NUMBER_SYMBOLS) + 1 + len(C.FW_SYMBOLS) + 2)
+    assert (coded, coded + 256) == (259, 515)
+
+
+# CRC-clean TEXT overs heard on air between other stations: payload, field, CRC.
+@pytest.mark.parametrize('frame,text', [
+    ('15b7d7eea9993e63e6319e7f', b'56 I bet it '),
+    ('2fb1295f87fc48b0ec315de7', b' directional - '),
+    ('3823afe2f3d439ec382dc600', b'Dipol 1:1 -'),
+    ('2f0475fc5e2e59b0ff2991f8', b' Dipol LW\r\n'),
+    ('3ceda462fd64b3269f312813', b'nd all the bes'),
+    ('3eb70d856e0e33aaff310c7e', b't!\r\nDE I'),
+    ('39b763e1a5f619b0addac7abce76bff515f749ebb1f0cb76f6fc3eee687cfcdbb1f0c6fb7748d856daa73b'
+     'b6758a72d9f4f49e57dd27aec7c32ddbdbf0fbb9a1f3f36ec7c35cdcfbf3615b6a9ef49757b09aa2c7dd5e'
+     'c5885e57dd27aec7c32ddbdbf0fbb7a1ef73eec7c35cdc33615b8db588f13fc1f7c87903ab90a4a78b957d'
+     'd27b14b8adaf',
+     b'4|458\r\nAPRS Bots.txt|2026-04-14|1509\r\nBand_plan_text.txt|2026-04-14|5416\r\n'
+     b'Battery Capacity Chart.txt|2026-02-21|548\r\nEAM Monitoring Reference.txtL'),
+])
+def test_on_air_overs_decode(frame, text):
+    frame = bytes.fromhex(frame)
+    assert crc16_genibus(frame[:-2]) == int.from_bytes(frame[-2:], 'big')
+    assert frame[-3] & C.TEXT_FLAG
+    assert C.decode_text(frame[:-3]) == C.Decoded(text)

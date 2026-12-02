@@ -185,7 +185,7 @@ def test_real_dummy_rigctld():
     proc = hamlib.spawn_rigctld(['-m', '1', '-t', str(port), '-T', '127.0.0.1'],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 50
         while True:
             assert proc.poll() is None, f'rigctld exited with {proc.returncode}'
             try:

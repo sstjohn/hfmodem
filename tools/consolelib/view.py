@@ -83,6 +83,7 @@ TELEMETRY = re.compile(
     r"|\[grid\] P\d receive position from CRC-valid "
     r"|\[predict\] .* -- clear$"                        # the prediction that held
     r"|^resolved args: "
+    r"|^\s*\[capture loss detail\] "
     # A VARA over costs four lines before the over itself: the keying line up and
     # down, the callback records behind them, and the post-transmit cursor where
     # it found its interval. The two `post-TX level check:` wordings are not here

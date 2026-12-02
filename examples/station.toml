@@ -67,6 +67,7 @@ max_key_s = 30.0                # watchdog ceiling; per-burst deadlines are shor
 # tune_power_w = 10.0           # a --tune carrier, held to the clamp
 
 [rig.ptt]
+# Set the rig's own PTT menu to match line = "rts" (default) or "dtr" (PACTOR-only).
 backend  = "rts"                # rts | rigctld. rts keeps one owner per serial port.
 settle_s = 0.04
 # `port` IS DELIBERATELY ABSENT, and nothing here will guess it. A device name is

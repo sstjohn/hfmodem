@@ -500,6 +500,6 @@ def test_raw_overflow_with_failed_reporter_preserves_frame_delivery(raw):
     queued = len(server._out)
     link.on_frame(frame(OTHER, LOCAL, AX.SABM))
     assert len(server._out) > queued
-    assert reported.wait(2)
+    assert reported.wait(20)
     assert threading.get_ident() not in threads
     owner.session.report = lambda message: None

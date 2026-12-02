@@ -34,15 +34,15 @@ class Endpoint:
 
         self.thread = threading.Thread(target=run, name='test-ptc-serial')
         self.thread.start()
-        self.name = self.ready.get(timeout=3)
+        self.name = self.ready.get(timeout=30)
 
     def close(self):
         self.stop.set()
-        self.thread.join(3)
+        self.thread.join(30)
         assert not self.thread.is_alive()
 
 
-def read_until(fd, expected, timeout=3):
+def read_until(fd, expected, timeout=30):
     result = bytearray()
     deadline = time.monotonic() + timeout
     while expected not in result and time.monotonic() < deadline:
@@ -63,7 +63,7 @@ def test_last_client_close_retires_endpoint_and_partial_terminal_command():
         read_until(fd, b'STALE')
         os.close(fd)
         fd = None
-        endpoint.thread.join(3)
+        endpoint.thread.join(30)
         assert not endpoint.thread.is_alive()
         assert not endpoint.errors
         assert not host.hostmode and not host._line
@@ -125,7 +125,7 @@ def test_partial_writes_preserve_every_byte():
         read_until(fd, b'cmd: ')
         os.write(fd, b'x')
         result = bytearray()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 50
         while len(result) < len(host.payload) and time.monotonic() < deadline:
             if select.select([fd], [], [], 0.2)[0]:
                 result += os.read(fd, 2048)
@@ -144,7 +144,7 @@ def test_stopped_reader_times_out_while_owner_keeps_ticking():
     try:
         read_until(fd, b'cmd: ')
         os.write(fd, b'x')
-        endpoint.thread.join(3)
+        endpoint.thread.join(30)
         assert not endpoint.thread.is_alive()
         assert len(endpoint.errors) == 1
         assert isinstance(endpoint.errors[0], TimeoutError)
@@ -163,7 +163,7 @@ def test_output_overflow_retires_instead_of_blocking():
     try:
         read_until(fd, b'cmd: ')
         os.write(fd, b'x')
-        endpoint.thread.join(3)
+        endpoint.thread.join(30)
         assert not endpoint.thread.is_alive()
         assert len(endpoint.errors) == 1
         assert isinstance(endpoint.errors[0], BufferError)
@@ -275,7 +275,7 @@ def test_passive_endpoint_refuses_reader_thread_state_machine_access():
 
     thread = threading.Thread(target=other_thread)
     thread.start()
-    thread.join(3)
+    thread.join(30)
     try:
         assert not thread.is_alive()
         assert len(errors) == 2

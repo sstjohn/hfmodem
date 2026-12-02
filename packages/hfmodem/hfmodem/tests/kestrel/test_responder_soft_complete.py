@@ -43,3 +43,20 @@ def test_truncated_handover_with_noise_tail_cannot_take_turn(seed, rms):
     feed(hs, np.concatenate([np.zeros(4800), frame[:-3*M.HOP], tail, np.zeros(24000)]))
     assert hs.turn == A._TURN_PEER and hs._answer_owed == A._OWED_RELEASE
     assert not io.sent
+
+
+@pytest.mark.parametrize('called', ['K0AOD', 'W1AW', 'N1XYZ'])
+@pytest.mark.parametrize('silent', [2, 4, 6])
+def test_a_peer_grant_with_a_silent_head_is_not_read_on_its_weaker_carriers(called, silent):
+    """opennms answering K0AOD at BW500, 178 bytes: its DATA over began 0.2 s
+    into a scan that read the turn grant off the over's head and the silence
+    before it, and our poll went out across the over."""
+    import numpy as np
+    hs, _ = station()
+    hs.role, hs.called, hs.caller = 'initiator', called, 'KD9ABC'
+    hs.turn = A._TURN_PEER
+    grant = M.synth_tone_pairs(F.turn_grant(called, '500')).copy()
+    grant[:silent*M.HOP] = 0
+    assert not hs._peer_turn_grant(np.concatenate([np.zeros(2400), grant, np.zeros(9600)]))
+    whole = M.synth_tone_pairs(F.turn_grant(called, '500'))
+    assert hs._peer_turn_grant(np.concatenate([np.zeros(2400), whole, np.zeros(9600)]))

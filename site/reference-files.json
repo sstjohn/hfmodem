@@ -130,7 +130,6 @@
   "packages/hfmodem/hfmodem/kestrel/arq/phy.py",
   "packages/hfmodem/hfmodem/kestrel/coding/crc.py",
   "packages/hfmodem/hfmodem/kestrel/coding/turbo.py",
-  "packages/hfmodem/hfmodem/kestrel/rx/bw2750_allocations.py",
   "packages/hfmodem/hfmodem/kestrel/rx/tablegen.py",
   "packages/hfmodem/hfmodem/kestrel/rx/varahf2300.py",
   "packages/hfmodem/hfmodem/kestrel/rx/varahf500.py",

@@ -606,7 +606,7 @@ def test_varac_releases_rig_and_audio_before_blocked_storage(owner_factory, tool
     def storage():
         events.append('storage-wait')
         entered.set()
-        assert release.wait(3)
+        assert release.wait(30)
         close()
     monkeypatch.setattr(audio.rec, 'close', storage)
     errors = []
@@ -620,14 +620,14 @@ def test_varac_releases_rig_and_audio_before_blocked_storage(owner_factory, tool
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
     try:
-        assert entered.wait(2), errors
+        assert entered.wait(20), errors
         assert 'rig-released' in events, events
         assert events.index('host-stopped') < events.index('rig-released') < events.index('storage-wait')
         assert events.index('input-released') < events.index('storage-wait')
         assert events.index('output-released') < events.index('storage-wait')
     finally:
         release.set()
-        thread.join(3)
+        thread.join(30)
         monkeypatch.setattr(kestrel, 'AudioVaraIO', audio_type)
     assert not thread.is_alive()
     assert errors == []

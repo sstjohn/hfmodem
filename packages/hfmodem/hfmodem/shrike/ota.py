@@ -34,14 +34,15 @@ import signal
 import subprocess
 import threading
 import time
+import tomllib
 from collections import deque
 from pathlib import Path
-
 
 from . import session, spec
 from ..core import posix
 from ..core.audio import play_drained, warm_output
 from ..core.claim import ClaimError
+from ..core.config import ptt_line
 from ..core.devices import find_device, list_devices
 from ..core.occupied import FILTER_HZ
 from ..core.rxreadiness import RadioMode, parse_mode_readback, parse_frequency_readback, ReceiverReadbackError
@@ -96,10 +97,29 @@ def center_to_dial(center_hz: float) -> int:
 NO_KEYING_LINE = "transmit unavailable: no keying line in this profile"
 
 
+def _explicit_line_settings(rig):
+    path = os.environ.get("HFMODEM_STATION")
+    settings = {}
+    if path:
+        with Path(path).open("rb") as station:
+            settings = tomllib.load(station).get("rig", {}).get("ptt", {})
+    return settings if rig == "generic" or "line" in settings else None
+
+
+def explicit_ptt_port(rig, port):
+    """Only a generic rig or an explicit line opts into OTA port overrides."""
+    return port if port and _explicit_line_settings(rig) is not None else None
+
+
 def ptt_device(rig: str, serial: str) -> str | None:
     iface = RIGS[rig].get("ptt_iface")
     if iface is None:
         return None
+    settings = _explicit_line_settings(rig)
+    if settings and settings.get("port"):
+        port = settings["port"]
+        require_char_device(port)
+        return port
     if re.search(r"\d$", serial):
         try:
             derived = derive_ptt_port(serial)
@@ -192,7 +212,7 @@ def cat_once(argv, timeout, *, own_session=False, descriptor=None):
 
 
 class Rig:
-    def __init__(self, model, serial, baud, *, ptt_type="LINE", ptt_port=None,
+    def __init__(self, model, serial, baud, *, ptt_type="LINE", ptt_port=None, ptt_line="rts",
                  rigctl_dir=None, descriptor=None):
         if ptt_type != "LINE":
             raise ValueError("ptt_type must be LINE")
@@ -206,8 +226,10 @@ class Rig:
         self._errs: deque = deque(maxlen=8)
         self._down = threading.Event()
         self.retired = False
+        self._line_mode_checked = False
+        self._line_mode_warned = False
         self._keyer = (LineKeyer(ptt_port, lambda line: print(line, flush=True),
-                                alarm=lambda line: print(f"!! {line}", flush=True),
+                                line=ptt_line, alarm=lambda line: print(f"!! {line}", flush=True),
                                 abort=self._down.is_set, on_retire=self.retire)
                        if ptt_port else None)
 
@@ -327,6 +349,15 @@ class Rig:
             raise PttError(NO_KEYING_LINE)
         if self._down.is_set() or self.retired:
             raise PttError("the rig has been taken down")
+        if not self._line_mode_checked:
+            # Standalone OTA/beacon can arm without an earlier mode read.
+            # This advisory query runs once, before opening the keying port,
+            # never on subsequent real-time PACTOR key transitions.
+            self._line_mode_checked = True
+            try:
+                self.get_mode()
+            except ReceiverReadbackError:
+                pass
         try:
             self._keyer.arm()
         except BaseException:
@@ -373,7 +404,14 @@ class Rig:
             result = self._once("m")
         except (OSError, ClaimError, subprocess.TimeoutExpired) as exc:
             raise ReceiverReadbackError("mode readback transport failed or timed out") from exc
-        return parse_mode_readback(result.stdout, result.returncode, result.stderr)
+        readback = parse_mode_readback(result.stdout, result.returncode, result.stderr)
+        self._line_mode_checked = True
+        mode = readback.mode.upper()
+        if (self._keyer is not None and not self._line_mode_warned
+                and mode in ("CW", "CWR", "AM", "FM", "PKTFM")):
+            print(f"Line PTT in {mode}: a port-open RTS/DTR pulse can key a carrier.", flush=True)
+            self._line_mode_warned = True
+        return readback
 
     def get_receiver_filters(self):
         from ..core.ftdx10 import read_filters
@@ -816,7 +854,7 @@ def _run(args, *, admission=None):
 
     out_dev = find_device(args.audio_out, "out", **({"required": True} if cat_profile else {}))
     in_dev = find_device(args.audio_in, "in", **({"required": True} if cat_profile else {}))
-    r = RIGS[args.rig]
+    r = getattr(args, "_rig_profile", RIGS[args.rig]) if args.rig == "generic" else RIGS[args.rig]
     # The arm gate: refuse a keying path that is not there BEFORE the session
     # exists to be miscounted. Converted to a clean exit because the operator's
     # fix is a flag, not a stack trace.
@@ -826,11 +864,12 @@ def _run(args, *, admission=None):
         rig = CatRig(args, descriptor=admission.claim, dial=dial)
     else:
         try:
-            ptt_port = ptt_device(args.rig, args.serial)
+            ptt_port = explicit_ptt_port(args.rig, getattr(args, "ptt_port", None)) or ptt_device(args.rig, args.serial)
         except PttError as exc:
             raise SystemExit(f"NOT KEYING: {exc}") from None
         rig = Rig(r["model"], args.serial, args.baud or r["baud"],
-                  ptt_type="LINE", ptt_port=ptt_port, descriptor=admission.claim)
+                  ptt_type="LINE", ptt_port=ptt_port, ptt_line=getattr(args, "_ptt_line", None) or ptt_line(),
+                  descriptor=admission.claim)
     try:
         if not (rig.set_mode(r["mode"], mode_passband(r, FILTER_HZ)) and rig.set_freq(dial)):
             raise SystemExit(f"NOT KEYING: rigctl on {args.serial} did not take "
@@ -887,6 +926,7 @@ def main():
     p.add_argument("--serial",
                    help="CAT serial port, e.g. /dev/cu.usbserial-XXXXB0 -- "
                         "`ls /dev/cu.*` to find yours")
+    p.add_argument("--ptt-port")
     p.add_argument("--baud", type=int, default=0, help="override CAT baud")
     p.add_argument("--audio-out", help="TX audio device (name substring or index)")
     p.add_argument("--audio-in", help="RX audio device (name substring or index)")
@@ -905,7 +945,12 @@ def main():
     p.add_argument("--max-key", type=float, default=40.0, help="PTT watchdog force-unkey")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--outdir", default="captures/ota")
-    args = flight_defaults(p.parse_args())
+    args = p.parse_args()
+    # Preserve the operator flag for the explicit-line gate below; do not
+    # mistake flight's profile endpoint defaults for an operator override.
+    ptt_port = vars(args).pop("ptt_port")
+    args = flight_defaults(args)
+    args.ptt_port = ptt_port
     if args.list_devices:
         list_devices(); return
     # Checked here rather than by `required=True` so --list-devices still runs
@@ -916,7 +961,7 @@ def main():
                 f"Known gateways: {', '.join(GATEWAYS)}")
     # Same shape as --dxcall: required by hand so --dry-run, which never opens
     # the rig, still runs without naming a port.
-    if not args.serial and not args.dry_run:
+    if not args.serial and not args.dry_run and args.rig != "generic":
         p.error("--serial is required: the CAT port, e.g. "
                 "/dev/cu.usbserial-XXXXB0 -- `ls /dev/cu.*` to find yours")
     run(args)

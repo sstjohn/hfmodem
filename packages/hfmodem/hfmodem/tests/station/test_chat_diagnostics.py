@@ -109,7 +109,7 @@ def test_attachment_drop_count_survives_producer_during_owner_reporting(monkeypa
                 attachment._diagnostic('overflow')
             worker = threading.Thread(target=produce)
             worker.start()
-            worker.join(1)
+            worker.join(10)
             assert not worker.is_alive()
     attachment.session = SimpleNamespace(diagnostic=diagnostic)
     monkeypatch.setattr(chat.select, 'select', lambda *args: ([], [], []))

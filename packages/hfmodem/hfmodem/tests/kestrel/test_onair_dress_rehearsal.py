@@ -274,7 +274,7 @@ time.sleep(3600)
 """
 
 
-def _gone(pid: int, timeout: float = 5.0) -> bool:
+def _gone(pid: int, timeout: float = 50.0) -> bool:
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         try:

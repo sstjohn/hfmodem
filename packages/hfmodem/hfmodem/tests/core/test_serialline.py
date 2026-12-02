@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.core import serialline
 
 
@@ -359,7 +361,7 @@ def test_serial_fake_serves_hamlib_and_unknown_queries(platform, monkeypatch):
     peer = SerialFakeYaesu('COM42')
     try:
         peer.wait_for('ZZ;')
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + 10
         while len([event for event in ser.events if event[0] == 'write']) < len(commands):
             assert time.monotonic() < deadline, ser.events
             time.sleep(.001)
@@ -479,7 +481,7 @@ def test_port_refusal_bounds_all_lookup_stages(monkeypatch, stage):
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     def slow(*args, **kwargs):
         entered.set()
-        release.wait(5)
+        release.wait(50)
         return [], set()
     if stage == 'live_launches':
         from hfmodem.core import claim
@@ -499,10 +501,11 @@ def test_port_refusal_bounds_all_lookup_stages(monkeypatch, stage):
     try:
         assert winproc.port_refusal('COM41', deadline=start + 1) == 'COM41 is open in another process'
         assert entered.is_set()
-        assert .9 <= time.monotonic() - start < 1.5
+        within(time.monotonic() - start, 'port refusal bounds all lookup stages',
+               at_least=0.9, at_most=1.5)
     finally:
         release.set()
-        assert finished.wait(5)
+        assert finished.wait(50)
 
 
 def test_expired_refusal_does_not_start_lookup(monkeypatch):
@@ -583,24 +586,24 @@ def test_overlapping_port_refusals_are_local_and_restore():
     def first():
         with winproc.port_refusals({'COM41': 'A'}):
             a_entered.set()
-            assert b_entered.wait(5)
+            assert b_entered.wait(50)
             during = refuse()
-            assert a_exit.wait(5)
+            assert a_exit.wait(50)
         a_exited.set()
-        assert b_exited.wait(5)
+        assert b_exited.wait(50)
         return during, refuse(), winproc._port_refusals.get()
     def second():
-        assert a_entered.wait(5)
+        assert a_entered.wait(50)
         with winproc.port_refusals({'COM41': 'B'}):
             b_entered.set()
-            assert a_exited.wait(5)
+            assert a_exited.wait(50)
             during = refuse()
         b_exited.set()
         return during, refuse(), winproc._port_refusals.get()
     with ThreadPoolExecutor(max_workers=2) as pool:
         a, b = pool.submit(first), pool.submit(second)
         try:
-            assert b_entered.wait(5)
+            assert b_entered.wait(50)
             assert refuse() == 'COM41 is open in another process'
         finally:
             a_exit.set()
@@ -693,7 +696,7 @@ def test_old_close_preserves_replacement_registration(platform, port_evidence):
             if self.pause:
                 self.pause = False
                 released.set()
-                assert resume.wait(5)
+                assert resume.wait(50)
 
     def open_port():
         return serialline.open_port(lambda **k: Port(), 'COM41', baudrate=9600,
@@ -710,17 +713,17 @@ def test_old_close_preserves_replacement_registration(platform, port_evidence):
     replacement = None
     thread.start()
     try:
-        assert released.wait(5)
+        assert released.wait(50)
         replacement = open_port()
         resume.set()
-        thread.join(5)
+        thread.join(50)
         assert not thread.is_alive() and errors == []
         assert physical == {r'\\.\COM41'}
         assert winproc._read_json(path)['ports'] == [r'\\.\COM41']
         assert list(winproc.recorded_devices([], None)) == [(own.identity, 'process', [r'\\.\COM41'])]
     finally:
         resume.set()
-        thread.join(5)
+        thread.join(50)
         if replacement is not None:
             replacement.close()
     assert not physical

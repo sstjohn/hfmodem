@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from hfmodem.core.config import ConfigError, station_profile
+from hfmodem.core.config import ConfigError, require_supported_line_ptt, station_profile
 from hfmodem.core.ptt import LineKeyer, drop_unheld_line
 from hfmodem.core.rig import FATAL_SIGNALS, arm_deadman
 
@@ -210,6 +210,7 @@ class Rig:
         if on and self._keyer is None:
             if not self.ptt_device:
                 raise ValueError("armed rig requires --line-ptt and --ptt-device")
+            require_supported_line_ptt()
             self._keyer = LineKeyer(self.ptt_device, self.log)
             self._keyer.arm()         # opens deasserted, announces the split
         self._armed = on

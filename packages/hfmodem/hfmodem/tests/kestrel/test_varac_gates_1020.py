@@ -97,7 +97,7 @@ def test_peers_repeated_polls_behind_our_over_draw_the_release():
     feed(hs, np.r_[np.zeros(int(1.83 * M.FS)), poll])
     assert hs._tx_pending is None and hs.turn == A._TURN_PEER, io.logs
     assert np.array_equal(io.sent[-1], M.synth_tone_pairs(
-        F.responder_post_delivery_idle(KESTREL, '500')))
+        F.idle_answer(KESTREL, '500')[1]))
 
 
 # -- gate 4 (b): the caller's host disconnects right after its release ------

@@ -23,6 +23,7 @@ from scipy.signal import fftconvolve
 from ..rx import varatone as rx
 from ..rx.varatone import C0, FS, H, ROWS, ToneRecord
 from ..coding.crc import crc16_genibus
+from ..vara.vara_frames import trailer_marker
 from .varahf2300_tx import VB6Rnd
 from .varaofdm_tx import SHORT_TAIL
 
@@ -37,8 +38,7 @@ def build_frame(payload: bytes, control: int, rec: ToneRecord, *, caller: str) -
     if len(payload) < n:
         if len(payload) > n - 3:
             raise ValueError(f"a short payload holds at most {n - 3} bytes at {rec.bw} L{rec.level}")
-        key = crc16_genibus(caller.upper().encode()) >> 8
-        payload = bytes(payload) + bytes([0x14, key]) + bytes(n - 3 - len(payload)) + bytes([SHORT_TAIL[rec.bw]])
+        payload = bytes(payload) + bytes([0x14, trailer_marker(caller)]) + bytes(n - 3 - len(payload)) + bytes([SHORT_TAIL[rec.bw]])
     elif len(payload) > n:
         raise ValueError(f"{rec.bw} L{rec.level} carries {n} payload bytes")
     body = bytes(payload) + bytes([control & 0xFF])

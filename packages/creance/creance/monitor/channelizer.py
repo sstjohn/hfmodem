@@ -141,7 +141,8 @@ ADMITS = {
 def tracker_spec(base: MonitorSpec, window: Window) -> MonitorSpec:
     """The tracker runner beside the modems ``base`` names, over ``window``."""
     return replace(base, name=TRACKER, runner=str(RUNNERS / "tracker_runner.py"),
-                   args=("--span", f"{window.lo_hz:g}", f"{window.hi_hz:g}", "--heard"))
+                   args=("--span", f"{window.lo_hz:g}", f"{window.hi_hz:g}", "--heard"),
+                   indexed=False)
 
 
 @dataclass

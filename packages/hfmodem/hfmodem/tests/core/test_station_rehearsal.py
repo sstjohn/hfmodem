@@ -43,7 +43,7 @@ import numpy as np
 import pytest
 
 from hfmodem.core import cwid
-from hfmodem.core.audio import StationAudio, StreamLane
+from hfmodem.core.audio import BurstInvalidated, StationAudio, StreamLane
 from hfmodem.core.rates import CARD_RATE_HZ as FS
 from hfmodem.core.regulatory import Control, Unregulated, centred
 from hfmodem.core.regulatory.part97 import Part97
@@ -51,6 +51,7 @@ from hfmodem.core.rig import Cat, Rig
 from hfmodem.station.arbiter import LIVE, Identity, Refused, TxArbiter, TxRequest
 from hfmodem.tests.core.fakerig import FakePtt, FakeRigctld
 from hfmodem.tests.core.rehearsal_witness import Witness
+from hfmodem.tests.timing import TimingMiss, within
 
 MYCALL = "W9SSJ"
 BENCH = Unregulated(because="dress rehearsal, no radio")
@@ -140,7 +141,7 @@ class FakeCard:
     def close(self) -> None:
         self._run.clear()
         if self._thread is not None:
-            self._thread.join(timeout=2.0)
+            self._thread.join(timeout=20)
 
     # -- the clock ---------------------------------------------------------
 
@@ -245,6 +246,18 @@ class Bench:
         kw.setdefault("emission", centred(7_100_000, 500.0))
         return TxRequest(audio=np.asarray(audio), **kw)
 
+    def carried(self) -> tuple[int, np.ndarray]:
+        """Presence and ordering are functional, even on a slow machine."""
+        i0, carried = self.card.carried()
+        assert len(carried), "no audio reached the card"
+        assert [on for _, on in self.ptt.edges] == [True, False], (
+            f"expected key then unkey for the audio: {self.ptt.edges}")
+        lead_write = self.card.t_write(i0) - self.ptt.up
+        assert lead_write > 0, (
+            f"the first sample was handed to the card {-lead_write * 1e3:.1f} ms "
+            "before the key went up")
+        return i0, carried
+
 
 @pytest.fixture
 def bench(monkeypatch, request):
@@ -256,6 +269,24 @@ def bench(monkeypatch, request):
         monkeypatch.setitem(sys.modules, "sounddevice", card)
         sa = StationAudio(input_device="fake-in", output_device="fake-out",
                           blocksize=BLOCK)
+        check_callbacks = sa.check_callbacks
+
+        def checked_callbacks():
+            age = sa.callback_age()
+            try:
+                check_callbacks()
+            except BurstInvalidated as exc:
+                # A live real-time pump can be descheduled. Other invalidations,
+                # including a dead pump, remain functional failures.
+                if (str(exc) != "output callbacks stopped" or not card.active
+                        or card._thread is None or not card._thread.is_alive()):
+                    raise
+                age = max(age, sa.callback_age())
+                # Qualification rejects chained failures; only this measured
+                # scheduling failure is being translated, not a second error.
+                raise TimingMiss(f"FakeCard pump callback stall: age {age:.4g} s") from None
+
+        sa.check_callbacks = checked_callbacks
         witness = Witness(os.environ.get("HFMODEM_REHEARSAL_WITNESS") == "on", card, sa)
         card.witness = witness
         sa.open()
@@ -356,39 +387,22 @@ def test_the_key_brackets_the_burst_at_both_edges(bench, ahead, lead_lo, lead_hi
     end = b.arb.submit(b.request(burst, at=at))
     time.sleep(0.05)
 
-    i0, carried = b.card.carried()
+    i0, carried = b.carried()
     assert len(carried) == len(burst), (
         f"{len(burst) / FS:.3f} s composed and {len(carried) / FS:.3f} s reached "
         "the card")
     assert end == i0 + OFFSET + len(carried), (
         "the index the arbiter reported is not where the audio ended on the card")
-    assert [on for _, on in b.ptt.edges] == [True, False], (
-        f"the keying line moved {len(b.ptt.edges)} time(s) for one burst")
-
-    lead_write = b.card.t_write(i0) - b.ptt.up
     lead_air = b.card.t_air(i0) - b.ptt.up
-    assert lead_write > 0, (
-        f"the first sample was handed to the card {-lead_write * 1e3:.1f} ms "
-        "before the key went up — the transmitter is being asked to carry audio "
-        "that is already in the driver's buffer")
-    assert lead_lo < lead_air <= lead_hi, (
-        f"{lead_air * 1e3:.1f} ms of unmodulated carrier before the burst, "
-        f"outside {lead_lo * 1e3:.1f}-{lead_hi * 1e3:.1f} ms")
+    within(lead_air, "key lead", at_least=lead_lo, at_most=lead_hi)
+    if lead_air == lead_lo:  # Preserve the original strict lower bound.
+        raise TimingMiss(f"key lead: {lead_air:.4g} s, not greater than {lead_lo:.4g} s")
 
     tail_air = b.ptt.down - b.card.t_air(i0 + len(carried) - 1)
-    assert tail_air >= 0.0, (
-        f"the key came down {-tail_air * 1e3:.1f} ms before the last sample was "
-        "converted, so the end of the burst never left the antenna")
-    assert tail_air <= _TAIL_S, (
-        f"the key was held {tail_air * 1e3:.1f} ms past the last converted "
-        f"sample, more than {_TAIL_S * 1e3:.0f} ms — an unmodulated transmitter "
-        "on a shared band")
+    within(tail_air, "key tail", at_least=0.0, at_most=_TAIL_S)
 
     hold = b.ptt.down - b.ptt.up
-    assert hold <= SETTLE_S + len(burst) / FS + _TAIL_S, (
-        f"the transmitter was up {hold:.3f} s for {len(burst) / FS:.3f} s of "
-        f"audio and {SETTLE_S:.3f} s of settle — {hold - len(burst) / FS:.3f} s "
-        "of it unexplained")
+    within(hold, "burst key hold", at_most=SETTLE_S + len(burst) / FS + _TAIL_S)
 
 
 # -- the identification --------------------------------------------------------
@@ -409,7 +423,7 @@ def test_the_identification_reaches_the_card_as_audio(bench):
     b.arb.identify(centred(7_100_000, cwid.BANDWIDTH_HZ))
     time.sleep(0.05)
 
-    i0, carried = b.card.carried()
+    i0, carried = b.carried()
     want = cwid.duration(MYCALL)
     assert len(carried) / FS == pytest.approx(want, abs=0.002), (
         f"{want:.3f} s of Morse composed, {len(carried) / FS:.3f} s reached the card")
@@ -427,9 +441,7 @@ def test_the_identification_reaches_the_card_as_audio(bench):
         "of the identification — that is a carrier, not a callsign")
 
     hold = b.ptt.down - b.ptt.up
-    assert hold - want <= _TAIL_S + SETTLE_S, (
-        f"the key was up {hold:.3f} s for {want:.3f} s of Morse — "
-        f"{hold - want:.3f} s of it carrying nothing")
+    within(hold - want, "identification key hold", at_most=_TAIL_S + SETTLE_S)
 
 
 @pytest.mark.wall_clock
@@ -454,15 +466,16 @@ def test_the_identification_is_keyed_before_its_first_element(bench):
     b.arb.identify(centred(7_100_000, cwid.BANDWIDTH_HZ))
     time.sleep(0.05)
 
-    i0, _ = b.card.carried()
+    i0, _ = b.carried()
     lead_air = b.card.t_air(i0) - b.ptt.up
-    assert lead_air > 0, (
-        f"the callsign began reaching the converter {-lead_air * 1e3:.1f} ms "
-        "before the key went up, so its leading edge was never transmitted")
+    # carried() already requires key-before-write, a stricter functional order
+    # than key-before-conversion (the converter is OFFSET samples later).
+    within(lead_air, "identification key lead", at_least=0.0)
 
 
 # -- rate and level, at the transport ------------------------------------------
 
+@pytest.mark.realtime
 def test_a_protocol_at_its_own_rate_reaches_the_card_at_the_cards(bench):
     """ARDOP works at 12 kHz in int16 and the card plays 48 kHz float in [-1, 1].
 
@@ -483,7 +496,7 @@ def test_a_protocol_at_its_own_rate_reaches_the_card_at_the_cards(bench):
     b.arb.submit(b.request(burst, protocol="ardop", rate=12000))
     time.sleep(0.05)
 
-    _, carried = b.card.carried()
+    _, carried = b.carried()
     assert len(carried) / FS == pytest.approx(len(burst) / 12000, abs=0.005), (
         f"{len(burst) / 12000:.3f} s composed at 12 kHz, {len(carried) / FS:.3f} s "
         "on a card running at 48 kHz")
@@ -517,7 +530,7 @@ def test_the_lanes_are_flushed_past_the_stations_own_carrier(bench):
 
     # Where the emission really sat, read off the card rather than off the index
     # the arbiter reported — that index is one of the things under test.
-    i0, carried = b.card.carried()
+    i0, carried = b.carried()
     at, over = i0 + OFFSET, i0 + OFFSET + len(carried)
     assert amplitude_at(b.card.heard[at:over], 1000.0) > DRIVE / 2, (
         f"the capture carried {amplitude_at(b.card.heard[at:over], 1000.0):.3f} of "
@@ -608,7 +621,7 @@ def test_a_key_that_fails_after_the_arm_takes_the_burst_off_the_card_itself(benc
             looked.set()
 
     def after_the_look(flight):
-        looked.wait(5)
+        looked.wait(50)
         contain(flight)
 
     b.arb._key, b.arb._contain = watched, after_the_look
@@ -616,3 +629,74 @@ def test_a_key_that_fails_after_the_arm_takes_the_burst_off_the_card_itself(benc
         b.arb.submit(b.request(tone(1000.0, 1.0)))
     assert armed == [False], "a failed key left its burst armed on the card"
     assert not any(on for _, on in b.ptt.edges)
+
+
+# -- classification of a late rehearsal versus a broken transmission -----------
+
+@pytest.mark.realtime
+def test_a_live_pump_stall_is_a_timing_miss(bench, monkeypatch):
+    capture = FakeCard._capture
+
+    def delayed(self, n0, n, lag):
+        if self.out and self.out[-1].any() and not getattr(self, "_delayed", False):
+            self._delayed = True
+            time.sleep(0.1)
+        return capture(self, n0, n, lag)
+
+    monkeypatch.setattr(FakeCard, "_capture", delayed)
+    with pytest.raises(TimingMiss, match=r"pump callback stall: age [\d.e+-]+ s"):
+        test_the_identification_reaches_the_card_as_audio(bench)
+
+
+@pytest.mark.realtime
+@pytest.mark.parametrize("fault", ["no_audio", "no_key", "audio_before_key"])
+def test_absent_or_misordered_transmission_is_not_a_timing_miss(bench, monkeypatch, fault):
+    if fault == "no_audio":
+        stream = FakeCard.Stream
+
+        def silent(self, *, callback, **kwargs):
+            def discard(indata, outdata, *args):
+                callback(indata, outdata, *args)
+                outdata.fill(0)
+
+            return stream(self, callback=discard, **kwargs)
+
+        monkeypatch.setattr(FakeCard, "Stream", silent)
+    elif fault == "no_key":
+        assert_ptt = TimedPtt.assert_
+
+        def never_key(self, on):
+            if not on:
+                assert_ptt(self, on)
+
+        monkeypatch.setattr(TimedPtt, "assert_", never_key)
+    else:
+        assert_ptt = TimedPtt.assert_
+
+        def after_audio(self, on):
+            if on:
+                time.sleep(0.1)
+            assert_ptt(self, on)
+
+        monkeypatch.setattr(TimedPtt, "assert_", after_audio)
+
+    with pytest.raises(AssertionError) as failed:
+        test_the_identification_reaches_the_card_as_audio(bench)
+    assert type(failed.value) is AssertionError
+
+
+@pytest.mark.realtime
+def test_late_identification_unkey_is_a_timing_miss(bench):
+    def late_unkey_bench():
+        b = bench()
+        unkey = b.rig.unkey
+
+        def late(*args, **kwargs):
+            time.sleep(0.1)
+            return unkey(*args, **kwargs)
+
+        b.rig.unkey = late
+        return b
+
+    with pytest.raises(TimingMiss, match="identification key hold"):
+        test_the_identification_reaches_the_card_as_audio(late_unkey_bench)

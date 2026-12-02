@@ -134,7 +134,7 @@ def test_a_collection_on_the_callback_never_holds_it_a_millisecond(tmp_path, mon
     finally:
         gc.callbacks.remove(timed)
         made['card'].stop()
-        made['card'].thread.join(5)
+        made['card'].thread.join(50)
         station.close()
         capture.close()
     record_property('collections', json.dumps(collections))

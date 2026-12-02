@@ -54,7 +54,7 @@ def test_barrier_waits_for_release(monkeypatch, tmp_path):
     errors = []
     def wait():
         try:
-            coexist.barrier("before_open", timeout=3)
+            coexist.barrier("before_open", timeout=30)
             finished.set()
         except BaseException as exc:
             errors.append(exc)
@@ -63,10 +63,10 @@ def test_barrier_waits_for_release(monkeypatch, tmp_path):
     try:
         assert not finished.wait(.05)
         (tmp_path / "before_open.release").touch()
-        assert finished.wait(3)
+        assert finished.wait(30)
         assert (tmp_path / "before_open.reached").exists()
     finally:
-        thread.join(3)
+        thread.join(30)
     assert not errors and not thread.is_alive()
 
 

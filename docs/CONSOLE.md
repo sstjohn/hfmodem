@@ -43,6 +43,7 @@ built-in microphone is never chosen for you. Confirm whether to enable later
 calls. Setup only writes configuration and does not access the radio.
 Use the radio's Enhanced serial interface for CAT and its separate Standard
 interface for RTS PTT. Set CAT speed to 38400 baud, which the current launcher expects.
+Set the rig's own PTT menu to match `[rig.ptt] line = "rts"` (default) or `"dtr"` (PACTOR-only).
 
 Next choose PACTOR-3 or VARA HF and the band your antenna is ready for; the
 band menu uses your configured profile. The console fetches the current public

@@ -2,10 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """A VARA HF station's closing CW ident is not a level-6 over.
 
-2026-10-21: WI9YZA closed with a 0.69 s frame and then its ident, 168.51-172.48 s in:
-WI9YZA in Morse at 28 WPM, one carrier shifted between a 1500 Hz mark and a
-750 Hz space, 3.25 s. Over digital silence it fills a level-6
-span, and our reader, armed behind our release, NAKed it as a lost over.
+2026-10-21: WI9YZA closed with a 0.69 s frame and then its ident, 169.17-172.41 s in:
+WI9YZA in Morse, 2048-sample units (28 WPM), a keyed 1500 Hz mark over a 750 Hz
+tone at half its amplitude that comes on with the first mark and holds through
+every gap and three units past the last mark. Over digital silence it fills a
+level-6 span, and our reader, armed behind our release, NAKed it as a lost over.
 """
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ import pytest
 from hfmodem.core import cwid
 from hfmodem.kestrel.arq import phy
 from hfmodem.kestrel.vara import vara_arq as VA, vara_frames as VF, vara_mfsk as MK
+from hfmodem.tests.kestrel import held
 from .test_bw500_grant_reader_1021 import _peer_over
 
 CALLER, CALLED = "W9SSJ", "WI9YZA"
@@ -45,14 +47,32 @@ class _IO(VA.VaraIO):
     def log(self, msg): self.msgs.append(msg)
 
 
-def peer_ident(call=CALLED, dit=0.0427):
-    """Measured off b2a: a 42.7 ms dit, the space at 0.45 of the mark."""
-    keys = [(False, .03)] + [(on, s * dit / cwid.dit_seconds(20)) for on, s in cwid.keying(call, 20)]
-    keys.append((False, .254))
-    on = np.concatenate([np.full(int(s * MK.FS), k) for k, s in keys])
-    phase = np.cumsum(np.where(on, 1500.0, 750.0)) * 2 * np.pi / MK.FS
-    x = 0.33 * np.where(on, 1.0, 0.45) * np.sin(phase)
-    return np.round(x * 32767) / 32767
+#: Units of 2048 samples at 48 kHz; both tones whole cycles in each.
+IDENT_UNIT = 2048
+#: WI9YZA's ident on the close-5a cable, first and one-past-last sample.
+IDENT_SPAN = (8120112, 8275760)
+
+
+def peer_ident(call=CALLED, mark=0.298):
+    """A stock ident: the mark keyed on a steady half-amplitude 750 Hz tone,
+    hard edges, three trailing units of 750 Hz alone."""
+    units = [(on, round(s / cwid.dit_seconds(20))) for on, s in cwid.keying(call, 20)] + [(False, 3)]
+    key = np.repeat([on for on, n in units for _ in range(n)], IDENT_UNIT)
+    n = np.arange(1, len(key) + 1)
+    return mark * (key * np.sin(2 * np.pi * 1500 * n / MK.FS) + .5 * np.sin(2 * np.pi * 750 * n / MK.FS))
+
+
+@pytest.mark.skipif(not held.recording("close-5a").exists(), reason="recording unavailable")
+def test_the_model_is_the_stock_ident_on_the_cable():
+    from scipy.io import wavfile
+    fs, x = wavfile.read(held.recording("close-5a"))
+    assert fs == MK.FS
+    a, b = IDENT_SPAN
+    heard, model = np.asarray(x[a:b], float), peer_ident()
+    assert len(model) == b - a == 76 * IDENT_UNIT
+    gain = heard @ model / (model @ model)
+    assert np.sqrt(np.mean((heard - gain * model) ** 2) / np.mean(heard ** 2)) < .02
+    assert not np.any(x[a - 1536:a]) and np.any(x[a - 1537])
 
 
 #: The 16-symbol frame WI9YZA keyed ahead of its ident, demodulated off b2a.

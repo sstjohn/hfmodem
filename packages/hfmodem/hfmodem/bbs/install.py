@@ -433,14 +433,48 @@ def main(argv=None) -> int:
     parser.add_argument("--input", action="append", default=[], metavar="NAME=FILE")
     parser.add_argument("--lord-source", type=Path, help="operator LORD source tarball or pinned export tree")
     parser.add_argument("--npm-cache", type=Path, help="operator offline npm cache for LORD")
+    parser.add_argument("--node", type=Path, help="explicit absolute LORD bin/node path")
+    parser.add_argument("--node-version", help="exact LORD Node version, including v prefix")
+    parser.add_argument("--record-toolchain", action="store_true",
+                        help="print observed allowlist candidate for review; never build or accept it")
     options = parser.parse_args(argv)
+    if options.record_toolchain and (options.operation != 'install' or options.game not in {'zork', 'lord'}
+                                    or options.input):
+        parser.error('--record-toolchain requires install zork/lord without --input')
+    if options.node is not None or options.node_version is not None:
+        if (options.game != 'lord' or options.operation not in {'install', 'update', 'fetch'}
+                or options.node is None or options.node_version is None):
+            parser.error('--node and --node-version must be paired for LORD install/update/fetch')
     if options.lord_source is not None or options.npm_cache is not None:
         if (options.operation != 'install' or options.game != 'lord' or options.input
                 or options.lord_source is None or options.npm_cache is None):
             parser.error('--lord-source and --npm-cache require install lord and cannot be mixed with --input')
     installer = Installer(options.root)
     try:
-        if options.operation == "list":
+        if options.record_toolchain:
+            # Work outside the state root: observation creates no installation,
+            # receipt, world, cache or allowlist entry, even for unknown tools.
+            with tempfile.TemporaryDirectory(prefix='hfmodem-toolchain-') as temporary:
+                cwd = Path(temporary)
+                if options.game == 'zork':
+                    from .recipes.zork import observe_toolchain, TOOLCHAINS
+                    observed = observe_toolchain(cwd)
+                    fields = ('target', 'compiler')
+                else:
+                    from .recipes.lord import observe_toolchain, TOOLCHAINS, CC, CXX
+                    observed = observe_toolchain(cwd, node=options.node, node_version=options.node_version)
+                    fields = ('target', 'compiler', 'cxx_compiler', 'node', 'node_version', 'node_abi', 'node_gyp', 'npm')
+                result = {'game': options.game, 'observed': dict(zip(fields, observed)),
+                          'allowlist_entry': observed, 'allowlisted': observed in TOOLCHAINS,
+                          'action': 'Review and commit the allowlist entry before installation; recording never accepts it.'}
+                if options.game == 'lord':
+                    result['observed'].update(cc=CC, cxx=CXX)
+                if options.lord_source is not None:
+                    from .recipes.lord_operator import record_linux_esbuild
+                    if observed[0] != 'Linux x86_64':
+                        raise InstallError('dependency candidate recording is only for Linux x86_64')
+                    result['linux_esbuild'] = record_linux_esbuild(options.lord_source, options.npm_cache, cwd)
+        elif options.operation == "list":
             result = installer.list()
         elif options.operation == "inspect":
             result = installer.inspect(options.game)
@@ -451,6 +485,8 @@ def main(argv=None) -> int:
                 from .recipes.lord import recipe
             else:
                 raise InstallError("no curated recipe for this game")
+            recipe_options = ({'node': options.node, 'node_version': options.node_version}
+                              if options.node is not None else {})
             supplied = {}
             for item in options.input:
                 name, separator, path = item.partition("=")
@@ -460,14 +496,15 @@ def main(argv=None) -> int:
             if options.lord_source is not None:
                 from .recipes.lord_operator import prepare
                 with tempfile.TemporaryDirectory(prefix='hfmodem-lord-inputs-') as temporary:
-                    definition, supplied = prepare(options.lord_source, options.npm_cache, Path(temporary))
+                    definition, supplied = prepare(options.lord_source, options.npm_cache, Path(temporary), **recipe_options)
                     result = {"installation": installer.install(definition, supplied)}
             elif options.operation == "fetch":
-                result = {name: str(path) for name, path in installer.fetch(recipe()).items()}
+                result = {name: str(path) for name, path in installer.fetch(recipe(**recipe_options)).items()}
             else:
+                definition = recipe(**recipe_options)
                 if not supplied:
-                    supplied = installer.cached_inputs(recipe())
-                result = {"installation": getattr(installer, options.operation)(recipe(), supplied)}
+                    supplied = installer.cached_inputs(definition)
+                result = {"installation": getattr(installer, options.operation)(definition, supplied)}
         elif options.operation == "verify":
             result = installer.verify(options.game, options.installation)
         else:

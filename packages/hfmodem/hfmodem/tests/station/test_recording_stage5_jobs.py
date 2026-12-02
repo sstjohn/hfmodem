@@ -177,10 +177,10 @@ def test_viewer_worker_identity_and_command_include_selection(tmp_path):
         entries=lambda: {'entries': [selected]})
     jobs = module.Replays(book, script=tmp_path / 'vara_view.py', run=run)
     job = jobs.start('c2')
-    assert done.wait(3)
+    assert done.wait(30)
     worker = jobs.worker
     if worker is not None:
-        worker.join(3)
+        worker.join(30)
         assert not worker.is_alive()
     assert job.get('context_id') == 'context-c2'
     assert job.get('clock_generation') == 2 and job.get('bounds') == [START, STOP]

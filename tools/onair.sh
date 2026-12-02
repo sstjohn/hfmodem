@@ -542,7 +542,7 @@ require_hardware() {
   # Configuration and pathname checks open no device. Claim before resolving
   # the codecs or starting anything that can open CAT, audio or the keying line.
   require_ports
-  [ -e "$CAT_PORT" ] || die "CAT port $CAT_PORT missing — is the rig on and cabled?"
+  { [ "${RIG_NAME:-}" = generic ] && [ "${RIG_CAT_PTT:-0}" = 1 ]; } || [ -e "$CAT_PORT" ] || die "CAT port $CAT_PORT missing — is the rig on and cabled?"
   [ "${RIG_CAT_PTT:-0}" = 1 ] || [ -e "$PTT_PORT" ] || die "PTT port $PTT_PORT missing — set PTT_PORT if the key \
 is not on the second interface of the CAT adapter"
   claim_rig || exit $?
@@ -918,8 +918,10 @@ gate_rx_level() {
   rx_level || rc=$?
   case "$rc" in
     0) ;;
-    2) die "no audio from '$AUDIO' -- this station cannot hear the channel it is
-   about to key on, and --force is not an answer to that" ;;
+    2) [ -n "$KEY_FORCE" ] || die "no audio from '$AUDIO' -- this station cannot hear the channel it is
+   about to key on; pass --force to key anyway"
+       echo "  --force: calling anyway on a codec delivering nothing" ;;
+    3) echo "  quiet but live: calling anyway; nothing keyed from here may read back" ;;
     *) [ -n "$KEY_FORCE" ] || die "the receive level cannot carry this arm -- set the
    gain the line above names and call again, or pass --force to key anyway"
        echo "  --force: calling anyway on a receiver at that level" ;;
@@ -993,6 +995,7 @@ rig_power() {
 # `rigctld_stop` is not a `rigctl` mid-exit; it is a process that will not leave
 # on its own, and sleeping on it spends the gap before saying so.
 cat_free_or_die() {
+  if [ "${RIG_NAME:-}" = generic ] && [ "${RIG_CAT_PTT:-0}" = 1 ]; then return 0; fi
   claim_pending cat-free
   local held
   held="$(lsof "$CAT_PORT" 2>/dev/null)" || return 0
@@ -1015,8 +1018,9 @@ def admission_failed():
         admission.failed()
         print("CLAIM NOT ADMITTED capture open failed", flush=True)
 atexit.register(admission_failed)
+import math
 import numpy as np, sounddevice as sd
-from hfmodem.core.levels import NO_AUDIO_CAUSE, RX_SILENT_RMS
+from hfmodem.core.levels import NO_AUDIO_CAUSE, is_digital_silence
 ins = [i for i, x in enumerate(sd.query_devices())
        if "$AUDIO" in x["name"] and x["max_input_channels"] > 0]
 if not ins:
@@ -1039,8 +1043,8 @@ r = float(np.sqrt(np.mean(a.astype(float) ** 2)))
 # answer was.
 if r > 0.01:
     print(f"  receiver rms {r:.5f} -> LIVE, not transmitting")
-elif r > RX_SILENT_RMS:
-    print(f"  receiver rms {r:.5f} -> QUIET: the codec is delivering audio and "
+elif not is_digital_silence(a):
+    print(f"  receiver rms {r:.5f} ({20 * math.log10(r):.1f} dBFS) -> QUIET: the codec is delivering audio and "
           "the band is not. Check the radio's AF gain, its VFO and its mode "
           "before suspecting the keying line. This reading is of the room; the "
           "one that measures the line itself is the PTT verdict 'down' prints.")

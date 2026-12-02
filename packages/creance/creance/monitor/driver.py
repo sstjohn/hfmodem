@@ -39,6 +39,7 @@ from hfhost.audio import FS, SAMPLE_WIDTH, CommandSource
 from hfhost.waits import join
 
 from .activity import Detection
+from .transport import MAX_SAMPLES, Record
 
 RUNNERS = Path(__file__).resolve().parent / "runners"
 #: source tree holding both the modem distribution and the shared field tools
@@ -55,6 +56,7 @@ class MonitorSpec:
     runner: str               # runner script path
     cwd: str                  # tree the runner resolves its inputs against
     args: tuple[str, ...] = ()
+    indexed: bool = False     # runner accepts source-indexed records, not raw PCM
 
     def available(self) -> bool:
         return not self.unavailable()
@@ -107,7 +109,8 @@ def _probe(spec: "MonitorSpec") -> str:
     costs a subprocess.
     """
     try:
-        proc = subprocess.Popen([spec.interpreter, spec.runner, *spec.args],
+        proc = subprocess.Popen([spec.interpreter, spec.runner, *spec.args,
+                                 *(['--indexed-v1'] if spec.indexed else [])],
                                 cwd=spec.cwd, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                 start_new_session=True)
@@ -147,7 +150,8 @@ def default_specs(base: str | Path | None = None,
     return [MonitorSpec(name, _interpreter(), str(RUNNERS / f"{name}_runner.py"),
                         str(root),
                         ("--deep",) if deep and name == "kestrel" else
-                        ("--no-rtty-usos",) if no_rtty_usos and name == "lanner" else ())
+                        ("--no-rtty-usos",) if no_rtty_usos and name == "lanner" else (),
+                        indexed=name == "shrike")
             for name in ("kestrel", "shrike", "besra", "p4", "lanner")]
 
 
@@ -254,9 +258,17 @@ class ModemMonitor:
         self.lossy = lossy
         #: audio this monitor never saw because its backlog was full
         self.dropped_samples = 0
+        self.gaps = self.lost_samples = 0
+        self.queue_age_seconds = 0.0
+        self.runner_stats: dict = {}
+        self.indexed = spec.indexed
+        self._source_epoch = 0
+        self._source_end = None
+        self._source_start = None
         self._cap = int(backlog_s * FS) * SAMPLE_WIDTH
         self._cv = threading.Condition()
-        self._pending: deque[tuple[int, float, bytes]] = deque()
+        self._pending: deque[tuple[int, int, float, bytes]] = deque()
+        self._dropped: deque[tuple[int, int, int]] = deque()
         self._queued = 0
         self._closing = False
         self._clock = _Clock()
@@ -271,7 +283,8 @@ class ModemMonitor:
         # console's to turn into a drain, and a runner that took it too died
         # mid-block with a traceback.
         self.proc = subprocess.Popen(
-            [self.spec.interpreter, self.spec.runner, *self.spec.args],
+            [self.spec.interpreter, self.spec.runner, *self.spec.args,
+             *(['--indexed-v1'] if self.indexed else [])],
             cwd=self.spec.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, bufsize=0, start_new_session=True,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
@@ -305,43 +318,98 @@ class ModemMonitor:
         """
         if not self.alive:
             return
+        if len(pcm) % SAMPLE_WIDTH:
+            raise ValueError('partial PCM sample')
         arrived = time.time()
         with self._cv:
+            if self._source_start is None:
+                self._source_start = t0
+            if self._source_end is not None and t0 < self._source_end:
+                self._source_epoch += 1
+            self._source_end = t0 + len(pcm) // SAMPLE_WIDTH
             if not self.lossy:
                 self._cv.wait_for(lambda: (self._queued + len(pcm) <= self._cap
                                            or not self._pending or not self.alive))
                 if not self.alive:
                     return
             while self._pending and self._queued + len(pcm) > self._cap:
-                _, _, old = self._pending.popleft()
+                old_epoch, old_t0, _, old = self._pending.popleft()
                 self._queued -= len(old)
-                self.dropped_samples += len(old) // SAMPLE_WIDTH
-            self._pending.append((t0, arrived, pcm))
+                count = len(old) // SAMPLE_WIDTH
+                self.dropped_samples += count
+                if self.indexed and count:
+                    if (self._dropped and self._dropped[-1][0] == old_epoch
+                            and sum(self._dropped[-1][1:]) == old_t0):
+                        e, start, lost = self._dropped.pop()
+                        self._dropped.append((e, start, lost + count))
+                    else:
+                        self._dropped.append((old_epoch, old_t0, count))
+            self._pending.append((self._source_epoch, t0, arrived, pcm))
             self._queued += len(pcm)
             self._cv.notify_all()
 
     def _write(self) -> None:
         assert self.proc is not None and self.proc.stdin is not None
         stdin = self.proc.stdin
+        epoch, expected = 0, None
+
+        def gap(t0, count, source_epoch):
+            self.gaps += 1
+            self.lost_samples += count
+            while count > MAX_SAMPLES:
+                Record('gap', source_epoch, t0, MAX_SAMPLES).write_to(stdin)
+                t0 += MAX_SAMPLES
+                count -= MAX_SAMPLES
+            Record('gap', source_epoch, t0, count).write_to(stdin)
+
         while True:
             with self._cv:
                 while not self._pending and not self._closing:
                     self._cv.wait()
                 if not self._pending:
                     break
-                t0, arrived, pcm = self._pending.popleft()
+                source_epoch, t0, arrived, pcm = self._pending.popleft()
+                dropped = list(self._dropped)
+                self._dropped.clear()
                 self._queued -= len(pcm)
                 self._clock.mark(t0, arrived, len(pcm) // SAMPLE_WIDTH)
                 self._cv.notify_all()          # a lossless feed may be waiting
             try:
-                stdin.write(pcm)
+                self.queue_age_seconds = max(self.queue_age_seconds, time.time() - arrived)
+                if self.indexed:
+                    if expected is None:
+                        expected = self._source_start
+                    for lost_epoch, start, count in dropped:
+                        end = start + count
+                        if lost_epoch == epoch and start >= expected:
+                            start = expected
+                        gap(start, end - start, lost_epoch)
+                        epoch, expected = lost_epoch, end
+                    if source_epoch != epoch:
+                        gap(t0, 0, source_epoch)
+                    elif t0 != expected:
+                        gap(min(t0, expected), abs(t0 - expected), source_epoch)
+                    count = len(pcm) // SAMPLE_WIDTH
+                    for at in range(0, count, MAX_SAMPLES):
+                        chunk = pcm[at * SAMPLE_WIDTH:(at + MAX_SAMPLES) * SAMPLE_WIDTH]
+                        Record('pcm', source_epoch, t0 + at,
+                               len(chunk) // SAMPLE_WIDTH, chunk, arrived).write_to(stdin)
+                    epoch, expected = source_epoch, t0 + count
+                else:
+                    stdin.write(pcm)
                 stdin.flush()
             except (BrokenPipeError, OSError, ValueError):
                 self._retire()
                 return
         try:
+            if self.indexed:
+                end = self._source_end or 0
+                if expected is not None and end != expected:
+                    gap(min(end, expected), abs(end - expected), self._source_epoch)
+                Record('eof', self._source_epoch, end, 0).write_to(stdin)
+                stdin.flush()
             stdin.close()          # EOF: the runner flushes what it still owes
-        except OSError:
+        except (BrokenPipeError, OSError, ValueError):
             pass
 
     def _read(self) -> None:
@@ -356,7 +424,10 @@ class ModemMonitor:
                 continue                       # a stray print is not a detection
             if "heard" in obj and "t" not in obj:
                 with self._cv:
-                    self._decoded = self._clock.locate(float(obj["heard"]))[0]
+                    if 'p2_stats' in obj:
+                        self.runner_stats = obj['p2_stats']
+                    self._decoded = (float(obj["heard"]) if self.indexed else
+                                     self._clock.locate(float(obj["heard"]))[0])
                 continue
             obj.setdefault("modem", self.spec.name)
             try:
@@ -365,7 +436,13 @@ class ModemMonitor:
                 continue
             with self._cv:
                 stream_t, wall = self._clock.locate(d.t)
-                if d.t_start is not None:
+                if self.indexed:
+                    stream_t = d.t
+                    marks = [m for m in self._clock._marks if m[1] <= round(d.t * FS)]
+                    if marks:
+                        _, at, arrival = marks[-1]
+                        wall = arrival + d.t - at / FS
+                if d.t_start is not None and not self.indexed:
                     d = replace(d, t_start=self._clock.locate(d.t_start)[0])
             self.out.put(replace(d, t=stream_t, wall=wall))
         self._decoded = math.inf

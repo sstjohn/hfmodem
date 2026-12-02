@@ -916,13 +916,16 @@ def line_proof(ptt_factory=None):
     return verdict
 
 
-def line_factory(port):
+def line_factory(port, *, line=None):
     if serial_port(port) is None:
         return None
 
+    from .config import ptt_line
+    line = ptt_line() if line is None else line
+
     def open_line():
         from .ptt import RtsPtt
-        ptt = RtsPtt(port)
+        ptt = RtsPtt(port, line=line)
         ptt.open()
         return ptt
     return open_line

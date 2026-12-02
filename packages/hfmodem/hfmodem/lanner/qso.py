@@ -1112,6 +1112,7 @@ def _run_terminal(args, admission, held) -> int:
     from hfmodem.lanner import terminal
     from hfmodem.station.qsolog import QsoLog
 
+    config.require_supported_line_ptt(rig_name=args.rig, error=SystemExit)
     rate = rtty.Rate.parse(args.rate)
     path = os.environ.get(config.STATION_ENV)
     cfg = config.load(path, rig_name=args.rig) if path and Path(path).is_file() else None

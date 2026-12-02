@@ -9,7 +9,7 @@ import os
 import sqlite3
 import time
 
-from ..games.lord import LordAdapter as RuntimeLordAdapter, LordContext, LordFactory
+from ..games.lord import NODE, LordAdapter as RuntimeLordAdapter, LordContext, LordFactory
 from ..model import Presentation
 from ..install import InstallError
 from ..store import WorldLock
@@ -63,11 +63,11 @@ class LordAdapter(RuntimeLordAdapter):
 
 class SmokeLordFactory(LordFactory):
     def for_session(self, context):
-        return LordAdapter(self.folder, self.world, context)
+        return LordAdapter(self.folder, self.world, context, node=self.node)
 
 
 class Realm:
-    def __init__(self, installation: Path, state: Path):
+    def __init__(self, installation: Path, state: Path, *, node: Path = NODE):
         self.installation = installation
         self.state = state
         self.world = state/'world'
@@ -76,6 +76,7 @@ class Realm:
         self.text = ''
         self.transcript = []
         self.player_id = None
+        self.node = node
 
     def __enter__(self):
         return self
@@ -121,7 +122,7 @@ class Realm:
             raise InstallError('previous LORD writer still alive')
         self.player_id = player_id
         context = LordContext(player_id,'local',60,time.monotonic()+900,False,Presentation(),True)
-        self.adapter = LordAdapter(self.installation,self.world,context)
+        self.adapter = LordAdapter(self.installation,self.world,context,node=self.node)
         if deadline is not None:
             prepare = self.adapter._prepare
             def short_deadline():

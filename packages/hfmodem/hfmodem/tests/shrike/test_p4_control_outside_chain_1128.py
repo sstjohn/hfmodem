@@ -65,8 +65,9 @@ def test_ws8eoc_1549_data_v27_survives_a_control_and_unread_long(control):
     assert (decoded.word, decoded.ack_reason) == ('X27', 'new packet after V27')
 
 
+# K4MSU 2026-11-25 15:05Z: T27 on unread normal-long c2 preceded its repeat.
 @pytest.mark.parametrize('scope,expected', [
-    ('same-epoch', 'X27'), ('new-epoch', 'T27'), ('v53', 'T27'),
+    ('same-epoch', 'T27'), ('new-epoch', 'T27'), ('v53', 'T27'),
     ('non-toggle', 'U27'), ('cannot-ack', 'V27'), ('unkeyed', 'T27'),
 ])
 def test_data_repeat_selection_keeps_its_scope(scope, expected):

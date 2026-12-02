@@ -148,6 +148,20 @@ def test_recover_splits_observe_and_scan_outputs_and_passes_heard_content(tmp_pa
     assert called[1][1]['heard'] is None and called[1][0] == ([obs], [])
     run(capsys, 'recover', obs, '--out', tmp_path / 'every-row', '--phase-floor', 0)
     assert called[2][1]['phase_fit_options']['floor'] == 0
+    assert not called[2][1]['full_scan']
+    run(capsys, 'recover', obs, '--out', tmp_path / 'certain', '--full-scan')
+    assert called[3][1]['full_scan']
+
+
+def test_inspect_says_plainly_when_a_head_was_assumed(tmp_path, capsys):
+    path = banks.write(copy('assumed'), tmp_path / 'assumed')
+    code, out, err = run(capsys, 'inspect', path)
+    assert code == 0 and 'assumed' not in json.loads(out)
+    chain = dict(assumes=dict(heads=['2300', '500'], what='randomize-class'))
+    (tmp_path / 'assumed.evidence.json').write_text(json.dumps(dict(chain=chain)))
+    code, out, err = run(capsys, 'inspect', path)
+    said = json.loads(out)['assumed']
+    assert '2300, 500 Hz' in said and 'can be flown' in said and '--full-scan' in said
 
 
 @pytest.mark.slow

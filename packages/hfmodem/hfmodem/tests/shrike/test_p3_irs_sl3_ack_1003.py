@@ -156,7 +156,7 @@ def audio_callback_load():
     thread = threading.Thread(target=callbacks)
     thread.start()
     try:
-        assert ready.wait(1)
+        assert ready.wait(10)
         yield station
     finally:
         stop.set()

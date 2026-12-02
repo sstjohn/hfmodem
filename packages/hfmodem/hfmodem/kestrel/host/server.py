@@ -89,6 +89,7 @@ class HostSession(ModemObserver):
 
         # configuration state (set by host commands)
         self.mycall: list[str] = []
+        self.tune = -5
         self.bandwidth = "500"
         self.compression = getattr(modem, 'default_compression', 'TEXT')
         self.session_mode = None
@@ -356,21 +357,22 @@ class HostSession(ModemObserver):
 
     def _dispatch_live(self, cmd: str) -> None:
         self._log("app->modem", cmd)
-        cmd = cmd.strip()
-        if not cmd:
+        # A client ending its lines in CR LF leaves the LF at the head of the next.
+        cmd = cmd.lstrip("\n")
+        if not cmd.strip():
             return
-        verb = cmd.split()[0].upper()
+        words = cmd.split(" ")
+        verb, args = words[0], words[1:]
         up = cmd.upper()
 
         # -- configuration -------------------------------------------------
         if verb == "MYCALL":
-            calls = cmd.split()[1:]
-            if not calls or len(calls) > 5:
-                self._send_cmd(WRONG)
-                return
-            self._modem.set_mycall(calls)
-            self.mycall = calls
-            self._send_cmd(OK)
+            self._set_mycall(args)
+            return
+        # A VARA HF station takes a command as sent: case and spacing included.
+        if verb != verb.upper() or "" in words:
+            self._send_cmd(WRONG)
+            return
 
         elif up in ("LISTEN ON", "LISTEN CQ", "LISTEN OFF"):
             previous = self.listening, self.listen_cq
@@ -388,9 +390,8 @@ class HostSession(ModemObserver):
                               else SessionState.DISCONNECTED)
             self._send_cmd(OK)
 
-        elif verb == "BW" or (verb.startswith("BW") and verb[2:].isdigit()):
-            # Accept both "BW500" (the form Pat sends) and "BW 500".
-            arg = verb[2:] if len(verb) > 2 else (cmd.split()[1] if len(cmd.split()) > 1 else "")
+        elif verb.startswith("BW") and not args:
+            arg = verb[2:]
             if arg in BANDWIDTHS:
                 self._modem.set_bandwidth(arg)
                 self.bandwidth = arg
@@ -411,12 +412,12 @@ class HostSession(ModemObserver):
 
         # -- session verbs -------------------------------------------------
         elif verb == "CONNECT":
-            parts = cmd.split()
-            if len(parts) < 3:
+            parts = words
+            if len(parts) != 3 and (len(parts) < 5 or parts[3].upper() != "VIA"):
                 self._send_cmd(WRONG)
                 return
             src, dst = parts[1], parts[2]
-            vias = parts[4:] if len(parts) > 3 and parts[3].upper() == "VIA" else None
+            vias = parts[4:] or None
             if self.state not in (SessionState.DISCONNECTED, SessionState.LISTENING):
                 self._send_cmd(WRONG)
                 return
@@ -529,11 +530,42 @@ class HostSession(ModemObserver):
             # invoking an RF control.
             self._send_cmd(OK)
 
-        elif verb == "VERSION":
+        elif up in ("IGNOREKISSDCD ON", "IGNOREKISSDCD OFF", "GATEWAY ON", "GATEWAY OFF") \
+                or verb == "RETRIES" and len(args) == 1 \
+                or verb == "DRIVELEVEL" and len(args) == 1 and args[0].lstrip("-").isdigit():
+            # Acknowledged as a VARA HF station does; the station owns drive
+            # level and retry policy.
+            self._send_cmd(OK)
+
+        elif verb == "TUNE" and len(args) == 1 and (
+                args[0] in ("?", "OFF") or args[0].lstrip("-").isdigit()):
+            if args[0] == "?":
+                self._send_cmd(f"TUNE {self.tune}")
+                return
+            if args[0] != "OFF":
+                self.tune = int(args[0])
+            self._send_cmd(OK)
+
+        elif verb == "VERSION" and not args:
             self._send_cmd(VERSION_STRING)  # UNVERIFIED: Pat-Vara only
 
         else:
             self._send_cmd(WRONG)
+
+    def _set_mycall(self, calls: list[str]) -> None:
+        """Up to five calls. A VARA HF station answers WRONG for a call it
+        cannot take or a sixth, then OK; the valid ones of the five stand."""
+        from ..vara.vara_frames import valid_callsign
+        if not calls:
+            self._send_cmd(WRONG)
+            return
+        valid = [call for call in calls[:5] if valid_callsign(call)]
+        if len(valid) < len(calls):
+            self._send_cmd(WRONG)
+        if valid:
+            self._modem.set_mycall(valid)
+            self.mycall = valid
+        self._send_cmd(OK)
 
     # -- inbound: data channel --------------------------------------------
 

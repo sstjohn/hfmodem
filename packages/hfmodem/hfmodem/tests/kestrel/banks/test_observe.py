@@ -284,11 +284,11 @@ def test_no_tables_even_when_receivers_are_poisoned(tmp_path, monkeypatch):
     tree = ast.parse(Path(air.__file__).read_text())
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            assert all(n.name.split('.')[-1] not in {'cq', 'beacon', 'tablegen', 'bw2750_allocations'}
+            assert all(n.name.split('.')[-1] not in {'cq', 'beacon', 'tablegen'}
                        for n in node.names)
         if isinstance(node, ast.ImportFrom):
-            assert (node.module or '').split('.')[-1] not in {'cq', 'beacon', 'tablegen', 'bw2750_allocations'}
-            assert not set(n.name for n in node.names) & {'cq', 'beacon', 'tablegen', 'bw2750_allocations'}
+            assert (node.module or '').split('.')[-1] not in {'cq', 'beacon', 'tablegen'}
+            assert not set(n.name for n in node.names) & {'cq', 'beacon', 'tablegen'}
     path, _, _, _ = _fixture(tmp_path, family='beacon')
     assert len(air.observe(path, io.StringIO(), bw=500)) == 2
 
@@ -485,7 +485,7 @@ def test_tap_tx_mapping_and_attribution(tmp_path):
 def test_new_paths_never_call_receiver_tables(tmp_path, monkeypatch):
     import builtins
     original_import = builtins.__import__
-    forbidden = {'tablegen', 'bw2750_allocations', 'cq', 'beacon', 'varatone', 'varaofdm',
+    forbidden = {'tablegen', 'cq', 'beacon', 'varatone', 'varaofdm',
                  'varahf500', 'varahf2300'}
 
     def guarded_import(name, *args, **kwargs):

@@ -21,23 +21,27 @@ you mean to call somebody.
 from __future__ import annotations
 
 import argparse
+import os
 import time
 
 from . import session, spec
+from ..core import config
+from ..core.config import ptt_line
 from ..core.devices import find_device
 from ..core.ptt import PttError
 from ..core.occupied import FILTER_HZ
 from ..core.rigs import RIGS, mode_passband
-from .ota import Rig, _play, center_to_dial, ptt_device, GATEWAYS, NO_KEYING_LINE
+from .ota import Rig, _play, center_to_dial, ptt_device, explicit_ptt_port, GATEWAYS, NO_KEYING_LINE
 
 
 def main():
     p = argparse.ArgumentParser(description="shrike on-air TX beacon")
     p.add_argument("--rig", choices=list(RIGS), default="ftdx10",
                    help="rig profile (default: %(default)s, the station rig)")
-    p.add_argument("--serial", required=True,
+    p.add_argument("--serial",
                    help="CAT serial port, e.g. /dev/cu.usbserial-XXXXB0 -- "
                         "`ls /dev/cu.*` to find yours")
+    p.add_argument("--ptt-port")
     p.add_argument("--baud", type=int, default=0)
     p.add_argument("--mycall", required=True)
     p.add_argument("--dxcall", required=True,
@@ -51,6 +55,8 @@ def main():
     p.add_argument("--max-key", type=float, default=6.0)
     p.add_argument("--audio-out")
     args = p.parse_args()
+    if not args.serial and args.rig != "generic":
+        p.error("--serial is required for local CAT")
 
     if RIGS[args.rig].get("ptt_iface") is None:
         print(NO_KEYING_LINE, flush=True)
@@ -76,15 +82,23 @@ def _run(args, dial, admission):
     audio = session.build_session(args.dxcall.upper(), [], sl=2)
     dur = len(audio) / spec.SAMPLE_RATE
     out_dev = find_device(args.audio_out, "out")
-    r = RIGS[args.rig]
+    path = os.environ.get(config.STATION_ENV)
+    r = config.load(path, rig_name=args.rig).resolved_profile if args.rig == "generic" and path else RIGS[args.rig]
     # The same arm gate and the same conversion ota.run makes: the operator's
     # fix is a flag, not a stack trace.
-    try:
-        ptt_port = ptt_device(args.rig, args.serial)
-    except PttError as exc:
-        raise SystemExit(f"NOT KEYING: {exc}") from None
-    rig = Rig(r["model"], args.serial, args.baud or r["baud"],
-              ptt_type="LINE", ptt_port=ptt_port, descriptor=admission.claim)
+    from .standalone_cat import resolve_run, CatRig
+    cat_profile = resolve_run(args)
+    if cat_profile:
+        args.transmit = True
+        rig = CatRig(args, descriptor=admission.claim, dial=dial)
+    else:
+        try:
+            ptt_port = explicit_ptt_port(args.rig, getattr(args, "ptt_port", None)) or ptt_device(args.rig, args.serial)
+        except PttError as exc:
+            raise SystemExit(f"NOT KEYING: {exc}") from None
+        rig = Rig(r["model"], args.serial, args.baud or r["baud"],
+                  ptt_type="LINE", ptt_port=ptt_port, ptt_line=ptt_line(),
+                  descriptor=admission.claim)
     try:
         if not (rig.set_mode(r["mode"], mode_passband(r, FILTER_HZ)) and rig.set_freq(dial)):
             raise SystemExit(f"NOT KEYING: rigctl on {args.serial} did not take "
@@ -99,7 +113,10 @@ def _run(args, dial, admission):
         admission.opened()
         for i in range(1, args.count + 1):
             print(f"  key {i}/{args.count}", flush=True)
-            _play(audio, out_dev, args.max_key, rig)
+            _play(audio, out_dev, args.max_key, rig,
+                  **({"settle": cat_profile["settle"],
+                      "prepared_key": rig.prepare_playback(audio, cat_profile["settle"])}
+                     if cat_profile else {}))
             # A keying is only a keying if the channel that took it is still
             # standing; without this, a rigctl that died mid-run let every
             # remaining cycle count itself as sent.

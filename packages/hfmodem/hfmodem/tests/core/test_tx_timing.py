@@ -11,7 +11,8 @@ from hfmodem.core.rigs import RIGS, resolve_tx_timing
 def _audio_table(rig, *, input='', output='', latency=None):
     chain = RIGS[rig].get('audio_chain')
     header = f'[audio.chains.{chain}]\n' if chain else '[audio]\n'
-    return (header + (f'input="{input}"\n' if input else '')
+    generic = '[rig.profiles.generic]\nmodel=3073\nbaud=19200\n' if rig == 'generic' else ''
+    return (generic + header + (f'input="{input}"\n' if input else '')
             + (f'output="{output}"\n' if output else '')
             + (f'tx_latency_ms={latency}\n' if latency is not None else ''))
 

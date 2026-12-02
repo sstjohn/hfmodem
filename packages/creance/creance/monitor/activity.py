@@ -77,6 +77,10 @@ class Detection:
     text: str | None = None           # decoded text (CW)
     via: str | None = None            # the dispatch that decoded it: whole-band | per-track
 
+    monitor: dict | None = None
+    packet: list | None = None
+    text_lines: list[str] | None = None
+
     @classmethod
     def from_json(cls, obj: dict) -> "Detection":
         return cls(
@@ -99,7 +103,8 @@ class Detection:
 
 _MEASURED = {"centre_hz": float, "rf_hz": float, "bw_hz": float,
              "offset_hz": float, "level_dbfs": float, "over_db": float, "cadence_s": float,
-             "track": int, "t_start": float, "text": str, "via": str}
+             "track": int, "t_start": float, "text": str, "via": str,
+             "monitor": dict, "packet": list, "text_lines": list}
 
 
 def _opt(value, kind):

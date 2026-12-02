@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from hfmodem.contact import slots as S
+from hfmodem.kestrel.coding.crc import crc16_genibus
 from hfmodem.kestrel.rx.varahf500 import FrameResult
 from hfmodem.kestrel.rx.observation import FrameOrigin
 from hfmodem.tests.contact.test_slots import watched
@@ -19,7 +20,7 @@ def frames():
     for index, sample in enumerate(SAMPLES):
         body = bytes.fromhex(sample['payload_hex']) + b'\x09'
         result.append(FrameResult(index * S.UI.PERIOD[1], (), 0, 1., True,
-                                  body + S.crc16_genibus(body).to_bytes(2, 'big'), level=1))
+                                  body + crc16_genibus(body).to_bytes(2, 'big'), level=1))
     return result
 
 
@@ -56,7 +57,7 @@ def test_split_ui_never_delivers_an_unvalidated_group(mutation):
         target = first if mutation == 'checksum' else last
         body = bytearray(target.frame_bytes[:-2])
         body[1 if mutation == 'checksum' else -2 if mutation == 'padding' else -1] ^= 0x10 if mutation == 'checksum' else 1
-        target.frame_bytes = bytes(body) + S.crc16_genibus(body).to_bytes(2, 'big')
+        target.frame_bytes = bytes(body) + crc16_genibus(body).to_bytes(2, 'big')
     elif mutation == 'crc':
         last.frame_bytes = last.frame_bytes[:-1] + bytes([last.frame_bytes[-1] ^ 1])
         last.crc_ok = False
@@ -82,7 +83,7 @@ def test_group_parser_checks_logged_checksum_and_complement_padding():
 def test_connected_text_with_ui_type_does_not_start_a_group():
     body = bytes.fromhex('c88048656c6c6f212109')
     frame = FrameResult(0, (), 0, 1., True,
-                        body + S.crc16_genibus(body).to_bytes(2, 'big'), level=1)
+                        body + crc16_genibus(body).to_bytes(2, 'big'), level=1)
     m, ch, ev = monitor()
     found = m._frame(ch, ev, frame)
     assert getattr(ch, 'ui_group', None) is None

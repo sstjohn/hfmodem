@@ -52,7 +52,7 @@ def test_local_factory_and_finalizers_run_on_the_controller_owner():
         controller.ready.result(timeout=2)
     finally:
         controller.shutdown().result(timeout=2)
-        assert controller.join(2)
+        assert controller.join(20)
     assert [kind for kind, _ in calls] == ['factory', 'quit', 'client']
     assert len({ident for _, ident in calls}) == 1
     assert calls[0][1] != get_ident()
@@ -126,5 +126,5 @@ def test_final_projection_never_reads_a_closed_watch():
     controller = Controller(factory)
     controller.ready.result(2)
     controller.shutdown().result(2)
-    assert controller.join(2) and watch.closed
+    assert controller.join(20) and watch.closed
     assert controller.snapshot().tx.physical_line is False

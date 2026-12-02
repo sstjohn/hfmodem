@@ -4,6 +4,11 @@
 from __future__ import annotations
 
 import copy
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
 
 import pytest
 
@@ -302,3 +307,211 @@ def test_ft891_still_accepts_all_physical_timing_overrides(capsys):
     assert all(sources[key] == "station-toml" for key in overrides)
     assert profile["tx_latency_status"] == "MEASURED"
     assert not capsys.readouterr().err
+
+
+def test_generic_imports_station_and_onair():
+    result = subprocess.run(
+        [sys.executable, "-c",
+         "import hfmodem.station.preflight; import hfmodem.shrike.onair"],
+        env={**os.environ, "HFMODEM_RIG": "generic"},
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("name", rigs.RIGS)
+def test_profile_completeness(name):
+    profile = rigs.RIGS[name]
+    assert {"tr_switch_s", "tr_recovery_slack_s", "settle", "tx_latency_ms"} <= profile.keys()
+    if profile.get("cat") != "x6100_base":
+        assert profile["baud"] > 0
+
+
+def test_existing_profiles_equal_base_snapshot():
+    snapshot = runpy.run_path(str(Path(__file__).with_name("fixtures") / "rig_profiles_base.py"))["PROFILES"]
+    def freeze(value):
+        if callable(value):
+            return {sample: value(sample) for sample in
+                         ("", "bad", "0+0000", "0-9999", "0+9999", "0+10000",
+                          "00", "000", "030", "255", "256", "-1")}
+        if isinstance(value, dict):
+            return {key: freeze(item) for key, item in value.items()}
+        if isinstance(value, tuple):
+            return tuple(freeze(item) for item in value)
+        return value
+    assert freeze({name: rigs.resolve_profile(name, environ={})[1] for name in snapshot}) == freeze(snapshot)
+
+
+@pytest.mark.parametrize("line", [None, "rts", "dtr"])
+def test_generic_station_overrides(line):
+    raw = station()
+    raw["rig"]["model"] = "generic"
+    raw["rig"]["profiles"] = {"generic": {"model": 3073, "baud": 19200}}
+    if line is not None:
+        raw["rig"]["ptt"]["line"] = line
+    cfg = config.parse(raw, environ={})
+    assert cfg.resolved_profile["model"] == 3073
+    assert cfg.resolved_profile["baud"] == 19200
+    assert cfg.rig.ptt.line == (line or "rts")
+    assert cfg.rig.mode == "PKTUSB"
+    assert cfg.rig.ptt.settle_s == .035
+
+
+@pytest.mark.parametrize("model", [None, 0, -1, True, "3073"])
+def test_generic_local_cat_requires_hamlib_model(model):
+    raw = station()
+    raw["rig"]["model"] = "generic"
+    raw["rig"]["profiles"] = {"generic": {} if model is None else {"model": model}}
+    raw["rig"].update(cat="yaesu", ptt={"backend": "rts"})
+    with pytest.raises(config.ConfigError, match="positive Hamlib model"):
+        config.parse(raw, environ={})
+
+
+def test_invalid_ptt_line_is_refused():
+    raw = station()
+    raw["rig"]["ptt"]["line"] = "cts"
+    with pytest.raises(config.ConfigError, match="line"):
+        config.parse(raw, environ={})
+
+
+@pytest.mark.parametrize("line", [None, "rts"])
+def test_station_constructs_configured_ptt_line(monkeypatch, line):
+    from hfmodem.station import process
+    raw = station()
+    raw["station"].update(transmit=True, mycall="W1TEST")
+    if line is not None:
+        raw["rig"]["ptt"]["line"] = line
+    cfg = config.parse(raw, environ={})
+    seen = []
+    class Constructed(Exception):
+        pass
+    def construct(port):
+        seen.append((port, "rts"))
+        raise Constructed
+    monkeypatch.setattr(process, "cat_driver", lambda cfg: type("Driver", (), {"close": lambda self: None})())
+    monkeypatch.setattr(process, "RtsPtt", construct)
+    runtime = process.Station(cfg)
+    with pytest.raises(Constructed):
+        runtime.open_rig()
+    assert seen == [("mobile-line", line or "rts")]
+
+
+def test_generic_profile_values():
+    profile = rigs.RIGS["generic"]
+    assert (profile["settle"], profile["tr_switch_s"], profile["tr_recovery_slack_s"]) == (.035, .065, .015)
+    assert (profile["tx_latency_ms"], profile["tx_latency_status"]) == (0, "UNMEASURED")
+    assert (profile["mode"], profile["ptt_type"], profile["ptt_iface"]) == ("PKTUSB", "RIG", 1)
+    assert profile["tune_carrier"] is True
+    assert "unverified" in profile["note"].lower() and "untested Hamlib rigs" in profile["note"]
+
+
+@pytest.mark.parametrize("name,mode", [("ft891", "PKTUSB"), ("ftdx10", "PKTUSB")])
+def test_measured_station_without_mode_keeps_base_mode(name, mode):
+    raw = station()
+    raw["rig"]["model"] = name
+    assert "mode" not in raw["rig"]
+    assert config.parse(raw, environ={}).rig.mode == mode
+
+
+@pytest.mark.parametrize("line", [None, "dtr"])
+def test_station_ptt_line_helper(tmp_path, monkeypatch, line):
+    path = tmp_path / "station.toml"
+    path.write_text('schema=1\n[station]\ncontrol="local"\nregulatory="unregulated"\nbecause="offline fixture"\n[rig]\nmodel="ft891"\n[rig.ptt]\n' +
+                    (f'line="{line}"\n' if line else ''))
+    monkeypatch.setenv("HFMODEM_STATION", str(path))
+    monkeypatch.delenv("HFMODEM_RIG", raising=False)
+    assert config.ptt_line() == (line or "rts")
+    assert config.ptt_line({"HFMODEM_STATION": str(path)}) == (line or "rts")
+    assert config.ptt_line({}) == "rts"
+    monkeypatch.delenv("HFMODEM_STATION")
+    assert config.ptt_line() == "rts"
+
+
+@pytest.mark.parametrize("name", ["generic", "ft891", "ftdx10"])
+def test_flight_profile_is_generic_only_and_copies_station_audio(tmp_path, monkeypatch, name):
+    from argparse import Namespace
+    path = tmp_path / "station.toml"
+    path.write_text(f'''schema=1
+[station]
+control="local"
+regulatory="unregulated"
+because="offline fixture"
+[rig]
+model="{name}"
+[rig.profiles.{name}]
+model=3073
+baud=19200
+settle=0.037
+[audio]
+input="fixture ADC"
+output="fixture DAC"
+[audio.chains.generic]
+input="fixture ADC"
+output="fixture DAC"
+''')
+    monkeypatch.setenv("HFMODEM_STATION", str(path))
+    monkeypatch.delenv("HFMODEM_RIG", raising=False)
+    args = rigs.flight_defaults(Namespace(rig=name, serial="fixture-cat",
+                                         audio_in=None, audio_out=None))
+    assert hasattr(args, "_rig_profile") == (name == "generic")
+    if name == "generic":
+        assert args._rig_profile["model"] == 3073
+        assert (args.audio_in, args.audio_out) == ("fixture ADC", "fixture DAC")
+    explicit = rigs.flight_defaults(Namespace(rig=name, serial="fixture-cat",
+                                             audio_in="explicit in", audio_out="explicit out"))
+    assert (explicit.audio_in, explicit.audio_out) == ("explicit in", "explicit out")
+
+
+@pytest.mark.parametrize('model', [None, 0, 3073])
+def test_generic_defaults_to_cat_ptt_without_local_model(model):
+    raw = station()
+    raw["rig"] = {"model": "generic"}
+    if model is not None:
+        raw["rig"]["profiles"] = {"generic": {"model": model}}
+    cfg = config.parse(raw, environ={})
+    assert cfg.rig.cat == "rigctld"
+    assert cfg.resolved_profile["model"] == (model or 0)
+    assert cfg.rig.ptt.backend == "cat"
+    assert cfg.resolved_profile["ptt_backend"] == "cat"
+
+
+def test_generic_explicit_line_selects_line_backend():
+    raw = station()
+    raw["rig"] = {"model": "generic", "ptt": {"line": "dtr", "port": "fixture-line"}}
+    cfg = config.parse(raw, environ={})
+    assert cfg.rig.ptt.backend == "rts"
+    assert cfg.resolved_profile["ptt_backend"] == "rts"
+
+
+@pytest.mark.parametrize("backend,refuses", [("cat", False), ("rts", True)])
+def test_station_generic_ptt_method_boundary(monkeypatch, backend, refuses):
+    from hfmodem.station import process
+    from hfmodem.core.rig import RigError
+    raw = station()
+    raw["station"].update(transmit=True, mycall="W1TEST")
+    raw["rig"] = {"model": "generic", "ptt": {"backend": backend},
+                  "profiles": {"generic": {"model": 3073}}}
+    cfg = config.parse(raw, environ={})
+    class Boundary(BaseException):
+        pass
+    def driver(cfg):
+        raise Boundary
+    monkeypatch.setattr(process, "cat_driver", driver)
+    with pytest.raises(RigError if refuses else Boundary):
+        process.Station(cfg).open_rig()
+
+
+def test_generic_line_port_reaches_launcher_profile():
+    raw = station()
+    raw['rig'] = {'model': 'generic', 'ptt': {'line': 'dtr', 'port': 'fixture-line'}}
+    cfg = config.parse(raw, environ={})
+    assert cfg.resolved_profile['ptt_port'] == 'fixture-line'
+    assert cfg.resolved_profile['ptt_type'] == 'DTR'
+
+
+@pytest.mark.parametrize('name,refuses', [('ft891', False), ('generic', True)])
+def test_missing_station_line_guard_keeps_selected_rig(tmp_path, monkeypatch, name, refuses):
+    from contextlib import nullcontext
+    monkeypatch.setenv(config.STATION_ENV, str(tmp_path / 'missing.toml'))
+    with pytest.raises(config.ConfigError, match='Line PTT') if refuses else nullcontext():
+        config.require_supported_line_ptt(rig_name=name)

@@ -22,6 +22,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from ..coding.crc import crc16_genibus
+from ..vara.vara_frames import trailer_marker
 from ..rx import varaofdm as _rx
 from ..rx.varaofdm import CP, DATA, SYM, TU, OfdmRecord
 from .varahf2300_tx import VB6Rnd
@@ -50,7 +51,7 @@ def build_frame(payload: bytes, control: int, bw: int, level: int, *, caller: st
     if spare < 0:
         raise ValueError(f"{len(payload)} bytes exceed BW{bw} L{level}'s {r.frame_bytes - 3}")
     tail = bytes([SHORT_TAIL[bw]])
-    key = crc16_genibus(caller.upper().encode()) >> 8
+    key = trailer_marker(caller)
     fill = (b"" if not spare else tail if spare == 1 else b"\x14" + tail if spare == 2
             else bytes([0x14, key]) + bytes(spare - 3) + tail)
     body = bytes(payload) + fill + bytes([control])

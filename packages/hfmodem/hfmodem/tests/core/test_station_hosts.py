@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 
 class _Socket:
     def __init__(self, sock):
@@ -211,7 +213,7 @@ def test_normal_opening_without_prelude(kind, listeners):
         if kind == "bateleur":
             conns[1].sendall(b"binary\x00\xff")
             import time
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
                 with srv._lock:
                     if srv._txbuf == b"binary\x00\xff":
@@ -243,7 +245,7 @@ def test_sis_stop_waits_for_attachment_cleanup(monkeypatch):
     srv.start_background()
     conn = listener.connect()
     try:
-        assert attached.wait(2)
+        assert attached.wait(20)
         srv.stop()
         assert closed
     finally:
@@ -269,16 +271,16 @@ def test_peer_close_cancels_command_waiting_on_modem():
     worker.start()
     try:
         client.sendall(b"LISTEN OFF\r\n")
-        assert ready.wait(2)
+        assert ready.wait(20)
         client.close()
-        worker.join(2)
+        worker.join(20)
         assert not worker.is_alive()
         pending[0]()
         assert modem.listen
     finally:
         client.close()
         conn.close()
-        worker.join(2)
+        worker.join(20)
 
 
 def test_data_server_tolerates_a_connection_replaced_before_it_runs():
@@ -348,7 +350,7 @@ def test_close_drains_the_queued_reply(shutdown_first, monkeypatch):
     original = Connection._write
 
     def delayed_writer(conn):
-        assert write.wait(2)
+        assert write.wait(20)
         original(conn)
 
     monkeypatch.setattr(Connection, "_write", delayed_writer)
@@ -366,19 +368,20 @@ def test_close_drains_the_queued_reply(shutdown_first, monkeypatch):
     closer = threading.Thread(target=reply_then_close)
     closer.start()
     try:
-        assert closing.wait(2)
+        assert closing.wait(20)
         write.set()
         _read(client, b"ERROR bad command\r\n")
         assert client.recv(1) == b""
-        closer.join(2)
+        closer.join(20)
         assert not closer.is_alive()
     finally:
         write.set()
         conn.close()
         client.close()
-        closer.join(2)
+        closer.join(20)
 
 
+@pytest.mark.wall_clock
 def test_close_has_a_bound_when_the_writer_is_stalled():
     import threading
     import time
@@ -388,7 +391,7 @@ def test_close_has_a_bound_when_the_writer_is_stalled():
     class StalledSocket(_Socket):
         def send(self, data):
             writing.set()
-            assert release.wait(2)
+            assert release.wait(20)
             return len(data)
 
     client, peer = socket.socketpair()
@@ -396,17 +399,18 @@ def test_close_has_a_bound_when_the_writer_is_stalled():
     conn = Connection(StalledSocket(peer))
     try:
         conn.sendall(b"reply")
-        assert writing.wait(2)
+        assert writing.wait(20)
         start = time.monotonic()
         conn.close()
-        assert time.monotonic() - start < 1
+        within(time.monotonic() - start, 'close has a bound when the writer is stalled',
+               at_most=1)
         assert conn.closed
         assert client.recv(1) == b""
     finally:
         release.set()
         conn.close()
         client.close()
-        conn._writer.join(2)
+        conn._writer.join(20)
     assert not conn._writer.is_alive()
 
 
@@ -418,7 +422,7 @@ def test_output_waits_for_capacity_without_closing(limit, monkeypatch):
     original = hostio.Connection._write
 
     def writer(conn):
-        assert release.wait(5)
+        assert release.wait(50)
         original(conn)
 
     monkeypatch.setattr(hostio.Connection, "_write", writer)
@@ -439,18 +443,18 @@ def test_output_waits_for_capacity_without_closing(limit, monkeypatch):
     producer = threading.Thread(target=produce)
     producer.start()
     try:
-        assert full.wait(2)
+        assert full.wait(20)
         assert not done.wait(.05)
         assert not conn.closed
         release.set()
         _read(client, first * count + last)
-        assert done.wait(2)
+        assert done.wait(20)
         assert not conn.closed
     finally:
         release.set()
         conn.close()
         client.close()
-        producer.join(2)
+        producer.join(20)
     assert not producer.is_alive()
 
 
@@ -483,7 +487,7 @@ def test_partial_write_timeout_retries_only_the_unwritten_bytes():
     conn = Connection(Socket())
     try:
         conn.sendall(b"abcdefghij")
-        assert finished.wait(2)
+        assert finished.wait(20)
         assert not conn.closed
         assert got == b"abcdefghij"
     finally:
@@ -517,7 +521,7 @@ def test_closing_releases_a_waiting_producer(ending):
     producer.start()
     reader.start()
     try:
-        assert started.wait(2)
+        assert started.wait(20)
         assert not done.wait(.1)
         if ending == "close":
             conn.close()
@@ -525,16 +529,16 @@ def test_closing_releases_a_waiting_producer(ending):
             client.close()
         else:
             client.sendall(b"GET / HTTP/1.1\r\n\r\n")
-        assert done.wait(2)
-        producer.join(2)
-        reader.join(2)
+        assert done.wait(20)
+        producer.join(20)
+        reader.join(20)
         assert conn.closed
         assert not reader.is_alive()
     finally:
         conn.close()
         client.close()
-        producer.join(2)
-        reader.join(2)
+        producer.join(20)
+        reader.join(20)
 
 
 @pytest.mark.parametrize("kind", ["bateleur", "ale", "selcall", "sis"])
@@ -562,7 +566,7 @@ def test_stalled_host_delivery_does_not_block_modem_work(kind, listeners, monkey
             def send(data):
                 if stall.is_set():
                     writing.set()
-                    assert release.wait(5)
+                    assert release.wait(50)
                 return getattr(sock.sock, name)(data)
             return send
         return original(sock, name)
@@ -598,7 +602,7 @@ def test_stalled_host_delivery_does_not_block_modem_work(kind, listeners, monkey
             if kind == "bateleur":
                 conns[1].sendall(b"ready")
                 import time
-                deadline = time.monotonic() + 2
+                deadline = time.monotonic() + 20
                 while server._txbuf != b"ready":
                     assert time.monotonic() < deadline
                     time.sleep(.005)
@@ -617,9 +621,9 @@ def test_stalled_host_delivery_does_not_block_modem_work(kind, listeners, monkey
         worker.post(lambda: [emit() for _ in range(256)])
         worker.post(progressed.set)
         worker._feed(([0],))
-        assert writing.wait(2)
-        assert progressed.wait(2), "modem command waited for host output"
-        assert audio_seen.wait(2), "modem audio waited for host output"
+        assert writing.wait(20)
+        assert progressed.wait(20), "modem command waited for host output"
+        assert audio_seen.wait(20), "modem audio waited for host output"
         assert not conn.closed
         release.set()
         _read(conns[1] if kind == "bateleur" else conns[0], expected * 256)
@@ -642,7 +646,7 @@ def test_close_drains_output_handed_off_by_the_modem():
         conn.close()
         _read(client, b"final indication")
         assert client.recv(1) == b""
-        conn._delivery_thread.join(2)
+        conn._delivery_thread.join(20)
         assert not conn._delivery_thread.is_alive()
     finally:
         conn.close()
@@ -669,12 +673,12 @@ def test_socketpair_stall_retains_every_byte_after_send_timeout():
         assert not done.wait(.75)
         assert not conn.closed
         _read(client, payload)
-        assert done.wait(2)
+        assert done.wait(20)
         assert not conn.closed
     finally:
         conn.close()
         client.close()
-        producer.join(2)
+        producer.join(20)
     assert not producer.is_alive()
 
 

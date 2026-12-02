@@ -828,6 +828,18 @@ class RigctldCat(_Driver):
             raise RigError(f'missing or ambiguous {name} field')
         return values[0]
 
+    @classmethod
+    def _reading(cls, data, name):
+        # rigctld labels a level or func ("Level Value: 0.5"); the X6100 helper relays
+        # hamlib's extended reply, which prints the value bare between the header and RPRT.
+        if any(line.partition(':')[0].strip() == name for line in data.splitlines()):
+            return cls._field(data, name)
+        bare = [line.strip() for line in data.splitlines()
+                if line.strip() and ':' not in line and not line.startswith('RPRT')]
+        if len(bare) != 1:
+            raise RigError(f'missing or ambiguous {name} reading')
+        return bare[0]
+
     def identify(self):
         return self._field(self.command('\\dump_caps'), 'Model name')
 

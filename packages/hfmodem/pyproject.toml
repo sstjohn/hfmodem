@@ -2,11 +2,15 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 [build-system]
 requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+build-backend = "build_backend"
+# Not the project root: pip's backend-path finder reports every distribution in
+# these directories, and the hfmodem.egg-info setuptools writes at the root would
+# then answer for setuptools' own version and drop LICENSES/ from the wheel.
+backend-path = ["native"]
 
 [project]
 name = "hfmodem"
-version = "0.7.0"
+version = "0.7.1"
 maintainers = [{ email = "hfmodem@ssj.lol" }]
 description = "Experimental HF modems, receive monitors and shared radio station tools."
 # Inline, not a file path: this package directory carries no README.md, and

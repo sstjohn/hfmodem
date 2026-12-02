@@ -24,21 +24,21 @@ The table definitions are grouped by method:
     `bw500_map2_col2` do the same in BW500's record-2 gap. One of those streams
     serves two bandwidths: BW2750's base level takes the *same 395 draws* as
     BW2300's and quantises each to 20 bins instead of 16, so `alloc_col3` is one
-    function with two combs and there is no second table to know. The OFDM
-    scramble continues the whitener's seed; the OFDM gap cells and tone pilots
-    are the rest of their records' gaps, each closing on the next record's seed.
+    function with two combs and there is no second table to know. Below the
+    base level every index record's gap holds its allocations and reference
+    classes the same way, at stride 2 (`index_draws`): `base_bins_col0/1/2`,
+    BW500's record 0, BW2750's records 0-2 and the CQ record. The OFDM
+    scramble continues the whitener's seed, and so do the tone family's grid
+    rows, each with one constant added (none on rows 0 and 1, which `grid480`
+    holds as measured); the OFDM gap cells and tone pilots are the rest of
+    their records' gaps, each closing on the next record's seed.
   * **Closed form, no PRNG**: `map1_col3`, `gray_map`, the reference-column
     layout.
   * **Reconstructed to the bit** -- `constellation`, whose float32 values come
     out exact only with a 15-digit pi and trigonometry reduced against a 66-bit
     pi.
-  * **Measured** -- `grid480`, derived from recorded on-air transmissions, and
-    `base_bins_col2` with its two neighbours `base_bins_col1` and
-    `base_bins_col0`, the whole ladder below the base level, read off recorded
-    VARA overs, and the tone family's grid rows 2-9. All
-    are integers read off the air rather than formulae. Nothing derives them, so
-    they are written out here as literals and labeled measured; what cannot be
-    computed is at least readable.
+  * **Measured** -- `grid480`, derived from recorded on-air transmissions:
+    integers read off the air, written out here as literals.
 """
 from __future__ import annotations
 
@@ -373,50 +373,47 @@ def map1_col3() -> np.ndarray:
 _REF_POS2 = np.array([(104 * k + 93) // 11 for k in range(24)])
 
 
-#: The 228 measured base bins, one per record-2 column, in column order.
-_REC2_BINS = (
-     34,  35,  40,  39,  36,  31,  24,  47,  44,  47,  42,  45,  38,  43,  18,  17,
-     48,  37,  36,  25,  20,  39,  40,  19,  36,  17,  40,  21,  24,  17,  32,  25,
-     44,  27,  36,  19,  26,  17,  44,  39,  38,  17,  24,  17,  34,  21,  32,  25,
-     44,  27,  38,  23,  48,  31,  24,  17,  30,  23,  30,  37,  26,  17,  48,  21,
-     36,  31,  18,  19,  36,  33,  36,  23,  42,  37,  22,  47,  32,  39,  30,  19,
-     26,  45,  18,  27,  22,  45,  18,  41,  48,  43,  24,  17,  26,  23,  34,  43,
-     24,  23,  36,  41,  20,  29,  38,  45,  24,  31,  28,  35,  24,  43,  38,  17,
-     38,  29,  34,  35,  48,  25,  20,  31,  32,  31,  46,  23,  20,  33,  32,  43,
-     20,  17,  18,  47,  46,  45,  22,  39,  32,  27,  26,  17,  38,  37,  42,  31,
-     48,  43,  40,  17,  18,  45,  36,  39,  30,  25,  18,  25,  42,  33,  44,  45,
-     38,  17,  18,  21,  42,  23,  28,  39,  44,  45,  18,  29,  24,  35,  48,  19,
-     46,  45,  46,  39,  38,  17,  26,  19,  24,  39,  26,  21,  30,  39,  44,  45,
-     26,  17,  24,  47,  38,  39,  26,  37,  40,  27,  24,  35,  24,  45,  26,  47,
-     18,  27,  38,  35,  44,  47,  34,  23,  20,  33,  28,  47,  18,  29,  36,  17,
-     30,  29,  22,  33,
-)
+def index_draws(s: int, columns: int, first: int, span: int, references: int,
+                scale: int = 1) -> tuple[np.ndarray, np.ndarray, int]:
+    """``(allocation, classes, state)``: an index record's gap draws from ``s``.
+
+    Each column's allocation is ``first + parity + 2*Int(Rnd*(span/2 + 1))``,
+    ``parity`` 1 on even columns, wrapped onto the ``span``-bin comb; then one
+    class per reference column, ``scale * Int(Rnd*8)``. The draws end on the next
+    record's seed."""
+    allocation = np.empty(columns, dtype="<i4")
+    for i in range(columns):
+        s = step(s)
+        allocation[i] = first + (1 - i % 2 + 2 * draw(s, span // 2 + 1)) % span
+    classes = np.empty(references, dtype="<i4")
+    for k in range(references):
+        s = step(s)
+        classes[k] = scale * draw(s, 8)
+    return allocation, classes, s
+
+
+@cache
+def _index_bins(bw: str, rec: int, columns: int, first: int, span: int,
+                references: tuple, scale: int, keyed: bool) -> np.ndarray:
+    allocation, classes, s = index_draws(_gap(bw, rec), columns, first, span, len(references), scale)
+    _closes(bw, rec, s)
+    if keyed:
+        refs = list(references)
+        allocation[refs] = first + (allocation[refs] - first + 2 * classes) % span
+    allocation.flags.writeable = False
+    return allocation
 
 
 def base_bins_col2() -> np.ndarray:
-    """Per-column base bin for record 2's 228 columns -- MEASURED, not generated.
+    """Per-column base bin for record 2's 228 columns: :func:`index_draws` off the
+    record's gap, a reference column's class (``2 * Int(Rnd*8)``) added in.
 
     A data column's lit bin is ``((base + 2*gray - 17) % 32) + 17``; a reference
-    column's is ``base`` outright, so one table serves both roles.
-
-    Derived from three recorded record-2 overs (two
-    DATA overs and one link-setup), which agree on every column they share and
-    reproduce all three overs bin-for-bin.
-
-    Record 3's `alloc_col3` is 395 draws of `9 + Int(Rnd*16)` from its own
-    interleaver gap. Record 2's gap holds 252 draws, and 228 allocations + 24
-    reference classes is the same arithmetic -- but `17 + Int(Rnd*32)` off that
-    gap lands within -1..+3 of the measured bin on 203 of 204 data columns: near
-    enough to be the same table, not near enough to be it. What displaces it is
-    not a function of the draw, of the column or of the cell value, and no
-    `Int(Rnd*n)` stream anywhere in the 2**24 orbit reproduces it. So the table
-    stands as read off the air rather than fitted to a formula that does not
-    close.
-    """
+    column's is ``base`` outright, so one table serves both roles."""
     bank = banks.current()
     if bank is not banks.BUILTIN:
         return bank.tables(2300, 2)["base_bins"]
-    return np.array(_REC2_BINS, dtype="<i4")
+    return _index_bins("bw2300", 2, 228, 17, 32, tuple(_REF_POS2), 2, True).copy()
 
 
 def map1_col2() -> np.ndarray:
@@ -440,74 +437,32 @@ def map1_col2() -> np.ndarray:
 _REF_POS0 = np.array([(41 * k + 33) // 8 for k in range(24)])
 
 
-#: The 228 measured base bins, one per record-1 column, in column order.
-_REC1_BINS = (
-      20,  17,  24,  27,  22,  47,  24,  41,  48,  19,  42,  39,  44,  31,  40,  43,
-      36,  21,  42,  25,  42,  43,  28,  23,  44,  33,  18,  17,  48,  43,  26,  23,
-      18,  33,  38,  37,  34,  45,  42,  29,  22,  39,  46,  33,  40,  29,  22,  45,
-      24,  37,  20,  45,  42,  33,  22,  31,  34,  47,  30,  27,  18,  25,  38,  17,
-      24,  39,  38,  33,  20,  29,  40,  17,  18,  35,  40,  35,  24,  39,  32,  21,
-      30,  39,  46,  33,  46,  31,  34,  35,  24,  33,  30,  45,  42,  27,  48,  23,
-      24,  21,  46,  17,  28,  43,  22,  33,  40,  35,  42,  45,  28,  33,  34,  23,
-      48,  23,  40,  27,  40,  47,  32,  31,  28,  29,  42,  37,  18,  43,  26,  33,
-      30,  41,  48,  29,  48,  29,  30,  27,  30,  31,  46,  31,  22,  23,  24,  37,
-      18,  45,  24,  25,  30,  23,  28,  19,  28,  29,  18,  39,  36,  29,  44,  33,
-      20,  47,  36,  45,  42,  31,  34,  19,  40,  25,  28,  25,  44,  19,  42,  43,
-      28,  31,  20,  29,  44,  35,  18,  19,  34,  25,  18,  19,  36,  27,  44,  25,
-      42,  31,  28,  27,  42,  29,  42,  17,  48,  45,  42,  31,  18,  29,  24,  39,
-      42,  45,  18,  39,  48,  27,  48,  47,  38,  31,  28,  43,  40,  43,  28,  45,
-      44,  33,  18,  33,
-)
-
-#: The 124 measured base bins, one per record-0 column, in column order.
-_REC0_BINS = (
-      66,  61,  48,  49,  66,  55,  34,  75,  58,  95,  78,  75,  72,  91,  66,  93,
-      88,  49,  64,  75,  88,  37,  76,  51,  90,  53,  60,  85,  34,  47,  80,  57,
-      42,  59,  92,  59,  86,  45,  44,  33,  74,  57,  66,  85,  64,  71,  74,  91,
-      84,  95,  44,  59,  38,  85,  52,  37,  66,  45,  56,  45,  50,  41,  60,  75,
-      50,  47,  44,  45,  64,  51,  94,  41,  84,  45,  82,  35,  84,  83,  72,  33,
-      62,  79,  80,  81,  42,  47,  52,  51,  92,  37,  74,  35,  94,  33,  94,  77,
-      68,  39,  48,  49,  64,  73,  54,  41,  66,  79,  48,  67,  72,  89,  66,  71,
-      60,  79,  68,  47,  40,  51,  52,  79,  70,  53,  40,  61,
-)
-
-
 def base_bins_col1() -> np.ndarray:
-    """Per-column base bin for record 1's 228 columns -- MEASURED, not generated.
+    """Per-column base bin for record 1's 228 columns: record 2's law one gray bit
+    down, a reference column's class ``Int(Rnd*8)``.
 
-    Same law as record 2 one gray bit down: a data column's lit bin is
-    ``((base + 2*gray - 17) % 32) + 17`` with ``gray`` under 8 rather than 16, and
-    a reference column's is ``base`` outright.
-
-    Derived from recorded overs. With only 8 of the comb's 32 offsets reachable
-    from an allocation, the columns themselves say what their base is: every over admits 8 bins and the true one
-    is in all of them, which is how the reference layout was found before any
-    plaintext was guessed. The frames then fell out of the counter payload the
-    responder was pushing -- 22 counter bytes, one control byte, CRC-16/GENIBUS --
-    and every over gives the same 228 numbers.
-
-    `17 + Int(Rnd*32)` off record 1's own interleaver gap lands within -1..+3 of
-    these, the same near miss record 2 has: `{-1: 3, 0: 56, +1: 83, +2: 50, +3: 12}`
-    over the 204 data columns against record 2's `{-1: 9, 0: 57, +1: 77, +2: 48,
-    +3: 13}`. Near enough to be the same stream, not near enough to be the table.
-    """
+    A data column's lit bin is ``((base + 2*gray - 17) % 32) + 17`` with ``gray``
+    under 8 rather than 16, and a reference column's is ``base`` outright."""
     bank = banks.current()
     if bank is not banks.BUILTIN:
         return bank.tables(2300, 1)["base_bins"]
-    return np.array(_REC1_BINS, dtype="<i4")
+    return _index_bins("bw2300", 1, 228, 17, 32, tuple(_REF_POS2), 1, True).copy()
 
 
 def base_bins_col0() -> np.ndarray:
-    """Per-column base bin for record 0's 124 columns -- MEASURED, not generated.
-
-    Record 1's law on the wider comb: ``((base + 2*gray - 33) % 64) + 33``, 8
-    values in 64 bins, so an allocation reaches a quarter of the comb and the
-    columns are even more nearly self-determining than record 1's.
-    """
+    """Per-column base bin for record 0's 124 columns: record 1's law on the wider
+    comb, ``((base + 2*gray - 33) % 64) + 33``, 8 values in 64 bins."""
     bank = banks.current()
     if bank is not banks.BUILTIN:
         return bank.tables(2300, 0)["base_bins"]
-    return np.array(_REC0_BINS, dtype="<i4")
+    return _index_bins("bw2300", 0, 124, 33, 64, tuple(_REF_POS0), 1, True).copy()
+
+
+def bw2750_base_bins(rec: int) -> np.ndarray:
+    """BW2750 records 0-2: BW2300's law and reference layout on this bandwidth's
+    wider combs, bins 24-103 at record 0 and 12-51 above it. Built-in bank only."""
+    columns, first, span, refs = (124, 24, 80, _REF_POS0) if rec == 0 else (228, 12, 40, _REF_POS2)
+    return _index_bins("bw2750", rec, columns, first, span, tuple(refs), 2 if rec == 2 else 1, True).copy()
 
 
 def map1_col0() -> np.ndarray:
@@ -617,18 +572,6 @@ _BW500_INDEX = {2: (226, 27, 11, (75, 67, 8)),
                 0: (124, 54, 21, (41, 33, 8))}
 _BW500_NREF = 24
 
-#: Record 0's 124 base bins, in column order -- MEASURED, not generated.
-_BW500_REC0_BINS = (
-     65,  62,  59,  58,  65,  60,  54,  68,  63,  72,  69,  68,  67,  72,  63,  74,
-     73,  58,  65,  64,  73,  54,  69,  60,  73,  60,  63,  70,  55,  54,  69,  62,
-     57,  62,  71,  62,  71,  58,  57,  54,  67,  62,  65,  70,  65,  62,  67,  72,
-     71,  74,  54,  62,  55,  70,  61,  72,  65,  58,  61,  58,  59,  56,  63,  68,
-     59,  56,  57,  58,  65,  60,  73,  56,  71,  58,  71,  72,  71,  70,  67,  54,
-     63,  66,  69,  70,  57,  58,  55,  60,  73,  54,  67,  72,  54,  54,  54,  68,
-     63,  56,  59,  58,  65,  64,  61,  56,  65,  68,  59,  64,  67,  72,  65,  64,
-     63,  68,  65,  58,  55,  60,  61,  68,  67,  60,  54,  62,
-)
-
 
 def _gap(bw: str, rec: int) -> int:
     """LCG state at the gap after a record's two permutations."""
@@ -675,28 +618,19 @@ def bw500_ref_cols(rec: int) -> np.ndarray:
 
 
 def bw500_alloc(rec: int) -> np.ndarray:
-    """Per-column base bin of a BW500 record: ``first + Int(Rnd*span)`` for as many
-    columns as the record has, drawn from its own interleaver gap -- except record
-    0, which is read off the tape.
+    """Per-column base bin of a BW500 record, drawn from its own interleaver gap:
+    ``first + Int(Rnd*span)`` for as many columns as the record has, and at record
+    0, whose comb is twice as fine, :func:`index_draws`.
 
-    Records 2 and 1 are exact: the gap of each holds precisely ``columns + 24``
-    draws (250 and 252 steps to the next record's seed), and the table decodes
-    every recorded over of the record byte-exact. Record 0's gap is the same
-    arithmetic (124 + 24 = 148 steps), but ``54 + Int(Rnd*21)`` lands within
-    -1..+2 of the measured bin on every one of its 124 columns (``{-1: 16, 0: 47,
-    +1: 45, +2: 16}``) and on none of them reliably -- the near miss BW2300's
-    records 2, 1 and 0 show on their wide combs (:func:`base_bins_col2`), and no
-    ``Int(Rnd*A + B)`` reaches more than 61 of the 124. So the 124 stand as
-    measured from two recorded BW500 resends of
-    a 225-byte gateway greeting (the level-1 over carries its first nine
-    bytes), both giving the same 124 numbers, 29 data and 6 reference
-    columns wrapping the 21-bin comb, which is what fixes the modulus at 21."""
+    The gap of each holds precisely ``columns + 24`` draws (250, 252 and 148 steps
+    to the next record's seed). Reference columns keep their allocation here; the
+    class is :func:`bw500_map2`."""
     bank = banks.current()
     if bank is not banks.BUILTIN:
         return bank.tables(500, rec)["allocation"]
     ncol, first, span, _ = _BW500_INDEX[rec]
     if rec == 0:
-        return np.array(_BW500_REC0_BINS, dtype="<i4")
+        return _index_bins("bw500", 0, ncol, first, span, tuple(bw500_ref_cols(0)), 1, False).copy()
     s = _bw500_gap(rec)
     out = np.empty(ncol, dtype="<i4")
     for i in range(ncol):
@@ -999,293 +933,40 @@ def grid480() -> np.ndarray:
 # The tone family's de-rotation rows.
 # --------------------------------------------------------------------------- #
 # Band b of a tone level is de-rotated by row b at its column from the reference
-# symbol, at every bandwidth. Rows 0 and 1 are grid480's two sub-band blocks, each
-# one column longer where BW500 level 5 (402 symbols) reads past it. Rows 2-12 are
-# MEASURED, read off recorded high speed capable overs: row 2 at
-# BW2300 level 5, row 3 at level 6, rows 4-9 at level 9, the tails of rows 4-7 at
-# level 8, the last three columns of rows 4 and 5 at BW2750 level 7 (three
-# overs agreeing within 0.25 unit), rows 10-12 at BW2750 level 10. Each is as
-# long as the longest level that reached it cleanly. Whether a generator makes
-# rows 2-12 is unknown.
+# symbol, at every bandwidth. Every row is drawn from the whitener's seed, 411
+# draws to a row, as `Int(Rnd*129)`; row b column c is draw `1 + 411*b + c`, plus
+# one constant per row, modulo 128. Rows 0 and 1 add nothing: they are grid480's
+# two sub-band blocks, each one column longer where BW500 level 5 (402 symbols)
+# reads past it. A row is as long as the longest level that keys it.
 _GRID480_TAIL = {0: 109, 1: 82}
+_GRID_COLS = 411
 
-#: Lattice integers k (phase 2*pi*k/128) per column, rows 2-12.
-_GRID_ROWS = {
-    2: (
-        110,  19,  83,  57, 115, 124,  79,  66,   4,  98, 118, 110,  63,  17,  96,  91,
-         18, 106,   1,  24,  23,  69,  80,  40,  13,  15,  18,  37, 114, 118,  68, 125,
-         59,  60,  37,  93,  53,  43,  98,  39, 118,  38,  91,  33, 123,  89,  17,  45,
-        103,  13,  51,  47,  82,  27,  62,  15,  76, 123,  81,  91, 117, 120,  18,   8,
-         52,   3,  59,  87,  20,  34,  63,  80,  63,   3,  24, 108,  18,  49,  50,  83,
-         97,  98, 114,  61,  68, 108,  95, 122,  29,  82, 115,  10,  44, 126, 122, 106,
-         75,  14,  40, 108,  70,  68,  57,  63,  85,  28,  66,  17,  56, 125,  21,  80,
-        115,  11,  82,   8,  33,  24,   8, 110, 116,  54,   9, 119,  77, 107,  79,  36,
-        118, 127,   0,  94, 124, 117,  38, 120,  42,  20, 109,  86,  32,  34,  15,  40,
-         18,  46, 103,  84,  30,   6,  13, 111,  69,  76,  44, 101,   9,  33, 100,  60,
-         39, 123,  88, 115, 109,  25,  89,   0,  51,  17,  43, 125, 127,   3, 117,  97,
-         51, 109,  70,  99, 111,  26,  66, 127,   4,  56, 108,  24,  23,   5,  13,  54,
-         84,  39,  67, 110,  74,  21,  36,  92, 101,  54,  17,  77,   8,   4,  24, 125,
-         73, 109,   1, 122,  70,  56, 122,  37,  37,  30,  94,  84,  41, 124,  32,  22,
-        112,  37,  85,  18,  73,  77,  95,  12,  51,  38,  52,   6, 113,  10,  79,   0,
-         72,  82,  47,  94,  90,  66,  10, 100,  28,  34,  23,  94, 116, 107, 112,  95,
-        111,  25,  34,  37,  30,  36,  90,  25,  16,   6,  40, 112, 107, 121, 108, 113,
-         35,  64,  98,  82,  93,  30,  71,  62,  94, 104,  42, 119,  43,  51,  79,  22,
-         69,  41,  63, 107, 124, 126, 108,   3, 114, 122, 127,  77,  43,  52,  68,  80,
-         81,  91,  45,  25,   3,  48,   2,  58,  93,  19,  43, 104,   2,  57,  20,  62,
-        102, 120,  63,  38,  24,  64, 103,  82,  76,  39,  79,  96, 103,  31,  43,  34,
-         66,  71,  38, 121,   1,  91,  18,  91,  13,  73,  46, 112,  47,  98,  18,  93,
-         69,  42,  54,  28,  38,  77,  32,   5,  17,  47,  43, 111,  81,  30, 117, 109,
-        109,  39,  97,  54,  11,   3,  74,
-    ),
-    3: (
-         56,  48,   6,  98, 100, 109,  33,  53,  33,  64,  53, 118,  13,  12,  62,  52,
-        105,  91,  70,  90,  83,  25,  50,  68,  46, 108,  55,  90,  26,  49, 104, 105,
-         36,  17, 110,   3, 124,  66,  83,  10,  92,  90, 123,  96,  13,  78,  50,  45,
-          1,   8,  90,  69,  29,  39,  74,  58,  22,  81,  47,   2, 117,  50,  46,  63,
-         58,  24,   8,  44,  25,  38, 121,  39,  98,  54,  30,  88,   4,  76,  17,   2,
-         37,  53,  20,  97, 110,  62, 101,  66, 107,  16,  53,  32,   9,  42,  49, 121,
-         60, 118,  58,  49,  63,  13,  53,  30, 119,   7,   0,  51, 117, 121,   0,  72,
-         23,  19,  85,   5,  75,  82,  43, 110, 112,  95,  45,  10,  89,  11,  22,  47,
-        111,  97, 100, 103, 115, 107,  44,   5,  93,   1,   6,  67, 101,  76,  36,  17,
-         29,  88,   3,   3,  56,  86,  61,  84, 105, 114, 121,  21, 106,  75,   0, 114,
-         24,  13, 110,  35,  57,  52,   2, 111,  90,  89,  19,  91,  88,  54,  32, 115,
-        122,  56,   2,  49,  56,  65,  64,   8,  26, 125, 127,  19,  64,  91,  21,  87,
-        122,  46,  59,  55,  20,  92,  91, 112,  50,  67,  11,  83,  82,  44,  23,   2,
-        114, 102,  53,  96,  80,   4,  87,  28,  72,  51,  35,  88,  94,  51, 120, 116,
-         89, 119,  45, 119,   9,  87,  90,  29,  38, 114,  82, 124,  85,  34,  46,  81,
-         73,  23,   0, 102,   2,  20,  41,  38,  54,  72,  72,  58,  73,  69,  77,  90,
-        121,  28,  42,  57,  28,  26,  38,   9, 125,  27,  78,  43, 104,  11,   9, 115,
-         68, 126,  72,  24,  85, 101,  86,  58,  39, 113,  82,  11,   4,   4,  56,  31,
-         31,  82,  21,  80,  81,  23,  95,  73, 123, 113,  96,  52,  14,  93,  76, 126,
-         37,  80, 111,  73,  77, 107,   5, 106,  97,  97,  38,  32,  21, 102,  91,  85,
-         14,  77,  82,  14,  42,  67,  44, 111,  98,  41, 110, 106,  74,  12,  27,   6,
-         50,  64,  91,  76, 106,  27,  88,  76,  39,  78,  39,  77, 125,  93,  94,  19,
-          9,  64,  71,  75,  46,  18,  48,  17, 120, 118,  91,  34,
-    ),
-    4: (
-         72, 115, 104,  22, 122,  67, 105, 108,  18,  76, 115, 117,  33,  72,  43, 110,
-        114,  56,  81,  65,  89,  12,  90,  46,  23, 101,  49,  34, 106, 116,   9,  45,
-         52, 126,  91,  10,  66, 125, 126,  92,  61, 100, 100, 117,  45,   0, 113,  83,
-         40, 118, 118,  40,  25, 109,  77,  19,  45,  75,  12, 113,  90,  19, 107,  76,
-          7, 113,  51, 108,  96,  86,  92,  17,  52,  55,  72,  60,   3, 118,  29,  37,
-         47,  95,  61,  78,  58,  79,  97,  50,  58, 107,  85,  26,  93,  18,  77,  12,
-         23,  82, 100,  96, 104,  15,  53, 113,  76,  71,  18, 110,  58, 110,  97,  76,
-         92, 120,  23,  89,  80, 113,  77, 108,  18,  76, 126,  63,  11,  53,  97,  82,
-         55,  35,  99,  10, 111, 110,  63,  96,  88,  25,  56,  47,  99,  45, 116,  42,
-          3,  67, 121, 106, 108,  29,  67,  40,   8, 111, 124,   4, 117,  64,  94,   0,
-         58, 104,  38,  14,   9,  54,  46,  65,  45,  48,  44,  35,  20, 118,   8,  35,
-        119,  68,  88,  41,  39,  18, 119,  72, 113,  91,  68,  15,  50, 119, 119, 125,
-        117,  38,  30,  15,  73,  43,  53, 120,  31,  17,  99, 109,  96,  13,  82,  27,
-         14, 127,  38,  55,  17,  23,  30,  48,  33,  18,  73,   3,  83,  31,  94,  43,
-         60,  96,  64,  51,  66,  17,   9, 106,   2,  64,  82,  51,  92,  54,   5, 119,
-         26, 122,  89,  57,  63, 111, 107,  69, 108,  25, 126,   3, 109, 122,  74, 110,
-         98,  28, 127,  29,  10,  44,  93, 122,  42,  64, 107,  24,  26,  53,  86,  27,
-        112,  56,  99,  83,  70,  95,  20, 105,  38, 115,  89,  53,  21,  79, 109,  43,
-         61,  92,  82, 111,  52,  65, 102,  13, 106,  21,  36,  63,  48,  79, 119, 105,
-         99,  60,  58,  41,  57,  42,  75,   2,  34,  38,  77,  59,  94,  94, 123,  69,
-         31,  37,  42,  81,  85,  18,  88,   6,  23,  69, 111,  78,  50,  70,  31,  72,
-         74,  10,  80,  94,  44,  19,  68, 116,  53,  52,  77,  59,  92, 110,  41,  32,
-         93, 122,
-    ),
-    5: (
-        117,  11,  96, 117, 108, 126,  29,  30, 113,   5,  95, 104,   1,  53,  86,  14,
-         11,  66,  74,   1, 104,  45,  30,  93, 104,  16, 116,   8,   5,   0, 108, 102,
-         55,  32,   9,  57, 100,  70,  47,  23, 114,  71,  77,   4, 123,  93,  21,  45,
-         29,  56,  99,  70, 108,  34,  64, 124,   5,  76,   3,  19,  64,  54,  17,  34,
-          2,  60,  65, 110,  44,  59,  96,  89,  53,  99,  77,  12,  80,  23,  64,  36,
-         74, 126,  45,  22, 115,  45,  64,  30,  54, 109,   4, 101,  72,  39,  36,  48,
-        122, 113,  78,  69,  43,  48,  48,  89,  94, 109,  33,  52, 100,  52,  94, 102,
-         53,  38, 110,  34,  98,  33,  34,  57,  31,   6,  60,  49,   0,  39,  44,   4,
-         66,  83, 115, 116,  67, 121,  37,  12,  16, 122,  15,  49,  26,  11, 113, 103,
-          5,  71, 104,  32,  28,  83, 108,  63, 100,  42, 113,  44,  76,  10,  44,  16,
-          0, 118, 117,  46,  88, 106,  68, 100, 113,  29,  90,  55,  86, 111, 126,  27,
-         90, 115,  97,  68,   6,  23,  31,  38,  41, 112,  99,  10,  18,  35,  39,  72,
-         86, 111,  22,  41,  79,  86,  15,  86,  35, 105,  70, 121, 125,  50,   9, 118,
-         90,  61,  28,  66,   2,  64,  66,  97,  19, 106,  90, 126,  51,  71,  33,  34,
-        106,  81,  28,  23,  12,  18,  10,  86,  75, 117,  23,  44, 114,  43,  21, 108,
-         41,  59,  93,  77, 119,  35,  87, 100,  67,  44,  23,  60,  21,  74,  32,  18,
-         94,  48,  73,  44, 113, 114,  57,  89,  14,  82,  18,   4,  25,  45,  38, 113,
-        108,   1, 104,  26,  70,  22,  99,  34,  96,  74,  95, 121,  27,   0,  38,  10,
-         87,  32,  99,  29, 100,  73,  34,  81,  14,  23, 121,  51,  87,  13,  65, 121,
-         69,  33,   2,  92,  85, 104, 105,  18,  12,  89, 119, 104,  41,  60,  56, 127,
-        122,  54,  44,  29,  72, 109,  71,  51, 112,  84,  18, 112,  16,  28, 107, 120,
-         89,  49, 109,  71,   8, 113, 110,  36, 109, 108,  33,  62,  36,  84,  90, 100,
-        105,   5,
-    ),
-    6: (
-         90,  92,  79,  71,  63,  41,  11,  64, 111, 114,  81,  55,  75,  53,  32,  22,
-        100, 107,  34,  76,  51,  75,  48,  48, 120,  72,   2,   9,  41,  25, 114,  40,
-         28, 116, 111,  47,  49,  88, 126, 115,  53,   4, 108, 120,  94,   7,  16,  27,
-         90, 117,  61,  84,  22,  51,  70,  12,  16, 112,  41,  49,  85,  49,  94,  72,
-         20,   9,  57,  56,  99,  98, 123,  41,  15, 123, 118,   8,  30, 111,  94,  38,
-         97, 109,  44, 125,  52,   9,  46,  15,  88,  47,  43, 108, 104,  49,  50,  78,
-        119, 126,   2, 100,  74, 110,  19,  40,  49,  59,  68, 109,   1,  15,  29, 122,
-         44,  55,  68,  76,   2, 115, 126, 124,   1, 107,  91,  61,  87,  61,   3,   1,
-        121,  55,  30,  55,  90,  30,  94,  51,  78,  41,  41,  43, 122,  15, 100,  90,
-        113,  56,  89,  68, 114,  19,  72,  22,  63,   5,  11,  40,  22, 122, 100,  33,
-         76,  24,  97,  54,   8,  23, 111,  14,  26,  41, 123,  69, 124,  16,  68,  12,
-         97,  84,  63, 107, 122,  14,  34,  35,  71,  99,  18,  51,  25,   9, 105, 117,
-         38,   7,  30, 101,  70, 126,  88, 126,  75,  30,  12,  65, 125,  55,  83,  83,
-         50, 110,  73,  67,  11,   9,  32, 102,  76, 104,  67,  96,  84,  16,  38,  64,
-         59, 102,  42,  71,   9, 118,  46,  69,  18, 109,  49,  32, 112,  40,  36, 116,
-         23, 107,  77,  80,  29,  38,  85,  35,   4, 121, 114,  51,  60,  52,  47,  70,
-         62,  24,  90,  97,  70,  33,   6,  41,  37, 120,  62, 105,  72,   8,  75,  49,
-         70,  45,  28,  23,  33,  10,  85,  30,  31, 121, 114,  50,  67,  23,  25,  76,
-        101,   5,   0,  54, 111,  38, 115, 109,  56,  37,   8,  30, 123, 121,  93,  79,
-        113,  26,  13,  28,  12,  90,  52,  28,  86,  76,  24,  95,  94,  95, 120,  20,
-         97,  11, 113,  76, 122,  40,   9,  85, 127,  88,  96,  68, 124,  31, 109,  19,
-         76,  21, 115,  99,  83,  55,   7,  96,  89,  87,  56,  62,   2,  46,  94,
-    ),
-    7: (
-         65,  76,  17,  48,  69,   2,  82, 103,  77,   3,  32,  40,  41,  42,  20,  43,
-         30, 118,  91, 118,   1,  37,  99,  68,   5, 109,  46,  22,  20,  89,  71,  86,
-         81,  63,  79,  39,  66,  96,  51,  74,   9,  26, 125,  44,  74,  70,  68,  12,
-         45,  55,  65,  71,   2,  74,   0,  69, 122,  39,  48, 126,  24,  27,  24,  37,
-         36,  11,  38, 119,  87,  26,  37,  30,  25,  85,  12,  61,  99,  27, 110,  31,
-         67,  10,  18, 122, 123,  36,  32,  94,  69,   1, 117,  60,  53,  45,  20,  19,
-         60,  35,  57,  51,  70,  97,  12,  50,   0,  41, 111, 111,  56,  90, 117,  58,
-         97,  99, 112,  36,  49, 102,  37, 101, 106, 110,  32, 103,  50,  70,  31, 113,
-         32, 122,  43, 111,  85, 107,  74,  95,  67,  12,  75,  86,  13,  57,  61,  49,
-         11,  54,   0,  87, 105,  69, 118,  43, 108,  97,  86,  17,  81,  25,  30,  21,
-         82,   6,  35,  63,  70, 108,  69, 118, 101, 110,  68,   7,  38, 107,  43,  88,
-         70, 119, 102,  41, 102, 117, 117,   8,  80,  80,  59,  77,  86,  88, 115,  83,
-         87,  57,  64,  56,  96,  23,  97,  75, 108,  70, 127,  21,  72,  37,  35,   2,
-         22,  27,  70,  46, 108,  40,   6,  76,  26,  45, 115,  49,   5,  57,   5, 127,
-         50,   9,  43, 109, 100,  33,   1,  51,  89,   7,  30,  21,  53,  27,   7,   5,
-        126,  20,  68, 121,  63,  22,  14,  77,  76, 111,  35,  80,  34, 112,  53, 109,
-        105, 105,   6, 115,  24,  61,  10,   3,  50,  37,  69,  25,  51,   0,  61,  50,
-          3,  87,   4,  30,  36, 111, 112,  95, 109,   7, 108,  63, 113,  48, 106, 112,
-        126,  76, 116,  92,  61,  32,  94,  13, 124,  20,  27,  54,   5,   9,  40,  96,
-         40,  88,  41,  49,  93, 104,  17,  86,   0, 105, 117,  17,  54,  46,   6,  93,
-        117,  39,  26,  62,  28, 125,  99,  37,  56,  71,  64,   2, 111, 105,  45,  98,
-        115,  11,  89,  70,  48,  54,  83,   6,   8,  11,  96,  90,  54,  30, 109,
-    ),
-    8: (
-         61,  14,  60,  71,   2, 110,  46,  93,  24,  65,  23,  23,  43, 103,  35,  25,
-         84,   0,  57,  86,  63, 112, 115,  38, 119,   1,  62, 108,  76,  36,  13, 119,
-         99,  84,  56, 104,  94,  24, 113,  75,  35,  36, 102,  69,  71,  27, 115, 106,
-         29, 115, 126,  41,  88, 117, 118, 100,  93,  96, 102,  33,  39,  43,  51,  86,
-         82, 100, 117, 101,  72,  57, 113,  37,  10,  17,  53,  25,  22,  85,  75,  64,
-        118,  81,  32,   9, 105,  51, 112,  97,  43,  45, 103, 107,  94,  60,  92,  76,
-         28,   3,  40,  33,  21,  84,  33,  15,  97,  77,  53, 116, 107,  29,  34,  63,
-        117,  96,  81,  90,  69,  45,  83,  64, 113,  43, 116,  49,  70,  89, 124, 126,
-         84, 115,   4,   1,  22, 110, 117,  44,  62,  29,  28,  61,  28, 115, 105,  12,
-         45,  99,  70,   1,  65, 104,  21,  38,  71,  30,  66,  84,  52,   9,   7,  14,
-         17, 122,  63, 103,  34,  11,  97,  34,  50,  67,  30,  85, 123,  93,  21,  72,
-         51,  31,  51,  97,  50, 103,  40,  53,  63,  73,   4,  59, 122,  78, 113,  33,
-        100,  91,  10,  58,  11,  47,  88,  19,  81,   6, 109,  34,  92,  94,  26,  27,
-         25,  86,  74,  94, 105,  48,   2,  17, 109, 114, 111,  71, 108,  46,  47,  90,
-         99,  90,  27,  91,  38,  92,  80,  36,  51,  39,  64,   7,  21, 124, 108,  37,
-        117,  78,  66,  93,  61,  68,  21,  95, 101,  92,  55,  94,  96,  43,  51,  95,
-         33,  60,  38,  49,  70,  25,  61, 121, 103, 107,  73, 104, 120,  57, 127,  13,
-         90,  73,  77,  65,   0,  43,  86,  68,  60,  76,  15,  99,  41,  72, 113,  82,
-         51,  66,  94,  30,  65, 104,  17,  54,   5,  23,  62,  43,  90,  26,  71, 117,
-         92,  14,  32, 112,   7, 100,  59,  98,   5,   5,  44,  59,  26,  13,  96,  89,
-         43,  52, 120,   5, 106,  78,  65, 127,  30, 110,  79,  49,  16,  34,  57,   3,
-         16,  94, 109,  74,  38, 119,  52,  95,  83,  74,  64,  73,
-    ),
-    9: (
-         80,  97,  25,   3, 125, 127, 101,  78,  65, 117, 104,  57,  64,  84,  84, 124,
-        125,  30,   7,  66,  40,  82, 118, 123,  11,  15,  35, 100,  38, 102,  74,  17,
-         89,  61,  28,  54,  56,  93,  38, 118, 126,  28,  81,  97,  32,  38, 126,  17,
-        125, 103,  87,  95,  49,  18,  30,  64,   4,  86,  65,  62,   2,  22, 108,  16,
-         41, 102,  89,  92,  57,   6,  39,   2,  43,  21, 100,  41,  65,  89,  41,  72,
-         54,  37,  98, 106,  19, 105,  39,   3,  30,  87,  75, 114, 113,  49, 112,  12,
-         35,  47,  83, 104,  37,  14,  41,  42,  43,  53,  38,   5,  69,   0,  23,  85,
-         11,  47,  44,  85, 115, 105,  85, 123,  62, 105,  70, 116,  20,  74,  24,  57,
-         43, 110,  14,  79,  31,   9, 114,  30, 100,  78,  26, 106,  82,  48,  11, 110,
-         97,  88,  58,  21, 114,  37, 106,  90,  71,  94,  53,  55,  18, 117,  42,  74,
-         38, 118,  15,   5,  78,  12,  69,  20,  54,  52,  70,  74,   9, 123,  76,  68,
-         26, 115,  15,  31,  55,  51,  43,  84,  29,  11,  29,  49,  13,  70, 105, 115,
-        119,  25,  90, 127,  82,  43, 102,  64,   9,  61,  43,  26,  18, 119,  26,  12,
-         28,  85,  48, 102, 101,  38,  93,  30,  37,  68,   1,  85,  43,  82,  25, 105,
-          3,  46, 115,  48,  82, 120,  24,  85,  63,  59,  80,  79,  14,  56,  61, 124,
-         75,  82,  33,  93,  31,  18,  66, 108,  67,  93, 104,  23,  14,  44, 126,  95,
-         46,   8,  93,  11, 113,   8,  34,   7,  61,   2,  55,  92,  34,  81, 118,  71,
-          9,  61, 102, 121,  10,  12,  32, 112,  90,  41,  82, 107,  92, 105,  93,   9,
-         91, 122,  29,   6,  82, 113,  69,  11, 102, 105, 102,  52, 114,  86,  10,  31,
-         61, 108,   2,  47,  75,  40,  58,  97,  77, 124,  68,  69,  55,  27, 120,  29,
-        110,  90,  54,  19,  26,  68,  71,  21,  29,  64,  94,  77,  33,  91,  63,  58,
-         73,  48, 121, 114,   4, 120,  84, 113,   2,  45,  68,  25,
-    ),
-    10: (
-         81,  86,  18,  53,  37,  71,  30,  23,   9,  23,  91, 122,  46,  92,  11,   2,
-        112,  42,   6,  15, 117,  56,  35,   1,  98,  64,  67,  29,  56, 101, 125,   8,
-         75,  81, 101, 108,  98,  91, 120,  63, 106,  98,  36,  28,  85,  59, 114,  76,
-         17,  65,  84, 103,  35,  13,  11,  16,  96,  69,  49,  96,  77,   9, 100,  97,
-         15,  14,  20,  54,  12,  74,  99,  84,  35,  73,  60, 112,   7,  28, 110, 119,
-         54, 108,   7,  51,  22,  47,  46,  14,  49, 118,  56, 119,   7,  97,  75,  92,
-         18,  49,  48,  84,  86, 120,  52,  92,  39, 111,  55,  59, 117, 100,  84,   3,
-         82,  79,  50,  53,   5,   1,  95,   0,  70, 121, 107,  38,  24,  82,   6, 124,
-         70,  93,  78,  12, 118,  72,  61,  89, 106, 120,  41,  64,  85, 120, 121, 118,
-         91,  14, 105,  51,  34, 104, 116, 105,  19, 112,  96,  49,  53,  67, 104,  68,
-         32,  56,   3,  33,  30,  30,  81,  80,  96,   7,  38,  67,  91,  60,  47,  84,
-         68,  77,  65, 111,  33,  71,  64,  78,  14,   1,  44,  92,  17,  19,  71,  57,
-         20, 100,  98,  87,   2,  94,  72,  69, 125,  66,  67,   7,  60,  19,  74,  33,
-          0,  48,  75,  48,  55,   2,  22,  52,  42,  78,  95, 108,  96,  41, 116,  93,
-         23,   6,   0, 114,  86, 110, 115,  59,  53,  75,  19,  82,  40,  97,  32,  95,
-          5,  91,  32,  55,  24, 126,  74,  28,  91, 125,  16,  36,  88, 104,  71,  56,
-         27,  67, 111,  55,  79,  48,  39,  55, 124,  72,  42, 103,  86,  11,   3,  22,
-         71, 113,  80,  73, 118,  30,  51,  12,  21,  48,  82,  72,  43,  54,  16,  74,
-         21,  61,  70, 104,  34,   7,  56,  60,  70,  90,  29,  11, 123, 116,  72,  71,
-         55,  24, 113,  43,   8,  71,  33,   8,  76,  12,  59,  28,  13, 115,  37,  26,
-        122,  25,  22,  74,   0,  89, 121,  79,   7,  41, 127,   1,  72,   0,  67, 117,
-         75, 114,  22,  32,   0,  91, 106,  19, 116,  54,  91,  99,
-    ),
-    11: (
-         50, 107,  17,  70, 109, 125,  50, 126,  20,  64, 105, 124,  84, 110,  46,  90,
-         72,   5,  52,  16, 117,  61, 116,  56, 107,  41,  95,   1,  13, 109,  56,  48,
-        111,  20, 125,  82,  87,  18, 126, 127,  99,  89,  13,  72,  70,  20,  80,  65,
-         46,   0,  54,  41,  70, 106,   6,  54,  84,  68,  14, 125, 127,  97, 125, 127,
-         47,  80,  78,  78,  18,  84,  95,  95,  55,   2,  30, 106,  89, 116,  97, 124,
-         59,  41,  80,  28,  42, 127,   0,  28,  36,  72,  28, 120,  21,  10,  66, 106,
-         56,  83, 105,  15,  33,  57, 123,  48,  85, 111,   4,  51,  19,   3,   5,  29,
-         49,  52, 101,  62,  37, 112,   6, 127,  32, 108, 112,  70,  82,  92,  44,   7,
-         78,  82,  49, 102,   9,  51, 116,   9,   0,  85,  30, 123, 117,  53,  95,  58,
-         86,  84,  90,  97,  59,  49,  59, 114,  11,  98, 108,  59,  59,  75,  96, 105,
-         51,   1,  11,  41,  77,  56, 112, 123, 124, 104,  84,  19,   6, 127,  21, 102,
-        109,  62,  18,  90, 112,  54,  69,   9,  41,  94, 116,  42,  84,  76,   1,  36,
-         44,  19,  90,  45, 115,  59,  17,  27,  13,  91,   9,  78,  71,  82,  73,  53,
-         57,  37, 113, 125,  70, 116,  70,  88,  62,  21, 109, 105,  32,  81,  49,  77,
-        126,  60,   2,  68, 125,  47, 124, 127, 119,  98,  30,   4,  63,  38,  31,  60,
-          1,  62,  91,  29,  68,  93, 100, 116,  15,  58,  58,  74,  36,  79,  24, 119,
-        108,  49, 104,  67, 111,  11,  85,  56, 126,  50, 124,   6, 112, 108,  62,  15,
-          6,  61,  53,  16, 109, 102,  65, 112,  94,   2,  63,  33, 100,  59,  87,  53,
-         57,  38, 111, 126,  78,  63,  63,  92, 103,   0,   3,  40,  95,  26,  71,  63,
-         14,  85,  98,  40,  67,   4,   3,  96, 113,  32,  97,  68,  99,   8,  19,  30,
-         43,  78, 124,  72,  29,  66,  96, 126, 116, 125,  25,  64,  16,  34,  95, 100,
-         91,  58,  71,  58,  77,  40,  76,  88,  11,  73,   4,   6,
-    ),
-    12: (
-         96,  50, 102,  71,  66,  46,  48,  84, 121,   4,  81,  25,  75,  79,  74,  67,
-         55, 126,  17,  19, 120,  60, 111,  85,  62, 109, 124, 106, 102,  85,  55,   0,
-        118,  87,  63,  94,  24,  88,  46,  95,  75,  63,  21, 121,  47,  26,  18, 121,
-        105,  93,  13,  78,  50,  74,  19, 127, 126, 105,  73,  60,  72,  52,  18,  12,
-        122,  81,  60,  39, 122, 123,  99,  98,  80, 126, 105,  68, 116,  93,  14,  51,
-         53,  19,  41,  77,  67, 114,   8,  85,  93,  45,  99,  72,  22, 109, 123,  12,
-         66,  35,  82,  69, 126,  89,   5,  68,  93,  69,  69,  28,  48,  93, 114,  83,
-        109,  33,  87,  51,  64, 121,   2,  59,  46,  58,  61,  53, 100,  70,  40, 100,
-         32,  79, 118,  90,  56,  57,  69, 102,  70,  26,  26,  38, 117,  95, 115,  62,
-        102,  13,  13,  35,  59,  34,  55,  19,  68,  22,  74,  38,  70,   2,  74, 122,
-        105,  91,  27,  14,  59,  92,  90,  46,  95, 127,  92,   6,  89,  38,  69,  86,
-        115,  91,  62,  66,  73,  49,  88,  68, 116,  69,   0,  62,  81, 101,  24,  48,
-        112,  75,  53,   2,  27,   7, 118, 127, 124, 121,   2,  96, 112, 118,  27,   1,
-        106,  15,  93,  52,   0, 105,  28,  47,  18,  74,  81,  34,  25,  51,  68, 105,
-         11,  36,  56,  91, 107, 127,  78,  62, 112,  11, 125,  88,  76,  20,  41,  35,
-         30,  44,  96,  29, 113,  17,  53,  58, 113,  43,  51, 118,  48,  49,   2,  12,
-         12, 103,  23,  61,  67,   7,  21,  77,  16,  59,  66,  18,   4,  66,  36,  31,
-         97,  55,  59,  33,  50, 106,  86,  71, 103, 105,  25,  94,  44,  33,   7, 122,
-         72,  26,  71,  75,  50,  98,   0,  19,  48,  10,  69,  50,  41,  69,  64,  89,
-         11,  51,  95,  99,  85,  58,  55,  62,  70,  11, 118, 127,  31,  72,   6,  26,
-         19,  66,  62,  44,  79,  86,  66, 114,  36, 126, 122,  91,  80,  98,  48,  55,
-        108,  37,  67,   9, 113,  67,   8, 126,  99,  19,  64, 123,
-    ),
-}
+#: Rows 2-12: (constant, columns).
+_GRID_LAW = {2: (119, 375), 3: (82, 364), 4: (92, 354), 5: (29, 354), 6: (9, 351),
+             7: (37, 351), 8: (63, 348), 9: (118, 348), 10: (72, 348), 11: (26, 348),
+             12: (69, 348)}
+
+
+@cache
+def _grid_draws() -> np.ndarray:
+    s, out = 29318, np.empty((max(_GRID_LAW) + 1) * _GRID_COLS, dtype=np.int64)
+    for i in range(len(out)):
+        s = step(s)
+        out[i] = draw(s, 129)
+    out = out.reshape(-1, _GRID_COLS)
+    out.flags.writeable = False
+    return out
+
+
+def _drawn_row(b: int) -> np.ndarray:
+    add, cols = _GRID_LAW[b]
+    return (_grid_draws()[b, :cols] + add) % 128
 
 
 def grid_row(b: int) -> np.ndarray:
     """Row b of the tone family's de-rotation grid, as lattice integers by column.
-    The bank in effect supplies the rows; the built-in bank's are measured."""
+    The bank in effect supplies the rows; the built-in bank measures rows 0 and 1
+    and draws the rest."""
     bank = banks.current()
     if bank is not banks.BUILTIN:
         # A row runs to its last known cell, as a measured row runs as far as it was measured.
@@ -1295,4 +976,4 @@ def grid_row(b: int) -> np.ndarray:
         k = _grid480_k()[:, 1]
         n = len(k) // 2
         return np.append(k[b * n:(b + 1) * n], _GRID480_TAIL[b])
-    return np.array(_GRID_ROWS[b], dtype=np.int64)
+    return _drawn_row(b)

@@ -120,18 +120,27 @@ def _tool(name: str):
     return mod
 
 
+def _shown(path: Path) -> str:
+    """Repository-relative where it can be; an HFMODEM_DATA_DIR cache lies outside it."""
+    return path.relative_to(REPO).as_posix() if path.is_relative_to(REPO) else str(path)
+
+
+def test_a_stray_export_is_named_when_the_cache_is_outside_the_tree(tmp_path):
+    assert _shown(REPO / "working/x.csv") == "working/x.csv"
+    assert _shown(tmp_path / "cache/winlink-pactor-gateways.csv") == str(tmp_path / "cache/winlink-pactor-gateways.csv")
+
+
 def test_each_published_export_exists_in_exactly_one_place():
     copies = [p for p in _every_csv()
               if p.read_text(errors="replace").split("\n", 1)[0].strip() == EXPORT_HEADER]
-    stray = sorted(p.relative_to(REPO).as_posix() for p in copies if p not in CANONICAL)
+    stray = sorted(_shown(p) for p in copies if p not in CANONICAL)
     assert not stray, (
         "a second copy of a Winlink gateway export is in the tree: "
         + ", ".join(stray)
         + ". The guard refuses arms on one of these; two of them means the copy it "
           "read and the copy the runbook quoted can disagree, which they did on 58 "
           "channels at BW2300. Delete it, or re-fetch the canonical one with "
-          "--refresh: " + ", ".join(sorted(p.relative_to(REPO).as_posix()
-                                           for p in CANONICAL)))
+          "--refresh: " + ", ".join(sorted(_shown(p) for p in CANONICAL)))
 
 
 #: Every tool that fetches, caches or guards on the VARA list. Each imports the

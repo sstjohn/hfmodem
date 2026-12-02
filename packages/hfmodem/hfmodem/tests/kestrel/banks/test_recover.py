@@ -386,7 +386,7 @@ def _fast_inputs(monkeypatch, observations, stream, chain, control=ACCEPTED):
     monkeypatch.setattr(r, 'scanner', SimpleNamespace(call_variants=lambda calls: sorted(set(filter(None, calls)))))
     monkeypatch.setattr(r, 'observation_frames', lambda paths, **kwargs: observations)
     monkeypatch.setattr(r, 'recover_control', lambda *args: calls.append(args) or control)
-    monkeypatch.setattr(r, 'fast_chain', lambda frames, unresolved: (chain, stream))
+    monkeypatch.setattr(r, 'fast_chain', lambda frames, unresolved, full_scan: (chain, stream))
     return calls
 
 
@@ -653,10 +653,10 @@ def _fast_rendered_observations(monkeypatch, bw, head, seed, records=(0,), remot
 def _pinned_500(monkeypatch, head):
     """BW500's head as if pinned, so a wide test exercises only its own bandwidth."""
     original = r._fast_recover_head
-    def recover_head(bw, frames, stream, modules):
+    def recover_head(bw, frames, stream, modules, full_scan=False):
         if bw == 500:
             return dict(status='pinned', head=head, scan=None, class_margin=None, trials=[]), stream
-        return original(bw, frames, stream, modules)
+        return original(bw, frames, stream, modules, full_scan)
     monkeypatch.setattr(r, '_fast_recover_head', recover_head)
 
 
@@ -680,7 +680,7 @@ def test_fast_class_needs_record_zero(tmp_path, monkeypatch, remotes):
     chain, recovered = r.fast_chain(frames, dict(status='unresolved', seed=None, records={}))
     entry = chain['bandwidths']['500']
     if len(set(remotes)) == 2:
-        assert (entry['status'], entry['head']) == ('pinned', head)
+        assert (entry['status'], entry['head'], entry['assumes']) == ('assumed', head, 'randomize-class')
         assert recovered['status'] == 'pinned' and recovered['seed'] == seed
         assert len(entry['trials']) > 1
     else:
@@ -738,7 +738,7 @@ def test_fast_wide_low_fit_error_needs_crc(monkeypatch):
 @pytest.mark.parametrize('head, records, remotes, status', [
     (BUILTIN_HEAD, (2,), ('A', 'B'), 'shared'),
     (BUILTIN_HEAD, (2,), ('A', 'A'), 'unresolved'),
-    pytest.param(2557062, (0, 2), ('A', 'B'), 'pinned', marks=pytest.mark.slow),
+    pytest.param(2557062, (0, 2), ('A', 'B'), 'assumed', marks=pytest.mark.slow),
 ])
 def test_fast_wide_shared_decode_confirmation(monkeypatch, head, records, remotes, status):
     seed = r.randomize_state(71)
@@ -811,6 +811,62 @@ def test_two_consistent_heads_leave_the_head_open(monkeypatch):
     assert gaps <= set(result['candidates']) and result['candidates'] == sorted(result['candidates'])
 
 
+def _head_trials_decoding(head):
+    def trials(bw, heads, frames, seed, modules):
+        return [dict(seed=h, evidence=r._trial_summary([
+            dict(source=f['source'], crc_clean=int(h == head)) for f in frames])) for h in heads]
+    return trials
+
+
+def test_randomize_gaps_hold_every_reachable_heads_gap():
+    gaps = r.randomize_gaps(*r.LENGTHS[2300][0])
+    assert np.all(np.diff(gaps.astype(np.int64)) > 0)
+    for n in (0, 62, -86027, 100000):
+        head = r.randomize_state(n)
+        assert r.forward_chain(2300, head, 1)['records'][0]['gap_state'] in gaps
+    # No head of 997's gap class is a Randomize image.
+    assert r.forward_chain(2300, 997, 1)['records'][0]['gap_state'] not in gaps
+
+
+def test_a_class_only_the_prepass_saw_is_an_assumption_not_a_head(monkeypatch):
+    # No head of 997's class is a Randomize image, so the prepass sees one class of two.
+    heads = (r.randomize_state(62), 997)
+    frames = _shared_frame(2300, heads)
+    monkeypatch.setattr(r, '_fast_head_trials', _head_trials_decoding(heads[0]))
+    stream = dict(status='pinned', seed=4242, records={})
+    result, _ = r._fast_recover_head(2300, frames, stream, {})
+    assert (result['status'], result['search'], result['assumes']) == ('assumed', 'randomize', 'randomize-class')
+    assert result['head'] == heads[0] and r.settled(result) and not r.settled(dict(status='assumed'))
+    result, _ = r._fast_recover_head(2300, frames, stream, {}, full_scan=True)
+    assert (result['status'], result['head']) == ('ambiguous', None)
+
+
+@pytest.mark.parametrize('bw', [2300, 2750])
+def test_the_built_in_head_is_found_among_randomize_images(monkeypatch, bw):
+    scanned = []
+    original = r.index_states
+    def index_states(frame, candidates=None):
+        scanned.append(candidates is None)
+        return original(frame, candidates)
+    monkeypatch.setattr(r, 'index_states', index_states)
+    monkeypatch.setattr(r, '_fast_head_trials', _head_trials_decoding(BUILTIN_HEAD))
+    frames = _fast_index_observations(bw, BUILTIN_HEAD)
+    stream = dict(status='pinned', seed=4242, records={})
+    result, _ = r._fast_recover_head(bw, frames, stream, {})
+    assert (result['status'], result['head'], result['search']) == ('assumed', BUILTIN_HEAD, 'randomize')
+    assert scanned == [False]
+    result, _ = r._fast_recover_head(bw, frames, stream, {}, full_scan=True)
+    assert (result['status'], result['head'], result['search']) == ('pinned', BUILTIN_HEAD, 'full')
+    assert scanned == [False, True] and 'assumes' not in result
+
+
+def test_a_head_randomize_cannot_reach_falls_back_to_the_whole_range(monkeypatch):
+    monkeypatch.setattr(r, '_fast_head_trials', _head_trials_decoding(997))
+    frames = _fast_index_observations(2300, 997)
+    result, _ = r._fast_recover_head(2300, frames, dict(status='pinned', seed=4242, records={}), {})
+    assert (result['status'], result['head'], result['search']) == ('pinned', 997, 'full')
+
+
 def test_fast_head_needs_repeated_stream_record(monkeypatch):
     frames = _fast_index_observations(500, r.randomize_state(62), remotes=('A',))
     def forbidden(*a, **k):
@@ -843,8 +899,10 @@ def test_fast_moved_head(monkeypatch, remotes):
     assert [c['gap_state'] for c in result['classes']] == [gap]
     assert len(result['trials']) > 1
     if len(set(remotes)) == 2:
-        assert (result['status'], result['head'], stream['seed']) == ('pinned', head, seed)
-        assert result['randomize_reachable']
+        assert (result['status'], result['head'], stream['seed']) == ('assumed', head, seed)
+        assert result['randomize_reachable'] and result['assumes'] == 'randomize-class'
+        result, _ = r._fast_recover_head(500, frames, original, modules, full_scan=True)
+        assert (result['status'], result['head']) == ('pinned', head)
     else:
         assert result['status'] == 'unresolved' and result['head'] is None
 
@@ -864,7 +922,9 @@ def test_fast_head_outside_randomize(monkeypatch, shared_gap):
     modules = _fast_known_decode(monkeypatch, {500: head}, seed)
     original = dict(status='unresolved', seed=None, records={})
     result, stream = r._fast_recover_head(500, frames, original, modules)
-    assert (result['status'], result['head'], stream['seed']) == ('pinned', head, seed)
+    # A class a Randomize head also reaches is found by the prepass, so its head is assumed.
+    status = 'assumed' if shared_gap else 'pinned'
+    assert (result['status'], result['head'], stream['seed']) == (status, head, seed)
     assert result['randomize_reachable'] is False
     if shared_gap:
         assert any(r.R[t['seed']] and t['evidence']['crc_clean'] == 0 for t in result['trials'])
@@ -1058,7 +1118,7 @@ def test_fast_registers_bw500_phase_origins_by_passive_crc(tmp_path, monkeypatch
     baseline = r.confirmation_trial(bank, [dict(row, record=3) for row in observations if row['band'] == 0])
     assert baseline['crc_clean'] == 2, baseline
     monkeypatch.setattr(r, 'recover_control', lambda *args: ACCEPTED)
-    monkeypatch.setattr(r, 'fast_chain', lambda frames, stream: (
+    monkeypatch.setattr(r, 'fast_chain', lambda frames, stream, full_scan: (
         dict(bandwidths={'500': dict(status='pinned', head=head)}, cq={}), dict(status='pinned', seed=seed)))
     path = tmp_path / 'tones.jsonl'
     path.write_text(''.join(json.dumps(row) + '\n' for row in observations))
@@ -1120,7 +1180,8 @@ def test_fast_bank_from_rendered_audio(tmp_path, monkeypatch, derive):
     np.testing.assert_array_equal(bank.records[500][0][0], r.permutation(r.LENGTHS[500][0][0], head)[0])
     evidence = json.loads(Path(str(out) + '.evidence.json').read_text())
     assert evidence['control']['prediction']['frame'] == 2
-    assert evidence['chain']['bandwidths']['500']['status'] == 'pinned'
+    assert evidence['chain']['bandwidths']['500']['status'] == 'assumed'
+    assert evidence['chain']['assumes'] == dict(heads=['500'], what='randomize-class')
     assert evidence['confirmation']['500/r01']['crc_clean'] == 2
     for b in range(3):
         width, modulus = (411, 128) if derive else (375, 32)
@@ -1418,7 +1479,7 @@ def test_offset_and_head_searches_are_blind(monkeypatch):
         patch.setattr(tablegen, 'interleaver', lambda bw, stage, rec: banks.current().record(int(bw[2:]), rec)[stage - 1])
         assert r.accept_offset(controls)['D'] == 1901
         result, stream = r._fast_recover_head(500, frames, dict(status='unresolved', seed=None, records={}), modules)
-    assert (result['status'], result['head'], stream['seed']) == ('pinned', head, seed)
+    assert (result['status'], result['head'], stream['seed']) == ('assumed', head, seed)
 
 
 @pytest.mark.parametrize('pinned', [True, False])
@@ -1433,13 +1494,13 @@ def test_fast_walks_heard_content_under_the_recovered_whitener(tmp_path, monkeyp
     r.fast(['obs.jsonl'], [], out=tmp_path / 'bank', heard=(texts, calls))
     evidence = json.loads((tmp_path / 'bank.evidence.json').read_text())
     if not pinned:
-        assert not walked and evidence['known_plaintext'] == {}
+        assert not walked and evidence['frame_fit'] == {}
         return
     (paths, pn, contents), = walked
     assert paths == ['obs.jsonl']
     np.testing.assert_array_equal(pn, tablegen.whitener(512, 123456))
     assert contents[500, 1]['texts'] == texts and contents[500, 14]['bits'].shape == (1, 64)
-    assert evidence['known_plaintext'] == {'500/r01': 'UNRESOLVED'}
+    assert evidence['frame_fit'] == {'500/r01': 'UNRESOLVED'}
 
 
 def test_a_recovered_bank_with_two_cq_readings_is_settled_by_heard_frames(monkeypatch):
@@ -1467,7 +1528,7 @@ def test_fast_logs_each_phase_as_it_starts(tmp_path, monkeypatch, caplog):
     scan.write_text('')
     monkeypatch.setattr(r, 'observation_frames', lambda paths, **_: [dict(kind='index')])
     monkeypatch.setattr(r, 'recover_control', lambda *a: dict(status='UNRESOLVED'))
-    monkeypatch.setattr(r, 'fast_chain', lambda frames, stream: ({}, dict(stream, status='unresolved')))
+    monkeypatch.setattr(r, 'fast_chain', lambda frames, stream, full_scan: ({}, dict(stream, status='unresolved')))
     monkeypatch.setattr(r, 'recover_phases', lambda *a, **k: (dict(conflicts=[]), {}))
     monkeypatch.setattr(r, 'register_bw500_phases', lambda phases, *a: phases)
     monkeypatch.setattr(r, 'write_recovered_bank', lambda *a, **k: dict(written=False, reason='control offset unresolved'))
@@ -1515,7 +1576,7 @@ def test_fast_tries_every_call_the_scanned_recordings_named(tmp_path, monkeypatc
     seen = []
     monkeypatch.setattr(r, 'observation_frames', lambda paths, **_: [])
     monkeypatch.setattr(r, 'recover_control', lambda obs, frames, calls: seen.append(calls) or dict(status='UNRESOLVED'))
-    monkeypatch.setattr(r, 'fast_chain', lambda frames, stream: ({}, dict(stream, status='unresolved')))
+    monkeypatch.setattr(r, 'fast_chain', lambda frames, stream, full_scan: ({}, dict(stream, status='unresolved')))
     monkeypatch.setattr(r, 'recover_phases', lambda *a, **k: (dict(conflicts=[]), {}))
     monkeypatch.setattr(r, 'register_bw500_phases', lambda phases, *a: phases)
     monkeypatch.setattr(r, 'write_recovered_bank', lambda *a, **k: dict(written=False, reason='x'))

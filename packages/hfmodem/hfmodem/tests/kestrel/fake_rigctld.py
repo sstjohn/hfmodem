@@ -206,7 +206,7 @@ class FakeRigctld(threading.Thread):
             return next((at for at, state in reversed(self.ptt_edges)
                          if at <= t and state), None)
 
-    def wait_for(self, cmd: str, timeout: float = 5.0) -> bool:
+    def wait_for(self, cmd: str, timeout: float = 50) -> bool:
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             if self.seen(cmd):

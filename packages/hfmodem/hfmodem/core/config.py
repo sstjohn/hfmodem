@@ -100,6 +100,7 @@ class Ptt:
     backend: str = "rts"
     port: str = ""
     settle_s: float = 0.04
+    line: str = "rts"
 
 
 #: The TUNE carrier's RF power when the station file names none.
@@ -435,6 +436,41 @@ def load(path: str | Path, *, rig_name=None, environ=None) -> StationConfig:
     """Read and validate a station file. Every error names its key."""
     raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     return parse(raw, rig_name=rig_name, environ=environ)
+
+
+def ptt_line(environ=None) -> str:
+    """The station's PTT output line, defaulting to RTS without a station file."""
+    env = os.environ if environ is None else environ
+    path = env.get(STATION_ENV)
+    return load(path, environ=env).rig.ptt.line if path else "rts"
+
+
+def require_supported_line_ptt(cfg=None, *, rig_name=None, error=ConfigError) -> None:
+    """Guard a line-only keyer, or the actual PTT method of a supplied config.
+
+    Omit cfg only when the caller itself always drives a serial line. A CAT
+    station setting cannot turn that caller into a CAT keyer.
+    """
+    if cfg is not None and cfg.rig.ptt.backend != "rts":
+        return
+    from .rigs import resolve_rig
+    if cfg is None:
+        path = os.environ.get(STATION_ENV)
+        raw = {}
+        if path:
+            try:
+                with Path(path).open("rb") as station:
+                    raw = tomllib.load(station).get("rig", {})
+            except FileNotFoundError:
+                # Existing standalone callers diagnose a missing station file
+                # and retain their selected/default rig and line behavior.
+                pass
+        name = resolve_rig(rig_name, legacy_model=raw.get("model"))
+        line = raw.get("ptt", {}).get("line", "rts")
+    else:
+        name, line = cfg.selected_rig, cfg.rig.ptt.line
+    if name == "generic" or line == "dtr":
+        raise error("Line PTT for generic rigs, and DTR PTT, are PACTOR-only; use CAT PTT in a CAT-capable keyer")
 
 
 def station_profile() -> Profile | None:
@@ -809,11 +845,18 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                   else "[rig] model" if legacy_model else "default")
     rig_raw["model"] = name
     ptt_raw = dict(rig_raw.pop("ptt", {}))
+    if "line" in ptt_raw:
+        sources["ptt_line"] = "station-toml"
     rig_raw.setdefault("cat", profile_cat(name))
     # The model token also matches Hamlib identities that omit the manufacturer.
     rig_raw.setdefault("identity", selected.get("identity", "" if name == "generic" else name))
     if name == "generic":
-        rig_raw.setdefault("mode", "USB")
+        if rig_raw["cat"] != "rigctld" and not selected.get("model"):
+            raise ConfigError("[rig.profiles.generic] model must be a positive Hamlib model number")
+        ptt_raw.setdefault("backend", "rts" if "line" in ptt_raw else "cat")
+        selected["ptt_backend"] = ptt_raw["backend"]
+        selected["ptt_type"] = ptt_raw.get("line", "rts").upper() if ptt_raw["backend"] == "rts" else "RIG"
+        rig_raw.setdefault("mode", selected["mode"])
         ptt_raw.setdefault("settle_s", selected["settle"])
         if "ptt_port" in selected:
             ptt_raw["port"] = selected["ptt_port"]
@@ -830,6 +873,9 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
         if "ptt_backend" in selected:
             ptt_raw["backend"] = selected["ptt_backend"]
     ptt = build_section(Ptt, ptt_raw, "[rig.ptt]")
+    if name == "generic" and ptt.port:
+        selected.setdefault("ptt_port", ptt.port)
+        sources.setdefault("ptt_port", "station-toml")
     if "filter_hz" in rig_raw:
         lo_hi = rig_raw["filter_hz"]
         if not (isinstance(lo_hi, list) and len(lo_hi) == 2
@@ -1035,14 +1081,16 @@ def _validate(cfg: StationConfig) -> None:
             "other than the configured one. Use backend = \"rts\" with the PTT "
             "interface's own port.")
     choice(rig.ptt.backend, ("rts", "i2c", "cat"), "[rig.ptt]", "backend")
+    choice(rig.ptt.line, ("rts", "dtr"), "[rig.ptt]", "line")
     # Register 12 belongs to the X6100's own board, and only under its guard.
     if (rig.ptt.backend == "i2c") != (rig.cat == "x6100_base"):
         raise ConfigError('[rig]: cat = "x6100_base" and [rig.ptt] backend = "i2c" '
                           'go together, as the x6100_onboard profile sets them')
-    if (cfg.resolved_profile.get("ptt_backend") == "cat"
+    if (cfg.selected_rig != "generic" and cfg.resolved_profile.get("ptt_backend") == "cat"
             and (rig.cat != "x6100_pc" or rig.ptt.backend != "cat")):
         raise ConfigError(f'[rig]: profile {cfg.selected_rig} requires cat = "x6100_pc" '
                           'and [rig.ptt] backend = "cat"; the old civ path is unsupported')
-    if (rig.ptt.backend == "cat") != (rig.cat == "x6100_pc"):
+    generic_cat = cfg.selected_rig == "generic" and rig.cat == "rigctld"
+    if not generic_cat and (rig.ptt.backend == "cat") != (rig.cat == "x6100_pc"):
         raise ConfigError('[rig]: cat = "x6100_pc" and [rig.ptt] backend = "cat" '
                           'must be selected together; X6100 PC profiles no longer support cat = "civ"')

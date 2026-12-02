@@ -409,6 +409,8 @@ def test_config_still_reports_an_unset_port_as_unset(tmp_path, capsys):
 def test_station_cat_profile_defaults(name, backend, identity):
     raw = base()
     raw["rig"].pop("cat", None)
+    if name == "generic":
+        raw["rig"]["profiles"] = {"generic": {"model": 3073}}
     cfg = config.parse(raw, rig_name=name, environ={})
     assert cfg.station.port == 8737
     assert cfg.rig.cat == backend
@@ -427,11 +429,12 @@ def test_explicit_cat_selection(backend):
 def test_generic_keeps_operator_mode_ptt_and_audio():
     raw = base()
     raw["rig"] = {"model": "generic", "mode": "LSB", "identity": "My radio",
-                  "max_watts": 75, "ptt": {"port": "fake-line"}}
+                  "max_watts": 75, "ptt": {"port": "fake-line"},
+                  "profiles": {"generic": {"model": 3073}}}
     raw["audio"]["chains"] = {"generic": {"input": "fake-input", "output": "fake-output"}}
     cfg = config.parse(raw, environ={})
     assert cfg.rig.mode == "LSB" and cfg.rig.identity == "My radio"
-    assert cfg.rig.ptt.port == "fake-line" and cfg.rig.ptt.settle_s == 0.1
+    assert cfg.rig.ptt.port == "fake-line" and cfg.rig.ptt.settle_s == 0.035
     assert cfg.audio.input == "fake-input" and cfg.audio.output == "fake-output"
     assert cfg.rig.max_watts == 75
 
@@ -565,8 +568,8 @@ def test_station_port_cannot_collide_with_enabled_host():
 
 def test_default_generic_mode_and_ft891_profile_override():
     raw = base()
-    raw["rig"] = {"model": "generic"}
-    assert config.parse(raw, environ={}).rig.mode == "USB"
+    raw["rig"] = {"model": "generic", "profiles": {"generic": {"model": 3073}}}
+    assert config.parse(raw, environ={}).rig.mode == "PKTUSB"
     cfg = config.parse(raw, rig_name="ft891", environ={})
     assert cfg.rig.model == "ft891" and cfg.rig.cat == "yaesu"
 

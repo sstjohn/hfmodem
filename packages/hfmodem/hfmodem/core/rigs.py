@@ -182,9 +182,12 @@ CAT_BACKENDS = {"yaesu": "serial", "civ": "rigctld", "rigctld": "rigctld", "none
                 "x6100_base": "guard", "x6100_pc": "x6100_pc"}
 
 RIGS = {
-    "generic": {"cat": "rigctld", "model": 0, "mode": "USB", "settle": 0.1,
+    "generic": {"cat": "rigctld", "model": 0, "baud": 38400, "mode": "PKTUSB", "settle": 0.035,
                 "tx_latency_ms": 0.0, "tx_latency_status": "UNMEASURED",
-                "audio_chain": "generic"},
+                "audio_chain": "generic", "ptt_backend": "cat", "ptt_type": "RIG", "ptt_iface": 1,
+                "identity": "", "tune_carrier": True,
+                "tr_switch_s": 0.065, "tr_recovery_slack_s": 0.015,
+                "note": "Unverified generic profile for untested Hamlib rigs"},
     "ft891": {"model": 1036, "baud": 38400, "mode": "PKTUSB", "settle": 0.04,
               "tx_latency_ms": 20.0, "tx_latency_status": "INFERRED",
               "ptt_type": "RTS", "ptt_iface": 1, "tr_switch_s": 0.055,
@@ -344,12 +347,13 @@ def resolve_profile(name=None, *, environ=None, legacy_model=None, profiles=None
         warn_config(f"[rig.profiles.{selected}]: expected table; ignored")
         configured = {}
     configured = dict(configured)
-    for key in set(configured) - PROFILE_OVERRIDES:
+    allowed = PROFILE_OVERRIDES | ({"model", "baud"} if selected == "generic" else set())
+    for key in set(configured) - allowed:
         warn_config(f"[rig.profiles.{selected}]: unknown key {key}; ignored")
         configured.pop(key)
     defaults = RIGS[selected]
     for key, value in list(configured.items()):
-        if defaults.get("ptt_backend") == "cat" and key in (
+        if selected != "generic" and defaults.get("ptt_backend") == "cat" and key in (
                 "settle", "tr_switch_s", "tr_recovery_slack_s", "tx_latency_ms",
                 "calibration_status", "calibration_evidence"):
             warn_config(f"[rig.profiles.{selected}] {key} comes only from RIGS for CAT PTT; override ignored")
@@ -360,6 +364,8 @@ def resolve_profile(name=None, *, environ=None, legacy_model=None, profiles=None
                      and math.isfinite(value) and value >= 0
                      and (key not in ("settle", "tr_switch_s") or value > 0)
                      and (key != "tx_latency_ms" or value <= 60))
+        elif key in ("model", "baud"):
+            valid = type(value) is int and value > 0
         elif key in ("cat_rts", "cat_dtr", "tune_carrier"):
             valid = isinstance(value, bool)
         elif key == "calibration_status":
@@ -491,6 +497,9 @@ def launcher_defaults(args, *, rig_attr="rig", audio_fields=None,
     cfg = config.load(path, rig_name=requested) if path else None
     name = cfg.selected_rig if cfg else resolve_rig(requested)
     profile = cfg.resolved_profile if cfg else RIGS[name]
+    if (cfg and cfg.selected_rig == "generic" and cfg.rig.ptt.backend == "rts") or (
+            cfg and cfg.resolution_sources.get("ptt_line") == "station-toml"):
+        args._ptt_line = cfg.rig.ptt.line
     setattr(args, rig_attr, name)
     for field, direction in (audio_fields or {}).items():
         if getattr(args, field, None) is None:
@@ -532,6 +541,11 @@ def flight_defaults(args):
     else:
         args.rig = resolve_rig(args.rig)
     profile = station_cfg.resolved_profile if station_cfg else RIGS[args.rig]
+    if station_cfg and ((args.rig == "generic" and station_cfg.rig.ptt.backend == "rts")
+                        or station_cfg.resolution_sources.get("ptt_line") == "station-toml"):
+        args._ptt_line = station_cfg.rig.ptt.line
+    if args.rig == "generic":
+        args._rig_profile = profile
     if not args.serial:
         args.serial = os.environ.get("CAT_PORT") or (
             profile.get("cat_port") if station_cfg or args.rig == "ftdx10" else None)
@@ -540,7 +554,7 @@ def flight_defaults(args):
         args.ptt_port = os.environ.get("PTT_PORT") or (
             profile.get("ptt_port") if station_cfg or args.rig == "ftdx10" else None)
         refuse_device_in_test(args.ptt_port)
-    if args.rig in ("ftdx10", "ft891"):
+    if args.rig in ("ftdx10", "ft891", "generic"):
         args.audio_in = args.audio_in or (station_cfg.audio.input if station_cfg else None) or profile.get("audio_device")
         args.audio_out = args.audio_out or (station_cfg.audio.output if station_cfg else None) or profile.get("audio_device")
     return args

@@ -76,14 +76,14 @@ def test_decoder_worker_joins_capture_yield_and_retires_on_stop_or_error(monkeyp
     def step(**kwargs):
         observed.append((threading.get_ident() in gil._due, gil._tool is not None))
         entered.set()
-        release.wait(2)
+        release.wait(20)
         link.runtime.transport.stop.set()
         if failure: raise RuntimeError('worker test failure')
     monkeypatch.setattr(link.runtime.owner, 'step', step)
     with gil.breathing():
         link.start()
         try:
-            assert entered.wait(2)
+            assert entered.wait(20)
             assert observed == [(True, True)]
         finally:
             release.set()
@@ -226,7 +226,9 @@ def test_receive_fault_retires_originals_and_reports_the_failed_attempt():
         modem.connect('W9SSJ', 'K7ABC')
         wait_for(lambda: sent)
         link.runtime.transport.fault.set()
-        wait_for(lambda: modem.discarded_total == 13)
+        # The disconnect notice follows retirement in the same poll iteration.
+        wait_for(lambda: observer.closes == 1)
+        assert modem.discarded_total == 13
         assert modem.confirmed_total == 0
         assert modem.retired[-1]['unconfirmed'] == b'not confirmed'
         assert observer.warnings

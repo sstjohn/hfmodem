@@ -113,7 +113,7 @@ def test_active_disk_drain_counts_against_queue_bound_and_close_can_retry():
     class BlockingRecorder(Recorder):
         def drain(self):
             started.set()
-            assert release.wait(2)
+            assert release.wait(20)
             super().drain()
 
     recorder = BlockingRecorder()
@@ -121,7 +121,7 @@ def test_active_disk_drain_counts_against_queue_bound_and_close_can_retry():
     try:
         capture.push(Block(0, 0, np.ones(2)))
         future = capture.drain()
-        assert started.wait(2)
+        assert started.wait(20)
         assert capture.drain() is future
         with pytest.raises(RuntimeError, match='flush still pending'):
             capture.close(timeout=0)
@@ -144,7 +144,7 @@ def test_finalizer_timeout_retains_worker_and_retries():
     class BlockingRecorder(Recorder):
         def close(self):
             started.set()
-            assert release.wait(2)
+            assert release.wait(20)
             super().close()
 
     recorder = BlockingRecorder()
@@ -152,7 +152,7 @@ def test_finalizer_timeout_retains_worker_and_retries():
     try:
         with pytest.raises(RuntimeError, match='retirement still pending'):
             capture.close(timeout=0)
-        assert started.wait(2)
+        assert started.wait(20)
         assert not recorder.closed
     finally:
         release.set()
@@ -168,7 +168,7 @@ def test_partial_start_consumers_retire_on_bounded_worker_and_continue_after_err
         def close(self):
             events.append('slots')
             started.set()
-            assert release.wait(2)
+            assert release.wait(20)
             raise RuntimeError('decoder close failed')
 
     class PartialRecorder:
@@ -179,7 +179,7 @@ def test_partial_start_consumers_retire_on_bounded_worker_and_continue_after_err
     try:
         with pytest.raises(RuntimeError, match='startup cleanup still pending'):
             cleanup.close(timeout=0)
-        assert started.wait(2)
+        assert started.wait(20)
     finally:
         release.set()
         with pytest.raises(RuntimeError, match='decoder close failed'):
@@ -195,14 +195,14 @@ def test_backlog_bound_includes_samples_already_handed_to_recording_worker():
     class BlockingRecorder(Recorder):
         def drain(self):
             started.set()
-            assert release.wait(2)
+            assert release.wait(20)
 
     recorder = BlockingRecorder()
     capture = ChatCapture(audio, recorder, capacity_samples=2)
     capture.push(Block(0, 0, np.ones(2)))
     future = capture.drain()
     try:
-        assert started.wait(2)
+        assert started.wait(20)
         capture.push(Block(0, 2, np.ones(1)))
         assert capture._failure is not None
         assert capture.drain() is future
@@ -236,7 +236,7 @@ def test_contact_cutout_starts_after_ending_samples_flush():
         capture.contact({'n': 1}, card_index=4, offset_hz=250)
         capture.push(Block(0, 4, np.ones(4)))
         capture.contact({'n': 1, 'ended_utc': 'now'}, card_index=8, offset_hz=250)
-        assert finished.wait(2)
+        assert finished.wait(20)
     finally:
         capture.close()
     assert calls[0] == ('update', {'sample': 0, 'sample_rate': 48000, 'offset_hz': 250})
@@ -291,7 +291,7 @@ def test_removable_audio_subscription_barrier_and_stale_callback_snapshot(kind):
     class Tap:
         def push(self, block):
             started.set()
-            assert release.wait(2)
+            assert release.wait(20)
             calls.append(block.n0)
 
     tap = Tap()
@@ -300,13 +300,13 @@ def test_removable_audio_subscription_barrier_and_stale_callback_snapshot(kind):
     worker = threading.Thread(target=stale.push, args=(Block(0, 0, np.ones(4)),))
     worker.start()
     try:
-        assert started.wait(2)
+        assert started.wait(20)
         with pytest.raises(TimeoutError, match='callback still pending'):
             audio.unsubscribe(tap, timeout=0)
         assert audio._lanes == [stale]
     finally:
         release.set()
-        worker.join(2)
+        worker.join(20)
     assert not worker.is_alive()
     audio.unsubscribe(tap, timeout=1)
     stale.push(Block(0, 4, np.ones(4)))

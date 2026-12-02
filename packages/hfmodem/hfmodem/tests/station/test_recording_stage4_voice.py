@@ -54,7 +54,7 @@ def heard(owner, call=PEER, *, self_copy=False):
         data = np.full(4800, .125, np.float32)
     session._decode(Segment(data, self_copy, owner.state.clock.now,
                             owner.state.clock.now + len(data) / 48000, .98))
-    event = session.events.get(timeout=5)
+    event = session.events.get(timeout=50)
     assert event['kind'] == ('self' if self_copy else 'heard')
     owner.terminal.heard_event(event)
     return event
@@ -71,7 +71,7 @@ def draft(owner, kind='exchange'):
 def send(owner, *, preview=False, kind='exchange'):
     draft(owner, kind)
     owner.session.play(preview=preview)
-    assert owner.session.output_done.wait(5)
+    assert owner.session.output_done.wait(50)
     owner.session.finish_playback()
     flush_all(owner.state)
 
@@ -106,10 +106,10 @@ def test_decode_draft_preview_replay_and_transmit_use_memory(voice_owner, stage4
     if policy == 'off':
         assert audio_files(stage4.root) == [], 'synthesis and drafts must remain in memory under off'
     owner.session.play(preview=True)
-    assert owner.session.output_done.wait(5)
+    assert owner.session.output_done.wait(50)
     owner.session.finish_playback()
     owner.session.replay_heard()
-    assert owner.session.output_done.wait(5)
+    assert owner.session.output_done.wait(50)
     owner.session.finish_playback()
     send(owner)
     bounded(owner.session.close)
@@ -155,7 +155,7 @@ def test_everything_records_only_submitted_tx_not_preview_or_unsent_draft(voice_
     assert not tx or tx[0].position == 0, 'preview and synthesis are not submitted TX'
     draft(owner)
     owner.session.play()
-    assert owner.session.output_done.wait(5)
+    assert owner.session.output_done.wait(50)
     submitted = owner.session.output.blocks
     owner.session.finish_playback()
     bounded(owner.session.close)

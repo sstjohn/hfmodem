@@ -46,6 +46,8 @@ def test_other_rig_not_restricted_to_ft891_width_steps():
 def fake_rig(monkeypatch, result=None, fail=None):
     rig = ota.Rig.__new__(ota.Rig)
     rig.descriptor = object()
+    rig._keyer = object()
+    rig._line_mode_warned = False
     rig.rigctl = Path("/mock/rigctl"); rig.model = 1036
     rig.serial = "/mock/CAT"; rig.baud = 38400; rig.ptt_port = "/mock/PTT"
     calls = []

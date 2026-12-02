@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The measured narrow CQ record, independent of the ARQ level ladder."""
+"""The narrow CQ record, independent of the ARQ level ladder."""
 from dataclasses import dataclass
 from functools import lru_cache
 import re
@@ -28,8 +28,17 @@ CQ = CQRecord()
 HEADER = np.array([74, 52, 74, 58, 64, 76, 58, 74, 52, 52, 70, 72, 72, 54, 50, 58, 68, 52, 74, 70, 50, 64, 54, 60, 54, 60, 70, 62, 56, 56, 66, 60], dtype=int)
 TRAINING = np.array([74, 67], dtype=int)
 REFERENCES = np.array([2, 6, 10, 14, 17, 21, 25, 29, 33, 36, 40, 44, 48, 52, 55, 59, 63, 67, 71, 74, 78, 82, 86, 89], dtype=int)
-ALLOCATION = np.array([59, 62, 55, 54, 59, 72, 61, 72, 67, 54, 55, 64, 57, 54, 73, 60, 67, 72, 69, 60, 61, 58, 67, 62, 54, 60, 71, 58, 73, 62, 61, 60, 67, 62, 55, 64, 63, 54, 71, 56, 55, 72, 65, 62, 69, 74, 63, 54, 55, 54, 59, 72, 65, 60, 71, 56, 57, 72, 59, 66, 57, 68, 54, 64, 73, 72, 71, 54, 73, 56, 54, 62, 71, 62, 55, 62, 57, 74, 69, 54, 59, 62, 61, 70, 73, 56, 73, 62, 71, 60, 59, 72], dtype=int)
-REFERENCE_CLASSES = np.array([6, 4, 6, 0, 4, 1, 7, 1, 3, 7, 1, 6, 1, 1, 2, 1, 5, 1, 6, 2, 5, 2, 7, 5], dtype=int)
+
+
+def _layout_draws():
+    _, state = tablegen.permutation(CQ.coded_bits, CQ.seed)
+    _, state = tablegen.permutation(CQ.information_bits, state)
+    allocation, classes, _ = tablegen.index_draws(state, CQ.columns, 54, 21, len(REFERENCES))
+    return allocation.astype(int), classes.astype(int)
+
+
+# The record's gap, after its two permutations: allocations, then reference classes.
+ALLOCATION, REFERENCE_CLASSES = _layout_draws()
 DATA = np.setdiff1d(np.arange(CQ.columns), REFERENCES)
 GRAY = tablegen.gray_map(3)
 REFERENCE_BINS = 54 + (ALLOCATION[REFERENCES] - 54 + 2 * REFERENCE_CLASSES) % 21
@@ -57,7 +66,7 @@ def _generated_tables():
 
 def layout():
     """``(ALLOCATION, REFERENCE_BINS, DATA_BINS)`` of the cq record in the bank in
-    effect; the built-in bank's are the measured tables above."""
+    effect; the built-in bank's are drawn from the record's gap."""
     bank = banks.current()
     if bank is banks.BUILTIN:
         return ALLOCATION, REFERENCE_BINS, DATA_BINS

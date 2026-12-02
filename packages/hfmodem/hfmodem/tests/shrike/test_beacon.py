@@ -55,7 +55,9 @@ def _rig_calls(tree: ast.AST) -> set[str]:
 def test_every_rig_method_beacon_calls_exists():
     called = _rig_calls(ast.parse(SOURCE.read_text()))
     assert called, "no rig.<method>() calls found -- has beacon been rewritten?"
-    missing = sorted(m for m in called if not hasattr(ota.Rig, m))
+    from hfmodem.shrike.standalone_cat import CatRig
+    assert hasattr(CatRig, "prepare_playback")
+    missing = sorted(m for m in called - {"prepare_playback"} if not hasattr(ota.Rig, m))
     assert not missing, (
         f"beacon calls {missing} on ota.Rig, which does not have them -- "
         f"main() raises AttributeError before it can key. Rig offers: "
@@ -417,6 +419,7 @@ def ladder_rig(monkeypatch, events, *, interrupt=True):
     monkeypatch.setattr(ota, "LineKeyer", Keyer)
     rig = ota.Rig(1036, os.devnull, 38400, ptt_port=os.devnull)
     rig.set_mode = lambda *_a: True
+    rig.get_mode = lambda: ota.RadioMode("PKTUSB", 2400)
     rig.set_freq = lambda _hz: True
     rig._close = lambda: events.append("close")
     return rig, deadmen
@@ -687,3 +690,103 @@ def test_run_as_a_module_ota_still_holds_a_ctrl_c_for_the_whole_ladder(tmp_path)
     said = done.stdout + done.stderr
     assert "['line unkey', 'hand back', 'close']" in said, said
     assert "KeyboardInterrupt" in said, said
+
+
+@pytest.mark.parametrize("line", [None, "dtr"])
+@pytest.mark.parametrize("profile", [None, "ft891", "ftdx10"])
+def test_beacon_constructs_configured_line(tmp_path, monkeypatch, line, profile):
+    path = tmp_path / "station.toml"
+    path.write_text('schema=1\n[station]\ncontrol="local"\nregulatory="unregulated"\nbecause="offline fixture"\n[rig]\nmodel="ft891"\n[rig.ptt]\n' +
+                    (f'line="{line}"\n' if line else ''))
+    monkeypatch.setenv("HFMODEM_STATION", str(path))
+    monkeypatch.setenv("HFMODEM_RIG", "ft891")
+    _fake_main(monkeypatch, _Rig(), profile=profile)
+    seen = []
+
+    class Constructed(Exception):
+        pass
+
+    def construct(*args, **kwargs):
+        seen.append((args, kwargs["ptt_line"]))
+        raise Constructed
+
+    monkeypatch.setattr(beacon, "Rig", construct)
+    with pytest.raises(Constructed):
+        beacon.main()
+    row = beacon.RIGS[profile or "ftdx10"]
+    assert seen == [((row["model"], os.devnull, row["baud"]), line or "rts")]
+
+
+@pytest.mark.parametrize("name", ["generic", "ft891", "ftdx10"])
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("line", [None, "rts", "dtr"])
+def test_beacon_station_profile_and_port(tmp_path, monkeypatch, name, explicit, line):
+    path = tmp_path / "station.toml"
+    path.write_text(f'''schema=1
+[station]
+control="local"
+regulatory="unregulated"
+because="offline fixture"
+[rig]
+model="{name}"
+[rig.ptt]
+backend="rts"
+port="station-line"
+{f'line="{line}"' if line else ""}
+[rig.profiles.{name}]
+model=3073
+baud=19200
+''')
+    monkeypatch.setenv("HFMODEM_STATION", str(path))
+    monkeypatch.delenv("HFMODEM_RIG", raising=False)
+    rig = _Rig()
+    _fake_main(monkeypatch, rig, profile=name, count=1)
+    monkeypatch.setattr(beacon, "ptt_device", ota.ptt_device)
+    monkeypatch.setattr(ota, "require_char_device", lambda port: None)
+    monkeypatch.setattr(ota, "derive_ptt_port", lambda *a: "derived-line")
+    serial_at = sys.argv.index("--serial") + 1
+    monkeypatch.setattr(sys, "argv", [*sys.argv[:serial_at], "selected-cat0", *sys.argv[serial_at + 1:]])
+    if explicit:
+        monkeypatch.setattr(sys, "argv", [*sys.argv, "--ptt-port", "explicit-line"])
+    seen = []
+    def construct(model, serial, baud, **kwargs):
+        seen.append((model, baud, kwargs["ptt_port"], kwargs["ptt_line"]))
+        return rig
+    monkeypatch.setattr(beacon, "Rig", construct)
+    modes = []
+    rig.set_mode = lambda mode, passband: modes.append(mode) or True
+    beacon.main()
+    profile = {"model": 3073, "baud": 19200, "mode": "PKTUSB"} if name == "generic" else beacon.RIGS[name]
+    assert seen == [(profile["model"], profile["baud"],
+                     (("explicit-line" if explicit else "station-line") if name == "generic" or line
+                      else "derived-line"), line or "rts")]
+    assert modes == [profile["mode"]]
+
+
+def test_generic_cat_beacon_does_not_require_local_serial(monkeypatch):
+    from types import SimpleNamespace
+    from hfmodem.core import claim
+    monkeypatch.setattr(sys, 'argv', ['beacon', '--rig', 'generic', '--mycall', 'W1TEST',
+                                     '--dxcall', 'W2TEST', '--dial', '7102000'])
+    monkeypatch.setattr(claim, 'received', lambda **kw: SimpleNamespace(failed=lambda: None))
+    seen = []
+    monkeypatch.setattr(beacon, '_run', lambda args, dial, admission: seen.append(args.serial))
+    beacon.main()
+    assert seen == [None]
+
+
+def test_generic_cat_beacon_uses_prepared_cat_key(monkeypatch):
+    from hfmodem.shrike import standalone_cat
+    monkeypatch.delenv('HFMODEM_STATION', raising=False)
+    rig = _Rig()
+    token = object()
+    rig.prepare_playback = lambda audio, settle: token
+    calls = []
+    _fake_main(monkeypatch, rig, profile='generic', count=1,
+               play=lambda *a, **kw: calls.append(kw))
+    monkeypatch.setattr(standalone_cat, 'CatRig', lambda *a, **kw: rig)
+    monkeypatch.setattr(beacon, 'ptt_device', lambda *a: pytest.fail('CAT derived a line port'))
+    monkeypatch.setattr(beacon, 'Rig', lambda *a, **kw: pytest.fail('CAT constructed a line keyer'))
+    beacon.main()
+    assert calls == [dict(settle=.035, prepared_key=token)]
+    assert rig.stopped

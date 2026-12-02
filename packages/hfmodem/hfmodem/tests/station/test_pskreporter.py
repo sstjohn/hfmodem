@@ -4,6 +4,8 @@ import struct
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.station.pskreporter import Config, Encoder, Reporter, Spot
 
 
@@ -153,17 +155,17 @@ def test_stop_during_dns_prevents_later_send():
     original = r._resolver
     def resolve(*args, **kwargs):
         entered.set()
-        assert release.wait(2)
+        assert release.wait(20)
         return original(*args, **kwargs)
     r._resolver = resolve
     r.offer(spot())
     now[0] = 300
     worker = threading.Thread(target=r._batch)
     worker.start()
-    assert entered.wait(2)
+    assert entered.wait(20)
     r.stop()
     release.set()
-    worker.join(2)
+    worker.join(20)
     assert not worker.is_alive()
     assert udp.packets == [] and r.status()['queued'] == 0
     assert not r.status()['stopping']
@@ -177,19 +179,19 @@ def test_stop_reports_already_admitted_send_and_discards_unsent_queue():
     original = udp.sendto
     def send(*args):
         entered.set()
-        assert release.wait(2)
+        assert release.wait(20)
         return original(*args)
     udp.sendto = send
     r.offer(spot())
     now[0] = 300
     worker = threading.Thread(target=r._batch)
     worker.start()
-    assert entered.wait(2)
+    assert entered.wait(20)
     r.stop()
     assert r.status()['stopping'] and not r.status()['enabled']
     assert r.status()['queued'] == 0
     release.set()
-    worker.join(2)
+    worker.join(20)
     assert not worker.is_alive()
     assert not r.status()['stopping'] and r.status()['submitted'] == 1
     assert not r.offer(spot('K2ABC'))
@@ -280,6 +282,7 @@ def test_explicit_off_never_flushes_even_when_normal_close_follows():
     assert not calls and not udp.packets
 
 
+@pytest.mark.wall_clock
 def test_shutdown_dns_deadline_prevents_later_upload():
     import threading
     import time
@@ -288,16 +291,18 @@ def test_shutdown_dns_deadline_prevents_later_upload():
     original = r._resolver
     def resolve(*args, **kwargs):
         entered.set()
-        assert release.wait(2)
+        assert release.wait(20)
         return original(*args, **kwargs)
     r._resolver = resolve
     r.offer(spot())
     start = time.monotonic()
     result = r.close(timeout=.02)
-    assert entered.is_set() and time.monotonic() - start < .5
+    assert entered.is_set()
+    within(time.monotonic() - start, 'shutdown dns deadline prevents later upload',
+           at_most=0.5)
     assert result['unsent_at_shutdown'] == 1 and result['inflight_at_shutdown'] == 0
     release.set()
-    r._worker.join(2)
+    r._worker.join(20)
     assert not r._worker.is_alive() and not udp.packets
 
 
@@ -308,7 +313,7 @@ def test_shutdown_during_admitted_send_counts_unknown_separately_and_never_dupli
     original = udp.sendto
     def send(*args):
         entered.set()
-        assert release.wait(2)
+        assert release.wait(20)
         return original(*args)
     udp.sendto = send
     for i in range(100):
@@ -316,13 +321,13 @@ def test_shutdown_during_admitted_send_counts_unknown_separately_and_never_dupli
     now[0] = 300
     r._worker = threading.Thread(target=r._run, daemon=True)
     r._worker.start()
-    assert entered.wait(2)
+    assert entered.wait(20)
     result = r.close(timeout=.01)
     active = result['inflight_at_shutdown']
     assert active > 0 and result['unsent_at_shutdown'] + active == 100
     assert not r.offer(spot('K9ZZZ'))
     release.set()
-    r._worker.join(2)
+    r._worker.join(20)
     assert len(udp.packets) == 1 and r.status()['submitted'] == active
 
 
@@ -333,7 +338,7 @@ def test_completion_accounting_is_atomic_with_shutdown_snapshot():
     original = udp.sendto
     def send(*args):
         entered.set()
-        assert release.wait(2)
+        assert release.wait(20)
         count = original(*args)
         returned.set()
         return count
@@ -342,13 +347,13 @@ def test_completion_accounting_is_atomic_with_shutdown_snapshot():
     now[0] = 300
     r._worker = threading.Thread(target=r._run, daemon=True)
     r._worker.start()
-    assert entered.wait(2)
+    assert entered.wait(20)
     with r._condition:
         release.set()
-        assert returned.wait(2)
+        assert returned.wait(20)
         # UDP has returned, but the worker cannot yet commit its accounting.
         result = r.close(timeout=0)
         assert result['unsent_at_shutdown'] == 0
         assert result['inflight_at_shutdown'] == 1
-    r._worker.join(2)
+    r._worker.join(20)
     assert r.status()['submitted'] == 1 and len(udp.packets) == 1

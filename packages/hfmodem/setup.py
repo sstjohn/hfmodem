@@ -72,10 +72,10 @@ native_options = {}
 if os.environ.get('HFMODEM_NATIVE') == '1' and not pure:
     from setuptools_rust import Binding, RustExtension
 
-    # setuptools-rust is not a declared build requirement, so default builds need
-    # none; an opt-in build brings its own. From packages/hfmodem, in place:
-    #   HFMODEM_NATIVE=1 python setup.py build_rust --inplace --release
-    # or a wheel: HFMODEM_NATIVE=1 pip wheel --no-build-isolation --no-deps .
+    # native/build_backend.py adds setuptools-rust to an isolated opt-in build, so default
+    # builds need nothing more; cargo fetches the locked crates. From packages/hfmodem:
+    #   HFMODEM_NATIVE=1 pip install .
+    # or in place: HFMODEM_NATIVE=1 python setup.py build_rust --inplace --release
     native_options = {
         'rust_extensions': [RustExtension(target['module'], path=f"{target['crate']}/Cargo.toml",
                                           binding=Binding.PyO3, args=['--locked'])

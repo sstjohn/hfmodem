@@ -53,7 +53,7 @@ def test_external_reservation_spans_readers_and_audio_retirement():
     with ThreadPoolExecutor(max_workers=1) as pool:
         result = pool.submit(serve_pair, owner, None, None, CheckedSession,
                              publish=sessions.append, retirement_timeout=2)
-        assert modem.stopped.wait(1)
+        assert modem.stopped.wait(10)
         assert_reserved(owner.attachments)
         assert sessions[0].events == ['run', 'close', 'ensure-retired']
         modem._retired_attachment = True

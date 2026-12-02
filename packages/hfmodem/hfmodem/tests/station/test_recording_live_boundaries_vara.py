@@ -283,7 +283,7 @@ def test_boundary_and_reporter_failure_preserve_protocol_continuation(live, monk
         monkeypatch.setattr(owner.session, 'end', broken)
         hs._disconnected('peer close')
         assert hs.state is A.VaraState.DISCONNECTED
-    assert called.wait(2)
+    assert called.wait(20)
     assert threading.get_ident() not in reporting_threads
 
 

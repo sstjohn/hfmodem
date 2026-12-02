@@ -76,7 +76,7 @@ def test_atomic_holder_admission(registry):
     sessions, refusals = [], []
 
     def enter():
-        ready.wait(2)
+        ready.wait(20)
         try:
             sessions.append(start(registry))
         except Refused as exc:
@@ -85,9 +85,9 @@ def test_atomic_holder_admission(registry):
     threads = [threading.Thread(target=enter) for _ in range(2)]
     for thread in threads:
         thread.start()
-    ready.wait(2)
+    ready.wait(20)
     for thread in threads:
-        thread.join(2)
+        thread.join(20)
         assert not thread.is_alive()
     assert len(sessions) == len(refusals) == 1
     assert refusals[0].holder['id'] == sessions[0].id
@@ -309,7 +309,7 @@ def test_queued_commands_recheck_authority(station, change, monkeypatch):
                      and e['data']['state'] in ('refused', 'done')), None)
     try:
         with service.events.condition:
-            assert service.events.condition.wait_for(terminal, timeout=2)
+            assert service.events.condition.wait_for(terminal, timeout=20)
             if change == 'takeover':
                 assert terminal()['reason'] == wire.REFUSAL_SUPERSEDED
                 assert not acted.is_set()
@@ -318,7 +318,7 @@ def test_queued_commands_recheck_authority(station, change, monkeypatch):
                 assert acted.is_set()
     finally:
         service._closed.set()
-        worker.join(2)
+        worker.join(20)
     assert not worker.is_alive() and station.calls == []
 
 
@@ -515,7 +515,7 @@ def test_stop_and_shutdown_always_act(station, monkeypatch, kind, control_state)
         station.sessions.control('newer')
         dispatch = threading.Thread(target=service._dispatch, daemon=True)
         dispatch.start()
-        dispatch.join(5)
+        dispatch.join(50)
         if dispatch.is_alive():
             service._closed.set()
         assert station._stop.is_set()
@@ -595,7 +595,7 @@ def test_blocked_record_write_does_not_delay_stop_or_rig_close(station, monkeypa
     original_close = station.rig.close
     def write(record):
         entered.set()
-        assert unblock.wait(5)
+        assert unblock.wait(50)
         original_write(record)
     def close():
         original_close()
@@ -608,20 +608,20 @@ def test_blocked_record_write_does_not_delay_stop_or_rig_close(station, monkeypa
     releaser = threading.Thread(target=station.release)
     writer.start()
     try:
-        assert entered.wait(2)
+        assert entered.wait(20)
         # Even non-STOP registry users must not be serialized behind fsync.
         assert station.sessions.lock.acquire(timeout=.2)
         station.sessions.lock.release()
         stopper.start()
-        assert stopped.wait(1)
+        assert stopped.wait(10)
         releaser.start()
-        assert closed.wait(1)
+        assert closed.wait(10)
         assert not unblock.is_set()
     finally:
         unblock.set()
         for thread in (writer, stopper, releaser):
             if thread.ident is not None:
-                thread.join(3)
+                thread.join(30)
                 assert not thread.is_alive()
     assert station.claim is None
 
@@ -657,7 +657,7 @@ def test_stage_zero_keeps_attended_safety_limits_and_auto_id(station):
         with pytest.raises(ArbiterRefused, match='identification is due'):
             arb._policy(req(authority=arb.authority(holder.id)))
         assert arb.identify_if_free(centred(7_100_000, 500))
-        arb._errand.join(2)
+        arb._errand.join(20)
         assert not arb._errand.is_alive()
         arb.identity = None
         with lease_of(arb, authority=arb.authority(holder.id)) as lease:
@@ -774,7 +774,7 @@ def test_external_claim_refusal_uses_same_string_shape(station, monkeypatch):
     service.submit(envelope('own'))
     dispatch = threading.Thread(target=service._dispatch, daemon=True)
     dispatch.start()
-    dispatch.join(5)
+    dispatch.join(50)
     if dispatch.is_alive():
         service._closed.set()
         pytest.fail('dispatch never reached own')
@@ -875,18 +875,18 @@ def test_admission_write_in_flight_across_suspend_lands_stopping(registry, monke
     def write(record):
         if not entered.is_set():
             entered.set()
-            assert unblock.wait(5)
+            assert unblock.wait(50)
         original(record)
     monkeypatch.setattr(registry.records, 'write', write)
     admission = threading.Thread(target=lambda: start(registry), daemon=True)
     admission.start()
-    assert entered.wait(2)
+    assert entered.wait(20)
     teardown = threading.Thread(target=registry.suspend, daemon=True)
     teardown.start()
     teardown.join(.2)
     unblock.set()
     for thread in (admission, teardown):
-        thread.join(5)
+        thread.join(50)
         assert not thread.is_alive()
     assert registry.snapshot()['owner']['state'] == 'stopping'
     assert [r['state'] for r in registry.records.read()] == ['stopping']

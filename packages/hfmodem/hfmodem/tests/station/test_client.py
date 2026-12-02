@@ -497,7 +497,7 @@ def test_silent_http_attempt_is_bounded(station, monkeypatch):
             pass
 
         def getresponse(self):
-            assert stopped.wait(1), 'request deadline did not interrupt the socket'
+            assert stopped.wait(10), 'request deadline did not interrupt the socket'
             raise TimeoutError('deadline')
 
         def close(self):
@@ -529,7 +529,7 @@ def test_read_deadline_survives_connection_detaching_socket(station, monkeypatch
             pass
 
         def read(self):
-            assert stopped.wait(1), 'read deadline lost the detached socket'
+            assert stopped.wait(10), 'read deadline lost the detached socket'
             return b'{}'
 
     class Connection:

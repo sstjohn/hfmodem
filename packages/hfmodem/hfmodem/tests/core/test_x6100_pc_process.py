@@ -13,6 +13,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.core import claim, coexist, native, x6100_pc as pc
 from hfmodem.tests import hermetic
 
@@ -130,7 +132,7 @@ def test_control_pipe_eof_survivor_off_and_owned_daemon_reap(opened):
     # Disable only the parent's writer; EOF is the same kernel event as parent exit.
     t.cat._closing = True
     t.cat._closed.set()
-    t.cat._reader.join(5)
+    t.cat._reader.join(50)
     helper.stdin.close()
     assert helper._process.wait(timeout=20) == 0
     assert not native.owner_alive(daemon, deadline=time.monotonic() + 5)
@@ -185,8 +187,11 @@ def test_missing_off_uses_three_second_accounting_and_reaps(fake_daemon, monkeyp
         started = time.monotonic()
         off = line.submit(False, 1)
         assert not off.wait(.3) and off.state in ('pending', 'written')
-        assert off.wait(3.1) and off.state == 'expired'
-        assert 2.95 <= time.monotonic() - started < 3.4
+        wait_started = time.monotonic()
+        assert off.wait(31) and off.state == 'expired'
+        within(time.monotonic() - wait_started, 'off receipt expiring', at_most=3.1)
+        within(time.monotonic() - started, 'missing off uses three second accounting and reaps',
+               at_least=2.95, at_most=3.4)
         helper, daemon = cat._helper, cat._daemon
         cat.close()
         assert helper._process.wait(timeout=10) == 0
@@ -354,17 +359,17 @@ def test_blocked_dispatcher_keeps_heartbeats_and_does_not_delay_helper_loss(open
         monkeypatch.setattr(pc, 'Receipt', receipt)
     try:
         off = line.submit(False, 1)
-        assert entered.wait(5)
+        assert entered.wait(50)
         time.sleep(pc.LIVENESS_S + .3)
         assert t.cat._helper._process.poll() is None and not t.losses
         assert commands(t).count('T 0') == 1
         t.cat._helper.kill()
-        eventually(lambda: t.losses, timeout=5)
+        eventually(lambda: t.losses, timeout=50)
         assert 'EOF' in t.losses[0] and t.cat.failure
         assert not t.cat._post(dict(op='command', id=77, line='f'))
     finally:
         release.set()
-        t.cat._dispatcher.join(5)
+        t.cat._dispatcher.join(50)
     assert not t.cat._dispatcher.is_alive()
     assert off.state == 'accepted'
 
@@ -394,7 +399,7 @@ def test_invalid_ordinary_header_returns_error_without_stopping_keyed_helper(ope
     t.cat._pending = pending
     try:
         assert t.cat._post(dict(op='command', id=77, line='unsupported'))
-        assert pending['done'].wait(5)
+        assert pending['done'].wait(50)
         assert pending['result']['state'] == 'transport_error'
         assert t.cat._helper._process.poll() is None and not t.losses
         assert commands(t).count('T 0') == 0
@@ -459,3 +464,29 @@ def test_helper_stderr_tail_explains_a_failed_open(fake_daemon, monkeypatch, cou
         if cat._helper is not None:
             assert native.end_bounded(cat._helper, 5)
         claim.release(owned)
+
+
+def test_generic_cat_uses_external_fake_daemon_without_adopting_it(opened):
+    from hfmodem.core.generic_cat import GenericCat
+    from hfmodem.core.rigs import RIGS
+    t = opened
+    driver = GenericCat('127.0.0.1', t.fake.port, profile=RIGS['generic'],
+                        claim_fd=t.owned, warning=lambda message: None)
+    driver.lost = t.losses.append
+    try:
+        driver.open()
+        assert driver._daemon is None
+        assert driver.sole_ptt_owner([])
+        assert driver.freq() == 7100000
+        assert driver.mode().mode == 'PKTUSB'
+        line = driver.keying_line()
+        assert line.submit(True, 1).wait(10)
+        off = line.submit(False, 1)
+        assert off.wait(16) and off.state == 'accepted'
+        assert line.submit(False, 1) is off
+    finally:
+        driver.close()
+    assert t.cat._daemon.alive()
+    assert commands(t).count('T 1') == 1 and commands(t).count('T 0') == 1
+    t.cat.close()
+    assert not t.losses

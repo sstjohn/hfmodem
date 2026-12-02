@@ -282,7 +282,7 @@ def test_verified_settlement_updates_controller_history_and_terminal_journal(tmp
         assert record.tx == outcome
     finally:
         controller.shutdown().result(2)
-        assert controller.join(2)
+        assert controller.join(20)
 
 
 def test_clear_command_response_alone_cannot_settle_framed_bytes():

@@ -155,7 +155,7 @@ def test_initial_turn_answers_the_callers_idle_poll_then_its_data_request(monkey
     sent, progress, keyed = len(io.sent), hs.progress, hs.idle_keyed
     final_ack(hs, pairs=F.control_bursts(hs.caller, '500', 1)[0])
     assert len(io.sent) == sent+1 and hs.turn == A._TURN_PEER
-    expected = M.synth_tone_pairs(F.responder_idle_answer(hs.called, '500'))
+    expected = M.synth_tone_pairs(F.idle_answer(hs.called, '500')[1])
     assert np.array_equal(io.sent[-1], expected)
     assert hs.idle_answers == 1 and hs.idle_keyed == keyed and hs.progress == progress
     final_ack(hs)           # The queued caller now asks with control frame 0.
@@ -177,3 +177,41 @@ def test_declined_idle_poll_answer_retries_without_advancing_a_clock_or_delivery
     assert np.array_equal(io.sent[-1], io.sent[-2])
     assert hs.payload_ledger.confirmed == len(original)
     assert hs.progress == progress and hs.idle_keyed == keyed
+
+
+def turn_idle(hs):
+    feed(hs, np.concatenate([np.zeros(4800), M.synth_burst(
+        hs.caller, F.for_bw(F.SESSION_TURN_IDLE, '500')), np.zeros(M.FS)]))
+
+
+def test_a_caller_holding_the_granted_turn_idle_draws_the_idle_response(monkeypatch):
+    """opennms calling at BW500: behind the greeting's grant and the answer to
+    its frame-1 poll it held the turn with the 32-symbol idle every 3.1 s,
+    unread, until it closed. A stock caller keys the same frame on that
+    cadence while it holds an idle turn (varac-noisy-close-1023)."""
+    hs, io, original = greeting_final(monkeypatch)
+    final_ack(hs)
+    final_ack(hs, pairs=F.control_bursts(hs.caller, '500', 1)[0])
+    feed(hs, np.zeros(10 * M.FS))
+    progress = hs.progress
+    for _ in range(2):
+        sent = len(io.sent)
+        turn_idle(hs)
+        assert len(io.sent) == sent+1, io.msgs[-3:]
+        assert np.array_equal(io.sent[-1], M.synth_burst(
+            hs.called, F.for_bw(F.SESSION_IDLE_RESPONSE, '500')))
+    assert hs.idle_answers == 3 and hs.turn == A._TURN_PEER
+    assert hs.payload_ledger.confirmed == len(original) and hs.progress == progress
+    assert hs.state is A.VaraState.CONNECTED and not io.host
+
+
+def test_a_caller_holding_the_granted_turn_idle_draws_our_ask_when_we_have_more(monkeypatch):
+    hs, io, _ = greeting_final(monkeypatch)
+    final_ack(hs)
+    feed(hs, np.zeros(10 * M.FS))
+    hs._ask_not_before = 0.0
+    hs.send(b'answerer text')
+    turn_idle(hs)
+    assert hs.turn == A._TURN_ASKED, io.msgs[-3:]
+    assert np.array_equal(io.sent[-1], M.synth_burst(
+        hs.caller, F.for_bw(F.SESSION_TURN_REQUEST_RESPONDER, '500')))

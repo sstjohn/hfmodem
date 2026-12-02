@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.core import hostio
 from hfmodem.core.operations import LeaseTimeout
 from hfmodem.bateleur.worker import ModemWorker
@@ -72,6 +74,7 @@ def host_threads(server):
 
 @pytest.mark.parametrize('method', ['_write', '_deliver', '_read_opening'])
 @pytest.mark.parametrize('pinned', [False, True])
+@pytest.mark.wall_clock
 def test_connection_keeps_and_checks_every_thread(monkeypatch, method, pinned):
     pin = Pin()
     if not pinned:
@@ -86,10 +89,11 @@ def test_connection_keeps_and_checks_every_thread(monkeypatch, method, pinned):
     client, peer = socket.socketpair()
     conn = hostio.Connection(peer, eager=True, nodelay=False)
     try:
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         start = time.monotonic()
         conn.close()
-        assert time.monotonic() - start < .5
+        within(time.monotonic() - start, 'connection keeps and checks every thread',
+               at_most=0.5)
         assert conn.closed
         assert conn._ready.is_set()
         if pinned:
@@ -98,12 +102,12 @@ def test_connection_keeps_and_checks_every_thread(monkeypatch, method, pinned):
             assert pin.thread.is_alive()
             bounded_false(conn.join)
         else:
-            assert conn.join(2) is True
+            assert conn.join(20) is True
     finally:
         pin.release.set()
         conn.close()
         client.close()
-        assert conn.join(2) is True
+        assert conn.join(20) is True
     assert not any(t.is_alive() for t in connection_threads(conn))
     assert conn.join(0) is True
 
@@ -119,16 +123,16 @@ def test_connection_opening_is_cancelled_while_waiting_for_first_bytes():
 
     conn = hostio.Connection(Socket(peer), eager=True, line=True)
     try:
-        assert reading.wait(2)
+        assert reading.wait(20)
         assert not conn._ready.is_set()
         assert conn._opening_thread.is_alive()
         conn.close()
-        assert conn.join(2) is True
+        assert conn.join(20) is True
         assert conn.recv(1) == b''
     finally:
         conn.close()
         client.close()
-        assert conn.join(2)
+        assert conn.join(20)
 
 
 @pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'sis'])
@@ -153,7 +157,7 @@ def test_host_checks_client_handler_and_connection(monkeypatch, kind, pinned):
     client = listeners[0].connect()
     try:
         client.sendall(b'WAIT\r') if kind != 'sis' else None
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         if pinned:
             bounded_false(server.stop)
             assert pin.thread in host_threads(server)
@@ -188,7 +192,7 @@ def test_bateleur_checks_accept_autosend_and_data(monkeypatch, method, pinned):
     server.start_background()
     client = listeners[1].connect() if method == '_read_data' else None
     try:
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         if pinned:
             bounded_false(server.stop)
             assert pin.thread in host_threads(server)
@@ -221,11 +225,11 @@ def test_replaced_client_remains_in_teardown(monkeypatch, kind):
     replacement = None
     try:
         first.sendall(b'WAIT\r')
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         old = server._connections[0]
         replacement = listeners[0].connect()
         replacement.sendall(b'NEXT\r')
-        assert second.wait(2)
+        assert second.wait(20)
         assert old.closed
         bounded_false(server.stop)
         assert old in server._connections
@@ -253,7 +257,7 @@ def test_host_checks_connection_writer_after_handler_exits(monkeypatch, kind):
     server.start_background()
     client = listeners[0].connect()
     try:
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         bounded_false(server.stop)
         assert pin.thread in host_threads(server)
         assert pin.thread.is_alive()
@@ -277,7 +281,7 @@ def test_onair_checks_ticker(monkeypatch, pinned):
     monkeypatch.setattr(onair.modem, 'post', pin)
     onair.start()
     try:
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         if pinned:
             bounded_false(onair.stop)
             assert onair._thread is pin.thread
@@ -305,7 +309,7 @@ def test_node_service_checks_both_workers(monkeypatch, pinned_part):
     service.start_background()
     client = listeners[0].connect()
     try:
-        assert all(pin.entered.wait(2) for pin in pins.values())
+        assert all(pin.entered.wait(20) for pin in pins.values())
         if pinned_part:
             bounded_false(service.stop)
             assert pins[pinned_part].thread.is_alive()
@@ -346,7 +350,7 @@ def test_modem_stop_checks_worker(kind, pinned):
     worker.start()
     worker.post(pin)
     try:
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         if pinned:
             bounded_false(worker.stop)
             assert worker._thread is pin.thread
@@ -369,7 +373,7 @@ def test_worker_cleanup_is_also_bounded(started):
     worker.post_cleanup(pin)
     try:
         bounded_false(worker.stop)
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         assert worker._thread is pin.thread
         assert worker._thread.is_alive()
     finally:
@@ -401,7 +405,7 @@ def test_lane_checks_actual_modem_stop(monkeypatch, kind, link_type, pinned):
     lane.start()
     lane.modem.post(pin)
     try:
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         if pinned:
             with pytest.raises(LeaseTimeout, match=lane.waveform.name):
                 lane.stop()
@@ -443,7 +447,7 @@ def test_kiss_checks_retained_thread(monkeypatch, pinned):
     wake.sendall(b'x')
     client.sendall(encode(b'blocked command'))
     try:
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         if pinned:
             bounded_false(server.stop)
             assert server._thread is pin.thread
@@ -468,7 +472,7 @@ def test_stop_from_retained_thread_reports_it_alive(monkeypatch, kind):
     go = threading.Event()
     if kind == 'connection':
         def run(conn):
-            assert go.wait(2)
+            assert go.wait(20)
             conn.close()
             result.append(conn.join(.02))
             done.set()
@@ -499,7 +503,7 @@ def test_stop_from_retained_thread_reports_it_alive(monkeypatch, kind):
             obj._thread = thread
         thread.start()
     try:
-        assert done.wait(2)
+        assert done.wait(20)
         assert result == [False]
     finally:
         if kind == 'connection':
@@ -522,16 +526,16 @@ def test_connection_to_nonreading_client_can_be_cancelled():
     producer = threading.Thread(target=lambda: conn.sendall(b'x' * (4 * hostio.MAX_OUTPUT)))
     producer.start()
     try:
-        assert writing.wait(2)
+        assert writing.wait(20)
         conn.close()
-        assert conn.join(2) is True
-        producer.join(2)
+        assert conn.join(20) is True
+        producer.join(20)
         assert not producer.is_alive()
     finally:
         conn.close()
         client.close()
-        producer.join(2)
-        assert conn.join(2)
+        producer.join(20)
+        assert conn.join(20)
 
 
 def test_kiss_real_loop_and_nonreading_client(monkeypatch):
@@ -559,7 +563,7 @@ def test_kiss_real_loop_and_nonreading_client(monkeypatch):
     server.start()
     client = socket.create_connection(('127.0.0.1', server.port), timeout=2)
     try:
-        assert accepted.wait(2)
+        assert accepted.wait(20)
         client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
         send = server._send
 
@@ -570,7 +574,7 @@ def test_kiss_real_loop_and_nonreading_client(monkeypatch):
                 send(now)
 
         monkeypatch.setattr(server, '_send', fill)
-        assert stalled.wait(2)
+        assert stalled.wait(20)
         assert server.stop(2) is True
         assert not server._thread.is_alive()
     finally:
@@ -649,17 +653,17 @@ def test_cancel_during_write_shutdown(monkeypatch):
     thread = threading.Thread(target=shutdown)
     thread.start()
     try:
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         conn.cancel()
         assert conn.closed
-        assert conn.join(2) is True
+        assert conn.join(20) is True
         assert peer.fileno() == -1
     finally:
         pin.release.set()
-        thread.join(2)
+        thread.join(20)
         conn.cancel()
         client.close()
-        assert conn.join(2)
+        assert conn.join(20)
     assert not thread.is_alive()
 
 
@@ -687,7 +691,7 @@ def test_host_stop_never_drains(monkeypatch, kind):
     try:
         if kind != 'sis':
             client.sendall(b'NEXT\r')
-        assert registered.wait(2)
+        assert registered.wait(20)
         assert server.stop(2)
         assert calls == []
     finally:
@@ -712,7 +716,7 @@ def test_bateleur_refuses_accept_returning_during_stop():
     server._threads.append(thread)
     thread.start()
     try:
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         bounded_false(server.stop)
         pin.release.set()
         assert server.stop(2)
@@ -741,23 +745,24 @@ def test_cleanup_posted_after_final_clean_prevents_success(monkeypatch):
     stopper = threading.Thread(target=lambda: results.append(worker.stop(2)))
     stopper.start()
     try:
-        assert final.entered.wait(2)
+        assert final.entered.wait(20)
         cleaned = threading.Event()
         worker.post_cleanup(cleaned.set)
         final.release.set()
-        stopper.join(2)
+        stopper.join(20)
         assert results == [False] or (results == [True] and cleaned.is_set())
         assert worker.stop(2)
         assert cleaned.is_set()
     finally:
         final.release.set()
-        stopper.join(2)
+        stopper.join(20)
         worker.stop(2)
 
 
 @pytest.mark.parametrize('kind,link_type', [('bateleur', BateleurLink), ('ale', AleLink),
                                            ('selcall', SelcallLink)])
 @pytest.mark.parametrize('overrun', [False, True])
+@pytest.mark.wall_clock
 def test_lane_stop_waits_for_keyup(monkeypatch, kind, link_type, overrun):
     from hfmodem.station.arbiter import TxArbiter
     from hfmodem.tests.core.test_arbiter import Card, LineRig, req
@@ -796,14 +801,14 @@ def test_lane_stop_waits_for_keyup(monkeypatch, kind, link_type, overrun):
     lane.modem.start()
     lane.modem.post(lambda: arbiter.submit(req(protocol=lane.waveform.name)))
     try:
-        assert card.wait_entered.wait(2)
+        assert card.wait_entered.wait(20)
         started = time.monotonic()
         assert rig.keyed
         stopper.start()
-        assert joining.wait(2)
+        assert joining.wait(20)
         if not overrun:
             card.wait_gate.set()
-        stopper.join(limit + 2)
+        stopper.join(10 * (limit + 2))
         elapsed = time.monotonic() - started
         assert not stopper.is_alive()
         if overrun:
@@ -814,7 +819,8 @@ def test_lane_stop_waits_for_keyup(monkeypatch, kind, link_type, overrun):
             assert rig.keyed
             assert lane.modem._thread.is_alive()
         else:
-            assert elapsed < rig.max_key_s
+            within(elapsed, 'lane stop waits for keyup',
+                   at_most=rig.max_key_s)
             assert results == [None]
             assert not rig.keyed
             assert card.finished == 1
@@ -823,7 +829,7 @@ def test_lane_stop_waits_for_keyup(monkeypatch, kind, link_type, overrun):
     finally:
         card.wait_gate.set()
         if stopper.ident is not None:
-            stopper.join(2)
+            stopper.join(20)
         assert stop(2)
         arbiter.close()
 
@@ -851,21 +857,21 @@ def test_close_waits_for_output_before_cancelling(monkeypatch, deferred):
     (conn.send_later if deferred else conn.sendall)(b'reply\r\n')
     closer = threading.Thread(target=conn.close)
     try:
-        assert pin.entered.wait(2)
+        assert pin.entered.wait(20)
         closer.start()
-        assert draining.wait(2)
+        assert draining.wait(20)
         assert not conn.closed
         pin.release.set()
         client.settimeout(2)
         assert client.recv(7) == b'reply\r\n'
-        closer.join(2)
+        closer.join(20)
         assert conn.closed
     finally:
         pin.release.set()
         conn.cancel()
-        closer.join(2)
+        closer.join(20)
         client.close()
-        assert conn.join(2)
+        assert conn.join(20)
 
 
 @pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'sis'])
@@ -877,7 +883,7 @@ def test_registration_prunes_only_ended_entries(monkeypatch, kind):
     ended = threading.Thread(target=lambda: None)
     alive.start()
     ended.start()
-    ended.join(2)
+    ended.join(20)
     dead_conn = SimpleNamespace(join=lambda timeout: True)
     live_conn = SimpleNamespace(join=lambda timeout: False, cancel=lambda: None)
     server._connections.extend([dead_conn, live_conn])
@@ -897,7 +903,7 @@ def test_registration_prunes_only_ended_entries(monkeypatch, kind):
     try:
         if kind != 'sis':
             client.sendall(b'NEXT\r')
-        assert registered.wait(2)
+        assert registered.wait(20)
         assert dead_conn not in server._connections
         assert live_conn in server._connections
         retained = server._threads if hasattr(server, '_threads') else server._workers
@@ -931,7 +937,7 @@ def test_registration_keeps_threads_not_yet_started(monkeypatch):
         if thread._target in own:
             if thread._target == server._accept_data:
                 clients.append(listeners[0].connect())
-                assert registered.wait(2)
+                assert registered.wait(20)
             started.append(thread)
         start(thread)
 

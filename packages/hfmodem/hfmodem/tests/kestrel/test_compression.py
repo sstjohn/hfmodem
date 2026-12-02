@@ -570,10 +570,9 @@ def test_host_command_and_fault_reach_tcp_sockets(monkeypatch):
             lines = seen.split(b'\r')[:-1]
             matching = [line for line in lines if line.startswith(prefix)]
             assert len(matching) == 1
-            assert all(line.startswith(prefix) or line in (b'REGISTERED HFMODEM', b'DISCONNECTED', b'PTT ON', b'PTT OFF') or line.startswith(b'BUFFER ') for line in lines), lines
+            assert all(line.startswith(prefix) or line in (b'DISCONNECTED', b'PTT ON', b'PTT OFF') or line.startswith(b'BUFFER ') for line in lines), lines
             return matching[0]
 
-        command_lines_until(b'REGISTERED HFMODEM')
         commit_bodies(modem.station, [phy.vara_body(C.encode_files(b'hello'), 'W9SSJ')])
         assert appdata.recv(4096) == b'hello'
         commit_bodies(modem.station, [phy.vara_body(b'\x00', 'W9SSJ')])

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -36,7 +37,7 @@ def test_ve3kpg_retake_replay_stops_before_the_colliding_repeat():
 
 
 def retake_client():
-    m, a, rx = client(data='body')
+    m, a, rx = client(data='long')
     greeting = at(42.265)
     hear_body(m, rx, greeting, b'greeting\r', 0x40)
     answer(m, rx, greeting)
@@ -58,6 +59,7 @@ def retake_client():
     assert m._receive_epoch == greeting_epoch and not m._receive_active
     due = m.gateway_packet_due(first.stream_sample + at(1.25), at(.796))
     assert due == grant + at(2.5)
+    assert m.data_kind == Kind.LONG and m._gateway_raster is not None
     m.listen_for_gateway(due)
     assert m.decide(first.stream_sample + at(1.25) - m.lead) is None
     return m, a, rx, due, greeting_epoch
@@ -115,6 +117,66 @@ def test_after_an_idle_body_retake_the_next_gateway_packet_draws_the_stock_break
     assert (response.kind, response.status, response.state) == (
         Kind.BODY, 0x40, State.IRS_BREAKIN)
     assert response.stream_sample == following + at(.926)
+
+
+def test_unread_long_keeps_gateway_listen_on_the_receivers_next_slot():
+    m, _, rx, onset, _ = retake_client()
+    unread = replace(packet(onset, Kind.LONG, 0x40, b'gateway\r'.ljust(40, b'\x1e')).observation,
+                     frame=None)
+    m.observe(rx.register(unread), now=onset + at(3.30))
+    following = onset + at(3.75)
+    m.gateway_listen_finished(following)
+    assert m._gateway_listen == following
+    peer = packet(following, Kind.LONG, 0x40, b'gateway\r'.ljust(40, b'\x1e')).observation
+    m.observe(rx.register(peer), now=following + at(3.30))
+    assert m.pending[following]['accepted']
+    response = m.decide(following + round(m.t[Kind.LONG] * m.fs) - m.lead)
+    assert response is not None and response.state == State.IRS_ANSWER
+
+
+@pytest.mark.parametrize('kind', [Kind.BODY, Kind.CHIRP, Kind.LONG])
+def test_two_unread_gateway_slots_release_listen(kind):
+    m, _, rx, onset, _ = retake_client()
+    width = {Kind.BODY: 31, Kind.CHIRP: 22, Kind.LONG: 40}[kind]
+    cycle = at(1.25 if kind == Kind.BODY else 3.75)
+    for index, slot in enumerate((onset, onset + cycle)):
+        unread = replace(packet(slot, kind, 0x40, b'\x1e' * width).observation,
+                         frame=None)
+        m.observe(rx.register(unread), now=slot + at(.8 if kind == Kind.BODY else 3.3))
+        m.gateway_listen_finished(slot + cycle)
+        if index == 0:
+            assert m._gateway_listen == slot + cycle
+    assert m._gateway_listen is None
+    m.decide(onset + 2 * cycle)
+    m.silence(onset + 2 * cycle)
+    assert m.decide(onset + 2 * cycle) is not None
+
+
+def test_provisional_chirp_completion_is_accepted_in_retake_epoch():
+    m, a, rx, onset, _ = retake_client()
+    delivered = []
+    m.adapter.host = SimpleNamespace(deliver=delivered.append,
+                                     supervisor=lambda *_: None)
+    full = packet(onset, Kind.CHIRP, 0x40, b'gateway\r'.ljust(22, b'\x1e')).observation
+    head = replace(full, frame=None, provisional=True)
+    m.observe(rx.register(head), now=onset + at(.3))
+    m.observe(rx.register(full), now=onset + at(3.30))
+    assert m.pending[onset]['accepted']
+    assert delivered == [b'gateway\r']
+    response = m.decide(onset + round(m.t[Kind.CHIRP] * m.fs) - m.lead)
+    assert (response.kind, response.word, response.state) == (
+        Kind.WORD, 'X27', State.IRS_ANSWER)
+    assert a.tx_acked_bytes == 0
+
+
+def test_gateway_disconnect_retake_enters_peer_close():
+    m, _, rx, onset, _ = retake_client()
+    hear_body(m, rx, onset, b'', 0x20)
+    response = answer(m, rx, onset)
+    assert (response.kind, response.word, response.state) == (
+        Kind.WORD, 'V27', State.IRS_CLOSE)
+    m.silence(onset + at(2.5))
+    assert (m.state, m.reason) == (State.DOWN, 'peer closed')
 
 
 def test_peer_energy_prevents_close_silence():

@@ -117,13 +117,13 @@ def test_signal_teardown(station):
     burst = threading.Thread(target=lambda: results.append(station.arbiter.submit_result(req())))
     burst.start()
     try:
-        assert card.wait_entered.wait(2)
+        assert card.wait_entered.wait(20)
         assert rig.keyed
         for i in range(128):
             service.submit(command(station, 'release', str(i)))
         assert service.commands.qsize() == 64
         service.submit(command(station, 'stop', 'stop'))
-        burst.join(3)
+        burst.join(30)
         assert not burst.is_alive() and not rig.keyed
         assert any(call[0] == 'unkey' and call[2] != threading.current_thread().name
                    for call in rig.calls)
@@ -134,7 +134,7 @@ def test_signal_teardown(station):
         assert rig.ptt.released_low is True
     finally:
         card.wait_gate.set()
-        burst.join(3)
+        burst.join(30)
         if station.arbiter:
             station.arbiter.close()
 
@@ -260,7 +260,7 @@ def socketpair_http(monkeypatch):
                     pass
                 sock.close()
             for thread in self.threads:
-                thread.join(2)
+                thread.join(20)
                 assert not thread.is_alive()
 
         def connect(self, connection):
@@ -345,7 +345,7 @@ def test_stale_reader_gap_does_not_break_another_command_wait(station, socketpai
     original = station.own
     def own(**kw):
         entered.set()
-        assert finish.wait(3)
+        assert finish.wait(30)
         return original(**kw)
     monkeypatch.setattr(station, 'own', own)
     with running(station) as service:
@@ -364,18 +364,18 @@ def test_stale_reader_gap_does_not_break_another_command_wait(station, socketpai
         thread.start()
         stream = attached.events(0, timeout=2, duration=2)
         try:
-            assert entered.wait(2)
+            assert entered.wait(20)
             assert next(stream)['type'] == 'gap'
             assert next(stream)['type'] == 'tape'
             assert all(event['type'] != 'gap' for _, event in service.events.ring)
             finish.set()
-            thread.join(3)
+            thread.join(30)
             assert not thread.is_alive() and not errors
             assert results[0]['state'] == 'done'
         finally:
             finish.set()
             stream.close()
-            thread.join(3)
+            thread.join(30)
 
 
 def test_shutdown_release_failure_is_terminal(station, socketpair_http, monkeypatch):
@@ -386,7 +386,7 @@ def test_shutdown_release_failure_is_terminal(station, socketpair_http, monkeypa
         control = credentials(attached)
         with pytest.raises(client.CommandFailed):
             attached.command('shutdown', wait=True, **control)
-        service._worker.join(2)
+        service._worker.join(20)
         assert not service._worker.is_alive()
         assert any(isinstance(call, tuple) and call[0] == 'fatal'
                    and 'shutdown release failed' in call[1] for call in station.calls)

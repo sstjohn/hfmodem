@@ -127,6 +127,8 @@ def _boundaries(monkeypatch, onair, timeline):
     def stop(*args, **kwargs):
         timeline.append("boundary")
         raise BoundaryReached()
+    from hfmodem.shrike import standalone_cat
+    monkeypatch.setattr(standalone_cat, "CatRig", stop)
     monkeypatch.setattr(onair.ota, "Rig", stop)
     monkeypatch.setattr(onair.ota, "find_rigctl", lambda *_a: "fake-rigctl")
     monkeypatch.setattr(onair, "find_device", stop)
@@ -183,6 +185,7 @@ def test_ineligible_modes_do_not_sample(monkeypatch, tmp_path, mode):
 @pytest.mark.parametrize("refusal", ["argument", "budget", "missing-peer"])
 def test_existing_pre_anchor_refusals_sample_nothing(monkeypatch, tmp_path, refusal):
     onair, args = _arguments(monkeypatch, tmp_path)
+    args.rig = "ft891"  # The line path retains its hard timing refusal.
     if refusal == "argument":
         args.p1_drive = 0
     elif refusal == "budget":
@@ -200,6 +203,7 @@ def test_existing_pre_anchor_refusals_sample_nothing(monkeypatch, tmp_path, refu
 @pytest.mark.parametrize("loads", [(0, 0, 0), (1000000, 1000000, 1000000), None])
 def test_advisory_does_not_bypass_existing_serial_refusal(monkeypatch, tmp_path, loads):
     onair, args = _arguments(monkeypatch, tmp_path)
+    args.rig = "ft891"  # Generic CAT uses an external daemon, not local serial.
     args.serial = None
     calls = []
     monkeypatch.setattr(launch_load.os, "getloadavg", lambda: calls.append("load") or loads, raising=False)

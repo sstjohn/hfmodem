@@ -10,36 +10,16 @@ import signal
 import subprocess
 import sys
 import time
-import tomllib
 
-from . import claim, hamlib, posix
-from .down import Inventory, Refusal, Settings
+from . import claim, posix
+from .down import Inventory, Refusal, Settings as Settings, endpoint_inventory
 from .native import NativeChild, REAP_GRACE_S
-from .rigs import CAT_BACKENDS, resolve_profile, refuse_device_in_test, profile_cat
 
 fcntl = posix.module('fcntl')
 
 
 def load_settings(path=None):
-    from . import config
-    path = path or os.environ.get('HFMODEM_STATION')
-    body = tomllib.loads(Path(path).read_text()) if path else {}
-    cfg = config.load(path) if body.get('schema') else None
-    rig = body.get('rig', {})
-    name, profile = (cfg.selected_rig, cfg.resolved_profile) if cfg else resolve_profile(
-        legacy_model=rig.get('model'), profiles=rig.get('profiles'))[:2]
-    ports = [os.environ.get(env) or (profile.get(field) if name != 'ft891' or
-             cfg and cfg.resolution_sources.get(field) != 'rig-profile' else None)
-             for field, env in (('cat_port', 'CAT_PORT'), ('ptt_port', 'PTT_PORT'))]
-    if profile.get('ptt_backend') == 'cat':
-        ports[1] = None
-    refuse_device_in_test(*ports)
-    backend = CAT_BACKENDS[rig.get('cat', profile_cat(name))]
-    settings = Settings(Path(path) if path else None, body.get('station', {}).get('port', 8737),
-                        backend, rig.get('host', '127.0.0.1'),
-                        hamlib.rigctld_port(path, rig=cfg.rig if cfg else None), *ports, profile)
-    audio = (cfg.audio.input, cfg.audio.output) if cfg else (profile.get('audio_device', ''),) * 2
-    return settings, audio
+    return endpoint_inventory(path)
 
 
 def within(pid, ancestor, rows):
@@ -309,7 +289,7 @@ class Posix(Processes):
             if not settings.path:
                 raise claim.ClaimError('station found without a station file; release it explicitly')
             client = self.client
-            service = client.Client(settings.path, port=settings.station_port)
+            service = client.Client(settings.path, port=settings.station_port, read_station=False)
             try:
                 snapshot = service.state(timeout=min(2, max(.001, deadline - time.monotonic())))
                 if snapshot['service']['state'] != 'observing' or matched & protected and not self.released:

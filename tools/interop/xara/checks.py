@@ -13,6 +13,7 @@ import pytest
 import run as h
 import paths as p
 import prepare as setup_tool
+from checks_replay import check_replay_delivery_gaps
 
 
 def source_tree(root, version='0.3.2'):
@@ -430,6 +431,51 @@ def test_real_station_ipc_connect_emits_audio_and_retires():
     assert x.process.returncode == 0
 
 
+# Lines that would key, the ruled VERSION string, the buffer report, and an idle
+# DISCONNECT, which Kestrel follows with DISCONNECTED where the recording has OK alone.
+HOST_NOT_REPLAYED = {'VERSION', 'CONNECT N0CALL N1CALL', 'CQFRAME N0CALL 2300', 'CQFRAME N0CALL 999',
+                     'CLEANTXBUFFER', 'DISCONNECT'}
+
+
+@pytest.mark.usefixtures('real_peer')
+def test_host_idle_replies_match_the_peers_recorded_vectors():
+    """The peer checkout's recorded idle command-port replies, through Kestrel's
+    host session; lines that would key or need a link are left out."""
+    from hfmodem.kestrel.host.server import HostSession
+    from hfmodem.kestrel.host.vara_modem import VaraHostModem
+    from hfmodem.kestrel.vara.vara_arq import VaraIO
+
+    class Wire:
+        def __init__(self):
+            self.data = bytearray()
+
+        def sendall(self, blob):
+            self.data.extend(blob)
+
+    class Silent(VaraIO):
+        def tx(self, samples):
+            pass
+
+    vectors = json.loads((p.XARA/'vectors/host/commands.json').read_text())['vectors']
+    differ = []
+    for v in vectors:
+        if v['state'] != 'idle' or v['line'] in HOST_NOT_REPLAYED:
+            continue
+        cmd = Wire()
+        modem = VaraHostModem(Silent())
+        session = HostSession(cmd, Wire(), modem)
+        modem.start(session)
+        modem.poll()
+        cmd.data.clear()
+        session._dispatch(v['line'])
+        modem.poll()
+        got = [r for r in cmd.data.decode().split('\r') if r and not r.startswith(('BUSY', 'PTT'))]
+        # An empty line stays unanswered; the recorded replies to one differ by run.
+        if got != v['expect'] and not (v['line'] == '' and got == []):
+            differ.append((v['line'], v['expect'], got))
+    assert not differ, differ
+
+
 @pytest.fixture
 def peer_free(monkeypatch):
     def forbidden():
@@ -616,6 +662,7 @@ def test_peer_free_prefix_classification_and_thresholds():
     h.check_prefix(b'abc', b'abcdef')
     for got in (b'abx', b'abcdefg', b'abcdefabcdef'):
         with pytest.raises(h.DeliveryError): h.check_prefix(got, b'abcdef')
+    check_replay_delivery_gaps()
     assert h.classify(h.DeliveryError('deadline'), 'connect', False, None) == 'no-connect'
     assert h.classify(h.DeliveryError('deadline'), 'a-to-b', True, None) == 'transfer-timeout'
     assert h.classify(EOFError(), 'connect', False, None) == 'invalid'
@@ -718,7 +765,8 @@ def test_peer_free_runtime_epoch_and_startup(snr):
     from types import SimpleNamespace
     from channel import Condition
     with ExitStack() as resources:
-        endpoint = h.Kestrel(SimpleNamespace(condition=Condition(snr), registered=False, compression='OFF'),
+        endpoint = h.Kestrel(SimpleNamespace(condition=Condition(snr), registered=False, compression='OFF',
+                                                kestrel_call='N0CALL', xara_call='N1CALL'),
                              500, lambda *args: None, resources)
         rx = endpoint.rx
         before = rx.receive_epoch
@@ -734,14 +782,16 @@ def test_peer_free_runtime_epoch_and_startup(snr):
 
 
 @pytest.mark.usefixtures('peer_free')
-def test_peer_free_runtime_consumes_response_at_retry_deadline():
+@pytest.mark.parametrize('block', [480, 4800, None])
+def test_peer_free_runtime_consumes_response_at_retry_deadline(block):
     from contextlib import ExitStack
     from types import SimpleNamespace
     from unittest.mock import patch
     from channel import Condition
     from hfmodem.kestrel.vara import vara_frames as VF, vara_mfsk as MK
     with ExitStack() as resources:
-        endpoint = h.Kestrel(SimpleNamespace(condition=Condition('inf'), registered=False, compression='OFF'),
+        endpoint = h.Kestrel(SimpleNamespace(condition=Condition('inf'), registered=False, compression='OFF',
+                                                kestrel_call='N0CALL', xara_call='N1CALL'),
                              500, lambda *args: None, resources)
         with patch.object(endpoint.arq, 'time', SimpleNamespace(monotonic=endpoint.t.clock)):
             endpoint.command('CONNECT')
@@ -750,7 +800,9 @@ def test_peer_free_runtime_consumes_response_at_retry_deadline():
             audio = np.pad(answer, (6720, 14400))
             at = endpoint.t.blocked_until+h.ECHO_GUARD
             endpoint.runtime._retry_at = 1000+(at+len(audio))/h.RATE
-            endpoint.step(audio, at)
+            size = block or len(audio)
+            for offset in range(0, len(audio), size):
+                endpoint.step(audio[offset:offset+size], at+offset)
         kinds = [b['metadata']['packet_kind'] for b in endpoint.calibration]
         assert kinds == ['connect-request-500', 'link-setup']
         assert endpoint.modem.station.connect_setup_pending
@@ -899,7 +951,7 @@ def test_peer_free_readable_summary_for_all_session_kinds(tmp_path, kind):
     if kind != 'control':
         assert '163.84' in text
     assert text.count('a-to-b') == text.count('b-to-a') == 1
-    assert 'Xara/Xara outcome' in text and 'Threshold: bw=500 fading=none mode=limited' in text
+    assert 'Xara/Xara outcome' in text and 'Threshold: bw=500 fading=none mode=speed limited' in text
 
 
 @pytest.mark.usefixtures('peer_free')
@@ -917,10 +969,10 @@ def test_peer_free_ptt_replay_records_close_recovery(monkeypatch, tmp_path, even
     from channel import Channel
     expected = b'pb'
     np.zeros(960, '<f4').tofile(tmp_path/'replay.f32')
-    primary = SimpleNamespace(connected=True, disconnected=False, got=expected,
+    primary = SimpleNamespace(connected=True, disconnected=False, got=expected, deliveries=[expected],
                               modem=SimpleNamespace(confirmed_total=2))
     class Replay:
-        connected, disconnected, got = True, False, expected
+        connected, disconnected, got, deliveries = True, False, expected, [expected]
         modem = SimpleNamespace(confirmed_total=2)
         arq = SimpleNamespace(time=None)
         t = SimpleNamespace(clock=lambda: 0)
@@ -950,9 +1002,10 @@ def test_peer_free_ptt_replay_disconnect_without_connection(tmp_path):
     from channel import Channel, Condition
     expected = b'pb'
     np.zeros(960, '<f4').tofile(tmp_path/'replay.f32')
-    primary = SimpleNamespace(connected=True, disconnected=False, got=expected,
+    primary = SimpleNamespace(connected=True, disconnected=False, got=expected, deliveries=[],
                               modem=SimpleNamespace(confirmed_total=2))
-    args = SimpleNamespace(bytes=2, condition=Condition('inf'), registered=False, compression='OFF')
+    args = SimpleNamespace(bytes=2, condition=Condition('inf'), registered=False, compression='OFF',
+                           kestrel_call='N0CALL', xara_call='N1CALL')
     row = dict(ok=False, outcome='missing-orderly-close', failed_phase='disconnect')
     row['ptt-replay'] = h.ptt_replay(args, 500, tmp_path, [(0, 'CONNECT'), (480, 'DISCONNECT')],
                                        [], 960, Channel(horizon=1), expected, row, primary)

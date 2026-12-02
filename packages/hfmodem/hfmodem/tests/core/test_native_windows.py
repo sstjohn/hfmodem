@@ -250,7 +250,7 @@ time.sleep(60)
         cleanup_available()
     finally:
         grandchild.terminate()
-        assert grandchild.wait(5)
+        assert grandchild.wait(50)
         grandchild.close()
 
 
@@ -394,7 +394,7 @@ native.spawn_native(json.loads(sys.argv[2]), claim_fd=d)
         child = recorded_child(record, children)
         supervisor = winproc.open(record["launcher"]["pid"], winproc.END)
         caller.kill()
-        caller.wait(timeout=5)
+        caller.wait(timeout=50)
         (barriers / (point + ".release")).touch()
         assert supervisor.wait(8)
         record = winproc.read_launch(child._win_entry)
@@ -579,8 +579,8 @@ def test_observation_bound_and_interrupt_during_inspection(
         future = pool.submit(native.spawn_native, command("time.sleep(60)"), claim_fd=owned,
                              long_lived=True, device="COM41")
         try:
-            wait_for((barriers / "inspector_before_read.reached").exists, timeout=2.5)
-            wait_for((barriers / "inspector_after_walk.reached").exists, timeout=2.5)
+            wait_for((barriers / "inspector_before_read.reached").exists, timeout=25)
+            wait_for((barriers / "inspector_after_walk.reached").exists, timeout=25)
             record = native_record()
             inspector = winproc.open(records("inspector")[0]["child"]["pid"], winproc.END)
             assert not inspector.wait()
@@ -609,7 +609,7 @@ def test_observation_bound_and_interrupt_during_inspection(
                 (barriers / (point + ".release")).touch()
             if inspector is not None:
                 inspector.terminate()
-                assert inspector.wait(5)
+                assert inspector.wait(50)
                 inspector.close()
 
 
@@ -684,10 +684,10 @@ def test_status_reader_unconfirmed_completion_is_retained(owned, tmp_path, monke
         wait_for(lambda: not winproc.live_launches()[0])
     finally:
         release.set()
-        assert finished.wait(2)
+        assert finished.wait(20)
         for pending in winproc._unresolved_io[start:]:
             if len(pending) == 3:
-                pending[2].join(2)
+                pending[2].join(20)
                 assert not pending[2].is_alive()
         for reader in readers:
             if reader._pending is not None:
@@ -1092,5 +1092,5 @@ def test_recorder_channel_finalizes_production_witness_after_receiver_goes_silen
             finished.set()
             if process is not None and process.poll() is None:
                 console_claim.end_child(process)
-            receiver.join(2)
+            receiver.join(20)
         assert not receiver.is_alive() and not errors

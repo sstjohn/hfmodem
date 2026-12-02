@@ -346,6 +346,33 @@ so the seven behind the lead are drawn on this bandwidth's own alphabet
 [`vara_frames.over_continue`]. The **11-symbol tails** at BW2750 are drawn the same
 way; both are generated per link  [`04 §4.2C`, answer tails].
 
+### 5.3.7 The codebook
+
+Every burst in this section is one numbered code, 1–58, on a stream its SEED_OFF
+names. A 32-symbol codeword takes 62 draws and its 16-symbol form 30, on a stream
+one SEED_OFF up, so `PREADV = 1 + draws · position` and the code is the stream's
+first code plus the position. Responder streams sit 228 above the caller's.
+
+| SEED_OFF (32 / 16 symbols) | first code |
+|---|---|
+| 60 / 61, responder 288 / 289 | 1 |
+| 50, 57, 58 (connect request at 2300, 500, 2750 Hz) | 26, 31, 36 |
+| 350 / 351, responder 578 / 579 | 41 |
+| 850 / 851, responder 1078 / 1079 | 49 |
+| 1550 / 1551, responder 1778 / 1779 | 51 |
+
+The burst names record what each frame was first seen doing; the codes say what
+it means. Settled so far: 1 ack, 2 nak, 3 disconnect, 12 and 13 ack request
+(alternating per over), 14 go-ahead, 19 nak of a missed over, 21 no traffic, 49
+break, 50 idle, 51–57 start at level 1–7, the connect requests and the level-4
+connect replies (18 at 2300 Hz, 25 at 500 Hz, 44 at 2750 Hz). So
+`session-responder-idle` and `session-responder-over-idle` are the responder's
+ack requests, and `session-keepalive-a` is the 32-symbol confirm at level 4.
+Codes 5–7 (`session-retry-query-answer`, `session-responder-over-answer`,
+`session-retry-query-answer-b`) acknowledge, but what they say about the level is
+open; code 46 (`session-disconnect-final`) has not been heard
+[`vara_frames.control_code`, `vara_frames.CODE_MEANINGS`].
+
 ## 5.4 ARQ mechanics
 
 | Attribute                                   | Value |
@@ -399,6 +426,29 @@ the sender's own next transmission.
 | Graceful disconnect sequence  | Host `DISCONNECT` (after `BUFFER 0`) → **one 32-symbol burst, ~1.365 s, keyed to the called callsign, and nothing answers it**. Measured 2026-08-26 between two VARA HF stations: the closing station keys it immediately ahead of its own CW ident, and the only thing that follows is the peer's ident. It sits at `SEED_OFF 60`, `PREADV 125` on the family's 62-draw lattice — position 2, which no other 32-symbol member occupies |
 | ~~3-burst graceful close~~    | **Withdrawn 2026-08-26.** The earlier reading — disc-req (~0.75 s), disc-ack (~0.49 s), final (~0.75 s), ~2.2 s total — came off an early recording and no later session reproduces it. Its 0.75 s opening burst is the **turn release** (§5.6.1), which ends nothing: both sessions ran on for two further overs after it. A close described as three bursts is describing an older version or an artifact of that recording |
 | Abort / forced disconnect     | `ABORT` is defined at the host interface as an immediate dirty close; its on-air sequence is not covered here |
+
+**The B2F quit.** When a station's host sends `FQ\r` as an over of its own, the
+station that sent it closes the link. On the 2026-08-26 handover sessions the
+answering station keyed the 3-byte over, the caller answered it with its
+ordinary 11-symbol ack, and about 0.1 s after that ack the quitter keyed its
+32-symbol close and its CW ident, with no turn release between and no host
+`DISCONNECT` needed; it reported `DISCONNECTED` when its own burst ended. Across
+the bench fetch runs the close keyed 0.66–1.67 s after the quit over ended and
+the close with its ident lasted 3.68 s. The station that read the quit keys
+nothing but that ack, sending no break and no turn request, and its link ends on
+the quitter's close.
+Kestrel matches both sides: it closes once its quit is acknowledged, and a host
+`DISCONNECT` behind a peer's quit waits up to 6 s for the peer's close before
+keying its own.
+
+**The CW ident.** 1536 samples (48 kHz) after its close, a stock station
+keys its call in Morse in 2048-sample units (28 WPM): a 1500 Hz mark, hard
+keyed, over a 750 Hz tone at half its amplitude that comes on with the first
+mark, holds through every mark and gap, and ends three units after the last
+mark. Both tones complete whole cycles in every unit. Measured sample for
+sample on the 2026-10-21 cable recordings (WI9YZA, W1AW) and seen in two
+off-air recordings. Kestrel reads it as the peer's close and does not key one;
+the station's own identification is separate.
 
 ### 5.6.1 Turn release
 

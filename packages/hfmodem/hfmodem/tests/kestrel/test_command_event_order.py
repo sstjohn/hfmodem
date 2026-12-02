@@ -24,7 +24,7 @@ def test_admission_reply_precedes_resulting_events_without_blocking_the_backend(
         if threaded:
             worker = threading.Thread(target=callback)
             worker.start()
-            worker.join(1)
+            worker.join(10)
             assert not worker.is_alive(), 'RF callback blocked on its host command'
         else:
             callback()

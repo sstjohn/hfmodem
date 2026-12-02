@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+# Embeds the unchanged upstream tree as its documented library build and links the offline adapter.
+cmake_minimum_required(VERSION 3.13)
+project(kestrel_opennms_probe LANGUAGES C)
+
+set(OPENNMSMODEM_SOURCE "" CACHE PATH "Clean upstream checkout at the selected commit")
+if(NOT EXISTS "${OPENNMSMODEM_SOURCE}/CMakeLists.txt")
+    message(FATAL_ERROR "OPENNMSMODEM_SOURCE does not name an upstream checkout")
+endif()
+set(OPENNMSMODEM_PROGRAM OFF CACHE BOOL "" FORCE)
+set(OPENNMSMODEM_TESTS OFF CACHE BOOL "" FORCE)
+foreach(port NETWORK PTT)
+    set(OPENNMSMODEM_${port}_PORT example CACHE STRING "" FORCE)
+endforeach()
+foreach(port SYSTEM AUDIO)
+    string(TOLOWER ${port} directory)
+    set(OPENNMSMODEM_${port}_PORT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/port/${directory} CACHE PATH "" FORCE)
+endforeach()
+if(APPLE)
+    string(APPEND CMAKE_C_FLAGS " -include ${CMAKE_CURRENT_SOURCE_DIR}/port/barrier.h")
+endif()
+add_subdirectory(${OPENNMSMODEM_SOURCE} opennmsmodem)
+
+add_executable(kestrel-opennms-probe ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c)
+target_include_directories(kestrel-opennms-probe PRIVATE ${OPENNMSMODEM_SOURCE}/port/network/example)
+target_link_libraries(kestrel-opennms-probe PRIVATE mainmodem)

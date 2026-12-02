@@ -30,6 +30,7 @@ from paths import (HERE, ROOT, XARA, PROBE, PIN, XARA_URL, git, sha256, selectio
 validate_kestrel_imports()
 
 import numpy as np
+from delivery import DeliveryError, check_prefix, check_segments, delivery_starts
 from channel import Channel, Condition, calibrate, RATE
 from hfmodem.kestrel.arq import phy
 from hfmodem.kestrel.coding.crc import crc16_genibus
@@ -37,7 +38,7 @@ from hfmodem.kestrel.tx import varahf500_tx as tx500, varahf2300_tx as txwide
 
 HARNESS_HASHES = {name: sha256(HERE / name) for name in
                   ('run.py', 'paths.py', 'cli.py', 'prepare.py', 'check.sh',
-                   'checks.py', 'checks_ipc.py', 'channel.py', 'src/main.rs', 'build.rs', 'Cargo.toml.in', 'Cargo.lock')}
+                   'checks.py', 'checks_replay.py', 'checks_ipc.py', 'delivery.py', 'channel.py', 'src/main.rs', 'build.rs', 'Cargo.toml.in', 'Cargo.lock')}
 
 
 def invoke(*args):
@@ -321,15 +322,6 @@ def payloads(size):
                  (b'Hello Xara from Kestrel. 0123456789\r\n', b'Hello Kestrel from Xara. abcdefghij\r\n'))
 
 
-class DeliveryError(Exception):
-    pass
-
-
-def check_prefix(actual, expected):
-    if len(actual) > len(expected) or not expected.startswith(bytes(actual)):
-        raise DeliveryError('corrupt or duplicate application delivery')
-
-
 def structured(event):
     match = re.search(r'Bitrate \{ level: (\d+), bps: (\d+), tx: (true|false) \}', event)
     if match:
@@ -493,6 +485,7 @@ class Kestrel:
         from hfmodem.kestrel.host.audio_runtime import AudioHostRuntime
         from hfmodem.kestrel.host.server import HostSession
         self.t, self.got, self.messages = Timeline(), bytearray(), []
+        self.deliveries = []
         self.clean = args.condition.snr == 'clean'
         self.replay = replay
         self.trace, self.calibration, self.metadata = trace, [], {}
@@ -579,6 +572,7 @@ class Kestrel:
             def sendall(self, blob):
                 if self.data:
                     owner.got.extend(blob)
+                    owner.deliveries.append(bytes(blob))
                     trace('a', 'DATA:'+blob.hex())
                 else:
                     for line in blob.decode('ascii').split('\r'):
@@ -594,7 +588,8 @@ class Kestrel:
         self.modem.start(self.host)
         self.rx.hs = self.modem.station
         self.arq = arq
-        for line in ['MYCALL N0CALL', f'BW{bw}', f'COMPRESSION {args.compression}', 'LISTEN ON']:
+        self.call, self.remote = args.kestrel_call, args.xara_call
+        for line in [f'MYCALL {self.call}', f'BW{bw}', f'COMPRESSION {args.compression}', 'LISTEN ON']:
             self.host._dispatch(line)
             self.modem.poll()
 
@@ -610,10 +605,17 @@ class Kestrel:
         if line.startswith('SEND '):
             self.modem.transmit(bytes.fromhex(line[5:]))
         else:
-            self.host._dispatch('CONNECT N0CALL N1CALL' if line == 'CONNECT' else line)
+            self.host._dispatch(f'CONNECT {self.call} {self.remote}' if line == 'CONNECT' else line)
             self.modem.poll()
 
     def step(self, heard, at, replay_on=False):
+        # Drain indexed capture at its own sample clock. Advancing straight to
+        # the end of a large input lets retry timers fire before its response
+        # has reached the receiver.
+        if not self.clean and not self.replay and len(heard) > CHUNK:
+            for offset in range(0, len(heard), CHUNK):
+                self.step(heard[offset:offset+CHUNK], at+offset)
+            return
         t = self.t
         t.n = at+len(heard)
         self.rx.input_clock = max(self.rx.input_clock, t.n)
@@ -704,6 +706,24 @@ def classify(error, phase, connected, corruption):
     return 'transfer-timeout' if connected else 'no-connect'
 
 
+def unanswered_idles(trace):
+    """Times at which endpoint B keyed its 11-symbol IDLE and read no answer
+    before keying it again: a link that only holds by retrying."""
+    out, waiting = [], None
+    for line in trace.read_text().splitlines():
+        item = json.loads(line)
+        if item['side'] != 'b' or not item['event'].startswith('Trace("'):
+            continue
+        event = item['event']
+        if waiting is not None and event.startswith('Trace("rx c'):
+            waiting = None
+        elif event.startswith('Trace("tx c50 '):
+            if waiting is not None:
+                out.append(round(waiting, 3))
+            waiting = item['seconds'] if ' f2 ' in event else None
+    return out
+
+
 def case_horizon(args, bw):
     min_bps = min((r for r in inventory() if r['bw'] == bw), key=lambda r: r['level'])['bps']
     transfer = 60+3*8*args.bytes/min_bps
@@ -724,7 +744,8 @@ def run_case(args, bw, caller, *, control=False):
                         direction=d, horizon=horizon) for d in ('A->B', 'B->A')]
     phases, commands, ptt, intervals = {}, [], False, []
     primary_start = time.monotonic()
-    row = dict(bw=bw, caller=caller, registered=args.registered, compression=args.compression,
+    row = dict(bw=bw, caller=caller, calls=[args.kestrel_call, args.xara_call],
+               registered=args.registered, compression=args.compression,
                condition=asdict(args.condition), seed=args.seed, replicate=args.replicate,
                control=control, ok=False, phases=phases, trace=str(directory/'trace.jsonl'))
     registered_bursts = [{}, {}]
@@ -754,11 +775,13 @@ def run_case(args, bw, caller, *, control=False):
         a = None
         try:
             if control:
-                a = Xara(bw, args.registered, args.compression, lambda _, e: trace('a', e), 'N0CALL', 'N1CALL')
+                a = Xara(bw, args.registered, args.compression, lambda _, e: trace('a', e),
+                         args.kestrel_call, args.xara_call)
                 resources.callback(a.close)
             else:
                 a = Kestrel(args, bw, trace, resources)
-            b = Xara(bw, args.registered, args.compression, lambda _, e: trace('b', e))
+            b = Xara(bw, args.registered, args.compression, lambda _, e: trace('b', e),
+                     args.xara_call, args.kestrel_call)
             resources.callback(b.close)
 
             def command(endpoint, line):
@@ -872,6 +895,9 @@ def run_case(args, bw, caller, *, control=False):
         row['channels'] = [c.evidence() for c in channels]
         if isinstance(a, Kestrel):
             row['driver_seconds'] = a.t.clock()-1000
+    row['unanswered_idles'] = unanswered_idles(directory/'trace.jsonl')
+    if row['unanswered_idles'] and row['outcome'] == 'pass' and args.condition.snr in ('clean', 'inf'):
+        row['outcome'], row['ok'] = 'idle-unanswered', False
     if not control:
         (directory/'replay.f32').unlink(missing_ok=True)
     row.update(simulated_seconds=now/RATE, elapsed_seconds=time.monotonic()-primary_start,
@@ -907,6 +933,8 @@ def ptt_replay(args, bw, directory, commands, intervals, end, wire, expected, ro
                     received=bytes(endpoint.got) == expected, confirmed=endpoint.modem.confirmed_total,
                     close_received=close_received)
     primary_state = state(primary)
+    starts = delivery_starts(primary.deliveries)
+    gaps = []
     with ExitStack() as resources:
         resources.callback(log.close)
         def trace(side, event):
@@ -939,7 +967,7 @@ def ptt_replay(args, bw, directory, commands, intervals, end, wire, expected, ro
                     command_index += 1
                 on = any(lo < now+480 and hi > now for lo, hi in windows)
                 endpoint.step(audio[now:now+480], now, replay_on=on)
-                check_prefix(endpoint.got, expected)
+                gaps = check_segments(endpoint.deliveries, expected, starts)
                 current = state(endpoint)
                 for phase, done in (('connect', current['connected']), ('a-to-b', current['confirmed'] >= args.bytes),
                                     ('b-to-a', current['received']), ('disconnect', current['disconnected'])):
@@ -951,6 +979,7 @@ def ptt_replay(args, bw, directory, commands, intervals, end, wire, expected, ro
         del audio
         return dict(outcome='recovered' if row['failed_phase'] in recovered else 'incomplete' if row['failed_phase'] else 'observed',
                     recovered_phases=recovered, phases=phases, primary=primary_state, replay=replay_state,
+                    gaps=gaps,
                     received_length=len(got), expected_length=len(expected), windows=windows,
                     trace=str(directory/'ptt-replay-trace.jsonl'),
                     meaning='same received PCM and application commands; diagnostic TX is discarded')
@@ -1190,6 +1219,8 @@ def parse_args(argv=None):
     parser.add_argument('--clock-ppm', type=float)
     parser.add_argument('--qrn', choices=['off', 'standard'])
     parser.add_argument('--seed', type=int, default=20261025)
+    parser.add_argument('--kestrel-call', default='N0CALL', help='endpoint A callsign (Kestrel, or Xara in controls)')
+    parser.add_argument('--xara-call', default='N1CALL', help='endpoint B callsign')
     argv = sys.argv[1:] if argv is None else argv
     if any(a == '--noise' or a.startswith('--noise=') for a in argv):
         parser.error('--noise was receiver RMS, not SNR; migrate to --snr DB (SNR2500), or --snr clean')

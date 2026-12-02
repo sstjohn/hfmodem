@@ -46,8 +46,8 @@ termios = posix.module("termios")
 #: instead of re-arming the deadman (reviewed 2026-11-25). A change here is a
 #: change to the keying path: review it, then record the new digest.
 REVIEWED = {
-    'ptt': 'f864e83be5129991d4c3a59d33e2a3e848acf299ec9a400fcea6e6b6e46684c4',
-    'rig': 'c040f0f0879ebc0bb8831d57d1f5ad259e7aaffa2c6eff5676c72d0bb4b1f7f0',
+    'ptt': '18211769fa502017f6951d4b668056f4fe84c1c0962825f90092b51cbd8aeafa',
+    'rig': 'ec0bb94012a12912811ff2a3857c49a5aaa1a87dbf8aa0fac06646ba97cf348a',
 }
 GUARD = '''
 if os.environ.get("HFMODEM_COEXIST_HARNESS") == "1" and os.environ.get("HFMODEM_COEXIST_INSTRUMENT") == "1":

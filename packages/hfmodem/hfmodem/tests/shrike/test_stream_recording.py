@@ -296,6 +296,7 @@ def test_a_recording_that_lost_its_tail_says_so_and_does_not_stop_the_session(
     planted = _plant(BLOCKS * BLOCK, 13)
     path = tmp_path / "stream.wav"
     live = _open(monkeypatch, planted, path)
+    live.positions()  # barrier: the worker has admitted the startup block
     flush(live._rec)
 
     def _full(*args) -> None:

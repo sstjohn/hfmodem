@@ -7,6 +7,7 @@ a late source update is prepared on the next cycle after a cold-miss refusal.
 """
 from . import p4breakintx, p4chirp, p4shorttx, p4robustlongtx, p4robusttx
 from .p4observation import Kind
+from .p4turn import State
 
 
 class Waveforms(dict):
@@ -45,6 +46,10 @@ def reachable_keys(machine):
         kinds.add(Kind.NORMAL)
     if machine.data_kind in (Kind.CHIRP, Kind.LONG):
         kinds.add(machine.data_kind)
+    if (machine.state == State.ISS_DATA_ACK and machine._first_data
+            and machine._data_packet is not None
+            and machine._data_packet.kind == Kind.BODY):
+        kinds.add(Kind.NORMAL)
     packets = [p for p in (machine._next, machine._data_packet) if p is not None]
     kinds.update(p.kind for p in packets if p.kind in (Kind.BODY, Kind.NORMAL, Kind.CHIRP, Kind.LONG))
     inflight = machine.outbox.inflight

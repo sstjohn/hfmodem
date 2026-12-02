@@ -20,7 +20,7 @@ from pathlib import Path
 
 from hfhost.config import ConfigError
 
-from hfmodem.core import claim, devices, posix, regulatory, wav, windeadman
+from hfmodem.core import claim, config, devices, posix, regulatory, wav, windeadman
 from hfmodem.core import rig as rig_module
 from hfmodem.core.cat import RigctldCat, YaesuCat
 from hfmodem.core.audio import ReplayAudio, StationAudio
@@ -99,6 +99,15 @@ def cat_driver(cfg: StationConfig):
     """The station's CAT driver, unopened; None when `[rig] cat = "none"`."""
     match cat_backend(cfg.rig.cat):
         case "rigctld":
+            if cfg.rig.ptt.backend == "cat":
+                from hfmodem.core.generic_cat import GenericCat
+                profile = dict(cfg.resolved_profile)
+                if cfg.rig.max_watts is not None:
+                    profile["max_watts"] = cfg.rig.max_watts
+                return GenericCat(cfg.rig.host, cfg.rig.port, profile=profile,
+                                  profile_name=cfg.selected_rig, max_key_s=cfg.rig.max_key_s,
+                                  voice_max_key_s=cfg.rig.voice_max_key_s,
+                                  tune_max_key_s=cfg.rig.tune_max_key_s, warning=warn_config)
             return RigctldCat(cfg.rig.host, cfg.rig.port,
                               profile=cfg.resolved_profile, max_watts=cfg.rig.max_watts)
         case "serial":
@@ -249,6 +258,8 @@ class Station:
                                   max_key_s=cfg.rig.max_key_s, centre_hz=cfg.rig.centre_hz)
             self.rig.arm(prove_ptt=False)
             return self.rig
+        if not self.receive and cfg.rig.ptt.backend == "rts":
+            config.require_supported_line_ptt(cfg, error=RigError)
         self._driver = cat_driver(cfg)
         if self._driver is None:
             return None

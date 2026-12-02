@@ -88,15 +88,20 @@ class Client:
     exit_code = wire.EXIT_ATTACHED
 
     def __init__(self, station_file, *, port=None, host='127.0.0.1', timeout=2,
-                 client_id=None):
+                 client_id=None, read_station=True):
         self.station_file = str(Path(station_file).expanduser().resolve())
-        try:
-            with open(self.station_file, 'rb') as stream:
-                config = tomllib.load(stream)
-        except (OSError, tomllib.TOMLDecodeError) as exc:
-            raise ClientError(f'cannot read station file {self.station_file}: {exc}') from exc
-        if port is None:
-            port = config.get('station', {}).get('port', wire.DEFAULT_PORT)
+        if not read_station and port is None:
+            raise ValueError('a known port is required when station reads are disabled')
+        # Cleanup already has the endpoint and must survive an unfinished edit.
+        # Normal attach/connect still validate that the station file is readable.
+        if read_station:
+            try:
+                with open(self.station_file, 'rb') as stream:
+                    config = tomllib.load(stream)
+            except (OSError, tomllib.TOMLDecodeError) as exc:
+                raise ClientError(f'cannot read station file {self.station_file}: {exc}') from exc
+            if port is None:
+                port = config.get('station', {}).get('port', wire.DEFAULT_PORT)
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
             raise ValueError('station port must be an integer in 1..65535')
         if timeout <= 0:

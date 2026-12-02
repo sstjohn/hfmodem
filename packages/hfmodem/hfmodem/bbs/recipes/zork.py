@@ -30,12 +30,21 @@ INPUTS = (
 TOOLCHAINS = frozenset({
     ("macOS arm64", "Apple clang version 21.0.0 (clang-2100.1.1.101)"),
     ("macOS arm64", "Apple clang version 21.0.0 (clang-2100.4.1.1)"),
+    # shackbook: replace None with the recorded cc --version first line in a
+    # reviewed commit. None cannot match an observation; recording never adds it.
+    ("Linux x86_64", None),
 })
 
 
-def toolchain(cwd: Path) -> str:
-    target = "macOS arm64" if (platform.system(), platform.machine()) == ("Darwin", "arm64") else None
+def observe_toolchain(cwd: Path) -> tuple[str, str]:
+    system, machine = platform.system(), platform.machine()
+    target = "macOS arm64" if (system, machine) == ("Darwin", "arm64") else f"{system} {machine}"
     compiler = run_offline(["/usr/bin/cc", "--version"], cwd=cwd).splitlines()[0]
+    return target, compiler
+
+
+def toolchain(cwd: Path) -> str:
+    target, compiler = observe_toolchain(cwd)
     if (target, compiler) not in TOOLCHAINS:
         raise InstallError(f"no validated Zork toolchain profile for {compiler!r} on this platform")
     return f"{target}; {compiler}"
@@ -61,48 +70,65 @@ def build(output: Path, inputs: dict[str, Path]) -> dict:
 
 
 def smoke(output: Path, state: Path) -> None:
-    adapter = ZMachineAdapter(output / "dfrotz", output / "zork1.z3",
-        runtime_sha256=digest(output / "dfrotz"), story_sha256=digest(output / "zork1.z3"))
-    events = []
+    def new_adapter():
+        return ZMachineAdapter(output / "dfrotz", output / "zork1.z3",
+            runtime_sha256=digest(output / "dfrotz"), story_sha256=digest(output / "zork1.z3"))
+    adapter = new_adapter()
     def until(kind):
+        events = []
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             batch = adapter.poll()
             events.extend(batch)
             if any(event.kind == kind for event in batch):
-                return
+                return events
             if any(event.kind == "exited" for event in batch):
                 raise InstallError("Zork exited during fresh-state smoke")
             time.sleep(.01)
         raise InstallError("Zork smoke timed out")
-    try:
-        adapter.start("smoke-player", state / "player")
-        until("prompt")
-        if "West of House" not in "".join(event.text for event in events):
-            raise InstallError("Zork startup smoke failed")
-        if not adapter.submit("open mailbox"):
-            raise InstallError("Zork input smoke failed")
-        until("prompt")
-        if not adapter.checkpoint():
-            raise InstallError("Zork checkpoint smoke failed")
-        until("prompt")
-        if not any(event.kind == "saved" for event in events):
-            raise InstallError("Zork save did not publish")
-        if not adapter.submit("north"):
-            raise InstallError("Zork movement smoke failed")
-        until("prompt")
-        if not adapter.restore():
-            raise InstallError("Zork restore smoke failed")
-        until("prompt")
-        if not any(event.kind == "restored" for event in events):
-            raise InstallError("Zork restore did not complete")
-    finally:
+    def close():
         adapter.close("smoke complete")
         deadline = time.monotonic() + 3
         while adapter.alive and time.monotonic() < deadline:
             time.sleep(.01)
         if adapter.alive:
             raise InstallError("smoke backend did not finish cleanup")
+    try:
+        adapter.start("smoke-player", state / "player")
+        events = until("prompt")
+        if "West of House" not in "".join(event.text for event in events):
+            raise InstallError("Zork startup smoke failed")
+        if not adapter.submit("open mailbox"):
+            raise InstallError("Zork input smoke failed")
+        until("prompt")
+        if not adapter.submit("north"):
+            raise InstallError("Zork movement smoke failed")
+        events = until("prompt")
+        if "North of House" not in "".join(event.text for event in events):
+            raise InstallError("Zork movement smoke failed")
+        if not adapter.checkpoint():
+            raise InstallError("Zork checkpoint smoke failed")
+        events = until("prompt")
+        if not any(event.kind == "saved" for event in events):
+            raise InstallError("Zork save did not publish")
+        # A new process starts west of the house. Only the persisted checkpoint
+        # can put it back north; in-process state cannot satisfy this check.
+        close()
+        adapter = new_adapter()
+        adapter.start("smoke-player", state / "player")
+        until("prompt")
+        if not adapter.restore():
+            raise InstallError("Zork restore smoke failed")
+        events = until("prompt")
+        if not any(event.kind == "restored" for event in events):
+            raise InstallError("Zork restore did not complete")
+        if not adapter.submit("look"):
+            raise InstallError("Zork restored-state smoke failed")
+        events = until("prompt")
+        if "North of House" not in "".join(event.text for event in events):
+            raise InstallError("Zork restored-state smoke failed")
+    finally:
+        close()
 
 
 def recipe() -> Recipe:

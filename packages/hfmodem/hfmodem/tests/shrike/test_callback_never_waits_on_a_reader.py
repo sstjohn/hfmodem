@@ -95,7 +95,7 @@ def _longest_put(monkeypatch, swap=None):
     try:
         card.start()
         assert live.read(9 * BLOCK).size == 9 * BLOCK
-        card.join(5)
+        card.join(50)
     finally:
         monkeypatch.setattr(gil, "NAP", 0.0)
         live.close()

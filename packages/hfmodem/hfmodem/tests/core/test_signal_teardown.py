@@ -871,7 +871,7 @@ def test_the_deadman_outlasts_the_slowest_unkey_ladder(monkeypatch):
     class Line:
         released_low = None
 
-        def __init__(self, port):
+        def __init__(self, port, *, line="rts"):
             self.high = False
 
         def open(self):

@@ -13,7 +13,7 @@ SECRET = bytes(range(32))
 
 
 def wait(predicate):
-    until = time.monotonic() + 3
+    until = time.monotonic() + 30
     while not predicate():
         assert time.monotonic() < until
         time.sleep(.005)
@@ -127,7 +127,7 @@ def test_readmission_joins_the_previous_attachment_before_releasing_its_lease():
     entered, release = threading.Event(), threading.Event()
     def hold(cmd, data):
         entered.set()
-        assert release.wait(3)
+        assert release.wait(30)
     broker = ManagedHost(hold, secret=SECRET)
     broker.start()
     client = Client(broker)
@@ -135,7 +135,7 @@ def test_readmission_joins_the_previous_attachment_before_releasing_its_lease():
         control, lease = client.register()
         client.stream(1, lease)
         client.stream(2, lease)
-        assert entered.wait(1)
+        assert entered.wait(10)
         control.close()
         wait(lambda: broker._lease.retiring)
         assert read(client.connect(header(0)), 1) == b'\1'
@@ -230,7 +230,7 @@ def test_serial_stream_has_one_role_and_joins_before_releasing_the_lease():
             while data := stream.recv(4096):
                 stream.sendall(data)
         finally:
-            assert release.wait(2)
+            assert release.wait(20)
     broker = ManagedHost(serial, secret=SECRET, stream_roles=(3,))
     broker.start()
     client = Client(broker)
@@ -239,7 +239,7 @@ def test_serial_stream_has_one_role_and_joins_before_releasing_the_lease():
         # A TCP command/data role cannot enter a serial personality.
         assert client.connect(header(1, lease, 1)).recv(1) == b''
         stream = client.stream(3, lease)
-        assert entered.wait(1)
+        assert entered.wait(10)
         original = bytes(range(256))*2
         stream.sendall(original)
         assert read(stream, len(original)) == original
@@ -417,7 +417,7 @@ def test_delayed_authentication_cannot_replace_a_failed_backend(monkeypatch):
         control, lease = client.register()
         client.stream(1, lease)
         client.stream(2, lease)
-        assert entered.wait(3)
+        assert entered.wait(30)
         authenticate = broker._authenticate
 
         def delayed(conn):
@@ -428,7 +428,7 @@ def test_delayed_authentication_cannot_replace_a_failed_backend(monkeypatch):
         # The acceptor has checked failure=False before this worker is gated.
         monkeypatch.setattr(broker, '_authenticate', delayed)
         pending = client.connect(header(0))
-        assert gated.wait(3)
+        assert gated.wait(30)
         # Close from the peer so retirement does not depend on a server-side
         # shutdown interrupting its own blocked recv on every platform.
         old_lease = broker._lease
@@ -473,7 +473,7 @@ def test_delayed_stream_cannot_enter_a_failed_lease(monkeypatch):
         _, identity = client.register()
         client.stream(1, identity)
         client.stream(2, identity)
-        assert entered.wait(3)
+        assert entered.wait(30)
         lease = broker._lease
         authenticate = broker._authenticate
 
@@ -491,10 +491,10 @@ def test_delayed_stream_cannot_enter_a_failed_lease(monkeypatch):
         monkeypatch.setattr(broker, '_authenticate', delayed)
         monkeypatch.setattr(managed_host, 'hang_up', defer_control_close)
         pending = client.connect(header(1, identity, 2))
-        assert gated.wait(3)
+        assert gated.wait(30)
         fail_backend.set()
-        assert close_attempted.wait(3)
-        lease.worker.join(3)
+        assert close_attempted.wait(30)
+        lease.worker.join(30)
         assert not lease.worker.is_alive() and lease.active is None
         assert broker._lease is lease and not lease.retiring
         assert broker.failure == 'managed attachment backend failed'

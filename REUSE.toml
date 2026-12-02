@@ -11,6 +11,13 @@ path = "**"
 SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
 SPDX-License-Identifier = "AGPL-3.0-only"
 
+# REUSE excludes LICENSES directories at every depth, including the root one.
+# The package copies are licence texts, not works we claim under the default.
+[[annotations]]
+path = "packages/*/LICENSES/*.txt"
+precedence = "override"
+SPDX-License-Identifier = "NOASSERTION"
+
 [[annotations]]
 path = ["docs/protocols/**", "docs/viz/**", "evidence/**", "site/**", "NOTICE-REMOVED-RELEASES.md"]
 SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"

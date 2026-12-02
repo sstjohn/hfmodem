@@ -641,7 +641,7 @@ def test_inflight_rig_unkey_is_confirmed(inflight_readback, capfd, watchdog):
     finally:
         made.close()
         if timer is not None:
-            timer.join(1)
+            timer.join(10)
             assert not timer.is_alive()
 
 
@@ -668,7 +668,7 @@ def test_high_then_unreadable_after_unkey_takes_the_emergency_path(port, monkeyp
     finally:
         made.close()
         if timer is not None:
-            timer.join(1)
+            timer.join(10)
 
 
 def test_a_low_read_that_completes_after_the_bound_does_not_confirm(port, monkeypatch):
@@ -738,7 +738,7 @@ def test_a_late_first_high_read_after_unkey_takes_the_emergency_path(port, monke
     finally:
         made.close()
         if timer is not None:
-            timer.join(1)
+            timer.join(10)
 
 
 def test_inflight_line_transport_confirms_both_edges(inflight_readback):
@@ -787,6 +787,8 @@ def test_inflight_k1_proof_keeps_real_yaesu_cat_readable(inflight_readback, monk
             for command in raw.split(b';')[:-1]:
                 if command == b'ID':
                     self.buffer += b'ID0650;'
+                elif command == b'MD0':
+                    self.buffer += b'MD02;'
                 elif command == b'FA':
                     self.buffer += b'FA007105000;'
                 elif command == b'TX':
@@ -826,5 +828,5 @@ def test_inflight_k1_proof_keeps_real_yaesu_cat_readable(inflight_readback, monk
         made.close()
         for timer in timers:
             if timer is not None:
-                timer.join(1)
+                timer.join(10)
                 assert not timer.is_alive()

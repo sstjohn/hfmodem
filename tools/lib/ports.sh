@@ -61,7 +61,14 @@ RIG_CAT_PTT=$(PYTHONPATH="$REPO/packages/hfmodem${PYTHONPATH:+:$PYTHONPATH}" "$_
 import sys
 from hfmodem.core.rigs import RIGS
 profile = RIGS[sys.argv[1]]
-print(int(profile.get("ptt_backend") == "cat" and profile.get("cat") == "x6100_pc"))' "$RIG_NAME") || exit 1
+backend = profile.get("ptt_backend")
+if sys.argv[1] == "generic":
+    import os, tomllib
+    from pathlib import Path
+    path = os.environ.get("HFMODEM_STATION")
+    ptt = tomllib.loads(Path(path).read_text()).get("rig", {}).get("ptt", {}) if path else {}
+    backend = ptt.get("backend", "rts" if "line" in ptt else "cat")
+print(int(backend == "cat"))' "$RIG_NAME") || exit 1
 if [ "$RIG_CAT_PTT" = 1 ]; then PTT_PORT=; fi
 export RIG_CAT_PTT CAT_PORT PTT_PORT
 AUDIO_IN="$AUDIO"
@@ -165,6 +172,7 @@ require_hamlib() {
 # and demanding a keying line as well is how an operator ends up exporting a
 # made-up PTT_PORT to get a receive-only run started.
 require_cat() {
+  if [ "${RIG_NAME:-}" = generic ] && [ "${RIG_CAT_PTT:-0}" = 1 ]; then return 0; fi
   [ -n "$CAT_PORT" ] || die "$(unconfigured_ports)"
 }
 

@@ -49,7 +49,7 @@ def lost_final_ack():
 
 def test_the_answerer_confirms_the_repeated_ack_as_varahf_does(clock):
     h, hi, c, ci = lost_final_ack()
-    confirmation = M.synth_tone_pairs(F.responder_recovery_confirmation(h.called, '500'))
+    confirmation = M.synth_tone_pairs(F.idle_answer(h.called, '500')[1])
     assert np.array_equal(hi.sent[-1], confirmation), hi.msgs[-3:]
     _Clock.t -= len(hi.sent[-1]) / M.FS
     feed(c, np.r_[on_air(hi.sent[-1]), np.zeros(M.FS)])

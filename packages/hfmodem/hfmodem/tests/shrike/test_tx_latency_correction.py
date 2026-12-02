@@ -262,3 +262,51 @@ def test_explicit_zero_moves_by_flight_delta(monkeypatch, tmp_path, path, old_ms
     assert plan.latency_source == ('operator' if source == 'operator' else 'station-toml')
     assert plan.geometry_samples == 0
     assert new._tx_at - old._tx_at == round(old_ms * FS / 1000)
+
+
+@pytest.mark.parametrize("latency_ms", [None, 7])
+def test_generic_placement_against_ftdx10(latency_ms):
+    from hfmodem.core.rigs import RIGS, resolve_tx_timing
+    generic = resolve_tx_timing(latency_ms, rig="generic", environ={})
+    measured = resolve_tx_timing(rig="ftdx10", environ={})
+    streams = [_Stream(tx_latency_n=plan.latency_samples) for plan in (generic, measured)]
+    for stream, rig in zip(streams, ("generic", "ftdx10")):
+        stream.transmit(np.zeros(BLK, np.float32), at=60000, settle=RIGS[rig]["settle"])
+    first, reference = streams
+    delta = 336 if latency_ms is None else 0
+    assert first._tx_at - reference._tx_at == delta
+    assert first.slept[0] - reference.slept[0] == pytest.approx(delta / FS + .005)
+
+
+@pytest.mark.parametrize("settle,fits", [(.035, True), (.043, True), (.044, False)])
+def test_generic_p1_bootstrap_budget(settle, fits):
+    from hfmodem.core.rigs import RIGS
+    admitted, message = onair._budget(1.25, onair.TX_OFFSET_S, settle,
+                                     tr_switch_s=RIGS["generic"]["tr_switch_s"])
+    assert admitted
+    assert ("OUTSIDE that band" not in message) is fits
+
+
+@pytest.mark.parametrize("backend", ["rts", "cat"])
+@pytest.mark.parametrize("settle,refused", [(.035, False), (.080, False), (.081, True)])
+def test_generic_p1_answer_settle_gate(tmp_path, monkeypatch, settle, refused, backend):
+    from hfmodem.core import config
+    from hfmodem.core.rigs import RIGS
+    monkeypatch.delenv(config.STATION_ENV, raising=False)
+    monkeypatch.setenv("HFMODEM_RIG", "generic")
+    refused = refused and backend == "rts"
+    monkeypatch.setitem(RIGS, "generic", {**RIGS["generic"], "settle": settle,
+                                         "ptt_backend": backend})
+    args = onair.build_parser().parse_args([
+        "--answer", "1", "--mycall", "W1TEST",
+        "--outdir", str(tmp_path / "answer")])
+    args.rig = "generic"
+    class ReachedBudget(Exception):
+        pass
+    def reached(*args, **kwargs):
+        raise ReachedBudget
+    monkeypatch.setattr(onair, "_budget", reached)
+    with pytest.raises(SystemExit if refused else ReachedBudget) as result:
+        onair._run(args)
+    if refused:
+        assert "cannot answer a call" in str(result.value)

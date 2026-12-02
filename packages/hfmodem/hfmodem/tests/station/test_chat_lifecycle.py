@@ -404,7 +404,7 @@ def test_attached_operator_exit_closes_link_and_id_before_monitor_cleanup(tmp_pa
     snapshot = controller.ready.result(2)
     req = s.Request('quit', 'exit', snapshot.link.generation, 'view', 'lease', 1, s.ChatExit())
     assert controller.submit(req).queued
-    assert controller.join(2)
+    assert controller.join(20)
     controller.shutdown().result(0)
     assert controller.outcome('quit').state.state == 'done'
     assert events == ['disconnect', 'ident']

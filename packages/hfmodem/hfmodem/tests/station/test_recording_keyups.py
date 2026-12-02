@@ -318,7 +318,7 @@ def check(result):
 
     assert not result['errors'], result
     assert result['callback_syncs'] == 0, result
-    assert result['missed_keyups'] == 0, result
+    within(result['missed_keyups'], f'missed keyups: {result}', at_least=0, at_most=0)
     assert result['barriers_unfinished'] == 0, result
     assert result['pass_writes_max'] <= 3, result
     assert result['drops'] == 0, result

@@ -189,8 +189,9 @@ a refused request retains the confirmed state for a long-request retry.
 Confirmation alone never authorizes DATA. This measured path is scoped to
 BW500 CHAT callers with completed receive delivery and queued output.
 
-Recorded fixtures in `test_n5yyf_ack_recovery.py` cover long idle-response,
-11-pair confirmation (called-station responder stream at pair 135), and short
+Recorded fixtures in `test_lost_final_ack_recovery.py` cover long idle-response,
+11-pair confirmation (the called station's idle answer, frame 20 of its
+responder stream: pair 135 for N5YYF, elsewhere for other calls), and short
 responder turn-idle confirmation. The last form was observed
 between kestrel and a VARA HF station after the VARA HF station retired its buffer. Separate
 recorded grants complete the exchange. Wrong-peer and duplicate confirmations

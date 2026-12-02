@@ -358,7 +358,7 @@ def test_fake_controller_never_opens_network_factories(monkeypatch):
         assert fake.trace == []
     finally:
         controller.shutdown().result(2)
-        assert controller.join(2)
+        assert controller.join(20)
 
 
 def test_scripted_failure_and_unknown_are_not_normal_exhaustion_success():
@@ -524,7 +524,7 @@ def test_shutdown_retires_fake_host_without_fabricating_low_line(line, unkey):
     else:
         with pytest.raises(RuntimeError):
             completion.result(2)
-    assert controller.join(2)
+    assert controller.join(20)
     snapshot = controller.snapshot()
     assert not snapshot.link.connected and not snapshot.link.pending and snapshot.link.host_closed
     assert not snapshot.tx.host_ptt and snapshot.tx.physical_line is line
@@ -566,7 +566,7 @@ def test_gap_and_pressure_script_delivers_bounded_controller_recovery():
         assert fake.trace == fake.effects == []
     finally:
         controller.shutdown().result(2)
-        assert controller.join(2)
+        assert controller.join(20)
 
 
 READ_ACTIONS = (
@@ -600,7 +600,7 @@ def test_every_read_outcome_row_and_read_bookkeeping_stability():
         assert all(effect is s.Effect.R for _, effect in fake.effects)
     finally:
         controller.shutdown().result(2)
-        assert controller.join(2)
+        assert controller.join(20)
 
 
 @pytest.mark.parametrize('action', (

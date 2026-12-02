@@ -71,7 +71,7 @@ output = "Coexist fake audio"
     return path
 
 
-def shell_setup(harness):
+def shell_setup(harness, *, rig='ft891'):
     inventory = harness.root / 'inventory.json'
     if not inventory.exists():
         inventory.write_text('{}')
@@ -126,11 +126,11 @@ def shell_setup(harness):
             print(started(pid) if 'lstart=' in sys.argv
                   else state(pid) if 'stat=' in sys.argv else rows.get(str(pid), {}).get('command', 'coexist-participant'))
     ''')
-    binary(harness, 'python', '''
+    binary(harness, 'python', f'''
         import os, sys
         if sys.argv[1:3] == ['-m', 'hfmodem.core.rigs']:
             from hfmodem.core.hamlib import rigctld_port
-            print('generic\\n1\\n38400\\nUSB\\nCoexist fake audio\\n'
+            print({rig!r} + '\\n1\\n38400\\nUSB\\nCoexist fake audio\\n'
                   + os.environ['CAT_PORT'] + '\\n' + os.environ['PTT_PORT']
                   + '\\nCoexist fake audio')
             print(rigctld_port())
@@ -693,7 +693,7 @@ def test_generic_rig_down_kills_operator_rigctld(harness, fake_yaesu):
     observe(harness, [fake_yaesu.port])
     path = station_file(harness)
     path.write_text(path.read_text().replace('model = "ft891"', 'model = "generic"'))
-    setup = shell_setup(harness)
+    setup = shell_setup(harness, rig='generic')
     harness.pin('operator-daemon-held')
     daemon = outsider(harness, f'''
         import signal, sys

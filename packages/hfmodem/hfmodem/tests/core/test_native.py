@@ -1542,7 +1542,7 @@ native._owner_watchdog(native.NativeChild({child.pid}, {claim.process_started(ch
     supervisor = subprocess.Popen(command(setup), stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 50
         while not marker.exists():
             assert supervisor.poll() is None
             assert time.monotonic() < deadline

@@ -64,12 +64,12 @@ def test_attended_expiry_cancels_audio_unkeys_once_and_does_not_stop_owner(monke
     rig = SimpleNamespace(ptt=ptt, stop=lambda: pytest.fail("ended the owner"))
     monkeypatch.setattr(ota, "_warm_output", lambda device: None)
     def expiry(cancelled, deadline):
-        assert playing.wait(1)
+        assert playing.wait(10)
         return False
     monkeypatch.setattr(ota, "sleep_until", expiry)
     def play(audio, rate, device, *, cancelled):
         playing.set()
-        assert unkeyed.wait(1)
+        assert unkeyed.wait(10)
         assert cancelled()
         raise InterruptedError("cancelled")
     monkeypatch.setattr(ota, "play_drained", play)

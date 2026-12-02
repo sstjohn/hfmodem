@@ -156,3 +156,19 @@ def test_a_quiet_band_with_nothing_left_to_turn_says_so():
     assert "already wide open" in line
     assert "antenna" in line and "simply closed" in line
     assert "no control fixes either" in line
+
+
+def test_a_floor_behind_a_deep_pad_network_is_quiet_with_its_level_not_no_audio():
+    """rms 0.0005 (-66 dBFS) through 100 dB of pads is a live converter at its
+    floor; only a window with no variation is a codec delivering nothing."""
+    a = np.random.default_rng(5).normal(0, 0.0005, 96000)
+    state, line = L.rx_verdict(a)
+    assert state == "quiet", line
+    assert "dBFS" in line and "NO AUDIO" not in line
+
+
+def test_constant_windows_are_silent_at_any_value():
+    for a in (np.zeros(96000), np.full(96000, 0.0004), np.full(96000, -0.2), np.zeros(0)):
+        assert L.is_digital_silence(a)
+        assert L.rx_verdict(a)[0] == "silent"
+    assert not L.is_digital_silence(np.array([0.0, 1e-5, 0.0]))

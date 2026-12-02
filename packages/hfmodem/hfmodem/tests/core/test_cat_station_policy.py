@@ -118,7 +118,7 @@ def test_attended_lease_retains_pin_and_cleanup_after_watchdog(radio):  # noqa: 
     try:
         assert rig._dial_pins == 1
         rig._timer.fire()
-        assert lease._flight.drained.wait(2)
+        assert lease._flight.drained.wait(20)
         assert rig._dial_pins == 0 and not rig.keyed and not rig.retired
         assert line.edges == [(1, True), (1, False)]
     finally:

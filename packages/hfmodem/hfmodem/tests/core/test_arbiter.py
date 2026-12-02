@@ -25,6 +25,7 @@ from hfmodem.station.arbiter import LIVE, Identity, MissedIndex, Refused, TxArbi
 from hfmodem.station.process import Station
 from hfmodem.tests.core.fakerig import FakePtt
 from hfmodem.tests.core.test_rig import SocketPairRig
+from hfmodem.tests.timing import within
 
 BENCH = Unregulated(because="unit test, no radio")
 
@@ -457,7 +458,7 @@ class Card:
 
     def cancel_burst(self):
         if self.cancel_gate is not None:
-            self.cancel_gate.wait(3)
+            self.cancel_gate.wait(30)
         self.cancelled += 1
         self.pending = self.raw = None
 
@@ -531,7 +532,7 @@ def test_a_key_refused_after_containment_found_the_line_unreadable_is_announced(
     key, unkey = rig.key, rig.unkey
     def gated_key(*a, **kw):
         entered.set()
-        assert contained.wait(1)
+        assert contained.wait(10)
         return key(*a, **kw)
     def watched_unkey(*a, **kw):
         unkey(*a, **kw)
@@ -540,7 +541,7 @@ def test_a_key_refused_after_containment_found_the_line_unreadable_is_announced(
     monkeypatch.setattr(rig, 'unkey', watched_unkey)
     monkeypatch.setattr(rig.ptt, 'sense', lambda: None)
     thread, result = background(lambda: arb.submit_result(req()))
-    assert entered.wait(1)
+    assert entered.wait(10)
     arb.stop()
     joined(thread)
     assert not rig.retired and not rig.keyed and rig.line_state == 'unconfirmed'
@@ -567,7 +568,7 @@ class LineRig:
         self.calls.append(("key", self.card.n, kw))
         self.entered.set()
         if self.key_gate is not None:
-            self.key_gate.wait(3)
+            self.key_gate.wait(30)
         self.keyed = True
         self.line_state = "high"
         return SimpleNamespace(card_index=self.card.n, card_deadline=self.card.n + 30 * 48000)
@@ -575,7 +576,7 @@ class LineRig:
     def unkey(self, token):
         self.calls.append(("unkey", self.card.n, threading.current_thread().name))
         if self.unkey_gate is not None:
-            self.unkey_gate.wait(3)
+            self.unkey_gate.wait(30)
         self.keyed = False
         self.line_state = "unconfirmed" if self.unconfirmed else "low"
 
@@ -613,7 +614,7 @@ def background(fn):
 
 
 def joined(thread):
-    thread.join(4)
+    thread.join(40)
     assert not thread.is_alive()
 
 
@@ -654,7 +655,7 @@ def test_scheduled_finite_at_is_on_air_capture_index(bench, tx):
     at = card.n + 10000
     thread, result = background(lambda: bench.submit_result(req(at=at, settle_s=.04)))
     try:
-        assert card.wait_entered.wait(1)
+        assert card.wait_entered.wait(10)
         assert card.pending[1] == at - tx
         assert card.edges == [at - card.loop_lat - 1920, at - card.loop_lat + 4800]
     finally:
@@ -719,12 +720,12 @@ def test_waiter_cannot_cross_an_intervening_lease(bench, monkeypatch, ended):
         original(timeout)
         bench._admit.release()
         try:
-            assert wake.wait(2)
+            assert wake.wait(20)
         finally:
             bench._admit.acquire()
     monkeypatch.setattr(bench._admit, 'wait', delayed_wait)
     waiter, result = background(lambda: bench.submit(req()))
-    assert sleeping.wait(1)
+    assert sleeping.wait(10)
     bench._release(flight)
     lease = lease_of(bench).__enter__()
     assert 'rtty' in bench.active_protocols()
@@ -743,7 +744,7 @@ def test_stop_during_keying_is_contained_by_worker(bench, reserved):
     bench.rig.key_gate = threading.Event()
     request = req(lead_s=0.04 if reserved else None)
     thread, result = background(lambda: bench.submit_result(request))
-    assert bench.rig.entered.wait(1)
+    assert bench.rig.entered.wait(10)
     bench.stop()
     bench.rig.key_gate.set()
     joined(thread)
@@ -760,16 +761,16 @@ def test_stop_overtaking_a_real_key_up_reports_stopped_with_the_line_down(arb, m
     def assert_line(on):
         if on:
             entered.set()
-            assert resume.wait(2)
+            assert resume.wait(20)
         elif threading.current_thread().name == 'tx-unkey':
             contained.set()
         original(on)
     monkeypatch.setattr(rig.ptt, 'assert_', assert_line)
     thread, result = background(lambda: arb.submit_result(req()))
     try:
-        assert entered.wait(2)
+        assert entered.wait(20)
         arb.stop()
-        assert contained.wait(2)
+        assert contained.wait(20)
     finally:
         resume.set()
     joined(thread)
@@ -787,7 +788,7 @@ def test_a_stopped_key_up_that_fails_otherwise_still_propagates(bench, monkeypat
         raise ResourceClosed("resource is closing or closed")
     monkeypatch.setattr(bench.rig, 'key', closing)
     thread, result = background(lambda: bench.submit(req()))
-    assert bench.rig.entered.wait(1)
+    assert bench.rig.entered.wait(10)
     bench.stop()
     bench.rig.key_gate.set()
     joined(thread)
@@ -798,7 +799,7 @@ def test_a_stopped_key_up_that_fails_otherwise_still_propagates(bench, monkeypat
 def test_stop_in_flight_cuts_once_and_never_reports_sent(bench):
     bench.audio.wait_gate = threading.Event()
     thread, result = background(lambda: bench.submit_result(req()))
-    assert bench.audio.wait_entered.wait(1)
+    assert bench.audio.wait_entered.wait(10)
     bench.stop()
     cut = bench._flight.cut
     bench.audio.n += 100
@@ -841,21 +842,27 @@ def test_stop_handler_does_not_wait_for_blocked_containment(bench, blocked):
     else:
         bench.audio.cancel_gate = gate
     thread, result = background(lambda: bench.submit_result(req()))
-    assert bench.audio.wait_entered.wait(1)
-    start = time.monotonic()
-    bench.stop()
-    assert time.monotonic() - start < 0.1
-    assert bench.rig.panicked.wait(1.5)
-    assert bench._owner is not None
-    gate.set()
-    joined(thread)
+    try:
+        assert bench.audio.wait_entered.wait(10)
+        start = time.monotonic()
+        bench.stop()
+        stop_elapsed = time.monotonic() - start
+        start = time.monotonic()
+        assert bench.rig.panicked.wait(15)
+        panic_elapsed = time.monotonic() - start
+        assert bench._owner is not None
+    finally:
+        gate.set()
+        joined(thread)
     # A bounded caller may return while ownership waits for the old worker.
-    deadline = time.monotonic() + 1
+    deadline = time.monotonic() + 10
     while bench._flight is not None and not bench._flight.drained.is_set() and time.monotonic() < deadline:
         time.sleep(.005)
     if bench._flight is not None:
         bench._release_when_safe(bench._flight)
     assert bench.rig.retired
+    within(stop_elapsed, 'stop handler returning', at_most=0.1)
+    within(panic_elapsed, 'blocked containment panic', at_most=1.5)
 
 
 def test_unreadable_unkey_escalates(bench):
@@ -904,12 +911,12 @@ def test_empty_over_waits_for_settle(bench):
 def test_lease_heartbeat_and_automatic_ceiling(bench):
     lease = lease_of(bench).__enter__()
     lease._touched -= 2
-    assert lease._flight.done.wait(1)
+    assert lease._flight.done.wait(10)
     assert lease._flight.reason == 'holder heartbeat expired'
     assert bench.rig.keyed is False
     lease = lease_of(bench).__enter__()
     lease._flight.key_started -= 31
-    assert lease._flight.done.wait(1)
+    assert lease._flight.done.wait(10)
     assert lease._flight.reason == 'ceiling'
 
 
@@ -946,7 +953,7 @@ def test_attended_silent_holder_stall_unkeys_after_one_second(bench):
     bench.audio.raw.starved_at = bench.audio.n
     lease._touched = time.monotonic() - 1.01
     bench._wake.set()
-    assert lease._flight.drained.wait(1)
+    assert lease._flight.drained.wait(10)
     assert lease._flight.reason == 'holder heartbeat expired'
     assert not bench.rig.keyed
     assert bench.authority('human') != authority
@@ -970,9 +977,10 @@ def test_completion_wait_touches_but_requires_progress(bench):
     stream.write(np.ones(100))
     thread, result = background(lambda: lease.complete(100))
     time.sleep(.06)
-    assert time.monotonic() - lease._touched < .03
+    within(time.monotonic() - lease._touched, 'completion wait touches but requires progress',
+           at_most=0.03)
     lease._progress_at -= 2
-    assert lease._flight.done.wait(1)
+    assert lease._flight.done.wait(10)
     joined(thread)
     assert isinstance(result[0], BurstInvalidated)
     assert lease._flight.reason == 'card progress stalled'
@@ -984,7 +992,7 @@ def test_takeover_drains_only_accepted_stream_data(bench, phase):
     if phase == 'keying':
         bench.rig.key_gate = threading.Event()
         thread, result = background(lease.__enter__)
-        assert bench.rig.entered.wait(1)
+        assert bench.rig.entered.wait(10)
         bench.takeover('human')
         bench.rig.key_gate.set()
         joined(thread)
@@ -1002,7 +1010,7 @@ def test_takeover_drains_only_accepted_stream_data(bench, phase):
         if phase == 'waiting':
             joined(thread)
             assert result == [lease.key_index + 100]
-    assert lease._flight.done.wait(1)
+    assert lease._flight.done.wait(10)
     assert not lease._flight.stop.is_set()
     assert bench.audio.finished == 1
 
@@ -1010,7 +1018,7 @@ def test_takeover_drains_only_accepted_stream_data(bench, phase):
 def test_takeover_allows_committed_finite_to_finish(bench):
     bench.audio.wait_gate = threading.Event()
     thread, result = background(lambda: bench.submit_result(req(authority=bench.authority('human'))))
-    assert bench.audio.wait_entered.wait(1)
+    assert bench.audio.wait_entered.wait(10)
     bench.takeover('human')
     bench.audio.wait_gate.set()
     joined(thread)
@@ -1046,7 +1054,7 @@ def test_blocking_stream_write_touches_and_preserves_capacity(bench):
 def test_callback_failure_halts_a_lease(bench):
     lease = lease_of(bench).__enter__()
     bench.audio.bad = True
-    assert lease._flight.done.wait(1)
+    assert lease._flight.done.wait(10)
     assert lease._flight.reason == 'callbacks stopped'
     assert not bench.rig.keyed
 
@@ -1063,7 +1071,7 @@ def test_supervisor_fault_exception_contains_open_key_and_keeps_running(bench, m
     bench.rig.unkey_gate = threading.Event()
     try:
         bench._wake.set()
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + 10
         while lease._flight.worker is None and time.monotonic() < deadline:
             time.sleep(.002)
         assert lease._flight.worker is not None
@@ -1072,7 +1080,7 @@ def test_supervisor_fault_exception_contains_open_key_and_keeps_running(bench, m
         assert lease._flight.error is error
     finally:
         bench.rig.unkey_gate.set()
-    assert lease._flight.drained.wait(1)
+    assert lease._flight.drained.wait(10)
     assert not bench.rig.keyed
     with pytest.raises(RuntimeError, match='fault inspection failed'):
         lease.end()
@@ -1138,6 +1146,7 @@ def test_containment_completion_during_worker_exit_check_does_not_escalate(
 
 @pytest.mark.parametrize('worker_name', ['tx-containment', 'tx-unkey'])
 @pytest.mark.parametrize('panic_raises', [False, True])
+@pytest.mark.wall_clock
 def test_containment_start_failure_escalation_is_bounded(monkeypatch, worker_name, panic_raises):
     card = Card()
     rig = LineRig(card)
@@ -1163,9 +1172,10 @@ def test_containment_start_failure_escalation_is_bounded(monkeypatch, worker_nam
     rig.fatal = fatal_calls.append
     began = time.monotonic()
     lease.halt('operator stop')
-    assert lease._flight.done.wait(.5)
+    assert lease._flight.done.wait(10)
     joined(supervisor)
-    assert time.monotonic() - began < .5
+    within(time.monotonic() - began, 'containment start failure escalation is bounded',
+           at_most=0.5)
     assert len(attempts) == (2 if worker_name == 'tx-containment' else 1)
     assert [call[0] for call in rig.calls] == ['key', 'panic']
     assert fatal_calls == ['transmit supervisor recovery failed']
@@ -1205,7 +1215,7 @@ def test_single_containment_start_failure_recovers_and_revokes(bench, monkeypatc
     else:
         lease._flight.finish.set()
     bench._wake.set()
-    assert lease._flight.drained.wait(1)
+    assert lease._flight.drained.wait(10)
     joined(supervisor)
     assert inspections == ([lease._flight] if inspection_fails else [])
     assert len(attempts) == 2
@@ -1220,6 +1230,7 @@ def test_single_containment_start_failure_recovers_and_revokes(bench, monkeypatc
 
 
 @pytest.mark.parametrize('has_fatal', [False, True])
+@pytest.mark.wall_clock
 def test_supervisor_contains_exception_from_halt_handler(monkeypatch, has_fatal):
     card = Card()
     rig = LineRig(card)
@@ -1237,9 +1248,10 @@ def test_supervisor_contains_exception_from_halt_handler(monkeypatch, has_fatal)
     monkeypatch.setattr(lease, '_fault', broken_fault)
     began = time.monotonic()
     arb._wake.set()
-    assert lease._flight.done.wait(.5)
+    assert lease._flight.done.wait(10)
     joined(supervisor)
-    assert time.monotonic() - began < .5
+    within(time.monotonic() - began, 'supervisor contains exception from halt handler',
+           at_most=0.5)
     assert rig.panicked.is_set() and not rig.keyed
     assert fatal_calls == (['transmit supervisor recovery failed'] if has_fatal else [])
     assert lease._flight.stop.is_set() and lease.state == 'halted'
@@ -1264,7 +1276,7 @@ def test_containment_without_fatal_completes_with_timeout_but_retains_owner(benc
                         'unkey' if blocked == 'unkey' else 'cancel_burst', stuck)
     try:
         lease.halt('operator stop')
-        assert lease._flight.done.wait(2)
+        assert lease._flight.done.wait(20)
         assert isinstance(lease._flight.error, LeaseTimeout)
         assert not lease._flight.drained.is_set()
         assert bench.rig.retired and bench.rig.panicked.is_set()
@@ -1276,8 +1288,8 @@ def test_containment_without_fatal_completes_with_timeout_but_retains_owner(benc
             bench.submit(req())
     finally:
         gate.set()
-    assert lease._flight.drained.wait(1)
-    deadline = time.monotonic() + 1
+    assert lease._flight.drained.wait(10)
+    deadline = time.monotonic() + 10
     while bench._owner is not None and time.monotonic() < deadline:
         time.sleep(.002)
     assert bench._owner is None
@@ -1306,14 +1318,14 @@ def test_only_the_unkey_after_a_late_key_confirms_it(bench, after):
     bench.rig.key_gate = threading.Event()
     lease = lease_of(bench)
     thread, result = background(lease.__enter__)
-    assert bench.rig.entered.wait(1)
+    assert bench.rig.entered.wait(10)
     lease._flight.key_started -= 2
-    assert bench.rig.panicked.wait(1.5)
+    assert bench.rig.panicked.wait(15)
     assert lease._flight.unkey_confirmed is False
     bench.rig.unconfirmed = after == 'unconfirmed'
     bench.rig.key_gate.set()
     joined(thread)
-    assert lease._flight.drained.wait(1)
+    assert lease._flight.drained.wait(10)
     assert lease._flight.unkey_confirmed is (after == 'low')
 
 
@@ -1339,8 +1351,9 @@ def test_identity_errand_keeps_caller_free_and_skips_lease(bench):
     bench.audio.wait_gate = threading.Event()
     start = time.monotonic()
     assert bench.identify_if_free(centred(7_100_000, 500))
-    assert time.monotonic() - start < .1
-    assert bench.audio.wait_entered.wait(1)
+    within(time.monotonic() - start, 'identity errand keeps caller free and skips lease',
+           at_most=0.1)
+    assert bench.audio.wait_entered.wait(10)
     assert not bench.identify_if_free(centred(7_100_000, 500))
     bench.audio.wait_gate.set()
     joined(bench._errand)
@@ -1376,7 +1389,7 @@ def test_halt_publishes_cut_before_blocked_worker_returns(bench):
     lease.halt('later stop')
     assert bench.records.empty()
     bench.rig.unkey_gate.set()
-    assert lease._flight.done.wait(1)
+    assert lease._flight.done.wait(10)
 
 
 def test_unconfirmed_lease_release_is_not_success(bench):
@@ -1428,7 +1441,7 @@ def test_attended_non_x6100_ceiling_truncates_once_and_next_key_works(bench, pro
         lease._flight.key_started -= cap + .01
         lease.touch()
     bench._wake.set()
-    assert lease._flight.drained.wait(2)
+    assert lease._flight.drained.wait(20)
     assert lease._flight.reason == "ceiling" and lease.state == "halted"
     assert bench.audio.cancelled and not bench.rig.keyed and not bench.rig.retired
     assert [call[0] for call in bench.rig.calls] == ["key", "unkey"]

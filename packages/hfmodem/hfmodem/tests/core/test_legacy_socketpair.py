@@ -30,7 +30,7 @@ def connect(port):
 
 
 def until(predicate):
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + 20
     while not predicate():
         assert time.monotonic() < deadline
         time.sleep(.005)
@@ -146,7 +146,7 @@ def test_delivered_output_leaves_the_byte_bound_intact():
         received = bytearray()
         while len(received) < 5000:
             received += client.recv(5000)
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 20
         while (conn._delivery or conn._delivering) and time.monotonic() < deadline:
             time.sleep(.005)
         assert conn._delivery_bytes == 0

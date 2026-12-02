@@ -1,0 +1,332 @@
+{
+  "source": "onair-20261201T064445257487Z-83275278-b574-482e-bc6a-853399fdd98a",
+  "revision": "72be7bb0d (operator supplied)",
+  "provenance": {
+    "gaps": "Dense at/step and callback intervals from CAPTURE LOSS and capture loss detail in pactor-current-ws8eoc-80-force-20261201T064444Z--83275278-b574-482e-bc6a-853399fdd98a.log.",
+    "stamps": "First-gap callback window is verbatim logged relative wall/ADC milliseconds. Other replay ADC transitions are reconstructed from logged step = round(delta(ADC - delivered/fs)*fs); not raw stamps.",
+    "flags": "Per-callback status bits are not archived. The flight regression omits flags; separately parameterized synthetic flag timings test classification independence, not flight flag association.",
+    "grants": "36 refined 0x59A positions from linux-grants.json, independently measured in delivered-order PCM reconstructed using recording.json spans. Raw linux.npz is 38 MiB and is omitted.",
+    "entries": "First 14 entries from entries.csv, source=captured 0x59A only (TX16-29). audio_sample is the scheduled logical onset, submitted_onset is the first nonzero submitted sample. The contemporaneous grant_sample is independently measured PCM. TX18 has 130 samples of logged admission lateness; driver_offset varies by 48 samples on some entries. No extrapolated grants are included. Actual RF onset is unavailable. initial_anchor=2740 is derived from the first scheduled onset minus slot*60000 minus the flown 234-sample entry delay."
+  },
+  "fs": 48000,
+  "block": 128,
+  "gaps": [
+    {
+      "at": 1301760,
+      "step": 863,
+      "silence_ms": 16.2
+    },
+    {
+      "at": 1322752,
+      "step": 895,
+      "silence_ms": 14.7
+    },
+    {
+      "at": 1804544,
+      "step": 896,
+      "silence_ms": 17.0
+    },
+    {
+      "at": 1980672,
+      "step": 897,
+      "silence_ms": 14.1
+    },
+    {
+      "at": 2163200,
+      "step": 751,
+      "silence_ms": 10.1
+    },
+    {
+      "at": 2163712,
+      "step": 691,
+      "silence_ms": 6.0
+    },
+    {
+      "at": 2235392,
+      "step": 742,
+      "silence_ms": 13.8
+    }
+  ],
+  "first_gap_callbacks_sample_frames_wall_ms_adc_ms": [
+    [
+      1301248,
+      128,
+      0.0,
+      0.0
+    ],
+    [
+      1301376,
+      128,
+      0.201,
+      2.667
+    ],
+    [
+      1301504,
+      128,
+      0.505,
+      5.342
+    ],
+    [
+      1301632,
+      128,
+      9.785,
+      8.009
+    ],
+    [
+      1301760,
+      128,
+      25.968,
+      28.656
+    ],
+    [
+      1301888,
+      128,
+      26.128,
+      31.322
+    ],
+    [
+      1302016,
+      128,
+      29.722,
+      34.016
+    ],
+    [
+      1302144,
+      128,
+      29.849,
+      36.683
+    ],
+    [
+      1302272,
+      128,
+      33.833,
+      39.325
+    ],
+    [
+      1302400,
+      128,
+      35.624,
+      41.992
+    ],
+    [
+      1302528,
+      128,
+      39.772,
+      44.64
+    ],
+    [
+      1302656,
+      128,
+      40.126,
+      47.306
+    ],
+    [
+      1302784,
+      128,
+      44.805,
+      49.971
+    ],
+    [
+      1302912,
+      128,
+      45.111,
+      52.638
+    ],
+    [
+      1303040,
+      128,
+      50.164,
+      55.318
+    ],
+    [
+      1303168,
+      128,
+      50.423,
+      57.985
+    ]
+  ],
+  "grants": [
+    953826,
+    1013832,
+    1073835,
+    1133833,
+    1193832,
+    1253825,
+    1312959,
+    1372058,
+    1432057,
+    1492044,
+    1552043,
+    1612039,
+    1672037,
+    1732041,
+    1792031,
+    1851133,
+    1911127,
+    1971132,
+    2030241,
+    2090250,
+    2150238,
+    2208822,
+    2268073,
+    2328081,
+    2388083,
+    2448084,
+    2508175,
+    2568097,
+    2628107,
+    2688103,
+    2748114,
+    2808116,
+    2868117,
+    2928130,
+    2988132,
+    3048136
+  ],
+  "host_api": "ALSA",
+  "entry_delay_n": 234,
+  "initial_anchor": 2740,
+  "chain_correction_n": 336,
+  "entries": [
+    {
+      "tx": 16,
+      "slot": 17,
+      "audio_sample": 1022974,
+      "submitted_onset": 1021918,
+      "driver_offset": 720,
+      "grant_sample": 1013832,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": 0.0
+    },
+    {
+      "tx": 17,
+      "slot": 19,
+      "audio_sample": 1142974,
+      "submitted_onset": 1141918,
+      "driver_offset": 720,
+      "grant_sample": 1133833,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": -0.020833333333333332
+    },
+    {
+      "tx": 18,
+      "slot": 20,
+      "audio_sample": 1203104,
+      "submitted_onset": 1202048,
+      "driver_offset": 720,
+      "grant_sample": 1193832,
+      "admission_late_n": 130,
+      "late_vs_initial_ms": 2.7083333333333335
+    },
+    {
+      "tx": 19,
+      "slot": 21,
+      "audio_sample": 1262974,
+      "submitted_onset": 1261918,
+      "driver_offset": 768,
+      "grant_sample": 1253825,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": 1.1458333333333333
+    },
+    {
+      "tx": 20,
+      "slot": 23,
+      "audio_sample": 1382974,
+      "submitted_onset": 1381918,
+      "driver_offset": 720,
+      "grant_sample": 1372058,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": 36.958333333333336
+    },
+    {
+      "tx": 21,
+      "slot": 26,
+      "audio_sample": 1562974,
+      "submitted_onset": 1561918,
+      "driver_offset": 720,
+      "grant_sample": 1552043,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": 37.270833333333336
+    },
+    {
+      "tx": 22,
+      "slot": 29,
+      "audio_sample": 1742974,
+      "submitted_onset": 1741918,
+      "driver_offset": 720,
+      "grant_sample": 1732041,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": 37.3125
+    },
+    {
+      "tx": 23,
+      "slot": 32,
+      "audio_sample": 1922974,
+      "submitted_onset": 1921918,
+      "driver_offset": 768,
+      "grant_sample": 1911127,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": 57.354166666666664
+    },
+    {
+      "tx": 24,
+      "slot": 35,
+      "audio_sample": 2102974,
+      "submitted_onset": 2101918,
+      "driver_offset": 720,
+      "grant_sample": 2090250,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": 74.625
+    },
+    {
+      "tx": 25,
+      "slot": 38,
+      "audio_sample": 2282974,
+      "submitted_onset": 2281918,
+      "driver_offset": 720,
+      "grant_sample": 2268073,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": 119.97916666666667
+    },
+    {
+      "tx": 26,
+      "slot": 41,
+      "audio_sample": 2462974,
+      "submitted_onset": 2461918,
+      "driver_offset": 768,
+      "grant_sample": 2448084,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": 120.75
+    },
+    {
+      "tx": 27,
+      "slot": 45,
+      "audio_sample": 2702974,
+      "submitted_onset": 2701918,
+      "driver_offset": 720,
+      "grant_sample": 2688103,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": 119.35416666666667
+    },
+    {
+      "tx": 28,
+      "slot": 48,
+      "audio_sample": 2882974,
+      "submitted_onset": 2881918,
+      "driver_offset": 720,
+      "grant_sample": 2868117,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": 119.0625
+    },
+    {
+      "tx": 29,
+      "slot": 51,
+      "audio_sample": 3062974,
+      "submitted_onset": 3061918,
+      "driver_offset": 768,
+      "grant_sample": 3048136,
+      "admission_late_n": 0,
+      "late_vs_initial_ms": 119.66666666666667
+    }
+  ]
+}

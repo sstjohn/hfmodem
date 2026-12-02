@@ -66,6 +66,9 @@ def test_pkt1_stays_on_the_connect_raster_across_a_capture_loss(
                     answer_from=1)
     out = capsys.readouterr().out
     assert 'CAPTURE LOSS: the input lost 532 samples' in out
+    assert out.count('[capture loss detail]') == 1
+    assert out.count('air missing from the stream') == 1
+    assert out.index('[capture loss detail]') > out.index('CAPTURE LOSS:')
     calls = [at for what, at in keys if what.startswith('connect->')]
     packets = [at for what, at in keys if what.startswith('P1 pkt#')]
     assert packets, 'no data packet keyed'

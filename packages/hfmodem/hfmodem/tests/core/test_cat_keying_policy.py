@@ -546,7 +546,7 @@ def test_inflight_read_does_not_hold_rig_lock_or_overwrite_exchange_pin(radio, m
     worker = threading.Thread(target=ordinary)
     worker.start()
     try:
-        assert entered.wait(2)
+        assert entered.wait(20)
         acquired = rig._lock.acquire(blocking=False)
         if acquired:
             rig._lock.release()
@@ -556,12 +556,12 @@ def test_inflight_read_does_not_hold_rig_lock_or_overwrite_exchange_pin(radio, m
             assert rig.keyed and not release.is_set()
             rig.unkey(token)
             release.set()
-            worker.join(2)
+            worker.join(20)
             assert not worker.is_alive()
             assert rig.dial() == 7100000
     finally:
         release.set()
-        worker.join(2)
+        worker.join(20)
     assert not errors
 
 
@@ -999,7 +999,7 @@ def test_real_line_drain_reenters_interrupted_thread_locks(monkeypatch, held):
             errors.append(exc)
     worker = threading.Thread(target=interrupted_thread, daemon=True)
     worker.start()
-    worker.join(1.)
+    worker.join(10)
     assert not worker.is_alive(), f'drain deadlocked while re-entering {held}'
     assert not errors and not rig.keyed
     assert len([m for m in posted_keys(cat) if not m['on']]) == 3

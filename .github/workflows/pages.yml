@@ -58,6 +58,13 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
+      # IndexNow is optional: losing its copy of the sitemap never stops the deploy.
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: indexnow-sitemap
+          path: _site/sitemap.xml
+          if-no-files-found: error
 
   deploy:
     needs: build
@@ -71,3 +78,20 @@ jobs:
         with:
           # About 3000 files take GitHub 9-10 minutes to sync, at the action's 10-minute default.
           timeout: 1800000
+
+  indexnow:
+    needs: deploy
+    runs-on: ubuntu-latest
+    # Optional: a failed submission never marks the deploy failed.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: indexnow-sitemap
+          path: _indexnow
+      - name: Submit deployed sitemap to IndexNow
+        run: python site/tools/indexnow.py _indexnow/sitemap.xml

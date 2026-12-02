@@ -57,7 +57,7 @@ def _map_test_ports():
     aliases = {str(root / 'absent-cat'): os.environ['CLEANUP_CAT_DEVICE'],
                str(root / 'absent-ptt'): os.environ['CLEANUP_PTT_DEVICE']}
     factory, nodes = claim.line_factory, claim.serial_nodes
-    claim.line_factory = lambda port: factory(aliases.get(port, port))
+    claim.line_factory = lambda port, **kw: factory(aliases.get(port, port), **kw)
     claim.serial_nodes = lambda port, **kw: nodes(aliases.get(port, port), **kw) if aliases.get(port, port) else ()
     init = ptt.RtsPtt.__init__
     ptt.RtsPtt.__init__ = lambda self, port, **kw: init(self, aliases.get(port, port), **kw)

@@ -122,7 +122,7 @@ def test_dispatch_handoff_does_not_block_stop_or_read_and_retains_terminal_first
     worker = threading.Thread(target=service._dispatch)
     worker.start()
     try:
-        assert service.chat.dispatched.wait(1)
+        assert service.chat.dispatched.wait(10)
         service.submit(command('stop', id='stop'))
         assert service.stopped.is_set()
         assert json.loads(service.read_bulk('/chat/projection', {}))['path'] == '/chat/projection'
@@ -137,7 +137,7 @@ def test_dispatch_handoff_does_not_block_stop_or_read_and_retains_terminal_first
         assert found['result']['result'] == {'controller_id': 'new'}
     finally:
         service._closed.set()
-        worker.join(1)
+        worker.join(10)
         assert not worker.is_alive()
 
 
@@ -236,13 +236,13 @@ def test_pump_failure_publishes_gap_and_keeps_station_dispatch_alive(service):
     worker = threading.Thread(target=service._dispatch)
     worker.start()
     try:
-        assert faulted.wait(1)
+        assert faulted.wait(10)
         service.submit(command('stop', id='stop'))
         assert service.stopped.is_set()
         assert worker.is_alive()
     finally:
         service._closed.set()
-        worker.join(1)
+        worker.join(10)
     types = [event['type'] for event in service.events.after(0)]
     assert 'gap' in types and 'warning' in types
 

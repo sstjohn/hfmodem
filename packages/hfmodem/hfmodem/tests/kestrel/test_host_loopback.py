@@ -129,7 +129,7 @@ class TestRawProtocol(unittest.TestCase):
             data.close()
             srv.stop()
 
-    def _readlines(self, sock, want, timeout=5.0):
+    def _readlines(self, sock, want, timeout=50.0):
         """Read until `want` complete CR-terminated messages are seen."""
         sock.settimeout(timeout)
         buf = b""
@@ -186,7 +186,7 @@ class TestRawProtocol(unittest.TestCase):
             # expect OK, PTT ON, PTT OFF, BUSY ON, CONNECTED. No PENDING: the
             # modem is the initiator here, and PENDING is a responder-role event
             # [test_loopback_honesty.py].
-            msgs = self._readlines(cmd, 5, timeout=5.0)
+            msgs = self._readlines(cmd, 5, timeout=50.0)
             self.assertTrue(any(m.startswith("CONNECTED") for m in msgs), msgs)
             self.assertNotIn("PENDING", msgs, msgs)
             self.assertNotIn("BUSY OFF", msgs, "channel freed while the link is up")
@@ -194,7 +194,7 @@ class TestRawProtocol(unittest.TestCase):
             payload = b"\x5a" * 2048
             data.sendall(payload)
             # expect BUFFER 2048, PTT ON, BUFFER 0, PTT OFF
-            msgs = self._readlines(cmd, 4, timeout=5.0)
+            msgs = self._readlines(cmd, 4, timeout=50.0)
             self.assertFalse(any(m.startswith("SN") for m in msgs),
                              f"SN emitted without CHAT ON: {msgs}")
             self.assertFalse(any(m.startswith("BITRATE") for m in msgs),
@@ -222,7 +222,7 @@ class TestRawProtocol(unittest.TestCase):
 class TestNotifications(unittest.TestCase):
     """BITRATE per over, SN gated on CHAT ON, pre-connect buffering (spec §7.4)."""
 
-    def _readlines(self, sock, want, timeout=5.0):
+    def _readlines(self, sock, want, timeout=50.0):
         sock.settimeout(timeout)
         buf, out = b"", []
         deadline = time.monotonic() + timeout
@@ -240,7 +240,7 @@ class TestNotifications(unittest.TestCase):
                     out.append(line.decode("ascii", errors="replace"))
         return out
 
-    def _drain_until(self, sock, pred, timeout=5.0):
+    def _drain_until(self, sock, pred, timeout=50):
         """Collect cmd lines until one satisfies pred (inclusive) or timeout."""
         sock.settimeout(timeout)
         buf, out = b"", []

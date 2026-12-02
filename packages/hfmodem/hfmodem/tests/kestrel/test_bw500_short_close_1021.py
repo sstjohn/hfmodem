@@ -12,9 +12,9 @@ CW ident; kestrel read neither and closed on its stall check 73 s later.
 import numpy as np
 import pytest
 
-from hfmodem.core import cwid
 from hfmodem.tests.kestrel import held
 from hfmodem.kestrel.vara import vara_arq as VA, vara_frames as VF, vara_mfsk as MK
+from hfmodem.tests.kestrel.test_bw500_peer_ident_1021 import peer_ident
 from hfmodem.tests.kestrel.test_idle_poll import _Clock, _feed, _station, clock  # noqa: F401
 
 #: The close at 168.45 s, demodulated: 16 of 16.
@@ -24,10 +24,7 @@ RECORDING = held.recording("close-5a")
 
 def _close(called, head_cut=0):
     frame = MK.synth_burst(called, VF.for_bw(VF.SESSION_DISCONNECT_REQ_RESPONDER_SHORT, "500"))
-    envelope = np.concatenate([np.full(round(seconds * 5 / 7 * MK.FS), int(on))
-                               for on, seconds in cwid.keying(called)])
-    morse = .5 * envelope * np.sin(2 * np.pi * 1500 * np.arange(len(envelope)) / MK.FS)
-    return np.concatenate([np.zeros(4800), frame[head_cut:], np.zeros(1700), morse,
+    return np.concatenate([np.zeros(4800), frame[head_cut:], np.zeros(1536), peer_ident(called),
                            np.zeros(24000)])
 
 

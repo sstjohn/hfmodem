@@ -170,7 +170,8 @@ def cleanup(tmp_path, monkeypatch, capsys):
 
     class Ptt:
         released_low = True
-        def __init__(self, port):
+        def __init__(self, port, *, line="rts"):
+            assert line == "rts"
             assert port == os.environ['PTT_PORT']
         def open(self):
             log('proof open')

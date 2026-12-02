@@ -400,7 +400,8 @@ def cmd_conform(args) -> int:
             if base in tables:
                 tables = dict(tables)
                 tables[args.golden] = {**tables[base], **tables[args.golden]}
-        deviations = conf.diff_golden(args.golden, findings, tables)
+        deviations = conf.diff_golden(args.golden, findings,
+                                      None if tables is conf.GOLDEN else tables)
         if deviations:
             print(f"\ndeviations from golden table {args.golden!r}:")
             for d in deviations:

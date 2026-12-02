@@ -109,7 +109,7 @@ def test_loopback_heartbeat_retains_its_immediate_test_backend_behavior():
         assert lines.count('IAMALIVE') == 1
     finally:
         session.close()
-        modem._worker.join(1)
+        modem._worker.join(10)
         assert not modem._worker.is_alive()
         session.ensure_retired()
         for _, peer in pairs:

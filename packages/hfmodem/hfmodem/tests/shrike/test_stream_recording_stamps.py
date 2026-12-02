@@ -52,6 +52,7 @@ def test_wasapi_stamps_are_not_read_as_loss(tmp_path, monkeypatch):
     live = _open(monkeypatch, _plant(400 * BLOCK, 3), tmp_path / 'stream.wav', 'Windows WASAPI')
     card = live._stream
     _deliver(card, 300)
+    live.positions()
     lane = live._rx_lane
     assert live.timestamp_limitation
     assert lane.gaps == [] and lane.position == card.n
@@ -63,11 +64,13 @@ def test_a_reported_overflow_is_still_a_gap(tmp_path, monkeypatch):
     live = _open(monkeypatch, _plant(400 * BLOCK, 4), tmp_path / 'stream.wav', 'Windows WASAPI')
     card = live._stream
     _deliver(card, 100)
+    live.positions()
     at = live._rx_lane.position
     over = _Status()
     over.input_overflow = True
     _deliver(card, 1, over)
     _deliver(card, 50)
+    live.positions()
     lane = live._rx_lane
     assert lane.gaps == [[at, at + 1]]
     live.close()

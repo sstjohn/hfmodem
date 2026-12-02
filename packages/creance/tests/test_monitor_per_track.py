@@ -23,6 +23,7 @@ from hfmodem.tests import evidence
 from hfhost.audio import WavReplaySource
 from creance.monitor import default_specs, run
 from creance.monitor.activity import CONFIRMED
+from creance.monitor.runners import kestrel_runner
 from hfmodem.core import posix
 
 resource = posix.module("resource")
@@ -47,7 +48,7 @@ needs = pytest.mark.skipif(
     reason="the rf-corpus or a runner is not here")
 #: kestrel names a caller only from the station's cached Winlink export, which is
 #: gitignored: without it every request on the tape reads unattributed.
-GATEWAY_LIST = Path(SPECS["kestrel"].cwd) / "winlink-vara-gateways.csv"
+GATEWAY_LIST = Path(SPECS["kestrel"].cwd) / kestrel_runner.GATEWAY_LIST
 attributes = pytest.mark.skipif(not GATEWAY_LIST.exists(),
                                 reason="no cached Winlink gateway list to attribute against")
 

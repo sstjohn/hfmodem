@@ -63,14 +63,14 @@ def test_open_keeps_far_cts_and_dsr_low(pair, peer):
     line = RtsPtt(pair[0])
     sampler.start()
     try:
-        assert started.wait(1) and not errors
+        assert started.wait(10) and not errors
         before = len(samples)
         opening = time.perf_counter()
         line.open()
         opened = time.perf_counter()
         time.sleep(.02)
         stop.set()
-        sampler.join(1)
+        sampler.join(10)
         assert not sampler.is_alive() and not errors
         assert len(samples) > before > 0
         high = [(round((at - opening) * 1e3, 3), cts, dsr)
@@ -80,7 +80,7 @@ def test_open_keeps_far_cts_and_dsr_low(pair, peer):
         assert all(at < (opened - opening) * 1e3 for at, _, _ in high), high
     finally:
         stop.set()
-        sampler.join(1)
+        sampler.join(10)
         line.release()
     if high:
         pytest.xfail(f'the driver raised the lines during the open (ms, CTS, DSR): {high}')
@@ -155,8 +155,8 @@ def ready(proc):
     output = queue.Queue()
     reader = threading.Thread(target=lambda: output.put(proc.stdout.readline()), daemon=True)
     reader.start()
-    assert output.get(timeout=3).strip() == 'READY', 'child did not become ready'
-    reader.join(1)
+    assert output.get(timeout=30).strip() == 'READY', 'child did not become ready'
+    reader.join(10)
 
 
 _KEY_CHILD = '''

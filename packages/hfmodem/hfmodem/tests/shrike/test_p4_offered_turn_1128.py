@@ -41,6 +41,7 @@ CAPTURES = {
     'k4msu-1711': 'onair-20261128T171108200766Z-dc512885-b546-407c-bdb4-ce5ff41ed93a',
     've3kpg-1712': 'onair-20261128T171230208959Z-52d231c5-6985-4876-8650-9eeaea65ec8c',
     'k4msu-standing': 'onair-20261128T045923842841Z-b16adcf1-a523-4c67-a536-56ab0a28ea85',
+    'ws8eoc-data-w27': 'onair-20261128T165937656964Z-ca8bd610-3b1d-44cc-9f9e-df0592f10384',
 }
 
 
@@ -518,16 +519,21 @@ class NoCache:
         pass
 
 
-def replay(name, stop, queued=None):
+def replay(name, stop, queued=None, unread_normal_at=None):
     capture = OPERATOR_DATA / 'captures' / CAPTURES[name]
     recorded = json.loads(require_input(capture / 'p4-probe.json').read_text())
     config = {k: v for k, v in recorded['config'].items() if k.startswith('p4_')}
+    if unread_normal_at is not None:
+        assert any(e['event'] == 'Decision' and e.get('decode_resolution') == 'never_decoded'
+                   and abs(e['at'] - unread_normal_at) < at(.02)
+                   for e in recorded['link_events'])
     config['p4_peer_ack'] = {int(k): v for k, v in config['p4_peer_ack'].items()}
     tape = tapes.tape
     with (patch.dict(tapes.CAPTURES, {name: CAPTURES[name]}),
           patch.object(tapes, '_cache', NoCache()),
           patch.object(tapes, 'tape', lambda path: tape(path)[:at(stop)])):
-        return tapes.replay(name, queued=queued, **config)
+        return tapes.replay(name, queued=queued, unread_normal_at=unread_normal_at,
+                            **config)
 
 
 def test_k4msu_2987032f_replay_through_the_first_divergent_key():

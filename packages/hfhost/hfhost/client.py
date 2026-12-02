@@ -89,6 +89,7 @@ class ModemClient:
         self._cmd_sock: socket.socket | None = None
         self._data_sock: socket.socket | None = None
         self._cmd_tx_lock = threading.Lock()
+        self._command_lock = threading.Lock()
         self._data_tx_lock = threading.Lock()
 
         self._attaching = threading.Lock()  # serializes whole attaches
@@ -295,8 +296,29 @@ class ModemClient:
             q.put(item)
 
     def command(self, text: str, timeout: float = 5.0) -> Line:
-        """Send one command and return its single OK/WRONG reply, letting
-        interleaved notifications pass by. TimeoutError if no reply."""
+        """Consume the complete exchange, returning WRONG if any call failed.
+
+        VARA MYCALL with arguments can answer WRONG then OK. Return the
+        rejection only after consuming the terminating OK, so it cannot be
+        mistaken for the next command's reply. Notifications still flow.
+        """
+        replies = self.command_replies(text, timeout)
+        return next((line for line in replies if line.kind == REPLY_WRONG), replies[-1])
+
+    def command_replies(self, text: str, timeout: float = 5.0) -> tuple[Line, ...]:
+        """Return all OK/WRONG lines belonging to one serialized command.
+
+        An idle reference host terminates MYCALL with arguments with OK, even after
+        WRONG; bare MYCALL, linked refusals and other dialects/commands have
+        one reply. A missing terminator is a timeout, never a partial success.
+        """
+        with self._command_lock:
+            return self._command_replies(text, timeout)
+
+    def _command_replies(self, text: str, timeout: float) -> tuple[Line, ...]:
+        mycall = (self.cfg.dialect == "vara" and not self.connected
+                  and text.lstrip("\n").startswith("MYCALL "))
+        replies = []
         q = self.subscribe()
         try:
             self._send_cmd(text)
@@ -312,7 +334,9 @@ class ModemClient:
                 if item is _DETACHED:
                     raise NotAttached(f"{self.name}: detached awaiting reply to {text!r}")
                 if item.kind in (REPLY_OK, REPLY_WRONG):
-                    return item
+                    replies.append(item)
+                    if not mycall or item.kind == REPLY_OK:
+                        return tuple(replies)
         finally:
             self.unsubscribe(q)
 
@@ -341,6 +365,10 @@ class ModemClient:
 
     def request_version(self, timeout: float = 5.0) -> str | None:
         """VERSION replies with its version string, not OK — correlate here."""
+        with self._command_lock:
+            return self._request_version(timeout)
+
+    def _request_version(self, timeout: float) -> str | None:
         q = self.subscribe()
         try:
             self._send_cmd("VERSION")

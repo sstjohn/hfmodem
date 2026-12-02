@@ -252,7 +252,7 @@ def test_host_client_reads_pending_then_cancelpending(monkeypatch):
                 wire.extend(peer.recv(4096))
             except socket.timeout:
                 break
-        assert wire.split(b'\r') == [b'OK', b'OK', b'REGISTERED HFMODEM',
+        assert wire.split(b'\r') == [b'OK', b'OK',
                                      b'PENDING', b'CANCELPENDING', b'']
     finally:
         session.close()

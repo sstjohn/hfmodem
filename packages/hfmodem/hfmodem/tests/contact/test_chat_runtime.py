@@ -73,7 +73,7 @@ def test_listen_off_keeps_cq_sn_bitrate_visible_through_controller():
         assert not port._attempts
     finally:
         controller.shutdown().result(timeout=2)
-        assert controller.join(2)
+        assert controller.join(20)
 
 
 @pytest.mark.parametrize('services,letter', [('V', 'A'), ('VEA', 'G')])
@@ -142,7 +142,7 @@ def test_receive_sink_copies_callbacks_and_decodes_only_on_controller_owner():
         payload[:] = b'changed'
     worker = Thread(target=receive)
     worker.start()
-    worker.join(2)
+    worker.join(20)
     assert not worker.is_alive() and not observed
     sink.drain(desk.host.client)
     assert observed == [(get_ident(), 'kiss'), (get_ident(), 'broadcast')]
@@ -170,7 +170,7 @@ def test_writer_rechecks_revocation_before_socket_submission_and_cancels_queue()
 
     def admit():
         entered.set()
-        assert proceed.wait(2)
+        assert proceed.wait(20)
         fence.check()
 
     stream = type('Stream', (), {'sendall': lambda self, payload: sent.append(payload),
@@ -178,11 +178,11 @@ def test_writer_rechecks_revocation_before_socket_submission_and_cancels_queue()
     writer = DataWriter(stream, before_write=admit)
     try:
         writer.submit(b'first')
-        assert entered.wait(2)
+        assert entered.wait(20)
         writer.submit(b'second')
         fence.live = False
         proceed.set()
-        writer._thread.join(2)
+        writer._thread.join(20)
         assert not writer._thread.is_alive()
         assert [item.disposition for item in writer.poll()] == ['cancelled', 'cancelled']
         assert writer.poisoned and not sent

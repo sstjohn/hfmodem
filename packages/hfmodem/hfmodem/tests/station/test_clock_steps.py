@@ -5,11 +5,14 @@ import threading
 import time
 from types import SimpleNamespace as NS
 
+import pytest
+
 from hfmodem.core.operations import LeaseTimeout
 from hfhost.waits import Timer
 from hfmodem.station import link, preflight
 from hfmodem.station.arbiter import TxArbiter
 from hfhost.testing.clock_steps import SteppedLock
+from hfmodem.tests.timing import within
 
 
 class Flight(NS):
@@ -65,16 +68,20 @@ def test_preflight_hold_and_deadman_outlast_a_forward_step(forward_step):
     assert rig.panics == []
 
 
+@pytest.mark.wall_clock
 def test_preflight_hold_ends_on_time_through_a_backward_step(backward_step):
     check, rig = keyer()
     worker = threading.Thread(target=check._key, args=(rig,), daemon=True)
     worker.start()
-    worker.join(preflight.HOLD_S + 1)
+    worker.join(10 * (preflight.HOLD_S + 1))
+    assert not worker.is_alive()
     check.cancel_event.set()
-    assert len(rig.ptt.edges) == 2 and preflight.HOLD_S <= hold_s(rig) < preflight.HOLD_S + 0.5
+    assert len(rig.ptt.edges) == 2
+    within(hold_s(rig), 'preflight hold', at_least=preflight.HOLD_S, at_most=preflight.HOLD_S + .5)
     assert rig.panics == []
 
 
+@pytest.mark.wall_clock
 def test_preflight_deadman_fires_on_time_through_a_backward_step(backward_step):
     check, rig = keyer()
     bound = preflight.HOLD_S + preflight.DEADMAN_SLACK_S
@@ -82,8 +89,10 @@ def test_preflight_deadman_fires_on_time_through_a_backward_step(backward_step):
     worker = threading.Thread(target=check._key, args=(rig,), daemon=True)
     start = time.monotonic()
     worker.start()
-    worker.join(bound + 2)
-    assert len(rig.panics) == 1 and bound <= rig.panics[0] - start < bound + 0.3
+    worker.join(10 * (bound + 2))
+    assert not worker.is_alive()
+    assert len(rig.panics) == 1
+    within(rig.panics[0] - start, 'preflight deadman', at_least=bound, at_most=bound + .3)
 
 
 def test_rpr_journal_admission_outlasts_a_forward_step():

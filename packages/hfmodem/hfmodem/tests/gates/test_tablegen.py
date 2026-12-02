@@ -25,7 +25,7 @@ import numpy as np
 import pytest
 
 from hfmodem.kestrel.rx import tablegen as vara
-from hfmodem.kestrel.rx import varahf500
+from hfmodem.kestrel.rx import cq, varahf500
 from hfmodem.shrike import tablegen as pactor
 
 _REPO = Path(__file__).resolve().parents[5]
@@ -452,6 +452,42 @@ def test_grid_rows_are_lattice_integers_long_enough_for_their_levels():
     # Every tone row reads columns 0..ncols of each band's row.
     for (bw, rec), (bands, _, ncols) in vara._TONE.items():
         assert all(len(vara.grid_row(b)) > ncols for b in range(bands)), (bw, rec)
+
+
+def test_grid_rows_are_the_whitener_draws_plus_one_constant_per_row():
+    import hashlib
+
+    # The digest of rows 2-12 as they were read off recorded overs.
+    rows = b"".join(vara.grid_row(b).astype(np.uint8).tobytes() for b in range(2, 13))
+    assert hashlib.sha256(rows).hexdigest() == (
+        "8492aa137e53e669e25f1bfb3575c2d0c7548194a6e9f457e03c7fff8b44ae67")
+    s, draws = 29318, []
+    for _ in range(13 * 411):
+        s = vara.step(s)
+        draws.append(vara.draw(s, 129))
+    draws = np.array(draws).reshape(13, 411)
+    for b, add in enumerate((0, 0, 119, 82, 92, 29, 9, 37, 63, 118, 72, 26, 69)):
+        row = vara.grid_row(b)
+        assert np.array_equal((draws[b, :len(row)] + add) % 128, row), b
+
+
+@pytest.mark.parametrize("table, size, digest", [
+    (lambda: vara.base_bins_col0(), 124, "b5fd498c49f2d6fe3b8f0cafd91be5065103381eb25e5a2b38c9e9ac0eea0625"),
+    (lambda: vara.base_bins_col1(), 228, "d056539735ee6603aeea0152dff96abcf3534794f821432ee20000f96c56b835"),
+    (lambda: vara.base_bins_col2(), 228, "4986c932a5788b007c78c521fa164dbd04ea4785565bf029184cecaacff626dd"),
+    (lambda: vara.bw500_alloc(0), 124, "fb59bc5b999e26ced12e4b37a665793a897b83ddd91d20ca57721daef94ef93d"),
+    (lambda: vara.bw2750_base_bins(0), 124, "c41262a64041bc21f1daa7d99462d9fba2d2d440fed8e5b9ceacecf9468ba06a"),
+    (lambda: vara.bw2750_base_bins(1), 228, "288f26ab37cf3a0e5fe78468875db267fa9b97817960517f07c05f82f3874524"),
+    (lambda: vara.bw2750_base_bins(2), 228, "56de09cdc620ab4bba4c600170a314f9091b529de1f5d07cadf839dee6af155b"),
+    (lambda: cq.ALLOCATION, 92, "dbbff612e36662ecd0575c0ffb98bc569a21740af34c842b0e87ec2fbc58ed8d"),
+    (lambda: cq.REFERENCE_CLASSES, 24, "0fc03c75d796f890854c10637bd655999ef82a049c87bfef1f6b4c5bab7ea15a"),
+], ids=["bw2300-r0", "bw2300-r1", "bw2300-r2", "bw500-r0", "bw2750-r0", "bw2750-r1", "bw2750-r2",
+        "cq-allocation", "cq-classes"])
+def test_index_tables_are_the_bins_read_off_recorded_overs(table, size, digest):
+    import hashlib
+
+    a = np.asarray(table(), dtype="<i4")
+    assert len(a) == size and hashlib.sha256(a.tobytes()).hexdigest() == digest
 
 
 @pytest.mark.parametrize("name, half, taps", [("P8", 1024, 2049), ("P9", 1024, 2049)])

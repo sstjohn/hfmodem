@@ -57,6 +57,7 @@ from .payloads import prbs
 from hfhost.transcript import Transcript
 from hfhost.waits import join
 from hfhost.wire import NOTIFICATION, REPLY_OK, REPLY_WRONG, UNKNOWN, Line
+from .golden_loopback import VERDICTS as LOOPBACK_VERDICTS, FAILURE_EVIDENCE
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -156,10 +157,14 @@ def _got(line: Line | None) -> str:
 
 def _grammar(ctx: ProbeContext, pid: str, cases: list[tuple[str, str]],
              restore: tuple[str, ...] = (), detail_pass: str = "") -> Finding:
-    """Send each command, compare its OK/WRONG against the expected kind."""
+    """Compare each complete exchange, including MYCALL's WRONG then OK."""
     evidence, bad = [], False
     for cmd, want in cases:
-        got = _got(_reply(ctx, cmd))
+        try:
+            replies = ctx.client.command_replies(cmd, ctx.reply_timeout_s)
+            got = " + ".join(_got(line) for line in replies)
+        except (TimeoutError, OSError, RuntimeError):
+            got = "no reply"
         ok = got == want
         bad |= not ok
         evidence.append(f"{cmd!r} -> {got}" + ("" if ok else f" (expected {want})"))
@@ -281,9 +286,9 @@ def probe_reply_discipline(ctx: ProbeContext) -> Finding:
             ctx.client.unsubscribe(q)
     if bad:
         return Finding("reply_discipline", FAIL, tuple(bad),
-                       "every command must draw exactly one OK/WRONG")
+                       "each command in this battery must draw one OK/WRONG")
     return Finding("reply_discipline", PASS, tuple(evidence),
-                   "every command drew exactly one reply")
+                   "each command in this battery drew one reply")
 
 
 @_probe("unknown_verb_wrong", "single")
@@ -303,9 +308,9 @@ def probe_mycall_arity(ctx: ProbeContext) -> Finding:
         ("MYCALL T1AAA", "OK"),
         ("MYCALL T1AAA T2BBB T3CCC T4DDD T5EEE", "OK"),
         ("MYCALL", "WRONG"),
-        ("MYCALL T1AAA T2BBB T3CCC T4DDD T5EEE T6FFF", "WRONG"),
+        ("MYCALL T1AAA T2BBB T3CCC T4DDD T5EEE T6FFF", "WRONG + OK"),
     ], restore=(f"MYCALL {ctx.mycall}",),
-        detail_pass="1-5 callsigns accepted, 0 and 6 rejected")
+        detail_pass="1-5 callsigns accepted; bare MYCALL rejected; sixth refused then OK")
 
 
 @_probe("bw_forms", "single")
@@ -829,13 +834,7 @@ _SINGLE_COMMON = {
 }
 
 GOLDEN: dict[str, dict[str, str]] = {
-    "kestrel-loopback": _SINGLE_COMMON | {
-        "preconnect_queue": PASS,       # LoopbackModem buffers pre-connect writes,
-                                        # flushes on CONNECT (spec §7.4 resolved)
-        "iamalive_cadence": PASS,       # spawned with --iamalive-interval 2
-    },                                  # bitrate_absent went back to ABSENT with
-                                        # _SINGLE_COMMON when the loopback
-                                        # stopped inventing BITRATE
+    "kestrel-loopback": LOOPBACK_VERDICTS,
     # The real ARQ core rather than the loopback that stands in for it above.
     # The two gaps this entry used to record are closed in the core. Pre-connect
     # host bytes are queued and flushed on CONNECTED instead of dropped; and
@@ -850,6 +849,7 @@ GOLDEN: dict[str, dict[str, str]] = {
         # grammar probe must still FAIL, solely for CHAT ON -> WRONG; the exact
         # remaining successful replies are required by _GOLDEN_FAILURE_EVIDENCE.
         "listen_semantics": FAIL,
+        "bw_forms": FAIL,               # BW 500 answers WRONG, as stock does
         "preconnect_queue": PASS,
         "buffer_cadence": PASS,         # was FAIL, and the FAIL was ours: the
                                         # connect after preconnect_queue's ABORT
@@ -890,6 +890,8 @@ GOLDEN: dict[str, dict[str, str]] = {
 # Only built-in targets use these exact reviewed wire-reply fingerprints;
 # callers supplying independent tables retain their existing verdict contract.
 _GOLDEN_FAILURE_EVIDENCE = {
+    **{("kestrel-loopback", pid): evidence for pid, evidence in FAILURE_EVIDENCE.items()},
+    ("kestrel-pair", "bw_forms"): FAILURE_EVIDENCE["bw_forms"],
     ("kestrel-pair", "listen_semantics"): (
         "'LISTEN ON' -> OK",
         "'LISTEN OFF' -> OK",

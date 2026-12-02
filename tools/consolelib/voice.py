@@ -179,13 +179,15 @@ def session_power(cat, cfg):
 
 
 def radio(session, dial):
-    from hfmodem.core.rig import Cat, Rig
+    from hfmodem.core.rig import Cat, Rig, RigError
     from hfmodem.core.ptt import RtsPtt
     from hfmodem.core.ftdx10 import filter_commands
     from hfmodem.core.regulatory import Control
     from hfmodem.contact.radio import FTDX10_AGC, FTDX10_ROUTE, verify, write_raw
     cfg = session.cfg
-    cat_keying = cfg.rig.ptt.backend == 'cat' and cfg.rig.cat == 'x6100_pc'
+    from hfmodem.core.config import require_supported_line_ptt
+    require_supported_line_ptt(cfg, error=RigError)
+    cat_keying = cfg.rig.ptt.backend == 'cat'
     if not cat_keying and not cfg.rig.ptt.port:
         raise ValueError('[rig.ptt] port is unset; select the configured rig or set its RTS port.')
     if cfg.selected_rig == 'ftdx10' and cfg.voice.voice_agc not in FTDX10_AGC:
@@ -193,6 +195,7 @@ def radio(session, dial):
     if cat_keying:
         from hfmodem.station.process import cat_driver
         cat = cat_driver(cfg)
+        cat.claim_fd = getattr(session, "claim_fd", 9)
         line = cat.keying_line()
     else:
         cat = Cat(cfg.rig.host, cfg.rig.port)
@@ -206,7 +209,9 @@ def radio(session, dial):
     report = session.rig.arm(prove_ptt=False)
     notes = []
     if not session.rig._check_ptt_owner(notes):
-        owner = ('the X6100 CAT helper confirms it is the sole keyer for this session' if cat_keying
+        owner = ('the X6100 CAT helper confirms it is the sole keyer for this session'
+                 if cfg.rig.cat == 'x6100_pc' else
+                 'the CAT helper confirms the configured PTT method for this session' if cat_keying
                  else 'rigctld confirms it leaves RTS keying to this session')
         raise ValueError(f'hfmodem will not key until {owner}: ' + '; '.join(notes))
     if not cat_keying:
@@ -372,6 +377,7 @@ def run(argv):
             if args.action in ('fly', 'monitor') and not replay:
                 descriptor = held.enter_context(monitor.every_lock(env={'HFMODEM_STATION': args.station} if args.station else None))
                 held.enter_context(collector_claim(cfg, descriptor))
+                session.claim_fd = descriptor
             held.enter_context(unkey_on_signal(lambda: session.rig))
             held.callback(session.close)
             print(f'Loading {args.waveform} contact stack ({cfg.voice.language_backend} language)…', flush=True)

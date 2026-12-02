@@ -352,6 +352,7 @@ class P4Turn:
         self.peer_phase = None
         self._gateway_raster = None
         self._gateway_listen = None
+        self._gateway_listen_misses = 0
         self._gateway_first_data = False
         self._retake_reply_onset = None
         self._peer_present = False
@@ -1125,9 +1126,13 @@ class P4Turn:
         else:
             self._data(at, state, Kind.BODY)
 
-    def _data_ack(self, obs):
+    def _data_ack(self, obs, *, state=None):
+        state = self.state if state is None else state
         return (self._data_packet is not None
                 and (obs.word == self._expected_data_ack()
+                     or state == State.ISS_DATA_ACK
+                     and self._data_packet.kind == Kind.BODY
+                     and obs.word == 'W27'
                      or self._data_packet.kind == Kind.LONG
                      and obs.word == "U27" and self.iss_u27 == "ack"
                      or self._turn_body_v27(obs)))
@@ -1291,6 +1296,9 @@ class P4Turn:
         self._begin_data_turn(at, counted_continuation=True)
 
     def _commit_data(self, word=None):
+        normal_after_w27 = (self.state == State.ISS_DATA_ACK and self._first_data
+                            and self._data_packet is not None
+                            and self._data_packet.kind == Kind.BODY and word == 'W27')
         self._gateway_raster = None
         self._gateway_listen = None
         self._gateway_first_data = False
@@ -1310,6 +1318,9 @@ class P4Turn:
         self._word_yield = False
         self.counter = (self.counter + 1) % 4
         self._data_packet = None
+        if normal_after_w27:
+            self.data_kind = Kind.BODY
+            self.ladder = ()
         self.data_repeats = 0
         self._data_refusals.clear()
 
@@ -1707,6 +1718,7 @@ class P4Turn:
             self._gateway_first_data = False
             self._retake_reply_onset = obs.stream_sample
             self._open_receive_epoch(obs.stream_sample)
+            self._root_epoch[self._source_root(reg)] = self._receive_epoch
         source = (obs.kind == Kind.CHIRP or obs.kind == Kind.BODY
                   and (obs.frame is None or bool(source_payload(obs.frame.status, obs.frame.data))))
         if source:
@@ -1963,6 +1975,8 @@ class P4Turn:
             self.weak_ack = None
         if obs.kind == Kind.WORD and not obs.provisional and self._data_packet is not None:
             accepted_words = (self._expected_data_ack(),)
+            if self.state == State.ISS_DATA_ACK and self._data_packet.kind == Kind.BODY:
+                accepted_words += ('W27',)
             if self._data_packet.kind == Kind.LONG and self.iss_u27 == 'ack':
                 accepted_words += ('U27',)
             if obs.word not in accepted_words or reg.outcome == Registered.EXPIRED:
@@ -2106,7 +2120,7 @@ class P4Turn:
             and not obs.provisional
             and reg.replaced.stream_sample not in self._speculative
         ):
-            self._commit_data()
+            self._commit_data(obs.word)
             self._advance(reg.answered + round(1.25 * self.fs))
             return
         if (resolution and self.state == State.ISS_DATA and reg.answered is not None
@@ -2128,7 +2142,7 @@ class P4Turn:
                 reg.replaced.stream_sample
             )
             data = prior in (State.ISS_DATA, State.ISS_DATA_ACK)
-            ack = self._data_ack(obs) if data else self._ack(obs, index)
+            ack = self._data_ack(obs, state=prior) if data else self._ack(obs, index)
             ack = ack and reg.outcome != Registered.EXPIRED and not obs.provisional
             if data:
                 ack = ack and qualifying and not obs.weak
@@ -2137,7 +2151,16 @@ class P4Turn:
                     self._commit_data(obs.word)
                     return
                 if prior == State.ISS_DATA_ACK and reg.answered is not None:
-                    self._commit_data()
+                    if obs.word == 'W27':
+                        self.state = prior
+                        final = self._data_packet.final
+                        self._commit_data(obs.word)
+                        if final:
+                            self._finish_data_turn(obs.stream_sample)
+                        else:
+                            self._advance(self.next_raster(now))
+                        return
+                    self._commit_data(obs.word)
                 if reg.answered is not None:
                     return
             elif reg.answered is not None:
@@ -2669,7 +2692,7 @@ class P4Turn:
                 if obs.provisional:
                     if obs.weak:
                         self._wait_for_ack(obs)
-                    elif (self.state == State.ISS_DATA_ACK and self.ladder
+                    elif (obs.word != 'W27' and self.state == State.ISS_DATA_ACK and self.ladder
                           and self._data_packet.kind != Kind.LONG
                           or self.state == State.ISS_DATA and self._first_body_opens_ladder()):
                         # The first body's ack ends 62 ms before our next
@@ -3081,19 +3104,24 @@ class P4Turn:
             repeat_word = 'V27'
         if unread is not None and (kind, form) == unread[1:3]:
             repeat_word = unread[3]
-        # WS8EOC 11-21 15:49Z advances c1/c2 after v13/B's X27: control
-        # answers are outside the data chain. Repeat the last keyed data
-        # answer (including a repeat request) in this receive epoch, even
-        # across a form change. With no such answer, keep the existing seed.
         if toggle and self.last is not None and self.last.peer_control != 53:
             data_answer = next((answer for answer in reversed(self._emissions.values())
                 if answer.kind == Kind.WORD and answer.state == State.IRS_ANSWER
                 and answer.peer_control is None
                 and answer.receive_epoch == self._receive_epoch
-                and (answer.ack_identity is not None or answer.purpose == 'repeat-request')),
+                and (answer.ack_identity is not None or answer.purpose == 'repeat-request')
+                and answer.ack_reason != 'form crossover'),
                 None)
             if data_answer is not None and self._acks_unread(data_answer.word, kind):
                 repeat_word = data_answer.word
+        # K4MSU 11-25 14:00Z and 15:05Z (turn,form): after NORMAL X27 an unread
+        # normal long drew T27 and the gateway repeated it; base elsewhere.
+        crossover = (toggle and form == 'normal long' and self._ack_form == 'normal short'
+                     and set(self.chain_reset.split(',')) == {'turn', 'form'}
+                     and self._ack_epoch == self._receive_epoch
+                     and self._ack_chain is not None and self._ack_chain[1] == 'X27')
+        if crossover:
+            repeat_word = 'T27'
         if toggle and not self._acks_unread(repeat_word, kind):
             # A long chain's T27 cannot answer a NORMAL; seed it instead.
             repeat_word = 'X27' if self.first_ack == 'V27' else partner
@@ -3102,7 +3130,8 @@ class P4Turn:
                 or held.generation != self._peer_generation):
             answer = Proposal(Kind.WORD, due, word=repeat_word, state=State.IRS_ANSWER,
                               purpose='repeat-request', current_slot=slot, current_slot_accepted=False,
-                              receive_epoch=self._receive_epoch)
+                              receive_epoch=self._receive_epoch,
+                              ack_reason='form crossover' if crossover else None)
             if log:
                 self._log_answer('repeat-request', slot, answer, kind, repeat=True)
             return answer
@@ -3432,6 +3461,15 @@ class P4Turn:
                 self._defer(sample, pending, sample+round(self.t[pending['body'].kind]*self.fs))
         if self.state == State.DOWN:
             return None
+        if (self.state in (State.ISS_DATA, State.ISS_DATA_ACK)
+                and self._last_data_ack == 'W27'
+                and self._next is not None
+                and self._next.state == State.ISS_DATA
+                and self._next.stream_sample < now + self.lead):
+            due = self.next_raster(now)
+            self._next = replace(self._next, stream_sample=due,
+                                 chirp_slot=self._chirp_slot(due)
+                                 if self._next.kind == Kind.CHIRP else 0)
         if not (peer_present or self._peer_present) and self._close_expired(now):
             return None
         ctx = self.close_context
@@ -3583,7 +3621,10 @@ class P4Turn:
                           and not status.extended and not status.source_mode and link_idle)
             long_invitation = (accepted and incoming.kind in (Kind.LONG, Kind.CHIRP)
                                and status.protocol == 2 and pending.get('answer') is not None)
-            if sample == self._retake_reply_onset and accepted:
+            if (sample == self._retake_reply_onset and accepted
+                    and status.protocol in (0, 2)
+                    and not pending.get('peer_handover')
+                    and not pending.get('data_reply')):
                 self._next = (replace(pending['answer'], stream_sample=due)
                               if pending.get('answer') is not None else
                               Proposal(Kind.WORD, due, word='V27',
@@ -3805,13 +3846,25 @@ class P4Turn:
         first = next(((at, word) for at, word in self._keyed_words if at >= answer - slack), None)
         if first is None or first[0] > answer + round(CYCLE[read[1]] * self.fs) + slack:
             return None
+        initial = self._emissions.get(first[0])
+        if (read[1] in (Kind.NORMAL, Kind.LONG, Kind.CHIRP) and initial is not None
+                and initial.purpose == 'repeat-request'):
+            acknowledged = next((word for at, word in self._keyed_words
+                if first[0] < at <= answer + round(CYCLE[read[1]] * self.fs) + slack
+                and (proposal := self._emissions.get(at)) is not None
+                and proposal.ack_identity is not None
+                and proposal.ack_identity == read[2]
+                and proposal.purpose != 'repeat-request'), None)
+            if acknowledged is not None:
+                return acknowledged
         return first[1]
 
     def _counted_ack(self, obs):
         status = obs.frame.status
         counter = status.counter
-        self._read_at[counter] = max(self._read_at.get(counter, (obs.stream_sample, obs.kind)),
-                                     (obs.stream_sample, obs.kind), key=lambda read: read[0])
+        identity = status.byte, obs.frame.data
+        self._read_at[counter] = max(self._read_at.get(counter, (obs.stream_sample, obs.kind, identity)),
+                                     (obs.stream_sample, obs.kind, identity), key=lambda read: read[0])
         policy = self._ack_policy(obs.kind)
         if policy == 'x27':
             return 'X27', 'x27 every new packet'
@@ -3837,6 +3890,8 @@ class P4Turn:
         if (self._ack_chain is not None and self._ack_epoch == self._receive_epoch
                 and counter == self._ack_chain[0]):
             word = self._ack_chain[1]
+            if obs.kind == Kind.NORMAL and not self._acks_unread(word, obs.kind):
+                return self.first_ack, 'chain start'
             streak = self._ack_streak
             if (self.ack_flip and streak is not None
                     and streak[:2] == ((status.byte, obs.frame.data), word)
@@ -3920,15 +3975,17 @@ class P4Turn:
         self._next = None
         self._accepted_proposal = None
         self._gateway_listen = due
+        self._gateway_listen_misses = 0
 
-    def gateway_listen_finished(self, silent):
+    def gateway_listen_finished(self, next_due):
         if self._gateway_listen is None:
             return
-        if silent:
+        self._gateway_listen_misses += 1
+        if self._gateway_listen_misses >= 2:
             self._gateway_listen = self._gateway_raster = None
             self._gateway_first_data = False
         else:
-            self._gateway_listen += round(CYCLE[Kind.BODY]*self.fs)
+            self._gateway_listen = next_due
 
     def sf8_source(self, proposal):
         # A held ACK repeated in a later slot is not bound by the SF8 copy's own deadline.

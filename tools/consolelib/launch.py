@@ -22,6 +22,7 @@ import tempfile
 import time
 
 from hfmodem.core import claim as hardware, down, ftdx10, hamlib, posix
+from hfmodem.core.config import require_supported_line_ptt
 from hfmodem.core.hamlib import rigctld_port
 from hfmodem.core.launcher_args import MAIL_VALUES, mail_words
 from hfmodem.core.band import AMATEUR_HF_BANDS
@@ -488,7 +489,7 @@ class Launcher:
     def require_cat(self, *, transmit=False):
         if transmit and self.cfg and self.cfg.rig.cat == 'none':
             raise Failure('transmitting requires a real CAT connection; station CAT is none')
-        if self.cat_port or (not transmit and self.cfg and self.cfg.rig.cat == 'none'):
+        if (self.name == 'generic' and self.cat_keying) or self.cat_port or (not transmit and self.cfg and self.cfg.rig.cat == 'none'):
             return
         how = ('list_ports' if os.name == 'nt' else
                'ls /dev/cu.*' if sys.platform == 'darwin' else 'ls /dev/serial/by-id/*')
@@ -677,6 +678,8 @@ class Launcher:
         for label, port, message in (
             ('CAT', self.cat_port, 'is the rig on and cabled?'),
             ('PTT', self.ptt_port, 'set PTT_PORT if the key is not on the second interface of the CAT adapter')):
+            if label == "CAT" and self.name == "generic" and self.cat_keying:
+                continue
             if port and os.name != 'nt' and not Path(port).exists():
                 raise Failure(f'{label} port {port} missing — {message}')
 
@@ -1019,7 +1022,7 @@ class Launcher:
 
     def cat_free(self):
         self.pending('cat-free')
-        if not self.cat_port or self.cfg and self.cfg.rig.cat == 'none':
+        if (self.name == 'generic' and self.cat_keying) or not self.cat_port or self.cfg and self.cfg.rig.cat == 'none':
             return
         if self.cat_keying and os.name == 'nt':
             raise Failure('X6100 PC helper currently requires POSIX')
@@ -1151,10 +1154,14 @@ class Launcher:
         self.pending('rx-level')
         with self.capture() as opened:
             rc = sense.rx_level(device=self.audio_in, opened=opened)
-        if rc == 2:
-            raise Failure(f"no audio from '{self.audio_in}' -- this station cannot hear the channel it is\n"
-                          '   about to key on, and --force is not an answer to that')
-        if rc:
+        if rc == 3:
+            print('  quiet but live: calling anyway; nothing keyed from here may read back', flush=True)
+        elif rc == 2:
+            if not force:
+                raise Failure(f"no audio from '{self.audio_in}' -- this station cannot hear the channel it is\n"
+                              '   about to key on; pass --force to key anyway')
+            print('  --force: calling anyway on a codec delivering nothing', flush=True)
+        elif rc:
             if not force:
                 raise Failure('the receive level cannot carry this arm -- set the\n'
                               '   gain the line above names and call again, or pass --force to key anyway')
@@ -1174,6 +1181,8 @@ class Launcher:
                     print('CLAIM NOT ADMITTED capture open failed', flush=True)
 
     def mail_flight(self, words, witness=False):
+        require_supported_line_ptt(self.cfg if words[0] == "rpr-mail" else None,
+                                   rig_name=self.name, error=Failure)
         from .launch_capture import LegacyEvidence
         self.started = time.monotonic()
         evidence = LegacyEvidence()
@@ -1317,6 +1326,7 @@ class Launcher:
         self.started = time.monotonic()
         verb = words[0]
         if verb == 'preflight':
+            require_supported_line_ptt(self.cfg, rig_name=self.name, error=Failure)
             self.require_hardware(transmit=True)
             with self.possession(verb):
                 self.codecs()
@@ -1387,6 +1397,7 @@ class Launcher:
                 return rc
 
     def sabir(self, words, witness=False):
+        require_supported_line_ptt(rig_name=self.name, error=Failure)
         from hfmodem.core import config
         from .launch_capture import LegacyEvidence
         if len(words) < 2 or not words[1]:
@@ -1442,6 +1453,7 @@ class Launcher:
                 return rc
 
     def terminal_flight(self, words):
+        require_supported_line_ptt(rig_name=self.name, error=Failure)
         verb = words[0]
         if len(words) < 2 or not words[1]:
             raise Failure('the calling frequency in Hz' if verb == 'vara-chat'
@@ -1540,6 +1552,9 @@ class Launcher:
     def pounce(self, words, evidence=None, witness=False):
         if len(words) < 4:
             raise Failure(('vara-mail|ardop-mail|pactor', 'gateway callsign', 'channel centre Hz')[max(0, len(words) - 1)])
+        if words[1] in MAIL_FLIGHTS:
+            require_supported_line_ptt(self.cfg if words[1] == 'rpr-mail' else None,
+                                       rig_name=self.name, error=Failure)
         centre = int(words[3])
         self.attempted = False
         with self.possession('pounce', parent=True):
@@ -1649,7 +1664,7 @@ def worker(verb, device):
     import numpy as np
     import sounddevice as sd
     from hfmodem.core.devices import find_device
-    from hfmodem.core.levels import NO_AUDIO_CAUSE, RX_SILENT_RMS
+    from hfmodem.core.levels import NO_AUDIO_CAUSE, is_digital_silence
     admission = hardware.received(launch=True)
     try:
         try:
@@ -1663,8 +1678,8 @@ def worker(verb, device):
         rms = float(np.sqrt(np.mean(audio.astype(float) ** 2)))
         if rms > .01:
             print(f'  receiver rms {rms:.5f} -> LIVE, not transmitting', flush=True)
-        elif rms > RX_SILENT_RMS:
-            print(f'  receiver rms {rms:.5f} -> QUIET: the codec is delivering audio and '
+        elif not is_digital_silence(audio):
+            print(f'  receiver rms {rms:.5f} ({20 * np.log10(rms):.1f} dBFS) -> QUIET: the codec is delivering audio and '
                   'the band is not. Check the radio\'s AF gain, its VFO and its mode '
                   'before suspecting the keying line. This reading is of the room; the '
                   "one that measures the line itself is the PTT verdict 'down' prints.", flush=True)

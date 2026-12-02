@@ -2037,6 +2037,10 @@ def mail_session(hs: VaraStationHandshake, io, client, timeout: float,
     while time.time() < deadline:
         if getattr(getattr(client, "session", None), "failure", ""):
             return False
+        # An answered FQ closes the link on its own, as a stock station does.
+        if not unfinished() and (hs.state is VaraState.CONNECTED
+                                 or getattr(hs, "quit_answered", False)):
+            return True
         if hs.state is not VaraState.CONNECTED:
             # The link layer has given the session up — overs that would not
             # decode, to their budget  [vara_arq._undecoded_over].
@@ -2045,8 +2049,6 @@ def mail_session(hs: VaraStationHandshake, io, client, timeout: float,
             print("  mail abandoned — the link layer closed the session",
                   flush=True)
             return False
-        if not unfinished():
-            return True
         if io.rig is not None and io.rig.retired:
             print("  mail abandoned — the transmitter has been taken down",
                   flush=True)

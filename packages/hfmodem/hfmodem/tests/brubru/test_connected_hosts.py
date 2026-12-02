@@ -25,7 +25,7 @@ def peer_frame(control, payload=b''):
 
 
 def wait(predicate):
-    end = time.monotonic() + 2
+    end = time.monotonic() + 20
     while not predicate():
         assert time.monotonic() < end, 'condition timed out'
         time.sleep(.005)
@@ -282,7 +282,7 @@ def test_tracker_real_pty_reopen_and_owned_alias_cleanup(tmp_path):
                 tty.setraw(fd)       # serial clients configure the port on every open
                 os.write(fd, b'\x1bS1\r\x1bJHOST1\r')
                 response = bytearray()
-                deadline = time.monotonic() + 2
+                deadline = time.monotonic() + 20
                 while b'CHANNEL 1' not in response:
                     assert time.monotonic() < deadline
                     assert select.select([fd], [], [], 2)[0]

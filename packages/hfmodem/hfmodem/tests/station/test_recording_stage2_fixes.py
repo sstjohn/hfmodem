@@ -10,6 +10,8 @@ import wave
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.core import wav
 from hfmodem.core import recording
 from hfmodem.tests.station.recording_support import bounded, flush, pcm
@@ -89,6 +91,7 @@ def test_later_close_enospc_reaches_session_failure(sessions, monkeypatch):
     assert lane._reported is second
 
 
+@pytest.mark.wall_clock
 def test_close_deadline_includes_stalled_origin_marker(sessions, monkeypatch, slow_fsync):
     rec, _ = sessions('everything')
     lane = rec.stream('rx', rate=8, clock='card')
@@ -97,7 +100,7 @@ def test_close_deadline_includes_stalled_origin_marker(sessions, monkeypatch, sl
     def marker(path):
         assert threading.current_thread().name == 'recording-store'
         entered.set()
-        assert release.wait(3)
+        assert release.wait(30)
         original(path)
     monkeypatch.setattr(lane, '_sync_origin', marker)
     close_timeout = recording._CLOSE_TIMEOUT
@@ -114,24 +117,28 @@ def test_close_deadline_includes_stalled_origin_marker(sessions, monkeypatch, sl
     producer.start()
     closer = threading.Thread(target=close, daemon=True)
     try:
-        producer.join(.1)
+        started = time.monotonic()
+        producer.join(10)
         assert not producer.is_alive(), 'origin publication blocked the producer'
-        assert entered.wait(2)
+        within(time.monotonic() - started, 'origin publication producer', at_most=.1)
+        assert entered.wait(20)
         started = time.monotonic()
         closer.start()
-        assert finished.wait(.8), 'close exceeded its deadline on origin publication'
+        assert finished.wait(10), 'close exceeded its deadline on origin publication'
         assert isinstance(errors[0], TimeoutError)
-        assert time.monotonic() - started < .8
+        within(time.monotonic() - started, 'close deadline includes stalled origin marker',
+               at_most=0.8)
     finally:
         release.set()
         monkeypatch.setattr(recording, '_CLOSE_TIMEOUT', close_timeout)
-        producer.join(2)
+        producer.join(20)
         if closer.ident is not None:
-            closer.join(2)
+            closer.join(20)
     slow_fsync()
     bounded(rec.close)
 
 
+@pytest.mark.wall_clock
 def test_close_closes_pcm_before_stalled_storage_wait(sessions, monkeypatch, slow_fsync):
     rec, root = sessions('everything')
     lane = rec.stream('rx', rate=8, clock='card')
@@ -140,9 +147,9 @@ def test_close_closes_pcm_before_stalled_storage_wait(sessions, monkeypatch, slo
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     def stall():
         entered.set()
-        assert release.wait(3)
+        assert release.wait(30)
     rec._enqueue(stall)
-    assert entered.wait(2)
+    assert entered.wait(20)
     with monkeypatch.context() as patch:
         patch.setattr(recording, '_CLOSE_TIMEOUT', .15, raising=False)
         errors = []
@@ -156,16 +163,18 @@ def test_close_closes_pcm_before_stalled_storage_wait(sessions, monkeypatch, slo
         closer = threading.Thread(target=close, daemon=True)
         closer.start()
         try:
-            assert finished.wait(.8), 'storage wait exceeded the overall close deadline'
+            started = time.monotonic()
+            assert finished.wait(10), 'storage wait exceeded the overall close deadline'
             assert isinstance(errors[0], TimeoutError)
             assert lane.writer._wav is None
             assert lane.writer.paths[0].is_file()
             # Every sample is in the file; storage, held, has yet to write the header.
             assert rec.index['segments'][0]['state'] == 'sealing'
             assert lane.writer.paths[0].stat().st_size == 44 + 2 * 8
+            within(time.monotonic() - started, 'close waiting on stalled storage', at_most=.8)
         finally:
             release.set()
-            closer.join(2)
+            closer.join(20)
     slow_fsync()
     bounded(rec.close)
 

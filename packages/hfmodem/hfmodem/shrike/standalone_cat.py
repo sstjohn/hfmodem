@@ -46,6 +46,8 @@ def resolve_run(args, cfg=None):
         path = os.environ.get(config.STATION_ENV)
         cfg = config.load(path, rig_name=name) if path else None
     profile = cfg.resolved_profile if cfg else RIGS[name]
+    if profile.get("ptt_backend") != "cat":
+        return None
     args.rig = name
     env = os.environ.get("HFMODEM_RIG")
     if env and env != name:
@@ -171,7 +173,7 @@ class CatRig:
         self.profile = profile
         self.power_limits = (config.PowerLimits(cfg.full_scale_w, cfg.rig.power_clamp_w,
             cfg.rig.tune_power_w, profile["tune_carrier"]) if cfg else
-            config.PowerLimits(profile.get("max_watts") or 10, None,
+            config.PowerLimits(profile.get("max_watts") or 100, None,
                                config.TUNE_POWER_W, profile["tune_carrier"]))
         self.last = self.submitting = None
         self.prepared = []
@@ -183,7 +185,14 @@ class CatRig:
         tune = tune if tune is not None else cfg.rig.tune_max_key_s if cfg else 20.
         voice, tune = (clamp_key_limit(value, profile=profile, name=args.rig, setting=setting)
                        for value, setting in ((voice, "--voice-max-key"), (tune, "--tune-max-key")))
-        self.driver = driver or X6100PcCat(args.serial, profile=profile,
+        factory, endpoint = X6100PcCat, (args.serial,)
+        if args.rig == "generic":
+            from ..core.generic_cat import GenericCat
+            from ..core.hamlib import rigctld_port
+            factory = GenericCat
+            endpoint = (cfg.rig.host if cfg else "127.0.0.1", cfg.rig.port if cfg else rigctld_port())
+        driver_profile = dict(profile, max_watts=cfg.full_scale_w) if cfg and args.rig == "generic" else profile
+        self.driver = driver or factory(*endpoint, profile=driver_profile,
             profile_name=args.rig, baud=args.baud or profile["baud"], claim_fd=descriptor,
             max_key_s=args.max_key, voice_max_key_s=voice, tune_max_key_s=tune,
             warning=lambda message: warn(message.replace("station configuration/profile ceiling",
@@ -197,7 +206,8 @@ class CatRig:
             profile=regulatory, control=cfg.control if cfg else Control.LOCAL,
             mycall=args.mycall, transmit=args.transmit, max_key_s=args.max_key,
             voice_max_key_s=voice, tune_max_key_s=tune, configured_dial_hz=dial,
-            identity=profile.get("identity", "x6100"), identity_advisory=True)
+            identity=cfg.rig.identity if cfg and args.rig == "generic" else profile.get("identity", "x6100"),
+            identity_advisory=True)
         self.core.stop_audio = self._stop_generation
         self.driver.lost = self._lost
         self.pin = None

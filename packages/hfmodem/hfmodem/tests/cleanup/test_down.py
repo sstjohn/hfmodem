@@ -116,7 +116,7 @@ def test_proof_and_descriptor_lifetime(monkeypatch, tmp_path, inherited, failure
         actions.append('acquire')
         return descriptor
     monkeypatch.setattr(claim, 'acquire', acquire)
-    monkeypatch.setattr(claim, 'line_factory', lambda port: 'factory')
+    monkeypatch.setattr(claim, 'line_factory', lambda port, *, line: 'factory')
     def line(factory):
         assert factory == 'factory'
         actions.append('line')

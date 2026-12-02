@@ -353,6 +353,7 @@ class Event:
     """The rate a PACTOR-1 data packet was read at, which is the rate its sender
     is on -- the link's, whatever this end last commanded or assumed."""
     combined: bool = False
+    monitor: object | None = None
 
 
 def load_wav(path: str) -> np.ndarray:
@@ -1818,7 +1819,8 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
                   p3_headers: bool = True, p1_controls: bool = True,
                   p2_markers: bool = True, mycall: str | None = None,
                   strict: bool = False, linked: bool = False,
-                  p1_marker_veto: bool = False) -> Iterator[Event]:
+                  p1_marker_veto: bool = False,
+                  monitor_p2_frames: list | None = None) -> Iterator[Event]:
     """Decoded PACTOR events in `audio`.
 
     `acquiring` selects the connect-answer path: a sliding correlator over the
@@ -1931,7 +1933,8 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
     # The `detect` line said so of a real PACTOR-2 station exactly never.
     # P1 shape reads need the marker's occupied span even when no P2 events
     # are requested; removing it turns P2 traffic into new P1 accepts.
-    p2_frames = _p2_markers(audio) if p2_markers or p1_marker_veto else []
+    p2_frames = (monitor_p2_frames if monitor_p2_frames is not None else
+                 _p2_markers(audio) if p2_markers or p1_marker_veto else [])
     for fr in p2_frames if p2_markers else ():
         yield Event(fr.t, "detect",
                     f"PACTOR-2 frame marker, {fr.path.name}, correlation "

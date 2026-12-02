@@ -27,6 +27,7 @@ import pytest
 
 from creance.monitor import Detection, default_specs
 from creance.monitor.driver import MODEM_ROOT
+from creance.monitor.runners import kestrel_runner
 
 KESTREL = next(s for s in default_specs() if s.name == "kestrel")
 
@@ -43,7 +44,7 @@ CONTROL_OUT_OF_BAND = SLOT / "rx-20260814-114505-6800000" / "audio" / "rx-000.wa
 #: 7103.5 kHz over the ten minutes every classifier and the feed agree were empty.
 CONTROL_QUIET = SLOT / "rx-20260814-111357-7103500" / "audio" / "rx-000.wav"
 
-GATEWAY_LIST = Path(KESTREL.cwd) / "winlink-vara-gateways.csv"
+GATEWAY_LIST = Path(KESTREL.cwd) / kestrel_runner.GATEWAY_LIST
 
 live = pytest.mark.skipif(
     not (KESTREL.available() and Path(KESTREL.interpreter).exists()),

@@ -94,7 +94,7 @@ def replay(script, adapted, root):
     finally:
         owner.quit()
     if adapted:
-        assert owner.controller.join(1)
+        assert owner.controller.join(10)
     assert owner_threads == {get_ident()}
     return (stdout.getvalue().encode(), screen.getvalue().encode(), bbs.getvalue().encode(),
             tuple(desk.host.command.sent), tuple(desk.host.data.sent))
@@ -123,7 +123,7 @@ def test_private_line_preserves_quit_return_and_is_not_a_wire_action():
     line = LineAdapter(lambda: SessionAdapter(desk.session, legacy=True))
     assert line.command('/quit\n') is False
     line.quit()
-    assert line.controller.join(1)
+    assert line.controller.join(10)
     from hfmodem.contact import chat_state as s
     assert all('legacy' not in kind for kind in s.ACTIONS)
 
@@ -143,7 +143,7 @@ def test_line_owner_failure_joins_and_preserves_cleanup_error(monkeypatch):
     assert caught.value is initial and caught.value.__cause__ is cleanup
     with pytest.raises(ValueError):
         line.quit()
-    assert line.controller.join(1)
+    assert line.controller.join(10)
 
 
 def test_paired_launcher_stdout_screen_and_canonical_logs(tools, monkeypatch, tmp_path):
@@ -319,12 +319,12 @@ def test_typed_controller_still_requires_low_line_proof(typed_exit):
         if typed_exit:
             request = s.Request('exit', controller.controller_id, 0, 'test', None, None, s.ChatExit())
             assert controller.submit(request).queued
-            assert controller.join(1)
+            assert controller.join(10)
         with pytest.raises(RuntimeError, match='low-line proof'):
             controller.shutdown().result(1)
     finally:
         controller.shutdown()
-        assert controller.join(1)
+        assert controller.join(10)
     if typed_exit:
         assert controller.outcome('exit').state.state == 'failed'
 

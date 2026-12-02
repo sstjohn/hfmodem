@@ -346,10 +346,10 @@ def phase_array(data, name, label):
 
 
 # --------------------------------------------------------------------------- #
-def measured_psk():
+def builtin_psk():
     """The PSK phase rows the built-in bank keys from, and their resolutions:
-    the measured grid480 cells and tails in rows 0 and 1, the measured rows 2
-    to 12 after them, each as long as it was measured and unknown beyond."""
+    the measured grid480 cells and tails in rows 0 and 1, the drawn rows 2 to
+    12 after them, each as long as a level keys it and unknown beyond."""
     from hfmodem.kestrel.rx import tablegen as tg
     rows, cols, _ = PHASES['psk']
     a, res = np.full((rows, cols), UNKNOWN_PHASE, np.uint8), np.zeros((rows, cols), np.uint8)
@@ -358,7 +358,8 @@ def measured_psk():
     for row, tail in tg._GRID480_TAIL.items():
         col = int(np.flatnonzero(res[row])[-1]) + 1
         a[row, col], res[row, col] = tail, 128
-    for row, values in tg._GRID_ROWS.items():
+    for row in tg._GRID_LAW:
+        values = tg._drawn_row(row)
         a[row, :len(values)], res[row, :len(values)] = values, 128
     return readonly(a, np.uint8), readonly(res, np.uint8)
 

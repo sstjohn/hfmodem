@@ -112,6 +112,37 @@ def test_wheel_operator_bundle_is_exact(wheels):
 _built: dict[str, zipfile.ZipFile] = {}
 
 
+def _copy_package(repo: Path, dist: str, target: Path) -> None:
+    """The distribution's tracked files only. A published tree has no git and only shipped files."""
+    if not (repo / '.git').exists():
+        shutil.copytree(repo / 'packages' / dist, target,
+                        ignore=shutil.ignore_patterns('build', '*.egg-info', '__pycache__'))
+        return
+    argv = ['git', '-C', str(repo), 'ls-files', '-z', '--', f'packages/{dist}']
+    hermetic.guard.admit(argv, os.environ)
+    listed = subprocess.run(argv, check=True, capture_output=True, timeout=60).stdout
+    prefix = f'packages/{dist}/'
+    for name in filter(None, listed.decode().split('\0')):
+        destination = target / name[len(prefix):]
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(repo / name, destination)
+
+
+def test_a_package_copy_leaves_untracked_files_behind(tmp_path):
+    """Each xdist worker builds the wheels from its own copy of packages/. An untracked
+    captures tree in a working checkout (31 GB in one) was copied once per worker."""
+    repo = tmp_path / 'repo'
+    (repo / 'packages/demo/captures').mkdir(parents=True)
+    (repo / 'packages/demo/pkg.py').write_text('x = 1\n')
+    (repo / 'packages/demo/captures/big.bin').write_bytes(b'\0' * 4096)
+    for argv in (['git', 'init', '-q', str(repo)], ['git', '-C', str(repo), 'add', 'packages/demo/pkg.py']):
+        hermetic.guard.admit(argv, os.environ)
+        subprocess.run(argv, check=True, capture_output=True, timeout=30)
+    _copy_package(repo, 'demo', tmp_path / 'copy')
+    assert (tmp_path / 'copy/pkg.py').read_text() == 'x = 1\n'
+    assert not (tmp_path / 'copy/captures').exists()
+
+
 @pytest.fixture(scope="session")
 def wheels(tmp_path_factory):
     """Every distribution, built once. Each test then asks for the ones it is
@@ -122,8 +153,7 @@ def wheels(tmp_path_factory):
             out = tmp_path_factory.mktemp(f"wheel-{dist}")
             source = out / 'source'
             package = source / 'packages' / dist
-            shutil.copytree(REPO / 'packages' / dist, package,
-                            ignore=shutil.ignore_patterns('build', '*.egg-info', '__pycache__'))
+            _copy_package(REPO, dist, package)
             if dist == 'hfmodem':
                 (source / 'publish').mkdir()
                 shutil.copy2(REPO / 'publish/operator-tools.toml', source / 'publish/operator-tools.toml')

@@ -520,7 +520,7 @@ _IDLE_POLLS = 7
 # The level a delivery closes at, from which a CHAT ON station hands the empty
 # turn back in 11 symbols rather than with the 17-symbol f20: L6 at BW500 (L5
 # drew the f20, 2026-10-18 pairs), L5 at BW2300 and BW2750 where L4 drew the f20
-# (2026-10-22)  [VF._IDLE_ANSWER_PAIR].
+# (2026-10-22)  [VF.idle_answer].
 _IDLE_HANDBACK_LEVEL = {"500": 6, "2300": 5, "2750": 5}
 # A VARA HF BW500 answerer handed an empty turn by the caller's f20 keys its first
 # poll 10.085 s past that frame's end, CHAT ON and OFF (item2, 2026-10-18).
@@ -652,6 +652,16 @@ _RELEASE_ANSWER_WAIT_S = 1.0
 _TURN_IDLE_WAIT_S = 1.8
 # The longest a close waits on a busy band: two of the peer's 1.4 s frames.
 _CLOSE_WAIT_S = 3.0
+# B2F's quit alone in an over: the station that sent it closes the link.
+_B2F_QUIT = b"FQ\r"
+# How long a host DISCONNECT behind the peer's quit waits for the peer's close.
+# A stock quitter keyed its close 0.66-1.67 s behind the end of its quit over,
+# and the close with its CW ident lasted 3.68 s (2026-09/10 fetch runs); either
+# one ends the link here, so the last of it is heard within 5.4 s.
+_QUIT_CLOSE_WAIT_S = 6.0
+# The power share of the last 0.75 s, against the 6 s screened, that leaves a
+# 3.25 s ident followed by a quiet band, not by an over.
+_IDENT_QUIET = 0.25
 
 # --- connected-ack recognition (step 5) ------------------------------------- #
 # Tone-track resolution. Every alignment hypothesis reads the same analysis
@@ -1484,12 +1494,20 @@ _CONT_TAIL_HELD = MK.HOP // 2
 _STEP_CONT_MATCH = 2.0
 
 
+# Where released Kestrel keyed the idle answer before it was drawn as frame 20:
+# fixed pairs of the answer stream, by role and bandwidth. Read still, so a
+# link with one keeps its idle exchanges.
+_RELEASED_IDLE_PAIRS = ({"500": range(133, 142), "2300": range(133, 142), "2750": range(133, 142)},
+                        {"500": (135, 136, 137), "2300": (140,), "2750": (139,)})
+
+
 @banks.cached(maxsize=64)
-def _caller_idle_forms(called: str, bw: str) -> tuple:
-    """The caller's 11-symbol idle handback at every pair phase a VARA HF caller
-    has keyed it from: 133 to 141 of its answer stream  [VF._IDLE_ANSWER_PAIR]."""
-    return tuple(VF.CONNECTED_ACK_PREAMBLE + VF.answer_pairs(called, VF._ANSWER_SEED[0], bw, pair)
-                 for pair in range(133, 142))
+def _idle_forms(called: str, bw: str, role: int) -> tuple:
+    """Every idle answer the ``role`` end may key (0 caller, 1 responder):
+    frame 20, then the pairs released Kestrel keyed  [VF.idle_answer]."""
+    released = (VF.CONNECTED_ACK_PREAMBLE + VF.answer_pairs(called, VF._ANSWER_SEED[role], bw, pair)
+                for pair in _RELEASED_IDLE_PAIRS[role][str(bw)])
+    return tuple(dict.fromkeys((VF.idle_answer(called, bw)[role], *released)))
 
 
 # --- the 11-symbol two-tone frames read on their weaker carrier ------------- #
@@ -1546,9 +1564,7 @@ def _control_family(caller: str, called: str, bw: str) -> tuple:
     roles' control frames 0 and 1, the grants, and the idle handbacks."""
     forms = (*VF.control_bursts(caller, bw, 0), *VF.control_bursts(caller, bw, 1),
              VF.turn_grant(called, bw), VF.caller_turn_grant(called, bw),
-             VF.responder_post_delivery_idle(called, bw), VF.caller_idle_answer(called, bw),
-             *_caller_idle_forms(called, bw),
-             *((VF.responder_idle_answer(called, bw),) if bw == "500" else ()))
+             *_idle_forms(called, bw, 0), *_idle_forms(called, bw, 1))
     return tuple(dict.fromkeys(tuple(map(tuple, form)) for form in forms))
 
 
@@ -2603,6 +2619,8 @@ class VaraStationHandshake:
         self._tail_due: int | None = None   # stream count by which a named burst's tail is in  [see _chat_tail_due]
         self._release_answer_due = False  # [see _release_answer_owed]
         self._close_owed_at: float | None = None  # [see disconnect]
+        self._peer_quit_at: float | None = None   # [see _QUIT_CLOSE_WAIT_S]
+        self.quit_answered = False  # our own FQ was acknowledged, and we closed on it
         self._answer_held_from: int | None = None  # [see _answer_early]
         self._handed_high = False   # our last handover was the 11-symbol idle answer
         self._ask_owed = False      # a send() that arrived mid-burst, still to ask
@@ -3222,17 +3240,12 @@ class VaraStationHandshake:
         high = answerer and self._last_tx_level >= _IDLE_HANDBACK_LEVEL[self.bw]
         if initial or high and not idle:
             keyed = self._tx_responder_grant()
-        elif high and recovered and self.bw == '500':
-            # The caller's 850/63 repeats a final ACK we never read.
-            # A VARA HF station confirms it on the next pair, and the caller's
-            # 850/1 and our grant follow. Pair 136 confirms
-            # nothing a VARA HF caller recovering that ACK reads.
-            keyed = self._tx_responder_reply(
-                VF.responder_recovery_confirmation(self.called, self.bw),
-                'session-recovery-confirmation')
         elif high:
+            # Recovered: the caller's 850/63 repeats a final ACK we never read,
+            # and this confirms it; the caller's 850/1 and our grant follow.
             keyed = self._tx_responder_reply(
-                VF.responder_post_delivery_idle(self.called, self.bw), 'session-post-delivery-idle')
+                VF.idle_answer(self.called, self.bw)[1],
+                'session-recovery-confirmation' if recovered else 'session-post-delivery-idle')
         else:
             keyed = self._send_burst(kind)
         # A retry keeps what the refused release was granting  [see _granted_over_unread].
@@ -5154,8 +5167,8 @@ class VaraStationHandshake:
         if len(packed) >= len(payload):
             return plain
         field = (tail | COMP.TEXT_FLAG) & ~1
-        key = VF.crc16_genibus(self.caller.upper().encode()) >> 8
-        if field == key:
+        key = VF.trailer_marker(self.caller)
+        if field in VF.trailer_markers(self.caller):
             return plain  # Preserve the measured overlapping-CRC ambiguity.
         body = bytearray(body_len)
         body[:len(packed)] = packed
@@ -5797,8 +5810,8 @@ class VaraStationHandshake:
             if isinstance(power, ControlView):
                 # Its own preamble-cut templates, as the recovery reader keeps its own.
                 power = ControlView(power.source, power.start, power.end, 'idle-hand-back')
-            if not self._complete_responder_pair(
-                    x, VF.responder_post_delivery_idle(self.called, self.bw), track, power):
+            if not any(self._complete_responder_pair(x, pairs, track, power)
+                       for pairs in _idle_forms(self.called, self.bw, 1)):
                 return False
             held = len(x) - self._responder_pair_at - _POLL_MIN
         if held < 0:
@@ -5851,8 +5864,8 @@ class VaraStationHandshake:
             # templates; do not consume the generic answer reader's registry.
             power = ControlView(power.source, power.start, power.end,
                                 'receive-ack-confirmation')
-        return self._complete_responder_pair(
-            x, VF.responder_recovery_confirmation(self.called, self.bw), track, power)
+        return any(self._complete_responder_pair(x, pairs, track, power)
+                   for pairs in _idle_forms(self.called, self.bw, 1))
 
     def _peer_idle_response(self, samples, track: tuple | None = None) -> bool:
         """True when this audio is the gateway's answer to an idle frame of ours
@@ -6124,8 +6137,9 @@ class VaraStationHandshake:
             # linked-family and symbol-hop evidence, even above that floor.
             # The two paths match _complete_responder_pair, without allowing
             # its echo-truncated preamble in this peer grant.
-            bins, clear, _ = (track if track is not None else
-                             self._cached_control(x, band=self._band, bin_offset=self._grid))
+            if track is None:
+                track = self._cached_control(x, band=self._band, bin_offset=self._grid)
+            bins, clear, _ = track
             indices = np.rint((at + np.arange(len(tones))*MK.HOP + MK._WOFF)
                               / _ACK_GRID).astype(np.int64)
             exact = (score >= _BURST_MATCH and indices[0] >= 0
@@ -6136,6 +6150,13 @@ class VaraStationHandshake:
             if not exact:
                 at = self._soft_read(power, tones)
                 if at is None or at < 0:
+                    return False
+                # The mean alone read this grant off the head of a K0AOD DATA
+                # over and the silence before it (opennms, 178 bytes): every
+                # symbol must have been received, as for the responder's soft read.
+                held = np.rint((at + np.arange(len(tones))*MK.HOP + MK._WOFF)
+                               / _ACK_GRID).astype(np.int64)
+                if held[-1] >= len(bins) or not np.all(_control_live(x, track)[held]):
                     return False
         elif score < _BURST_MATCH:
             return False
@@ -7120,6 +7141,7 @@ class VaraStationHandshake:
         self._settle_host_payload()
         closed = (self._tx_pending is not None
                   and _phy.over_is_last(self._tx_pending[0], self.caller))
+        quitting = closed and not self._txq and self._pending_is_quit()
         if self._tx_pending is not None:
             self._last_tx_level = _phy.host_level(self.bw, self._tx_pending[2])
         high = (closed and self.chat and self.role == "initiator"
@@ -7129,11 +7151,17 @@ class VaraStationHandshake:
         self._tx_pending = None
         self._tx_retries = 0
         self._reset_final_ack_recovery()
+        if quitting:
+            # A stock quitter keys its close 0.1 s behind the answer to its
+            # quit, with no release and no ask, host DISCONNECT or not
+            # (handover1, handover2, 2026-08-26).
+            self.io.log("our quit was answered — closing")
+            self.quit_answered = True
+            self.disconnect()
+            return
         if closed and high and (idle or ask) and not self._txq:
             # Behind a delivery that closed at level 6 or above a VARA HF CHAT ON
             # caller can hand over in 11 symbols [data-census 2026-10-18].
-            # The BW500 idle confirmation below uses the full f20 until the
-            # short form's peer-dependent pair phase is established.
             if idle:
                 self._answer_final_ack_idle()
             else:
@@ -7143,21 +7171,24 @@ class VaraStationHandshake:
             if self._release_turn(idle, traffic=ask, recovered=recovered) and self._txq:
                 self._ask_owed = True
 
+    def _pending_is_quit(self) -> bool:
+        if (self.chat or self._tx_pending is None
+                or self._tx_pair is not None and self._tx_pair[0] == self._tx_pending):
+            return False
+        return self._tx_payload(self._tx_pending[0]) == _B2F_QUIT
+
     def _answer_final_ack_idle(self) -> None:
         """Confirm the peer's empty turn after a high-speed final DATA ACK."""
         if self.bw == "500":
-            # The short answer's pair phase is not a bandwidth constant:
-            # VARA HF used pair 135 for KI5IXX and 138 for KL7QR, whereas the
-            # original WI9YZA capture used 137. A VARA HF peer delivers DATA to its
-            # host even when it rejects that handback. Sending more DATA on
-            # the same frequency can repair the turn and conceal the error;
-            # a QSY leaves the peer repeating frame 1 on the old frequency.
-            # The complete f20 is accepted without that unknown phase. In
-            # an isolated departure it establishes the normal 10 s
-            # idle hold, instead of immediate 2.4 s handback retries.
+            # A stock peer delivers DATA to its host even when it rejects
+            # this handback, and a QSY then leaves it repeating frame 1 on the
+            # old frequency. The complete f20 holds there at every record
+            # (2026-10-25 departure bench); the 11-symbol form KI5IXX's peer
+            # took on that bench is frame 20  [VF.idle_answer], not yet keyed
+            # here on the air.
             self._release_turn(idle=True)
             return
-        if not self._tx_responder_reply(VF.caller_idle_answer(self.called, self.bw),
+        if not self._tx_responder_reply(VF.idle_answer(self.called, self.bw)[0],
                                         "caller-idle-answer"):
             return
         self.io.log(f"tx caller-idle-answer keyed-by={self.called} — turn released, "
@@ -9630,6 +9661,12 @@ class VaraStationHandshake:
                 or self.state not in (VaraState.CONNECTED,
                                       VaraState.DISCONNECTING)):
             return
+        if (acquire and self.state == VaraState.CONNECTED and self._peer_quit_at is not None
+                and time.monotonic() - self._peer_quit_at < _QUIT_CLOSE_WAIT_S):
+            # A stock station that read the peer's quit keys only its answer
+            # and waits for the quitter's close; ours collided with it on air
+            # (KD7UHR, N5TW, September).
+            return
         if (acquire and (self.bw == "500" or self.chat) and self.state == VaraState.CONNECTED
                 and (self._host_ask_blocked() or self._close_owed_at is not None
                      and time.monotonic() - self._close_owed_at >= _CLOSE_WAIT_S)):
@@ -10290,6 +10327,7 @@ class VaraStationHandshake:
         self._base_ready = []
         self._front_raw = _locator500.RawCarry()
         self._front_heard = 0
+        self._ident_screen_at = 0
         self._front_mode = None
         self._front_generation = getattr(self, '_front_generation', 0) + 1
 
@@ -11123,7 +11161,7 @@ class VaraStationHandshake:
         self._base_stream_seen = (self._front_generation, self._front_heard)
         if self._read_expected_level(samples):
             return
-        if self._retire_ident_500():
+        if self._retire_ident_500() or self._screen_ident_500():
             return
         self._take_located_500()
         if self._expect_500 and self._base_rx is not None and not self._base_rx.pending:
@@ -11133,6 +11171,22 @@ class VaraStationHandshake:
                     (9 + frames * _RX500.NSYM) * _RX500.H)
             if self._front_heard >= _EXPECT_LEAD + span + _RX500._PAD:
                 self._expect_500 = 0
+
+    def _screen_ident_500(self) -> bool:
+        """A stock ident holds its 750 Hz tone through every mark, so under noise
+        it need lock no base record for the readers above to look at it: the
+        stream is screened for it twice a second as well. Only an ident the
+        band has gone quiet behind is a close; one with an over keyed right
+        behind it is an identification mid-link."""
+        if self.state != VaraState.CONNECTED or self._front_heard < self._ident_screen_at:
+            return False
+        self._ident_screen_at = self._front_heard + MK.FS // 2
+        raw = self._front_raw
+        x = raw.raw[max(0, self._front_heard - raw.origin - 6 * MK.FS):self._front_heard - raw.origin]
+        quiet = int(.75 * MK.FS)
+        if len(x) <= quiet or np.mean(x[-quiet:] ** 2) > _IDENT_QUIET * np.mean(x ** 2):
+            return False
+        return self._read_ident_500(self._front_heard)
 
     def _read_ident_500(self, end) -> bool:
         # A VARA HF closing ident can lock a base record under noise, from inside
@@ -12452,7 +12506,7 @@ class VaraStationHandshake:
             # A VARA HF caller polls once before acting on a newly queued
             # write, then asks with frame 0. Answering this poll is neither a
             # new grant nor DATA settlement and must not wind the idle clock.
-            if self._tx_responder_reply(VF.responder_idle_answer(self.called, self.bw),
+            if self._tx_responder_reply(VF.idle_answer(self.called, self.bw)[1],
                                         'session-idle-response'):
                 self.idle_answers += 1
             return True
@@ -12460,12 +12514,11 @@ class VaraStationHandshake:
                 and self.turn in (_TURN_PEER, _TURN_ASKED)):
             if (self._answer_owed == _OWED_RELEASE and any(
                     self._complete_responder_pair(buf, pairs, track, power)
-                    for pairs in _caller_idle_forms(self.called, self.bw))):
+                    for pairs in _idle_forms(self.called, self.bw, 0))):
                 # Behind a delivery that closed above the base level a VARA HF
                 # caller hands over its empty turn in 11 symbols, not the f20:
-                # frame 19 of its answer stream at a pair phase seen to vary,
-                # 4 behind an L12 close (chat-clean 57.075, 2026-10-18) and 1
-                # behind an L13 one.
+                # its idle answer (chat-clean 57.075, 2026-10-18; an L13 close
+                # on 2026-10-21)  [VF.idle_answer].
                 self._reset_answer_search()
                 if self._tx_pending is None:
                     self._hold_released_turn()
@@ -12708,6 +12761,14 @@ class VaraStationHandshake:
                 self.io.log(f"rx {kind.name} — {self.caller} holds the turn idle, "
                             "so our last over was taken")
                 self._took_control_burst(idle=True, recovered=True)
+            elif (self.turn == _TURN_PEER and self._released and self._initial_answer_turn
+                    and self._tx_pending is None and not self._txq):
+                # Behind the greeting's grant a caller with nothing to send
+                # polls once in 11 symbols, then holds the turn in this form.
+                # Like that poll's answer, this one winds no clock.
+                self._peer_heard_at = time.monotonic()
+                if self._send_burst(VF.SESSION_IDLE_RESPONSE):
+                    self.idle_answers += 1
             elif self._caller_holds_released_turn():
                 # The idle at 32 symbols is the poll control frame 1 is: a
                 # VARA HF answerer answers it with the 32-symbol idle response,
@@ -14156,6 +14217,8 @@ class VaraStationHandshake:
                 single=complete, peer_keying=not complete))
 
     def _deliver_block(self, data: bytes) -> None:
+        self._peer_quit_at = (time.monotonic() if data == _B2F_QUIT and not self.chat
+                              else None)
         if data:
             self.io.data(data)
             self.io.log(f'delivered {len(data)} payload bytes to the host')

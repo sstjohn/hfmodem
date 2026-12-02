@@ -1570,6 +1570,8 @@ class P4Receiver:
                     and self.hold.last == obs.stream_sample):
                 deadline = self.normal_deadline(obs.stream_sample) if self.normal_deadline else None
                 frame = self.hold._normal_decode(deadline)
+                if frame is None and deadline is not None and self._normal_level in (None, 1):
+                    frame = self.hold.partial(deadline)
                 if frame is not None:
                     entry['decoder'] = None
                     self._normal_level = 1
@@ -1654,6 +1656,12 @@ class P4Receiver:
             entry['legacy'] = True
             frame = self.hold.normal(at, training-nominal, cfo, coherence, scored[2],
                                      (z, nominal, self.clock.cfo_hz, at), deadline=deadline)
+            if frame is None and deadline is not None and self._normal_level in (None, 1):
+                # With no level change established, the last winning level
+                # predicts the form. On 24 tapes, after SL5 (or none) SL5 read
+                # 1041 of 1226 such copies and SL7/SL8 none; after SL7, SL5
+                # read none of 28. Its iterations get the allowance first.
+                frame = self.hold.partial(deadline)
             if frame is not None:
                 self._normal_level = 1
                 form = 'normal-short/SL5'

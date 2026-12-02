@@ -534,9 +534,9 @@ BW2750 overs from three Winlink gateways (NS0A, KC9GHZ, KO2F, 2026-07-24) decode
 CRC-clean at this record and at no other, carrying continuous B2F greeting text
 that was not known in advance.
 
-**BW2750's gear-down record is not specified.** BW2300's rec2 bin table is measured
-rather than generated, so there is no stream to re-quantise, and no recording held
-here carries a BW2750 one.
+**BW2750's gear-down records** are BW2300's index law on wider combs: bins 24–103
+at record 0 and 12–51 at records 1 and 2, with BW2300's reference layouts
+(`tablegen.bw2750_base_bins`).
 
 Above the base level BW2750 runs the tone family at L5–10 and the OFDM family at
 L11–17 (below). The OFDM symbol is BW2300's, 1024 + 128 CP = 1152 samples, on 59
@@ -562,11 +562,17 @@ on air    x_b(t) = cell(t) · conj(G_b[t − 8])     (the lead at t 0..7 reads G
 audio     Re Σ_b Σ_t x_b(t) · p(n − n0 − stagger_b − 512·t) · exp(j2π·f_b·n / 48000)
 ```
 
-`G_b` is grid row `b` in units of 2π/128 (`tablegen.grid_row`). Rows 0 and 1 are
-the BW500 base level's `grid480` reference at indices 0.. and 471.., each with
-one measured tail column; rows 2–12 are measured literals with no generator
-found. Every band of every row reads its own row by band index, so one table
-serves all three bandwidths. BW2300 L7's last three columns on rows 4 and 5 are
+`G_b` is grid row `b` in units of 2π/128 (`tablegen.grid_row`). Every row is
+drawn from the whitener's seed as `Int(Rnd*129)`, 411 draws to a row (row `b`
+column `c` is draw `1 + 411·b + c`), plus one constant per row, modulo 128:
+
+| Row | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Constant | 0 | 0 | 119 | 82 | 92 | 29 | 9 | 37 | 63 | 118 | 72 | 26 | 69 |
+
+Rows 0 and 1 are the BW500 base level's `grid480` reference at indices 0.. and
+471.., each one column longer than that reference. Every band of every row reads
+its own row by band index, so one table serves all three bandwidths. BW2300 L7's last three columns on rows 4 and 5 are
 unmeasured; a transmitter keys those six cells unrotated.
 
 Coded bits fill band 0's data columns in time order, then band 1's, and so on.

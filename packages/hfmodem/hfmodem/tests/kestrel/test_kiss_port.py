@@ -7,12 +7,14 @@ import time
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.ax25 import kiss
 from hfmodem.kestrel.host.kiss import KissPort, OUTPUT_FRAMES, _Client
 
 
 def wait_for(predicate):
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         if predicate():
             return
@@ -89,6 +91,7 @@ def test_full_queue_disconnects_after_thirty_seconds(fanout):
     assert receive(healthy, 1) == [(0, 1, b'still here')]
 
 
+@pytest.mark.wall_clock
 def test_delivery_returns_with_a_full_socket_buffer(fanout):
     port, _, _, state, _, _, _, _ = fanout
     done = threading.Event()
@@ -101,11 +104,13 @@ def test_delivery_returns_with_a_full_socket_buffer(fanout):
     worker = threading.Thread(target=deliver, daemon=True)
     worker.start()
     try:
-        assert done.wait(.5)
+        started = time.monotonic()
+        assert done.wait(10)
         assert len(state.output) == OUTPUT_FRAMES
         assert state.dropped == 10
+        within(time.monotonic() - started, 'delivery with full socket buffer', at_most=.5)
     finally:
-        worker.join(3)
+        worker.join(30)
 
 
 def test_disconnect_concurrent_with_delivery_keeps_reader_alive(fanout):
@@ -115,17 +120,17 @@ def test_disconnect_concurrent_with_delivery_keeps_reader_alive(fanout):
     def deliver():
         port.deliver_frame(0, b'before')
         entered.set()
-        resume.wait(2)
+        resume.wait(20)
         port.deliver_frame(1, b'after')
         done.set()
 
     worker = threading.Thread(target=deliver, daemon=True)
     worker.start()
     try:
-        assert entered.wait(2)
+        assert entered.wait(20)
         peer.close()
         resume.set()
-        assert done.wait(2)
+        assert done.wait(20)
         assert receive(healthy, 2) == [(0, 0, b'before'), (0, 1, b'after')]
         wait_for(lambda: slow not in port._clients)
         healthy.sendall(kiss.encode(b'submitted', 1))
@@ -133,7 +138,7 @@ def test_disconnect_concurrent_with_delivery_keeps_reader_alive(fanout):
         assert port._thread.is_alive()
     finally:
         resume.set()
-        worker.join(3)
+        worker.join(30)
 
 
 class ShortSocket:

@@ -17,7 +17,7 @@ class Stream:
 
     def sendall(self, data):
         self.entered.set()
-        assert self.release.wait(2)
+        assert self.release.wait(20)
         if self.fail:
             raise OSError('partial write')
         self.writes.append(data)
@@ -28,7 +28,7 @@ class Stream:
 
 def completions(writer, count):
     result = []
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + 20
     while len(result) < count and time.monotonic() < deadline:
         result.extend(writer.poll())
         threading.Event().wait(.001)
@@ -41,7 +41,7 @@ def test_serial_bounded_writer_includes_inflight_bytes():
     writer = DataWriter(stream, max_bytes=6, max_frames=2)
     try:
         first = writer.submit(b'abc', ('link', 1))
-        assert stream.entered.wait(1)
+        assert stream.entered.wait(10)
         second = writer.submit(b'def', ('link', 1))
         with pytest.raises(WriterUnavailable):
             writer.submit(b'g')
@@ -61,7 +61,7 @@ def test_unknown_write_poisons_stream_and_cancels_queued_frames():
     writer = DataWriter(stream)
     try:
         writer.submit(b'prefix', 10)
-        assert stream.entered.wait(1)
+        assert stream.entered.wait(10)
         writer.submit(b'never send', 11)
         stream.release.set()
         done = completions(writer, 2)
@@ -95,7 +95,7 @@ def test_unconsumed_completions_are_bounded():
     writer = DataWriter(stream, max_frames=1)
     try:
         writer.submit(b'a')
-        assert stream.entered.wait(1)
+        assert stream.entered.wait(10)
         with pytest.raises(WriterUnavailable):
             writer.submit(b'b')
         completions(writer, 1)

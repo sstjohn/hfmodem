@@ -21,6 +21,8 @@ import weakref
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfhost.recordings import _session_holds, audio_info
 from hfmodem.core import posix, rig as rig_module, wav
 from hfmodem.core.rig import Rig
@@ -769,8 +771,11 @@ def test_close_cut_short_after_finish_session_seals_the_headers_still_queued(ses
     try:
         signal.setitimer(signal.ITIMER_REAL, 2.0)
         closer = closing(rec)
-        closer.join(1.8)
-        assert not closer.is_alive() and not alarm
+        started = time.monotonic()
+        closer.join(18)
+        assert not closer.is_alive()
+        within(time.monotonic() - started, 'cut-short recording close', at_most=1.8)
+        assert not alarm
         sealed(root)
     finally:
         release.set()
@@ -786,8 +791,10 @@ def test_live_close_under_the_unwind_deadman_leaves_the_capture_drain_its_budget
         signal.setitimer(signal.ITIMER_REAL, onair.UNWIND_REST_S)
         closer = threading.Thread(target=live.close, daemon=True)
         closer.start()
-        closer.join(onair.REC_JOIN_S + 1.5)
+        started = time.monotonic()
+        closer.join(10 * (onair.REC_JOIN_S + 1.5))
         assert not closer.is_alive()
+        within(time.monotonic() - started, 'live recording close', at_most=onair.REC_JOIN_S + 1.5)
         assert posix.itimer_left() >= onair.CAPTURE_DRAIN_S and not alarm
         # Storage still runs in this living process, so the cut-short close's seal keeps the lock.
         assert live._rec._lock and _session_holds(live._rec._root)
@@ -1587,6 +1594,7 @@ def test_seal_open_does_every_sessions_drainerless_work_before_waiting(sessions,
     sealed(owed_root)
 
 
+@pytest.mark.wall_clock
 def test_a_seal_in_the_input_locks_own_acquire_window_returns_at_once(sessions, capfd):
     rec, root = sessions('everything', report=lambda message: None)
     lane = rec.stream('rx', rate=FS, clock='card')
@@ -1607,9 +1615,11 @@ def test_a_seal_in_the_input_locks_own_acquire_window_returns_at_once(sessions, 
     rec._input_lock._lock = Signalled()
     pusher = threading.Thread(target=lambda: lane.push(1600, pcm(1600, 1700)), name='pusher', daemon=True)
     pusher.start()
-    pusher.join(2.0)
+    pusher.join(20)
     assert not pusher.is_alive(), 'the seal waited on the input lock its own thread holds'
-    assert inner[0] is False and inner[1] < .1, inner
+    assert inner[0] is False, inner
+    within(inner[1], 'a seal in the input locks own acquire window returns at once',
+           at_most=0.1)
     assert 'recording not sealed: interrupted inside the recorder' in capfd.readouterr().err
 
 

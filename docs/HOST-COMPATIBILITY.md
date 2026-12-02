@@ -15,8 +15,49 @@ The station supplies the modem and radio ownership. Standalone development
 hosts may use loopback. Check the startup report before attaching an application.
 See [configuration](CONFIG.md) and [station operation](README-station.md).
 
+VARA answers each `MYCALL` five seconds later with `REGISTERED` and the calls
+(bare `REGISTERED` when speed limited), then `ENCRYPTION DISABLED` unless a
+payload cipher is installed. A link without a cipher reports `UNENCRYPTED LINK`
+just before `CONNECTED`. `IAMALIVE` follows every 60 seconds from attachment.
+These match the stock modem's lines on our bench transcripts.
+
 VARA defaults to TEXT; legacy `COMPRESSION ON` selects TEXT. Compression changes
-require an idle contact. PTC supports Normal calls and MYLevel 1, 2 or 3. MYLevel 2
+require an idle contact.
+
+The VARA command port takes a line as sent, as a VARA HF station does: a
+lowercase verb, a doubled or trailing space, `BW 500` and `CONNECT a b X` answer
+`WRONG`. `MYCALL` takes up to five calls of one to eight letters and digits with
+an optional SSID of 1 to 19 or T, R, X or L; a sixth call or an invalid one
+answers `WRONG`, then `OK`, and the valid calls stand. `-T`, `-R`, `-X` and `-L`
+pack as SSIDs 16 to 19, and `CONNECTED` names the caller as packed (`-01` as `-1`);
+the link is keyed to each call as dialled. `DRIVELEVEL n`,
+`RETRIES n`, `IGNOREKISSDCD ON|OFF` and `GATEWAY ON|OFF` answer `OK` and change
+nothing: the station owns drive level and retries. `TUNE n` and `TUNE OFF`
+answer `OK` without keying, and `TUNE ?` reports the last level, `TUNE -5` at
+first. `VERSION` answers `VERSION 4.9.0.KestrelOpen`. An empty line has no
+answer.
+
+MYCALL replies are one exchange per command, with an extra reply line on
+rejection: idle `MYCALL N0/CALL`, `MYCALL N0CALL-0`, `MYCALL N0CALL-20`,
+`MYCALL N0CALLXYZ`, `MYCALL A B C D E F` and `MYCALL  N0CALL` each produce
+`WRONG\rOK\r`. Bare `MYCALL` produces only `WRONG\r`. Both replies belong
+to MYCALL; the next command has its own reply, as the recorded reference
+replies in `test_host_recorded_replies.py` show. The registration and heartbeat
+lines described above are asynchronous notifications, not command
+acknowledgements. A MYCALL refused while linked gets a single WRONG.
+
+Pat-Vara v1.2.0 (`vara/vara.go`, `writeCmd`, `cmdListen`, `handleCmd`) writes
+commands without waiting for an acknowledgement, splits incoming CR-delimited
+messages and ignores ordinary OK/WRONG messages. It does not pair one such
+reply with each startup command, so WRONG then OK does not shift its command
+accounting. Its separate TCP-fragment parsing limitation is unrelated.
+hfhost previously returned on the first OK/WRONG and could attribute MYCALL's
+trailing OK to the next command. It now consumes MYCALL through OK, retains
+WRONG as the command result, and exposes every reply through `command_replies`
+for conformance evidence. Bare MYCALL, linked refusals and ARDOP retain
+single-reply handling.
+
+PTC supports Normal calls and MYLevel 1, 2 or 3. MYLevel 2
 runs the station as a PACTOR-2-only modem: it never announces, grants or follows
 PACTOR-3 or PACTOR-4, and status byte 2 reports level 2 once the link is in
 PACTOR-2. Unsupported Robust/longpath and AES selections are refused. ARDOP2 is

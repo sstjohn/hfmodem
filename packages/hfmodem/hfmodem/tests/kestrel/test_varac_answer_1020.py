@@ -403,8 +403,8 @@ def test_release_behind_a_level_6_over_is_peers_11_symbol_form_and_the_close_pol
     assert keyed_pairs(io, F.turn_grant(PEER, '500')), io.logs
     assert recorded_pairs(audio(CHAT, 'item-plain-called-disc-19-b2a'), F.turn_grant(PEER, '500'))
     feed(hs, M.synth_tone_pairs(F.control_bursts(KESTREL, '500', 1)[0]))
-    assert keyed_pairs(io, F.responder_post_delivery_idle(PEER, '500')), io.logs
-    assert recorded_pairs(audio(CHAT, 'chat-clean-40-b2a'), F.responder_post_delivery_idle(PEER, '500'))
+    assert keyed_pairs(io, F.idle_answer(PEER, '500')[1]), io.logs
+    assert recorded_pairs(audio(CHAT, 'chat-clean-40-b2a'), F.idle_answer(PEER, '500')[1])
     hs.disconnect(acquire=True)
     assert keyed_pairs(io, F.control_bursts(KESTREL, '500', 0)[1]), io.logs
     assert recorded_pairs(audio(CHAT, 'item-plain-called-disc-22-b2a'), F.control_bursts(KESTREL, '500', 0)[1])
@@ -518,7 +518,7 @@ def test_the_answerers_close_ask_goes_into_the_callers_poll():
     feed(hs, b2(957.45))
     assert hs._tx_pending is not None, io.logs
     feed(hs, b2(963.23))
-    assert keyed_pairs(io, F.responder_post_delivery_idle(KESTREL, '500')), io.logs
+    assert keyed_pairs(io, F.idle_answer(KESTREL, '500')[1]), io.logs
     Clock.t += 11.
     hs.disconnect(acquire=True)
     assert keyed_pairs(io, F.control_bursts(PEER, '500', 0)[1]), io.logs
@@ -690,6 +690,14 @@ def test_nothing_is_read_as_an_over_behind_the_callers_last_one():
     keyed = stream_from(hs, x, 453.40, guard=.1)
     assert len(keyed) == 1 and keyed[0] - 457.335 < .3, (keyed, io.logs)
     assert not any('NAK' in m for m in io.logs), io.logs
+
+
+def test_the_callers_hand_over_behind_an_l13_close_is_its_idle_answer():
+    """458.205: the caller's hand-over is its idle answer keyed to W9SSJ, which
+    starts at pair 134 of its stream; WI9YZA's, on chat-clean, at 137."""
+    x = audio(GATE, 'r4-l13-handover')[int(4.7 * M.FS):]
+    assert recorded_pairs(x, F.idle_answer(KESTREL, '500')[0])
+    assert recorded_pairs(audio(CHAT, 'chat-clean-23-a2b'), F.idle_answer(PEER, '500')[0])
 
 
 # -- CQ 500, kestrel answers: the release read 16/17 -----------------------

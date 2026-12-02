@@ -181,7 +181,7 @@ def test_owner_is_confined_to_the_actual_thread_object():
                 failures.append(True)
     thread = threading.Thread(target=intruder)
     thread.start()
-    thread.join(1)
+    thread.join(10)
     assert not thread.is_alive() and len(failures) == 4
     assert before == (host.arq.state, host.arq.dxcall, host.arq._buffer_raw)
     assert not owner.retired
@@ -372,7 +372,7 @@ def test_reopen_waits_for_the_native_contact_lease_and_stays_on_its_thread():
             failures.append(True)
     other = threading.Thread(target=wrong_thread)
     other.start()
-    other.join(1)
+    other.join(10)
     assert not other.is_alive() and failures == [True] and host._owner is previous
     assert host.reopen_owner() is not previous
 

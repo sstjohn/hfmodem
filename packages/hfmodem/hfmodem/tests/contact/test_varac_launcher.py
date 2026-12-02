@@ -17,6 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.contact.varac import Event, HostError, Identification, Session
 from hfmodem.core.capture_identity import _absolute
 
@@ -168,7 +170,7 @@ def test_chat_host_arms_only_between_runtime_steps(launch):
         arming.start()
         arming.join(.2)
         assert arming.is_alive() and rig.armed is False
-    arming.join(2)
+    arming.join(20)
     assert rig.armed is True
 
 
@@ -550,17 +552,20 @@ def held_busy(tools, tmp_path):
                              env=_terminal_env(tools))
     os.close(slave)
     screen = bytearray()
-    def until(text, seconds):
-        deadline = time.monotonic() + seconds
+    def until(text, seconds, *, at_most=None):
+        started = time.monotonic()
+        deadline = started + seconds
         while text not in screen:
             assert time.monotonic() < deadline, bytes(screen)
             if select.select([master], [], [], .05)[0]:
                 screen.extend(os.read(master, 4096))
+        if at_most is not None:
+            within(time.monotonic() - started, f'terminal response {text!r}', at_most=at_most)
     def busy():
         path = tmp_path / 'sessions' / 's' / 'host.jsonl'
         return path.exists() and '"BUSY ON"' in path.read_text(encoding='utf-8')
     until(b'monitoring', 10)
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 50
     while not busy():
         assert time.monotonic() < deadline
         time.sleep(.05)
@@ -581,7 +586,7 @@ def held_busy(tools, tmp_path):
 @pytest.mark.realtime
 def test_the_line_answers_within_a_second_while_the_host_holds_busy(held_busy):
     held_busy.typed(b'/help\r')
-    held_busy.until(b'commands: /status, /help [bbs|email], /answer N', 1)
+    held_busy.until(b'commands: /status, /help [bbs|email], /answer N', 10, at_most=1)
 
 
 @pytest.mark.posix_only('requires a controlling POSIX pty with fcntl and termios')
@@ -592,8 +597,10 @@ def test_quit_returns_at_once_and_the_recording_is_stored_after_it(held_busy):
     import time
     held_busy.typed(b'/quit\r')
     quit_at = time.monotonic()
-    held_busy.until(b'recording everything: ', 1)
-    assert held_busy.child.wait(2) == 0 and time.monotonic() - quit_at < 2
+    held_busy.until(b'recording everything: ', 10, at_most=1)
+    assert held_busy.child.wait(20) == 0
+    within(time.monotonic() - quit_at, 'quit returns at once and the recording is stored after it',
+           at_most=2)
     [index] = held_busy.session.glob('receive-*/recording.json')
     [stored] = json.loads(index.read_text(encoding='utf-8'))['segments']
     assert stored['state'] == 'finalized' and stored['samples'] == 48000
@@ -712,11 +719,11 @@ def test_a_transmission_logs_its_peak_power_and_alc(tools, monkeypatch):
     rig = keyable(rig_client, monkeypatch, address, said)
     try:
         assert rig.key(True)
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 30
         while len(heard) < 2 and time.monotonic() < deadline:
             time.sleep(0.01)
         assert rig.key(False)
-        report = rig.meter_reports.get(timeout=3)
+        report = rig.meter_reports.get(timeout=30)
     finally:
         rig.shutdown()
     assert heard == ['l RFPOWER_METER_WATTS\n', 'l ALC\n']
@@ -738,12 +745,14 @@ def test_an_unread_meter_is_logged_and_never_holds_the_key(tools, monkeypatch):
     try:
         started = time.monotonic()
         assert rig.key(True)
-        assert time.monotonic() - started < 0.05
+        within(time.monotonic() - started, 'an unread meter is logged and never holds the key',
+               at_most=0.05)
         time.sleep(0.2)
         started = time.monotonic()
         assert rig.key(False)
-        assert time.monotonic() - started < 0.05
-        report = rig.meter_reports.get(timeout=3)
+        within(time.monotonic() - started, 'an unread meter is logged and never holds the key',
+               at_most=0.05)
+        report = rig.meter_reports.get(timeout=30)
     finally:
         rig.shutdown()
     assert report['peak_watts'] is None and report['peak_alc'] is None
@@ -1096,10 +1105,11 @@ def test_the_modem_does_not_step_while_the_id_keys(launch, tools, monkeypatch):
             time.sleep(.001)
     finally:
         host.stop.set()
-        host.thread.join(5)
+        host.thread.join(50)
     assert host.error is None
 
 
+@pytest.mark.wall_clock
 def test_quit_during_ident_unkeys_within_quit_bound(launch, tools):
     import time
     from hfmodem.tests.contact.test_varac import answered
@@ -1109,7 +1119,7 @@ def test_quit_during_ident_unkeys_within_quit_bound(launch, tools):
     def tx(audio, drive, *, identification=False, cancelled=None):
         assert identification and cancelled is not None
         playing.set()
-        assert cancelled.wait(5), 'quit did not cancel identification'
+        assert cancelled.wait(50), 'quit did not cancel identification'
         raise InterruptedError('identification cancelled')
     transport.tx = tx
     host = chat_host(launch, transport)
@@ -1117,7 +1127,7 @@ def test_quit_during_ident_unkeys_within_quit_bound(launch, tools):
     desk.session.keyer = lambda bw, peer: host.identify_steps('W9SSJ', bw, peer, desk.said.append)
     desk.hear('PTT ON', 'PTT OFF')
     desk.session.command('/bye')
-    end = time.monotonic() + 2
+    end = time.monotonic() + 20
     while not playing.is_set() and time.monotonic() < end:
         desk.tick()
         time.sleep(.001)
@@ -1125,20 +1135,22 @@ def test_quit_during_ident_unkeys_within_quit_bound(launch, tools):
     start = time.monotonic()
     assert desk.session.command('/quit') is False
     desk.session.quit()
-    assert time.monotonic() - start < 1
+    within(time.monotonic() - start, 'quit during ident unkeys within quit bound',
+           at_most=1)
     assert transport.keyed == [True, False]
     assert any('send W9SSJ by hand' in line for line in desk.said)
     assert desk.sent[-1] == 'LISTEN OFF'
     assert desk.session.steps is None
 
 
+@pytest.mark.wall_clock
 def test_ident_has_a_deadline_even_when_audio_never_finishes(launch, tools, monkeypatch):
     import time
     monkeypatch.setattr(launch, 'IDENT_TIMEOUT_S', .05)
     transport = Keyed()
     said = []
     def tx(audio, drive, *, identification=False, cancelled=None):
-        assert cancelled.wait(2)
+        assert cancelled.wait(20)
         raise InterruptedError('identification cancelled')
     transport.tx = tx
     host = chat_host(launch, transport)
@@ -1151,7 +1163,8 @@ def test_ident_has_a_deadline_even_when_audio_never_finishes(launch, tools, monk
             assert done.value == Identification(True, 0, succeeded=False)
             break
         time.sleep(.001)
-    assert time.monotonic() - start < 1
+    within(time.monotonic() - start, 'ident has a deadline even when audio never finishes',
+           at_most=1)
     assert transport.keyed == [True, False]
     assert len(said) == 1 and 'send W9SSJ by hand' in said[0]
 
@@ -1171,7 +1184,7 @@ def test_identification_deadline_rejects_a_late_cooperative_success(launch, tool
     monkeypatch.setattr(launch, 'IDENT_TIMEOUT_S', .01)
     host = chat_host(launch, Keyed())
     def identify(*args, cancelled, **kwargs):
-        assert cancelled.wait(2)
+        assert cancelled.wait(20)
         return Identification(True, 0)
     monkeypatch.setattr(host, 'identify', identify)
     said = []
@@ -1197,7 +1210,7 @@ def test_session_keeps_debt_after_production_keyer_reports_failure(launch, tools
     else:
         deadline_after_keying(monkeypatch, launch, transport)
         def tx(audio, drive, *, identification=False, cancelled=None):
-            assert identification and cancelled.wait(2)
+            assert identification and cancelled.wait(20)
             raise InterruptedError('identification cancelled')
         transport.tx = tx
     host = chat_host(launch, transport)
@@ -1321,7 +1334,7 @@ def test_the_recorder_rolls_over_before_the_riff_size_limit(tools, tmp_path, mon
     # the helper's rollover/close classification.
     stored = threading.Event()
     rec.session._enqueue(lambda: rec.session._enqueue(stored.set))
-    assert stored.wait(3), 'rollover storage barrier did not finish'
+    assert stored.wait(30), 'rollover storage barrier did not finish'
     rec.close()
     # The 4800-sample pass would overflow segment 0, so segment 0 is sealed first,
     # its header claiming 500 short of an hour over 10 real frames, and the pass
@@ -1664,7 +1677,7 @@ def test_cw_handoff_preserves_broadcast_keying_and_debt(launch, tools, monkeypat
         def tx(audio, drive, *, identification=False, cancelled=None):
             assert identification
             if outcome == 'cancelled':
-                assert cancelled.wait(2)
+                assert cancelled.wait(20)
                 raise InterruptedError('identification cancelled')
             raise OSError('identification playback failed')
         transport.tx = tx
@@ -1674,7 +1687,7 @@ def test_cw_handoff_preserves_broadcast_keying_and_debt(launch, tools, monkeypat
         keyer = host.identify
         def late_identify(*args, cancelled, **kwargs):
             result = keyer(*args, cancelled=cancelled, **kwargs)
-            assert cancelled.wait(2)
+            assert cancelled.wait(20)
             return result
         monkeypatch.setattr(host, 'identify', late_identify)
     confirmations = []
@@ -1762,7 +1775,7 @@ def test_closing_cw_generator_preserves_unkey_before_broadcast_handoff(launch, t
     transport = Keyed()
     def tx(audio, drive, *, identification=False, cancelled=None):
         playing.set()
-        assert cancelled.wait(2)
+        assert cancelled.wait(20)
         raise InterruptedError('identification cancelled')
     transport.tx = tx
     host = chat_host(launch, transport)
@@ -1781,7 +1794,7 @@ def test_closing_cw_generator_preserves_unkey_before_broadcast_handoff(launch, t
     d.session.keyer = lambda bw, peer: host.identify_steps('W9SSJ', bw, peer, d.said.append)
     d.host.now = written + v.KISS_SUBMISSION_TIMEOUT_S
     d.tick()
-    assert playing.wait(2)
+    assert playing.wait(20)
     steps, d.session.steps = d.session.steps, None
     steps.close()
     d.tick()

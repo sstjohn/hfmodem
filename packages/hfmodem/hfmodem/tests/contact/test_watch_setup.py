@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from hfmodem.contact import slots as S, varac as v
+from hfmodem.kestrel.coding.crc import crc16_genibus
 from hfmodem.kestrel.rx.varahf500 import FrameResult
 
 SAMPLES = json.loads((Path(__file__).parent / 'fixtures/watch-setup-1127.json').read_text())['samples']
@@ -19,7 +20,7 @@ SAMPLES = json.loads((Path(__file__).parent / 'fixtures/watch-setup-1127.json').
 @pytest.mark.parametrize('marker', [0x0b, 0x4b, 0x8b, 0xcb])
 def test_logged_setup_displays_identity_text_mode_and_requested_level(sample, caller, called, ask, marker):
     body = bytes.fromhex(sample['payload_hex']) + bytes([marker])
-    wire = body + S.crc16_genibus(body).to_bytes(2, 'big')
+    wire = body + crc16_genibus(body).to_bytes(2, 'big')
     frame = FrameResult(0, (), 0, 1., True, wire, level=1)
     monitor = object.__new__(S.SlotMonitor)
     monitor.samples, monitor.calls, monitor._cqs = S.FS, [], {}
@@ -51,7 +52,7 @@ def test_passive_setup_requires_valid_identity_and_envelope(mutation):
         body[8] = 0
     elif mutation == 'marker':
         body[9] = 0x49
-    wire = bytes(body) + S.crc16_genibus(body).to_bytes(2, 'big')
+    wire = bytes(body) + crc16_genibus(body).to_bytes(2, 'big')
     if mutation == 'crc':
         wire = wire[:-1] + bytes([wire[-1] ^ 1])
     assert not S.VF.is_link_setup(wire, passive=True)
@@ -60,7 +61,7 @@ def test_passive_setup_requires_valid_identity_and_envelope(mutation):
 def test_setup_with_no_called_station_does_not_invent_one():
     body = bytes.fromhex(SAMPLES[0]['payload_hex'] + '4b')
     frame = FrameResult(0, (), 0, 1., True,
-                        body + S.crc16_genibus(body).to_bytes(2, 'big'), level=1)
+                        body + crc16_genibus(body).to_bytes(2, 'big'), level=1)
     monitor = object.__new__(S.SlotMonitor)
     monitor.samples, monitor.calls, monitor._cqs = S.FS, [], {}
     monitor.heard = lambda call: None

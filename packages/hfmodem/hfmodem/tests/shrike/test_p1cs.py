@@ -756,7 +756,7 @@ def test_the_settle_decides_whether_a_peer_can_be_heard_at_all() -> None:
         seen.append((rig, fits))
     assert len(seen) >= 3, seen
     assert dict(seen) == {"ft891": True, "ftdx10": True, "g90": False,
-                          "generic": False, "x6100": False, "x6100_onboard": True,
+                          "generic": True, "x6100": False, "x6100_onboard": True,
                           "x6100_stock": False, "x6100_relay": True}, seen
 
 

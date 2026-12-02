@@ -519,7 +519,9 @@ def recover(daemon, endpoint, baud, *, connect=socket.create_connection,
 
 def helper(config):
     """Own the daemon and the only persistent CAT connection until OFF/reap."""
-    endpoint = _endpoint(config['endpoint'])
+    external = config.get('external', False)
+    endpoint = config['endpoint'] if external else _endpoint(config['endpoint'])
+    address = (config.get('host', '127.0.0.1'), config['port'])
     claim.inherited(9)
     control = sys.stdin.fileno()
     os.set_inheritable(control, False)
@@ -553,8 +555,9 @@ def helper(config):
     last_main = time.monotonic()
     next_beat = last_main
     try:
-        child = native.spawn_owned_rigctld(config['argv'], claim_fd=9, device=endpoint, published=published)
-        sock = socket.create_connection(('127.0.0.1', config['port']), native.X6100_OPEN_S)
+        if not external:
+            child = native.spawn_owned_rigctld(config['argv'], claim_fd=9, device=endpoint, published=published)
+        sock = socket.create_connection(address, native.X6100_OPEN_S)
         cache_free = False
         try:
             RigctldCat()._wire(sock, '\\set_cache 0', time.monotonic() + native.X6100_OPEN_S)
@@ -571,7 +574,7 @@ def helper(config):
             engine.tick()
             if engine.finished:
                 break
-            if not child.alive():
+            if child is not None and not child.alive():
                 raise RigError('owned rigctld exited')
             if engine.discard:
                 if sock:
@@ -580,7 +583,7 @@ def helper(config):
                 engine.discard = False
             if sock is None and (engine.keys or engine.ordinary):
                 try:
-                    sock = socket.create_connection(('127.0.0.1', config['port']), .5)
+                    sock = socket.create_connection(address, .5)
                     sock.setblocking(False)
                 except OSError as exc:
                     sock = None
@@ -647,6 +650,9 @@ def helper(config):
         if not _stop_child(child):
             os.write(2, b'X6100 daemon termination unresolved\n')
             return 70
+        if external and not engine.finished:
+            with suppress(Exception):
+                RigctldCat(*address).emergency_unkey()
         # Final receipts precede EOF when the parent is still draining them.
         if output and not detached:
             with suppress(OSError):
@@ -909,20 +915,12 @@ class X6100PcCat(RigctldCat):
             raise RigError(f'X6100 helper lost: {self.failure}; restart forbidden')
         if self._helper is not None:
             return
-        _endpoint(self.endpoint)
+        if not getattr(self, 'external_daemon', False):
+            _endpoint(self.endpoint)
         if os.name != 'posix':
-            raise RigError('X6100 PC helper currently requires POSIX')
+            raise RigError('CAT helper currently requires POSIX')
         claim.inherited(self.claim_fd)
-        program = shutil.which('rigctld')
-        if not program:
-            raise RigError('rigctld is required for X6100 PC CAT')
-        port = self._daemon_port
-        if port is None:
-            with socket.socket() as reservation:
-                reservation.bind(('127.0.0.1', 0))
-                port = reservation.getsockname()[1]
-        config = dict(endpoint=self.endpoint, baud=self.baud, port=port, maximum=max(self.limits),
-                      argv=native.x6100_rigctld_argv(program, self.endpoint, self.baud, port))
+        config = self._helper_config()
         self._closed.clear()
         self._helper_gone.clear()
         self._messages = queue.Queue()
@@ -950,6 +948,19 @@ class X6100PcCat(RigctldCat):
             raise RigError(why)
         self.warning(session_warning(self))
 
+    def _helper_config(self):
+        _endpoint(self.endpoint)
+        program = shutil.which('rigctld')
+        if not program:
+            raise RigError('rigctld is required for X6100 PC CAT')
+        port = self._daemon_port
+        if port is None:
+            with socket.socket() as reservation:
+                reservation.bind(('127.0.0.1', 0))
+                port = reservation.getsockname()[1]
+        return dict(endpoint=self.endpoint, baud=self.baud, port=port, maximum=max(self.limits),
+                      argv=native.x6100_rigctld_argv(program, self.endpoint, self.baud, port))
+
     def _receive(self, msg):
         self._last_helper = time.monotonic()
         op = msg['op']
@@ -959,7 +970,7 @@ class X6100PcCat(RigctldCat):
             self._daemon = native.NativeChild(msg['pid'], msg['started'], None, None, None)
             self._daemon.endpoint_port = msg['port']
         elif op == 'ready':
-            if self._daemon is None:
+            if self._daemon is None and not getattr(self, 'external_daemon', False):
                 raise RigError('helper ready without daemon identity')
             self.cache_free = msg.get('cache_free', False)
             self._ready.set()
@@ -1201,11 +1212,14 @@ class X6100PcCat(RigctldCat):
         try:
             if self._helper and not _stop_child(self._helper, .75):
                 raise RigError('OFF unavailable: helper exit unresolved; recovery forbidden')
-            self._recovery_result = recover(self._daemon, self.endpoint, self.baud, deadline=deadline)
+            self._recovery_result = self._recover(deadline)
             return self._recovery_result
         except BaseException as exc:
             self._recovery_error = str(exc)
             raise
+
+    def _recover(self, deadline):
+        return recover(self._daemon, self.endpoint, self.baud, deadline=deadline)
 
     def close(self):
         if self._helper is None:
@@ -1235,6 +1249,10 @@ class X6100PcCat(RigctldCat):
 
 def session_warning(driver):
     p = driver.profile
+    if getattr(driver, 'external_daemon', False):
+        return (f'Generic CAT PTT through {driver.endpoint}; unverified rig timing and RF state. '
+                'Operator-managed rigctld must be reserved for this station. '
+                'CAT OFF is best effort; serial close does not unkey.')
     finite, voice, tune = driver.limits
     ceiling = p.get('key_ceiling_s')
     tail = (f'Hardware cutoff at {ceiling:g} s interrupts a longer key; lease unverified.'

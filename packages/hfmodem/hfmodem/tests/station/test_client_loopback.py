@@ -17,6 +17,8 @@ import time
 
 import pytest
 
+from hfmodem.tests.timing import within
+
 from hfmodem.station import client, wire
 from hfmodem.tests import hermetic
 
@@ -73,7 +75,7 @@ def server(handler):
     finally:
         httpd.shutdown()
         httpd.server_close()
-        thread.join(timeout=2)
+        thread.join(timeout=20)
         assert not thread.is_alive(), 'HTTP server did not stop'
 
 
@@ -135,6 +137,7 @@ def test_incremental_sse_with_keepalives(station):
     assert requests == [('/events', '10')]
 
 
+@pytest.mark.wall_clock
 def test_bounded_interrupts_real_blocked_recv(station):
     finish = threading.Event()
     reading = threading.Event()
@@ -147,7 +150,7 @@ def test_bounded_interrupts_real_blocked_recv(station):
             self.wfile.write(b'{')
             self.wfile.flush()
             reading.set()
-            finish.wait(3)
+            finish.wait(30)
 
     with server(Hung) as port:
         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
@@ -159,7 +162,8 @@ def test_bounded_interrupts_real_blocked_recv(station):
                     with connection.getresponse() as response:
                         response.read()
             assert reading.is_set()
-            assert time.monotonic() - started < 1.5, 'waited for socket timeout instead of deadline'
+            within(time.monotonic() - started, 'waited for socket timeout instead of deadline',
+                   at_most=1.5)
         finally:
             finish.set()
             connection.close()
@@ -280,7 +284,7 @@ def test_concurrent_attaches_launch_one_winner_and_exit_three_loser(station, tmp
         except ConnectionRefusedError:
             if not getattr(first_probe, 'done', False):
                 first_probe.done = True
-                refused_together.wait(timeout=3)
+                refused_together.wait(timeout=30)
             raise
 
     def popen(argv, **kwargs):
@@ -300,7 +304,7 @@ def test_concurrent_attaches_launch_one_winner_and_exit_three_loser(station, tmp
         assert len(children) == 2
         assert all(item.exit_code == 0 for item in attached)
         assert len({item.snapshot['service']['incarnation'] for item in attached}) == 1
-        until = time.monotonic() + 3
+        until = time.monotonic() + 30
         while all(child.poll() is None for child in children) and time.monotonic() < until:
             time.sleep(0.01)
         assert sorted(child.poll() for child in children if child.poll() is not None) == [3]

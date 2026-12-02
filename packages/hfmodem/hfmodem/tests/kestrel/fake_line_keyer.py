@@ -48,7 +48,7 @@ class FakeLineKeyer:
         if on:
             self.key_started.set()
             if self.key_release is not None:
-                if not self.key_release.wait(5):
+                if not self.key_release.wait(50):
                     raise AssertionError('test did not release blocked key-up')
             if self.delay:
                 time.sleep(self.delay)

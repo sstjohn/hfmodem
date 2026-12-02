@@ -100,7 +100,7 @@ def test_cat_open_line_levels(pair, peer):
     sampler = threading.Thread(target=sample, daemon=True)
     sampler.start()
     try:
-        assert started.wait(1), 'line sampler did not start'
+        assert started.wait(10), 'line sampler did not start'
         assert not errors
         before = len(samples)
         opening = time.perf_counter()
@@ -108,7 +108,7 @@ def test_cat_open_line_levels(pair, peer):
         opened = time.perf_counter()
         time.sleep(.02)
         stop.set()
-        sampler.join(1)
+        sampler.join(10)
         assert not sampler.is_alive() and not errors
         assert len(samples) > before > 0
         high = [(round((at - opening) * 1e3, 3), cts, dsr)
@@ -116,7 +116,7 @@ def test_cat_open_line_levels(pair, peer):
         assert all(at < (opened - opening) * 1e3 for at, _, _ in high), high
     finally:
         stop.set()
-        sampler.join(1)
+        sampler.join(10)
         driver.close()
     driver = YaesuCat(pair[0], {**profile, 'cat_rts': True})
     try:

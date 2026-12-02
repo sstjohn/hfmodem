@@ -351,7 +351,7 @@ def vara_body(payload: bytes, callsign: str, tail: int = 0,
     # The short end owns the last two bytes whatever the payload leaves: a VARA
     # HF station closes 8 bytes at record 0 as payload then ``04 0b``, and read ours laid
     # the other way — the trailer written over the level byte — then faulted.
-    tail = [_VARA_TRAILER, crc16_genibus(callsign.upper().encode()) >> 8]
+    tail = [_VARA_TRAILER, _vf.trailer_marker(callsign)]
     room = body_len - 2 - len(pl)
     body[len(pl):len(pl) + min(room, 2)] = bytes(tail[:room])
     if not room:
@@ -398,7 +398,7 @@ def vara_payload(body: bytes, length: int | None = None,
             return b[:i]
     else:
         key = crc16_genibus(caller.upper().encode()) >> 8
-        markers = (key, 1) if key in (0, 0x14) else (key,)
+        markers = _vf.trailer_markers(caller)
         nonfinal = body[-1] & 3 == 0
         if full[-1] & 3 == 1 and key & 3 != 1:
             return b
@@ -694,8 +694,9 @@ def _tone_burst(x: np.ndarray, bw, host: int, *, frames: int = 1) -> bool:
             and after.mean() <= floor * (1 + 3 * dev / np.sqrt(tail)))
 
 
-#: A VARA HF station's closing CW ident: Morse keyed by shifting one carrier between a
-#: mark at 1500 Hz and a space at 750 Hz, 28 WPM.
+#: A VARA HF station's closing CW ident: Morse in 2048-sample units (28 WPM), a
+#: 1500 Hz mark keyed over a 750 Hz tone at half its amplitude that holds from the
+#: first mark to three units past the last, so a mark carries both tones.
 #: WI9YZA's, 2026-10-21, is 3.25 s behind its close: a level-6 span.
 _IDENT_BLOCK = 384                      # 8 ms, in 125 Hz bins: a bin for each tone
 _IDENT_MARK, _IDENT_SPACE = 1500 // 125, 750 // 125
@@ -717,13 +718,16 @@ def ident(x: np.ndarray) -> str | None:
     p = np.abs(np.fft.rfft(np.asarray(x[:n * _IDENT_BLOCK], float).reshape(n, _IDENT_BLOCK),
                            axis=1)) ** 2
     mark, space, band = p[:, _IDENT_MARK], p[:, _IDENT_SPACE], p[:, 3:22].sum(1)
-    # a shift splashes the block it falls in; the tones hold the band around it
+    # a keying edge splashes the block it falls in; the tones hold the band around it
     near = np.ones(_IDENT_SPAN)
     pure = ((np.convolve(mark + space, near, "same") > _IDENT_PURE * np.convolve(band, near, "same"))
             & (band > 1e-6 * band.max(initial=0.0)))
-    edge = np.diff(pure.view(np.int8), prepend=np.int8(0), append=np.int8(0))
-    for a, b in zip(np.flatnonzero(edge > 0), np.flatnonzero(edge < 0)):
-        if b - a < _IDENT_LEAST:
+    # The smoothing reaches past the ident's ends, into a frame's last tones or
+    # noise; the 750 Hz tone holds every block of the ident itself.
+    held = np.flatnonzero(mark + space > _IDENT_PURE * band)
+    spans = [(r[0], r[-1] + 1) for r in np.split(held, np.flatnonzero(np.diff(held) > 3) + 1) if len(r)]
+    for a, b in spans:
+        if b - a < _IDENT_LEAST or not pure[a:b].all():
             continue
         key = mark[a:b] > space[a:b]
         cut = np.flatnonzero(np.diff(key.view(np.int8))) + 1

@@ -118,6 +118,9 @@ def test_capture_loss_is_said_in_the_cycle_it_happens(capsys):
     log = greeting_link(capsys, Losing(None))
     assert len(re.findall(r"!!!! CAPTURE LOSS: the input lost 456 samples \(10 ms\) by ([\d.]+) "
                           r"in the P4 link", log)) == 1
+    line = next(line for line in log.splitlines() if 'CAPTURE LOSS:' in line)
+    assert '456 samples for the session so far' in line
+    assert len(line) < 300
     assert re.search(r"\n +\d+\.\d\d !! stream lost 456 samples \(10 ms\)\n",
                      screen('    [p4 probe] path: robust packets on the P1 ACK\n' + log))
 

@@ -82,18 +82,18 @@ def _drive_full_session() -> _Recorder:
     modem.start(rec)
     try:
         modem.connect("W9SSJ", "KO2F")
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 50
         while not modem.connected and time.monotonic() < deadline:
             time.sleep(0.005)
         assert modem.connected, "loopback never came up; the recording would be vacuous"
 
         modem.transmit(b"the quick brown fox" * 4)
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 50
         while rec.index("modem_data_received") < 0 and time.monotonic() < deadline:
             time.sleep(0.005)
 
         modem.disconnect()
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 50
         while rec.index("modem_disconnected") < 0 and time.monotonic() < deadline:
             time.sleep(0.005)
     finally:

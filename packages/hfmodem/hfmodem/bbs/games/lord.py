@@ -43,7 +43,7 @@ def project_input(text: str) -> str:
 class LordAdapter(ProcessAdapter):
     capabilities = frozenset({'structured_prompts','door_pauses','continuous_save'})
 
-    def __init__(self, folder: Path, world: Path, context: LordContext):
+    def __init__(self, folder: Path, world: Path, context: LordContext, *, node: Path = NODE):
         self.folder = Path(folder).absolute()
         self.context = context
         self.projection = Projection(utf8=context.utf8)
@@ -51,7 +51,7 @@ class LordAdapter(ProcessAdapter):
         self._stdout_prefix = b''
         self._stderr_tail = b''
         tree = self.folder/'tree'
-        super().__init__([str(NODE),'--import',(tree/'node_modules/tsx/dist/loader.mjs').as_uri(),
+        super().__init__([str(node),'--import',(tree/'node_modules/tsx/dist/loader.mjs').as_uri(),
                           str(tree/'door.ts'),'-d','door32.sys','--node','1'],
             profile=InputProfile(structured=True,terminator=b'\r'), world=Path(world).absolute(),
             deadline=context.deadline, env={'LORD_RUNTIME_DIR':str(Path(world).absolute()),
@@ -151,6 +151,7 @@ class LordFactory:
     world: Path
     title: str = 'LORD'
     available: bool = True
+    node: Path = NODE
 
     def for_session(self, context: LordContext):
-        return LordAdapter(self.folder,self.world,context)
+        return LordAdapter(self.folder,self.world,context,node=self.node)

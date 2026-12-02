@@ -24,8 +24,11 @@ _cache = {}
 
 
 def replay(name, *, read_window=.004, read_partial=.003, fail_at=None, queued=None,
-           opening_rx_offset=0., **options):
-    key = (name, read_window, read_partial, fail_at, queued, opening_rx_offset,
+           opening_rx_offset=0., unread_normal_at=None, **options):
+    # A test that slices the tape patches tape(); key on it so a full flight
+    # cached first is never returned for the slice.
+    key = (name, tape, read_window, read_partial, fail_at, queued, opening_rx_offset,
+           unread_normal_at,
            tuple(sorted(options.items())))
     if key in _cache:
         return _cache[key]
@@ -66,6 +69,14 @@ def replay(name, *, read_window=.004, read_partial=.003, fail_at=None, queued=No
         schedule.append([round(queued[0] * FS), queued[1]])
     take = stream.take_until
     rx = tx.sessrx.p4
+    if unread_normal_at is not None:
+        normal = rx._normal
+        def unread(audio, origin, *, predicted=None):
+            target = rx.clock.next_due if predicted is None else predicted
+            if abs(target - unread_normal_at) < round(.02 * FS):
+                return None
+            return normal(audio, origin, predicted=predicted)
+        rx._normal = unread
 
     def feed(end):
         for row in schedule:

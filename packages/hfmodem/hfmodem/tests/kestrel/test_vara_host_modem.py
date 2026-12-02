@@ -292,22 +292,15 @@ def test_live_compression_refusal_is_transactional(invalid):
     peer.settimeout(1)
     session = HostSession(command, data, modem)
     modem.start(session)
-    notifications = []
     def response(text):
         session._dispatch(text)
-        while True:
-            line = command_line(peer)
-            if line == b'REGISTERED HFMODEM\r':
-                notifications.append(line)
-            else:
-                return line
+        return command_line(peer)
     try:
         assert session.compression == modem._wanted_compression
         assert response('COMPRESSION FILES') == b'OK\r'
         modem.poll()
         pending = modem._events.qsize()
         assert response('COMPRESSION ' + invalid) == b'WRONG\r'
-        assert notifications == [b'REGISTERED HFMODEM\r']
         assert session.compression == modem._wanted_compression == modem._compression == 'FILES'
         assert modem._events.qsize() == pending
         modem.poll()
@@ -342,7 +335,6 @@ def test_live_text_selection_reaches_the_owner_and_negotiated_mode(selection, mo
         session._dispatch('COMPRESSION OFF')
         assert command_line(appcmd) == b'OK\r'
         modem.poll()
-        assert command_line(appcmd) == b'REGISTERED HFMODEM\r'
         session._dispatch('COMPRESSION '+selection)
         assert command_line(appcmd) == b'OK\r'
         assert session.compression == modem._wanted_compression == 'TEXT'
@@ -450,7 +442,6 @@ def test_unavailable_role_close_keeps_host_session_connected(modem):
         session._dispatch('DISCONNECT')
         assert command_line(appcmd) == b'OK\r'
         modem.poll()
-        assert command_line(appcmd) == b'REGISTERED HFMODEM\r'
         assert command_line(appcmd).startswith(b'WRONG DISCONNECT:')
         assert session.state == SessionState.CONNECTED
         assert not modem._closing
