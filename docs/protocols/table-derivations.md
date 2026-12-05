@@ -17,15 +17,14 @@ Strength is marked per fact:
 
 - **[computed]** — regenerated from a published algorithm, byte-identical.
 - **[closed form]** — a formula, no algorithm state, byte-identical.
-- **[reconstructed]** — reproduced to the bit, including the required floating-point
-  arithmetic.
+- **[exact floating point]** — specifies the required floating-point arithmetic.
 - **[reduced]** — the active cell-selection rule reduces to a documented set of
   pilot positions, with the count asserted.
 - **[designed]** — a filter of our own, computed at the point of use from a
   published waveform parameter. There is no byte claim because there are no
   bytes: nothing ships, and what the receiver runs is the design.
-- **[measured]** — derived from our own recorded on-air transmissions,
-  over the extent a burst emits; the rest is stated as underived.
+- **[fixed constants]** — literal values over the emitted extent; unspecified
+  entries are identified explicitly.
 
 ---
 
@@ -67,8 +66,7 @@ between records. Record 3's interleaver ends at state 1746102; continuing
 that same stream yields the record-3 base tables — 395 allocation draws followed by
 24 class draws, 419 in all — and lands exactly on state **15597635**, which is
 record 4's stage-1 seed. `gen.map2_col3` raises if the stream does not close on that
-number; it closes. This closes the seed chain over the active records rather than
-treating the seeds as independent constants.
+number. The seed chain is continuous over the active records.
 
 ---
 
@@ -93,11 +91,11 @@ No algorithm state — each is a formula in an index, byte-identical under `gate
   interleaved columns 563 apart, a 4-deep block interleave written as an affine map.
   **[closed form]**
 
-### 2a. The constellations — reconstructed to the bit
+### 2a. The constellations — exact floating-point definitions
 
 The OFDM levels key four constellations, shared by every bandwidth
 (`gen.constellation(pos)`): QPSK and 8-PSK on the unit circle, a 16-QAM square and
-a 32-QAM cross. **[reconstructed]**
+a 32-QAM cross. **[exact floating point]**
 
 Byte-exact generation specifies both the geometry and floating-point arithmetic. Two constants carry the near-quadrant PSK residues onto exact float32 values: the 15-significant-digit `Pi` literal (`3.14159265358979`, seven
 ulp short of the true double), and the 66-bit constant the x87 `FSIN`/`FCOS` reduce
@@ -105,11 +103,13 @@ their argument against (0xC90FDAA22168C234C, taken as a fraction). Compute the P
 phases against the true `math.pi` and the low bits differ. `gate` holds all 60
 points byte-for-byte as float32 pairs.
 
-**Inference, marked as inference.** In the 32-QAM cross column, only the 10 labels
-in quadrants 0 and 1 were read off real captures; the other 22 of the 32 are
-*inferred* from the constellation's sign symmetry, not observed. The geometry the
-inference rests on (the `mx = 2` column folding onto the `|Q| = 5u` arm with its two
-rows reversed) reproduces the observed values, which is corroboration, not observation.
+All 32 pos-4 labels are observed in recordings. The BW2300 L16 frame at sample
+3044455 in the 2026-09-26 counter65536 recording contains 183–232 data cells per
+label, with a clean CRC, byte-exact delivered payload and no re-encoded bit
+errors. Measured interior cells agree with their labelled points within
+0.000430; see [the waveform evidence](vara/evidence/TABLE-bw2300-const.md#evidence-in-order-found).
+The earlier 10-observed/22-inferred count predates these measurements. The
+`mx = 2` column folds onto the `|Q| = 5u` arm with the two rows in opposite order.
 
 ---
 
@@ -122,7 +122,7 @@ under one fixed column permutation (`_PTS`, the labeling points in F2^5). They a
 antisymmetric, so the real parts are exactly orthogonal — what a differential
 correlator needs. Their XOR-span is the Reed–Muller code RM(1,5) up to a coordinate
 permutation. The P3 `pre800` acquisition preamble is the same 32 words with the two
-band halves swapped and scaled to ±800 taps. **[closed form / reconstructed]** —
+band halves swapped and scaled to ±800 taps. **[closed form / exact floating point]** —
 `gate` checks the codes and `pre800` byte-for-byte and re-derives the `32·I` Gram.
 
 **Correction to an earlier reading of our own.** An earlier note concluded the
@@ -143,97 +143,86 @@ those. The same pilot positions serve both bandwidths. **[reduced]**
 
 ---
 
-## 5. Recovered by measurement — `grid480`
+## 5. Fixed phase constants — `grid480`
 
 `grid480` is the per-cell differential-phase de-rotation reference,
-`exp(j·2π·k/128)` at each cell the receiver fetches. It was **not** derived from a
-formula. It was derived from recorded on-air transmissions: a BW500 SHORT burst emits only its data body, so each emitted cell yields its reference `k`.
-**[measured]**
+`exp(j·2π·k/128)` at each cell the receiver fetches. **[fixed constants]**
 
-Be precise about what the measurement recovered and what it did not:
+The receiver fetches **939** cells — 470 columns per sub-band, with headroom
+for the blind `c0` scan. The table specifies **786** cells: the 393 consecutive
+columns per sub-band that one alignment consults. All 786 specified values lie
+on the 128-point phase lattice and are stored as `(index, k)` integer pairs in
+`gen`. Five unrelated payloads independently agree on all 786 values, pairwise,
+across **714 recorded frames**. A BW500 SHORT burst emits only its data body.
 
-- The receiver fetches **939** cells — 470 columns per sub-band, headroom for the
-  blind `c0` scan. Of these, **786** were recovered: exactly the 393 consecutive
-  columns one alignment consults.
-- Every recovered value landed on the 128-point phase lattice, which is why the
-  measured input is small integers — 786 `(index, k)` pairs, written out in `gen`
-  as literals and labeled measured.
-- Recovery was **redundant**: five unrelated payloads each recovered all 786
-  independently and agreed pairwise, holding across 714 frames.
-- The remaining **153** are **underived**. The columns that carry them are not
-  emitted by a short burst, so no amount of this corpus reaches them; they are left
-  zero. That costs the receiver nothing here — the 786 are exactly the span one
-  alignment reads — but it is a gap in the derivation, not a solved value, and is not
-  filed as one. `gate` asserts 786 recovered, all on the lattice, all within the
-  939 the receiver fetches.
+The remaining **153** entries are unspecified and left zero. Short bursts do
+not emit those columns, and one alignment does not read them. The recordings
+therefore do not verify those entries. `gate` checks that all 786 specified
+entries lie on the lattice and within the 939-cell range.
 
-### 5a. Recovered by measurement — BW2300's three sub-base bin tables
+### 5a. BW2300's three sub-base bin tables
 
-The three speed levels below the BW2300 base one — hosts `BITRATE (3)`, `(2)` and
-`(1)`, 82 / 41 / 24 bps — place their columns the way the base level does: one lit
-bin per OFDM symbol, at `((base + stride·gray − first_bin) mod span) + first_bin`.
-Each `base` table is one number per emission column — 228, 228 and 124 — and all
-three are **measured**, not generated. **[measured]**
+The three speed levels below the BW2300 base level — hosts `BITRATE (3)`, `(2)`
+and `(1)`, 82 / 41 / 24 bps — place one lit bin per OFDM symbol, at
+`((base + stride·gray − first_bin) mod span) + first_bin`.
+Each `base` table has one number per emission column: 228, 228 and 124.
+The following checks compare these constants against recorded on-air frames.
 
-The values were derived from recorded on-air VARA transmissions, not a
-round trip through our own modulator:
+**Record 2.** Three recorded overs agree on every column they share:
+**228/228 and 208/208 twice**. The table matches all three overs bin-for-bin,
+228 of 228 columns. Two overs are the 37-byte tails of 126-byte transfers
+recorded on 2026-08-14, with different plaintext in each direction; the third
+is a link-setup over from an unrelated 2026-07 recording, checked separately.
+There are 24 reference columns and 204 data columns.
 
-- Three recorded overs at that level. Two are the 37-byte tails of the 126-byte
-  transfers recorded on 2026-08-14 — different plaintext each
-  way, which is what cancels the unknown table and separates the 24 reference
-  columns from the 204 data columns. The third is a link-setup over off an
-  unrelated 2026-07 recording whose frame was not used in the fit.
-- The three agree on every column they share (228/228 and 208/208 twice) and the
-  table reproduces all three overs **bin-for-bin**, 228 of 228 columns.
-- The column count is independently fixed by arithmetic: record 3's bin tables
-  are the 419 `Rnd` draws between its interleaver permutations and record 4's
-  seed (395 allocations + 24 reference classes, §1). Record 2's gap is 252 draws
-  and closes on record 3's seed the same way, and 204 data columns + 2×24 is the
-  only split that spends it.
-- What is **not** derived: the values themselves. `17 + Int(Rnd*32)` taken off
-  that same gap lands within −1..+3 of the measured bin on 203 of 204 data
-  columns — near enough to be the same table, not near enough to be it. The
-  displacement is not a function of the draw, of the column, or of the cell
-  value, and no `Int(Rnd*n)` stream anywhere in the 2²⁴ orbit reproduces it. It
-  is filed as measured for that reason rather than fitted to a formula that does
-  not close.
-- Derived after all, 2026-09-02: the record's 6 training symbols. They are the
-  same 6144-sample preamble the base level fills with twelve, at rec2's geometry,
-  and their allocation is this very table read from index 1 — so the preamble
-  costs no numbers of its own and kestrel now keys the level as well as reads it
-  (→[`vara/01 "Record 2 — the same preamble, six symbols long"`](vara/01-physical-layer.md)).
-  The count is the record's own field, not that sample span divided out: it is 2 /
-  4 / 6 / 12 at rec0 / rec1 / rec2 / rec3, so 4096 samples at the two low records.
+Record 3's bin tables occupy the 419 `Rnd` draws between its interleaver
+permutations and record 4's seed: 395 allocations + 24 reference classes (§1).
+Record 2's gap contains 252 draws and ends at record 3's seed;
+204 data columns + 2×24 reference draws account for all 252.
 
-**Records 1 and 0, 2026-09-04.** The two below it, recovered off recorded overs
-at those levels. They did not depend on the payload: with `bpc` 3 at stride 2 an
-allocation reaches only 16 bins of record 0's 64 and 16 of record 1's 32, so one
-over admits `2**bpc` bins a column, the true base is in every over's set, and
-overs of differing payloads intersect down to one. Record 2 could not be read that
-way — 16 values at stride 2 on 32 bins is a whole parity of its comb, and its
-three tape frames leave 0 of 228 columns unique — which is exactly why it needed
-its payload and these two did not.
+The alternative `17 + Int(Rnd*32)` agrees only approximately: it is within
+−1..+3 of the recorded bin on **203/204 data columns**. The displacement is
+not a function of the draw, column or cell value, and no `Int(Rnd*n)` stream
+in the full 2²⁴ orbit matches the recorded table. This failed comparison does
+not supply an exact formula for the allocation constants.
 
-- The reference columns are the ones the overs agree on, ranked by how many hold
-  the modal bin: 11 of 11 for the 24, against a next-best 6 (rec1) and 8 (rec0)
-  and a median of 3. **Record 1's 24 are record 2's, position for position**
-  (`(104k+93)//11`); record 0's are `(41k+33)//8` on its 124 columns.
-- With the layout fixed the frames fall out of the counter payload the peer was
-  pushing — each record frames its own, `[payload][1 ARQ control byte][CRC-16/
-  GENIBUS]`, so the search is 256 starts × 256 control bytes and the right one
-  reads 204 of 204 and 100 of 100 data columns against medians of 58 and 33.
-  Nine record-1 frames and ten record-0 frames give the same table column for
-  column.
-- Scored against the tape, each over reads 228 of 228 and 124 of 124 at one
-  alignment and chance at every other, with 24 of 24 on the reference columns the
-  frame cannot flatter; 14 of 15 and 49 of 51 overs decode to a clean CRC. A
-  second capture of the same night that neither table was measured from reads 7 of
-  8 and 50 of 53 the same way, and gives back the same reference layout.
-- The same near miss holds at both: `first_bin + Int(Rnd*span)` off the record's
-  own gap lands within −1..+3 of the measured bin, `{−1: 11, 0: 21, +1: 36, +2:
-  25, +3: 7}` over rec0's 100 data columns and `{3, 56, 83, 50, 12}` over rec1's
-  204. It is a property of the family, not of one record, and none of the three is
-  fitted to it.
+**Training symbols, 2026-09-02.** Record 2 has 6 training symbols in the same
+6144-sample span that the base level fills with 12. Its training allocation
+reads the base table from index 1, with no separate allocation constants;
+kestrel transmits and receives this level
+(see [Record 2 preamble](vara/01-physical-layer.md)).
+The count is the record's own field: 2 / 4 / 6 / 12 at records 0 / 1 / 2 / 3,
+so the two lower records have 4096-sample preambles.
+
+**Records 1 and 0, 2026-09-04 recordings.** Both use `bpc` 3 at stride 2.
+An allocation reaches only 16 bins of record 0's 64 and 16 of record 1's 32.
+For each column, one over is consistent with `2**bpc` base bins; the sets
+across different recorded payloads share exactly one base bin. In contrast,
+record 2 has 16 values at stride 2 on 32 bins, spanning a whole parity of its
+comb: its three recorded frames leave **0 of 228 columns unique** under this
+payload-independent check.
+
+- The 24 reference columns agree in **11 of 11 overs** at each lower record.
+  The next-best agreement is 6 at record 1 and 8 at record 0, with a median of 3.
+  Record 1's 24 reference positions equal record 2's, position for position:
+  `(104k+93)//11`. Record 0's are `(41k+33)//8` over its 124 columns.
+- Each record frames `[payload][1 ARQ control byte][CRC-16/GENIBUS]`.
+  Across 256 payload starts × 256 control bytes, the matching counter-payload
+  frame agrees on **204 of 204** and **100 of 100** data columns, respectively,
+  against medians of 58 and 33. Nine record-1 frames and ten record-0 frames
+  agree with the same table column for column.
+- At the matching alignment, each over agrees on **228 of 228** and
+  **124 of 124** columns, respectively; other alignments score at chance.
+  The reference columns agree **24 of 24**, independently of the payload.
+  **14 of 15** record-1 overs and **49 of 51** record-0 overs decode with a clean
+  CRC. A second recording from the same night, not used for the table
+  measurement, independently gives the same layout: **7 of 8** and **50 of 53**
+  overs score fully, respectively, with **24 of 24** reference columns matching.
+- The alternative `first_bin + Int(Rnd*span)` is within −1..+3 of the recorded
+  bin, with displacement counts `{−1: 11, 0: 21, +1: 36, +2: 25, +3: 7}` over
+  record 0's 100 data columns and `{3, 56, 83, 50, 12}` over record 1's 204
+  data columns in the same displacement order. It fails to match either table
+  exactly, as it does at record 2.
 
 ---
 
@@ -314,8 +303,7 @@ use.
 
 ## 7. Corrections owed back to the published record
 
-Two published or internal statements are wrong, and re-deriving these tables is what
-showed it. Recorded here so the correction travels with the tables.
+The published recurrence below needs a corrected boundary condition.
 
 - **SCS's PACTOR interleaver recurrence.** SCS's published pseudocode reads
   `S=1; P=0; OUT[i]=P; P+=M; if P > PACKET_SIZE then P=S; S+=1`. Read literally,
@@ -351,16 +339,16 @@ includes them:
 | `hfdesk_chat.mjs` | Authored source | Original JavaScript source at `hfmodem/ui/assets/hfdesk_chat.mjs`; station chat desk integration, shipped verbatim under AGPL-3.0-only | `tests/ui/test_browser_chat.py` |
 | `station_chat.mjs` | Authored source | Original JavaScript source at `hfmodem/ui/assets/station_chat.mjs`; station chat transport and protocol helpers, shipped verbatim under AGPL-3.0-only | `tests/ui/test_station_chat_protocol.py` |
 
-| Constant | How known | Held by |
+| Constant | Definition | Held by |
 |---|---|---|
 | Whitener | Computed — VB6 `Rnd`, `bit=s>>23` | byte-identical over the longest information block |
 | Interleavers | Computed — VB6 `Rnd` permutation stream | byte-identical over every record's permutation |
 | `alloc_col3`, `map2_col3` | Closed form — draws from the record-3→4 gap | byte-identical; closes on seed 15597635 |
 | `map1_col3`, `gray_map`, `hdr_raster_src` | Closed form — index formulae | byte-identical |
-| `constellation` | Reconstructed — VB6 `Pi` + x87 reduction | byte-identical; 22/32 cross labels inferred |
+| `constellation` | Exact floating point — VB6 `Pi` + x87 reduction | byte-identical. All 32 pos-4 labels are observed in recordings. |
 | Acquisition markers, `pre800` | Signed Hadamard-32 rows, RM(1,5) span | byte-identical; `32·I` real Gram |
 | Pilot positions | Reduced — 36 pilots | matches the recorded cell map; count 36 |
-| `grid480` | Measured — recorded on-air transmissions | 786/939 on the 128-lattice; 153 underived |
+| `grid480` | Fixed phase constants | 786/939 on the 128-lattice; 153 unspecified |
 | `symbol_pulse` | Designed — RRC at `[SCS-P4]` §11.8's roll-off, 31 taps; real-air sweep peaks there | does not ship; `gate` holds the shape and the Nyquist ISI |
 | `acq_window` | Designed — RRC at unit roll-off, 27 taps, peak at 13 of 32 | does not ship; 3/3 real markers at 0.997–0.998, Hann finds none |
 | `acq_lowpass` | Designed — `firwin(96, 400 Hz, Kaiser β 6.5)` | does not ship; first image band 76 dB down |

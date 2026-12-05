@@ -229,6 +229,8 @@ class Station:
             self.audio = StationAudio(
                 input_device=inp, output_device=out,
                 gain=cfg.audio.input_gain, blocksize=cfg.audio.blocksize,
+                latency=cfg.audio.latency, wasapi_mode=cfg.audio.wasapi_mode,
+                wasapi_auto_convert=cfg.audio.wasapi_auto_convert,
                 tx_latency_n=round((tx_latency_ms if tx_latency_ms is not None
                                     else cfg.resolved_profile.get("tx_latency_ms", 0))
                                    * CARD_RATE_HZ / 1000),
@@ -419,6 +421,7 @@ class Station:
         return {
             **self.sessions.snapshot(),
             "service": {"state": self.state, "ready": self.is_ready,
+                        "readiness_scope": "station" if self.replay is None else "replay/development",
                         "failed": list(self.failed), "reason": self.reason,
                         "claim_holder": self._claim_holder()},
             "station": {"mycall": self.cfg.station.mycall,
@@ -452,6 +455,11 @@ class Station:
                 self.sessions._changed()
 
     def own(self, *, receive=False):
+        # Gate live admission before claims, device opens or host readiness.
+        # Recording-backed development sessions keep their explicit replay scope.
+        if self.replay is None and recording(self.cfg.audio) is None:
+            from hfmodem.core.native_capabilities import require_station
+            require_station()
         if type(receive) is not bool:
             raise ValueError("receive must be boolean")
         if self._stop.is_set():
@@ -511,11 +519,12 @@ class Station:
                 self._last_inode_check = time.monotonic()
                 self._state("owning-receive" if receive else "owning")
                 self._poll_thread.start()
-                self.is_ready = not self.failed and self.state != "failed"
+                self.is_ready = not self.failed and self.state != "failed" and self.replay is None
                 self.sessions.admit()
                 if self._admission is not None:
                     self._admission.opened()
-                return {"state": self.state, "ready": self.is_ready}
+                return {"state": self.state, "ready": self.is_ready,
+                        "readiness_scope": "station" if self.replay is None else "replay/development"}
             except BaseException as exc:
                 deadline.cancel()
                 deadline.join()

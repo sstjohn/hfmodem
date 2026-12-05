@@ -80,9 +80,12 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from math import ceil, e
 from typing import Any
 
 import numpy as np
+from scipy.fft import fft, ifft, next_fast_len
+from scipy.special import lambertw
 
 from . import p3frame, placement, rx, spec
 
@@ -524,6 +527,8 @@ def field_rotation(Z: dict, start: int, path: placement.Path, near: float, *,
     `near` resolves it -- the angle a previous frame was read at, or the header
     block's own reading before the session has one. A half turn wrong is every
     bit inverted, so this is the one thing the field cannot say for itself.
+    Header readers derive their angles from the Python reference before any
+    caller uses them here; either input can cross the half-turn boundary.
 
     The weight is the sum's magnitude per cell, in the audio's own units. It
     compares two readings of the same buffer and nothing else, which is what
@@ -548,6 +553,9 @@ def field_rotation(Z: dict, start: int, path: placement.Path, near: float, *,
         y = z[idx]
         d = y[1:] * np.conj(y[:-1])
         total += np.sum(d ** power / (np.abs(d) ** (power - 1) + 1e-12))
+    reference = getattr(Z, 'reference', None)
+    if reference is not None and abs(total) <= 2e-12:
+        return field_rotation(reference(), start, path, near, fs=fs)
     if total == 0:
         return near, 0.0
     # Where the fold lands a frame that arrived on the published axes:
@@ -557,7 +565,10 @@ def field_rotation(Z: dict, start: int, path: placement.Path, near: float, *,
     total *= 1j if path.bits_per_cell == 1 else -1
     rot = float(np.angle(total)) / power
     turn = 2 * np.pi / power
-    return (rot + turn * round((near - rot) / turn),
+    ambiguity = (near - rot) / turn
+    if reference is not None and abs(abs(ambiguity - round(ambiguity)) - .5) <= 1e-10:
+        return field_rotation(reference(), start, path, near, fs=fs)
+    return (rot + turn * round(ambiguity),
             float(np.abs(total)) / (path.n_symbols * len(path.tones)))
 
 
@@ -601,7 +612,13 @@ HEADER_COMBS = tuple(sorted(
 """The distinct constant-header channel sets `HEADER_COMB_LEVELS` lights."""
 
 
-def header_of(Z: dict, starts: Iterable[int], path: placement.Path, *,
+def header_of(Z, starts, path, *, fs=FS):
+    """Read the strongest tracked header, using native arithmetic when available."""
+    from .p3_native import header_of as score
+    return score(Z, starts, path, fs=fs)
+
+
+def _header_of_python(Z: dict, starts: Iterable[int], path: placement.Path, *,
               fs: int = FS) -> p3frame.PacketHeader | None:
     """The header of the packet whose grid row 0 is one of `starts`, or None.
 
@@ -682,11 +699,20 @@ def header_of(Z: dict, starts: Iterable[int], path: placement.Path, *,
     else:
         fit, rot = np.abs(best), np.angle(best)
     k = int(fit.argmax())
+    from .p3_native import _SampledBank, _header_rotation
+    angle = (_header_rotation(Z, starts, path, fs)
+             if isinstance(Z, _SampledBank) else float(rot[k]))
     return p3frame.PacketHeader(int(ats[k]), int(vh[k]), float(fit[k]),
-                                float(rot[k]), bool(swapped[k]))
+                                angle, bool(swapped[k]))
 
 
-def header_anchors(Z: dict, span: int, *, fs: int = FS,
+def header_anchors(Z, span, *, fs=FS, step=None):
+    """Find constant-header peaks in already filtered basebands."""
+    from .p3_native import header_anchors as score
+    return score(Z, span, fs=fs, step=step)
+
+
+def _header_anchors_python(Z: dict, span: int, *, fs: int = FS,
                    step: int | None = None) -> list[p3frame.PacketHeader]:
     """Every packet header block in `span` samples of already-filtered baseband.
 
@@ -809,7 +835,13 @@ def anchor_gate(path: placement.Path) -> float:
     return VH_FIT if len(path.tones) <= len(spec.VH_CHANNELS) else HEADER_FIT
 
 
-def vh_anchors(Z: dict, span: int, *, fs: int = FS,
+def vh_anchors(Z, span, *, fs=FS, step=None):
+    """Find variable-header peaks on both carrier orders and all three clocks."""
+    from .p3_native import vh_anchors as score
+    return score(Z, span, fs=fs, step=step)
+
+
+def _vh_anchors_python(Z: dict, span: int, *, fs: int = FS,
                step: int | None = None) -> list[p3frame.PacketHeader]:
     """`header_anchors` for the levels whose comb is too narrow to match it.
 
@@ -1319,7 +1351,20 @@ class ProjectedMemory:
         self._planned.add(newest.cycle)
         return None
 
-    def search(self, path, deadline, *, clock, prekey_pin=None, sum_reserve=0.0):
+    def search_work(self, path, *, phases, prekey_pin=None):
+        """Bench-only fixed phase allowance, retaining the native trial queue.
+
+        A phase is one attempted alignment/confirmation, including a missing
+        projected cell. No elapsed-time deadline or measured sum cost enters
+        this policy. The ordinary search keeps its wall-clock policy.
+        """
+        if type(phases) is not int or phases < 0:
+            raise ValueError('phases must be a nonnegative integer')
+        return self.search(path, None, clock=None, prekey_pin=prekey_pin,
+                           _work_phases=phases)
+
+    def search(self, path, deadline, *, clock, prekey_pin=None, sum_reserve=0.0,
+               _work_phases=None):
         self.trials, self.cut = 0, False
         if not self.admits(path) or len(self._copies) < 2:
             return None
@@ -1347,23 +1392,26 @@ class ProjectedMemory:
                             for swaps in self._patterns(copies):
                                 self._pending.append(_FieldTrial(copies, swaps, d))
             queue = self._pending
-        if deadline - clock() < sum_reserve:
+        if _work_phases is None and deadline - clock() < sum_reserve:
             self.cut = bool(queue)
             return None
         while queue:
             trial = queue[0]
-            if clock() >= deadline or (self.trials >= 28 and trial.phase == 0):
+            if (_work_phases == 0 or _work_phases is None and clock() >= deadline
+                    or self.trials >= 28 and trial.phase == 0):
                 self.cut = True
                 return None
             key = tuple(c.cycle for c in trial.copies)
             if prekey_pin is None and key not in self._started_sums:
-                if deadline - clock() < sum_reserve:
+                if _work_phases is None and deadline - clock() < sum_reserve:
                     self.cut = True
                     return None
                 self._started_sums.add(key)
             if trial.confirmed:
                 queue.pop(0)
                 return self._accepted(trial, trial.field, path, newest)
+            if _work_phases is not None:
+                _work_phases -= 1
             phase = trial.phase
             d = trial.shift + (0, -CONFIRM_STEP, CONFIRM_STEP, 0)[phase]
             members = list(zip(trial.copies, trial.swaps))
@@ -1385,7 +1433,7 @@ class ProjectedMemory:
             elif field == trial.field:
                 trial.confirmed = True
                 # Even a successful trellis may finish after the listening allowance.
-                if clock() >= deadline:
+                if _work_phases is None and clock() >= deadline:
                     self.cut = True
                     return None
                 queue.pop(0)
@@ -1396,9 +1444,55 @@ class ProjectedMemory:
         return None
 
 
+class HeadedPreparation:
+    """Signal-independent preparation for one headed scan's segment geometry.
+
+    A corrected and nominal hypothesis share oscillators and the filter spectrum,
+    never filtered samples, anchors, CRC results or combining decisions. Keeping
+    this object local to the paired read bounds residency to that snapshot.
+    """
+
+    def __init__(self, size: int, *, fs: int = FS):
+        if size <= 0:
+            raise ValueError('headed preparation needs a nonempty segment')
+        self.size, self.fs = size, fs
+        pulse = rx._pulse(fs // 100)
+        self.overlap = pulse.size - 1
+        # Minimise overlap-add FFT work per input sample, as oaconvolve does.
+        optimum = -self.overlap * lambertw(-1 / (2 * e * self.overlap), k=-1).real
+        block = next_fast_len(ceil(optimum))
+        self.block = (next_fast_len(size + self.overlap)
+                      if pulse.size >= size or block >= size else block)
+        self.step = self.block - self.overlap
+        self.spectrum = fft(pulse, self.block, workers=1)
+        self.spectrum.flags.writeable = False
+        self.carriers = tuple(rx.carrier(c, fs, 0, size) for c in range(spec.N_CHANNELS))
+        for carrier in self.carriers:
+            carrier.flags.writeable = False
+
+    def baseband(self, audio: np.ndarray) -> dict:
+        if audio.ndim != 1 or audio.size != self.size:
+            raise ValueError('headed preparation segment changed')
+        count = (self.size + self.step - 1) // self.step
+        bank = {}
+        for cn, carrier in enumerate(self.carriers):
+            mixed = np.zeros(count * self.step, complex)
+            mixed[:self.size] = audio * carrier
+            blocks = fft(mixed.reshape(count, self.step), self.block, axis=-1, workers=1)
+            blocks *= self.spectrum
+            filtered = ifft(blocks, axis=-1, workers=1)
+            z = np.zeros(count * self.step + self.overlap, complex)
+            for i, values in enumerate(filtered):
+                start = i * self.step
+                z[start:start + self.block] += values
+            bank[cn] = z[:self.size + self.overlap]
+        return bank
+
+
 def decode_headed(audio: np.ndarray, lo: int, hi: int, *,
                   fs: int = FS, levels: tuple[int, ...] | None = None,
-                  memory: FieldMemory | None = None) -> tuple[Scan, int]:
+                  memory: FieldMemory | None = None,
+                  preparation: HeadedPreparation | None = None) -> tuple[Scan, int]:
     """Every packet in a burst that opens with a header block.
 
     Returns the scan and how many anchors were found, because those are separate
@@ -1418,7 +1512,12 @@ def decode_headed(audio: np.ndarray, lo: int, hi: int, *,
     scan = Scan()
     pulse = rx._pulse(sps)
     seg = audio[lo:min(len(audio), hi + int(spec.CYCLE_LONG_S * fs))]
-    Z = {cn: rx._baseband(seg, cn, fs, pulse) for cn in range(spec.N_CHANNELS)}
+    if preparation is None:
+        Z = {cn: rx._baseband(seg, cn, fs, pulse) for cn in range(spec.N_CHANNELS)}
+    else:
+        if preparation.fs != fs:
+            raise ValueError('headed preparation sample rate changed')
+        Z = preparation.baseband(seg)
     # The variable header anchors the narrow levels and the constant ones anchor
     # everything else. A packet wide enough for both is kept on the
     # sixteen-channel reading, which is the better-evidenced of the two; a

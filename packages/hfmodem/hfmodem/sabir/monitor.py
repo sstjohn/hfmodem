@@ -29,7 +29,6 @@ import argparse
 from contextlib import contextmanager
 import os
 import platform
-import shutil
 import sys
 import tempfile
 import threading
@@ -37,6 +36,7 @@ import time
 from dataclasses import dataclass
 from typing import Iterator, Optional
 
+from hfhost import executables
 import numpy as np
 
 from hfmodem.core import claim
@@ -345,11 +345,12 @@ def _stop_capture(proc):
 
 
 def device_chunks(device: str) -> Iterator[np.ndarray]:
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", *_ffmpeg_input(device),
+    exe = executables.executable_path("ffmpeg")
+    if exe is None:
+        raise SystemExit("ffmpeg not found -- install it, or pipe audio to --stdin")
+    cmd = [exe, "-hide_banner", "-loglevel", "error", *_ffmpeg_input(device),
            "-ac", "1", "-ar", str(FS), "-f", "s16le", "-"]
     with _device_claim(device) as held:
-        if shutil.which("ffmpeg") is None:
-            raise SystemExit("ffmpeg not found -- install it, or pipe audio to --stdin")
         try:
             proc = spawn_native(cmd, claim_fd=held.claim, long_lived=True, device=device)
             held.opened()

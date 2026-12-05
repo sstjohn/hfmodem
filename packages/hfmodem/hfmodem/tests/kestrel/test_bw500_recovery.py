@@ -3,7 +3,7 @@
 
 """The measured BW500 recovery of a first over the caller could not read.
 
-VARA HF stations, 2026-09-11, the caller's receive
+stations, 2026-09-11, the caller's receive
 corrupted over the responder's greeting: the caller keys nothing into that
 over's turnaround, the responder keys its idle 1.5 s after its unkey, and
 0.24 s after the idle ends the caller keys a 32-symbol session frame — SEED_OFF
@@ -12,12 +12,12 @@ from speed level 1 and climbs. Twice, to the symbol. The NAK token
 keyed into the turnaround instead drew four idles and no resend.
 
 The owed over here is the K5FIT greeting of 2026-09-11 under the same in-band
-fault the VARA HF greeting met: the receiver reads the clean K5FIT
+fault the recorded greeting met: the receiver reads the clean K5FIT
 frame now, so the fault is what leaves the over owed. It decodes as one
 level-4 frame at self-consistency 0.79 with a failed CRC — the live shape.
 
 The same fault on an over behind one already acknowledged is a second recovery
-the same evening: the VARA HF peer had taken our answer to over
+the same evening: the peer had taken our answer to over
 #6 and keyed its seventh as a two-frame level-1 burst our receiver could not
 read, and the re-acknowledgement ladder for #6 keyed its next rung behind it —
 which the peer read as the acknowledgement of #7 (``BUFFER 162, 153``) and
@@ -173,7 +173,7 @@ def test_the_responder_idle_draws_session_over_nak_at_the_peer_lead():
     _stream(hs, io, np.concatenate([quiet, idle, np.zeros(MK.FS)]))
     assert len(io.sent) == 1
     assert _is(io.sent[0], NAK, "K5FIT")
-    # The VARA HF caller's 0.242 s is on the air. Keyed at that lead on the
+    # The caller's 0.242 s is on the air. Keyed at that lead on the
     # stream, ours reached the peer 0.40-0.45 s behind its idle and drew nothing
     # (Pat at noise 0.6, 2026-10-21); the stream lead now leaves the rest to
     # our transmit path  [see VA._ANSWER_HELD_S]. The idle's last sample
@@ -278,8 +278,8 @@ def test_no_rung_goes_out_behind_an_over_that_will_not_decode():
     for n in range(1, VA._REACK_MAX + 1):
         hs.on_rx_audio(cue)
         assert len(io.sent) == n + 1 and hs._reacks == n
-    # Behind an over already read a VARA HF caller keys the 16-symbol 61/541
-    # (VARA HF pairs); 60/1117 there drew only idles from a VARA HF station.
+    # Behind an over already read a caller keys the 16-symbol 61/541
+    # (pairs); 60/1117 there drew only idles from a station.
     for burst in io.sent[1:]:
         assert _is(burst, VF.for_bw(VF.SESSION_OVER_NAK_SHORT, "500"), "KC9GHZ")
         assert not any(_is(burst, VF.for_bw(k, "500"), "KC9GHZ") for k in
@@ -290,7 +290,7 @@ def test_no_rung_goes_out_behind_an_over_that_will_not_decode():
 
 
 def test_a_rung_still_goes_out_when_nothing_unread_follows():
-    """A VARA HF responder that heard nothing behind its over keys its idle 1.5 s
+    """A responder that heard nothing behind its over keys its idle 1.5 s
     past its unkey. Begun sooner behind our answer than an over could have
     followed it, the idle says our answer went unheard, and the saved answer
     goes again; begun later, an over of its may have gone unread, and the rung

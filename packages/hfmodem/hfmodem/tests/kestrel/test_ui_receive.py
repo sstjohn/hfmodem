@@ -27,7 +27,7 @@ from hfmodem.tests.evidence import CORPUS, require_input
 
 FIXTURES = Path(__file__).parent / 'fixtures/kiss-ui-1031'
 PEER_FILE = FIXTURES / 'peer-packets.json'
-# Recovered from VARA HF emissions, so it stays out of the distribution.
+# Optional peer-packet fixture; it is outside the distribution.
 PEER = json.loads(PEER_FILE.read_text())['captures'] if PEER_FILE.exists() else []
 peer_captures = pytest.mark.skipif(not PEER, reason=f'recording unavailable: {PEER_FILE}')
 NATIVE = json.loads((FIXTURES / 'native-replay.json').read_text())['cases']

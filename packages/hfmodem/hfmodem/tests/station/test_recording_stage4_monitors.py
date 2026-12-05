@@ -36,13 +36,21 @@ def test_console_recorder_policy_native_clock_and_hourly_segments(stage4, monkey
 @pytest.mark.parametrize('policy', ('off', 'contacts', 'everything'))
 def test_live_monitor_keeps_decode_levels_and_continuous_lane(stage4, monkeypatch, capsys, policy):
     from hfmodem.besra import monitor, radio
+    from hfmodem.besra.phy.demodulator import DecodedFrame, SAMPLE_RATE
     monkeypatch.setenv('HFMODEM_RECORDING', policy)
     monkeypatch.setattr(monitor, 'CARD_RATE_HZ', 8)
     monkeypatch.setattr(monitor.time, 'time', stage4.clock)
     decoded = []
+    # Passive monitoring retains late observations without driving live ARQ.
+    positions = [SAMPLE_RATE // 4, 0, 5 * SAMPLE_RATE // 4, SAMPLE_RATE]
+    frame = DecodedFrame(type=0x24, name='IDLE', session_id=0x5E, ok=True)
+    render = monitor._render
 
     class Rolling:
-        def __init__(self, demod, report):
+        def __init__(self, demod, on_frame, *, on_observed):
+            assert on_frame is None
+            assert callable(on_observed)
+            self.report = on_observed
             self.pending = []
             self.funnel = NS(frames=0)
 
@@ -53,7 +61,9 @@ def test_live_monitor_keeps_decode_levels_and_continuous_lane(stage4, monkeypatc
             data = np.concatenate(self.pending) if self.pending else np.empty(0, np.float32)
             self.pending.clear()
             decoded.extend(data)
-            self.funnel.frames += bool(len(data))
+            if len(data):
+                self.report(positions[self.funnel.frames], frame)
+                self.funnel.frames += 1
             return data
 
         def flush(self):
@@ -71,7 +81,12 @@ def test_live_monitor_keeps_decode_levels_and_continuous_lane(stage4, monkeypatc
     assert len(decoded) == monitor.level.n == 16
     assert monitor.level.peak == .5
     assert monitor.level.rms == pytest.approx(np.sqrt(.15625))
-    assert 'peak' in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert 'peak' in output
+    assert [line for line in output.splitlines() if '  0x' in line] == [
+        f'{monitor._stamp(pos)}  {render(frame)}' for pos in positions
+    ]
+    assert monitor._frames == 4
     assert_idle(stage4, policy, 16)
 
 

@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""VARA BW500 control-token codec: round-trip, and recognition of VARA HF station audio.
+"""VARA BW500 control-token codec: round-trip, and recognition of station audio.
 
 The real-audio test is the interop proof — the detector, built only from the
-promoted spec-02 token patterns, must classify the control bursts a VARA HF station
+promoted spec-02 token patterns, must classify the control bursts a station
 keyed in a recorded session.
 """
 import numpy as np
@@ -67,7 +67,7 @@ def _bursts(a, thr=0.12, lo_s=0.15):
 
 
 @requires_control_bursts
-def test_detects_real_vara_control_bursts():
+def test_detects_recorded_vara_control_bursts():
     a = wav_mono(CONTROL_BURSTS)
     bursts = _bursts(a)
     recognised = sum(vc.detect_token(a[max(0, s - 128):e + 128]) is not None
@@ -140,19 +140,19 @@ def _ref_burst(side: str, t0: float, cols: int, pad: int = 128):
 
 @corpora.requires_bw2300_reference
 @corpora.requires_control_bursts
-def test_this_vocabulary_names_nothing_in_a_real_vara_bw2300_session():
+def test_this_vocabulary_names_nothing_in_a_recorded_bw2300_session():
     """The table this module used to carry for BW2300, and why it is gone.
 
     Four patterns read on 2026-07-23 off a session that is in no corpus,
     matching nothing since — not on either successful connect of 2026-08-23, not on
     the KB3AC-10 arm that reached CONNECTED and read three clean-CRC overs, not in
     any of the four monitor runs. That is a negative an HF channel can always
-    explain away, so what settles it is asserted here instead: two VARA HF
+    explain away, so what settles it is asserted here instead: two
     stations at BW2300, both directions recorded, every short
     frame in the session, no noise and no offset.
 
     What stands in its place is this: the BW500 vocabulary, which IS a promoted
-    spec fact, resolves none of those thirteen bursts either. A VARA HF station keys no
+    spec fact, resolves none of those thirteen bursts either. A station keys no
     DBPSK control token at BW2300 — of any vocabulary — and callers at that
     bandwidth are meant to reach `vara_arq._ack_plateau` and nothing here.
 
@@ -176,11 +176,11 @@ def test_this_vocabulary_names_nothing_in_a_real_vara_bw2300_session():
 
 @corpora.requires_bw2300_reference
 def test_the_real_bw2300_acknowledgement_is_the_connected_ack_waveform():
-    """What a VARA HF station's BW2300 acknowledgement is, since it is not a token.
+    """What a station's BW2300 acknowledgement is, since it is not a token.
 
     The burst spec 04 §4.2C specifies for CONNECT setup — eleven two-tone MFSK
     symbols of four 512-sample columns, on a fixed four-symbol preamble — and the
-    burst a VARA HF station answers each over with are one waveform. `_ack_plateau` is
+    burst a station answers each over with are one waveform. `_ack_plateau` is
     the reader for it, so it is what asserts here: all eleven 45-column bursts of
     the recorded session hold that preamble, on both sides, and neither of the two
     33-column turn bursts does.

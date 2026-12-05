@@ -83,11 +83,15 @@ def selected(root, witness):
     return found
 
 
-if __name__ == '__main__':
+def build_parser():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', help='directory holding the modem recording.json')
     parser.add_argument('witness', help='the witness recording')
-    args = parser.parse_args()
+    return parser
+
+
+if __name__ == '__main__':
+    args = build_parser().parse_args()
     for path, witness_path, selection in selected(args.root, args.witness):
         print(f'{path}|{witness_path}|{json.dumps(selection)}')

@@ -3,8 +3,8 @@
 """A VARA HF close can name a host level above what :data:`arq.phy.TX_CEILING`
 lets this station key — BW500's "FS Y" over closed ``0f 82``, naming level 15
 against a ceiling of 13. ``_note_close_level`` used to drop any close above the
-ceiling outright and fall back to record 4, which a VARA HF peer NAKs; the fix clamps
-the named level to the ceiling instead, which is what a VARA HF caller in the
+ceiling outright and fall back to record 4, which a peer NAKs; the fix clamps
+the named level to the ceiling instead, which is what a caller in the
 same spot keys and what a diagnostic run read 556/556 B against.
 """
 import numpy as np

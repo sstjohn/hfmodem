@@ -406,7 +406,7 @@ def peer_calls(witness: Path) -> list[str]:
     return [peer.split()[0].upper()] if peer.split() else []
 
 
-def main() -> None:
+def build_parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("ours")
     p.add_argument("witness")
@@ -424,6 +424,11 @@ def main() -> None:
                                    "to, for the frame anchor; defaults to the "
                                    "peer the witness sidecar names")
     p.add_argument('--selection', help='JSON with bound local and witness intervals')
+    return p
+
+
+def main() -> None:
+    p = build_parser()
     a = p.parse_args()
     selection = json.loads(a.selection) if a.selection else None
     if selection:

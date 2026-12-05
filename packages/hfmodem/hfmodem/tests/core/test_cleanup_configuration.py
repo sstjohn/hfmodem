@@ -50,23 +50,37 @@ def test_down_stops_workers_and_clears_known_line_after_config_edit(
         def proof(self):
             return nullcontext()
         def close(self):
-            pass
+            events.append('close backend')
     monkeypatch.setattr(down, 'Windows', Backend)
     monkeypatch.setattr(down_posix, 'Posix', Backend)
     monkeypatch.setattr(down, 'os', NS(name=platform, environ=down.os.environ))
     monkeypatch.setattr(claim, 'bootstrap', lambda: None)
-    monkeypatch.setattr(claim, 'acquire', lambda *a, **kw: 'descriptor')
-    monkeypatch.setattr(claim, 'release', lambda *a: None)
-    monkeypatch.setattr(claim, 'mutex_release', lambda *a: None)
+    def acquire(kind, operation, *, cleanup, publish):
+        assert (kind, operation, cleanup, publish) == ('cleanup', 'down', 'gate', False)
+        events.append('acquire unpublished claim')
+        return 'descriptor'
+    def release(descriptor, *, cleanup):
+        assert (descriptor, cleanup) == ('descriptor', 'gate')
+        events.append('release claim')
+    def mutex_release(gate):
+        assert gate == 'gate'
+        events.append('release gate')
+    monkeypatch.setattr(claim, 'acquire', acquire)
+    monkeypatch.setattr(claim, 'release', release)
+    monkeypatch.setattr(claim, 'mutex_release', mutex_release)
     def factory(port, *, line):
         assert (port, line) == ('fixture-line', 'rts')
         return 'fake both-low transport'
     monkeypatch.setattr(claim, 'line_factory', factory)
     monkeypatch.setattr(claim, 'line_proof', lambda factory: events.append('clear both lines') or 'low')
     monkeypatch.setattr(down.Settings, 'cat_proof', lambda self: 'none')
-    monkeypatch.setattr(down, '_record', lambda *a: None)
+    def record(line, cat):
+        assert (line, cat) == ('low', 'none')
+        events.append('record proof')
+    monkeypatch.setattr(down, '_record', record)
     assert down.run(path, None) == 0
-    assert events == ['stop worker', 'clear both lines']
+    assert events == ['stop worker', 'acquire unpublished claim', 'clear both lines',
+                      'record proof', 'release claim', 'release gate', 'close backend']
 
 
 @pytest.mark.parametrize('body', ['[rig', 'station="unfinished"\n', '[rig]\nport="unfinished"\n'])

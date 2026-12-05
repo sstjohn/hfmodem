@@ -57,7 +57,7 @@ CUTOFF_HZ = 100
 PASSBAND_HZ = (CUTOFF_HZ, 3023)
 #: TX BPF SEL 1, as the arm's menu readout reads it.
 TX_BPF_HZ = (100, 2900)
-#: How long a VARA link reads busy after the last thing read from it. A VARA HF
+#: How long a VARA link reads busy after the last thing read from it. A
 #: station polls an idle link about every 12 s, so a link whose two sides are both
 #: heard is never silent for 30 s; but often one side is all the footprint holds. On
 #: the 10-24 tape slot 1 carried AI7EQ's side of a chat with KD5LEE, and went 183 s between decoded frames
@@ -350,7 +350,7 @@ class _Channel:
         # just taken of the same audio, so `_read` feeds the idle reader first.
         self.idles = IdleReplies()
         self.requests = HandshakeScanner(calls, frontend=self.idles.control)
-        # A VARA HF station keys its closing ident on a mark at the channel's centre;
+        # A station keys its closing ident on a mark at the channel's centre;
         # the space, 750 Hz below, is outside the mix and leaves the mark on-off keyed.
         # The mix holds nothing above 1900 Hz, so it is read at an eighth of the rate.
         self.ident = CwReader(FS // IDENT_STEP, CENTRE_HZ)

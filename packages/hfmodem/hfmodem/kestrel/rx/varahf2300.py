@@ -165,23 +165,22 @@ class Record:
 
 # The BW2300 speed-level ladder (spec/06 §6.1c table + §6.1d coding fields).
 # Base = record 3 (BITRATE-4).
-# Records are indexed as VARA indexes them: host `BITRATE (N)` is record N-1, so
+# Record indices follow the host level: host `BITRATE (N)` is record N-1, so
 # the base level a gateway calls BITRATE (4) is record 3 and the robust level it
 # drops to below it, BITRATE (3), is record 2 -- one gear down, not one up.
 #
 # Record 2 is the same index law as the base one octave slower: 1024-sample
 # one-hot symbols over the same audio band read at twice the resolution, 32 bins
-# instead of 16, four bits a column at stride 2. Reversed off recorded VARA audio
-# 2026-08-25 -- 228 columns, band 17..48 of a 1024-FFT and the 24 reference
-# columns all read off the tape, three overs bin-for-bin.
+# instead of 16, four bits a column at stride 2: 228 columns, band 17..48
+# of a 1024-FFT and 24 reference columns. The table agrees bin-for-bin with
+# three recorded overs (2026-08-25).
 # Records 1 and 0 are the two below it and the bottom of the ladder: record 1
 # on record 2's comb and columns at three bits a column, record 0 on 2048-sample
 # symbols reading 64 bins at 33..96, 124 columns, also three bits. Both take the
-# rate-1/3 turbo branch, and both were reversed off the 2026-09-04 gear-down
-# tapes -- eleven overs of differing payloads at each record for the reference
-# layout, then nine record-1 and ten record-0 frames giving the same table column
-# for column.
-# Their training symbol counts came off the same tapes: the preamble is 2/4/6/12
+# rate-1/3 turbo branch. The reference layout agrees across eleven overs of
+# differing payloads at each record in the 2026-09-04 recordings; nine record-1
+# and ten record-0 frames agree with the same table column for column.
+# The preamble in those recordings is 2/4/6/12
 # symbols at records 0/1/2/3, which is 4096 samples at the two low records and
 # 6144 at the two high ones, not one constant.
 # Records 4-8 are absent: no recording of this project holds one.
@@ -192,14 +191,13 @@ class Record:
 # a wider comb -- 20 bins at 6..25 instead of 16 at 9..24 -- with the same 512-
 # sample no-CP symbol, the same 395 columns, the same 24 reference columns, the
 # same coding chain (hence `il=3`) and the same 92-byte frame. Its allocation
-# table is the same LCG stream quantised to 20 bins (`tablegen.alloc_col3`), so
-# nothing about it is measured. Established 2026-09-02 on the 2026-07-21 recorded
-# link-setup over, whose frame is known in advance, and confirmed on seven off-air
-# overs from NS0A, KC9GHZ and KO2F that a reference implementation logged as
-# `CONNECTED ... 2750`.
-# BW2750 records 1/2 ARE measured:
-# VARA HF recoveries on 2026-09-16 use the same coding and 1024-sample symbols as
-# BW2300's lower records, but distinct allocations on a 40-bin comb at 12..51.
+# table is the same LCG stream quantised to 20 bins (`tablegen.alloc_col3`).
+# Verification dated 2026-09-02 agrees with the known-frame link-setup over
+# recorded on 2026-07-21 and seven off-air overs from NS0A, KC9GHZ and KO2F,
+# logged as `CONNECTED ... 2750`.
+# BW2750 records 1/2 agree with recordings checked on 2026-09-16. They use the
+# same coding and 1024-sample symbols as BW2300's lower records, but distinct
+# allocations on a 40-bin comb at 12..51.
 # These records are receive-only; their presence does not extend the TX ladder.
 RECORDS = {
     0:  Record(0, "rec0-floor",   96,  300,  12, 3, 2048, 64, 33, 2, 124, _BASE_LEADIN + 2),
@@ -234,7 +232,7 @@ INDEX_LEVELS_BW = {"2300": INDEX_LEVELS,
 
 
 #: Levels kestrel keys, ascending — the index records whose training preamble is
-#: reversed. Nothing shifts gear into record 2 yet: the ARQ layer keys the base
+#: defined. Nothing shifts gear into record 2 yet: the ARQ layer keys the base
 #: level and this says only that the waveform is renderable.
 KEYABLE_LEVELS = tuple(lv for lv in LEVELS if RECORDS[lv].lead)
 
@@ -627,8 +625,8 @@ def _onair_llr(mag: np.ndarray, level: int) -> np.ndarray:
     won by the wrong bin — but the true bin was the runner-up in 23 of those and
     lost by under 3 dB in 45, so a hard read hands the turbo decoder 284 confident
     wrong bits and it fails, while the same audio read this way decodes to a clean
-    CRC at every alignment tried and to the bytes a reference implementation returns
-    off the same recording.
+    CRC at every alignment tried and to the bytes from an independent
+    implementation decoding the same recording.
     """
     r = RECORDS[level]
     data_col = _roles()[level][2]
@@ -729,7 +727,7 @@ def decode_burst(audio: np.ndarray, level: int | None = None) -> Frame2300:
 
 
 # --------------------------------------------------------------------------- #
-# Real-VARA-capture decoder: segment a recorded BW2300 session into DATA overs
+# Recorded-session decoder: segment a recorded BW2300 session into DATA overs
 # and decode each at the base level (spec/01 §2300 promoted law). This is the
 # open-loop interop path — it decodes real captured VARA BW2300 DATA audio.
 def detect_overs(audio: np.ndarray, min_len: int = 190000) -> list:
@@ -975,7 +973,7 @@ def index_guard(audio: np.ndarray, levels=INDEX_LEVELS, hz: float = 0.0,
     family instead of one level. What it is for is telling "no over here" apart
     from "an over this build cannot read": a gateway that drops a gear keys a
     waveform whose reference columns still line up, at a record the base-level
-    score reads as noise. Measured on a 2026-08-14 recorded VARA HF link, the
+    score reads as noise. Measured on a 2026-08-14 recorded link, the
     record-2 over scores 24 of 24 at its own level and 5 at the base one, against
     a 7 of 24 ceiling for gaussian noise — which is why scoring only the base
     level reported that over as silence. The audio is read ``hz`` off our grid,

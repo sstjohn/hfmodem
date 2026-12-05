@@ -98,9 +98,9 @@ def test_only_our_idle_with_a_queue_draws_an_ask(bw, negative):
 
 @pytest.mark.parametrize("bw", ["2300", "2750"])
 def test_our_idle_with_nothing_queued_draws_keepalive_b(bw):
-    """The 32-symbol idle is a poll: a VARA HF answerer holding an empty turn keys
+    """The 32-symbol idle is a poll: an answerer holding an empty turn keys
     it until something answers and times out when nothing does (p1, p2), and a
-    VARA HF caller answers every poll with keepalive-B, the 32-symbol no-traffic
+    caller answers every poll with keepalive-B, the 32-symbol no-traffic
     form, not an ask."""
     hs, io = released(bw)
     audio, end = idle(bw)

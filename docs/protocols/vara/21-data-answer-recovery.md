@@ -2,7 +2,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # DATA acknowledgements and lost-answer recovery
 
-Measured with VARA HF stations, including recorded VARA HF and Kestrel-to-VARA HF BW2300 exchanges on 2026-09-19. This section supersedes any earlier
+Measured in peer-to-peer and Kestrel-to-peer BW2300 exchanges on 2026-09-19. This section supersedes any earlier
 suggestion that silence after DATA means the DATA should be repeated.
 
 A missing answer is ambiguous: the peer may have received DATA and advanced, or
@@ -16,7 +16,7 @@ The descriptors below use the existing `vara_frames` seed offset / preadvance
 notation. These are HF observations; the VARA FM connection-request article by
 Billy Penley describes a different exchange.
 
-| Situation | Caller action | VARA HF responder answer | Result |
+| Situation | Caller action | Responder answer | Result |
 | --- | --- | --- | --- |
 | Intact intermediate answer | Decode the eight-symbol two-tone continue | — | Retire exactly one pending block, send the next |
 | Lost intermediate answer | Called-keyed 60/683 or 60/745, alternating with successful full DATA boundaries | Called-keyed 288/1 | Pending DATA was received; advance exactly once |
@@ -30,13 +30,13 @@ missing-DATA evidence. A recorded BW2300 exchange with four lost answers reprodu
 BW2750 sequence: queries 683, 745, 683, 745; replies 1, 1, 1, 311.
 The full-DATA phase advances on every successfully keyed full frame, including
 a NAK retry. Queries, refused writes and unrelated idles do not advance it.
-A recorded VARA HF exchange with a lost DATA and a lost retry ACK exposed the retry case; see
+A recorded exchange with a lost DATA and a lost retry ACK exposed the retry case; see
 [lower-record recovery](../../implementation/vara/24-lower-record-recovery.md).
 
 The implementation starts the intermediate query deadline 1.8 seconds after
 DATA unkey. It allows 4.5 seconds per intermediate query reply and at most three
 successfully transmitted queries per pending block. These are bounded recovery
-policy values, not a claim that VARA HF stations use exactly these retry limits. Refused
+policy values, not a claim that stations use exactly these retry limits. Refused
 transport writes spend no transmission budget. An explicit NAK retry starts a
 new DATA reply window without replenishing either budget.
 
@@ -53,7 +53,7 @@ receiver mute and the transport's post-transmit guard remove the opening symbol.
 A generic shape detector correctly refuses a burst without that symbol.
 
 Three native KC9GHZ BW2300 reply windows from September 18 have all seven tail
-pairs intact. They agree with three independently confirmed VARA HF replies
+pairs intact. They agree with three independently confirmed recorded replies
 on September 19, and are the link's generated continue tail
 ([04 §4.2C](04-frame-block-formats.md), answer tails).
 The matcher requires all seven tail pairs live, clear and exact,
@@ -98,7 +98,7 @@ immediate short reply was damaged; the first query reply was an exact 288/311.
 The receiver recognized it, but the state machine wrongly restricted acceptance
 to one remaining short block. Four queued blocks therefore stalled the link.
 
-VARA HF caller behaviour establishes the missing meaning. With 438 bytes
+Recorded caller behaviour establishes the missing meaning. With 438 bytes
 still buffered, the first recorded 288/311 query reply
 reduced `BUFFER` to 349 and selected level 3. The next native DATA frame had a valid
 CRC and contained the next 47 bytes, starting at byte 178 of the queued message.
@@ -130,7 +130,7 @@ not claim that the initial noise-based hold has been eliminated.
 Native reply fixtures and the recorded exchanges are in
 `tests/kestrel/fixtures/kc9ghz-downshift-0920/`; early idle fixtures are in
 `tests/kestrel/fixtures/kc9ghz-early-idle-0920/`.
-The VARA HF stations measured are speed limited to the four low levels; this does not
+The stations measured are speed limited to the four low levels; this does not
 establish higher-level or BW500 downshift behavior.
 
 ## Evidence and limits
@@ -139,12 +139,12 @@ Native, shipped control-only fixtures and source sample boundaries are under
 `tests/kestrel/fixtures/data-replies-0919/`. Full development artifacts
 are not required at runtime.
 
-- VARA HF BW2300 clean and four-intermediate-ACK-loss recordings: 393 bytes caller to
+- Recorded BW2300 clean and four-intermediate-ACK-loss recordings: 393 bytes caller to
   responder and 230 bytes back, exactly, empty buffers and clean disconnects.
-- VARA HF BW2300 missing-DATA recording: the responder had delivered zero payload bytes and both peers were
+- Recorded BW2300 missing-DATA recording: the responder had delivered zero payload bytes and both peers were
   connected at the intact query; its 288/1117 reply matched all 32 symbols.
-  The VARA HF stations recovered all bytes, initially retransmitting at a lower record.
-- VARA HF BW2300 short-final ACK-loss recording: damaged initial ACK, then exact
+  The stations recovered all bytes, initially retransmitting at a lower record.
+- Recorded BW2300 short-final ACK-loss recording: damaged initial ACK, then exact
   query/request/drained controls and 79/230 exact host bytes.
 - Kestrel BW2300 B2F clean and two-ACK-loss runs: 235 outgoing and 645 incoming
   message bytes, exact in both directions. Independent recording/actual-RX audit

@@ -635,10 +635,12 @@ def test_p3_breakin_projection_keeps_its_packet_width_through_settle(
     r.protocol = onair.Protocol.PACTOR3
     r._p3_peer_confirmed = True
     r.cycle_long = long
-    at = tx.boundary - onair.ISS_GUARD_CYCLES * r.cycle_n - r.data_n
+    # A CS3 head projects the short changeover packet even on a long cycle.
+    width = onair.P3_PACKET_N
+    at = tx.boundary - onair.ISS_GUARD_CYCLES * r.cycle_n - width
     r.note_peer_codeword(at, onair.P3_CS_N, "BREAK-IN", "K7ABC",
                          protocol=onair.Protocol.PACTOR3)
-    assert r._peer_air_evidence()[1] == r.data_n
+    assert r._peer_air_evidence()[1] == width
     seen = []
     forget = r.forget_stale
 
@@ -651,7 +653,7 @@ def test_p3_breakin_projection_keeps_its_packet_width_through_settle(
     assert seen[0][0] == r.boundary(1) - round(tx.settle * onair.FS)
     assert seen[0][1] is not None
     assert seen[-1][1] is None
-    assert tx.tx_key_up - at > onair.ISS_GUARD_CYCLES * r.cycle_n + r.data_n
+    assert tx.tx_key_up - at > onair.ISS_GUARD_CYCLES * r.cycle_n + width
     assert len(tx.keyed) == 2
 
 

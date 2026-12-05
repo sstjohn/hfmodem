@@ -199,3 +199,16 @@ def test_a_failing_ruff_fails_the_gate(tmp_path):
     _tree(tmp_path, ruff=1)
     r = _run(tmp_path)
     assert r.returncode != 0, r.stdout + r.stderr
+
+
+def test_large_exclusion_list_keeps_claim_command_bounded(tmp_path):
+    _tree(tmp_path)
+    kestrel = tmp_path / 'packages/hfmodem/hfmodem/tests/kestrel'
+    for index in range(400):
+        (kestrel / f'test_excluded_{index:04d}.py').write_text(
+            'def test_excluded():\n    assert False\n')
+    (kestrel / 'test_channel_busy.py').write_text(
+        'import sys\ndef test_busy_still_runs():\n'
+        '    assert len(" ".join(sys.argv).encode()) < 8192\n')
+    r = _run(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr

@@ -13,6 +13,7 @@ import pytest
 
 from hfmodem.shrike import arq, onair, p3rx, pactor1, rx, rxfront, spec
 from hfmodem.tests.shrike.archive import requires_ws8eoc_p3
+from hfmodem.tests.shrike.onair_support import delivered
 from hfmodem.tests.shrike.test_grid import _Bench, _Rig
 from hfmodem.tests.shrike.test_p3_gateway_acquisition import audio
 
@@ -110,6 +111,7 @@ def run_late(monkeypatch, tmp_path, entry_number, lose_first, *, scan_cost=.006,
     entry_reads = []
     entry_heads = []
     work = []
+    received = delivered(monkeypatch)
 
     class Host(onair.PtcHost):
         def __init__(self, *args, **kwargs):
@@ -206,15 +208,17 @@ def run_late(monkeypatch, tmp_path, entry_number, lose_first, *, scan_cost=.006,
     with contextlib.redirect_stdout(output):
         onair.main()
     log = output.getvalue()
+    taken = received(hosts[0])
     (outdir / "session.log").write_text(log)
     (outdir / "result.json").write_text(json.dumps(dict(
         respond_after_entries=entry_number, first_response_lost=lose_first,
         emitted_entries=peer.entries, peer_phase=peer.p3_phase,
         controls=peer.controls,
-        delivered=bytes(hosts[0].channel(hosts[0].ptchn).rx).decode("ascii"),
+        delivered=taken.decode("ascii"),
         pending_at_changeover=None if hosts[0].entry_result is None else
         [part.hex() for part in hosts[0].entry_result]), indent=2) + "\n")
     return dict(peer=peer, host=hosts[0], rx=receivers[0], log=log, outdir=outdir,
+                delivered=taken,
                 entry_reads=entry_reads, entry_work=work, entry_heads=entry_heads)
 
 
@@ -226,7 +230,7 @@ def test_late_recorded_changeover_through_complete_session_loop(
     got = run_late(monkeypatch, tmp_path, entry_number, lose_first)
     assert len(got["peer"].entries) >= entry_number
     assert "changeover -> IRS" in got["log"]
-    assert bytes(got["host"].channel(got["host"].ptchn).rx) == (
+    assert got["delivered"] == (
         b"RMS Trimode 1.4.3.0\r\nW9SSJ has 118 d")
     assert got["peer"].controls
     assert all(errors == 0 for _, _, _, errors in got["peer"].controls)
@@ -283,7 +287,7 @@ def test_old_reader_cost_costs_no_slot_and_no_delivery(monkeypatch, tmp_path):
     """
     slow = run_late(monkeypatch, tmp_path, 5, False, scan_cost=.0162)
     got = slow
-    assert bytes(got["host"].channel(got["host"].ptchn).rx) == (
+    assert got["delivered"] == (
         b"RMS Trimode 1.4.3.0\r\nW9SSJ has 118 d")
     assert got["peer"].controls
     assert all(errors == 0 for _, _, _, errors in got["peer"].controls)
@@ -303,8 +307,7 @@ def test_old_reader_cost_costs_no_slot_and_no_delivery(monkeypatch, tmp_path):
     quick = run_late(monkeypatch, tmp_path, 5, False, scan_cost=.006)
     assert [m for m in LOSS_MARKERS
             if m in before_the_last_delivery(quick["log"])] == []
-    assert bytes(quick["host"].channel(quick["host"].ptchn).rx) == bytes(
-        got["host"].channel(got["host"].ptchn).rx)
+    assert quick["delivered"] == got["delivered"]
     slots = lambda run: [first // SLOT for first, _ in run["peer"].emissions]
     assert slots(slow)[:30] == slots(quick)[:30]
     assert len(slots(slow)) >= 30

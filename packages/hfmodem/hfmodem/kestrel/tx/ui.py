@@ -83,7 +83,7 @@ def _aprs(info, as_captured):
             addressee = name + (f'-{ssid}' if ssid else '')
             plain = info[m.end():]
             expanded = b':' + addressee.ljust(9).encode() + b':' + plain
-            # VARA HF stations expand a leading 0x05 to "ack", even if it was literal input.
+            # Receivers expand a leading 0x05 to "ack", even if it was literal input.
             if ssid <= 15 and (as_captured or expanded == info and not plain.startswith(b'\x05')):
                 if plain.startswith(b'ack'):
                     plain = b'\x05' + plain[3:]
@@ -98,7 +98,7 @@ def compact(message, *, as_captured=False, full_path=False):
         + b'\x03\xf0' + message.info, message.command)
     if as_captured:
         # Capture reproduction includes the fabricated and truncated identities
-        # VARA HF stations send.
+        # stations send.
         frame = replace(frame, addresses=tuple(replace(
             a, base=re.match(r'[A-Z0-9]*', a.base.strip().upper())[0])
             for a in frame.addresses))

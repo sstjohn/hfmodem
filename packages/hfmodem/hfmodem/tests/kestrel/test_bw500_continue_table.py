@@ -3,7 +3,7 @@
 
 """The BW500 caller's continue: seven state symbols keyed to the called station.
 
-Ninety VARA HF-keyed continues off nine BW500 recordings say the seven symbols behind
+Ninety recorded continue bursts from nine BW500 recordings say the seven symbols behind
 the lead are a function of the called station, the keying station's role, and
 the state of the over just answered — its speed level, plus whether its
 per-frame field is ``0x81``. All four caller states of W9SSJ -> KC9GHZ are
@@ -129,7 +129,7 @@ def test_the_w1aw_links_taped_tails_are_its_generated_ones():
 def test_a_low_level_over_read_once_holds_its_level(name, level):
     """The VARA HF resend our caller could not climb, answered at KC9GHZ with
     frame 0: one clean read is not grounds to ask for more. The taped tail
-    here was a VARA HF caller asking a level up on a quiet channel; ours asked
+    here was a caller asking a level up on a quiet channel; ours asked
     K5FIT for two on 40 m, 2026-09-24 05:30Z, and lost the next over."""
     hs, io = _station("KC9GHZ")
     assert hs._answer_data_over(_low(name))

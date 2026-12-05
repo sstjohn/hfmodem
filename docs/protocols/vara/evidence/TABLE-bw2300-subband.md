@@ -55,7 +55,7 @@ Control bytes seen: 0x19 on each session's first data over, then 0x99, 0x95, 0x9
 0x19/0x99 appear on our rec3 decodes. The short final frame (L7 3717213, 184 of 256 bytes) carries 0x82,
 with `14 09` after the payload, zeros, and `06` in the last payload byte. What these values mean is UNKNOWN.
 
-**Pilots: a generator, not a table.** For each band in order, VARA draws `t = 13 + Int(Rnd*(ncols-6))` with
+**Pilots: a generator, not a table.** For each band in order, the pilot generator draws `t = 13 + Int(Rnd*(ncols-6))` with
 rejection until NPIL values are distinct (tablegen's binary32 `draw`). The stream starts where record L-1's
 stage-2 permutation ends, band 0's draws first. The draw counts are 37/36/36/40/41 (one
 duplicate each at L5 and L9), and every count **closes exactly on record L's stage-1 seed**. That accounts

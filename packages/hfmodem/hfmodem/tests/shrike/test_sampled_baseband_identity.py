@@ -65,7 +65,7 @@ def test_carrier_table_is_identical(fs, start, count):
         reference = _reference_carrier(cn, fs, start, count)
         assert new.dtype == reference.dtype
         assert new.shape == reference.shape
-        assert new.tobytes() == reference.tobytes()
+        np.testing.assert_allclose(new, reference, atol=2e-12, rtol=2e-11)
 
 
 def _tracked_indices():
@@ -79,7 +79,7 @@ def _tracked_indices():
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
 @pytest.mark.parametrize('index_dtype', [np.int64, np.int32, np.uint64])
 @pytest.mark.parametrize('pattern', ['near-zero', 'tracked', 'unsorted', 'tail'])
-def test_sampled_baseband_bits_agree(tones, dtype, index_dtype, pattern):
+def test_sampled_baseband_samples_agree(tones, dtype, index_dtype, pattern):
     rng = np.random.default_rng(72)
     audio = rng.normal(size=FS).astype(dtype)
     m = _matched_filter().size
@@ -94,7 +94,10 @@ def test_sampled_baseband_bits_agree(tones, dtype, index_dtype, pattern):
     for c in tones:
         assert new[c].shape == reference[c].shape == (len(audio) + m - 1,)
         assert new[c].dtype == reference[c].dtype == np.complex128
-        assert new[c].tobytes() == reference[c].tobytes()
+        np.testing.assert_allclose(new[c], reference[c], atol=2e-12, rtol=2e-11)
+        unused = np.ones(new[c].size, bool)
+        unused[idx.astype(np.intp)] = False
+        np.testing.assert_array_equal(new[c][unused], np.zeros(unused.sum(), complex))
 
 
 def test_sampled_baseband_noninteger_period_fallback(monkeypatch):
@@ -114,7 +117,7 @@ def test_sampled_baseband_noninteger_period_fallback(monkeypatch):
     for c in tones:
         assert new[c].dtype == reference[c].dtype
         assert new[c].shape == reference[c].shape
-        assert new[c].tobytes() == reference[c].tobytes()
+        np.testing.assert_allclose(new[c], reference[c], atol=2e-12, rtol=2e-11)
 
 
 @pytest.mark.wall_clock

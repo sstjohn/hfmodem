@@ -50,3 +50,11 @@ def test_a_late_slot_is_given_up_on_its_real_lateness(tmp_path, monkeypatch, cap
     gone = [line for line in out.splitlines() if f"SLOT 1 {onair.SLOT_GONE}" in line]
     assert gone and "by +0.0 ms" not in gone[0], gone
     assert f"SLOT 1 {onair.SLOT_HELD}" not in out
+
+
+def test_recovered_word_early_return_still_reports_the_given_up_slot(tmp_path, monkeypatch, capsys):
+    s = _scene(tmp_path, monkeypatch)
+    monkeypatch.setattr(onair, '_p4_read_hold', lambda *a, **kw: 2)
+    slot, _, _, _ = _regrid(s, 1)
+    assert slot == 2 and not s.live.emissions
+    assert f'SLOT 1 {onair.SLOT_GONE}' in capsys.readouterr().out

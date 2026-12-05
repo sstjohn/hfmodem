@@ -33,7 +33,6 @@ from __future__ import annotations
 import atexit
 import logging
 import os
-import shutil
 import subprocess
 import sys
 import threading
@@ -42,6 +41,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+from hfhost import executables
 import numpy as np
 
 log = logging.getLogger(__name__)
@@ -79,12 +79,14 @@ def find_rigctl(rigctl: str = "rigctl") -> Path:
     """
     if os.path.dirname(rigctl):
         exe = Path(rigctl).expanduser()
-        if not os.access(exe, os.X_OK):
+        runnable = (executables.executable_path(str(exe)) if sys.platform == 'win32'
+                    else os.access(exe, os.X_OK))
+        if not runnable:
             raise SystemExit(f"NOT KEYING: no executable rigctl at {exe} -- "
                              f"check the path that was named, or pass a bare "
                              f"'rigctl' and let PATH answer")
-        return exe
-    found = shutil.which(rigctl)
+        return Path(runnable) if sys.platform == 'win32' else exe
+    found = executables.executable_path(rigctl)
     if found is None:
         raise SystemExit(
             "NOT KEYING: hamlib's rigctl is not on PATH, and it is what tunes "
@@ -457,9 +459,10 @@ class RollingDecoder:
     the budget is ~0.6 s; the data ACKs run to the same 2.0 s repeat. A window costs
     26 ms to decode on `rf-corpus/7102k_065457.wav` and 103 ms on the 2026-08-05
     KE8LVA session (median per 6.25 s window; a busy channel offers the acquisition
-    walk far more to try), so 0.25 s steps — a frame reports within a step of
-    ending, measured well inside it — spend 10-41% of one core. The 3-4 ms and 2%
-    this used to claim reproduce on nothing in the corpus.
+    walk far more to try), so 0.25 s steps spend 10-41% of one core. The 3-4 ms and 2%
+    this used to claim reproduce on nothing in the corpus. Live verdicts also wait
+    for the body and peer trailer bound plus `FRAME_MARGIN_S`; polling and capture
+    block alignment can add latency to that bound, never shorten it.
 
     Audio arrives on the sound card's thread and is only queued there; `pump` does
     the decoding on the caller's thread and returns the audio it took, so a caller
@@ -471,7 +474,7 @@ class RollingDecoder:
     #: the way a burst gate loses one straddling its open or close. It also puts the
     #: 48->12 kHz resampler's edge transient inside another window's interior.
     OVERLAP_S = 6.0
-    #: Room past a failed frame's last sample before its verdict is believed. Two
+    #: Room past the peer's whole transmission before its verdict is released. Two
     #: things live in it: the 48->12 kHz resampler's edge, where `resample_poly`'s
     #: Kaiser FIR runs 40 taps at the card rate against zero padding (0.83 ms), and
     #: the demodulator's symbol-timing searches, which read a little past
@@ -481,18 +484,20 @@ class RollingDecoder:
     #: with a second to spare (8PSK.2000.100 at 3 dB wants 5 ms through the card
     #: edge; ConAck500 and 4FSK.500.100 want 20 at the native rate). 0.1 s is five
     #: times that and is also the sound card's own block, the grain the newest edge
-    #: advances in, so the headroom costs no step.
+    #: advances in. Keep this margin separate from the peer's trailer duration.
     FRAME_MARGIN_S = 0.1
+    #: TRAILER is a transmitter setting, not a field in the received header.
+    #: With no independently known peer setting, allow ardopcf's full supported
+    #: range. AddTrailer (Modulate.c) emits one extra 10 ms symbol even at zero.
+    #: Do not substitute our own modem's TRAILER: it says nothing about the peer.
+    PEER_TRAILER_MAX_MS = 200
     #: Re-finding a frame in the next window's overlap reproduces its stream offset
     #: exactly (measured: identical under every buffer alignment tried), so this
     #: guard only has to absorb resampler rounding. Far shorter than any frame.
     #:
-    #: It has to be matched per position rather than carried as a high-water mark.
-    #: Acquisition does not find frames in stream order — a frame whose leader is
-    #: weak surfaces windows after a later one — so a mark set by the later frame
-    #: silently swallows the earlier one for good. Measured on the 2026-08-05
-    #: KE8LVA session: 11 frames, five of them ConReq2000M, reported only once the
-    #: mark stopped running ahead of them.
+    #: Position slots allow a failure to upgrade to success. Separately, live
+    #: reports may not rewind past the newest successful frame: acquisition can
+    #: find a weak old leader after ARQ has already advanced to a later turn.
     #:
     #: The slot carries the verdict as well as the position, because the hold-back
     #: that keeps a cut frame out of it is only as good as the span it is handed.
@@ -504,9 +509,27 @@ class RollingDecoder:
     #: position and is reported; nothing displaces a decode.
     DEDUP_S = 0.05
 
-    def __init__(self, demod, on_frame, *, resample: bool = True) -> None:
+    def __init__(self, demod, on_frame, *, on_observed=None, resample: bool = True,
+                 peer_trailer_ms: int = PEER_TRAILER_MAX_MS) -> None:
+        """Use a known peer TRAILER setting, or bound it by the supported maximum.
+
+        The bound is independent of capture/polling phase and channel energy.
+        An explicit setting must describe the peer, not our transmit trailer.
+
+        ``on_frame`` may advance live ARQ, so it never receives a verdict older
+        than its latest success. ``on_observed`` receives every deduplicated
+        verdict, including late acquisition, and must not drive ARQ. Monitors
+        and recording analysis use it with ``on_frame=None``: a frame too late
+        to answer is still a frame heard on the recording. Both callbacks share
+        the same acquisition, pending successes and body/trailer hold-back.
+        """
+        if not isinstance(peer_trailer_ms, int) or not 0 <= peer_trailer_ms <= 200:
+            raise ValueError("peer trailer must be 0..200 milliseconds")
+        # Match ardopcf HostInterface.c's rounding and Modulate.c's extra symbol.
+        self._peer_trailer_samples = (1 + (peer_trailer_ms + 9) // 10) * (SAMPLE_RATE // 100)
         self._demod = demod
         self._on_frame = on_frame
+        self._on_observed = on_observed
         self._resample = resample                # capture at 48 k (sound card) vs native 12 k
         self._rate = FS_RADIO if resample else SAMPLE_RATE
         self._q: list[np.ndarray] = []
@@ -518,6 +541,9 @@ class RollingDecoder:
         self._decoded_to = 0
         self._seen: list[tuple[int, bool]] = []   # positions reported, and their verdict
         self._frames = 0
+        self._pending = []                       # (absolute header position, verdict)
+        self._latest_success = -1
+        self._busy_until = 0                     # latest acquired body end
 
     @property
     def funnel(self) -> RxFunnel:
@@ -555,67 +581,69 @@ class RollingDecoder:
         if not self._buf.size:
             return
         at = self._span(self._n - self._buf.size)
-        # The latest sample a frame may end on and still count as wholly arrived.
-        horizon = self._span(self._n) - int(self.FRAME_MARGIN_S * SAMPLE_RATE)
+        # frame_span ends at the BODY, not at peer unkey. Deduct the trailer
+        # separately, then leave the settling margin after the whole transmission.
+        # ardopcf ARQ.c instead waits 250 + extraDelay ms after DecodeCompleteTime
+        # (set once SoundInput.c has consumed the body), covering its 210 ms max
+        # trailer. Our synthetic padding can decode earlier, so anchor to samples.
+        body_horizon = self._span(self._n) - int(self.FRAME_MARGIN_S * SAMPLE_RATE)
+        horizon = body_horizon - self._peer_trailer_samples
         window = np.concatenate([self._at_ardop_rate(), _TAIL])
         guard = int(self.DEDUP_S * SAMPLE_RATE)
         for f in self._demod.decode(window, at=at):
             pos = at + f.offset
+            # Inspect the entire window before allowing any callback to key a
+            # reply. A late decode of an earlier transmission says nothing about
+            # whether a newer transmission is still on air. Retain its bound
+            # across windows even if acquisition temporarily loses the header.
+            self._busy_until = max(self._busy_until, pos + frame_span(f.type))
             slot = next((s for s in self._seen if abs(pos - s[0]) < guard), None)
             if slot is not None and (slot[1] or not f.ok):
                 continue
-            # A frame cut short by the newest window edge cannot validate, so a clean
-            # decode is whole by definition and reports at once — a gateway answering
-            # appears within a step. A failed one waits for its own last sample, which
-            # the header already names (`frame_span`), so a frame reported failed is
-            # one the channel failed and not one the edge cut. Release it unheld and
-            # the truncated first sighting wins the dedup and suppresses the complete
-            # frame: measured on rf-corpus/7102k_065457.wav, where 3 of the 4 ConReqs
-            # are first seen with ~1.1 s of themselves still to come and arrive
-            # ok=False carrying no callsign at all.
-            #
-            # The wait is the frame's own, not a flat OVERLAP_S, because a flat one is
-            # the frame's length over again for nothing and the peer is not waiting.
-            # Against WM4RB on 2026-08-14 the gateway ran a measured 6.42 s metronome
-            # — a 4.41 s frame, then 2.01 s to answer in — and our DATANAKs keyed at
-            # frame-end +2.25 to +2.70 s, four of four, every one landing after the
-            # repeat had already begun. The cadence cannot say whether they were
-            # heard: that 2.01 s runs off the gateway's own frame end and a NAK
-            # neither starts it nor stops it (`ARQ.c:2143` and `2210-2212`; only an
-            # ACK stops the repeat). What IS observed is that the gearshift never
-            # fired and the whole data phase failed. Replayed off that capture
-            # and the W6IDS one of the same night, the failed data frames report at
-            # end +0.23 to +0.55 s where the flat wait left them at +1.83 to +2.11 s —
-            # inside both gateways' windows rather than outside every one of them.
-            # Two of WM4RB's four still arrive ~2.1 s late, and that is acquisition
-            # finding them late, not this wait.
-            #
-            # The span is read off the type, and a `header_only` frame's type is a
-            # guess — but not a guess about how long the frame is. No valid type
-            # sits one header symbol from another with matching parity, and
-            # `Demodulator._scan_header` reports nothing from its fallback loop
-            # without leader behind the header, so a guessed type is a real
-            # transmission's own header read on the grid its own leader set.
-            # Holding every guess for the longest frame anyone can send instead
-            # (4FSK.2000.600, 5.26 s) is the conservative-looking rule, and W6IDS's
-            # cadence refuses it: 4.14 s between headers for a 2.04 s frame on
-            # 2026-08-29, so fourteen of the nineteen header-only sightings of that
-            # slot would have been answered from inside the gateway's next
-            # transmission (`test_a_guessed_type_is_still_released_at_its_own_length`).
-            if not f.ok and not final and pos + frame_span(f.type) > horizon:
+            # A cut body's failure is not a channel verdict. Unlike a success
+            # (which may clear memory ARQ), it must be decoded again with the
+            # whole body present and settled. Keep its airtime bound above, but do
+            # not turn a disappearing partial-window guess into a later NAK or
+            # a recorded observation just because time has elapsed.
+            if not final and not f.ok and pos + frame_span(f.type) > body_horizon:
                 continue
-            if slot is not None:
-                self._seen.remove(slot)
-            self._seen.append((pos, f.ok))
-            self._frames += 1
-            self._on_frame(pos, f)
+            pending = next((s for s in self._pending if abs(pos - s[0]) < guard), None)
+            if pending is not None:
+                if pending[1].ok:
+                    continue
+                self._pending.remove(pending)
+            # Keep a success while waiting for body + trailer + settling time.
+            # Memory ARQ clears its combining state on success, so decoding the
+            # same arrival again need not reproduce that successful verdict.
+            self._pending.append((pos, f))
+
+        if final or self._busy_until <= horizon:
+            for pos, f in sorted(self._pending, key=lambda item: item[0]):
+                slot = next((s for s in self._seen if abs(pos - s[0]) < guard), None)
+                if slot is not None:
+                    self._seen.remove(slot)
+                self._seen.append((pos, f.ok))
+                self._frames += 1
+                if self._on_observed is not None:
+                    self._on_observed(pos, f)
+                # ARQ state has already advanced on the newer frame. Releasing
+                # an older DATA (or BREAK/control) now can deliver duplicate bytes
+                # and answer a turn the peer has already left. A failed verdict
+                # may still upgrade at the same position until a newer report.
+                if self._on_frame is None or pos < self._latest_success - guard:
+                    continue
+                # A header-only failure cannot retire an earlier valid decode.
+                if f.ok:
+                    self._latest_success = max(self._latest_success, pos)
+                self._on_frame(pos, f)
+            self._pending.clear()
         self._decoded_to = self._n
         self._seen = [s for s in self._seen if s[0] >= at]   # no window reaches back further
         # Keeps OVERLAP_S plus a step. The longest ARDOP frame runs 5.52 s and its
-        # hold-back ends FRAME_MARGIN_S past that, so a frame released from the
-        # hold-back still has lead-in ahead of it rather than starting at sample zero
-        # of its window — acquisition triggers on a rise out of silence and has none
-        # without it.
+        # hold-back adds at most 210 ms of trailer plus FRAME_MARGIN_S, so a frame
+        # released from it still has lead-in ahead of it rather than starting at
+        # sample zero of its window — acquisition triggers on a rise out of silence
+        # and has none without it.
         self._buf = self._buf[-int((self.OVERLAP_S + self.STEP_S) * self._rate):]
 
     def _at_ardop_rate(self) -> np.ndarray:

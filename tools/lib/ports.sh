@@ -58,17 +58,13 @@ case "$RIG_NAME" in
   x6100|x6100_stock|x6100_relay) RIG_EXPECT_MODEL=X6100 ;;
 esac
 RIG_CAT_PTT=$(PYTHONPATH="$REPO/packages/hfmodem${PYTHONPATH:+:$PYTHONPATH}" "$_rig_python" -c '
-import sys
-from hfmodem.core.rigs import RIGS
-profile = RIGS[sys.argv[1]]
-backend = profile.get("ptt_backend")
-if sys.argv[1] == "generic":
-    import os, tomllib
-    from pathlib import Path
-    path = os.environ.get("HFMODEM_STATION")
-    ptt = tomllib.loads(Path(path).read_text()).get("rig", {}).get("ptt", {}) if path else {}
-    backend = ptt.get("backend", "rts" if "line" in ptt else "cat")
-print(int(backend == "cat"))' "$RIG_NAME") || exit 1
+import os, sys
+from hfmodem.core import config
+from hfmodem.core.rigs import resolve_profile
+path = os.environ.get(config.STATION_ENV)
+profile = (config.load(path, rig_name=sys.argv[1]).resolved_profile if path else
+           resolve_profile(sys.argv[1])[1])
+print(int(profile.get("ptt_backend") == "cat"))' "$RIG_NAME") || exit 1
 if [ "$RIG_CAT_PTT" = 1 ]; then PTT_PORT=; fi
 export RIG_CAT_PTT CAT_PORT PTT_PORT
 AUDIO_IN="$AUDIO"
@@ -183,6 +179,13 @@ require_ports() {
   if [ -z "$PTT_PORT" ]; then
     PTT_PORT="$(derive_ptt "$CAT_PORT")" \
       || die "set PTT_PORT or [rig.profiles.<rig>] ptt_port to the line that keys this rig, and run again"
+  fi
+}
+
+require_vara_line_ptt() {
+  if [ "${RIG_CAT_PTT:-0}" = 1 ]; then
+    printf '%s\n' 'CAT-keyed VARA requires tools/onair.py; use it for vara, vara-mail or pounce.' >&2
+    return 1
   fi
 }
 
@@ -623,6 +626,8 @@ try:
         end([child, *descendants])
     elif mode == 'settings':
         print('\n'.join(map(str, settings()[2:])))
+    elif mode == 'cat-backend':
+        down.record_cat_backend(claim.ClaimDescriptor(9), args[0])
     elif mode == 'daemon-starting':
         down.clear_daemon_stop()
     else:

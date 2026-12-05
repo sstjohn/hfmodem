@@ -2,9 +2,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # PACTOR-4 C2 generator and PRNG
 
-The second turbo component's input permutations were measured from recordings
-first. Coded Modulation Library (CML) recipes that construct them were then
-found for twelve of the thirteen runtime sizes. The
+Coded Modulation Library (CML) recipes construct the second turbo component's
+input permutations for twelve of the thirteen runtime sizes. The
 1160-entry permutation is available exactly, but its original seed and call
 history remain unresolved.
 

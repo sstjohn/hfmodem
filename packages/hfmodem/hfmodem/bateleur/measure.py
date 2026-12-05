@@ -176,7 +176,7 @@ def presets(name):
     raise ValueError(f"no measurement preset {name!r}")
 
 
-def main(argv=None) -> int:
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("waveform", nargs="?")
     parser.add_argument("mode", nargs="?")
@@ -189,6 +189,11 @@ def main(argv=None) -> int:
     parser.add_argument("--sweep", type=float, help="signed triangular sweep rate in Hz/s, limits +/-75 Hz")
     parser.add_argument("--workers", type=int, choices=(1,), default=1)
     parser.add_argument("--output", type=Path, required=True)
+    return parser
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
     if args.preset:
         jobs = presets(args.preset)

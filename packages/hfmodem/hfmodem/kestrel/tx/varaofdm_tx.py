@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Transmitter for VARA's coherent OFDM levels, the inverse of ``rx.varaofdm``.
+"""Transmitter for VARA coherent OFDM levels, the inverse of ``rx.varaofdm``.
 
 The symbol shape is the tape's own, rendered back to the 16-bit floor
 (docs/protocols/vara/evidence/TAPER-WINDOW.md): each 1024-sample IFFT is taken

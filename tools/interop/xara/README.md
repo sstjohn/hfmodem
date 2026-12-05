@@ -1,51 +1,40 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 
-# Offline Kestrel/Xara validation
+# Offline Kestrel/Xara compatibility tests
 
-This source validation kit connects the real Kestrel host/runtime and unchanged
-Xara station through generated PCM. It checks exact payloads in both directions
-and orderly disconnect without a radio, sound device, CAT, socket server or VM.
-Xara is an independent peer; these checks do not establish VARA conformance.
+This kit supports ongoing compatibility testing between Kestrel and Xara,
+two open implementations of the VARA protocol. It exchanges generated PCM and
+checks exact payloads both ways and orderly disconnect. A pass shows agreement
+for the tested versions, channel settings and cases. Runs need no radio,
+sound device, CAT, socket server or VM.
 
-The kit is included in the complete source release. It also runs from a Git
-checkout. A wheel-only installation does not contain this source tool. Nothing
-fetches Xara, installs Rust, builds the adapter or runs these checks during normal
-package installation, builds, pytest or release qualification. All commands below
-are explicit requests.
+Run the kit from hfinterop or from `tools/interop` in hfmodem. Setup and test
+commands run only when requested. Normal package installation, builds, pytest
+and release qualification do not prepare peers or run these cases.
 
 ## Start in a clean environment
 
-Extract the complete source release and change to its top-level directory, the
-one containing `packages/` and `tools/`. Install Python 3.13 or later, Git, curl,
-and a native compiler/linker: Xcode Command Line Tools on macOS, or a C build
-toolchain such as build-essential on Debian/Ubuntu. First setup needs network
-access to GitHub, Rust's distribution service and the Cargo registry. No station
-configuration or hardware access is needed.
-
-Create a new virtual environment and install the three matching local packages:
+Use the [shared Python environment and Kestrel selection](../README.md#first-pair).
+Commands below run from the interop root (hfinterop, or `tools/interop` in hfmodem).
+Install Git, curl and a native compiler/linker (Xcode Command Line Tools on macOS,
+or build-essential on Debian/Ubuntu). Setup also accesses GitHub, Rust and Cargo. No station configuration or hardware access is needed.
 
 ```sh
-python3.13 -m venv .venv
-.venv/bin/python -m pip install --no-cache-dir ./packages/hfhost ./packages/creance ./packages/hfmodem
-bash tools/interop/xara/check.sh setup
-bash tools/interop/xara/check.sh session --bw 500 --caller kestrel \
+bash xara/check.sh setup
+bash xara/check.sh session --bw 500 --caller kestrel \
   --out /tmp/hfmodem-xara-first
 ```
 
-The shell entry uses `HFMODEM_INTEROP_PYTHON` when set, then this source tree's
-`.venv`, then `python3`. A real Git worktree may also reuse its shared repository's
-`.venv`; an extracted archive never borrows an enclosing checkout's environment.
-For another virtual environment, set `HFMODEM_INTEROP_PYTHON` to its absolute
-Python executable. `python3 tools/interop/xara/cli.py` is the direct entry using
-that interpreter. Setup itself uses only the Python standard library. Sessions
-use the installed runtime dependencies, including NumPy and SciPy.
+The shell entry uses `HFMODEM_INTEROP_PYTHON` when set, otherwise `python3`
+on PATH. Kestrel uses installed packages unless `HFMODEM_TREE` selects a complete
+checkout. Setup itself uses only the Python standard library.
 
 Pytest is needed only for the explicit harness selftests:
 
 ```sh
-.venv/bin/python -m pip install --no-cache-dir pytest
-bash tools/interop/xara/check.sh selftest -q
+"$HFMODEM_INTEROP_PYTHON" -m pip install --no-cache-dir pytest
+bash xara/check.sh selftest -q
 ```
 
 These checks cover the sample scheduler, source/archive identity, cache and build
@@ -55,25 +44,26 @@ remains outside default pytest collection. Channel/parser/classification checks
 need neither setup nor Rust:
 
 ```sh
-OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
-VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1 BLIS_NUM_THREADS=1 \
-nice -n 19 .venv/bin/python -m pytest tools/interop/xara/checks.py -k peer_free -q
+nice -n 19 bash xara/check.sh selftest -q -k peer_free
 ```
 
 ## Select the peer explicitly
 
 Default setup fetches Xara v0.1.3 commit
 `09a9201381b00499ada9d9c816bd05bb8f175705` from
-<https://github.com/x0rro/xara>. It prepares a local minimal Rust 1.90.0 toolchain
+<https://github.com/Tom-Neverwinter/xara-streisand>. This substitute source
+serves the exact pinned commit; the original upstream
+(<https://github.com/x0rro/xara>) no longer serves it. Xara is MIT licensed,
+© 2026 x0rro. Setup prepares a local minimal Rust 1.90.0 toolchain
 and builds the offline adapter with the checked-in Cargo.lock and `--locked`.
 It does not modify the shell profile or system Rust installation.
 
 Tags, full hashes and remote HEAD remain available on request:
 
 ```sh
-bash tools/interop/xara/check.sh setup --xara-ref v0.1.3
-bash tools/interop/xara/check.sh setup --xara-ref 09a9201381b00499ada9d9c816bd05bb8f175705
-bash tools/interop/xara/check.sh setup --xara-ref HEAD
+bash xara/check.sh setup --xara-ref v0.1.3
+bash xara/check.sh setup --xara-ref 09a9201381b00499ada9d9c816bd05bb8f175705
+bash xara/check.sh setup --xara-ref HEAD
 ```
 
 Setup resolves the request to an immutable commit, creates a separate detached
@@ -101,23 +91,23 @@ heavy job at a time.
 
 ```sh
 # All three HF bandwidths, both callers, 256 bytes each way.
-bash tools/interop/xara/check.sh session --keep-going --record-audio \
+bash xara/check.sh session --keep-going --record-audio \
   --out /tmp/hfmodem-xara-limited
 
 # High speed capable TEXT, BW2300, both callers, 4096 bytes each way.
-bash tools/interop/xara/check.sh session --bw 2300 --registered \
+bash xara/check.sh session --bw 2300 --registered \
   --compression TEXT --bytes 4096 --record-audio --keep-going \
   --out /tmp/hfmodem-xara-text
 
 # Host timing diagnostic; Xara caller at both wide bandwidths.
-bash tools/interop/xara/check.sh session --bw 2300 --bw 2750 --caller xara \
+bash xara/check.sh session --bw 2300 --bw 2750 --caller xara \
   --application-gap 3 --keep-going --out /tmp/hfmodem-xara-delayed
 
 # Independent cross-decoding at every normal HF level, plus QAM pairs.
-bash tools/interop/xara/check.sh phy --pairs --out /tmp/hfmodem-xara-phy
+bash xara/check.sh phy --pairs --out /tmp/hfmodem-xara-phy
 
 # Optional Xara/Xara control sessions.
-bash tools/interop/xara/check.sh control --out /tmp/hfmodem-xara-control
+bash xara/check.sh control --out /tmp/hfmodem-xara-control
 ```
 
 A session passes only on exact payload bytes both ways, no duplicate bytes after
@@ -135,11 +125,11 @@ idle answer, the short-frame trailer and the SSID packing all depend on them:
 ```sh
 # Idle exchanges keyed to calls other than the defaults, then a caller whose
 # trailer marker is substituted (K0ABS), then letter and zero-padded SSIDs.
-bash tools/interop/xara/check.sh session --bw 2750 --registered --bytes 1024 \
+bash xara/check.sh session --bw 2750 --registered --bytes 1024 \
   --application-gap 30 --kestrel-call KC9GHZ --xara-call W1AW --out /tmp/hfmodem-xara-idle
-bash tools/interop/xara/check.sh session --bw 500 --registered --bytes 1024 \
+bash xara/check.sh session --bw 500 --registered --bytes 1024 \
   --kestrel-call K0ABS --xara-call KC9GHZ --out /tmp/hfmodem-xara-marker
-bash tools/interop/xara/check.sh session --bw 500 --registered --bytes 1024 \
+bash xara/check.sh session --bw 500 --registered --bytes 1024 \
   --kestrel-call W1AW-01 --xara-call KC9GHZ-T --out /tmp/hfmodem-xara-ssid
 ```
 
@@ -161,15 +151,17 @@ separately by `harness_sha256`. Package versions and runtime declarations must a
 
 Downloaded sources, local toolchain, generated manifests and adapter binaries go
 under `${XDG_CACHE_HOME:-$HOME/.cache}/hfmodem/xara-interop/<source-id>`. The source
-ID namespaces the cache by the resolved Kestrel source path, so separate kits do
-not silently change each other's active peer. Nothing is written into installed
+ID namespaces the cache by the selected checkout, the enclosing hfmodem checkout
+for in-tree use, or the standalone kit directory. Existing in-tree cache IDs are
+preserved, and separate kits do not silently change each other's active peer. Nothing is written into installed
 package resources. Every run validates the exact clean Xara commit and adapter
 receipt against current Rust source/manifest/lock hashes and the binary digest.
 Moving the kit or changing adapter build inputs requires explicit setup again.
 
 | Variable | Purpose |
 | --- | --- |
-| `HFMODEM_INTEROP_ROOT` | Select another complete Kestrel source tree; imported package origins are checked |
+| `HFMODEM_TREE` | Select a complete Kestrel checkout instead of installed packages; imported package origins are checked |
+| `HFMODEM_INTEROP_ROOT` | Compatibility alias for `HFMODEM_TREE`; `HFMODEM_TREE` takes precedence when both are set |
 | `HFMODEM_INTEROP_CACHE` | Override the generated-product cache |
 | `HFMODEM_INTEROP_XARA` | Use a clean checkout matching the explicitly resolved peer commit |
 | `HFMODEM_INTEROP_TOOLCHAIN` | Reuse a local toolchain directory containing `cargo/` and `rustup/` |
@@ -198,9 +190,8 @@ release, operate a station, publish artifacts or select another peer implicitly.
 ## Impaired channels and the ladder
 
 SNR2500 is signal power while keyed divided by noise power in 2500 Hz, expressed
-in dB: `10 log10(Pkeyed / (N0 * 2500))`. This is the convention VARA and Winlink
-figures use. The reference interval is 250–2750 Hz. Silence between transmissions
-does not count as signal power. QRN is additional interference and is excluded
+in dB: `10 log10(Pkeyed / (N0 * 2500))`. The reference interval is 250–2750 Hz.
+Silence between transmissions does not count as signal power. QRN is additional interference and is excluded
 from the AWGN SNR. Requested SNR is before fading; the channel never raises the
 noise gain to follow a fade.
 
@@ -280,24 +271,24 @@ reverse payload delivery alone cannot explain a failed close or connect.
 
 ```sh
 # One custom channel, both callers and all bandwidths.
-bash tools/interop/xara/check.sh session --snr 3 --fading moderate --seed 20261025 \
+bash xara/check.sh session --snr 3 --fading moderate --seed 20261025 \
   --keep-going --out /tmp/hfmodem-xara-moderate
-bash tools/interop/xara/check.sh control --snr 3 --fading moderate --seed 20261025 \
+bash xara/check.sh control --snr 3 --fading moderate --seed 20261025 \
   --keep-going --out /tmp/hfmodem-xara-moderate-control
 
 # Paired default and full ladders, including independent PHY controls.
-bash tools/interop/xara/check.sh ladder --ladder default --keep-going \
+bash xara/check.sh ladder --ladder default --keep-going \
   --out /tmp/hfmodem-xara-ladder
-bash tools/interop/xara/check.sh ladder --ladder full --keep-going \
+bash xara/check.sh ladder --ladder full --keep-going \
   --out /tmp/hfmodem-xara-full
 
 # Explicit channel flags select one custom paired condition, instead of --ladder.
-bash tools/interop/xara/check.sh ladder --snr 10 --offset 50 --drift 0.1 \
+bash xara/check.sh ladder --snr 10 --offset 50 --drift 0.1 \
   --clock-ppm 50 --qrn standard --bw 2300 --keep-going \
   --out /tmp/hfmodem-xara-custom
 
 # Standalone impaired PHY, levels 1 and 4, with Xara-TX/Xara-RX controls.
-bash tools/interop/xara/check.sh phy --level 1 --level 4 --snr 3 \
+bash xara/check.sh phy --level 1 --level 4 --snr 3 \
   --out /tmp/hfmodem-xara-phy-noise
 ```
 
@@ -348,3 +339,15 @@ included, took 26 s at BW500 and 32 s at BW2300 and BW2750. The slowest Xara/Xar
 took 14 s at BW500 and 21 s at the wide bandwidths. The full ladder runs 516 paired cases,
 about eight times the default. Expect around three hours, plus the PHY waterfall.
 Run one heavy job at a time; all commands remain explicit and outside normal builds.
+
+## Any modem pair
+
+`pair` delegates to the [shared entry](../README.md); A defaults to this kit,
+B is `--with`, and either station may call. Each selected external peer needs
+its own explicit setup; pairing never fetches it. All three HF bandwidths and
+both callers run by default.
+
+```sh
+bash xara/check.sh pair --with opennms --bw 500 \
+  --keep-going --out /tmp/xara-opennms-pair
+```

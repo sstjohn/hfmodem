@@ -29,6 +29,8 @@ def configuration(*, transmit=True, cat='none', protocols=None):
 
 @pytest.fixture(autouse=True)
 def data_dir(tmp_path, monkeypatch):
+    from hfmodem.core import native_capabilities
+    monkeypatch.setattr(native_capabilities, 'require_station', lambda: {})
     monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path / 'data'))
     import sounddevice
     monkeypatch.setattr(sounddevice, 'query_devices', lambda *a, **kw: {'hostapi': 0})
@@ -79,6 +81,8 @@ class FakeAudio:
 
 @pytest.fixture
 def station(tmp_path, monkeypatch, fake_claim):
+    from hfmodem.core import native_capabilities
+    monkeypatch.setattr(native_capabilities, 'require_station', lambda: {})
     monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path / 'data'))
     path = tmp_path / 'station.toml'
     path.write_text('[station]\ntransmit = false\n')
@@ -561,7 +565,7 @@ def test_failed_host_bind_reports_unready(station, monkeypatch):
     monkeypatch.setattr(hosts, '_build_one', lambda *a: hosts.Served('ale', server, (), False))
     monkeypatch.setattr(hosts, '_start', lambda server: (_ for _ in ()).throw(OSError('port busy')))
     result = station.own(receive=True)
-    assert result == {'state': 'owning-receive', 'ready': False}
+    assert result == {'state': 'owning-receive', 'ready': False, 'readiness_scope': 'station'}
     assert station.failed == [{'name': 'ale', 'why': 'port busy'}]
     station.release()
 
@@ -1916,3 +1920,41 @@ def test_the_fatal_verdict_is_settled_and_confirmed_before_it_is_written(monkeyp
     with pytest.raises(Exited):
         station._finish_fatal('test')
     assert seen == [((1, b'recording seal cut short\n'), False)]
+
+
+def test_replay_never_reports_full_station_readiness(station, monkeypatch):
+    from hfmodem.core import native_capabilities
+    monkeypatch.setattr(native_capabilities, 'require_station',
+                        lambda: pytest.fail('replay should remain available without native kernels'))
+    station.replay = np.zeros(1)
+    result = station.own(receive=True)
+    assert result['readiness_scope'] == 'replay/development'
+    assert result['ready'] is False
+    assert station.is_ready is False
+    assert station.snapshot()['service']['ready'] is False
+    assert station.snapshot()['service']['readiness_scope'] == 'replay/development'
+
+
+def test_audio_stream_policy_reaches_runtime(tmp_path, monkeypatch):
+    opened = []
+    class Audio:
+        def __init__(self, **kw):
+            opened.append(kw)
+        def subscribe(self, consumer):
+            pass
+        def open(self):
+            pass
+    cfg = configuration(transmit=False)
+    from dataclasses import replace
+    cfg = replace(cfg, audio=replace(cfg.audio, wasapi_mode='shared',
+                                    wasapi_auto_convert=True, latency='high', blocksize=0))
+    monkeypatch.setattr(process, 'StationAudio', Audio)
+    monkeypatch.setattr(process.devices, 'find_device', lambda name, direction, **kw: name)
+    station = process.Station(cfg)
+    station.recording_root = tmp_path
+    station.open_audio()
+    station.capture.close()
+    assert opened[0]['wasapi_mode'] == 'shared'
+    assert opened[0]['wasapi_auto_convert'] is True
+    assert opened[0]['latency'] == 'high'
+    assert opened[0]['blocksize'] == 0

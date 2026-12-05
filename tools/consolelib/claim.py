@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
-from datetime import datetime
 import errno
 import io
 import os
@@ -13,6 +12,7 @@ import sys
 import threading
 import time
 
+from hfhost.lifecycle import on_windows_worker
 from hfmodem.core import claim as hardware
 from hfmodem.core import coexist, posix
 from hfmodem.core.native import NativeChild, REAP_GRACE_S
@@ -208,14 +208,21 @@ def lease(mode, *, env=None):
 
 
 def remember(process, *, entry=None):
-    child = NativeChild(process.pid, hardware.process_started(process.pid),
+    child = _remember_process(process, entry=entry)
+    if getattr(_local, 'held', False):
+        _local.children.append(child)
+    return process
+
+
+@on_windows_worker
+def _remember_process(process, *, entry=None):
+    started = entry.started if entry is not None else hardware.process_started(process.pid)
+    child = NativeChild(process.pid, started,
                         getattr(process, 'stdin', None), getattr(process, 'stdout', None),
                         getattr(process, 'stderr', None), _process=process, _win_entry=entry)
     process._claim_child = child
-    if getattr(_local, 'held', False):
-        _local.children.append(child)
     coexist.event('child_spawned', pid=child.pid, started=child.started)
-    return process
+    return child
 
 
 def spawn(descriptor, argv, *, role, handles=None, **options):
@@ -285,15 +292,131 @@ class WindowsTree:
             entry.close()
 
 
+def _guard(faults):
+    """Protection for one stop, decided over every process that stop would end.
+
+    A lifecycle owner is ended with its whole Job, so the question is asked of
+    the Job's members, never only of its root. The survivor state is read here
+    because the lifecycle worker evaluates the guard on its own thread. A
+    record that cannot be read shields nothing and is reported in ``faults``;
+    membership that cannot be read (``scope`` None) spares the Job whenever
+    anything protected exists at all.
+    """
+    uncertain = getattr(_local, 'cat_survivors_uncertain', False)
+    survivors = {pid for pid, _ in getattr(_local, 'cat_survivors', ())}
+
+    def check(function, *args):
+        try:
+            return function(*args)
+        except BaseException as exc:
+            faults.append(exc)
+
+    def protected(scope):
+        if uncertain:
+            return True
+        if scope is None:
+            return bool(survivors) or check(_cleanup_owner) is not None
+        scope = set(scope)
+        return not survivors.isdisjoint(scope) or any([check(cleanup_tree, pid) for pid in scope])
+
+    return protected
+
+
+def _stop_alone(entry, protected, *, owner_unreached=False):
+    """The conservative stop of one process: guard, request, grace, TerminateProcess.
+
+    ``owner_unreached`` says its lifecycle owner, if it has one, could not be
+    consulted: the Job's members are then unknown to the guard, and the owner
+    is marked unresolved so its claim admits no launch meanwhile.
+    """
+    if entry is None or (owner_unreached and protected(None)) or protected({entry.pid}):
+        return False
+    from hfmodem.core import winownership, winproc
+    if owner_unreached:
+        winownership.block(entry.pid)
+    result = winproc.Stopper(entry, reap_grace=REAP_GRACE_S).wait()
+    if not result:
+        raise hardware.ClaimError(f'child pid {entry.pid} did not terminate: {result.detail}')
+    return True
+
+
+def _end_entry(entry):
+    """Stop one recorded process through the ladder that owns it."""
+    for child in getattr(_local, 'children', ()):
+        if (child.pid, child.started) == entry.identity:
+            return end_child(child)
+    from hfmodem.core import winownership
+    faults = []
+    protected = _guard(faults)
+    try:
+        outcomes = winownership.stop_scopes(REAP_GRACE_S, protected, only={entry.pid})
+    except BaseException:
+        # Whether an owner was found, reached or stopped is unknown here. The
+        # owner operation may still be queued; this process gets its own stop.
+        _stop_alone(entry, protected, owner_unreached=True)
+        raise
+    ended = outcomes[entry.pid] is not False if entry.pid in outcomes else _stop_alone(entry, protected)
+    if faults:
+        raise faults[0]
+    return ended
+
+
 def _end_recorded(roots, *, allow_cleanup=False, own=False):
+    from hfmodem.core import winownership
     tree = getattr(_local, 'tree', None)
     temporary = tree is None
     tree = tree or WindowsTree()
     deadline = time.monotonic() + 45
     settled = False
-    try:
+    faults = []
+    guard = _guard(faults)  # Keep the caller's survivor state on the worker too.
+
+    def step(function, *args):
+        # No inventory, protection check or stop failure ends the sweep
+        # early; the first is raised once every target has had its ladder.
+        try:
+            return function(*args)
+        except BaseException as exc:
+            faults.append(exc)
+
+    def spared(pids, only):
+        # Decided over everything this pass would end, before it ends
+        # anything: the targets, and the whole Job of each owner among them.
+        scope = step(winownership.scope, only)
+        return guard(None if scope is None else scope | pids)
+
+    def uninventoried():
+        # Without an inventory nothing can be shown to be a descendant, so
+        # the sweep falls back to what this process itself holds: every
+        # lifecycle owner in scope, as one queued operation, and the
+        # console's own children.
+        only = None if own else {pid for pid, _ in roots}
+        children = [child for child in getattr(_local, 'children', ()) if own or child.pid in only]
+        from hfhost._lifecycle_worker import worker
+
+        def end_owners():
+            # The decision and *every* fallback stop are one queued operation.
+            # An abandoned wait cannot run a listed child's stop ahead of the
+            # whole-scope decision, or lose an unprotected child's queued stop.
+            if spared({child.pid for child in children}, only):
+                return False
+            outcomes = step(lambda: winownership._stop_scopes(REAP_GRACE_S, guard, only=only)) or {}
+            protected = False in outcomes.values()
+            for child in children:
+                if child.pid in outcomes:
+                    step(record_exit, child)
+                elif step(end_child, child) is False:
+                    protected = True
+            return False if protected and not allow_cleanup else None
+
+        return step(lambda: worker.submit(end_owners).result())
+
+    def sweep():
+        nonlocal settled
         while True:
-            targets = [entry for entry in tree.targets(roots, own=own) if not entry.wait()]
+            targets = step(lambda: [entry for entry in tree.targets(roots, own=own) if not entry.wait()])
+            if targets is None:
+                return uninventoried()
             if not targets:
                 if settled:
                     return
@@ -302,23 +425,24 @@ def _end_recorded(roots, *, allow_cleanup=False, own=False):
             settled = False
             if time.monotonic() >= deadline:
                 raise hardware.ClaimError('recorded child tree did not settle within 45 s')
-            protected = False
-            for entry in targets:
-                if cleanup_tree(entry.pid):
-                    protected = True
-                    if not allow_cleanup:
-                        return False
-                    continue
-                child = NativeChild(entry.pid, entry.started, None, None, None, _win_entry=entry)
-                if end_child(child) is False:
-                    protected = True
-                    if not allow_cleanup:
-                        return False
-            if protected:
+            pids = {entry.pid for entry in targets}
+            if spared(pids, pids):
+                return False
+            if [entry for entry in targets if step(_end_entry, entry) is False]:
                 return
+            if faults:
+                # A target that could not be ended is not retried blind.
+                return
+
+    try:
+        result = sweep()
     finally:
         if temporary:
             tree.close()
+    if faults:
+        raise faults[0]
+    # Permitting cleanup to remain changes the report, never the stop scope.
+    return None if allow_cleanup and result is False else result
 
 
 def parents():
@@ -328,22 +452,27 @@ def parents():
             (line.split() for line in done.stdout.splitlines() if line.strip())}
 
 
+def _cleanup_owner(pid=None):
+    """Pid of the live Windows process holding the published cleanup mutex, if any."""
+    from hfmodem.core import winclaim, winproc
+    data = winclaim.read_record(hardware.mutex_path())
+    if not data:
+        return None
+    published = hardware._parse_line(data, cleanup=True)
+    if published is None or pid not in (None, published.pid):
+        return None
+    if not any(user == published.pid for user, _ in winproc.using(hardware.mutex_path())):
+        return None
+    with_entry = winproc.open(published.pid)
+    if with_entry is None:
+        return None
+    with with_entry:
+        return published.pid if with_entry.started == published.started and not with_entry.wait() else None
+
+
 def cleanup_tree(pid, *, group=False):
     if os.name == 'nt':
-        from hfmodem.core import winclaim, winproc
-        data = winclaim.read_record(hardware.mutex_path())
-        if not data:
-            return False
-        published = hardware._parse_line(data, cleanup=True)
-        if published is None or published.pid != pid:
-            return False
-        if not any(user == pid for user, _ in winproc.using(hardware.mutex_path())):
-            return False
-        with_entry = winproc.open(pid)
-        if with_entry is None:
-            return False
-        with with_entry:
-            return with_entry.started == published.started and not with_entry.wait()
+        return _cleanup_owner(pid) == pid
     path = hardware.mutex_path()
     try:
         fd = os.open(path, os.O_RDONLY)
@@ -388,6 +517,11 @@ def end_group(process):
     # an old pid alone must never authorize signalling a reused process group.
     if not child._alive(refresh_identity=True):
         return
+    if getattr(_local, 'cat_survivors_uncertain', False):
+        return False
+    for pid, started in getattr(_local, 'cat_survivors', ()):
+        if hardware.process_matches(pid, started) and os.getpgid(pid) == child.pid:
+            return False
     if os.getpgid(child.pid) != child.pid:
         raise hardware.ClaimError(f'pid {child.pid} is not a private process group')
     with uninterrupted():
@@ -414,10 +548,43 @@ def end_group(process):
 def end_child(process, *, interrupt=False):
     """Return True for a live-to-stopped transition, None if already gone, False if protected."""
     child = process if isinstance(process, NativeChild) else process._claim_child
+    if os.name == 'nt':
+        faults = []
+        protected = _guard(faults)
+        owner = getattr(child._process, '_hfhost_child', None)
+        if owner is None and protected({child.pid}):
+            return False
+        try:
+            was_alive = child.alive()
+        except BaseException as exc:
+            # An unobservable child is presumed alive and still gets its ladder.
+            faults.append(exc)
+            was_alive = True
+        if owner is None:
+            result = child._stop(REAP_GRACE_S)
+            if not result:
+                raise hardware.ClaimError(f'child pid {child.pid} did not terminate: {result.detail}')
+        else:
+            from hfmodem.core import winownership
+            try:
+                outcomes = winownership.stop_scopes(REAP_GRACE_S, protected, only={child.pid}, interrupt=interrupt)
+            except BaseException:
+                # The guarded Job stop may be queued, finished or never have
+                # reached the worker. The root gets its own stop, guards first.
+                _stop_alone(child._win_entry, protected, owner_unreached=True)
+                raise
+            if outcomes.get(child.pid) is False:
+                return False
+        record_exit(child)
+        if faults:
+            raise faults[0]
+        return True if was_alive else None
     if not child.alive():
         record_exit(child)
         return
-    if os.name == 'nt' and cleanup_tree(child.pid):
+    survivors = getattr(_local, 'cat_survivors', ())
+    if (getattr(_local, 'cat_survivors_uncertain', False) or
+            survivors and (child.pid, child.started) in survivors):
         return False
     with uninterrupted():
         if interrupt:
@@ -438,6 +605,7 @@ def end_child(process, *, interrupt=False):
         return True
 
 
+@on_windows_worker
 def record_exit(child):
     if os.name == 'nt' and child._process is not None:
         from hfmodem.core import winproc
@@ -447,6 +615,30 @@ def record_exit(child):
                 if record is not None and (record['launcher']['pid'], record['launcher']['started']) == (
                         os.getpid(), hardware.process_started(os.getpid())):
                     winproc.advance_launch(child._win_entry, 'exited')
+
+
+def wait_cat_survivors(descriptor, timeout):
+    deadline = time.monotonic() + timeout
+    _local.cat_survivors_uncertain = True
+    ancestry = parents()
+    ancestors, current = set(), os.getpid()
+    while current and current not in ancestors:
+        ancestors.add(current)
+        current = ancestry.get(current)
+    while True:
+        rows = hardware.holders(descriptor, deadline=deadline)
+        survivors = {(row.pid, row.started) for row in rows if row.pid not in ancestors}
+        # A later outer lease sweep must preserve the same OFF survivors too.
+        _local.cat_survivors = getattr(_local, 'cat_survivors', set()) | survivors
+        _local.cat_survivors_uncertain = False
+        if not survivors:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _local.cat_survivors_uncertain = True
+            return False
+        time.sleep(min(.05, remaining))
+        _local.cat_survivors_uncertain = True
 
 
 def end_children(*, allow_cleanup=False):
@@ -512,18 +704,23 @@ def spacing_note(mode, call, now):
     not the console's to enforce.
     """
     rule = roster.spacing(mode)
-    for record in logbook.records(mode):
-        if record['call'] != call:
-            continue
-        ended = datetime.fromisoformat(record.get('ended_utc') or record['started_utc'])
+    skipped = []
+    history = logbook.records(mode, call=call, skipped=skipped)
+    def counted(note):
+        if skipped:
+            return (note or '  No readable previous arm at this gateway.') + (
+                f' {len(skipped)} historical arm(s) skipped (missing or unreadable capture/metadata).')
+        return note
+    for record in history:
+        ended = logbook.moment(record.get('ended_utc') or record['started_utc'])
         answered = bool((record.get('verdict') or {}).get('reached'))
         since = (now - ended).total_seconds()
         said = (f'  {record["arm"]} ended {since:.0f}s ago and '
                 f'{"answered" if answered else "did not answer"}')
         if rule is None:
-            return said + f'; this roster carries no spacing figure for {call}.'
+            return counted(said + f'; this roster carries no spacing figure for {call}.')
         wait = rule['after_an_answered_arm_s'] if answered else rule['after_an_unanswered_arm_s']
-        return said + '; ' + (
+        return counted(said + '; ' + (
             f'{wait - since:.0f}s short of the {wait}s that has worked at {call}.'
-            if since < wait else f'past the {wait}s that has worked there.')
-    return None
+            if since < wait else f'past the {wait}s that has worked there.'))
+    return counted(None)

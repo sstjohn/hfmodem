@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""A PACTOR-3 ISS ends a link after 36 unacknowledged copies of one counter.
+"""K4MSU's held CS1 must stay connected, including beyond the old 36 bound.
 
-K4MSU 80 m 2026-11-21 04:09Z: CS2, CS2, CS5 x3 walked our empty idle seq=0
-from SL4 to SL1, CS6 moved us to seq=1 on the short cycle at 109.72 s, and the
-gateway then answered CS1 to 64 copies of seq=1 until the operator stopped the
-arm at 189.7 s. Every stock ISS held off the same way stopped after 34-37
-copies of one packet; at 36 this link ends 35 s earlier, at 154.7 s.
+The historical 11-21 sequence reaches SL1 through CS5 and CS6. Valid repeat
+requests prove a working reverse channel; they must never manufacture QRT.
 """
 import pytest
 
@@ -66,157 +63,70 @@ def hold(host, cs, n):
         cycle(host, cs)
 
 
-@pytest.mark.parametrize('maxerr', [None, 100])
-def test_k4msu_held_cs1_ends_the_link_after_36_copies(maxerr):
-    host, seam = scene(host_error_limit=maxerr)
-    a = host.arq
-    hold(host, 1, 35)
-    assert copies(seam, IDLE_1) == 36 and not a._qrt_pending
-    cycle(host, 1)
-    assert copies(seam, IDLE_1) == 36
-    assert a._qrt_pending and qrt_keyed(seam)
-    assert any('36 copies of counter 1 unacknowledged' in line
-               for line in host.log_lines)
-    hold(host, 1, 28)
-    assert copies(seam, IDLE_1) == 36
+@pytest.mark.parametrize('maxerr', [None, 100, 255])
+@pytest.mark.parametrize('legacy_bound', [False, True])
+def test_k4msu_held_cs1_never_closes(maxerr, legacy_bound):
+    host, seam = scene(host_error_limit=maxerr, p3_repeat_bound=legacy_bound)
+    hold(host, 1, 80)
+    assert copies(seam, IDLE_1) == 81
+    assert host.arq.state == arq.State.CONNECTED and host.arq.role == arq.ISS
+    assert not host.arq._qrt_pending and not qrt_keyed(seam)
 
 
-def test_bytes_queued_behind_the_held_counter_stay_unconfirmed():
+def test_queued_bytes_stay_pending_past_old_bound():
     host, seam = scene()
-    a = host.arq
-    a.on_host_data(b'FA HELD BEHIND COUNTER 1')
-    hold(host, 1, 36)
-    assert a._qrt_pending and qrt_keyed(seam)
-    assert a.transfer_unconfirmed is not None
-    assert a.transfer_unconfirmed['counter'] == 1
-    assert a.transfer_unconfirmed['suffix'] == b'FA HELD BEHIND COUNTER 1'
-    assert a.payload_ledger.confirmed == 0
+    message = b'FA HELD BEHIND COUNTER 1'
+    host.arq.on_host_data(message)
+    hold(host, 1, 80)
+    assert bytes(host.arq._outbuf) == message
+    assert host.arq._buffer_raw == len(message)
+    assert host.arq.payload_ledger.confirmed == 0
+    assert not host.arq._qrt_pending and not qrt_keyed(seam)
 
 
-def test_thirty_five_copies_then_an_ack_continue():
+def test_ack_after_eighty_repeats_still_advances_counter():
     host, seam = scene()
-    a = host.arq
-    hold(host, 1, 34)
-    assert copies(seam, IDLE_1) == 35
+    hold(host, 1, 80)
     cycle(host, 2)
-    assert a.tx_seq == 2 and seam.frames[-1][1] == IDLE_2
-    assert not a._qrt_pending and a.state == arq.State.CONNECTED
-
-
-def test_an_ack_mid_run_starts_the_count_again():
-    host, seam = scene()
-    a = host.arq
-    hold(host, 1, 20)
-    cycle(host, 2)
-    hold(host, 2, 35)
-    assert copies(seam, IDLE_2) == 36 and not a._qrt_pending
-    cycle(host, 2)
-    assert a._qrt_pending
-
-
-def test_a_real_gear_change_starts_the_count_again():
-    host, seam = scene(sl=3, replay=False)
-    a = host.arq
-    hold(host, 1, 30)
-    cycle(host, 5)
-    assert a.speed_level == 2
-    hold(host, 1, 35)
-    assert not a._qrt_pending
-    cycle(host, 1)
-    assert a._qrt_pending
-
-
-def test_a_cs5_at_the_sl1_floor_still_counts():
-    host, seam = scene(sl=1, replay=False)
-    a = host.arq
-    for i in range(35):
-        cycle(host, 5 if i % 2 else 1)
-    assert a.speed_level == 1 and copies(seam, IDLE_1) == 36
-    assert not a._qrt_pending
-    cycle(host, 5)
-    assert a._qrt_pending
-
-
-def test_maxerror_255_is_endless():
-    host, seam = scene(host_error_limit=255)
-    hold(host, 1, 64)
-    assert copies(seam, IDLE_1) == 65 and not host.arq._qrt_pending
-
-
-def test_switched_off_the_counter_repeats_as_before():
-    host, seam = scene(p3_repeat_bound=False)
-    hold(host, 1, 64)
-    assert copies(seam, IDLE_1) == 65 and not host.arq._qrt_pending
-
-
-def test_pactor2_is_not_bounded():
-    host, seam = scene(replay=False)
-    host.protocol = spec.Protocol.PACTOR2
-    for _ in range(64):
-        host.arq.on_rx_cs(arq.CS_REQUEST)
+    assert host.arq.tx_seq == 2 and seam.frames[-1][1] == IDLE_2
     assert not host.arq._qrt_pending and host.arq.state == arq.State.CONNECTED
 
 
-def silent(host, n):
-    for _ in range(n):
-        ticks = 3 if host.arq.cycle_long else 1
-        host.tick(elapsed_ticks=ticks, cycle_ticks=ticks)
-
-
-def test_a_fade_spends_the_silence_budget_not_the_bound():
-    host, seam = scene()
-    a = host.arq
-    hold(host, 1, 20)
-    silent(host, 8)
-    assert a.state == arq.State.CONNECTED and a._inflight.copies == 20
-    hold(host, 1, 15)
-    assert not a._qrt_pending
+def test_established_idle_descends_and_remains_connected_at_floor():
+    host, seam = scene(sl=3, replay=False)
+    hold(host, 1, 5)
+    assert host.arq.speed_level == 3
     cycle(host, 1)
-    assert a._qrt_pending
-    assert any('36 copies of counter 1 unacknowledged' in line
-               for line in host.log_lines)
+    assert host.arq.speed_level == 2
+    hold(host, 1, 6)
+    assert host.arq.speed_level == 1
+    hold(host, 1, 80)
+    assert not host.arq._qrt_pending and not qrt_keyed(seam)
+    assert host.arq.tx_seq == 1
 
 
-def test_a_held_field_is_retained_whole():
-    host, seam = scene(sl=2, replay=False)
-    a = host.arq
-    a._inflight.payload = b'FA FIELD UNDER SEQ 1'   # fits SL2's 23-byte field
-    a.on_host_data(b'AND THE QUEUE BEHIND IT')
-    hold(host, 1, 36)
-    assert a._qrt_pending and qrt_keyed(seam)
-    kept = a.transfer_unconfirmed
-    assert kept['counter'] == 1
-    assert kept['field'] == b'FA FIELD UNDER SEQ 1'
-    assert kept['suffix'] == b'AND THE QUEUE BEHIND IT'
-    assert a.payload_ledger.confirmed == 0
+def test_cs5_at_floor_never_closes():
+    host, seam = scene(sl=1, replay=False)
+    for i in range(80):
+        cycle(host, 5 if i % 2 else 1)
+    assert host.arq.speed_level == 1 and copies(seam, IDLE_1) == 81
+    assert not host.arq._qrt_pending and not qrt_keyed(seam)
 
 
-def test_parity_cs4s_on_an_even_counter_count_toward_the_bound():
-    host, seam = scene(sl=2, replay=False, p3_cs4_parity=True)
-    a = host.arq
-    cycle(host, 2)
-    assert a.tx_seq == 2
-    hold(host, 2, 33)
-    cycle(host, 4)
-    cycle(host, 4)
-    assert a.tx_seq == 2 and a._inflight.cs4_repeats == 2
-    assert a._inflight.copies == 35 and not a._qrt_pending
-    cycle(host, 2)
-    assert a._qrt_pending
+def test_pactor2_does_not_gain_established_stall_descent():
+    host, seam = scene(replay=False)
+    host.protocol = spec.Protocol.PACTOR2
+    original_level = host.arq.speed_level
+    for _ in range(80):
+        host.arq.on_rx_cs(arq.CS_REQUEST)
+    assert host.arq.speed_level == original_level
+    assert not host.arq._qrt_pending and host.arq.state == arq.State.CONNECTED
 
 
-def test_a_maxtry_return_starts_the_count_again():
-    host, seam = scene(sl=2, replay=False)
-    a = host.arq
-    hold(host, 1, 10)
-    a.on_host_data(b'FA QUEUED BEHIND COUNTER 1')
-    cycle(host, 4)
-    assert a.speed_level == 3 and a._inflight.trial_from == 2
-    a._on_nak(False)
-    a._on_nak(False)
-    assert a.speed_level == 2 and a.tx_seq == 2 and a._inflight.copies == 0
-    for _ in range(35):
-        a._on_nak(False)
-    assert not a._qrt_pending
-    a._on_nak(False)
-    assert a._qrt_pending
+def test_silence_still_has_an_independent_timeout():
+    host, seam = scene(host_error_limit=30)
+    hold(host, 1, 80)
+    assert not host.arq._qrt_pending
+    for _ in range(40):
+        host.tick()
+    assert host.arq._qrt_pending or host.arq.state != arq.State.CONNECTED

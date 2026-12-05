@@ -3,7 +3,7 @@
 
 """A callee's drained frame hands the turn to a caller with nothing queued.
 
-2026-10-31, BW2300, a VARA HF station as callee:
+2026-10-31, BW2300, a station as callee:
 this station read the callee's 555-byte delivery down to L3 and answered its
 close (control byte 0x82). The callee's host wrote a 2000-byte reply as that
 close was delivered; the callee keyed session-drained-responder (288/807, 31/31)
@@ -12,7 +12,7 @@ behind our answer, and again behind each of our four 11-symbol re-keys,
 own queued the frame was declined every time, the reply never went out, and
 the link closed after 83 s without progress.
 
-A VARA HF caller answers that frame with its frame-1 poll 0.24 s behind it
+A caller answers that frame with its frame-1 poll 0.24 s behind it
 (a VARA HF BW500 link, at 55.586 s), and the callee answers the
 poll. Above the handback level the same handover is the 11-symbol grant, which
 was already held and polled; the controls below pin that and the other

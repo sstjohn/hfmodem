@@ -27,6 +27,7 @@ import pytest
 from hfmodem.kestrel.rx import tablegen as vara
 from hfmodem.kestrel.rx import cq, varahf500
 from hfmodem.shrike import tablegen as pactor
+from hfmodem.tests.evidence import require_input
 
 _REPO = Path(__file__).resolve().parents[5]
 
@@ -43,17 +44,17 @@ requires_archived_interleavers = pytest.mark.skipif(
 GOLDEN = Path(os.environ.get("KESTREL_CORPUS") or _REPO / "working" / "vara") / "spec" / "tables"
 
 requires_golden = pytest.mark.skipif(
-    not GOLDEN.is_dir(),
+    not GOLDEN.exists(),
     reason=f"the spec/tables byte reference is not present at {GOLDEN} "
            "(set KESTREL_CORPUS, or run in a source tree with working/vara/)")
 
 
 def _gbytes(*parts: str) -> bytes:
-    return GOLDEN.joinpath(*parts).read_bytes()
+    return require_input(GOLDEN.joinpath(*parts)).read_bytes()
 
 
 def _recorded(key: str) -> np.ndarray:
-    with np.load(GOLDEN / "records.npz") as tables:
+    with np.load(require_input(GOLDEN / "records.npz")) as tables:
         return tables[key]
 
 
@@ -521,3 +522,16 @@ def test_bw2750_interleaver_holds_its_longest_permutation():
     for rec in range(9):
         assert np.array_equal(vara.interleaver("bw2750", 1, rec),
                               vara.interleaver("bw2300", 1, rec))
+
+
+def test_optional_table_inputs_skip_only_when_absent(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), 'GOLDEN', tmp_path)
+    with pytest.raises(pytest.skip.Exception, match='records.npz'):
+        _recorded('missing')
+    (tmp_path / 'records.npz').write_bytes(b'broken table')
+    with pytest.raises(ValueError):
+        _recorded('missing')
+    with pytest.raises(pytest.skip.Exception, match='constellation_points.c64'):
+        _gbytes('constellation_points.c64')
+    (tmp_path / 'constellation_points.c64').write_bytes(b'broken points')
+    assert _gbytes('constellation_points.c64') == b'broken points'

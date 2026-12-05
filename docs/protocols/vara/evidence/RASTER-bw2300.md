@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
-# BW2300 physical raster, levels 4-16, from recorded VARA HF links
+# BW2300 physical raster, levels 4-16, from recorded links
 
 This is a measurement record of the source and recordings examined for that
 campaign. Implementation gaps described below refer to that source revision.

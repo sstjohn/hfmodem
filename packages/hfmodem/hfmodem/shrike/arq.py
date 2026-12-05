@@ -314,38 +314,21 @@ It is not the only way the window ends, and the other one is not silence at all:
 see `note_upgrade_unread`. This count is spent on quiet cycles only."""
 
 ENTRY_GRANT_CYCLES = int(os.environ.get("HFMODEM_ENTRY_GRANT_CYCLES", "14"))
-"""Repeated grants an unconfirmed entry campaign may draw before the
-repeated-grant rule (`note_upgrade_unread`'s count, not silence) ends it.
+"""Legacy request allowance for P2/uninvited upgrades and P1 grant credit.
 
-RAISED FROM EIGHT ON THE STRENGTH OF WHAT EIGHT NEVER LET US SEE. Three arms
-against WS8EOC on 2026-09-11, on two bands, all keyed the identical entry
-waveform. The only sign the peer's behaviour ever changed at all was its own
-PACTOR-1 answer position going quiet, at cycles 11-12 of a twelve-entry run on
-80 m. The 40 m arm never reached that point: this rule, at the old value of
-`ArqConfig.max_retries` (8), ended it two cycles short, at ten keyed entries.
-So no arm has ever run long enough to see what a granting gateway does past a
-dozen tries -- every one of them gave up first. FOURTEEN clears cycle twelve
-with margin instead of falling two short of it.
+Granted P3 entry is excluded: the peer's request train keeps it alive until
+observed quiet or an operator close. This value is not a stock caller limit.
+"""
 
-ITS OWN CONSTANT, DELIBERATELY NOT `max_retries`. That field is spent
-everywhere an ordinary packet goes unacknowledged; widening it to let one
-entry campaign run longer would loosen every other retry ceiling on the link
-along with it, which nothing measured calls for. This bound belongs to the one
-decision it was raised for.
+ENTRY_PEER_QUIET_CYCLES = 36 + 5
+"""Consecutive reply windows, each captured whole and empty, that end a granted
+P3 entry as a link failure.
 
-IT DOES NOT MOVE `UPGRADE_SILENCE_CYCLES`, and does not need to: a peer that
-answers every cycle never touches the silence count at all -- a repeated grant
-resets `_unanswered_upgrade` to zero -- so a gateway that keeps granting is
-bounded by this constant alone, and one that goes quiet is still caught by the
-silence rule at its usual four cycles, unchanged. The two counts do not share
-a cycle, and `_upgrade_requests` never resets on silence either, so a peer
-that alternates grants and quiet stretches is still bounded by this constant
-in total across the whole campaign -- raising it is what widens the window,
-and nothing about the silence rule has to move to reach fourteen.
-
-STILL A LOCAL BUDGET, NOT A CAPABILITY VERDICT ON ITS OWN TERMS -- see
-`entry_ladder`. The final ladder rung draws this many requests; earlier rungs
-advance after `UPGRADE_SILENCE_CYCLES` apiece (`_step_entry`)."""
+WS8EOC's Aug 26 recording holds 36 grant cycles (48.351..92.070 s); its Sep 27
+sign-off starts one cycle after the last word and lasts 3.9 s. So this many
+empty windows after the LAST activity outlast a gateway's whole request train
+and its ID. A corpus-derived local timeout, not a stock caller retry limit.
+"""
 
 UNREPAIRED_BUDGET = 2
 """Packets that reached us and would not decode, answered with a NAK before the
@@ -392,17 +375,7 @@ the peer is there, and the QRT we owe goes out behind its packets.
 # Local liveness policy, independent of SCS MAXTry/MAXDown.
 P3_HANDOVER_ATTEMPTS = 6
 
-P3_REPEAT_COPIES = 36
-"""Answered copies of one PACTOR-3 counter, repeat requests at one gear, that
-may go without an acknowledgement before the link ends
-(`ArqConfig.p3_repeat_bound`). Unanswered keyings fall to the silence budget.
-
-By the text of SCS §6.56 a request control resets MAXErr, so nothing ends a
-clean run of repeat requests. On tape every stock ISS facing a held codeword
-stopped after 34-37 copies of one packet (KB2PCN 11-08, WS8EOC 09-20 to 11-09,
-VE3KPG 09-20), and no stock link recovered later than the 35th. K4MSU 11-21
-answered CS1 to 64 copies of our seq=1 until the operator ended the arm.
-"""
+P3_REPEAT_COPIES = 36  # Legacy import compatibility; repeats never trigger QRT.
 
 P3_CS4_PARITY_REPEATS = 2
 """Even-counter CS4s held as repeats on speed trials, or everywhere under
@@ -611,6 +584,9 @@ class ArqConfig:
     speed_up_after: int = 3                        # [ours — "several" clean cycles]
     p3_speed_up_after: int = 3
     p3_max_try: int = 2  # SCS MAXTry: total emitted attempts at the trial speed, 1..9.
+    p3_established_stall_repeats: int = 6
+    """Qualified CS1/CS2 repeat replies at an established level before one
+    safe downshift. Local policy, independent of MAXTry and receiver MAXDown."""
     p3_maxdown_hold: str = "held"
     p3_max_down: int = 6  # SCS MAXDown: consecutive receive errors before CS5, 2..30.
     p3_breakin_tries: int = 3
@@ -686,9 +662,7 @@ class ArqConfig:
     projected cells of its held copies (`p3rx.ProjectedMemory`). Off leaves
     only the header-anchored `p3rx.FieldMemory`."""
     p3_repeat_bound: bool = True
-    """End the link after `P3_REPEAT_COPIES` repeat requests for one counter
-    without an acknowledgement, whatever codeword asked; a real gear change starts the count
-    again and a host MAXErr of 255 lifts it. Off: answered repeats are endless."""
+    """Legacy configuration compatibility; no longer closes on repeats."""
     p3_cs4_parity: bool = False
     """Extend the even-counter CS4 guard to non-trial packets (default off).
     Below the top level, CS4 normally acknowledges either counter parity and
@@ -901,6 +875,10 @@ class ArqConfig:
             raise ValueError("p3_mail_cs4_wait_ticks must be a positive integer")
         if not 1 <= self.p3_max_try <= 9:
             raise ValueError("p3_max_try must be 1..9")
+        if (not isinstance(self.p3_established_stall_repeats, int)
+                or isinstance(self.p3_established_stall_repeats, bool)
+                or self.p3_established_stall_repeats < 1):
+            raise ValueError("p3_established_stall_repeats must be a positive integer")
         if self.p3_maxdown_hold not in ("held", "once"):
             raise ValueError("p3_maxdown_hold is held or once, "
                              f"not {self.p3_maxdown_hold!r}")
@@ -1004,9 +982,6 @@ class ArqIO:
     def fall_back(self, why: str, *,
                   rule_out: bool = True) -> Optional[bool]:
         """Apply fallback; False retains the protocol and its pending upgrade."""
-    def recall_as_pactor1(self, why: str) -> bool:
-        """Drop a granted entry nobody read, to call again; False ends it as before."""
-        return False
     def breakin_now(self) -> None: ...                # a changeover packet next
     def connected(self, mycall: str, dxcall: str) -> None: ...
     def disconnected(self) -> None: ...
@@ -1043,6 +1018,7 @@ class _Packet:
     retries: int = 0
     repeats: int = 0
     copies: int = 0                     # repeat requests at the current gear
+    stall_repeats: int = 0              # qualified CS1/CS2 replies at this level
     cs4_repeats: int = 0                # even-counter CS4s held as repeats
     unanswered: int = 0                 # keyings in a row the peer did not answer
     heard: bool = False                 # an answer began, unread, behind a keying
@@ -1059,6 +1035,9 @@ class _Packet:
     unsettled_by: Optional[int] = None
     delivery_uncertain: bool = False
     ambiguous_trial_cs4: bool = False
+    cs6_tail_from: Optional[int] = None  # original field's level during tail recovery
+    cs6_tail_attempts: int = 0
+    cs6_tail_bytes: Optional[int] = None  # shortest recovery copy actually emitted
     empty_turn_recovery: bool = False  # retain turn policy through unread fallback
 
     @property
@@ -1130,8 +1109,10 @@ class PactorArq:
         self.transfer_unconfirmed: dict | None = None
         self.unconfirmed_transfers: list[dict] = []
         self._entry_p1_current = False
+        self._entry_on_grant = False
         self._p3_entry_confirmed = False
         self._entry_p1_close = False
+        self._entry_local_close = False
         self._p3_tx_gear_command: int | None = None
         self._cs6_held = 0
         self._sl = self.cfg.min_sl
@@ -1258,6 +1239,9 @@ class PactorArq:
         self._upgrade_refusals = 0
         self._entry_window_truncated = False
         self._entry_truncated_windows = 0
+        self._entry_quiet_cycles = 0
+        self._entry_activity = self._entry_window_observed = False
+        self._entry_p1_word, self._entry_p1_words = False, 0
         # Consecutive cycles whose only answer was an unassigned word, and a
         # flag the present cycle sets. `note_upgrade_unread` credits the retry
         # budget only while the run is inside `ENTRY_GRANT_CYCLES`.
@@ -1487,6 +1471,17 @@ class PactorArq:
     def terminal_confirm_emitted(self) -> bool:
         """At least one terminal marker reached the transmit seam successfully."""
         return self._terminal_confirm_emitted
+
+    @property
+    def answering_grant(self) -> bool:
+        """An unconfirmed PACTOR-3 entry standing on the peer's PACTOR-1 grant.
+
+        An entry taken off a Robust Connect answer or its bridge is not one: no
+        grant train asks for it again, and it keeps its own silence rule.
+        """
+        return (self._entry_on_grant and self.entry_pending
+                and not self.terminal_pending
+                and getattr(self.io, 'protocol', None) == spec.Protocol.PACTOR3)
 
     @property
     def upgrade_unanswered(self) -> bool:
@@ -1874,6 +1869,11 @@ class PactorArq:
 
     @_owner_operation
     def on_host_disconnect(self, *, local: bool = True) -> None:
+        if (local and self.answering_grant and not self._p3_entry_confirmed
+                and (prepare := getattr(self.io, 'prepare_p1_entry_goodbye', None)) is not None):
+            # An operator close owns one P1 goodbye slot even when the last
+            # grant is stale. Admission to RF still belongs to the grid guard.
+            prepare(local=True)
         if self._mail_cs4_wait is not None:
             self._end_mail_unconfirmed()
             return
@@ -1914,6 +1914,7 @@ class PactorArq:
             # LinBPQ + Pat run-002201: our empty changeover took counter 0,
             # Pat's FQ and D landed before its answer, FQ went out under
             # counter 0 and was settled, and LinBPQ never read it.
+            # An intervening P1 ACK retires this idle in _on_ack before QRT.
             keyed = packet.sent_sl is not None
             if not keyed or not self._outbuf:
                 self.requeue_inflight()
@@ -2071,6 +2072,8 @@ class PactorArq:
     @_owner_operation
     def on_rx_cs(self, cs_index: int) -> None:
         """A 20-bit control signal decoded from the IRS."""
+        if self._entry_local_close:
+            return
         self.io.log(f"rx CS {_CS_NAMES.get(cs_index, cs_index)}")
         if self._rx_close_pending:
             return
@@ -2212,6 +2215,9 @@ class PactorArq:
         if (self._inflight is not None
                 and self._inflight.status & spec.STATUS_QRT
                 and getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3):
+            if cs_index == CS_SPEED_UP:
+                self.io.log(f"[speed] RX CS4 ignored: QRT in flight; "
+                            f"staying at SL{self._sl}")
             if self._inflight is not self._qrt_keyed:
                 return
             self._rx_this_cycle = True
@@ -2251,8 +2257,12 @@ class PactorArq:
                      and getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3)
         if (getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3
                 and cs_index == CS_CYCLE_TOG
-                and self._p3_tx_gear_command == CS_CYCLE_TOG
-                and self._inflight is not None):
+                and self._inflight is not None
+                and (self._p3_tx_gear_command == CS_CYCLE_TOG
+                     or self._inflight.cs6_tail_from is not None)):
+            if self._inflight.cs6_tail_from is not None:
+                self._repeat_cs6_tail()
+                return
             # A repeated grant may still answer the packet preceding this one.
             # Do not discard the first frame at the granted length on that
             # ambiguous evidence (WS8EOC/VE3KPG long-cycle login failures).
@@ -2352,7 +2362,7 @@ class PactorArq:
             if gear_hold:
                 self._p3_tx_gear_command = cs_index
         elif cs_index == CS_REQUEST:
-            self._on_nak(speed_down=False)                  # repeat; MAXTry bounds a trial
+            self._on_nak(speed_down=False, repeat_request=True)
         elif top_cs4 or parity_cs4:
             # AT THE TOP A CS4 IS NOT A DEMAND, so it is the IRS's previous
             # codeword said again: the packet did not arrive. WS8EOC 80 m
@@ -2487,6 +2497,22 @@ class PactorArq:
                                 and not self._inflight.entry
                                 and not self._inflight.status & spec.STATUS_QRT
                                 and getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3)
+            if (unsure and cs_index == CS_CYCLE_TOG and not self._cycle_long
+                    and self._p3_unsettled is None
+                    and self._inflight.payload and not self._outbuf
+                    and not self._qrt_pending):
+                # A pending QRT has a real successor: the goodbye takes the
+                # next counter while this field stays provisionally retained.
+                # Its reply must still pass the unsettled-field integrity guard.
+                # Do not spend the next counter on an idle: once the peer has
+                # accepted that counter, rewinding could deliver the tail twice.
+                # Retry this counter on the IRS's negotiated short raster. The
+                # complete field remains owned here even when only a prefix fits.
+                self._inflight.cs6_tail_from = self._inflight.sl
+                self._inflight.delivery_uncertain = True
+                self._p3_tx_gear_command = CS_CYCLE_TOG
+                self._repeat_cs6_tail()
+                return
             # An opening trial returns one rung; otherwise the ACK establishes
             # the level of the packet it answers. Known before the ACK cuts
             # the next packet, so the trial is cut to fit that level's field.
@@ -2572,13 +2598,15 @@ class PactorArq:
             return
         self.io.log("rx GRANT")
         self.take_entry()
+        self._entry_on_grant = True
 
     def take_entry(self, seq: int | None = None, *, upgraded: bool = False,
                    confirmed: bool = False) -> None:
         """Move the link and key the entry packet: `on_rx_grant`, and the
-        answer to a Robust Connect taken as one (`ptc.PtcHost.take_robust_answer`),
-        whose entry is packet `seq` with no PACTOR-1 packet in front of it.
+        P2 bridge's confirmed grant, whose entry is packet `seq` with no
+        PACTOR-1 packet in front of it.
         A confirmed waveform can carry queued data immediately."""
+        self._entry_on_grant = False
         if seq is not None:
             self._next_seq = seq
         self._peer_answered()
@@ -2627,9 +2655,8 @@ class PactorArq:
         local P3 CS3 followed by the identical peer CS3 on its previous raster.
         Payload equality alone cannot distinguish this from a genuine reversal.
         """
-        if self._terminal_confirm_pending:
-            # No data or role-request packet can substitute for this marker's
-            # control answer or restart its bounded termination clock.
+        if self._entry_local_close or self._terminal_confirm_pending:
+            # Data and role requests cannot alter a terminal close's clock.
             return
         # Once the peer has closed, only its repeated QRT can replace the
         # final ACK. Other traffic cannot reopen the link or erase that answer.
@@ -2864,8 +2891,6 @@ class PactorArq:
             # Ignoring CS4 supplies no evidence that the higher level failed.
             if self._p3_climb_from == sl and self._p3_climb_tried:
                 self._p3_cs4_failures += 1
-        self._p3_climb_from = None
-        self._p3_climb_tried = False
         self._p3_rx_sl = sl if p3 else None
         opportunity = self._receive_opportunity
         if opportunity is not None:
@@ -2909,6 +2934,15 @@ class PactorArq:
         # bytes, and the only field in `ref_occ15_pactor3.wav` carrying
         # characters -- was answered "send that again" and never delivered.
         new_packet = not self._rx_seen or seq != (self._expected_seq - 1) % SEQ_MOD
+        # An old-level duplicate can precede the delayed first CS4 trial.
+        # It proves neither progress nor a failed trial; keep the provenance
+        # that makes that first higher-level packet ACK before asking CS6.
+        # A new packet, another level, or a tried-and-fallen-back trial still
+        # settles the request as before.
+        if (not p3 or new_packet or sl != self._p3_climb_from
+                or self._p3_climb_tried):
+            self._p3_climb_from = None
+            self._p3_climb_tried = False
         gap = (p3 and new_packet and self._rx_seen
                and seq == (self._expected_seq + 1) % SEQ_MOD)
         if gap and self.cfg.p3_counter_gap == "accept" and (
@@ -3063,6 +3097,9 @@ class PactorArq:
         self._turn_ack_pending = self._turn_ack_owed
         self._turn_ack_cycle = self._turn_ack_owed
         emitted = self.io.send_cs(answer)
+        return self._packet_reply_sent(emitted, answer, status)
+
+    def _packet_reply_sent(self, emitted, answer, status):
         if emitted == REFUSED:
             self._turn_ack_pending = False
             self._repeat_pending = None
@@ -3815,6 +3852,7 @@ class PactorArq:
         station we are calling, and only the direction is wrong.
         """
         self._peer_heard = True
+        self._entry_activity = True
 
     def note_peer_answering(self) -> None:
         """A codeword from the peer IN THE ANSWER SLOT: it is the receiving end.
@@ -3850,6 +3888,19 @@ class PactorArq:
             if truncated:
                 self._entry_p1_current = False
 
+    def note_entry_window_observed(self) -> None:
+        """The reader captured this cycle's whole P1 reply interval.
+
+        Quiet is only ever counted from this report. A window that is skipped,
+        cut at either end or never handed to the reader says nothing here, and
+        so can never read as silence.
+        """
+        self._entry_window_observed = True
+
+    def note_entry_p1_word(self) -> None:
+        """The peer answered this entry with a PACTOR-1 control word, not a grant."""
+        self._entry_p1_word = True
+
     def note_entry_grant_repeat(self, reply_token=None) -> None:
         if not self.entry_pending or self._unanswered_upgrade is None:
             return
@@ -3859,55 +3910,17 @@ class PactorArq:
         self.note_entry_window_truncated(True)
 
     def note_upgrade_unread(self, *, p1: bool = False, reply_token=None) -> None:
-        """The peer asked again for the packet the upgrade was supposed to carry.
+        """A repeated grant requests entry again; it acknowledges no entry bytes.
 
-        NOT SILENCE, AND POINTING THE OTHER WAY. `UPGRADE_SILENCE_CYCLES` counts
-        a peer that said nothing, on the reading that silence is the only refusal
-        PACTOR has. This is a peer that answered in the slot it owes us, at zero
-        bit errors, with the word that commanded the mode in the first place. So
-        it spends a count of its own, and the window ends with that finding
-        rather than with a claim nothing was heard -- which is what three on-air
-        arms logged over cycles carrying a codeword apiece.
+        Count an emitted entry's owned reply once, even if partial and complete
+        readers report the same window. Granted P3 keeps these counts for
+        diagnostics only: `_service_granted_entry` answers until observed peer
+        quiet or operator close, with no request or placement limit.
 
-        A repeated codeword requests retransmission (pactor3.md §7). Count it
-        as a decoded request: it resets consecutive silence and advances the
-        entry-request budget. Packet contents and entry detection remain
-        unconfirmed until the peer supplies a higher-mode response.
-
-        Optional entry variants still advance after four requests. The last
-        variant uses the normal retry allowance, independently of silence.
-
-        AND THE CYCLE IS ANSWERED WHETHER OR NOT A WINDOW IS OPEN. The count
-        above belongs to the upgrade; the reset below belongs to the link. A
-        twelve-bit word read at zero of twelve in the slot the far end owes us is
-        that station transmitting on our raster, and a cycle carrying one is not
-        a cycle the in-flight retry budget may charge -- which it did, because
-        `_unanswered_upgrade` is None on a plain PACTOR-1 link and this method
-        then did nothing at all. KB5LZK on 30 m, 2026-09-16
-        (`pactor-current-kb5lzk-30-pounce-20260916T155343Z`): ten of sixteen
-        in-link slots carry `0x59A` at zero bit errors, the session read none of
-        them, spent this budget and signed off with a QRT over a gateway that was
-        answering two cycles in three.
-
-        ONLY HERE, AND NOT IN `note_peer_answering`, which every assigned
-        codeword passes through as well. An acknowledgement already clears this
-        count in `_on_ack`; a REPEAT REQUEST must not, because the retry budget
-        is the only bound on an ISS repeating a packet the peer keeps asking for
-        -- the two sessions of 2026-08-14 in `on_cycle`'s own comment repeated
-        packet #1 nine times apiece. The unassigned word asks for nothing, so
-        crediting the cycle it arrived in cannot unbind that.
-
-        AND THE CREDIT IS BOUNDED BY THE BUDGET THAT ALREADY BOUNDS A REPEATED
-        GRANT. A station answering every cycle with a word that acknowledges
-        nothing still resets the retry count every cycle, and an unbounded reset
-        removes the only ceiling on an ISS keying the same packet at a peer that
-        will never take it -- which is the campaign `ENTRY_GRANT_CYCLES` was
-        written to bound in the first place. So the run of consecutive
-        grant-credited cycles is spent against that same constant; past it the
-        cycle charges as any other, the budget exhausts, and the changeover
-        decision in `_on_nak` is reached with the finding intact. KB5LZK's ten
-        answered slots of 2026-09-16 sit at a longest run of nine, well inside
-        it: this bounds a stalled campaign, not an answering gateway.
+        Outside granted P3 entry, retain the existing bounded credit for an
+        unassigned word. KB5LZK's P1 session on 2026-09-16 carried ten grants in
+        sixteen slots; those are answered cycles, not silent packet losses.
+        Ordinary assigned repeat requests still have their own retry policy.
         """
         if reply_token is not None:
             if reply_token in self._entry_reply_credits:
@@ -3959,11 +3972,15 @@ class PactorArq:
             self._burst_at_anchor = self._receive_opportunity.occupied
         else:
             self._burst_at_anchor = at_anchor
+        self._entry_activity = True
         if self._unanswered_upgrade is not None:
             self._upgrade_bursts.append(gap_ms)
+            if self.entry_pending:
+                del self._upgrade_bursts[:-64]
 
     def note_peer_carrier(self) -> None:
         """This receive window carried a PACTOR-3 carrier, read or not."""
+        self._entry_activity = True
         if self._receive_opportunity is not None:
             self._receive_opportunity.carrier = True
 
@@ -3998,6 +4015,7 @@ class PactorArq:
         budget, and this holds a cycle.
         """
         self._burst_at_anchor = True
+        self._entry_activity = True
         if self._receive_opportunity is not None:
             self._receive_opportunity.occupied = True
         self._peer_heard = True
@@ -4089,6 +4107,16 @@ class PactorArq:
                             ("cycle_ticks", cycle_ticks)):
             if not isinstance(ticks, int) or isinstance(ticks, bool) or ticks < 1:
                 raise ValueError(f"{name} must be a positive integer")
+        if self._entry_local_close:
+            if self._inflight is None:
+                # One current grid opportunity, never retained data or a repeat.
+                self._start_next_packet()
+            else:
+                self.goodbye_unplaceable = not self.said_goodbye
+                result = "QRT sent but unconfirmed" if self.said_goodbye else "QRT unplaceable"
+                self.io.log(f"{result}; closed locally after one slot, peer shutdown unconfirmed")
+                self._finish_disconnected()
+            return
         # No old grant survives a quiet, unavailable or skipped answer window.
         if not self._upgrade_asked or elapsed_ticks > 1 or self._entry_window_truncated:
             self._entry_p1_current = False
@@ -4293,124 +4321,8 @@ class PactorArq:
                         self._empty_turn_active = 'opening'
                     self._next_seq = 0
                     rendered = self._start_next_packet(breakin=True)
-                    if rendered == REFUSED:
-                        if self._empty_turn_pending:
-                            self._empty_turn_result('empty CS3 placement refused; ACKing grant')
-                        self._outbuf[:0] = self._inflight.payload
-                        self._inflight, self._next_seq = inflight, seq
-                        self.state, self.said_goodbye = state, goodbye
-                        self._sl, self._empty_turn_active = level, empty_turn
-                        self._refused_burst = False
-                        if self._qrt_pending and self._budget_goodbye:
-                            # The retry budget already ended this P3 link. Give
-                            # its QRT one placement opportunity, not another
-                            # train of CS2 requests after a refused goodbye.
-                            # Operator-requested closes retain their normal
-                            # acquisition/fallback and elapsed-time deadline.
-                            self.goodbye_unplaceable = True
-                            self.io.log("budget-ended goodbye could not be placed "
-                                        "-> link down without a repeat request")
-                            self._finish_disconnected()
-                            return
-                        # THE CONTROL THE CHANGEOVER DISPLACED STILL GOES OUT.
-                        # A cycle that keys nothing withholds the very evidence
-                        # the placement was refused for wanting: the PACTOR-3
-                        # reply position is a pair, an EMITTED control phase and
-                        # a CRC packet phase (`onair._observe_p3_reply_timing`),
-                        # and the changeover occupies the control slot. So the
-                        # refusal starves itself -- 0913-2050 refused eleven
-                        # consecutive cycles with the goodbye owed and 0913-1837
-                        # eighty-eight, each with the last emitted control ageing
-                        # out underneath it and no way back. A control is not a
-                        # changeover: it hands the link to nobody and it is what
-                        # the IRS owes every cycle anyway, so the seam that
-                        # cannot place the packet can still answer, and the next
-                        # decoded frame re-corroborates the pair.
-                        #
-                        # CS_ACK ONLY WHERE ONE IS OWED. `armed` marks the
-                        # CRC-valid packet whose acknowledgement CS3 was meant to
-                        # replace. With the goodbye owed nothing at the far end
-                        # may be settled on the way out (and a reclaim has no
-                        # packet to settle), so those ask for the repeat instead
-                        # -- which is an answer, and keeps the reverse channel up.
-                        ack = armed and not self._qrt_pending
-                        self.io.log("unkeyed changeover refused -> "
-                                    + ("ACK received packet" if ack else
-                                       "repeat request holds the reverse channel"))
-                        # AN INVITATION DOES NOT OUTLIVE ITS PLACEMENT. The peer
-                        # re-asks on every packet it still wants us to take, so a
-                        # break-in bit 6 alone pended waits for the next ask;
-                        # left standing, KB5LZK-30 on 2026-09-23 had it keyed
-                        # empty into the greeting that followed.
-                        if (self._breakin_invited and not self._qrt_pending
-                                and not self._reclaiming):
-                            self._breakin_pending = self._breakin_invited = False
-                        emitted = self.io.send_cs(CS_ACK if ack else CS_REQUEST)
-                        # A fallback the seam also refused took no air, so
-                        # the cycle it would have answered stays unanswered.
-                        keyed = emitted != REFUSED
-                        if ack:
-                            self._rx_this_cycle = False
-                            if keyed:
-                                self._silent_cycles = 0
-                                if not getattr(self.io, "defer_rx_close",
-                                               lambda: False)():
-                                    self.on_cs_emitted(CS_ACK)
-                        # A CYCLE THAT PUT NOTHING ON THE AIR IS SPENT, and this
-                        # seam had no budget that counted them. A refused
-                        # changeover deliberately costs no retry, because the
-                        # cycle it gives up is the one that re-acquires the peer
-                        # -- true while something else keys in it, which is what
-                        # the fallback above is. Where nothing keys at all it
-                        # buys nothing: 0913-1556 printed `CHANGEOVER NOT
-                        # PLACED` for 87 consecutive cycles with a silent peer,
-                        # no carrier, no retry and no progress, and ended on the
-                        # hold budget in cycle 347 with the mail stage still at
-                        # "their turn". `_refused_cycles` is the control seam's
-                        # own counter and this is the same fact about the other
-                        # seam.
-                        #
-                        # THE GOODBYE IS NOT COUNTED HERE. It has its own
-                        # decision clock (`GOODBYE_PLACE_TICKS`), deliberately
-                        # longer than this budget, so that a sign-off is given
-                        # every chance to reach a peer that is already leaving.
-                        if keyed or self._qrt_pending:
-                            self._refused_cycles = 0
-                        else:
-                            self._refused_cycles += 1
-                            if self._refused_cycles > self.cfg.max_retries:
-                                self._give_up(
-                                    "the changeover seam refused every cycle")
-                            return
-                        # AND WHAT ENDS THIS LINK IS THE PEER'S SILENCE, never
-                        # our own unplaced changeover. With the control on the
-                        # air the seam is no longer starving itself, so an
-                        # unanswered cycle is the same fact about the far end
-                        # that the ordinary IRS control seam counts below, and it
-                        # is counted the same way: a burst in the answer band
-                        # forgives the cycle, a decode clears the count. Ending a
-                        # link in ten cycles while a peer is still serving it is
-                        # worse than re-placing the changeover for as long as
-                        # fresh frames keep arriving -- the caller's hold budget
-                        # bounds the session either way.
-                        #
-                        # THE GOODBYE IS EXEMPT HERE TOO, for the reason it is
-                        # exempt above: `GOODBYE_PLACE_TICKS` is its clock and is
-                        # deliberately the longer one, so that a sign-off gets
-                        # every chance to reach a peer that is already leaving.
-                        answered, self._burst_at_anchor = self._burst_at_anchor, False
-                        if ack or self._qrt_pending or self._rx_this_cycle or answered:
-                            return
-                        self._charge_irs_silence()
-                        return
-                    self._refused_cycles = 0
-                    if self._empty_turn_pending:
-                        self._empty_turn_pending = False
-                        self._empty_turn_spent = True
-                        self._empty_turn_active = 'opening'
-                        self._inflight.empty_turn_recovery = True
-                        self._empty_turn_result(f'keyed empty CS3 SL{self._sl}')
-                    self._take_link()
+                    return self._changeover_sent(
+                        rendered, seq, inflight, state, goodbye, level, empty_turn, armed)
                 else:
                     self._take_link()
                     self._next_seq = 0
@@ -4513,20 +4425,9 @@ class PactorArq:
                 answer = self._p3_error_reply(
                     count=answered and self._receive_opportunity is None)
             emitted = self.io.send_cs(answer)
-            if emitted == REFUSED:
-                self._refused_cycles += 1
-                if self._refused_cycles > self.cfg.max_retries:
-                    self._give_up("the transmit seam refused every cycle")
-                return
-            self._refused_cycles = 0
-            if (answer == CS_NAK
-                    and not getattr(self.io, "defer_rx_close", lambda: False)()):
-                self.on_cs_emitted(answer)
-            if answered and not self._recovering:
-                self.io.log("a burst where the answer is due "
-                            "-> not counting this cycle")
-            else:
-                self._charge_irs_silence()
+            return self._cycle_reply_sent(emitted, answer, answered)
+        if self.answering_grant:
+            self._service_granted_entry(elapsed_ticks, response_emitted)
             return
         asked, self._upgrade_asked = self._upgrade_asked, False
         owned_grant, self._upgrade_owned_grant = self._upgrade_owned_grant, False
@@ -4612,8 +4513,6 @@ class PactorArq:
                          f"repeat matches, but no "
                          f"higher-mode entry confirmation was decoded; remote entry "
                          f"reception and mode compatibility remain unknown")
-                if self.entry_pending and self.io.recall_as_pactor1(ended):
-                    return
             elif not truncated and self._unanswered_upgrade >= UPGRADE_SILENCE_CYCLES:
                 ended = (f"silence rule (UPGRADE_SILENCE_CYCLES="
                          f"{UPGRADE_SILENCE_CYCLES}): "
@@ -4627,11 +4526,6 @@ class PactorArq:
                     self._upgrade_granted = False
                     self._upgrade_bursts = []
                     self._unreadable_answers = 0
-                elif (asked and self._upgrade_requests >= request_limit
-                      and self.entry_pending
-                      and getattr(self.io, "no_p3_fallback", False)):
-                    self._give_up(ended)
-                    return
                 # A retained entry stays unconfirmed. Repeated grants can
                 # still restart its retry wait; they never acknowledge it.
         if self._inflight is not None:
@@ -4641,6 +4535,216 @@ class PactorArq:
                          unavailable=truncated and not asked and self.entry_pending)
             return
         self._start_next_packet()
+
+    def _changeover_sent(self, rendered, seq, inflight, state, goodbye, level, empty_turn, armed):
+        if rendered == REFUSED:
+            if self._empty_turn_pending:
+                self._empty_turn_result('empty CS3 placement refused; ACKing grant')
+            self._outbuf[:0] = self._inflight.payload
+            self._inflight, self._next_seq = inflight, seq
+            self.state, self.said_goodbye = state, goodbye
+            self._sl, self._empty_turn_active = level, empty_turn
+            self._refused_burst = False
+            if self._qrt_pending and self._budget_goodbye:
+                # The retry budget already ended this P3 link. Give
+                # its QRT one placement opportunity, not another
+                # train of CS2 requests after a refused goodbye.
+                # Operator-requested closes retain their normal
+                # acquisition/fallback and elapsed-time deadline.
+                self.goodbye_unplaceable = True
+                self.io.log("budget-ended goodbye could not be placed "
+                            "-> link down without a repeat request")
+                self._finish_disconnected()
+                return
+            # THE CONTROL THE CHANGEOVER DISPLACED STILL GOES OUT.
+            # A cycle that keys nothing withholds the very evidence
+            # the placement was refused for wanting: the PACTOR-3
+            # reply position is a pair, an EMITTED control phase and
+            # a CRC packet phase (`onair._observe_p3_reply_timing`),
+            # and the changeover occupies the control slot. So the
+            # refusal starves itself -- 0913-2050 refused eleven
+            # consecutive cycles with the goodbye owed and 0913-1837
+            # eighty-eight, each with the last emitted control ageing
+            # out underneath it and no way back. A control is not a
+            # changeover: it hands the link to nobody and it is what
+            # the IRS owes every cycle anyway, so the seam that
+            # cannot place the packet can still answer, and the next
+            # decoded frame re-corroborates the pair.
+            #
+            # CS_ACK ONLY WHERE ONE IS OWED. `armed` marks the
+            # CRC-valid packet whose acknowledgement CS3 was meant to
+            # replace. With the goodbye owed nothing at the far end
+            # may be settled on the way out (and a reclaim has no
+            # packet to settle), so those ask for the repeat instead
+            # -- which is an answer, and keeps the reverse channel up.
+            ack = armed and not self._qrt_pending
+            self.io.log("unkeyed changeover refused -> "
+                        + ("ACK received packet" if ack else
+                           "repeat request holds the reverse channel"))
+            # AN INVITATION DOES NOT OUTLIVE ITS PLACEMENT. The peer
+            # re-asks on every packet it still wants us to take, so a
+            # break-in bit 6 alone pended waits for the next ask;
+            # left standing, KB5LZK-30 on 2026-09-23 had it keyed
+            # empty into the greeting that followed.
+            if (self._breakin_invited and not self._qrt_pending
+                    and not self._reclaiming):
+                self._breakin_pending = self._breakin_invited = False
+            emitted = self.io.send_cs(CS_ACK if ack else CS_REQUEST)
+            # A fallback the seam also refused took no air, so
+            # the cycle it would have answered stays unanswered.
+            return self._changeover_reply_sent(emitted, ack)
+        self._refused_cycles = 0
+        if self._empty_turn_pending:
+            self._empty_turn_pending = False
+            self._empty_turn_spent = True
+            self._empty_turn_active = 'opening'
+            self._inflight.empty_turn_recovery = True
+            self._empty_turn_result(f'keyed empty CS3 SL{self._sl}')
+        self._take_link()
+
+    def _changeover_reply_sent(self, emitted, ack):
+        keyed = emitted != REFUSED
+        if ack:
+            self._rx_this_cycle = False
+            if keyed:
+                self._silent_cycles = 0
+                if not getattr(self.io, "defer_rx_close",
+                               lambda: False)():
+                    self.on_cs_emitted(CS_ACK)
+        # A CYCLE THAT PUT NOTHING ON THE AIR IS SPENT, and this
+        # seam had no budget that counted them. A refused
+        # changeover deliberately costs no retry, because the
+        # cycle it gives up is the one that re-acquires the peer
+        # -- true while something else keys in it, which is what
+        # the fallback above is. Where nothing keys at all it
+        # buys nothing: 0913-1556 printed `CHANGEOVER NOT
+        # PLACED` for 87 consecutive cycles with a silent peer,
+        # no carrier, no retry and no progress, and ended on the
+        # hold budget in cycle 347 with the mail stage still at
+        # "their turn". `_refused_cycles` is the control seam's
+        # own counter and this is the same fact about the other
+        # seam.
+        #
+        # THE GOODBYE IS NOT COUNTED HERE. It has its own
+        # decision clock (`GOODBYE_PLACE_TICKS`), deliberately
+        # longer than this budget, so that a sign-off is given
+        # every chance to reach a peer that is already leaving.
+        if keyed or self._qrt_pending:
+            self._refused_cycles = 0
+        else:
+            self._refused_cycles += 1
+            if self._refused_cycles > self.cfg.max_retries:
+                self._give_up(
+                    "the changeover seam refused every cycle")
+            return
+        # AND WHAT ENDS THIS LINK IS THE PEER'S SILENCE, never
+        # our own unplaced changeover. With the control on the
+        # air the seam is no longer starving itself, so an
+        # unanswered cycle is the same fact about the far end
+        # that the ordinary IRS control seam counts below, and it
+        # is counted the same way: a burst in the answer band
+        # forgives the cycle, a decode clears the count. Ending a
+        # link in ten cycles while a peer is still serving it is
+        # worse than re-placing the changeover for as long as
+        # fresh frames keep arriving -- the caller's hold budget
+        # bounds the session either way.
+        #
+        # THE GOODBYE IS EXEMPT HERE TOO, for the reason it is
+        # exempt above: `GOODBYE_PLACE_TICKS` is its clock and is
+        # deliberately the longer one, so that a sign-off gets
+        # every chance to reach a peer that is already leaving.
+        answered, self._burst_at_anchor = self._burst_at_anchor, False
+        if ack or self._qrt_pending or self._rx_this_cycle or answered:
+            return
+        self._charge_irs_silence()
+        return
+
+    def _cycle_reply_sent(self, emitted, answer, answered):
+        if emitted == REFUSED:
+            self._refused_cycles += 1
+            if self._refused_cycles > self.cfg.max_retries:
+                self._give_up("the transmit seam refused every cycle")
+            return
+        self._refused_cycles = 0
+        if (answer == CS_NAK
+                and not getattr(self.io, "defer_rx_close", lambda: False)()):
+            self.on_cs_emitted(answer)
+        if answered and not self._recovering:
+            self.io.log("a burst where the answer is due "
+                        "-> not counting this cycle")
+        else:
+            self._charge_irs_silence()
+        return
+
+    def _service_granted_entry(self, elapsed_ticks: int,
+                               response_emitted: bool | None) -> None:
+        """Answer the peer's standing entry request on each present grid slot.
+
+        No local retry, placement or receive budget closes this link, and
+        nothing here calls again. Two things end the entry, and both are things
+        the peer was observed doing. `UPGRADE_SILENCE_CYCLES` consecutive
+        PACTOR-1 control words that are not the grant are a peer running the
+        link in PACTOR-1, and the link follows it there. And
+        `ENTRY_PEER_QUIET_CYCLES` consecutive windows the reader captured whole
+        and found empty, each behind an entry we keyed, are a peer that has
+        gone: an ordinary link failure. Anything else restarts both counts.
+        """
+        asked, self._upgrade_asked = self._upgrade_asked, False
+        owned, self._upgrade_owned_grant = self._upgrade_owned_grant, False
+        partial, self._entry_partial_owned = self._entry_partial_owned, False
+        activity, self._entry_activity = self._entry_activity, False
+        heard, self._peer_heard = self._peer_heard, False
+        observed, self._entry_window_observed = self._entry_window_observed, False
+        p1_word, self._entry_p1_word = self._entry_p1_word, False
+        occupied = asked or activity or heard or self._burst_at_anchor
+        self._burst_at_anchor = False
+        unknown = self._entry_window_truncated or self._refused_burst
+        quiet = observed and not occupied and elapsed_ticks == 1 and not unknown
+        self._entry_quiet_cycles = self._entry_quiet_cycles + 1 if quiet else 0
+        self._entry_p1_words = self._entry_p1_words + 1 if p1_word and not asked else 0
+        if asked:
+            self._unanswered_upgrade = 0
+            self._upgrade_bursts = []
+            self._unreadable_answers = 0
+            if owned:
+                self._upgrade_requests += 1
+                self._entry_partial_requests += int(partial)
+        elif not unknown and not self._rx_this_cycle:
+            self._unanswered_upgrade = (self._unanswered_upgrade or 0) + 1
+            if self._unanswered_upgrade == UPGRADE_SILENCE_CYCLES:
+                self.io.log("granted P3 entry unanswered, still keying it: "
+                            + self._upgrade_window_ended())
+        if self._entry_quiet_cycles >= ENTRY_PEER_QUIET_CYCLES:
+            self.io.log(f"granted P3 entry: {self._entry_quiet_cycles} consecutive "
+                        "reply windows observed whole and empty -> link failure")
+            contact_ended(self, 'granted entry: peer observed quiet')
+            self._finish_disconnected()
+            return
+        if (self._entry_p1_words >= UPGRADE_SILENCE_CYCLES and self.io.fall_back(
+                f"the peer answered {self._entry_p1_words} consecutive entries with "
+                "PACTOR-1 control words and no grant") is not False):
+            self._unanswered_upgrade = None
+            self._upgrade_granted = False
+            self._upgrade_bursts = []
+            self._unreadable_answers = 0
+            if self._inflight is None:
+                self._start_next_packet()
+            else:
+                self._on_nak(speed_down=False, answered=False)
+            return
+        if self._upgrade_requests >= UPGRADE_SILENCE_CYCLES and self._step_entry():
+            return
+        answered, self._rx_this_cycle = self._rx_this_cycle, False
+        if answered and response_emitted is not False and not self._refused_burst:
+            return
+        if self._inflight is None:
+            self._start_next_packet()
+        else:
+            packet = self._inflight
+            # Preserve counter and field. The renderer selects the same SL1
+            # ENTRY; _sent owns admission and never credits application bytes.
+            packet.retries = 1
+            self._sent(self.io.send_packet(packet.sl, packet.payload, packet.status))
 
     # -- ISS engine -------------------------------------------------------
     def _start_next_packet(self, breakin: bool = False) -> Optional[int]:
@@ -4742,6 +4846,9 @@ class PactorArq:
         rendered = self.io.send_packet(self._inflight.sl,
                                        self._inflight.payload, status,
                                        breakin=breakin)
+        return self._packet_sent(rendered, entry)
+
+    def _packet_sent(self, rendered, entry):
         self._sent(rendered)
         # ON THE AIR, NOT MERELY BUILT. `_entry_keyed` is what tells an unread
         # rung from an uninvited upgrade, and a burst the seam refused left no
@@ -4888,13 +4995,25 @@ class PactorArq:
             if packet.sent_sl != packet.sl:
                 packet.sent_sl = packet.sl
                 packet.sent_at_level = 0
+                packet.stall_repeats = 0
             packet.sent_at_level += 1
         if self._inflight is not None and self._inflight.status & spec.STATUS_QRT:
             self.said_goodbye = True
             self._disconnect_ticks = None
             if getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3:
                 self._qrt_keyed = self._inflight
-        if rendered is None or self._inflight is None:
+        if self._inflight is None:
+            return
+        if self._inflight.cs6_tail_from is not None:
+            packet = self._inflight
+            packet.cs6_tail_bytes = min(
+                len(packet.payload), rendered if rendered is not None else 0,
+                packet.cs6_tail_bytes if packet.cs6_tail_bytes is not None
+                else len(packet.payload))
+            # An ACK cannot distinguish an accepted long field from this
+            # shorter copy. Never put its omitted suffix under a new counter.
+            return
+        if rendered is None:
             return
         short = len(self._inflight.payload) - rendered
         if short <= 0:
@@ -4929,7 +5048,20 @@ class PactorArq:
 
     def _on_ack(self, *, cycle_command: bool = False, plain_ack: bool = True,
                 unsettled: Optional[int] = None) -> None:
+        if (self._inflight is None and self._goodbye_over is not None
+                and getattr(self.io, "protocol", self._ladder.protocol)
+                == spec.Protocol.PACTOR1):
+            # D displaced a keyed idle, but its ACK beat the QRT to the wire.
+            # Retire that idle normally and undo requeue_inflight's counter
+            # rewind: SCS VE3KPG 09/18 sends idle #2 then QRT #3. Otherwise
+            # P1 consumes the ACK toggle with nothing in flight and the QRT's
+            # same-counter ACK becomes REQUEST. An unacknowledged idle may
+            # still be replaced (K4MSU 08/19); a repeat CS advances nothing.
+            self._inflight, self._goodbye_over = self._goodbye_over, None
+            self._next_seq += 1
         if self._inflight is None:
+            return
+        if self._hold_partial_cs6_tail():
             return
         held = self._p3_unsettled
         if (getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3
@@ -5084,6 +5216,44 @@ class PactorArq:
         if packet is not None:
             self._settle(packet)
 
+    def _repeat_cs6_tail(self) -> None:
+        """Same-counter retry, always at the negotiated packet length.
+
+        A partial copy is safe to repeat, but its ACK cannot settle the original
+        field: the IRS may have discarded it as a duplicate of the long copy.
+        Keep the complete original rather than enqueue its suffix. Exhausting
+        the diagnostic budget is not evidence that the application failed:
+        WS8EOC 20261205 sent FF two short slots later. Keep answering until a
+        peer changeover, within the normal silence/refusal budgets and without
+        spending a new counter.
+        """
+        packet = self._inflight
+        if packet.cs6_tail_attempts == P3_CS6_UNSETTLED_REPEATS:
+            self.io.log(f"P3 CS6 tail seq={packet.seq} still unconfirmed; "
+                        "waiting for peer turn, not closing")
+        packet.cs6_tail_attempts += 1
+        self.io.log(f"P3 CS6 tail seq={packet.seq}: short retry "
+                    f"{packet.cs6_tail_attempts}, "
+                    f"{len(packet.payload)}B retained unconfirmed")
+        # The original tail ends at a character boundary (tail recovery starts
+        # only with no queued suffix). Every shorter possible accepted copy
+        # must also end there: parking a bare SB would swallow the later FQ.
+        keep = self.payload_ledger.boundary_before(
+            min(len(packet.payload), self._payload_bytes(level=packet.sl)))
+        self._sent(self.io.send_packet(packet.sl, packet.payload[:keep], packet.status))
+
+    def _hold_partial_cs6_tail(self) -> bool:
+        """Refuse ambiguous credit while keeping the peer's reply path open."""
+        packet = self._inflight
+        if (packet is None or packet.cs6_tail_from is None
+                or packet.cs6_tail_bytes == len(packet.payload)):
+            return False
+        self.io.log(f"P3 CS6 tail seq={packet.seq}: reply to "
+                    f"{packet.cs6_tail_bytes or 0}/{len(packet.payload)}B "
+                    "cannot confirm the original field")
+        self._repeat_cs6_tail()
+        return True
+
     def _restore_cs6_unsettled(self, held: _Packet) -> None:
         """The CS6 did not take `held`: key it again, byte for byte, on its own cycle.
 
@@ -5160,12 +5330,16 @@ class PactorArq:
         self._upgrade_refusals = 0
         self._entry_window_truncated = False
         self._entry_truncated_windows = 0
+        self._entry_quiet_cycles = 0
+        self._entry_activity = self._entry_window_observed = False
+        self._entry_p1_word, self._entry_p1_words = False, 0
         self._upgrade_bursts = []
         self._unreadable_answers = 0
         self._entry_rung = 0
 
     def _on_nak(self, speed_down: bool, *, answered: bool = True,
-                unavailable: bool = False, max_try: bool = True) -> None:
+                unavailable: bool = False, max_try: bool = True,
+                repeat_request: bool = False) -> None:
         """Repeat the packet, with separate silence and speed-up trial budgets.
 
         THE RETRY BUDGET COUNTS SILENCE, NOT REPEAT REQUESTS, and the two reach
@@ -5224,6 +5398,7 @@ class PactorArq:
             # proves the reverse channel works but acknowledges no payload.
             packet.retries = 0
         if (not speed_down and max_try
+                and packet.cs6_tail_from is None
                 and getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3
                 and self.role == ISS
                 and not packet.entry and not packet.breakin
@@ -5234,7 +5409,7 @@ class PactorArq:
                 and self._sl > self.cfg.min_sl):
             # MAXTry bounds only the first packet after CS4. Return to the
             # established speed with the same counter; _sent requeues any suffix.
-            # Established-speed repeat requests do not command another drop.
+            # Established-level requests have their own qualified budget below.
             speed_down = True
             next_sl = self._peer_sl = packet.trial_from
             self.io.log(f"P3 MAXTry={self.p3_max_try}: seq={packet.seq} "
@@ -5243,6 +5418,22 @@ class PactorArq:
             if self._stock:
                 # The next codeword answers the returned packet, not the trial.
                 self._p3_tx_gear_command = None
+        if (repeat_request and answered and not unavailable and not speed_down
+                and not self._refused_burst and self._p3_data_inflight
+                and not packet.uninvited and not packet.unconfirmed_trial
+                and packet.sent_sl == packet.sl == self._sl
+                and packet.sent_at_level > 0):
+            # Only the parity-qualified CS1/CS2 door spends this budget. Other
+            # callers repeat for ambiguous commands or missing/unread answers.
+            packet.stall_repeats += 1
+            if (packet.stall_repeats >= self.cfg.p3_established_stall_repeats
+                    and self._sl > self.cfg.min_sl):
+                speed_down = True
+                next_sl = self._peer_sl = self._sl - 1
+                self.io.log(f"P3 established stall: seq={packet.seq} "
+                            f"{packet.stall_repeats} qualified repeats at "
+                            f"SL{self._sl} -> request SL{next_sl}; "
+                            "pending bytes retained, delivery guard applies")
         if (not speed_down
                 and getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3
                 and self.role == ISS and not packet.payload
@@ -5267,6 +5458,7 @@ class PactorArq:
             # again on it: a peer walking us down the ladder is the IRS doing
             # its job, not a peer that cannot read us.
             self._inflight.repeats = self._inflight.copies = 0
+            self._inflight.stall_repeats = 0
             self.io.log(f"gear down -> SL{self._sl}")
         if unavailable and not self._refused_burst:
             pass
@@ -5486,7 +5678,7 @@ class PactorArq:
                         return
                     self._resume_unread_turn(packet.unanswered)
                     return
-        else:
+        elif packet.cs6_tail_from is None:
             # A REPEAT REQUEST COUNTS WHEREVER IT ARRIVES, and the bound below
             # is the only part of it that belongs to an entry packet: the count
             # runs on a PACTOR-1 packet as readily as on a PACTOR-3 one, and
@@ -5526,17 +5718,11 @@ class PactorArq:
                 if self._inflight is None:
                     self._start_next_packet()
                     return
-            packet = self._inflight
-            if (packet.copies >= P3_REPEAT_COPIES and self.cfg.p3_repeat_bound
-                    and self.cfg.host_error_limit != 255
-                    and getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3
-                    and not packet.status & spec.STATUS_QRT):
-                self._give_up(f"P3 repeat bound: {packet.copies} copies of counter "
-                              f"{packet.seq} unacknowledged")
-                if (self.state == State.CONNECTED and self.role == ISS
-                        and self._qrt_pending and self._inflight is None):
-                    self._start_next_packet()
-                return
+        packet = self._inflight
+        if packet.cs6_tail_from is not None:
+            packet.sl = self._sl
+            self._repeat_cs6_tail()
+            return
         # A CS5 cannot undo earlier delivery uncertainty under this counter.
         sl = self._retry_level(self._inflight)
         # MAXTry after the full trial hold has already resolved that guard;
@@ -5919,6 +6105,10 @@ class PactorArq:
         """
         if self._inflight is None:
             return
+        if self._inflight.cs6_tail_from is not None:
+            self.io.log(f"P3 CS6 tail seq={self._inflight.seq}: "
+                        "cannot requeue an unconfirmed counter; waiting for peer turn")
+            return
         self._outbuf[:0] = self._inflight.payload
         self._next_seq -= 1
         self._inflight = None
@@ -6000,7 +6190,20 @@ class PactorArq:
         retry-exhaustion yield stays a requeue: there the peer has answered
         nothing, and unconfirmed information belongs in the buffer.
         """
-        if acked:
+        if (self._inflight is not None
+                and self._inflight.cs6_tail_from is not None
+                and self._inflight.cs6_tail_bytes != len(self._inflight.payload)):
+            # CS3 ends our turn, but cannot say whether the IRS delivered the
+            # original long field or its short prefix. Preserve both the field
+            # and any queued suffix, with no credit and no replay on new counters.
+            # The incoming turn may carry FF; its FQ must have its own ledger.
+            self.retain_unconfirmed('P3 CS6 tail retained across peer changeover')
+            self.payload_ledger.hold()
+            self._outbuf.clear()
+            self._inflight = None
+            self._buffer_raw = 0
+            self.io.buffer(0)
+        elif acked:
             self._settle_inflight()
         else:
             self.requeue_inflight()
@@ -6017,6 +6220,8 @@ class PactorArq:
         that survive (`_qrt_pending`, `_over_pending`) are re-examined from the
         IRS side by `_give_link`.
         """
+        if self._hold_partial_cs6_tail():
+            return
         self._settle_p3_unsettled()
         if self._inflight is None:
             return
@@ -6044,6 +6249,10 @@ class PactorArq:
         self.transfer_unconfirmed = None
         self._entry_p1_current = self._p3_entry_confirmed = False
         self._entry_p1_close = False
+        self._entry_local_close = False
+        self._entry_quiet_cycles = 0
+        self._entry_activity = self._entry_window_observed = False
+        self._entry_p1_word, self._entry_p1_words = False, 0
         self._p3_tx_gear_command = None
         self._dark_windows = 0
         self._p3_crc_wait_ticks = 0
@@ -6137,6 +6346,9 @@ class PactorArq:
         again during the teardown does not start a second goodbye. What ends the
         first one is `GOODBYE_CYCLES`, in `on_cycle`.
         """
+        if self.answering_grant:
+            self.io.log(f"{why}; granted P3 entry continues until peer quiet or operator close")
+            return
         self._recording_reason = why
         self._peer_wants_us_sending = False
         self._p3_data_turn_grant = False
@@ -6145,7 +6357,7 @@ class PactorArq:
                          and self._p3_unsettled.unsettled_by == CS_CYCLE_TOG)
         if (cs6_unsettled
                 or ((self.unconfirmed_breakin or self._p3_data_inflight)
-                    and self.transfer_unconfirmed is None)):
+                    and (self.transfer_unconfirmed is None or self.payload_ledger.held))):
             self.retain_unconfirmed(why)
         if cs6_unsettled:
             self._p3_unsettled = None
@@ -6180,9 +6392,19 @@ class PactorArq:
         suffix = bytes(self._outbuf)
         if held is not None and self._inflight is not None:
             suffix = self._inflight.payload + suffix
+        if self.payload_ledger.held and self.transfer_unconfirmed is not None:
+            # A later turn also ended unconfirmed. Keep the first ambiguous
+            # field and append this turn once; moving its ledger prevents a
+            # later finalizer from appending or settling those bytes again.
+            self.transfer_unconfirmed['suffix'] += (packet.payload if packet else b'') + suffix
+            self.payload_ledger.hold()
+            if reason is not None:
+                self.transfer_unconfirmed['reason'] = reason
+            return
         self.transfer_unconfirmed = dict(
             counter=packet.seq if packet else None,
-            status=packet.status if packet else None, sl=packet.sl if packet else None,
+            status=packet.status if packet else None,
+            sl=(packet.cs6_tail_from or packet.sl) if packet else None,
             field=packet.payload if packet else b'', suffix=suffix)
         if reason is not None:
             self.transfer_unconfirmed['reason'] = reason
@@ -6247,7 +6469,9 @@ class PactorArq:
             return
         self._mail_cs4_candidate = None
         self._mail_cs4_wait = None
-        if self.payload_ledger.pending and self.transfer_unconfirmed is None:
+        if (self.payload_ledger.pending
+                and (self.transfer_unconfirmed is None
+                     or self.payload_ledger.held and self.payload_ledger.wire_pending)):
             self.retain_unconfirmed("teardown with unconfirmed host payload")
         if self.transfer_unconfirmed is not None:
             self.transfer_unconfirmed.update(
@@ -6256,8 +6480,11 @@ class PactorArq:
                 host_unconfirmed=self.payload_ledger.unconfirmed,
                 contact_generation=self._link_generation)
         self.payload_ledger.retire()
+        # An entry the peer never read belongs to this link, not the next call.
+        self.entry_pending = False
         self._entry_p1_current = False
         self._entry_p1_close = False
+        self._entry_local_close = False
         self._p4_lent = b""
         self.p4_expected = False
         self.p4_heard.clear()

@@ -123,7 +123,7 @@ The same arithmetic gives BW2750 L4 = 12 and BW500 L4 = 18 (2 bands).
 
 ### Second deliveries (2026-09-26)
 
-Three recorded VARA HF sessions, N0CALL calling N9TEST: B's greeting,
+Three recorded sessions, N0CALL calling N9TEST: B's greeting,
 A's login, B's reply, then A's second delivery. Every short burst in both directions is a named frame on the
 62/290 or 852/1080 streams (control frame 0, the 62/13 and 290/13 turn grants, the step continues), so
 nothing keyed between overs touches the lead stream. The overs read against E1 of their own station,
@@ -168,8 +168,8 @@ frames draw, and how many, is open.
 
 - What the per-delivery draw is. It is measured, not named.
 - Why a two-frame over sends its second block.
-- Whether the sub-band lead law holds at BW2750 L5-10 and BW500 L4-6. Their draw counts (9 per band) are
-  confirmed by the OFDM leads after them; their lead cells were not read here.
+- Whether the sub-band lead law holds at BW2750 L5-10 and BW500 L4-6. Their draw counts are 9 per band, but
+  their lead-cell values remain unspecified here.
 - BW2750 and BW500 L4 were not inverted directly; their 12 and 18 come from the sums.
 - How the full-length disconnect over draws. It is always last on these tapes, so nothing follows it to
   check.

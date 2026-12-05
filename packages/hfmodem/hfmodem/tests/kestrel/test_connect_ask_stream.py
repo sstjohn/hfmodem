@@ -117,7 +117,7 @@ def test_our_own_wideband_setup_cannot_confirm_the_connect():
 
 
 def test_vara_hf_measured_tones_reach_the_stream_route():
-    # Literal tones measured from a VARA HF station, independent of our generator.
+    # Literal tones measured from a station, independent of our generator.
     tones = [74, 90, 59, 94, 83, 42, 51, 88, 37, 96, 39, 86, 55, 54, 79, 96,
              31, 88, 59, 86, 75, 68, 45, 64, 31, 50, 49, 36, 67, 36, 43, 46]
     hs, io = awaiting()

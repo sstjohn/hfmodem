@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""VARA's BUSY at BW500: a signal in the BW500 passband, and nothing else.
+"""VARA BUSY at BW500: a signal in the BW500 passband, and nothing else.
 
-Observed 2026-10-23: a VARA HF station shows BUSY
+Observed 2026-10-23: a station shows BUSY
 for a CQ or a beacon keyed at the centre or 400 Hz off it, and for a 1500 Hz carrier. It
 stays clear for the same frames in the VarAC slots 750 Hz either side, for a 2250 Hz
 carrier, and for broadband noise at +3, +6 and +10 dB. Over the 10-23 22:25Z 40 m session
@@ -12,8 +12,9 @@ So the level judged is the BW500 passband against the quietest tenth of the bins
 flanks either side. Band noise lifts both and changes nothing; slot traffic fills at most
 500 Hz of each flank and leaves the quiet bins the reference is taken from. The ratio is
 compared with a quarter-quantile of itself over the last 30 s. On that session the gate
-agrees with VARA's BUSY 93 % of the time (the broadband gate 69 %); what it does not copy is
-that VARA also stays clear for 500 Hz of noise in its passband, which this reads as a signal.
+agrees with the recorded BUSY reports 93 % of the time (the broadband gate 69 %).
+The recorded receiver also stays clear for 500 Hz of noise in its passband;
+this gate reads that as a signal.
 
 Band noise lifts both only where the receiver passes it. The FT-891 into a dummy load on
 2026-11-06 measured -3 dB at 2161-2995 Hz and -10 dB at 1555: the lower flank was the

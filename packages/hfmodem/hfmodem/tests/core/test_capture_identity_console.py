@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Pure console planning only: never invoke fly, a launcher or a device hook."""
+"""Console planning and lifecycle with fake launchers and device hooks only."""
 from copy import deepcopy
 from dataclasses import replace
 import importlib.util
@@ -207,6 +207,10 @@ def test_actual_console_producer_failure_keeps_partial_ownership(tmp_path, monke
     assert row['arm_ended'] and not row['capture_complete']
     assert set(row['writers']) == {'native-metadata', 'native-transcript'}
     assert all(r['state'] == 'partial' for r in row['writers'].values())
+    transcript = (Path(prepared['directory']) / 'arm.log').read_text()
+    assert 'REFUSED: synthetic producer failure' in transcript
+    assert 'Traceback (most recent call last)' in transcript
+    assert 'OSError: synthetic producer failure' in transcript
 
 
 def test_actual_console_fake_complete_run_ends_and_finishes_native_writers(tmp_path, monkeypatch):
@@ -245,6 +249,23 @@ def test_actual_console_primary_failure_survives_cleanup_failure(tmp_path, monke
     assert all(r['state'] == 'partial' for r in capture.lifecycle()['writers'].values())
 
 
+def test_console_failure_drains_launcher_tail_before_closing_transcript(tmp_path, monkeypatch):
+    import io
+    arm, prepared = _fake_console_environment(tmp_path, monkeypatch)
+    launcher = SimpleNamespace(stdout=io.StringIO('late launcher close\nlast partial'), poll=lambda: 0)
+    reader = arm.start_output(launcher)
+    assert reader.done.wait(5)
+    monkeypatch.setattr(arm, 'spawn_launcher', lambda *a, **k: launcher)
+    def fail_pump(*args):
+        raise RuntimeError('synthetic pump failure')
+    monkeypatch.setattr(arm, 'pump', fail_pump)
+    with pytest.raises(RuntimeError, match='synthetic pump failure'):
+        arm.fly(SimpleNamespace(name='pactor'), prepared)
+    transcript = (Path(prepared['directory']) / 'arm.log').read_text()
+    assert 'late launcher close\n' in transcript and 'last partial' in transcript
+    assert reader.queue.empty() and not reader.thread.is_alive()
+
+
 def test_actual_console_primary_failure_survives_ending_journal_failure(tmp_path, monkeypatch):
     from consolelib import arm
     monkeypatch.setattr(arm.station, 'ROOT', tmp_path)
@@ -260,3 +281,90 @@ def test_actual_console_primary_failure_survives_ending_journal_failure(tmp_path
     assert caught.value is original
     capture = ci.load(next(tmp_path.rglob(ci.MANIFEST)).parent)
     assert not capture.ended() and not capture.lifecycle()['capture_complete']
+
+
+@pytest.mark.parametrize('protocol', ['pactor', 'vara', 'ardop', 'rpr'])
+@pytest.mark.parametrize('ending', ['complete', 'interrupt', 'error', 'launcher-interrupt'])
+def test_live_arm_and_contact_keep_complete_transcript(tmp_path, monkeypatch, capsys,
+                                                      protocol, ending):
+    """Fake launcher only: publish while flying, then retain the console's unwind."""
+    import io
+    from hfmodem.core.contactlog import ContactLog
+    credential = 'synthetic-private-credential-with-spaces'
+    monkeypatch.setenv('WINLINK_PASSWORD', credential)
+    arm, prepared = _fake_console_environment(tmp_path, monkeypatch)
+    paths = []
+    payload = ('** CONNECTED to PEER **\n'
+               '[host] state connected; upgrade to PACTOR-3\n'
+               '    [grid] hold 3 slot 27, hidden telemetry\n'
+               'mail: 1 message\n'
+               '** DISCONNECTED **\n'
+               '!! fake launcher error\n')
+
+    class Launcher:
+        stdout = io.StringIO(payload)
+        _claim_child = SimpleNamespace(interrupt=lambda: print('fake launcher interrupted'))
+        def poll(self):
+            return 0
+        def wait(self):
+            return 0
+
+    def spawn(*args, **options):
+        source = Path(options['env']['HFMODEM_SESSION_TRANSCRIPT'])
+        paths.append(source)
+        session = tmp_path / 'sessions' / 'fake-session'
+        session.mkdir(parents=True)
+        log = ContactLog(session, protocol=protocol, recording=SimpleNamespace(
+            policy='everything', directory=session, lanes={}))
+        log.publish({'id': 'fake-link', 'state': 'complete'})
+        paths.append(Path(log.records['fake-link']['directory']) / 'arm.log')
+        print('console launch warning', file=sys.stderr, flush=True)
+        return Launcher()
+
+    monkeypatch.setattr(arm, 'spawn_launcher', spawn)
+    feed = arm.view.View.feed
+    interrupted = False
+    def visible(self, line):
+        nonlocal interrupted
+        # The bytes must already be readable when the operator sees the line.
+        for path in paths:
+            assert line in path.read_text(encoding='utf-8')
+        if ending == 'launcher-interrupt' and not interrupted:
+            interrupted = True
+            raise KeyboardInterrupt
+        shown = list(feed(self, line))
+        if line.startswith('** DISCONNECTED'):
+            shown.append('console rendered close summary\n')
+        return shown
+    monkeypatch.setattr(arm.view.View, 'feed', visible)
+    readback = arm.station.read_environment
+    def finish(**options):
+        print('console final readback', flush=True)
+        if ending == 'interrupt':
+            raise KeyboardInterrupt
+        if ending == 'error':
+            raise RuntimeError('fake readback failure')
+        return readback(**options)
+    monkeypatch.setattr(arm.station, 'read_environment', finish)
+    if ending in ('interrupt', 'launcher-interrupt'):
+        with pytest.raises(KeyboardInterrupt):
+            arm.fly(SimpleNamespace(name=protocol), prepared)
+    else:
+        assert arm.fly(SimpleNamespace(name=protocol), prepared) == 0
+    out = capsys.readouterr()
+    native, contact = (p.read_text(encoding='utf-8') for p in paths)
+    assert native == contact
+    assert all(line in native for line in payload.splitlines())
+    assert native.count('** CONNECTED to PEER **') == 1
+    assert 'console launch warning' in native
+    assert 'console final readback' in native
+    for line in (out.out + out.err).splitlines():
+        if line:
+            assert line in native
+    assert '[transcript ' in native and '+00:00' in native
+    assert credential not in native
+    assert credential not in (Path(prepared['directory']) / 'provenance.json').read_text()
+    if ending in ('interrupt', 'launcher-interrupt'):
+        assert 'interrupted.' in native
+    elif ending == 'error':
+        assert 'fake readback failure' in native

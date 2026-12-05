@@ -97,6 +97,15 @@ def test_fires_at_deadline_and_writes_message(windows, monkeypatch):
     assert messages[0][1] <= calls[0][1]
 
 
+@pytest.mark.parametrize('status', [8, lambda: 8])
+def test_explicit_exit_status_survives_rescheduling(windows, status):
+    exited, calls = windows
+    rig.arm_deadman(.2, status=status)
+    posix.set_itimer(.03)
+    assert exited.wait(10)
+    assert [code for code, _ in calls] == [8]
+
+
 def test_cancelled_deadman_does_not_fire(windows):
     exited, calls = windows
     rig.arm_deadman(.03)
@@ -375,9 +384,10 @@ class FakeKernel32:
         self.pages = []
         self.failure = failure
         self.TerminateProcess = ctypes.c_void_p(self.address)
+        self.WriteFile = ctypes.c_void_p(0x12340000)
         for name in ('VirtualAlloc', 'VirtualProtect', 'FlushInstructionCache',
                      'CreateThreadpool', 'SetThreadpoolThreadMaximum',
-                     'SetThreadpoolThreadMinimum', 'CreateThreadpoolTimer', 'SetThreadpoolTimer'):
+                     'SetThreadpoolThreadMinimum', 'CreateThreadpoolTimer', 'SetThreadpoolTimer', 'GetStdHandle'):
             setattr(self, name, self.function(name))
 
     def function(self, name):
@@ -407,9 +417,30 @@ class FakeKernel32:
         self.calls.append(('write', page, data, size))
 
 
+def test_native_ceiling_never_binds_stderr_io():
+    kernel = FakeKernel32()
+    windeadman._NativeBackstop(kernel, memmove=kernel.write)
+    assert not any(call[0] == 'GetStdHandle' for call in kernel.calls), 'ceiling binds blocking stderr'
+    installed = next(call[2] for call in kernel.calls if call[0] == 'write' and call[1] == kernel.page)
+    assert kernel.WriteFile.value.to_bytes(8, 'little') not in installed
+
+
+def test_native_ceiling_event_does_not_alias_serial_gate_state():
+    kernel = FakeKernel32()
+    backstop = windeadman._NativeBackstop(kernel, memmove=kernel.write)
+    handle = ctypes.c_uint64.from_address(ctypes.addressof(backstop.inflight) + 8)
+    operation = ctypes.c_uint64.from_address(ctypes.addressof(backstop.inflight) + 16)
+    handle.value, operation.value = 0x1122334455667788, 3
+    assert backstop.off_unconfirmed.value == 0
+    backstop.off_unconfirmed.value = 1
+    assert handle.value == 0x1122334455667788 and operation.value == 3
+
+
 def test_native_thunk_protection_and_timer_creation():
     kernel = FakeKernel32()
     backstop = windeadman._NativeBackstop(kernel, memmove=kernel.write)
+    assert backstop.off_unconfirmed.value == 0
+    assert ctypes.addressof(backstop.off_unconfirmed) == ctypes.addressof(backstop.word) + 1024
     calls = kernel.calls
     thunk = (bytes.fromhex('48 ba 08 00 fe 7f 00 00 00 00 48 8b 12 48 b8')
              + ctypes.addressof(backstop.word).to_bytes(8, 'little')
@@ -422,6 +453,14 @@ def test_native_thunk_protection_and_timer_creation():
     assert 29 + 2 + thunk[30] == 66
     assert 40 + 2 + thunk[41] == 66
     assert thunk[66:] == b'\xc3'
+    # The original grace/termination proof is still the tail of the installed
+    # callback; native OFF dispatch precedes it even if the pool wakes late.
+    installed = windeadman._thunk(ctypes.addressof(backstop.word), kernel.address,
+                                  ctypes.addressof(backstop.off_slots),
+                                  ceiling_event=ctypes.addressof(backstop.off_unconfirmed))
+    committed_tail = windeadman._thunk(ctypes.addressof(backstop.committed), kernel.address)
+    assert installed.endswith(committed_tail + b'\xc3')
+    assert not any(backstop.off_slots) and len(backstop.off_slots) == 64
     assert backstop.word.value == 0
     assert ctypes.addressof(backstop.word) % 8 == 0
     assert [call[0] for call in calls] == [
@@ -431,10 +470,10 @@ def test_native_thunk_protection_and_timer_creation():
     assert calls[0] == calls[1] == ('VirtualAlloc', None, 4096, 0x3000, 0x04)
     assert calls[-1] == ('SetThreadpoolTimer', 123, -200000, 20, 0)
     calls = calls[1:-1]
-    assert calls[1] == ('write', kernel.page, thunk, len(thunk))
+    assert calls[1] == ('write', kernel.page, installed, len(installed))
     assert calls[2][1:4] == (kernel.page, 4096, 0x20)
     assert ctypes.cast(calls[2][4], ctypes.POINTER(ctypes.c_uint32))[0] == 0
-    assert calls[3] == ('FlushInstructionCache', -1, kernel.page, len(thunk))
+    assert calls[3] == ('FlushInstructionCache', -1, kernel.page, len(installed))
     assert calls[4:7] == [('CreateThreadpool', None),
                           ('SetThreadpoolThreadMaximum', 456, 1),
                           ('SetThreadpoolThreadMinimum', 456, 1)]
@@ -587,7 +626,7 @@ def test_worker_reads_word_fires_once_and_can_rearm_in_callback(monkeypatch):
         if sleeps == 5:
             raise Stop
     monkeypatch.setattr(windeadman, 'os', SimpleNamespace(_exit=lambda code: calls.append(code)))
-    monkeypatch.setattr(windeadman, 'time', SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(windeadman, '_pause', sleep)
     with pytest.raises(Stop):
         worker._run()
     assert calls == ['old', 1, 'new', 1]
@@ -757,3 +796,379 @@ def test_deadline_with_last_available_grace_tick_is_accepted():
     worker = unstarted_worker(clock=lambda: 2**64 - grace - 11)
     worker.arm(.000001)
     assert worker._word.value == 2**64 - grace - 1
+
+
+@pytest.mark.parametrize('seconds,milliseconds', [(0, 0), (.00001, 1), (.0011, 2), (.05, 50)])
+def test_native_poll_wait_rounds_up_without_allocating_timer_handles(monkeypatch, seconds, milliseconds):
+    calls = []
+    monkeypatch.setattr(windeadman, '_sleep', calls.append, raising=False)
+    monkeypatch.setattr(windeadman.time, 'sleep', lambda _: pytest.fail('transient timer sleep'))
+    windeadman._pause(seconds)
+    assert calls == [milliseconds]
+
+
+def test_off_wait_does_not_return_without_dispatch_confirmation(monkeypatch):
+    off = windeadman._RigctldOff.__new__(windeadman._RigctldOff)
+    off._lock = threading.RLock()
+    off._page = 1
+    off._cursor = ctypes.c_uint32()
+    off._inflight = ctypes.c_uint32()
+    messages, pauses = [], []
+    monkeypatch.setattr(windeadman, '_stop_write', messages.append)
+    now = [0.0]
+    monkeypatch.setattr(windeadman.time, 'monotonic', lambda: now[0])
+    def pause(seconds):
+        pauses.append(seconds)
+        now[0] += .1
+        if len(pauses) == 12:
+            off._cursor.value = 4
+    monkeypatch.setattr(windeadman, '_pause', pause)
+    off.fire()
+    assert off._cursor.value == 4, 'expiry returned while zero OFF bytes were dispatched'
+    assert messages and b'OFF' in b''.join(messages)
+
+
+def test_hook_callback_samples_clock_before_mutable_deadline():
+    word = 0x1122334455667700
+    code = windeadman._thunk(word, 0x2000, 0x3000)
+    clock = b'\x48\xba' + windeadman._INTERRUPT_TIME.to_bytes(8, 'little')
+    deadline = b'\x48\xb8' + word.to_bytes(8, 'little')
+    assert code.index(clock) < code.index(deadline), 'suspension commits a stale deadline'
+
+
+@pytest.mark.parametrize('replacement', [0, 20_000_000])
+@pytest.mark.parametrize('suspend', ['sample', 'load', 'compare'])
+def test_hook_snapshot_cannot_commit_a_superseded_deadline(replacement, suspend):
+    word, hooks = 0x1000, 0x3000
+    code = windeadman._thunk(word, 0x2000, hooks)
+    memory = {windeadman._INTERRUPT_TIME: 11_000_000, word: 10_000_000, word + 8: 0}
+    regs = {'rax': 0, 'rdx': 0, 'r10': 0}
+    pc, zero, below, suspended = 0, False, False, False
+    for _ in range(100):
+        op = code[pc:pc + 3]
+        event = None
+        if code[pc:pc + 2] in (b'\x48\xb8', b'\x48\xba', b'\x49\xba'):
+            reg = {b'\x48\xb8': 'rax', b'\x48\xba': 'rdx', b'\x49\xba': 'r10'}[code[pc:pc+2]]
+            regs[reg] = int.from_bytes(code[pc+2:pc+10], 'little')
+            pc += 10
+        elif op in (b'\x48\x8b\x00', b'\x48\x8b\x12'):
+            reg = 'rax' if op[-1] == 0 else 'rdx'
+            address = regs[reg]
+            regs[reg] = memory[address]
+            event = 'sample' if address == windeadman._INTERRUPT_TIME else 'load' if address == word else None
+            pc += 3
+        elif op == b'\x48\x85\xc0':
+            zero = regs['rax'] == 0
+            pc += 3
+        elif op == b'\x48\x39\xc2':
+            below = regs['rdx'] < regs['rax']
+            event = 'compare'
+            pc += 3
+        elif code[pc:pc+9] == bytes.fromhex('53 48 89 c3 48 89 c1 31 d2'):
+            regs['rbx'] = regs['rcx'] = regs['rax']
+            regs['rdx'] = 0
+            pc += 9
+        elif code[pc:pc+6] == bytes.fromhex('f0 49 0f c7 0a 5b'):
+            address = regs['r10']
+            zero = (memory[address], memory[address + 8]) == (regs['rax'], regs['rdx'])
+            if zero:
+                memory[address], memory[address + 8] = regs['rbx'], regs['rcx']
+            else:
+                regs['rax'], regs['rdx'] = memory[address], memory[address + 8]
+            pc += 6
+        elif code[pc:pc+2] in (b'\x0f\x84', b'\x0f\x85', b'\x0f\x82'):
+            take = {0x84: zero, 0x85: not zero, 0x82: below}[code[pc+1]]
+            pc += 6 + (int.from_bytes(code[pc+2:pc+6], 'little', signed=True) if take else 0)
+        elif code[pc] == 0xc3:
+            assert not memory[word + 8]
+            return
+        else:
+            pytest.fail('superseded deadline reached commit: ' + code[pc:pc+8].hex())
+        if event == suspend and not suspended:
+            suspended = True
+            memory[word] = replacement
+            memory[windeadman._INTERRUPT_TIME] = 15_000_000
+    pytest.fail('callback did not return')
+
+
+@pytest.mark.parametrize('error', [KeyboardInterrupt, SystemExit, BaseException, RuntimeError, OSError])
+@pytest.mark.parametrize('level', ['T 1', 'T 0'])
+@pytest.mark.parametrize('stage', ['send', 'wrapper', 'timeout', 'recv', 'split', 'decode',
+                                   'nonblocking', 'detach', 'append', 'receive-timeout', 'clock'])
+def test_native_ptt_interruption_poisoning(monkeypatch, error, level, stage):
+    """Every send/reply boundary must fail closed, including BaseException."""
+    off = windeadman._RigctldOff.__new__(windeadman._RigctldOff)
+    off._lock = threading.RLock()
+    off._watchdog = SimpleNamespace(expired=False)
+    off._uncertain = False
+    off._sync_failed = False
+    off._cursor = ctypes.c_uint32()
+    off._timeout, off._socket, off._buffer = 1, 123, b''
+    detached, sent, injected = [], [], []
+    real_clock = time.monotonic
+    def clock():
+        if sent:
+            fault('clock')
+        return real_clock()
+    monkeypatch.setattr(windeadman, 'time', SimpleNamespace(**dict(vars(time), monotonic=clock)))
+    def fault(at):
+        if stage == at and not injected:
+            injected.append(at)
+            raise error('injected ' + at)
+    class Line(bytes):
+        def decode(self, *args):
+            fault('decode')
+            return super().decode(*args)
+    class Buffer(bytes):
+        def split(self, *args):
+            fault('split')
+            return Line(b'RPRT 0'), b''
+    class Borrowed:
+        def settimeout(self, value):
+            fault('receive-timeout' if sent else 'timeout')
+        def recv(self, size):
+            fault('recv')
+            if stage == 'append':
+                class Chunk:
+                    def __radd__(self, other):
+                        fault('append')
+                return Chunk()
+            return b'RPRT 0\n'
+        def setblocking(self, value):
+            fault('nonblocking')
+        def detach(self):
+            detached.append(True)
+            fault('detach')
+    def wrapper(**kwargs):
+        fault('wrapper')
+        return Borrowed()
+    def send(*args):
+        sent.append(True)
+        fault('send')
+        off._buffer = b'' if stage in ('recv', 'append', 'receive-timeout') else Buffer(b'RPRT 0\n')
+        return 4
+    off._off = send
+    monkeypatch.setattr(windeadman.socket, 'socket', wrapper)
+    with pytest.raises(error):
+        off.command(level, _key_send=send)
+    assert off._uncertain, stage
+    if stage not in ('send', 'wrapper'):
+        assert detached, 'borrowed native handle was not detached after interruption'
+
+
+def test_native_owner_never_accepts_a_stale_reply_after_rollback(monkeypatch):
+    off = windeadman._RigctldOff.__new__(windeadman._RigctldOff)
+    off._lock = threading.RLock()
+    off._watchdog = SimpleNamespace(expired=False)
+    off._uncertain, off._sync_failed = False, False
+    off._cursor = ctypes.c_uint32(4)
+    off._timeout, off._socket, off._buffer = 1, 123, b''
+    wire, replies = [], []
+    fail = [True]
+    def send(owner, raw):
+        wire.append(raw)
+        replies.append(b'RPRT 0\n')
+    def lower():
+        wire.append(b'T 0\n')
+        off._cursor.value = 4
+        replies.append(b'RPRT -1\n' if wire.count(b'T 1\n') == 2 else b'RPRT 0\n')
+        return 4
+    def sync():
+        wire.append(b'+t \n')
+        replies.append(b'get_ptt:\nPTT: 0\nRPRT 0\n')
+        return 4
+    class Borrowed:
+        def settimeout(self, value): pass
+        def setblocking(self, value): pass
+        def detach(self): pass
+        def recv(self, size):
+            if fail[0]:
+                fail[0] = False
+                raise KeyboardInterrupt('ON reply interrupted')
+            return replies.pop(0)
+    monkeypatch.setattr(windeadman.socket, 'socket', lambda **kw: Borrowed())
+    off._off, off._sync = lower, sync
+    with pytest.raises(KeyboardInterrupt):
+        off.command('T 1', _key_send=send)
+    assert off._uncertain
+    # The key window's rollback OFF must drain ON's stale successful reply.
+    assert off.command('T 0') == 'RPRT 0'
+    assert off.command('T 1', _key_send=send) == 'RPRT 0'
+    assert off.command('T 0') == 'RPRT -1', 'stale ON acknowledgement confirmed refused OFF'
+    assert wire == [b'T 1\n', b'T 0\n', b'+t \n', b'T 0\n', b'T 1\n', b'T 0\n']
+
+
+@pytest.mark.parametrize('result,elapsed,terminated', [(0, .9, False), (-1, .9, False),
+                                                     (4, .3, True), (0, 2.01, True)])
+@pytest.mark.parametrize('record_event', [False, True])
+def test_expiry_executes_dispatch_result_before_termination(result, elapsed, terminated, record_event):
+    """Decode the installed AMD64 path with a committed expiry and busy OFF.
+
+    Native loopback acceptance separately executes these bytes on Windows.
+    This decoder makes the dispatch/ceiling decision testable on macOS too.
+    """
+    word, hooks, callback, terminate = 0x1000, 0x3000, 0x4000, 0x5000
+    event = 0x6000
+    code = windeadman._thunk(word, terminate, hooks, **({'ceiling_event': event} if record_event else {}))
+    memory = {word + 8: 10_000_000,
+              windeadman._INTERRUPT_TIME: 10_000_000 + int(elapsed * windeadman._TICKS_PER_SECOND),
+              **{hooks + i * 8: callback if i in (0, 63) else 0 for i in range(64)}}
+    memory[event] = 0
+    regs = dict(rax=0, rbx=0, rcx=0, rdx=0, rsi=0, rdi=0, r11=0)
+    pc, zero, below, greater, calls = 0, False, False, False, 0
+    for _ in range(2000):
+        tail = code[pc:]
+        if tail[0] == 0xc3:
+            assert not terminated and calls == 2
+            assert memory[event] == 0
+            return
+        if tail[:2] == b'\xff\xe0':
+            assert regs['rax'] == terminate and terminated and calls == 2
+            assert memory[event] == (1 if record_event and result <= 0 else 0)
+            return
+        if tail[:2] == b'\x49\xbb':
+            regs['r11'] = int.from_bytes(tail[2:10], 'little')
+            pc += 10
+        elif tail[:7] == bytes.fromhex('41 c7 03 01 00 00 00'):
+            memory[regs['r11']] = 1
+            pc += 7
+        elif tail[:2] in (b'\x48\xb8', b'\x48\xbb', b'\x48\xba'):
+            register = {0xb8: 'rax', 0xbb: 'rbx', 0xba: 'rdx'}[tail[1]]
+            regs[register] = int.from_bytes(tail[2:10], 'little')
+            pc += 10
+        elif tail[:3] in (b'\x48\x8b\x00', b'\x48\x8b\x03', b'\x48\x8b\x12'):
+            dest, source = {0: ('rax', 'rax'), 3: ('rax', 'rbx'), 0x12: ('rdx', 'rdx')}[tail[2]]
+            regs[dest] = memory[regs[source]]
+            pc += 3
+        elif tail[:3] == bytes.fromhex('48 85 c0'):
+            zero = regs['rax'] == 0
+            pc += 3
+        elif tail[:2] in (bytes.fromhex('85 c0'), bytes.fromhex('85 ff')):
+            value = regs['rax' if tail[1] == 0xc0 else 'rdi']
+            zero, greater = value == 0, value > 0
+            pc += 2
+        elif tail[:2] in (b'\x0f\x84', b'\x0f\x85', b'\x0f\x82'):
+            take = {0x84: zero, 0x85: not zero, 0x82: below}[tail[1]]
+            pc += 6 + (int.from_bytes(tail[2:6], 'little', signed=True) if take else 0)
+        elif tail[0] in (0x74, 0x75, 0x72, 0x7f):
+            take = {0x74: zero, 0x75: not zero, 0x72: below, 0x7f: greater}[tail[0]]
+            pc += 2 + (int.from_bytes(tail[1:2], 'little', signed=True) if take else 0)
+        elif tail[:2] == b'\xff\xd0':
+            assert regs['rax'] == callback
+            calls += 1
+            regs['rax'] = result if calls == 1 else 4  # a later success must not erase busy
+            pc += 2
+        elif tail[:3] == bytes.fromhex('83 cf 01'):
+            regs['rdi'] |= 1
+            pc += 3
+        elif tail[:2] == bytes.fromhex('31 ff'):
+            regs['rdi'] = 0
+            pc += 2
+        elif tail[0] == 0xbe:
+            regs['rsi'] = int.from_bytes(tail[1:5], 'little')
+            pc += 5
+        elif tail[:4] == bytes.fromhex('48 83 c3 08'):
+            regs['rbx'] += 8
+            pc += 4
+        elif tail[:2] == bytes.fromhex('ff ce'):
+            regs['rsi'] -= 1
+            zero = regs['rsi'] == 0
+            pc += 2
+        elif tail[:2] == bytes.fromhex('48 05'):
+            regs['rax'] += int.from_bytes(tail[2:6], 'little')
+            pc += 6
+        elif tail[:3] == bytes.fromhex('48 39 c2'):
+            below = regs['rdx'] < regs['rax']
+            pc += 3
+        elif tail[:3] == bytes.fromhex('48 c7 c1'):
+            regs['rcx'] = -1
+            pc += 7
+        elif tail[0] == 0xba:
+            regs['rdx'] = int.from_bytes(tail[1:5], 'little')
+            pc += 5
+        elif tail[:3] in (bytes.fromhex('48 83 ec'), bytes.fromhex('48 83 c4')):
+            pc += 4  # shadow space; nonvolatile saves are balanced by the native test
+        elif tail[0] in (0x53, 0x56, 0x57, 0x5b, 0x5e, 0x5f):
+            pc += 1
+        else:
+            pytest.fail('unreviewed native expiry instruction: ' + tail[:10].hex())
+    pytest.fail('native expiry did not return or terminate')
+
+
+@pytest.mark.parametrize('error', [KeyboardInterrupt, SystemExit, BaseException, RuntimeError, OSError])
+@pytest.mark.parametrize('stage', ['dispatch', 'header', 'value', 'end'])
+def test_interrupted_sentinel_never_reuses_its_own_stale_marker(monkeypatch, error, stage):
+    off = windeadman._RigctldOff.__new__(windeadman._RigctldOff)
+    off._lock = threading.RLock()
+    off._watchdog = SimpleNamespace(expired=False)
+    off._uncertain, off._sync_failed = True, False
+    off._cursor = ctypes.c_uint32(4)
+    off._timeout, off._socket, off._buffer = 1, 123, b''
+    dispatched, syncs, reads = [], [], []
+    def lower():
+        dispatched.append(True)
+        return 4
+    def sync():
+        syncs.append(True)
+        if stage == 'dispatch':
+            raise error('sentinel dispatch')
+        return 4
+    class Borrowed:
+        def settimeout(self, value): pass
+        def setblocking(self, value): pass
+        def detach(self): pass
+        def recv(self, size):
+            index = len(reads)
+            reads.append(True)
+            if index == {'header': 0, 'value': 1, 'end': 2}[stage]:
+                raise error('sentinel receive')
+            return [b'get_ptt:\n', b'PTT: 0\n', b'RPRT 0\n'][index]
+    off._off, off._sync = lower, sync
+    monkeypatch.setattr(windeadman.socket, 'socket', lambda **kw: Borrowed())
+    with pytest.raises(error):
+        off.command('T 0')
+    assert off._uncertain and off._sync_failed
+    for level in ('T 1', 'T 0'):
+        with pytest.raises(OSError, match='reply ownership'):
+            off.command(level, _key_send=lambda *a: pytest.fail('uncertain ON admitted'))
+    assert len(syncs) == 1 and len(dispatched) == 2
+
+
+@pytest.mark.parametrize('reply', [b'RPRT 0\n', b'get_ptt:\nRPRT -1\n',
+                                    b'get_ptt:\nPTT: 0\nRPRT -1\n',
+                                    b'get_ptt:\nPTT: 99\nRPRT 0\n'])
+def test_sentinel_requires_complete_unambiguous_extended_reply(monkeypatch, reply):
+    off = windeadman._RigctldOff.__new__(windeadman._RigctldOff)
+    off._lock = threading.RLock()
+    off._watchdog = SimpleNamespace(expired=False)
+    off._uncertain, off._sync_failed = True, False
+    off._cursor = ctypes.c_uint32(4)
+    off._timeout, off._socket, off._buffer = 1, 123, reply
+    off._off, off._sync = lambda: 4, lambda: 4
+    class Borrowed:
+        def settimeout(self, value): pass
+        def setblocking(self, value): pass
+        def detach(self): pass
+        def recv(self, size): return b''
+    monkeypatch.setattr(windeadman.socket, 'socket', lambda **kw: Borrowed())
+    with pytest.raises(OSError):
+        off.command('T 0')
+    assert off._uncertain and off._sync_failed
+
+
+def test_committed_expiry_lowers_without_resynchronizing_or_confirming(monkeypatch):
+    off = windeadman._RigctldOff.__new__(windeadman._RigctldOff)
+    off._lock = threading.RLock()
+    off._watchdog = SimpleNamespace(expired=True)
+    off._uncertain, off._sync_failed = True, False
+    off._cursor = ctypes.c_uint32(4)
+    off._timeout, off._socket, off._buffer = 1, 123, b'RPRT 0\n'
+    sent = []
+    off._off = lambda: sent.append('OFF') or 4
+    monkeypatch.setattr(windeadman.socket, 'socket', lambda **kw: pytest.fail('expiry borrowed a reply stream'))
+    with pytest.raises(OSError, match='committed expiry'):
+        off.command('T 0')
+    assert sent == ['OFF'] and off._uncertain
+    with pytest.raises(OSError, match='committed expiry'):
+        off.command('T 1', _key_send=lambda *a: pytest.fail('expiry admitted ON'))
+    assert sent == ['OFF'] and off._uncertain

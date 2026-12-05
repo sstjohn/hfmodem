@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+import gc
 import json
 from pathlib import Path
 import re
+import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -74,6 +77,9 @@ def control_runs(capture):
     return cap, runs
 
 
+# This helper enters below _run, whose session-wide GC scope is part of the
+# live-input contract. Per-cycle scopes leave callbacks exposed between cycles.
+@onair._receive_gc(collect=True)
 def replay_controls(cap, rows, tmp_path, monkeypatch, request, *, option, waveform, realtime):
     origin = max(0, (rows[0]['phase'] - CYCLE) // 128 * 128)
     period = CYCLE * (3 if rows[0]['long'] else 1)
@@ -220,3 +226,57 @@ def test_recorded_data_controls_keep_every_driver_slot(capture, waveform, option
         count += len(emitted)
     assert count == sum(map(len, runs))
     record_property('emissions', json.dumps(observed))
+
+
+def test_live_replay_defers_automatic_collection_until_codec_closes(tmp_path, monkeypatch, request):
+    cap, runs = control_runs(CAPTURES[1])
+    codecs, collections, paused = [], [], False
+    original = _FakeCodec
+    incoming, thresholds = gc.isenabled(), gc.get_threshold()
+
+    def codec(**kwargs):
+        result = original(**kwargs)
+        codecs.append(result)
+        return result
+
+    def collecting(phase, info):
+        nonlocal paused
+        if phase != 'start':
+            return
+        active = next((c for c in codecs if c._thread.is_alive()), None)
+        collections.append(active is not None)
+        if active is not None and not paused and threading.current_thread() is threading.main_thread():
+            paused = True
+            # A collection can leave the reader unserviced while converter time
+            # continues. Exhaust the same finite input, without changing its clock.
+            deadline = time.monotonic() + active.audio.size / FS + 2
+            while active.live.samples <= active.audio.size:
+                assert time.monotonic() < deadline, 'callback timeline stopped during collection'
+                time.sleep(.01)
+
+    def driver(*args, **kwargs):
+        # Reproduce the long gate's accumulated cyclic garbage without waiting
+        # for a large heap. GC is process-wide and callbacks keep running in gaps.
+        garbage = []
+        for _ in range(100):
+            cycle = []
+            cycle.append(cycle)
+            garbage.append(cycle)
+        kwargs['live'].read_ready()
+        assert not any(collections), 'automatic collection ran with live codec'
+
+    monkeypatch.setitem(globals(), '_FakeCodec', codec)
+    monkeypatch.setattr(onair, '_drive_session', driver)
+    gc.enable()
+    gc.callbacks.append(collecting)
+    gc.set_threshold(1, 1, 1)
+    try:
+        replay_controls(cap, runs[0], tmp_path, monkeypatch, request,
+                        option='peer', waveform='current', realtime=True)
+        assert codecs and not codecs[0]._thread.is_alive()
+        assert not any(collections)
+        assert gc.isenabled()
+    finally:
+        gc.callbacks.remove(collecting)
+        gc.set_threshold(*thresholds)
+        gc.enable() if incoming else gc.disable()

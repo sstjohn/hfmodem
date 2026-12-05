@@ -49,7 +49,7 @@ from pathlib import Path
 import numpy as np
 
 from hfmodem.shrike import onair, pactor1, rxfront, spec
-from hfmodem.shrike.arq import UPGRADE_SILENCE_CYCLES
+from hfmodem.shrike.arq import ENTRY_GRANT_CYCLES
 
 FS = rxfront.FS
 SLOT_N = round(spec.CYCLE_SHORT_S * FS)
@@ -206,29 +206,23 @@ def the_repeat_is_not_silence(tmp: Path) -> None:
     print("\nThe peer answers every cycle after the entry packet")
     wav = tmp / "peer-retry-budget.wav"
     _peer_wav(wav, slots=24, grant=True)
-    log = _run(wav, tmp / "out-retry-budget", "--p1-grant-only", "--no-p1-recall",
+    log = _run(wav, tmp / "out-retry-budget", "--p1-grant-only",
                hold=18)
     trace = _trace(log)
     i = _first_grant(trace)
     after = log.split("link upgraded to PACTOR-3", 1)[-1]
-    ended = after.split("falls back to PACTOR-1", 1)[0]
-    heard = ended.count("[host] rx unassigned: 0x59A")
+    heard = after.count("[host] rx unassigned: 0x59A")
     check("every cycle the upgrade window was counted over carried a codeword",
-          heard >= UPGRADE_SILENCE_CYCLES, f"{heard} decoded before the fallback")
-    verdict = "; ".join(ln.strip() for ln in log.splitlines()
-                        if "since the upgrade" in ln)
+          heard > ENTRY_GRANT_CYCLES, f"{heard} decoded after the upgrade")
     check("...so the session does not report those cycles as silent",
-          "nothing decoded in" not in log, verdict)
-    check("...it reports that we heard the peer, in the line that falls back",
-          "it answered" in verdict and "14 complete grants and 0 partial repeat matches" in verdict
-          and "remote entry reception and mode compatibility remain unknown" in verdict, verdict)
-    check("and the entry retry budget still bounds the attempt",
-          "entry retry budget exhausted" in log and "falls back to PACTOR-1" in log)
+          "nothing decoded in" not in log)
+    check("...and no budget of ours ends an entry the peer is still asking for",
+          "entry retry budget exhausted" not in log
+          and "falls back to PACTOR-1" not in after and "QRT" not in after)
     if i is not None:
         keyed = [w for tag, w in trace[i + 1:] if tag == "tx"]
-        check("...having given the peer more than one look at the new waveform, "
-              "which is what memory-ARQ combines",
-              sum(1 for w in keyed if w.startswith("SL1 ENTRY")) > 1,
+        check("...every one of those requests is answered with the entry packet",
+              len(keyed) >= heard and all(w.startswith("SL1 ENTRY") for w in keyed),
               str(keyed[:6]))
 
 

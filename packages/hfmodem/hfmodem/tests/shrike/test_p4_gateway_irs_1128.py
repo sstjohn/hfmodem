@@ -13,9 +13,11 @@ from hfmodem.shrike.p4observation import Kind
 from hfmodem.shrike.p4turn import State
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as tapes
 from hfmodem.tests.shrike.test_p4_offered_turn_1128 import replay
+from hfmodem.tests.shrike.test_p4_client_turn_1125 import SID
 from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, machine, propose_ack, word
 
 
+@pytest.mark.parametrize('queued', [False, True])
 @pytest.mark.parametrize('name,onset', [
     ('k4msu-1711', 24.107),
     ('ve3kpg-1712', 42.862),
@@ -26,12 +28,19 @@ from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, machine, propose_ack
     ('ws8eoc', 24.113),
     ('k4msu-standing', 65.358),
 ])
-def test_gateway_irs_v27_takes_empty_turn_at_our_turnaround(name, onset):
-    probe = replay(name, onset + 1.00)
+def test_gateway_irs_v27_requests_only_with_eligible_output(name, onset, queued):
+    probe = replay(name, onset + 1.00, queued=(onset - .5, SID) if queued else None)
     replies = [e for e in probe.heard if e.get('word') == 'V27'
                and not e['provisional'] and abs(e['onset_sample'] / FS - onset) < .015]
     assert replies
     first, = tapes.keyed(probe, onset, onset + 1.00)
+    # This tape already has real login bytes: its recorded 43.787667 s
+    # payload is queued by the replay at 42.487667 s, before the V27.
+    recorded_output = name == 've3kpg-1712'
+    if not (queued or recorded_output):
+        assert (first['kind'], first['state'], first.get('payload', '')) == (
+            Kind.WORD, State.IRS_ANSWER, '')
+        return
     assert (first['kind'], first['status'], first['state'], first['payload']) == (
         Kind.BODY, 0x40, State.IRS_BREAKIN, '')
     assert abs(first['at'] / FS - onset - .33) < .015
@@ -48,7 +57,7 @@ def test_gateway_irs_request_continues_by_grant(grant, kind, value):
     ack = propose_ack(m, ack_frame(FS, b'greeting', 1))
     m.keyed()
     a.on_host_data(b'queued after greeting')
-    m.allow_breakin = False
+    m.allow_breakin = True
     onset = ack.stream_sample + round(.924 * FS)
     m.observe(word('V27', onset, extent=.245, responds_to=ack.stream_sample),
               now=onset + round(.245 * FS))

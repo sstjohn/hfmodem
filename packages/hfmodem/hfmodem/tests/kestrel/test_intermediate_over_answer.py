@@ -9,13 +9,13 @@ that they hit a ceiling was never available: they sent one over and were told to
 stop, and the only thing in those sessions that could have told them is this
 station's answer.
 
-VARA HF stations on 2026-08-30, one recording per direction, keyed the
+stations on 2026-08-30, one recording per direction, keyed the
 whole answer out. A station answers each INTERMEDIATE over of a multi-over
 delivery with a short two-tone burst and only the LAST over with the 11-symbol
 control burst — 6 + 1 across a 600-byte delivery, 4 + 1 across a 200-byte BW500
 one, and 2 + 1 in each direction of a 178-byte exchange. This build keyed the
-11-symbol burst at every over, so a gateway's first over drew the frame a VARA HF
-station keys only for its last, and a VARA HF responder answers that by releasing
+11-symbol burst at every over, so a gateway's first over drew the frame a
+station keys only for its last, and a responder answers that by releasing
 the turn: handed a 356-byte greeting it delivered 89 bytes and released with 267
 still queued, which is the gateway shape byte for byte.
 
@@ -29,7 +29,7 @@ has another over behind it; a short body carries the trailer that ends the
 delivery, and a sender with an exact multiple to move keys an empty over rather
 than end on a full one.
 
-TWO FRAMES CONTINUE A DELIVERY AND NEITHER EVER ENDS ONE. A VARA HF responder
+TWO FRAMES CONTINUE A DELIVERY AND NEITHER EVER ENDS ONE. A responder
 handed 356 bytes delivers all 356 against the 32-symbol `session-over-response`
 and against the 8-symbol continue burst alike, and keyed at a CLOSING over both
 leave it repeating that over and then idling with the release never coming. So
@@ -38,18 +38,18 @@ generated per callsign and is the only one a real gateway has been recorded
 sending a further over against (KE8LVA, 2026-08-26, three overs), while the
 8-symbol one is a copy of another link's tail. So provenance says generated and
 length says captured, and length is what a whole message turns on:
-8 symbols is 0.341 s where 32 is 1.366, and a VARA HF responder keying its own
+8 symbols is 0.341 s where 32 is 1.366, and a responder keying its own
 repeat 1.43-1.65 s after its unkey leaves only the shorter answer room. A real
 gateway waits the generated frame out and answers it through its first delivery,
 so `over_continue` picks, and this evidence originally selected generated32.
-The exact KC9GHZ/225-byte VARA HF greeting now completes with short16 where the
+The exact KC9GHZ/225-byte recorded greeting now completes with short16 where the
 late generated32 re-ACK overlaps the next DATA on the host clocks and a middle
 block is lost. Short16 is the current BW2300 initial default; generated32 remains
 explicitly selectable for its real-gateway evidence [vara_arq, OVER_CONTINUE_ANSWERS].
 
 THE PHASE IS THE OTHER TERM. The first over a gateway keys after taking the turn
 back drew the idle cadence from the generated frame five times at three gateways
-on 2026-09-06, and a VARA HF responder re-keys 1.37-1.43 s after its
+on 2026-09-06, and a responder re-keys 1.37-1.43 s after its
 own unkey in that phase, before the 1.366 s frame has ended, where during its
 first delivery it waits the frame out. So after a handover the captured burst
 answers whatever is set: it ends at +0.5 s and carried six consecutive
@@ -72,7 +72,7 @@ from hfmodem.tests.kestrel.test_data_over_gate import _HostIO, _connected
 
 MYCALL, CALLED = "W9SSJ", "KC9GHZ"
 
-#: The three overs of a 178-byte delivery, as a VARA HF sender frames them: two
+#: The three overs of a 178-byte delivery, as a sender frames them: two
 #: full, then the empty one that closes it.
 _DELIVERY = (b"A" * 89, b"B" * 89, b"")
 
@@ -169,7 +169,7 @@ def test_the_record_below_base_is_read_against_its_own_body():
 # --------------------------------------------------------------------------- #
 # What we key back.
 def test_an_intermediate_over_draws_the_short_frame_by_default():
-    """BW2300's exact VARA HF greeting advances without the generated32 re-ACK
+    """BW2300's exact recorded greeting advances without the generated32 re-ACK
     overlap. Explicit generated32 retains the separate real-gateway option."""
     hs, io = _connected()
     _answer(hs, io, b"A" * 89)
@@ -191,7 +191,7 @@ def test_the_default_answer_follows_the_bandwidth():
 
 
 def test_an_intermediate_over_draws_the_captured_burst_when_asked_for():
-    """The captured frame: 3 fetches of 3 byte-exact at a VARA HF responder that
+    """The captured frame: 3 fetches of 3 byte-exact at a responder that
     re-keys 1.43-1.65 s after its unkey, where the generated frame took 0 of 3."""
     hs, io = _captured()
     assert _answer(hs, io, b"A" * 89) == _captured_burst()
@@ -332,7 +332,7 @@ def test_the_turn_is_not_taken_anywhere_inside_the_peers_delivery(setting):
 def test_the_ask_goes_out_in_the_peers_own_cadence(setting, monkeypatch):
     """Where the deferred ask ends up: the peer's idle burst opens the only gap
     wide enough for a 1.37 s frame. Until 2026-09-29 the acknowledgement went
-    again first; a VARA HF caller asks at the first idle instead and never re-keys
+    again first; a caller asks at the first idle instead and never re-keys
     it."""
     # Freshness is aged by wall time spent decoding; a loaded host must not change the answer.
     monkeypatch.setattr(VA, "time", SimpleNamespace(monotonic=lambda: 1000.0))

@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Kestrel as BW500 caller answers a VARA HF station where its own receiver would,
+"""Kestrel as BW500 caller answers a station where its own receiver would,
 and asks for the turn behind its burst, not under it, with noise on its input.
 
 Pat at BW500 with 0.3-0.6 RMS on kestrel's input, 2026-10-21: every noisy session
-keyed two turn-requests 0.28-0.38 s into the VARA HF station's 0.48 s answer to our release,
+keyed two turn-requests 0.28-0.38 s into the station's 0.48 s answer to our release,
 because the energy gate never opened on it; clean, the same request came 0.15-0.24
 s behind it. Our answers reached the station anywhere from 0.04 to 0.30 s behind its
-frame, keyed whenever the half-second scan named the frame; VARA HF receivers
+frame, keyed whenever the half-second scan named the frame; receivers
 answer 0.195-0.235 s behind.
 """
 
@@ -117,8 +117,8 @@ def test_the_recorded_asks_go_behind_peers_burst(session, end, live):
 
 
 #: With the locator at 0.6 RMS:
-#: unanswered turn-requests re-keyed on our idle clock, 0.06-1.13 s into the VARA
-#: HF station's 1.39-1.40 s query or keepalive. (session, live start, its end from
+#: unanswered turn-requests re-keyed on our idle clock, 0.06-1.13 s into the
+#: station's 1.39-1.40 s query or keepalive. (session, live start, its end from
 #: its PTT, a stretch of band with it silent for the floor.)
 RETRIES = [("loc2-b2a0.6-1", 94.33, 94.65, 84.4), ("loc2-b2a0.6-1", 149.36, 149.71, 142.5),
            ("loc2-b2a0.6-2", 87.11, 87.70, 77.3), ("loc2-b2a0.6-2", 118.94, 120.27, 111.8),

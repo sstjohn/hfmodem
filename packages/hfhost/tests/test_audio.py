@@ -371,6 +371,7 @@ def test_realtime_segment_preparation_does_not_create_a_catchup_burst(tmp_path, 
 
 @pytest.mark.parametrize('failure', ['nonzero', 'short'])
 def test_replay_transcode_failure_never_advances_to_the_next_segment(tmp_path, monkeypatch, failure):
+    monkeypatch.setattr(audio.executables, 'executable_path', lambda name: '/fixture/ffmpeg.exe')
     import io
     from hfhost import recordings
     paths = [tmp_path / 'first.wav', tmp_path / 'second.wav']
@@ -379,6 +380,7 @@ def test_replay_transcode_failure_never_advances_to_the_next_segment(tmp_path, m
     monkeypatch.setattr(recordings, 'segments', lambda _: paths)
     opened = []
     def spawn(argv, *, stdin, stdout):
+        assert argv[0] == '/fixture/ffmpeg.exe'
         assert argv[argv.index('-i') + 1] == 'pipe:0'
         assert stdin.read(4) == b'RIFF'
         opened.append(Path(stdin.name))
@@ -397,10 +399,12 @@ def test_replay_transcode_failure_never_advances_to_the_next_segment(tmp_path, m
 def test_replay_hands_a_recording_without_a_wave_header_to_ffmpeg(tmp_path, monkeypatch):
     """An MP3 promises no frame count; ffmpeg decodes it and the replay keeps
     whatever it delivers."""
+    monkeypatch.setattr(audio.executables, 'executable_path', lambda name: '/fixture/ffmpeg.exe')
     import io
     path = tmp_path / 'clip.mp3'
     path.write_bytes(b'ID3\x04' + bytes(64))
     def spawn(argv, *, stdin, stdout):
+        assert argv[0] == '/fixture/ffmpeg.exe'
         assert stdin.read(4) == b'ID3\x04'
         return type('Process', (), {'stdout': io.BytesIO(bytes(FRAME_SAMPLES * 2)),
                                    'wait': lambda self: 0, 'poll': lambda self: 0})()

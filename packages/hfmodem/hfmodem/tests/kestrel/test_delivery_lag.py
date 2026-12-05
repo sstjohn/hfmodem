@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""A receive backlog ages every frame VARA names.
+"""A receive backlog ages every frame the Kestrel receiver names.
 
 The peer's listening gap is wall time. Audio that waited in the station's lane
 and queue before it reached the handshake was already that much older, and a
@@ -256,7 +256,7 @@ def test_a_bracketed_idle_counts_its_backlog_against_the_gap(timed_audio, monkey
 
 
 def handed(lag):
-    """The backlog the transport hands VARA for a delivery lag in seconds."""
+    """The backlog the transport hands the Kestrel receiver for a delivery lag in seconds."""
     return max(0, int(lag * MK.FS) - SR.LAG_NOTICE)
 
 

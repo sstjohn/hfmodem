@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Kestrel receiving a VARA HF station at BW500: an over outstanding is never
+"""Kestrel receiving a station at BW500: an over outstanding is never
 asked across.
 
-2026-10-21, two runs: kestrel called a VARA HF station
+2026-10-21, two runs: kestrel called a station
 with 300 bytes queued and it sent first. Its opening L6 over drew our 8-symbol
 NAK, its L5 resend our 16-symbol one, keyed 0.9 s behind the over, and its
 289/361 query (1.38 s behind its over) went out across it: the station never
@@ -12,7 +12,7 @@ heard the second NAK. We named the query correctly and answered it with the
 turn-request; the station took that as the L5 over's acknowledgement and its 90
 bytes were lost.
 
-VARA HF receivers in the same spot (19 VARA HF pairs): no turn request while an
+receivers in the same spot (19 pairs): no turn request while an
 over is outstanding; an unreadable retry draws the same NAK again; a missed one
 draws nothing until the sender's query, which draws the missing-DATA NAK. The
 forms follow whether any over of the delivery has been read: 61/31 and 60/1117
@@ -73,7 +73,7 @@ def test_the_recorded_sequence_draws_peers_naks_and_never_the_ask():
     _feed(hs, _query())
     assert not _asks(io), "asked across the outstanding over"
     assert any(m.startswith("tx session-over-nak keyed") for m in io.msgs), io.msgs[-3:]
-    assert hs._expect_level == 3, "a VARA HF sender resends L5 two down once it reads missing DATA"
+    assert hs._expect_level == 3, "a sender resends L5 two down once it reads missing DATA"
     _ticks(hs)
     assert not _asks(io)
 

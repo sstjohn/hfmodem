@@ -30,10 +30,24 @@ def test_generic_recovery_never_uses_raw_serial(monkeypatch):
     cat = GenericCat('fixture', 45678, profile=rigs.RIGS['generic'])
     monkeypatch.setattr(x6100_pc, 'recover', lambda *a, **kw: pytest.fail('raw recovery'))
     calls = []
-    monkeypatch.setattr(RigctldCat, 'emergency_unkey', lambda self: calls.append((self.host, self.port)))
-    assert 'RF state unknown' in cat.fatal_cleanup()
+    from contextlib import nullcontext
+    monkeypatch.setattr(RigctldCat, '_connect', lambda self, deadline: nullcontext(object()))
+    def wire(self, sock, line, deadline):
+        calls.append((self.host, self.port, line))
+        return 'get_ptt: 0\nPTT: 0\nRPRT 0'
+    monkeypatch.setattr(RigctldCat, '_wire', wire)
+    assert 'accepted recovery OFF' in cat.fatal_cleanup()
     assert cat.fatal_cleanup() == cat._recovery_result
-    assert calls == [('fixture', 45678)]
+    assert calls == [('fixture', 45678, 'T 0')]
+
+
+def test_generic_recovery_failure_is_not_confirmation(monkeypatch):
+    cat = GenericCat('fixture', 45678)
+    def connect(*args):
+        raise OSError('OFF unavailable')
+    monkeypatch.setattr(RigctldCat, '_connect', connect)
+    with pytest.raises(RigError, match='OFF unavailable'):
+        cat.fatal_cleanup()
 
 
 def test_station_generic_cat_driver_needs_no_local_model():

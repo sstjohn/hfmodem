@@ -427,3 +427,34 @@ def test_the_p2_qso_reads_from_the_air():
 if __name__ == "__main__":
     import sys
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+def test_opt_in_supervisor_cap_includes_function_code_and_checks_before_append():
+    from hfmodem.shrike.compress import Supervisor, SupervisorLimitError
+    si = Supervisor(max_block_bytes=256)
+    assert si.feed(b'\x1cA' + b'x'*255) == b''
+    assert len(si._block) == 256
+    assert si.feed(b' done') == b'done'
+    assert si.blocks == [('A', b'x'*255)]
+    si.blocks.clear()
+    try:
+        si.feed(b'kept\x1cA' + b'x'*256 + b' discarded')
+    except SupervisorLimitError as exc:
+        assert exc.text == b'kept'
+        assert str(exc) == 'supervisor overflow'
+    else:
+        raise AssertionError('oversize supervisor accepted')
+    assert len(si._block) == 0
+    assert si.feed(b'fresh') == b'fresh'
+
+
+def test_opt_in_supervisor_metadata_queue_is_bounded():
+    from hfmodem.shrike.compress import Supervisor, SupervisorLimitError
+    si = Supervisor(max_blocks=2)
+    try:
+        si.feed(b'\x1cAone \x1cBtwo \x1cCthree ')
+    except SupervisorLimitError as exc:
+        assert str(exc) == 'supervisor metadata overflow'
+    else:
+        raise AssertionError('metadata queue overflow accepted')
+    assert si.blocks == [('A', b'one'), ('B', b'two')]

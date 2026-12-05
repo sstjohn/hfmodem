@@ -318,12 +318,14 @@ def test_the_changeover_is_refused_only_by_the_packet_it_answers():
     ordinary = g.key_refusal(carrier, air_n)
     assert ordinary is not None and "before our" in ordinary, ordinary
 
-    # ...and the head is the head OF A PACKET: asked as an ordinary burst the
-    # guard sees 120 ms where the peer is holding the channel for 960.
+    # The head is the head OF A PACKET for an ordinary transmission too:
+    # even 1 ms of our own air must not overlap its 960 ms occupancy.
     inside = onset + PACKET_N // 2
     why = g.key_refusal(inside, air_n, changeover=True)
     assert why is not None and "still on the air" in why, why
-    assert g.key_refusal(inside, round(0.001 * FS)) is None
+    assert g.key_refusal(inside, round(0.001 * FS)) is not None
+    assert g.key_refusal(onset + PACKET_N - 1, 1) is not None
+    assert g.key_refusal(onset + PACKET_N, 1) is None
 
 
 def test_the_changeover_never_stands_down_into_the_peers_packet():

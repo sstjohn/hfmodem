@@ -179,7 +179,7 @@ class KestrelModem(ModemCore, ArqIO):
                 continue
             if samples is None:
                 break
-            # A short burst is one of VARA's control bursts, not a DATA or
+            # A short burst is one of the VARA control bursts, not a DATA or
             # native-control over — length alone separates them. Which reader
             # names it is the bandwidth's: BW500's four DBPSK tokens
             # [spec 02 §2.6], BW2300's single index-modulated answer

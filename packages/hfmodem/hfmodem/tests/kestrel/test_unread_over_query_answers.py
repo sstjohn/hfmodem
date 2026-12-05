@@ -192,7 +192,7 @@ def test_refused_nak_cannot_replay_an_ack_through_the_poll_or_idle_path(high_spe
 @pytest.mark.parametrize('bw', ['500', '2300', '2750'])
 @pytest.mark.parametrize('high_speed', [False, True])
 def test_responder_handover_answers_the_short_query_for_wholly_lost_data(bw, high_speed):
-    # A VARA HF caller's eight-symbol first query: test_varac_answer_1020,
+    # A caller's eight-symbol first query: test_varac_answer_1020,
     # r3c-queries at 41.395, before its 16- and 32-symbol queries.
     io = _IO()
     c = A.VaraStationHandshake(['W9SSJ'], io, bw=bw)

@@ -17,7 +17,7 @@ Everything asserted here is a thing an operator missed while it was happening:
     landed on our own session, the second six seconds before the failure, among
     two more on foreign sessions that had nothing to do with us. Distinguishing
     those four is the whole value of the frame lines.
-  * **2026-08-16, KC9GHZ.** VARA connected, the peer went away, and the modem
+  * **2026-08-16, KC9GHZ.** The VARA link connected, the peer went away, and the modem
     sent three turn-requests and twenty-five keepalives into an empty channel.
   * **2026-08-16, WS8EOC.** PACTOR held a clean link and sent packet #1 thirty-
     eight times without advancing.

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""KD7UHR recordings are level-1 offers, independently accepted by a VARA HF station."""
+"""KD7UHR recordings are level-1 offers, independently accepted by a station."""
 from pathlib import Path
 
 import pytest

@@ -1,0 +1,290 @@
+# SPDX-License-Identifier: NOASSERTION
+# Selected verbatim lines from arm.log; prefixes are original 1-based line numbers.
+# Source SHA-256: 396282367ce77858767f260c125950d8ffb4593e2c1f0e8ee55f9e6e7ff67a00
+79: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":1,"protocol":"PACTOR","direction":"tx","available_mono_s":343202.819921862,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":0,"recording":null,"ptt_start_sample":487,"audio_start_sample":2710,"audio_end_sample":48790,"ptt_s":1.001143581001088,"output_enqueue_sample":1654,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+86: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":2,"protocol":"PACTOR","direction":"tx","available_mono_s":343204.069704051,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":1,"recording":null,"ptt_start_sample":60550,"audio_start_sample":62710,"audio_end_sample":108790,"ptt_s":0.9998171600163914,"output_enqueue_sample":61654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+97: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":3,"protocol":"PACTOR","direction":"tx","available_mono_s":343205.319603021,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":2,"recording":null,"ptt_start_sample":120658,"audio_start_sample":122710,"audio_end_sample":168790,"ptt_s":0.9974191560177132,"output_enqueue_sample":121654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+106: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":4,"protocol":"PACTOR","direction":"tx","available_mono_s":343206.56991205,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":3,"recording":null,"ptt_start_sample":180559,"audio_start_sample":182710,"audio_end_sample":228790,"ptt_s":0.9997839329880662,"output_enqueue_sample":181654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+115: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":5,"protocol":"PACTOR","direction":"tx","available_mono_s":343207.820271886,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":4,"recording":null,"ptt_start_sample":240551,"audio_start_sample":242710,"audio_end_sample":288790,"ptt_s":1.0000125750084408,"output_enqueue_sample":241654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+124: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":6,"protocol":"PACTOR","direction":"tx","available_mono_s":343209.069641469,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":5,"recording":null,"ptt_start_sample":300636,"audio_start_sample":302710,"audio_end_sample":348790,"ptt_s":0.997787602012977,"output_enqueue_sample":301654,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+134: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":7,"protocol":"PACTOR","direction":"tx","available_mono_s":343210.318760851,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":6,"recording":null,"ptt_start_sample":360542,"audio_start_sample":362710,"audio_end_sample":408790,"ptt_s":0.9988370930077508,"output_enqueue_sample":361654,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+143: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":8,"protocol":"PACTOR","direction":"tx","available_mono_s":343211.570019917,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":7,"recording":null,"ptt_start_sample":420692,"audio_start_sample":422710,"audio_end_sample":468790,"ptt_s":0.9971395860193297,"output_enqueue_sample":421654,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+152: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":9,"protocol":"PACTOR","direction":"tx","available_mono_s":343212.820020704,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":8,"recording":null,"ptt_start_sample":480584,"audio_start_sample":482710,"audio_end_sample":528790,"ptt_s":0.9992808619863354,"output_enqueue_sample":481654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+161: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":10,"protocol":"PACTOR","direction":"tx","available_mono_s":343214.069988246,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":9,"recording":null,"ptt_start_sample":540546,"audio_start_sample":542710,"audio_end_sample":588790,"ptt_s":1.0001701319706626,"output_enqueue_sample":541654,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+170: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":11,"protocol":"PACTOR","direction":"tx","available_mono_s":343215.318732876,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":10,"recording":null,"ptt_start_sample":600659,"audio_start_sample":602710,"audio_end_sample":648790,"ptt_s":0.9963347559678368,"output_enqueue_sample":601654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+180: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":12,"protocol":"PACTOR","direction":"tx","available_mono_s":343216.569919151,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":11,"recording":null,"ptt_start_sample":660553,"audio_start_sample":662710,"audio_end_sample":708790,"ptt_s":0.9999441400286742,"output_enqueue_sample":661654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+191: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":13,"protocol":"PACTOR","direction":"tx","available_mono_s":343217.819978137,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":12,"recording":null,"ptt_start_sample":720541,"audio_start_sample":722710,"audio_end_sample":768790,"ptt_s":1.0000567690003663,"output_enqueue_sample":721654,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+193:     RX  14.87  cs       CS1/codeword search (0 bit errors, PACTOR-1, shift inverted)
+198:     HOLD RX  16.12  cs       CS1/at anchor (0 bit errors, PACTOR-1, shift normal)
+204: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":14,"protocol":"PACTOR","direction":"tx","available_mono_s":343219.079994119,"label":"P1 pkt#1 200Bd 7B","sample_rate":48000,"waveform_samples":46560,"slot":13,"recording":null,"ptt_start_sample":780644,"audio_start_sample":782710,"audio_end_sample":829270,"ptt_s":1.0079652820131741,"output_enqueue_sample":781654,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+205:     [grid] hold 1 slot 13, CS due @ 833748; captured 0.240 s, bridged 31 ms, keyed from the decode (RF line above)
+216:     HOLD RX  17.37  cs       CS1/at anchor (0 bit errors, PACTOR-1, shift inverted)
+221: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":15,"protocol":"PACTOR","direction":"tx","available_mono_s":343220.330123536,"label":"P1 pkt#1 200Bd 7B","sample_rate":48000,"waveform_samples":46560,"slot":14,"recording":null,"ptt_start_sample":840545,"audio_start_sample":842710,"audio_end_sample":889270,"ptt_s":1.0102796080172993,"output_enqueue_sample":841654,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+222:     [grid] hold 2 slot 14, CS due @ 893768; captured 0.228 s, bridged 28 ms, keyed from the decode (RF line above)
+228:     HOLD RX  18.62  cs       CS4/at anchor (0 bit errors, PACTOR-1, shift normal)
+233: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":16,"protocol":"PACTOR","direction":"tx","available_mono_s":343221.580116064,"label":"P1 pkt#1 100Bd 7B","sample_rate":48000,"waveform_samples":46560,"slot":15,"recording":null,"ptt_start_sample":900695,"audio_start_sample":902710,"audio_end_sample":949270,"ptt_s":1.0070855889935046,"output_enqueue_sample":901654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+234:     [grid] hold 3 slot 15, CS due @ 953768; captured 0.228 s, bridged 30 ms, keyed from the decode (RF line above)
+242:     HOLD RX  19.87  cs       CS4/at anchor (0 bit errors, PACTOR-1, shift inverted)
+247: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":17,"protocol":"PACTOR","direction":"tx","available_mono_s":343222.828633982,"label":"P1 pkt#1 100Bd 7B","sample_rate":48000,"waveform_samples":46560,"slot":16,"recording":null,"ptt_start_sample":960598,"audio_start_sample":962710,"audio_end_sample":1009270,"ptt_s":1.0075473129982129,"output_enqueue_sample":961654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+248:     [grid] hold 4 slot 16, CS due @ 1013768; captured 0.229 s, bridged 32 ms, keyed from the decode (RF line above)
+256:     HOLD RX  21.12  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift normal)
+262: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":18,"protocol":"PACTOR","direction":"tx","available_mono_s":343223.958356571,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":17,"recording":null,"ptt_start_sample":1020901,"audio_start_sample":1022944,"audio_end_sample":1063422,"ptt_s":0.8810134090017527,"output_enqueue_sample":1021888,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+268:     [grid] hold 5 slot 17, CS due @ 1073766; captured 0.227 s, bridged 29 ms, keyed from the decode (RF line above)
+279:     HOLD RX  22.37  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift inverted)
+280:     [grid] hold 6 slot 18, CS due @ 1133764; captured 0.352 s, bridged 24 ms, off-grid -7.6 ms
+285: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":19,"protocol":"PACTOR","direction":"tx","available_mono_s":343225.207835876,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":18,"recording":null,"ptt_start_sample":1080941,"audio_start_sample":1082944,"audio_end_sample":1123422,"ptt_s":0.8795804129913449,"output_enqueue_sample":1081888,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+296:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1061.2 ms after our slot boundary @ sample 1073646 in cycle 18, -3.8 ms off where it answered before the entry (1065.0) and +112.9 ms off where reading one puts it (948.3)
+298:     HOLD RX  23.62  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift normal)
+299:     [grid] hold 7 slot 19, CS due @ 1193762; captured 0.350 s, bridged 22 ms, off-grid -7.8 ms
+304: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":20,"protocol":"PACTOR","direction":"tx","available_mono_s":343226.458231778,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":19,"recording":null,"ptt_start_sample":1140825,"audio_start_sample":1142944,"audio_end_sample":1183422,"ptt_s":0.882527198002208,"output_enqueue_sample":1141888,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+315:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1061.2 ms after our slot boundary @ sample 1133646 in cycle 19, -3.8 ms off where it answered before the entry (1065.0) and +112.9 ms off where reading one puts it (948.3)
+317:     HOLD RX  24.87  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift inverted)
+318:     [grid] hold 8 slot 20, CS due @ 1253761; captured 0.348 s, bridged 23 ms, off-grid -6.9 ms
+323: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":21,"protocol":"PACTOR","direction":"tx","available_mono_s":343227.707160445,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":20,"recording":null,"ptt_start_sample":1200748,"audio_start_sample":1202944,"audio_end_sample":1243422,"ptt_s":0.8829852790222503,"output_enqueue_sample":1201888,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+333:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1063.2 ms after our slot boundary @ sample 1193742 in cycle 20, -1.8 ms off where it answered before the entry (1065.0) and +114.9 ms off where reading one puts it (948.3)
+335:     HOLD RX  26.12  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift normal)
+336:     [grid] hold 9 slot 21, CS due @ 1313760; captured 0.351 s, bridged 27 ms, off-grid -7.8 ms
+341: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":22,"protocol":"PACTOR","direction":"tx","available_mono_s":343228.956767676,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":21,"recording":null,"ptt_start_sample":1260903,"audio_start_sample":1262944,"audio_end_sample":1303422,"ptt_s":0.8791300550219603,"output_enqueue_sample":1261888,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+351:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1062.2 ms after our slot boundary @ sample 1253694 in cycle 21, -2.8 ms off where it answered before the entry (1065.0) and +113.9 ms off where reading one puts it (948.3)
+353:     HOLD RX  27.37  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift inverted)
+354:     [grid] hold 10 slot 22, CS due @ 1373759; captured 0.349 s, bridged 22 ms, off-grid -7.8 ms
+359: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":23,"protocol":"PACTOR","direction":"tx","available_mono_s":343230.207154954,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":22,"recording":null,"ptt_start_sample":1320788,"audio_start_sample":1322944,"audio_end_sample":1363422,"ptt_s":0.8821914410218596,"output_enqueue_sample":1321888,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+369:     HOLD RX  28.62  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift normal)
+370:     [grid] hold 11 slot 23, CS due @ 1433759; captured 0.347 s, bridged 24 ms, off-grid -7.1 ms
+375: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":24,"protocol":"PACTOR","direction":"tx","available_mono_s":343231.458017711,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":23,"recording":null,"ptt_start_sample":1380759,"audio_start_sample":1382944,"audio_end_sample":1423422,"ptt_s":0.8833462369511835,"output_enqueue_sample":1381888,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+385:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1062.2 ms after our slot boundary @ sample 1373694 in cycle 23, -2.8 ms off where it answered before the entry (1065.0) and +113.9 ms off where reading one puts it (948.3)
+387:     HOLD RX  29.87  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift inverted)
+388:     [grid] hold 12 slot 24, CS due @ 1493760; captured 0.351 s, bridged 26 ms, off-grid -7.8 ms
+393: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":25,"protocol":"PACTOR","direction":"tx","available_mono_s":343232.708071023,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":24,"recording":null,"ptt_start_sample":1440859,"audio_start_sample":1442944,"audio_end_sample":1483422,"ptt_s":0.881472526001744,"output_enqueue_sample":1441888,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+403:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1062.2 ms after our slot boundary @ sample 1433694 in cycle 24, -2.8 ms off where it answered before the entry (1065.0) and +113.9 ms off where reading one puts it (948.3)
+405:     HOLD RX  31.12  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift normal)
+406:     [grid] hold 13 slot 25, CS due @ 1553761; captured 0.349 s, bridged 24 ms, off-grid -7.7 ms
+411: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":26,"protocol":"PACTOR","direction":"tx","available_mono_s":343233.957143216,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":25,"recording":null,"ptt_start_sample":1500732,"audio_start_sample":1502944,"audio_end_sample":1543422,"ptt_s":0.8833758429973386,"output_enqueue_sample":1501888,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+421:     [entry] ENTRY ANSWER OFF BOTH POSITIONS: 993.1 ms after our slot boundary @ sample 1490381 in cycle 25, -71.9 ms off where it answered before the entry (1065.0) and +44.9 ms off where reading one puts it (948.3)
+423:     HOLD RX  32.37  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift inverted)
+424:     [grid] hold 14 slot 26, CS due @ 1613761; captured 0.352 s, bridged 25 ms, off-grid -7.6 ms
+429: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":27,"protocol":"PACTOR","direction":"tx","available_mono_s":343235.208161136,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":26,"recording":null,"ptt_start_sample":1560947,"audio_start_sample":1562944,"audio_end_sample":1603422,"ptt_s":0.8796283260453492,"output_enqueue_sample":1561888,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+439:     [entry] ENTRY ANSWER OFF BOTH POSITIONS: 1087.2 ms after our slot boundary @ sample 1554894 in cycle 26, +22.2 ms off where it answered before the entry (1065.0) and +138.9 ms off where reading one puts it (948.3)
+441:     HOLD RX  33.62  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift normal)
+442:     [grid] hold 15 slot 27, CS due @ 1673761; captured 0.350 s, bridged 19 ms, off-grid -7.7 ms
+447: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":28,"protocol":"PACTOR","direction":"tx","available_mono_s":343236.457246438,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":27,"recording":null,"ptt_start_sample":1620824,"audio_start_sample":1622944,"audio_end_sample":1663422,"ptt_s":0.8815404900233261,"output_enqueue_sample":1621888,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+457:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1065.2 ms after our slot boundary @ sample 1613838 in cycle 27, +0.2 ms off where it answered before the entry (1065.0) and +116.9 ms off where reading one puts it (948.3)
+459:     [grid] hold 16 slot 28, CS due @ 1733764; captured 0.348 s, bridged 24 ms, off-grid +4.2 ms
+464: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":29,"protocol":"PACTOR","direction":"tx","available_mono_s":343237.708241743,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":28,"recording":null,"ptt_start_sample":1681106,"audio_start_sample":1682944,"audio_end_sample":1723422,"ptt_s":0.8761611909721978,"output_enqueue_sample":1681888,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+473:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1064.2 ms after our slot boundary @ sample 1673790 in cycle 28, -0.8 ms off where it answered before the entry (1065.0) and +115.9 ms off where reading one puts it (948.3)
+475:     HOLD RX  36.12  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift normal)
+476:     [grid] hold 17 slot 29, CS due @ 1793768; captured 0.351 s, bridged 26 ms, off-grid -7.8 ms
+481: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":30,"protocol":"PACTOR","direction":"tx","available_mono_s":343238.956978223,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":29,"recording":null,"ptt_start_sample":1740894,"audio_start_sample":1742944,"audio_end_sample":1783422,"ptt_s":0.8795452539925463,"output_enqueue_sample":1741888,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+491:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1063.2 ms after our slot boundary @ sample 1733742 in cycle 29, -1.8 ms off where it answered before the entry (1065.0) and +114.9 ms off where reading one puts it (948.3)
+493:     HOLD RX  37.37  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift inverted)
+494:     [grid] hold 18 slot 30, CS due @ 1853769; captured 0.349 s, bridged 20 ms, off-grid -7.8 ms
+499: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":31,"protocol":"PACTOR","direction":"tx","available_mono_s":343240.207161237,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":30,"recording":null,"ptt_start_sample":1800777,"audio_start_sample":1802944,"audio_end_sample":1843422,"ptt_s":0.8823497389676049,"output_enqueue_sample":1801888,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+510:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1067.2 ms after our slot boundary @ sample 1793934 in cycle 30, +2.2 ms off where it answered before the entry (1065.0) and +118.9 ms off where reading one puts it (948.3)
+512:     HOLD RX  38.62  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift normal)
+513:     [grid] hold 19 slot 31, CS due @ 1913770; captured 0.347 s, bridged 24 ms, off-grid -7.2 ms
+518: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":32,"protocol":"PACTOR","direction":"tx","available_mono_s":343241.457216271,"label":"SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689","sample_rate":48000,"waveform_samples":40478,"slot":31,"recording":null,"ptt_start_sample":1860781,"audio_start_sample":1862944,"audio_end_sample":1903422,"ptt_s":0.882092063955497,"output_enqueue_sample":1861888,"driver_offset_samples":720,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":0.0,"outcome":"sent"}
+528:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1063.2 ms after our slot boundary @ sample 1853742 in cycle 31, -1.8 ms off where it answered before the entry (1065.0) and +114.9 ms off where reading one puts it (948.3)
+530:     HOLD RX  39.87  unassigned 0x59A/unassigned at anchor (0 bit errors, PACTOR-1, shift inverted)
+531:     [grid] hold 20 slot 32, CS due @ 1973770; captured 0.351 s, bridged 27 ms, off-grid -7.9 ms
+534:     [host] entry retry budget exhausted (repeated-grant rule, ENTRY_GRANT_CYCLES=14): it answered 14 cycles since the upgrade with 14 complete grants and 0 partial repeat matches, but no higher-mode entry confirmation was decoded; remote entry reception and mode compatibility remain unknown
+535:     [host] P3 entry unanswered; recalling as PACTOR-1 in 120 s (default)
+536:     [host] state CONNECTED -> DISCONNECTED
+540:     [entry] ENTRY ANSWER OFF BOTH POSITIONS: 993.1 ms after our slot boundary @ sample 1910381 in cycle 32, -71.9 ms off where it answered before the entry (1065.0) and +44.9 ms off where reading one puts it (948.3)
+543:     HOLD RX  41.12  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift normal)
+544:     HOLD RX  40.56  p1reply  1400/1600 Hz burst 205 ms, weaker tone +17.0 dB over guard, concurrency 0.21 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+545:     HOLD RX  41.06  detect   carrier pair 1400/1600 Hz +23.4 dB over guard, concurrency 0.57, balance 0.86 -- shape only, no protocol named (PACTOR-1 at 200 Bd, PACTOR-2 and PACTOR-3 all read like this)
+553:     [grid] hold 1 slot 33; captured 1.301 s, bridged 0 ms -- OBSERVING, not keying
+557:     [grid] hold 2 slot 34; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+560:     HOLD RX  43.60  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift normal)
+564:     [grid] hold 3 slot 35; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+566:     HOLD RX  44.87  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift inverted)
+567:     HOLD RX  44.31  p1reply  1400/1600 Hz burst 135 ms, weaker tone +21.5 dB over guard, concurrency 0.24 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+571:     [grid] hold 4 slot 36; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+573:     HOLD RX  46.12  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift normal)
+574:     HOLD RX  45.56  p1reply  1400/1600 Hz burst 125 ms, weaker tone +20.5 dB over guard, concurrency 0.32 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+577:     [grid] hold 5 slot 37; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+579:     HOLD RX  47.37  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift inverted)
+580:     HOLD RX  46.81  p1reply  1400/1600 Hz burst 140 ms, weaker tone +22.5 dB over guard, concurrency 0.24 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+581:     HOLD RX  47.31  detect   carrier pair 1400/1600 Hz +28.4 dB over guard, concurrency 0.54, balance 0.98 -- shape only, no protocol named (PACTOR-1 at 200 Bd, PACTOR-2 and PACTOR-3 all read like this)
+585:     [grid] hold 6 slot 38; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+587:     HOLD RX  48.62  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift normal)
+588:     HOLD RX  48.06  p1reply  1400/1600 Hz burst 185 ms, weaker tone +20.7 dB over guard, concurrency 0.22 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+591:     [grid] hold 7 slot 39; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+593:     HOLD RX  49.87  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift inverted)
+594:     HOLD RX  49.31  p1reply  1400/1600 Hz burst 130 ms, weaker tone +17.7 dB over guard, concurrency 0.31 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+600:     [grid] hold 8 slot 40; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+602:     HOLD RX  51.12  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift normal)
+603:     HOLD RX  50.56  p1reply  1400/1600 Hz burst 145 ms, weaker tone +27.9 dB over guard, concurrency 0.29 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+604:     HOLD RX  51.06  detect   carrier pair 1400/1600 Hz +29.8 dB over guard, concurrency 0.62, balance 0.89 -- shape only, no protocol named (PACTOR-1 at 200 Bd, PACTOR-2 and PACTOR-3 all read like this)
+609:     [grid] hold 9 slot 41; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+611:     HOLD RX  51.81  p1reply  1400/1600 Hz burst 140 ms, weaker tone +13.7 dB over guard, concurrency 0.13 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+615:     [grid] hold 10 slot 42; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+617:     HOLD RX  53.62  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift normal)
+618:     HOLD RX  53.56  fsk      energy at both FSK tones (1400/1600 Hz) -- shape only, no callsign, and a strong carrier near 1500 Hz reads the same
+623:     [grid] hold 11 slot 43; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+625:     HOLD RX  54.87  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift inverted)
+626:     HOLD RX  54.31  p1reply  1400/1600 Hz burst 130 ms, weaker tone +24.1 dB over guard, concurrency 0.32 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+629:     [grid] hold 12 slot 44; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+631:     HOLD RX  56.12  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift normal)
+632:     HOLD RX  55.56  p1reply  1400/1600 Hz burst 125 ms, weaker tone +23.9 dB over guard, concurrency 0.32 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+635:     [grid] hold 13 slot 45; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+637:     HOLD RX  57.37  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift inverted)
+638:     HOLD RX  56.81  p1reply  1400/1600 Hz burst 130 ms, weaker tone +27.1 dB over guard, concurrency 0.08 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+641:     [grid] hold 14 slot 46; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+643:     HOLD RX  58.62  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift normal)
+644:     HOLD RX  58.06  p1reply  1400/1600 Hz burst 125 ms, weaker tone +25.3 dB over guard, concurrency 0.32 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+648:     [grid] hold 15 slot 47; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+650:     HOLD RX  59.87  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift inverted)
+651:     HOLD RX  59.31  p1reply  1400/1600 Hz burst 125 ms, weaker tone +17.6 dB over guard, concurrency 0.32 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+654:     [grid] hold 16 slot 48; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+656:     HOLD RX  61.12  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift normal)
+657:     HOLD RX  61.06  detect   carrier pair 1400/1600 Hz +15.9 dB over guard, concurrency 0.77, balance 0.95 -- shape only, no protocol named (PACTOR-1 at 200 Bd, PACTOR-2 and PACTOR-3 all read like this)
+661:     [grid] hold 17 slot 49; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+663:     HOLD RX  62.34  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift inverted)
+664:     HOLD RX  61.81  p1reply  1400/1600 Hz burst 135 ms, weaker tone +17.2 dB over guard, concurrency 0.27 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+668:     [grid] hold 18 slot 50; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+670:     HOLD RX  63.62  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift normal)
+671:     HOLD RX  63.56  fsk      energy at both FSK tones (1400/1600 Hz) -- shape only, no callsign, and a strong carrier near 1500 Hz reads the same
+675:     [grid] hold 19 slot 51; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+677:     HOLD RX  64.87  unassigned 0x59A/unassigned  (0 bit errors, PACTOR-1, shift inverted)
+678:     HOLD RX  64.31  p1reply  1400/1600 Hz burst 130 ms, weaker tone +26.5 dB over guard, concurrency 0.32 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+681:     [grid] hold 20 slot 52; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+683:     [grid] hold 21 slot 53; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+688:     [grid] hold 22 slot 54; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+694:     [grid] hold 23 slot 55; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+697:     HOLD RX  69.31  fsk      energy at both FSK tones (1400/1600 Hz) -- shape only, no callsign, and a strong carrier near 1500 Hz reads the same
+704:     [grid] hold 24 slot 56; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+706:     [grid] hold 25 slot 57; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+711:     [grid] hold 26 slot 58; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+715:     [grid] hold 27 slot 59; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+720:     [grid] hold 28 slot 60; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+723:     [grid] hold 29 slot 61; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+727:     [grid] hold 30 slot 62; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+731:     [grid] hold 31 slot 63; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+734:     [grid] hold 32 slot 64; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+737:     [grid] hold 33 slot 65; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+740:     [grid] hold 34 slot 66; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+743:     [grid] hold 35 slot 67; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+748:     [grid] hold 36 slot 68; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+753:     [grid] hold 37 slot 69; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+758:     [grid] hold 38 slot 70; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+763:     [grid] hold 39 slot 71; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+768:     [grid] hold 40 slot 72; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+772:     [grid] hold 41 slot 73; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+778:     [grid] hold 42 slot 74; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+783:     [grid] hold 43 slot 75; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+787:     [grid] hold 44 slot 76; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+791:     [grid] hold 45 slot 77; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+795:     [grid] hold 46 slot 78; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+799:     [grid] hold 47 slot 79; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+804:     [grid] hold 48 slot 80; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+809:     [grid] hold 49 slot 81; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+812:     [grid] hold 50 slot 82; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+817:     [grid] hold 51 slot 83; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+820:     HOLD RX 104.31  p1reply  1400/1600 Hz burst 340 ms, weaker tone +11.1 dB over guard, concurrency 0.07 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+822:     [grid] hold 52 slot 84; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+826:     [grid] hold 53 slot 85; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+829:     [grid] hold 54 slot 86; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+832:     [grid] hold 55 slot 87; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+836:     [grid] hold 56 slot 88; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+839:     HOLD RX 111.06  fsk      energy at both FSK tones (1400/1600 Hz) -- shape only, no callsign, and a strong carrier near 1500 Hz reads the same
+842:     [grid] hold 57 slot 89; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+845:     [grid] hold 58 slot 90; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+849:     [grid] hold 59 slot 91; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+852:     [grid] hold 60 slot 92; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+857:     [grid] hold 61 slot 93; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+861:     [grid] hold 62 slot 94; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+864:     [grid] hold 63 slot 95; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+867:     [grid] hold 64 slot 96; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+870:     [grid] hold 65 slot 97; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+875:     [grid] hold 66 slot 98; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+878:     HOLD RX 123.06  p1reply  1400/1600 Hz burst 200 ms, weaker tone +11.0 dB over guard, concurrency 0.05 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+880:     [grid] hold 67 slot 99; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+883:     [grid] hold 68 slot 100; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+886:     [grid] hold 69 slot 101; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+889:     [grid] hold 70 slot 102; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+893:     [grid] hold 71 slot 103; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+896:     [grid] hold 72 slot 104; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+899:     [grid] hold 73 slot 105; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+902:     [grid] hold 74 slot 106; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+905:     [grid] hold 75 slot 107; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+908:     HOLD RX 134.31  detect   carrier pair 1311/1504 Hz +12.6 dB over guard, concurrency 0.47, balance 0.83 -- shape only, no protocol named (PACTOR-1 at 200 Bd, PACTOR-2 and PACTOR-3 all read like this)
+912:     [grid] hold 76 slot 108; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+916:     [grid] hold 77 slot 109; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+921:     [grid] hold 78 slot 110; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+924:     HOLD RX 138.06  p1reply  1400/1600 Hz burst 210 ms, weaker tone +11.6 dB over guard, concurrency 0.16 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+929:     [grid] hold 79 slot 111; captured 1.253 s, bridged 0 ms -- OBSERVING, not keying
+931:     [grid] hold 80 slot 112; captured 1.248 s, bridged 0 ms -- OBSERVING, not keying
+939: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":33,"protocol":"PACTOR","direction":"tx","available_mono_s":343344.070448162,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":113,"recording":null,"ptt_start_sample":6780524,"audio_start_sample":6782710,"audio_end_sample":6828790,"ptt_s":1.0002919259713963,"output_enqueue_sample":6781654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+947: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":34,"protocol":"PACTOR","direction":"tx","available_mono_s":343345.320327126,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":114,"recording":null,"ptt_start_sample":6840647,"audio_start_sample":6842710,"audio_end_sample":6888790,"ptt_s":0.997762871964369,"output_enqueue_sample":6841654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+952:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1063.0 ms after our slot boundary @ sample 6833734 in cycle 113, -2.0 ms off where it answered before the entry (1065.0) and +114.7 ms off where reading one puts it (948.3)
+959: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":35,"protocol":"PACTOR","direction":"tx","available_mono_s":343346.570267912,"label":"connect->WS8EOC","sample_rate":48000,"waveform_samples":46080,"slot":115,"recording":null,"ptt_start_sample":6900542,"audio_start_sample":6902710,"audio_end_sample":6948790,"ptt_s":1.0000683609978296,"output_enqueue_sample":6901654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+961:     RX 143.62  cs       CS1/codeword search (0 bit errors, PACTOR-1, shift normal)
+964:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1061.0 ms after our slot boundary @ sample 6893638 in cycle 114, -4.0 ms off where it answered before the entry (1065.0) and +112.7 ms off where reading one puts it (948.3)
+967:     HOLD RX 144.87  cs       CS1/at anchor (0 bit errors, PACTOR-1, shift inverted)
+968:     [grid] hold 1 slot 116, CS due @ 7013718; captured 0.239 s, bridged 30 ms, off-grid -7.2 ms
+978:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1060.0 ms after our slot boundary @ sample 6953590 in cycle 115, -5.0 ms off where it answered before the entry (1065.0) and +111.7 ms off where reading one puts it (948.3)
+980:     HOLD RX 144.77  p1reply  1400/1600 Hz burst 125 ms, weaker tone +7.0 dB over guard, concurrency 0.08 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+982:     [grid] hold 2 slot 118, CS due @ 7133719; captured 2.500 s, bridged 0 ms, off-grid -5.1 ms
+986:     HOLD RX 146.11  cs       CS1/at anchor (0 bit errors, PACTOR-1, shift normal)
+990:     [entry] ENTRY ANSWER AT THE ENTRY POSITION: 956.9 ms after our slot boundary @ sample 7068640 in cycle 116, -108.1 ms off where it answered before the entry (1065.0) and +8.6 ms off where reading one puts it (948.3)
+992:     HOLD RX 147.51  p1reply  1400/1600 Hz burst 220 ms, weaker tone +12.7 dB over guard, concurrency 0.20 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+993:     [grid] hold 3 slot 119, CS due @ 7193719; captured 1.252 s, bridged 0 ms, off-grid -3.2 ms
+996:     HOLD RX 148.01  p1reply  1400/1600 Hz burst 205 ms, weaker tone +7.2 dB over guard, concurrency 0.14 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+1001:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1059.2 ms after our slot boundary @ sample 7133552 in cycle 117, -5.8 ms off where it answered before the entry (1065.0) and +110.9 ms off where reading one puts it (948.3)
+1003:     [grid] hold 4 slot 120, CS due @ 7253719; captured 1.264 s, bridged 0 ms, off-grid +10.2 ms
+1005:     HOLD RX 149.87  cs       CS4/100Bd  (0 bit errors, PACTOR-1)
+1006:     HOLD RX 149.27  p1reply  1400/1600 Hz burst 145 ms, weaker tone +16.3 dB over guard, concurrency 0.14 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+1012:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1061.9 ms after our slot boundary @ sample 7193680 in cycle 118, -3.1 ms off where it answered before the entry (1065.0) and +113.6 ms off where reading one puts it (948.3)
+1015:     [grid] hold 5 slot 122, CS due @ 7373724; captured 2.484 s, bridged 0 ms, off-grid -8.2 ms
+1023:     HOLD RX 151.12  cs       CS4/at anchor (0 bit errors, PACTOR-1, shift normal)
+1027:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1060.9 ms after our slot boundary @ sample 7253632 in cycle 119, -4.1 ms off where it answered before the entry (1065.0) and +112.6 ms off where reading one puts it (948.3)
+1029:     [grid] hold 6 slot 123, CS due @ 7433724; captured 1.254 s, bridged 0 ms, off-grid -4.7 ms
+1032:     HOLD RX 153.62  cs       CS4/100Bd  (0 bit errors, PACTOR-1)
+1033:     HOLD RX 153.01  p1reply  1400/1600 Hz burst 125 ms, weaker tone +18.1 dB over guard, concurrency 0.25 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+1038:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1064.2 ms after our slot boundary @ sample 7373792 in cycle 120, -0.8 ms off where it answered before the entry (1065.0) and +115.9 ms off where reading one puts it (948.3)
+1040:     [grid] hold 7 slot 124, CS due @ 7493725; captured 1.253 s, bridged 0 ms, off-grid -0.2 ms
+1043:     HOLD RX 154.87  cs       CS4/100Bd  (0 bit errors, PACTOR-1)
+1044:     HOLD RX 154.26  p1reply  1400/1600 Hz burst 125 ms, weaker tone +14.9 dB over guard, concurrency 0.28 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+1045:     HOLD RX 154.76  detect   carrier pair 1400/1600 Hz +21.2 dB over guard, concurrency 0.54, balance 0.80 -- shape only, no protocol named (PACTOR-1 at 200 Bd, PACTOR-2 and PACTOR-3 all read like this)
+1052:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1060.5 ms after our slot boundary @ sample 7433616 in cycle 121, -4.5 ms off where it answered before the entry (1065.0) and +112.3 ms off where reading one puts it (948.3)
+1054:     [grid] hold 8 slot 125, CS due @ 7553727; captured 1.259 s, bridged 0 ms, off-grid +7.2 ms
+1058:     HOLD RX 156.12  cs       CS4/100Bd  (0 bit errors, PACTOR-1)
+1059:     HOLD RX 155.52  p1reply  1400/1600 Hz burst 135 ms, weaker tone +18.5 dB over guard, concurrency 0.06 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+1065:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1062.9 ms after our slot boundary @ sample 7493728 in cycle 122, -2.1 ms off where it answered before the entry (1065.0) and +114.6 ms off where reading one puts it (948.3)
+1067:     [grid] hold 9 slot 126, CS due @ 7613726; captured 1.232 s, bridged 16 ms, off-grid -8.5 ms
+1071:     HOLD RX 157.37  cs       CS4/100Bd  (0 bit errors, PACTOR-1)
+1072:     HOLD RX 156.75  p1reply  1400/1600 Hz burst 125 ms, weaker tone +25.1 dB over guard, concurrency 0.23 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+1073:     HOLD RX 157.25  detect   carrier pair 1400/1600 Hz +24.3 dB over guard, concurrency 0.54, balance 0.91 -- shape only, no protocol named (PACTOR-1 at 200 Bd, PACTOR-2 and PACTOR-3 all read like this)
+1079:     [entry] ENTRY ANSWER AT THE ENTRY POSITION: 946.5 ms after our slot boundary @ sample 7548144 in cycle 123, -118.5 ms off where it answered before the entry (1065.0) and -1.8 ms off where reading one puts it (948.3)
+1081:     [grid] hold 10 slot 127, CS due @ 7673725; captured 1.264 s, bridged 0 ms, off-grid +7.8 ms
+1086:     HOLD RX 158.62  cs       CS4/100Bd  (0 bit errors, PACTOR-1)
+1087:     HOLD RX 158.02  p1reply  1400/1600 Hz burst 130 ms, weaker tone +18.1 dB over guard, concurrency 0.28 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+1092:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1061.5 ms after our slot boundary @ sample 7613664 in cycle 124, -3.5 ms off where it answered before the entry (1065.0) and +113.2 ms off where reading one puts it (948.3)
+1095:     [grid] hold 11 slot 129, CS due @ 7793727; captured 2.488 s, bridged 0 ms, off-grid -6.4 ms
+1101:     HOLD RX 159.87  cs       CS4/at anchor (0 bit errors, PACTOR-1, shift inverted)
+1105:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1061.5 ms after our slot boundary @ sample 7733664 in cycle 125, -3.5 ms off where it answered before the entry (1065.0) and +113.2 ms off where reading one puts it (948.3)
+1108:     [grid] hold 12 slot 130, CS due @ 7853726; captured 1.272 s, bridged 0 ms, off-grid +14.2 ms
+1111:     HOLD RX 162.37  cs       CS4/100Bd  (0 bit errors, PACTOR-1)
+1112:     HOLD RX 161.78  p1reply  1400/1600 Hz burst 145 ms, weaker tone +24.2 dB over guard, concurrency 0.22 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+1119:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1060.2 ms after our slot boundary @ sample 7793600 in cycle 126, -4.8 ms off where it answered before the entry (1065.0) and +111.9 ms off where reading one puts it (948.3)
+1122:     [grid] hold 13 slot 132, CS due @ 7973724; captured 2.478 s, bridged 0 ms, off-grid -7.4 ms
+1128:     HOLD RX 163.61  cs       CS4/at anchor (0 bit errors, PACTOR-1, shift normal)
+1132:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1052.5 ms after our slot boundary @ sample 7853232 in cycle 127, -12.5 ms off where it answered before the entry (1065.0) and +104.3 ms off where reading one puts it (948.3)
+1135:     [grid] hold 14 slot 133, CS due @ 8033721; captured 1.272 s, bridged 0 ms, off-grid +13.7 ms
+1138:     HOLD RX 166.13  cs       CS4/100Bd  (0 bit errors, PACTOR-1)
+1139:     HOLD RX 165.53  p1reply  1400/1600 Hz burst 195 ms, weaker tone +21.8 dB over guard, concurrency 0.18 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+1145:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1064.2 ms after our slot boundary @ sample 7973792 in cycle 128, -0.8 ms off where it answered before the entry (1065.0) and +115.9 ms off where reading one puts it (948.3)
+1148:     [grid] hold 15 slot 135, CS due @ 8153719; captured 2.478 s, bridged 0 ms, off-grid -7.6 ms
+1155:     HOLD RX 167.37  cs       CS4/at anchor (0 bit errors, PACTOR-1, shift inverted)
+1159:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1058.9 ms after our slot boundary @ sample 8093536 in cycle 129, -6.1 ms off where it answered before the entry (1065.0) and +110.6 ms off where reading one puts it (948.3)
+1162:     [grid] hold 16 slot 137, CS due @ 8273718; captured 2.500 s, bridged 0 ms, off-grid -6.1 ms
+1167:     HOLD RX 171.10  cs       CS4/at anchor (0 bit errors, PACTOR-1, shift normal)
+1171:     [entry] ENTRY ANSWER OFF BOTH POSITIONS: 1043.2 ms after our slot boundary @ sample 8212784 in cycle 130, -21.8 ms off where it answered before the entry (1065.0) and +94.9 ms off where reading one puts it (948.3)
+1173:     [grid] hold 17 slot 138, CS due @ 8333593; captured 1.262 s, bridged 0 ms, off-grid +4.7 ms
+1181:     HOLD RX 172.37  cs       CS4/100Bd  (0 bit errors, PACTOR-1)
+1182:     HOLD RX 171.77  p1reply  1400/1600 Hz burst 125 ms, weaker tone +24.4 dB over guard, concurrency 0.28 -- shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)
+1187:     [entry] ENTRY ANSWER AT THE PACTOR-1 POSITION: 1061.2 ms after our slot boundary @ sample 8273648 in cycle 131, -3.8 ms off where it answered before the entry (1065.0) and +112.9 ms off where reading one puts it (948.3)
+1197: tx_event {"schema":1,"session_id":"90ba3f9e80594b8fbf0f6c7d007c392d","event":"completed","tx_id":36,"protocol":"PACTOR","direction":"tx","available_mono_s":343381.768260558,"label":"ID W9SSJ","sample_rate":48000,"waveform_samples":175635,"slot":141,"recording":null,"ptt_start_sample":8460691,"audio_start_sample":8462710,"audio_end_sample":8638345,"ptt_s":3.694488109962549,"output_enqueue_sample":8461654,"driver_offset_samples":768,"timing_basis":"host capture clock; not measured RF","tx_offset_hz":null,"outcome":"sent"}
+1203: session recording off: /Users/saul/src/radio/hfmodem/operator-data/captures/onair-20261202T170758529174Z-6d18acb2-83e1-44e1-9ed9-3f2365ccf357 -- 180.0 s, loss: none observed
+1204:     [entry] ENTRY ANSWER POSITION: 1061.2, 1061.2, 1063.2, 1062.2, 1062.2, 1062.2, 993.1, 1087.2, 1065.2, 1064.2, 1063.2, 1067.2, 1063.2, 993.1, 1063.0, 1061.0, 1060.0, 956.9, 1059.2, 1061.9, 1060.9, 1064.2, 1060.5, 1062.9, 946.5, 1061.5, 1061.5, 1060.2, 1052.5, 1064.2, 1058.9, 1043.2, 1061.2 ms after our slot boundary over 33 cycle(s) (cycles 18-131) since the entry was keyed, against 1065.0 ms measured before it. Our PACTOR-1 packet's last bit falls 960.0 ms after the boundary and the entry we keyed ends 843.3 ms past the same boundary, so a peer that read the entry answers at 948.3. 27 of 33 sit at the PACTOR-1 position and 2 at the entry position, worst 44.9 ms off. THE READINGS DO NOT AGREE WITH EACH OTHER. The entry position is where our own keyed geometry puts a peer that read one; it is a prediction, and this is the measurement against it

@@ -41,7 +41,7 @@ pulse, `tx/bw500_pulse.PULSE`) and **−73.4 dB at L9** (the 2049-tap L9 pulse f
 `table_bw2300_subband`), but only once each band carries its own small carrier offset. At the nominal
 centres the same render is −50.7 / −52.1 dB. The offsets are ±0.01 to ±0.7 mHz (relative 1e-8 to
 5e-7, sign varying by band, not proportional to frequency). They reproduce to ±0.01 mHz across five
-clean L8 overs from four sessions, so they are a property of VARA's oscillator for each centre and
+clean L8 overs from four sessions, so they are a property of the transmitted oscillator for each centre and
 not of the channel. That is consistent with a single-precision phase accumulator, which is a
 hypothesis, not measured. No receiver can see this: 0.7 mHz over a 4 s over is 0.7°. It matters
 only to a sample-exact render gate, which has to include the offsets or accept −50 dB. Every
@@ -70,7 +70,7 @@ interior −73.4, tail −75.3 dB.
 OFDM: IFFT, take `[−128, 1056)` cyclically, multiply both 32-sample ends by `sin²(π(i + 0.5)/64)`,
 overlap-add at a 1152 stride, then truncate the burst to `nsym × 1152` samples and apply the falling
 ramp to its last 32 samples. Nothing here differs by bandwidth or level. A render of this form is
-sample-exact against VARA to the 16-bit floor, and the gate for OFDM levels can be that floor
+sample-exact against recordings to the 16-bit floor, and the gate for OFDM levels can be that floor
 (about −84 dB). The gate for tone levels is −50 dB at the nominal centres.
 
 ## Grids

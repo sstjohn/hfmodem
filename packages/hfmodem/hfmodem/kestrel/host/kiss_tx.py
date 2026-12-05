@@ -59,8 +59,8 @@ class KissTxQueue:
         if any(c > 127 for c in message.info):
             self._log('kiss', 'note: UI information is not 7-bit text; sent at 8-bit width')
         if len(raw) > 751 or len(frames) == 18:
-            self._log('kiss', 'warning: UI exceeds the receive edge measured on VARA HF '
-                      'stations; they may drop it')
+            self._log('kiss', 'warning: UI exceeds the receive edge measured in recorded '
+                      'sessions; receivers may drop it')
         return self._enqueue('broadcast', message, completed)
 
     def _enqueue(self, kind, value, completed=None):

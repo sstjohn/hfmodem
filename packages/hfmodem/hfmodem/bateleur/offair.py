@@ -265,7 +265,7 @@ def _decode_mod(a, x: np.ndarray) -> None:
         print()
 
 
-def main(argv=None) -> int:
+def build_parser():
     ap = argparse.ArgumentParser(
         description="MIL-STD-188-110 serial, appendix D, 39-tone and 16-tone / FSK / STANAG 4285 / 4529 / 4539 to and "
                     "from WAV files; "
@@ -317,6 +317,11 @@ def main(argv=None) -> int:
                    help="the recording was made on the other sideband")
     d.set_defaults(fn=cmd_decode)
 
+    return ap
+
+
+def main(argv=None) -> int:
+    ap = build_parser()
     a = ap.parse_args(argv)
     a.fn(a)
     return 0

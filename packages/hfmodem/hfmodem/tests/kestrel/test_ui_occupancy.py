@@ -35,7 +35,7 @@ CORPUS = Path(os.environ.get('HFMODEM_KISS_CORPUS', evidence.CORPUS / 'kestrel-k
 
 @pytest.fixture(scope='module', params=['len400', 'len700'])
 def capture(request):
-    # The VARA HF captures stay out of the distribution.
+    # The session captures stay out of the distribution.
     captures = json.loads(require_input(PEER_FILE).read_text())['captures']
     row = next(r for r in captures if r['case'] == request.param)
     relative = Path(row['session']) / (row['case'] + '.wav')

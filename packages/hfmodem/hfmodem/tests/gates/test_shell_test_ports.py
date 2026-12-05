@@ -6,7 +6,7 @@ The launchers fill in what a test leaves out from the station itself: unset
 ports fall back to the rig profile's, HAMLIB_BIN puts a real rigctl on PATH, and
 a sound card is whatever sounddevice finds. test_onair_gate.sh ran its pounce
 under `env -u CAT_PORT`, which rewrote the station's claim in /tmp and could have
-gone on into a VARA HF station pounce. hermetic.sh resets the environment and puts
+gone on into a station pounce. hermetic.sh resets the environment and puts
 tripwires in front of everything that reaches the station, so what is left to
 check here is that each test is inside it from its first line and never hands a
 station value back to anything it runs.

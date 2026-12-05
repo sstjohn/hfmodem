@@ -32,7 +32,6 @@ def _tape(peer):
 def tape_f(tmp_path_factory):
     _tape('F')
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(robust, 'p2_take', lambda *a: None)
         return first._replay(tmp_path_factory.mktemp('f'), patch, 'F', 'p3', hold=12)
 
 
@@ -41,25 +40,25 @@ def test_robust_answer_brings_the_link_up_without_claiming_a_grant(tape_f):
     assert '[host] robust answer (entry 3) -> link up' in log
     assert 'state CONNECTING -> CONNECTED' in log
     assert "peer's grant" not in log
-    assert ('[host] link upgraded to PACTOR-3 at SL1 after the robust answer '
-            '(entry 3), not on a grant') in log
-    # What we key is unchanged: six calls, the two-slot gap, then the entry.
+    assert '[host] robust answer -> PACTOR-2 bridge at counter 1' in log
+    assert 'link upgraded to PACTOR-3' not in log
     assert calls == list(range(6))
-    assert [slot for slot, _ in opening[:4]] == [8, 9, 10, 11]
-    assert all(label == 'SL1 ENTRY 0B +4.9ms P3 status=0x1a field=0f8f87c7c31a6689'
-               for _, label in opening[:4])
+    assert opening[0][0] == 6 and opening[0][1].startswith('P2 ROBUST OPENING')
+    assert [slot for slot, _ in opening[1:]] == list(range(7, 17))
+    assert all(label.startswith('P2 ROBUST BRIDGE') for _, label in opening[1:])
 
 
-def test_held_observer_names_p2_cs1_once_and_retires_as_before(tape_f):
+def test_held_observer_names_p2_cs1_and_retires_on_the_bridge(tape_f):
     log = tape_f[2]
     named = re.findall(r'\[robust held\] slot=(\d+) held entry 3 unread; gateway answered '
                        r'P2 CS1 \(entry 0\) at (\d+\.\d) ms', log)
-    assert [slot for slot, _ in named] == ['9'] and 960 <= float(named[0][1]) <= 975, log
-    # The held word was unread in 8-11, as before, and the observer retired there.
+    assert [slot for slot, _ in named] == ['6'] and 960 <= float(named[0][1]) <= 975
     held = re.findall(r'\[robust held\] slot=(\d+) ', log)
-    assert [int(slot) for slot in held] == [8, 9, 10, 11], log
+    assert [int(slot) for slot in held] == [6, 7, 8, 9]
     ended, = [line for line in log.splitlines() if line.startswith('session ended:')]
-    assert 'gateway answered P2 CS1 (entry 0) in slots 9–11; no P3 control decoded' in ended, ended
+    assert 'P2 bridge exhausted; receive-only observe window complete' in ended
+    assert 'no P3 control decoded' in ended
+
 
 def test_p2_read_is_exact_whole_and_unpadded():
     """Whole at P + 215 ms; in front of a key, every alignment at the longest
@@ -117,13 +116,15 @@ def _robust_host(**settings):
     return host
 
 
-def test_robust_answer_takes_p3_entry_without_a_grant():
+def test_robust_answer_requires_bridge_grant_for_p3():
     host = _robust_host()
     host.take_robust_answer()
+    assert host.protocol is spec.Protocol.PACTOR2
+    assert host.robust_bridge_active and not host.arq.entry_pending
+    assert not host.peer.p3
+    assert host.take_bridge_grant()
     assert host.protocol is spec.Protocol.PACTOR3
     assert host.arq.entry_pending and host.arq.speed_level == 1 and host.arq.tx_seq == 2
-    assert ("link upgraded to PACTOR-3 at SL1 after the robust answer (entry 3), "
-            "not on a grant") in host.log_lines
 
 
 def test_robust_answer_moves_no_link_out_of_pactor2():
@@ -135,18 +136,15 @@ def test_robust_answer_moves_no_link_out_of_pactor2():
     assert not any('link upgraded' in line for line in host.log_lines)
 
 
-@pytest.mark.parametrize('pactor2_only,target', [(True, spec.Protocol.PACTOR2),
-                                                  (False, spec.Protocol.PACTOR3)])
-def test_robust_answer_names_and_powers_the_protocol_it_enters(pactor2_only, target):
+@pytest.mark.parametrize('pactor2_only', [True, False])
+def test_robust_answer_powers_only_the_p2_bridge(pactor2_only):
     powered = []
     host = _robust_host(pactor2_only=pactor2_only,
                         phase_power=SimpleNamespace(select=lambda p, why: powered.append(p)))
     host.take_robust_answer()
-    assert host.protocol is target and powered == [target]
-    assert host.arq.entry_pending == (target is spec.Protocol.PACTOR3)
-    assert (f"link upgraded to {target} at SL1 after the robust answer (entry 3), "
-            "not on a grant") in host.log_lines
-    assert host.log_lines[-1].startswith(f"robust answer -> {target} entry packet"), host.log_lines
+    assert host.protocol is spec.Protocol.PACTOR2 and powered == [spec.Protocol.PACTOR2]
+    assert not host.arq.entry_pending and not host.peer.p3
+    assert host.log_lines[-1] == 'robust answer -> PACTOR-2 bridge at counter 1'
 
 
 def test_a_p2_word_completed_by_the_next_window_is_not_that_windows_answer(capsys):

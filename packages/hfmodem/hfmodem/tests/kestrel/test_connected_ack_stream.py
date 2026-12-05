@@ -4,14 +4,14 @@
 """Step 5 is found on the receive stream, not in an energy-gated bracket.
 
 A peer answers 0.12 to 0.17 s after our last transmitted sample (measured off air,
-six connect-responses and one real-VARA connected-ack). This station's input used
+six connect-responses and one recorded connected-ack). This station's input used
 to be dead for most of that: -83 dBFS against a -13 dBFS band, 502 transmissions
 across 29 recordings, median 0.43 s. Shortening the PTT hold brought it inside the
 turnaround, and the two things below outlive that fix.
 
 The ack is the burst the gap punishes, because it is the one whose recognisable
 part comes FIRST: 0.48 s of which only the four leading preamble symbols can be
-checked at all — everything behind them is unreversed session state. A
+checked at all — everything behind them is unspecified session state. A
 connect-response is the other way round, fifteen callsign-keyed tones at the back
 of twenty-three symbols, which is why every attempt recognised one of those while
 none has yet recognised an ack.

@@ -59,7 +59,7 @@ def test_recording_c_real_dispatch(historical):
         previous = rx._counted_cycle
         before = rx.silent_cycles
         result = finish_cycle(onset)
-        cycles.append((onset, stream.pos, previous, before, result))
+        cycles.append((onset, stream.pos, previous, before, result, rx.peer_watch is not None))
         return result
     rx.finish_cycle = counted
     for name in ('read_partial', 'read_window'):
@@ -148,10 +148,14 @@ def test_recording_c_real_dispatch(historical):
         assert any(owner is not None and expect == Expect.PACKET and end >= at+round(3.330*FS)
                    for _, expect, at, origin, end, owner, feed_at, outcomes in supports)
     assert cycles
-    for onset, end, previous, before, after in cycles:
+    for onset, end, previous, before, after, watched in cycles:
         if previous is None or onset > previous+FS//10:
-            assert any(r[1] == Expect.PACKET and abs(r[2]-onset) <= 1680
-                       and r[4] <= end and r[4] >= r[2]+157440 for r in supports)
+            # Recovery retires the watch; an ordinary WORD cycle completes
+            # on its own support, without a watched LONG horizon.
+            assert any((r[1] == Expect.PACKET or not watched and r[1] == Expect.WORD)
+                       and abs(r[2]-onset) <= 1680 and r[4] <= end
+                       and r[4] >= r[2]+(157440 if r[1] == Expect.PACKET else round(.245*FS))
+                       for r in supports)
         else:
             assert after == before
     print({'source': str(path), 'interval': [8016000, 9504000], 'onsets': [r['onset_sample'] for r in longs],

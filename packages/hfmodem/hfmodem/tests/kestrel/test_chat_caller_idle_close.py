@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """A CHAT caller at the answerer's last over, and the empty turn handed back.
 
-A VARA HF caller says idle with frame 1 at the answerer's last over and
+A caller says idle with frame 1 at the answerer's last over and
 traffic with frame 0 (BW500 pairs 2026-10-18; s2s-2300 and s2s-2750 50.9 s,
 2026-10-22), and holds the empty turn the answerer hands back, polling it
 11.15 s on. Kestrel's caller said traffic at every close, and the answerer
@@ -67,7 +67,7 @@ def test_the_answerers_empty_hand_back_is_held_and_polled_on_its_cadence(bw, hig
 
 @pytest.mark.parametrize('bw', BWS)
 def test_text_written_before_the_hand_back_asks_and_goes_out_on_the_drained_frame(bw):
-    """s2s-2300 73.0 s: from a turn it holds VARA HF asks with frame 0 and
+    """s2s-2300 73.0 s: from a turn it holds the caller asks with frame 0 and
     delivers behind the answerer's drained frame."""
     hs, io = answered(bw)
     hs._queue_host_payload(b'caller text')

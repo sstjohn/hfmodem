@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tomllib
 
 from setuptools import Extension, setup
@@ -59,33 +60,51 @@ class OperatorSdist(sdist):
         copy_operator(Path(base_dir) / '_operator_source')
 
 
-# Release wheels are py3-none-any (PyPI refuses bare linux tags), so a pure build
-# outranks HFMODEM_NATIVE; source installs and editable checkouts still build the
-# cdylib kernels when cargo is present.
-pure = os.environ.get('HFMODEM_PURE') == '1'
+# Pure replay/development builds are explicit; every other build requires all kernels.
+pure = os.environ.get('HFMODEM_PURE') == '1' or os.environ.get('HFMODEM_NATIVE') == '0'
+sys.path.insert(0, str(HERE / 'native'))
+from build_support import limited_api
+LIMITED_API = limited_api()
 TARGETS = tomllib.loads((HERE / 'native/targets.toml').read_text()).values()
 # Keyed by the last name component, which is all get_ext_filename sees.
 CDYLIBS = {target['module'].rpartition('.')[2]: target
            for target in TARGETS if target['kind'] == 'cdylib'}
 
+if not pure:
+    target = os.environ.get('CARGO_BUILD_TARGET', '')
+    if sys.platform == 'win32' and (sysconfig.get_platform() != 'win-amd64'
+            or sysconfig.get_config_var('Py_GIL_DISABLED')):
+        raise RuntimeError('Windows native wheels require x64 GIL-enabled CPython')
+    if 'windows' in target and target != 'x86_64-pc-windows-msvc':
+        raise RuntimeError('Windows native wheels require x86_64-pc-windows-msvc')
+    os.environ.pop('RUSTFLAGS', None)
+    os.environ.pop('CARGO_ENCODED_RUSTFLAGS', None)
+
 native_options = {}
-if os.environ.get('HFMODEM_NATIVE') == '1' and not pure:
+if not pure:
     from setuptools_rust import Binding, RustExtension
 
-    # native/build_backend.py adds setuptools-rust to an isolated opt-in build, so default
-    # builds need nothing more; cargo fetches the locked crates. From packages/hfmodem:
+    # native/build_backend.py supplies setuptools-rust in isolated native builds;
+    # cargo fetches the locked crates. From packages/hfmodem:
     #   HFMODEM_NATIVE=1 pip install .
     # or in place: HFMODEM_NATIVE=1 python setup.py build_rust --inplace --release
+    # setuptools-rust otherwise selects debug for editable/in-place builds.
+    # The P3 sampled FIR is generic and instantiated in the adapter: optimising
+    # only the engine's dev profile leaves this deadline-critical code slow.
     native_options = {
         'rust_extensions': [RustExtension(target['module'], path=f"{target['crate']}/Cargo.toml",
-                                          binding=Binding.PyO3, args=['--locked'])
+                                          binding=Binding.PyO3, args=['--locked'],
+                                          debug=False,
+                                          py_limited_api=bool(LIMITED_API))
                             for target in TARGETS if target['kind'] == 'pyo3'],
-        'options': {'bdist_wheel': {'py_limited_api': 'cp313'}},
+        'options': {'bdist_wheel': {'py_limited_api': LIMITED_API}} if LIMITED_API else {},
         'zip_safe': False,
     }
 
 
 class NativeBuild(build_ext):
+    """Required ctypes cdylibs; setuptools-rust builds the PyO3 extension."""
+
     def get_ext_filename(self, fullname):
         # get_ext_fullpath passes only the last component of the module name.
         if fullname.rpartition('.')[2] not in CDYLIBS:
@@ -96,37 +115,69 @@ class NativeBuild(build_ext):
         suffix = '.dll' if platform == 'win32' else '.dylib' if platform == 'darwin' else '.so'
         return os.path.join(*fullname.split('.')) + suffix
 
+    def _cargo_output(self, ext):
+        kernel = CDYLIBS[ext.name.rpartition('.')[2]]
+        target = os.environ.get('CARGO_BUILD_TARGET', '')
+        suffix = Path(self.get_ext_filename(ext.name)).suffix
+        return HERE / kernel['crate'] / 'target' / target / 'release' / (
+            ('' if suffix == '.dll' else 'lib') + kernel['library'] + suffix)
+
+    def copy_extensions_to_source(self):
+        # Editable loaders use Cargo's live output. A copy beside the Python
+        # sources would shadow later cargo builds, so there is nothing to copy.
+        if self.editable_mode:
+            return
+        super().copy_extensions_to_source()
+
+    def get_output_mapping(self):
+        if not self.editable_mode:
+            return super().get_output_mapping()
+        # PEP 660 consumers (including strict mode) must see the actual outputs,
+        # rather than setuptools' default, nonexistent in-source cdylibs.
+        mapping = {os.path.join(self.build_lib, self.get_ext_filename(ext.name)):
+                   str(self._cargo_output(ext)) for ext in self.extensions}
+        # setuptools-rust installs PyO3 in place but does not report its outputs
+        # to editable_wheel. Include its exact ABI filename in strict link trees.
+        for ext in getattr(self.distribution, 'rust_extensions', None) or ():
+            rust = self.get_finalized_command('build_rust')
+            source = Path(rust.get_dylib_ext_path(ext, ext.name))
+            relative = Path(*ext.name.split('.')[:-1]) / source.name
+            mapping[str(Path(self.build_lib) / relative)] = str(source)
+        return mapping
+
     def build_extension(self, ext):
+        # Source-based loaders only search target/release, even in strict mode.
+        # Do not report success for target/<triple>/release, which they cannot
+        # find once the build environment (and CARGO_BUILD_TARGET) is gone.
+        if self.editable_mode and os.environ.get('CARGO_BUILD_TARGET'):
+            raise RuntimeError('editable native builds do not support CARGO_BUILD_TARGET; '
+                               'unset it or build and install a regular wheel')
         kernel = CDYLIBS[ext.name.rpartition('.')[2]]
         cargo = shutil.which('cargo')
         if cargo is None:
-            self.warn(f'cargo unavailable; installing without {ext.name}')
-            return
+            raise RuntimeError(f'cargo unavailable: {ext.name} is required; install Rust or explicitly select HFMODEM_PURE=1 for replay/development')
         crate = HERE / kernel['crate']
-        target = os.environ.get('CARGO_BUILD_TARGET', '')
         # ARMv7 cross-builds need the armv7-unknown-linux-gnueabihf target and linker.
         environment = os.environ.copy()
         environment.pop('RUSTFLAGS', None)
         environment.pop('CARGO_ENCODED_RUSTFLAGS', None)
         try:
-            subprocess.run([cargo, 'build', '--offline', '--release', '--locked',
+            subprocess.run([cargo, 'build', '--release', '--locked',
                             '--manifest-path', str(crate / 'Cargo.toml'),
                             '--target-dir', str(crate / 'target')], check=True, env=environment)
+            source = self._cargo_output(ext)
+            if not source.is_file():
+                raise FileNotFoundError(f'cargo output missing: {source}')
             if self.editable_mode:
-                # An editable checkout loads the kernel from its crate's target; a copy
-                # beside the sources would shadow later cargo builds.
                 return
             destination = Path(self.get_ext_fullpath(ext.name))
-            suffix = destination.suffix
-            source = crate / 'target' / target / 'release' / (
-                ('' if suffix == '.dll' else 'lib') + kernel['library'] + suffix)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
         except (OSError, subprocess.CalledProcessError) as error:
-            self.warn(f'{ext.name} native build unavailable; installing without it: {error}')
+            raise RuntimeError(f'required native kernel {ext.name} failed: {error}') from error
 
 
-kernels = [] if pure else [Extension(target['module'], [f"{target['crate']}/src/lib.rs"], optional=True)
+kernels = [] if pure else [Extension(target['module'], [f"{target['crate']}/src/lib.rs"], optional=False)
                            for target in CDYLIBS.values()]
 
 setup(cmdclass={'build_py': OperatorBuild, 'sdist': OperatorSdist, 'build_ext': NativeBuild},

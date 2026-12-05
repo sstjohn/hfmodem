@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import queue
 import threading
 import time
@@ -98,6 +99,47 @@ class _Session:
     @property
     def packets(self) -> list:
         return [ev for ev in self.events if ev.kind == "packet"]
+
+
+def delivered(monkeypatch):
+    """What each host's link delivered, read back off the session's log.
+
+    The standalone driver is its PTC's terminal consumer: it takes received
+    bytes off the channel queue while the link is up and logs them when it is
+    down. Each record is followed by identity from the drain to the log, and
+    what counts is the literal the log line carries. What the driver still
+    holds, and what is still queued on the channel, is delivered too.
+    """
+    drained: list[tuple[bytes, int, bool]] = []     # record, host, received?
+    logged: list[tuple[bytes, str]] = []
+    drain, show = PtcHost.drain_terminal_output, onair._terminal_record
+
+    def consume(host):
+        channel = host.channel(host.ptchn)
+        before = len(channel.rx)
+        record = drain(host)
+        if record:
+            drained.append((record, id(host), len(channel.rx) < before))
+        return record
+
+    def shown(record):
+        line = show(record)
+        logged.append((record, line))
+        return line
+
+    monkeypatch.setattr(PtcHost, "drain_terminal_output", consume)
+    monkeypatch.setattr(onair, "_terminal_record", shown)
+
+    def received(host) -> bytes:
+        mine = [record for record, who, rx in drained if rx and who == id(host)]
+        held = getattr(vars(host).get("terminal_held"), "records", [])
+        return (b"".join(ast.literal_eval(line.split("[terminal] ", 1)[1])
+                         for record, line in logged
+                         if any(record is other for other in mine))
+                + b"".join(record for record in held
+                           if any(record is other for other in mine))
+                + bytes(host.channel(host.ptchn).rx))
+    return received
 
 
 class _Bench:

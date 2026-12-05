@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Original payload credit alongside VARA's distinct wire-unit BUFFER.
+"""Original payload credit alongside the distinct VARA wire-unit BUFFER.
 
 Plain wire bytes settle individually. A FILES container credits its original
 block only when the complete header/body is peer-confirmed. Reframing before

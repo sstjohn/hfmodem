@@ -411,7 +411,7 @@ def geometry() -> dict:
 
     PACTOR-III and sabir carry their carrier positions as audio frequencies, so
     those are drawn; ARDOP derives its from the carrier count, so that is called.
-    VARA's index bins are converted with each record's own DFT length. They are
+    VARA index bins are converted with each record's own DFT length. They are
     possible one-hot positions, distinct from simultaneous tone/OFDM carriers.
     """
     import hfmodem.besra.frame.frame as bframe

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""BW500 base-level pulse measured from clean VARA HF audio, 2026-09-11.
+"""BW500 base-level pulse measured from clean recorded audio, 2026-09-11.
 
 Shared real envelope at offsets -256..256. The upper subband is emitted half a
 512-sample hop later. Derived by a 376-by-20 real least-squares fit against one

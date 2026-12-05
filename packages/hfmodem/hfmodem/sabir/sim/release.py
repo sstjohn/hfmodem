@@ -25,7 +25,7 @@ from .m3 import run_pair
 from .watterson import ContinuousWatterson, PROFILES as CHANNELS
 
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--bytes', type=int, default=250000)
     ap.add_argument('--reverse-bytes', type=int, default=0)
@@ -37,6 +37,11 @@ def main():
     ap.add_argument('--profile', choices=tuple(PROFILES), default='wide256')
     ap.add_argument('--drop-burst', action='append', default=[], metavar='a:1',
                     help='erase this one-based transmitted burst in direction a or b')
+    return ap
+
+
+def main():
+    ap = build_parser()
     args = ap.parse_args()
     if args.bytes < 0 or args.reverse_bytes < 0:
         ap.error('payload byte counts must be nonnegative')

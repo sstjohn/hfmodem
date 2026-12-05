@@ -102,7 +102,7 @@ _DRIVE_FLAG = re.compile(
 #: Neither of these sets the peak a keyed burst leaves at, and both carry a flag
 #: named like one. `station_id` writes a WAV to listen to and keys nothing.
 #: `vara_rig_bridge`'s --tx-gain is a linear scalar on a continuous pass-through
-#: of VARA HF's own transmit audio, where there is no burst to normalise and no known
+#: of a peer's transmit audio, where there is no burst to normalise and no known
 #: peak to normalise against — a different quantity, not a second copy of this one.
 _NOT_THE_DRIVE = frozenset({"tools/station_id.py", "tools/vara_rig_bridge.py"})
 # `= 1500` is a definition; `= band.DIAL_OFFSET_HZ` is an alias and costs nothing.

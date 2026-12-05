@@ -712,7 +712,9 @@ def the_emission_is_on_the_grid() -> None:
                   "so the same decode never reaches its pre-key window and the "
                   "cadence stays on the protocol's one slot",
                   bool(binc) and float(np.median(binc)) == 1.0
-                  and onair.SLOT_GONE not in blind["log"],
+                  # Compare actual keying: the slot search now also reports
+                  # the final ID's pre-settle skip, present in both scenes.
+                  and blind['tx'].slots_used == real['tx'].slots_used,
                   f"median {np.median(binc):g}, "
                   f"{blind['log'].count(onair.SLOT_GONE)} slots given up")
             # ...and it is the READ that is absent rather than the charge: a cycle

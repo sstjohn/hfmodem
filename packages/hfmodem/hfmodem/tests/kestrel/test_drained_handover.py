@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""The BW500 greeting -> login handover, when a VARA HF responder says it with the
+"""The BW500 greeting -> login handover, when a responder says it with the
 drained frame.
 
 Both arms of the peer500-chain2 rerun of 2026-09-11: our final 11-symbol ACK of
-the greeting ends at 42.909 s on the clean arm, and the VARA HF responder answers
+the greeting ends at 42.909 s on the clean arm, and the responder answers
 with `session-drained-responder` 32/32 — not the 17-symbol
 `session-turn-release-responder` the 06:37z run keyed there — repeating it at
-42.885, 54.181 and 66.501 s. It is the frame a VARA HF responder keys to a VARA HF
-caller after a delivery, at 55.586-56.963 s of a recorded VARA HF link, where that caller
+42.885, 54.181 and 66.501 s. It is the frame a responder keys to a
+caller after a delivery, at 55.586-56.963 s of a recorded link, where that caller
 polls 0.242 s behind its last sample.
 
 Holding "release owed", this station let the frame reach nothing: the bracket
@@ -134,7 +134,7 @@ def test_the_drained_frame_hands_the_turn_over_and_the_queue_goes_out():
 
 def test_the_over_goes_out_inside_the_gap_the_frame_opened():
     """Named off the audio held past its last symbol, which is the whole of the
-    delay this file owns: a VARA HF caller answers this frame at 0.242 s and the
+    delay this file owns: a caller answers this frame at 0.242 s and the
     peer repeats it every 11.4 s."""
     hs, io = _awaiting_release()
     hs.on_rx_audio(_bracket())
@@ -156,7 +156,7 @@ def test_a_bracket_a_block_past_the_frame_is_left_to_the_ladder():
 
 
 def test_an_empty_queue_takes_the_frame_and_polls():
-    """The recorded VARA HF caller, nothing queued, answers this frame 0.24 s on
+    """The recorded caller, nothing queued, answers this frame 0.24 s on
     with its control burst frame 1, tail (58,76)(58,70)(52,76)(50,68)(54,64)
     (52,74)(54,66) at 57.205 s  [test_drained_empty_turn_1031]."""
     hs, io = _awaiting_release(reply=b"")
@@ -198,8 +198,8 @@ def test_the_narrow_stream_takes_it_once():
 
 
 def test_the_release_ladder_is_the_ask_where_the_peer_only_idles(monkeypatch):
-    """With a queue this was the control burst again until 2026-09-29. A VARA
-    HF caller asks at the callee's 745 instead, every time."""
+    """With a queue this was the control burst again until 2026-09-29. A
+    caller asks at the callee's 745 instead, every time."""
     # Freshness is aged by wall time spent decoding; a loaded host must not change the answer.
     monkeypatch.setattr(VA, "time", SimpleNamespace(monotonic=lambda: 1000.0))
     hs, io = _awaiting_release()
@@ -212,7 +212,7 @@ def test_the_release_ladder_is_the_ask_where_the_peer_only_idles(monkeypatch):
 def test_the_wide_stream_keeps_the_release_and_takes_an_owed_drained_frame():
     """Two frames hand the turn over at 2300/2750, and the second one is a state.
 
-    Every handover in the recorded VARA HF links is `session-turn-release-responder`
+    Every handover in the recorded links is `session-turn-release-responder`
     at 17/17 — three BW2300 and ten BW2750 runs — and the stream still takes it.
 
     K0SI (RMS Trimode) handed over with the 32-symbol drained frame instead, at

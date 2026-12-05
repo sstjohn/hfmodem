@@ -30,9 +30,9 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 
+from hfhost import executables
 import numpy as np
 from scipy.fft import next_fast_len
 from scipy.ndimage import binary_closing
@@ -126,7 +126,7 @@ def _read_audio(path, *, start, stop):
     _, total, channels, bits = _flac_info(path)
     if not 0 <= start < stop <= total or bits not in (8, 16, 24, 32):
         raise ValueError(f"{path}: invalid FLAC sample window or format")
-    exe = shutil.which("flac")
+    exe = executables.executable_path("flac")
     if exe is None:
         raise FileNotFoundError("flac is not installed; it decodes FLAC recordings")
     run = subprocess.run([exe, "--decode", "--silent", "--stdout", "--force-raw-format",

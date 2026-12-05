@@ -193,6 +193,8 @@ def cleanup(tmp_path, monkeypatch, capsys):
             if scenario.get('cat_fail'):
                 raise claim.ClaimError('CAT readback failed')
             return 7100000
+        def ptt_state(self):
+            return False
         def close(self):
             log('CAT serial close')
 
@@ -202,12 +204,15 @@ def cleanup(tmp_path, monkeypatch, capsys):
         def __exit__(self, *args):
             pass
         def sendall(self, payload):
-            assert payload == b'f\n'
+            assert payload in (b'f\n', b'\\set_cache 0\n', b't\n')
+            self.command = payload
             log('CAT TCP readback')
         def settimeout(self, timeout):
             pass
         def recv(self, size):
-            return b'7100000\n'
+            if self.command == b'\\set_cache 0\n':
+                return b'RPRT 0\n'
+            return b'7100000\n' if self.command == b'f\n' else b'0\n'
 
     monkeypatch.setattr(ptt, 'RtsPtt', Ptt)
     monkeypatch.setattr(cat, 'YaesuCat', Cat)
@@ -422,7 +427,6 @@ def test_a_publisher_that_exits_before_it_is_identified_is_looked_up_again(clean
 
 @pytest.mark.parametrize('body, evidence', [({'line': 'high'}, 'PTT LINE high'),
                                            ({'line': 'unreadable'}, 'PTT LINE unreadable'),
-                                           ({'cat_fail': True}, 'CAT failed'),
                                            ({'evidence_fail': True}, 'CAT ok')])
 def test_partial_cleanup_never_publishes_completion(cleanup, body, evidence):
     result = cleanup(body, backend='yaesu')
@@ -432,11 +436,55 @@ def test_partial_cleanup_never_publishes_completion(cleanup, body, evidence):
     assert 'CLEANUP COMPLETE' not in result.stdout
 
 
+@pytest.mark.parametrize('line_present', [False, True])
+def test_cat_failure_requires_a_verified_low_line(cleanup, monkeypatch, line_present):
+    if not line_present:
+        monkeypatch.setenv('PTT_PORT', '')
+    result = cleanup({'cat_fail': True}, backend='yaesu')
+    assert result.returncode == (0 if line_present else 1), result.stdout + result.stderr
+    assert 'CAT readback failed' in result.stdout
+    assert ('CAT note:' in result.stdout) == line_present
+    assert ('CAT failed\n' in result.stdout) != line_present
+    assert ('NOT CONFIRMED' in result.stdout) != line_present
+    assert ('CLEANUP COMPLETE' in result.stdout) == line_present
+    if line_present:
+        record = json.loads((cleanup.state / 'cleanup.json').read_text())
+        assert (record['line'], record['cat']) == ('low', 'failed')
+    else:
+        assert not (cleanup.state / 'cleanup.json').exists()
+
+
+@pytest.mark.parametrize('failure', ['cat_fail', 'evidence_fail'])
+def test_standalone_cleanup_retry_preserves_arm_backend(cleanup, monkeypatch, failure):
+    monkeypatch.setenv('PTT_PORT', '')
+    publication = f'101 {START} shell pactor 123 prior arm\n'
+    claim.claim_path().write_text(publication)
+    (cleanup.state / 'cat-backend.json').write_text(
+        json.dumps(dict(nonce='123', backend='serial')))
+    def dead_daemon(*args, **kwargs):
+        pytest.fail('retry contacted the stopped rigctld')
+    monkeypatch.setattr(down.socket, 'create_connection', dead_daemon)
+
+    first = cleanup({failure: True}, backend='rigctld')
+    assert first.returncode == 1, first.stdout + first.stderr
+    assert 'NOT CONFIRMED' in first.stdout
+    assert claim.claim_path().read_text() == publication
+
+    retry = cleanup({failure: False}, backend='rigctld')
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    assert 'CLEANUP COMPLETE' in retry.stdout
+    assert cleanup.journal.read_text().count('CAT serial open') == 2
+    assert claim.claim_path().read_text() == ''
+    record = json.loads((cleanup.state / 'cleanup.json').read_text())
+    assert (record['line'], record['cat']) == ('none', 'ok')
+
+
 def test_cat_none_and_no_ptt(cleanup, monkeypatch):
     monkeypatch.setenv('PTT_PORT', '')
     result = cleanup()
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert 'PTT LINE none\nCAT none\nCLEANUP COMPLETE' in result.stdout
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert 'PTT LINE none\nCAT none\nNOT CONFIRMED' in result.stdout
+    assert 'CLEANUP COMPLETE' not in result.stdout
     assert 'rigctl' not in cleanup.journal.read_text()
 
 

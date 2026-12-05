@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator
 
+from hfhost import executables
 from . import kiwi
 from .recordings import open_segment, require_frames, stream_info, wave_source
 
@@ -46,7 +47,7 @@ class AudioError(RuntimeError):
 
 
 def ffmpeg() -> str:
-    exe = shutil.which("ffmpeg")
+    exe = executables.executable_path("ffmpeg")
     if not exe:
         raise AudioError("ffmpeg not found (macOS: brew install ffmpeg; "
                          "Debian/Ubuntu: apt install ffmpeg)")

@@ -3,8 +3,8 @@
 
 """The tone family: VARA HF levels 5-9 at BW2300, 5-10 at BW2750, 5-6 at BW500.
 
-Derived from recorded high speed capable overs (docs/protocols/vara/evidence/
-TABLE-bw2300-subband.md, TABLE-tone-bw2750-bw500.md). Per band b of a row:
+The layouts are listed in docs/protocols/vara/evidence/TABLE-bw2300-subband.md
+and TABLE-tone-bw2750-bw500.md. Per band b of a row:
 
     t 0..7    lead (session training; no receiver reads it)
     t 8       reference, cell 1

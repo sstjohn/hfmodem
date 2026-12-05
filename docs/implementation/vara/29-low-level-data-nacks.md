@@ -2,11 +2,11 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # DATA rejection at host speed levels 1–4
 
-The September 19–20 VARA HF campaign found that the eight-symbol
+The September 19–20 recorded sessions found that the eight-symbol
 continue shape also carries a DATA NACK. Its common first tone pair is not
 positive acknowledgment. In the preserved `20260919T233737Z-2300-crc-observe`
-run, the old detector retired 47 rejected bytes and sent the next frame; the VARA HF
-station received only the preceding 89 bytes. An independent decode confirms that
+run, the old detector retired 47 rejected bytes and sent the next frame; the peer
+received only the preceding 89 bytes. An independent decode confirms that
 the rejected frame had the intended body and incorrect CRC.
 
 ## Measured replies and actions
@@ -24,13 +24,13 @@ is qualified by this campaign**. ARQ record numbers differ from host levels:
 A complete queued delivery whose full pending frame was CRC-rejected retries
 one supported record lower at the wide bandwidths, retaining every unconfirmed
 byte and holding the lower record for the remaining delivery. BW500 uses host
-levels 4 → 3 → 1 for CRC-rejection recovery: a VARA HF station rejected repeated level-2
+levels 4 → 3 → 1 for CRC-rejection recovery: a station rejected repeated level-2
 DATA after consecutive CRC failures, whereas the level-1 candidate
 delivered all bytes. Announced clean descents can still use all four levels.
 At the lowest record a NACK repeats that record. A positive answer to a newly transmitted frame resets the NACK retry
 budget; repeated NACKs for the same pending data do not.
 
-Before any DATA has been accepted, a VARA HF station can send the called-keyed 16-symbol
+Before any DATA has been accepted, a station can send the called-keyed 16-symbol
 `289/31` rejection, including at lower records. After earlier DATA was accepted,
 it can instead send an eight-symbol two-tone rejection. N0TEST also sends the
 long called-keyed `288/63` rejection directly after DATA. These are observed
@@ -95,7 +95,7 @@ remain documented in [23](../../protocols/vara/23-nak-repacketization.md),
 The final focused ACK/NACK, native reply, repacketization and final-answer
 suite passes 259 tests. Additional BW500 codec tests pass 55 tests and
 session/continue/window tests pass 41. Source hashes are frozen within each
-VARA HF arm; cleanup and independent wire audits are recorded beside each run.
+recorded trial; cleanup and independent wire audits are recorded beside each run.
 
 
 ## K0SI at 01:14 UTC September 20: ACK query scan timing

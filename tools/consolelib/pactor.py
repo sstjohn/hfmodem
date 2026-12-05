@@ -308,9 +308,9 @@ def arguments(air):
 
     robust = air.add_argument_group('Robust connect and the PACTOR-2 bridge')
     robust.add_argument('--after-robust', choices=('listen', 'p1', 'p2', 'p3', 'p4-robust'),
-                        help="after the robust answer: listen keys nothing; p2 (default) sends our callsign in "
-                             "P2 and waits for the P3 grant; p1 a P1 packet opening with our call; p3 the SL1 "
-                             "entry and P3 ARQ; p4-robust the robust shorts (6,9,8 on header A unless "
+                        help="after the robust answer: listen keys nothing; p2 (default outside P4) sends our callsign in "
+                             "P2 and waits for the P3 grant; p1 a P1 packet opening with our call; p3 uses "
+                             "the same P2 bridge and requires peer entry 6; p4-robust (default with P4) the robust shorts (6,9,8 on header A unless "
                              "--p4-opening)")
     robust.add_argument('--robust-call-text', choices=('pmc', 'ascii'), default='pmc',
                         help='how the callsign is coded in the robust bridge: pmc (compressed) or ascii (default %(default)s)')
@@ -749,7 +749,7 @@ def flags(peer, level, args, directory, send):
         raise ValueError('--connect-fallback-after falls back FROM --robust')
     if robust:
         words += ['--connect', 'robust', '--after-robust', after_robust]
-        if after_robust == 'p2':
+        if after_robust in ('p2', 'p3'):
             words += ['--robust-call-text', getattr(args, 'robust_call_text', 'pmc'),
                       '--robust-p2-max', str(max(1, getattr(args, 'robust_p2_max', 10)))]
             forced = getattr(args, 'robust_p3_without_grant', None)
@@ -959,7 +959,7 @@ def flags(peer, level, args, directory, send):
     if robust:
         adjustments.update(connect='robust', after_robust=after_robust,
                            robust_calls=int(words[words.index("--retries")+1]), call_hush=getattr(args, 'call_hush', None))
-        if after_robust == 'p2':
+        if after_robust in ('p2', 'p3'):
             adjustments.update(robust_call_text=getattr(args, 'robust_call_text', 'pmc'),
                                robust_p2_max=max(1, getattr(args, 'robust_p2_max', 10)))
             if getattr(args, 'robust_p3_without_grant', None) is not None:
@@ -1038,7 +1038,11 @@ def _after_robust(args):
     """`--after-robust` resolved, with the probe it implies set up on `args`."""
     after = getattr(args, 'after_robust', None)
     if after is None:
-        after = 'p2' if getattr(args, 'robust', False) else None
+        if getattr(args, 'robust', False):
+            # The P2 bridge grants P3. Its entry must not be replaced by the
+            # P1/P4 opening selected by the P4 preset (K4MSU 2026-12-05).
+            p4 = getattr(args, 'p4_mail', False) or getattr(args, 'p4_link', False)
+            after = 'p4-robust' if p4 else 'p2'
         args.after_robust = after
         return after
     if not getattr(args, 'robust', False):

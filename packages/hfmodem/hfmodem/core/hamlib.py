@@ -49,10 +49,10 @@ def _runnable(path):
 def executable_path(name, environ=None, *, required=True, prefer_local=False) -> str | None:
     """Find a native Hamlib tool, optionally preferring the POSIX local build."""
     environ = os.environ if environ is None else environ
-    names = [name]
     if os.name == 'nt':
-        extensions = environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(';')
-        names = [name + ext.lower() for ext in extensions if ext.lower() in {'.exe', '.com'}]
+        from hfhost import executables
+        return executables.executable_path(name, environ, required=required)
+    names = [name]
     looked = []
 
     def in_directory(directory):
@@ -75,11 +75,7 @@ def executable_path(name, environ=None, *, required=True, prefer_local=False) ->
         if found := in_directory(local):
             return found
     path = environ.get('PATH', os.defpath)
-    if os.name == 'nt':
-        for directory in path.split(os.pathsep):
-            if directory and (found := in_directory(directory.strip('"'))):
-                return found
-    elif found := shutil.which(name, path=path):
+    if found := shutil.which(name, path=path):
         return found
     looked.append(f'PATH ({name})')
     if not local_first:

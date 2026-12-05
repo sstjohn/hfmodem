@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Wire-level constants for VARA's documented TCP host protocol.
+"""Wire-level constants for the documented VARA TCP host protocol.
 
 Shared by the server and its tests. Kept tiny and dependency-free so the real
 kestrel firmware could reuse it verbatim. See the protocol notes for the

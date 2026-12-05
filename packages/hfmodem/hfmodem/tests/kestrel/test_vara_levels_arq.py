@@ -568,7 +568,7 @@ def _second_delivery(hs, first: bytes, second: bytes):
 def test_the_callers_second_delivery_draws_one_more_like_arm4_at_kb8ay(monkeypatch):
     # On the air with KB8AY: link-setup, the 47-byte login, its control-burst
     # answer, the release, then the 5-byte over #2 that KB8AY never read at
-    # E1+25. A VARA HF station on 2026-09-26 keyed its second
+    # E1+25. A station on 2026-09-26 keyed its second
     # delivery one draw past the corpus rule, at both bandwidths and both roles.
     states = _lead_states(monkeypatch)
     hs, _ = _connected(bw='2300')
@@ -581,7 +581,7 @@ def test_the_callers_second_delivery_draws_one_more_like_arm4_at_kb8ay(monkeypat
 
 
 def test_the_responders_second_delivery_draws_one_more_like_peer_b(monkeypatch):
-    # VARA HF WI9YZA answering W9SSJ, 2026-09-26: its greeting at E1+1 and its
+    # Recorded WI9YZA reply to W9SSJ, 2026-09-26: its greeting at E1+1 and its
     # reply, one turn later, at E1+38 = 1 + 36 (one L6 over) + 1.
     states = _lead_states(monkeypatch)
     hs, _ = _connected(bw='2300', role='responder')
@@ -1059,7 +1059,7 @@ def test_a_base_over_a_tone_row_finds_and_cannot_read_is_read_at_its_record(expe
 
 @pytest.mark.parametrize('expect,host', [(4, 3), (7, 1)])
 def test_a_resend_under_four_behind_our_nak_is_read_whatever_was_asked(expect, host, clock):
-    # a VARA HF ISS resends 1-4 under the failed over at a level of its choosing:
+    # an ISS resends 1-4 under the failed over at a level of its choosing:
     # recorded 7 -> 6, 10 -> 7; N0LCR-1 on air 6 -> 3 -> 1
     body, x = _single('2300', host) if host == 3 else _level_1_the_tone_rows_locate()
     hs, io = _connected(bw='2300')
@@ -1218,7 +1218,7 @@ def test_a_high_speed_capable_peer_idling_over_an_unread_over_draws_the_nak_not_
 
 
 def test_a_high_speed_capable_peers_poll_behind_an_unread_over_draws_the_short_over_nak(clock):
-    # VARA HF stations, 2026-09-26, three sessions: a level-10 over buried under noise
+    # stations, 2026-09-26, three sessions: a level-10 over buried under noise
     # drew nothing, the responder polled with frame 12 1.3 s after its unkey,
     # the caller keyed 61/541 and the resend came lower
     hs, io = _high_speed_caller()

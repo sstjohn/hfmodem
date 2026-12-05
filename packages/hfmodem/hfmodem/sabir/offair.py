@@ -179,7 +179,7 @@ def cmd_decode(a: argparse.Namespace) -> None:
           "here but is not energy-visible on the waterfall)")
 
 
-def main(argv=None) -> int:
+def build_parser():
     ap = argparse.ArgumentParser(description="sabir off-air beacon TX/decode")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -203,6 +203,11 @@ def main(argv=None) -> int:
     d.add_argument("wav")
     d.set_defaults(fn=cmd_decode)
 
+    return ap
+
+
+def main(argv=None) -> int:
+    ap = build_parser()
     a = ap.parse_args(argv)
     a.fn(a)
     return 0

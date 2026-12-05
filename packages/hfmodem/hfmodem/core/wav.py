@@ -41,13 +41,11 @@ from __future__ import annotations
 import atexit
 import errno
 from contextlib import contextmanager, nullcontext
-import functools
 import hashlib
 import io
 import json
 import logging
 import os
-import shutil
 import struct
 import subprocess
 import sys
@@ -61,6 +59,7 @@ from math import gcd
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
+from hfhost import executables
 import numpy as np
 from scipy.io import wavfile
 
@@ -246,9 +245,8 @@ def store_detached(path: Path, log: Path) -> None:
                          stdout=out, stderr=subprocess.STDOUT, start_new_session=True, env=env)
 
 
-@functools.cache
 def _flac_exe() -> str | None:
-    return shutil.which("flac")
+    return executables.executable_path("flac")
 
 
 def _flac(*args) -> None:

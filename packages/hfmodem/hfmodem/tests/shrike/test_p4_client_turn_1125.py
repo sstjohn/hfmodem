@@ -239,21 +239,55 @@ def test_only_a_c0_idle_body_grants_the_stock_turn(state, status):
         assert (p.kind, p.status, p.payload) == (Kind.BODY, 0, SID[:31])
 
 
-@pytest.mark.parametrize('breakin,action', [('stock', 'close'), ('body', 'turn')])
-def test_a_held_v27_run_with_ladder_entry_closes_under_stock(breakin, action):
-    m, _, rx = client(breakin=breakin, turn_entry='ladder')
+@pytest.mark.parametrize('breakin', ['stock', 'body'])
+def test_a_held_v27_run_with_ladder_entry_requests_stock_turn_before_data(breakin):
+    m, a, rx = client(breakin=breakin, turn_entry='ladder')
     hear_body(m, rx, at(10), b'gateway greeting\r', 0)
     held = answer(m, rx, at(10))
     assert held.kind == Kind.WORD and held.word != 'Y27'
+    copies = 2 if breakin == 'stock' else 24
+    for n in range(copies):
+        onset = held.stream_sample + at(.924 + n * 1.25)
+        hear(m, rx, word('V27', onset, extent=.243, responds_to=None).observation)
+        if n < copies - 1:
+            assert not any(e['event'] == 'peer-v27-run-exit' for e in m.link_events)
+    assert a.tx_acked_bytes == 0 and not m.app_done and m.close_context is None
+    if breakin == 'stock':
+        assert not any(e['event'] in ('peer-v27-run-exit', 'turn') for e in m.link_events)
+        request = m.decide(m._next.stream_sample - m.lead)
+        assert request is not None and m.can_key(request)
+        assert request.control_run is not None
+        assert (request.kind, request.status, request.payload, request.state,
+                request.purpose) == (Kind.BODY, 0x40, b'', State.IRS_BREAKIN, 'gateway-irs')
+        # The run asks for a turn; only the peer's grant admits data. This
+        # client already completed its first-body ladder before the greeting.
+        from hfmodem.tests.shrike.test_p4_offered_turn_1128 import step
+        m.keyed(request.stream_sample)
+        rx.note_emission(Emission(Kind.BODY, Role.ISS, request.stream_sample, .796,
+                                  packet_reply=True))
+        data = step(m, rx, 'V27', request)
+        assert data.kind == Kind.NORMAL and data.payload
+        assert data.payload == SID[:len(data.payload)]
+        assert any(e['event'] == 'turn' for e in m.link_events)
+        assert a.tx_acked_bytes == 0
+        return
+    exit, = [e for e in m.link_events if e['event'] == 'peer-v27-run-exit']
+    assert (exit['copies'], exit['action']) == (24, 'turn')
+    assert any(e['event'] == 'turn' for e in m.link_events)
+
+
+@pytest.mark.parametrize('extent', [None, .230])
+def test_unqualified_v27_words_do_not_supply_standing_run_evidence(extent):
+    m, a, rx = client(turn_entry='ladder')
+    hear_body(m, rx, at(10), b'gateway greeting\r', 0)
+    held = answer(m, rx, at(10))
     for n in range(24):
         onset = held.stream_sample + at(.924 + n * 1.25)
-        hear(m, rx, word('V27', onset, responds_to=None).observation)
-        if n < 23:
-            assert not any(e['event'] == 'peer-v27-run-exit' for e in m.link_events)
-    exit, = [e for e in m.link_events if e['event'] == 'peer-v27-run-exit']
-    assert (exit['copies'], exit['action']) == (24, action)
-    assert any(e['event'] == 'turn' for e in m.link_events) == (action == 'turn')
-    assert m.app_done == (action == 'close')
+        hear(m, rx, word('V27', onset, extent=extent, responds_to=None).observation)
+    assert not any(e['event'] in ('peer-v27-run-exit', 'turn') for e in m.link_events)
+    assert not m._held_v27_run
+    assert m._next is None or m._next.control_run is None
+    assert not m.app_done and m.close_context is None and a.tx_acked_bytes == 0
 
 
 @pytest.mark.parametrize('breakin,granted', [('stock', False), ('body', True)])
@@ -293,10 +327,14 @@ def long_offer(m, rx, onset, status):
     return m.decide(onset + round(T[Kind.LONG] * FS) - m.lead)
 
 
-@pytest.mark.parametrize('decode_state', ['before_key', 'after_key'])
-def test_a_late_stock_body_grant_survives_our_unread_request_retry(decode_state):
+@pytest.mark.parametrize('offer_kind', [Kind.NORMAL, Kind.LONG])
+@pytest.mark.parametrize('late', [False, True], ids=['before_answer', 'late_confirmation'])
+def test_a_late_stock_body_grant_survives_our_unread_request_retry(offer_kind, late):
     m, _, rx = client()
-    long_offer(m, rx, at(71.027), 0x43)
+    offer = at(71.027)
+    hear(m, rx, packet(offer, offer_kind, 0x43,
+                      b'\x1e' * (128 if offer_kind == Kind.NORMAL else 40)).observation)
+    m.decide(offer + at(m.t[offer_kind]) - m.lead)
     request = m.keyed()
     rx.note_emission(Emission(Kind.BODY, Role.ISS, request.stream_sample, .796,
                               packet_reply=True))
@@ -305,17 +343,26 @@ def test_a_late_stock_body_grant_survives_our_unread_request_retry(decode_state)
     due = onset + round(m.t[Kind.BODY] * FS)
     retry = m.decide(due - m.lead)
     assert (retry.kind, retry.status, retry.state) == (Kind.BODY, 0x40, State.IRS_BREAKIN)
-    assert m.can_key(retry)
-    if decode_state == 'after_key':
+    if offer_kind == Kind.LONG:
+        # An unchecked body has not granted the turn. Refuse the off-grid
+        # retry, retaining a keyable request at the next long answer slot.
+        assert not m.can_key(retry)
+        m.refused('deadline', now=due-m.lead)
+        assert m._next.stream_sample == request.stream_sample + at(3.75)
+        assert m.can_key(m._next)
+    else:
+        assert m.can_key(retry)
+    if late and offer_kind == Kind.NORMAL:
+        # Preserve the actual late-grant/own-key race on the short path.
         m.keyed()
         rx.note_emission(Emission(Kind.BODY, Role.ISS, retry.stream_sample, .796,
                                   packet_reply=True))
     grant = rx.register(body(onset, b'', 0x40).observation)
     assert grant.responds_to == request.stream_sample
-    now = due + at(.1) if decode_state == 'after_key' else due - m.lead + MS
+    now = due + at(.1) if late else due - m.lead + MS
     m.observe(grant, now=now)
-    assert (m._deferred is not None) == (decode_state == 'after_key')
-    answer_due = due + at(1.25) if decode_state == 'after_key' else due
+    assert (m._deferred is not None) == late
+    answer_due = due + at(1.25) if late else due
     p = m.decide(max(now, answer_due - m.lead))
     assert p is not None and m.can_key(p)
     assert (p.kind, p.status, p.state, p.payload, p.stream_sample) == (
@@ -362,7 +409,8 @@ def test_a_long_that_does_not_offer_keeps_its_span_protected():
     assert not m.peer_span_fits(request, at(.796), at(.1))
 
 
-def test_k0003_long_offer_request_and_grant_from_the_tape():
+@pytest.mark.parametrize('managed', [False, True])
+def test_k0003_long_offer_request_and_grant_from_the_tape(managed):
     from hfmodem.shrike.p4observation import Registered, RegisteredObservation
     from hfmodem.shrike.p4receiver import Clock, Expect
     from hfmodem.tests.shrike.test_p4_bare_y27_0929 import k0003
@@ -373,7 +421,7 @@ def test_k0003_long_offer_request_and_grant_from_the_tape():
     r.clock = Clock(Expect.PACKET, FS//2, .330, 3.75, 3.)
     long = r._packet(audio[:round((1533.23-base)*FS)], 0)
     assert long.kind == Kind.LONG and long.frame.status.byte == 0x42
-    m, _, _ = client()
+    m, _, _ = client(managed_application=managed)
     m.observe(RegisteredObservation(long, Registered.NEW), now=long.stream_sample+round(3.31*FS))
     p = m.decide(long.stream_sample + round(T[Kind.LONG]*FS) - m.lead)
     assert (p.kind, p.status, p.state) == (Kind.BODY, 0x40, State.IRS_BREAKIN)

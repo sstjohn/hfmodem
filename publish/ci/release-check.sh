@@ -14,6 +14,12 @@ usage() {
 }
 
 check_dist() {
+    if [[ ${HFMODEM_WHEEL_PROFILE:-pure} == native ]]; then
+        "$PYTHON" "$ROOT/publish/wheel_matrix.py" "$1" \
+            --profile native \
+            ${HFMODEM_WHEEL_PLATFORM:+--platform "$HFMODEM_WHEEL_PLATFORM"}
+        return
+    fi
     local dist=$1 package wheel failed=0
     local wheels sdists
     shopt -s nullglob
@@ -45,6 +51,20 @@ smoke() (
     "$PYTHON" -m venv "$scratch/venv"
     "$scratch/venv/bin/python" -m pip install -c "$ROOT/publish/ci/constraints.txt" "$dist"/*/*.whl
     cd "$scratch"
+    if [[ ${HFMODEM_WHEEL_PROFILE:-pure} == native ]]; then
+        "$scratch/venv/bin/python" -I - <<'PY'
+import hfmodem
+import hfhost
+import creance
+from hfmodem.kestrel.banks import fit
+from hfmodem.shrike import p4longnative
+from hfmodem.core.native_capabilities import require_station
+
+print(require_station())
+for module in (hfmodem, hfhost, creance, p4longnative, fit):
+    print(module.__name__, getattr(module, "__version__", None), module.__file__)
+PY
+    else
     "$scratch/venv/bin/python" -I - <<'PY'
 import hfmodem
 import hfhost
@@ -57,6 +77,7 @@ assert fit.backend is None, fit.backend
 for module in (hfmodem, hfhost, creance, p4longnative, fit):
     print(module.__name__, getattr(module, "__version__", None), module.__file__)
 PY
+    fi
 )
 
 lock() (
@@ -115,7 +136,11 @@ case "$command" in
         dist=${1:-dist}
         "$PYTHON" -m pip install -c publish/ci/constraints.txt build twine
         for p in hfhost hfmodem creance; do
-            HFMODEM_PURE=1 "$PYTHON" -m build "packages/$p" --outdir "$dist/$p"
+            if [[ $p == hfmodem && ${HFMODEM_WHEEL_PROFILE:-pure} == native ]]; then
+                HFMODEM_NATIVE=1 HFMODEM_PURE=0 "$PYTHON" -m build "packages/$p" --outdir "$dist/$p"
+            else
+                HFMODEM_PURE=1 "$PYTHON" -m build "packages/$p" --outdir "$dist/$p"
+            fi
         done
         "$PYTHON" -m twine check --strict "$dist"/*/*
         check_dist "$dist"

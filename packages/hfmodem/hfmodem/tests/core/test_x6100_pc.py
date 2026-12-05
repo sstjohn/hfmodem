@@ -11,6 +11,12 @@ from hfmodem.core.cat import RigError
 from hfmodem.tests.fake_x6100 import Relay
 
 
+@pytest.fixture(autouse=True)
+def receipts_only(monkeypatch):
+    """Receipt accounting on any platform; test_windows_key_window owns the Windows refusal."""
+    monkeypatch.setattr(pc, 'posix', NS(refuse_ungated_key=lambda what: None))
+
+
 class Clock:
     def __init__(self):
         self.now = 0.
@@ -589,7 +595,7 @@ def test_open_failure_survives_its_cleanup(monkeypatch, tmp_path, failure, clean
     pipe = open(tmp_path / 'helper', 'w+b')
     helper = NS(stdin=pipe, stdout=pipe, stderr=pipe, wait_gone=lambda timeout: False)
     monkeypatch.setattr(claim, 'inherited', lambda fd: None)
-    monkeypatch.setattr(pc.shutil, 'which', lambda name: '/fake/rigctld')
+    monkeypatch.setattr(pc.executables, 'executable_path', lambda name: '/fake/rigctld')
     monkeypatch.setattr(native, 'spawn_control_helper', lambda *a, **kw: helper)
     monkeypatch.setattr(cat, '_pump', lambda: None)
     monkeypatch.setattr(cat, '_dispatch_messages', lambda messages: None)
@@ -642,13 +648,23 @@ def test_profile_warning_includes_alias_and_all_provisional_evidence(name, tail)
         assert phrase in text
 
 
-def test_console_and_real_device_are_refused_before_launch(monkeypatch):
+def test_console_and_real_device_are_refused_before_launch(monkeypatch, tmp_path):
     monkeypatch.setattr(native, 'spawn_control_helper', lambda *a, **kw: pytest.fail('spawn'))
     with pytest.raises(RigError, match='console'):
         pc.X6100PcCat('/fake/console1').open()
+    target = str(tmp_path / '57f6de74-a91d-42cb-8d54-a6677159b223')
+    def refuse(port):
+        assert port == target
+        raise SystemExit('resolved the device')
+    monkeypatch.setattr(pc, 'refuse_device_in_test', refuse)
+    with pytest.raises(SystemExit, match='resolved the device'):
+        pc.X6100PcCat(target).open()
+
+
+def test_real_device_endpoint_classifier_refuses_without_an_opener(monkeypatch):
     monkeypatch.setenv('HFMODEM_COEXIST_HARNESS', '1')
     with pytest.raises(SystemExit, match='resolved the device'):
-        pc.X6100PcCat('/dev/cu.real-radio3').open()
+        pc._endpoint('/dev/cu.real-radio3')
 
 
 def test_bare_negative_keeps_unknown_cause_and_raw_evidence(harness):

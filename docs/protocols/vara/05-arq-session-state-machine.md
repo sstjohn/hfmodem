@@ -169,7 +169,7 @@ larger space, not the whole frame. `SESSION_KEEPALIVE_A/B` remain correct for th
 field encodes — sequence, ACK/NAK, or requested speed level — is not fixed by this document.
 
 **One more point of that space is now fixed: `session-drained`.** In two full
-bidirectional real-VARA ⇄ real-VARA BW2300 sessions with different callsign pairs
+bidirectional peer-to-peer BW2300 sessions with different callsign pairs
 (N0CALL/N1CALL, K5ABC/N0DX), 126 bytes each way, each station keys its own row above
 on the turnaround after its transmit queue drains — the initiator's twice, the
 second time on the turnaround immediately before the peer begins transmitting, and
@@ -193,7 +193,7 @@ station has nothing more queued" is not fixed by this document.
 
 > **Implementation note.** An implementation that sends only `SESSION_KEEPALIVE_A/B`
 > tracks an idle link and nothing else. That is a stopgap covering the idle case; it
-> is not what VARA sends during a data exchange, and it cannot follow one.
+> does not cover the control frames used during a data exchange.
 
 **One response frame is callsign-INDEPENDENT (BW2300).** Across 17 recorded sessions
 (182 responses, 36 distinct frames) a single 32-tone frame was sent **18 times to three
@@ -245,7 +245,7 @@ turn-request, so it is not established as a turn grant. The three turnarounds it
 account for (the first of the NS0A session, the first two of the KC9GHZ one) hold
 gateway-strength bursts on the same symbol grid that are members of neither this family
 nor the two-tone control burst of §4.2C, and occur once each. No logged session between
-VARA HF stations holds this frame: a responder's transmit path over 479 s answers keepalives,
+stations holds this frame: a responder's transmit path over 479 s answers keepalives,
 turn-requests and overs with the two-tone control burst instead, so the frame may be
 specific to BW2300, to a gateway, or to the turn-held state.
 
@@ -258,9 +258,9 @@ from the descriptor it already has, with the 14-carrier alphabet of
 same preamble, same `keyed_by`, same 2048-sample symbol grid. Only the handshake
 pair carries a genuinely different descriptor there, and §4.2.2 already gives it.
 
-Four BW500 sessions between VARA HF stations, two callsign pairs, four callsigns: the two sessions
+Four BW500 sessions between stations, two callsign pairs, four callsigns: the two sessions
 of 2026-07-13 (`AAAA1` → `BBBB2`), the answered pair of 2026-08-30 and a 2026-09-02
-run against a VARA HF responder (both `N0CALL` → `N1CALL`). **41 keyings of twelve
+run against a responder (both `N0CALL` → `N1CALL`). **41 keyings of twelve
 frame kinds, 1233 of 1233 carriers exact**, every burst scored whole — preamble and
 payload — against both alphabets and both callsigns:
 
@@ -292,7 +292,7 @@ generator. One session and one callsign pair is below the standard the descripto
 here are held to, and neither is on the delivery path, so this document names
 neither.
 
-**A BW500 delivery is opened by the responder's turn-request.** A VARA HF responder
+**A BW500 delivery is opened by the responder's turn-request.** A responder
 holding 172 bytes keyed `session-turn-request` — the responder's row, keyed to the
 CALLER — eleven times over 127 s, 3.6–6.4 s apart and bit-identical, and started
 nothing until it was answered. That is the frame an initiator must recognise
@@ -314,7 +314,7 @@ a session frame.
 
 The rule of §5.3.5 holds at BW2750 with the alphabet of
 [`04 §4.2.2`](04-frame-block-formats.md) substituted — 84 carriers on bins 22..105 —
-and the handshake pair carrying its own descriptor, as at BW500. One VARA HF
+and the handshake pair carrying its own descriptor, as at BW500. One recorded
 session (AAAA1 → BBBB2, 2026-07-21), both directions, every burst scored whole
 against both alphabets and both callsigns:
 
@@ -401,7 +401,7 @@ open; code 46 (`session-disconnect-final`) has not been heard
 **The window a per-over answer has to fit inside, at BW500.** The interesting bound
 is not when the sender's next over may start but when it *does*: a peer that keys
 its repeat while the answer is still going out never reads the answer. Measured off
-VARA HF PTT timing on 2026-08-30, over the five overs of a 200-byte
+Recorded PTT timing on 2026-08-30, over the five overs of a 200-byte
 delivery — all times in seconds from the sender's unkey:
 
 | the sender's over | answer keys at | answer lasts | answer's last sample | sender's next key-down |
@@ -413,7 +413,7 @@ delivery — all times in seconds from the sender's unkey:
 | 5, the last | 0.172 | 0.481 | 0.653 | 0.741 |
 
 So a BW500 sender re-keys **0.52–0.56 s** after its own unkey on an intermediate
-over, and the VARA HF responder's answer clears it by 0.073–0.104 s. The window is narrower and
+over, and the responder's answer clears it by 0.073–0.104 s. The window is narrower and
 far steadier than BW2300's 0.47–1.69 s, and it is what makes the 8-symbol burst of
 [`04 §4.2C`](04-frame-block-formats.md) the only answer that fits: the 32-symbol
 `session-over-response` runs 1.366 s and its last sample would land 0.9 s inside
@@ -423,8 +423,8 @@ the sender's own next transmission.
 
 | Attribute                     | Value |
 |-------------------------------|-------|
-| Graceful disconnect sequence  | Host `DISCONNECT` (after `BUFFER 0`) → **one 32-symbol burst, ~1.365 s, keyed to the called callsign, and nothing answers it**. Measured 2026-08-26 between two VARA HF stations: the closing station keys it immediately ahead of its own CW ident, and the only thing that follows is the peer's ident. It sits at `SEED_OFF 60`, `PREADV 125` on the family's 62-draw lattice — position 2, which no other 32-symbol member occupies |
-| ~~3-burst graceful close~~    | **Withdrawn 2026-08-26.** The earlier reading — disc-req (~0.75 s), disc-ack (~0.49 s), final (~0.75 s), ~2.2 s total — came off an early recording and no later session reproduces it. Its 0.75 s opening burst is the **turn release** (§5.6.1), which ends nothing: both sessions ran on for two further overs after it. A close described as three bursts is describing an older version or an artifact of that recording |
+| Graceful disconnect sequence  | Host `DISCONNECT` (after `BUFFER 0`) → **one 32-symbol burst, ~1.365 s, keyed to the called callsign, and nothing answers it**. Measured 2026-08-26 between two stations: the closing station keys it immediately ahead of its own CW ident, and the only thing that follows is the peer's ident. It sits at `SEED_OFF 60`, `PREADV 125` on the family's 62-draw lattice — position 2, which no other 32-symbol member occupies |
+| ~~3-burst graceful close~~    | **Withdrawn 2026-08-26.** The earlier reading — disc-req (~0.75 s), disc-ack (~0.49 s), final (~0.75 s), ~2.2 s total — came off an early recording and no later session reproduces it. Its 0.75 s opening burst is the **turn release** (§5.6.1), which ends nothing: both sessions ran on for two further overs after it. The three-burst reading has no later corroborating recording |
 | Abort / forced disconnect     | `ABORT` is defined at the host interface as an immediate dirty close; its on-air sequence is not covered here |
 
 **The B2F quit.** When a station's host sends `FQ\r` as an over of its own, the
@@ -441,7 +441,7 @@ Kestrel matches both sides: it closes once its quit is acknowledged, and a host
 `DISCONNECT` behind a peer's quit waits up to 6 s for the peer's close before
 keying its own.
 
-**The CW ident.** 1536 samples (48 kHz) after its close, a stock station
+**The CW ident.** 1536 samples (48 kHz) after its close, the closing station
 keys its call in Morse in 2048-sample units (28 WPM): a 1500 Hz mark, hard
 keyed, over a 750 Hz tone at half its amplitude that comes on with the first
 mark, holds through every mark and gap, and ends three units after the last
@@ -457,7 +457,7 @@ It is what a station keys to hand the channel back, and the peer answers it by
 **transmitting**. Both stations key it; it is keyed to the called callsign, from
 the same handshake-tone family as the connect bursts
 ([`04 §4.2`](04-frame-block-formats.md)) at `preamble (62, 67)`, `N=15`,
-`SEED_OFF 61`, `PREADV 391` — regenerated at 17 of 17 tones between two VARA HF
+`SEED_OFF 61`, `PREADV 391` — regenerated at 17 of 17 tones between two
 stations, against 1 of 15 for the next best reading of the same burst.
 
 The data phase is one shape repeated, in both directions:

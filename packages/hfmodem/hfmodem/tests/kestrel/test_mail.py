@@ -9,7 +9,7 @@ through `VaraIO.data` — and the far end is `station.mail`'s scripted answering
 peer. Every payload byte both ways is synthesised BW2300 audio decoded by the
 interop-validated receiver.
 
-What this file cannot prove is a VARA HF station's turn grant: it has never been
+What this file cannot prove is a station's turn grant: it has never been
 observed off air at BW2300, and both ends here share kestrel's assumption, so
 a wrong grant law stays green by construction. The counterexamples below pin
 the failure modes that ARE local — a swallowed delivery, reordered payload, a
@@ -170,7 +170,7 @@ def test_an_over_with_link_setup_marks_reaches_the_session():
 @pytest.mark.slow
 def test_two_blocks_in_one_window_both_reach_the_session():
     """The 2026-09-09 fetch, off air: past a run of clean acknowledgements
-    a VARA HF sender stops keying one block per transmission and keys two, back to
+    a sender stops keying one block per transmission and keys two, back to
     back inside one 8.6 s PTT window, and expects ONE answer at the end of it.
     A station that answers the first block is answering into a transmitter that
     is still keyed — nobody reads it, the second block is never delivered, and
@@ -194,7 +194,7 @@ def test_the_peer_re_keys_the_over_a_nak_refused():
     """The last rung of the recovery ladder, with a peer that answers it: the
     station's own 8-symbol NAK, read by its tones off the lead pair it shares
     with the continue burst, and the over goes out again — which is what
-    VARA HF stations did on 2026-09-07  [vara_frames, nak].
+    stations did on 2026-09-07  [vara_frames, nak].
     """
     import numpy as np
     from hfmodem.kestrel.vara import vara_arq as VA, vara_frames as VF
@@ -399,7 +399,7 @@ def test_the_recorded_closing_bursts_are_the_release_and_the_final():
     back and named for what the 2026-08-26 recordings then showed them to be.
 
     The 17-symbol burst at 71.3 s is the turn release, not a disconnect-request:
-    a VARA HF station keys it in the turnaround of every answered over and its peer
+    a station keys it in the turnaround of every answered over and its peer
     answers by transmitting  [vara_frames, SESSION_TURN_RELEASE]. What that
     leaves open is the 16-symbol burst behind it, which no later recording has
     reproduced. Both are pinned here so the parameters stay measurements."""

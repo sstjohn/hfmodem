@@ -693,6 +693,8 @@ class TxArbiter:
             self._validate(req)
             if flight.stop.is_set():
                 raise BurstInvalidated("stopped")
+            if self._audio_fault() is not None:
+                self.audio.alive()
             flight.key_started = time.monotonic()
         self._wake.set()
         try:
@@ -878,10 +880,15 @@ class TxArbiter:
             if quiet is not None:
                 self.rig.cat.unprotect(quiet)
 
+    def _audio_fault(self):
+        """A latched WASAPI stream fault, or None; no other audio has one."""
+        fault = getattr(self.audio, "fault", None)
+        return fault and fault()
+
     def _halt_locked(self, flight, why):
         if flight.done.is_set() or flight.stop.is_set():
             return
-        flight.cut = int(self.audio.sample_now())
+        flight.cut = int(getattr(self.audio, "cut_now", self.audio.sample_now)())
         flight.reason = why
         flight.stop.set()
         if isinstance(flight.request, TxLease):
@@ -964,7 +971,10 @@ class TxArbiter:
                     raise flight.error or RuntimeError("transmit containment worker exited")
                 why = None
                 if not flight.stop.is_set():
-                    if (flight.key_started is not None and not flight.key_done.is_set()
+                    fault = self._audio_fault() if flight.key_started is not None else None
+                    if fault is not None:
+                        why = str(fault)
+                    elif (flight.key_started is not None and not flight.key_done.is_set()
                             and time.monotonic() - flight.key_started >= 1):
                         why = "key-up timeout"
                     elif isinstance(owner, TxLease) and flight.key_done.is_set():
@@ -1068,7 +1078,11 @@ class TxArbiter:
         def drop():
             try:
                 if flight.stop.is_set():
-                    self._cancel_audio(flight)
+                    if self._audio_fault() is None:
+                        self._cancel_audio(flight)
+                    else:
+                        # Nothing that takes a lock stands between a fault and the unkey.
+                        self.audio.disarm()
                 if flight.key_started is not None:
                     pending = not flight.key_done.is_set()
                     unkey()

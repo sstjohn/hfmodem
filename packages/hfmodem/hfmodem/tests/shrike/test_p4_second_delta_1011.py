@@ -22,7 +22,7 @@ def test_d1_empty_cooldown_slot_uses_physical_due():
     assert m._next is None and m._accepted_proposal is None
     pending = [s for s in m.pending if s not in m._decided]
     assert not pending and m._deferred is None
-    assert m.peer_watch.attempts == 4 and m.next_offer_at == 9691870
+    assert m.peer_watch is None and m.breakins == 4 and m.next_offer_at == 9691870
     now, due = 9091870-m.lead, 9091870
     m.reschedule_breakin(now)
     actual = onair._p4_link_due(m, pending, due-163200, 3.400, now, m.lead, False)
@@ -41,12 +41,12 @@ def test_d1_empty_cooldown_slot_uses_physical_due():
         if p is None:
             m.silence(due-m.lead, answer_due=due)
             p = m.decide(due-m.lead)
-        assert p.word == 'X27' and m.next_offer_at == 9691870 and m.peer_watch.attempts == 4
+        assert p.word == 'X27' and m.next_offer_at == 9691870 and m.peer_watch is None and m.breakins == 4
         m.keyed(due)
     m.reschedule_breakin(9811870-m.lead)
     p = m.decide(9811870-m.lead)
     assert p.word == 'Y27' and p.stream_sample == 9811870
-    assert m.next_offer_at == 9691870 and m.peer_watch.attempts == 4
+    assert m.next_offer_at == 9691870 and m.peer_watch is None and m.breakins == 4
     m.keyed(9811870)
     assert m.next_offer_at is None and m.peer_watch.attempts == 1 and a.tx_acked_bytes == 0
 

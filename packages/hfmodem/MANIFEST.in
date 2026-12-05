@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-include native/build_backend.py
+include native/build_backend.py native/build_support.py
 include native/targets.toml
 include native/Cargo.toml native/Cargo.lock
 include native/adapter/Cargo.toml

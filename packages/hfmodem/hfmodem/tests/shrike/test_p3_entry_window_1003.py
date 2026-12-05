@@ -149,40 +149,30 @@ def test_truncation_is_unavailable_only_for_the_retained_keyed_entry(condition):
         assert host.arq._inflight.retries == 1
 
 
-def test_unavailable_reads_are_bounded_and_do_not_invent_answers():
+def test_unavailable_reads_keep_entry_and_do_not_invent_answers():
     host, _ = granted()
     host.no_p3_fallback = True
-    for n in range(host.arq.cfg.max_retries):
+    for _ in range(3 * host.arq.cfg.max_retries):
         host.arq.note_entry_window_truncated()
         host.tick()
         assert host.arq._upgrade_requests == 0
-        if n + 1 < host.arq.cfg.max_retries:
-            assert host.arq._unanswered_upgrade == 0
-            assert host.arq.role == arq.ISS
-            assert host.arq._inflight.retries == 0
-    assert host.arq.state == arq.State.DISCONNECTED
-    assert any('entry receive budget exhausted' in s for s in host.log_lines)
-    assert not any('silence rule' in s for s in host.log_lines)
+        assert host.arq._unanswered_upgrade == 0
+        assert host.arq.role == arq.ISS and host.arq.entry_pending
+        assert host.arq.state == arq.State.CONNECTED
+        assert not host.arq.terminal_pending
 
 
-def test_repeated_grants_reach_the_existing_bound_without_fallback():
+def test_repeated_grants_continue_without_fallback():
     host, _ = granted()
     host.no_p3_fallback = True
-    for n in range(arq.ENTRY_GRANT_CYCLES):
+    for _ in range(3 * arq.ENTRY_GRANT_CYCLES):
         repeat(host)
-        if n + 1 < arq.ENTRY_GRANT_CYCLES:
-            assert host.arq.state == arq.State.CONNECTED
-            assert host.arq.entry_pending and host.arq.role == arq.ISS
-    assert host.arq.state == arq.State.CONNECTED and host.arq.terminal_pending
-    assert host.protocol == spec.Protocol.PACTOR1 and not host.arq.entry_pending
-    host.tick()
-    assert host.arq.said_goodbye and host.arq.state == arq.State.DISCONNECTING
-    host.tick(elapsed_ticks=arq.GOODBYE_CYCLES + 1)
-    assert host.arq.state == arq.State.DISCONNECTED and not host.arq.goodbye_acked
-    assert any('repeated-grant rule' in s for s in host.log_lines)
+        assert host.arq.state == arq.State.CONNECTED
+        assert host.arq.entry_pending and host.arq.role == arq.ISS
+        assert not host.arq.terminal_pending
 
 
-def test_late_grants_after_listen_refusals_spend_the_emitted_reply_budget():
+def test_late_grants_after_listen_refusals_keep_answering():
     host, keyed = granted()
     host.no_p3_fallback = True
     send = keyed.send_packet
@@ -192,28 +182,13 @@ def test_late_grants_after_listen_refusals_spend_the_emitted_reply_budget():
         host.tick()
         keyed.send_packet = send
         repeat(host)
-        if n + 1 < arq.ENTRY_GRANT_CYCLES:
-            assert host.arq.state == arq.State.CONNECTED
-            assert host.arq._inflight is packet and host.arq.entry_pending
-            assert host.arq._upgrade_requests == n + 1
-            assert host.arq._unanswered_upgrade == 0
-            assert packet.retries == 0
-            assert bytes(host.arq._outbuf) == queued
-        else:
-            if n + 1 == arq.ENTRY_GRANT_CYCLES:
-                assert host.arq.state == arq.State.CONNECTED and host.arq.terminal_pending
-            elif 2 * (n + 1 - arq.ENTRY_GRANT_CYCLES) - 1 <= arq.GOODBYE_CYCLES:
-                assert host.arq.state == arq.State.DISCONNECTING and host.arq.said_goodbye
-            else:
-                assert host.arq.state == arq.State.DISCONNECTED and not host.arq.goodbye_acked
-            assert host.protocol == spec.Protocol.PACTOR1 and not host.arq.entry_pending
-    assert host.arq._upgrade_requests == arq.ENTRY_GRANT_CYCLES
-    assert len(keyed.p3) == arq.ENTRY_GRANT_CYCLES
-    assert any('repeated-grant rule' in s for s in host.log_lines)
-    host.tick()
-    assert host.arq.said_goodbye
-    host.tick(elapsed_ticks=arq.GOODBYE_CYCLES + 1)
-    assert host.arq.state == arq.State.DISCONNECTED and not host.arq.goodbye_acked
+        assert host.arq.state == arq.State.CONNECTED
+        assert host.arq._inflight is packet and host.arq.entry_pending
+        assert host.arq._upgrade_requests == n + 1
+        assert host.arq._unanswered_upgrade == 0
+        assert bytes(host.arq._outbuf) == queued
+    assert len(keyed.p3) == 41
+    assert not host.arq.terminal_pending
 
 
 def test_one_emitted_reply_owns_only_one_grant_across_refusals():
@@ -233,13 +208,34 @@ def test_complete_quiet_windows_still_spend_the_silence_budget():
     host, _ = granted()
     host._entry_grant = None
     rx, g = onair._SessionRx(host, tag='QUIET'), grid(arm, row)
-    for _ in range(arq.UPGRADE_SILENCE_CYCLES):
+    for n in range(arq.ENTRY_PEER_QUIET_CYCLES):
+        assert host.arq.state == arq.State.CONNECTED and host.arq._entry_quiet_cycles == n
         rx.new_cycle()
         end = collected_end(rx, g, row)
         rx.control_signal_in(np.zeros(end - row['origin']), row['origin'], g)
         host.tick()
     assert host.protocol == spec.Protocol.PACTOR1
-    assert any('silence rule' in s for s in host.log_lines)
+    assert host.arq.state == arq.State.DISCONNECTED
+    assert any('observed whole and empty -> link failure' in s for s in host.log_lines)
+
+
+@pytest.mark.parametrize('cut', ['head', 'tail', 'both'])
+def test_a_window_cut_at_either_end_is_never_quiet(cut):
+    """A reader handed audio from 100 ms into each reply saw no quiet at all."""
+    arm, row = '1003-0004', ARMS['1003-0004']['rows'][0]
+    recording(arm)
+    host, _ = granted()
+    host._entry_grant = None
+    rx, g = onair._SessionRx(host, tag='CUT'), grid(arm, row)
+    for _ in range(2 * arq.ENTRY_PEER_QUIET_CYCLES):
+        rx.new_cycle()
+        at, due_end = rx._entry_p1_reply_extent(g)
+        start = at + round(.1 * onair.FS) if cut != 'tail' else row['origin']
+        end = due_end - 1 if cut != 'head' else collected_end(rx, g, row)
+        rx.control_signal_in(np.zeros(end - start), start, g)
+        host.tick()
+        assert host.arq.state == arq.State.CONNECTED and host.arq.entry_pending
+        assert host.arq._entry_quiet_cycles == 0
 
 
 @pytest.mark.parametrize('word', [pactor1.CS_ACK_A, pactor1.CS_ACK_B])

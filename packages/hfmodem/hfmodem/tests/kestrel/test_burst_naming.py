@@ -117,7 +117,7 @@ def test_a_real_frame_in_the_wrong_state_is_still_named():
 
 
 def test_a_frame_keyed_to_a_stranger_is_not_named():
-    """Same burst, someone else's callsign: a VARA HF station frame, and not ours."""
+    """Same burst, someone else's callsign: a station frame, and not ours."""
     named, _ = _log_of(MK.synth_burst(_CALLED, VF.SESSION_KEEPALIVE_A))
     stranger, keys = _log_of(MK.synth_burst("KB9MMT", VF.SESSION_KEEPALIVE_A))
     assert keys == 0

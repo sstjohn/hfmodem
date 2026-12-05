@@ -216,8 +216,8 @@ def probe_listen_state(ctx: Ctx) -> Finding:
 def probe_error_ref(ctx: Ctx) -> Finding:
     """A command that cannot be honored yields an Error carrying the ref the
     command supplied (§4). Without the ref a host cannot tell which of several
-    in-flight commands failed — this is the defect that makes VARA's bare
-    OK/WRONG useless, and the reason this dialect exists.
+    in-flight commands failed. VARA OK/WRONG replies carry no command reference;
+    this dialect correlates errors by that reference.
 
     The unhonorable command used here is a Connect with its required peer_id
     missing, which §4 and §10.2 make unambiguous. An earlier version used

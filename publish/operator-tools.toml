@@ -15,6 +15,7 @@ paths = [
 
   "tools/ardop_call.py",
   "tools/capture_identity.py",
+  "tools/launcher_transcript.py",
   "tools/codec_gain.py",
   "tools/console",
   "tools/console.py",
@@ -51,6 +52,7 @@ paths = [
   "tools/consolelib/roster.py",
   "tools/consolelib/rpr.py",
   "tools/consolelib/sabir.py",
+  "tools/consolelib/safecomlink.py",
   "tools/consolelib/sense.py",
   "tools/consolelib/station.py",
   "tools/consolelib/test_hflink.py",
@@ -81,6 +83,7 @@ paths = [
   "tools/logbook_view/link.py",
   "tools/logbook_view/link_state.mjs",
   "tools/logbook_view/lotw.py",
+  "tools/logbook_view/lotw_parser.py",
   "tools/logbook_view/pactor_timing.py",
   "tools/logbook_view/pactor_view.py",
   "tools/logbook_view/recording_audio.js",

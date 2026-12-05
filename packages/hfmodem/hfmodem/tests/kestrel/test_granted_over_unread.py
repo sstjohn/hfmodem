@@ -9,7 +9,7 @@ close, we keyed caller-turn-grant ("VA2OPS has traffic"), and its first over wen
 unread. Its session-responder-idle was named twice and answered with nothing;
 our host's chat line then keyed the short turn-request, VA2OPS answered with
 session-drained-responder, and the block it had sent never reached the host.
-A VARA HF receiver never asks while an over of the peer's is owed: the sender
+A receiver never asks while an over of the peer's is owed: the sender
 takes the ask as that over's acknowledgement (2026-10-21).
 
 Every burst here is generated. Nothing opens a device or keys a radio.

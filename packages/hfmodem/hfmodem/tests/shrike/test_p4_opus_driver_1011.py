@@ -424,7 +424,7 @@ def test_f3_application_expiry_at_final_key_with_separate_clocks(advance):
     def key(audio, what):
         m = machines[0]
         p = m._next
-        if not captured and p.peer_watch_generation is not None:
+        if not captured and p.state == p4turn.State.IRS_BREAKIN:
             captured.append(p)
             before = live.sample_now()
             if advance == 'wall_only':

@@ -7,7 +7,7 @@ covers the NACK scan deadline. This document covers what to transmit after its
 288/1117 negative answer to a final-answer query.
 
 When a 79-byte BW2300 base-record final DATA frame goes unread,
-a VARA HF station answers the final query with 288/1117. Three unchanged
+a station answers the final query with 288/1117. Three unchanged
 record-3 retransmissions deliver zero bytes. A record-2 retry also
 delivers zero. A record-1 retry, holding that record through the remaining
 22/22/22/13-byte delivery, delivers all 79 bytes exactly. The clean control

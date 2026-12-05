@@ -324,7 +324,7 @@ def test_recorded_0058_peer_body_after_repeated_grant_starts_with_x27():
     assert a._buffer_raw == 0
 
 
-@pytest.mark.parametrize('case', ['off-phase', 'queued', 'queued-gated', 'inflight',
+@pytest.mark.parametrize('case', ['off-phase', 'queued', 'queued-gated', 'inflight', 'inflight-gated',
                                   'hold-policy', 'chirp-policy', 'no-key'])
 def test_recorded_irs_seed_requires_empty_data_mode_and_our_key_phase(case):
     obs = recorded_word('0929-1857', 27.843)
@@ -338,20 +338,26 @@ def test_recorded_irs_seed_requires_empty_data_mode_and_our_key_phase(case):
         m.keyed()
     if case == 'off-phase':
         obs = replace(obs, stream_sample=obs.stream_sample+round(.1*FS))
-    if case in ('queued', 'queued-gated', 'inflight'):
+    waiting = case in ('queued', 'queued-gated', 'inflight', 'inflight-gated')
+    if waiting:
         a.on_host_data(b'waiting')
-        if case == 'inflight':
-            m.outbox.transfer()
-        if case == 'queued-gated':
+        if case.startswith('inflight'):
+            assert m.outbox.transfer() == b'waiting'
+        if case.endswith('-gated'):
             m.allow_breakin = False
     m.observe(RegisteredObservation(obs, Registered.NEW), now=obs.stream_sample+round(.3*FS))
     p = m.decide(obs.stream_sample+round(.3*FS))
-    if case in ('queued', 'queued-gated', 'chirp-policy'):
+    if case in ('queued', 'queued-gated', 'inflight', 'chirp-policy'):
+        # Unacked bytes are eligible output too. V27 requests their recovery;
+        # it neither seeds an empty handback nor acknowledges those bytes.
         assert (p.kind, p.status, p.payload, p.state) == (
-            Kind.BODY, 0x40, b'', State.IRS_BREAKIN if case == 'queued' else State.ISS_HANDBACK)
+            Kind.BODY, 0x40, b'', State.IRS_BREAKIN if case in ('queued', 'inflight') else State.ISS_HANDBACK)
+        assert m.can_key(p)
     else:
         assert p is None
-    assert a._buffer_raw == (7 if case in ('queued', 'queued-gated', 'inflight') else 0)
+    assert a._buffer_raw == (7 if waiting else 0) and a.tx_acked_bytes == 0
+    assert m.outbox.inflight == (b'waiting' if case.startswith('inflight') else b'')
+    assert bytes(a._outbuf) == (b'waiting' if case.startswith('queued') else b'')
 
 
 @pytest.mark.parametrize('arm,reply', [('0929-2253', 'seed'), ('0929-2253', 'grant')])

@@ -148,6 +148,8 @@ class Audio:
     rate: int = 48000
     blocksize: int = 128
     latency: str = "low"
+    wasapi_mode: str = "exclusive"
+    wasapi_auto_convert: bool = False
     #: From core.levels, not retyped. A second definition of this number inside
     #: the ratchet's own scan path is how it came to be wrong in four places — and
     #: the ratchet missed this one, because it looks for an ALL-CAPS name.
@@ -167,6 +169,8 @@ class ChainAudio:
     rate: int = 48000
     blocksize: int = 128
     latency: str = "low"
+    wasapi_mode: str = "exclusive"
+    wasapi_auto_convert: bool = False
     input_gain: float | None = None
     gain_range: tuple[float, float] | None = None
     tx_drive: float | None = None
@@ -445,6 +449,11 @@ def ptt_line(environ=None) -> str:
     return load(path, environ=env).rig.ptt.line if path else "rts"
 
 
+LINE_ONLY_REFUSAL = ('Line PTT on a generic rig, and DTR PTT, key PACTOR only. A named rig keys '
+                     'every mode on RTS ([rig.ptt] line = "rts"); a generic rig keys PACTOR and '
+                     'VARA by CAT PTT ([rig.ptt] backend = "cat")')
+
+
 def require_supported_line_ptt(cfg=None, *, rig_name=None, error=ConfigError) -> None:
     """Guard a line-only keyer, or the actual PTT method of a supplied config.
 
@@ -470,7 +479,7 @@ def require_supported_line_ptt(cfg=None, *, rig_name=None, error=ConfigError) ->
     else:
         name, line = cfg.selected_rig, cfg.rig.ptt.line
     if name == "generic" or line == "dtr":
-        raise error("Line PTT for generic rigs, and DTR PTT, are PACTOR-only; use CAT PTT in a CAT-capable keyer")
+        raise error(LINE_ONLY_REFUSAL)
 
 
 def station_profile() -> Profile | None:
@@ -737,10 +746,23 @@ def _unit_interval(value, key):
     return value
 
 
+def _audio_policy(table):
+    from .audio_policy import StreamPolicy, validate_buffer
+    try:
+        StreamPolicy(table.get("wasapi_mode", "exclusive"),
+                     table.get("wasapi_auto_convert", False))
+        if sys.platform == "win32":
+            validate_buffer(table.get("blocksize", 128), table.get("latency", "low"))
+    except ValueError as exc:
+        raise ConfigError(f"[audio] {exc}") from exc
+
+
 def _chain_audio(raw: dict, common: dict, chain: str, *, device_default="") -> ChainAudio:
-    table = {key: common[key] for key in ("rate", "blocksize", "latency", "capture_dir")
+    table = {key: common[key] for key in ("rate", "blocksize", "latency", "capture_dir",
+                                                       "wasapi_mode", "wasapi_auto_convert")
              if key in common}
     table.update(raw)
+    _audio_policy(table)
     defaults = ChainAudio(input=device_default, output=device_default)
     def discard(key, reason):
         warn_config(f"[audio.chains.{chain}]: {key} {reason}; using provisional default")
@@ -773,6 +795,9 @@ def _chain_audio(raw: dict, common: dict, chain: str, *, device_default="") -> C
                 valid = valid and 0 < value <= 1
             if not valid:
                 discard(key, "has an invalid range or non-finite value")
+        elif key in ("wasapi_mode", "wasapi_auto_convert") or (
+                key == "blocksize" and sys.platform == "win32"):
+            pass        # settled by _audio_policy above; 0 is host-selected on WASAPI
         elif key in ("rate", "blocksize"):
             if type(value) is not int or value <= 0:
                 discard(key, "must be a positive integer")
@@ -894,6 +919,7 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
         if calibration:
             checked = _chain_audio(calibration, {}, "ft891_external")
             calibration = {key: getattr(checked, key) for key in calibration}
+        _audio_policy(audio_raw)
         audio = build_section(Audio, audio_raw, "[audio]")
         chain = "ft891_external"
     else:
@@ -905,6 +931,20 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
         chain = selected["audio_chain"]
         audio = _chain_audio(chains.get(chain, {}), audio_raw, chain,
                              device_default=selected.get("audio_device", ""))
+
+    from .audio_endpoints import EndpointError, decode_selector
+    for key, direction in (("input", "in"), ("output", "out")):
+        value = getattr(audio, key)
+        if isinstance(value, str) and value.startswith("wasapi:"):
+            try:
+                selector = decode_selector(value)
+            except EndpointError as exc:
+                raise ConfigError(f"[audio] {key}: {exc}") from exc
+            if selector["direction"] != direction:
+                raise ConfigError(f"[audio] {key}: endpoint direction must be {direction}")
+            if audio.rate != 48000:
+                raise ConfigError("[audio] WASAPI station rate must be 48000 Hz; "
+                                  "set Windows Sound properties to the same rate")
 
     protocols = {}
     selected_name = name

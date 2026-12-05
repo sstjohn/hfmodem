@@ -4,7 +4,7 @@
 
 VARA HF has two distinct link codecs: TEXT uses static prefix codes;
 FILES uses raw deflate blocks. These findings were measured on 2026-09-27
-between VARA HF stations, with independently decoded
+between stations, with independently decoded
 CRC-clean overs. Containers, transmitted tables and LSB packing described in an
 earlier version of this document do **not** describe the measured wire format.
 
@@ -43,7 +43,7 @@ blocks, require deflate EOF, no unused input or unconsumed tail, and at most
 without reaching EOF. Stored blocks obey the same output limit. A closing
 over must leave no partial header or block buffered.
 
-Current transmission limits each delivery to 50,000 host bytes: one VARA HF
+Current transmission limits each delivery to 50,000 host bytes: one recorded
 64-KiB run lost the bytes after 50,000 despite a drained transmit buffer.
 That observation has not been replicated, so the receiver-limit explanation
 remains provisional. FILES BUFFER accounting uses container bytes.
@@ -135,7 +135,7 @@ High-speed callers advertise their selected mode. Speed-limited callers use OFF.
 
 TEXT transmission codes intermediate prose overs and uses plain fallback for
 terminal overs and unsuitable input. Retry and BUFFER accounting retain the
-original host bytes. Checks against a VARA HF station cover TEXT reception,
+original host bytes. Checks against a station cover TEXT reception,
 prose transmission, binary replies and closing.
 
 ## Verification

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""A VARA HF terminal BW500 window must survive a one-column envelope error."""
+"""A recorded terminal BW500 window must survive a one-column envelope error."""
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +16,7 @@ from hfmodem.winlink import Message, decompress
 FIXTURES=Path(__file__).with_name('fixtures')/'bw500-terminal-window'
 requires_window=pytest.mark.skipif(
     not FIXTURES.is_dir(),
-    reason='the VARA HF terminal-window recording requires the source checkout '
+    reason='the terminal-window recording requires the source checkout '
            '(fixtures/bw500-terminal-window)')
 TAIL=bytes.fromhex('7a25719b680427')
 EXPECTED_BODY='''Saul, here is the Thursday net traffic for W9SSJ.

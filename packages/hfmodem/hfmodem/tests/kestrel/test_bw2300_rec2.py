@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Record 2 — the speed level below base — decoded off VARA HF station audio.
+"""Record 2 — the speed level below base — decoded off station audio.
 
 Host ``BITRATE (3)``, 82 bps, 5.03 s. On the two-sided recording of
-2026-08-14 both VARA HF stations dropped to it for the 37-byte
-tail of their 126-byte transfer, and until this level was reversed nothing in
-kestrel could read either over: they score 5 and 6 of the 24 base-level reference
+2026-08-14 both stations dropped to it for the 37-byte
+tail of their 126-byte transfer. At the base level, these overs score 5 and 6 of the 24 base-level reference
 columns, under the 11 that recording's own noise reaches, so the receive path
 declined them without a word.
 
@@ -522,9 +521,9 @@ def test_the_close_after_a_full_over_is_keyed_at_record_2():
 def test_a_delivery_that_fits_one_over_stays_at_the_base_level():
     """The close drops a level only where a full over is in front of it.
 
-    A lone short over closes its own delivery and no recording holds a VARA HF
+    A lone short over closes its own delivery and no recording holds a
     station dropping for one: the 65-byte login block this station has had read
-    back byte-exact off a VARA HF responder's data port is one of these.
+    back byte-exact off a responder's data port is one of these.
     """
     hs, io = _connected()
     hs.send(b"y" * 65)
@@ -540,7 +539,7 @@ def test_a_delivery_that_fits_one_over_stays_at_the_base_level():
 def test_a_close_too_long_for_record_2_stays_at_the_base_level():
     """Record 2 carries 47 payload bytes and a close may be up to 88.
 
-    Nothing on tape holds a VARA HF station closing on one that does not fit, so
+    Nothing on tape holds a station closing on one that does not fit, so
     the over goes where it went before rather than losing 41 bytes to a frame it
     is too big for.
     """

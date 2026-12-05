@@ -1478,7 +1478,7 @@ def test_the_rule_does_not_read_a_search_into_prose_that_reports_none(passage):
 # at a time, after the error. So it would not have caught the day's own findings,
 # and two of those were exactly its shape: `README.md` saying kestrel's turn law
 # "has never been validated" against a real station while seven byte-exact
-# deliveries from VARA HF stations sat in the tree, and a slot report
+# deliveries from stations sat in the tree, and a slot report
 # saying `16QAM.500.100` had never decoded when the rejects it read as failures
 # were the demodulator's own sentinel.
 #
@@ -1537,7 +1537,7 @@ def _carries_the_record(text: str) -> bool:
 #: Empty since 2026-09-09, when the last three went. The FCC sentence left with the
 #: regulatory section that carried it. `no message body has ever been carried` had
 #: become false: a 643-byte message (`WKYC52O6ZESJ` here stands in for its ID, which
-#: names its file under `logs/mail/`) was fetched over a live VARA link. The sabir
+#: names its file under `logs/mail/`) was fetched during a recorded VARA session. The sabir
 #: clause was narrowed rather than dropped -- two public receivers
 #: decoded the beacon, so what survives is the *exchange*, and README's row now
 #: cites `docs/implementation/sabir/ONAIR.md` for why a WebSDR cannot supply one.
@@ -1605,7 +1605,7 @@ GROUNDED = (
 )
 
 #: ...and the one that shipped in the wheel's long description, as it stood on the
-#: morning of 2026-08-26. Seven byte-exact deliveries from VARA HF stations
+#: morning of 2026-08-26. Seven byte-exact deliveries from stations
 #: were in the tree when this was published.
 SHIPPED_AND_UNGROUNDED = (
     "The turn *scheduler* exists and is tested; what is undecoded is the turn law's "

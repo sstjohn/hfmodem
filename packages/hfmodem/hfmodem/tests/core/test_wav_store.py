@@ -38,13 +38,6 @@ pytestmark = pytest.mark.skipif(shutil.which("flac") is None, reason="no flac on
 FS = 48000
 
 
-@pytest.fixture(autouse=True)
-def _flac_looked_up_on_this_path():
-    wav._flac_exe.cache_clear()
-    yield
-    wav._flac_exe.cache_clear()
-
-
 def _tap(path, seconds=2.0, seed=7):
     """A tap-shaped recording: 48 kHz mono int16, a noise floor and a keyed tone."""
     rng = np.random.default_rng(seed)

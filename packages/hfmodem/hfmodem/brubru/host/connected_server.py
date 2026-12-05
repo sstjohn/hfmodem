@@ -99,7 +99,8 @@ class TrackerServer:
 
     def start(self):
         if os.name != 'posix':
-            raise NotImplementedError('Tracker requires a qualified COM bridge on Windows')
+            raise NotImplementedError('The tracker host creates a POSIX PTY with openpty(), unavailable on Windows; '
+                                      'configure host = "tracker-managed" with a virtual COM bridge instead')
         import pty
         import tty
         master, slave = pty.openpty()

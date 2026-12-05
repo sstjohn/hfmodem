@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""The BW500 DATA over — one body law, two speed levels, off a VARA HF pair.
+"""The BW500 DATA over — one body law, two speed levels, off a pair.
 
-A 2026-08-30 recorded VARA HF link, W9SSJ calling W1AW at BW500. The responder
+A 2026-08-30 recorded link, W9SSJ calling W1AW at BW500. The responder
 was handed 200 bytes and delivered them in five overs: four at host ``BITRATE (4)`` carrying
 43 payload bytes apiece, then one at ``BITRATE (3)`` carrying the last 28. The
 frames below are what this tree's receiver reads off that recording, CRC-clean at

@@ -100,7 +100,7 @@ def chat_offer(level):
 # -- the recording ----------------------------------------------------------
 
 def test_the_first_keying_is_answered_and_graded(cut):
-    """We answered the retry at 11:13:10.95; a VARA HF station answers the first readable
+    """We answered the retry at 11:13:10.95; a station answers the first readable
     keying about 0.2 s after its last symbol. The 41-symbol request read 18
     clear tones of 21 and was refused for want of 24."""
     x, at = cut
@@ -110,7 +110,7 @@ def test_the_first_keying_is_answered_and_graded(cut):
     first, retry = io.sent
     assert at(FIRST_REQUEST + REQUEST) <= first[0] <= at(FIRST_REQUEST + REQUEST + 0.2)
     assert at(RETRY) < retry[0] <= at(RETRY + 32 * M.HOP / FS + 0.2)
-    # A VARA HF responder offers the setup level the request earned: this one
+    # A responder offers the setup level the request earned: this one
     # reached us at -8 to -10 dB SNR, where it offers 1 and 2.
     assert np.array_equal(first[1], chat_offer(1))
     assert np.array_equal(retry[1], chat_offer(2))
@@ -202,7 +202,7 @@ def test_nothing_but_a_link_setup_completes_the_connect(name, burst):
 
 
 def request_train(call, noise_rms, seed, gap=int(1.5 * FS)):
-    """A VARA HF caller's keyings -- the 41-symbol request, then the 32-symbol retry
+    """A caller's keyings -- the 41-symbol request, then the 32-symbol retry
     twice -- at the 2026-09-09 measurement's drive, in its flat noise to 2900 Hz."""
     full = M.synth_burst(call, F.for_bw(F.connect_request('500'), '500'))
     retry = M.synth_burst(call, F.for_bw(F.connect_request_retry('500'), '500'))
@@ -214,7 +214,7 @@ def request_train(call, noise_rms, seed, gap=int(1.5 * FS)):
 
 @pytest.mark.parametrize('noise_rms, level', [(0.40, 4), (0.90, 2), (1.20, 1)])
 def test_the_first_keying_draws_the_offer_peer_makes(noise_rms, level):
-    """A VARA HF responder offered 4, 2 and 1 at these noise levels over our
+    """A responder offered 4, 2 and 1 at these noise levels over our
     request (2026-09-09); the first keying is answered
     inside 0.2 s of its last symbol down to -10.6 dB."""
     for seed in range(3):

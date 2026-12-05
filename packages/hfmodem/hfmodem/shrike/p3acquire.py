@@ -98,18 +98,24 @@ def compensate(audio: np.ndarray, hz: float) -> np.ndarray:
     cost of `hilbert`'s complex pair, and the carrier is the outer product of
     two short ones. 0.4 ms against 0.8 on a 0.87 s pre-key window, 1.7 against
     3.3 on a 3.75 s one, and the same samples to 2e-13 of a 0.4 peak.
+
+    The native mixer keeps those carrier factors compact and fuses the real
+    products, avoiding the full-window complex carrier and product temporaries.
+    Its short phase table is reusable even when the next hold's window grows;
+    the Hilbert transform still uses this entire window and its original pad.
     """
     if not hz:
         return audio
     x = np.asarray(audio, dtype=float)
     n = next_fast_len(len(x))
-    spectrum = rfft(x, n)
+    spectrum = rfft(x, n, workers=1)
     spectrum[0] = 0
     if n % 2 == 0:
         spectrum[-1] = 0
-    quadrature = irfft(spectrum * -1j, n)[:len(x)]
-    carrier = _carrier(hz, len(x))
-    return x * carrier.real - quadrature * carrier.imag
+    spectrum *= -1j
+    quadrature = irfft(spectrum, n, workers=1)[:len(x)]
+    from .p3_native import mix_correction
+    return mix_correction(x, quadrature, hz)
 
 
 def _carrier(hz: float, n: int, block: int = 1024) -> np.ndarray:
@@ -136,14 +142,25 @@ def packet_offset(audio: np.ndarray, ev: rxfront.Event) -> float | None:
         return None
     z = rxfront._sampled_baseband(
         audio, tones, np.unique(np.add.outer(idx, offsets).ravel()))
-    wiped = np.stack([z[c][idx + off] * np.exp(-1j * np.cumsum(steps[home]))
-                      for c, home, off in zip(tones, path.tones, offsets)])
     hz = np.arange(-40., 40.01, .1)
-    corr = wiped @ np.exp(-2j * np.pi * np.arange(path.n_symbols)[:, None]
-                         / 100 * hz)
-    score = np.sum(np.abs(corr) ** 2, axis=0)
+    carrier = np.exp(-2j * np.pi * np.arange(path.n_symbols)[:, None] / 100 * hz)
+
+    def measure(bank):
+        wiped = np.stack([bank[c][idx + off] * np.exp(-1j * np.cumsum(steps[home]))
+                          for c, home, off in zip(tones, path.tones, offsets)])
+        corr = wiped @ carrier
+        return (np.sum(np.abs(corr) ** 2, axis=0),
+                path.n_symbols * np.sum(np.abs(wiped) ** 2))
+
+    score, energy = measure(z)
     best = int(score.argmax())
-    energy = path.n_symbols * np.sum(np.abs(wiped) ** 2)
+    reference = getattr(z, 'reference', None)
+    if reference is not None:
+        runner = np.partition(score, -2)[-2]
+        if (energy == 0 or abs(score[best] - runner) <= 1e-10 * energy
+                or abs(score[best] / energy - .55) <= 1e-10):
+            score, energy = measure(reference())
+            best = int(score.argmax())
     if energy == 0 or score[best] / energy < .55 or best in (0, hz.size - 1):
         return None
     return float(hz[best])

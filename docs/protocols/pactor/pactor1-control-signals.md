@@ -167,6 +167,24 @@ VE1YZ demonstrated it in PACTOR-1 against this station on 2026-09-02, both
 parities inside twelve seconds: our packet #1 acknowledged CS2, our #2
 acknowledged CS1.
 
+At idle close, an ACK arriving between the host's disconnect command and the
+QRT transmission still acknowledges the idle packet. Retiring that packet must
+advance the mod-4 counter before QRT is built; otherwise its final ACK repeats
+the idle's ACK and is read as REQUEST. The VE3KPG recordings show the required
+ordering at both rates: session `onair-0918-1411` at 100 Bd and
+session `onair-0917-0900` at 200 Bd carry an empty counter-2 packet, CS1, then
+QRT `status=0x83` at counter 3, CS2. Their packet bytes are pinned in
+`test_p1qrt.py`.
+
+The pending idle retained by `on_host_disconnect` therefore remains eligible
+for acknowledgment until QRT replaces it. A repeated previous CS does not retire
+it, so an unanswered idle can still be replaced by QRT, as the unchanged
+K4MSU `onair-0819-2207` replay requires. Once the idle is acknowledged, another
+copy of its ACK requests the next packet again; it cannot confirm that QRT.
+REQUEST here means block repetition, not the CS3-headed changeover below.
+`test_p1_idle_close.py` exercises both orderings at 100/200 Bd and every counter,
+including wraparound and the absolute CS1 acknowledgment of an empty break-in.
+
 ### 4.2 CS3 — changeover, and never bare
 
 CS3 is not a bare control signal. It *is* the first 2 bytes (100 Bd) or 3 bytes

@@ -28,7 +28,7 @@ def _peer_turn(bw="2300"):
 
 def _idle(hs, kind):
     """Drive one of the peer's idle bursts through the stream, on this session's
-    own alphabet, with the lead a VARA HF caller answers it after."""
+    own alphabet, with the lead a caller answers it after."""
     audio = np.concatenate([MK.synth_burst(_CALLED, VF.for_bw(kind, hs.bw)),
                             np.zeros(int(0.13 * MK.FS))])
     for at in range(0, len(audio), VA._STREAM_BLOCK):
@@ -115,7 +115,7 @@ def test_the_peers_poll_is_still_answered_though_our_own_clock_is_silent():
     """The one prompted burst in the peer's turn, and the distinction the silence
     turns on: a poll is the peer asking us to speak, our own clock is not.
 
-    A VARA HF responder handed the channel with a reply queued keys its control
+    A responder handed the channel with a reply queued keys its control
     burst every 2.3 s and releases only once a burst of ours lands in the gap
     behind one — 5 of 5 on 2026-09-03  [see _took_poll]. Silencing the cadence
     took that answer away with it; the flag is what puts it back.
@@ -128,7 +128,7 @@ def test_the_peers_poll_is_still_answered_though_our_own_clock_is_silent():
     hs._took_poll()
     assert len(io.sent) == 1, "the peer's poll drew no answer"
     assert any("control-burst poll" in m for m in io.msgs), io.msgs
-    # Keepalive-B, as VARA HF stations answered every callee poll on 2026-09-28;
+    # Keepalive-B, as stations answered every callee poll on 2026-09-28;
     # this asserted keepalive-A until then.
     assert any("session-keepalive-b" in m for m in io.msgs), io.msgs
 

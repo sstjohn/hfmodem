@@ -216,8 +216,8 @@ class TestVaraHandshakeDriver(unittest.TestCase):
         self.assertNotEqual(init.state, VA.VaraState.CONNECTED)
         self.assertFalse(resp.io.pending_seen)
 
-    def test_real_vara_linksetup_is_synthesised(self):
-        # Against a VARA HF station (mfsk_only=False) the initiator's step-4
+    def test_bw2300_linksetup_is_synthesised(self):
+        # Against a station (mfsk_only=False) the initiator's step-4
         # link-setup is a real BW2300 rec3 over carrying the caller callsign — it
         # is keyed and played, not stubbed.  [spec 04 §4.2A, spec 05 §5.3.2]
         inbox = []

@@ -14,13 +14,15 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+from pathlib import Path
 import sys
 
 import numpy as np
 import pytest
 from scipy.io import wavfile
 
-from hfmodem.core import wav
+from hfmodem.core import capture_identity, wav
 from hfmodem.shrike import onair, p1rx, pactor1, ptc, spec
 from hfmodem.tests.evidence import RECORD, require_input
 
@@ -102,7 +104,7 @@ def test_the_bench_irs_reads_the_moved_callers_first_packet(monkeypatch, tmp_pat
     """The S1 arm itself, from the call to the caller's eighth moved packet,
     through the whole answer path: the grid follows the caller, the first
     packet is read, and its first line names the caller."""
-    source = require_input(S1_X6100)
+    source = _bench_source(S1_X6100)
     lo, hi = (round(t * FS) for t in S1_CUT_S)
     cut = tmp_path / "s1-x6100.wav"
     wavfile.write(cut, FS, wav.read(source, start=lo, stop=hi).astype(np.float32))
@@ -125,3 +127,36 @@ def test_the_bench_irs_reads_the_moved_callers_first_packet(monkeypatch, tmp_pat
     host, = hosts
     assert host.arq.dxcall == "W9SSJ-1"
     assert out.count("FOLLOWED THE CALLER") == 1
+
+
+def _bench_source(path):
+    source = require_input(path)
+    root = next((p for p in source.parents if (p / capture_identity.MANIFEST).exists()), None)
+    if root is not None:
+        try:
+            capture_identity.load(root)
+        except FileNotFoundError as exc:
+            record = json.loads((root / capture_identity.MANIFEST).read_bytes())
+            # Only an absent external registered root is optional. A missing
+            # manifest inside a present root or an invalid identity still fails.
+            if exc.filename not in {row['path'] for row in record['roots'].values()}:
+                raise
+            require_input(Path(exc.filename))
+            raise
+    return source
+
+
+def test_bench_capture_requires_external_roots_but_validates_present_ones(tmp_path):
+    import shutil
+    root, transcript = tmp_path / 'capture', tmp_path / 'transcript'
+    capture_identity.allocate({'capture': root, 'transcript': transcript}, {'modem': 'capture'})
+    source = root / 'stream.wav'
+    source.touch()
+    assert _bench_source(source) == source
+    manifest = transcript / capture_identity.MANIFEST
+    manifest.write_text('{}')
+    with pytest.raises(capture_identity.IdentityError):
+        _bench_source(source)
+    shutil.rmtree(transcript)
+    with pytest.raises(pytest.skip.Exception, match='transcript'):
+        _bench_source(source)

@@ -28,7 +28,7 @@ def source_tree(root, version='0.3.2'):
 
 
 @pytest.mark.parametrize('xdg', ['unset', 'empty', 'relative', 'absolute'])
-def test_default_cache_is_external_and_namespaced_by_source(monkeypatch, tmp_path, xdg):
+def test_peer_free_default_cache_is_external_and_namespaced_by_source(monkeypatch, tmp_path, xdg):
     home = tmp_path / 'home'
     monkeypatch.setattr(Path, 'home', lambda: home)
     monkeypatch.delenv('XDG_CACHE_HOME', raising=False)
@@ -47,9 +47,9 @@ def test_default_cache_is_external_and_namespaced_by_source(monkeypatch, tmp_pat
     assert got != p.default_cache(tmp_path / 'another-archive')
 
 
-def test_explicit_cache_override_survives_archive_path_selection(tmp_path):
+def test_peer_free_explicit_cache_override_survives_archive_path_selection(tmp_path):
     wanted = tmp_path / 'user-cache'
-    env = dict(os.environ, HFMODEM_INTEROP_CACHE=str(wanted), HFMODEM_INTEROP_ROOT=str(tmp_path / 'kit'))
+    env = dict(os.environ, HFMODEM_INTEROP_CACHE=str(wanted), HFMODEM_TREE=str(tmp_path / 'kit'))
     got = subprocess.check_output([sys.executable, '-c', 'import paths; print(paths.CACHE)'],
                                   cwd=p.HERE, env=env, text=True).strip()
     assert got == str(wanted.resolve())
@@ -63,7 +63,7 @@ def archive_entry(root):
     return tools / 'check.sh'
 
 
-def test_archive_shell_entry_works_without_git_metadata(tmp_path):
+def test_peer_free_archive_shell_entry_works_without_git_metadata(tmp_path):
     entry = archive_entry(tmp_path / 'kit')
     env = dict(os.environ, HFMODEM_INTEROP_PYTHON=sys.executable)
     result = subprocess.run(['bash', str(entry), '--help'], cwd=tmp_path, env=env,
@@ -72,7 +72,7 @@ def test_archive_shell_entry_works_without_git_metadata(tmp_path):
     assert 'Explicit offline Xara interop' in result.stdout
 
 
-def test_source_identity_is_relocatable_and_binds_runtime_assets(tmp_path):
+def test_peer_free_source_identity_is_relocatable_and_binds_runtime_assets(tmp_path):
     first = source_tree(tmp_path / 'first')
     asset = first / 'packages/hfmodem/hfmodem/assets/table.npz'
     asset.parent.mkdir()
@@ -87,7 +87,7 @@ def test_source_identity_is_relocatable_and_binds_runtime_assets(tmp_path):
     assert p.source_identity(second)['sha256'] != want['sha256']
 
 
-def test_source_identity_excludes_test_and_generated_cache_bulk(tmp_path):
+def test_peer_free_source_identity_excludes_test_and_generated_cache_bulk(tmp_path):
     root = source_tree(tmp_path / 'kit')
     want = p.source_identity(root)
     for name in ('tests/fixture.wav', '__pycache__/runtime.pyc', '.pytest_cache/state'):
@@ -100,7 +100,7 @@ def test_source_identity_excludes_test_and_generated_cache_bulk(tmp_path):
 
 
 @pytest.mark.parametrize('conflict', ['metadata', 'runtime', 'package'])
-def test_source_identity_rejects_mixed_versions(tmp_path, conflict):
+def test_peer_free_source_identity_rejects_mixed_versions(tmp_path, conflict):
     root = source_tree(tmp_path / 'kit')
     if conflict in ('metadata', 'package'):
         (root / 'packages/creance/pyproject.toml').write_text('[project]\nversion = "different"\n')
@@ -110,29 +110,39 @@ def test_source_identity_rejects_mixed_versions(tmp_path, conflict):
         p.source_identity(root)
 
 
-def test_source_override_imports_selected_checkout_and_records_provenance(tmp_path):
-    # Reuse packages, but select a distinct root so an ignored override is visible.
-    (tmp_path / 'packages').symlink_to(h.ROOT / 'packages', target_is_directory=True)
-    env = dict(os.environ, HFMODEM_INTEROP_ROOT=str(tmp_path))
-    script = '''
+@pytest.mark.parametrize('selector', ['HFMODEM_TREE', 'HFMODEM_INTEROP_ROOT'])
+def test_peer_free_source_override_imports_selected_checkout_and_records_provenance(tmp_path, selector):
+    source_tree(tmp_path)
+    env = {key: value for key, value in os.environ.items()
+           if key not in ('HFMODEM_TREE', 'HFMODEM_INTEROP_ROOT')}
+    env[selector] = str(tmp_path)
+    script = """
 import json
-import run as h
-h.PROBE = h.Path(h.__file__)
-h.subprocess.check_output = lambda argv, **kw: str(h.ROOT) if argv[2] == str(h.ROOT) else 'xara'
-print(json.dumps({'root': str(h.ROOT), 'phy': h.phy.__file__, 'source': h.provenance()['kestrel_source_root']}))
-'''
+import paths as p
+import interop_kit as k
+p.validate_kestrel_imports()
+import hfmodem
+print(json.dumps({'root': str(p.ROOT), 'module': hfmodem.__file__,
+                  'source': k.kestrel_provenance()['kestrel_source_root']}))
+"""
     got = json.loads(subprocess.check_output(
-        [sys.executable, '-c', script], cwd=Path(h.__file__).parent, env=env, text=True))
+        [sys.executable, '-c', script], cwd=p.HERE, env=env, text=True))
     assert got['root'] == got['source'] == str(tmp_path.resolve())
-    assert Path(got['phy']).is_relative_to(tmp_path / 'packages')
+    assert Path(got['module']).is_relative_to(tmp_path / 'packages')
 
 
+@pytest.mark.parametrize('selector', ['HFMODEM_TREE', 'HFMODEM_INTEROP_ROOT'])
 @pytest.mark.parametrize('scenario', ['missing', 'preloaded'])
-def test_wrong_source_cannot_fall_back_to_an_editable_install(tmp_path, scenario):
-    env = dict(os.environ, HFMODEM_INTEROP_ROOT=str(tmp_path if scenario == 'missing' else h.ROOT))
-    script = 'import run'
+def test_peer_free_wrong_source_cannot_fall_back_to_an_editable_install(tmp_path, scenario, selector):
     if scenario == 'preloaded':
-        script = "import sys, types; sys.modules['hfmodem'] = types.SimpleNamespace(__file__='/elsewhere/__init__.py'); import run"
+        source_tree(tmp_path)
+    env = {key: value for key, value in os.environ.items()
+           if key not in ('HFMODEM_TREE', 'HFMODEM_INTEROP_ROOT')}
+    env[selector] = str(tmp_path)
+    script = 'import paths; paths.validate_kestrel_imports()'
+    if scenario == 'preloaded':
+        script = ("import sys, types; sys.modules['hfmodem'] = "
+                  "types.SimpleNamespace(__file__='/elsewhere/__init__.py'); " + script)
     result = subprocess.run([sys.executable, '-c', script], cwd=p.HERE, env=env,
                             capture_output=True, text=True)
     assert result.returncode != 0
@@ -140,7 +150,7 @@ def test_wrong_source_cannot_fall_back_to_an_editable_install(tmp_path, scenario
             else 'already imported outside selected Kestrel root') in result.stderr
 
 
-def test_manifest_paths_do_not_depend_on_the_current_directory(monkeypatch, tmp_path):
+def test_peer_free_manifest_paths_do_not_depend_on_the_current_directory(monkeypatch, tmp_path):
     monkeypatch.setattr(setup_tool, 'CACHE', tmp_path / 'cache with spaces')
     monkeypatch.setattr(setup_tool, 'XARA', tmp_path / 'peer with spaces')
     manifest = setup_tool.prepare_manifest()
@@ -154,14 +164,14 @@ def test_manifest_paths_do_not_depend_on_the_current_directory(monkeypatch, tmp_
 
 @pytest.mark.parametrize('revision,dirty', [(p.PIN, ' M file.rs'),
     (p.PIN, '?? .cargo/config.toml'), ('wrong', '')])
-def test_unreviewed_xara_source_is_refused(monkeypatch, revision, dirty):
+def test_peer_free_unreviewed_xara_source_is_refused(monkeypatch, revision, dirty):
     monkeypatch.setattr(p, 'git', lambda path, *args: revision if args[0] == 'rev-parse' else dirty)
     with pytest.raises(RuntimeError, match='clean at selected commit'):
         p.validate_xara()
 
 
 @pytest.mark.parametrize('changed', ['source', 'binary', 'location'])
-def test_stale_adapter_receipt_is_refused(monkeypatch, tmp_path, changed):
+def test_peer_free_stale_adapter_receipt_is_refused(monkeypatch, tmp_path, changed):
     binary, receipt = tmp_path / 'probe', tmp_path / 'build.json'
     binary.write_bytes(b'probe')
     inputs = {'src/main.rs': 'original'}
@@ -185,7 +195,7 @@ def test_stale_adapter_receipt_is_refused(monkeypatch, tmp_path, changed):
         p.validate_probe()
 
 
-def test_setup_does_not_overwrite_an_existing_non_git_directory(monkeypatch, tmp_path):
+def test_peer_free_setup_does_not_overwrite_an_existing_non_git_directory(monkeypatch, tmp_path):
     peer = tmp_path / 'peer'
     peer.mkdir()
     (peer / 'keep').write_text('untouched')
@@ -195,7 +205,7 @@ def test_setup_does_not_overwrite_an_existing_non_git_directory(monkeypatch, tmp
     assert (peer / 'keep').read_text() == 'untouched'
 
 
-def test_provenance_reports_staged_edits(monkeypatch, tmp_path):
+def test_peer_free_provenance_reports_staged_edits(monkeypatch, tmp_path):
     # `git diff` alone misses index-only edits, the normal state of this tool's
     # initial staged review. Use a real tiny repository to exercise that seam.
     def git(*args):
@@ -236,7 +246,7 @@ def local_peer(tmp_path):
     return upstream, first, commit
 
 
-def test_archive_does_not_inherit_git_identity_or_environment(monkeypatch, tmp_path, local_peer):
+def test_peer_free_archive_does_not_inherit_git_identity_or_environment(monkeypatch, tmp_path, local_peer):
     upstream, first, _ = local_peer
     root = source_tree(upstream / 'extracted')
     assert p.git_metadata(upstream)['commit'] == first
@@ -257,7 +267,7 @@ def test_archive_does_not_inherit_git_identity_or_environment(monkeypatch, tmp_p
     assert result.returncode == 0, result.stderr
 
 
-def test_archive_provenance_has_content_identity_without_a_fake_commit(monkeypatch, tmp_path, local_peer):
+def test_peer_free_archive_provenance_has_content_identity_without_a_fake_commit(monkeypatch, tmp_path, local_peer):
     upstream, first, _ = local_peer
     root = source_tree(tmp_path / 'archive')
     monkeypatch.setattr(h, 'ROOT', root)
@@ -272,7 +282,7 @@ def test_archive_provenance_has_content_identity_without_a_fake_commit(monkeypat
 
 
 @pytest.mark.parametrize('style', ['tag', 'hash', 'HEAD'])
-def test_setup_resolves_refs_to_separate_immutable_checkouts(monkeypatch, tmp_path, local_peer, style):
+def test_peer_free_setup_resolves_refs_to_separate_immutable_checkouts(monkeypatch, tmp_path, local_peer, style):
     upstream, first, commit = local_peer
     monkeypatch.setattr(setup_tool, 'CACHE', tmp_path / 'cache')
     monkeypatch.delenv('HFMODEM_INTEROP_XARA', raising=False)
@@ -289,7 +299,7 @@ def test_setup_resolves_refs_to_separate_immutable_checkouts(monkeypatch, tmp_pa
     p.validate_checkout(source, first)
 
 
-def test_dirty_override_is_preserved_instead_of_reset(monkeypatch, tmp_path, local_peer):
+def test_peer_free_dirty_override_is_preserved_instead_of_reset(monkeypatch, tmp_path, local_peer):
     upstream, first, _ = local_peer
     monkeypatch.setattr(setup_tool, 'CACHE', tmp_path / 'cache')
     monkeypatch.delenv('HFMODEM_INTEROP_XARA', raising=False)
@@ -302,7 +312,7 @@ def test_dirty_override_is_preserved_instead_of_reset(monkeypatch, tmp_path, loc
     assert (source / 'source').read_text() == 'user edit'
 
 
-def test_failed_alternative_build_keeps_ordinary_run_on_previous_selection(monkeypatch, tmp_path, local_peer):
+def test_peer_free_failed_alternative_build_keeps_ordinary_run_on_previous_selection(monkeypatch, tmp_path, local_peer):
     upstream, first, commit = local_peer
     cache = tmp_path / 'cache'
     monkeypatch.setattr(setup_tool, 'CACHE', cache)
@@ -337,7 +347,7 @@ def test_failed_alternative_build_keeps_ordinary_run_on_previous_selection(monke
     assert result.stdout.strip() == 'fixture-v1'
 
 
-def test_setup_default_still_requests_the_tested_pin(monkeypatch):
+def test_peer_free_setup_default_still_requests_the_tested_pin(monkeypatch):
     requested = []
     def fetch(url, ref):
         requested.append(ref)
@@ -347,7 +357,7 @@ def test_setup_default_still_requests_the_tested_pin(monkeypatch):
     assert requested == [p.PIN]
 
 
-def test_head_provenance_stays_on_resolved_commit_until_setup(monkeypatch, tmp_path, local_peer):
+def test_peer_free_head_provenance_stays_on_resolved_commit_until_setup(monkeypatch, tmp_path, local_peer):
     upstream, first, commit = local_peer
     monkeypatch.setattr(setup_tool, 'CACHE', tmp_path / 'cache')
     monkeypatch.delenv('HFMODEM_INTEROP_XARA', raising=False)
@@ -356,13 +366,14 @@ def test_head_provenance_stays_on_resolved_commit_until_setup(monkeypatch, tmp_p
     monkeypatch.setattr(h, 'XARA', Path(chosen['xara_root']))
     monkeypatch.setattr(h, 'PROBE', Path(h.__file__))
     monkeypatch.setattr(h, 'selection', lambda: dict(chosen))
+    monkeypatch.setattr(h, 'ROOT', source_tree(tmp_path / 'kestrel'))
     got = h.provenance()
     assert got['xara_requested_ref'] == 'HEAD'
     assert got['xara_commit'] == got['xara_resolved_commit'] == first
     assert got['xara_source_url'] == str(upstream)
 
 
-def test_timeline_transmissions_are_serial_and_partial_blocks_keep_their_place():
+def test_peer_free_timeline_transmissions_are_serial_and_partial_blocks_keep_their_place():
     t = h.Timeline()
     t.n = 3
     t.emit(np.arange(1, 6))
@@ -374,7 +385,7 @@ def test_timeline_transmissions_are_serial_and_partial_blocks_keep_their_place()
     assert not t.tx
 
 
-def test_adapter_short_response_is_an_error():
+def test_peer_free_adapter_short_response_is_an_error():
     reader, writer = os.pipe()
     with os.fdopen(reader, 'rb', buffering=0) as pipe:
         os.write(writer, b'ab')
@@ -383,7 +394,7 @@ def test_adapter_short_response_is_an_error():
             h.read_exact(pipe, 4)
 
 
-def test_adapter_silence_has_a_deadline():
+def test_peer_free_adapter_silence_has_a_deadline():
     reader, writer = os.pipe()
     try:
         with os.fdopen(reader, 'rb', buffering=0) as pipe:

@@ -4,7 +4,7 @@
 """Final ACK tails from two independent VARA HF BW2750 sessions.
 
 Original recordings and recorder-clock alignments, not synthesized test input.
-The two caller fixtures were followed by VARA HF responder turn releases. The
+The two caller fixtures were followed by responder turn releases. The
 two responder fixtures are connected ACKs; the archive audit also measured the
 same responder tails at final-DATA ACKs in both sessions.
 """

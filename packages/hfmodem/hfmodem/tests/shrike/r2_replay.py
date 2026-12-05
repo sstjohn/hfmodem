@@ -70,6 +70,8 @@ def canonical(value):
             row.pop('peer_watch_generation', None)
         if row.get('primary_packet_due') is None:
             row.pop('primary_packet_due', None)
+        if row.get('control_run') is None:
+            row.pop('control_run', None)
         return canonical(row)
     if isinstance(value, dict):
         return {str(k): canonical(v) for k, v in sorted(value.items(), key=lambda x: str(x[0]))}

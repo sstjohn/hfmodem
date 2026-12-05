@@ -2,7 +2,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # Connect responses select the setup speed
 
-Observed VARA HF caller transmissions on 2026-09-20 correct the earlier reading
+Observed caller transmissions on 2026-09-20 correct the earlier reading
 of lower lattice positions as damaged-request rejections. They are connect offers
 selecting the speed of the caller-ID setup transmission.
 
@@ -20,7 +20,7 @@ This table concerns connection setup, not DATA ACK/NAK interpretation.
 
 KD7UHR's responses after requests 4, 5 and 6 in
 `20260920T050126Z-W9SSJ-KD7UHR.wav` each match BW2750 position 0, 15/15 tones.
-A VARA HF caller answers that response with an unencrypted level-1 (18 bps)
+A caller answers that response with an unencrypted level-1 (18 bps)
 transmission: a CRC-valid caller-ID frame for W9SSJ:
 
 ```
@@ -33,7 +33,7 @@ speed announcements are in
 `tests/kestrel/fixtures/kd7uhr-response-zero-0920/peer-setup-frames.json`.
 Level-1 frames from KD9ZZZ and W9SSJ-10 check the identity format.
 
-A VARA HF responder also connects at **every bandwidth/level combination in the
+A responder also connects at **every bandwidth/level combination in the
 table** when our transmitter renders setup at the speed it offered, for clean,
 corrupted-tone and noisy requests: all 12 cases are in
 `peer-setup-accepted.json` beside the frame fixture. Labels such as
@@ -45,7 +45,7 @@ live KD7UHR mail delivery or later DATA speed negotiation.
 
 September 9 recordings established that a damaged request changes the
 response position. They did **not** establish rejection semantics: our own caller
-ignored those positions, and no VARA HF caller had been seen to answer them. That circular
+ignored those positions, and no caller had been seen to answer them. That circular
 inference caused Kestrel to discard valid lower-speed offers.
 
 ## Setup formats

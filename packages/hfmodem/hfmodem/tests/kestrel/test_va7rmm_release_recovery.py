@@ -108,7 +108,7 @@ def heard(c, clock, burst):
 def test_the_answerers_ask_behind_our_unheard_release_draws_it_again(clock, idle):
     """Kestrel answering Kestrel, OpenSlot air loop at 3 dB moderate fading,
     2026-11-10: our release faded, the answerer asked three times and the
-    caller keyed nothing. A VARA HF caller keys its release again (VA7RMM)."""
+    caller keyed nothing. A caller keys its release again (VA7RMM)."""
     h, _ = pending(clock)
     h._link_high_speed, h._rec500 = True, 4
     h._lead = A.VB6Rnd(F.lead_state(h.caller, True, '500'))

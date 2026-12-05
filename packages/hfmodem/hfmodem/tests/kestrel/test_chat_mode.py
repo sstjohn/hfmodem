@@ -109,7 +109,7 @@ def test_p0_clean_replies_and_queue_effects(record, chat, compression):
     before = tuple(hs._txq)
     cmd.data.clear()
     session._dispatch('CLEANTXBUFFER')
-    # A VARA HF station answers at once; only a clear that succeeds waits for the owner.
+    # A station answers at once; only a clear that succeeds waits for the owner.
     assert (cmd.data == b'') == (record['reply'] == 'CLEANTXBUFFER OK')
     modem.poll()
     expected = record['reply'] + '\r'
@@ -156,7 +156,7 @@ def test_clean_cannot_discard_unacknowledged_over():
 
 
 def test_clean_cannot_clear_bytes_waiting_for_a_link():
-    """A VARA HF station answers FAILED on a disconnected modem with bytes queued; the bytes
+    """A station answers FAILED on a disconnected modem with bytes queued; the bytes
     stay for the next link."""
     _, modem, cmd, _ = host()
     modem.transmit(b'send this')
@@ -171,7 +171,7 @@ def test_clean_cannot_clear_bytes_waiting_for_a_link():
 
 
 def test_no_buffer_line_while_no_link_is_up():
-    """A VARA HF station: a clear answered BUFFEREMPTY, 26
+    """A station: a clear answered BUFFEREMPTY, 26
     bytes written while disconnected and two clears answered FAILED, with no
     BUFFER line; its first came after CONNECTED, the drain's BUFFER 0."""
     cmd, data = Wire(), Wire()
@@ -329,7 +329,7 @@ def test_uncalibrated_host_sn_preserves_decoder_scale(bw, level, raw):
 @pytest.mark.parametrize('level,raw,peer', [(12, 58.2, (20.3, 31.5)), (9, 62.8, (29.0, 30.5)),
                                            (7, 63.01, (30.1, 31.9))])
 def test_500_upper_level_sn_lands_on_peers_scale(level, raw, peer):
-    """kestrel once reported 58.2 at L12 and 62.8 at L9; VARA HF reads 20.3-31.5
+    """kestrel once reported 58.2 at L12 and 62.8 at L9; recorded reports read 20.3-31.5
     at L12 (median 28.3), 29.7 at L9 and 30.1-31.9 at L7 on the same audio."""
     assert peer[0] <= phy.host_sn('500', level, raw) <= peer[1]
 

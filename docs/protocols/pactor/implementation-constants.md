@@ -59,7 +59,7 @@ in order; C2 reads `systematic[pi2[j]]`. This C2 input permutation is not the
 symbol permutation applied after parity packing. The primitive takes explicit
 states and permutation; packet paths supply zero starts and their specific
 padding, flush and packing rules. Three flush inputs terminate C1 where those
-paths specify it. Do not import VARA's 12-bit dual-tail format into PACTOR-4.
+paths specify it. PACTOR-4 uses different termination and padding from the VARA 12-bit dual-tail format.
 
 Systematic bits are retained. Nominal rate 1/3 keeps both parity streams; rate
 1/2 keeps `C1[0::2]` and `C2[1::2]`; rate 5/6 keeps `C1[0::10]` and `C2[4::10]`.

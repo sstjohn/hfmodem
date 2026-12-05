@@ -15,16 +15,17 @@ The station supplies the modem and radio ownership. Standalone development
 hosts may use loopback. Check the startup report before attaching an application.
 See [configuration](CONFIG.md) and [station operation](README-station.md).
 
-VARA answers each `MYCALL` five seconds later with `REGISTERED` and the calls
-(bare `REGISTERED` when speed limited), then `ENCRYPTION DISABLED` unless a
+In recorded host sessions, each `MYCALL` is answered five seconds later with
+`REGISTERED` and the calls (bare `REGISTERED` when speed limited), then
+`ENCRYPTION DISABLED` unless a
 payload cipher is installed. A link without a cipher reports `UNENCRYPTED LINK`
 just before `CONNECTED`. `IAMALIVE` follows every 60 seconds from attachment.
-These match the stock modem's lines on our bench transcripts.
+These lines appear in recorded host sessions.
 
 VARA defaults to TEXT; legacy `COMPRESSION ON` selects TEXT. Compression changes
 require an idle contact.
 
-The VARA command port takes a line as sent, as a VARA HF station does: a
+The VARA command port takes a line as sent: a
 lowercase verb, a doubled or trailing space, `BW 500` and `CONNECT a b X` answer
 `WRONG`. `MYCALL` takes up to five calls of one to eight letters and digits with
 an optional SSID of 1 to 19 or T, R, X or L; a sixth call or an invalid one
@@ -41,7 +42,7 @@ MYCALL replies are one exchange per command, with an extra reply line on
 rejection: idle `MYCALL N0/CALL`, `MYCALL N0CALL-0`, `MYCALL N0CALL-20`,
 `MYCALL N0CALLXYZ`, `MYCALL A B C D E F` and `MYCALL  N0CALL` each produce
 `WRONG\rOK\r`. Bare `MYCALL` produces only `WRONG\r`. Both replies belong
-to MYCALL; the next command has its own reply, as the recorded reference
+to MYCALL; the next command has its own reply, as the recorded
 replies in `test_host_recorded_replies.py` show. The registration and heartbeat
 lines described above are asynchronous notifications, not command
 acknowledgements. A MYCALL refused while linked gets a single WRONG.

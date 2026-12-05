@@ -24,6 +24,7 @@ class _Span:
 class PayloadLedger:
     def __init__(self):
         self.spans = deque()
+        self.held = deque()
         self.accepted = self.confirmed = self.discarded = 0
         self.wire_pending = 0
 
@@ -33,7 +34,18 @@ class PayloadLedger:
 
     @property
     def unconfirmed(self):
-        return b"".join(span.original for span in self.spans)
+        return b"".join(span.original for span in (*self.held, *self.spans))
+
+    def hold(self):
+        """Retain this turn without credit; later replies settle independently.
+
+        A peer changeover can end a turn whose last field was re-cut and whose
+        delivery remains ambiguous. None of that turn may be sent under the
+        next turn's counters, or settled by acknowledgements of later writes.
+        """
+        self.held.extend(self.spans)
+        self.spans.clear()
+        self.wire_pending = 0
 
     def queue(self, wire: bytes, original: bytes | None = None):
         if original is None:
@@ -88,6 +100,18 @@ class PayloadLedger:
             end += span.remaining
         return end
 
+    def boundary_before(self, offset: int) -> int:
+        """Largest complete character boundary no later than `offset`."""
+        if not 0 <= offset <= self.wire_pending:
+            raise ValueError("invalid boundary offset")
+        end = 0
+        for span in self.spans:
+            next_end = end + span.remaining
+            if next_end > offset:
+                return end if span.atomic else offset
+            end = next_end
+        return end
+
     def discard(self, start: int, stop: int):
         if not 0 <= start <= stop <= self.wire_pending:
             raise ValueError("invalid retirement range")
@@ -116,3 +140,5 @@ class PayloadLedger:
 
     def retire(self):
         self.discard(0, self.wire_pending)
+        self.discarded += sum(len(span.original) for span in self.held)
+        self.held.clear()

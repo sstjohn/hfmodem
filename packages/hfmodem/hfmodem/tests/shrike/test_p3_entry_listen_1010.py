@@ -183,7 +183,7 @@ def test_three_recorded_grant_entries_are_consecutive(monkeypatch, tmp_path, d, 
     assert got['host'].entry_result is not None
     before, after = got['host'].entry_result
     assert before == after and MESSAGE.endswith(before)
-    assert bytes(got['host'].channel(got['host'].ptchn).rx) == b'RMS Trimode 1.4.3.0\r\nW9SSJ has 118 d'
+    assert got['delivered'] == b'RMS Trimode 1.4.3.0\r\nW9SSJ has 118 d'
 
 
 def test_slot35_mismatch_reads_to_the_next_entrys_key_and_no_further(tmp_path):
@@ -245,27 +245,22 @@ def test_slot35s_changeover_is_read_before_the_next_entry_can_cover_it():
 
 
 @pytest.mark.parametrize('no_fallback', [False, True])
-def test_partial_campaign_is_bounded_without_terminal_p1_proof(no_fallback):
+def test_partial_campaign_keeps_the_entry_without_terminal_p1_proof(no_fallback):
     host, _ = granted()
     host.no_p3_fallback = no_fallback
     packet, queued, seq = host.arq._inflight, bytes(host.arq._outbuf), host.arq.tx_seq
-    for n in range(arq.ENTRY_GRANT_CYCLES):
+    for n in range(2 * arq.ENTRY_GRANT_CYCLES):
         host.note_entry_grant_repeat()
         assert host.arq._entry_window_truncated
         assert not host.arq._entry_p1_current
         assert not host.prepare_p1_entry_goodbye()
         host.tick()
         assert host.arq._upgrade_requests == n + 1
-        if n + 1 < arq.ENTRY_GRANT_CYCLES:
-            assert host.arq._unanswered_upgrade == 0
-            assert host.arq._inflight is packet and host.arq.tx_seq == seq
-            assert bytes(host.arq._outbuf) == queued and host.arq.role == arq.ISS
-    assert any('partial repeat' in s for s in host.log_lines)
-    if no_fallback:
-        assert host.arq.state == arq.State.DISCONNECTED
-    else:
-        assert host.protocol == spec.Protocol.PACTOR1
-    assert not host.arq._entry_p1_close
+        assert host.arq._unanswered_upgrade == 0
+        assert host.arq._inflight is packet and host.arq.tx_seq == seq
+        assert bytes(host.arq._outbuf) == queued and host.arq.role == arq.ISS
+    assert host.protocol == spec.Protocol.PACTOR3 and host.arq.entry_pending
+    assert host.arq.state == arq.State.CONNECTED and not host.arq._entry_p1_close
 
 
 def test_accepted_p3_wins_without_partial_matching():
@@ -577,9 +572,13 @@ def test_bounded_entry_fallback_emits_data(tmp_path):
     host, _, g, _, _, _ = setup_entry()
     queued = bytes(host.arq._outbuf)
     entry = host.arq._inflight
-    # A P1 ACK cannot end an unconfirmed entry. Spend the real silence bound
-    # instead, retaining the queued bytes through every unconfirmed attempt.
+    # One P1 ACK cannot end an unconfirmed entry; a run of them with no grant
+    # is a peer running the link in PACTOR-1. The queued bytes are retained
+    # through every unconfirmed attempt.
+    ack = rxfront.Event(.1, 'cs', 'CS1', protocol=spec.Protocol.PACTOR1,
+                        cs=pactor1.CS_ACK_A, sense=0)
     for silence in range(1, arq.UPGRADE_SILENCE_CYCLES):
+        host.on_rx_event(ack)
         host.tick()
         assert host.arq.entry_pending and host.arq.upgrade_unanswered
         assert host.arq._unanswered_upgrade == silence
@@ -601,9 +600,10 @@ def test_bounded_entry_fallback_emits_data(tmp_path):
 
     with patch.object(tx, '_tx', emission), \
             patch.object(host, 'fall_back', wraps=host.fall_back) as fallback:
+        host.on_rx_event(ack)
         host.tick()
     fallback.assert_called_once()
-    assert 'silence rule' in fallback.call_args.args[0]
+    assert 'PACTOR-1 control words and no grant' in fallback.call_args.args[0]
     assert host.protocol == spec.Protocol.PACTOR1 and host.arq.role == arq.ISS
     assert not host.arq.entry_pending
     assert not host.arq.upgrade_unanswered and host.arq._upgrade_requests == 0

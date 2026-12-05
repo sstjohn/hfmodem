@@ -6,9 +6,9 @@ Kestrel calling Kestrel over the OpenSlot air loop, 3 dB moderate fading,
 2026-11-10: the caller read the answerer's last over while it was still
 keying, held the answer, and with two blocks queued keyed a turn-request into
 that hold. The ask dropped the held window, the answerer's seven queries drew
-nothing, and it closed with the over unconfirmed. A VARA HF receiver never
+nothing, and it closed with the over unconfirmed. A receiver never
 asks while an over of the peer's is owed, and under CHAT answers the last
-over with frame 0 when it has traffic (2026-10-18 and 2026-10-21 VARA HF pairs).
+over with frame 0 when it has traffic (2026-10-18 and 2026-10-21 pairs).
 
 Every burst here is generated. Nothing opens a device or keys a radio.
 """

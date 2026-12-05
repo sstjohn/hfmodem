@@ -5,7 +5,7 @@
 
 K0SI on 80 m keyed it at +0.12 s behind our link-setup, on 09-16, 09-19 and 09-23,
 and ignored the retries that came 8-12 s later. It was read as a connect
-confirmation, and the links it brought up carried nothing. A VARA HF station keys
+confirmation, and the links it brought up carried nothing. A station keys
 the same payload on a CRC failure, so it is read where a link-setup of ours is
 outstanding and answered by keying the link-setup again at once.
 """

@@ -133,13 +133,13 @@ def _negatives():
 def test_the_negative_corpus_holds_no_answer_that_names_nobody():
     """The false-positive figure, over the population the other floors in this
     package are measured on: the 31 shared regression fixtures (PACTOR-1/2/3,
-    ARDOP, FT8, WSPR, band noise from four continents and four VARA HF stations
+    ARDOP, FT8, WSPR, band noise from four continents and four stations
     sessions), the verified clear channel, and the two 2026-08-06 calls nobody
     answered — 1362 s, 9,967,325 alignment-shifts.
 
     Zero. The preamble alone is already zero at :data:`_UNATTR_MIN_PRE`: six
     comparable symbols exact is reached four times over this population, all four
-    inside recordings of VARA HF station sessions, and no payload behind any of the four
+    inside recordings of station sessions, and no payload behind any of the four
     is something this generator could have emitted.
     """
     named = {}

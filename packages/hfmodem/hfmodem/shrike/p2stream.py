@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import signal
-import threading
 import time
 from collections import deque
 from contextlib import contextmanager
@@ -135,21 +133,19 @@ class DeadlineExceeded(Exception):
 
 @contextmanager
 def deadline(seconds):
-    if threading.current_thread() is not threading.main_thread():
-        raise RuntimeError('P2 monitor decoding requires the runner main thread')
-    def expired(signum, frame):
-        raise DeadlineExceeded
-    handler = signal.getsignal(signal.SIGALRM)
-    old = signal.getitimer(signal.ITIMER_REAL)
-    if old[0]:
-        raise RuntimeError('P2 monitor requires an unclaimed real-time timer')
-    signal.signal(signal.SIGALRM, expired)
-    signal.setitimer(signal.ITIMER_REAL, max(seconds, 1e-6))
-    try:
-        yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, handler)
+    """One slot's wall budget, checked between bounded rotation trials.
+
+    The same check covers single-copy and combined decoding. Checking on exit
+    also refuses a successful final trial that finished after the budget.
+    """
+    end = time.monotonic() + max(seconds, 1e-6)
+
+    def check():
+        if time.monotonic() >= end:
+            raise DeadlineExceeded
+
+    yield check
+    check()
 
 
 class P2Stream:
@@ -323,7 +319,9 @@ class P2Stream:
         self.seeds.clear()
         self.seeds.append(a)
 
-    def _trial(self):
+    def _trial(self, check=None):
+        if check is not None:
+            check()
         self.stats.trials += 1
 
     def _drain(self, until):
@@ -358,7 +356,8 @@ class P2Stream:
             combined = False
             swap = seed.swapped ^ bool(slot & 1)
             try:
-                with deadline(seed.cycle * .5 - self._acq_rate * min(seed.cycle, self._acq_duration)):
+                with deadline(seed.cycle * .5 - self._acq_rate * min(seed.cycle, self._acq_duration)) as check:
+                    on_trial = lambda: self._trial(check)
                     z = self._z if seed.sense > 0 else self._z.conj()
                     wins = p2rx.burst_window(z, tr.bin_pair, local_t, seed.path.n_symbols,
                                             1 << seed.path.bits_per_cell, swapped=swap, slack=0)
@@ -366,9 +365,11 @@ class P2Stream:
                         continue
                     if not any(tr.index(a) == slot for a in tr.anchors):
                         self.stats.predicted += 1
-                    decoded = p2rx.decode_burst(wins, seed.path, on_trial=self._trial)
+                    decoded = p2rx.decode_burst(wins, seed.path, on_trial=on_trial)
                     if decoded is None:
-                        decoded = self.memory.add(wins, seed.path, on_trial=self._trial)
+                        if check is not None:
+                            check()
+                        decoded = self.memory.add(wins, seed.path, on_trial=on_trial)
                         combined = decoded is not None
                     else:
                         self.memory.clear()

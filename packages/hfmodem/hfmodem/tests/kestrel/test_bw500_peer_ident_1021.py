@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""A VARA HF station's closing CW ident is not a level-6 over.
+"""A station's closing CW ident is not a level-6 over.
 
 2026-10-21: WI9YZA closed with a 0.69 s frame and then its ident, 169.17-172.41 s in:
 WI9YZA in Morse, 2048-sample units (28 WPM), a keyed 1500 Hz mark over a 750 Hz
@@ -54,7 +54,7 @@ IDENT_SPAN = (8120112, 8275760)
 
 
 def peer_ident(call=CALLED, mark=0.298):
-    """A stock ident: the mark keyed on a steady half-amplitude 750 Hz tone,
+    """A recorded ident: the mark keyed on a steady half-amplitude 750 Hz tone,
     hard edges, three trailing units of 750 Hz alone."""
     units = [(on, round(s / cwid.dit_seconds(20))) for on, s in cwid.keying(call, 20)] + [(False, 3)]
     key = np.repeat([on for on, n in units for _ in range(n)], IDENT_UNIT)
@@ -63,7 +63,7 @@ def peer_ident(call=CALLED, mark=0.298):
 
 
 @pytest.mark.skipif(not held.recording("close-5a").exists(), reason="recording unavailable")
-def test_the_model_is_the_stock_ident_on_the_cable():
+def test_the_model_is_the_recorded_ident_on_the_cable():
     from scipy.io import wavfile
     fs, x = wavfile.read(held.recording("close-5a"))
     assert fs == MK.FS
@@ -124,7 +124,7 @@ def test_peers_close_behind_our_release_draws_no_nak(level):
 @pytest.mark.parametrize("chat", [False, True], ids=["chat-off", "chat-on"])
 @pytest.mark.parametrize("route", ["stream", "bracket"])
 def test_peers_close_under_noise_closes_the_callers_link_on_either_route(route, chat):
-    """A VARA HF caller reports DISCONNECTED behind the closer's ident, CHAT ON
+    """A caller reports DISCONNECTED behind the closer's ident, CHAT ON
     and OFF (P0 item7 called-disc). Under noise the close frame goes unread and
     the base locator locks a level-4 record inside the ident: that route reads
     it as the ident too, and closes the link as the bracket does."""

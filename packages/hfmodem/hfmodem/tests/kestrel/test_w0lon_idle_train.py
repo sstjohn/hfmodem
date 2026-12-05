@@ -87,7 +87,7 @@ def _find(a, kind, call, t0, t1, hop=0.25):
 
 def _bursty(a, t0, t1, hop=0.1, win=1.0):
     """Windows in [t0, t1) holding an 11-symbol control burst or the 8-symbol
-    continue burst — what a VARA HF responder polls with after a release."""
+    continue burst — what a responder polls with after a release."""
     ack = cont = total = 0
     for at in range(int(t0 * _FS), int(t1 * _FS) - int(win * _FS),
                     int(hop * _FS)):

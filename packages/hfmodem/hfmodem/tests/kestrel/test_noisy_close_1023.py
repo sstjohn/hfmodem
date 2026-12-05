@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """The BW500 close under noise, 2026-10-23.
 
-Kestrel CQ'd, a VARA HF station answered with 0.55 and 0.9 RMS of band noise on kestrel's
+Kestrel CQ'd, a station answered with 0.55 and 0.9 RMS of band noise on kestrel's
 input (-9.4 and -11.8 dB in 2.9 kHz), the overs went both ways at levels 2-4,
 and the close failed: the peer's frame-1 acknowledgement of kestrel's last over is an
 11-symbol two-tone burst, and at those SNRs its pairs are never all exact. The
@@ -281,7 +281,7 @@ def test_peers_connected_ack_is_read_under_noise(rms):
 
 @pytest.mark.parametrize('name, ask', [('noise055-caller', 3), ('noise09-caller', 2)])
 def test_peers_short_connected_ack_to_a_low_ask_is_read(name, ask):
-    """Our greeting ask was graded to 3 and 2 under the noise, and the VARA HF
+    """Our greeting ask was graded to 3 and 2 under the noise, and the
     answerer acknowledged the link-setup with its 17-symbol frame (its 1079
     stream, frame 31), not the 11-symbol control burst; af547a830 waited for the
     control burst through six repeats and never connected."""

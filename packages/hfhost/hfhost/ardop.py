@@ -905,7 +905,7 @@ class ArdopLink:
 def _arqbw(cfg) -> str:
     """The widest ARQ bandwidth that fits the one the site configured.
 
-    The configured enum is VARA's (500, 2300, 2750 Hz) and ARDOP's is
+    The configured bandwidths are 500, 2300 and 2750 Hz for VARA; ARDOP uses
     200/500/1000/2000, so they do not line up and ARDOP has nothing as wide as
     2300. Rounding down keeps a run inside the channel the site was told to use;
     rounding up would put a station outside it. MAX rather than FORCED, so a

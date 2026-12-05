@@ -362,7 +362,7 @@ def build(book, entry, out_root, recording=None, bw=None):
             return sha(candidate, bounds=[span.bounds for span in chosen.spans])
         return sha(candidate)
     source_hash = fingerprint(path)
-    transcript_url = entry.get('transcript')
+    transcript_url = entry.get('timing_transcript') or entry.get('transcript')
     transcript = book.served_path(unquote(transcript_url.removeprefix('/file/'))) if transcript_url else None
     transcript_hash = sha(transcript) if transcript and not rec else None
     transcript_text = transcript.read_text(errors='replace') if transcript and not rec else ''
@@ -718,7 +718,7 @@ def build(book, entry, out_root, recording=None, bw=None):
     return final
 
 
-def main(argv=None):
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--root', type=Path, action='append', required=True,
                     help='logbook data root; repeat for older trees, the first holding an arm wins')
@@ -727,6 +727,11 @@ def main(argv=None):
     ap.add_argument('--bw', type=int, choices=[500, 2300, 2750])
     ap.add_argument('--recording', help='exact /file/ URL of a recording listed for this QSO')
     ap.add_argument('--selection', type=Path)
+    return ap
+
+
+def main(argv=None):
+    ap = build_parser()
     args = ap.parse_args(argv)
     from desk.face import Logbook
     root, *also = args.root

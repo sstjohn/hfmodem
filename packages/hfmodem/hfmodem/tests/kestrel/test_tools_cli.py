@@ -113,7 +113,7 @@ def test_the_connect_tool_offers_only_the_bandwidth_it_speaks():
     It once offered 500 while ``VaraStationHandshake`` keyed the same BW2300 burst
     whatever it said, so the flag described a choice nobody had. Then the waveforms
     arrived — ``VF.CR500``, ``VF.CONNECT_RESPONSE_500``, and the BW500 link-setup a
-    VARA HF station answered with CONNECTED — and the flag still stayed out,
+    station answered with CONNECTED — and the flag still stayed out,
     because a RECEIVED burst was resolved to its kind by symbol count alone and the
     two bandwidths' pairs share theirs: 41 for the request, 23 for the response.
 

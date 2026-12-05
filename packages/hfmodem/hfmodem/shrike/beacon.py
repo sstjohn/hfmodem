@@ -34,7 +34,7 @@ from ..core.rigs import RIGS, mode_passband
 from .ota import Rig, _play, center_to_dial, ptt_device, explicit_ptt_port, GATEWAYS, NO_KEYING_LINE
 
 
-def main():
+def build_parser():
     p = argparse.ArgumentParser(description="shrike on-air TX beacon")
     p.add_argument("--rig", choices=list(RIGS), default="ftdx10",
                    help="rig profile (default: %(default)s, the station rig)")
@@ -54,6 +54,11 @@ def main():
     p.add_argument("--gap", type=float, default=2.0)
     p.add_argument("--max-key", type=float, default=6.0)
     p.add_argument("--audio-out")
+    return p
+
+
+def main():
+    p = build_parser()
     args = p.parse_args()
     if not args.serial and args.rig != "generic":
         p.error("--serial is required for local CAT")

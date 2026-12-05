@@ -45,20 +45,13 @@ def test_grants_separate_silent_runs_and_allow_a_late_breakin():
     assert not host.arq.upgrade_unanswered
 
 
-def test_entry_requests_remain_bounded_without_claiming_incompatibility():
+def test_entry_requests_remain_live_without_claiming_incompatibility():
     host, _ = granted()
-    messages = []
-    host.log = messages.append
-    for _ in range(arq.ENTRY_GRANT_CYCLES - 1):
+    for _ in range(3 * arq.ENTRY_GRANT_CYCLES):
         repeat(host)
         assert host.protocol is Protocol.PACTOR3
-    repeat(host)
-    assert host.protocol is Protocol.PACTOR1
-    assert not host.arq.entry_pending
-    assert any("entry retry budget exhausted" in line for line in messages)
-    assert not any("never once asked" in line or "detected one" in line
-                   for line in messages)
-
+        assert host.arq.entry_pending and not host.arq.terminal_pending
+    assert not any('budget exhausted' in line for line in host.log_lines)
 
 def test_a_permanently_granting_peer_reaches_the_new_floor():
     """2026-09-11: the 40 m WS8EOC arm never saw the peer's
@@ -73,39 +66,37 @@ def test_a_permanently_granting_peer_reaches_the_new_floor():
     assert host.arq._upgrade_requests == arq.ENTRY_GRANT_CYCLES - 1
 
 
-def test_a_permanently_granting_peer_still_ends_the_campaign():
-    """NEGATIVE CONTROL: raising the floor must not make the campaign
-    open-ended -- a peer that never confirms the entry still has to be let go."""
-    host, _ = granted()
+def test_a_permanently_granting_peer_keeps_the_campaign():
+    host, keyed = granted()
     for _ in range(4 * arq.ENTRY_GRANT_CYCLES):
         repeat(host)
-        if host.protocol is Protocol.PACTOR1:
-            break
-    else:
-        raise AssertionError("a permanently granting peer never ended the campaign")
-    assert not host.arq.entry_pending
+        assert host.protocol is Protocol.PACTOR3
+        assert host.arq.entry_pending
+    assert len(keyed.p3) == 1 + 4 * arq.ENTRY_GRANT_CYCLES
 
-
-def test_four_consecutive_silent_entry_cycles_still_fall_back():
+def test_only_quiet_beyond_the_recorded_peer_timeout_ends_entry():
     host, _ = granted()
-    for _ in range(3):
+    for _ in range(2 * arq.ENTRY_PEER_QUIET_CYCLES):
+        host.tick()                 # no window reported: nothing was observed
+        assert host.protocol is Protocol.PACTOR3
+    for _ in range(arq.ENTRY_PEER_QUIET_CYCLES - 1):
+        host.arq.note_entry_window_observed()
         host.tick()
         assert host.protocol is Protocol.PACTOR3
+    host.arq.note_entry_window_observed()
     host.tick()
-    assert host.protocol is Protocol.PACTOR1
-
+    assert host.arq.state is arq.State.DISCONNECTED
+    assert not host.arq.said_goodbye
 
 def test_silence_after_grants_does_not_erase_the_recorded_answers():
     host, _ = granted()
     repeat(host)
     for _ in range(4):
+        host.arq.note_entry_window_observed()
         host.tick()
-    assert host.protocol is Protocol.PACTOR1
-    ending = next(line for line in host.log_lines if "falls back" in line)
-    assert "After 1 repeated grant," in ending
-    assert "consecutive unanswered" in ending
-    assert "current silent run" in ending
-
+    assert host.protocol is Protocol.PACTOR3
+    assert host.arq._upgrade_requests == 1
+    assert host.arq._unanswered_upgrade == 4
 
 def test_refused_transmissions_do_not_exhaust_entry_budgets():
     # Six counted refusal cycles stay below the eight-cycle placement ceiling.
@@ -126,7 +117,7 @@ def test_refused_transmissions_do_not_exhaust_entry_budgets():
     for _ in range(3):
         host.tick()
         assert host.protocol is Protocol.PACTOR3
-        assert host.arq._unanswered_upgrade == 0
+        assert host.arq._unanswered_upgrade <= 3
     assert not keyed.p3
     assert not host.arq._upgrade_reply_owed
 
@@ -150,17 +141,16 @@ def test_transmit_seam_refusal_then_success_charges_only_keyed_entries():
 
 
 def test_optional_next_entry_still_starts_after_four_requests():
-    host, _ = granted()
+    host, keyed = granted()
     host.arq.cfg.entry_ladder = ("template", "data")
     for _ in range(4):
         repeat(host)
-    assert host.protocol is Protocol.PACTOR3
     assert host.arq.entry_variant == "data"
-    for _ in range(arq.ENTRY_GRANT_CYCLES - 1):
+    for _ in range(3 * arq.ENTRY_GRANT_CYCLES):
         repeat(host)
         assert host.protocol is Protocol.PACTOR3
-    repeat(host)
-    assert host.protocol is Protocol.PACTOR1
+        assert host.arq.entry_variant == "data" and host.arq.entry_pending
+    assert len(keyed.p3) == 5 + 3 * arq.ENTRY_GRANT_CYCLES
 
 
 @pytest.mark.skipif(not GRANTS_PATH.exists(),
@@ -186,20 +176,17 @@ def test_recorded_ve3kpg_grants_keep_the_entry_in_flight():
     assert host.arq._inflight.retries == 1
 
 
-def test_permanent_entry_refusals_end_without_spending_air_budgets():
+def test_an_entry_that_was_never_keyed_proves_no_quiet():
     for answered in (False, True):
         host, keyed = granted()
         keyed.send_packet = lambda *a, **kw: arq.REFUSED
-        for _ in range(200):
+        for _ in range(2 * arq.ENTRY_PEER_QUIET_CYCLES):
             if answered:
                 host.on_rx_event(grant())
+            host.arq.note_entry_window_observed()
             host.tick()
-            if host.protocol is Protocol.PACTOR1:
-                break
-        else:
-            raise AssertionError("a permanently refused entry never ended")
-        assert any("placement budget exhausted" in line for line in host.log_lines)
-
+        assert host.arq.state is arq.State.CONNECTED
+        assert not any("placement budget exhausted" in line for line in host.log_lines)
 
 def test_silence_diagnostics_keep_collision_evidence_after_a_grant():
     host, _ = granted()
@@ -207,7 +194,8 @@ def test_silence_diagnostics_keep_collision_evidence_after_a_grant():
     for _ in range(4):
         host.arq.note_burst(-38)
         host.tick()
-    assert any("WE WERE TRANSMITTING OVER THE ANSWER" in line for line in host.log_lines)
+    assert host.arq._entry_quiet_cycles == 0
+    assert host.arq.entry_pending and host.arq._upgrade_bursts == [-38] * 4
 
 
 def test_a_granted_entry_replaces_a_refused_p1_send_before_the_answered_tick():

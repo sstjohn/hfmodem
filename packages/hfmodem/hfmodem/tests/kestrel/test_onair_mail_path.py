@@ -170,7 +170,7 @@ def test_chunked_submissions_preserve_the_fake_device_waveform(monkeypatch, drai
         assert [offset for offset, _ in submitted] == list(range(0, len(samples), 2400))
         np.testing.assert_array_equal(np.concatenate([pcm for _, pcm in submitted]), samples)
     else:
-        stream = device.OutputStream(samplerate=device.FS, device='fake')
+        stream = device.OutputStream(samplerate=device.FS)
         stream.start()
         for pcm in np.split(samples, 3):
             stream.write(pcm)
@@ -452,7 +452,7 @@ def test_the_channel_actually_called_decides_reachability(rigctld, tmp_path, mai
     station that cannot bring a session up with kestrel at that frequency.
 
     Every BW500 waveform the connect needs exists since 2026-08-15 — request,
-    response and link-setup, all confirmed against a VARA HF station — and the
+    response and link-setup, all confirmed against a station — and the
     refusal still stands, because this tool cannot drive the session either way:
     ``vara_arq._NSYM`` reads a received burst by symbol count and the two
     bandwidths share theirs, so calling here would key BW2300 audio at it. See

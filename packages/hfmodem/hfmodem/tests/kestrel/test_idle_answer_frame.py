@@ -3,7 +3,7 @@
 """The 11-symbol idle answer is answer-stream frame 20, and where it starts on
 the stream is each callsign's own.
 
-Every idle answer recorded from a stock station, both roles, starts at the
+Every idle answer recorded from a station, both roles, starts at the
 pair below. Before frame 20 the stream draws frames 14 to 17 onto the BW2300
 alphabet whatever the link's bandwidth, so at BW500 and BW2750 the place moves
 with the callsign; at BW2300 it is pair 140 for every call.
@@ -24,9 +24,9 @@ RECORDED = [
     ('W9SSJ-15', '500', RESPONDER, 137, '2026-10-20 greeting traces'),
     ('W9SSJ-12', '500', RESPONDER, 137, '2026-10-20 greeting traces'),
     ('W9SSJ-1', '500', RESPONDER, 137, '2026-10-20 greeting traces, the held-out call'),
-    ('N5YYF', '500', RESPONDER, 135, 'n5yyf-turn-1025 stock-drop-requests and stock-drop-ack B'),
-    ('N5YYF', '500', CALLER, 134, 'n5yyf-turn-1025 stock-clean, stock-drop-ack, stock-drop-requests A'),
-    ('KI5IXX', '500', CALLER, 135, 'ki5ixx-k5cg-qsy-1025 stock-caller b2a 29.51'),
+    ('N5YYF', '500', RESPONDER, 135, 'n5yyf-turn-1025 dropped requests and dropped ACK, side B'),
+    ('N5YYF', '500', CALLER, 134, 'n5yyf-turn-1025 clean, dropped ACK and dropped requests, side A'),
+    ('KI5IXX', '500', CALLER, 135, 'ki5ixx-k5cg-qsy-1025 caller recording b2a 29.51'),
     ('W9SSJ', '2300', CALLER, 140, 'varac-chat-wide-1022 s2300-caller-idle-11'),
     ('W9SSJ', '2750', CALLER, 141, 'varac-chat-wide-1022 s2750-caller-idle-11'),
     ('WI9YZA', '2750', CALLER, 141, '1020 BW2750 resend ladders, 12 handbacks'),

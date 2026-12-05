@@ -17,7 +17,7 @@ hits and then share costs no extra decode.
 
 A frame read 160 samples early still decodes off a noise-free synthesis (the margin
 runs out at 176), which is why the alignment is asserted here and not only its
-consequence. On a VARA HF station's phase-3 reply the same error was fatal: `24/24
+consequence. On a station's phase-3 reply the same error was fatal: `24/24
 reference columns but the frame will not decode`, and the ``;OK\\r`` was delivered
 on one run in two.
 """
@@ -40,7 +40,7 @@ _COLUMN = rx.RECORDS[rx.BASE_LEVEL].dw50
 
 @pytest.fixture(scope="module")
 def over() -> np.ndarray:
-    """The responder's reply to our turn-release, as a VARA HF station keys it."""
+    """The responder's reply to our turn-release, as a station keys it."""
     return tx.synth_burst(_phy.vara_body(_REPLY, _MYCALL))
 
 

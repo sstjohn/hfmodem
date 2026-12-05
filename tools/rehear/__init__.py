@@ -352,7 +352,7 @@ def totals(done: Sequence[Rehearing]) -> str:
     return "\n".join(lines)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def build_parser():
     ap = argparse.ArgumentParser(
         prog="rehear",
         description="what the live receive path threw away, measured against the recording")
@@ -369,6 +369,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="the VARA bandwidth a kestrel arm ran, where its log has no "
                          "originating: line and its name does not say either")
     ap.add_argument('--selection', type=Path)
+    return ap
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = build_parser()
     args = ap.parse_args(argv)
     selection = json.loads(args.selection.read_text()) if args.selection else None
 

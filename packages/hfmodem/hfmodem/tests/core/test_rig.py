@@ -1432,6 +1432,20 @@ def test_the_watchdog_fires_on_monotonic_time_through_a_wall_clock_step(fake, mo
     assert fired[0] - start >= 0.2, "the watchdog fired early"
 
 
+@pytest.mark.posix_only('requires the SIGALRM deadman')
+@pytest.mark.parametrize('status', [None, 8, lambda: 8])
+def test_deadman_exit_status_preserves_settled_default(monkeypatch, status):
+    handlers, exits = {}, []
+    monkeypatch.setattr(rig_module, '_settled', (0, b'confirmed'))
+    monkeypatch.setattr(rig_module.signal, 'signal', lambda sig, handler: handlers.update({sig: handler}))
+    monkeypatch.setattr(rig_module.signal, 'setitimer', lambda *args: None)
+    monkeypatch.setattr(rig_module.os, '_exit', exits.append)
+    monkeypatch.setattr(rig_module, 'fatal_write', lambda message: None)
+    rig_module.arm_deadman(.1, status=status)
+    handlers[rig_module.signal.SIGALRM]()
+    assert exits == [0 if status is None else 8]
+
+
 def test_the_off_main_thread_deadman_keeps_its_budget_through_a_forward_step(monkeypatch):
     exits = []
     monkeypatch.setattr(rig_module.os, "_exit", lambda status: exits.append(time.monotonic()))

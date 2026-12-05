@@ -20,12 +20,12 @@ it "confirmed" carried a byte. Behind a link-setup the caller keys the
 link-setup again at once, one level down, and each later link-setup of that
 exchange one level lower again, to level 1: FM4TI on 2026-11-08, like KB8AY and
 K5FIT before it, answered none of the resends at the level it had NAKed. What a
-VARA HF caller does there has not been recorded. During a DATA turnaround the
+caller does there has not been recorded. During a DATA turnaround the
 waveform must neither acknowledge bytes nor reset the connection.
 
 ## Independent comparison
 
-VARA HF stations, BW2300, N0CALL calling N9CALL:
+Recorded stations, BW2300, N0CALL calling N9CALL:
 
 - Clean 144-byte delivery: 89 + 55 bytes delivered exactly.
 - Same first DATA body with one encoded CRC bit wrong: zero host bytes;
@@ -68,7 +68,7 @@ uses the existing bounded retry budget. Logs name the actual NACK descriptor,
 record, pending and queued byte counts, and retry/query budgets.
 
 Native regression fixtures contain K0SI's direct NACK and all three queried
-NACKs, plus independently recorded VARA HF examples of both. Tests exercise three
+NACKs, plus independently recorded examples of both. Tests exercise three
 callback sizes, wrong calls and states, expired or absent queries, incomplete
 tails, refused transmission, repeated actions, separate host deliveries, and
 budget exhaustion. Fixtures and source provenance are in

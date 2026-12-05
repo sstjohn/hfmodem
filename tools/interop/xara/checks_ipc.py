@@ -14,7 +14,7 @@ import pytest
 import run as h
 
 
-def test_short_writes_preserve_every_command_byte(monkeypatch):
+def test_peer_free_short_writes_preserve_every_command_byte(monkeypatch):
     reader, writer = os.pipe()
     actual_write = os.write
     monkeypatch.setattr(h.os, 'write', lambda fd, blob: actual_write(fd, blob[:3]))
@@ -25,7 +25,7 @@ def test_short_writes_preserve_every_command_byte(monkeypatch):
         assert os.get_blocking(sink.fileno())
 
 
-def test_nonreading_peer_cannot_block_a_command_forever():
+def test_peer_free_nonreading_peer_cannot_block_a_command_forever():
     reader, writer = os.pipe()
     try:
         with os.fdopen(writer, 'wb', buffering=0) as sink:
@@ -36,7 +36,7 @@ def test_nonreading_peer_cannot_block_a_command_forever():
         os.close(reader)
 
 
-def test_zero_length_write_is_eof_instead_of_a_spin(monkeypatch):
+def test_peer_free_zero_length_write_is_eof_instead_of_a_spin(monkeypatch):
     reader, writer = os.pipe()
     monkeypatch.setattr(h.os, 'write', lambda *args: 0)
     try:
@@ -59,7 +59,7 @@ def endpoint(monkeypatch, script, **kwargs):
     (b'\x05\x00\x00\x00ab', EOFError),
     ((1_000_000).to_bytes(4, 'little'), ValueError),
 ])
-def test_invalid_reply_reaps_the_child_and_closes_both_pipes(monkeypatch, reply, error):
+def test_peer_free_invalid_reply_reaps_the_child_and_closes_both_pipes(monkeypatch, reply, error):
     x = endpoint(monkeypatch,
                  f'import sys; sys.stdin.buffer.readline(); sys.stdout.buffer.write({reply!r}); sys.stdout.flush()')
     with pytest.raises(error):
@@ -71,7 +71,7 @@ def test_invalid_reply_reaps_the_child_and_closes_both_pipes(monkeypatch, reply,
         x.command('CONNECT')
 
 
-def test_reply_timeout_reaps_the_child(monkeypatch):
+def test_peer_free_reply_timeout_reaps_the_child(monkeypatch):
     x = endpoint(monkeypatch,
                  'import sys,time; sys.stdin.buffer.readline(); time.sleep(.1)', timeout=.01)
     with pytest.raises(TimeoutError):
@@ -80,7 +80,7 @@ def test_reply_timeout_reaps_the_child(monkeypatch):
     assert x.process.stdin.closed and x.process.stdout.closed
 
 
-def test_close_broken_pipe_still_kills_and_reaps_once():
+def test_peer_free_close_broken_pipe_still_kills_and_reaps_once():
     events = []
     class Input:
         def close(self):
@@ -114,7 +114,7 @@ def trace_handles(monkeypatch):
     return handles
 
 
-def test_second_endpoint_startup_failure_closes_the_first_and_trace(monkeypatch, tmp_path):
+def test_peer_free_second_endpoint_startup_failure_closes_the_first_and_trace(monkeypatch, tmp_path):
     handles = trace_handles(monkeypatch)
     first = SimpleNamespace(closed=False, got=bytearray(), events=[])
     def close():
@@ -138,7 +138,7 @@ def test_second_endpoint_startup_failure_closes_the_first_and_trace(monkeypatch,
     assert handles and all(handle.closed for handle in handles)
 
 
-def test_session_startup_failure_closes_trace_wavs_and_stops_modem(monkeypatch, tmp_path):
+def test_peer_free_session_startup_failure_closes_trace_wavs_and_stops_modem(monkeypatch, tmp_path):
     from hfmodem.kestrel.host.vara_modem import VaraHostModem
     handles = trace_handles(monkeypatch)
     stopped = []

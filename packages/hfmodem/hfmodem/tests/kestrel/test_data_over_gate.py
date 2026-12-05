@@ -482,7 +482,7 @@ def test_one_over_answered_with_a_host_reply_keys_exactly_one_burst():
     The gateway holds the turn and sends its greeting; the mail client answers
     from inside the delivery with a proposal, which is data we have nowhere to
     put until we hold the turn. Both are true of one turnaround, and a turnaround
-    holds one frame. Across three complete VARA-to-VARA sessions — 120 keyings
+    holds one frame. Across three complete recorded station-pair sessions — 120 keyings
     and 51 DATA overs each, read off each station's PTT — the stations alternate at all 118 changes of transmitter, and no
     station ever keyed twice into a turnaround its peer had opened. Off air a
     gateway keys its next over 0.27-0.29 s after our answer ends; a second 1.4 s
@@ -600,7 +600,7 @@ def test_an_over_that_will_not_decode_keys_the_measured_nak_at_bw2300():
     """The 2026-08-18 defect, and the answer to it that BW2300 actually has.
 
     The turnaround used to be left empty: the only NAK on hand came out of a
-    2026-07-23 table no VARA HF station was recorded keying, and it drew no repeat off
+    2026-07-23 table no station was recorded keying, and it drew no repeat off
     KC9GHZ. A measurement on 2026-09-07 found the real one — the
     receiver keys an 8-symbol burst and the sender drops a speed level and
     re-sends [see vara_frames.nak]. This station is the caller here, so it keys

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""CHAT setup recovery proven on VARA HF, separate from final DATA acknowledgement."""
+"""Recorded CHAT setup recovery, separate from final DATA acknowledgement."""
 from pathlib import Path
 import numpy as np
 import pytest

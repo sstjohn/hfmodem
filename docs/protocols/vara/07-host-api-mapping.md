@@ -2,7 +2,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # 07 — Host-API mapping (TCP command / data interface)
 
-VARA presents its host interface as two TCP sockets: a **command channel** on port
+The VARA host interface uses two TCP sockets: a **command channel** on port
 8300 carrying settings, session control and asynchronous notifications, and a
 **data channel** on port 8301 carrying payload bytes. A host application — Pat,
 Winlink Express — drives the modem entirely through these two sockets. This
@@ -37,7 +37,7 @@ The implementation of this interface in this repository is
 | `CHAT` | `ON` / `OFF` | Keep an idle, answering link open; `ON` enables listening and CQ reports; `OFF` preserves listening and suppresses CQ reports | `OK` |
 | `CLEANTXBUFFER` | — | Clear queued data only when not holding the sending turn | `CLEANTXBUFFER BUFFEREMPTY`, `CLEANTXBUFFER FAILED ` (trailing space), or `CLEANTXBUFFER OK` |
 | `CQFRAME` | `src bw` | Send a CQ frame (HF) | `OK`; peers may emit `CQFRAME …` |
-| `VERSION` | — | Query modem version; a later addition, outside the base command set | `VERSION x` (or `WRONG` on old builds) |
+| `VERSION` | — | Query modem version; outside the base command set | `VERSION x`; a host without this command answers `WRONG` |
 
 Most commands reply with `OK` (accepted) or `WRONG` (bad command);
 `VERSION` and `CLEANTXBUFFER` have the specific replies above. Bandwidth/compression/`MYCALL`/`LISTEN` are settings; `CONNECT`/`DISCONNECT`/
@@ -53,7 +53,7 @@ all digits. Explicit `-0`, suffixes above 15, `/P` and underscores return
 of the configured modem bandwidth; other bandwidth arguments return `OK`
 without transmitting. A pending CQ or pending/active link returns `WRONG`.
 ABORT leaves an accepted CQ intact; PTT OFF follows actual audio completion.
-VARA HF exhibits SSID overflow and early PTT OFF; these behaviours are
+Recorded host sessions show SSID overflow and early PTT OFF; these behaviours are
 deliberately not reproduced. `cq-fix2-modes.json` records the listen/chat notification checks.
 The owner-serviced heartbeat, receive BUSY events and capability mapping
 are implemented by the live producers.
@@ -87,7 +87,7 @@ Its BUFFER count uses original bytes for OFF/TEXT and container bytes for FILES.
 |----------------------------------------|-------|
 | Buffering / backpressure               | Host writes raw bytes to port 8301; the modem queues them and reports the queue depth as `BUFFER n` on 8300, decrementing per ACKed block. The host throttles on `BUFFER` |
 | `BUFFER` units                          | **raw host bytes still queued** (independent of `COMPRESSION`); each ACKed block clears 43 B at level 4, 34 B at level 3 |
-| **The data port is not opaque** | A VARA HF station ends the link when `FQ\r` is written to the data port, with nothing keyed and no `DISCONNECT` command sent. Measured 2026-08-26. A B2F layer that means `FQ` for its peer has to answer the far end's `FQ` with something else — the links measured here answer `;OK\r` |
+| **The data port is not opaque** | A station ends the link when `FQ\r` is written to the data port, with nothing keyed and no `DISCONNECT` command sent. Measured 2026-08-26. A B2F layer that means `FQ` for its peer has to answer the far end's `FQ` with something else — the links measured here answer `;OK\r` |
 | Relationship of data port to ARQ state | Data port bytes are only transported over the air while `CONNECTED`. Bytes the host writes **before** the link comes up are buffered against the TX queue (and reported via `BUFFER n`), then flushed into the session the moment `CONNECTED` fires — they are **not** dropped. A graceful `DISCONNECT` flushes the queue first; `ABORT` discards it. In this repository, `hfmodem/kestrel/host/modem_core.py`'s `LoopbackModem` is where that pre-connect buffering and flush-on-`CONNECT` behaviour lives |
 
 ## 7.5 Mapping to internal state
@@ -127,16 +127,16 @@ burst detection and rate selection is unchanged. The scalar measurements below a
 These are sparse, clean-channel calibrations, not noisy-channel validation.
 Beyond each observed range the nearest endpoint's additive correction is used,
 except L13 stays at 27.7 dB above raw 59.546675. Additive extrapolation is
-unvalidated. No paired VARA HF SN measurement exists for the noisy level-6 overs: the gate's 39.4–39.9/22.8/12.7/4.1 values are kestrel's own
-reports, not VARA HF reference values.
+unvalidated. No paired recorded SN measurement exists for the noisy level-6 overs: the gate's 39.4–39.9/22.8/12.7/4.1 values are kestrel's own
+reports, not paired recorded values.
 
 BW500 L7, L9 and L12 now carry one additive point each, so a raw metric near
 the OFDM ceiling no longer reaches the host as 58-63 dB (one recorded link reported
 58.2 at L12 and 62.8 at L9). L7 is 30.7 at raw 63.01 and L9 29.7 at raw 63.01,
-the medians of the VARA HF reports; L12 is 28.7 at raw 58.21, its three
-paired readings. L12 is not monotone in the raw metric (VARA HF 31.4 dB at raw
+the medians of the recorded reports; L12 is 28.7 at raw 58.21, its three
+paired readings. L12 is not monotone in the raw metric (recorded 31.4 dB at raw
 56.7858, 26.5 dB at raw 58.3450), so this point misses those by up to 4.1 dB,
-inside VARA HF's own 20.3-31.5 dB spread at that level. All BW2300/BW2750 SN
+inside the recorded 20.3-31.5 dB spread at that level. All BW2300/BW2750 SN
 remain uncalibrated and are reported unchanged.
 The unavailable noisy captures and empty gate WAV directions cannot supply
 additional calibration pairs.

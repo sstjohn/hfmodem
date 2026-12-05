@@ -255,7 +255,7 @@ def test_the_w6ids_midframe_mint_goes_and_the_frame_under_it_comes_back():
     audio does not have."""
     got = []
     rx = RollingDecoder(D.Demodulator(expect_session=lambda: 0x0D),
-                        lambda _pos, f: got.append(f), resample=True)
+                        None, on_observed=lambda _pos, f: got.append(f), resample=True)
     for block in _blocks(_W6IDS_MINT):
         rx.push(block)
         rx.pump()
@@ -289,12 +289,13 @@ def test_the_w6ids_phantoms_go_and_the_session_keeps_its_frames(wav, quality, na
     two of these and the gate was measured on the difference between the arms. The
     leader `_scan_header` now asks every header-only claim for is not addressed to
     anyone, so both arms lose them and the two agree: nothing here was ever a
-    frame, whoever was listening."""
+    frame, whoever was listening. Count observations, including late acquisition;
+    these clips inventory received frames rather than drive a live ARQ session."""
     got = {None: [], 0x0D: []}
     for session in got:
         rx = RollingDecoder(
             D.Demodulator(expect_session=None if session is None else (lambda s=session: s)),
-            lambda _pos, f, out=got[session]: out.append(f), resample=True)
+            None, on_observed=lambda _pos, f, out=got[session]: out.append(f), resample=True)
         for block in _blocks(wav):
             rx.push(block)
             rx.pump()

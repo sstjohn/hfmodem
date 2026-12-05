@@ -170,7 +170,7 @@ def seed_history(machine, heard, start_sample, fs, audit):
                 or machine.adapter.last != identity or machine.adapter.failure is not None
                 or machine.adapter.result.duplicate != (previous_identity == identity)
                 or machine.peer_phase is None or machine.peer_phase.identity != (Kind.CHIRP, at, *identity)
-                or machine.peer_watch is None or machine.peer_watch.onset != at):
+                or machine.peer_watch is not None):
             raise HistoryConflict(f'row {selected_row["row_index"]}: actual source/phase admission conflict')
         proposal = machine.decide(at+round(3.4*fs)-machine.lead)
         action['proposal'] = primitive(proposal)

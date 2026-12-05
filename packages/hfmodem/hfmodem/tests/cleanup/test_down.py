@@ -112,7 +112,7 @@ def test_proof_and_descriptor_lifetime(monkeypatch, tmp_path, inherited, failure
     monkeypatch.setattr(claim, 'bootstrap', lambda: actions.append('bootstrap'))
     monkeypatch.setattr(claim, 'state_dir', lambda: tmp_path)
     def acquire(*args, **kwargs):
-        assert kwargs == {'cleanup': gate}
+        assert kwargs == {'cleanup': gate, 'publish': False}
         actions.append('acquire')
         return descriptor
     monkeypatch.setattr(claim, 'acquire', acquire)
@@ -125,7 +125,7 @@ def test_proof_and_descriptor_lifetime(monkeypatch, tmp_path, inherited, failure
         return 'low'
     monkeypatch.setattr(claim, 'line_proof', line)
     monkeypatch.setattr(claim, 'close', lambda d: actions.append(('close', d)))
-    monkeypatch.setattr(claim, 'release', lambda d: actions.append(('release', d)))
+    monkeypatch.setattr(claim, 'release', lambda d, **kw: actions.append(('release', d)))
     monkeypatch.setattr(claim, 'mutex_release', lambda d: actions.append(('gate-release', d)))
     def cat():
         actions.append('cat')
@@ -140,7 +140,7 @@ def test_proof_and_descriptor_lifetime(monkeypatch, tmp_path, inherited, failure
         actions.append('settle')
         return acquire() if acquire else None
     monkeypatch.setattr(flow, 'settle', settle)
-    if failure:
+    if failure == 'line':
         with pytest.raises(claim.ClaimError):
             flow.run()
         assert not (tmp_path / 'cleanup.json').exists()
@@ -149,10 +149,37 @@ def test_proof_and_descriptor_lifetime(monkeypatch, tmp_path, inherited, failure
         import json
         record = json.loads((tmp_path / 'cleanup.json').read_text())
         assert set(record) == {'pid', 'at', 'line', 'cat'}
-        assert record['line'] == 'low' and record['cat'] == 'none'
+        assert record['line'] == 'low'
+        assert record['cat'] == ('failed' if failure == 'cat' else 'none')
     assert ('acquire' in actions) != inherited
-    assert actions[-3:] == [('close' if inherited else 'release', descriptor),
+    assert actions[-3:] == [('close' if inherited or failure == 'line' else 'release', descriptor),
                             ('gate-release', gate), 'backend-close']
+
+
+@pytest.mark.parametrize('line,cat,confirmed', [
+    ('none', 'none', False), ('none', 'unverified', False), ('none', 'skipped', False),
+    ('low', 'none', True), ('low', 'skipped', True), ('none', 'ok', True),
+])
+def test_cleanup_requires_a_reading_before_completion(monkeypatch, tmp_path, capsys,
+                                                    line, cat, confirmed):
+    from hfmodem.core import down_posix
+    monkeypatch.setattr(claim, 'bootstrap', lambda: None)
+    monkeypatch.setattr(claim, 'state_dir', lambda: tmp_path)
+    monkeypatch.setattr(claim, 'close', lambda *a: None)
+    monkeypatch.setattr(claim, 'line_factory', lambda *a, **kw: None)
+    monkeypatch.setattr(claim, 'line_proof', lambda *a: line)
+    settings = NS(ptt_port=None, backend='none', cat_proof=lambda: cat)
+    backend = NS(received=lambda: object(), recover=lambda: None, gate=lambda: None,
+                 proof=nullcontext, close=lambda: None)
+    monkeypatch.setattr(down_posix, 'load_settings', lambda *a: (settings, ()))
+    monkeypatch.setattr(down_posix, 'Posix', lambda *a: backend)
+    monkeypatch.setattr(down.Settings, 'load', lambda *a: settings)
+    monkeypatch.setattr(down, 'Windows', lambda *a: backend)
+    monkeypatch.setattr(down.Flow, 'settle', lambda *a: None)
+    assert down.run(None, None) == (0 if confirmed else 1)
+    output = capsys.readouterr().out
+    assert ('CLEANUP COMPLETE' in output) == confirmed
+    assert ('NOT CONFIRMED' in output) != confirmed
 
 
 def test_daemon_stop_evidence_is_claim_scoped(monkeypatch, tmp_path):
@@ -182,10 +209,15 @@ def test_proof_uses_existing_port_evidence(monkeypatch):
 
 def test_cat_worker_uses_only_its_proof_evidence(monkeypatch, tmp_path):
     import serial
+    from serial.tools import list_ports
     from hfmodem.core import serialline
     from hfmodem.core.cat import RigError
     from hfmodem.core.rigs import RIGS
     monkeypatch.setattr(serialline, 'os', NS(**{**vars(serialline.os), 'name': 'nt'}))
+    # A valid CAT interface gets as far as the denied open. Role admission must
+    # not replace this proof's saved holder evidence with a fresh process walk.
+    monkeypatch.setattr(list_ports, 'comports', lambda: [NS(
+        device='COM41', vid=0x10c4, pid=0xea70, location='1-2:1.0')])
     walked = []
     monkeypatch.setattr(winproc, '_port_holder', lambda *a: walked.append(a))
 
@@ -1038,16 +1070,365 @@ cat="rigctld"
         def __exit__(self, *args):
             pass
         def sendall(self, payload):
-            assert payload == b'f\n'
+            assert payload in (b'f\n', b'\\set_cache 0\n', b't\n')
+            self.command = payload
         def settimeout(self, timeout):
             pass
         def recv(self, size):
-            return b'7105000\n'
+            if self.command == b'\\set_cache 0\n':
+                return b'RPRT 0\n'
+            return b'7105000\n' if self.command == b'f\n' else b'0\n'
     def connect(endpoint, **kw):
         assert endpoint == ('127.0.0.1', 14599)
         return Connection()
     monkeypatch.setattr(down.socket, 'create_connection', connect)
     assert settings.cat_proof() == 'ok'
+
+
+@pytest.mark.parametrize('backend', ['serial', 'rigctld'])
+@pytest.mark.parametrize('state', [False, True, None])
+def test_cat_cleanup_requires_unkeyed_readback(tmp_path, monkeypatch, backend, state):
+    from hfmodem.core import cat
+    requests = []
+
+    class Driver:
+        def __init__(self, *args):
+            pass
+        def _run(self):
+            pass
+        def open(self):
+            pass
+        def freq(self):
+            requests.append('frequency')
+            return 7100000
+        def ptt_state(self):
+            requests.append('PTT')
+            return state
+        def close(self):
+            requests.append('close')
+
+    class Connection:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            requests.append('close')
+        def sendall(self, payload):
+            self.command = payload
+            requests.append(payload)
+        def settimeout(self, timeout):
+            pass
+        def recv(self, size):
+            if self.command == b'f\n':
+                return b'7100000\n'
+            if self.command == b'\\set_cache 0\n':
+                return b'RPRT 0\n'
+            assert self.command == b't\n'
+            return {False: b'0\n', True: b'1\n', None: b'RPRT -1\n'}[state]
+
+    monkeypatch.setattr(cat, 'YaesuCat', Driver)
+    monkeypatch.setattr(down.socket, 'create_connection', lambda *a, **kw: Connection())
+    settings = down.Settings(None, 0, backend, '127.0.0.1', 14599, 'fake', None, {})
+    if state is False:
+        assert settings.cat_proof() == 'ok'
+    else:
+        with pytest.raises(claim.ClaimError, match='CAT PTT .*unkeyed'):
+            settings.cat_proof()
+    assert ('PTT' if backend == 'serial' else b't\n') in requests
+    assert requests[-1] == 'close'
+
+
+@pytest.mark.parametrize('inherited', [False, True])
+@pytest.mark.parametrize('backend_name', ['serial', 'rigctld'])
+def test_verified_ptt_line_completes_without_daemon_ptt_support(tmp_path, monkeypatch,
+                                                              capsys, inherited, backend_name):
+    import json
+    from hfmodem.core import cat
+    descriptor = object()
+    requests = []
+    monkeypatch.setattr(claim, 'bootstrap', lambda: None)
+    monkeypatch.setattr(claim, 'state_dir', lambda: tmp_path)
+    monkeypatch.setattr(claim, 'acquire', lambda *a, **kw: descriptor)
+    monkeypatch.setattr(claim, 'close', lambda *a: None)
+    monkeypatch.setattr(claim, 'release', lambda *a, **kw: None)
+    monkeypatch.setattr(claim, 'line_factory', lambda *a, **kw: None)
+    monkeypatch.setattr(claim, 'line_proof', lambda *a: 'low')
+
+    class Driver:
+        def __init__(self, *args):
+            pass
+        def _run(self):
+            pass
+        def open(self):
+            pass
+        def freq(self):
+            requests.append(b'f\n')
+            return 7100000
+        def ptt_state(self):
+            pytest.fail('verified PTT line needs no CAT PTT query')
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cat, 'YaesuCat', Driver)
+
+    class Connection:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def sendall(self, command):
+            requests.append(command)
+            self.command = command
+        def settimeout(self, timeout):
+            pass
+        def recv(self, size):
+            # Launchers set ptt_type=None: get_ptt is unavailable.
+            return b'7100000\n' if self.command == b'f\n' else b'RPRT -11\n'
+
+    monkeypatch.setattr(down.socket, 'create_connection', lambda *a, **kw: Connection())
+    settings = down.Settings(None, 0, backend_name, '127.0.0.1', 14599, None, 'fake', {})
+    backend = NS(received=lambda: descriptor if inherited else None,
+                 recover=lambda: None, gate=lambda: None, proof=nullcontext, close=lambda: None)
+    flow = down.Flow(settings, backend)
+    monkeypatch.setattr(flow, 'settle', lambda acquire=None: acquire() if acquire else None)
+    assert flow.run() == 0
+    assert requests == [b'f\n']
+    assert 'CLEANUP COMPLETE' in capsys.readouterr().out
+    record = json.loads((tmp_path / 'cleanup.json').read_text())
+    assert (record['line'], record['cat']) == ('low', 'ok')
+
+
+@pytest.mark.parametrize('inherited', [False, True])
+@pytest.mark.parametrize('line', ['low', 'none'])
+@pytest.mark.parametrize('failure', ['unavailable', 'invalid'])
+def test_cat_trouble_is_only_a_note_after_verified_low_line(
+        tmp_path, monkeypatch, capsys, inherited, line, failure):
+    import json
+
+    descriptor = object()
+    monkeypatch.setattr(claim, 'bootstrap', lambda: None)
+    monkeypatch.setattr(claim, 'state_dir', lambda: tmp_path)
+    monkeypatch.setattr(claim, 'acquire', lambda *a, **kw: descriptor)
+    monkeypatch.setattr(claim, 'close', lambda *a: None)
+    monkeypatch.setattr(claim, 'release', lambda *a, **kw: None)
+    monkeypatch.setattr(claim, 'line_factory', lambda *a, **kw: None)
+    monkeypatch.setattr(claim, 'line_proof', lambda *a: line)
+
+    class Connection:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def sendall(self, command):
+            pass
+        def settimeout(self, timeout):
+            pass
+        def recv(self, size):
+            return b'RPRT -11\n'
+
+    def connect(*a, **kw):
+        if failure == 'unavailable':
+            raise ConnectionRefusedError('daemon unavailable')
+        return Connection()
+
+    monkeypatch.setattr(down.socket, 'create_connection', connect)
+    settings = down.Settings(None, 0, 'rigctld', '127.0.0.1', 14599,
+                             None, 'fake' if line == 'low' else None, {})
+    backend = NS(received=lambda: descriptor if inherited else None,
+                 recover=lambda: None, gate=lambda: None, proof=nullcontext, close=lambda: None)
+    flow = down.Flow(settings, backend)
+    monkeypatch.setattr(flow, 'settle', lambda acquire=None: acquire() if acquire else None)
+    if line == 'none':
+        with pytest.raises(ConnectionRefusedError if failure == 'unavailable' else claim.ClaimError):
+            flow.run()
+        assert 'CLEANUP COMPLETE' not in capsys.readouterr().out
+        assert not (tmp_path / 'cleanup.json').exists()
+        return
+    assert flow.run() == 0
+    output = capsys.readouterr().out
+    assert 'CAT note:' in output and 'NOT CONFIRMED' not in output
+    assert 'CAT failed\n' not in output
+    assert 'CLEANUP COMPLETE' in output
+    record = json.loads((tmp_path / 'cleanup.json').read_text())
+    assert (record['line'], record['cat']) == ('low', 'failed')
+
+
+@pytest.mark.parametrize('ptt_port', [None, 'fake'])
+@pytest.mark.parametrize('state', [False, True, None])
+def test_standalone_cleanup_reads_saved_serial_backend(
+        tmp_path, monkeypatch, capsys, ptt_port, state):
+    import json
+    from hfmodem.core import cat
+
+    descriptor = object()
+    owner = NS(nonce=123)
+    requests = []
+    monkeypatch.setattr(claim, 'bootstrap', lambda: None)
+    monkeypatch.setattr(claim, 'state_dir', lambda: tmp_path)
+    holder = claim.holder
+    monkeypatch.setattr(claim, 'holder', lambda selected:
+                        owner if selected is descriptor else holder(selected))
+    monkeypatch.setattr(claim, 'release', lambda *a, **kw: None)
+    monkeypatch.setattr(claim, 'close', lambda *a: None)
+    monkeypatch.setattr(claim, 'line_factory', lambda *a, **kw: None)
+    monkeypatch.setattr(claim, 'line_proof', lambda *a: 'low' if ptt_port else 'none')
+    claim.claim_path().write_text('101 started console pactor 123 prior arm\n')
+    down.record_cat_backend(descriptor, 'serial')
+    down.record_daemon_stop(descriptor)
+
+    def acquire(*a, **kw):
+        assert kw['publish'] is False
+        return descriptor
+
+    monkeypatch.setattr(claim, 'acquire', acquire)
+
+    class Driver:
+        def __init__(self, *args):
+            pass
+        def _run(self):
+            pass
+        def open(self):
+            requests.append('open')
+        def freq(self):
+            requests.append('frequency')
+            return 7100000
+        def ptt_state(self):
+            requests.append('PTT')
+            return state
+        def close(self):
+            requests.append('close')
+
+    monkeypatch.setattr(cat, 'YaesuCat', Driver)
+    def dead_daemon(*a, **kw):
+        raise ConnectionRefusedError('daemon intentionally stopped')
+    monkeypatch.setattr(down.socket, 'create_connection', dead_daemon)
+    settings = down.Settings(None, 0, 'rigctld', '127.0.0.1', 14599, 'fake', ptt_port, {})
+    backend = NS(settings=settings, received=lambda: None, recover=lambda: None,
+                 gate=lambda: None, proof=nullcontext, close=lambda: None)
+    flow = down.Flow(settings, backend)
+    def settle(acquire=None):
+        assert backend.settings.backend == 'serial'
+        return acquire() if acquire else None
+    monkeypatch.setattr(flow, 'settle', settle)
+    confirmed = bool(ptt_port) or state is False
+    if confirmed:
+        assert flow.run() == 0
+        record = json.loads((tmp_path / 'cleanup.json').read_text())
+        assert (record['line'], record['cat']) == ('low' if ptt_port else 'none', 'ok')
+    else:
+        with pytest.raises(claim.ClaimError, match='CAT PTT not confirmed unkeyed'):
+            flow.run()
+        assert not (tmp_path / 'cleanup.json').exists()
+    assert ('CLEANUP COMPLETE' in capsys.readouterr().out) == confirmed
+    assert requests == ['open', 'frequency', *([] if ptt_port else ['PTT']), 'close']
+
+
+@pytest.mark.parametrize('publication', ['later-arm', 'missing', 'empty', 'partial'])
+@pytest.mark.parametrize('keyed', [False, True])
+def test_standalone_cleanup_rejects_saved_backend_without_matching_arm(
+        tmp_path, monkeypatch, capsys, publication, keyed):
+    import json
+    from hfmodem.core import cat
+
+    monkeypatch.setattr(claim, 'state_dir', lambda: tmp_path)
+    monkeypatch.setattr(claim, 'bootstrap', lambda: None)
+    monkeypatch.setattr(claim, 'release', lambda *a, **kw: None)
+    monkeypatch.setattr(claim, 'close', lambda *a: None)
+    (tmp_path / 'cat-backend.json').write_text(json.dumps(dict(nonce='123', backend='serial')))
+    if publication != 'missing':
+        claim.claim_path().write_text({
+            'later-arm': '101 started shell cat-only 789 later arm\n',
+            'empty': '', 'partial': '101 started shell cat-only 789',
+        }[publication])
+
+    def acquire(*a, **kw):
+        assert kw['publish'] is False
+        return object()
+
+    monkeypatch.setattr(claim, 'acquire', acquire)
+    monkeypatch.setattr(cat, 'YaesuCat', lambda *a: pytest.fail('used older arm serial backend'))
+    requests = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def sendall(self, command):
+            requests.append(command)
+            self.command = command
+        def settimeout(self, timeout):
+            pass
+        def recv(self, size):
+            return {b'f\n': b'7100000\n', b'\\set_cache 0\n': b'RPRT 0\n',
+                    b't\n': b'1\n' if keyed else b'0\n'}[self.command]
+
+    monkeypatch.setattr(down.socket, 'create_connection', lambda *a, **kw: Connection())
+    settings = down.Settings(None, 0, 'rigctld', '127.0.0.1', 14599, 'fake', None, {})
+    backend = NS(received=lambda: None, recover=lambda: None, gate=lambda: None,
+                 proof=nullcontext, close=lambda: None)
+    flow = down.Flow(settings, backend)
+    def settle(acquire=None):
+        assert backend.settings.backend == 'rigctld'
+        return acquire()
+    monkeypatch.setattr(flow, 'settle', settle)
+    if keyed:
+        with pytest.raises(claim.ClaimError, match='CAT PTT not confirmed unkeyed'):
+            flow.run()
+        assert not (tmp_path / 'cleanup.json').exists()
+    else:
+        assert flow.run() == 0
+        record = json.loads((tmp_path / 'cleanup.json').read_text())
+        assert (record['line'], record['cat']) == ('none', 'ok')
+    output = capsys.readouterr().out
+    reason = 'nonce does not match cleanup arm' if publication == 'later-arm' else 'arm unavailable'
+    assert f'CAT note: saved backend {reason}' in output
+    assert 'using configured rigctld' in output
+    assert ('CLEANUP COMPLETE' in output) != keyed
+    assert requests == [b'f\n', b'\\set_cache 0\n', b't\n']
+
+
+@pytest.mark.parametrize('keyed', [False, True])
+@pytest.mark.parametrize('cache_reply', [b'RPRT 0\n', b'RPRT -1\n', b'0\n', b'',
+                                       b'RPRT 0', b'RPRT 0\n0\n'])
+def test_daemon_ptt_proof_bypasses_stale_unkeyed_cache(monkeypatch, keyed, cache_reply):
+    requests = []
+
+    class Connection:
+        cached = True
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            requests.append('close')
+        def sendall(self, command):
+            requests.append(command)
+            self.command = command
+            if command == b'\\set_cache 0\n' and cache_reply == b'RPRT 0\n':
+                self.cached = False
+            self.replied = False
+        def settimeout(self, timeout):
+            pass
+        def recv(self, size):
+            if self.replied:
+                return b''
+            self.replied = True
+            if self.command == b'f\n':
+                return b'7100000\n'
+            if self.command == b'\\set_cache 0\n':
+                return cache_reply
+            assert self.command == b't\n'
+            return b'1\n' if keyed and not self.cached else b'0\n'
+
+    monkeypatch.setattr(down.socket, 'create_connection', lambda *a, **kw: Connection())
+    settings = down.Settings(None, 0, 'rigctld', '127.0.0.1', 14599, None, None, {})
+    if cache_reply == b'RPRT 0\n' and not keyed:
+        assert settings.cat_proof() == 'ok'
+    else:
+        with pytest.raises(claim.ClaimError):
+            settings.cat_proof()
+    commands = [b'f\n', b'\\set_cache 0\n']
+    if cache_reply == b'RPRT 0\n':
+        commands.append(b't\n')
+    assert requests == [*commands, 'close']
 
 
 @pytest.mark.parametrize('name', ('x6100', 'x6100_stock', 'x6100_relay'))

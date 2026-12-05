@@ -13,7 +13,7 @@
     "8": {
       "corpus_path": "ve6scl-query-1024/peer-frame8.wav",
       "sha256": "109adaaf7841440d8aa189c0ad8fc8c56b11442a797b2d1a795c70754a33425b",
-      "source": "recorded VARA HF reply, 2026-10-24 (frame 8)",
+      "source": "recorded reply, 2026-10-24 (frame 8)",
       "samples": [
         1133122,
         1208258
@@ -23,7 +23,7 @@
     "18": {
       "corpus_path": "ve6scl-query-1024/peer-frame18.wav",
       "sha256": "8412e06cfc2b53ab132cd369d141ecfa1b7fd2d4e596e46ebe7a817cea35444b",
-      "source": "recorded VARA HF reply, 2026-10-24 (frame 18)",
+      "source": "recorded reply, 2026-10-24 (frame 18)",
       "samples": [
         1131025,
         1206161

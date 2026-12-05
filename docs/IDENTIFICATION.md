@@ -87,7 +87,7 @@ Any transmission that carries the station's call decodably identifies it once
 it completes: CQ frames (including the plain beacon), advanced beacon text,
 `/all` frames by their AX.25 source address, and the setup frame of a link we
 call. Chat text naming the call, such as our opening `de W9SSJ <R+06>`, restarts
-the clock once the host has it: VARA delivers queued text in order or
+the clock once the host has it: the modem delivers queued text in order or
 the link fails, but BUFFER names no write, so no report can say when the text
 left. Text never stands in for the closing ID; the QSO's transmissions still owe
 it. Connect requests and responses carry only a hash of the call, and ARQ data,
@@ -95,8 +95,8 @@ ACK, keepalive and disconnect frames carry none, so they do not identify the
 station. With a distinct CW call, only frames and text naming that call count.
 
 Inside a link the periodic ID is never CW, which would key over the peer's
-over. It is our opening report sent again as chat text, `de CALL <R±NN>`, as
-stock VarAC sends it: P1 session 6 holds N2KBE's `de N2KBE <R+06>` twice, 601 s
+over. It is our opening report sent again as chat text, `de CALL <R±NN>`.
+Recorded P1 session 6 holds N2KBE's `de N2KBE <R+06>` twice, 601 s
 apart. It goes out in our turn, as all queued text does, behind any text still
 queued, and waits for a signal report to carry. It is queued two minutes before
 the interval ends, or half the interval when that is shorter, so that it is on
@@ -111,9 +111,8 @@ LOW. Otherwise, as on error unwinding, it reports the unidentified
 transmissions for the operator to identify by hand.
 
 The closing ID does not key over the peer's. When we close, ours goes out at
-once on a clear channel. When the peer closes, ours waits for its ID, as stock
-VarAC's receiving side does. Once reception is heard, ours waits for 0.5 s of
-clear channel and goes out anyway at 8 s.
+once on a clear channel. When the peer closes, ours waits for its ID.
+Once reception is heard, ours waits for 0.5 s of clear channel and goes out anyway at 8 s.
 
 `[station] closing_cwid = false` turns off the end-of-QSO CW ID when the
 digital and CW calls match; a distinct CW call keeps it on. The QSO's

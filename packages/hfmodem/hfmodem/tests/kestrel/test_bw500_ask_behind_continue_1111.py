@@ -11,8 +11,8 @@ and missed its tail. The turn change ended the receive window, so each of the
 answerer's seven queries that did read here found no answer to repeat, and the
 answerer closed with the line unsent.
 
-A VARA HF receiver never asks while an over of the peer's delivery is
-outstanding: in 19 VARA HF pairs with traffic queued both ways, the turn moved
+A receiver never asks while an over of the peer's delivery is
+outstanding: in 19 pairs with traffic queued both ways, the turn moved
 only behind the sender's last over.
 """
 import numpy as np

@@ -35,7 +35,69 @@ def same_port(a, b):
     return os.path.realpath(a) == os.path.realpath(b)
 
 
+def require_role(port, role):
+    """Validate a manual Windows CP2105 selection without opening it.
+
+    The Enhanced interface (0) carries CAT/flow control; Standard (1) is
+    the dedicated PTT interface. Use USB identity, never friendly-name guesses.
+    pyserial's SetupAPI enumeration exposes MI in the location suffix.
+    Other adapters keep their explicitly configured RTS/DTR/CAT profiles;
+    this does not assert any driver's physical line or close behaviour.
+    """
+    if role not in ('cat', 'ptt'):
+        raise ValueError('unknown serial role')
+    if os.name != 'nt':
+        return
+    from serial.tools import list_ports
+    matches = [p for p in list_ports.comports() if same_port(port, p.device)]
+    if len(matches) > 1:
+        raise OSError(f'serial role identity ambiguous for {port}')
+    if not matches:
+        raise OSError(f'serial role identity unavailable for {port}')
+    device = matches[0]
+    if device.vid is None or device.pid is None:
+        raise OSError(f'serial role identity unavailable for {port}: missing USB VID/PID')
+    if (device.vid, device.pid) != (0x10c4, 0xea70):
+        return device
+    interface = re.search(r':[^:.]+\.([01])$', device.location or '')
+    expected = '0' if role == 'cat' else '1'
+    if interface is None or interface[1] != expected:
+        raise OSError(f'serial role mismatch for {port}: {role} requires CP2105 '
+                      + ('Enhanced' if role == 'cat' else 'Standard') + ' interface')
+    return device
+
+
+def require_roles(cat_port, ptt_port):
+    """Check both roles and a dual-interface adapter's parent identity."""
+    if os.name != 'nt':
+        return
+    if cat_port and ptt_port and same_port(cat_port, ptt_port):
+        raise OSError('CAT and PTT must not share a serial port')
+    cat = require_role(cat_port, 'cat') if cat_port else None
+    ptt = require_role(ptt_port, 'ptt') if ptt_port else None
+    if cat is not None and ptt is not None and all(
+            (p.vid, p.pid) == (0x10c4, 0xea70) for p in (cat, ptt)):
+        if not cat.serial_number or cat.serial_number != ptt.serial_number:
+            raise OSError('serial role pair has missing or different CP2105 USB identities')
+
+
+#: Bounds the driver-owned interval of a Windows open; an open is milliseconds.
+OPEN_GUARD_S = 5.0
+
+
 def open_port(factory, port, *, baudrate, rts, dtr, write_timeout, stopbits=1):
+    if os.name != 'nt':
+        return _open_port(factory, port, baudrate=baudrate, rts=rts, dtr=dtr,
+                          write_timeout=write_timeout, stopbits=stopbits)
+    if rts or dtr:
+        # A raised line is a key-up, and those go through drive() in a key window.
+        raise OSError('a Windows serial port opens with RTS and DTR low')
+    with posix.open_guard(OPEN_GUARD_S):
+        return _open_port(factory, port, baudrate=baudrate, rts=False, dtr=False,
+                          write_timeout=write_timeout, stopbits=stopbits)
+
+
+def _open_port(factory, port, *, baudrate, rts, dtr, write_timeout, stopbits):
     options = dict(rtscts=False, dsrdtr=False) if os.name == 'nt' else {}
     ser = factory(port=None, baudrate=baudrate, bytesize=8, parity='N',
                   stopbits=stopbits, timeout=0, write_timeout=write_timeout, **options)
@@ -99,13 +161,21 @@ def drive(ser, line, on):
     """Set RTS or DTR, raising when the driver refuses.
 
     pyserial's Windows setters discard EscapeCommFunction's result, so a refused
-    clear would pass for an accepted one. Windows only; POSIX keying is ptt.py's."""
+    clear would pass for an accepted one. Windows only; POSIX keying is ptt.py's.
+    Raising a line is a key-up, whoever asks: the only way to the driver is the
+    native deadman's gate, which admits it inside a live key window alone."""
     import ctypes
 
-    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    if not kernel32.EscapeCommFunction(ctypes.c_void_p(ser._port_handle), _ESCAPE[line, bool(on)]):
+    if on:
+        accepted = posix.key_line(ser._port_handle, _ESCAPE[line, True])
+    else:
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        accepted = kernel32.EscapeCommFunction(ctypes.c_void_p(ser._port_handle), _ESCAPE[line, False])
+    if not accepted:
         raise ctypes.WinError(ctypes.get_last_error())
-    setattr(ser, '_' + line + '_state', bool(on))
+    # These are DCB inputs, not output readback. Timeout/baud reconfiguration
+    # calls SetCommState outside the gate; it must always carry disabled lines.
+    setattr(ser, '_' + line + '_state', False)
 
 
 def read_outputs(ser, wait_s=0.25):
@@ -183,11 +253,38 @@ def _remaining(deadline):
     return remaining
 
 
+def _set_timeout(ser, name, value):
+    """Change only COMMTIMEOUTS. pyserial's setters also rewrite the DCB,
+    which would lower a deliberately high CAT line even with our low cache.
+    Keep pyserial's timeout cache in step for its read/write completion logic.
+    """
+    import ctypes
+    from serial.win32 import COMMTIMEOUTS, SetCommTimeouts
+
+    read = value if name == 'timeout' else ser.timeout
+    write = value if name == 'write_timeout' else ser.write_timeout
+    timeouts = COMMTIMEOUTS()
+    if read == 0:
+        timeouts.ReadIntervalTimeout = 0xffffffff
+    elif read is not None:
+        timeouts.ReadTotalTimeoutConstant = max(int(read * 1000), 1)
+    interval = getattr(ser, '_inter_byte_timeout', None)
+    if read != 0 and interval is not None:
+        timeouts.ReadIntervalTimeout = max(int(interval * 1000), 1)
+    if write == 0:
+        timeouts.WriteTotalTimeoutConstant = 0xffffffff
+    elif write is not None:
+        timeouts.WriteTotalTimeoutConstant = max(int(write * 1000), 1)
+    if not SetCommTimeouts(ser._port_handle, ctypes.byref(timeouts)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    setattr(ser, '_' + name, value)
+
+
 def write(ser, raw, deadline):
     if os.name == 'nt':
         remaining = _remaining(deadline)
         if ser.write_timeout != remaining:
-            ser.write_timeout = remaining
+            _set_timeout(ser, 'write_timeout', remaining)
         if ser.write(raw) != len(raw):
             raise OSError('CAT short write')
         return
@@ -209,14 +306,14 @@ def read(ser, wait):
     wait = max(0, wait)
     if os.name == 'nt':
         if ser.timeout != wait:
-            ser.timeout = wait
+            _set_timeout(ser, 'timeout', wait)
         chunk = ser.read(1)
         if not chunk:
             return b''
         waiting = ser.in_waiting
         if waiting:
             if ser.timeout != 0:
-                ser.timeout = 0
+                _set_timeout(ser, 'timeout', 0)
             chunk += ser.read(waiting)
         return chunk
     readable, _, _ = select.select([ser.fileno()], [], [], wait)

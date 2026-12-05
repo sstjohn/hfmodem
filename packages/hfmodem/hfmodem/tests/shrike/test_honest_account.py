@@ -122,36 +122,29 @@ def _run_out_the_window(host: PtcHost, answers) -> list[str]:
 
 # -- the fallback line: three states, and it says which -----------------------
 
-def test_the_fallback_names_the_peer_that_answered_rather_than_denying_it():
+def test_a_granting_peer_is_never_reported_as_refusing_or_silent():
     """DEFECT 1, the sentence the whole investigation was read off.
 
-    Sixteen zero-error grants arrived after this line printed, and it says the
-    peer did nothing. What the receiver was actually in is the state below --
-    heard, at zero bit errors, and not acted on -- and that is the finding an
-    operator can do something with.
-
-    THE PROPERTY, NOT THE SENTENCE. What has to hold is that the line credits the
-    peer with having answered and counts the answers; the wording it does that in
-    is free to change, and pinning the whole sentence is what makes the next
-    rewording look like a regression.
+    Sixteen zero-error grants arrived after a fallback line printed, and it
+    said the peer did nothing. A peer that goes on granting is now answered
+    with the entry packet for as long as it asks, so nothing is printed over
+    its grants at all: not a refusal, not silence, not a fallback.
     """
     host = _granted()
     lines = _run_out_the_window(host, lambda: [_grant()])
-    fell = [ln for ln in lines if "falls back to PACTOR-1" in ln]
-    assert fell, lines[-4:]
-    assert "the peer never took the entry packet" not in fell[0]
-    assert "it answered" in fell[0], fell[0]
-    assert "14 complete grants and 0 partial repeat matches" in fell[0], fell[0]
-    assert "remote entry reception and mode compatibility remain unknown" in fell[0]
-    # ...and it must not claim silence, which is the other window's finding.
-    assert "NOTHING AT ALL" not in fell[0], fell[0]
+    assert host.protocol is Protocol.PACTOR3 and host.arq.entry_pending
+    said = "\n".join(lines)
+    assert "falls back to PACTOR-1" not in said
+    assert "the peer never took the entry packet" not in said
+    assert "NOTHING AT ALL" not in said and "still keying it" not in said
 
 
 def test_a_window_that_carried_nothing_says_so_and_says_only_that():
     host = _granted()
     lines = _run_out_the_window(host, list)
-    fell = [ln for ln in lines if "falls back to PACTOR-1" in ln]
-    assert fell and "WE HEARD NOTHING AT ALL" in fell[0], fell[-1:] or lines[-3:]
+    told = [ln for ln in lines if "still keying it" in ln]
+    assert len(told) == 1 and "WE HEARD NOTHING AT ALL" in told[0], lines[-3:]
+    assert host.protocol is Protocol.PACTOR3 and host.arq.entry_pending
 
 
 def test_a_burst_under_our_own_carrier_is_reported_as_ours():
@@ -171,10 +164,10 @@ def test_a_burst_under_our_own_carrier_is_reported_as_ours():
         return []
 
     lines = _run_out_the_window(host, answer)
-    fell = [ln for ln in lines if "falls back to PACTOR-1" in ln]
-    assert fell, lines[-4:]
-    assert "WE WERE TRANSMITTING OVER THE ANSWER" in fell[0], fell[0]
-    assert "about this station, not about the peer" in fell[0], fell[0]
+    told = [ln for ln in lines if "still keying it" in ln]
+    assert told, lines[-4:]
+    assert "WE WERE TRANSMITTING OVER THE ANSWER" in told[0], told[0]
+    assert "about this station, not about the peer" in told[0], told[0]
 
 
 def test_the_signed_turnaround_is_what_makes_the_three_separable():
@@ -206,14 +199,18 @@ def test_a_peer_that_only_answers_never_takes_the_channel_from_us():
     instant for five cycles -- so the trigger is now a direct contributor to
     keying over another station, not only to a wrong verdict.
     """
-    host = _granted()
-    _run_out_the_window(host, lambda: [_grant()])
-    for _ in range(host.arq.cfg.max_retries + 6):
+    host = PtcHost(peer=_Seam(), mycall="W9SSJ")
+    host.stay_in_pactor1 = True     # the grant is declined: this is a P1 link
+    host.arq.on_host_connect("W9SSJ", "WS8EOC")
+    host.on_rx_event(_cs(pactor1.CS_SPEED))
+    host.tick()
+    host.arq.on_host_data(b"traffic the gateway never acknowledges")
+    for _ in range(2 * ENTRY_GRANT_CYCLES + host.arq.cfg.max_retries + 6):
         host.on_rx_event(_grant())
         host.tick()
         if host.arq.state not in (State.CONNECTED, State.DISCONNECTING):
             break
-    assert host.arq.role is ISS, "the link reversed onto a peer that was answering"
+        assert host.arq.role is ISS, "the link reversed onto a peer that was answering"
     assert not any("yield the link and listen" in ln for ln in host.log_lines)
     told = [ln for ln in host.log_lines if "NOT reversing" in ln]
     assert told, "the declined changeover was silent: " + str(host.log_lines[-3:])

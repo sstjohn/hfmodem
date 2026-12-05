@@ -66,12 +66,15 @@ def test_f3_captured_request_is_canceled_by_recovery(managed, recovery):
         if recovery == 'disabled': m.sends_data = False
         if recovery == 'empty': a._outbuf.clear()
         assert not m.can_key(captured)
+        assert m.peer_watch is None and m.state == State.IRS_ANSWER
+        assert m.next_offer_at == KEY+round(20*FS)
         m.silence(KEY+60000)
     assert not m.can_key(captured)
     live = m.decide((8911870 if recovery == 'exhaustion' else KEY+CYCLE)-m.lead)
     assert live is not captured and live.word == 'X27'
     assert live.state == State.IRS_ANSWER
     assert m.can_key(live) and a.tx_acked_bytes == 0
+    assert not m.can_key(captured)
 
 
 @pytest.mark.parametrize('kind', [Kind.LONG, Kind.CHIRP])
@@ -112,7 +115,7 @@ def test_f4_coincident_primary_keeps_ordinary_receive(kind, status, variant):
 @pytest.mark.parametrize('kind', [Kind.LONG, Kind.CHIRP])
 @pytest.mark.parametrize('terminal', [False, True])
 def test_f5_revoked_header_refinement_retains_primary_source(kind, terminal):
-    m, a = setup()
+    m, a = setup(b'TEST\r')
     delivered = []
     m.adapter.host = SimpleNamespace(deliver=delivered.append, supervisor=lambda *a: None)
     m.observe(packet(), now=AT+158400)
@@ -126,6 +129,7 @@ def test_f5_revoked_header_refinement_retains_primary_source(kind, terminal):
     with rx.scoped_clock(rx.peer_watch.clock, watch_generation=g):
         header = rx.register(replace(o, frame=None, provisional=True))
     m.observe(header, now=o.stream_sample+24000)
+    m._recover_peer_turn()  # Header completion retains ordinary IRS authority.
     if terminal: m.finish_application(o.stream_sample+24000)
     else: m.revoke_peer_watch()
     rx.sync_peer_watch(None)
@@ -192,9 +196,9 @@ def test_f7_skipped_ack_renews_at_candidate_raster(skip):
     m.reschedule_breakin(due-m.lead)
     p = m.decide(due-m.lead)
     assert p.word == 'Y27' and p.stream_sample == due and m.can_key(p)
-    assert m.next_offer_at == 9691870 and m.peer_watch.attempts == 4
+    assert m.next_offer_at == 9691870 and m.peer_watch is None and m.breakins == 4
     m.refused('deadline')
-    assert m.next_offer_at == 9691870 and m.peer_watch.attempts == 4
+    assert m.next_offer_at == 9691870 and m.peer_watch is None and m.breakins == 4
     p = m.decide(due+CYCLE-m.lead)
     assert p.word == 'Y27' and p.stream_sample == due+CYCLE
     m.keyed()
@@ -222,8 +226,8 @@ def test_f3_refusals_inside_actual_attempt_group(after, reason):
         p = m.decide(due-m.lead)
         assert p.word == 'Y27' and p.stream_sample == due
         m.keyed(due)
-        m.silence(due+60000)
         assert m.peer_watch.attempts == i+1 and m.peer_watch.last_attempt == due
+        m.silence(due+60000)
         due += CYCLE
     assert m._next.word == 'X27' and m._next.state == State.IRS_ANSWER
     assert m.next_offer_at == due-CYCLE+960000 and a.tx_acked_bytes == 0
@@ -241,7 +245,7 @@ def test_f7_skipped_ack_then_current_invitation_keeps_floor_until_key():
     m.observe(rx.register(packet(at, Kind.LONG, 0x42).observation), now=at+158400)
     p = m.decide(9811870-m.lead)
     assert p.word == 'Y27' and p.stream_sample == 9811870 and m.can_key(p)
-    assert m.next_offer_at == 9691870 and m.peer_watch.attempts == 4
+    assert m.next_offer_at == 9691870 and m.peer_watch is None and m.breakins == 4
     m.keyed()
     assert m.next_offer_at is None and m.peer_watch.attempts == 1 and a.tx_acked_bytes == 0
 
@@ -253,7 +257,7 @@ def test_f3_strict_floor_survives_proposal_and_admission(at):
     m.reschedule_breakin(at-m.lead)
     p = m.decide(at-m.lead)
     assert p.stream_sample == 9811870 and p.word == 'Y27'
-    assert m.next_offer_at == floor and m.peer_watch.attempts == 4
+    assert m.next_offer_at == floor and m.peer_watch is None and m.breakins == 4
     early = replace(p, stream_sample=floor-1)
     m._next = early
     assert not m.can_key(early), 'exercise the floor guard with a current captured object'
@@ -269,6 +273,7 @@ def test_f5_obsolete_header_cannot_gain_new_receive_authority(kind, boundary):
     delivered = []
     m.adapter.host = SimpleNamespace(deliver=delivered.append, supervisor=lambda *a: None)
     m.observe(packet(), now=AT+158400)
+    legacy(m)  # An actual crossing request opens the watched read.
     rx = P4Receiver(FS, admitted=True, chirp=True)
     rx.clock = Clock(Expect.PACKET, AT+CYCLE, .330, 3.75, -.19)
     rx.sync_peer_watch(m.peer_watch)
@@ -374,9 +379,11 @@ def ordinary_captured_request(*, managed=False):
     due = 10*FS+round(m.t[Kind.LONG]*FS)
     answer = m.decide(due-m.lead)
     assert answer.state == State.IRS_ANSWER and m.can_key(answer)
-    m.keyed()
     a.on_host_data(b'our mail')
-    m._break_in(due+CYCLE)
+    m._break_in(due)
+    assert m.peer_watch is None
+    m.keyed()
+    m.silence(due+60000)
     captured = m.decide(due+CYCLE-m.lead)
     assert captured.word == 'Y27' and captured.peer_watch_generation is not None
     assert m.can_key(captured)
@@ -429,10 +436,9 @@ def test_identity_scope_every_nonplacement_field_must_match(field, value):
 @pytest.mark.parametrize('current', ['absent', 'held_answer'])
 def test_identity_scope_same_generation_recovery_cancels_ordinary_capture(current):
     m, a, captured = ordinary_captured_request()
-    generation = m.peer_watch.generation
     assert m._held_answer is not None
     m._recover_peer_turn(None if current == 'absent' else captured.stream_sample)
-    assert m.peer_watch.generation == generation
+    assert m.peer_watch is None
     if current == 'absent':
         assert m._next is None
     else:
@@ -470,16 +476,16 @@ def test_identity_scope_protocol0_compatibility_does_not_bypass_cancellation(can
         reg = ordinary_packet(Kind.LONG, 13.75, 0x02, b'new peer source', width=69)
         m.observe(replace(reg, peer_watch_generation=generation),
                   now=round(13.75*FS)+158400)
-        assert m.state == State.IRS_ANSWER and m.peer_watch.generation != generation
+        assert m.state == State.IRS_ANSWER and m.peer_watch is None
         assert not m.can_key(retry)
     elif cancellation == 'exhaustion':
-        for i in range(4):
+        for i in range(3):
             due = captured.stream_sample+i*CYCLE
             p = m.decide(due-m.lead)
             assert p.word == 'Y27' and m.can_key(p)
             m.keyed(due)
             m.silence(due+60000)
-        assert m.peer_watch.generation == generation and m.peer_watch.attempts == 4
+        assert m.peer_watch is None and m.breakins == 4
         assert m._next.state == State.IRS_ANSWER and m.can_key(m._next)
     elif cancellation in ('gated', 'empty', 'disabled'):
         if cancellation == 'gated': m.allow_breakin = False

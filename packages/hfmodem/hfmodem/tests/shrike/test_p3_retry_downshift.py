@@ -34,7 +34,7 @@ def assert_pending(host):
     assert a._inflight.payload + bytes(a._outbuf) == BODY[23:]
 
 
-def test_recorded_ws8eoc_controls_bound_trial_then_hold_established_speed():
+def test_recorded_ws8eoc_controls_bound_trial_before_established_budget():
     if not (FIXTURE / 'controls.json').is_file():
         pytest.skip(f'optional recording metadata is not included: {FIXTURE}')
     meta = json.loads((FIXTURE / 'controls.json').read_text())
@@ -169,7 +169,7 @@ def test_maxtry_counts_total_keyed_attempts(attempts, plain):
     assert host.arq.speed_level == 2
     for _ in range(10):
         control(host, 2)
-    assert host.arq.speed_level == 2 and host.arq._inflight.trial_from is None
+    assert host.arq.speed_level == 1 and host.arq._inflight.trial_from is None
     assert_pending(host)
 
 
@@ -179,12 +179,12 @@ def test_acknowledged_trial_establishes_speed_and_next_cs4_starts_new_trial():
     assert host.arq.tx_seq == 3 and host.arq._inflight.trial_from is None
     for _ in range(8):
         control(host, 1)  # Request repeat of established counter 3 at SL3.
-    assert host.arq.speed_level == 3
+    assert host.arq.speed_level == 2
     control(host, 4)
-    assert host.arq.speed_level == 4 and host.arq._inflight.trial_from == 3
+    assert host.arq.speed_level == 3 and host.arq._inflight.trial_from == 2
     control(host, 2)
     control(host, 2)
-    assert host.arq.speed_level == 3 and host.arq.tx_seq == 0
+    assert host.arq.speed_level == 2 and host.arq.tx_seq == 0
 
 
 def test_refused_first_trial_packet_has_not_spent_an_attempt():

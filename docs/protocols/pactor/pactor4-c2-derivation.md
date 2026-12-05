@@ -4,8 +4,7 @@
 
 The runtime needs **13** distinct C2 permutation sizes:
 280, 348, 352, 704, 1056, 1160, 1408, 1656, 4140, 8280, 12420, 16560, 20700.
-The permutations were measured from recordings first; a matching CML recipe
-was then found for twelve of them. **1160 does not yet have a
+Twelve permutations have matching CML recipes. **1160 does not yet have a
 recovered CML seed/history.** The 2484 table has a recovered recipe useful for
 understanding the 1656 session, but is research-only and is not a runtime table.
 

@@ -16,7 +16,7 @@ link-setup ([`04 §4.2A`](04-frame-block-formats.md)), runs every level to the t
 
 ## 6.1 Speed-level ladder (500 Hz)
 
-The BW500 levels below are those VARA HF stations key.
+The BW500 levels below were observed in recorded sessions.
 
 | Level | Rate (`BITRATE (N)`) | Net payload / block | Modulation (→[01](01-physical-layer.md)) | FEC rate (→[03](03-coding.md)) |
 |-------|----------------------|---------------------|------------------------------------------|--------------------------------|
@@ -25,7 +25,7 @@ The BW500 levels below are those VARA HF stations key.
 | **4** (speed limited cap) | **88 bps** | **43 bytes** | (→01) | (→03) |
 | 5–13 (high speed capable) | see §6.1c | | tone at 5–6, OFDM at 7–13 | 1/2 to 5/6 |
 
-> Net payload per block is what VARA HF clears from `BUFFER`: each ACKed block
+> Net payload per block is what the modem clears from `BUFFER`: each ACKed block
 > clears exactly 43 raw bytes at L4 and 34 at L3. `BUFFER` counts raw host bytes
 > irrespective of `COMPRESSION TEXT`; payload content does not change the figure
 > (43 B/block at L4 for every payload). Levels 4–13 are tabulated with their
@@ -59,7 +59,7 @@ do not restrict kestrel’s codec coverage.
 
 ## 6.1b The widest, fastest mode
 
-The top of VARA's mode space:
+The highest VARA mode:
 
 | Parameter | Value |
 |---|---|
@@ -151,12 +151,13 @@ indexed by the raw bit group `v` (`tablegen.constellation(pos)[v]`), with no Gra
   axis minus the four `(±5,±5)` corners (the corners' modulus is 1.5); mean power
   0.900, `d_min = 0.424264`, moduli `{0.3, 0.671, 0.9, 1.082, 1.237}`
 
-All 32 cross labels are exact on tape (`evidence/TABLE-bw2300-const.md` §4).
+All 32 pos-4 labels are observed in recordings. See the
+[L16 waveform check](evidence/TABLE-bw2300-const.md#evidence-in-order-found).
 `hfmodem/kestrel/rx/tablegen.py` generates the four columns (gate:
 `tests/gates/test_tablegen.py`).
 
 **What is validated.** Every tone and OFDM row decodes byte-exact from the
-high speed capable recordings of VARA HF links, at all three
+recordings of high speed capable links, at all three
 bandwidths: 52 of 54 BW2300 tone overs, 124 of 126 BW2750 and BW500 tone overs,
 and every OFDM frame (46 at BW2300, 69 at BW2750, 60 at BW500); the four failures
 are the noisiest overs on the tapes (`evidence/TABLE-*.md`).
@@ -173,10 +174,10 @@ BW2300 and BW2750 L1–4 and BW500 L1–3 are the index family
 ([`01 §2300`](01-physical-layer.md)): **index / position modulation, value `= −1j`
 one-hot.** The coded value picks the *bin*
 (`bin=((alloc+stride·gray−first_bin)%span)+first_bin`), not a constellation
-point, with no scramble and no CP. rec3 is byte-exact against VARA audio
+point, with no scramble and no CP. rec3 is byte-exact against recorded audio
 (→[`01`](01-physical-layer.md)), and so, since 2026-08-25, is **rec2**.
 
-**rec2 closed (2026-08-25).** Host `BITRATE (3)`, 82 bps, the level a VARA pair
+**rec2 closed (2026-08-25).** Host `BITRATE (3)`, 82 bps, the level a station pair
 drops to below base — both stations of a 2026-08-14 BW2300 session recorded in both
 directions used it for the 37-byte tail of their 126-byte transfer. Measured off
 that recording: **228 emission columns** of 1024 samples (4.86 s of columns,
@@ -226,7 +227,7 @@ code, the frame index of its 8-symbol answer
 full frames, and the IRS's `BITRATE (N) … RX` line equals the ISS's `… TX` line on
 all 489 delivered frames; an undelivered frame gets no RX line. So every rule below
 but the NAK fall and the double frame runs in the IRS. As observed on 5 clean
-sessions and 57 noise ladders between high speed capable VARA HF stations
+sessions and 57 noise ladders between high speed capable stations
 (`evidence/GEARSHIFT-OBSERVED.md`, `ACK-LEVEL-REQUEST.md`):
 
 | rule | observed |
@@ -247,9 +248,9 @@ The SN thresholds themselves are fitted only for levels 5–7
 
 ## 6.3 kestrel's policy
 
-What a VARA HF station does as ISS is fixed by the IRS's codes; what the IRS asks for, and how
+What a station does as ISS is fixed by the IRS's codes; what the IRS asks for, and how
 far a sender falls after a NAK, are each station's own. kestrel's choices below
-are ours, not VARA's (`vara/vara_arq.py`, `arq/phy.py`):
+are implemented in `vara/vara_arq.py` and `arq/phy.py`:
 
 - **As ISS** it obeys every step frame on the peer's stream (`_LEVEL_STEP`),
   within 4..top and within `arq/phy.TX_CEILING`, the highest level its renderer
@@ -264,7 +265,7 @@ are ours, not VARA's (`vara/vara_arq.py`, `arq/phy.py`):
 - **As IRS** it answers NAK on a CRC failure and one level down when the frame
   came in above `arq/phy.RX_CEILING`; a resend that fails too draws the
   16-symbol data NAK (`SESSION_DATA_NAK_CALLER_SHORT`, 61/31, or the
-  responder's 289/31), as a VARA HF IRS keys it, and the next resend is expected
+  responder's 289/31), as recorded from an IRS, and the next resend is expected
   one more level down, and read at the level over that too (`_read_levels`;
   KC9GHZ's greeting came clean at 5 behind our 61/31 on 2026-09-27). The peer's 8-symbol poll (frame 12, `over_poll`) or
   683 idle while an over of its is due draws the short over-NAK (`SESSION_OVER_NAK_SHORT`) and
@@ -279,11 +280,11 @@ are ours, not VARA's (`vara/vara_arq.py`, `arq/phy.py`):
   idle in the peer's turn with an over of its due, our last answer a NAK or
   nothing at all, draws the over-NAK too and never keepalive-a
   (`_reack_on_idle`; KC9GHZ and K7EK-10, 2026-09-27). At BW500 the caller's
-  over-NAK is 60/1117, the frame the VARA HF caller keyed behind the responder's
+  over-NAK is 60/1117, the frame the caller keyed behind the responder's
   short idles on 2026-09-27; 61/541 is the only one recorded at the
   wide bandwidths. Near the end of a delivery it applies the
   frame-count rule to the peer's per-frame field, which counts overs rather than
-  bytes and so approximates the VARA HF IRS's rule. Otherwise it asks up by the number of
+  bytes and so approximates the IRS's rule. Otherwise it asks up by the number of
   required-SNR rows above the frame's level that its cell SNR clears by 3 dB
   (`_REQUIRED_SNR`, `_CLIMB_MARGIN`), at most four and never by a jump onto the
   top two levels; one down when the SNR is under the level's own row; and holds
@@ -319,14 +320,14 @@ as the high speed capable top does, and the level that closes a delivery drops a
 
 ## 6.5 Limits of this description
 
-- **The VARA HF IRS's SN thresholds** are fitted only at levels 5–7; above that, the IRS's
+- **The IRS's SN thresholds** are fitted only at levels 5–7; above that, the IRS's
   choice of step is described by its outcome, not by a threshold table.
-- **The remaining-bytes field** a VARA HF IRS reads for the frame-count rule is not
+- **The remaining-bytes field** an IRS reads for the frame-count rule is not
   identified.
 - **Which link-setup byte** — `body[7]` bit 0 or the ask `06` — a responder reads to
   print a high speed capability notification is not separable on the tapes, and levels 1–3 of a
   high speed capable link-setup were not captured.
-- **Whether a VARA HF IRS reads a level below the one it asked for** is unmeasured.
+- **Whether an IRS reads a level below the one it asked for** is unmeasured.
   kestrel's ISS keys below the request whenever its TX ceiling is lower.
 - **RF performance** at every level is not measured by the recorded waveform
   comparisons in §6.1c. The current codec coverage is stated above.

@@ -15,8 +15,8 @@ B2F login block is 65 bytes.
 TWO FRAMES ARRIVE IN THAT TURNAROUND AND BOTH ARE READ HERE.
 
 * The eight-symbol continue burst, off the responder's side of two recorded
-  sessions of 2026-08-30 — the only audio held anywhere in which a VARA HF
-  responder answers a VARA HF CALLER's intermediate overs. Eight symbols,
+  sessions of 2026-08-30 — the only audio held anywhere in which a
+  responder answers a CALLER's intermediate overs. Eight symbols,
   0.340-0.345 s at the key, 0.170-0.175 s behind the caller's last transmitted
   sample. It is on no callsign's lattice: every generated frame in this family is
   one tone per symbol over 15 or 31 payload symbols, and this is eight two-tone
@@ -165,7 +165,7 @@ def test_the_continue_shape_stands_nowhere_in_the_regression_corpus():
     """The false-accept measurement, at every alignment of real HF.
 
     Two of the 31 recordings reach an alignment at all. `qso_vara_ns0a.wav` holds
-    for 17 and is a VARA HF station session's own control burst, which the reader
+    for 17 and is a station session's own control burst, which the reader
     refuses on the preamble before the shape is asked for; `edge_clipped_9pct.wav`
     reaches three. Genuine copies hold for 54-60, and still for 53 under additive
     noise at 0 dB SNR, so `_CONT_PLATEAU` sits four times over the floor and under

@@ -1,26 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Generate VARA HF receiver tables and define measured waveform constants.
+"""Generate receiver tables and define measured waveform constants.
 
 `tests/gates/test_tablegen.py` checks every generator.
 
-Table values were derived from recorded on-air transmissions and match the
-publicly documented Visual Basic `Rnd` generator (Microsoft KB 231847). Each
-stream is confirmed by closure: its draws end exactly on the next record's seed.
+The pseudorandom tables use the publicly documented Visual Basic `Rnd`
+generator (Microsoft KB 231847). Each record's stream ends exactly on the next
+record's seed.
 
 Every accessor here reads the table bank in effect (`kestrel.banks.current()`):
 the built-in bank takes the generator paths below, and any other bank supplies
 its own materialised tables. The generator states themselves (`_gap`,
 `_next_seed`, `_base_stream_gap`) exist only under the built-in bank.
 
-The table definitions are grouped by method:
+The table definitions are:
 
   * **Computed from the `Rnd` stream** (`draw`/`permutation`/`whitener`): the
     whitener, the four interleaver arrays, and the base tables that are just
     draws -- `alloc_col3` and `map2_col3` continue the record-3 stream into the
-    gap before record 4 and land exactly on record 4's seed, which is the proof
-    they are the same stream and not a lucky reseed, and `bw500_alloc_col2` /
+    gap before record 4 and land exactly on record 4's seed, and `bw500_alloc_col2` /
     `bw500_map2_col2` do the same in BW500's record-2 gap. One of those streams
     serves two bandwidths: BW2750's base level takes the *same 395 draws* as
     BW2300's and quantises each to 20 bins instead of 16, so `alloc_col3` is one
@@ -34,11 +33,11 @@ The table definitions are grouped by method:
     their records' gaps, each closing on the next record's seed.
   * **Closed form, no PRNG**: `map1_col3`, `gray_map`, the reference-column
     layout.
-  * **Reconstructed to the bit** -- `constellation`, whose float32 values come
+  * **Exact floating-point definitions** -- `constellation`, whose float32 values come
     out exact only with a 15-digit pi and trigonometry reduced against a 66-bit
     pi.
-  * **Measured** -- `grid480`, derived from recorded on-air transmissions:
-    integers read off the air, written out here as literals.
+  * **Fixed constants** -- `grid480`: 786 phase-lattice integers, written
+    out here as literals.
 """
 from __future__ import annotations
 
@@ -525,9 +524,12 @@ def _cross32(corner: float, c: int) -> complex:
 
     `coded = 16*sx + 8*sy + 4*my + mx`; mx=2 reads through the Gray row to |I| = 7u,
     outside the grid, so that column folds onto the |Q| = 5u arm with its two rows
-    reversed. All 32 labels are observed: high speed capable BW2300 level-16 and BW500
-    level-13 overs decode byte-exact through this column indexed by the raw bit
-    group, the 22 once inferred from sign symmetry included."""
+    reversed. All 32 pos-4 labels are observed in recordings. The BW2300 level-16
+    frame at sample 3044455 in the 2026-09-26 counter65536 recording contains
+    183-232 data cells per label, matches the delivered payload byte-exact and
+    re-encodes without bit errors; measured interior cells agree within 0.000430.
+    See TABLE-bw2300-const.md for the waveform check. BW500 level-13 overs also
+    decode byte-exact through this column indexed by raw bit group."""
     sx, sy, my, mx = (c >> 4) & 1, (c >> 3) & 1, (c >> 2) & 1, c & 3
     ix, iy = _GRAY[2][mx], my
     if ix == 3:
@@ -751,13 +753,13 @@ def _tone_pilots(bw: str, rec: int) -> tuple[tuple[int, ...], ...]:
 
 
 # --------------------------------------------------------------------------- #
-# grid480: the per-cell differential-phase reference, recovered from recordings.
+# grid480: the per-cell differential-phase reference.
 # --------------------------------------------------------------------------- #
 #: The reach of the BW500 base level's index law: sub-band 1's block ends at 941.
 _GRID480_LEN = 942
 
 
-#: The 786 recovered cells as `(index, k)`: the phase reference at grid480 index
+#: The 786 specified cells as `(index, k)`: the phase reference at grid480 index
 #: `index` is the `k`-th point of the 128-point lattice. Sorted by index; the gaps
 #: are the cells a SHORT burst never emits.
 _GRID480_CELLS = (

@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""An answer that went unheard is asked after and said again, as VARA HF
-stations say it.
+"""An unheard answer is queried and repeated.
 
 W9SSJ-1 to W9SSJ, 7105 kHz BW500 CHAT, 2026-10-28 17:00Z: the answerer's first
 over drew our 32-symbol answer, which it did not read; it queried four times
 with its eight-symbol frame 11, every query arrived clean here, nothing read
-them, and it closed. A VARA HF caller answers that query with the 32-symbol frame
-at the step its continue asked: 60/311 from VE6SCL, 60/497 from a VARA HF caller behind a
+them, and it closed. A caller answers that query with the 32-symbol frame
+at the step its continue asked: 60/311 from VE6SCL, 60/497 from a caller behind a
 lost continue, 60/1117 where the over itself was lost (2026-10-24).
 """
 from dataclasses import replace
@@ -139,7 +138,7 @@ def answerer_sending(*, high_speed=True, chat=False):
 @pytest.mark.parametrize('chat', [False, True])
 @pytest.mark.parametrize('step', [0, 4, 5, 6, 7, 8])
 def test_the_callers_32_symbol_answer_to_our_first_over_is_read(step, chat):
-    """A VARA HF caller answers a callee ISS's first over with 60/(1 + 62*step),
+    """A caller answers a callee ISS's first over with 60/(1 + 62*step),
     55 of 57 ladders  [ACK-LEVEL-REQUEST.md], and so does ours."""
     hs, io = answerer_sending(chat=chat)
     first = hs._tx_pending

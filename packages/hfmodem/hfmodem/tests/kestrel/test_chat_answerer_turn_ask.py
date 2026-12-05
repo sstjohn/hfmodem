@@ -5,7 +5,7 @@ cadence when the caller's handover is lost.
 
 W9SSJ answering W9SSJ-1 on 7105 kHz, 2026-10-28: six bytes were queued behind
 the caller's confirm, and the answerer answered three keepalives with its idle
-control frame. Under CHAT a VARA HF answerer says idle with frame 1 and traffic
+control frame. Under CHAT an answerer says idle with frame 1 and traffic
 with frame 0, and the caller hands over on frame 0.
 """
 import numpy as np
@@ -50,8 +50,8 @@ def test_queued_text_answers_the_callers_keepalive_with_traffic():
 
 
 def test_the_ask_stands_while_the_callers_handover_is_lost():
-    """A VARA HF answerer holding with traffic keeps asking with frame 0 until
-    the caller's handover comes (2026-10-18 VARA HF pairs); answered idle the second
+    """An answerer holding with traffic keeps asking with frame 0 until
+    the caller's handover comes (2026-10-18 pairs); answered idle the second
     time, the queued text had nothing left to ask for it."""
     hs, io = set_up()
     hs.send(b'6 hi')

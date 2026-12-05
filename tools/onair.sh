@@ -64,8 +64,9 @@
 # the sense runs once, its reading is recorded, and the refusal is waived --
 # POUNCE_WAIT is not spent reaching a verdict that has already been overruled.
 # It waives the receive level too, which decides whether the arm can be read back
-# rather than whether it may go out. It waives nothing about a codec that is
-# delivering no audio at all: there is no station there to overrule.
+# rather than whether it may go out, including this launcher's initial no-audio
+# check. The VARA ready caller separately checks its receiver before originating;
+# --force does not waive that final check.
 #
 # POUNCE_WAIT is how long an occupied channel is waited out rather than refused,
 # in seconds. Every verb in this file honours it — pactor, vara, ardop, both
@@ -97,6 +98,7 @@
 set -euo pipefail
 
 launcher_verb=
+launcher_flight=
 launcher_skip=0
 for launcher_arg in "$@"; do
   if [ "$launcher_skip" = 1 ]; then launcher_skip=0; continue; fi
@@ -104,7 +106,9 @@ for launcher_arg in "$@"; do
     --log|--mail-password|--mail-password-file|--capture-id|--capture-root|--capture-parent-id|--capture-parent-kind|--recording|--record|--run-dir)
       launcher_skip=1 ;;
     --log=*|--mail-password=*|--mail-password-file=*|--capture-id=*|--capture-root=*|--capture-parent-id=*|--capture-parent-kind=*|--recording=*|--record=*|--run-dir=*|--no-record|--witness) ;;
-    *) launcher_verb="$launcher_arg"; break ;;
+    *)
+      if [ -z "$launcher_verb" ]; then launcher_verb="$launcher_arg"
+      else launcher_flight="$launcher_arg"; break; fi ;;
   esac
 done
 case "$launcher_verb" in
@@ -113,13 +117,21 @@ case "$launcher_verb" in
       "$(dirname "${BASH_SOURCE[0]}")/onair.py" "$@"
     ;;
 esac
-unset launcher_verb launcher_skip launcher_arg
 
 # REPO, VENV, the two serial ports and the refusal when they are unset, and
 # hamlib on PATH for everything started from here -- shrike, besra and sabir all
 # run `rigctl` by name, and a build from source is on no machine's PATH. Shared
 # with the three unattended launchers, which answer to the same environment.
 source "$(dirname "${BASH_SOURCE[0]}")/lib/ports.sh"
+if [ "${RIG_CAT_PTT:-0}" = 1 ]; then
+  case "$launcher_verb:$launcher_flight" in
+    vara:*|vara-mail:*|pounce:vara|pounce:vara-mail)
+      exec "${HFMODEM_PYTHON:-$VENV/python}" \
+        "$(dirname "${BASH_SOURCE[0]}")/onair.py" "$@"
+      ;;
+  esac
+fi
+unset launcher_verb launcher_flight launcher_skip launcher_arg
 : "${RIGCTLD_PORT:?RIGCTLD_PORT unresolved: ports.sh did not provide it}"
 # The rig and the codec this station drives, `tune`, and the channel sense --
 # shared with the unattended launchers, which need the verified dial and the
@@ -219,7 +231,7 @@ case "$identity_verb" in
     # Resolve final identity flags before CAT/audio setup. Freeze the fallback
     # so edits to the station file during a pounce cannot change this attempt.
     # Module launchers must validate in their actual snapshot environment.
-    # VARA's script inserts its own package tree; mirror only that launcher.
+    # The VARA script inserts its own package tree; mirror only that launcher.
     identity_pythonpath="${PYTHONPATH:-}"
     case "$identity_verb" in
       vara|vara-mail|vara-chat) identity_pythonpath="$REPO/packages/hfmodem${PYTHONPATH:+:$PYTHONPATH}" ;;
@@ -336,9 +348,9 @@ set -- ${log_args[@]+"${log_args[@]}"}
 #
 # WHAT A PERSON SEES IS THE FILTERED END OF THAT TEE, AND ONLY WHEN IT IS A PERSON.
 #
-# `tee` is upstream and untouched, so the transcript is the whole stream exactly
-# as it always was -- the sweeps, tools/rehear and the console's milestone reader
-# all read sample indices and per-cycle boundaries out of it. consolelib/view.py
+# The transcript helper timestamps and flushes saved lines, leaving their text
+# intact -- the sweeps, tools/rehear and the console's milestone reader all read
+# sample indices and per-cycle boundaries out of it. consolelib/view.py
 # drops only the copy going to a screen, where five or six lines of grid
 # arithmetic a cycle bury the one that says what came back.
 #
@@ -354,21 +366,22 @@ if [ "$CAPTURE_PREPARED" = 1 ] || [ -n "$LOG_NAME" ]; then
     ARM_LOG="$OPERATOR_DATA/working/${SESSION##*/}/$LOG_NAME.log"
     mkdir -p "${ARM_LOG%/*}"
   fi
+  export HFMODEM_SESSION_TRANSCRIPT="${HFMODEM_SESSION_TRANSCRIPT:-$ARM_LOG}"
   transcript_target="$ARM_LOG"
   if [ "$CAPTURE_PREPARED" = 1 ]; then
     transcript_target="/dev/fd/$HFMODEM_CAPTURE_FD"
   fi
   if [ "$CAPTURE_PREPARED" = 1 ]; then
   if [ -t 1 ] && [ -x "${HFMODEM_PYTHON:-$VENV/python}" ]; then
-    exec > >(exec 7>&- 8>&- 9>&-; capture_tee_rc=0; tee -a "$transcript_target" | "${HFMODEM_PYTHON:-$VENV/python}" -u "$REPO/tools/consolelib/view.py" || capture_tee_rc=$?; capture_transcript_finish "$capture_tee_rc") 2>&1
+    exec > >(exec 7>&- 8>&- 9>&-; capture_tee_rc=0; "${HFMODEM_PYTHON:-$VENV/python}" -u "$REPO/tools/launcher_transcript.py" "$transcript_target" | "${HFMODEM_PYTHON:-$VENV/python}" -u "$REPO/tools/consolelib/view.py" || capture_tee_rc=$?; capture_transcript_finish "$capture_tee_rc") 2>&1
   else
-    exec > >(exec 7>&- 8>&- 9>&-; capture_tee_rc=0; tee -a "$transcript_target" || capture_tee_rc=$?; capture_transcript_finish "$capture_tee_rc") 2>&1
+    exec > >(exec 7>&- 8>&- 9>&-; capture_tee_rc=0; "${HFMODEM_PYTHON:-$VENV/python}" -u "$REPO/tools/launcher_transcript.py" "$transcript_target" || capture_tee_rc=$?; capture_transcript_finish "$capture_tee_rc") 2>&1
   fi
   else
   if [ -t 1 ] && [ -x "${HFMODEM_PYTHON:-$VENV/python}" ]; then
-    exec > >(exec 7>&- 8>&- 9>&-; tee -a "$transcript_target" | "${HFMODEM_PYTHON:-$VENV/python}" -u "$REPO/tools/consolelib/view.py") 2>&1
+    exec > >(exec 7>&- 8>&- 9>&-; "${HFMODEM_PYTHON:-$VENV/python}" -u "$REPO/tools/launcher_transcript.py" "$transcript_target" | "${HFMODEM_PYTHON:-$VENV/python}" -u "$REPO/tools/consolelib/view.py") 2>&1
   else
-    exec > >(exec 7>&- 8>&- 9>&-; tee -a "$transcript_target") 2>&1
+    exec > >(exec 7>&- 8>&- 9>&-; "${HFMODEM_PYTHON:-$VENV/python}" -u "$REPO/tools/launcher_transcript.py" "$transcript_target") 2>&1
   fi
   fi
   printf '  transcript: %s\n' "$ARM_LOG"
@@ -906,8 +919,8 @@ spent — listen first, or pass --force to override"
 # ASKED AFTER TUNING (by the shell sense, or explicitly for VARA), so the level
 # is the channel this arm gets rather than the last one's. A refusal is the
 # operator's to waive, because what the level decides is whether the arm can be
-# read afterwards and not whether it may go out; NO AUDIO is not, for the reason
-# deafness is not -- there is nothing there for their own ears to overrule.
+# read afterwards and not whether it may go out. The modem's readiness checks
+# remain separate: the final VARA receiver check cannot be waived with --force.
 #
 # IT REFUSES WITH 1 RATHER THAN CHANNEL_BUSY, so `pounce` does not go round
 # again: another window is what a taken channel needs, and no number of them
@@ -1088,6 +1101,9 @@ pactor)  # shrike opens the CAT port ITSELF, so the daemon must let go of it, an
   say "PACTOR-1 $MYCALL -> $gw, centre $centre (dial $((centre - 1500)))"
   # A port still held after this is `cat_free_or_die`'s to refuse, and it names
   # the holder; ending the arm here would be the same refusal without the name.
+  if [ "${RIG_CAT_PTT:-0}" != 1 ]; then
+    claim_processes cat-backend serial || die "CAT backend handoff failed"
+  fi
   rigctld_stop || true
   rig_power "$((centre - 1500))"
   # ONE FLAG SETS THE SENSE AND THE SESSION. The P1/P2 ceiling is read here to
@@ -1141,6 +1157,9 @@ pactor-answer)  # Keys only when a station calls $MYCALL, so no channel gate.
   positional seconds "$secs"
   require_hardware
   say "PACTOR-1 answer as $MYCALL, centre $centre (dial $((centre - 1500))), ${secs}s"
+  if [ "${RIG_CAT_PTT:-0}" != 1 ]; then
+    claim_processes cat-backend serial || die "CAT backend handoff failed"
+  fi
   rigctld_stop || true
   rig_power "$((centre - 1500))"
   cat_free_or_die
@@ -1160,6 +1179,7 @@ vara)    # kestrel drives the keying line itself, the shape vara-mail proved.
          # that bought ~4.7 s of unintended carrier on every attempt: rigctld
          # answered everything until the first key-down, then answered nothing
          # (see rigctld_start). rigctld is left to tune, before there is RF.
+  require_vara_line_ptt || exit $?
   gw="${2:?gateway callsign}"; centre="${3:-7103800}"; bw="${4:-2300}"
   positional centre "$centre"; positional bandwidth "$bw"
   require_hardware
@@ -1360,6 +1380,7 @@ vara-mail)   # The same exchange over a held VARA link. PTT does NOT go through 
              # rigctld is left to tune, which it does before there is any RF about —
              # hence ptt_type=None, so nothing else opens the line we are holding.
              # `hfmodem mail --protocol vara` prints this line.
+  require_vara_line_ptt || exit $?
   gw="${2:?gateway callsign}"; centre="${3:?channel centre Hz}"
   positional centre "$centre"
   # THE BANDWIDTH IS OPTIONAL AND STANDS WHERE IT DOES ON `vara`, so every line
@@ -1548,6 +1569,7 @@ pounce)  # ./tools/onair.sh pounce <verb> <gw> <centre> [more…]
          # receiver. An expired wait spends 3 and is terminal. Only an immediate
          # occupancy refusal spends CHANNEL_BUSY and can retry here; protocol,
          # rig, and receiver failures do not invite another attempt.
+  case "${2:-}" in vara|vara-mail) require_vara_line_ptt || exit $? ;; esac
   verb="${2:?vara-mail|ardop-mail|pactor}"; gw="${3:?gateway callsign}"
   centre="${4:?channel centre Hz}"
   # Claimed out here rather than left to the verb: two pounces on one channel

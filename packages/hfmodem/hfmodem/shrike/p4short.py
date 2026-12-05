@@ -212,3 +212,58 @@ def short_scores(baseband, *, first_training_start, frequency_offset=0., refine=
         on_equalized(equalized / abs(gain)**2, noise / abs(gain)**2)
     scores = 4 * equalized.real / noise
     return coherence, cfo, scores[tablegen.INTERLEAVERS['0xbaf20_1056']()]
+
+
+def fading_symbols(baseband, *, first_training_start, frequency_offset):
+    """Training-only short equalization with a channel/noise estimate per block.
+
+    A packet-wide channel fit loses the later, faded blocks of the 1205 WS8EOC
+    SL8 greeting. Fit nine taps to each training, average adjacent estimates
+    over their intervening data block, and retain that block's noise variance.
+    No decoded or presumed source symbols participate in the fit.
+    """
+    z = np.asarray(baseband, complex)
+    start = first_training_start
+    if not complete(z, start) or not np.any(z):
+        return None
+    # The coarse placement grid is two baseband samples. High-order PSK needs
+    # the intermediate phase too, independently of the stream chunk origin.
+    offsets = [o for o in range(-2, 3) if complete(z, start+o)]
+    _, start, frequency_offset = place_short(z, start, frequency_offset, offsets=offsets)
+    z = z / np.max(abs(z)) * np.exp(-2j*np.pi*frequency_offset*np.arange(len(z))/28800)
+    matched = p4rx.matched_filter(z)
+    targets = np.arange(6, 26)
+    positions = start+128+16*(208*np.arange(7)[:, None]+targets)
+    observed = matched[positions]
+    design = TRAIN[:, targets[:, None]+np.arange(-4, 5)]
+    channels, variances = [], []
+    for matrix, received in zip(design, observed):
+        gram = matrix.conj().T @ matrix
+        channel = np.linalg.solve(gram+1e-6*np.trace(gram).real/9*np.eye(9),
+                                  matrix.conj().T @ received)
+        channels.append(channel)
+        variances.append(float(np.mean(abs(received-matrix @ channel)**2)))
+    body = (208*np.arange(6)[:, None]+32+np.arange(176)).ravel()
+    symbols, noise = np.empty(1056, complex), np.empty(1056)
+    for block in range(6):
+        channel = (channels[block]+channels[block+1])/2
+        variance = (variances[block]+variances[block+1])/2
+        convolution = np.column_stack([np.convolve(channel, row) for row in np.eye(11)])
+        target = np.zeros(19)
+        target[9] = 1
+        inverse = (np.linalg.lstsq(convolution, target, rcond=None)[0] if variance == 0
+                   else np.linalg.solve(convolution.conj().T @ convolution+variance*np.eye(11),
+                                        convolution.conj().T @ target))
+        residual = np.convolve(channel, inverse)
+        gain = residual[9]
+        residual[9] = 0
+        if abs(gain) == 0:
+            return None
+        part = slice(block*176, (block+1)*176)
+        windows = start+128+16*(body[part, None]+np.arange(-5, 6))
+        symbols[part] = (matched[windows] @ inverse)/gain
+        noise[part] = (variance*np.vdot(inverse, inverse).real
+                       + np.vdot(residual, residual).real)/abs(gain)**2
+    if not np.all(np.isfinite(symbols)) or not np.all(np.isfinite(noise) & (noise > 0)):
+        return None
+    return symbols, noise

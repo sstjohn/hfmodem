@@ -126,7 +126,7 @@ def test_cq_sn_survives_the_passive_cf_filter(offset, sigma, iq):
         x, filtered = hilbert(x) * rotation, hilbert(filtered) * rotation
     direct, passive = [replay(CQDetector(), y) for y in (x, filtered)]
     assert [r.call for r in direct] == [r.call for r in passive] == ['AB4EJ-9']
-    # Body amplitude differs from the header by the factor measured off VARA HF audio.
+    # Body amplitude differs from the header by the factor measured off recorded audio.
     expected = 20 * np.log10(.1 * (.270 / .353) / sigma)
     assert direct[0].sn == pytest.approx(expected, abs=1.5)
     assert passive[0].sn == pytest.approx(direct[0].sn, abs=1.5)

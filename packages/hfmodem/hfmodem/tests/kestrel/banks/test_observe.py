@@ -530,6 +530,7 @@ def test_cw_repetition_is_not_ofdm():
 
 @pytest.mark.parametrize('bits', [16, 24, 32])
 def test_flac_decoder_reads_only_requested_samples(tmp_path, monkeypatch, bits):
+    monkeypatch.setattr(air.executables, 'executable_path', lambda name: '/fixture/flac.exe')
     from types import SimpleNamespace
     rng = np.random.default_rng(28)
     raw = rng.integers(-10000, 10000, (10000, 2)).astype(np.int32)
@@ -551,6 +552,7 @@ def test_flac_decoder_reads_only_requested_samples(tmp_path, monkeypatch, bits):
     commands = []
 
     def checked(command, **kwargs):
+        assert command[0] == '/fixture/flac.exe'
         assert '--skip=101' in command and '--until=456' in command
         assert '--force-raw-format' in command
         assert command[-1] == str(flac)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Base BW500 TX must reproduce held-out VARA HF waveforms, not only self decode.
+"""Base BW500 TX must reproduce held-out recorded waveforms, not only self decode.
 
 Native fixtures are excluded from publication and skipped visibly when absent.
 Only delay and constant gain/phase per carrier are fitted, never pulse samples.
@@ -69,7 +69,7 @@ def test_base_tx_reproduces_independent_peer_payload(name,monkeypatch):
     assert best is not None
     residual,target,prediction=best
     # The old pulse and simultaneous subbands leave roughly70% residual;
-    # the corrected measured pulse is below0.3% on independent VARA HF bytes.
+    # the corrected measured pulse is below0.3% on independent recorded bytes.
     assert residual<.01,residual
     def crest(y):return 20*np.log10(np.max(abs(y))/np.sqrt(np.mean(y*y)))
     assert abs(crest(target)-crest(prediction))<.1

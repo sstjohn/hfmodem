@@ -187,7 +187,7 @@ def turn_idle(hs):
 def test_a_caller_holding_the_granted_turn_idle_draws_the_idle_response(monkeypatch):
     """opennms calling at BW500: behind the greeting's grant and the answer to
     its frame-1 poll it held the turn with the 32-symbol idle every 3.1 s,
-    unread, until it closed. A stock caller keys the same frame on that
+    unread, until it closed. The recorded caller keys the same frame on that
     cadence while it holds an idle turn (varac-noisy-close-1023)."""
     hs, io, original = greeting_final(monkeypatch)
     final_ack(hs)

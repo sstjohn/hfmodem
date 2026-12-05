@@ -61,8 +61,8 @@ def test_zero_region_is_78_bytes():
     assert _CAPTURED[10:88] == bytes(78)
 
 
-# Heads (off 0..9) of real SSID'd link-setup frames captured from a VARA HF
-# on 2026-07-23 — the SSID rides body[5], the base call stays in the 6-bit field,
+# Heads (off 0..9) of recorded on-air SSID'd link-setup frames
+# from 2026-07-23 — the SSID rides body[5], the base call stays in the 6-bit field,
 # and byte 9 CRCs the full "CALL-SSID" literal [spec/04 §4.2A].
 @pytest.mark.parametrize("caller,head", [
     ("W9SSJ",    "5e44d3280000008014f6"),   # bare: byte5=0, byte9=crc("W9SSJ")
@@ -81,7 +81,7 @@ def test_ssid_encoding_is_byte_exact(caller, head):
 @pytest.mark.parametrize("name,body", variants("AAAA1"))
 def test_probe_variants_round_trip(name, body):
     """Every probe burst must decode back byte-exact, or the measurement it
-    produces at a VARA HF station would be uninterpretable."""
+    produces at a station would be uninterpretable."""
     fr = frame(body)
     got = rx.decode_burst(tx.synth_frame(fr, over=0), rx.BASE_LEVEL)
     assert got is not None and got.crc_ok
@@ -124,7 +124,7 @@ def test_short_over_regenerates_the_same_trailer():
 
 
 # --------------------------------------------------------------------------- #
-# BW500. Five VARA HF -> VARA HF connects, 2026-08-15, each one's step-4 burst
+# BW500. Five Recorded peer-to-peer connects, 2026-08-15, each one's step-4 burst
 # decoded off the caller's recording with its PTT saying who keyed it: 403 columns, c0 = 9, CRC clean, 46 bytes.
 # Four base calls of 4, 5 and 6 characters are what pins the layout — the packed
 # 6-bit field is many-to-one, so one callsign would fit almost any reading of the
@@ -155,7 +155,7 @@ def test_bw500_zero_region_is_32_bytes():
 
 
 def test_bw500_link_setup_round_trips_through_the_level4_burst():
-    """The burst `link_setup_tx` renders is what a VARA HF station answered on
+    """The burst `link_setup_tx` renders is what a station answered on
     2026-08-15 — CONNECTED W9SSJ / KD9ZZZ / G4ABC-7 <- W1AW at BW500, KD9ZZZ
     being a callsign in no recording — and it comes back byte-exact here."""
     audio = ofdm.link_setup_tx("KD9ZZZ", bw="500")

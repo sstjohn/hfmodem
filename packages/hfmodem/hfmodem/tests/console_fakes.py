@@ -68,6 +68,22 @@ class OfflineChild(NativeChild):
         if self.alive():
             self._process.kill()
 
+    def _stop(self, grace):
+        # A synthetic Popen has no pinned Win32 entry. Missing that entry means
+        # "already exited" to NativeChild, but does not settle this model's
+        # process. Model its cooperative stop and preserve the whole grace
+        # before escalating; never report retirement while it is still alive.
+        from hfmodem.core.native import KILL_WAIT_S
+        from hfmodem.core.winproc import StopResult
+        if not self.alive():
+            return StopResult('stopped', 'synthetic child already exited')
+        self.terminate()
+        if self.wait_gone(grace):
+            return StopResult('stopped', 'synthetic cooperative stop')
+        self.kill()
+        return StopResult('terminated' if self.wait_gone(KILL_WAIT_S) else 'unresolved',
+                          'synthetic forced stop')
+
     def wait_gone(self, timeout):
         deadline = time.monotonic() + timeout
         while self.alive():

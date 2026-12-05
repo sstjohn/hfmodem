@@ -7,7 +7,7 @@ read it: `decoded` is the fastest the peer sent that we decoded with a clean
 CRC, `acknowledged` the fastest we sent that the peer acknowledged. Either one
 is the link carrying that speed; neither is a level merely keyed or requested.
 
-Each protocol keeps its own vocabulary: VARA's host levels (L1..L10; at BW2300
+Each protocol keeps its own vocabulary: VARA host levels (L1..L10; at BW2300
 a record R is level R+1), PACTOR-1's bit rate and PACTOR-2/3's speed levels,
 ARDOP's frame types.
 """

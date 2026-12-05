@@ -24,7 +24,7 @@ def _body(path):
     return data.decode('utf-8')
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(prog='hfmodem bbs messages', description=__doc__)
     parser.add_argument('--config', required=True, help='BBS configuration; stop its service before administration')
     sub = parser.add_subparsers(dest='operation', required=True)
@@ -40,6 +40,11 @@ def main(argv=None):
     reply.add_argument('--body-file', required=True)
     reply.add_argument('--subject')
     reply.add_argument('--request-key', help='reuse the printed key to retry an uncertain submission')
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
     args = parser.parse_args(argv)
     try:
         config = load(args.config)

@@ -33,7 +33,7 @@ REFERENCE_MIN = 14
 # The CQ frame and the KISS broadcast frame (VarAC's advanced beacon) share the
 # header grid and differ in their 32 tones; each is scored against its own.
 HEADERS = {'cq': HEADER, 'beacon': B.HEADER, 'ui1': UI.HEADERS[1], 'ui4': UI.HEADERS[4]}
-# Header shifts searched, in bins of FS / SYMBOL (23.4 Hz). A VARA HF station decodes a CQ or
+# Header shifts searched, in bins of FS / SYMBOL (23.4 Hz). A station decodes a CQ or
 # a beacon keyed 140 Hz off the centre and neither at 150 (2026-10-23).
 # Six bins take both to 155 Hz; five stop at 135.
 SHIFTS = range(-6, 7)
@@ -60,7 +60,7 @@ def quality(x, center) -> float | None:
     # here used to turn a non-positive estimate into a fictitious -345 dB SN.
     if signal <= 0 or noise <= 0 or not np.isfinite(signal + noise):
         return None
-    # VARA's CQ SN refers the noise to the whole 12 kHz baseband: its
+    # The VARA CQ SN refers the noise to the whole 12 kHz baseband: its
     # noise-limited reports sit 10*log10(12000/2900) below the 2900 Hz SNR.
     return float(10 * np.log10(signal / max(noise * FS, 1e-30)))
 

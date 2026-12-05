@@ -59,7 +59,7 @@ def called(monkeypatch):
 @pytest.mark.parametrize("hz", [200, 500, 1000, 2000])
 def test_the_call_asks_for_the_bandwidth_it_was_given(called, hz):
     cfg = called("--bandwidth", str(hz))
-    # The configured enum is VARA's and ARDOP's is 200/500/1000/2000, so what
+    # The configured bandwidths follow VARA; ARDOP uses 200/500/1000/2000, so what
     # reaches the modem is the token derived from it -- MAX, so a session still
     # negotiates down to whatever the path will carry.
     assert _arqbw(cfg) == f"{hz}MAX"
@@ -76,7 +76,7 @@ def test_a_call_that_names_no_bandwidth_takes_besras_own(called):
 
 @_off_tree
 def test_a_bandwidth_ardop_has_no_frame_for_is_refused():
-    """2300 is VARA's, and the host client rounds it DOWN to 2000 without a
+    """2300 is a VARA bandwidth, and the host client rounds it DOWN to 2000 without a
     word. Asked for at the command line it is a typo, on a verb that keys."""
     import ardop_call
 

@@ -5,10 +5,10 @@
 
 `session-turn-request-responder` exists only inside a session, and a station with
 a queue and no channel is what a gateway is the instant it answers a call. A
-VARA HF caller reads it that way: keyed into the turnaround behind its link setup
+caller reads it that way: keyed into the turnaround behind its link setup
 it confirmed the connect 5 times in 10, against 5 in 11 for the connected-ack
 itself, 0 in 9 for the release keyed into the same slot, and 0 in 1 for an empty
-slot — VARA HF stations on 2026-08-30, where the control arm keying nothing left the
+slot — stations on 2026-08-30, where the control arm keying nothing left the
 caller sending link setups to its own timeout.
 
 This build ran the frame's only route in CONNECTED, so AJ4GU spent four keyings

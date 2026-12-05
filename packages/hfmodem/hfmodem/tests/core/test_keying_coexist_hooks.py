@@ -43,11 +43,26 @@ termios = posix.module("termios")
 #: cleanup including protect cleanup (reviewed 2026-11-20), then rig.py's exit
 #: paths settling their verdict and sealing recordings after it (reviewed
 #: 2026-11-25), then its asynchronous CAT panic asking a second signal again
-#: instead of re-arming the deadman (reviewed 2026-11-25). A change here is a
-#: change to the keying path: review it, then record the new digest.
+#: instead of re-arming the deadman (reviewed 2026-11-25), then the generic
+#: profile, configured line and once-only mode check (48e15dabc), then the
+#: shared unconfirmed-OFF alarm (ce9f64610) and CAT deadman's explicit exit
+#: status (89addff05), reviewed in merge 98f06b1d2. That merge requires an
+#: unconfirmed CAT cleanup to keep ordinary CAT blocked; line exits retain
+#: their settled status. The hook tests below preserve disabled bytecode and
+#: fake I/O, with the exit policy covered by test_rig, test_windows_deadman
+#: and test_rig_unkey_safety. Then the Windows serial slice
+#: (win-p3c-serial-072): ptt.py and rig.py refusing Windows transmit without
+#: the native deadman and matching USB roles, rig.py submitting CAT ON inside
+#: the deadman's key window, and ptt.py raising its line only as that window's
+#: effect, lowered again if the window refuses. These two digests were recorded
+#: with that change and stand for the review that accepts the slice; the hook
+#: tests below still hold disabled bytecode and fake I/O to them. A change here
+#: is a change to the keying path: review it, then record the new digest.
+#: Round 8 records ptt.py with shared deadline leases, retained through failed
+#: OFF/unknown readback and released only after accepted OFF with low readback.
 REVIEWED = {
-    'ptt': '18211769fa502017f6951d4b668056f4fe84c1c0962825f90092b51cbd8aeafa',
-    'rig': 'ec0bb94012a12912811ff2a3857c49a5aaa1a87dbf8aa0fac06646ba97cf348a',
+    'ptt': 'b9f43feaad93f31f9508cf307daf04360029dbf84482cba420a5c6a3b1aa34d2',
+    'rig': '8b706e3cf5acdc3fd1097a88a82dd2f2b2bc576f91cdc710e763d2cf2ac2ff35',
 }
 GUARD = '''
 if os.environ.get("HFMODEM_COEXIST_HARNESS") == "1" and os.environ.get("HFMODEM_COEXIST_INSTRUMENT") == "1":

@@ -130,7 +130,13 @@ def test_mail_shaped_exchange_three_turnarounds():
     assert caller.connected and responder.connected
 
     caller.transmit(b"FC proposal")
-    air.run(max_time=180)
+    # StepAir's default quiet stop is only 200 ms. Keep ticking through the
+    # ISS's IDLE interval so queued replies get their response slots, within
+    # the same 180-second deadline.
+    while air.clock < 180 and (bytes(ra.rx) != b"FC proposalbody"
+                              or bytes(ca.rx) != b"FS YFF"
+                              or caller.queued or responder.queued):
+        air.run(max_time=180)
 
     assert bytes(ra.rx) == b"FC proposalbody", f"responder got {bytes(ra.rx)!r}"
     assert bytes(ca.rx) == b"FS YFF", f"caller got {bytes(ca.rx)!r}"

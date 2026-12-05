@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Fit-byte pins against recorded VARA HF links; no audio or devices."""
+"""Fit-byte pins against recorded links; no audio or devices."""
 import json
 from pathlib import Path
 

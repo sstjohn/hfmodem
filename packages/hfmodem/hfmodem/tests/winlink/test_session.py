@@ -122,8 +122,8 @@ def test_a_real_greeting_is_answered(banner, gateway, challenge):
 
 
 def test_a_greeting_split_across_overs_is_reassembled():
-    """VARA delivered these bytes over several 90-byte overs; the session must
-    not care where the seams fall."""
+    """The recorded receiving station delivered these bytes over several
+    90-byte overs; the session must not care where the seams fall."""
     s = B2FSession("W9SSJ", role="calling", target="NS0A")
     out = b""
     for i in range(0, len(NS0A), 90):

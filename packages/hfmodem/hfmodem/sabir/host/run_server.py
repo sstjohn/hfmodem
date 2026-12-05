@@ -14,7 +14,7 @@ import time
 from hfmodem.sabir.sim.m4 import hf_channel, make_pair
 
 
-def main(argv=None) -> int:
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--profile", default="moderate",
                     choices=["good", "moderate", "poor", "nvis_disturbed",
@@ -27,6 +27,11 @@ def main(argv=None) -> int:
                     help="pace the virtual air to the wall clock, so an "
                          "external client's throughput/PTT-duty figures are real")
     ap.add_argument("--quiet", action="store_true")
+    return ap
+
+
+def main(argv=None) -> int:
+    ap = build_parser()
     args = ap.parse_args(argv)
 
     profile = None if args.profile == "clean" else args.profile

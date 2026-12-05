@@ -3,7 +3,7 @@
 """The end of the K5FIT arm of 2026-09-27 04:12Z, generated: our level-5 close
 drew an answer that faded, and we disconnected 1.9 s after keying it.
 
-A VARA HF BW500 caller in that place queries instead: 61/331 1.2 s after its
+A BW500 caller in that place queries instead: 61/331 1.2 s after its
 over, 60/683 every 1.75 s after each query's unkey, the close after eighteen,
 and a responder that read the over answers the query with its turn-request
 [vara_frames.SESSION_ANSWER_QUERIES_SHORT]."""

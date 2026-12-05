@@ -235,7 +235,7 @@ def verify(manifest_path, capture_path) -> dict:
             "decode_errors": decode_errors}
 
 
-def main(argv=None) -> int:
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     make = commands.add_parser("prepare")
@@ -248,6 +248,11 @@ def main(argv=None) -> int:
     check = commands.add_parser("verify")
     check.add_argument("manifest")
     check.add_argument("capture")
+    return parser
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
     args = vars(parser.parse_args(argv))
     command = args.pop("command")
     if command == "prepare":

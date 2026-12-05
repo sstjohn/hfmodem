@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""A CHAT caller closing behind the empty turn it just handed back.
+"""A caller closing behind the empty turn it just handed back, in either mode.
 
 Kestrel answering Kestrel, OpenSlot air loop, 3 dB moderate fading, seeds
 20261109 and 20261110 (2026-11-10). The caller's host wrote DISCONNECT 0.16 s
-into its own f20, and its frame-0 ask followed the f20 with no gap, as a VARA
-HF caller's ask follows its release 0.016 s on (gate4/stock 45.93 s). The
+into its own f20, and its frame-0 ask followed the f20 with no gap, as a
+caller's ask follows its release 0.016 s on (gate4 peer recording, 45.93 s). The
 answerer named the f20 with the ask's head already in its buffer and dropped
 it. The third ask was granted, but the caller had closed at once behind it and
 the grant keyed across the close.
@@ -30,9 +30,11 @@ def _hand_back(hs, form):
 
 @pytest.mark.parametrize('form', ['f20', 'idle-pair'])
 @pytest.mark.parametrize('block', [960, 4096])
-def test_an_ask_keyed_straight_behind_the_hand_back_is_granted(form, block):
+@pytest.mark.parametrize('chat', [True, False])
+def test_an_ask_keyed_straight_behind_the_hand_back_is_granted(form, block, chat):
     hs, io = _answered(1)
     hs._txq.clear()
+    hs.chat = hs._chat_profile = chat
     ask = M.synth_tone_pairs(F.control_bursts(hs.caller, '500', 0)[0])
     sent = len(io.sent)
     feed(hs, np.r_[np.zeros(2400), _hand_back(hs, form), ask, np.zeros(9600)], block)

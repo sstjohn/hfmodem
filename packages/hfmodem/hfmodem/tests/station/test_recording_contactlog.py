@@ -81,14 +81,18 @@ def test_contactlog_clips_intersecting_tx_and_preserves_original_bounds(tmp_path
     original = journal.record('completed', 1, outcome='sent', recording=str(source), sample_rate=RATE,
                               ptt_start_sample=lo, ptt_end_sample=hi,
                               audio_start_sample=lo, audio_end_sample=hi)
-    (root / 'arm.log').write_text('\n'.join(journal.lines()) + '\n')
+    transcript = '\n'.join(journal.lines()) + '\n'
+    (root / 'arm.log').write_text(transcript)
     log = contactlog.ContactLog(root)
     opened = contact()
     opened.pop('ended_utc')
     log.update(opened, sample=10, sample_rate=RATE)
     native = log.update(contact(), sample=30, sample_rate=RATE)
     log.finish(native)
-    events = [event for line in (Path(native['directory']) / 'arm.log').read_text().splitlines()
+    directory = Path(native['directory'])
+    assert (directory / 'arm.log').samefile(root / 'arm.log')
+    assert (directory / 'arm.log').read_text() == transcript
+    events = [event for line in (directory / 'contact-events.log').read_text().splitlines()
               if (event := read_line(line)) is not None]
     assert len(events) == (0 if expected is None else 1)
     if expected is not None:

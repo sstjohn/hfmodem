@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 from hfhost.client import EpochFenced
-from hfhost.supervisor import Supervisor
+from hfhost.supervisor import Supervisor, cleanup_errors
 from hfhost.transcript import Transcript
 from hfhost.waits import join
 
@@ -193,16 +193,16 @@ def chat(config: Config, modem_name: str, *, dst: str | None = None,
         transcript.error(modem_name, f"chat error: {exc!r}")
         return f"failed:{type(exc).__name__}"
     finally:
-        if link is not None:
-            try:
-                if link.connected:
-                    link.disconnect()
-            except Exception:
-                pass
-            link.close()
-        supervisor.release(modem_name)
-        supervisor.stop_all()
-        transcript.close()
+        with cleanup_errors("chat shutdown failed") as cleanup:
+            if link is not None:
+                def disconnect():
+                    if link.connected:
+                        link.disconnect()
+                cleanup("disconnecting link", disconnect)
+                cleanup("closing link", link.close)
+            cleanup(f"releasing {modem_name}", supervisor.release, modem_name)
+            cleanup("stopping station", supervisor.stop_all)
+            cleanup("closing transcript", transcript.close)
 
 
 def _wait_connected(link: Link, events: queue.Queue, timeout: float) -> bool:

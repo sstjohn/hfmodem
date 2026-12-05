@@ -94,6 +94,8 @@ def test_recorded_repeat_keys_cs3_at_the_read_when_the_comb_sits_in_front(
 def test_recorded_repeat_with_no_fresh_pair_keys_the_owed_ack_instead(
         tmp_path, monkeypatch, capsys):
     """WS8EOC 11-07 17:40Z: refused for want of a pair, CS2 answered the duplicate."""
+    from hfmodem.core.tx_events import read_line
+
     session, tx, grid, slot, emitted = _recorded_repeat_armed(tmp_path, monkeypatch)
     grid._clear_p3_reply_timing()
     assert grid.p3_pair_stale
@@ -104,9 +106,13 @@ def test_recorded_repeat_with_no_fresh_pair_keys_the_owed_ack_instead(
     tx.reply_clock = grid.reply_clock = ReplyClock(
         entry_phase=1, pulse_epoch=comb + round(.01775 * onair.FS) - 10 * 60000)
     old_anchor, old_seq = grid.anchor, session.host.arq._next_seq
+    capsys.readouterr()
     session.host.tick()
     trace = capsys.readouterr().out
     assert "CHANGEOVER NOT PLACED" in trace and "no fresh corroborated" in trace
+    assert "break-in cancelled for this slot" in trace
+    assert "owed ACK remains pending" in trace
+    assert not any(read_line(line) for line in trace.splitlines())
     assert any("unkeyed changeover refused -> ACK received packet" in line
                for line in session.host.log_lines)
     assert len(emitted) == 1  # The CS3 never reached the device.
@@ -119,6 +125,11 @@ def test_recorded_repeat_with_no_fresh_pair_keys_the_owed_ack_instead(
     assert len(emitted) == 2 and not tx.refused
     assert tx.slots_used[-1] == slot + 2
     assert tx.tx_audio_start == comb
+    trace = capsys.readouterr().out
+    events = [row for line in trace.splitlines() if (row := read_line(line))]
+    assert len(events) == 1
+    assert events[0]['event'] == 'completed' and events[0]['outcome'] == 'sent'
+    assert events[0]['label'].startswith(f'CS{1 + a.rx_seq % 2} ACK seq={a.rx_seq}')
 
 
 class RefusingTurn(arq.ArqIO):

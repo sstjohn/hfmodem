@@ -45,11 +45,14 @@ import argparse
 import contextlib
 import queue
 import sys
+from typing import TYPE_CHECKING
 
 import numpy as np
-import sounddevice as sd
 from hfcapture import device_claim, device_opened
 from hfmodem.core import claim, posix
+
+if TYPE_CHECKING:
+    import sounddevice as sd
 
 termios = posix.module("termios")
 tty = posix.module("tty")
@@ -90,6 +93,7 @@ def _pick(name: str, want_input: bool) -> int:
     confusing evening; the same bug in a transmit path is a station modulating
     something nobody is listening to.
     """
+    import sounddevice as sd
     key = "max_input_channels" if want_input else "max_output_channels"
     hits = [(i, d) for i, d in enumerate(sd.query_devices())
             if name.lower() in d["name"].lower() and d[key] > 0]
@@ -112,6 +116,7 @@ class _Source:
     """
 
     def __init__(self, device: int, label: str):
+        import sounddevice as sd
         self.device = device
         self.label = label
         self.name = sd.query_devices()[device]["name"]
@@ -164,6 +169,7 @@ class _Source:
             return np.zeros(frames, dtype="float32")
 
     def stream(self, rate: int) -> sd.InputStream:
+        import sounddevice as sd
         return sd.InputStream(device=self.device, channels=1, samplerate=rate,
                               blocksize=BLOCK, dtype="float32", callback=self.on_in)
 
@@ -194,12 +200,13 @@ def _keys():
 
 
 def _list() -> None:
+    import sounddevice as sd
     for i, d in enumerate(sd.query_devices()):
         io = f"{d['max_input_channels']} in, {d['max_output_channels']} out"
         print(f"  {i}: {d['name']:34s} {io:16s} {d['default_samplerate']:.0f} Hz")
 
 
-def main() -> int:
+def build_parser():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--in", dest="src", default="KT USB",
@@ -215,7 +222,13 @@ def main() -> int:
     p.add_argument("--right-gain", type=float, help="linear, right ear only")
     p.add_argument("--quiet", action="store_true", help="no level meter")
     p.add_argument("--list", action="store_true")
+    return p
+
+
+def main() -> int:
+    p = build_parser()
     args = p.parse_args()
+    import sounddevice as sd
 
     if args.list:
         _list()

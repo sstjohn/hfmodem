@@ -7,7 +7,7 @@ KB8AY answered our acknowledgement of its last over with answer-stream frame 13
 keyed to its own callsign, twice on 2026-09-26 — 0.14-0.16 s behind our last
 sample, 0.50 s long, scoring 2.65-2.67 where the next frame of any stream
 scores 1.12  [tape 59.2 and 100.1 s].
-It is the burst recorded VARA HF BW500 links label TURN behind the caller's
+It is the burst recorded BW500 links label TURN behind the caller's
 turn-request  [vara_frames, CONTROL_TAIL_TURN], and the same handover the
 17- and 32-symbol responder frames carry. The peer's-turn branch read those two
 and nothing else, so the run logged "no release in KB8AY's cadence" and
@@ -97,7 +97,7 @@ def test_the_grant_behind_our_final_ack_is_taken_on_the_stream(queued):
         assert len(io.sent[1]) > 4 * FS and len(hs._txq) == queued - 1
         assert any("tx DATA over" in m for m in io.log_lines), io.log_lines
     else:
-        # Handed the turn empty, a VARA HF station polls with its control burst,
+        # Handed the turn empty, a station polls with its control burst,
         # frame 1, and does not hand it back: two at BW2300, 2026-09-28. The release
         # this asserted until then is what drew nothing from KD7UHR the same day
         # [see test_idle_poll].

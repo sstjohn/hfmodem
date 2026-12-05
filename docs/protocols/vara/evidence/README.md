@@ -8,7 +8,7 @@ For current codec and link coverage, see the [protocol index](../README.md)
 and [implementation evidence](../../../STATUS.md#vara).
 
 The measurements the speed levels 5–17 in `01`, `03`, `04` and `06` were closed from. Every over was keyed by
-VARA HF stations and decoded by kestrel's own receivers. The scripts that print these tables and the
+stations and decoded by kestrel's own receivers. The scripts that print these tables and the
 recordings they read are not published; no audio ships.
 
 - [`OVER-INDEX.md`](OVER-INDEX.md): the index of every over cut from the tapes.

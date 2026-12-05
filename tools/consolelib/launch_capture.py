@@ -76,15 +76,13 @@ class Evidence:
 
     @contextmanager
     def transcript(self):
-        from .launch import Transcript
-        stdout, stderr = sys.stdout, sys.stderr
+        from hfmodem.core.session_transcript import SessionTranscript, ENVIRONMENT
         output = io.TextIOWrapper(self.sink, encoding=ENCODING, errors=ERRORS, write_through=True)
-        sys.stdout, sys.stderr = Transcript(stdout, output), Transcript(stderr, output)
         try:
-            print(f'  transcript: {self.artifact.path}', flush=True)
-            yield
+            with SessionTranscript(output).console(os.environ.get(ENVIRONMENT, self.artifact.path)):
+                print(f'  transcript: {self.artifact.path}', flush=True)
+                yield
         finally:
-            sys.stdout, sys.stderr = stdout, stderr
             output.detach()
 
     def finish(self, code):

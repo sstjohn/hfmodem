@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Arm C belongs to the stock entry; every entry keeps the request after a control answer."""
+"""Stock IRS posture needs ready data; control answers need a confirmed run."""
 
 import pytest
 
@@ -10,12 +10,11 @@ from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, machine, propose_ack
 
 
 @pytest.mark.parametrize('entry', ['stock', 'body', 'y27'])
-def test_only_stock_takes_gateway_irs_when_legacy_handback_is_disabled(monkeypatch, entry):
-    m, _ = machine(role='irs', data='chirp', normal_ack='parity', breakin=entry)
+def test_ready_mail_uses_stock_gateway_request_or_legacy_breakin(entry):
+    m, a = machine(role='irs', data='chirp', normal_ack='parity', breakin=entry)
     ack = propose_ack(m, ack_frame(FS, b'greeting', 1))
     assert m.keyed().word == 'V27'
-    # The recorded 10:13Z negative control disables the older hand-back path.
-    monkeypatch.setattr(m, '_handback_seed', lambda reg, now: False)
+    a.on_host_data(b'complete mail reply')
     onset = ack.stream_sample + round(.924 * FS)
     m.observe(word('V27', onset, extent=.245, responds_to=ack.stream_sample),
               now=onset + round(.245 * FS))
@@ -25,17 +24,17 @@ def test_only_stock_takes_gateway_irs_when_legacy_handback_is_disabled(monkeypat
         assert (request.kind, request.status, request.purpose) == (
             Kind.BODY, 0x40, 'gateway-irs')
     else:
-        assert m._next is None
-        m.silence(due - m.lead, answer_due=due)
         request = m.decide(due - m.lead)
-        assert (request.kind, request.word, request.purpose) == (
-            Kind.WORD, 'V27', 'repeat-request')
+        assert (request.kind, request.word, request.status, request.purpose) == (
+            (Kind.BODY, None, 0x40, None) if entry == 'body'
+            else (Kind.WORD, 'Y27', 0, None))
+    assert request.state == State.IRS_BREAKIN and request.stream_sample == due
 
 
 @pytest.mark.parametrize('entry,kind', [('body', Kind.BODY), ('y27', Kind.WORD),
                                        ('stock', Kind.BODY)])
 @pytest.mark.parametrize('control', [None, 53])
-def test_queued_request_after_a_non_ack_word_needs_no_ack_identity(entry, kind, control):
+def test_single_non_ack_word_requests_only_for_legacy_entries(entry, kind, control):
     m, a = machine(role='irs', data='chirp', normal_ack='parity', breakin=entry)
     a.on_host_data(b'waiting')
     m._next = Proposal(Kind.WORD, 2 * FS, word='U27' if control else 'X27',
@@ -44,6 +43,9 @@ def test_queued_request_after_a_non_ack_word_needs_no_ack_identity(entry, kind, 
     onset = last.stream_sample + round(.924 * FS)
     m.observe(word('V27', onset, extent=.245, responds_to=last.stream_sample),
               now=onset + round(.245 * FS))
+    if entry == 'stock':
+        assert m._next is None  # One control/unknown word is not a completed turn.
+        return
     request = m.keyed()
     assert (request.kind, request.state, request.stream_sample, request.purpose) == (
         kind, State.IRS_BREAKIN, last.stream_sample + round(1.25 * FS), None)

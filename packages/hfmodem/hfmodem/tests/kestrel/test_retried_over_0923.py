@@ -75,7 +75,7 @@ def test_a_head_cut_continue_keys_the_next_over_behind_its_last_symbol(
 
 @pytest.mark.parametrize('name', ['retry3-continue-frame4', 'retry5-continue-frame6'])
 def test_a_level_step_frame_continues_any_over(monkeypatch, name):
-    """Frames 4 and 6 are the receiver's level steps, keyed by VARA HF pairs to
+    """Frames 4 and 6 are the receiver's level steps, keyed by pairs to
     overs never retried: 6 behind a level-2 over at BW500 and BW2300, and 4
     behind our record-1 over at BW500  [vara_arq._LEVEL_STEP]."""
     hs, io, clock = station(monkeypatch)

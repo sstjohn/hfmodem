@@ -129,6 +129,7 @@ class Proposal:
     peer_watch_generation: int | None = None
     level: int | None = None
     final: bool = False
+    control_run: 'ControlRun | None' = None
 
 
 @dataclass(frozen=True)
@@ -168,6 +169,30 @@ class PeerWatch:
     generation: int
     attempts: int = 0
     last_attempt: int | None = None
+
+
+@dataclass(frozen=True)
+class PendingV27:
+    """A provisional word's response authority, independent of later keys."""
+    response: RegisteredObservation
+    answer: Proposal
+    origin: Proposal
+    receive_epoch: int
+    peer_generation: int
+
+
+@dataclass
+class ControlRun:
+    """Revocable word evidence and the protection displaced by its request."""
+    words: tuple[RegisteredObservation, ...]
+    phase: PeerPhase | None
+    watch: PeerWatch | None
+    consumed: int | None
+    cycle: float
+    next_offer_at: int | None
+    receive_epoch: int
+    peer_generation: int
+    response: RegisteredObservation | None = None
 
 
 @dataclass(frozen=True)
@@ -318,6 +343,11 @@ class P4Turn:
         self.outbox = outbox
         self.adapter = adapter
         self.sf8_eligible = None
+        # The driver supplies the receiver's acquired peer raster: onset, cycle,
+        # and whether it stands for that one burst only.
+        self.heard = lambda: None
+        self.answer_raster = lambda: None
+        self.answer_candidates = lambda: ()
         self._sf8_acks = {}
         self.ladder = ()
         if data in ('long', 'chirp'):
@@ -429,6 +459,7 @@ class P4Turn:
         self._opening_answer_head = None
         self._v27_run = None
         self._held_v27_run = []
+        self._held_v27_pending = None
         self._run_cadence = None
         self._opening_wait = False
         self._opening_repeat = False
@@ -481,6 +512,8 @@ class P4Turn:
         self._v49_root = None
 
     def _close_receive_epoch(self, reason, *, terminal=False):
+        self._held_v27_pending = None
+        self._held_v27_run.clear()
         self.adapter.end_epoch(self._receive_epoch, reason, terminal=terminal)
         self._receive_active = False
         self._receipt = None
@@ -503,6 +536,8 @@ class P4Turn:
         self.acked_counter = None
 
     def _open_receive_epoch(self, onset):
+        self._held_v27_pending = None
+        self._held_v27_run.clear()
         if self._receive_epoch == 0 or 'turn' in self.chain_reset.split(','):
             self._ack_boundary = True
             self._chain_reason = 'opening' if self._chain_epoch == 0 else 'turn'
@@ -829,6 +864,28 @@ class P4Turn:
     def _bytes_waiting(self):
         return bool(self.outbox.inflight) or self.outbox.queued and self.allow_breakin
 
+    def _turn_data_ready(self):
+        """Actual eligible output, including bytes lent to an unacked packet."""
+        return self.sends_data and self.allow_breakin and self._bytes_waiting()
+
+    def _peer_data_complete(self):
+        """A checked offer or idle, independent of the request waveform."""
+        phase = self.peer_phase
+        if (phase is None or phase.generation != self._peer_generation
+                or phase.kind not in (Kind.NORMAL, Kind.LONG, Kind.CHIRP)):
+            return False
+        identity = phase.identity[2:]
+        held = self._held_answer
+        if held is not None and held.onset > phase.onset:
+            # BODY reception can supersede an offer without setting a new
+            # normal/long phase. Its unfinished source still owns the turn.
+            identity = held.answer.ack_identity
+        if identity is None:
+            return False
+        status, field = Status.from_byte(identity[0]), identity[1]
+        return (status.protocol == 2
+                or status.protocol == 0 and not source_payload(status, field))
+
     def update_application_progress(self, deadline, expired=False, failure_reason=None):
         if self.app_done:
             if expired and failure_reason:
@@ -860,7 +917,7 @@ class P4Turn:
 
     def _clear_offer(self):
         self._offer_at = None
-        if self.peer_watch is None:
+        if self.peer_watch is None and self.state != State.IRS_ANSWER:
             self.next_offer_at = None
         self._handback_pending = None
 
@@ -872,29 +929,65 @@ class P4Turn:
     def _long_peer_open(self):
         return self.peer_phase is not None and self.peer_phase.kind in (Kind.LONG, Kind.CHIRP)
 
-    def peer_span_fits(self, proposal, length, allowance):
+    def peer_span_fits(self, proposal, length, allowance, *, packet_raster=None):
+        """Whether a key clears the peer's bursts: the one last heard on its
+        raster, before any CRC, and the checked phase's own."""
         phase = self.peer_phase
-        if phase is None or phase.kind not in (Kind.LONG, Kind.CHIRP):
+        heard = packet_raster or self.heard()
+        live = phase is not None and phase.generation == self._peer_generation
+        long = live and phase.kind in (Kind.LONG, Kind.CHIRP)
+        # The first request after a short packet is the body gateways grant
+        # (WS8EOC 11-28). Only a burst heard since can stand in its way.
+        if heard is None and not long:
             return True
-        if proposal.kind == Kind.BODY and proposal.state == State.IRS_BREAKIN and self._invited():
-            return True
-        following = phase.onset + ((proposal.stream_sample-phase.onset)//phase.cycle+1)*phase.cycle
-        return proposal.stream_sample + length + allowance <= following
+        # With no queued uplink the invited answer is an ISS_GRANT body;
+        # it has the same physical answer slot as the IRS_BREAKIN request.
+        invited = (proposal.kind == Kind.BODY
+                   and proposal.state in (State.IRS_BREAKIN, State.ISS_GRANT) and self._invited())
+
+        def clears(onset, cycle, burst_heard, once=False):
+            # Both packet cycles leave the same receive/answer gap: reserve the
+            # first .840 s of a short and 3.340 s of a long, plus placement slack.
+            burst = cycle-round(.410*self.fs)
+            slack = min(allowance, round(.035*self.fs))
+            # A measured short raster needs 35 ms receive slack, rather than
+            # the unacquired 100 ms word-turnaround search bound.
+            reach = slack if cycle == round(1.25*self.fs) else allowance
+            if (burst_heard and proposal.stream_sample < onset+burst+slack
+                    and proposal.stream_sample+length+reach > onset):
+                return False
+            if invited or once:
+                return True
+            following = onset + ((proposal.stream_sample-onset)//cycle+1)*cycle
+            if proposal.stream_sample < following-cycle+burst+slack:
+                return False
+            return proposal.stream_sample + length + reach <= following
+
+        # A short heard a slot or more after a checked long has ended that long's raster.
+        stale = heard is not None and (not long or heard[1] == round(1.25*self.fs)
+                                       and heard[0] >= phase.onset+phase.cycle//2)
+        return ((heard is None or clears(heard[0], heard[1], True, *heard[2:]))
+                and (stale or clears(phase.onset, phase.cycle, False)))
 
     def watch_acquisition(self, proposal):
-        return (proposal is self._next and self.peer_watch is not None
-                and self._long_peer_open() and self.peer_phase.generation == self._peer_generation
+        return (proposal is self._next
+                and self.peer_phase is not None and self.peer_phase.generation == self._peer_generation
                 and not proposal.payload and proposal.accepted_target is None
                 and (proposal.kind == Kind.WORD and proposal.word == 'Y27'
                      or proposal.kind == Kind.BODY and proposal.status == 0x40)
                 and proposal.state in (State.ISS_GRANT, State.IRS_BREAKIN)
-                and proposal.peer_watch_generation in (None, self.peer_watch.generation))
+                and (proposal.peer_watch_generation is None
+                     or self.peer_watch is not None
+                     and proposal.peer_watch_generation == self.peer_watch.generation))
 
     def _watch_qualifies(self, reg):
         watch, obs = self.peer_watch, reg.observation
         return (watch is not None and reg.peer_watch_generation == watch.generation
                 and reg.outcome in (Registered.NEW, Registered.CONFIRMED, Registered.ENRICHED)
-                and obs.kind in (Kind.LONG, Kind.CHIRP) and obs.frame is not None
+                and (obs.kind in (Kind.NORMAL, Kind.LONG, Kind.CHIRP) and obs.frame is not None
+                     or watch.cycle == round(1.25*self.fs) and obs.kind == Kind.SHORT
+                     and obs.placed and obs.header in ('A', 'B')
+                     and obs.value is not None and 0 <= obs.value < 64)
                 and not obs.weak and not obs.provisional and not obs.unexpected
                 and obs.stream_sample >= watch.onset
                 and abs(obs.stream_sample-watch.onset
@@ -903,13 +996,14 @@ class P4Turn:
 
     def _recover_peer_turn(self, due=None):
         watch = self.peer_watch
+        self.revoke_peer_watch()
         self.state = State.IRS_ANSWER
         if self._next is not None and self._next.accepted_target is None:
             self._next = None
         self._clear_ack_wait()
         self._handback_pending = None
         self._offer_at = None
-        if watch.last_attempt is not None:
+        if watch is not None and watch.last_attempt is not None:
             self.next_offer_at = watch.last_attempt + round(HANDBACK_REOFFER_SECONDS*self.fs)
         if due is not None and self._next is None:
             self._next = self._held_proposal(due)
@@ -1500,12 +1594,32 @@ class P4Turn:
         if phase is None or phase.generation != self._peer_generation:
             return self.next_raster(now) if self.last is not None else now + (self.lead if lead is None else lead)
         lead = self.lead if lead is None else lead
-        first = phase.onset + round(self.t[phase.kind] * self.fs)
+        # Protection can refuse a slot. Schedule from the latest possible
+        # burst, then require agreement with every unresolved onset below.
+        onset, cycle = self.answer_raster() or (phase.onset, phase.cycle)
+        kind = (phase.kind if cycle == phase.cycle else
+                Kind.LONG if cycle == round(3.75*self.fs) else Kind.NORMAL)
+        first = onset + round(self.t[kind] * self.fs)
         floor = max(now + lead, self._refused_due or 0)
         if self._peer_consumed is not None:
             floor = max(floor, self._peer_consumed + 1)
-        k = max(0, (floor - first + phase.cycle - 1) // phase.cycle)
-        return first + k * phase.cycle
+        k = max(0, (floor - first + cycle - 1) // cycle)
+        due = first + k * cycle
+        if self.peer_watch is not None and (candidates := self.answer_candidates()):
+            tolerance = round(.035*self.fs)
+            # Candidate grids can overlap inside the placement tolerance even
+            # when neither nominal slot lies in every grid. Choose that common
+            # interval. Disjoint phases remain pending for new burst evidence.
+            for trial in (due, due+cycle):
+                low, high = max(floor, trial-tolerance), trial+tolerance
+                for head, period in candidates:
+                    offset = self.t[Kind.LONG if period == round(3.75*self.fs) else Kind.NORMAL]
+                    start = head+round(offset*self.fs)
+                    slot = start+max(0, round((trial-start)/period))*period
+                    low, high = max(low, slot-tolerance), min(high, slot+tolerance)
+                if low <= high:
+                    return min(max(trial, low), high)
+        return due
 
     def _breaking_in(self):
         return (self.state == State.IRS_BREAKIN and self.last is not None
@@ -1515,6 +1629,7 @@ class P4Turn:
         candidate = self.breakin_due(now, lead=lead) if self.peer_phase is not None else None
         if (self._next is None and self.state == State.IRS_ANSWER
                 and self._wants_turn(candidate) and self.peer_phase is not None
+                and (not self.managed_application or self.app_done or self._peer_data_complete())
                 and (not self.pending or self.peer_phase.kind in (Kind.LONG, Kind.CHIRP)
                      and all(s in self._decided for s in self.pending))
                 and self._deferred is None):
@@ -1555,14 +1670,15 @@ class P4Turn:
                                     round(CYCLE[obs.kind] * self.fs), self._peer_generation,
                                     identity)
         self._peer_cycle = CYCLE[obs.kind]
-        if obs.kind in (Kind.LONG, Kind.CHIRP) and not self.app_done:
+        # Reception never opens a crossing watch; only our keyed request does.
+        if (self.peer_watch is not None and self.state != State.IRS_ANSWER
+                and (obs.kind in (Kind.LONG, Kind.CHIRP)
+                     or self.peer_watch.cycle == round(1.25*self.fs)
+                     and obs.kind in (Kind.NORMAL, Kind.SHORT)) and not self.app_done):
             old = self.peer_watch
             self.peer_watch = PeerWatch(obs.stream_sample, self.peer_phase.cycle, obs.cfo_hz,
-                next(_peer_watch_generations), old.attempts if old else 0,
-                old.last_attempt if old else None)
-            if old is None:
-                self._offer_at = self.next_offer_at = None
-        elif obs.kind not in (Kind.LONG, Kind.CHIRP):
+                next(_peer_watch_generations), old.attempts, old.last_attempt)
+        else:
             self.revoke_peer_watch()
         if self._next is not None and self._next.state == State.IRS_BREAKIN:
             self._next = replace(self._next,
@@ -1570,6 +1686,24 @@ class P4Turn:
 
     def observe(self, reg, *, now=None):
         obs = reg.observation
+        if (obs.kind != Kind.WORD and reg.outcome != Registered.EXPIRED
+                and self._held_v27_pending is not None
+                and obs.stream_sample > min(
+                    self._held_v27_pending.response.observation.stream_sample,
+                    self._held_v27_run[-1] if self._held_v27_run
+                    else self._held_v27_pending.answer.stream_sample)):
+            # Even an unread crossing packet invalidates the saved word's
+            # response context; it must never withdraw incumbent protection.
+            self._held_v27_pending = None
+            self._held_v27_run.clear()
+        self._revalidate_control_request(reg)
+        if (self.breakin == 'stock' and self._held_v27_run and reg.replaced is not None
+                and any(abs(reg.replaced.stream_sample - onset) < self.fs//10
+                        for onset in self._held_v27_run)
+                and not self._control_v27_qualifies(reg)):
+            # A refinement can retract a credited word before ordinary receive
+            # handling rejects it. The next V27 must start a fresh run.
+            self._held_v27_run.clear()
         self._note_turn_anchor(reg)
         if (self._v27_run is not None and obs.kind != Kind.WORD and not obs.provisional
                 and reg.outcome != Registered.EXPIRED and obs.stream_sample > self._v27_run):
@@ -1582,7 +1716,7 @@ class P4Turn:
                 and reg.outcome != Registered.EXPIRED
                 and obs.stream_sample > (ctx.grant_at or ctx.receive_at)):
             ctx.peer_at = max(obs.stream_sample, ctx.peer_at or obs.stream_sample)
-        if (self._held_v27_run and obs.kind != Kind.WORD and not obs.provisional
+        if (self._held_v27_run and obs.kind != Kind.WORD
                 and reg.outcome != Registered.EXPIRED
                 and obs.stream_sample > self._held_v27_run[-1]):
             self._held_v27_run = []
@@ -1598,7 +1732,7 @@ class P4Turn:
         ordinary_phase = (self.state in (State.IRS_ANSWER, State.IRS_YIELD, State.IRS_CLOSE)
                    and (self._receive_active or self._receive_epoch == 0)
                    and phase is not None and phase.generation == self._peer_generation
-                   and phase.kind in (Kind.LONG, Kind.CHIRP)
+                   and phase.kind in (Kind.SHORT, Kind.NORMAL, Kind.LONG, Kind.CHIRP)
                    and obs.stream_sample >= phase.onset
                    and abs(obs.stream_sample-phase.onset
                            -round((obs.stream_sample-phase.onset)/phase.cycle)*phase.cycle)
@@ -1642,6 +1776,9 @@ class P4Turn:
             self._watch_recovery = (self.state in (State.ISS_GRANT, State.IRS_BREAKIN)
                 or self._next is not None and self._next.state in (State.ISS_GRANT, State.IRS_BREAKIN))
             self._recover_peer_turn()
+            # A checked robust control has no source transaction to admit.
+            # Its answer still ends our unresolved request on the peer grid.
+            self._watch_admitted = obs.kind == Kind.SHORT
         admit = ((lambda: self.sf8_eligible(obs))
                  if obs.kind == Kind.LONG and self.sf8_eligible is not None else None)
         try:
@@ -2200,6 +2337,8 @@ class P4Turn:
                 # below and owns its answer slot, as any Y27 to our data does.
                 self.state = prior
                 self._next = None
+        if self._held_word_v27_run(reg, now):
+            return
         if resolution and reg.answered is not None and obs.kind != Kind.NORMAL:
             return
         if resolution and reg.replaced and reg.replaced.kind != Kind.WORD:
@@ -2228,8 +2367,6 @@ class P4Turn:
             return
         if (self.state == State.IRS_YIELD and obs.kind in (Kind.NORMAL, Kind.LONG, Kind.CHIRP)
                 and obs.frame is None):
-            return
-        if self._held_word_v27_run(reg, now):
             return
         if self._handback_seed(reg, now):
             return
@@ -2501,14 +2638,10 @@ class P4Turn:
                     # The request is always empty: its waveform is prepared before
                     # the V27, and a request body's data is not counted delivered
                     # (paper 1.4 step 5); the data follows the grant.
-                    self._turn_raster(now)
-                    self._body(max(self.last.stream_sample + round(1.25 * self.fs),
-                                   obs.stream_sample + self.turnaround),
-                               0x40, State.IRS_BREAKIN)
-                    self._next = replace(self._next, purpose='gateway-irs')
-                elif on_raster and self.outbox.queued and self.allow_breakin:
-                    # Any entry can request after a control answer too,
-                    # including v53/U27 (2031 and 0103).
+                    self._gateway_irs_request(obs, now)
+                elif self.breakin != 'stock' and on_raster and self._turn_data_ready():
+                    # Legacy entries request after a control answer too;
+                    # stock requires the confirmed run above.
                     self._break_in(self.next_raster(now))
                 return
             if obs.kind not in (Kind.SHORT, Kind.LONG, Kind.NORMAL):
@@ -2745,7 +2878,9 @@ class P4Turn:
     def _answer_53(self, obs, due):
         """The word for this v53 copy, or None once an unchanged hold reaches its bound."""
         copies = max(1, len(self._unsupported_copies))
-        if self.v53_hold and copies >= self.v53_hold:
+        # Mail waits for peer completion or its application progress deadline;
+        # a count of control copies establishes neither data nor a turn offer.
+        if self.v53_hold and copies >= self.v53_hold and not self.managed_application:
             # WS8EOC 1107 held v53 41 times under U27 until the operator
             # interrupted, which cost the closing ID. Chirps have followed
             # 1, 3, 7 and 17 copies; holds ran 41 and 99.
@@ -2761,7 +2896,8 @@ class P4Turn:
         return self.peer_ack.get(key, 'U27')
 
     def _wants_turn(self, candidate=None):
-        if self.peer_watch is not None:
+        # Recovery retires the crossing watch, but keeps its reoffer cooldown.
+        if self.peer_watch is not None or self.next_offer_at is not None:
             if self.next_offer_at is not None:
                 if not self.managed_application or self.app_done:
                     return self.app_done
@@ -2773,15 +2909,28 @@ class P4Turn:
             return False
         if self.close_context is not None and self.close_context.grants:
             return self.state == State.IRS_CLOSE
-        eligible = (self.sends_data and self._bytes_waiting() if self._long_peer_open()
+        eligible = (self._turn_data_ready() if self.managed_application else
+                    self.sends_data and self._bytes_waiting() if self._long_peer_open()
                     else self.outbox.queued and self.allow_breakin)
         return (eligible or self.app_done
                 or self.state == State.IRS_CLOSE)
+
+    def _unanswered(self):
+        """Four requests into a short raster that stayed silent end the link, as
+        they always have. A peer heard on it since keeps the turn instead."""
+        watch = self.peer_watch
+        silent = (watch.attempts >= 4 and watch.cycle == round(1.25*self.fs)
+                  and (self.heard() or (watch.onset,))[0] <= watch.onset)
+        if silent:
+            self.link_down('break-in unanswered')
+        return silent
 
     def _break_in(self, due, *, peer_raster=True):
         if peer_raster and self.peer_phase is not None:
             due = self.breakin_due(due - self.lead)
         if self.peer_watch is not None:
+            if self._unanswered():
+                return
             if not self._wants_turn(due):
                 self._recover_peer_turn(due)
                 return
@@ -2797,7 +2946,7 @@ class P4Turn:
                           if self._invited() else
                           Proposal(Kind.WORD, due, word='Y27', state=State.IRS_BREAKIN,
                                    peer_watch_generation=self.peer_watch.generation))
-        elif self.breakins >= 4:
+        elif self.breakins >= 4 and self.next_offer_at is None:
             self.link_down("break-in unanswered")
         elif self._closing_turn(due):
             # Closing asks with a word in the peer's answer slot, and keeps
@@ -3011,6 +3160,7 @@ class P4Turn:
         identity = status.byte, obs.frame.data
         if not (status.protocol in (0, 3) or status.protocol == 2 and (
                 obs.kind in (Kind.LONG, Kind.CHIRP)
+                or obs.kind == Kind.NORMAL and self._watch_recovery
                 or obs.kind == Kind.BODY and (source_payload(status, obs.frame.data)
                     or pending.get('peer_handover')))):
             return None
@@ -3322,22 +3472,112 @@ class P4Turn:
             # the run; evidence the rest of observe rejects does not.
             self._run_cadence = None
 
+    def _gateway_irs_request(self, obs, now):
+        # A receive posture is not an application reply. In particular a
+        # standing V27 can arrive halfway through the greeting. Keep ACKing
+        # until the mail client has produced bytes, even after earlier output
+        # has drained; the data mode and historical sent_text are not a queue.
+        if not self._turn_data_ready():
+            return
+        self._turn_raster(now)
+        self._body(max(self.last.stream_sample + round(1.25 * self.fs),
+                       obs.stream_sample + self.turnaround), 0x40, State.IRS_BREAKIN)
+        self._next = replace(self._next, purpose='gateway-irs')
+
+    def _control_v27_qualifies(self, reg):
+        """Word evidence stays valid across repeats of our held control ACK."""
+        obs = reg.observation
+        return (self._bare_word(obs) and obs.word == 'V27'
+                and not obs.provisional and not obs.weak and not obs.unexpected
+                and reg.outcome not in (Registered.EXPIRED, Registered.DUPLICATE)
+                and self._current_response(reg) and self._on_peer_carrier(obs)
+                and (obs.extent_s is not None and obs.extent_s >= .240
+                     or obs.extent_s is None
+                     and (obs.word_span_supported or obs.symbols_read == 27)))
+
+    def _revalidate_control_request(self, refinement=None):
+        proposal = self._next
+        run = proposal.control_run if proposal is not None else None
+        if run is None:
+            return True
+        if refinement is not None and refinement.replaced is not None:
+            run.words = tuple(refinement if abs(refinement.replaced.stream_sample
+                                               - word.observation.stream_sample) < self.fs//10
+                              else word for word in run.words)
+        same_epoch = (run.receive_epoch == self._receive_epoch
+                      and run.peer_generation == self._peer_generation)
+        intervening = (refinement is not None and refinement.observation.kind != Kind.WORD
+                       and refinement.outcome not in (Registered.EXPIRED, Registered.DUPLICATE)
+                       and refinement.observation.stream_sample
+                       >= run.words[0].observation.stream_sample)
+        if (same_epoch and not intervening
+                and (run.response is None or self._current_response(run.response))
+                and all(self._control_v27_qualifies(word) for word in run.words)):
+            return True
+        self._withdrawn, self._next = proposal, None
+        self._held_v27_run.clear()
+        # A newer packet may already have established its own protection.
+        if same_epoch and self.peer_phase is None:
+            self.peer_phase, self.peer_watch = run.phase, run.watch
+            self._peer_consumed, self._peer_cycle = run.consumed, run.cycle
+            self.next_offer_at = run.next_offer_at
+        return False
+
     def _held_word_v27_run(self, reg, now):
         """WS8EOC 80 m 11-25 13:47Z keyed V27 at our key + 0.93 every cycle from
         76.609 to 119.109 while we held X27 to its v5/B, and neither side moved.
-        Two such copies with no peer packet between are a run; at its hold bound
-        the old ladder entry takes the turn and any other entry closes. WS8EOC 11-14
+        Two such copies with no peer packet between are a run. The stock entry
+        can request after a control answer; otherwise, at the hold bound the
+        old ladder entry takes the turn and other entries close. WS8EOC 11-14
         02:16Z keyed the same run to our hand-back body, which is not a word."""
         obs = reg.observation
         held = self.last
-        if (not self._bare_word(obs) or obs.word != 'V27' or obs.provisional or obs.weak
+        pending = self._held_v27_pending
+        late = False
+        if pending is not None:
+            initial, answer, origin = pending.response, pending.answer, pending.origin
+            same = (reg.replaced is not None
+                    and abs(reg.replaced.stream_sample-initial.observation.stream_sample) < self.fs//10)
+            authorized = (pending.receive_epoch == self._receive_epoch
+                          and pending.peer_generation == self._peer_generation
+                          and self._current_response(initial)
+                          and (self._receive_active or self._receive_epoch == 0))
+            if not authorized:
+                self._held_v27_pending = None
+                self._held_v27_run.clear()
+                return False
+            if same:
+                if not obs.provisional:
+                    self._held_v27_pending = None
+                held = answer
+                late = self.last is not answer
+            else:
+                origin = None
+        else:
+            origin = None
+        if (not self._bare_word(obs) or obs.word != 'V27' or obs.weak
                 or obs.unexpected or reg.outcome in (Registered.EXPIRED, Registered.DUPLICATE)
                 or self.state != State.IRS_ANSWER or held is None or held.kind != Kind.WORD
                 or held.state != State.IRS_ANSWER or held.word == 'Y27'
                 or not self._in_answer_slot(obs.stream_sample, held, repeated=True)):
             return False
+        if origin is None:
+            accepted = self._held_answer
+            origin = (accepted.answer if accepted is not None
+                      and accepted.answer.receive_epoch == self._receive_epoch
+                      and accepted.generation == self._peer_generation else held)
+        if obs.provisional:
+            if reg.outcome == Registered.NEW and self._current_response(reg):
+                self._held_v27_pending = PendingV27(reg, held, origin, self._receive_epoch,
+                                                    self._peer_generation)
+            return False
+        stock_run = (self.breakin == 'stock'
+                     and (origin.peer_control is not None or origin.ack_identity is not None))
+        if self.breakin == 'stock' and (reg.responds_to not in (None, held.stream_sample)
+                                       or not self._control_v27_qualifies(reg)):
+            return False
         run = self._held_v27_run
-        if run and abs(obs.stream_sample - run[-1]) < self.fs//10:
+        if any(abs(obs.stream_sample - onset) < self.fs//10 for onset in run):
             return False
         if run and abs(obs.stream_sample - run[-1] - round(1.25*self.fs)) > round(.035*self.fs):
             run.clear()
@@ -3345,6 +3585,52 @@ class P4Turn:
         if len(run) == 2:
             self.link_events.append(dict(event='peer-v27-run', at=obs.stream_sample,
                                          first=run[0], held=held.word))
+        if self.managed_application and not self._turn_data_ready():
+            # The application's progress deadline bounds an incomplete mail
+            # exchange. The V27 copy counter must not initiate an empty turn
+            # (including a close request) while waiting for the greeting.
+            if len(run) == 2:
+                self.link_events.append(dict(event='standing-v27-blocked', at=obs.stream_sample,
+                    reason=('standing V27; greeting incomplete; no eligible reply'
+                            if not self.allow_breakin else 'standing V27; no eligible reply'),
+                    copies=len(run), answer_at=held.stream_sample,
+                    answer_origin=origin.stream_sample, accepted_target=origin.accepted_target,
+                    peer_control=origin.peer_control, receive_epoch=self._receive_epoch,
+                    application_deadline=self.application_deadline))
+            return False
+        if (stock_run and len(run) >= 2 and self._turn_data_ready()
+                and self.close_context is None and not self.app_done):
+            # VE3KPG 12-04: v61, v60, then standing V27 on our U27's
+            # answer raster, with the greeting still incomplete. One word
+            # can occur mid-ladder; two consecutive words without a packet
+            # establish the same IRS posture as after a normal data ACK.
+            # With eligible output, ask with the stock empty body; only its
+            # affirmative answer admits our ladder/data.
+            due = max(self.last.stream_sample + round(1.25*self.fs),
+                      obs.stream_sample + self.turnaround)
+            if late:
+                cycle = round(1.25*self.fs)
+                due += max(0, (now + self.lead - due + cycle - 1)//cycle)*cycle
+            # A just-keyed repeat has no new source transaction to drain.
+            # Its physical word still finishes before the next legal slot;
+            # all other pending replies and crossing packets keep protection.
+            repeated = (self.last if late and not self.last.current_slot_accepted
+                        and self.last.accepted_target == held.accepted_target else None)
+            if (now + self.lead <= due
+                    and not self.reply_pending_before(due, now, exclude_reply=repeated)):
+                support = ControlRun(tuple(next(r for r in reversed(self.events)
+                                                if r.observation.kind == Kind.WORD
+                                                and r.observation.stream_sample == onset
+                                                and r.outcome != Registered.DUPLICATE)
+                                           for onset in run),
+                                     self.peer_phase, self.peer_watch, self._peer_consumed,
+                                     self._peer_cycle, self.next_offer_at,
+                                     self._receive_epoch, self._peer_generation,
+                                     pending.response if late else None)
+                run.clear()
+                self._gateway_irs_request(obs, now)
+                self._next = replace(self._next, stream_sample=due, control_run=support)
+                return True
         if not self.v27_run_hold or len(run) < self.v27_run_hold:
             return False
         turn = self.breakin != 'stock' and self.turn_entry == 'ladder'
@@ -3631,6 +3917,11 @@ class P4Turn:
                                        state=State.IRS_ANSWER))
             elif pending.get('peer_handover') and accepted and pending.get('answer') is not None:
                 self._next = replace(pending['answer'], stream_sample=due)
+            elif pending.get('watch_recovery') and pending.get('answer') is not None:
+                # A packet on the incumbent's raster is not a grant to our
+                # request. A simultaneous 0x41 offer gets its counted ACK;
+                # continued data/repeats keep the peer's turn and ACK chain.
+                self._next = replace(pending['answer'], stream_sample=due)
             elif long_invitation:
                 if (queued_turn and not pending.get('watch_recovery')
                         and (self.next_offer_at is None or due >= self.next_offer_at)):
@@ -3737,7 +4028,7 @@ class P4Turn:
                                      source_root=pending.get('source_root'))
             if (answering_current and accepted and self._next.kind == Kind.WORD
                     and (status.protocol in (0, 3) or status.protocol == 2
-                         and (incoming.kind in (Kind.LONG, Kind.CHIRP)
+                         and (incoming.kind in (Kind.NORMAL, Kind.LONG, Kind.CHIRP)
                               or incoming.kind == Kind.BODY and source_payload(status, field)))):
                 self._answer_kinds[self._next.stream_sample] = (
                     incoming.kind, identity, self._next.receive_epoch, self._peer_generation,
@@ -3939,7 +4230,7 @@ class P4Turn:
             due = self.breakin_due(due-self.lead)
             if self._wants_turn(due):
                 self._break_in(due)
-            elif self.peer_watch is not None:
+            else:
                 self._recover_peer_turn(due)
             return
         # Once we hold the turn, a peer's empty protocol-2 body is its grant
@@ -3992,6 +4283,20 @@ class P4Turn:
         return self._sf8_acks.get(proposal.ack_identity) if proposal.current_slot_accepted else None
 
     def can_key(self, proposal):
+        if (proposal.control_run is not None
+                and (proposal is not self._next or not self._revalidate_control_request())):
+            return False
+        # One admission gate owns every answer while the crossing is live.
+        # Span protection may veto a slot; it cannot authorize another grid.
+        # Reuse ordinary answer placement, including its 35 ms tolerance.
+        if self.peer_watch is not None:
+            raster = self.answer_raster() or (self.peer_watch.onset, self.peer_watch.cycle)
+            for onset, cycle in self.answer_candidates() or (raster,):
+                if cycle != round(3.75*self.fs):
+                    continue
+                target = replace(proposal, kind=Kind.LONG, stream_sample=onset)
+                if not self._in_answer_slot(proposal.stream_sample, target, repeated=True):
+                    return False
         if self._application_limits(proposal.stream_sample):
             return False
         if self._opening_wait and self._train_expired(proposal.stream_sample):
@@ -4002,11 +4307,25 @@ class P4Turn:
             return False
         if self.managed_application and proposal is not self._next:
             return False
-        if proposal.peer_watch_generation is not None:
+        if (self.managed_application and proposal.state == State.IRS_BREAKIN
+                and not self.app_done and self.close_context is None
+                and not self._turn_data_ready()):
+            # Admission can discover a drained or gated queue after preparation.
+            # Retire the request and its watch before returning to receive; a
+            # veto alone leaves decide() serving the same unkeyable request.
+            self._recover_peer_turn(self.breakin_due(proposal.stream_sample-self.lead))
+            return False
+        # The first crossing request predates its watch generation. Keep its
+        # admission and cooldown checks when recovery has retired the watch.
+        if (proposal.peer_watch_generation is not None
+                or proposal.state == State.IRS_BREAKIN
+                and (self._long_peer_open() or self.next_offer_at is not None)):
             current = self._next
-            if (current is None or replace(proposal, stream_sample=current.stream_sample) != current
-                    or self.peer_watch is None
-                    or proposal.peer_watch_generation != self.peer_watch.generation):
+            if current is None or replace(proposal, stream_sample=current.stream_sample) != current:
+                return False
+            if (proposal.peer_watch_generation is not None
+                    and (self.peer_watch is None
+                         or proposal.peer_watch_generation != self.peer_watch.generation)):
                 return False
             if self.next_offer_at is not None and proposal.stream_sample < self.next_offer_at:
                 return False
@@ -4055,7 +4374,8 @@ class P4Turn:
                 chain_epoch=self._chain_epoch, chain_reason=self._chain_reason,
                 answers_counter=proposal.ack_identity[0] & 3 if proposal.ack_identity else None)
         proposal = replace(
-            proposal, stream_sample=proposal.stream_sample if at is None else at
+            proposal, stream_sample=proposal.stream_sample if at is None else at,
+            control_run=None,
         )
         if (self._gateway_raster is not None and proposal.state == State.ISS_DATA_ACK
                 and proposal.payload):
@@ -4086,13 +4406,23 @@ class P4Turn:
         self._next = None
         waiting_emission = (proposal.state == State.ISS_HOLD and not proposal.payload
                             and proposal.kind == Kind.NORMAL)
-        unresolved = (self._long_peer_open() and not proposal.payload
+        unresolved = (not proposal.payload
                       and proposal.state in (State.ISS_GRANT, State.IRS_BREAKIN)
                       and self.peer_phase is not None
+                      # Only the stock grammar's request is watched: its retries
+                      # are bare words, which leave the peer's raster audible.
+                      and (self._long_peer_open()
+                           or proposal.state == State.IRS_BREAKIN and self.breakin == 'stock')
                       and abs(proposal.stream_sample-self.peer_phase.onset-round(self.t[self.peer_phase.kind]*self.fs)
                               - round((proposal.stream_sample-self.peer_phase.onset
                                        -round(self.t[self.peer_phase.kind]*self.fs))/self.peer_phase.cycle)
                               * self.peer_phase.cycle) <= round(.035*self.fs))
+        if unresolved and self.peer_watch is None:
+            phase = self.peer_phase
+            self.peer_watch = PeerWatch(phase.onset, phase.cycle,
+                next((r.observation.cfo_hz for r in reversed(self.events)
+                      if r.observation.stream_sample == phase.onset), 0.),
+                next(_peer_watch_generations), 0, None)
         if unresolved and self.peer_watch is not None:
             renewing = self.next_offer_at is not None and proposal.stream_sample >= self.next_offer_at
             self.peer_watch = replace(self.peer_watch, attempts=1 if renewing else self.peer_watch.attempts+1,
@@ -4379,6 +4709,8 @@ class P4Turn:
     def _repeat(self, now=None):
         if self.peer_watch is not None and self.state in (State.ISS_GRANT, State.IRS_BREAKIN):
             at = self.next_raster(now if now is not None else self.last.stream_sample)
+            if self._unanswered():
+                return
             if self.peer_watch.attempts >= 4 or not self._wants_turn(at):
                 self._recover_peer_turn(at)
             else:
@@ -4542,9 +4874,9 @@ class P4Turn:
             due = answer_due if answer_due is not None else self.next_raster(at)
             if self._long_owns_answer(due):
                 return
-            if (self.peer_watch is not None and self.next_offer_at is not None
+            if (self.next_offer_at is not None
                     and due >= self.next_offer_at and self.managed_application
-                    and not self.app_done and self.sends_data and self._bytes_waiting()):
+                    and not self.app_done and self._turn_data_ready() and self._peer_data_complete()):
                 self._break_in(due)
             else:
                 self._next = self._held_proposal(due)

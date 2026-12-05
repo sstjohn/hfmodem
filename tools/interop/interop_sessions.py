@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Stations, the clean generated-PCM air, and the session and host cases every peer kit runs.
+"""Session and host compatibility tests between open VARA implementations.
 
-A station is Kestrel's real host session and audio runtime, or a peer behind its own VARA
-host ports reached through a line-and-PCM adapter. Any two of them can share the air.
+Stations exchange generated PCM on a clean sample timeline. Each adapter exposes
+host lines, delivered bytes and link state. A pass shows agreement between the
+selected implementations for the tested case.
 """
 from __future__ import annotations
 
@@ -35,7 +36,8 @@ import numpy as np
 
 RATE, BLOCK = 48000, 480
 CABLE = 2400
-SHARED_FILES = ('interop_kit.py', 'interop_sessions.py', 'interop_checks.py')
+SHARED_FILES = ('interop_kit.py', 'interop_sessions.py', 'interop_checks.py',
+                'interop_pair.py', 'cli.py', 'check.sh')
 
 
 def read_exact(pipe, n, timeout=30, *, deadline=None):
@@ -420,6 +422,7 @@ def unanswered_idles(log):
 
 
 def classify(error, phase, link_up, corruption):
+    """Classify the tested session; pass means its delivery and close checks completed."""
     if corruption:
         return 'corruption'
     if error is None:

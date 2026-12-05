@@ -196,7 +196,7 @@ class P3Controls:
     codeword over +/-75 Hz, two adjacent timings agreeing, the burst's own
     extent -- and over the same audio it names 101 at 5 % of real time.
 
-    A bare codeword has no CRC, and VARA's PSK can spell one: two VARA fixtures
+    A bare codeword has no CRC, and VARA PSK can spell one: two VARA fixtures
     gave nine at +31 and +52 Hz, where a 600 s stretch of a busy 40 m band read
     at ten centres gave none. What they lack is PACTOR-3's shape and its
     cycle. `rxfront.p3_comb_db` over the codeword reads VARA at -2.1..+3.2 dB
@@ -205,7 +205,7 @@ class P3Controls:
     1.25 s cycle to 30 ms thirty times running. So a codeword is said when its
     comb stands over `COMB_DB`, or when two earlier ones at its frequency sit
     whole cycles before it; that second test, or a CRC-valid changeover body,
-    is what confirms one. VARA's nine made one such pair each and no three.
+    is what confirms one. The nine VARA detections made one such pair each and no three.
     """
 
     WIN_S, HOP_S = 2.0, 1.0      # windows the search is given; it refuses > 4 s
@@ -311,6 +311,104 @@ def event_record(ev, text, shift=lambda hz: hz):
     return obj
 
 
+class UnprotoDelivery:
+    """Separate passive subscriber; never delivers to the contact state machine."""
+
+    def __init__(self, source="band", offset=None):
+        from hfmodem.shrike import rup, safecomlink, unproto
+        self.collector = unproto.Collector(source=source)
+        self.rup = rup.Collector(source=source, fs=FS)
+        self.parser = safecomlink.Parser()
+        self.offset = offset or (lambda hz: hz)
+
+    def rup_observations(self, observations):
+        for obs in observations:
+            record = normalize(obs.end_sample / FS, 'rup-beacon', obs.render(),
+                               obs.call or '', 'RUP', offset_hz=self.offset(obs.frequency_offset),
+                               grade=CONFIRMED)
+            record['t_start'] = obs.first_sample / FS
+            record['monitor'] = dict(unproto=True, event='rup', raw=obs.raw.hex(),
+                                     source=obs.source, epoch=obs.epoch, fs=FS,
+                                     first_sample=obs.first_sample, end_sample=obs.end_sample,
+                                     frequency_offset=obs.frequency_offset, snr_db=obs.snr_db)
+            _emit(record)
+
+    def messages(self, messages):
+        from hfmodem.shrike.safecomlink import Envelope, safe_text
+        for message in messages:
+            complete = isinstance(message, Envelope)
+            meta = dict(unproto=True, event='envelope' if complete else 'fragment',
+                        raw=message.raw.hex(), source=message.source,
+                        epoch=message.epoch, first_heard=message.first_heard,
+                        last_heard=message.last_heard)
+            if complete:
+                meta.update(fields=[f.hex() for f in message.fields], check_status=message.check_status)
+            else:
+                meta['reason'] = message.reason
+            record = normalize(message.last_heard, 'safecomlink' if complete else 'fragment',
+                               message.render() if complete else f'{message.reason}: {safe_text(message.raw)}',
+                               safe_text(message.sender) if complete else '', 'PACTOR-1', grade=TENTATIVE)
+            record['monitor'] = meta
+            _emit(record)
+
+    def deliver(self, events):
+        from hfmodem.shrike.safecomlink import safe_text
+        for event in events:
+            now = event.sample / FS
+            meta = dict(unproto=True, event=event.kind, sample=event.sample,
+                        source=event.source, epoch=event.epoch, copies=event.copies)
+            if event.observation:
+                obs = event.observation
+                meta.update(first_sample=obs.first_sample, end_sample=obs.end_sample,
+                            baud=obs.baud, inverted=obs.inverted, header=obs.header,
+                            field=obs.field.hex(), status=obs.status, crc=obs.crc.hex(),
+                            payload=obs.payload.hex(), validation=obs.validation)
+            if event.kind == 'text':
+                meta.update(data=event.data.hex(), blocks=[(c, b.hex()) for c, b in event.blocks])
+                detail = safe_text(event.data)
+            else:
+                detail = event.reason or f'P1 RF copy {event.copies}'
+            if event.kind == 'gap':
+                meta.update(reason=event.reason, lost_samples=event.lost_samples)
+            record = normalize(now, 'unproto-' + event.kind, detail, protocol='PACTOR-1',
+                               grade=CONFIRMED if event.kind != 'gap' else TENTATIVE)
+            record['monitor'] = meta
+            _emit(record)
+            if event.kind == 'gap':
+                self.messages(self.parser.gap(event.reason, now))
+            elif event.kind == 'text':
+                self.messages(self.parser.feed(event.data, now, source=event.source, epoch=event.epoch))
+            else:
+                self.messages(self.parser.advance(now))
+
+    def push(self, samples, first_sample, epoch):
+        self.deliver(self.collector.push(samples, first_sample, epoch))
+        self.messages(self.parser.advance(self.collector.decoded_sample / FS))
+        self.rup_observations(self.rup.push(samples, first_sample, epoch))
+
+    def gap(self, reason, sample, lost_samples=0, epoch=None):
+        self.rup_observations(self.rup.gap())
+        self.deliver(self.collector.gap(reason, sample=sample, lost_samples=lost_samples, epoch=epoch))
+
+    def flush(self):
+        self.deliver(self.collector.flush())
+        self.rup_observations(self.rup.flush())
+        self.messages(self.parser.gap('eof'))
+
+
+def build_parser():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--indexed-v1", action="store_true")
+    ap.add_argument("--unproto", action="store_true",
+                    help="also deliver passive P1 envelopes and RUP beacons")
+    ap.add_argument("--unproto-only", action="store_true",
+                    help="receive-only P1 bytes, SafecomLink envelopes and RUP beacons")
+    ap.add_argument("--centre", type=float)
+    ap.add_argument("--bw", type=float, default=BW_HZ)
+    ap.add_argument("--shape", choices=sorted(SHAPES))
+    return ap
+
+
 def main(argv: list[str] | None = None) -> int:
     import numpy as np
     from hfmodem.shrike import monitor, p2stream, p3acquire, rxfront
@@ -318,17 +416,17 @@ def main(argv: list[str] | None = None) -> int:
 
     from hfmodem.monitor.channel import tuned
 
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--indexed-v1", action="store_true")
-    ap.add_argument("--centre", type=float)
-    ap.add_argument("--bw", type=float, default=BW_HZ)
-    ap.add_argument("--shape", choices=sorted(SHAPES))
+    ap = build_parser()
     args = ap.parse_args(argv)
+    if args.unproto_only and args.shape == "wide":
+        ap.error("passive P1 requires a pair or whole-band input")
     chan = tuned(args.centre, args.bw)
     shift = chan.offset if chan else (lambda hz: hz)
     prune = dict(SHAPES.get(args.shape, {}), p3_envelope=False) if chan else {}
-    p3 = P3Controls() if prune.get("p3_headers", True) else None
+    p3 = P3Controls() if not args.unproto_only and prune.get("p3_headers", True) else None
     p2 = p2stream.P2Stream(channel=str(args.centre or 'band'))
+    passive = (UnprotoDelivery(str(args.centre or 'band'), shift)
+               if (args.unproto or args.unproto_only) and args.shape != 'wide' else None)
     text = monitor._Text()
     text_epoch = None
     source_end = channel_end = None
@@ -345,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
     def decode(lo: int, hi: int) -> None:
         nonlocal emitted
         started = time.monotonic()
-        if hi - lo < FS // 2:
+        if args.unproto_only or hi - lo < FS // 2:
             return
         t0 = (base + lo) / FS
 
@@ -410,24 +508,37 @@ def main(argv: list[str] | None = None) -> int:
 
     def reset(t0, count, reason, epoch, resume=None):
         nonlocal buf, base, done, chan, p3, source_end, channel_end, source_epoch, emitted, text, pending_cost
-        emit_p2(p2.gap(t0, count, reason=reason, epoch=epoch, resume=resume))
+        if passive:
+            passive.gap(reason, t0, count, epoch)
+        if not args.unproto_only:
+            emit_p2(p2.gap(t0, count, reason=reason, epoch=epoch, resume=resume))
         buf = np.empty(0)
         pending_cost = 0.0
         base, done = t0 + count if resume is None else resume, 0
         source_end = channel_end = base
         source_epoch = epoch
         chan = tuned(args.centre, args.bw)
-        p3 = P3Controls() if prune.get('p3_headers', True) else None
+        p3 = P3Controls() if not args.unproto_only and prune.get('p3_headers', True) else None
         emitted.clear()
         text = monitor._Text()
 
     def accept(x):
         nonlocal buf, done, channel_end, pending_cost
+        if args.unproto_only:
+            started = time.monotonic()
+            passive.push(x, channel_end, source_epoch)
+            channel_end += len(x)
+            dispatch_costs.append(time.monotonic() - started)
+            del dispatch_costs[:-4096]
+            return
         while len(x):
             n = min(len(x), block - (len(buf) - done))
             part, x = x[:n], x[n:]
             started = time.monotonic()
-            emit_p2(p2.push(part, channel_end, epoch=source_epoch))
+            if passive:
+                passive.push(part, channel_end, source_epoch)
+            if not args.unproto_only:
+                emit_p2(p2.push(part, channel_end, epoch=source_epoch))
             pending_cost += time.monotonic() - started
             channel_end += n
             buf = np.concatenate((buf, part))
@@ -474,16 +585,23 @@ def main(argv: list[str] | None = None) -> int:
     if chan:
         accept(chan.flush())
     started = time.monotonic()
-    emit_p2(p2.flush())
+    if passive:
+        passive.flush()
+    if not args.unproto_only:
+        emit_p2(p2.flush())
     pending_cost += time.monotonic() - started
     if len(buf) > done:
         count = len(dispatch_costs)
         decode(max(0, done - lookback), len(buf))
         if len(dispatch_costs) > count:
             dispatch_costs[-1] += pending_cost
-    emit_p2(p2.eof())
+    if not args.unproto_only:
+        emit_p2(p2.eof())
     if args.indexed_v1 or chan:
+        from dataclasses import asdict
         _emit({'heard': (source_end or 0) / FS,
+           'unproto_stats': asdict(passive.collector.stats) if passive else None,
+           'rup_stats': asdict(passive.rup.stats) if passive else None,
            'p2_stats': {'gaps': p2.stats.gaps, 'lost_samples': p2.stats.lost_samples,
                         'overloads': p2.stats.overloads, 'trials': p2.stats.trials,
                         'acquisition_seconds': p2.stats.acquisition_seconds,

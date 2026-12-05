@@ -137,8 +137,8 @@ def test_a_burst_the_transmitter_refused_is_not_charged():
 
 
 def test_an_answered_idle_holds_the_link_open():
-    """The peer answering our keepalive is an answer to something we sent, and a
-    live VARA answers every one: ten occurrences across the two off-air gateway
+    """The peer answering our keepalive is an answer to something we sent, and the
+    recorded station answers every one: ten occurrences across the two off-air gateway
     sessions, 0.112-0.150 s behind our burst. A link like that is not dead."""
     hs, _ = _connected()
     answer = MK.synth_burst(_CALLED, VF.SESSION_IDLE_RESPONSE)
@@ -205,7 +205,7 @@ def test_a_new_call_does_not_inherit_the_turn_and_keys_nothing_in_the_peers_turn
     every session on record. Inheriting `ours` keys turn-idle at a station that is
     mid-greeting and reads its overs as intrusions.
 
-    And in the peer's turn a VARA HF caller keys nothing on its own clock: the
+    And in the peer's turn a caller keys nothing on its own clock: the
     unprompted keepalive cadence is gone, and the peer's own over-idle draws the
     single reactive keepalive instead  [see idle_keepalive, _stream_answer]."""
     hs, io = _connected()

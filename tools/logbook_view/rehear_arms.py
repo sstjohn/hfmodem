@@ -100,7 +100,7 @@ KEYERS = re.compile(r'onair\.sh|onair_session\.py|kestrel_connect\.py|ardop_call
 EARLY_S = {'kestrel': 0.4}
 # A PACTOR control signal answers the keying that ended at most this long before it.
 PACTOR_REPLY_S = 1.2
-# VARA's connected-ack follows the connect-response within the handshake, and the
+# The VARA connected-ack follows the connect-response within the handshake, and the
 # first over follows the link; later than these they may be anybody's on the channel.
 VARA_ACK_S, VARA_OVER_S = 10.0, 30.0
 # A gateway's connect-response sits in the reply slot after one of our CRs: from just
@@ -1258,7 +1258,7 @@ def census(args) -> int:
     return 0
 
 
-def main(argv=None) -> int:
+def build_parser():
     ap = argparse.ArgumentParser(prog='rehear_arms.py', description=__doc__.split('\n\n')[0])
     sub = ap.add_subparsers(dest='command', required=True)
     p = sub.add_parser('run', help='rehear every arm with audio, or those named')
@@ -1281,6 +1281,11 @@ def main(argv=None) -> int:
     p.add_argument('--selection', type=Path)
     p.add_argument('--grace', type=float, default=600.0)
     p.set_defaults(func=decode)
+    return ap
+
+
+def main(argv=None) -> int:
+    ap = build_parser()
     args = ap.parse_args(argv)
     return args.func(args)
 

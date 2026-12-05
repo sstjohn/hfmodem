@@ -100,6 +100,29 @@ def _frame_lines(out: str) -> list[str]:
     return [ln for ln in out.splitlines() if "  0x" in ln]
 
 
+def test_live_monitor_keeps_frames_acquired_out_of_order(tmp_path, capsys):
+    class OutOfOrder(D.Demodulator):
+        passes = 0
+
+        def decode(self, window, at=0):
+            self.passes += 1
+            positions = [3] if self.passes == 1 else [1, 3]
+            return [D.DecodedFrame(type=0x24, session_id=0x5E, ok=True,
+                                   name="IDLE", offset=s * D.SAMPLE_RATE)
+                    for s in positions]
+
+    mon = monitor.LiveMonitor(OutOfOrder(), tmp_path / "late.wav", source="fake")
+    try:
+        mon.push(np.zeros(5 * R.FS_RADIO, dtype=np.float32))
+        mon.pump()
+        mon._rolling._decode()
+        mon._rolling._decode()
+        assert mon._frames == 2
+    finally:
+        mon.close()
+    assert len(_frame_lines(capsys.readouterr().out)) == 2
+
+
 #: Frames straddling the rolling decode's step boundaries and its 6 s carry-over,
 #: which is the arrangement an energy gate loses and a whole-capture pass does not.
 #: Durations are 1.745 s (0x31/0x34/0x30) and 3.785 s (0x4A).

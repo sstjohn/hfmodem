@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""VARA's coherent OFDM levels: BW2300 L10-16, BW2750 L11-17, BW500 L7-13.
+"""VARA coherent OFDM levels: BW2300 L10-16, BW2750 L11-17, BW500 L7-13.
 
 One law on three carrier sets, closed byte-exact against recorded transmissions
 (docs/protocols/vara/evidence/TABLE-bw2300-const.md, TABLE-bw500-const.md,

@@ -6,9 +6,10 @@
 Source helper, included with the tests rather than supplied by recording inputs.
 On 2026-10-03, WS8EOC's nine repeated P1 grants were hidden by shortened
 entry receive windows. Every entry slot keys: the reply's read stops where the
-next entry keys, and a truncated read is not peer silence. Owned grants use the
-finite fourteen-grant campaign and neither acknowledge P3 data nor confirm
-entry. Actual keys must still meet admission, and refused slots must be counted.
+next entry keys, and a truncated read is not peer silence. Owned grants neither
+acknowledge P3 data nor confirm entry, and no count of them ends the campaign:
+the station keys for as long as the peer asks. Actual keys must still meet
+admission, and refused slots must be counted.
 """
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -50,7 +51,7 @@ def observe_entry_policy():
         yield evidence
 
 
-def assert_entry_policy(got, *, bounded=False):
+def assert_entry_policy(got, *, outlasted=False):
     evidence = got['entry_policy']
     entries = [b for b in got['bursts'] if 'ENTRY' in b['what'] and not b['refused']]
     assert entries
@@ -65,11 +66,11 @@ def assert_entry_policy(got, *, bounded=False):
     assert all(rendered is None
                for b, rendered in zip(got['bursts'], got['rendered'])
                if 'ENTRY' in b['what'] and not b['refused'])
-    if bounded:
-        host = evidence['host']
-        assert host.arq._upgrade_requests == arq.ENTRY_GRANT_CYCLES
-        # The first entry and one for each grant of the campaign: no slot of
-        # it is given to reading a reply.
-        assert len(entries) == arq.ENTRY_GRANT_CYCLES + 1
-        assert 'repeated-grant rule' in got['log']
+    if outlasted:
+        # Past the old fourteen-grant budget and still answering when the
+        # hold's ceiling closed it: no retry count of ours ended the campaign.
+        assert len(entries) > arq.ENTRY_GRANT_CYCLES + 1
+        assert 'repeated-grant rule' not in got['log']
+        assert 'falls back to PACTOR-1' not in got['log']
+        assert 'ceiling on one station' in got['log']
     return entries

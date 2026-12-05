@@ -3,40 +3,16 @@
 """Windows capabilities of the operator console."""
 from __future__ import annotations
 
-import errno
 import sys
+import threading
 
 
-UNPORTED = {
-    'pactor': 'the launcher',
-    'pactor-answer': 'the launcher',
-    'preflight': 'the launcher',
-    'vara': 'the launcher',
-    'ardop': 'the launcher',
-    'ardop-mail': 'the launcher',
-    'rpr-mail': 'the launcher',
-    'vara-mail': 'the launcher',
-    'sabir': 'the launcher',
-    'vara-txcal': 'the launcher',
-    'pounce': 'the launcher',
-    'sense': 'channel sense and campaign scans',
-    'kiwi': 'the Kiwi witness',
-    'voice': 'in-process voice keying',
-    'hflink': 'in-process HFLINK keying',
-    'selcall': 'in-process selcall keying',
-    'cold_start': 'cold-starting a station from the console',
-    'cat': 'console CAT access',
-}
-WORKING = (
-    'check/power/listen/down with the Python launcher',
-    'replay monitor',
-    'log',
-    'logbook',
-    'fingerprints',
-    'data',
-    'attach/own/release to a station that is already running',
-    'dry runs without CAT',
-)
+WARNING = ('Windows support is experimental and not yet flown on air by the project; '
+           'report what you see')
+_warned = False
+_warning_lock = threading.Lock()
+
+
 GAIN = 'codec gain control is macOS-only; set the level in Windows Sound settings'
 
 
@@ -44,12 +20,14 @@ def windows():
     return sys.platform == 'win32'
 
 
-def check(path, needs):
-    if windows() and needs in UNPORTED:
-        print(f'{path} needs {UNPORTED[needs]}, which is not yet ported to Windows. '
-              f'On Windows today: {", ".join(WORKING)}. Use macOS or Linux for flights.',
-              file=sys.stderr)
-        raise SystemExit(2)
+def check(path=None, needs=None):
+    """Warn once per console process; runtime preflights decide what can run."""
+    global _warned
+    if windows():
+        with _warning_lock:
+            if not _warned:
+                print(WARNING, file=sys.stderr, flush=True)
+                _warned = True
 
 
 def flight(path, args):
@@ -84,17 +62,9 @@ def sabir(args):
 
 
 def attached(station_file, path='attach/own'):
-    if not windows() or 'cold_start' not in UNPORTED:
-        return None
-    from hfmodem.station import client as station_client
-    client = station_client.Client(station_file)
-    try:
-        client.state()
-    except OSError as exc:
-        if exc.errno == errno.ECONNREFUSED:
-            check(path, 'cold_start')
-        raise
-    return client
+    # Use the common station client's managed cold-start/attach lifecycle.
+    check(path, 'cold_start')
+    return None
 
 
 def codec(device=None, scope='input'):

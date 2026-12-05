@@ -52,6 +52,7 @@ class RollingRx:
     def __init__(self, on_event, *, fs: int = rxfront.FS,
                  window_s: float = WINDOW_S, keep_s: float = KEEP_S,
                  min_decode_s: float = MIN_DECODE_S, p3_packets=None, linked=None,
+                 p2_markers=None,
                  decode_pactor1_only: bool = False):
         self.on_event = on_event
         self.decode_pactor1_only = decode_pactor1_only
@@ -60,6 +61,7 @@ class RollingRx:
         # Optional live-context callback; None preserves ordinary P3 scanning.
         # Evaluate at each decode, not at construction or the previous feed.
         self.p3_packets = p3_packets
+        self.p2_markers = p2_markers
         self._p3_packets_after = None
         # Raised by a caller that is waiting on an answer; see rxfront.
         self.cs_max_errors = rxfront.CS_MAX_ERRORS
@@ -224,7 +226,9 @@ class RollingRx:
                                             mycall=self.mycall, strict=self.strict,
                                             p3_envelope=False,
                                             p3_headers=not self.decode_pactor1_only,
-                                            p2_markers=not self.decode_pactor1_only,
+                                            p2_markers=(not self.decode_pactor1_only
+                                                        and (self.p2_markers is None
+                                                             or self.p2_markers())),
                                             p1_marker_veto=self.decode_pactor1_only,
                                             linked=self.linked is not None and self.linked(),
                                             p3_packets=read_p3,

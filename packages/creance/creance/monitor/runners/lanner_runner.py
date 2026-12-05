@@ -1054,10 +1054,7 @@ class _AcquisitionManager:
                        for p in self.decoder_lanes) else "closed"})
 
 
-def main(argv: list[str] | None = None) -> int:
-    import numpy as np
-    from hfmodem.monitor.channel import tuned
-
+def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--centre", type=float)
     ap.add_argument("--bw", type=float, default=BW_HZ)
@@ -1067,6 +1064,14 @@ def main(argv: list[str] | None = None) -> int:
                     help='decode only the selected async or synchronous protocol')
     ap.add_argument('--search-span', type=float,
                     help='search this far either side of 1500 Hz without a track')
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    import numpy as np
+    from hfmodem.monitor.channel import tuned
+
+    ap = build_parser()
     args = ap.parse_args(argv)
     chan = tuned(args.centre, args.bw)
     runner = _AcquisitionManager(chan, args.bw, rtty_usos=args.rtty_usos,

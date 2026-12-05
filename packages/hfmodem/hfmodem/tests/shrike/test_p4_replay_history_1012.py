@@ -89,7 +89,7 @@ def test_actual_full_word_cutoff_stops_before_key_without_shortening():
         H['seed_history'](m, [row()], AT+163200+length, FS, audit)
     assert m.last is None and audit['actions'][0]['word_samples'] == length
     assert m._next.stream_sample == AT+163200
-    assert m.peer_watch.onset == AT and delivered == [DATA]
+    assert m.peer_watch is None and delivered == [DATA]
 
 
 def test_machine_generated_root_held_ack_and_detached_snapshot(tmp_path):
@@ -97,7 +97,8 @@ def test_machine_generated_root_held_ack_and_detached_snapshot(tmp_path):
     H['seed_history'](m, [row(),row(AT+180000)], AT+500000, FS, audit)
     assert delivered == [DATA] and m.adapter.result.duplicate
     at = AT+180000
-    assert m._held_answer.onset == m.peer_phase.onset == m.peer_watch.onset == at
+    assert m._held_answer.onset == m.peer_phase.onset == at
+    assert m.peer_watch is None
     assert m._last_ack[1] is m.last and m.last.source_root == (Kind.CHIRP,at)
     assert m.last.receive_epoch == m._receive_epoch == 0 and not m._receive_active
     assert m.adapter.result.receipt is None and m.acked_counter == 1

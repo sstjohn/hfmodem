@@ -11,7 +11,7 @@ independently-validated RX). Cross-payload (counter / PRBS15 / random) guards
 against payload-structure fitting.
 
 Stronger waveform evidence is in ``test_bw500_tx_native.py``: held-out native
-VARA HF recordings are compared against the actual renderer after only timing
+session recordings are compared against the actual renderer after only timing
 and carrier gain/phase alignment. Those offline checks catch pulse and subband
 stagger errors that a self-loop can tolerate.
 """

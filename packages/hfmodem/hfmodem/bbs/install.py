@@ -423,7 +423,7 @@ def run_offline(argv: list[str], *, cwd: Path, timeout: int = 60, path: tuple[Pa
     return (result.stdout + result.stderr).decode("utf-8", "replace")
 
 
-def main(argv=None) -> int:
+def build_parser():
     import argparse
     parser = argparse.ArgumentParser(description="Operator-only offline BBS game installation")
     parser.add_argument("--root", type=Path, required=True, help="canonical BBS state root (front end must be stopped)")
@@ -437,6 +437,11 @@ def main(argv=None) -> int:
     parser.add_argument("--node-version", help="exact LORD Node version, including v prefix")
     parser.add_argument("--record-toolchain", action="store_true",
                         help="print observed allowlist candidate for review; never build or accept it")
+    return parser
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
     options = parser.parse_args(argv)
     if options.record_toolchain and (options.operation != 'install' or options.game not in {'zork', 'lord'}
                                     or options.input):

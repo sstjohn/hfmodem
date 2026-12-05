@@ -32,7 +32,7 @@ from .config import Config
 from .metrics import SessionMetrics, compute
 from .report import write_session
 from .scenarios import CwpSession
-from hfhost.supervisor import Supervisor
+from hfhost.supervisor import Supervisor, cleanup_errors
 from hfhost.transcript import Transcript, read
 from hfhost.waits import Timer
 
@@ -151,15 +151,16 @@ def run_session(config: Config, modem_name: str, dst: str, scenario: str,
             _disconnect(client)
         return finish(f"failed:{_reason(exc)}")
     finally:
-        watchdog.cancel()
-        cancel.set()
-        if client is not None:
-            client.close()
-        if supervisor is not None:
-            supervisor.release(modem_name)
-            if owns_supervisor:
-                supervisor.stop_all()
-        transcript.close()
+        with cleanup_errors("session shutdown failed") as cleanup:
+            cleanup("cancelling watchdog", watchdog.cancel)
+            cleanup("cancelling session", cancel.set)
+            if client is not None:
+                cleanup("closing link", client.close)
+            if supervisor is not None:
+                cleanup(f"releasing {modem_name}", supervisor.release, modem_name)
+                if owns_supervisor:
+                    cleanup("stopping station", supervisor.stop_all)
+            cleanup("closing transcript", transcript.close)
 
 
 def _next(events: queue.Queue, kind: str, timeout: float,

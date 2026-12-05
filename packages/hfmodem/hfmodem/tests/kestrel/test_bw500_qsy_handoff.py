@@ -4,7 +4,7 @@
 
 With all caller audio withheld after its departure (VARA HF, 2026-10-25):
 At record 6, the fixed pair-137 handback left KI5IXX polling every 2.4 s;
-the VARA HF pair-135 form and the complete f20 both established a 10 s idle hold.
+the pair-135 form and the complete f20 both established a 10 s idle hold.
 At peer-negotiated record 2, SESSION_DRAINED failed the same boundary and
 f20 passed. All cases delivered the invitation to the peer's host data socket.
 Consequently host delivery alone was not a handback interoperability test.

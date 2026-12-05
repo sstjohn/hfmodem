@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """The KISS broadcast frame at 48 kHz: its header, then one record-1 burst.
 
-A VARA HF station's emission (2026-10-23) opens the body 32 ms after the header's
+A station's emission (2026-10-23) opens the body 32 ms after the header's
 last symbol, as its CQ frame does, and keys it at the header's r.m.s. (KG9B, KC0TAF
 and N9PMI at +9 to +12 dB read within 1.4 dB of their headers)."""
 import numpy as np

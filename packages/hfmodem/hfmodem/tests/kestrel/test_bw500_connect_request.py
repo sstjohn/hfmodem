@@ -11,7 +11,7 @@ BW500 responder ignores.
 Three things are pinned here, in the order they have to hold:
 
   * the tones. A generated request lands entirely on the fourteen-carrier lattice,
-    and reproduces a VARA HF station's own recorded request at both
+    and reproduces a station's own recorded request at both
     callsigns the corpus holds — independent evidence, not a round trip through
     ourselves.
   * the length. 31 payload tones, 41 symbols, 1.749 s. The count was open until
@@ -22,12 +22,12 @@ Three things are pinned here, in the order they have to hold:
     audio, and still calls a BW2300 request BW2300 — a scanner that relabelled
     ordinary traffic would be worse than one that could not read BW500 at all.
 
-What settles it is not any of the above but a real station. A VARA HF station,
+What settles it is not any of the above but a real station. A station,
 2026-08-15, MYCALL W1AW, LISTEN ON, three runs:
 
-    kestrel BW500  -> VARA armed BW500   PENDING x4, VARA keyed x4  (and x2, x2)
-    kestrel BW2300 -> VARA armed BW500   PENDING x0, VARA keyed x0
-    kestrel BW2300 -> VARA armed BW2300  PENDING x2, CONNECTED
+    kestrel BW500  -> peer armed BW500   PENDING x4, peer keyed x4  (and x2, x2)
+    kestrel BW2300 -> peer armed BW500   PENDING x0, peer keyed x0
+    kestrel BW2300 -> peer armed BW2300  PENDING x2, CONNECTED
 
 The middle row is the control and it is the whole thesis: the same tool, the same
 audio path, the same responder, one waveform answered and the other ignored. The
@@ -99,8 +99,8 @@ def test_bw2300_tones_are_untouched_by_the_bw500_alphabet():
 
 @corpora.requires_bw500_handshake
 @pytest.mark.parametrize("path, lo, hi, called", RECORDED_HANDSHAKES)
-def test_the_generator_reproduces_a_real_varas_bw500_request(path, lo, hi, called):
-    """The recording: a VARA HF station keyed these, and the PTT ledger in the session
+def test_the_generator_reproduces_a_recorded_bw500_request(path, lo, hi, called):
+    """The recording: a station keyed these, and the PTT ledger in the session
     manifest says which station and to whom. Two sessions, two called callsigns —
     one would not separate the alphabet from a lucky seeding."""
     x = corpora.wav_mono(path)
@@ -168,14 +168,14 @@ def test_the_scanner_still_calls_a_bw2300_request_bw2300():
     assert "31/31 payload" in named[0].quality
 
 
-#: The 15 payload tones a VARA HF station armed at BW500 keyed back at
+#: The 15 payload tones a station armed at BW500 keyed back at
 #: kestrel's request on 2026-08-15, read off a recording of its own output. Kept as tones rather than as audio: it is what the descriptor is
 #: compared with, and W1AW is a second callsign for it, the earlier recordings
 #: having supplied only BBBB2.
 RECORDED_RESPONSE_W1AW = [54, 66, 74, 52, 68, 54, 76, 68, 62, 58, 54, 64, 58, 56, 68]
 
 
-def test_the_generator_reproduces_a_real_varas_bw500_connect_response():
+def test_the_generator_reproduces_a_recorded_bw500_connect_response():
     """The answer, not just the call. A responder that hears a BW500 request keys
     this back, and reading it is how an operator learns the gateway is alive."""
     assert VF.payload_bins("W1AW", VF.CONNECT_RESPONSE_500) == RECORDED_RESPONSE_W1AW

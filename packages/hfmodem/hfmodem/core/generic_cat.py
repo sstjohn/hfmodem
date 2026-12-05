@@ -37,5 +37,10 @@ class GenericCat(X6100PcCat):
     def _recover(self, deadline):
         # The parent reaches this only after its helper has exited. Never use
         # the X6100 raw CI-V recovery on an arbitrary Hamlib radio.
-        RigctldCat(self.host, self.port).emergency_unkey()
-        return 'recovery CAT OFF attempted; RF state unknown'
+        cat = RigctldCat(self.host, self.port)
+        try:
+            with cat._connect(deadline) as sock:
+                cat._wire(sock, 'T 0', deadline)
+        except (OSError, UnicodeError) as exc:
+            raise RigError(f'OFF unavailable: {exc}') from exc
+        return 'daemon accepted recovery OFF; RF unknown'

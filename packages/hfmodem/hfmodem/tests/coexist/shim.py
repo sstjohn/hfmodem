@@ -19,6 +19,19 @@ class PortAudioError(RuntimeError):
     pass
 
 
+def WasapiSettings(*args, **kwargs):
+    raise PortAudioError('coexist fake host does not support WASAPI')
+
+
+class _NativePortAudio:
+    def __getattr__(self, name):
+        raise PortAudioError('coexist fake host has no native PortAudio pointers')
+
+
+_ffi = _NativePortAudio()
+_lib = _NativePortAudio()
+
+
 class CallbackStop(Exception):
     pass
 

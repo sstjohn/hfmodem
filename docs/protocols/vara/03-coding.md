@@ -147,7 +147,7 @@ forward (MOD) chain is fully specified by these tables plus the
 
 | Element | Value / pointer |
 |---------|-----------------|
-| Constellations (bandwidth-independent) | Four constellations, by column `pos`: QPSK and 8-PSK on the unit circle, 16-QAM square (corner modulus 1.1) and **32-QAM cross** (corner modulus 1.5). At the OFDM levels the raw bit group indexes a column directly, with no Gray pass (§3.7); all 32 pos-4 labels are observed on tape. Full geometry: [`06 §6.1c`](06-speed-gearshift.md) and `tablegen.constellation` in `hfmodem/kestrel/rx/tablegen.py`. Identical at every bandwidth. |
+| Constellations (bandwidth-independent) | Four constellations, by column `pos`: QPSK and 8-PSK on the unit circle, 16-QAM square (corner modulus 1.1) and **32-QAM cross** (corner modulus 1.5). At the OFDM levels the raw bit group indexes a column directly, with no Gray pass (§3.7). All 32 pos-4 labels are observed in recordings. Full geometry: [`06 §6.1c`](06-speed-gearshift.md) and `tablegen.constellation` in `hfmodem/kestrel/rx/tablegen.py`. Identical at every bandwidth. |
 | Whitener PN | `tablegen.whitener()`: VB6 `Rnd` from seed 29318, one sequence at every bandwidth (§3.1) |
 | Block-interleave map (stage 1 / stage 2) | `tablegen.interleaver("bw2300", stage, record)` |
 | Cell scramble `S` (OFDM levels) | `tablegen.scramble()`: `Int(Rnd·129)` from seed 29318, 62 bin rows × 409 columns; cells go on air `× exp(−j2π·S/128)` (§3.7) |
@@ -270,7 +270,7 @@ RX = exact inverse (de-rotate → diff-BPSK → Stage-1 de-interleave
 
 ### 3.6.6 Record 2 (host `BITRATE (3)`) — one-hot index modulation
 
-The gear below the base level, 61 bps, and the level a VARA HF BW500 pair opens a
+The gear below the base level, 61 bps, and the level a BW500 station pair opens a
 delivery at. It is not §3.6.1's waveform slowed down: it is one-hot index
 modulation, the family BW2300 records 2 and 3 use (§3.5.4), on this bandwidth's
 own tables.
@@ -323,7 +323,7 @@ The coding half of the tone family (BW2300 L5–9, BW2750 L5–10, BW500 L5–6)
 the OFDM family (BW2300 L10–16, BW2750 L11–17, BW500 L7–13). Their physical half
 is [`01 §1.0`](01-physical-layer.md) and the sections it points to; per-level
 `N`, `coded` and frame sizes are [`06`](06-speed-gearshift.md). Closed against
-recorded VARA HF links: every frame of every row decodes
+recorded links: every frame of every row decodes
 CRC-clean and byte-exact against the delivered payload bytes
 (`evidence/TABLE-bw2300-const.md`, `TABLE-bw2300-subband.md`,
 `TABLE-bw2750-const.md`, `TABLE-bw500-const.md`, `TABLE-tone-bw2750-bw500.md`).
@@ -365,8 +365,8 @@ band has its count; `t = 8 + co`. The draws close on the next record's stage-1 s
 **OFDM cells.** `bpc` on-air bits MSB first as `v`, `cell = LUT[v]` from LUT
 column `pos` indexed by `v` directly (`tablegen.constellation(pos)[v]`). There is no Gray
 pass in front at any column: the Gray maps belong to the index levels
-only, and all 32 labels of the pos-4 cross are observed on tape. Fill is
-bin-major, symbol order within a carrier.
+only. All 32 pos-4 labels are observed in recordings. Fill is bin-major,
+symbol order within a carrier.
 
 **Scramble** (`tablegen.scramble()`), OFDM only:
 

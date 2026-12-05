@@ -25,16 +25,12 @@ from hfmodem.kestrel.host import table_bank
 
 
 
-def main(argv=None):
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ['--chat']:
-        from varac_chat import main as chat
-        return chat(argv[1:])
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--host', default='127.0.0.1')
     ap.add_argument('--cmd-port', type=int, default=8300)
     ap.add_argument('--data-port', type=int, default=8301)
-    ap.add_argument('--kiss-port', type=int, help="VARA's KISS port (8100 when enabled); off unless given")
+    ap.add_argument('--kiss-port', type=int, help="VARA KISS port (8100 when enabled); off unless given")
     ap.add_argument('--tx-device', default='BlackHole 16ch')
     ap.add_argument('--rx-device', default='BlackHole 64ch')
     ap.add_argument('--amplitude', type=float, default=0.5)
@@ -42,6 +38,15 @@ def main(argv=None):
     ap.add_argument('--table-bank', metavar='DIR', help=table_bank.HELP)
     ap.add_argument('--answer-cipher-modes', choices=('none', 'obfuscated', 'all'), default='none',
                     help='announced encryption modes this station answers')
+    return ap
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ['--chat']:
+        from varac_chat import main as chat
+        return chat(argv[1:])
+    ap = build_parser()
     args = ap.parse_args(argv)
     try:
         table_bank.start(args.table_bank)

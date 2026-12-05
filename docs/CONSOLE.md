@@ -624,6 +624,9 @@ before using a relay. These sample limits do not qualify your hardware.
 A foreground HFLINK station also accepts `quit`. Read the teardown result:
 it reports whether cleanup succeeded. `tools/onair.sh down` is the launcher's
 emergency cleanup command and remains usable without station identity settings.
+`CLEANUP COMPLETE` requires a PTT line read low or a CAT PTT readback of unkeyed.
+With neither reading, including bench and no-rig runs, cleanup reports
+`NOT CONFIRMED`, exits nonzero, and the console records incomplete cleanup.
 Complete diagnostic transcripts stay in arm records; the terminal normally
 shows milestones and refusals. `hfmodem console MODE status` and `hfmodem console log`
 read saved evidence without touching the radio.

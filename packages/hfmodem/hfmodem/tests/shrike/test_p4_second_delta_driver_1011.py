@@ -83,11 +83,17 @@ def lifecycle(managed, recovery, engine=None):
     rx.cfo_hz, rx.expected = -.19, True
     cls = p4turn.P4Turn
     machines, captures, keys, counts, feeds, reads, replays = [], [], [], [], [], [], []
-    first_machine_watch = []
     for name in ('read_partial','read_window','read_chirp'):
         method = getattr(rx,name)
         def read(audio, origin, _name=name, _method=method, **kw):
             owner, due = rx._watch_read_generation, rx.clock.next_due
+            if rx.peer_watch is not None and not first_owner:
+                m = machines[0]
+                assert keys and m.peer_watch is not None
+                assert m.peer_watch.generation == rx.peer_watch.generation
+                first_owner.append(dict(proposal=keys[0], machine=m, watch=m.peer_watch,
+                                        receiver=rx, receiver_watch=rx.peer_watch,
+                                        generation=m.peer_watch.generation))
             result = _method(audio,origin,**kw)
             reads.append((_name,owner,due,origin,origin+len(audio),live.sample_now()))
             return result
@@ -119,8 +125,6 @@ def lifecycle(managed, recovery, engine=None):
             prior = m.state
             count = m.peer_watch.attempts if m.peer_watch else None
             result = observe(reg,**kw)
-            if m.peer_watch is not None and not first_machine_watch:
-                first_machine_watch.append(m.peer_watch)
             feeds.append((reg.observation.stream_sample,reg.peer_watch_generation,
                           before,m._next,count,m.peer_watch.attempts if m.peer_watch else None,prior,m.state))
             return result
@@ -136,15 +140,11 @@ def lifecycle(managed, recovery, engine=None):
         captured = cells['proposal']
         assert cells['waveform'] is audio and cells['machine'] is m and cells['aimed'] is tx.raster
         if captured.word == 'Y27':
-            if not first_owner:
-                assert not keys and m.peer_watch is not None and rx.peer_watch is not None
-                assert m.peer_watch is first_machine_watch[0]
+            if not keys:
+                # The first request opens its watch only after actual keying.
+                assert m.peer_watch is None and rx.peer_watch is None
                 assert captured is m._next if managed else captured == m._next
-                assert captured.peer_watch_generation is not None
-                assert captured.peer_watch_generation == m.peer_watch.generation == rx.peer_watch.generation
-                first_owner.append(dict(proposal=captured, machine=m, watch=m.peer_watch,
-                                        receiver=rx, receiver_watch=rx.peer_watch,
-                                        generation=captured.peer_watch_generation))
+                assert captured.peer_watch_generation is None
             assert m.can_key(captured)
             captures.append((captured,frozen,cells,audio))
         guard()
@@ -154,9 +154,9 @@ def lifecycle(managed, recovery, engine=None):
         if current.word in ('X27', 'T27') and captures and not replays:
             # Replay during the LIVE recovered answer's sink lifecycle, before
             # its genuine key. Terminal cleanup cannot be the rejection cause.
-            assert m.peer_watch is not None and m.state != p4turn.State.DOWN
+            assert m.peer_watch is None and m.state == p4turn.State.IRS_ANSWER
             stale,retained,oldcells,oldwave = captures[0]
-            before=(len(tx.slots_used),m._next,m.peer_watch.attempts)
+            before=(len(tx.slots_used),m._next,m.breakins)
             assert oldcells['proposal'] is stale and oldcells['machine'] is m
             assert all(c.cell_contents is oldcells[n] for n,c in zip(retained.__code__.co_freevars,retained.__closure__))
             entered=[]
@@ -166,17 +166,17 @@ def lifecycle(managed, recovery, engine=None):
                 with pytest.raises(onair._MissedTxSlot,match='proposal no longer keyable'):
                     admit()  # Before physical expiry or sink entry.
                     entered.append(oldwave)
-                assert not entered and before==(len(tx.slots_used),m._next,m.peer_watch.attempts)
+                assert not entered and before==(len(tx.slots_used),m._next,m.breakins)
                 replays.append(boundary)
                 record('captured_guard_replay',managed=managed,recovery=recovery,boundary=boundary,
                     captured=id(stale),prior_authorized_keys=sum(p is stale for p in keys),additional_keys=0,
                     freevars={n:id(v) for n,v in oldcells.items()},
                     code_sha256=hashlib.sha256(retained.__code__.co_code).hexdigest(),
                     waveform_fingerprint=fingerprint(oldwave),current=id(current),
-                    count=m.peer_watch.attempts,state=m.state)
+                    count=m.breakins,state=m.state)
         emit(audio,what)
         keys.append(current)
-        counts.append(m.peer_watch.attempts if m.peer_watch else None) # Before driver keyed.
+        counts.append(m.breakins) # Actual request count before driver keyed.
     tx._tx = sink
     with patch.object(p4turn,'P4Turn',factory):
         onair._run_p4_link(tx,live,GRID)

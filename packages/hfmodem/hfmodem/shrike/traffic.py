@@ -143,9 +143,9 @@ class TrafficLog:
             elif meaning.startswith("HELD "):
                 lines.append("    [speed] RX held CS4: trial retains the pending "
                              "TX packet and speed; no additional bytes acknowledged")
-            else:
-                lines.append("    [speed] RX CS4 asks us to increase TX data speed; "
-                             "subsequent TX packet logs show the emitted level")
+            # Other RX CS4 decisions belong to ARQ: it may hold speed for an
+            # empty queue, repeat a field, climb, or ignore a QRT response.
+            # Its decision log follows this decoded-codeword observation.
         return lines
 
 

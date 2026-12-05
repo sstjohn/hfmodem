@@ -80,7 +80,6 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 import numpy as np
-import sounddevice as sd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 for _package in ("hfhost", "hfmodem"):
@@ -445,6 +444,7 @@ class Sense(NamedTuple):
 
 def listen(secs: float, device: str, record: Path | None = None,
            band: tuple[float, float] = FULL_BAND, *, policy: str | None = None) -> Sense:
+    import sounddevice as sd
     with device_claim("onair_session listen", devices=claim.Devices(capture=device)):
         audio = sd.rec(int(FS * secs), samplerate=FS, channels=1, device=device,
                        dtype="float32")
@@ -480,6 +480,7 @@ def play(samples: np.ndarray, device: str) -> None:
     """Into the transmit device, filling its channel count — a mono stream is
     silent on a multi-channel codec, and a silent identification is no
     identification."""
+    import sounddevice as sd
     channels = int(sd.query_devices(device, "output")["max_output_channels"])
     block = np.zeros((len(samples), channels), np.float32)
     block[:, 0] = samples
@@ -723,7 +724,7 @@ def main() -> int:
         return 5 if isinstance(exc, claim.ClaimBusy) else 2
 
 
-def session() -> int:
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mycall", required=True, help="your callsign (you are the licensee)")
@@ -777,7 +778,13 @@ def session() -> int:
     ap.add_argument("--id-wpm", type=float, default=cwid.WPM)
     ap.add_argument("--id-tone", type=float, default=cwid.TONE_HZ,
                     help="Hz — keep it inside the data filter")
+    return ap
+
+
+def session() -> int:
+    ap = build_parser()
     args = ap.parse_args()
+    import sounddevice as sd
     from hfmodem.core.recording import resolve_recording
     try:
         selected = resolve_recording(args.recording, no_record=args.no_record, record=args.record)
@@ -1025,7 +1032,7 @@ def session() -> int:
                         # The connect tool drives the close and says which way it
                         # went; the session's duties differ with the answer — a closed
                         # link owes the identification, an open one forbids it. Read the
-                        # child's verdict, never assume one. A VARA HF station keys its close
+                        # child's verdict, never assume one. A station keys its close
                         # once and nothing answers it (spec 05 §5.6, measured
                         # 2026-08-26), so an unanswered close is not by itself a peer
                         # that ignored us.

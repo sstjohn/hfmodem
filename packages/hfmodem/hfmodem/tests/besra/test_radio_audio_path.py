@@ -153,7 +153,10 @@ def test_transmit_audio_survives_the_capture_path(monkeypatch):
     assert audio48.dtype == np.float32
     assert abs(len(audio48) / len(frame) - 4) < 0.01   # 12 kHz -> 48 kHz
 
-    _capture(link, np.concatenate([np.zeros(_BLOCK, dtype=np.float32), audio48]))
+    # Keep capture running through turnaround; a corrected payload can decode
+    # before TX ends, but must not reach the modem until the peer can listen.
+    quiet = np.zeros(5 * _BLOCK, dtype=np.float32)
+    _capture(link, np.concatenate([quiet[:_BLOCK], audio48, quiet]))
 
     hit = [f for f in link.modem.frames
            if f.ok and f.type == 0x4A and bytes(f.payload) == payload]
@@ -225,8 +228,8 @@ def _faded_data_frame(quiet_s: float = 1.0) -> np.ndarray:
 def test_a_failed_frame_reports_at_its_own_length():
     """A CRC-failed frame is the one the peer is waiting to be told about, and the
     hold-back that keeps a truncated sighting out must not outlast the frame it is
-    protecting. `frame_span` reads the extent off the header, so the wait ends when
-    that frame's own last sample has arrived.
+    protecting. `frame_span` reads the body extent off the header; the holdback
+    also allows the unknown peer's maximum trailer before its settling margin.
 
     A flat `OVERLAP_S` is the frame's length over again for nothing, and it is what
     lost the 2026-08-14 WM4RB session: a 4.41 s frame held 6.0 s from its *start*
@@ -237,20 +240,20 @@ def test_a_failed_frame_reports_at_its_own_length():
     assert len(got) == 1, [(round(t, 2), hex(f.type), f.ok) for t, _, f in got]
     at, pos, f = got[0]
     assert not f.ok and f.type == 0x50 and f.quality, f
-    end = (pos + frame_span(f.type)) / SAMPLE_RATE
+    body_end = (pos + frame_span(f.type)) / SAMPLE_RATE
+    end = body_end + 0.210  # unknown peer trailer bound
     assert at - end <= R.RollingDecoder.FRAME_MARGIN_S + _LATENCY_S, (
         f"failed frame reported {at - end:.2f} s after its last sample")
-    assert at - end < _PEER_REPEAT_S, "reported after the peer had stopped listening"
+    assert at - body_end < _PEER_REPEAT_S, "reported after the peer had stopped listening"
     assert at < pos / SAMPLE_RATE + R.RollingDecoder.OVERLAP_S, (
         "the wait is still the flat carry-over, not the frame's own length")
 
 
-def test_a_frame_acquired_out_of_stream_order_is_still_reported():
-    """Acquisition does not find frames in the order they were sent: a weak leader
-    surfaces windows after a frame that follows it, so the dedup has to remember
-    positions rather than carry a high-water mark. A mark set by the later frame
-    swallows the earlier one for good — measured on the 2026-08-05 KE8LVA session,
-    where it withheld 13 frames, five of them ConReq2000M."""
+def test_a_late_old_frame_cannot_rewind_live_arq():
+    """A weak leader can surface after a newer frame has already advanced ARQ.
+    Reporting the old frame then can ACK the wrong turn or deliver duplicate DATA.
+    The seeded Besra/Besra fading run exposed both through a late 0x42 decode.
+    """
     early, late = 1 * SAMPLE_RATE, 3 * SAMPLE_RATE
 
     class _OutOfOrder:
@@ -274,7 +277,7 @@ def test_a_frame_acquired_out_of_stream_order_is_still_reported():
         rx._n = rx._buf.size
         rx._decode()
 
-    assert got == [late, early], got
+    assert got == [late], got
 
 
 #: A window edge inside the ConReq below: the frame runs 1.00–2.72 s, so this one
@@ -359,7 +362,7 @@ def test_a_guessed_type_is_still_released_at_its_own_length():
         [("4FSK.200.50S.E", False, True)] * 2, \
         [(round(t, 2), f.name, f.ok, f.header_only) for t, _, f in got]
     for at, pos, f in got:
-        end = (pos + frame_span(f.type)) / SAMPLE_RATE
+        end = (pos + frame_span(f.type)) / SAMPLE_RATE + 0.210  # unknown peer trailer bound
         assert at - end <= R.RollingDecoder.FRAME_MARGIN_S + _LATENCY_S, (
             f"guess at {pos / SAMPLE_RATE:.2f} s reported {at - end:.2f} s "
             f"after its own last sample")
@@ -1109,6 +1112,9 @@ def _relay(links, played) -> int:
     in 0.1 s blocks through the real resamplers, with a turnaround of quiet either
     side. Delivering a frame keys the reply, which lands back on `played`."""
     quiet = np.zeros(int(0.4 * R.FS_RADIO), dtype=np.float32)
+    # Real capture continues after unkey. Supply enough samples for the unknown
+    # peer's 210 ms trailer bound, settling margin, and worst capture/poll phase.
+    tail = np.zeros(int(0.7 * R.FS_RADIO), dtype=np.float32)
     sent = 0
     while played:
         device, audio, stream = played.pop(0)
@@ -1119,7 +1125,7 @@ def _relay(links, played) -> int:
         sent += 1
         for link in links:
             if link.out_device != device:
-                _capture(link, np.concatenate([quiet, audio.astype(np.float32), quiet]))
+                _capture(link, np.concatenate([quiet, audio.astype(np.float32), tail]))
     return sent
 
 

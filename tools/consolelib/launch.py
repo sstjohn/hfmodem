@@ -13,14 +13,17 @@ import os
 from pathlib import Path
 from queue import Empty
 import re
-import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
+from hfhost import executables
+from hfhost._lifecycle_worker import worker as lifecycle_worker
+from hfhost.lifecycle import on_windows_worker
 from hfmodem.core import claim as hardware, down, ftdx10, hamlib, posix
 from hfmodem.core.config import require_supported_line_ptt
 from hfmodem.core.hamlib import rigctld_port
@@ -30,6 +33,7 @@ from hfmodem.core.native import KILL_WAIT_S, OPEN_TIMEOUT_S, REAP_GRACE_S, spawn
 from hfmodem.core.recording import control_launch
 from hfmodem.core.rigs import CAT_BACKENDS, mode_passband, refuse_device_in_test, resolve_profile
 from hfmodem.station import client
+from rig_client import CAT_UNKEY_CONFIRMED_STATUSES, CAT_UNKEY_UNCONFIRMED
 
 from . import launch_io
 from .operator import data_root, mode_root
@@ -37,7 +41,8 @@ from .launch_io import ENCODING, ERRORS, Reader
 
 ROOT = Path(__file__).resolve().parents[2]
 PORTED = frozenset({'check', 'power', 'listen', 'down'})
-MAIL_FLIGHTS = frozenset({'vara', 'vara-mail', 'ardop', 'ardop-mail', 'rpr-mail'})
+CAT_PTT_FLIGHTS = frozenset({'vara', 'vara-mail'})
+MAIL_FLIGHTS = CAT_PTT_FLIGHTS | {'ardop', 'ardop-mail', 'rpr-mail'}
 LAST_FLIGHTS = frozenset({'sabir', 'vara-chat', 'vara-txcal', 'rtty', 'pounce'})
 AVAILABLE = PORTED | {'pactor', 'pactor-answer', 'preflight'} | MAIL_FLIGHTS | LAST_FLIGHTS
 RECORDING_VERBS = ('pactor', 'vara', 'ardop', 'rpr-mail', 'sabir', 'rtty', 'listen', 'pounce')
@@ -397,14 +402,12 @@ def transcript(name):
     root = Path(os.environ.get('HFMODEM_DATA_DIR', ROOT / 'operator-data'))
     path = root / 'working' / datetime.now().strftime('onair-%m%d-%H%M') / f'{name}.log'
     path.parent.mkdir(parents=True, exist_ok=True)
-    stdout, stderr = sys.stdout, sys.stderr
+    from hfmodem.core.session_transcript import SessionTranscript, ENVIRONMENT
     with path.open('a', encoding=ENCODING, errors=ERRORS) as output:
-        sys.stdout, sys.stderr = Transcript(stdout, output), Transcript(stderr, output)
-        try:
+        # A console-owned transcript also includes its preparation and teardown.
+        with SessionTranscript(output).console(os.environ.get(ENVIRONMENT, path.resolve())):
             print(f'  transcript: {path}', flush=True)
             yield
-        finally:
-            sys.stdout, sys.stderr = stdout, stderr
 
 
 def tree_line():
@@ -454,6 +457,13 @@ class Launcher:
         self.attempted = False
         self.after_down = None
         self.destination = None
+        self.cat_unkey_unconfirmed = False
+        self._cat_survivors_pending = False
+
+    def require_cat_unkey(self):
+        if self.cat_unkey_unconfirmed:
+            raise Failure('rig may be keyed; unkey it at the rig now. Ordinary CAT is blocked.',
+                          CAT_UNKEY_UNCONFIRMED)
 
     @property
     def cat_keying(self):
@@ -461,6 +471,7 @@ class Launcher:
         return cat_ptt(self.profile)
 
     def owner_commands(self, commands, *, extended=True):
+        self.require_cat_unkey()
         from . import station
         selection = station.resolve_selection(self.name)
         with station.driver_session(selection, descriptor=self.descriptor) as driver:
@@ -511,10 +522,10 @@ class Launcher:
      export CAT_PORT=<the CAT interface above>''')
 
     def require_hamlib(self):
-        if not all(shutil.which(name) for name in ('rigctl', 'rigctld')):
+        if not all(executables.executable_path(name) for name in ('rigctl', 'rigctld')):
             raise Failure('hamlib is not on PATH, and nothing here can tune or key a radio without it.\n'
-                          f'   rigctl {shutil.which("rigctl") or "not found"}, '
-                          f'rigctld {shutil.which("rigctld") or "not found"}\n\n'
+                          f'   rigctl {executables.executable_path("rigctl") or "not found"}, '
+                          f'rigctld {executables.executable_path("rigctld") or "not found"}\n\n'
                           '     brew install hamlib          # or your package manager\n\n'
                           '   For a build of your own, name its bin directory and the launchers will put\n'
                           '   it on PATH for everything they start:\n\n'
@@ -545,8 +556,9 @@ class Launcher:
                 try:
                     if descriptor is not None:
                         try:
-                            with unwind_bound(CHILD_STOP_S):
-                                self.claim.end_children()
+                            if not self._cat_survivors_pending:
+                                with unwind_bound(CHILD_STOP_S):
+                                    self.claim.end_children()
                         except BaseException:
                             hardware.close(descriptor)
                             raise
@@ -582,16 +594,24 @@ class Launcher:
                     # Down inventories and ends workers before its CAT proof;
                     # sweep the remaining children after that delegate closes.
                     defer_children = backend == 'rigctld'
+                    off_only = self.cat_unkey_unconfirmed
+                    can_reap = not off_only
                     try:
                         self.admission.failed()
-                        if not defer_children and (not inherited or os.name == 'nt'):
+                        if off_only:
+                            print('  rig may be keyed; unkey it at the rig now. '
+                                  'Only recovery OFF is permitted.', flush=True)
+                            can_reap = self.recover_cat_off()
+                        if can_reap and not defer_children and (off_only or not inherited or os.name == 'nt'):
                             with phase('end children'), unwind_bound(CHILD_STOP_S):
                                 self.claim.end_children()
                         # Bash preserves the configured TCP delegate for down's
                         # CAT proof. Serial CAT instead needs the port released.
-                        if backend != 'rigctld':
+                        if can_reap and backend != 'rigctld':
                             self.close_daemon()
-                        if self.admitted or parent and not inherited and self.attempted:
+                        if off_only:
+                            self.cleaned = False
+                        elif self.admitted or parent and not inherited and self.attempted:
                             from . import cleanup
                             with phase('cleanup down'), unwind_bound(hardware.ADMISSION_TIMEOUT + DOWN_WAIT_S):
                                 code, output = cleanup.run(self.descriptor,
@@ -612,14 +632,14 @@ class Launcher:
                             print('CLAIM NOT ADMITTED launcher initialization or termination failed', flush=True)
                     finally:
                         try:
-                            if backend == 'rigctld':
+                            if can_reap and backend == 'rigctld':
                                 self.close_daemon()
                         except BaseException:
                             self.cleaned = False
                             raise
                         finally:
                             try:
-                                if defer_children and (not inherited or os.name == 'nt'):
+                                if can_reap and defer_children and (off_only or not inherited or os.name == 'nt'):
                                     with phase('end children'), unwind_bound(CHILD_STOP_S):
                                         self.claim.end_children()
                             except BaseException:
@@ -630,8 +650,40 @@ class Launcher:
                                     with unwind_bound(CLAIM_CLOSE_S):
                                         hardware.close(self.descriptor)
                                     print('CLAIM CLOSED', flush=True)
+                    if off_only and not self.cat_unkey_unconfirmed:
+                        raise Failure('CAT recovery OFF accepted; flight failed; RF unknown', 1)
 
+    def recover_cat_off(self):
+        from . import station
+        from hfmodem.core.rig import RigError
+        self.cleaned = False
+        self._cat_survivors_pending = True
+        try:
+            with phase('CAT survivor wait'), unwind_bound(CHILD_STOP_S):
+                if not self.claim.wait_cat_survivors(self.descriptor, CHILD_STOP_S):
+                    return False
+            self._cat_survivors_pending = False
+            driver = station.station_driver(station.resolve_selection(self.name))
+            with phase('CAT recovery OFF'), unwind_bound(driver.fatal_cleanup_budget_s + CLAIM_CLOSE_S):
+                result = driver.fatal_cleanup()
+            print(f'  {result}', flush=True)
+            self.cat_unkey_unconfirmed = not result.startswith('daemon accepted recovery OFF;')
+        except (Failure, RigError, hardware.ClaimError, OSError, subprocess.SubprocessError) as exc:
+            print(f'  CAT recovery unavailable: {exc}; RF unknown', flush=True)
+        return not self._cat_survivors_pending
+
+    def _daemon_cancelled(self):
+        if getattr(self, '_daemon_stopped', False):
+            return True
+        if os.name == 'nt' and threading.current_thread() is lifecycle_worker.thread:
+            lifecycle_worker.checkpoint()
+            return any(request is None or request.is_call(Launcher.close_daemon, self)
+                       for request in lifecycle_worker.pending)
+        return False
+
+    @on_windows_worker
     def close_daemon(self):
+        self._daemon_stopped = True
         if self.daemon is None:
             return
         from hfcapture import stop_native, close_native
@@ -665,6 +717,12 @@ class Launcher:
     @phase('hardware preflight')
     def require_hardware(self, *, transmit=False):
         self.require_cat(transmit=transmit)
+        if os.name == 'nt' and transmit:
+            from hfmodem.core import posix
+            try:
+                posix.require_native_deadman()
+            except OSError as exc:
+                raise Failure(str(exc)) from exc
         disabled = (self.cfg and self.cfg.resolved_profile.get('ptt_port') == ''
                     and self.cfg.resolution_sources.get('ptt_port') == 'station-toml')
         if not self.ptt_port and not disabled and not self.cat_keying:
@@ -675,6 +733,12 @@ class Launcher:
                 raise Failure(str(exc) + '\nset PTT_PORT or [rig.profiles.<rig>] ptt_port to the line that keys this rig, and run again') from exc
             os.environ['PTT_PORT'] = self.ptt_port
         refuse_device_in_test(self.cat_port, self.ptt_port)
+        if os.name == 'nt':
+            from hfmodem.core import serialline
+            try:
+                serialline.require_roles(self.cat_port, self.ptt_port)
+            except OSError as exc:
+                raise Failure(str(exc)) from exc
         for label, port, message in (
             ('CAT', self.cat_port, 'is the rig on and cabled?'),
             ('PTT', self.ptt_port, 'set PTT_PORT if the key is not on the second interface of the CAT adapter')):
@@ -690,7 +754,7 @@ class Launcher:
         print(f'  CAT {self.cat_port} / PTT {self.ptt_port} present', flush=True)
         hardware.inherited(self.descriptor)
         self.require_hamlib()
-        print(f'  rigctl {shutil.which("rigctl")}', flush=True)
+        print(f'  rigctl {executables.executable_path("rigctl")}', flush=True)
         try:
             for kind, name in (('in', self.audio_in), ('out', self.audio_out)):
                 index = find_device(name, kind, required=True)
@@ -700,6 +764,7 @@ class Launcher:
             raise Failure(f"the modems cannot bind '{self.audio_in}' — the line above says why") from None
 
     def tcp(self, commands, timeout=CAT_QUERY_S):
+        self.require_cat_unkey()
         requests = [line for line in commands.splitlines() if line and line != 'q']
         if self.cat_keying:
             return self.owner_commands(requests, extended=any(line.startswith('+') for line in requests))
@@ -745,6 +810,7 @@ class Launcher:
         return ftdx10.normal(reply.decode(errors='replace'))
 
     def native(self, *words):
+        self.require_cat_unkey()
         if self.cat_keying:
             arity = {'f': 0, 'm': 0, 'F': 1, 'M': 2, 'l': 1, 'L': 2, 'u': 1, '2': 3}
             commands = []
@@ -755,7 +821,7 @@ class Launcher:
                 at += size
             return subprocess.CompletedProcess(words, 0, self.owner_commands(commands, extended=False), '')
         from hfcapture import native_command
-        argv = ['rigctl', '-P', 'NONE', '-m', str(self.profile['model']),
+        argv = [executables.executable_path('rigctl', required=True), '-P', 'NONE', '-m', str(self.profile['model']),
                 '-r', self.cat_port, '-s', str(self.profile.get('baud', 38400))]
         argv += list(map(str, words))
         return native_command(argv, timeout=NATIVE_COMMAND_S, descriptor=self.descriptor)
@@ -773,6 +839,7 @@ class Launcher:
         return reply
 
     def power(self, dial):
+        self.require_cat_unkey()
         self.pending('daemon')
         if self.cat_keying:
             from . import station
@@ -795,7 +862,17 @@ class Launcher:
             print(f'  TX power: RFPOWER {level} (setting; RF output unmeasured)', flush=True)
 
     @phase('rigctld startup')
-    def start_daemon(self, *, dummy=False):
+    @on_windows_worker
+    def start_daemon(self, *, dummy=False, operator=False):
+        if getattr(self, '_daemon_stopped', False):
+            if not operator:
+                raise Failure('launcher deliberately stopped; explicit operator start required')
+            if self.daemon is not None:
+                raise Failure('rigctld retirement unresolved')
+            self._daemon_stopped = False
+        if self._daemon_cancelled():
+            raise Failure('launcher deliberately stopped; explicit operator start required')
+        self.require_cat_unkey()
         if self.cat_keying:
             return
         bind = hamlib.rigctld_bind()
@@ -813,17 +890,28 @@ class Launcher:
             argv += ['-T', bind]
         argv += ['-t', str(self.rigctld_port)]
         with phase('rigctld spawn/handle acknowledgement'):
+            if self._daemon_cancelled():
+                raise Failure('launcher deliberately stopped; explicit operator start required')
             down.clear_daemon_stop()
             self.daemon = spawn_native(argv, claim_fd=self.descriptor,
                 long_lived=not dummy, device=None if dummy else self.cat_port)
+        if self._daemon_cancelled():
+            self.close_daemon()
+            raise Failure('launcher deliberately stopped during daemon launch')
         self.daemon_readers = [DaemonReader(stream, sys.stderr)
                                for stream in (self.daemon.stdout, self.daemon.stderr) if stream is not None]
         with phase('rigctld ptt_type confirmation'):
             deadline = time.monotonic() + DAEMON_READY_S
             while self.daemon.alive() and time.monotonic() < deadline:
+                if self._daemon_cancelled():
+                    self.close_daemon()
+                    raise Failure('launcher deliberately stopped during daemon startup')
                 try:
                     reply = self.tcp('\\get_conf ptt_type\nq\n', min(CAT_QUERY_S, deadline - time.monotonic()))
                     if 'ptt_type=None' in reply or reply.strip() == 'None':
+                        if self._daemon_cancelled():
+                            self.close_daemon()
+                            raise Failure('launcher deliberately stopped during daemon startup')
                         return
                 except OSError:
                     pass
@@ -993,6 +1081,17 @@ class Launcher:
                             raise Failure('launcher output reader did not stop')
                     process.stdout.close()
 
+    def cat_worker(self, verb, **kwargs):
+        # An interrupted worker cannot license a fresh CAT owner.
+        self.cat_unkey_unconfirmed = True
+        try:
+            rc = self.worker(verb, **kwargs)
+        except Exception as exc:
+            raise Failure(str(exc), CAT_UNKEY_UNCONFIRMED) from exc
+        # An abrupt exit carries no OFF verdict, even when it resembles an ordinary error.
+        self.cat_unkey_unconfirmed = rc not in CAT_UNKEY_CONFIRMED_STATUSES
+        return rc
+
     def stop_daemons(self):
         if self.cat_keying:
             self.cat_free()
@@ -1025,7 +1124,8 @@ class Launcher:
         if (self.name == 'generic' and self.cat_keying) or not self.cat_port or self.cfg and self.cfg.rig.cat == 'none':
             return
         if self.cat_keying and os.name == 'nt':
-            raise Failure('X6100 PC helper currently requires POSIX')
+            from hfmodem.core.x6100_pc import WINDOWS_HELPER_LIMITATION
+            raise Failure(WINDOWS_HELPER_LIMITATION)
         if os.name == 'nt':
             import serial
             from hfmodem.core import serialline
@@ -1057,6 +1157,7 @@ class Launcher:
             self.tune(dial)
 
     def tune_owner(self, dial):
+        self.require_cat_unkey()
         from . import station
         from hfmodem.core.rig import RigError
         selection = station.resolve_selection(self.name)
@@ -1180,9 +1281,19 @@ class Launcher:
                 if admission.active:
                     print('CLAIM NOT ADMITTED capture open failed', flush=True)
 
-    def mail_flight(self, words, witness=False):
-        require_supported_line_ptt(self.cfg if words[0] == "rpr-mail" else None,
+    def require_keyer(self, verb):
+        """A line-only keyer's guard, for every mail verb but VARA on a rig its profile
+        keys by CAT: kestrel keys that one through the station's CAT owner."""
+        if verb.startswith('vara') and self.cat_keying:
+            if os.name == 'nt':
+                from hfmodem.core.x6100_pc import WINDOWS_HELPER_LIMITATION
+                raise Failure(WINDOWS_HELPER_LIMITATION)
+            return
+        require_supported_line_ptt(self.cfg if verb == "rpr-mail" else None,
                                    rig_name=self.name, error=Failure)
+
+    def mail_flight(self, words, witness=False):
+        self.require_keyer(words[0])
         from .launch_capture import LegacyEvidence
         self.started = time.monotonic()
         evidence = LegacyEvidence()
@@ -1212,7 +1323,8 @@ class Launcher:
         modem = 'vara' if vara else 'rpr' if rpr else 'ardop'
         title = 'RPR' if rpr else 'VARA' if vara else 'ARDOP'
         self.require_hardware(transmit=True)
-        if os.name == 'nt' and not self.ptt_port:
+        cat_keyed = vara and self.cat_keying
+        if os.name == 'nt' and not self.ptt_port and not cat_keyed:
             raise Failure(f'{verb} requires a dedicated PTT port; CAT cannot key this flight')
         with self.possession(verb):
             self.codecs()
@@ -1232,16 +1344,23 @@ class Launcher:
             self.pending('witness')
             with evidence.witness(self, dial, gateway, enabled=witness):
                 if vara:
-                    expected = {'ft891': 'FT-891', 'ftdx10': 'FTDX-10', 'g90': 'G90', 'x6100': 'X6100'}[self.profile.get('identity', self.name)]
+                    expected = self.expected_model()
                     data = Path(os.environ.get('HFMODEM_DATA_DIR', ROOT / 'operator-data'))
+                    keying = (['--cat-ptt'] if cat_keyed else
+                              ['--rigctld', f'127.0.0.1:{self.rigctld_port}',
+                               '--ptt-device', self.ptt_port, '--line-ptt'])
                     command = [sys.executable, str(ROOT / 'tools/kestrel_connect.py'),
                         '--gateway', gateway, '--mycall', os.environ['MYCALL'], '--bw', bandwidth,
                         '--tx-device', self.audio_out, '--rx-device', self.audio_in,
-                        '--rigctld', f'127.0.0.1:{self.rigctld_port}', '--freq', f'{dial // 1000}.{dial % 1000:03d}',
-                        '--arm', '--expect-model', expected, '--ptt-device', self.ptt_port, '--line-ptt',
+                        '--freq', f'{dial // 1000}.{dial % 1000:03d}',
+                        '--arm', '--expect-model', expected, *keying,
                         *extra, '--run-dir', str(self.destination or evidence.session),
                         '--gateways', str(data / 'cache/winlink-vara-gateways.csv')]
-                    rc = self.worker(verb, command=command)
+                    rc = (self.cat_worker if cat_keyed else self.worker)(verb, command=command)
+                    if cat_keyed and self.cat_unkey_unconfirmed:
+                        print('  rig may be keyed; unkey it at the rig now. '
+                              'Kestrel did not confirm final CAT OFF and owner cleanup.', flush=True)
+                        return CAT_UNKEY_UNCONFIRMED
                     label = 'kestrel_connect.py'
                 elif rpr:
                     rc = self.rpr_mail(gateway, centre, evidence, extra)
@@ -1271,10 +1390,28 @@ class Launcher:
                     except (Failure, hardware.ClaimError, OSError, subprocess.SubprocessError):
                         print('  VARA CAT cleanup failed -- skipping the contended power query', flush=True)
                         cat_ready, rc = False, rc or 1
-                if cat_ready:
-                    self.power(dial)
-                self.prove_unkeyed()
+                if cat_keyed:
+                    # Receiver audio can include our own TX while the rig is keyed.
+                    proof = self.prove_unkeyed()
+                    rc = rc or proof
+                else:
+                    if cat_ready:
+                        self.power(dial)
+                    self.prove_unkeyed()
                 return rc
+
+    def expected_model(self):
+        """The name kestrel refuses to arm without: the profile's radio, or for the
+        generic profile the identity the station file declares."""
+        names = {'ft891': 'FT-891', 'ftdx10': 'FTDX-10', 'g90': 'G90', 'x6100': 'X6100'}
+        identity = self.profile.get('identity', self.name)
+        if identity in names:
+            return names[identity]
+        declared = self.cfg.rig.identity if self.cfg else ''
+        if not declared:
+            raise Failure('VARA arms only a radio it can name: set [rig] identity to the '
+                          "model your rigctld reports, e.g. identity = \"IC-7300\"")
+        return declared
 
     def ardop_call(self, command, gateway, bandwidth):
         result = []
@@ -1350,6 +1487,8 @@ class Launcher:
         dial, extra = centre - 1500, words[3:]
         self.require_hardware(transmit=True)
         with self.possession(verb):
+            if not self.cat_keying:
+                down.record_cat_backend(self.descriptor, 'serial')
             self.codecs()
             if answer:
                 say(f'PACTOR-1 answer as {os.environ["MYCALL"]}, centre {centre} (dial {dial}), {seconds}s')
@@ -1553,8 +1692,8 @@ class Launcher:
         if len(words) < 4:
             raise Failure(('vara-mail|ardop-mail|pactor', 'gateway callsign', 'channel centre Hz')[max(0, len(words) - 1)])
         if words[1] in MAIL_FLIGHTS:
-            require_supported_line_ptt(self.cfg if words[1] == 'rpr-mail' else None,
-                                       rig_name=self.name, error=Failure)
+            self.require_keyer(words[1])
+        cat_keyed = words[1] in {'vara', 'vara-mail'} and self.cat_keying
         centre = int(words[3])
         self.attempted = False
         with self.possession('pounce', parent=True):
@@ -1582,12 +1721,17 @@ class Launcher:
                     elif self.destination:
                         destination = ['--run-dir', str(self.destination)]
                     try:
-                        rc = self.worker('pounce', command=[*command, *destination, *parent_args],
-                                         handles=handles, acknowledge=acknowledge)
+                        rc = (self.cat_worker if cat_keyed else self.worker)(
+                            'pounce', command=[*command, *destination, *parent_args],
+                            handles=handles, acknowledge=acknowledge)
                     except Failure as exc:
                         rc = exc.code
                         if str(exc):
                             print(str(exc), flush=True)
+                    if cat_keyed and self.cat_unkey_unconfirmed:
+                        print('  rig may be keyed; unkey it at the rig now. '
+                              'The child flight did not confirm CAT cleanup.', flush=True)
+                        return CAT_UNKEY_UNCONFIRMED
                     if rc == 3:
                         raise Failure('channel never cleared')
                     if rc != 4:
@@ -1693,6 +1837,8 @@ def worker(verb, device):
 
 
 def main(argv=None):
+    from .capability import check
+    check()
     # Children and rpr_mail.derive_station read the run's exports (identity, recording policy,
     # rig, claim) from the environment, as onair.sh's did; scoped so an in-process caller does
     # not carry one run's exports into the next.
@@ -1800,6 +1946,7 @@ def run_main(argv, *, evidence=None, recording=None, destination=None):
         print(f'\n!! {exc}', file=sys.stderr, flush=True)
         return 1
     with transcript(log):
+        launcher = None
         try:
             if argv[:1] == ['down']:
                 return down.run(None, client)
@@ -1844,6 +1991,10 @@ def run_main(argv, *, evidence=None, recording=None, destination=None):
             if str(exc):
                 print(f'\n!! {exc}', file=sys.stderr, flush=True)
             return exc.code if isinstance(exc, Failure) else 1
+        finally:
+            # A parent pounce must retain the block even if launcher cleanup fails.
+            if getattr(launcher, 'cat_unkey_unconfirmed', False):
+                return CAT_UNKEY_UNCONFIRMED
 
 
 if __name__ == '__main__':

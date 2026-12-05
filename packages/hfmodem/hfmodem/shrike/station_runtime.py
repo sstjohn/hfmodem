@@ -192,7 +192,8 @@ class StationPtcRuntime:
         if managed and endpoint:
             raise ValueError('managed PTC cannot expose a serial alias')
         if not managed and os.name != 'posix':
-            raise OSError('PTC station requires a qualified virtual COM bridge on Windows')
+            raise OSError('The ptc host creates a POSIX PTY with openpty(), unavailable on Windows; '
+                          'configure host = "ptc-managed" with a virtual COM bridge instead')
         if self._serve.is_set() or self._stop.is_set():
             raise RuntimeError('PTC station endpoint already started or stopped')
         self.recovery_root = Path(tempfile.mkdtemp(prefix='hfmodem-ptc-'))

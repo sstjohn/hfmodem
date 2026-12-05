@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from time import sleep as _sleep
 from types import SimpleNamespace
 import uuid
 
@@ -302,19 +303,31 @@ def creation_flags(role, *, python=False, own_session=False):
     return 0x00000200 if own_session else 0
 
 
+def owned_creation_flags(flags):
+    # CREATE_NO_WINDOW can add a transient conhost.exe to the child's Job.
+    # Detached background helpers use their explicit pipes without creating a
+    # console owner that can disappear before its identity is retained.
+    return (flags & ~0x08000000) | 0x00000008 if flags & 0x08000000 else flags
+
+
 def python_command(args, *, env=None):
     environment = dict(os.environ if env is None else env)
     environment['__PYVENV_LAUNCHER__'] = sys.executable
     return [sys._base_executable, *args], environment
 
 
-def python_suspended(args, *, creationflags=0, env=None, **options):
+def python_suspended(args, *, creationflags=0, env=None, lifecycle_owner=None, **options):
     from .winconsole import child_streams
     for name, stream in zip(('stdin', 'stdout', 'stderr'),
                             child_streams(tuple(options.get(k) for k in ('stdin', 'stdout', 'stderr')))):
         if stream is not None:
             options[name] = stream
     command, environment = python_command(args, env=env)
+    if lifecycle_owner is not None:
+        from hfhost.lifecycle import create_process
+        return create_process(lifecycle_owner, command, env=environment,
+                              close_fds=options.pop('close_fds', True),
+                              creationflags=4 | owned_creation_flags(creationflags), **options)
     return subprocess.Popen(command, env=environment, close_fds=True,
                             creationflags=4 | creationflags, **options)
 
@@ -329,6 +342,16 @@ def push_handle(child, handle):
 
 
 def resume(child):
+    process = getattr(child, '_lifecycle_process', None)
+    if process is not None:
+        from hfhost._lifecycle_worker import worker
+        def resume_owned():
+            from hfhost._winlifecycle import resume as resume_process
+            owner = process._hfhost_child
+            if owner.retired or owner.resumed:
+                raise ClaimError('owned launch is no longer suspended')
+            return resume_process(process)
+        return worker.call(resume_owned)
     api = _api()
     snapshot = thread = None
     try:
@@ -1125,20 +1148,27 @@ def _target_grace(entry):
     return _grace_value(record['grace']) if record is not None else STOP_GRACE_S
 
 
-def _request(kind, entry):
+def notify(kind, entry):
+    """Set the child's stop or interrupt event; False when it has no channel.
+
+    The retained identity names the event, so delivery needs no record.
+    """
     api = _api()
     event = api.OpenEventW(2, False, event_name(kind, entry))
     if not event:
         if C.get_last_error() == 2:
-            return None
+            return False
         raise winclaim._error(f'cannot open {kind} channel for pid {entry.pid}')
     try:
-        grace = _target_grace(entry)
         if not api.SetEvent(event):
             raise winclaim._error(f'cannot set {kind} channel for pid {entry.pid}')
-        return grace
+        return True
     finally:
         winclaim.close_handle(event)
+
+
+def _request(kind, entry):
+    return _target_grace(entry) if notify(kind, entry) else None
 
 
 def request_stop(entry):
@@ -1158,50 +1188,114 @@ class StopResult:
         return self.status != 'unresolved'
 
 
+# One second short of hfhost's UNKEY_GRACE_S; the stopper adds the second for exit.
+UNREAD_GRACE_S = 6.0
+
+
 class Stopper:
+    """Stop a process this launcher does not own: request, grace, TerminateProcess.
+
+    Every call it makes is a guarded step. A failed step gets the conservative
+    answer (request possibly delivered, declaration unread, process presumed
+    alive) and is reported with the result; none can keep the deadline from
+    ending in TerminateProcess. ``wait`` runs the force rung from ``finally``.
+    """
+
     def __init__(self, entry, *, stdin=None, reap_grace=REAP_GRACE_S, report=None):
         self.entry = entry
         self.requested_at = time.monotonic()
-        self.grace = request_stop(entry)
-        self.channel = 'stop channel' if self.grace is not None else 'no stop channel'
-        if self.grace is None and stdin is not None:
-            result = bounded_write(stdin, b'q\n')
-            self.grace = _target_grace(entry)
-            self.channel = f'stdin q ({result.status})'
-        self.deadline = self.requested_at + max(reap_grace, (self.grace or 0) + 1)
+        self.fault = None
         self.kill_deadline = None
         self.kill_error = None
         self.result = None
+        self.grace = self._step(request_stop, entry, otherwise=UNREAD_GRACE_S)
+        self.channel = ('stop channel unconfirmed' if self.fault is not None else
+                        'stop channel' if self.grace is not None else 'no stop channel')
+        if self.grace is None and stdin is not None:
+            written = self._step(bounded_write, stdin, b'q\n')
+            self.grace = self._step(_target_grace, entry, otherwise=UNREAD_GRACE_S)
+            self.channel = f'stdin q ({written.status if written else "unconfirmed"})'
+        self.deadline = self.requested_at + max(reap_grace, (self.grace or 0) + 1)
         if report is not None:
-            report(self.channel)
+            self._step(report, self.channel)
+
+    def _step(self, step, *args, otherwise=None):
+        try:
+            return step(*args)
+        except BaseException as exc:
+            self.fault = self.fault or exc
+            return otherwise
 
     @property
     def next_deadline(self):
         return self.kill_deadline if self.kill_deadline is not None else self.deadline
 
+    def force(self):
+        """TerminateProcess now; the kill wait then decides the result."""
+        if self.result is None and self.kill_deadline is None:
+            self.kill_deadline = time.monotonic() + KILL_WAIT_S
+            try:
+                self.entry.terminate()
+            except ProcessAccessError as exc:
+                self.kill_error = exc
+            except BaseException as exc:
+                self.fault = self.fault or exc
+                self.result = StopResult('unresolved', f'{self.channel}; {exc}')
+
     def poll(self):
         if self.result is not None:
             return self.result
         detail = self.channel + ('; TerminateProcess' if self.kill_deadline is not None else '')
-        if self.entry.wait():
+        # An unobservable process is presumed alive: it is forced, never skipped.
+        gone = self._step(self.entry.wait, otherwise=False)
+        if self.fault is not None:
+            detail += f'; {self.fault}'
+        if gone:
             self.result = StopResult('stopped' if self.kill_deadline is None else 'terminated', detail)
         elif time.monotonic() >= self.next_deadline:
             if self.kill_deadline is not None:
                 self.result = StopResult('unresolved',
                     f'{detail}; {self.kill_error}' if self.kill_error is not None else detail)
             else:
-                self.kill_deadline = time.monotonic() + KILL_WAIT_S
-                try:
-                    self.entry.terminate()
-                except ProcessAccessError as exc:
-                    self.kill_error = exc
-                except ClaimError as exc:
-                    self.result = StopResult('unresolved', f'{self.channel}; {exc}')
+                self.force()
         return self.result
 
+    @staticmethod
+    def finish(stoppers):
+        """Run stoppers to their results together, each on its own deadline.
+
+        One target's failure, or an interrupt landing between steps, costs no
+        target any of its grace: it is recorded and the waits go on. The force
+        rung in ``finally`` is reached early only once every deadline and kill
+        wait has already passed.
+        """
+        limit = max((stopper.deadline for stopper in stoppers), default=0) + 2 * KILL_WAIT_S
+        try:
+            while True:
+                try:
+                    pending = [stopper for stopper in stoppers if stopper.poll() is None]
+                    if not pending:
+                        return
+                    nearest = min(pending, key=lambda stopper: stopper.next_deadline)
+                    remaining = max(0, nearest.next_deadline - time.monotonic())
+                    if len(pending) > 1:
+                        remaining = min(remaining, .05)
+                    if nearest._step(nearest.entry.wait, remaining, otherwise=nearest) is nearest:
+                        # A wait that cannot block must not spin through the grace.
+                        _sleep(min(.05, remaining))
+                except BaseException as exc:
+                    if time.monotonic() >= limit:
+                        raise
+                    stoppers[0].fault = stoppers[0].fault or exc
+                    _sleep(.05)
+        finally:
+            for stopper in stoppers:
+                stopper.force()
+
     def wait(self):
-        while self.poll() is None:
-            self.entry.wait(max(0, self.next_deadline - time.monotonic()))
+        self.finish([self])
+        if self.fault is not None and not isinstance(self.fault, Exception):
+            raise self.fault
         return self.result
 
 

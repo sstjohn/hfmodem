@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Kestrel calls a VARA HF station at BW500, chat on: the turn after our high-speed close.
+"""Kestrel calls a station at BW500, chat on: the turn after our high-speed close.
 
 2026-10-21: after 12.5 min of idle our 24-byte line went out at level 6 (825.4-829.5 s). The
 station answered with its control frame 1 (829.6), we keyed the caller idle answer

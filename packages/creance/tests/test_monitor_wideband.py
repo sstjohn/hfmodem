@@ -85,13 +85,13 @@ def _summaries(dets: list[Detection], until_s: float) -> list[dict]:
 @live
 @_requires(OWN_RX_7101K5)
 def test_the_channel_the_monitor_called_quiet_is_not_quiet():
-    """The defect itself: our own receiver on 7101.5 kHz during a live VARA
+    """The defect itself: our own receiver on 7101.5 kHz during a recorded VARA
     session, and the monitor heard nothing for two windows running. Every
     summary over this capture must now report something on the channel."""
     summaries = _summaries(_detections(OWN_RX_7101K5), 30.0)
     verdicts = [s["overall"] for s in summaries]
     assert QUIET not in verdicts, (
-        f"the monitor called a channel carrying a live VARA session quiet: "
+        f"the monitor called a channel carrying a recorded VARA session quiet: "
         f"{verdicts}")
 
 

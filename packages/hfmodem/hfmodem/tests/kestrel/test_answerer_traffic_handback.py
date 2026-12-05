@@ -6,9 +6,9 @@ Kestrel answering Kestrel over the OpenSlot air loop, clean channel,
 2026-11-09. Our level-6 over drew the caller's frame 0, we granted the turn
 with 31 bytes still queued, and 0.3 s on keyed the 1.39 s turn-request across
 the caller's over: 37 of its 112 symbols went under our own transmission. Under
-CHAT a VARA HF station answers with frame 0 when it has traffic, and a VARA HF
+CHAT a station answers with frame 0 when it has traffic, and a
 receiver never asks while an over of the peer's is owed: the sender takes the
-ask as that over's acknowledgement (2026-10-21, 19 VARA HF pairs).
+ask as that over's acknowledgement (2026-10-21, 19 pairs).
 
 Every burst here is generated. Nothing opens a device or keys a radio.
 """
@@ -253,8 +253,8 @@ def test_a_held_turns_repeated_frame_0_behind_a_lost_grant_is_granted_again():
 
 def test_a_caller_silent_behind_its_last_over_is_closed_on_the_60_s_timeout():
     """Kestrel self-pair, 3/moderate, 2026-11-10: the caller aborted behind
-    its 73<DISC>, and the answerer was still up 72 s after answering it. A VARA
-    HF station gives up about 60 s after the peer's last frame."""
+    its 73<DISC>, and the answerer was still up 72 s after answering it. A
+    station gives up about 60 s after the peer's last frame."""
     hs, io = _answered(1)
     hs._txq.clear()
     feed(hs, np.r_[np.zeros(1200), _over(hs, b'73<DISC>', 4), np.zeros(12000)])
@@ -269,7 +269,7 @@ def test_a_caller_silent_behind_our_empty_hand_back_is_closed_on_the_60_s_timeou
     """Same pair, the caller now closing gracefully: our answerer missed its
     close asks, took the empty turn the caller handed over after our answer to
     its 73<DISC>, gave it back, and missed the close frame. With nothing owed
-    it waited on a caller that never keyed again. VARA HF closes 60 s after the
+    it waited on a caller that never keyed again. The answerer closes 60 s after the
     peer's last frame whatever the turn."""
     hs, io = _answered(1)
     hs._txq.clear()

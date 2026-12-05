@@ -3,7 +3,7 @@
 
 """The responder polls after our release, and the poll is answered in its turnaround.
 
-A VARA HF responder handed the channel before its host has queued
+A responder handed the channel before its host has queued
 anything keys its 0.48 s control burst every 2.3 s for the next 60 s, reply or
 no reply, and this station named none of 27. The reply comes once a keepalive
 of ours lands whole in the gap behind one poll — the responder stops polling,
@@ -84,7 +84,7 @@ def test_the_answer_is_counted_for_the_cadence_clock_and_not_charged():
     """Counted for the clock that drives the cadence, so the loop does not key
     another on top of it, and not charged to the budget."""
     # Until 2026-09-28 one poll in four drew a keepalive-A, charged to the budget.
-    # VARA HF stations that night answered every callee poll with keepalive-B,
+    # stations that night answered every callee poll with keepalive-B,
     # none charged, and the callee closed the link itself after seven.
     # The 2.3 s polls of 2026-09-03 were the same
     # frame, the callee's control stream 1080 frame 1
@@ -100,7 +100,7 @@ def test_the_answer_is_counted_for_the_cadence_clock_and_not_charged():
 
 def test_every_poll_is_answered_with_keepalive_b():
     # Until 2026-09-28 one poll in four drew a keepalive-A, charged to the budget.
-    # VARA HF stations that night answered every callee poll with keepalive-B,
+    # stations that night answered every callee poll with keepalive-B,
     # none charged, and the callee closed the link itself after seven.
     # The 2.3 s polls of 2026-09-03 were the same
     # frame, the callee's control stream 1080 frame 1
@@ -115,7 +115,7 @@ def test_every_poll_is_answered_with_keepalive_b():
 
 def test_a_polling_peer_is_left_to_close_the_link_itself():
     # Until 2026-09-28 one poll in four drew a keepalive-A, charged to the budget.
-    # VARA HF stations that night answered every callee poll with keepalive-B,
+    # stations that night answered every callee poll with keepalive-B,
     # none charged, and the callee closed the link itself after seven.
     # The 2.3 s polls of 2026-09-03 were the same
     # frame, the callee's control stream 1080 frame 1

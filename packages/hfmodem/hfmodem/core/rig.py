@@ -81,12 +81,15 @@ def fatal_write(message: bytes) -> None:
         pass
 
 
-def arm_deadman(budget_s: float = PANIC_BUDGET_S, *, message: bytes | None = None) -> None:
+def arm_deadman(budget_s: float = PANIC_BUDGET_S, *, message: bytes | None = None,
+                status: int | Callable[[], int] | None = None) -> None:
     """Kill this interpreter shortly, whatever it is doing.
 
     On Windows the worker starts when posix is imported, before any keying.
-    Arming stores a deadline without taking a lock or starting a thread.
+    Arming reuses the precreated reentrant deadline lock and starts no thread.
     On AMD64 a native backstop also covers finalization and a held GIL.
+
+    A status callback preserves cleanup evidence that can settle after arming.
 
     On POSIX, setitimer, not threading.Timer. Starting a thread takes interpreter
     locks the interrupted thread may hold, so the one mechanism whose whole purpose is to be
@@ -95,14 +98,19 @@ def arm_deadman(budget_s: float = PANIC_BUDGET_S, *, message: bytes | None = Non
     thread is what is left.
     """
     if os.name == "nt":
-        posix._windows_deadman.arm(budget_s, message, fatal_write)
+        if status is None:
+            posix._windows_deadman.arm(budget_s, message, fatal_write)
+        else:
+            posix._windows_deadman.arm(budget_s, message, fatal_write, status)
         return
 
     def terminate(*_):
-        status, said = _settled or (1, message)
+        exit_status, said = _settled or (1, message)
+        if status is not None:
+            exit_status = status() if callable(status) else status
         if said is not None:
             fatal_write(said)
-        os._exit(status)
+        os._exit(exit_status)
 
     try:
         signal.signal(signal.SIGALRM, terminate)
@@ -341,8 +349,20 @@ class Rig:
 
     # -- arming ------------------------------------------------------------
 
+    def _windows_tx_admission(self, *, armed=False):
+        if os.name != 'nt' or not self.transmit:
+            return
+        try:
+            posix.require_native_deadman(armed=armed)
+            from . import serialline
+            serialline.require_roles(getattr(self.cat, 'serial_port', None),
+                                     getattr(self.ptt, 'port', None))
+        except OSError as exc:
+            raise RigError(str(exc)) from exc
+
     @leased
     def arm(self, *, prove_ptt: bool = True) -> ArmReport:
+        self._windows_tx_admission()
         if self.asynchronous:
             prove_ptt = False
         self._armed = False
@@ -661,6 +681,7 @@ class Rig:
         """
         if not self.transmit:
             raise RigError("transmit is disabled for this station")
+        self._windows_tx_admission()
         if self.retired:
             raise RigError(f"this rig is retired: {self._retired_why}")
         if self.asynchronous and not self._dial_hz:
@@ -694,6 +715,7 @@ class Rig:
             raise TypeError("finite key requires duration_s")
         if not self.transmit:
             raise RigError("transmit is disabled for this station")
+        self._windows_tx_admission(armed=True)
         if self.asynchronous:
             return self._key_cat(emission, why=why, duration_s=duration_s, settle_s=settle_s,
                 responding=responding, sample_now=sample_now, deadline_index=deadline_index,
@@ -801,7 +823,13 @@ class Rig:
                 self._keyed.set()
                 self._keyed_since = now
                 self.line_state = "unconfirmed"
-                attempt.on = self.ptt.submit(True, token.seq)
+                if os.name == 'nt':
+                    try:
+                        attempt.on = posix.submit_native_key(self.ptt.submit, True, token.seq)
+                    except OSError as exc:
+                        raise RigError(str(exc)) from exc
+                else:
+                    attempt.on = self.ptt.submit(True, token.seq)
                 if attempt.off_at is not None or not self.keyed:
                     attempt.failure = attempt.failure or "an unkey overtook this CAT key"
                 else:

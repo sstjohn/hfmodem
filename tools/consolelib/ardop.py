@@ -13,8 +13,8 @@ ranked, taken whole, so every channel carries the width it is listed at. An arm
 calls at that width unless `--bw` names another, and a narrower call is one the
 gateway takes: KN4LQN, listed at 2000, has connected six times of six at 500.
 
-The reading of the channel, the three outcomes and when a pass stops are VARA's
-unchanged: `ardop-mail` passes the same gate with its own emission and width, and
+Channel assessment, the three outcomes and the stopping conditions follow
+the VARA campaign rules: `ardop-mail` passes the same gate with its own emission and width, and
 leaves by the same exit codes and the same refusals.
 
 A channel may carry `offset_hz`, where the gateway was found to answer rather

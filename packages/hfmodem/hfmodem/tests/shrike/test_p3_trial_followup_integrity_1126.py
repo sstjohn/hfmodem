@@ -23,8 +23,12 @@ def test_even_trial_followup_cs4_or_qrt_cs2_cannot_confirm_unread_mail(qrt, answ
     if qrt:
         a.on_host_disconnect()
     cycle(host, 6)
+    # Pending QRT supplies a new packet, not an idle recovery probe. It takes
+    # c1 while the ambiguous c0 trial remains retained without byte credit.
     assert (a._inflight.seq, a._inflight.sent_sl) == (1, 2)
     assert bool(a._inflight.status & spec.STATUS_QRT) == qrt
+    assert a._p3_unsettled.seq == 0 and a._p3_unsettled.payload == trial[2]
+    assert a.tx_acked_bytes == host.sent_total == len(head)
     cycle(host, answer)
     a.on_host_abort()
 

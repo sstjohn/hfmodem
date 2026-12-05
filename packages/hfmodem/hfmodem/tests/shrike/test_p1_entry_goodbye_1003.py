@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Close-only P1 exception after a current owned grant, never a mail fallback."""
+"""Terminal P1 goodbye preserves unconfirmed bytes and never sends them."""
 import pytest
 from hfmodem.shrike import arq, pactor1, rxfront, spec
 from hfmodem.tests.shrike.test_no_p3_fallback import entered, grant, cs, acknowledge
@@ -54,7 +54,7 @@ def test_current_grant_closes_only_and_retains_exact_wire_bytes():
 @pytest.mark.parametrize('bad', ['initial-grant-only', 'quiet', 'skipped',
                                  'truncated', 'energy', 'wrong-grant',
                                  'p2-grant', 'unowned', 'higher-bad-crc', 'new-window'])
-def test_ambiguous_or_stale_evidence_keys_no_p1_goodbye(bad):
+def test_operator_close_does_not_need_a_fresh_grant(bad):
     host, tx, _ = current()
     a = host.arq
     wire = a._inflight.payload + bytes(a._outbuf)
@@ -82,7 +82,10 @@ def test_ambiguous_or_stale_evidence_keys_no_p1_goodbye(bad):
     n = len(tx.emissions)
     a.on_host_disconnect()
     host.tick()
-    assert len(tx.emissions) == n and not a.said_goodbye
+    assert len(tx.emissions) == n + 1 and a.said_goodbye
+    assert tx.emissions[-1][:3] == (spec.Protocol.PACTOR1, 'packet',
+                                   pactor1.qrt_field('WS8EOC', host.p1_baud))
+    host.tick()
     assert a.state is arq.State.DISCONNECTED
     retained(host, wire)
 
@@ -110,7 +113,7 @@ def test_any_confirmed_p3_response_forbids_p1_close_for_this_contact(higher):
 
 
 @pytest.mark.parametrize('refusal', ['seam', 'elapsed-unplaceable'])
-def test_refused_p1_close_keeps_existing_elapsed_placement_ceiling(refusal):
+def test_refused_p1_close_ends_after_its_single_opportunity(refusal):
     host, tx, _ = current()
     a = host.arq
     wire = a._inflight.payload + bytes(a._outbuf)
@@ -118,17 +121,18 @@ def test_refused_p1_close_keeps_existing_elapsed_placement_ceiling(refusal):
     a.on_host_disconnect()
     if refusal == 'seam':
         host.tick()
-        assert not a.said_goodbye and a._disconnect_ticks == 1
+        assert not a.said_goodbye and a.state is arq.State.DISCONNECTING
         a.on_host_disconnect()
-        assert a._disconnect_ticks == 1
         host.tick(elapsed_ticks=arq.GOODBYE_PLACE_TICKS - 1)
-    else:host.tick(elapsed_ticks=arq.GOODBYE_PLACE_TICKS)
+    else:
+        host.tick(elapsed_ticks=arq.GOODBYE_PLACE_TICKS)
+        host.tick()
     assert a.state is arq.State.DISCONNECTED and a.goodbye_unplaceable
     assert not a.said_goodbye
     retained(host, wire)
 
 
-def test_real_p1_close_ack_does_not_credit_retained_application_bytes():
+def test_p1_close_ack_cannot_shorten_the_slot_or_credit_retained_bytes():
     host, tx, _ = current()
     a = host.arq
     wire = a._inflight.payload + bytes(a._outbuf)
@@ -142,7 +146,9 @@ def test_real_p1_close_ack_does_not_credit_retained_application_bytes():
     seq = a.tx_seq
     host.on_rx_event(cs(pactor1.CS_ACK_B if seq & 1 else pactor1.CS_ACK_A,
                         spec.Protocol.PACTOR1))
-    assert a.state is arq.State.DISCONNECTED and a.goodbye_acked
+    assert a.state is arq.State.DISCONNECTING and not a.goodbye_acked
+    host.tick()
+    assert a.state is arq.State.DISCONNECTED and not a.goodbye_acked
     assert host.sent_total == sent
     retained(host, wire)
 
@@ -152,6 +158,7 @@ def test_retained_history_survives_but_current_close_evidence_resets_next_link()
     a = host.arq
     a.on_host_disconnect()
     host.tick(elapsed_ticks=arq.GOODBYE_PLACE_TICKS)
+    host.tick()
     history = a.unconfirmed_transfers[0]
     a.on_host_connect('W9SSJ', 'KB5LZK')
     host.on_rx_event(cs(pactor1.CS_SPEED, spec.Protocol.PACTOR1))

@@ -4,7 +4,7 @@
 """kestrel reads a real gateway's mail — the BW2300 receive chain, wired end to end.
 
 Two live Winlink RMS sessions recorded at this station carry independent ground
-truth: ``payload.bin`` is the plaintext a VARA HF station delivered on its host port
+truth: ``payload.bin`` is the plaintext a station delivered on its host port
 during the same session ``rig_rx.wav`` recorded off air. The tests here hold the
 whole receive path — segmenter bracket, payload-blind alignment, turbo decode,
 CRC, VARA over framing, duplicate suppression, host delivery — to *byte
@@ -176,8 +176,8 @@ def test_wrong_channel_interleave_reads_nothing():
 # --------------------------------------------------------------------------- #
 # Link-setup RX: the burst that names the caller  [spec 04 §4.2A; spec 05 §5.3.2].
 @corpora.requires_bw2300_capture
-def test_link_setup_rx_reads_a_real_vara_burst():
-    """The staged capture's first segment is a VARA HF station link-setup; the decoded
+def test_link_setup_rx_reads_a_recorded_burst():
+    """The staged capture's first segment is a station link-setup; the decoded
     caller must be the transmitting station's callsign."""
     x = corpora.wav_mono(corpora.BW2300_CAPTURE)
     x = x / np.abs(x).max()
@@ -190,8 +190,8 @@ def test_link_setup_rx_reads_the_off_air_connect_and_nothing_else():
 
     Every 5 s window at 1 s steps across the two recorded gateway sessions and
     the verified clear channel — 232 windows of real HF through this station's
-    own rig. Exactly one accepts: t = 13.0 s of the NS0A session, where a real
-    VARA opened the session by transmitting its link-setup, and the caller it
+    own rig. Exactly one accepts: t = 13.0 s of the NS0A session, where the recorded
+    station opened the session by transmitting its link-setup, and the caller it
     decodes to is this station's own callsign. Nothing else in the material,
     the five gateway DATA overs included, is accepted as a link-setup.
     """

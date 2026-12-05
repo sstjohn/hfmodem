@@ -216,7 +216,7 @@ class MessageParser:
 CALLING_HZ = {80: 3_595_000, 40: 7_105_000, 30: 10_133_000,
               20: 14_105_000, 17: 18_107_000, 15: 21_105_000,
               12: 24_927_000, 10: 28_105_000, 6: 50_330_000}
-#: Stock VarAC calls CQ twice on the calling frequency, the second frame starting
+#: VarAC calls CQ twice on the calling frequency, the second frame starting
 #: 10.0 s after the first: 20 of 27 same-station pairs in the P1 census
 #: start 9.96–10.05 s apart, the rest
 #: 11–17 s, and none runs to a third frame.
@@ -239,7 +239,7 @@ DEFAULT_BW = 500
 #: How long a farewell may go without progress before the close is forced. A
 #: farewell written behind an empty hand-back takes four bursts to its ACK at
 #: every width: the hand-back, our frame-0 ask, the grant and the over, 8-9 s on
-#: VARA HF's own timing at BW2300 (2026-10-22 pairs). The bound leaves room for
+#: Recorded timing at BW2300 (2026-10-22 pairs). The bound leaves room for
 #: one burst lost and asked again.
 FAREWELL_IDLE_S = 25
 #: The slot step follows the modem, not the width: VarAC V8.2.0 sets 750 Hz for VARA HF
@@ -858,7 +858,7 @@ class Client:
         return reply
 
     def initialize(self, mycall, bandwidth=DEFAULT_BW):
-        """One width for the whole session: a VARA HF station answers a connect only at
+        """One width for the whole session: a station answers a connect only at
         its own BW (docs/protocols/vara/04 §4.2.2), so the CQ's width is also the slot's."""
         if bandwidth not in BANDWIDTHS:
             raise ValueError('VarAC runs VARA HF at 500, 2300 or 2750 Hz')
@@ -1705,7 +1705,7 @@ class Flow:
             # Delivery is best effort. A missing peer ACK must never leave ARQ
             # querying forever instead of issuing the host close commands.
             pass
-        # A DISCONNECT not yet asked gets the close bound to key: a VARA HF
+        # A DISCONNECT not yet asked gets the close bound to key: a
         # station reports DISCONNECTED 4.5-6.3 s after it, and an ABORT behind it at once
         # leaves the peer to its own timeout.
         yield from self.close_steps(cancelled=(lambda: True) if asked else cancelled)
@@ -3199,8 +3199,8 @@ class Session:
         return min(ID_TEXT_LEAD_S, interval / 2) if interval > 0 else ID_TEXT_LEAD_S
 
     def _identify_in_link(self):
-        """The ten-minute ID inside a link, in VARA: our opening report again, as
-        stock VarAC sends it. N2KBE sent `15 de N2KBE <R+06>` twice, 601 s apart,
+        """The ten-minute ID inside a link, in VARA: our opening report again.
+        N2KBE sent `15 de N2KBE <R+06>` twice, 601 s apart,
         in P1 session 6, and the peer shows it as chat. It goes out in our turn, as
         all queued text does. CW keyed inside a link lands on the peer's over:
         VA2OPS lost its first block to one, 2026-11-08 20:07:28Z."""
@@ -3961,7 +3961,7 @@ class Session:
             return False
         if slot is None:
             # Q/AWQ invites the receiving application to open its outgoing-QSY
-            # selector. Stock VarAC blocks its DATA listener in that modal UI.
+            # selector. VarAC blocks its DATA listener in that modal UI.
             # Only the answering station advertises readiness; the caller waits
             # for it and sends the invitation without a reciprocal announcement.
             if auto_qsy:

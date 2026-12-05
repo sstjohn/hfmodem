@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
 """A station listening at BW2750 answers a BW2300 request and runs the session at
-2300, as VARA HF stations do; BW500 and BW2300 answer only their own  [spec 04 §4.2.2].
+2300; BW500 and BW2300 answer only their own  [spec 04 §4.2.2].
 
-The requests are a VARA HF station's own, off the 2026-07-21 recording: AAAA1 calls BBBB2
+The requests are a station's own, off the 2026-07-21 recording: AAAA1 calls BBBB2
 at BW2750 at 0.597 s and at BW2300 at 56.034 s."""
 from functools import cache
 

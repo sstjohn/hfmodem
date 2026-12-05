@@ -4,7 +4,7 @@
 """The post-CONNECTED session bursts: step-6 confirm + the two idle keepalives.
 
 These are PRNG-MFSK handshake frames keyed to the CALLED callsign (spec 05 §5.3.3),
-not OFDM data frames. Tone sequences below were demodulated from live VARA HF
+not OFDM data frames. Tone sequences below were demodulated from recorded VARA HF
 BW2300 sessions at 2048-sample symbol resolution, five independent called callsigns;
 each predictor reproduces its capture exactly from the callsign alone.
 """
@@ -15,7 +15,7 @@ from hfmodem.kestrel.vara import vara_arq as VA
 from hfmodem.kestrel.vara import vara_frames as VF
 from hfmodem.kestrel.vara import vara_mfsk as MK
 
-# call -> {burst kind name: observed tone sequence}  [live VARA capture, 2026-07-24]
+# call -> {burst kind name: observed tone sequence}  [recorded VARA session, 2026-07-24]
 _CAPTURED = {
     "BBBB2": {
         "session-confirm": [62, 82, 73, 46, 59, 64, 69, 60, 37, 42, 79, 30, 87, 88, 63, 58],
@@ -126,17 +126,17 @@ def test_the_keepalive_is_answered_never_originated_and_always_b():
     """In the peer's turn the caller keys a keepalive only when asked, and it is B.
 
     The recording this used to be written from and the later ones agree once
-    the prompts are put back into the reading. The logged VARA-to-VARA
-    BW2300 session keyed keepalive-A at 10.2 s and keepalive-B at 12.3, 24.4 and
+    the prompts are put back into the reading. The logged BW2300 session between
+    stations A and B keyed keepalive-A at 10.2 s and keepalive-B at 12.3, 24.4 and
     36.5 s — a ~12 s spacing, which is the responder's poll cadence of 12.07 s
     measured on 2026-08-30. So those four bursts are four
     answers, not a cadence of the caller's own: on 2026-09-16 a
-    VARA HF caller alone in the peer's turn keyed nothing for 60 s and then
+    caller alone in the peer's turn keyed nothing for 60 s and then
     disconnected on a silence timer.
 
     What is left is the invariant: our own clock keys nothing, and every poll of
     the peer's draws one keepalive-B  [see _took_poll]. Until 2026-09-28 this
-    asserted one keepalive-A per four polls and never a B; VARA HF stations
+    asserted one keepalive-A per four polls and never a B; stations
     that night answered all seven of the callee's polls with keepalive-B, and
     the 2.3 s polls of 2026-09-03 behind the old reading were the
     same frame, 1080 frame 1, repeated because nothing answered them.

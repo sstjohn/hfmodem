@@ -3,7 +3,7 @@
 
 """Two overs in one transmission, and the answer that waits for the gap.
 
-A VARA HF sender does not key one over per transmission for long. Measured
+A sender does not key one over per transmission for long. Measured
 2026-09-09: through a four-message fetch its keyings run 4.38 s
 until the seventh over of the delivery, where it keys for 8.60 s and puts two
 overs back to back inside one PTT window. Both defects that follows are in this
@@ -44,7 +44,7 @@ MYCALL, CALLED = "W9SSJ", "KC9GHZ"
 
 _R = rx.RECORDS[rx.BASE_LEVELS["2300"]]
 #: The frame's own span, which is what a sender's emission ends on: ours opens on
-#: a lead-in and a VARA HF sender's two frames are column-contiguous inside a single
+#: a lead-in and a sender's two frames are column-contiguous inside a single
 #: window, so a second over is joined here at its frame rather than at its burst.
 _FRAME = _R.ncols * _R.dw50
 
@@ -247,7 +247,7 @@ def test_a_refused_missing_block_nak_is_retained_for_the_next_gap():
 def test_the_two_block_window_off_the_recording_is_read_whole():
     """The gate, on the responder's own recording rather than on a fixture.
 
-    The VARA HF sender keys 81.330-89.880 s of the 2026-09-09 fetch — one PTT
+    The sender keys 81.330-89.880 s of the 2026-09-09 fetch — one PTT
     window, two 89-byte blocks, blob offsets 534 and 623 of the 2117 bytes its
     gateway handed it. Fed 20 ms at a time, which is what the live transport
     polls at, this station read one block and acknowledged 4.5 s inside the

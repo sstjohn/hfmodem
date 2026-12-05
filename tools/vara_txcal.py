@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """The keyer behind `console vara txcal --execute`, launched under the console claim.
 
-Two VARA HF station waveforms, a BW500 CQ-frame body and a BW2300 data over, keyed at
+Two VARA waveforms, a BW500 CQ-frame body and a BW2300 data over, keyed at
 stepped drives into the dial the rig sits on, with the rig's power and ALC meters
 read while each is keyed. The codec volume and RFPOWER are read elsewhere and never
 set here; the closing CW ID follows the fly path's.

@@ -38,7 +38,7 @@ def test_replies():
     ("ENCRYPTION DISABLED", "ENCRYPTION", {"enabled": False}),
     ("UNENCRYPTED LINK", "UNENCRYPTED", {}),
     ("VERSION 4.9.0.KestrelOpen", "VERSION", {"version": "4.9.0.KestrelOpen"}),
-    ("VERSION 4.9.0.harrier", "VERSION", {"version": "4.9.0.harrier"}),
+    ("VERSION 1.2.3.fixture", "VERSION", {"version": "1.2.3.fixture"}),
     ("BITRATE (7) 1329 bps TX", "BITRATE",
      {"level": 7, "bps": 1329, "direction": "TX"}),
     ("BITRATE (0) 232 bps RX", "BITRATE",

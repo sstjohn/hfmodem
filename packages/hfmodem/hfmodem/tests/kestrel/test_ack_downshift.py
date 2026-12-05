@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Observed VARA HF caller behaviour: 288/311 retires DATA and lowers the next record."""
+"""Observed caller behaviour: 288/311 retires DATA and lowers the next record."""
 from pathlib import Path
 import numpy as np
 import pytest

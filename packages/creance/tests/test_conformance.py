@@ -205,8 +205,8 @@ def test_mycall_arity_catches_lax_modem(fake, tr):
     assert any("'MYCALL' -> OK (expected WRONG)" in e for e in f.evidence)
 
 
-def test_mycall_stock_exchange_keeps_compression_in_sync(fake, tr):
-    def stock(cmd):
+def test_mycall_recorded_exchange_keeps_compression_in_sync(fake, tr):
+    def recorded_replies(cmd):
         if cmd == "MYCALL":
             return "WRONG"
         if cmd.startswith("MYCALL ") and len(cmd.split()) > 6:
@@ -215,7 +215,7 @@ def test_mycall_stock_exchange_keeps_compression_in_sync(fake, tr):
             return "WRONG"
         return None
 
-    fake.on_command = stock
+    fake.on_command = recorded_replies
     c = attached(fake, tr)
     try:
         arity = probe("mycall_arity")(make_ctx(c))

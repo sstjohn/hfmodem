@@ -6,17 +6,17 @@
 A VARA session is strictly one over each way, and which station may key a DATA
 over is carried in the post-CONNECTED session frames  [spec 05 §5.3.3, §5.4].
 Those frames were a hardcoded capture here until their generator parameters were
-recovered: each one's 31 payload tones pin a single 24-bit generator state out of
+identified: each one's 31 payload tones pin a single 24-bit generator state out of
 2**24, and a discrete log against the seeding map gives (SEED_OFF, PREADV).
 
-Every parameter below is read from a VARA HF station's own symbols, demodulated
+Every parameter below is read from a station's own symbols, demodulated
 off recordings — not a round trip through kestrel's own encoder, which would stay
 green with the parameters wrong. Each frame is graded against two independent
 recordings keyed to DIFFERENT callsigns, which is what separates the state the
 frame reports from the identity it is keyed to:
 
-  * a logged VARA-to-VARA BW2300 session, AAAA1 calling BBBB2, station A's own
-    transmit path;
+  * a logged BW2300 session between stations A and B, AAAA1 calling BBBB2,
+    station A's own transmit path;
   * two off-air BW2300 sessions in which this station (W9SSJ) called the Winlink
     gateways NS0A and KC9GHZ, our own transmissions read back through the
     receiver mute that follows every keying.
@@ -31,7 +31,7 @@ A NAME COST THIS PROJECT A SEARCH, and the shape is worth keeping in view. The
 a disconnect request off an early recording. A five-candidate sweep for "the frame
 that releases the turn" found nothing, because the frame it was looking for was
 already held under an event that ends sessions and was therefore never in the
-candidate set. VARA HF stations settled it on 2026-08-26:
+candidate set. Stations settled it on 2026-08-26:
 17 of 17 tones against the same generator parameters, and both sessions ran on
 for two further overs after keying it. A frame's name here records when it was
 seen, not what it does, and a name that asserts a meaning is a name that can hide
@@ -57,7 +57,7 @@ _CALLED = "KC9GHZ"
 
 # (frame, callsign it is keyed to, tones the recording resolved, source)
 _OFF_AIR = [
-    # --- logged VARA-to-VARA session, AAAA1 -> BBBB2 (station A's transmit path)
+    # --- logged station A-to-B session, AAAA1 -> BBBB2 (station A's transmit path)
     (VF.SESSION_CONFIRM, "BBBB2",
      [62, 82, 73, 46, 59, 64, 69, 60, 37, 42, 79, 30, 87, 88, 63, 58], "recorded"),
     (VF.SESSION_KEEPALIVE_A, "BBBB2",
@@ -107,7 +107,7 @@ _OFF_AIR = [
     (VF.SESSION_RESPONDER_IDLE, "KE8LVA",
      [74, 80, 31, 74, 39, 40, 29, 80, 97, 88, 67, 60, 65, 62, 39, 44,
       91, 46, 95, 72, 67, 48, 69, 72, 45, 64, 49, 40, 61, 74, 87, 42], "KE8LVA"),
-    # The turn release, off the transmitter of a VARA HF station calling
+    # The turn release, off the transmitter of a station calling
     # another one on 2026-08-26 — one recording per direction, so the recording
     # holding it holds nothing else. Neither end is ours and no mute
     # crosses it, so all 17 symbols resolve, preamble
@@ -116,12 +116,12 @@ _OFF_AIR = [
     # answered 0.07-0.10 s later by the peer's next over.
     (VF.SESSION_TURN_RELEASE, "W1AW",
      [62, 67, 36, 45, 80, 47, 74, 73, 74, 89, 48, 83, 54, 61, 44, 91, 60],
-     "VARA HF pair"),
+     "pair"),
     # And the close, off the same transmitter: one burst at 32.947 s of the third
     # session, keyed at a host DISCONNECT and followed by nothing but the CW ident.
     (VF.SESSION_DISCONNECT_REQ, "W1AW",
      [74, 38, 83, 72, 87, 96, 49, 48, 59, 84, 39, 92, 77, 62, 35, 76, 67, 62,
-      33, 90, 73, 62, 75, 70, 89, 32, 45, 86, 83, 78, 59, 74], "VARA HF pair"),
+      33, 90, 73, 62, 75, 70, 89, 32, 45, 86, 83, 78, 59, 74], "pair"),
 ]
 
 
@@ -149,7 +149,7 @@ def test_the_turn_idle_frame_is_the_whole_capture_byte_for_byte():
 # Counterexamples. Each of these is the same measurement read the wrong way, and
 # each must fail.
 def test_the_turn_frames_are_not_keyed_to_the_called_station():
-    """Read un-reversed — keyed to the gateway instead of to us — the turn frames
+    """Keyed to the gateway instead of to us, the turn frames
     do not reproduce either capture, and would differ between the two gateways."""
     for kind in (VF.SESSION_TURN_REQUEST, VF.SESSION_TURN_IDLE):
         assert kind.keyed_by == "caller"
@@ -331,7 +331,7 @@ def test_the_peers_answer_takes_the_turn_and_starts_the_overs():
 
 def test_each_answered_over_draws_the_next_one_and_then_the_release():
     """And the release goes out in that same turnaround, which is where the
-    2026-08-26 VARA HF recording puts it: over, the peer's answer, the release
+    2026-08-26 session recording puts it: over, the peer's answer, the release
     0.13-0.14 s later, the peer's own over 0.07-0.10 s after that."""
     hs, io = _connected()
     hs.send(b"x" * 200)                       # 89-byte blocks -> 3 overs
@@ -368,7 +368,7 @@ def test_our_own_turn_idle_coming_back_does_not_key_another():
 def test_an_idle_link_with_nothing_queued_answers_an_over_the_way_a_caller_does():
     """No queue, no turn: the burst the over asks for, and the turn stays put.
 
-    The evidence is VARA HF stations, one recording per direction. On 2026-08-26 every over of three sessions drew the
+    The evidence is stations, one recording per direction. On 2026-08-26 every over of three sessions drew the
     11-symbol control burst — but every over in those three was the last of its
     delivery, and on 2026-08-30 a run long enough to have an intermediate over
     put a continue-class frame behind each one and the control burst only behind
@@ -377,7 +377,7 @@ def test_an_idle_link_with_nothing_queued_answers_an_over_the_way_a_caller_does(
 
     This is a link's FIRST delivery — nothing keyed, nothing handed over — which
     is the state `over_continue` governs, and at BW2300 the frame it picks is now
-    the generated 16-symbol one: against a VARA HF station on 2026-09-11 the
+    the generated 16-symbol one: against a station on 2026-09-11 the
     32-symbol answer's re-key landed across its middle DATA and 89 of the 225 greeting
     bytes never arrived, where the short frame took all three overs and the whole
     mail exchange behind them  [peer/runs/20260911T005601Z-2300-clean,
@@ -423,7 +423,7 @@ def test_the_idle_cadence_follows_the_turn():
     hs.idle_keepalive()
     hs.idle_keepalive()
     hs.idle_keepalive()
-    # The peer's turn is the peer's: a VARA HF caller keys nothing on its own clock
+    # The peer's turn is the peer's: a caller keys nothing on its own clock
     # there, and answers the peer's idles in the gaps they open instead
     # [see idle_keepalive, _answer_peer_idle].
     assert not [m for m in io.msgs if m.startswith("tx session-keepalive")], io.msgs
@@ -604,7 +604,7 @@ def test_the_gateways_answer_to_our_idle_frame_is_named_and_keys_nothing():
     frame 0.13 s later — and the whole vocabulary had no name for what arrived,
     so the log said "not an MFSK handshake burst" about the one thing on the
     channel that was addressed to us. Naming it is the point; keying at it is not,
-    because an answer to an answer is a 1.5 s ping-pong where the VARA HF station that
+    because an answer to an answer is a 1.5 s ping-pong where the station that
     recorded these sessions said nothing for the next 11.7 s.
     """
     hs, io = _connected()
@@ -734,7 +734,7 @@ def test_the_off_frequency_peers_control_burst_still_answers_our_turn_request():
     and the log says the peer went quiet.
     """
     hs, io = _session_with_an_off_frequency_peer()
-    # Past the confirm's exchange: a VARA HF caller asks in answer to the callee's first
+    # Past the confirm's exchange: a caller asks in answer to the callee's first
     # poll and not across its ack of our confirm (2026-09-28, 2026-09-29)
     # [see _took_confirm_ack].
     hs._confirm_acks = None
@@ -919,7 +919,7 @@ def test_the_responder_idle_is_named_and_is_not_progress():
     that would not decode was followed by eighteen of these, each one zeroing the
     budget, and the session hung ~100 s with no route out but the mail timeout.
 
-    What it DOES draw is the one burst a VARA HF station keys back at it — 683 takes a
+    What it DOES draw is the one burst a station keys back at it — 683 takes a
     `session-over-nak`, one per idle, in the gap the idle opens (2026-09-16, 45 of
     45 at both wide bandwidths)  [see _answer_peer_idle]. That answer is neither
     progress nor charged to the budget, which is what the two assertions above
@@ -1146,7 +1146,7 @@ def test_neither_answer_fires_on_the_stretch_that_holds_no_gateway_at_all():
 # --------------------------------------------------------------------------- #
 # The peer's turn-request, and the release that answers it.
 #
-# Both frames are read off a VARA HF station's transmitter and neither is a round trip:
+# Both frames are read off a station's transmitter and neither is a round trip:
 # the tones below are what that transmitter keyed, and the arbiter for the
 # release is a station that is not ours at either end of the link.
 #: Keyed to the CALLER, so read back against this station's own callsign.
@@ -1161,7 +1161,7 @@ _RESPONDER_RELEASE_TONES = [
 
 
 def test_the_generator_reproduces_the_recorded_responder_frames():
-    """The three frames a VARA HF station keyed at this station.
+    """The three frames a station keyed at this station.
 
     The turn-request is keyed to the CALLER, as both turn frames in the file are,
     which is what its SEED_OFF says as well: 1078 is 850 + 228, and 228 is the

@@ -137,7 +137,7 @@ Managed hosts are `vara-managed`, `ardop-managed`, `ptc-managed` and
 Legacy command/data pairs require an exclusively supervised endpoint; shared
 localhost ports cannot identify racing applications.
 
-VARA's optional `kiss_port` enables its KISS beacon and UI broadcast interface.
+The optional VARA `kiss_port` enables its KISS beacon and UI broadcast interface.
 `high_speed` (default `true`) marks the link-setup high speed capable, so the
 link may climb the bandwidth's full speed ladder; `false` keys the speed limited
 link-setup and holds levels 1 to 4. The `--low-speed-only` option of the VARA
@@ -146,7 +146,7 @@ console and launchers makes the same choice for one run.
 station answers: `"obfuscated"` answers mode 1 only, `"all"` modes 1 and 2.
 Answering also needs an installed payload cipher; every other encrypted request
 is declined with a warning.
-The live VARA host defaults to TEXT compression; legacy `COMPRESSION ON`
+The VARA host defaults to TEXT compression; legacy `COMPRESSION ON`
 selects TEXT. OFF and FILES remain available.
 
 **`[protocols.selcall]`** takes one four-digit address and/or one six-digit

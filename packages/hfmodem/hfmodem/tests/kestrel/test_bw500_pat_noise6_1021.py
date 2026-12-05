@@ -6,7 +6,7 @@
 - Nine turn-requests still went 0.29-0.32 s into the VARA HF 0.48 s answer to our
   release. Pat's write came after the 0.295 s gap, while our receive stream was
   still behind our own transmission, so the band had nothing in it to read and
-  the ask went at once. A VARA HF station answers our 17-symbol release every time (2026-10-18
+  the ask went at once. A station answers our 17-symbol release every time (2026-10-18
   pairs: frame 1, 0.08 s on), so the ask now waits for that answer, or for longer
   than it could take.
 - Our releases behind the station's acknowledgement came 0.02-0.17 s after it: the

@@ -103,39 +103,26 @@ def entry_limit(host):
 
 
 def test_repeated_grants_keep_entry_and_retry_monitoring_past_twice_the_limit():
-    """Fourteen owned grants end entry; current P1 permits terminal QRT only."""
     host, tx, mark = entered(payload=b'application data')
     pending, queued = host.arq._inflight, bytes(host.arq._outbuf)
-    for n in range(arq.ENTRY_GRANT_CYCLES):
+    for n in range(3 * arq.ENTRY_GRANT_CYCLES):
         grant(host)
         host.tick()
         assert host.arq._upgrade_requests == n + 1
-        if n + 1 < arq.ENTRY_GRANT_CYCLES:
-            assert host.arq.state is arq.State.CONNECTED
-            assert host.arq.entry_pending and host.arq._inflight is pending
-            assert host.arq.upgrade_unanswered and pending.retries == 1
-            assert bytes(host.arq._outbuf) == queued
-    assert host.arq.state is arq.State.CONNECTED and host.arq.terminal_pending
-    assert len(tx.emissions[mark:]) == arq.ENTRY_GRANT_CYCLES
+        assert host.arq.state is arq.State.CONNECTED
+        assert host.arq.entry_pending and host.arq._inflight is pending
+        assert host.arq.upgrade_unanswered and pending.retries == 1
+        assert bytes(host.arq._outbuf) == queued
+        assert not host.arq.terminal_pending
+    assert len(tx.emissions[mark:]) == 1 + 3 * arq.ENTRY_GRANT_CYCLES
     assert all(row[1] == 'entry' for row in tx.emissions[mark:])
     only_p3(tx, mark)
-    assert host.arq.transfer_unconfirmed['suffix'] == queued
-    retained = host.arq.transfer_unconfirmed
-    assert host.arq.unconfirmed_transfers == [retained]
-    assert not host.arq.entry_pending and host.protocol is spec.Protocol.PACTOR1
-    host.tick()
-    assert host.arq.said_goodbye and host.arq.state is arq.State.DISCONNECTING
-    assert tx.emissions[-1][0] is spec.Protocol.PACTOR1
-    assert len(host.arq.unconfirmed_transfers) == 1
-    assert host.arq.transfer_unconfirmed is retained
-    host.tick(elapsed_ticks=arq.GOODBYE_CYCLES + 1)
-    assert host.arq.state is arq.State.DISCONNECTED and not host.arq.goodbye_acked
-    assert host.arq.transfer_unconfirmed['suffix'] == queued
 
 
 def test_silent_unconfirmed_entry_ends_without_p1_even_during_teardown():
     host, tx, mark = entered()
     for _ in range(64):  # Also covers the original baseline's teardown budget.
+        host.arq.note_entry_window_observed()
         host.tick()
         if host.arq.state not in (arq.State.CONNECTED, arq.State.DISCONNECTING):
             break
@@ -269,20 +256,22 @@ def test_abort_then_fresh_contact_restarts_p1_without_old_grant_state():
     assert host.protocol is spec.Protocol.PACTOR3 and host.arq.entry_pending
 
 
-def test_unconfirmed_disconnect_closes_without_any_additional_transmission():
+def test_unconfirmed_operator_disconnect_spends_only_one_p1_goodbye():
     host, tx, mark = entered(payload=b"unsent application bytes")
     count = len(tx.emissions)
     host.arq.on_host_disconnect()
     for _ in range(16):
         host.tick()
-    assert len(tx.emissions) == count
+    assert len(tx.emissions) == count + 1
     assert host.arq.state in (arq.State.DISCONNECTED, arq.State.LISTENING)
-    assert not host.arq.said_goodbye
-    only_p3(tx, mark)
+    assert host.arq.said_goodbye and not host.arq.goodbye_acked
+    assert tx.emissions[-1][:3] == (spec.Protocol.PACTOR1, 'packet',
+                                   pactor1.qrt_field('WS8EOC', host.p1_baud))
+    assert all(row[0] is spec.Protocol.PACTOR3 for row in tx.emissions[mark:count])
 
 
 @pytest.mark.parametrize("reason", ["silence", "grants", "breakin"])
-def test_option_off_preserves_existing_p1_fallback(reason):
+def test_option_off_retains_entry_but_follows_peer_breakin(reason):
     host, tx, mark = entered(enabled=False)
     if reason == "breakin":
         host.on_rx_event(cs(pactor1.CS_CHANGEOVER, spec.Protocol.PACTOR1))
@@ -293,8 +282,12 @@ def test_option_off_preserves_existing_p1_fallback(reason):
             if reason == "grants":
                 grant(host)
             host.tick()
-    assert host.protocol is spec.Protocol.PACTOR1
-    assert any(row[0] is spec.Protocol.PACTOR1 for row in tx.emissions[mark:])
+    if reason == 'breakin':
+        assert host.protocol is spec.Protocol.PACTOR1
+        assert any(row[0] is spec.Protocol.PACTOR1 for row in tx.emissions[mark:])
+    else:
+        assert host.protocol is spec.Protocol.PACTOR3
+        assert host.arq.entry_pending and not host.arq.terminal_pending
 
 
 def test_a_cs5_train_on_the_first_packet_holds_the_link():

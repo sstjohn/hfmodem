@@ -7,6 +7,10 @@ retry 8, log 281) drew the arm's only P3 answer, `[p3] candidate ACK at 22.285 s
 (287), held for a corroborating cycle; the next tick spent the retry budget and
 sent QRT (292). WM4RB 40 m 22:47Z did the same after a candidate BREAK-IN to its
 tenth entry.
+
+An entry standing on a PACTOR-1 grant is no longer under that retry budget at
+all. One with no grant train behind it, as off a Robust Connect answer, still
+is, and the candidate still buys it three entries.
 """
 import pytest
 
@@ -14,10 +18,11 @@ from hfmodem.shrike import arq
 from hfmodem.tests.shrike.p3_arq_support import granted
 
 
-def entries_after_candidate(cycles, candidates=1):
+def entries_after_candidate(cycles, candidates=1, on_grant=False):
     host, keyed = granted()
     host.no_p3_fallback = True                       # as flown: the silence rule keeps P3
     a = host.arq
+    a._entry_on_grant = on_grant
     a.cfg.p3_entry_candidate_cycles = cycles
     a._inflight.retries = a.cfg.max_retries          # the ninth entry is on the air
     a.note_entry_candidate()                         # 22.285 s
@@ -45,6 +50,13 @@ def test_further_candidates_do_not_extend_the_entry_again():
 def test_zero_restores_the_flown_budget():
     keyed, _ = entries_after_candidate(0)
     assert keyed == 0
+
+
+@pytest.mark.parametrize('cycles', [0, 3])
+def test_a_granted_entry_is_not_under_the_retry_budget(cycles):
+    keyed, host = entries_after_candidate(cycles, on_grant=True)
+    assert keyed == 16 and host.arq.entry_pending
+    assert not any('max retries' in line for line in host.log_lines)
 
 
 def test_entry_candidate_cycles_configuration():

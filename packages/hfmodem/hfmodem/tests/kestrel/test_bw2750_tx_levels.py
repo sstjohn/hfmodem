@@ -3,7 +3,7 @@
 
 """Announced DATA descent conserves bytes and pending-frame ownership.
 
-Stub-rendered remainder checks establish local framing, not acceptance by a VARA HF
+Stub-rendered remainder checks establish local framing, not acceptance by a
 station of near-capacity short trailers. Native transport qualification is separate.
 """
 import numpy as np

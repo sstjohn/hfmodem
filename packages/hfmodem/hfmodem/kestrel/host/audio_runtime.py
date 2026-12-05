@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Single VARA owner cadence shared by station and standalone audio launchers."""
+from ..vara import completion as _completion
+
 from contextlib import contextmanager
 from collections import deque
 import queue
@@ -317,6 +319,14 @@ class AudioHostRuntime:
         self.modem.report_channel_activity(
             self.transport.receiving if active is None else active(self.modem.bandwidth),
             kiss_active=self.transport.kiss_receiving)
+        self._service_timers(hs)
+        self.modem.poll()
+        if self.kiss_tx_queue is not None:
+            self.modem.service_kiss_queue()
+        self._report_payload_credit()
+
+    def _service_timers(self, hs):
+        """Native protocol cadence; the caller owns timer admission."""
         now = self.clock()
         if hs is not self._station:
             self._station = hs
@@ -325,7 +335,7 @@ class AudioHostRuntime:
             self._state = None
         if hs.state == VaraState.CONNECTING and self._state != VaraState.CONNECTING:
             pending_at = self.modem.incoming_pending_at
-            # A VARA HF station abandons an incomplete inbound handshake 30 s
+            # A station abandons an incomplete inbound handshake 30 s
             # after PENDING. Anchor before our response TX, not after unkey.
             self._attempt_end = pending_at + 30 if pending_at is not None else now + 60
             self._setup_window_started = False
@@ -333,10 +343,8 @@ class AudioHostRuntime:
             self._request_listen_end = 0.0
             self._unkey_sequence = None
         self._state = hs.state
-        if hs.state == VaraState.CONNECTING:
-            if hs.connect_request_pending and now >= max(self._attempt_end, self._request_listen_end):
-                hs.on_rx_stream((), flush=True)
-                now = self.clock()
+
+        def connect_cadence(now):
             if self.modem.incoming_pending:
                 self._attempt_end = self.modem.incoming_pending_at + 30
             elif hs.connect_setup_pending and not self._setup_window_started:
@@ -369,27 +377,40 @@ class AudioHostRuntime:
                 if not self.modem.connected and not self.modem.incoming_pending:
                     self.modem.observer.modem_disconnected()
             elif not expired and now >= self._retry_at and not self.transport.receiving:
-                hs.retry_connect()
-                gap = quiet if quiet is not None and hs.connect_request_pending else 8
-                anchor = self.modem.last_unkey_at
-                keyed = self._unkey_sequence != self.modem.unkey_sequence
-                self._retry_at = ((anchor if anchor_unkey and keyed and anchor is not None else self.clock()) + gap)
-                if keyed and hs.connect_request_pending and anchor is not None:
-                    self._request_listen_end = self._retry_at
-                self._unkey_sequence = self.modem.unkey_sequence
-        elif hs.state == VaraState.CONNECTED:
-            progress = (hs.progress, hs.idle_keyed)
-            if progress != self._progress:
-                self._progress, self._idle_at = progress, now + 10
-            # Every transmission opens a reply window, including a turnaround
-            # ask that moves neither counter: shackbook 2026-10-28 re-asked
-            # 0.7 s behind its own ask and lost the grant keyed into the gap.
-            if self._idle_unkey != self.modem.unkey_sequence:
-                self._idle_unkey = self.modem.unkey_sequence
-                anchor = self.modem.last_unkey_at
-                if anchor is not None:
-                    self._idle_at = max(self._idle_at, anchor + 10)
-            if getattr(hs, 'service_final_request', lambda: False)():
+                def retry_completed(_):
+                    gap = quiet if quiet is not None and hs.connect_request_pending else 8
+                    anchor = self.modem.last_unkey_at
+                    keyed = self._unkey_sequence != self.modem.unkey_sequence
+                    self._retry_at = ((anchor if anchor_unkey and keyed and anchor is not None else self.clock()) + gap)
+                    if keyed and hs.connect_request_pending and anchor is not None:
+                        self._request_listen_end = self._retry_at
+                    self._unkey_sequence = self.modem.unkey_sequence
+                return _completion.then(hs.retry_connect(), retry_completed)
+
+        if hs.state == VaraState.CONNECTING:
+            if hs.connect_request_pending and now >= max(self._attempt_end, self._request_listen_end):
+                return _completion.then(hs.on_rx_stream((), flush=True),
+                                        lambda _: connect_cadence(self.clock()))
+            return connect_cadence(now)
+        if hs.state != VaraState.CONNECTED:
+            return
+        progress = (hs.progress, hs.idle_keyed)
+        if progress != self._progress:
+            self._progress, self._idle_at = progress, now + 10
+        # Every transmission opens a reply window, including a turnaround
+        # ask that moves neither counter: shackbook 2026-10-28 re-asked
+        # 0.7 s behind its own ask and lost the grant keyed into the gap.
+        if self._idle_unkey != self.modem.unkey_sequence:
+            self._idle_unkey = self.modem.unkey_sequence
+            anchor = self.modem.last_unkey_at
+            if anchor is not None:
+                self._idle_at = max(self._idle_at, anchor + 10)
+
+        def idle_completed(_):
+            self._idle_at = self.clock() + 10
+
+        def final_request_completed(serviced):
+            if serviced:
                 self._progress = (hs.progress, hs.idle_keyed)
                 self._idle_at = self.clock() + 10
             elif not self.transport.receiving:
@@ -397,16 +418,13 @@ class AudioHostRuntime:
                 retry = hs.data_retry_due_in()
                 poll = hs.idle_poll_due_in()
                 if query is not None and query <= 0:
-                    hs.query_intermediate_answer()
+                    return _completion.then(hs.query_intermediate_answer(), lambda _: None)
                 elif retry is not None and retry <= 0:
-                    hs.retry_data_over()
+                    return _completion.then(hs.retry_data_over(), lambda _: None)
                 elif poll is not None and poll <= 0:
-                    hs.idle_keepalive()
-                    self._idle_at = self.clock() + 10
+                    return _completion.then(hs.idle_keepalive(), idle_completed)
                 elif now >= self._idle_at:
-                    hs.idle_keepalive()
-                    self._idle_at = self.clock() + 10
-        self.modem.poll()
-        if self.kiss_tx_queue is not None:
-            self.modem.service_kiss_queue()
-        self._report_payload_credit()
+                    return _completion.then(hs.idle_keepalive(), idle_completed)
+
+        return _completion.then(getattr(hs, 'service_final_request', lambda: False)(),
+                                final_request_completed)

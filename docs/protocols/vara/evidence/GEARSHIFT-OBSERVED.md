@@ -2,10 +2,10 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # High speed capable VARA gear-shift, as observed
 
-What VARA HF stations do with their speed levels: the 5 clean manifest sessions and the 57 noise
+What stations do with their speed levels: the 5 clean manifest sessions and the 57 noise
 ladders in the recordings, joined with `overs.jsonl`.
 `gearshift_study.py` prints every table below. Levels are host `BITRATE (N)` numbers; "delivered" means the
-IRS delivered `data_rx` bytes for the frame; SN is the VARA HF signal report for that frame. In the ladders B is the
+IRS delivered `data_rx` bytes for the frame; SN is the recorded signal report for that frame. In the ladders B is the
 ISS and only its leg (B→A) is noisy, so anything B does in step with that noise it learned from A.
 
 ## Rules

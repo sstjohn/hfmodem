@@ -75,14 +75,16 @@ class _Tape:
     """On the FTDX10 the monitored transmit audio is the record of our own side of the
     QSO, so the half-duplex flush must not reach the recording."""
 
-    def __init__(self, lane, tx):
-        self.lane, self.rate, self.tx = lane, lane.rate, tx
+    def __init__(self, lane, tx, audio):
+        self.lane, self.rate, self.tx, self.audio = lane, lane.rate, tx, audio
 
     def push(self, block):
         try:
             self.lane.push(block.n0, block.samples,
                            timing=dict(monotonic_origin=block.adc_time - block.n0 / self.rate,
-                                       clock_uncertainty_s=0.))
+                                       # Unknown, not zero, where stamps carry no converter time.
+                                       clock_uncertainty_s=None if getattr(
+                                           self.audio, 'timestamp_limitation', None) else 0.))
         except Exception as exc:
             self.lane.session.report_later(f'Recording RTTY RX: {exc}')
 
@@ -299,7 +301,7 @@ class Session:
         self._recording_closed = False
         self._record_rx = self.recording.stream('monitored-rx', rate=FS, clock='card')
         self._record_tx = self.recording.stream('submitted-tx', rate=FS, clock='card')
-        self._tape_lane = audio.subscribe(_Tape(self._record_rx, self._record_tx))
+        self._tape_lane = audio.subscribe(_Tape(self._record_rx, self._record_tx, audio))
         self._candidate = None
         self._candidate_peer = None
         self._candidate_rx = self._candidate_tx = False
@@ -457,6 +459,8 @@ class Session:
             self._failed = gone
         if self._failed:
             return self._failed
+        if (fault := self.audio.fault()) is not None:
+            return f'the audio stream faulted: {fault}'
         if self.audio.failure is not None:
             return f'the audio callback failed: {self.audio.failure}'
         if self.audio.callback_age() > STARVED_S:
@@ -468,7 +472,7 @@ class Session:
     def halt(self, why):
         """PTT down from any thread, at once: no lock, no pipe, no disk. Whoever holds
         the session next settles the over's books against the instant taken here."""
-        cut = self.audio.sample_now()
+        cut = self.audio.cut_now()
         if self._cut is None:
             self._cut = cut
         self._halted = why
@@ -696,7 +700,7 @@ class Session:
             self._unkey(self._halted)
             return
         self._pump()
-        stream, now = self._tx_stream, self.audio.sample_now()
+        stream, now = self._tx_stream, self.audio.cut_now()
         if self._cut is not None:
             now = min(now, self._cut)
         progress = stream.progress
@@ -705,7 +709,7 @@ class Session:
             self._unkey('turned over')
 
     def _unkey(self, why):
-        cut = self._cut if self._cut is not None else self.audio.sample_now()
+        cut = self._cut if self._cut is not None else self.audio.cut_now()
         down = self.keyer.key(False)
         stream, outcome = self._tx_stream, 'sent'
         if stream is None:
@@ -1005,6 +1009,8 @@ class Session:
         could not be written: above all, contacts."""
         deadline = time.monotonic() + timeout
         self._recording_closed = True
+        if (marker := getattr(self.audio, 'tx_fault', lambda: None)()) is not None:
+            self._record_tx.row['not_sent'] = marker
         self.recording.close()
         left, kept = self._contacts.close(timeout)
         if self._transcript is not None:
@@ -1104,6 +1110,16 @@ def _run(args, admission) -> int:
         return _run_terminal(args, admission, held)
 
 
+def _stream_profile(cfg, platform=sys.platform) -> dict:
+    """The station's configured stream profile on Windows; elsewhere the
+    terminal opens the card as it always has."""
+    if cfg is None or platform != 'win32':
+        return {}
+    return dict(blocksize=cfg.audio.blocksize, latency=cfg.audio.latency,
+                wasapi_mode=cfg.audio.wasapi_mode,
+                wasapi_auto_convert=cfg.audio.wasapi_auto_convert)
+
+
 def _run_terminal(args, admission, held) -> int:
     from hfmodem.core import config, levels, rigs
     from hfmodem.core.audio import StationAudio
@@ -1167,7 +1183,7 @@ def _run_terminal(args, admission, held) -> int:
     keyer = LineKeyer(args.ptt_device, log, alarm)
     audio = StationAudio(input_device=find_device(args.audio_in, 'in', required=True),
                          output_device=find_device(args.audio_out, 'out', required=True),
-                         tx_latency_n=timing.latency_samples)
+                         tx_latency_n=timing.latency_samples, **_stream_profile(cfg))
 
     stopping = False
 

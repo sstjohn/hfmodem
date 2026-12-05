@@ -65,6 +65,24 @@ def test_successful_climb_resets_backoff():
     clean_run(fsm, io, 2, 2)
 
 
+@pytest.mark.parametrize('first_seq', range(4))
+def test_old_level_duplicates_preserve_the_delayed_trial_ack(first_seq):
+    """KB5LZK 12-03 05:50Z: CS4, two SL1 repeats, then SL2 asking long."""
+    fsm, io = receiver()
+    fsm._expected_seq = first_seq
+    clean_run(fsm, io, 1, 3)
+    delivered = bytes(io.delivered)
+    for _ in range(2):
+        assert packet(fsm, io, 1, seq=fsm.rx_seq) == arq.CS_ACK
+    assert bytes(io.delivered) == delivered
+    assert fsm._p3_climb_from == 1 and not fsm._p3_climb_tried
+    assert packet(fsm, io, 2, flags=spec.STATUS_LONG_CYCLE) == arq.CS_ACK
+    assert fsm.cycle_request is None and not fsm.cycle_long
+    assert fsm._p3_climb_from is None
+    assert packet(fsm, io, 2, flags=spec.STATUS_LONG_CYCLE) == arq.CS_CYCLE_TOG
+    assert fsm.cycle_request is True
+
+
 def test_fall_to_another_level_resets_backoff():
     fsm, io = receiver(2)
     backed_off(fsm, io, 2)

@@ -84,6 +84,7 @@ def test_native_only_calls_name_the_build_script(monkeypatch):
 def test_packaging_builds_tablefit_beside_the_loader(monkeypatch, tmp_path, pure):
     setuptools = pytest.importorskip('setuptools', reason='setup.py needs setuptools in the test interpreter')
     captured = {}
+    monkeypatch.setenv('HFMODEM_NATIVE', '1')
     monkeypatch.setattr(setuptools, 'setup', lambda **kwargs: captured.update(kwargs))
     if pure:
         monkeypatch.setenv('HFMODEM_PURE', '1')
@@ -94,7 +95,7 @@ def test_packaging_builds_tablefit_beside_the_loader(monkeypatch, tmp_path, pure
         assert captured['ext_modules'] == []
         return
     [extension] = [e for e in captured['ext_modules'] if e.name.endswith('_tablefit_native')]
-    assert extension.name == 'hfmodem.kestrel.banks._tablefit_native' and extension.optional
+    assert extension.name == 'hfmodem.kestrel.banks._tablefit_native' and not extension.optional
     command_type = definitions['NativeBuild']
     monkeypatch.setitem(command_type.build_extension.__globals__, 'HERE', tmp_path)
     command = command_type(setuptools.Distribution({'ext_modules': captured['ext_modules']}))
@@ -106,7 +107,7 @@ def test_packaging_builds_tablefit_beside_the_loader(monkeypatch, tmp_path, pure
     suffix = '.dll' if sys.platform == 'win32' else '.dylib' if sys.platform == 'darwin' else '.so'
 
     def build(args, **kwargs):
-        assert {'--offline', '--release', '--locked'} <= set(args)
+        assert {'--release', '--locked'} <= set(args)
         assert str(tmp_path / 'native/tablefit/Cargo.toml') in args
         source = tmp_path / 'native/tablefit/target/release' / (
             ('hfmodem_tablefit' if suffix == '.dll' else 'libhfmodem_tablefit') + suffix)

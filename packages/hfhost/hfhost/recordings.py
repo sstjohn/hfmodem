@@ -16,6 +16,8 @@ import re
 import struct
 import zlib
 
+from hfhost import executables
+
 
 def metadata(path):
     try:
@@ -279,7 +281,7 @@ def wave_source(stream, *, decode=None):
     if Path(stream.name).suffix != '.flac':
         yield stream
         return
-    exe = shutil.which('flac')
+    exe = executables.executable_path('flac')
     if decode is None and not exe:
         raise FileNotFoundError('flac is not installed (macOS: brew install flac; Debian/Ubuntu: apt install flac)')
     # FLAC's foreign-metadata restore requires a named seekable input.

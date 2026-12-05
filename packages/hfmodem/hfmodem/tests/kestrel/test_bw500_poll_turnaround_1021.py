@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Our turn-requests against a VARA HF station's repeating poll, 2026-10-21.
+"""Our turn-requests against a station's repeating poll, 2026-10-21.
 
 Behind our release at 126.21 s the station answered at 127.01 and polled every
 2.25 s, 0.49 s each. We asked at 128.00, 137.13 and 148.65, 0.49-0.91 s behind

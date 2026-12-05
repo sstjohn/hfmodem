@@ -34,8 +34,10 @@ import subprocess
 import sys
 import time
 import threading
+import traceback
 
 from hfmodem.core.recording import control_launch
+from hfmodem.core.session_transcript import SessionTranscript, ENVIRONMENT
 from hfmodem.core.launcher_args import MAIL_VALUES, mail_words
 
 from . import operator, claim, cleanup, logbook, mail, modes, residency, roster, station, view
@@ -66,7 +68,7 @@ def source_evidence():
               if p.is_file() and (p.suffix in ('.py', '.sh', '.mjs', '.js', '.json') or p.name == 'console')
               and '__pycache__' not in p.parts and not p.name.startswith('test_')]
     files += [station.ROOT / 'tools' / name for name in (
-        'console', 'console.py', 'onair.sh', 'onair.py', 'capture_identity.py', 'ardop_call.py', 'rpr_mail.py',
+        'console', 'console.py', 'onair.sh', 'onair.py', 'launcher_transcript.py', 'capture_identity.py', 'ardop_call.py', 'rpr_mail.py',
         'kestrel_connect.py', 'kiwi_witness.py', 'txwitness.py', 'codec_gain.py',
         'lib/ports.sh', 'lib/rig.sh', 'lib/attempts.sh', 'lib/launcher_args.sh')
         if (station.ROOT / 'tools' / name).is_file()]
@@ -192,6 +194,7 @@ def plan(mode, args, now):
     recording = resolve_recording(recording_args.recording, config=selected_cfg,
         record=recording_args.record, no_record=recording_args.no_record, environ=recording_env)
     args.selected_rig = selected_name
+    args.selected_profile = selection.RIG_PROFILE
     args.selected_audio = (selected_cfg.audio if selected_cfg and
                            selected_cfg.selected_rig == selected_name else None)
     if selected_cfg or selected_name != 'ft891':
@@ -269,7 +272,7 @@ def plan(mode, args, now):
                                    sender=identity.digital_call if identity is not None else None)
 
     command = (mode.head(mode, peer, args, name) if mode.head else
-               station.launcher_command(mode.launcher) + [peer['call'], str(peer['centre_hz']),
+               station.launcher_command(mode.launcher, profile=selection.RIG_PROFILE) + [peer['call'], str(peer['centre_hz']),
                 '--log', name, '--band', str(peer['band_m'])])
     level, power_w = held_power(mode, level, getattr(args, 'power', None),
                                 selected_cfg.rig.power_clamp_w if selected_cfg else None)
@@ -320,10 +323,14 @@ def plan(mode, args, now):
         timing_path = env.get(config.STATION_ENV)
         if timing_path and Path(timing_path).is_file():
             timing_env[config.STATION_ENV] = timing_path
-        from hfmodem.shrike.onair import build_parser, p4_timing_plan
+        from hfmodem.shrike.onair import build_parser, p4_timing_plan, _robust_p3_admission
         timing_words = [group[0] for group in mail_words(command[1:])
                         if group[0].split('=', 1)[0] not in MAIL_VALUES]
         resolved = build_parser().parse_known_args(timing_words)[0]
+        try:
+            _robust_p3_admission(resolved)
+        except SystemExit as exc:
+            raise ValueError(str(exc)) from None
         timing = asdict(p4_timing_plan(resolve_tx_timing(override, rig=selected_rig,
             command_path=command_path, environ=timing_env), resolved.p4_answer_residual_ms))
         if getattr(args, 'p4_mail', False):
@@ -490,11 +497,12 @@ def qualified(mode, plan, named):
 
 def cleanup_result(text, code):
     lines = [line.strip() for line in text.splitlines()]
-    return dict(complete=code == 0 and 'CLEANUP COMPLETE' in lines,
-                line=next((line for line in reversed(lines)
-                           if line in ('PTT LINE low', 'PTT LINE high',
-                                       'PTT LINE unreadable', 'PTT LINE none')), None),
-                returncode=code)
+    line = next((line for line in reversed(lines) if line.startswith('PTT LINE ')), None)
+    cat = next((line for line in reversed(lines) if line.startswith('CAT ')), None)
+    confirmed = line == 'PTT LINE low' or (line in (None, 'PTT LINE none') and cat == 'CAT ok')
+    failed = any('NOT CONFIRMED' in line or line == 'CAT failed' for line in lines)
+    return dict(complete=code == 0 and 'CLEANUP COMPLETE' in lines and confirmed and not failed,
+                line=line, returncode=code)
 
 
 def start_output(launcher, *, bounded=None):
@@ -589,12 +597,17 @@ def pump(launcher, sink, screen, *, deadline=None):
         if line.rstrip('\r\n') == 'CLAIM ADMITTED' and admission is not None:
             admission.failed()
         launcher._cleanup_lines = getattr(launcher, '_cleanup_lines', [])
-        if line.strip().startswith('PTT LINE ') or line.strip() == 'CLEANUP COMPLETE':
+        if (line.strip().startswith(('PTT LINE ', 'CAT '))
+                or 'NOT CONFIRMED' in line or line.strip() == 'CLEANUP COMPLETE'):
             launcher._cleanup_lines.append(line)
         sink.write(line)
         for shown in screen.feed(line):
-            sys.stdout.write(shown)
-            sys.stdout.flush()
+            # Identical lines are already recorded; keep View summaries too.
+            if shown != line:
+                sink.write(shown)
+            with getattr(sink, 'screen_output', nullcontext)():
+                sys.stdout.write(shown)
+                sys.stdout.flush()
 
 
 def settle(launcher, sink, screen):
@@ -604,7 +617,7 @@ def settle(launcher, sink, screen):
         return None
 
 
-def close_output(launcher):
+def close_output(launcher, sink=None):
     reader = getattr(launcher, '_output_reader', None)
     if reader is None:
         return
@@ -613,6 +626,15 @@ def close_output(launcher):
         since = getattr(launcher, '_output_exited_at', time.monotonic())
         reader.done.wait(max(0, since + 2 - time.monotonic()))
     closed = reader.close()
+    if sink is not None:
+        # pump can fail before consuming the queue. Retain the final launcher
+        # bytes even on that path, including a non-newline-terminated tail.
+        import queue
+        while True:
+            try:
+                sink.write(reader.queue.get_nowait())
+            except queue.Empty:
+                break
     if closed and hasattr(launcher.stdout, 'close'):
         launcher.stdout.close()
     if exited and (not reader.eof.is_set() and reader.error is None or not closed) and not getattr(launcher, '_stream_warning', None):
@@ -757,13 +779,35 @@ def _fly(mode, plan, qualify=None, *, capture=None, capture_state=None):
         capture_state['writers'].append(transcript_writer)
         transcript_writer.update_status(state='ongoing', pending=1, component='native-session')
     transcript = transcript_writer.reserve('arm.log') if transcript_writer else None
+    if capture is None:
+        directory.mkdir(parents=True)
+    with (io.TextIOWrapper(transcript.open(), encoding='utf-8', newline='\n') if transcript
+          else (directory / 'arm.log').open('x', encoding='utf-8', newline='\n')) as output:
+        sink = SessionTranscript(output)
+        path = directory / 'arm.log'
+        plan = dict(plan, env=dict(plan['env'], **{ENVIRONMENT: str(path.resolve())}))
+        with sink.console(path.resolve()):
+            try:
+                return _fly_session(mode, plan, qualify, directory, resided, now,
+                                    writer, provenance, sink)
+            except KeyboardInterrupt:
+                # console.main prints this after fly has restored its streams.
+                sink.write('\ninterrupted.\n')
+                raise
+            except Exception as error:
+                # Keep the outer console's refusal and the underlying failure,
+                # without printing a second copy to the operator's terminal.
+                sink.write(f'REFUSED: {error}\n')
+                traceback.print_exception(error, file=sink)
+                raise
+
+
+def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenance, sink):
     with claim.lease(mode, env=plan.get('env')) as descriptor, ready(mode, plan):
         tap = witness = launcher = admission = None
         code, interrupted = None, False
         screen = view.View()
         plan = dict(plan, started_utc=now.isoformat(), residency=resided)
-        if capture is None:
-            directory.mkdir(parents=True)
         try:
             note = claim.spacing_note(mode, plan['call'], now)
             if note:
@@ -794,22 +838,18 @@ def _fly(mode, plan, qualify=None, *, capture=None, capture_state=None):
             if witness is not None:
                 claim.remember(witness)
             print(spelled(plan), flush=True)
-            with (io.TextIOWrapper(transcript.open(), encoding='utf-8', newline='\n') if transcript
-                  else (directory / 'arm.log').open('w', encoding='utf-8', newline='\n')) as sink:
-                if flown_with:
-                    sink.write(flown_with + '\n')
-                admission = claim.hardware.inherited(descriptor, launch=True)
-                with claim.defer_interrupts():
-                    env, passed = control_launch(dict(os.environ, **plan['env']))
-                    launcher = spawn_launcher(descriptor, plan['command'], cwd=station.ROOT, env=env,
-                                              stderr=subprocess.STDOUT, **passed)
-                    station.close_attached_controls(plan)
-                    launcher._claim_admission = admission
-                try:
-                    code = pump(launcher, sink, screen)
-                except KeyboardInterrupt:
-                    interrupted = True
-                    code = hand_stop(plan, launcher, sink, screen)
+            admission = claim.hardware.inherited(descriptor, launch=True)
+            with claim.defer_interrupts():
+                env, passed = control_launch(dict(os.environ, **plan['env']))
+                launcher = spawn_launcher(descriptor, plan['command'], cwd=station.ROOT, env=env,
+                                          stderr=subprocess.STDOUT, **passed)
+                station.close_attached_controls(plan)
+                launcher._claim_admission = admission
+            try:
+                code = pump(launcher, sink, screen)
+            except KeyboardInterrupt:
+                interrupted = True
+                code = hand_stop(plan, launcher, sink, screen)
         except KeyboardInterrupt:
             interrupted = True
             raise
@@ -824,7 +864,7 @@ def _fly(mode, plan, qualify=None, *, capture=None, capture_state=None):
                 try:
                     if launcher is not None:
                         claim.end_child(launcher)
-                        close_output(launcher)
+                        close_output(launcher, sink)
                 finally:
                     if admission is not None:
                         admission.failed()

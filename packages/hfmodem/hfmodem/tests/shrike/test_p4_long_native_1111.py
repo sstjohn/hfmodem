@@ -437,9 +437,12 @@ def test_abi_rejects_bad_buffers_before_mutation(backend, damage):
 
 
 @pytest.mark.parametrize('available', ['missing', 'failed', 'built', 'editable'])
-def test_optional_packaging(monkeypatch, tmp_path, available):
+def test_required_packaging(monkeypatch, tmp_path, available):
     setuptools = pytest.importorskip('setuptools', reason='setup.py needs setuptools in the test interpreter')
     captured = {}
+    monkeypatch.setenv('HFMODEM_NATIVE', '1')
+    monkeypatch.delenv('HFMODEM_PURE', raising=False)
+    monkeypatch.delenv('CARGO_BUILD_TARGET', raising=False)
     monkeypatch.setattr(setuptools, 'setup', lambda **kwargs: captured.update(kwargs))
     setup = Path(hfmodem.__file__).resolve().parents[1] / 'setup.py'
     definitions = runpy.run_path(str(setup))
@@ -450,13 +453,14 @@ def test_optional_packaging(monkeypatch, tmp_path, available):
     command.build_lib = str(tmp_path / 'output')
     command.editable_mode = available == 'editable'
     extension = captured['ext_modules'][0]
-    assert extension.optional
-    monkeypatch.delenv('CARGO_BUILD_TARGET', raising=False)
+    assert not extension.optional
     monkeypatch.setattr(definitions['shutil'], 'which', lambda name: None if available == 'missing' else 'cargo')
     warnings = []
     monkeypatch.setattr(command, 'warn', warnings.append)
     def build(args, **kwargs):
-        assert '--offline' in args and '--release' in args and '--locked' in args
+        assert '--release' in args and '--locked' in args and '--offline' not in args
+        assert args[args.index('--manifest-path') + 1] == str(tmp_path / 'native/p4long/Cargo.toml')
+        assert args[args.index('--target-dir') + 1] == str(tmp_path / 'native/p4long/target')
         assert 'RUSTFLAGS' not in kwargs['env'] and 'CARGO_ENCODED_RUSTFLAGS' not in kwargs['env']
         if available == 'failed':
             raise subprocess.CalledProcessError(1, args)
@@ -466,7 +470,12 @@ def test_optional_packaging(monkeypatch, tmp_path, available):
         source.parent.mkdir(parents=True)
         source.write_bytes(b'packaged native library')
     monkeypatch.setattr(definitions['subprocess'], 'run', build)
-    command.build_extension(extension)
+    if available in ('missing', 'failed'):
+        message = 'cargo unavailable' if available == 'missing' else 'required native kernel .* failed'
+        with pytest.raises(RuntimeError, match=message):
+            command.build_extension(extension)
+    else:
+        command.build_extension(extension)
     destination = Path(command.get_ext_fullpath(extension.name))
     suffix = '.dll' if sys.platform == 'win32' else '.dylib' if sys.platform == 'darwin' else '.so'
     # The name p4longnative._library_path loads from an installed package.
@@ -475,8 +484,11 @@ def test_optional_packaging(monkeypatch, tmp_path, available):
         assert destination.read_bytes() == b'packaged native library' and not warnings
     elif available == 'editable':
         assert not destination.exists() and not warnings
+        assert command.get_output_mapping()[str(destination)] == str(
+            tmp_path / 'native/p4long/target/release' /
+            (('hfmodem_p4long' if suffix == '.dll' else 'libhfmodem_p4long') + suffix))
     else:
-        assert not destination.exists() and warnings
+        assert not destination.exists() and not warnings
 
 
 @pytest.mark.wall_clock

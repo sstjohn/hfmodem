@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""BW2300 replies recorded from VARA HF stations, lost by the real receive cursor
+"""BW2300 replies recorded from stations, lost by the real receive cursor
 on September 18."""
 from pathlib import Path
 

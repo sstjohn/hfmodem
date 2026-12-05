@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Our turn-request against a VARA HF station's 1078/63, 2026-10-21.
+"""Our turn-request against a station's 1078/63, 2026-10-21.
 
 The station asked 1078/1 at 86.18 s and our release answered it, ending 88.40. Pat
 wrote its last 2 bytes, and we asked at 88.53, on top of its 1078/63 from
 88.48: the progress the 1078/1 counted had cleared the release's answer wait.
 It keyed 1078/63 every 3.17 s and our asks rode our own clock, each into one,
 until the one at 112.08 landed 0.17 s behind it and drew the grant at 113.56,
-25.9 s after the release. A VARA HF caller with data asks 0.10 s behind 1078/63's
+25.9 s after the release. A caller with data asks 0.10 s behind 1078/63's
 end and nowhere else.
 """
 

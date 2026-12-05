@@ -57,6 +57,7 @@ from hfmodem.shrike.arq import CS_BREAKIN, IRS, ISS, ArqConfig, State
 from hfmodem.shrike.spec import Protocol
 from hfmodem.tests.shrike import archive
 from hfmodem.tests.shrike import test_qso as qso
+from hfmodem.tests.shrike.onair_support import delivered
 
 FS = rxfront.FS
 SLOT_N = round(spec.CYCLE_SHORT_S * FS)
@@ -668,6 +669,8 @@ def _run_loop(wav: Path, outdir: Path, *, head_read: bool = True,
     keyed: list[tuple[str, int | None]] = []
     keyed_roles = []
     made: list = []
+    patches = pytest.MonkeyPatch()
+    received = delivered(patches)
 
     class _Tx(onair.RadioTx):
         def __init__(self, *a, **kw):
@@ -715,12 +718,15 @@ def _run_loop(wav: Path, outdir: Path, *, head_read: bool = True,
     try:
         with contextlib.redirect_stdout(log):
             onair.main()
+        rx = received(made[0].host)
     finally:
         (onair.RadioTx, onair._MasterGrid, onair._SessionRx.control_signal,
          onair._save_capture_async) = saved
         sys.argv = argv
+        patches.undo()
     tx, grid = made[0], made[1]
-    return {"host": tx.host, "grid": grid, "keyed": keyed, "keyed_roles": keyed_roles, "log": log.getvalue()}
+    return {"host": tx.host, "grid": grid, "keyed": keyed, "keyed_roles": keyed_roles,
+            "rx": rx, "log": log.getvalue()}
 
 
 def the_short_window() -> None:
@@ -864,14 +870,13 @@ def the_break_in_the_anchor_could_not_be_aimed_at() -> None:
         run = _run_loop(Path(archive.K4MSU_BREAKIN), Path(tmp) / "out",
                         hold=12, cycles=60, retries=60, call_hush="4,6")
 
-    log, host = run["log"], run["host"]
+    log = run["log"]
     check("the loop reads the codeword and yields the channel",
           "CS3/break-in" in log and run["grid"].rotations[:1] == [(False, ROT_N)],
           str(run["grid"].rotations))
     # THE ONE THAT USED TO FAIL: the rotation happened and the packet did not.
     check("...and delivers the field behind it to the host",
-          BK_2210 in bytes(host.channel(host.ptchn).rx),
-          repr(bytes(host.channel(host.ptchn).rx)[-24:]))
+          BK_2210 in run["rx"], repr(run["rx"][-24:]))
 
 
 QSL_PAYLOAD = b"QSL 599"                 # the 7 bytes an 8-byte field carries
@@ -955,8 +960,8 @@ def the_receiving_station() -> None:
     finally:
         onair._ReplayInput.__init__ = saved_init
 
-    grid, host = got["grid"], got["host"]
-    rx = bytes(host.channel(host.ptchn).rx)
+    grid = got["grid"]
+    rx = got["rx"]
     check("the loop yields once, on the first changeover packet",
           grid.rotations[:1] == [(False, ROT_N)], str(grid.rotations))
     check("the REPEATED changeover packet reaches the state machine and is "
@@ -981,7 +986,7 @@ def the_live_loop() -> None:
     check("NEGATIVE CONTROL: without the head read the loop never sees the "
           "changeover packet at all -- it straddles two windows and neither "
           "holds a frame", not deaf["grid"].rotations
-          and BK_PAYLOAD not in bytes(deaf["host"].channel(deaf["host"].ptchn).rx),
+          and BK_PAYLOAD not in deaf["rx"],
           f"rotations {deaf['grid'].rotations}, role {deaf['host'].arq.role}")
     check("...and the station goes on believing it is the sender: its QRT goes "
           "out as an ordinary packet, not a break-in",
@@ -989,7 +994,7 @@ def the_live_loop() -> None:
           and not any(w.startswith("P1 BREAK-IN") for w, _ in deaf["keyed"]),
           str([w for w, _ in deaf["keyed"]]))
 
-    grid, host = got["grid"], got["host"]
+    grid = got["grid"]
     check("the loop yields on the CS3 head, once, and moves its TRANSMIT anchor "
           "by exactly 840 ms", grid.rotations[:1] == [(False, ROT_N)],
           str(grid.rotations))
@@ -1010,8 +1015,7 @@ def the_live_loop() -> None:
                   for w, _ in got["keyed"]),
           str([w for w, _ in got["keyed"]]))
     check("the 840 ms behind the head is delivered to the host, byte-exact",
-          BK_PAYLOAD in bytes(host.channel(host.ptchn).rx),
-          repr(bytes(host.channel(host.ptchn).rx)[-16:]))
+          BK_PAYLOAD in got["rx"], repr(got["rx"][-16:]))
     check("...in the cycle the packet arrived in, not the one after",
           "GRID REVERSED -> IRS" in got["log"]
           and got["log"].index("GRID REVERSED -> IRS")

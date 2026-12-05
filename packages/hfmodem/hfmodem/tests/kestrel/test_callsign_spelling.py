@@ -4,7 +4,7 @@
 without leading zeros, and the four letter SSIDs T, R, X and L as codes 16 to 19.
 It keys bursts and trailers as dialled.
 
-The host takes ``-01`` and ``-19`` as a VARA HF station does; ``-19`` and
+The host takes ``-01`` and ``-19`` as a station does; ``-19`` and
 ``-L`` are one SSID."""
 import pytest
 

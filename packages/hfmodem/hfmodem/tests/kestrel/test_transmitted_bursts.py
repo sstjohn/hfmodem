@@ -154,9 +154,9 @@ def test_every_transmitted_burst_is_at_drive_level(monkeypatch):
 
 @pytest.mark.parametrize("form,n_sym", [("full", 41), ("rekey32", 32)])
 def test_the_re_keyed_request_goes_out_in_the_form_asked_for(form, n_sym):
-    """A VARA HF caller keys 41 symbols once and 32 every time after — one
+    """A caller keys 41 symbols once and 32 every time after — one
     preamble tone in front of the same 31 payload tones — and this station keys 41
-    every time, as a VARA HF caller measured on 2026-09-09 is keyed the same
+    every time, as a caller measured on 2026-09-09 is keyed the same
     way. Whichever form goes out, the tones the
     gateway is keyed to are the same ones."""
     io = _Capture()

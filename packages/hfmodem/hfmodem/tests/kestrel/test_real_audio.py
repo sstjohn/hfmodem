@@ -11,8 +11,8 @@ equals the independently-known transmitted bytes.
   capP  -> PRBS15 (256 B)     ground truth: capP/sent.bin
   capR  -> random  (256 B)    ground truth: capR/sent.bin
 
-Ground truth for capP/capR is the exact byte stream sent to VARA-A, independently
-confirmed byte-exact by VARA-B's host API during capture (see the session logs).
+Ground truth for capP/capR is the exact byte stream sent to station A, independently
+confirmed byte-exact by station B's host API during capture (see the session logs).
 The decoder uses only fixed reference/permutation/PN tables (spec/tables/bw500)
 + payload-blind onset/c0 scans — no payload knowledge — so byte-exact recovery of
 PRBS15 and random proves the counter success is not payload-structure fitting.

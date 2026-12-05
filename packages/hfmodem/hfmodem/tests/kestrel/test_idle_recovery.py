@@ -4,7 +4,7 @@
 """Regression states from the September10 K7UNI/N5TW idle loops.
 
 These test recovery obligations and termination, not an independent peer model.
-The NAK/control vocabulary is supported separately by VARA HF recordings.
+The NAK/control vocabulary is supported separately by session recordings.
 """
 import pytest
 

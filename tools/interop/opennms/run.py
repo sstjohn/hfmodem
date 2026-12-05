@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Offline Kestrel/opennmsmodem interop cases; no radio or sound I/O."""
+"""VARA compatibility cases between Kestrel and opennmsmodem over generated PCM.
+
+A pass shows agreement between the tested implementations for that case."""
 import paths
 import interop_sessions as s
 

@@ -80,7 +80,7 @@ def _wav(path: str) -> np.ndarray:
 
 
 def _captured(a: np.ndarray, bw: str) -> None:
-    """The first DATA over of a VARA HF station capture, read from ``_CUT`` columns in."""
+    """The first DATA over of a station capture, read from ``_CUT`` columns in."""
     level = rx.BASE_LEVELS[bw]
     for s, e in rx.detect_overs(a):
         whole = rx.decode_over(a, s, e, level=level)

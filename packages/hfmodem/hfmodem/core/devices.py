@@ -11,21 +11,28 @@ plausible because a room is not silent. A transmit path must not be able to fall
 back to the default, so `required=True` refuses instead and says which device is
 missing.
 
-A name substring resolves as well as an index, because a name is how the operator
-and the station launcher refer to the interface ("USB Audio Device") and an index
-is not.
+Windows uses persistent WASAPI selectors. Other platforms retain name/index
+selection; a friendly name there is how station launchers identify an interface.
 """
 from __future__ import annotations
+
+import sys
 
 
 def list_devices() -> None:
     """Print the host's audio devices — what every `--list-devices` shows."""
+    if sys.platform == 'win32':
+        from .audio_endpoints import main
+        main(['list'])
+        return
     import sounddevice as sd
     print(sd.query_devices())
 
 
 def find_device(name_or_index, kind: str, *, required: bool = False):
-    """Resolve an audio device by name substring or index. `kind` is "in" or "out".
+    """Resolve a Windows endpoint selector, or a legacy name/index elsewhere.
+
+    `kind` is "in" or "out".
 
     Returns None for an unspecified device — the system default — unless
     `required`, which is what anything that keys a transmitter passes.
@@ -44,6 +51,21 @@ def find_device(name_or_index, kind: str, *, required: bool = False):
                 f"laptop's own {'speakers' if kind == 'out' else 'microphone'}, "
                 f"not the radio. Pass the interface by name (--list-devices).")
         return None
+    if sys.platform == "win32" or (isinstance(name_or_index, str)
+                                    and name_or_index.startswith("wasapi:")):
+        from .audio_endpoints import EndpointError, resolve_endpoint
+        try:
+            if not str(name_or_index).startswith("wasapi:"):
+                try:
+                    int(name_or_index)
+                except (ValueError, TypeError):
+                    raise EndpointError("legacy audio name requires migration; run "
+                        "python -m hfmodem.core.audio_endpoints migrate --help")
+                raise EndpointError("legacy index may have changed; enumerate and bind an endpoint "
+                    "with python -m hfmodem.core.audio_endpoints")
+            return resolve_endpoint(name_or_index, kind)
+        except EndpointError as exc:
+            raise SystemExit(str(exc)) from exc
     try:
         return int(name_or_index)
     except ValueError:

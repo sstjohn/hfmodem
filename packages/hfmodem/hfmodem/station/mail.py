@@ -256,7 +256,7 @@ class _VaraPeer:
         self._last_tx = None
         self._released_at = -1
         #: Consecutive full overs this end has been acknowledged for, and the
-        #: run at which a VARA HF sender starts keying two blocks per window
+        #: run at which a sender starts keying two blocks per window
         #: (six, measured; 0 keys singles throughout).
         self.pair_after = pair_after
         self.pairs = 0
@@ -272,7 +272,7 @@ class _VaraPeer:
 
     def idle(self) -> None:
         """One turn of the responder's own cadence: with an over outstanding a
-        VARA HF station keys `SESSION_RESPONDER_IDLE` every 3.3-3.5 s until the
+        station keys `SESSION_RESPONDER_IDLE` every 3.3-3.5 s until the
         answer comes. Not the over-idle beside it: 745 is what the same station
         keys at a turn-request while it still holds the turn  [vara_frames,
         SESSION_RESPONDER_IDLE]."""
@@ -290,7 +290,7 @@ class _VaraPeer:
     def _next_over(self) -> None:
         """One transmission, which past a run of clean acknowledgements is TWO
         overs keyed back to back inside one PTT window and answered once: a
-        VARA HF sender grew to that at the seventh over of a 2026-09-09
+        sender grew to that at the seventh over of a 2026-09-09
         fetch, 8.6 s keyed with no gap between the blocks. Once doubling it
         doubles to the end: its last block goes out as a closing pair, the
         block with its trailer as a nonfinal head and an empty close behind it
@@ -336,7 +336,7 @@ class _VaraPeer:
                    zip(pairs, self._vf.control_bursts(self.caller, "2300")[0]))
 
     def _release_turn(self) -> None:
-        """The release a VARA HF responder keys UNASKED, 0.08-0.15 s behind the
+        """The release a responder keys UNASKED, 0.08-0.15 s behind the
         acknowledgement of its last over, once its queue is empty  [vara_frames,
         SESSION_TURN_RELEASE_RESPONDER]. Once per delivery: the station that
         acknowledges rather than asks is waiting for exactly this burst, and
@@ -393,7 +393,7 @@ class _VaraPeer:
         if n_sym == vf.OVER_CONTINUE_NSYM:
             # *Keep sending*, in the 8-symbol continue: a sender
             # that waits for the control burst here stops after one over with its
-            # queue full. That is the shape seven gateways returned, and a VARA HF
+            # queue full. That is the shape seven gateways returned, and a
             # responder reproduced it from a queue we controlled  [vara_frames,
             # over_continue].
             pairs = mk.demod_tone_pairs(samples, vf.OVER_CONTINUE_NSYM)
@@ -402,7 +402,7 @@ class _VaraPeer:
                 self._acknowledged()
                 self._next_over()
             elif self._is_nak(pairs) and self._last_tx is not None:
-                # A VARA HF sender answers the NAK by re-sending the over, one
+                # A sender answers the NAK by re-sending the over, one
                 # speed level down [vara_frames, nak]. The same
                 # record goes out here: the drop is the sender's own choice,
                 # and this end holds no other rendering of the over.
@@ -411,7 +411,7 @@ class _VaraPeer:
                 self.transmit(self._last_tx)
             return
         if n_sym == vf.CONNECTED_ACK_NSYM:
-            # The control burst, which is what answers a DATA over: VARA HF
+            # The control burst, which is what answers a DATA over:
             # stations on 2026-08-26 answered
             # every over of three sessions with it and with nothing else, in both
             # directions, and neither ever keyed a 32-symbol frame at all. This
@@ -438,7 +438,7 @@ class _VaraPeer:
         if n_sym == len(short.preamble) + short.n_payload:
             # *Keep sending*, in the 32-symbol frame's 16-symbol sibling on the
             # same lattice: what the station keys at a full over once the turn
-            # has been its and gone back, and what a VARA HF responder reads
+            # has been its and gone back, and what a responder reads
             # 18 of 18 [vara_arq, OVER_CONTINUE_AFTER_DEFAULT].
             if mk.demod_tones(samples, n_sym) == vf.handshake_tones(
                     self.mycall, short):

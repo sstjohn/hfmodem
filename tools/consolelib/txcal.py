@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """`console vara txcal`: the transmit drive, measured against the rig's own meters.
 
-VARA HF station waveforms, a BW500 CQ-frame body and a BW2300 data over, about 2 s each
+VARA waveforms, a BW500 CQ-frame body and a BW2300 data over, about 2 s each
 with gaps, at drives stepped about 1.5 dB apart, on the dial the rig sits on. The
 power and ALC meters are read while each is keyed, and the highest drive whose ALC
 stays quiet is recommended with the power it gives at the RFPOWER set. Nothing keys

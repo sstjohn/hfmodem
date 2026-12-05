@@ -84,7 +84,7 @@ def _split_ssid(call: str) -> tuple[str, int]:
 
 def valid_callsign(call: str) -> bool:
     """A call the host takes: one to eight letters and digits, and an SSID of
-    1 to 19 or T, R, X or L, as a VARA HF station's MYCALL does."""
+    1 to 19 or T, R, X or L, following the MYCALL grammar."""
     base, dash, ssid = call.upper().partition("-")
     return (0 < len(base) <= 8 and base.isascii() and base.isalnum()
             and (not dash or _ssid_code(ssid) is not None))
@@ -145,11 +145,11 @@ def link_setup_frame(caller: str, bw: str = "2300", level: int = 4,
     Eight identity bytes are followed by the short-frame trailer. At levels
     2..4 this is ``14 <marker>``, zero fill, and ``04 82``  [trailer_marker]. Level 1
     has only ten body bytes and ends directly in ``04 8b``. Append the body's
-    CRC-16/GENIBUS in both cases. VARA HF callers' output independently fixes these
+    CRC-16/GENIBUS in both cases. Callers' output independently fixes these
     formats (2026-09-20; docs/protocols/vara/30-connect-speed-negotiation.md).
 
     The short end is a close's: ``ask`` is the host level the called station's
-    greeting is to come at and ``grade`` the top two bits of the field. A VARA HF
+    greeting is to come at and ``grade`` the top two bits of the field. A
     caller that heard the connect-response at -8, -12, -14 and -16 dB closed
     ``04 42``, ``03 42``, ``02 42`` and ``01 02``, and the greeting came at that
     level; ``04 82`` at 22 dB.
@@ -414,24 +414,19 @@ BW2300_TONES = ToneAlphabet(29, 5)
 #: 14 carriers on a 46.9 Hz lattice, bins 50..76 = 1171.9..1781.3 Hz — the even
 #: bins only, the alphabet a BW500 station's payload is drawn from.
 #:
-#: Solved 2026-08-15 against the 2026-07-13 BW500 recordings, whose PTT
-#: ledger says which station keyed each burst: nine connect requests across eight
-#: sessions (seven keyed to BBBB2, one to AAAA1) and eight connect responses, all
-#: locking their preamble exactly and putting every payload tone on an even
-#: carrier in 50..76. An exhaustive search of all 2**24 VB6 ``Rnd`` states returns
-#: exactly ONE state per burst under this map and NONE under any of the four
-#: other alphabets tried — a single 14-way draw, P and D transposed, the BW2300
-#: draws folded mod 14, and the BW2300 draws with the tone taken from the second
-#: alone. 31 tones pin a state to one in 2**24, so the identification is not in
-#: doubt.
+#: Verification dated 2026-08-15 against the 2026-07-13 BW500 recordings:
+#: nine connect requests across eight sessions (seven keyed to BBBB2, one to
+#: AAAA1) and eight connect responses all match their preambles exactly, with
+#: every payload tone on an even carrier in 50..76. Across all 2**24 VB6 ``Rnd``
+#: states, exactly one state per burst matches this alphabet. No state matches
+#: any of the four alternatives: a single 14-way draw, P and D transposed,
+#: BW2300 draws folded mod 14, or BW2300 draws with the tone from the second
+#: draw alone. Each check covers 31 tones against 2**24 possible states.
 #:
-#: Derived a second time and independently the same day, off a different tape: five
-#: VARA HF -> VARA HF BW500 connects
-#: (called W1AW, N0DX, W2XY, KC2OUR) reach ``base 50, n_p 2, no parity`` from four
-#: called callsigns none of which appears in the earlier recordings. Two solutions
-#: from two bodies of evidence agreeing byte for byte is what stands behind this
-#: alphabet, rather than either one alone —
-#: ``tests/kestrel/test_bw500_handshake`` holds the tones.
+#: Five additional recorded BW500 connects, checked independently the same day,
+#: agree byte for byte with ``base 50, n_p 2, no parity``. They address four
+#: callsigns (W1AW, N0DX, W2XY, KC2OUR), none present in the earlier recordings.
+#: ``tests/kestrel/test_bw500_handshake`` checks the tones against both sets.
 BW500_TONES = ToneAlphabet(50, 2, parities=1)
 
 #: 84 carriers on the 23.4375 Hz grid, bins 22..105 = 515.6..2460.9 Hz: BW2300's
@@ -473,11 +468,11 @@ CONNECT_RESPONSE = BurstKind(
 # The peer's NAK of a link-setup it could not read: a 16-symbol frame on the
 # connect-response's own stream (SEED_OFF 289) at lattice position 1, keyed to
 # the called station — the connect-response is position 17, so PREADV is
-# 1 + 2*15 * 1 = 31. A VARA HF station keys it on a CRC failure
+# 1 + 2*15 * 1 = 31. A station keys it on a CRC failure
 # [docs/protocols/vara/26]. It was read as a connect confirmation until
 # 2026-09-23: K0SI on 80 m keyed it behind our level-4 link-setup on four nights
 # from 09-16 to 09-23, KB8AY on 09-17, K7EK-10 on 09-20 and KC9GHZ on 09-23, and
-# neither link it "confirmed" carried a byte. A VARA HF responder behind a good link-setup keys the two-tone
+# neither link it "confirmed" carried a byte. A responder behind a good link-setup keys the two-tone
 # connected-ack and nothing else (eight runs, 2026-09-16). Read only by
 # `vara_arq._link_setup_nacked`, while CONNECTING at `_I_LINKSETUP_SENT`, and
 # there `_stream_connect_ask` runs ahead of the connect-response search, so the
@@ -506,7 +501,7 @@ SESSION_LINK_SETUP_NAK = BurstKind(
     "session-link-setup-nak", (62,), 15, 289, 31)
 
 # In a pending DATA turnaround this same payload is a NAK. Independently
-# reproduced with a VARA HF station by encoding a wrong CRC at BW2300: no host bytes,
+# reproduced with a station by encoding a wrong CRC at BW2300: no host bytes,
 # short 289/31, then 288/63 after each state query. K0SI's 2026-09-19 recording
 # carries all 15/31 payload tones.
 SESSION_DATA_NAK_SHORT = replace(SESSION_LINK_SETUP_NAK, name="session-data-nak-short")
@@ -561,7 +556,7 @@ CR500 = BurstKind(
 # at BW2300's SEED_OFF with a pre-advance 210 draws further on.
 #
 # Solved off the 2026-07-13 recordings like CR500 above and then confirmed
-# against a VARA HF station: armed at BW500, it answered kestrel's request on
+# against a station: armed at BW500, it answered kestrel's request on
 # 2026-08-15 and its response regenerates 15/15 for W1AW at this pair, where the
 # only other (SEED_OFF, PREADV) the recorded burst admitted scores 2/15 and
 # BW2300's own (289, 511) scores 0/15. Later links supplied three more
@@ -606,16 +601,16 @@ _HANDSHAKE = frozenset(
 def connect_request(bw: str = "2300") -> BurstKind:
     """The connect request a station calling at ``bw`` keys  [spec 04 §4.2.1].
 
-    A VARA HF responder in BW2750 answers :data:`CR` too and brings the session
+    A responder in BW2750 answers :data:`CR` too and brings the session
     up as BW2300: the request's state is the bandwidth asked for."""
     return HANDSHAKE_BY_BW[str(bw)][CR]
 
 
 def connect_request_retry(bw: str = "2300") -> BurstKind:
-    """The shorter request a VARA HF caller re-keys after its first: one preamble
+    """The shorter request a caller re-keys after its first: one preamble
     tone in front of the same 31 payload tones, 32 symbols against 41.
 
-    Read off VARA HF links of 2026-09-09 — a VARA HF caller keys the
+    Read off recorded links of 2026-09-09 — a caller keys the
     full form once and this one every 2.8 s behind it, twelve keyings
     in one arm, payload 31/31 against ours. Nothing about the answer moved with
     it, so it buys 0.38 s of air and no more.
@@ -642,7 +637,7 @@ def chat_setup_response(bw: str = "2300", level: int = 4) -> BurstKind:
     payload offering setup speed ``level`` behind one preamble tone, 16 symbols
     against 23.
 
-    VARA HF pairs, 2026-10-18 at BW500 (289/721, the BW500 offer's own
+    Recorded pairs, 2026-10-18 at BW500 (289/721, the BW500 offer's own
     stream) and 2026-10-22 at BW2300 and BW2750 (4.950 s into each link,
     each read by our caller as the bandwidth's level-4 offer
     at lattice frame 17, 15/15)."""
@@ -836,7 +831,7 @@ def over_continue_frames(called: str, bw: str, frames) -> dict[int, tuple]:
 def receiver_disconnect(called: str, bw: str) -> tuple:
     """Called receiver's eight-symbol close, answer stream frame 2.
 
-    Two independent VARA HF contacts on 20 October match all
+    Two independent recorded contacts on 20 October match all
     eight pairs before closing CW at BW500, for W9SSJ-15 and W9SSJ-13; at BW2300
     the same frame answered our caller's poll 7/7 ahead of the ident
     (2026-10-22). This is distinct from the called
@@ -854,7 +849,7 @@ def nak(called: str, bw: str) -> tuple:
 
 def over_poll(called: str, bw: str) -> tuple:
     """``(caller's, responder's)`` poll behind an over nothing answered, frame
-    12: a VARA HF responder keys its 1.3 s after the over's unkey, and the caller
+    12: a responder keys its 1.3 s after the over's unkey, and the caller
     answers with SESSION_OVER_NAK_SHORT (three sessions, 2026-09-26)."""
     return _answers(called, bw, 12)
 
@@ -1030,14 +1025,14 @@ SESSION_OVER_RESPONSE = BurstKind(
 SESSION_OVER_RESPONSE_SHORT = BurstKind(
     "session-over-response-short", (62,), 15, 61, 1, 1)
 
-# What a VARA HF caller keys at BW500 when it could not read the responder's owed
+# What a caller keys at BW500 when it could not read the responder's owed
 # DATA over: nothing into that over's turnaround, then this frame 0.24 s behind
 # the responder's idle — and the responder answers it by re-sending the over from
 # speed level 1 and climbing. Two links of 2026-09-11, 31/31 tones
 # each, keyed to the CALLED station: the over-response's SEED_OFF two lattice
 # positions before keepalive-b, a coordinate nothing else here holds
 # [tests/kestrel/test_bw500_recovery].
-# Also measured from a VARA HF station (W9SSJ) receiving BW2750 on 2026-09-16:
+# Also measured from a station (W9SSJ) receiving BW2750 on 2026-09-16:
 # after an unread responder DATA frame and its subsequent idle, the caller keys this
 # descriptor on the BW2750 alphabet (all32 symbols match). The responder resends from host
 # level2 and climbs through3/4, with exact host delivery. This is idle recovery,
@@ -1064,7 +1059,7 @@ SESSION_OVER_NAK_RESPONDER = BurstKind(
 SESSION_OVER_NAK_RESPONDER_SHORT = BurstKind(
     "session-over-nak-responder-short", (62,), 15, 289, 541)
 # The caller's 16-symbol form, 61/541 as 289/541 is to 288/1117, keyed to the
-# CALLED station. It is what a VARA HF IRS answers the ISS's poll with: on the
+# CALLED station. It is what an IRS answers the ISS's poll with: on the
 # 2026-09-26 05:19Z BW2300 ladder (N0CALL -> W9SSJ) the responder's level-10
 # over drew nothing, it polled 0.38 s, the caller keyed this 0.71 s frame,
 # 16 of 16 tones pinning one of 2**24 states, and the responder resent at
@@ -1077,7 +1072,7 @@ SESSION_OVER_NAK_SHORT = BurstKind(
     "session-over-nak-short", (62,), 15, 61, 541)
 # The caller's member of the data-NAK family at position 1 of its short stream:
 # 61/31 is to 289/31 (SESSION_DATA_NAK_SHORT) what 61/541 is to 289/541. Keyed
-# to the CALLED station. A VARA HF caller keys it 0.12 s behind a resend that
+# to the CALLED station. A caller keys it 0.12 s behind a resend that
 # failed too — the first failed over draws the 8-symbol NAK (answer frame 1),
 # the failed resend of it draws this — and the responder resends one level
 # down again. Two sessions of 2026-09-26 (W9SSJ -> WI9YZA,
@@ -1094,7 +1089,7 @@ SESSION_DATA_NAK_CALLER_SHORT = BurstKind(
 # keyed no retry and went on to the 32-symbol over-idle. At BW2300 a corrupted
 # responder over drew the 8-symbol answer frame 12 instead. At BW500 the links
 # of 2026-09-27 (W9SSJ -> WI9YZA, high speed capable) drew it 2.2 s behind a
-# level-5 resend the caller could not hear, 16 of 16, three sessions; the VARA HF
+# level-5 resend the caller could not hear, 16 of 16, three sessions; the
 # caller answered it 0.1 s later with SESSION_OVER_NAK and the responder resent
 # at level 3.
 SESSION_RESPONDER_OVER_IDLE_SHORT = BurstKind(
@@ -1106,7 +1101,7 @@ SESSION_RESPONDER_OVER_IDLE_SHORT = BurstKind(
 # not read, then 288/683. The links of 2026-09-27 (W9SSJ -> WI9YZA,
 # high speed capable BW500) drew it twice, 16 of 16: the responder's level-7 over and
 # its 8-symbol answer frame 11 went unheard, it keyed this 3.7 s after the
-# over, and the VARA HF caller answered 0.1 s later with SESSION_OVER_NAK, at
+# over, and the caller answered 0.1 s later with SESSION_OVER_NAK, at
 # which the responder resent at level 5.
 SESSION_RESPONDER_IDLE_SHORT = BurstKind(
     "session-responder-idle-short", (62,), 15, 289, 331)
@@ -1139,7 +1134,7 @@ SESSION_TURN_REQUEST = BurstKind(
 SESSION_TURN_IDLE = BurstKind(
     "session-turn-idle", (74,), 31, 850, 63, 1, keyed_by="caller")
 
-# VARA HF BW2750 caller, 2026-09-11: after its final short DATA was delivered but
+# BW2750 caller, 2026-09-11: after its final short DATA was delivered but
 # its ACK was corrupted, this called-keyed solicitation retained BUFFER 79.
 # A subsequent responder turn request cleared that buffer and drew SESSION_DRAINED.
 # The same solicitation after corrupted DATA drew no request and retired nothing.
@@ -1157,7 +1152,7 @@ SESSION_INTERMEDIATE_ANSWER_QUERIES = (
     replace(SESSION_FINAL_ANSWER_QUERY, name="session-intermediate-answer-query-b", preadv=745),
 )
 # Their 16-symbol forms on the caller's short stream, 61 to 60 as 289 is to 288,
-# at the same lattice positions (1 + 30*11, 1 + 30*12). A VARA HF BW500 caller
+# at the same lattice positions (1 + 30*11, 1 + 30*12). A BW500 caller
 # whose over went unanswered keys one 1.2 s after it, then the 32-symbol form of
 # the same phase every 3.14 s: 61/331 then 60/683 x17 behind the first over of a
 # delivery, 61/361 then 60/745 x17 behind the second, and the disconnect 60 s
@@ -1194,7 +1189,7 @@ SESSION_RETRY_QUERY_ANSWER_B = BurstKind(
 # which is the offset that separates every responder frame here from its
 # initiator counterpart (60/288, 850/1078).
 #
-# Measured off eleven sessions with a VARA HF station on
+# Measured off eleven sessions with a station on
 # 2026-08-26: it is keyed after the responder's host queues a payload and before
 # it transmits, and again after its peer's over is acknowledged and it has a
 # reply waiting — three keyings then a transmission when the ask is answered, and
@@ -1213,7 +1208,7 @@ SESSION_RETRY_QUERY_ANSWER_B = BurstKind(
 SESSION_TURN_REQUEST_RESPONDER = BurstKind(
     "session-turn-request-responder", (74,), 31, 1078, 1, 1, keyed_by="caller")
 # Frame 1 of that stream, the responder's counterpart of SESSION_TURN_IDLE: it
-# took the hand-over and holds the turn with nothing to send. A VARA HF station
+# took the hand-over and holds the turn with nothing to send. A station
 # keys it 0.08-0.17 s behind the release or the 32-symbol confirm and every 3.17 s after
 # until something asks; an unread hand-over draws the turn-request again instead.
 # 109 keyings in 3258 recordings, 32/32 each, none past frame 1.
@@ -1249,7 +1244,7 @@ SESSION_RESPONDER_OVER_IDLE = BurstKind(
 # Its 31 payload tones pin one 24-bit generator state out of 2**24 in each
 # session, both regenerate 31/31, and (288, 1241) is the ONLY (SEED_OFF, PREADV)
 # pair that produces both from their two different callsigns — the seeding map is
-# many-to-one, so a pair derived from a single recording proves nothing and the
+# many-to-one, so a pair from a single recording cannot establish uniqueness and the
 # cross-callsign intersection is the whole test. Keyed to the CALLED station, like
 # every frame above it but the two turn frames.
 #
@@ -1334,7 +1329,7 @@ SESSION_DRAINED_RESPONDER = BurstKind(
 # SESSION_TURN_RELEASE below, at that frame's own lattice position with the
 # responder's SEED_OFF — 289 is to 61 what 288 is to 60 across this whole family.
 #
-# Read off VARA HF stations passing the turn to each other, 2026-08-26, each
+# Read off stations passing the turn to each other, 2026-08-26, each
 # direction recorded separately so every burst is attributed by which
 # recording holds it. The answering station keyed it four times across
 # three sessions — 15.045, 15.080 and 26.955 s — always in the turnaround of the
@@ -1403,7 +1398,7 @@ SESSION_RESPONDER_OVER_ANSWER = BurstKind(
 # exchange the responder keyed 288/1117.
 
 # THE TURN RELEASE: what a station keys once the peer has answered its DATA over
-# and it has nothing more queued. Read off VARA HF stations
+# and it has nothing more queued. Read off stations
 # passing the turn to each other, 2026-08-26, each direction recorded
 # separately so every burst is attributed by which recording holds it. Neither end
 # is ours, which is what makes this the release and not our own convention.
@@ -1419,17 +1414,17 @@ SESSION_RESPONDER_OVER_ANSWER = BurstKind(
 # may key a DATA over only while it holds the turn [spec 05 §5.4], so a release
 # that goes no further than a variable in the sending process leaves it listening
 # until its inactivity timeout. That is what KE8LVA did on 2026-08-26 and what a
-# VARA HF station reproduced seven times.
+# station reproduced seven times.
 #
 # It was called session-disconnect-request until this capture, off an early
 # recording's close, and the name was wrong: both sessions ran on for two
-# more overs after it. What a VARA HF station keys at a host DISCONNECT is a 32-symbol
+# more overs after it. What a station keys at a host DISCONNECT is a 32-symbol
 # frame this file does not hold — one burst at 32.943 s of the third session,
 # followed by the CW ident, with no acknowledgement and no final answering it.
 SESSION_TURN_RELEASE = BurstKind(
     "session-turn-release", (62, 67), 15, 61, 391, 1)
 
-# BW500 CHAT ON answering profile, VARA HF pairs of 2026-10-18 for two
+# BW500 CHAT ON answering profile, pairs of 2026-10-18 for two
 # callsign pairs: the answerer's
 # 16-symbol connect answer, the 851/1079 short requests, and the f20 member
 # of each role's release family, which hands over a turn with nothing in it.
@@ -1441,7 +1436,7 @@ SESSION_TURN_REQUEST_RESPONDER_SHORT = BurstKind(
     "session-turn-request-responder-short", (62, 67), 15, 1079, 1, keyed_by="caller")
 SESSION_TURN_IDLE_SHORT = BurstKind(
     "session-turn-idle-short", (62, 67), 15, 61, 601, 1)
-# A VARA HF answerer acknowledges a link-setup whose greeting ask is below level 4
+# An answerer acknowledges a link-setup whose greeting ask is below level 4
 # with this frame, not the 11-symbol control burst: the frame behind its short
 # turn-request on its 1079 stream, keyed to the caller. 2026-10-23, asks at
 # 3 and 2 under noise: 15 of 15 summed over six repeats each,
@@ -1473,20 +1468,20 @@ SESSION_DISCONNECT_REQ = BurstKind(
     "session-disconnect-request", (74,), 31, 60, 125, 1)
 
 # The callee's close, at the same lattice position on the responder's SEED_OFF.
-# VARA HF stations, 2026-09-28 (BW500): the callee held
+# stations, 2026-09-28 (BW500): the callee held
 # the turn with nothing queued, polled seven times and then keyed this, 32/32
 # payload tones keyed to the called station, immediately ahead of its CW ident.
 SESSION_DISCONNECT_REQ_RESPONDER = BurstKind(
     "session-disconnect-request-responder", (74,), 31, 288, 125, 1)
 # Its 16-symbol form, 289/61 at position 2 of the short lattice as 288/125 is on
-# the long one, keyed to the called station. A VARA HF CHAT ON answerer closed
+# the long one, keyed to the called station. A CHAT ON answerer closed
 # with it in its own turn, behind our f13 release, then keyed its CW ident:
 # 2026-10-21, both candidates, 16 of 16.
 SESSION_DISCONNECT_REQ_RESPONDER_SHORT = BurstKind(
     "session-disconnect-request-responder-short", (62,), 15, 289, 61)
 
 # The 16-symbol burst that same early close was read as ending on. Nothing
-# answered the close above — on 2026-08-26, or against a VARA HF station on
+# answered the close above — on 2026-08-26, or against a station on
 # 2026-09-02, where four re-keyed closes drew no key-up at all from the responder —
 # so this station neither keys it nor waits for it. Kept as the reading it is, and
 # as one of the names the bracket reader can put to a 16-symbol burst.
@@ -1495,7 +1490,7 @@ SESSION_DISCONNECT_FINAL = BurstKind(
 
 # The turn-idle frame exactly as recorded off air on 2026-07-24, keyed to the
 # recording station's own callsign. Kept as the recording the generator is compared
-# with: a VARA HF station's own symbols, not a round trip through our own encoder.
+# with: a station's own symbols, not a round trip through our own encoder.
 SESSION_RESPONSE_2300 = (
     74, 86, 39, 80, 51, 54, 33, 42, 51, 98, 31, 50, 97, 64, 71, 96,
     39, 90, 41, 48, 59, 44, 81, 82, 51, 30, 63, 52, 61, 44, 69, 86)

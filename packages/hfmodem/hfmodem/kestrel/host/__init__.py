@@ -3,7 +3,7 @@
 
 """kestrel host_api: the host-side VARA-protocol TCP server.
 
-This package implements the *modem* side of VARA's documented dual-socket TCP
+This package implements the *modem* side of the documented VARA dual-socket TCP
 host interface (command 8300 + data 8301). An application (Winlink Express,
 Pat, or any conforming host-API client) attaches to the two sockets and
 speaks the ``\\r``-terminated ASCII protocol; the link behaviour is delegated

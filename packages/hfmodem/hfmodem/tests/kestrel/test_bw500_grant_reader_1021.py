@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Kestrel as BW500 caller, chat on: the VARA HF station's first over
+"""Kestrel as BW500 caller, chat on: the station's first over
 behind our grant.
 
 2026-10-21. Holding the turn empty behind a high-speed close, we answered the station's frame 0
@@ -67,7 +67,7 @@ def _held_after_a_high_speed_close():
 def _peer_over(level=6):
     lead = VA.VB6Rnd(VF.lead_state(CALLER, True, "500"))
     body = phy.vara_body(TEXT, CALLER, body_len=phy.body_size("500", level))
-    # a VARA HF station keys 16-bit samples: its tails round to the recording's exact zeros
+    # a station keys 16-bit samples: its tails round to the recording's exact zeros
     return np.round(phy.render_level([body], "500", level, lead) * 32767) / 32767
 
 

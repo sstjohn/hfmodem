@@ -79,4 +79,7 @@ def test_the_caller_keys_every_cycle_with_the_p4_reader_armed(
     out = capsys.readouterr().out
     assert len(calls) == 9, out
     assert set(np.diff(calls)) == {SLOT_N}, np.diff(calls)
-    assert "IS GONE" not in out and "REGRID GAVE UP" not in out
+    assert all(' -- slot search is ' in line for line in out.splitlines()
+               if onair.SLOT_GONE in line)
+    assert onair.LATE_KEY not in out and onair.KEYED_LATE not in out
+    assert "REGRID GAVE UP" not in out

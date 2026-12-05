@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""CRC-rejection NACKs from VARA HF stations and the K0SI failed-mail recording."""
+"""CRC-rejection NACKs from stations and the K0SI failed-mail recording."""
 import json
 from pathlib import Path
 

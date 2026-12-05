@@ -9,7 +9,7 @@ test_varaofdm.py. Built from spec/01 §2300, spec/03 §3.5.3-3.5.4,
 spec/06 §6.1c-6.1d. See kestrel/rx/varahf2300.py for the value-law families.
 
 A round trip is the weakest evidence there is — it says the two halves agree, not
-that either matches VARA. What holds record 2 to the air is `test_bw2300_rec2.py`,
+that either matches recorded transmissions. What holds record 2 to the air is `test_bw2300_rec2.py`,
 which decodes recorded VARA overs at that level; what holds record 3 is
 `test_bw2300_real_audio.py`. This file is the regression net under both.
 """

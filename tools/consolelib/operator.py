@@ -54,7 +54,7 @@ def witness_inventory():
     return Path(named).expanduser().resolve() if named else data_root() / 'kiwi-candidates.csv'
 
 
-def run(argv):
+def build_parser():
     parser = argparse.ArgumentParser(prog='console data', description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('init', help='create empty per-mode rosters without replacing existing data')
@@ -67,6 +67,11 @@ def run(argv):
     refresh.add_argument('--csv', type=Path, help='use a downloaded Winlink channel CSV instead')
     field = sub.add_parser('field', help=argparse.SUPPRESS)
     field.add_argument('name', choices=('mycall', 'grid', 'data-root', 'witness-inventory'))
+    return parser
+
+
+def run(argv):
+    parser = build_parser()
     args = parser.parse_args(argv)
     if args.action == 'refresh':
         from . import gateways

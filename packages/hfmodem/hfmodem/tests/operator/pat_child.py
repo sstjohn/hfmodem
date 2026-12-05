@@ -133,6 +133,11 @@ def fake_station():
             if self.recovery_root is not None:
                 shutil.rmtree(self.recovery_root, ignore_errors=True)
 
+    # The child exercises host/process lifecycle using fake audio and rig.
+    # Production native admission is covered separately, without this fixture.
+    from hfmodem.core import native_capabilities
+    native_capabilities.require_station = lambda: {}
+
     class FakeStation(Station):
         def __init__(self, *args, **kwargs):
             assert kwargs['graceful_signals'] is True

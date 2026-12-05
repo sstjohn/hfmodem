@@ -518,8 +518,8 @@ def test_unpredicted_failed_candidate_cannot_issue_a_nak():
     assert len(io.sent) == sent
 
 
-def _stock_retry_read(bw, start, failures, steep, keyed):
-    """A stock receiver reads only its own model's predicted retry."""
+def _recorded_retry_read(bw, start, failures, steep, keyed):
+    """The receiver reads only its own model's predicted retry."""
     level = start
     for index, missing in enumerate(failures):
         run = start - 4 if index == 0 else 0
@@ -534,18 +534,18 @@ def _stock_retry_read(bw, start, failures, steep, keyed):
 @pytest.mark.parametrize('first', ['N', 'M'])
 @pytest.mark.parametrize('model,learned,lost', [
     (False, None, 0), (True, None, 1), (True, True, 0), (False, False, 0)])
-def test_sender_recovers_against_stock_receiver_models(bw, start, first, model, learned, lost, render):
+def test_sender_recovers_against_recorded_receiver_models(bw, start, first, model, learned, lost, render):
     hs, _ = sender(bw, start)
     assert hs._peer_steep is None
     hs._peer_steep = learned
     failures = (first == 'M',)
     keyed = tx_nak(hs, first)
-    read = _stock_retry_read(bw, start, failures, model, keyed)
+    read = _recorded_retry_read(bw, start, failures, model, keyed)
     assert read == (lost == 0)
     if not read:
         failures += (True,)
         keyed = tx_nak(hs, 'M')
-        assert _stock_retry_read(bw, start, failures, model, keyed)
+        assert _recorded_retry_read(bw, start, failures, model, keyed)
     assert hs._tx_requested == keyed
 
 
@@ -680,7 +680,7 @@ def test_first_unambiguous_model_is_learned_once(first, second, admitted_count):
     assert hs._peer_steep is (first == 12)
     learned = [msg for msg in io.msgs if 'peer retry model learned:' in msg]
     assert len(learned) == 1
-    assert ('steep' if first == 12 else 'reference implementation') in learned[0]
+    assert ('steep' if first == 12 else 'gradual') in learned[0]
     assert 'from level 16' in learned[0]
     admitted = [msg for msg in io.msgs if 'retry admitted at level' in msg]
     assert len(admitted) == admitted_count

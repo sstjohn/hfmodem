@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""BW500 records 1 and 0 — host ``BITRATE (2)`` and ``(1)`` — decoded off VARA HF audio.
+"""BW500 records 1 and 0 — host ``BITRATE (2)`` and ``(1)`` — decoded off recorded audio.
 
-A VARA HF responder whose greeting the caller could not read re-sends
+A responder whose greeting the caller could not read re-sends
 it from the lowest level: 9 bytes at level 1 (18 bps, 5.39 s), then 22 at level 2
 (41 bps, 4.96 s), then climbs. Two such recoveries recorded on 2026-09-11 are
 symbol-identical, the greeting delivered 225/225 byte-exact — so the four
@@ -14,7 +14,7 @@ tables the draws of its own interleaver gap. Level 1 is record 0: 2048-sample
 columns over 21 bins at stride 2, 124 columns, rate 1/3, its 124 base bins read
 off the recording. Both carry marker 0x99 in these recordings.
 
-A burst can hold more than one frame. The VARA HF responder's seventh level-1
+A burst can hold more than one frame. The responder's seventh level-1
 over of a 2026-09-11 recovery keyed two in
 one PTT: 1002 columns of 512, the second frame opening at column 2 + 124 on the
 first frame's grid, no training of its own, no gap, the same tables — 24 of 24

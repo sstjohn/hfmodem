@@ -3,7 +3,7 @@
 
 """B2F's quit is closed by the station that sent it.
 
-handover2 (2026-08-26, BW2300, W9SSJ calling W1AW): the answering stock
+handover2 (2026-08-26, BW2300, W9SSJ calling W1AW): the answering
 station keys `FQ\\r` alone as a 3-byte over, 21.82-26.165 s on its side; the
 caller answers with its ordinary 11-symbol control burst, and 0.09 s behind
 that answer the quitter keys its close at 26.905 s and then its CW ident,

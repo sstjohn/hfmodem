@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""VARA's KISS port: VarAC's advanced beacon is a command-2 frame carrying twenty
-characters, the same frame in both directions (2026-10-23: a VARA HF station keys
+"""VARA KISS port: VarAC's advanced beacon is a command-2 frame carrying twenty
+characters, the same frame in both directions (2026-10-23: a station keys
 one record-1 burst for `C0 02 <text> C0` and the far station hands the frame back as
 sent). Commands 0 and 1 carry separately validated direct AX.25 UI envelopes;
 command 1 uses the measured seven-character address form.
 
-A VARA HF station opens the port at start-up whatever the host does ("Enable KISS"), so the
+A station opens the port at start-up whatever the host does ("Enable KISS"), so the
 port belongs to the server and outlives attachments.
 """
 from __future__ import annotations

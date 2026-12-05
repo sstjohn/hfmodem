@@ -202,7 +202,7 @@ def call_argument(value):
     return result
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="cc", help="C compiler command (no -ffast-math)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -221,6 +221,11 @@ def main(argv=None):
     for p in (verify, generate):
         p.add_argument("--method", choices=("scalar", "cached", "audit"), default="cached")
         p.add_argument("--max-proposals", type=int, default=0, help="per-stage cap; 0 means no cap; caps never prove a table")
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "list":
         for n in (*RUNTIME_SIZES, 2484):

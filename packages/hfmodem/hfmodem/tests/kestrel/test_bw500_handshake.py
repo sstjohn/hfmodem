@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""The BW500 handshake bursts, against the tones a VARA HF station emitted.
+"""The BW500 handshake bursts, against the tones a station emitted.
 
-Ground truth: five recorded VARA HF -> VARA HF BW500 connects, 2026-08-15, both
+Ground truth: five recorded BW500 connections, 2026-08-15, both
 directions, every keying labelled by the PTT ledger. The tones below are what ``vara_mfsk.lock_preamble`` +
 ``demod_tones`` read off those recordings — the modem's own symbols, not a round
 trip through kestrel's encoder.

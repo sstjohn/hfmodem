@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""A station handed the turn with nothing queued polls, as VARA HF stations do.
+"""A station handed the turn with nothing queued polls, as stations do.
 
 KD7UHR, 40 m BW500, 2026-09-28 14:11Z: its L6 over (132 B, field 0x81) and L7
 short close (66 B, 0x82) were read and answered, and its control burst handed us
 the turn unasked. Our queue was empty, and we keyed session-drained at once and
 again every ~11.6 s; KD7UHR answered none of it, CW-IDed and dropped.
 
-VARA HF stations, 2026-09-28, BW500 and BW2300: the station
+stations, 2026-09-28, BW500 and BW2300: the station
 handed the turn keys its own 11-symbol control burst, frame 1, 0.57 s after the
 grant and every 12.06 s after that; the peer answers each with
 session-idle-response; after seven polls the holder keys the disconnect.
@@ -229,7 +229,7 @@ def _drained_responder(bw: str) -> np.ndarray:
 
 
 def test_host_data_arriving_mid_poll_asks_with_frame_0_and_delivers_on_the_drained_answer():
-    """VARA HF, 2026-09-29: data queued between polls went
+    """Recorded session, 2026-09-29: data queued between polls went
     out as control frame 0 0.16 s after the queue; the callee answered 288/807
     0.58 s later and the over followed. Keyed straight, our over went unread and
     the callee timed out (q1, q2)."""
@@ -348,7 +348,7 @@ def _keepalives(io, kind) -> int:
 
 
 def test_the_reverse_role_answers_every_poll_with_keepalive_b_and_waits_for_the_close():
-    """VARA HF caller, 2026-09-28: the callee polls seven times, 12.06 s
+    """caller, 2026-09-28: the callee polls seven times, 12.06 s
     apart; the caller answers each with keepalive-B and never closes; the callee
     closes with 288/125 at ~84 s."""
     hs, io = _delivered_and_drained()
@@ -421,7 +421,7 @@ def _callee(hs, frame: int) -> None:
 
 @pytest.mark.parametrize("bw,heard", [("500", None), ("500", 30.0), ("2300", None)])
 def test_the_callees_ack_of_our_confirm_draws_the_32_symbol_confirm(bw, heard):
-    """A VARA HF caller answers the callee's control burst behind its confirm with
+    """A caller answers the callee's control burst behind its confirm with
     the same state at 32 symbols, 1550/373 behind 1551/181, 0.57 s after it.
     Without it the callee asked for the turn and never reached its poll."""
     hs, io = _confirmed(bw, heard)
@@ -434,7 +434,7 @@ def test_the_callees_ack_of_our_confirm_draws_the_32_symbol_confirm(bw, heard):
 
 
 def test_the_empty_callee_then_polls_and_each_poll_draws_keepalive_b():
-    """A VARA HF caller: confirm, ack, 1550/373, then the callee's poll
+    """A caller: confirm, ack, 1550/373, then the callee's poll
     every 12.06 s, each answered with keepalive-B."""
     hs, io = _confirmed()
     _callee(hs, 0)
@@ -445,7 +445,7 @@ def test_the_empty_callee_then_polls_and_each_poll_draws_keepalive_b():
 
 
 def test_data_queued_at_connect_asks_in_answer_to_the_callees_poll():
-    """VARA HF caller with data: confirm, ack, 1550/373, the callee's poll,
+    """caller with data: confirm, ack, 1550/373, the callee's poll,
     850/1 in answer, the callee's 11-symbol grant, the over. Ours asked across
     the callee's ack instead, and the two deadlocked."""
     hs, io = _confirmed()

@@ -3,7 +3,7 @@
 
 """A BW500 session moving a delivery: what the station does with a real over.
 
-The overs are a VARA HF station's own, off the 479 s BW500 recording of
+The overs are a station's own, off the 479 s BW500 recording of
 2026-07-13 (`AAAA1` → `BBBB2`) — one bracket at a time, cut round the burst the
 way the energy segmenter cuts one. They cannot be synthesised: our transmitter
 renders the nine lead-in columns silent, so a burst we key is not found where it
@@ -166,7 +166,7 @@ def test_consecutive_overs_join_into_one_byte_stream(brackets, session):
 def test_an_over_is_read_off_the_stream_and_answered_in_its_turnaround(
         session, spans, blocks):
     """Fed a poll at a time, both blocks reach the host, one burst goes back, and
-    it goes back inside the turnaround: a VARA HF station answers 0.083-0.107 s
+    it goes back inside the turnaround: a station answers 0.083-0.107 s
     after the over's last sample and the sender re-keys 0.52 s after its unkey,
     so the answer has to be keyed within a tenth of a second of the end the
     stream measured for itself."""

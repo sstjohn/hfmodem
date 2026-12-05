@@ -31,7 +31,7 @@ from hfhost.hostapi import HostApiClient
 from .config import Config, ConfigError
 from .report import GOOD_OUTCOMES
 from .responder import Responder
-from hfhost.supervisor import Supervisor, probe
+from hfhost.supervisor import Supervisor, cleanup_errors, probe
 from hfhost.transcript import Transcript
 
 #: how long to wait for a modem this command started to begin listening
@@ -381,12 +381,13 @@ def cmd_conform(args) -> int:
                 conf.ProbeContext(a, mycall=cfg.site.mycall, peer=b, **timing),
                 conf.ProbeContext(b, mycall=args.dst, **timing))
     finally:
-        for client in clients:
-            client.close()
-        for name in names:
-            supervisor.release(name)
-        supervisor.stop_all()
-        transcript.close()
+        with cleanup_errors("conformance shutdown failed") as cleanup:
+            for client in clients:
+                cleanup("closing link", client.close)
+            for name in names:
+                cleanup(f"releasing {name}", supervisor.release, name)
+            cleanup("stopping station", supervisor.stop_all)
+            cleanup("closing transcript", transcript.close)
 
     print(conf.render(findings))
     _err(f"creance: transcript at {out / 'transcript.jsonl'}")
@@ -507,8 +508,9 @@ def cmd_modems(args) -> int:
             rows.append((mcfg.name, state, attach, version,
                          _age(ages.get(mcfg.name))))
     finally:
-        supervisor.stop_all()
-        transcript.close()
+        with cleanup_errors("health check shutdown failed") as cleanup:
+            cleanup("stopping station", supervisor.stop_all)
+            cleanup("closing transcript", transcript.close)
     print(report.table(rows))
     if unreachable:
         _err("creance: unreachable: " + ", ".join(unreachable))

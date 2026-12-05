@@ -63,6 +63,64 @@ def assert_free():
     claim.release(descriptor)
 
 
+def test_unpublished_claim_requires_cleanup_mutex():
+    with pytest.raises(claim.ClaimError, match='requires the cleanup mutex'):
+        acquire(publish=False)
+
+
+@pytest.mark.parametrize('confirmed', [False, True])
+def test_cleanup_claim_preserves_publication_until_confirmed(confirmed):
+    original = acquire()
+    publication = claim.claim_path().read_bytes()
+    claim.close(original)
+    gate = claim.mutex()
+    try:
+        descriptor = acquire(cleanup=gate, publish=False)
+        assert claim.claim_path().read_bytes() == publication
+        if confirmed:
+            claim.release(descriptor, cleanup=gate)
+        else:
+            claim.close(descriptor)
+        assert claim.claim_path().read_bytes() == (b'' if confirmed else publication)
+    finally:
+        claim.mutex_release(gate)
+    assert_free()
+
+
+def test_failed_unpublished_acquisition_preserves_publication(monkeypatch):
+    original = acquire()
+    publication = claim.claim_path().read_bytes()
+    claim.close(original)
+    gate = claim.mutex()
+    def fail(*args, **kwargs):
+        raise claim.ClaimBusy('device still held')
+    with monkeypatch.context() as context:
+        context.setattr(claim, 'check_devices', fail)
+        try:
+            with pytest.raises(claim.ClaimBusy, match='device still held'):
+                acquire(cleanup=gate, publish=False)
+            assert claim.claim_path().read_bytes() == publication
+        finally:
+            claim.mutex_release(gate)
+    assert_free()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX reopened claim description')
+def test_cleanup_release_cannot_clear_a_live_claim_via_reopened_descriptor():
+    original = acquire()
+    publication = claim.claim_path().read_bytes()
+    gate = claim.mutex()
+    reopened = os.open(claim.claim_path(), os.O_RDWR)
+    try:
+        with pytest.raises(BlockingIOError):
+            claim.release(reopened, cleanup=gate)
+        assert claim.claim_path().read_bytes() == publication
+    finally:
+        os.close(reopened)
+        claim.mutex_release(gate)
+        claim.release(original)
+
+
 def real_ps_output(monkeypatch, real_path):
     monkeypatch.setenv("PATH", real_path)
     if shutil.which("ps") is None:

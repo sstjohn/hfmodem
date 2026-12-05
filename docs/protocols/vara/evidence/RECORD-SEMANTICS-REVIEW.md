@@ -21,7 +21,7 @@ Numbers recomputed from `RECORDS`, `tablegen.BW2300/BW500` and the LCG (`permuta
 | 2 | field meanings, `burst_length` formulas, `IndexRecord` mapping, `L3_BPC` 3 | CONFIRMED |
 | 3 | order frame→pad→whiten→turbo→gather-interleave | CONFIRMED (tx `frame_to_onair`); 03:14-19 differs as stated |
 | 3 | whitener seed 29318, `s>>23`, reset per frame | CONFIRMED |
-| 3 | turbo (13,15), 8 states, tail [s1,p1,s2,p2]×3, even/odd parity, invented puncture; pos=4 22/32 labels adopted | CONFIRMED |
+| 3 | turbo (13,15), 8 states, tail [s1,p1,s2,p2]×3, even/odd parity, invented puncture; pos=4 22/32 labels inferred at that revision | CONFIRMED at that revision. All 32 pos-4 labels are observed in recordings. [The later L16 waveform check](TABLE-bw2300-const.md#evidence-in-order-found) supersedes the label count. |
 | 3 | interleavers byte-exact over the active extent | CONFIRMED by tablegen docstring and its gate test; not rerun |
 | 4 | rec9-13 7203 = 147×49; rec14/15 6517+980 = 7497 = 153×49; none ÷32; 147 sym = 3.53 s | CONFIRMED arithmetic |
 | 4 | rec4-8 362/354/347/345/343 symbols | CONFIRMED |

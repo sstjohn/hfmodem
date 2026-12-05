@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """A connect-response already heard whole is read before a WINLINK retry keys over it.
 
-2026-10-21, BW500, VARA HF station W1AW answering: the answer started 0.11-0.14 s
+2026-10-21, BW500, station W1AW answering: the answer started 0.11-0.14 s
 after our unkey and ran 0.99 s. The 1.30 s WINLINK quiet came before the stream's
 next half-second read, so the retry went out and the late link-setup landed on
 W1AW's answer to it.

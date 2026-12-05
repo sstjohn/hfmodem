@@ -193,7 +193,7 @@ configuration to develop against.
 What it proves is that the station comes up — config, audio, lanes, host ports, in
 that order — and then stops when the recording runs out. It does not decode anything:
 the recording it points at is six seconds of an ARDOP gateway, and the lane the
-example enables is VARA's. Point it at a recording of your own, at any sample rate,
+example enables uses VARA. Point it at a recording of your own, at any sample rate,
 and that changes.
 
 ## Where each modem stands

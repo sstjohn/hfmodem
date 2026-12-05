@@ -4,8 +4,8 @@
 
 Measured off air (179 frames from 26 stations, 2026-10-23): a 32-symbol MFSK header on the CQ grid,
 then one BW500 record-1 burst (host level 2) whose 22-byte payload is a type
-byte, twenty 7-bit characters, pad, VARA's short-over trailer and the caller
-CRC byte. A VARA HF station hands the twenty characters to its KISS port as a command-2
+byte, twenty 7-bit characters, pad, the VARA short-over trailer and the caller
+CRC byte. A station hands the twenty characters to its KISS port as a command-2
 frame, and keys the same frame for one; what the characters say is VarAC's
 business (contact.varac).
 """
@@ -16,7 +16,7 @@ import numpy as np
 
 from . import varahf500 as _rx
 
-#: Header tones on the CQ grid (48000/2048 Hz), as a VARA HF station keys them; the
+#: Header tones on the CQ grid (48000/2048 Hz), as a station keys them; the
 #: strongest station on tape, KG9B, sits one bin (23 Hz) above them.
 HEADER = np.array([74, 70, 76, 66, 70, 72, 76, 72, 72, 72, 62, 56, 54, 60, 58, 56, 58, 50,
                    72, 64, 66, 60, 68, 62, 68, 56, 58, 68, 64, 52, 72, 50], dtype=int)
@@ -32,7 +32,7 @@ ADVANCED_TEXT = re.compile(r'2[01][A-Z][A-R]{2}[0-9]{2}[A-Xa-x]{2}([A-Z0-9]{3,7}
 
 
 def pack7(text: str) -> bytes:
-    """Twenty 7-bit characters behind the type byte, padded as VARA pads: with
+    """Twenty 7-bit characters behind the type byte, padded with
     the complement of the last bit."""
     if len(text) > CHARS or not text.isascii() or not text.isprintable():
         raise ValueError('a beacon carries up to twenty printable ASCII characters')

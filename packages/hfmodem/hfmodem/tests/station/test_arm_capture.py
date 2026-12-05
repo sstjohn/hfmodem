@@ -531,3 +531,24 @@ def test_station_capture_persists_timestamp_uncertainty(tmp_path, monkeypatch, h
     else:
         assert stats['audio_lost_samples'] == 1920
         assert 'timestamp_limitation' not in stats and 'continuous' not in stats
+
+
+def test_capture_retains_stream_telemetry_and_unknown_converter_uncertainty(tmp_path, monkeypatch):
+    from hfmodem.core.audio import timestamp_limitation
+    monkeypatch.setattr(wav, 'store', lambda *a, **kw: {})
+    fault = dict(reason='input overflow', sample=9344, not_sent_from=8192)
+    report = dict(timing_valid=False, xruns=dict(input_overflow=1), fault=fault,
+                  timing_provenance='nominal', converter_timing_proven=False)
+    audio = SimpleNamespace(timestamp_limitation=timestamp_limitation('Windows WASAPI'),
+                            telemetry=lambda: report)
+    capture = StationCapture(tmp_path, 'fake WASAPI', audio=audio)
+    capture.push(Block(0., 0, np.full(8192, .1, np.float32)))
+    try:
+        assert capture.rx._timing['clock_uncertainty_s'] is None
+    finally:
+        capture.close()
+    lanes = json.loads((capture.directory/'recording.json').read_text())['lanes']
+    stats = lanes['rx']
+    assert stats['audio_telemetry'] == report
+    assert lanes['submitted-tx']['not_sent'] == fault
+    assert stats['continuous'] is False

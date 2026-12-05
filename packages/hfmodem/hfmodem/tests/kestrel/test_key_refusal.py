@@ -377,7 +377,7 @@ def test_a_responder_whose_ack_never_went_out_stays_connecting(monkeypatch):
 
 def test_a_refused_close_leaves_the_session_open(monkeypatch):
     """A close is closed by the burst reaching the air, and by nothing else — a
-    VARA HF station keys it once and nothing answers it. So a close the transmitter
+    station keys it once and nothing answers it. So a close the transmitter
     was down for leaves the peer holding the link, and `close_verdict` must not
     read that as a frequency the operator may call again."""
     rig = _Rig(refuse=True)

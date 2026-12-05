@@ -32,12 +32,15 @@ Run:  python -m pytest hfmodem/tests/shrike/test_entry_slots_kept.py
 from __future__ import annotations
 
 import contextlib
+import functools
 import tempfile
 from pathlib import Path
 
+from unittest.mock import patch
+
 import numpy as np
 
-from hfmodem.shrike import onair, p3acquire, pactor1
+from hfmodem.shrike import arq, onair, p3acquire, pactor1
 from hfmodem.tests.shrike.entry_reply_policy import observe_entry_policy, assert_entry_policy
 
 from hfmodem.tests.shrike.test_grid import _Bench, _run, _session, check
@@ -58,6 +61,12 @@ GRANT_AT = 6
 
 # How many of those cycles this scene asks for.
 STINT = 50
+
+# No retry budget ends a campaign the gateway is still asking for; the hold's
+# ceiling on a shared channel does. Here it is cut to four times the slots the
+# old fourteen-grant budget spent, so an arm that keys only every other slot
+# still outlasts that budget and the scene stays as short as it can be.
+CEILING = GRANT_AT + 4 * arq.ENTRY_GRANT_CYCLES
 
 # THE TURNAROUND, and it is the arm's own: `d 93.5-93.7 ms` on every cycle of
 # the granted phase.
@@ -190,8 +199,10 @@ def _arm(prekey_n: int, offset_hz: float = 0.0, *, forgive: bool = True,
     p3acquire.compensate = counted
     onair.RadioTx._p3_offset = tuned
     try:
-        with observe_entry_policy() as evidence, _acquire_cut(acquire_cut), _cycle(prekey_n, offset_hz,
-                                               forgive=forgive):
+        with observe_entry_policy() as evidence, _acquire_cut(acquire_cut), \
+                patch.object(onair, '_HoldBudget',
+                             functools.partial(onair._HoldBudget, ceiling=CEILING)), \
+                _cycle(prekey_n, offset_hz, forgive=forgive):
             got = _session(cycles=6, hold=80, charge=0, decode=True, peer=False,
                            seconds=300.0, keep_upgrade=True, d=D_S,
                            extra_argv=argv, answer=_gateway(answers))
@@ -219,10 +230,10 @@ def _why(log: str) -> str:
 
 
 def a_granted_station_keys_every_entry_slot() -> None:
-    """Finite owned grants and an admitted key in every entry slot."""
+    """An admitted key in every entry slot, for as long as the grants come."""
     for hz in (0.0, OFFSET_HZ):
         got = _arm(PREKEY_N, hz)
-        entries = assert_entry_policy(got, bounded=True)
+        entries = assert_entry_policy(got, outlasted=True)
         first_attempt = next(b for b in got['bursts'] if 'ENTRY' in b['what'])
         assert entries[0] is first_attempt
         assert got['log'].count(f'TX {hz:+g} Hz') >= len(entries)
@@ -235,8 +246,8 @@ def the_grid_is_what_was_spending_those_slots() -> None:
     for charge in (PREKEY_N, SAWTOOTH_N):
         strict = _arm(charge, OFFSET_HZ, forgive=False)
         kept = _arm(charge, OFFSET_HZ)
-        assert_entry_policy(strict, bounded=True)
-        assert_entry_policy(kept, bounded=True)
+        assert_entry_policy(strict, outlasted=True)
+        assert_entry_policy(kept, outlasted=True)
         assert strict['entry_policy']['refused']
         assert onair.SLOT_GONE in strict['log']
         assert len(strict['entry_policy']['refused']) > len(kept['entry_policy']['refused'])
@@ -245,35 +256,37 @@ def the_grid_is_what_was_spending_those_slots() -> None:
 def the_shipped_cycle_never_reaches_the_forgiveness() -> None:
     """Every admitted key meets its deadline, in every entry slot."""
     got = _arm(SHIPPED_PREKEY_N, OFFSET_HZ, forgive=False)
-    assert_entry_policy(got, bounded=True)
-    assert onair.SLOT_GONE not in got['log']
+    assert_entry_policy(got, outlasted=True)
+    # Searching can bypass an expired slot before any key is admitted.
+    assert all(' -- slot search is ' in line for line in got['log'].splitlines()
+               if onair.SLOT_GONE in line)
     assert onair.SLOT_KEPT not in got['log']
 
 
 def past_the_tolerance_the_slot_is_still_the_answer() -> None:
     """Overdue attempts are refused, without losing owned-grant accounting."""
     got = _arm(PAST_TOLERANCE_N, OFFSET_HZ)
-    assert_entry_policy(got, bounded=True)
+    assert_entry_policy(got, outlasted=True)
     assert got['entry_policy']['refused']
     assert onair.SLOT_GONE in got['log']
 
 
 def the_flag_ships_on_all_and_that_is_this_campaign() -> None:
-    """Default and explicit all preserve the finite campaign and cache."""
+    """Default and explicit all preserve the campaign and cache."""
     got = _arm(PREKEY_N, OFFSET_HZ, keep='all')
     bare = _arm(PREKEY_N, OFFSET_HZ)
     for run in (got, bare):
-        assert_entry_policy(run, bounded=True)
+        assert_entry_policy(run, outlasted=True)
         assert 'keep-slots=all' in run['log']
         assert len(run['entry_shifts']) == 1
     assert _entries(bare) == _entries(got)
 
 
 def controls_spends_the_changeover_and_keeps_the_rest() -> None:
-    """Controls preserves entry ownership and its finite campaign."""
+    """Controls preserves entry ownership and its campaign."""
     print("\n--p3-keep-slots controls: the entry campaign is untouched")
     got = _arm(PREKEY_N, OFFSET_HZ, keep="controls")
-    assert_entry_policy(got, bounded=True)
+    assert_entry_policy(got, outlasted=True)
     assert 'keep-slots=controls' in got['log']
 
     print("...and the changeover cycle of 0913-1550 hands its slot back")
@@ -299,7 +312,7 @@ def none_is_the_gate_off_and_the_arm_comes_straight_back() -> None:
     got = _arm(PREKEY_N, OFFSET_HZ, keep='none')
     reverted = _arm(PREKEY_N, OFFSET_HZ, forgive=False)
     for run in (got, reverted):
-        assert_entry_policy(run, bounded=True)
+        assert_entry_policy(run, outlasted=True)
         assert run['entry_policy']['refused']
         assert onair.SLOT_KEPT not in run['log']
     assert 'keep-slots=none' in got['log']
@@ -309,7 +322,7 @@ def none_is_the_gate_off_and_the_arm_comes_straight_back() -> None:
 def the_acquire_cut_keeps_them_without_reaching_the_forgiveness() -> None:
     """The acquire cut keys every entry slot without the forgiveness."""
     got = _arm(PREKEY_N, OFFSET_HZ, forgive=False, acquire_cut=True)
-    assert_entry_policy(got, bounded=True)
+    assert_entry_policy(got, outlasted=True)
 
 
 def test_a_granted_station_keys_every_entry_slot() -> None:

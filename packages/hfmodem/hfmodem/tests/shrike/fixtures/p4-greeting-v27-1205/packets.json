@@ -1,0 +1,1006 @@
+[
+  {
+    "capture": "onair-20261205T053823572394Z-26d85339-105d-42df-837e-c00d564f2548",
+    "frames": [
+      {
+        "kind": "body",
+        "onset_sample": 528473,
+        "received_at_sample": 569543,
+        "status": 0,
+        "data": "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320",
+        "cfo_hz": 19.068306766972267
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 648446,
+        "received_at_sample": 689833,
+        "status": 1,
+        "data": "313135206461696c79206d696e757465732072656d61696e696e67207769746820575338454f4320",
+        "cfo_hz": 19.06830676697227
+      }
+    ],
+    "keys": [
+      {
+        "at": 572921,
+        "word": "X27",
+        "accepted_target": 528473,
+        "ack_identity": [
+          0,
+          "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 632814,
+        "word": "X27",
+        "accepted_target": 528473,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 692894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": [
+          1,
+          "313135206461696c79206d696e757465732072656d61696e696e67207769746820575338454f4320"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 752894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 812894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 872894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 932894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 992894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1052894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1112894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1172894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1232894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1292894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1352894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1412894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1472894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1532894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1592894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1652894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1712894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1772894,
+        "word": "V27",
+        "accepted_target": 648446,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      }
+    ],
+    "source_hex": "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320313135206461696c79206d696e757465732072656d61696e696e67207769746820575338454f4320",
+    "source_length": 71
+  },
+  {
+    "capture": "onair-20261205T053958600712Z-0de921a0-61fc-4c8e-a941-d7bc382bcf49",
+    "frames": [
+      {
+        "kind": "body",
+        "onset_sample": 1248465,
+        "received_at_sample": 1289490,
+        "status": 0,
+        "data": "524d53205472696d6f646520312e342e342e320d0a573953534a2068617320",
+        "cfo_hz": -7.253237929908616
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 1308485,
+        "received_at_sample": 1348375,
+        "status": 1,
+        "data": "313137206461696c79206d696e757465732072656d61696e696e672077697468205645334b504720",
+        "cfo_hz": -7.253237929908614
+      }
+    ],
+    "keys": [
+      {
+        "at": 1292913,
+        "word": "X27",
+        "accepted_target": 1248465,
+        "ack_identity": [
+          0,
+          "524d53205472696d6f646520312e342e342e320d0a573953534a2068617320"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1352933,
+        "word": "V27",
+        "accepted_target": 1308485,
+        "ack_identity": [
+          1,
+          "313137206461696c79206d696e757465732072656d61696e696e672077697468205645334b504720"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1412933,
+        "word": "V27",
+        "accepted_target": 1308485,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1472933,
+        "word": "V27",
+        "accepted_target": 1308485,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1532933,
+        "word": "V27",
+        "accepted_target": 1308485,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1592933,
+        "word": "V27",
+        "accepted_target": 1308485,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1652933,
+        "word": "V27",
+        "accepted_target": 1308485,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1712933,
+        "word": "V27",
+        "accepted_target": 1308485,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      }
+    ],
+    "source_hex": "524d53205472696d6f646520312e342e342e320d0a573953534a2068617320313137206461696c79206d696e757465732072656d61696e696e672077697468205645334b504720",
+    "source_length": 71
+  },
+  {
+    "capture": "onair-20261128T045724572227Z-6bd8e000-586a-40c9-b5ec-84eb6c62e6ea",
+    "frames": [
+      {
+        "kind": "body",
+        "onset_sample": 828545,
+        "received_at_sample": 871426,
+        "status": 0,
+        "data": "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320",
+        "cfo_hz": 0.6202644979781939
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 888565,
+        "received_at_sample": 930219,
+        "status": 1,
+        "data": "313230206461696c79206d696e757465732072656d61696e696e67207769746820575338454f4320",
+        "cfo_hz": 0.5202644979781965
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 1008662,
+        "received_at_sample": 1048631,
+        "status": 2,
+        "data": "28454e37325151290d7b534649203d203931204f6e20323032362d31312d32382030313a30302055",
+        "cfo_hz": 0.8202644979781994
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 1068659,
+        "received_at_sample": 1109769,
+        "status": 131,
+        "data": "01010154437d0d0a5b574c324b2d352e302d4232465749484a4d245d0d3b50513a20343035343233",
+        "cfo_hz": 0.720264497978202
+      }
+    ],
+    "keys": [
+      {
+        "at": 813005,
+        "word": "V27",
+        "accepted_target": null,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 872993,
+        "word": "X27",
+        "accepted_target": 828545,
+        "ack_identity": [
+          0,
+          "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 933013,
+        "word": "V27",
+        "accepted_target": 888565,
+        "ack_identity": [
+          1,
+          "313230206461696c79206d696e757465732072656d61696e696e67207769746820575338454f4320"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 993010,
+        "word": "V27",
+        "accepted_target": 888565,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1053110,
+        "word": "X27",
+        "accepted_target": 1008662,
+        "ack_identity": [
+          2,
+          "28454e37325151290d7b534649203d203931204f6e20323032362d31312d32382030313a30302055"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1113107,
+        "word": "V27",
+        "accepted_target": 1068659,
+        "ack_identity": [
+          131,
+          "01010154437d0d0a5b574c324b2d352e302d4232465749484a4d245d0d3b50513a20343035343233"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      }
+    ],
+    "source_hex": "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320313230206461696c79206d696e757465732072656d61696e696e67207769746820575338454f432028454e37325151290d7b534649203d203931204f6e20323032362d31312d32382030313a3030205554437d0d0a5b574c324b2d352e302d4232465749484a4d245d0d3b50513a20343035343233",
+    "source_length": 148
+  },
+  {
+    "capture": "onair-20261128T050512322215Z-c17ee6c1-be5b-4deb-a5c7-8debb146c974",
+    "frames": [
+      {
+        "kind": "body",
+        "onset_sample": 1308033,
+        "received_at_sample": 1350190,
+        "status": 0,
+        "data": "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320",
+        "cfo_hz": -9.973547260495424
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 1368056,
+        "received_at_sample": 1425480,
+        "status": 1,
+        "data": "313139206461696c79206d696e757465732072656d61696e696e67207769746820575338454f4320",
+        "cfo_hz": -10.173547260495422
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 1427933,
+        "received_at_sample": 1468243,
+        "status": 1,
+        "data": "313139206461696c79206d696e757465732072656d61696e696e67207769746820575338454f4320",
+        "cfo_hz": -10.27354726049542
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 1487930,
+        "received_at_sample": 1529110,
+        "status": 2,
+        "data": "28454e37325151290d5b574c324b2d352e302d4232465749484a4d245d0d3b50513a203138363036",
+        "cfo_hz": -10.173547260495416
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 1607927,
+        "received_at_sample": 1649142,
+        "status": 131,
+        "data": "0101013239370d434d532076696120575338454f43203e0d1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+        "cfo_hz": -10.173547260495415
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 1727917,
+        "received_at_sample": 1768047,
+        "status": 131,
+        "data": "0101013239370d434d532076696120575338454f43203e0d1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+        "cfo_hz": -10.173547260495411
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 1847914,
+        "received_at_sample": 1887815,
+        "status": 131,
+        "data": "0101013239370d434d532076696120575338454f43203e0d1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+        "cfo_hz": -10.173547260495408
+      }
+    ],
+    "keys": [
+      {
+        "at": 1293115,
+        "word": "V27",
+        "accepted_target": null,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1352481,
+        "word": "X27",
+        "accepted_target": 1308033,
+        "ack_identity": [
+          0,
+          "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1412504,
+        "word": "X27",
+        "accepted_target": 1308033,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1472504,
+        "word": "V27",
+        "accepted_target": 1368056,
+        "ack_identity": [
+          1,
+          "313139206461696c79206d696e757465732072656d61696e696e67207769746820575338454f4320"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1532378,
+        "word": "X27",
+        "accepted_target": 1487930,
+        "ack_identity": [
+          2,
+          "28454e37325151290d5b574c324b2d352e302d4232465749484a4d245d0d3b50513a203138363036"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1592378,
+        "word": "X27",
+        "accepted_target": 1487930,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1652375,
+        "word": "V27",
+        "accepted_target": 1607927,
+        "ack_identity": [
+          131,
+          "0101013239370d434d532076696120575338454f43203e0d1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1712372,
+        "word": "V27",
+        "accepted_target": 1607927,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1772365,
+        "word": "V27",
+        "accepted_target": 1727917,
+        "ack_identity": [
+          131,
+          "0101013239370d434d532076696120575338454f43203e0d1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1832362,
+        "word": "V27",
+        "accepted_target": 1727917,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": "repeat-request",
+        "peer_control": null
+      },
+      {
+        "at": 1892362,
+        "word": "V27",
+        "accepted_target": 1847914,
+        "ack_identity": [
+          131,
+          "0101013239370d434d532076696120575338454f43203e0d1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      }
+    ],
+    "source_hex": "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320313139206461696c79206d696e757465732072656d61696e696e67207769746820575338454f432028454e37325151290d5b574c324b2d352e302d4232465749484a4d245d0d3b50513a2031383630363239370d434d532076696120575338454f43203e0d",
+    "source_length": 132
+  },
+  {
+    "capture": "onair-20261128T051447697462Z-dc77d156-e85c-463c-aba0-8a1ea786f8ac",
+    "frames": [
+      {
+        "kind": "body",
+        "onset_sample": 1008557,
+        "received_at_sample": 1049684,
+        "status": 0,
+        "data": "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320",
+        "cfo_hz": 0.8426185773776882
+      },
+      {
+        "kind": "body",
+        "onset_sample": 1068550,
+        "received_at_sample": 1109226,
+        "status": 0,
+        "data": "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320",
+        "cfo_hz": 0.7506575843179308
+      }
+    ],
+    "keys": [
+      {
+        "at": 1053005,
+        "word": "X27",
+        "accepted_target": 1008557,
+        "ack_identity": [
+          0,
+          "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1112998,
+        "word": "X27",
+        "accepted_target": 1068550,
+        "ack_identity": [
+          0,
+          "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1172998,
+        "word": "X27",
+        "accepted_target": 1128550,
+        "ack_identity": null,
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1232998,
+        "word": "X27",
+        "accepted_target": 1188550,
+        "ack_identity": null,
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1293001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1353001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1413001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1473001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1533001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1593001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1653001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1713001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1773001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1833001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1893001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1953001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 2013001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 2073001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 2133001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 2193001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 2253001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 2313001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 2373001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 2433001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 2493001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 2553001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 2613001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 2673001,
+        "word": "U27",
+        "accepted_target": 1248553,
+        "ack_identity": null,
+        "current_slot_accepted": false,
+        "purpose": null,
+        "peer_control": null
+      }
+    ],
+    "source_hex": "524d53205472696d6f646520312e342e342e300d0a573953534a2068617320",
+    "source_length": 31
+  },
+  {
+    "capture": "onair-20261128T171108200766Z-dc512885-b546-407c-bdb4-ce5ff41ed93a",
+    "frames": [
+      {
+        "kind": "body",
+        "onset_sample": 828357,
+        "received_at_sample": 868779,
+        "status": 0,
+        "data": "524d53205472696d6f646520312e342e342e302057656c636f6d6520746f20",
+        "cfo_hz": 0.6362243776672778
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 888374,
+        "received_at_sample": 928558,
+        "status": 1,
+        "data": "4b344d53552057696e6c696e6b2047617465776179206174204d757272617920537461746520556e",
+        "cfo_hz": 0.6362243776672805
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 948377,
+        "received_at_sample": 988419,
+        "status": 1,
+        "data": "4b344d53552057696e6c696e6b2047617465776179206174204d757272617920537461746520556e",
+        "cfo_hz": 0.536224377667283
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 1008380,
+        "received_at_sample": 1048473,
+        "status": 2,
+        "data": "69766572736974790d0a573953534a2068617320313035206461696c79206d696e75746573207265",
+        "cfo_hz": 0.5362243776672857
+      },
+      {
+        "kind": "normal",
+        "onset_sample": 1068377,
+        "received_at_sample": 1108474,
+        "status": 131,
+        "data": "0101016d61696e696e672077697468204b344d53552028454d3536554f290d5b574c324b2d352e30",
+        "cfo_hz": 0.6362243776672885
+      }
+    ],
+    "keys": [
+      {
+        "at": 872805,
+        "word": "X27",
+        "accepted_target": 828357,
+        "ack_identity": [
+          0,
+          "524d53205472696d6f646520312e342e342e302057656c636f6d6520746f20"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 932822,
+        "word": "V27",
+        "accepted_target": 888374,
+        "ack_identity": [
+          1,
+          "4b344d53552057696e6c696e6b2047617465776179206174204d757272617920537461746520556e"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 992825,
+        "word": "V27",
+        "accepted_target": 948377,
+        "ack_identity": [
+          1,
+          "4b344d53552057696e6c696e6b2047617465776179206174204d757272617920537461746520556e"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1052828,
+        "word": "X27",
+        "accepted_target": 1008380,
+        "ack_identity": [
+          2,
+          "69766572736974790d0a573953534a2068617320313035206461696c79206d696e75746573207265"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      },
+      {
+        "at": 1112825,
+        "word": "V27",
+        "accepted_target": 1068377,
+        "ack_identity": [
+          131,
+          "0101016d61696e696e672077697468204b344d53552028454d3536554f290d5b574c324b2d352e30"
+        ],
+        "current_slot_accepted": true,
+        "purpose": null,
+        "peer_control": null
+      }
+    ],
+    "source_hex": "524d53205472696d6f646520312e342e342e302057656c636f6d6520746f204b344d53552057696e6c696e6b2047617465776179206174204d757272617920537461746520556e69766572736974790d0a573953534a2068617320313035206461696c79206d696e757465732072656d61696e696e672077697468204b344d53552028454d3536554f290d5b574c324b2d352e30",
+    "source_length": 148
+  }
+]

@@ -14,7 +14,7 @@ WAVEFORMS = {
     'wbhf': ('WBHF', None), 'tone39': ('39', '600/33/A10.8'),
     'tone16': ('16', '1200'), 'fsk': ('FSK', '75W'),
 }
-NAMES = ('pactor', 'pactor4', 'vara', 'ardop', 'rtty', 'sitor-b', 'navtex',
+NAMES = ('safecomlink', 'pactor', 'pactor4', 'vara', 'ardop', 'rtty', 'sitor-b', 'navtex',
          'sabir', 'rpr', 'ale', 'selcall', *WAVEFORMS, 'mod110', 'cw', 'stanag')
 ALIASES = {
     'shrike': 'pactor', 'p4': 'pactor4', 'kestrel': 'vara', 'besra': 'ardop',
@@ -46,6 +46,9 @@ def selected(args, defaults):
         raise ValueError('--audio-centre is the CW tone, in Hz.')
     if name not in WAVEFORMS and name != 'stanag' and (waveform or framing != 'SYNC' or order != 'lsb'):
         raise ValueError('--mode, --framing and --bit-order apply to Bateleur waveforms.')
+    if name == 'safecomlink':
+        shrike = next(s for s in defaults if s.name == 'shrike')
+        return [replace(shrike, args=(*shrike.args, '--unproto-only'))]
     if name in ('pactor', 'pactor4', 'vara', 'ardop'):
         runners = {'pactor': ('shrike', 'p4'), 'pactor4': ('p4',),
                    'vara': ('kestrel',), 'ardop': ('besra',)}[name]

@@ -42,7 +42,8 @@ for _package in ("hfhost", "hfmodem"):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / _package))
 from vara_monitor import (GATEWAY_LIST, SEG_FRAME, Segmenter, Session, classify,
                           emit, load_gateways)
-from rig_client import Rig, _install_unkey_handlers
+from rig_client import (CAT_UNKEY_CONFIRMED_STATUSES, CAT_UNKEY_UNCONFIRMED,
+                        Rig, _install_unkey_handlers)
 
 from hfmodem.core import band, config, cwid, identification, levels, rates
 from hfmodem.core.audio import (WARM_S, drop_output, hold_output, host_api_name, play_drained,
@@ -51,7 +52,8 @@ from hfmodem.core.busy import (DEAF_DBFS, MUTE_DROP_DB, POUNCE_WINDOW_S, level_r
                                receiver_fault)
 from hfmodem.core.busy import is_busy as _is_busy
 from hfmodem.core.occupied import FILTER_HZ, clipped, occupied_hz
-from hfmodem.core.ptt import arming_refusal
+from hfmodem.core.ptt import PttError, arming_refusal
+from hfmodem.core.rig import RigError
 from hfmodem.core.rigs import RIGS, mode_passband, resolve_rig
 from hfmodem.kestrel import banks
 from hfmodem.kestrel.host import table_bank
@@ -157,7 +159,7 @@ RX_ECHO_GUARD_S = 0.05
 # (2026-08-17, and twice on 2026-08-22), 32/32 tones on an independent receiver
 # 103 mi away — and its idle-response 0.112-0.150 s after a turn-idle over ten
 # answers. NS0A opens its connect-response 0.121-0.158 s over six attempts, and
-# answered a VARA HF station's link-setup 0.171 s after that burst's last sample.
+# answered a station's link-setup 0.171 s after that burst's last sample.
 #
 # So the floor over every measurement is the turn-request answer, and this is that
 # observation exactly rather than a bound under it: the number is reported and
@@ -336,7 +338,7 @@ _CR_INTERVAL_MAX_S = 10.0
 # What an answer that is not the connect-response buys: the gateway is listening
 # this second, so the next request goes out now rather than on the cadence — but
 # not on top of a second answer keyed behind the first. On 2026-09-09 a
-# VARA HF responder answered each request exactly once and never repeated behind it,
+# responder answered each request exactly once and never repeated behind it,
 # and outside a live session the tightest gap between two of its keyings anywhere
 # in those captures is 0.89 s  in the September lattice recordings.
 _CR_AFTER_ANSWER_S = 1.1
@@ -401,6 +403,23 @@ class AudioWedged(RuntimeError):
 
 
 _wedged: AudioWedged | None = None
+
+
+class _AnyCancelled:
+    def __init__(self, *events):
+        self.events = [event for event in events if event is not None]
+
+    def is_set(self):
+        return any(event.is_set() for event in self.events)
+
+    def wait(self, seconds):
+        deadline = time.monotonic() + seconds
+        while not self.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            self.events[0].wait(min(.01, left))
+        return True
 
 
 def _bounded(budget_s: float, *calls, cancelled=None, delivered=None) -> None:
@@ -518,7 +537,7 @@ class ChannelWaitExpired(Exception):
 #
 # The connect request names the bandwidth it asks for: the three requests share
 # their ten-tone preamble and differ in the generator state behind it, and the
-# BW500 one in its alphabet as well  [vara_frames, connect_request]. A VARA HF
+# BW500 one in its alphabet as well  [vara_frames, connect_request]. A
 # responder in BW2750 answers the BW2300 request
 # and brings the session up as BW2300, which its host reports — so a station
 # listed VARA 2750 is callable at 2300, and that is the only cross-bandwidth
@@ -660,9 +679,9 @@ class _BracketSegmenter(Segmenter):
     exit = 1.4
 
     # The second way in, and the burst it exists for is the peer's turnaround
-    # answer: an 11-symbol two-tone control burst 0.49 s long, which a VARA HF station
+    # answer: an 11-symbol two-tone control burst 0.49 s long, which a station
     # keys 2.4 dB QUIETER than everything else it sends (0.2041 against 0.2691,
-    # in recorded VARA HF links). Against the peak test's +6.02 dB over the floor that
+    # in recorded links). Against the peak test's +6.02 dB over the floor that
     # burst needs +6.7 dB of channel, and it is the first read to go: measured on
     # a clean recording with band-limited noise added, all nine of them are
     # recognised on a clear channel, four to six of nine at +6 dB SNR, and none at
@@ -974,7 +993,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
     """Half-duplex audio transport for the handshake.
 
     TX bursts are played into ``tx_device`` (the interface fills the device's
-    channel count, signal on ch0+ch1 — a mono stream is inaudible to a VARA HF station
+    channel count, signal on ch0+ch1 — a mono stream is inaudible to a station
     on a multi-channel virtual device). RX audio from ``rx_device`` is recorded
     continuously; :meth:`next_rx_burst` hands the driver the next keyed burst.
     A ``rig``, if given, keys around every TX; without one nothing is keyed and
@@ -1392,12 +1411,13 @@ class AudioVaraIO(_MailSeam, VaraIO):
             self._rx_inflight = False
         self.progress.inflight_done('rx')
 
-    def key(self, on: bool) -> None:
+    def key(self, on: bool) -> bool | None:
         unwinding = sys.exc_info()[1]
         if getattr(self, "_trace_timing_enabled", False) and on:
             self._timing_key_seq += 1
         if on:
             self._tx_key_confirmed = False
+            self._cat_completed = []
             self._tx_key_sample = None
             self._timing_key_active = True
         self.trace_timing_event("key_request", on=int(on), rig=int(self.rig is not None))
@@ -1422,10 +1442,38 @@ class AudioVaraIO(_MailSeam, VaraIO):
             # plays. Armed refusals suppress only this keyed region's waveform.
             self._refused = self.rig.armed and not keyed
         if not on:
+            cut = getattr(self.rig, 'burst_cancelled', None)
+            if cut is not None:
+                # A pending ON can fail even after audio drains, while OFF is pending.
+                accepted = bool(keyed) and self._tx_key_confirmed and not cut.is_set()
+                if accepted:
+                    completed = getattr(self, '_cat_completed', [])
+                    self.bursts_sent += len(completed)
+                    for level in completed:
+                        if level is not None:
+                            self.burst_level = level
+                else:
+                    self._tx_key_confirmed = False
+                journal = getattr(self, '_tx_events', None)
+                if journal is not None:
+                    for event in journal.pending:
+                        if event['outcome'] == 'unconfirmed':
+                            event['outcome'] = 'sent' if accepted else 'error'
+                self._cat_completed = []
             self._timing_key_active = self.rig is not None and not keyed
+            physical_off = bool(keyed) or cut is not None and self.rig.line_state() is False
+            if cut is not None and physical_off:
+                self._timing_key_active = False
             if not self._timing_key_active:
                 self._flush_timing()
-                self._flush_tx_events(unkey_confirmed=bool(keyed))
+                self._flush_tx_events(unkey_confirmed=physical_off)
+        return keyed
+
+    def tx_went_out(self) -> bool:
+        if getattr(self.rig, 'burst_cancelled', None) is not None:
+            return (super().tx_went_out() and self._tx_key_confirmed
+                    and self.rig.confirm_burst_on())
+        return super().tx_went_out()
 
     def tx(self, samples: np.ndarray, drive: float | None = None, *,
            identification: bool = False, cancelled=None, marks=None) -> None:
@@ -1436,6 +1484,9 @@ class AudioVaraIO(_MailSeam, VaraIO):
         metadata, self._tx_metadata = getattr(self, "_tx_metadata", {}), {}
         self._tx_event_seq = getattr(self, "_tx_event_seq", 0) + 1
         audio_start = audio_end = waveform_samples = None
+        cut = getattr(self.rig, 'burst_cancelled', None)
+        if cut is not None:
+            cancelled = _AnyCancelled(cut, cancelled)
         try:
             if self._refused:
                 outcome = "key_refused"
@@ -1453,6 +1504,8 @@ class AudioVaraIO(_MailSeam, VaraIO):
                 # rigctld had swallowed.
                 self.log("NOT TRANSMITTING — the transmitter has been taken down")
                 return
+            if cut is not None and cancelled.is_set():
+                raise InterruptedError('transmission cancelled')
             peak = self.amp if drive is None else drive
             if getattr(self, "offset_hz", 0):
                 from hfmodem.contact.slots import shift_burst
@@ -1486,8 +1539,10 @@ class AudioVaraIO(_MailSeam, VaraIO):
                 waiting['delivered'] = lambda: self.samples
             _bounded(len(block) / FS + STOP_BUDGET_S,
                      lambda: play_drained(block, FS, self.tx_device, **playback), **waiting)
+            if cut is not None and cancelled.is_set():
+                raise InterruptedError('transmission cancelled')
             audio_end = getattr(self, "samples", None)
-            if self._tx_key_confirmed:
+            if self._tx_key_confirmed and cut is None:
                 self.bursts_sent += 1
                 if not identification:
                     self.burst_level = (levels.sounding_rms(s), peak)
@@ -1560,12 +1615,21 @@ class AudioVaraIO(_MailSeam, VaraIO):
                                     drain_late_s=late, sleep_s=tail)
             if cancelled is not None:
                 if cancelled.wait(tail):
-                    raise InterruptedError('identification cancelled')
+                    raise InterruptedError('transmission cancelled' if cut is not None else
+                                           'identification cancelled')
             else:
                 time.sleep(tail)
             self.trace_timing_event("tail_end", capture_samples=getattr(self, "samples", None))
+            if cut is not None:
+                # The handshake commits queued payload before it asks us to unkey.
+                self._tx_key_confirmed = (self._tx_key_confirmed
+                                          and self.rig.confirm_burst_on(wait=True))
+            if cut is not None and self._tx_key_confirmed:
+                self._cat_completed.append(None if identification else (levels.sounding_rms(s), peak))
         except BaseException as error:
             outcome = "error"
+            if cut is not None:
+                self._tx_key_confirmed = False
             self.trace_timing_event("tx_error", error=type(error).__name__)
             raise
         finally:
@@ -1574,7 +1638,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
             result = ("refused" if outcome in ("key_refused", "retired") else
                       "error" if outcome == "error" else
                       "dry_run" if self.rig is None or not self.rig.armed else
-                      "sent" if getattr(self, "_tx_key_confirmed", False) else "unconfirmed")
+                      "sent" if cut is None and getattr(self, "_tx_key_confirmed", False) else "unconfirmed")
             self._diagnostic('tx_end', outcome=result, identification=identification, **metadata)
             if journal is not None:
                 recorder = getattr(self, "rec", None)
@@ -1750,7 +1814,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
         amplitude, and the connected-ack behind it never opens it. The attempt
         ends as "NOT connected" against a station that answered everything.
 
-        Measured against a VARA HF station at 20 dB SNR: without
+        Measured against a station at 20 dB SNR: without
         this, kestrel completes 2 connects in 6, and the four failures are
         exactly the four where the gateway answered the *first* request — the
         healthy case, which leaves the least band audio in the history before the
@@ -1806,7 +1870,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
 
     def channel_active(self, bw: str) -> bool:
         """What BUSY reports: the BW500 passband gate at 500 (`busy_gate`), the
-        bracket gate at the wider bandwidths, where VARA's BUSY is not measured."""
+        bracket gate at the wider bandwidths, where the BUSY behavior is unspecified."""
         return self._ui_channel.qualified or (self._band.active if str(bw) == "500" else self.receiving)
 
     @property
@@ -2037,7 +2101,7 @@ def mail_session(hs: VaraStationHandshake, io, client, timeout: float,
     while time.time() < deadline:
         if getattr(getattr(client, "session", None), "failure", ""):
             return False
-        # An answered FQ closes the link on its own, as a stock station does.
+        # An answered FQ closes the link on its own.
         if not unfinished() and (hs.state is VaraState.CONNECTED
                                  or getattr(hs, "quit_answered", False)):
             return True
@@ -2147,10 +2211,10 @@ def disconnect_session(hs: VaraStationHandshake, io, tries: int = 3,
 
     THE WAIT AND THE RETRIES ARE ON A HANDSHAKE THAT MAY NOT EXIST. The three-burst
     close this was written against was read off an early recording, and on 2026-08-26
-    a recorded VARA HF close showed nothing of the kind: the closing
+    a recorded close showed nothing of the kind: the closing
     station keys the burst ONCE, immediately ahead of its own CW ident, and the only
     thing that follows is the peer's ident. So `False` here may mean the peer closed
-    exactly as a VARA HF station does and this function had nothing to hear. The loop is left
+    and this function had nothing to hear. The loop is left
     as it stands because re-keying an unanswered close is harmless and the verdict is
     read by `onair_session`; what must not happen is reading `False` as a peer that
     ignored us.
@@ -2237,7 +2301,7 @@ def connect(gateway: str, mycall: str, bw: str, io: AudioVaraIO,
     """Originate a connect, re-sending the CR until the window or the budget ends.
 
     A single connect-request is easily missed (QSB, timing, a briefly-busy
-    gateway), so, as VARA HF stations do, we repeat it every ``cr_interval`` seconds — by
+    gateway), so we repeat it every ``cr_interval`` seconds — by
     default :func:`cr_cadence` of the window — up to ``max_cr`` times until a
     connect-response comes back, then run the link-setup.
     The link-setup itself is repeated every ``ls_interval`` seconds while no
@@ -2365,7 +2429,7 @@ def connect(gateway: str, mycall: str, bw: str, io: AudioVaraIO,
 
 
 def identify(io, mycall: str, bw: str, say=partial(print, flush=True), *, cancelled=None) -> bool:
-    """Our callsign in CW straight after the session, whatever VARA's frames
+    """Our callsign in CW straight after the session, whatever the session frames
     carried: the tail of our own transmission, so it senses no channel."""
     with cwid.confirming(mycall, say):
         if io.burst_level is None:
@@ -2398,7 +2462,7 @@ def identify(io, mycall: str, bw: str, say=partial(print, flush=True), *, cancel
 def close_verdict(closed: bool, gateway: str) -> str:
     """Report local closure without inventing a remote acknowledgement.
 
-    `disconnect()` closes locally once its burst is transmitted. A VARA HF
+    `disconnect()` closes locally once its burst is transmitted. A
     peer does not acknowledge that burst, so True is not evidence of peer receipt.
     Keep the marker consumed by onair_session, and state its limited meaning.
     """
@@ -2409,7 +2473,7 @@ def close_verdict(closed: bool, gateway: str) -> str:
             "peer state is unknown and may persist until its inactivity timeout.")
 
 
-def main() -> int:
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gateway", required=True, help="called (gateway) callsign")
@@ -2429,6 +2493,10 @@ def main() -> int:
     ap.add_argument("--line-ptt", action="store_true",
                     help="required with --arm: key by driving that line. rigctld "
                          "only tunes, which it does before there is any RF about")
+    ap.add_argument("--cat-ptt", action="store_true",
+                    help="key and tune through the station's CAT owner, for a rig "
+                         "whose profile keys by CAT; replaces --rigctld, "
+                         "--ptt-device and --line-ptt")
     ap.add_argument("--freq", type=float,
                     help="dial frequency in kHz to tune before connecting, e.g. 7107.0 "
                          f"(asks for PKTUSB / {FILTER_HZ} Hz too, and refuses a "
@@ -2543,7 +2611,7 @@ def main() -> int:
     ap.add_argument("--cr-retry-form", choices=tuple(_CR_FORMS), default="full",
                     help="what the second and later connect-requests key: `full` "
                          "is this station's 41-symbol request (the default), "
-                         "`rekey32` the 32-symbol one a VARA HF caller re-keys — "
+                         "`rekey32` the 32-symbol one a caller re-keys — "
                          "one preamble tone and the same 31 payload tones. "
                          "Observed in recorded exchanges and flown on 2026-09-17: all 16 arms of "
                          "that campaign that transmitted re-keyed `rekey32`, the "
@@ -2568,7 +2636,7 @@ def main() -> int:
                          "gateway that read the generated frame through its "
                          "greeting idled at it on the first over it keyed after "
                          "the handover, five arms at three gateways on "
-                         "2026-09-06, and a VARA HF responder re-keys 1.37-1.43 s "
+                         "2026-09-06, and a responder re-keys 1.37-1.43 s "
                          "after its unkey in that phase, inside the 1.366 s "
                          "frame. `short` and `burst` both end early and both "
                          "carried six consecutive post-handover overs "
@@ -2580,7 +2648,14 @@ def main() -> int:
                     help="seconds of listening between connect-requests. Derived "
                          "from --timeout and --max-cr so the ladder covers the "
                          "window rather than its front; see cr_cadence")
+    return ap
+
+
+def main() -> int:
+    ap = build_parser()
     args = ap.parse_args()
+    if not np.isfinite(args.tx_tail) or args.tx_tail < 0:
+        ap.error("--tx-tail must be finite and nonnegative")
     from hfmodem.core.recording import resolve_recording
     try:
         selected = resolve_recording(args.recording, no_record=args.no_record, record=args.record)
@@ -2616,12 +2691,21 @@ def main() -> int:
     # loop — can only run if it knows the line, so --arm requires it, for the same
     # reason --expect-model is required: refusing to key beats keying with a safety
     # disabled. The gate is `core.ptt.arming_refusal` for every transmit tool alike;
-    # what is local is the exit convention.
-    if args.arm and (refusal := arming_refusal(args.ptt_device)):
+    # what is local is the exit convention. A CAT-keyed rig has no line: its unkey
+    # of last resort is its CAT owner's, which keys it in the first place.
+    if args.cat_ptt and (args.rigctld or args.ptt_device or args.line_ptt):
+        print("--cat-ptt keys and tunes through the station's CAT owner; it takes "
+              "no --rigctld, --ptt-device or --line-ptt")
+        return 2
+    if args.cat_ptt and args.tx_tail < TX_IDLE_HOLD_S:
+        print(f"--cat-ptt requires --tx-tail >= {TX_IDLE_HOLD_S:g} s: "
+              "CAT OFF must follow the protocol hold the peer expects")
+        return 2
+    if args.arm and not args.cat_ptt and (refusal := arming_refusal(args.ptt_device)):
         print(refusal)
         return 2
-    if args.arm and not args.line_ptt:
-        print("--arm requires --line-ptt: hamlib may tune but may not key")
+    if args.arm and not (args.line_ptt or args.cat_ptt):
+        print("--arm requires --line-ptt or --cat-ptt: hamlib may tune but may not key")
         return 2
 
     # Everything that can be checked without hardware is checked before the rig
@@ -2664,30 +2748,83 @@ def main() -> int:
     except ClaimError as exc:
         print(f"CLAIM NOT ADMITTED: {exc}", flush=True)
         return 2
+    status = None
     try:
-        return _run(args, identity, admission=admission, bank=peer_bank)
+        status = _run(args, identity, admission=admission, bank=peer_bank)
+        return status
     finally:
         if admission is not None:
-            admission.failed()
+            try:
+                admission.failed()
+            except BaseException as exc:
+                # Cleanup errors cannot license ordinary CAT after an unconfirmed OFF.
+                if status != CAT_UNKEY_UNCONFIRMED:
+                    raise
+                print(f"CAT run admission cleanup failed: {exc}", flush=True)
+
+
+def cat_owner(admission):
+    """The station's CAT driver, unopened, under this run's claim: the same owner
+    the PACTOR launcher keys a CAT rig through."""
+    from consolelib import station
+    selection = station.resolve_selection()
+    if not station.cat_ptt(selection.RIG_PROFILE):
+        raise RigError(f"{selection.RIG_NAME} keys by line, not CAT; use --line-ptt")
+    driver = station.station_driver(selection)
+    if admission is not None:
+        driver.claim_fd = admission.claim
+    return driver
 
 
 def _run(args, identity, *, bank, admission=None) -> int:
-    rig = None
-    if args.rigctld and not args.dry_run:
-        host, _, port = args.rigctld.partition(":")
-        rig = Rig(f"{host}:{int(port or 4532)}", args.arm, print,
-                  ptt_device=args.ptt_device, line_ptt=args.line_ptt)
+    if not args.cat_ptt or args.dry_run:
+        return _run_session(args, identity, bank=bank, admission=admission)
+    rig = Rig(None, False, print, cat=cat_owner(admission))
+    cleaned = False
+    failed = False
+    try:
+        _install_unkey_handlers(rig)
+        rig.armed = args.arm
+        status = _run_session(args, identity, bank=bank, admission=admission, rig=rig)
+    except BaseException:
+        failed = True
+        raise
+    finally:
         try:
+            rig.shutdown()
+        except BaseException as exc:
+            print(f"CAT owner cleanup failed: {exc}", flush=True)
+        else:
+            cleaned = True
+            atexit.unregister(rig.shutdown)
+        unconfirmed_off = rig.keyed or (rig.cat_on_submitted and rig.released_low is not True)
+        # Atexit cannot change the status already reported to the launcher.
+        if (not cleaned or unconfirmed_off) and (not failed or rig.cat_on_submitted):
+            print("*** CAT UNKEY UNCONFIRMED; RF MAY BE KEYED — "
+                  "unkey it at the rig now. ***", flush=True)
+            return CAT_UNKEY_UNCONFIRMED
+    return status if status in CAT_UNKEY_CONFIRMED_STATUSES else CAT_UNKEY_UNCONFIRMED
+
+
+def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
+    owner = "the station CAT owner" if args.cat_ptt else f"rigctld at {args.rigctld}"
+    if (args.rigctld or args.cat_ptt) and not args.dry_run:
+        try:
+            if not args.cat_ptt:
+                host, _, port = args.rigctld.partition(":")
+                rig = Rig(f"{host}:{int(port or 4532)}", args.arm, print,
+                          ptt_device=args.ptt_device, line_ptt=args.line_ptt)
+                _install_unkey_handlers(rig)
             model, dial = rig.identify()
-        except OSError as e:
-            print(f"CANNOT REACH rigctld at {args.rigctld} ({e}) — nothing keyed. "
+        except (OSError, RigError, PttError) as e:
+            print(f"CANNOT REACH {owner} ({e}) — nothing keyed. "
                   f"Start the daemon first; onair.sh does.")
             return PREKEY_REFUSED
-        print(f"  rigctld: model={model!r} dial={dial}")
+        print(f"  {'CAT' if args.cat_ptt else 'rigctld'}: model={model!r} dial={dial}")
         if not dial.isdigit():
             # A daemon that takes the command and answers nothing (or an RPRT
             # error) is a radio the daemon cannot talk to, not a wrong radio.
-            print(f"RIG NOT ANSWERING: rigctld at {args.rigctld} returned "
+            print(f"RIG NOT ANSWERING: {owner} returned "
                   f"{dial!r} for the dial — the daemon is up but the radio is "
                   f"not answering CAT. Check the rig is on and the daemon owns "
                   f"its port; nothing keyed.")
@@ -2706,8 +2843,8 @@ def _run(args, identity, *, bank, admission=None) -> int:
                 rig.set_freq(want)
                 rig.set_mode("PKTUSB", mode_passband(RIGS[resolve_rig()], FILTER_HZ))
                 st = rig.state()
-            except OSError as e:
-                print(f"TUNE FAILED: rigctld at {args.rigctld} went away while "
+            except (OSError, RigError) as e:
+                print(f"TUNE FAILED: {owner} went away while "
                       f"tuning ({e}) — nothing keyed.")
                 return PREKEY_REFUSED
             # Read the dial back rather than trusting the set: a QSY that did
@@ -2733,10 +2870,7 @@ def _run(args, identity, *, bank, admission=None) -> int:
     elif args.freq and not args.dry_run:
         # A dry run ignores the rig flags entirely, so a pasted live command
         # plus --dry-run rehearses instead of dying on a false diagnosis.
-        print("--freq needs --rigctld"); return 2
-
-    if rig is not None:
-        _install_unkey_handlers(rig)
+        print("--freq needs --rigctld or --cat-ptt"); return 2
 
     calls = (load_gateways(args.gateways, None, False)
              if args.gateways and not args.dry_run else [])
@@ -2871,7 +3005,7 @@ def _run(args, identity, *, bank, admission=None) -> int:
     for a in hs.unattributed:
         print(f"  a connect-response answered this call and names nobody: "
               f"{a.preamble} preamble tones exact, {a.heard} payload tones read, "
-              f"and the payload is VARA's own generator output for a callsign that "
+              f"and the payload matches the connect-response tone sequence for a callsign that "
               f"is not {args.gateway.upper()} and is not on the panel "
               f"(nearest {a.best_call} at {a.best_tones}). Somebody transmitted; "
               f"the recording is the evidence.", flush=True)

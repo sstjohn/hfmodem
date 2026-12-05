@@ -110,7 +110,7 @@ def test_strict_converter_stays_strict(audio):
         p4rx.audio_to_baseband(audio, FS)
 
 
-def test_genuine_repeat_renews_watch_without_second_delivery_and_bad_admissions_do_not():
+def test_genuine_repeat_renews_phase_without_watch_or_second_delivery():
     from hfmodem.tests.shrike.test_p4turn import machine
     m, _ = machine(role='irs', data='body', chirp_ack='toggle')
     delivered = []
@@ -123,18 +123,19 @@ def test_genuine_repeat_renews_watch_without_second_delivery_and_bad_admissions_
                    if r.observation.kind == Kind.CHIRP and r.observation.frame is not None)
         records.append(reg)
         m.observe(reg, now=at+round(3.31*FS))
-        assert m.peer_watch.onset == reg.observation.stream_sample
+        assert m.peer_phase.onset == reg.observation.stream_sample
+        assert m.peer_watch is None
         answer = m.decide(at+163200-m.lead)
         assert answer is not None
         m.keyed()
     assert delivered == [b'repeat source\r']
-    watch = m.peer_watch
-    assert watch.onset > records[0].observation.stream_sample
+    phase = m.peer_phase
+    assert phase.onset > records[0].observation.stream_sample
     for bad in (replace(records[0], outcome=Registered.EXPIRED), records[0],
                 replace(records[1], observation=replace(records[1].observation,
                     stream_sample=AT+360000, provisional=True))):
         m.observe(bad, now=AT+400000)
-        assert m.peer_watch is watch
+        assert m.peer_phase is phase and m.peer_watch is None
     assert delivered == [b'repeat source\r']
 
 

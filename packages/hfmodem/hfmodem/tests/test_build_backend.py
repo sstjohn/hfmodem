@@ -10,7 +10,7 @@ BACKEND = Path(__file__).resolve().parents[2] / 'native/build_backend.py'
 
 
 @pytest.mark.parametrize('native, pure, expected', [
-    (None, None, ['base']),
+    (None, None, ['setuptools-rust>=1.9']),
     ('0', None, ['base']),
     ('1', '1', ['base']),
     ('1', None, ['setuptools-rust>=1.9']),
@@ -26,7 +26,9 @@ def test_build_requirements(monkeypatch, native, pure, expected):
     # setuptools-rust is installed.
     monkeypatch.setattr(build_meta, 'get_requires_for_build_wheel', lambda settings=None: ['base'])
     monkeypatch.setattr(build_meta, 'get_requires_for_build_editable', lambda settings=None: ['base'])
+    monkeypatch.setattr(build_meta, 'get_requires_for_build_sdist', lambda settings=None: ['base'])
     backend = runpy.run_path(str(BACKEND))
     assert backend['get_requires_for_build_wheel']() == expected
     assert backend['get_requires_for_build_editable']() == expected
+    assert backend['get_requires_for_build_sdist']() == expected
     assert backend['build_wheel'] is build_meta.build_wheel

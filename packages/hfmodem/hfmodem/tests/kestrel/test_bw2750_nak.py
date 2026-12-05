@@ -3,7 +3,7 @@
 
 """Measured BW2750 unread-over recovery: silence, peer idle, generated request.
 
-VARA HF caller W9SSJ asked called station KC9GHZ with SESSION_OVER_NAK after an
+caller W9SSJ asked called station KC9GHZ with SESSION_OVER_NAK after an
 unread greeting. Native measurement and the recorded recovery qualify the waveform
 separately; a station outside that measurement keys the link's eight-pair NAK.
 """
@@ -66,7 +66,7 @@ def test_the_peer_idle_is_not_an_eight_pair_nak():
 
 
 @pytest.mark.skipif(not PEER_NAK.exists(),
-                    reason="the VARA HF caller idle-NAK recording requires the source checkout "
+                    reason="the caller idle-NAK recording requires the source checkout "
                            "(fixtures/bw2750-nak-0916)")
 def test_generated_request_matches_all_symbols_of_native_peer_recovery():
     from scipy.io import wavfile

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""A CHAT ON caller answers the answerer's idle connected-ack as VARA HF does."""
+"""A CHAT ON caller answers the answerer's idle connected-ack."""
 import numpy as np
 import pytest
 
@@ -44,7 +44,7 @@ def keyed(io, kind, bw='500', call=PEER):
 
 
 @pytest.mark.skipif(not R.CHAT.is_dir(), reason=f'recordings not present ({R.CHAT})')
-def test_recorded_idle_ack_draws_the_f20_the_stock_caller_keyed():
+def test_recorded_idle_ack_draws_the_f20_the_recorded_caller_keyed():
     io = R.IO()
     hs = A.VaraStationHandshake([KESTREL], io, bw='500', high_speed=True,
                                 compression='TEXT', chat=True)
@@ -114,7 +114,7 @@ def test_traffic_ack_or_chat_off_still_confirms(frame, chat):
 
 
 def test_32_symbol_idle_poll_behind_our_f20_is_answered_as_a_poll():
-    """Xara polls the empty turn with 1078/63, which VARA HF holds a BW500 turn with."""
+    """Xara polls the empty turn with 1078/63, which a BW500 station uses to hold the turn."""
     hs, io = calling()
     hs.on_rx_audio(ack(1))
     io.sent.clear()

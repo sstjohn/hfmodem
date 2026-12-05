@@ -99,8 +99,8 @@ def test_refused_deferred_trial_does_not_spend_maxtry():
 @pytest.mark.parametrize('bound', [True, False])
 def test_onair_1002_2057_controls_end_the_sl3_loop(bound):
     """WS8EOC answered CS2 to every SL2 copy of the empty seq=2 to the end of the
-    tape. The repeat bound ends that run with a QRT after the 36th copy; with it
-    off the tape's 69 copies go out, as flown."""
+    tape. Six qualified repeats now step down to SL1; the old repeat-bound
+    option cannot turn the remaining requests into QRT."""
     meta = json.loads((FIXTURE / 'controls.json').read_text())
     path = evidence.CAPTURES / meta['recording']
     if not path.is_file():
@@ -136,17 +136,12 @@ def test_onair_1002_2057_controls_end_the_sl3_loop(bound):
         if i >= 1:
             assert (a._inflight.seq, a._inflight.status, a._inflight.payload) == (2, 0x1a, b'')
             assert not a._outbuf and a._buffer_raw == 0
-    held = arq.P3_REPEAT_COPIES if bound else 71
-    assert levels == [2] * (held + 1)
-    trial = [(2, 1, b'+\r')] + [(2, 0x1a, b'')]*held
-    if bound:
-        assert seam.frames == trial + [(2, 0x9b, b'')]
-        assert a.transfer_unconfirmed['counter'] == 2
-        assert a.state is not arq.State.CONNECTED
-    else:
-        assert seam.frames == trial
-        assert a.role == arq.ISS and a.state == arq.State.CONNECTED
-        assert a._inflight.trial_from is None
+    held = 71
+    assert levels == [2] * 7 + [1] * (held - 6)
+    assert seam.frames == ([(2, 1, b'+\r')] + [(2, 0x1a, b'')] * 6
+                           + [(1, 0x1a, b'')] * (held - 6))
+    assert a.role == arq.ISS and a.state == arq.State.CONNECTED
+    assert a._inflight.trial_from is None and not a._qrt_pending
 
 
 @pytest.mark.parametrize('long_cycle', [False, True])

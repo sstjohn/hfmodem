@@ -214,8 +214,8 @@ def test_1112_replay_deduplicates_c2_and_acks_each_repeat_again(monkeypatch):
     assert max(e.get('cycle_end_sample', 0) for e in result['events']) > round(36.8*FS)
     c2 = [e for e in result['heard'] if e.get('status') == 2 and not e['provisional']]
     # The causal 369-symbol fit moves the second onset by one sample. Each
-    # repeat is acked again (WS8EOC 04:48Z), never broken into, so the watch
-    # reads every copy.
+    # repeat is acked again (WS8EOC 04:48Z), never broken into; the ordinary
+    # packet clock reads every copy without opening a crossing watch.
     assert [e['onset_sample'] for e in c2] == [1068446, 1248444, 1428449, 1608444]
     assert len({e['data'] for e in c2}) == 1
     assert accepted == [(True, False)] + [(False, True)]*3
@@ -236,29 +236,26 @@ def test_1112_replay_deduplicates_c2_and_acks_each_repeat_again(monkeypatch):
             [1428444, 1608444, 1788444]):
         assert emission['audio_end'] < protected
     assert expired
-    watch_cycle, = [e for e in result['events']
-                    if e['event'] == 'PeerWatchCycle' and e['at'] == 1608444]
-    assert watch_cycle['support_end'] == 1767213
-    # The watched prefix is prepared while input arrives. Those
+    assert not [e for e in result['events'] if e['event'] == 'PeerWatchCycle']
+    support_end = 1767213
+    # The ordinary prefix is prepared while input arrives. Those
     # checks precede the parent's V27 and may not construct/publish a body job.
     # Complete-body work still waits behind that actual key and stays expired.
     prefix = [snapshot for snapshot in expired if snapshot['now'] < 1771644]
     complete = [snapshot for snapshot in expired if snapshot['now'] >= 1771644]
     assert prefix and complete
     assert any(snapshot['now'] == 1608449+round(.810*FS) for snapshot in prefix)
-    assert any(snapshot['now'] == watch_cycle['support_end'] for snapshot in prefix)
+    assert any(snapshot['now'] == support_end for snapshot in prefix)
     for snapshot in prefix:
         assert snapshot['onset'] == 1608449
-        assert 1608449+round(.810*FS) <= snapshot['now'] <= watch_cycle['support_end']
+        assert 1608449+round(.810*FS) <= snapshot['now'] <= support_end
         assert not snapshot['expired'] and snapshot['publishable'] and not snapshot['jobs']
-        assert snapshot['watch'] is not None
-        assert snapshot['watch'].generation == watch_cycle['generation']
+        assert snapshot['watch'] is None
     for snapshot in complete:
         assert snapshot['onset'] == 1608444 and snapshot['expired']
         assert snapshot['now'] > 1771644 and not snapshot['publishable']
         assert not snapshot['jobs']
-        assert snapshot['watch'] is not None
-        assert snapshot['watch'].generation == watch_cycle['generation']
+        assert snapshot['watch'] is None
     turn, = turns
     assert not turn.outbox.inflight and turn.outbox.arq.tx_acked_bytes == 0
     assert turn._deferred is None

@@ -183,6 +183,13 @@ def test_offered_answer_waits_for_pending_gateway_packet_and_resumes(name, kind,
     assert m.decide(onset + at(.30)) is None
     end = onset + at(m.t[kind])
     retry = m.decide(end-m.lead)
+    if requester is offered:
+        # A pending, unchecked packet has not granted our request. Its own
+        # answer instant cannot authorize an off-grid crossing retry.
+        assert retry is not None and not m.can_key(retry)
+        m.refused('deadline', now=end-m.lead)
+        end = request.stream_sample + at(3.75 if kind == Kind.BODY else 7.5)
+        retry = m.decide(end-m.lead)
     assert retry is not None and m.can_key(retry)
     assert (retry.kind, retry.status, retry.state, retry.stream_sample) == (
         Kind.BODY, 0x40, State.IRS_BREAKIN, end)
@@ -286,9 +293,11 @@ def offered_driver(monkeypatch, name, *, holdback=0., lead=.025, read_cost=.004,
 
     def timed(*args, **kwargs):
         start = stream.sample_now()
+        independent = rx._watch_read_generation is not None
         records = read(*args, **kwargs)
         stream.wall = stream.sample_now()+at(read_cost)
-        reads.append((start, stream.sample_now()))
+        if not independent:
+            reads.append((start, stream.sample_now()))
         return records
 
     monkeypatch.setattr(rx, 'read_window', timed)
@@ -338,7 +347,7 @@ def test_offered_turn_driver_admits_the_prepared_continuation_in_its_slot(monkey
 
 @pytest.mark.parametrize('name,requester', [('V27', offered), ('W27', offered),
                                            ('V27', unoffered)])
-def test_offered_turn_driver_keys_the_request_when_a_25ms_read_cannot_fit(
+def test_25ms_read_deadline_never_keys_an_off_grid_request(
         monkeypatch, name, requester):
     tx, m, onset, due, reads = offered_driver(
         monkeypatch, name, holdback=.0191, lead=.049, read_cost=.025,
@@ -353,11 +362,22 @@ def test_offered_turn_driver_keys_the_request_when_a_25ms_read_cannot_fit(
     assert decision['proposed_at'] is not None
     assert abs(decision['proposed_at']-due) <= 1
     assert reads and all(start >= deadline for start, end in reads)
-    keyed, = tapes.keyed(tx.p4_probe)
-    assert (keyed['kind'], keyed['status'], keyed['payload'], keyed['state']) == (
-        Kind.BODY, 0x40, '', State.IRS_BREAKIN)
-    assert abs(keyed['at']-due) <= 1
-    assert not [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']
+    keys = tapes.keyed(tx.p4_probe)
+    if requester is offered:
+        # The unconfirmed word cannot move the long grid. This replay ends
+        # before its next valid slot, so the prepared body is refused.
+        assert not keys
+        refusals = [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']
+        assert len(refusals) == 1 and refusals[0]['reason'] == 'deadline'
+        assert abs(refusals[0]['at']-due) <= 1
+    else:
+        keyed, = keys
+        # The peer packet watch remains live while its word is unconfirmed.
+        # A body repeat would cross that incumbent's next short packet.
+        assert (keyed['kind'], keyed['word'], keyed['state']) == (
+            Kind.WORD, 'Y27', State.IRS_BREAKIN)
+        assert abs(keyed['at']-due) <= 1
+        assert not [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']
     assert not any(e['event'] == 'turn' for e in m.link_events)
     assert m.outbox.arq.tx_acked_bytes == 0
 
@@ -466,9 +486,9 @@ def test_offered_turn_answer_requires_a_full_owned_bare_word(name, requester, ca
 
 @pytest.mark.parametrize('counter', [0, 1, 3])
 @pytest.mark.parametrize('queued', [False, True])
-def test_stock_bare_v27_after_a_greeting_ack_keys_gateway_body_without_handback_seed(
+def test_stock_bare_v27_after_incomplete_greeting_keeps_answering(
         counter, queued):
-    """Paper arm C: a bare gateway V27 gets a Y27-headed IRS body."""
+    """Neither an empty queue nor gated setup bytes justify taking a mail turn."""
     m, a = machine(role='irs', data='long', breakin='stock', managed_application=True)
     ack = propose_ack(m, ack_frame(FS, b'greeting', counter))
     m.keyed()
@@ -482,10 +502,8 @@ def test_stock_bare_v27_after_a_greeting_ack_keys_gateway_body_without_handback_
     assert m.state == State.IRS_ANSWER
     due = max(ack.stream_sample + at(1.25), onset + m.turnaround)
     reply = m.decide(due-m.lead)
-    assert (reply.kind, reply.status, reply.state, reply.stream_sample,
-            reply.purpose) == (Kind.BODY, 0x40, State.IRS_BREAKIN, due, 'gateway-irs')
-    assert reply.payload == b''
-    m.keyed()
+    assert reply is None or reply.kind == Kind.WORD
+    assert m.state == State.IRS_ANSWER
     assert not any(e['event'] == 'handback-seed' for e in m.link_events)
     assert not any(e['event'] == 'handback-offer' for e in m.link_events)
 
@@ -559,18 +577,13 @@ def test_k4msu_2987032f_replay_through_the_first_divergent_key():
 
 @pytest.mark.parametrize('name,onset', [('ve3kpg', 45.365), ('ws8eoc', 24.113),
                                       ('ws8eoc-1127', 25.360)])
-def test_greeting_replays_stop_at_first_gateway_body_after_bare_v27(name, onset):
-    """Paper arm C: the first divergent key is a Y27-headed IRS body."""
+def test_greeting_replays_with_empty_queue_keep_answering_bare_v27(name, onset):
+    """An IRS word alone cannot manufacture a reason to take the mail turn."""
     probe = replay(name, onset + 1.00)
     assert any(e.get('word') == 'V27' and not e['provisional']
                and abs(e['onset_sample'] / FS - onset) < .015 for e in probe.heard)
     keys = tapes.keyed(probe, onset)
-    first, = keys
-    assert (first['kind'], first['status'], first['state'], first['payload']) == (
-        Kind.BODY, 0x40, State.IRS_BREAKIN, '')
-    assert abs(first['at']/FS-onset-.33) < .015
-    assert first['waveform_sha256'] == fingerprint(
-        p4breakintx.changeover_packet(b'', 0x40, word='Y27'))
+    assert keys and all(e['kind'] == Kind.WORD and e['state'] == State.IRS_ANSWER for e in keys)
     assert not any(e['event'] == 'handback-seed' for e in probe.link_events)
     assert not any(e['event'] == 'handback-offer' for e in probe.link_events)
 

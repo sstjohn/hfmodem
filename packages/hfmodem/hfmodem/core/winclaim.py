@@ -713,6 +713,11 @@ def _launch_admission(descriptor):
 
 
 def spawn(descriptor, argv, *, role, handles, **options):
+    from hfhost._lifecycle_worker import worker
+    return worker.call(_spawn_owned, descriptor, argv, role=role, handles=handles, **options)
+
+
+def _spawn_owned(descriptor, argv, *, role, handles, **options):
     from . import claim, winproc
     if role not in ('python', 'supervisor', 'one-shot', 'cleanup', 'inspector', 'recorder'):
         raise claim.ClaimError('claim.spawn requires a Python launch role')
@@ -744,43 +749,51 @@ def spawn(descriptor, argv, *, role, handles, **options):
                 environment.pop('RIG_CLAIMED', None)
             else:
                 environment['RIG_CLAIMED'] = str(claim.claim_path())
-            process = winproc.python_suspended(argv[1:], creationflags=flags,
-                                               env=environment, **options)
-            from .winproc import _inspect_checkpoint as checkpoint
-            copied = duplicate(int(process._handle))
-            try:
-                child = winproc._pin(copied, process.pid, winproc.END)
-            except BaseException:
-                close_handle(copied)
-                raise
-            from . import coexist
-            coexist.event('launch_created', child_pid=child.pid, child_started=child.started)
-            checkpoint('launch_after_creation')
-            winproc.create_launch(child, role=role)
-            checkpoint('launch_after_record')
-            pushed = {}
-            sources = ({'claim': source.fd} if source is not None else {}) | dict(handles)
-            for name, fd in sources.items():
-                pushed[name] = winproc.push_handle(child, handle(fd))
-                winproc.advance_launch(child, 'created', handles=pushed)
-                checkpoint(f'launch_after_push_{name}')
-            winproc.advance_launch(child, 'resuming')
-            checkpoint('launch_after_resuming')
-            winproc.resume(child)
-            checkpoint('launch_after_resume')
+            from . import winownership
+            from .winconsole import child_streams
+            for name, stream in zip(('stdin', 'stdout', 'stderr'), child_streams(
+                    tuple(options.get(k) for k in ('stdin', 'stdout', 'stderr')))):
+                if stream is not None:
+                    options[name] = stream
+            def prepare(process):
+                nonlocal child
+                from .winproc import _inspect_checkpoint as checkpoint
+                copied = duplicate(int(process._handle))
+                try:
+                    child = winproc._pin(copied, process.pid, winproc.END)
+                except BaseException:
+                    close_handle(copied)
+                    raise
+                from . import coexist
+                process._hfmodem_launch_entry = child
+                child._lifecycle_process = process
+                coexist.event('launch_created', child_pid=child.pid, child_started=child.started)
+                checkpoint('launch_after_creation')
+                winproc.create_launch(child, role=role)
+                checkpoint('launch_after_record')
+                pushed = {}
+                sources = ({'claim': source.fd} if source is not None else {}) | dict(handles)
+                for name, fd in sources.items():
+                    pushed[name] = winproc.push_handle(child, handle(fd))
+                    winproc.advance_launch(child, 'created', handles=pushed)
+                    checkpoint(f'launch_after_push_{name}')
+                winproc.advance_launch(child, 'resuming')
+                checkpoint('launch_after_resuming')
+            def create(owner, command, **kwargs):
+                kwargs['creationflags'] &= ~4
+                return winproc.python_suspended(command[1:], lifecycle_owner=owner, **kwargs)
+            owner = winownership.spawn(source, argv, prepare=prepare, creationflags=flags,
+                                       resume_process=lambda proc: winproc.resume(child),
+                                       create_suspended=create,
+                                       env=environment, **options)
+            process = owner.proc
+            winproc._inspect_checkpoint('launch_after_resume')
             return claim.Launch(process, child)
         except BaseException:
-            try:
-                if process is not None:
-                    process.terminate()
-                    process.wait(timeout=winproc.KILL_WAIT_S)
-            finally:
-                if child is not None:
-                    child.close()
-                if process is not None:
-                    for stream in (process.stdin, process.stdout, process.stderr):
-                        if stream is not None:
-                            stream.close()
+            if process is not None:
+                winownership.stop(process, 12.0)
+            if child is not None:
+                child.close()
             raise
         finally:
             if bridge is not None:

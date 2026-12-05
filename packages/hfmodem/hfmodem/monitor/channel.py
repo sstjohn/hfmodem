@@ -16,7 +16,7 @@ from scipy.signal import fftconvolve, firwin
 
 from hfmodem.monitor import FS
 
-#: Where every monitor runner moves its track to: VARA's and ARDOP's centre, the
+#: Where every monitor runner moves its track to: the VARA and ARDOP centre, the
 #: PACTOR-1 pair's and PACTOR-2 carriers' midpoint, and the PACTOR-4 chirp's
 #: packet-long mean (its carriers average 1040 Hz at the header, 1957 at the end).
 NOMINAL_HZ = 1500.0

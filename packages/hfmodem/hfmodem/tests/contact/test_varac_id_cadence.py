@@ -301,7 +301,7 @@ def test_qso_end_identifies_once_on_its_frequency_before_return(closing):
         d.do('/bye' if closing == 'local' else '/stop')
     d.drive()
     d.tick()
-    # The closer IDs first, as VARA HF stations do; only a peer close waits for the peer's ID.
+    # The closer IDs first; only a peer close waits for the peer's ID.
     assert [(i['dial'], i['after_peer']) for i in d.ids] == [(14106500, closing == 'peer')]
     assert d.flow.dial == 14105000
     d.tick()

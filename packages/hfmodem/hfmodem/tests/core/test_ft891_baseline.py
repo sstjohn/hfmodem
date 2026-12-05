@@ -97,7 +97,8 @@ def test_profile_and_flight_consumers():
                              audio_in='USB Audio Device', audio_out='USB Audio Device')
     assert asdict(config.Audio()) == dict(input='', output='', rate=48000,
         blocksize=128, latency='low', input_gain=.04, tx_drive=.6,
-        tx_latency_ms=None, capture_dir='')
+        tx_latency_ms=None, capture_dir='', wasapi_mode='exclusive',
+        wasapi_auto_convert=False)
     assert config.GAIN_RANGE == (.005, .10)
     assert config.tx_latency_ms() == 20
     assert config.tx_latency_ms(0) == 0

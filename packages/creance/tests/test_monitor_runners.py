@@ -150,7 +150,7 @@ def test_kestrel_one_hot_burst_names_no_protocol():
 
 
 def test_kestrel_dbpsk_burst_names_no_protocol():
-    """A differential-BPSK collapse on VARA's control sub-bands with no token
+    """A differential-BPSK collapse on VARA control sub-bands with no token
     pattern resolved. It fires 45 times across seven regression-corpus recordings
     that hold no VARA — 80 m band noise, the PACTOR-1 captures, the PACTOR-3
     reference waveform — against 14 on the three VARA fixtures, so the shape may not carry the
@@ -505,7 +505,7 @@ def test_shrike_reads_pactor3_headers_off_the_track_grid():
 @_live(SHRIKE)
 @pytest.mark.parametrize("fixture", ["pos_vara_dbpsk.wav", "pos_vara_session.wav"])
 def test_shrike_says_no_pactor3_codeword_over_vara(fixture):
-    """VARA's PSK spells control codewords, nine across these two, at +31 and
+    """VARA PSK spells control codewords, nine across these two, at +31 and
     +52 Hz. Their comb is flat and no three keep a cycle."""
     assert not [d for d in _detections(fixture, SHRIKE) if d["protocol"] == "PACTOR-3"]
 

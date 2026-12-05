@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Records 1 and 0 — the bottom two rungs of the ladder — off VARA HF station audio.
+"""Records 1 and 0 — the bottom two rungs of the ladder — off station audio.
 
 Host ``BITRATE (2)`` and ``BITRATE (1)``, 41 and 24 bps, recorded on 2026-09-04.
 The overs here are the ones at those levels with no noise on them.

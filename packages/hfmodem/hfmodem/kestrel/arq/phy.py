@@ -47,7 +47,7 @@ from ..vara import vara_mfsk as _mfsk
 
 ONSET = 3000  # BW500 column-0 centre sample index (head-room for the demod pad)
 
-# VARA's real BW500 control channel is a set of short fixed DBPSK tokens
+# The VARA BW500 control channel is a set of short fixed DBPSK tokens
 # (spec 02 §2.6). A native kestrel control frame rides the ~4.3 s DATA waveform,
 # so burst length alone separates the two on receive.
 CONTROL_TOKEN_MAX_SAMPLES = 40000       # ~0.83 s; DATA/native-control overs are ~4.3 s
@@ -77,9 +77,9 @@ def render_token(name: str, bw: str = "500") -> np.ndarray:
 def detect_token(audio: np.ndarray, bw: str = "500"):
     """Classify a short received burst as a VARA control token, or None.
 
-    At BW2300 the classifier is the preamble reader, not the DBPSK table: no VARA
-    HF station has been recorded keying that table, and on the one BW2300 recording
-    held with VARA HF stations at both ends it matches none of the thirteen short control
+    At BW2300 the classifier is the preamble reader, not the DBPSK table: no
+    station has been recorded keying that table, and on the one BW2300 recording
+    held with stations at both ends it matches none of the thirteen short control
     bursts while the preamble reader takes all eleven acknowledgements among them
     at 55-60 alignments against a threshold of 3 [see vara_control].
     """
@@ -111,8 +111,8 @@ def speed_ladder(bw) -> list:
     The gear-shift can only reach levels this station can key, which need not be
     every level it can read, and it may not go BELOW the base one: the ARQ block
     is sized at the base level's capacity  [see :func:`payload_size`], so record 2
-    — keyable since its training preamble came off the tape, and the step a real
-    VARA pair drops to — cannot carry one. Its frame holds 48 bytes where a block
+    — keyable since its training preamble came off the tape, and the step the recorded
+    station pair drops to — cannot carry one. Its frame holds 48 bytes where a block
     is 89, and rendering one into it loses 42 bytes an over, on an over whose CRC
     is clean at the far end.
 
@@ -243,7 +243,7 @@ def lower_level(bw, level: int, steps: int = 1) -> int:
 def close_level(bw) -> int:
     """The record the over that CLOSES a delivery is keyed at.
 
-    A VARA HF sender drops a speed level for it and goes straight back up for the
+    A sender drops a speed level for it and goes straight back up for the
     next delivery's first over, so the record is the sender's statement about
     the block and not about the channel. It goes with the per-frame field the
     full over in front announced  [see ``vara_arq._frame_field``]: across eight
@@ -251,21 +251,21 @@ def close_level(bw) -> int:
     behind a full over carrying ``0x81`` close at record 2 and the two behind
     ``0x89`` close at the base level. ``0x89`` is not a value this station keys,
     so its own close has one record to go to. The byte is not the whole of it: a
-    VARA HF responder closed at the base level behind ``0x81`` three times in a row
+    responder closed at the base level behind ``0x81`` three times in a row
     to this station, and was read 93 of 93 each time — what the record buys is
     being read, and record 2 is the one a responder reads from us.
 
     That leaves the pair we keyed until this was read — ``0x81`` and a base-level
     close — one no recording holds, and a responder handed it answers with the
     continue burst and waits for a message that has already ended. The body is
-    not the difference: our close is byte-identical to a VARA HF station's at
+    not the difference: our close is byte-identical to a station's at
     both records.
 
     Record 2's body is 48 bytes against the base level's 90, so a close longer
     than 47 payload bytes does not fit one and stays where it is; no recording
-    holds a VARA HF station in that case  [see ``_tx_data_over``].
+    holds a station in that case  [see ``_tx_data_over``].
 
-    BW500 closes the same way: a VARA HF pair's 200-byte delivery is four level-4
+    BW500 closes the same way: a pair's 200-byte delivery is four level-4
     bodies behind ``95 91 8d 81`` and then a record-2 body of 35, the record the
     narrow renderer keys as ``level=2``  [see rx.varahf500.ROBUST_LEVEL]. BW2750
     has no record below its base one and stays there."""
@@ -285,8 +285,8 @@ _VARA_BODY = 90
 _VARA_OVER_PAYLOAD = 89        # body[89] is a per-frame field, never payload
 _VARA_TRAILER = 0x14
 
-#: What a VARA HF station writes at ``body[88:90]`` to close a SHORT over. Measured,
-#: not fitted: a VARA HF link of 2026-08-26 rendered the same 65-byte login
+#: What a station writes at ``body[88:90]`` to close a SHORT over. Measured,
+#: not fitted: a recorded link of 2026-08-26 rendered the same 65-byte login
 #: block this station sends, and its over is byte-identical to ours through
 #: body[87] and carries ``04 82`` where we carried ``00 00``. Every short block in
 #: those three sessions holds it — 2, 3, 50 and 65 payload bytes, both stations,
@@ -297,7 +297,7 @@ _VARA_TRAILER = 0x14
 #: ``00 00``, which is why every check on envelope, duration, band and symbol
 #: count passed while the peer waited for an over that had not ended.
 _VARA_SHORT_END = (0x04, 0x82)
-#: The short end's field with no room for the trailer: a VARA HF station closed
+#: The short end's field with no room for the trailer: a station closed
 #: eight bytes at record 0 as payload then ``04 0b``, where the field of a close with its
 #: trailer ends in binary 10.
 _NO_TRAILER = 0x09
@@ -326,8 +326,8 @@ def vara_body(payload: bytes, callsign: str, tail: int = 0,
     caller's callsign CRC high byte, zero fill, and :data:`_VARA_SHORT_END` in
     the last two, which is the 90-byte form laid out over 35.
 
-    A short over ends on :data:`_VARA_SHORT_END`, which is what closes it: a VARA
-    HF station answers an over that carries it with one 0.470 s control burst and takes
+    A short over ends on :data:`_VARA_SHORT_END`, which is what closes it: a
+    station answers an over that carries it with one 0.470 s control burst and takes
     the turn, and answers the same over ending ``00 00`` by acknowledging twice and
     then waiting for the rest of a message that never comes.
 
@@ -348,8 +348,8 @@ def vara_body(payload: bytes, callsign: str, tail: int = 0,
     # delivery at  [vara_arq._note_close_level].
     body[-2] = level
     body[:len(pl)] = pl
-    # The short end owns the last two bytes whatever the payload leaves: a VARA
-    # HF station closes 8 bytes at record 0 as payload then ``04 0b``, and read ours laid
+    # The short end owns the last two bytes whatever the payload leaves: a
+    # station closes 8 bytes at record 0 as payload then ``04 0b``, and read ours laid
     # the other way — the trailer written over the level byte — then faulted.
     tail = [_VARA_TRAILER, _vf.trailer_marker(callsign)]
     room = body_len - 2 - len(pl)
@@ -372,7 +372,7 @@ def vara_payload(body: bytes, length: int | None = None,
     with no such pattern is a full 89 bytes of payload. A stray 0x14 inside
     compressed payload fails the pattern unless the payload itself ends in the
     whole trailer, which is where the ambiguity genuinely lives — the real
-    length field (the body's last byte but one is the unreversed candidate) would
+    length field (the body's last byte but one is an unspecified candidate) would
     close it.
 
     ``body_len`` is the speed level's whole body, and the default is the base
@@ -412,7 +412,7 @@ def vara_payload(body: bytes, length: int | None = None,
                 return b[:-1]
             raise ValueError('nonfinal short frame has no delimiter')
     # A short field with no room left for the trailer: the byte in front of the
-    # field is the short end's own, not payload. A VARA HF station closed a
+    # field is the short end's own, not payload. A station closed a
     # greeting at record 0 on 2026-09-23 as `0\rF> 56\r` then 04 0b, and read whole the
     # 0x04 reached the host as the head of the next message.
     # These explicit terminal kinds are independent of the caller CRC's low
@@ -564,7 +564,7 @@ def decode_level(audio: np.ndarray, bw, expected_level: int,
     to key it at, or None when no burst is found in it.
 
     Level 4 and under is the base path every bandwidth already has, and there a
-    burst is found only by a clean frame, at any record: a VARA HF ISS resends at
+    burst is found only by a clean frame, at any record: an ISS resends at
     a level of its own choosing, down to 1. Above it the family that owns the
     (bw, level) row reads the burst, trying the expected row first and then the
     rest of its class: the peer may have keyed another row of it, and ``level``
@@ -694,7 +694,7 @@ def _tone_burst(x: np.ndarray, bw, host: int, *, frames: int = 1) -> bool:
             and after.mean() <= floor * (1 + 3 * dev / np.sqrt(tail)))
 
 
-#: A VARA HF station's closing CW ident: Morse in 2048-sample units (28 WPM), a
+#: A station's closing CW ident: Morse in 2048-sample units (28 WPM), a
 #: 1500 Hz mark keyed over a 750 Hz tone at half its amplitude that holds from the
 #: first mark to three units past the last, so a mark carries both tones.
 #: WI9YZA's, 2026-10-21, is 3.25 s behind its close: a level-6 span.
@@ -709,7 +709,7 @@ _MORSE = {code: ch for ch, code in MORSE.items()}
 
 
 def ident(x: np.ndarray) -> str | None:
-    """The callsign of a VARA HF station's CW ident in ``x``, or None. Found by the two
+    """The callsign of a station's CW ident in ``x``, or None. Found by the two
     tones carrying the band and the keying reading as Morse, which no VARA
     burst does: a tone row spreads over every carrier of its row."""
     n = len(x) // _IDENT_BLOCK
@@ -1061,7 +1061,7 @@ def decode(audio: np.ndarray, bw="500") -> DecodedFrame:
     """Decode one burst rendered by :func:`render` into a bandwidth-neutral frame."""
     if _wideband(bw):
         # BW2300 does not signal the level, so it is trialled; BW2750 holds one
-        # reversed record and there is nothing to trial.
+        # defined record and there is nothing to trial.
         lv = None if str(bw) == "2300" else base_level(bw)
         fr = _rx2300.decode_burst(np.asarray(audio, float), lv)
         pl = fr.payload

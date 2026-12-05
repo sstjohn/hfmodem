@@ -247,7 +247,7 @@ def varied(air, link):
     link.add_argument('--table-bank', metavar='DIR', help=table_bank.HELP)
     link.add_argument('--cr-retry-form', choices=RETRY_FORMS, default=None,
                       help="what a re-keyed connect-request goes out as: this station's 41-symbol request "
-                           "(one arm's default) or the 32-symbol form a VARA HF caller re-keys (a campaign's)")
+                           "(one arm's default) or the 32-symbol form a caller re-keys (a campaign's)")
     link.add_argument('--data-retries', action='store_true',
                       help='repeat an unacknowledged DATA rather than close with delivery unconfirmed (off '
                            'since 2026-09-12). At BW2750 this also drops --probe-intermediate-query, which the '
@@ -265,9 +265,9 @@ def retry_form(args):
     """The re-keyed request's form, which one arm and a campaign default differently.
 
     One arm asks with this station's own 41-symbol request, which is what the
-    assessed arms flew. A campaign asks with the 32-symbol form a VARA HF caller
+    assessed arms flew. A campaign asks with the 32-symbol form a caller
     re-keys, because what a campaign is measuring is which gateways answer at all
-    and that is the form gateways hear from VARA HF callers. Naming the flag says
+    and that is the form gateways hear from callers. Naming the flag says
     it for both.
     """
     return args.cr_retry_form or ('rekey32' if getattr(args, 'action', None) == 'campaign'
@@ -281,7 +281,8 @@ def head(mode, peer, args, name):
     is no band flag on the line at all. `--log` is taken off the line by
     `onair.sh` before any verb reads a positional, so it stands here harmlessly.
     """
-    return launcher_command(mode.launcher) + [peer['call'], str(peer['centre_hz']), str(args.bw),
+    command = launcher_command(mode.launcher, profile=getattr(args, 'selected_profile', None))
+    return command + [peer['call'], str(peer['centre_hz']), str(args.bw),
             '--log', name]
 
 
@@ -361,7 +362,7 @@ def ready(mode, plan):
 #
 # It still cannot say WHO is there, which is the only question a campaign has: a
 # gateway already in a session will not answer, and a free one answers under
-# other traffic. Only a demodulator separates those, and VARA's own reading needs
+# other traffic. Only a demodulator separates those, and the VARA reading needs
 # the codec open, which a scan cannot afford at every stop. So `is_target` is None
 # and `confidence` is 0.0, and the detail line says as much.
 #
@@ -589,11 +590,19 @@ def from_supervisor(path, record):
                              signal_reports=reports, stops=stops))
 
 
-def records(mode):
-    """Every VARA arm: this console's, and the supervisor's, in one spelling."""
-    read = [read_json(path) for path in mode.arms.glob('*/provenance.json')]
+def records(mode, *, call=None, skipped=None):
+    """Every readable VARA arm, including the supervisor's older spelling."""
+    from .logbook import read_metadata
+    read = [row for path in mode.arms.glob('*/provenance.json')
+            if (row := read_metadata(path, call=call, skipped=skipped)) is not None]
     for path in mode.arms.glob('*.json'):
-        read.append(from_supervisor(path, read_json(path)))
+        try:
+            row = read_json(path)
+            if call is None or row.get('gateway') == call:
+                read.append(from_supervisor(path, row))
+        except (OSError, ValueError, KeyError, TypeError):
+            if skipped is not None:
+                skipped.append(path)
     return read
 
 

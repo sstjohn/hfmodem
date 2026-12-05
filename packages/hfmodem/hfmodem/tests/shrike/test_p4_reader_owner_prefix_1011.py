@@ -12,7 +12,7 @@ def _assert_prefix(result, row):
     assert owner['proposal'] is keys[0] is captures[0][0]
     generation = owner['generation']
     assert generation is not None
-    assert generation == owner['proposal'].peer_watch_generation
+    assert owner['proposal'].peer_watch_generation is None  # Watch starts after this key.
     assert generation == owner['watch'].generation == owner['receiver_watch'].generation
     reads = row['reads']
     word = 8236750

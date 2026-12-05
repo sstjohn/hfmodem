@@ -151,7 +151,7 @@ def test_deadman_kills_a_process_that_swallows_the_exit(tmp_path):
     try:
         _wait_for_key(proc, events)
         proc.send_signal(signal.SIGINT)
-        assert proc.wait(timeout=5) != 0
+        assert proc.wait(timeout=5) == 1
         assert "False" in _events(events)
     finally:
         _stop(proc)
@@ -277,8 +277,27 @@ def test_the_bridge_answers_every_signal_that_ends_a_session(tmp_path, sig):
     try:
         _wait_for_key(proc, events)
         proc.send_signal(sig)
-        assert proc.wait(timeout=6) != 0
+        assert proc.wait(timeout=6) == 1
         assert "False" in _events(events), f"{sig.name} left the transmitter up"
+    finally:
+        _stop(proc)
+
+
+@SIGNALS
+def test_a_second_signal_keeps_the_line_panic_status(tmp_path):
+    body = """
+original_unkey = rig.unkey_hard
+def unkey(why):
+    original_unkey(why)
+    signal.raise_signal(signal.SIGTERM)
+rig.unkey_hard = unkey
+rig.key(True)
+signal.raise_signal(signal.SIGTERM)
+"""
+    proc, events = _run_driver(tmp_path, body, delay=0, tool_handlers=True)
+    try:
+        assert proc.wait(timeout=6) == 1
+        assert "False" in _events(events)
     finally:
         _stop(proc)
 

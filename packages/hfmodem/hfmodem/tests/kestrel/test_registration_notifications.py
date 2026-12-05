@@ -14,8 +14,8 @@ from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F
 from hfmodem.tests.kestrel.test_compression import IO
 
 
-#: Two reference instances on the audio bench, each sent MYCALL.
-STOCK_P0 = Path(__file__).parents[1] / 'contact' / 'fixtures' / 'varac-p0.json'
+#: Two bench endpoints, each sent MYCALL; replies recorded in the transcript.
+RECORDED_P0 = Path(__file__).parents[1] / 'contact' / 'fixtures' / 'varac-p0.json'
 
 
 class Clock:
@@ -73,17 +73,17 @@ def test_registration_names_the_calls_five_seconds_after_each_mycall(endpoint, c
         'REGISTERED N0DX' if full else 'REGISTERED', 'ENCRYPTION DISABLED']
 
 
-@pytest.mark.skipif(not STOCK_P0.exists(), reason='bench transcript not present')
-def test_registration_matches_the_stock_bench_transcript(endpoint, clock):
+@pytest.mark.skipif(not RECORDED_P0.exists(), reason='bench transcript not present')
+def test_registration_matches_the_recorded_bench_transcript(endpoint, clock):
     session, modem, lines = endpoint
-    events = json.loads(STOCK_P0.read_text())['item4/20261018-135808-chat.jsonl']
+    events = json.loads(RECORDED_P0.read_text())['item4/20261018-135808-chat.jsonl']
     mycall = next(e for e in events if e['who'] == 'A' and e['text'].startswith('MYCALL'))
-    stock = [e for e in events if e['who'] == 'A' and e['kind'] == 'cmd_rx'
+    recorded = [e for e in events if e['who'] == 'A' and e['kind'] == 'cmd_rx'
              and e['text'].startswith(('REGISTERED', 'ENCRYPTION'))]
-    assert [e['text'] for e in stock] == ['REGISTERED W9SSJ', 'ENCRYPTION DISABLED']
-    assert 5 <= stock[0]['t'] - mycall['t'] < 5.1
+    assert [e['text'] for e in recorded] == ['REGISTERED W9SSJ', 'ENCRYPTION DISABLED']
+    assert 5 <= recorded[0]['t'] - mycall['t'] < 5.1
     assert registration_after(session, modem, lines, clock, mycall['text'], 5) == [
-        e['text'] for e in stock]
+        e['text'] for e in recorded]
 
 
 def test_an_installed_cipher_provider_withholds_encryption_disabled(endpoint, clock, monkeypatch):

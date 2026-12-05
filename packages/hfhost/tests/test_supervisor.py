@@ -18,12 +18,12 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from hfmodem.tests import hermetic
 
 if os.name == "nt":
     import _winapi
 
 from hfhost.config import ModemConfig, Quirks, SpawnGroupConfig
+from hfhost._lifecycle_worker import worker as lifecycle_worker
 from hfhost.supervisor import (
     _MODEM_UNKEY_BUDGET_S,
     _UNKEY_GRACE_S,
@@ -35,15 +35,6 @@ from hfhost.supervisor import (
 
 SLEEPER = (sys.executable, "-c", "import time; time.sleep(60)")
 FAST_EXIT = (sys.executable, "-c", "import sys; sys.exit(1)")
-
-#: On Windows `terminate()` is TerminateProcess: there is no signal to unkey on.
-UNKEY = pytest.mark.xfail(
-    os.name == "nt", strict=True,
-    reason="hfhost Windows stop ladder lacks cooperative unkey before TerminateProcess")
-#: ...and the wait on a terminated process returns, so `_reap` is never reached.
-REAPING = pytest.mark.xfail(
-    os.name == "nt", strict=True,
-    reason="hfhost Windows shutdown bypasses held-open-output reaping and error reporting")
 
 FAST = dict(fast_fail_s=5.0, breaker_threshold=3, down_retry_s=0.3,
             backoff_initial_s=0.01, backoff_max_s=0.03)
@@ -74,6 +65,7 @@ def test_spawn_alive_stop(tmp_path):
 
 
 def test_spawn_failure_raises(tmp_path):
+    from hfmodem.tests import hermetic
     hermetic.guard.admit(["/nonexistent/definitely-not-a-binary"], os.environ)
     p = ModemProcess("bad", ("/nonexistent/definitely-not-a-binary",),
                      log_path=str(tmp_path / "bad.log"))
@@ -142,6 +134,10 @@ _KEYED_MODEM_SRC = (
     "    raise SystemExit(0)\n"
     "signal.signal(signal.SIGTERM,\n"
     "              signal.SIG_IGN if sys.argv[2] == 'deaf' else unkey)\n"
+    "if os.name == 'nt':\n"
+    "    from hfmodem.core import winproc\n"
+    "    winproc.declare_grace(7.0)\n"
+    "    winproc.install_channels()\n"
     "open(sys.argv[1] + '.up', 'w').write(str(os.getpid()))\n"
     "while True: time.sleep(0.02)\n"
 )
@@ -157,7 +153,6 @@ def keyed_modem(marker, *, deaf: bool = False, unkey_s: float = 0.0):
             "deaf" if deaf else "unkeys", str(unkey_s))
 
 
-@UNKEY
 @pytest.mark.realtime
 def test_kill_and_respawn_lets_a_keyed_modem_unkey_first(tmp_path):
     """A recycle fires when the modem is presumed unresponsive, which is when
@@ -180,7 +175,6 @@ def test_kill_and_respawn_lets_a_keyed_modem_unkey_first(tmp_path):
         p.stop()
 
 
-@UNKEY
 @pytest.mark.realtime
 def test_kill_and_respawn_insists_when_the_modem_ignores_sigterm(tmp_path):
     """The grace is an opportunity, not a promise to wait: a modem that will
@@ -203,7 +197,6 @@ def test_kill_and_respawn_insists_when_the_modem_ignores_sigterm(tmp_path):
         p.stop(term_timeout_s=0.3)
 
 
-@UNKEY
 @pytest.mark.realtime
 def test_the_grace_covers_a_modem_spending_its_unkey_budget(tmp_path):
     """A modem asking a slow or silent rigctld spends seconds with the key still
@@ -314,7 +307,6 @@ def _run_bounded(fn, timeout=15.0):
     return not t.is_alive(), result.get("error")
 
 
-@REAPING
 def test_kill_and_respawn_reports_a_grandchild_still_holding_stdout(tmp_path):
     """`_reap` on the recycle's SIGKILL branch, reached by a leader that ignores
     SIGTERM: communicate(timeout=...) bounds a genuinely held-open pipe and
@@ -336,12 +328,9 @@ def test_kill_and_respawn_reports_a_grandchild_still_holding_stdout(tmp_path):
         p.stop()
 
 
-@REAPING
-def test_kill_and_respawn_replaces_the_modem_even_when_the_stop_reports(tmp_path):
-    """The recycle exists to put a fresh modem there. `_reap` reporting a
-    held-open pipe has still killed the process, so skipping the respawn leaves
-    the entry with no handle and no spawn: a modem that never comes back and
-    never says so."""
+def test_kill_and_respawn_retains_owner_when_the_stop_reports(tmp_path):
+    """A held output means retirement is unresolved; retain ownership so a
+    replacement cannot race the old tree."""
     proc, end_grandchild = _leader_with_pipe_holding_grandchild(tmp_path, "kb",
                                                                ignore_term=True)
     p = ModemProcess("kb", SLEEPER, log_path=str(tmp_path / "kb.log"))
@@ -349,15 +338,17 @@ def test_kill_and_respawn_replaces_the_modem_even_when_the_stop_reports(tmp_path
     try:
         returned, error = _run_bounded(lambda: p.kill_and_respawn(grace=0.3))
         assert returned and isinstance(error, RuntimeError)
-        assert p.alive and p.pid != proc.pid
-        assert p.state == "running"
+        assert p.pid == proc.pid
+        assert p.state == "unresolved"
+        assert not p.ensure_running()
+        with pytest.raises(SpawnError, match="unresolved"):
+            p.start()
     finally:
         end_grandchild()
         _reap_leader(proc)
         p.stop()
 
 
-@REAPING
 def test_stop_reports_a_grandchild_still_holding_stdout_after_kill(tmp_path):
     """Same proof against stop()'s SIGKILL fallback: SIGTERM is ignored so the
     grace expires and the kill()/_reap() branch runs."""
@@ -559,11 +550,11 @@ def test_a_failed_acquire_leaves_no_holder_behind(tmp_path, monkeypatch):
     """A SpawnError out of `ensure()` must not bank a holder nobody will
     release: the refcount would never reach zero again and the process would
     never be stopped by a release."""
-    popen = subprocess.Popen
-    def not_installed(args, *_, **__):
-        monkeypatch.setattr(subprocess, "Popen", popen)    # the operator fixes it
+    popen = subprocess.Popen.__init__
+    def not_installed(self, args, *_, **__):
+        monkeypatch.setattr(subprocess.Popen, "__init__", popen)    # the operator fixes it
         raise FileNotFoundError(2, "No such file or directory", args[0])
-    monkeypatch.setattr(subprocess, "Popen", not_installed)
+    monkeypatch.setattr(subprocess.Popen, "__init__", not_installed)
     cfg = make_config(
         [ModemConfig(name="m", cmd_port=1, data_port=2, spawn=SLEEPER)])
     sup = Supervisor(cfg, str(tmp_path), probe_timeout_s=0.2, **FAST)
@@ -578,7 +569,6 @@ def test_a_failed_acquire_leaves_no_holder_behind(tmp_path, monkeypatch):
         sup.stop_all()
 
 
-@REAPING
 @pytest.mark.realtime
 def test_stop_all_stops_every_modem_and_reports_the_ones_it_could_not(tmp_path):
     """A station stop that gives up on the first raise strands every modem after
@@ -586,10 +576,11 @@ def test_stop_all_stops_every_modem_and_reports_the_ones_it_could_not(tmp_path):
     with two wedged, a report naming only the first hides the other."""
     leaders = [_leader_with_pipe_holding_grandchild(tmp_path, name, ignore_term=True)
                for name in ("w1", "w2")]
+    cleanup = tmp_path / 'healthy-cleanup'
     cfg = make_config(
         [ModemConfig(name="w1", cmd_port=1, data_port=2, spawn=SLEEPER),
          ModemConfig(name="w2", cmd_port=3, data_port=4, spawn=SLEEPER),
-         ModemConfig(name="keyed", cmd_port=5, data_port=6, spawn=SLEEPER)])
+         ModemConfig(name="keyed", cmd_port=5, data_port=6, spawn=keyed_modem(cleanup))])
     sup = Supervisor(cfg, str(tmp_path), probe_timeout_s=0.2, **FAST)
     for name, (leader, _) in zip(("w1", "w2"), leaders):
         stuck = sup.process_for(name)
@@ -598,10 +589,12 @@ def test_stop_all_stops_every_modem_and_reports_the_ones_it_could_not(tmp_path):
         stuck.stop = functools.partial(stuck.stop, term_timeout_s=0.3)
     keyed = sup.acquire("keyed")
     assert keyed.alive
+    assert wait_for(lambda: os.path.exists(str(cleanup) + ".up"))
     try:
         returned, error = _run_bounded(sup.stop_all)
         assert returned, "stop_all wedged past its own bound"
         assert not keyed.alive, "a leaked grandchild stranded a running modem"
+        assert cleanup.read_text() == "down", "healthy modem cleanup was bypassed"
         assert isinstance(error, ExceptionGroup)
         assert len(error.exceptions) == 2, "a second failure was lost"
         assert all("held open" in str(e) for e in error.exceptions)
@@ -641,6 +634,64 @@ def test_stop_all_stops_past_modems_whose_stop_raises(tmp_path):
         keyed.stop()
 
 
+@pytest.mark.parametrize('failure', ['construction', 'parse', 'stop', 'interrupt'])
+def test_stop_all_never_builds_unused_owners_and_isolates_failures(tmp_path, monkeypatch, failure):
+    cfg = make_config([
+        ModemConfig(name=name, cmd_port=i + 1, data_port=0, spawn=SLEEPER)
+        for i, name in enumerate(('first', 'second', 'live', 'unused'))])
+    sup = Supervisor(cfg, str(tmp_path), **FAST)
+    first, second = sup.process_for('first'), sup.process_for('second')
+    live = sup.acquire('live')
+    child = live._proc
+    called = []
+    errors = [RuntimeError('first stop failed'), KeyboardInterrupt('second stop interrupted')
+              if failure == 'interrupt' else RuntimeError('second stop failed')]
+    def broken_stop(index):
+        called.append(index)
+        raise errors[index]
+    monkeypatch.setattr(first, 'stop', lambda: broken_stop(0))
+    monkeypatch.setattr(second, 'stop', lambda: broken_stop(1))
+    def unused_build(modem):
+        called.append('build')
+        if failure == 'parse':
+            return ModemProcess(modem.name, ('unused "',))
+        raise RuntimeError('unused owner construction must not run')
+    monkeypatch.setattr(sup, '_build', unused_build)
+    try:
+        with pytest.raises(BaseExceptionGroup) as caught:
+            sup.stop_all()
+        assert caught.value.exceptions == tuple(errors)
+        assert called == [0, 1]
+        assert not live.alive and child.poll() is not None
+        assert not sup._holders
+        assert set(sup._procs) == {'modem:first', 'modem:second', 'modem:live'}
+    finally:
+        live.stop()
+
+
+@pytest.mark.parametrize('grouped', [False, True])
+def test_stop_all_latches_lazy_owners_without_constructing_them(tmp_path, monkeypatch, grouped):
+    group = [SpawnGroupConfig(name='g', spawn=SLEEPER)] if grouped else []
+    cfg = make_config([ModemConfig(name='unused', cmd_port=1, data_port=0,
+                                   spawn=None if grouped else SLEEPER,
+                                   spawn_group='g' if grouped else None)], group)
+    sup = Supervisor(cfg, str(tmp_path), **FAST)
+    sup.stop_all()
+    assert sup._procs == {}
+    proc = sup.process_for('unused')
+    assert proc.start_blocked
+    assert not sup.ensure('unused')
+    with pytest.raises(SpawnError):
+        sup.acquire('unused')
+    try:
+        sup.start('unused')
+        assert proc.alive
+        sup.stop_all()
+        assert not proc.alive and proc.start_blocked
+    finally:
+        proc.stop()
+
+
 def test_supervisor_group_idle_recycle_from_quirks(tmp_path):
     group = SpawnGroupConfig(name="g", spawn=SLEEPER)
     cfg = make_config(
@@ -653,3 +704,166 @@ def test_supervisor_group_idle_recycle_from_quirks(tmp_path):
     proc = sup.process_for("A")
     assert proc.max_idle_recycle_s == 50.0       # strictest member wins
     sup.stop_all()
+
+
+@pytest.mark.parametrize('action', ['stop', 'recycle'])
+def test_stopping_owner_is_not_attachable_or_replaceable(tmp_path, monkeypatch, action):
+    import hfhost.supervisor as module
+    cfg = make_config([ModemConfig(name='m', cmd_port=1, data_port=2, spawn=SLEEPER)])
+    sup = Supervisor(cfg, str(tmp_path))
+    p = sup.acquire('m')
+    old = p.pid
+    entered, release = threading.Event(), threading.Event()
+    terminate = module._terminate
+    def delayed(proc, grace):
+        entered.set()
+        assert release.wait(5)
+        inspect_owner()
+        return terminate(proc, .1)
+    monkeypatch.setattr(module, '_terminate', delayed)
+    errors = []
+    def stop():
+        try:
+            p.stop() if action == 'stop' else p.kill_and_respawn()
+        except BaseException as exc:
+            errors.append(exc)
+    worker = threading.Thread(target=stop)
+    worker.start()
+    try:
+        assert entered.wait(5)
+        def inspect_owner():
+            assert p.state == 'stopping'
+            assert p.pid == old
+            assert not sup.ensure('m')
+            with pytest.raises(SpawnError, match='stopping'):
+                p.start()
+            with pytest.raises(SpawnError, match='stopping'):
+                sup.acquire('m')
+            assert sup._holders['modem:m']['m'] == 1
+        # The current retirement hook checks admission; queued work cannot run
+        # until this transition has completed.
+        observation = lifecycle_worker.submit(lambda: p._transition_owner)
+        assert p.state == 'stopping' and p.pid == old
+        release.set()
+        assert observation.result(5) is None
+        monkeypatch.setattr(module, '_terminate', terminate)
+    finally:
+        release.set()
+        worker.join(5)
+        p.stop(term_timeout_s=.1)
+    assert not errors
+
+
+def test_external_protocol_stop_adapter_runs_before_wait(tmp_path):
+    marker = tmp_path / 'stop-request'
+    ready = tmp_path / 'ready'
+    retired = tmp_path / 'retired'
+    code = ("import os,time\n"
+            f"open({str(ready)!r},'w').write('ready')\n"
+            f"while not os.path.exists({str(marker)!r}): time.sleep(.01)\n"
+            f"open({str(retired)!r},'w').write('retired')\n")
+    calls = []
+    def request(proc):
+        calls.append(proc.pid)
+        marker.touch()
+        return True
+    p = ModemProcess('protocol', (sys.executable, '-c', code), request_stop=request)
+    p.start()
+    try:
+        assert wait_for(ready.exists)
+        old = p.pid
+        p.stop()
+        assert calls == [old]
+        assert retired.exists()
+        assert p.last_stop.cooperative and not p.last_stop.ptt_confirmed
+    finally:
+        p.stop(term_timeout_s=.1)
+
+
+def test_stop_cancels_a_recycle_already_retiring_its_owner(tmp_path, monkeypatch):
+    import hfhost.supervisor as module
+    p = ModemProcess('cancel', SLEEPER)
+    p.start()
+    entered, release = threading.Event(), threading.Event()
+    terminate = module._terminate
+    def delayed(proc, grace):
+        entered.set()
+        assert release.wait(5)
+        return terminate(proc, .1)
+    monkeypatch.setattr(module, '_terminate', delayed)
+    worker = threading.Thread(target=p.kill_and_respawn)
+    worker.start()
+    try:
+        assert entered.wait(5)
+        lifecycle_worker.submit(p.stop)
+        release.set()
+        worker.join(5)
+        assert not worker.is_alive()
+        assert p.pid is None and p.state == 'stopped'
+    finally:
+        release.set()
+        worker.join(5)
+        p.stop(term_timeout_s=.1)
+
+
+def test_completed_stop_cancels_recycle_before_retirement_entry(monkeypatch):
+    import hfhost.supervisor as module
+    p = ModemProcess('handoff', SLEEPER)
+    p.start()
+    entered, release = threading.Event(), threading.Event()
+    retire = p._retire
+    errors = []
+    budgets = []
+    terminate = module._terminate
+
+    def retirement(proc, grace):
+        budgets.append(grace)
+        return terminate(proc, grace)
+
+    monkeypatch.setattr(module, '_terminate', retirement)
+
+    def delayed(grace, **kwargs):
+        if kwargs.get('restart'):
+            entered.set()
+            assert release.wait(5)
+        return retire(grace, **kwargs)
+
+    def recycle():
+        try:
+            p.kill_and_respawn(grace=.1)
+        except BaseException as exc:
+            errors.append(exc)
+
+    monkeypatch.setattr(p, '_retire', delayed)
+    worker = threading.Thread(target=recycle)
+    worker.start()
+    try:
+        assert entered.wait(5)
+        cancellation = lifecycle_worker.submit(p.stop, term_timeout_s=.1)
+        release.set()
+        cancellation.result(5)
+        worker.join(5)
+        assert not worker.is_alive() and not errors
+        assert budgets == [.1], 'the queued stop owns retirement and its grace'
+        assert p.state == 'stopped' and p.pid is None
+    finally:
+        release.set()
+        worker.join(5)
+        p.stop(term_timeout_s=.1)
+
+
+def test_exited_owned_root_is_retired_before_external_port_probe(tmp_path, monkeypatch):
+    import hfhost.supervisor as module
+    cfg = make_config([ModemConfig(name='m', cmd_port=1, data_port=2, spawn=FAST_EXIT)])
+    sup = Supervisor(cfg, str(tmp_path))
+    p = sup.process_for('m')
+    p.start()
+    assert wait_for(lambda: not p.alive)
+    probes = []
+    monkeypatch.setattr(module, 'probe', lambda *args: probes.append(args) or True)
+    try:
+        assert not sup.ensure('m')
+        assert p.pid is None
+        assert probes == [], 'an owned descendant must not masquerade as an external modem'
+    finally:
+        p.stop()

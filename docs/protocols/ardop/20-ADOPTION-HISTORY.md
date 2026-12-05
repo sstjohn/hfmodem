@@ -30,7 +30,7 @@ Matthew Pitts N8OHU, and Neil Hughes as contributors
 bandwidth options" and — decisively — **multi-platform**: "the design is open, and the software
 implementations will be open-sourced," targeting Windows, Linux, macOS, iOS and Android, in software
 or hardware ([New Open Protocol](https://winlink.org/content/new_open_protocol_coming)). Against
-proprietary **PACTOR** (SCS hardware TNCs) and — later — **VARA HF**, a separate modem, the
+**PACTOR** (SCS hardware TNCs), the
 open license *was* the pitch: an open-source mode anyone could read and implement. The ardopcf fork still frames its existence exactly this way — keeping an open,
 multi-platform mode alive so "Winlink gateway operators continue to support Ardop"
 (`ardopcf/docs/Motivation.md`).
@@ -42,9 +42,9 @@ multi-platform mode alive so "Winlink gateway operators continue to support Ardo
 | 15 Mar 2015 | ARDOP Overview Rev 0.4 published (design goals, dev team) | [ardop_overview](https://winlink.org/content/ardop_overview) |
 | 13 Jun 2015 | Public announcement; alpha testing underway, beta expected "early Fall 2015" | [new_open_protocol_coming](https://winlink.org/content/new_open_protocol_coming) |
 | ~end 2016 | "Near the end of beta testing for the ARDOP_Win TNC"; being integrated into Winlink Express + RMS Trimode; "2017 will be the year Winlink moves to ARDOP" | [ardop_news](https://winlink.org/content/ardop_news) |
-| 2016–2017 | ARDOP (and VARA) offered as beta in the shipping client/gateway, after first proving out via BPQ32 | [ardop_and_vara_now_beta_testing](https://winlink.org/content/ardop_and_vara_now_beta_testing_winlink_software) |
+| 2016–2017 | ARDOP offered as beta in the shipping client/gateway, after first proving out via BPQ32 | [ardop_and_vara_now_beta_testing](https://winlink.org/content/ardop_and_vara_now_beta_testing_winlink_software) |
 | 27 Nov 2017 | ARDOP Specification dated build (the copy bundled with ardopcf) | `ardopcf/docs/refs/ARDOP_Specification_20171127.pdf` |
-| 10 Jul 2020 | ARSFI Board **deprecates WINMOR**; asks sysops to move to ARDOP, VARA HF, PACTOR | [winmor_deprecated](https://winlink.org/content/winmor_deprecated) |
+| 10 Jul 2020 | ARSFI Board **deprecates WINMOR**; asks sysops to move to ARDOP or PACTOR | [winmor_deprecated](https://winlink.org/content/winmor_deprecated) |
 | 1 Apr 2024 | Community fork **ardopcf** begins (v2.0.3.2.1, renamed v1.0.4.1.1 on 26 Apr 2024) | [changelog.md](https://github.com/pflarue/ardop/blob/master/changelog.md) |
 
 **ARDOP 1 vs 2/3.** Winlink runs **ARDOP v1 only**. **ARDOP v2 "appears to be abandoned"**
@@ -89,7 +89,7 @@ several client protocols on shared radio/antenna/PTT
   `W` (WINMOR), **`A` (ARDOP)**, `Vara`, `Rp` (Robust Packet) — able to scan one or all protocols,
   and across multiple frequencies by time of day.
 - **Launching and arbitrating the ARDOP TNC**: the WINMOR and ARDOP modems are software delivered
-  *with* the RMS Trimode install (VARA, by contrast, is a separate download), and once a session
+  *with* the RMS Trimode install, and once a session
   starts in one protocol Trimode blocks the others until it completes
   ([RMS Trimode](https://winlink.org/content/rms_trimode)).
 
@@ -133,7 +133,7 @@ already cleared, in the order the network cares about:
 4. **A trivial gateway integration path** — target RMS Trimode's model: modem in the installer, one
    entry in the protocol scan list. Do not require sysops to run bespoke software.
 5. **A concrete value proposition versus the incumbents** — ARDOP offered *open + multi-platform* vs
-   WINMOR and vs proprietary PACTOR/VARA. Sabir needs a crisp "why carry this too" (openness
+   WINMOR and PACTOR. Sabir needs a crisp "why carry this too" (openness
    plus a measured throughput/robustness story), phrased for gateway operators who bear the cost.
 6. **More than one maintainer, and stay open.** ARDOP's near-death was single-author bandwidth; its
    rescue was that anyone *could* fork it. Sabir should plan for a maintainer community and an

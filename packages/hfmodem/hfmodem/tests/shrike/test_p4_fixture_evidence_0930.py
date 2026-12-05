@@ -24,6 +24,41 @@ POSIX_FS = pytest.mark.posix_only(
     'ENOTDIR under a file and a self-referring symlink are POSIX filesystem errors')
 
 
+@pytest.mark.parametrize('filename, replay, arguments', [
+    ('test_unproto_rx.py', 'test_closed_cut_wire_and_continuity', (None, None)),
+    ('test_rup.py', 'test_closed_recording', (None,)),
+    ('test_p4_v27_turn_1204.py', 'after_control', ()),
+    ('test_p4_simul_changeover_1203.py', 'recorded_packets', ()),
+])
+@pytest.mark.parametrize('private', [False, True])
+def test_source_fixture_absence_preserves_collection_and_private_failures(
+        tmp_path, monkeypatch, filename, replay, arguments, private):
+    source = Path(__file__).with_name(filename)
+    copied = tmp_path / filename
+    copied.write_text(source.read_text())
+    monkeypatch.setattr(evidence, 'private_source_tree', lambda *roots: private)
+    if private:
+        with pytest.raises(FileNotFoundError):
+            namespace = runpy.run_path(str(copied))
+            namespace[replay](*arguments)
+    else:
+        namespace = runpy.run_path(str(copied))
+        # Importing still exposes the synthetic tests; only recorded cases skip.
+        assert any(name.startswith('test_') for name in namespace)
+        with pytest.raises(pytest.skip.Exception) as caught:
+            namespace[replay](*arguments)
+        assert str(tmp_path / 'fixtures') in str(caught.value)
+
+
+@pytest.mark.parametrize('private', [False, True])
+def test_source_fixture_manifest_damage_always_fails(tmp_path, monkeypatch, private):
+    path = tmp_path / 'manifest.json'
+    path.write_text('damaged JSON')
+    monkeypatch.setattr(evidence, 'private_source_tree', lambda *roots: private)
+    with pytest.raises(json.JSONDecodeError):
+        evidence.source_fixture_manifest(path)
+
+
 @pytest.mark.parametrize('allow_module_level', [False, True])
 def test_optional_input_absence_names_the_path(tmp_path, allow_module_level):
     path = tmp_path / 'missing.flac'

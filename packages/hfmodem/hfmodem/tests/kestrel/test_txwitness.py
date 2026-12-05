@@ -4,7 +4,7 @@
 """The witness's audio detector, against every waveform this station transmits.
 
 It used to look for shrike's 1400/1600 pair over the in-band median and it was wrong
-twice over. It could not see VARA's OFDM or ARDOP's at all, so a 1.77 s connect
+twice over. It could not see VARA or ARDOP OFDM at all, so a 1.77 s connect
 request came back as a scatter of 40 ms fragments and a VARA conclusion was published
 off that and withdrawn. And it ANDed the two tone bins, which FSK never satisfies for
 long — mark or space, one at a time — so it shredded shrike's own transmissions, the

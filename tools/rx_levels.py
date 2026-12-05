@@ -814,7 +814,7 @@ def _save(args, record: dict) -> None:
     print(f"\n  written to {path}")
 
 
-def main() -> int:
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--record", help="JSON file to accumulate results into")
@@ -860,6 +860,11 @@ def main() -> int:
     p.add_argument("--level", type=float, default=_SWEEP_LEVEL_DBFS)
     p.set_defaults(fn=cmd_sweep)
 
+    return ap
+
+
+def main() -> int:
+    ap = build_parser()
     args = ap.parse_args()
     if hasattr(args, "codec_name"):
         from hfmodem.core.rigs import launcher_defaults

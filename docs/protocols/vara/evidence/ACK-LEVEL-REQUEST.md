@@ -118,7 +118,7 @@ of `answer_tail(called, 62 if we called else 290, bw, frame)`, and frame 1 for a
 - `vara_arq.py:4584 _tx_session_confirm` always keys `SESSION_CONFIRM` (1551/91 = frame 3), so a high speed capable
   callee always starts at 4. Frames 4 and 5 (PREADV 121, 151) ask for a start at 5 or 6.
 - The policy itself (SN ladder, +4 cap, jump cap, frame count) belongs on the IRS side. For the frame-count
-  part our IRS would need the remaining-bytes field that a VARA HF IRS evidently reads out of the data frame, and
+  part our IRS would need the remaining-bytes field that an IRS evidently reads out of the data frame, and
   that field has not been identified.
 
 **Our ISS, to obey a gateway.** Read frames 0, 1, 4, 5, 6, 7 and 8 on the peer's stream and move by the
@@ -134,7 +134,7 @@ table, clamped to the bandwidth's high speed capable levels 4..top (13/16/17).
   A callee ISS has to read the caller's 60/(1 + 62·i) answer to its first frame (55 of 57 ladders).
 - A callee ISS must read the caller's confirm frame index for its start level. `_NSYM`/`_CANDIDATES`
   (:1550–1580) hold only `SESSION_CONFIRM` at PREADV 91, so frames 4 and 5 are not recognised.
-- The NAK fall is ours to choose (`_data_nak_level`, :2957). A VARA HF ISS falls 1–4 by level. It never falls below
+- The NAK fall is ours to choose (`_data_nak_level`, :2957). An ISS falls 1–4 by level. It never falls below
   4 and never below 5 after a failure run (GEARSHIFT-OBSERVED rule 3).
 
 **Readings to revise.** `vara_frames.py:574 _CALLER_500_FRAME` treats frames 4 and 6 as the BW500 caller

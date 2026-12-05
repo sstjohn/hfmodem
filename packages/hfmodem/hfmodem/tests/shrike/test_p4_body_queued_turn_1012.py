@@ -93,14 +93,15 @@ def test_constructor_hold_long_phase_survives_empty_body(kind,status,expected,ma
     assert p.receive_epoch==held.answer.receive_epoch and p.source_root==held.answer.source_root
     key_answer(m,rx,p)
     assert m.peer_phase is phase and m._receive_epoch==epoch
-    assert m.peer_watch.attempts==0 and m.breakins==m.grants==0
+    assert m.peer_watch is None and m.breakins==m.grants==0
     assert bytes(a._outbuf)==b'ready' and not m.outbox.inflight and a.tx_acked_bytes==0
     assert delivered==[b'peer\r'] and not any(e['event']=='turn' for e in m.link_events)
 
 
 @pytest.mark.parametrize('kind', [Kind.LONG,Kind.CHIRP])
 @pytest.mark.parametrize('managed', [False,True])
-def test_real_refinement_retains_long_gate_then_normal_replaces_it(kind,managed):
+@pytest.mark.parametrize('data', ['none','body'])
+def test_real_refinement_retains_long_gate_then_normal_replaces_it(kind,managed,data):
     m,a,rx,delivered=context(managed=managed,explicit=True)
     status=0x42 if kind==Kind.LONG else 0x41
     o=packet(AT,kind,status,b'peer\r'.ljust(40 if kind==Kind.LONG else 22,b'\x1e')).observation
@@ -119,12 +120,26 @@ def test_real_refinement_retains_long_gate_then_normal_replaces_it(kind,managed)
     p=m.decide(now)
     assert p.kind==Kind.WORD and p.state==State.IRS_ANSWER and m.peer_phase is phase
     key_answer(m,rx,p)
+    # Check the NORMAL transition with and without transmit capability after
+    # exercising the constructor's hold policy on the refined long and BODY.
+    m.sends_data=data=='body'
     at=AT+2*CYCLE
     r,now=feed(m,rx,Kind.NORMAL,at,0,b'')
     assert m.peer_phase.kind==Kind.NORMAL and m.peer_phase.onset==at
     assert m.peer_watch is None and not m._long_peer_open()
     p=m.decide(now)
-    assert (p.kind,p.status,p.state)==(Kind.BODY,0x40,State.IRS_BREAKIN)
+    if managed and data=='none':
+        # Mail needs transmit capability as well as a reply and checked idle.
+        assert (p.kind,p.word,p.state)==(Kind.WORD,'X27',State.IRS_ANSWER)
+        assert p.accepted_target==at and p.current_slot_accepted
+        assert m.can_key(p) and m.breakins==0
+    else:
+        assert (p.kind,p.status,p.state)==(Kind.BODY,0x40,State.IRS_BREAKIN)
+        assert m.can_key(p)
+    assert p.stream_sample==at+round(m.t[Kind.NORMAL]*FS)
+    key_answer(m,rx,p)
+    assert m.breakins==(0 if managed and data=='none' else 1)
+    assert bytes(a._outbuf)==b'ready'
     assert not m.outbox.inflight and a.tx_acked_bytes==0 and delivered==[b'peer\r']
 
 
@@ -190,15 +205,32 @@ def test_long_hold_inflight_or_terminal_does_not_become_queued_data(kind,managed
 
 @pytest.mark.parametrize('kind', [Kind.LONG,Kind.CHIRP])
 @pytest.mark.parametrize('managed', [False,True])
-def test_long_sends_data_inflight_recovery_keeps_allow_breakin_scope(kind,managed):
+@pytest.mark.parametrize('allow_breakin', [False,True])
+def test_long_sends_data_inflight_recovery_keeps_allow_breakin_scope(kind,managed,allow_breakin):
     m,a,rx,delivered=context(managed=managed,data='body')
     a.on_host_data(b'ready')
     assert m.outbox.transfer(31)==b'ready'
-    m.allow_breakin=False
+    m.allow_breakin=allow_breakin
     _,now=feed(m,rx,kind,AT,0x42 if kind==Kind.LONG else 0x41,b'peer\r')
     p=m.decide(now)
-    assert (p.kind,p.word,p.state,p.stream_sample)==(Kind.WORD,'Y27',State.IRS_BREAKIN,KEY)
-    assert p.peer_watch_generation==m.peer_watch.generation and m.can_key(p)
-    m.keyed(KEY)
+    due=KEY
+    if managed and not allow_breakin:
+        # Managed mail honours the application gate even for unacked bytes;
+        # an unmanaged recovery keeps the historical inflight exception.
+        assert (p.kind,p.word,p.state,p.stream_sample)==(Kind.WORD,'X27',State.IRS_ANSWER,KEY)
+        assert m.can_key(p) and m.peer_watch is None and m.breakins==0
+        assert p.accepted_target==AT and p.current_slot_accepted
+        assert p.peer_watch_generation is None
+        assert m.outbox.inflight==b'ready' and not m.outbox.queued and a.tx_acked_bytes==0
+        key_answer(m,rx,p)
+        assert m.peer_watch is None and m.breakins==0
+        m.allow_breakin=True
+        due=KEY+CYCLE
+        m.reschedule_breakin(due-m.lead)
+        p=m.decide(due-m.lead)
+    assert (p.kind,p.word,p.state,p.stream_sample)==(Kind.WORD,'Y27',State.IRS_BREAKIN,due)
+    assert p.peer_watch_generation is None and m.peer_watch is None and m.can_key(p)
+    m.keyed(due)
     assert m.peer_watch.attempts==1 and m.breakins==1 and m.grants==0
+    assert delivered==[b'peer\r']
     assert m.outbox.inflight==b'ready' and not m.outbox.queued and a.tx_acked_bytes==0

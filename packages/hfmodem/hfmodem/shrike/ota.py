@@ -29,15 +29,16 @@ import contextlib
 import os
 import re
 import select
-import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import tomllib
 from collections import deque
 from pathlib import Path
 
+from hfhost import executables
 from . import session, spec
 from ..core import posix
 from ..core.audio import play_drained, warm_output
@@ -164,13 +165,15 @@ def find_rigctl(rigctl_dir=None) -> Path:
     socket to rigctld), so refusing in the constructor costs it nothing.
     """
     if rigctl_dir:
-        exe = Path(rigctl_dir).expanduser() / "rigctl"
-        if not os.access(exe, os.X_OK):
+        exe = Path(rigctl_dir).expanduser() / ("rigctl.exe" if sys.platform == 'win32' else "rigctl")
+        runnable = (executables.executable_path(str(exe)) if sys.platform == 'win32'
+                    else os.access(exe, os.X_OK))
+        if not runnable:
             raise SystemExit(f"NOT KEYING: no executable rigctl at {exe} -- "
                              f"check the directory that was named, or leave it "
                              f"unset and let PATH answer")
-        return exe
-    found = shutil.which("rigctl")
+        return Path(runnable) if sys.platform == 'win32' else exe
+    found = executables.executable_path("rigctl")
     if found is None:
         raise SystemExit(
             "NOT KEYING: hamlib's rigctl is not on PATH, and it is what tunes "
@@ -919,7 +922,7 @@ def _run(args, *, admission=None):
         print("PTT off.")
 
 
-def main():
+def build_parser():
     p = argparse.ArgumentParser(description="shrike on-air PACTOR probe")
     p.add_argument("--list-devices", action="store_true", help="list audio devices and exit")
     p.add_argument("--rig", choices=list(RIGS))
@@ -945,6 +948,11 @@ def main():
     p.add_argument("--max-key", type=float, default=40.0, help="PTT watchdog force-unkey")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--outdir", default="captures/ota")
+    return p
+
+
+def main():
+    p = build_parser()
     args = p.parse_args()
     # Preserve the operator flag for the explicit-line gate below; do not
     # mistake flight's profile endpoint defaults for an operator override.

@@ -50,7 +50,7 @@ root = Path(sys.argv[3])
 if sys.argv[2] == 'onair_session':
     owner.device_claim = lambda *a, **k: nullcontext()
     owner.device_opened = lambda: None
-    owner.sd = NS(rec=lambda n, **k: np.full((n, 1), .125, np.float32),
+    sys.modules['sounddevice'] = NS(rec=lambda n, **k: np.full((n, 1), .125, np.float32),
                   wait=lambda: None, stop=lambda: None)
     owner.is_busy = lambda *a: (False, [], -3.)
     owner.level_range = lambda *a: (-30., -40.)
@@ -649,7 +649,7 @@ MODEM = ['-m', 'hfmodem.shrike.onair', '--transmit', '--serial', '/unused', '--p
 CAPTURED = ['--outdir', '<ROOT>', '--capture-id', '<ID>', '--capture-root', '<ROOT>', '--capture-role', 'modem']
 CALLING = ['--dxcall', 'K9ZZT', '--dial', '7103500', '--retries', '20', '--max-cycles', '48', '--hold', '12']
 LAUNCHED = {'HFMODEM_CAPTURE_FD', 'HFMODEM_CAPTURE_METADATA_FD', 'HFMODEM_CAPTURE_WITNESS_LOG_FD',
-            'HFMODEM_PYTHON', 'HFMODEM_RECORDING', 'IDCALL', 'MYCALL', 'RIGCTLD_PORT',
+            'HFMODEM_PYTHON', 'HFMODEM_RECORDING', 'HFMODEM_SESSION_TRANSCRIPT', 'IDCALL', 'MYCALL', 'RIGCTLD_PORT',
             'WINLINK_PASSWORD'}
 SHELL_ENV = {'PWD', 'OLDPWD', 'SHLVL', '_'}
 GROUPED = {'HFMODEM_CAPTURE_GROUP_FD', 'HFMODEM_CAPTURE_GROUP_ID', 'HFMODEM_CAPTURE_GROUP_ROOT'}
@@ -671,6 +671,7 @@ def test_modem_child_through_real_capture_handoff(shell_launch, verb, launch, ar
     env = child['env']
     assert {key for key, value in env.items() if shell_launch.env.get(key) != value and key not in SHELL_ENV} == added
     assert (env['MYCALL'], env['IDCALL'], env['HFMODEM_RECORDING']) == ('W0QXR', 'W0QXR', 'contacts')
+    assert Path(env['HFMODEM_SESSION_TRANSCRIPT']).is_file()
 
 
 HANDED = {'HFMODEM_PYTHON': '<tmp>/python', 'HFMODEM_RECORDING': 'contacts',
@@ -713,7 +714,7 @@ def test_real_sense_policy_and_write_failure_preserve_verdict(tools, monkeypatch
     monkeypatch.setattr(launch, 'device_claim', lambda *a, **kw: nullcontext())
     monkeypatch.setattr(launch, 'device_opened', lambda: None)
     audio = np.random.default_rng(12).normal(0, .01, (4 * launch.FS, 1)).astype(np.float32)
-    monkeypatch.setattr(launch, 'sd', NS(rec=lambda *a, **kw: audio.copy(),
+    monkeypatch.setitem(sys.modules, 'sounddevice', NS(rec=lambda *a, **kw: audio.copy(),
                                        wait=lambda: None, stop=lambda: None))
     monkeypatch.chdir(tmp_path)
     expected = launch.listen(4, 'synthetic')
@@ -752,7 +753,7 @@ def test_session_sense_keeps_resolved_policy_when_station_becomes_unreadable(
              shutdown=lambda: None)
     monkeypatch.setattr(launch, 'Cat', lambda *a, **kw: cat)
     audio = np.random.default_rng(12).normal(0, .01, (4 * launch.FS, 1)).astype(np.float32)
-    monkeypatch.setattr(launch, 'sd', NS(rec=lambda *a, **kw: audio.copy(),
+    monkeypatch.setitem(sys.modules, 'sounddevice', NS(rec=lambda *a, **kw: audio.copy(),
                                        wait=lambda: None, stop=lambda: None,
                                        PortAudioError=RuntimeError))
     unreadable = False

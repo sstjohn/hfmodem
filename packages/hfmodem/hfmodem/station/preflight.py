@@ -182,6 +182,12 @@ class Preflight:
 
     def run(self) -> int:
         print("== preflight ==", flush=True)
+        from hfmodem.core.native_capabilities import require_station
+        try:
+            require_station()
+        except RuntimeError as exc:
+            self.say("native", STOP, str(exc))
+            return self.verdict()
         if _WINDOWS and not _long_paths_enabled():
             # A warning only: the recording store itself uses extended-length
             # paths, so this limits other programs, not this station.
@@ -260,7 +266,9 @@ class Preflight:
             audio = StationAudio(
                 input_device=_device(cfg.input, "in"),
                 output_device=_device(cfg.output, "out"),
-                gain=cfg.input_gain, blocksize=cfg.blocksize)
+                gain=cfg.input_gain, blocksize=cfg.blocksize,
+                latency=cfg.latency, wasapi_mode=cfg.wasapi_mode,
+                wasapi_auto_convert=cfg.wasapi_auto_convert)
             audio.open()
         except Exception as exc:      # noqa: BLE001
             for name in ("duplex", "xruns", "ADC->DAC"):

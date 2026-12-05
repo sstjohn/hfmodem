@@ -205,7 +205,7 @@ def test_partial_data_is_not_handed_back_early(harness):
 
 
 def test_stats_only_exist_on_the_structured_dialect():
-    """Absence is the honest answer for VARA: it has no telemetry to report,
+    """The VARA host dialect has no telemetry to report,
     and a synthesized STATS event would be a fabricated measurement."""
     h = HostApiHarness()
     try:

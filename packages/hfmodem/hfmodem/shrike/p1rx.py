@@ -1931,6 +1931,11 @@ class Packet:
         return bool(self.status & spec.STATUS_QRT)
 
 
+@dataclass
+class _WirePacket(Packet):
+    wire: bytes = b""
+
+
 def decode_p1(audio: np.ndarray, fs: int = FS) -> str:
     """PACTOR-1 ARQ data packets -> text (8-bit ASCII, data type 0).
 
@@ -2086,6 +2091,134 @@ def decode_p1_packets(audio: np.ndarray, fs: int = FS,
     return _packets_from_reads(prepared, breakin)
 
 
+@dataclass(frozen=True)
+class Observation:
+    """One CRC/header/eye-valid physical packet, including unmodified wire bytes.
+
+    Positions use the caller's sample clock. Alignment uncertainty is at most
+    one symbol; receipt time is deliberately not used for positioning.
+    """
+
+    source: str
+    epoch: int
+    first_sample: int
+    end_sample: int
+    baud: int
+    inverted: bool
+    header: int
+    field: bytes
+    status: int
+    crc: bytes
+    payload: bytes
+    validation: str = "header-eye-crc"
+
+    @property
+    def wire(self) -> bytes:
+        return bytes((self.header,)) + self.field + bytes((self.status,)) + self.crc
+
+
+class ScanOverload(ValueError):
+    """A passive window exceeded its explicit acquisition budget."""
+
+
+def observe_p1(audio: np.ndarray, fs: int = FS, *, source: str = "",
+               epoch: int = 0, first_sample: int = 0,
+               max_seconds: float = 4.0, max_candidates: int = 12000,
+               batch_size: int = 1024) -> list[Observation]:
+    """Acquire occurrences without requiring an envelope rise or a session.
+
+    A baud-specific eighth-symbol grid covers every complete frame start.
+    Work is bounded before allocation; hypotheses are gathered in small batches.
+    Legacy session acquisition and its content deduplication are unchanged.
+    """
+    if fs <= 0 or batch_size < 1 or max_candidates < 1:
+        raise ValueError("invalid passive acquisition limits")
+    if len(audio) > round(max_seconds * fs):
+        raise ScanOverload("passive window duration")
+    x = _to_fs(np.asarray(audio, dtype=float), fs)
+    prepared = []
+    trials = 0
+    for baud, nbytes in ((100, 12), (200, 24)):
+        sps = FS // baud
+        step = sps // 8
+        n = max(0, (len(x) - nbytes * 8 * sps) // step + 1)
+        trials += n
+        if trials > max_candidates:
+            raise ScanOverload("passive candidate budget")
+        prepared.append((baud, nbytes, sps, step, n))
+    out = []
+    for baud, nbytes, sps, step, n in prepared:
+        tones = _Tones(x, sps)
+        for lo in range(0, n, batch_size):
+            starts = np.arange(lo, min(n, lo + batch_size), dtype=np.int64) * step
+            starts = starts[tones.fits(starts, sps, nbytes * 8)]
+            if not starts.size:
+                continue
+            frames, masks = p1_native.gather_frames(
+                tones.mark, tones.space, starts, sps, nbytes, [1], pactor1.DATA_CRC)
+            reads = [(baud, nbytes, tones, starts, np.array([0, len(starts)]),
+                      frames, {False: masks[0]})]
+            for packet in _packets_from_reads(reads, False, occurrences=True):
+                start = first_sample + round(packet.start * fs / FS)
+                obs = Observation(source, epoch, start, start + round(.96 * fs),
+                                  baud, packet.inverted, packet.header,
+                                  packet.wire[1:-3], packet.status, packet.wire[-2:],
+                                  packet.payload)
+                if any((o.baud, o.status, o.field) == (baud, obs.status, obs.field)
+                       and abs(o.first_sample - start) < fs / baud for o in out[-16:]):
+                    continue
+                out.append(obs)
+    return sorted(out, key=lambda o: o.first_sample)
+
+
+def packet_clock_start(audio: np.ndarray, start: int, baud: int) -> float | None:
+    """First-bit sample position of an already CRC-valid single-copy packet.
+
+    The decoder reports the FIRST passing alignment, which is early by a
+    baud- and data-dependent fraction of a bit. Re-read its validated symbols
+    and maximize their matched-tone energy over half a bit either side. The
+    symbol windows then reference the first bit at either baud, independently
+    of the envelope, header, payload coding and polarity. Omit the end symbols
+    so keying ramps, preamble and carrier tails cannot set the clock.
+
+    This is a timing refinement, not a decoder or an admission test. Call it
+    only after the packet's CRC, head and eye gates have passed.
+    """
+    sps = FS // baud
+    nbits = round(spec.P1_PACKET_S * baud)
+    lo = max(0, start - sps)
+    hi = min(audio.size, start + (nbits + 1) * sps)
+    segment = audio[lo:hi]
+    tones = _Tones(segment, sps)
+    symbols = np.arange(2, nbits - 2) * sps
+    at = start - lo + symbols
+    if at[0] < 0 or at[-1] >= tones.n:
+        return None
+    bits = tones.mark[at] > tones.space[at]
+    starts = np.arange(start - lo - sps // 2, start - lo + sps // 2 + 1)
+    starts = starts[(starts + symbols[0] >= 0)
+                    & (starts + symbols[-1] < tones.n)]
+    if starts.size < 3:
+        return None
+    idx = starts[:, None] + symbols
+    power = np.concatenate(([0.0], np.cumsum(segment.astype(float) ** 2)))
+    power = power[sps:] - power[:-sps]
+    # Normalize per symbol: an unnormalized energy peak shifts with carrier
+    # phase because a sliding window can gain energy while straddling an edge.
+    # Both tones span integer periods at either baud; a pure symbol's projection
+    # onto its sine/cosine basis accounts for all its energy at the true boundary.
+    score = (np.where(bits, tones.mark[idx] ** 2, tones.space[idx] ** 2)
+             / np.maximum(power[idx], 1e-12)).sum(axis=1)
+    best = int(np.argmax(score))
+    if best in (0, starts.size - 1):
+        return None
+    left, peak, right = score[best - 1:best + 2]
+    curvature = left - 2 * peak + right
+    if curvature >= 0:
+        return None
+    return float(lo + starts[best] + .5 * (left - right) / curvature)
+
+
 def _packet_reads(audio, tones100, passes):
     for baud, nbytes in ((100, 12), (200, 24)):
         sps = FS // baud
@@ -2119,7 +2252,7 @@ def _packet_passes(audio):
         yield _packets_from_reads(prepared, breakin)
 
 
-def _packets_from_reads(prepared, breakin):
+def _packets_from_reads(prepared, breakin, *, occurrences=False):
     out: list[Packet] = []
     seen: set[tuple[int, int, bytes]] = set()
     for baud, nbytes, tones, starts, edge, frames, masks in prepared:
@@ -2147,12 +2280,16 @@ def _packets_from_reads(prepared, breakin):
                     pkt = frames[i].tobytes()
                     header, field, status = pkt[0], pkt[nskip:-3], pkt[-3]
                     key = (baud, status, field)
-                    if key in seen:
+                    if occurrences:
+                        if any((p.baud, p.status, p.wire[1:-3]) == key
+                               and abs(p.start - int(starts[i])) < sps for p in out[-16:]):
+                            continue
+                    elif key in seen:
                         continue
                     seen.add(key)
-                    out.append(Packet(pactor1.field_bytes(field, (status >> 2) & 3),
-                                      status, header,
-                                      baud, invert, breakin, int(starts[i])))
+                    args = (pactor1.field_bytes(field, (status >> 2) & 3), status,
+                            header, baud, invert, breakin, int(starts[i]))
+                    out.append(_WirePacket(*args, pkt) if occurrences else Packet(*args))
     return out
 
 

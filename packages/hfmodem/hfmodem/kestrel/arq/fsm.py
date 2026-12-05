@@ -72,7 +72,7 @@ class ArqConfig:
     # do not control, which on air is all of them.
     link_death_s: float = 60.0                  # [ours — spec silent]
     block_bytes: int = F.PAYLOAD                # 43 B/block at level 4 [spec 5.4]
-    # Speak VARA's real control channel: emit/read the control burst a recording
+    # Use the VARA control channel: emit/read the control burst a recording
     # fixes for ACK / connect-answer / keepalive instead of kestrel's own control
     # frames. At BW500 that is four DBPSK tokens [spec 02 §2.6]; at BW2300 it is
     # one index-modulated waveform for the two answers and nothing for the rest
@@ -90,7 +90,7 @@ _CTYPE_FOR = {v: k for k, v in _TOKEN_FOR.items()}
 #: And what BW2300 has instead, which is one waveform and two answers: the
 #: responder's CONNECT-time burst and its first per-over answer are the same
 #: keying to correlation 1.00 [spec 04 §4.2C, see arq.phy.ANSWER_2300]. Nothing
-#: here for the NAK or the keepalive, because no VARA HF station has been recorded
+#: here for the NAK or the keepalive, because no station has been recorded
 #: keying either at this bandwidth — those fall through to kestrel's own control
 #: frames, which is a link kestrel speaks to itself rather than a waveform it
 #: asserts of somebody else.
@@ -189,7 +189,7 @@ class ArqFsm:
         # `finally`, always: everything between the key and the key-down is a keyed
         # transmitter, and an exception in there is a transmitter left on a shared
         # band with nobody modulating it.
-        # VARA-compat: emit the control burst a VARA HF station keys wherever a recording
+        # VARA-compat: emit the control burst a station keys wherever a recording
         # fixes its waveform, and kestrel's own frame wherever none does.
         name = _vara_token(ctype, self.bw) if self.cfg.vara_compat else None
         if name is not None:

@@ -511,7 +511,7 @@ def test_a_gateway_that_answers_produces_a_connect(rigctld, session):
     # tool and by the session — and never the left-open line, whose arm is
     # pinned by the deaf-peer counterexample in test_mail.
     #
-    # What it may not say is that the far end answered it. A VARA HF peer does not
+    # What it may not say is that the far end answered it. A peer does not
     # acknowledge a disconnect burst (spec 05 §5.6, measured 2026-08-26), so
     # `close_verdict` reports local closure and leaves peer receipt unclaimed;
     # this line used to read "the close was answered and W1BBB released the
@@ -704,7 +704,7 @@ def test_the_identification_unkeys_before_the_device_claim_is_settled(monkeypatc
     monkeypatch.setattr(S, "device_claim", claimed)
     # The whole module, not its attribute: reading one off the hermetic stub
     # trips the distribution's guard.
-    monkeypatch.setattr(S, "sd", SimpleNamespace(
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(
         query_devices=lambda *a: {"max_output_channels": 1}))
     monkeypatch.setattr(S, "play_drained", lambda *a: order.append("drained"))
     monkeypatch.setattr(S, "device_opened", lambda: order.append("opened"))

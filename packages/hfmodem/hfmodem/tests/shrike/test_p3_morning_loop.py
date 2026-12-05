@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 from scipy.signal import hilbert
 
-from hfmodem.shrike import onair, p3acquire, placement, spec
+from hfmodem.shrike import arq, onair, p3acquire, placement, spec
 from hfmodem.tests.shrike.recorded_pcm import recorded_pcm
 from hfmodem.tests.shrike import test_late_entry_loop as loop
 from hfmodem.tests.shrike.p3_reply_support import harness
@@ -166,6 +166,24 @@ def _run_morning(monkeypatch, tmp_path, *, recovery=True, scale=None, measured_c
         return result
 
     monkeypatch.setattr(onair.PtcHost, "_fall_back_to_pactor1", note_fallback)
+    service = arq.PactorArq._service_granted_entry
+
+    def as_flown(link, elapsed_ticks, response_emitted):
+        # The September 10 arm ran a local entry budget that fell back to
+        # PACTOR-1 while the gateway was still granting, and the gateway then
+        # came up in PACTOR-3. That budget is gone; the recovery this scene
+        # pins is not, so the arm's fallback is selected here.
+        requests = link._upgrade_requests + (link._upgrade_asked
+                                             and link._upgrade_owned_grant)
+        if requests < arq.ENTRY_GRANT_CYCLES:
+            return service(link, elapsed_ticks, response_emitted)
+        link._upgrade_asked = link._upgrade_owned_grant = False
+        if link.io.fall_back("entry retry budget exhausted as flown") is not False:
+            link._unanswered_upgrade = None
+            link._upgrade_granted = False
+        link._on_nak(speed_down=False, answered=False)
+
+    monkeypatch.setattr(arq.PactorArq, "_service_granted_entry", as_flown)
     monkeypatch.setattr(loop, "LatePeer", lambda *a, **kw: peer)
     main = onair.main
 
@@ -180,8 +198,7 @@ def _run_morning(monkeypatch, tmp_path, *, recovery=True, scale=None, measured_c
     monkeypatch.setattr(onair, "main", longer_listen)
     with _charged_morning(monkeypatch, peer, scale, measured_costs) as work:
         # This scene pins in-link fallback and the peer's subsequent P3 return.
-        got = loop.run_late(monkeypatch, tmp_path, 8, False,
-                            options=("--no-p1-recall",))
+        got = loop.run_late(monkeypatch, tmp_path, 8, False)
     (tmp_path / "recovery-reads.json").write_text(json.dumps(reads, indent=2))
     (tmp_path / "peer-reference.json").write_text(json.dumps({
         "expected_answer_phase": ANSWER_OFFSET,
@@ -209,7 +226,7 @@ def test_morning_fallback_recovers_through_emitted_ack_and_new_payload(
     # advances. It must not advance the scripted peer's counter a second time.
     assert all(row[2:4] == (0, 0) for row in peer.rejected), peer.rejected
     assert peer.counter == 1
-    assert bytes(got["host"].channel(got["host"].ptchn).rx) == b"RMS" + ADDITIONAL
+    assert got["delivered"] == b"RMS" + ADDITIONAL
     assert got["host"].payload_protocols
     assert all(p is spec.Protocol.PACTOR3 for p in got["host"].payload_protocols)
     after = log.split("peer is transmitting PACTOR-3 -> link follows", 1)[1]

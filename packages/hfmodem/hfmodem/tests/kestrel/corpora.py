@@ -86,8 +86,9 @@ BW2300_LADDER_REFS = ROOT / "analysis" / "caps" / "bw2300" / "20260904-ladder-re
 BW500_CAPTURES = ROOT / "analysis" / "bw500_close3_2026-07-15"
 
 # Off-air sessions with a live Winlink gateway: <call>_<bandwidth>/rig_rx.wav is
-# the RF as received, payload.bin the plaintext VARA delivered on its host port
-# during that same session — independent ground truth for the receive chain.
+# the RF as received, payload.bin the plaintext delivered on the recorded receiving
+# station's host port during that same session — independent ground truth for the
+# receive chain.
 OFFAIR = ROOT / "offair"
 GATEWAY_SESSION = OFFAIR / "KC9GHZ_2300"
 
@@ -106,7 +107,7 @@ CLEAR_CHANNEL = OFFAIR / "clear_7101800" / "rig_rx.wav"
 # worst case — a 2.1 s dropout 35 dB down every 8.3 s — and the recording the
 # noise-floor estimator is measured on.
 #
-# It is also the first gateway answer addressed to KESTREL rather than to VARA,
+# It is also the first recorded gateway answer to this station running Kestrel,
 # and the only recording we hold whose in-band power sits just 9.0 dB above the
 # out-of-band power (19.1 dB for NS0A_2300, 15.5 dB for KC9GHZ_2300) — enough
 # out-of-band energy to catch a tone search that forgot to band-limit itself.
@@ -613,7 +614,7 @@ ONAIR_UNCONNECTED_LINKSETUPS = (
 # 7.3 and 7.6 s, then `SESSION_RESPONDER_IDLE` on a metronome for 49.35 and 49.30 s,
 # then silence to our own give-up. No DATA over at any index record, no greeting,
 # and in neither session's turnarounds a single 11-symbol control burst — which is
-# what a VARA HF responder handed the turn keys every 2.3 s until it is answered.
+# what a responder handed the turn keys every 2.3 s until it is answered.
 ONAIR_W0LON_ARMS = (
     (evidence.LOGS / "onair" / "20260904T195626Z-W9SSJ-W0LON.wav",
      23.71, 24.70, "turn-release", 32.00),
@@ -637,7 +638,7 @@ W0LON_IDLE_TRAINS = ((32.00, 81.35), (125.85, 175.15))
 #: link-setup with.
 W0LON_ACK_WINDOWS = ((16.43, 23.71, False), (116.19, 117.38, True))
 
-# KB3AC-10, 2026-08-23 04:52z: stock RMS Trimode 1.4.2.0, the deepest a VARA
+# KB3AC-10, 2026-08-23 04:52z: RMS Trimode 1.4.2.0, the deepest a VARA
 # session from this station has run. Three turn-requests went out and the log
 # reported all three unanswered; the recording holds the gateway answering two of
 # them, at 30 of 30 and 30 of 31 payload tones. It is the negative population for
@@ -725,11 +726,12 @@ _LOGGED = _HARNESS_LOGS / "audio"
 _CAPS = _HARNESS_LOGS / "caps"
 
 
-#: The responder's side of the 2026-09-09 four-message fetch, where a VARA HF
+#: The responder's side of the 2026-09-09 four-message fetch, where a
 #: responder keys TWO overs inside one PTT window: it transmits 81.330-89.880 s and
 #: the two 89-byte blocks in that window are blob offsets 534 and 623 of the
-#: 2117 bytes the gateway handed VARA. The station under test read one of them
-#: and acknowledged 4.5 s inside the window, and the B2F parser met the hole at
+#: 2117 bytes the gateway handed the recorded transmitting station's host port.
+#: The station under test read one of them and acknowledged 4.5 s inside the
+#: window, and the B2F parser met the hole at
 #: the next block boundary  [see tests/kestrel/test_two_over_window].
 FETCH_TWO_BLOCK = _CAPS / "0909-final-clean" / "final-clean__b2a.wav"
 #: The window to replay, and the instant the responder unkeys inside it.
@@ -759,10 +761,10 @@ def _side(session: str, direction: str):
 
 
 # A logged BW500 session, station A's side, opening with the two handshake bursts
-# a VARA HF station keys at that bandwidth: the connect request AAAA1 sends to BBBB2 at
+# a station keys at that bandwidth: the connect request AAAA1 sends to BBBB2 at
 # sample 24576, and BBBB2's connect-response behind it. The ledger says which
 # station keyed which, so nothing here is inferred from the audio. This holds
-# the BW500 payload alphabet in a VARA HF station's own tones rather than a
+# the BW500 payload alphabet in a station's own tones rather than a
 # round trip through our own generator.
 BW500_HANDSHAKE = _side("20260713-105241-AAAA1-BBBB2-bw500-zeros256", "a2b")
 #: The same session run the other way round, so the request is keyed to the other
@@ -786,7 +788,7 @@ CONTROL_BURSTS = _side(_SESSION, "b2a")
 MULTIFRAME_SESSION = _side(_SESSION, "a2b")
 
 
-# The one BW2300 session held with VARA HF stations at BOTH ends and both
+# The one BW2300 session held with stations at BOTH ends and both
 # directions recorded: 126 payload bytes each way, with
 # the host-port event log on the recorder's own clock. Every
 # short frame in it is index-modulated MFSK, four 512-sample columns per two-tone
@@ -901,7 +903,7 @@ def control_burst_sides(session: str):
 
 
 # The responder's side of two 2026-08-30 sessions, and the only audio on disk
-# holding what a VARA HF responder answers a CALLER's intermediate over with — the
+# holding what a responder answers a CALLER's intermediate over with — the
 # turnaround an outbound message of ours longer than one over lands in. Both
 # directions were recorded, so the burst is the responder's by which file holds it.
 #
@@ -932,7 +934,7 @@ OVER_CONTINUE_2750_RESPONDER = (
     (_side("20260904-032037-continue-2750-2", "b2a"), (35.305, 40.260, 45.220, 50.170)),
 )
 
-# The last byte of every DATA body a VARA HF station keyed in the two-sided sessions,
+# The last byte of every DATA body a station keyed in the two-sided sessions,
 # in the order it keyed them: a FULL body's is the per-frame field and a short
 # one's is the 0x82 its trailer ends on  [see arq.phy.vara_body]. Each direction
 # is one station's transmitter, so the sequence is one station's own.
@@ -946,7 +948,7 @@ OVER_FRAME_FIELDS = (
 )
 
 # ``(start_s, record, per-frame field)`` for every DATA over of eight whole
-# deliveries a VARA HF station keyed in its own direction, six sessions, both stations,
+# deliveries a station keyed in its own direction, six sessions, both stations,
 # both directions. The record is read off the waveform and cross-checks the
 # session's host log, where ``BITRATE (4)`` is the base level and ``BITRATE (3)``
 # record 2.
@@ -988,7 +990,7 @@ RF_CORPUS_RECORDINGS = (ONAIR_CONNECT_ATTEMPT, ONAIR_GATEWAY_ANSWER,
                         *SENSE_CLEAR, *SENSE_BUSY, REGRESS_FIXTURES)
 
 #: What `ROOT` has to hold for the BW500 and BW2300 results to be measured against
-#: a VARA HF station's own audio rather than against a round trip through our own
+#: a station's own audio rather than against a round trip through our own
 #: generator. Same gate, same reason: a tree that means to have these and does not
 #: is a stale checkout, not a wheel.
 VARA_TREE_RECORDINGS = (BW2300_CAPTURE, BW500_CAPTURES, CLEAR_CHANNEL,
@@ -1098,7 +1100,7 @@ requires_bw2300_ladder_refs = _requires(
     what="the 2026-09-04 ladder capture driven with no release")
 requires_control_bursts = _requires(CONTROL_BURSTS, what="BW500 control-burst session")
 requires_bw2300_reference = _requires(
-    *BW2300_REF_SIDES, what="the two-sided real-VARA BW2300 reference session")
+    *BW2300_REF_SIDES, what="the two-sided recorded BW2300 session")
 requires_bw500_handshake = _requires(
     BW500_HANDSHAKE, BW500_HANDSHAKE_REV,
     what="the two recorded BW500 handshake sessions "
@@ -1129,10 +1131,10 @@ requires_over_continue_2750 = _requires(
     what="the BW2750 recordings of the continue burst")
 requires_over_frame_fields = _requires(
     *[p for p, _ in OVER_FRAME_FIELDS],
-    what="the recordings of a VARA HF station's DATA bodies")
+    what="the recordings of a station's DATA bodies")
 requires_over_close_records = _requires(
     *[p for p, _ in OVER_CLOSE_RECORDS],
-    what="the recordings of a VARA HF station's whole delivery")
+    what="the recordings of a station's whole delivery")
 requires_ww2mi_arms = _requires(
     WW2MI_ACCEPTED, WW2MI_REFUSED,
     what="the two 2026-08-18 WW2MI connects, one authenticated and one refused")

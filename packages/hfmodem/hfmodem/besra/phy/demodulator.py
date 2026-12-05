@@ -654,10 +654,10 @@ def _body_span(ftype: int) -> int:
 
 
 def frame_span(ftype: int) -> int:
-    """Samples from a frame's header to its last body sample — its whole extent
-    measured from ``DecodedFrame.offset``, and known the moment the header decodes.
-    The receive path's hold-back is built on that: a frame whose span has arrived is
-    one the newest window edge cannot have cut."""
+    """Samples from a frame's header to its last body sample, measured from
+    ``DecodedFrame.offset`` and known the moment the header decodes. This excludes
+    the transmitter's configurable trailer; live turnaround must account for that
+    separately before a decoded frame can trigger a response."""
     return _HEADER_LEN + _body_span(ftype)
 
 

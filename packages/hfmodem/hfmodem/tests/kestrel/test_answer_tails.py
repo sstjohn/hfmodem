@@ -7,7 +7,7 @@ import pytest
 from hfmodem.kestrel.vara import vara_frames as VF
 
 # (caller's, responder's) 8-symbol continue, W9SSJ -> W1AW; caller's side only.
-# Recorded VARA HF links, 2026-08-30 and 09-04.
+# Recorded recorded links, 2026-08-30 and 09-04.
 OVER_CONTINUE_CALLER = {
     "2300": ((64, 67), (30, 74), (39, 51), (32, 62), (29, 89), (70, 82), (45, 83), (52, 70)),
     "2750": ((64, 67), (37, 81), (36, 58), (29, 81), (36, 96), (31, 77), (76, 80), (43, 59)),

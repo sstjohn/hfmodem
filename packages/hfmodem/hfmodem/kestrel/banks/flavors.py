@@ -78,6 +78,19 @@ class RndStream(_Stream):
         return out
 
 
+def splitmix_draws(states, m):
+    """``floor(x * m / 2**64)`` of the SplitMix64 output ``x`` mixed from each
+    of ``states`` (``uint64``), exact for ``m < 2**32``."""
+    with np.errstate(over='ignore'):
+        z = (states ^ (states >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+        z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+        z ^= z >> np.uint64(31)
+        m = np.uint64(m)
+        # In two 32-bit halves, so no product leaves 64 bits.
+        hi, lo = z >> np.uint64(32), z & np.uint64(0xFFFFFFFF)
+        return ((hi * m + ((lo * m) >> np.uint64(32))) >> np.uint64(32)).astype(np.int64)
+
+
 class SplitMixStream(_Stream):
     """SplitMix64 from ``seed``: output i, from 1, mixes ``seed + i * gamma``,
     and ``draw(m)`` is ``floor(x * m / 2**64)``."""
@@ -89,18 +102,11 @@ class SplitMixStream(_Stream):
         i = np.arange(self.position + 1, self.position + 1 + count, dtype=np.uint64)
         self.position += count
         with np.errstate(over='ignore'):
-            z = self.seed + i * np.uint64(_GAMMA)
-            z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
-            z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
-            z ^= z >> np.uint64(31)
-            m = np.uint64(m)
-            # floor(x*m / 2**64) in two 32-bit halves, exact for m < 2**32.
-            hi, lo = z >> np.uint64(32), z & np.uint64(0xFFFFFFFF)
-            return ((hi * m + ((lo * m) >> np.uint64(32))) >> np.uint64(32)).astype(np.int64)
+            return splitmix_draws(self.seed + i * np.uint64(_GAMMA), m)
 
 
-def fnv1a64(data: bytes) -> int:
-    h = 0xCBF29CE484222325
+def fnv1a64(data: bytes, h=0xCBF29CE484222325) -> int:
+    """FNV-1a of ``data``, continued from the hash ``h`` of what came before."""
     for byte in data:
         h = ((h ^ byte) * 0x100000001B3) & _U64
     return h

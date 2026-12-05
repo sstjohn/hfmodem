@@ -319,7 +319,7 @@ def device_source(device: str):
                 close_native(proc, stopped=True)
 
 
-def main() -> int:
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     src = ap.add_mutually_exclusive_group(required=True)
@@ -338,6 +338,11 @@ def main() -> int:
     # machine slow enough, to make an operator want the log cheap.
     ap.add_argument("--no-wideband", action="store_true",
                     help="skip the wideband decode (no caller callsign, no byte counts)")
+    return ap
+
+
+def main() -> int:
+    ap = build_parser()
     args = ap.parse_args()
 
     calls = load_gateways(args.cache, args.grid, args.refresh)

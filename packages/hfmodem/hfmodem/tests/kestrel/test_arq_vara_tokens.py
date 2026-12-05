@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""kestrel ARQ speaking VARA's real control tokens end-to-end.
+"""kestrel ARQ speaking the VARA control tokens end-to-end.
 
 Same byte-exact loopback as test_arq_loopback, but with ``vara_compat`` on: the
 per-over ACKs, the connect-answer and keepalives go out as the control burst a
-VARA HF station keys, not kestrel's own control frames. The session must still complete
+station keys, not kestrel's own control frames. The session must still complete
 byte-exact, and the short bursts on the wire must be readable by the reader that
 bandwidth uses — four DBPSK tokens at BW500 [spec 02 §2.6], one index-modulated
 answer at BW2300 [spec 04 §4.2C].
@@ -108,7 +108,7 @@ class TestArqVaraTokens(unittest.TestCase):
 
         One waveform for the connect-answer and the per-over acknowledgement
         alike [spec 04 §4.2C]. The DBPSK table this used to assert reads none of
-        them, and reads none of a VARA HF station's either — the keepalive and the NAK
+        them, and reads none of a station's either — the keepalive and the NAK
         have no BW2300 waveform any recording fixes, so they stay native.
         """
         payload = bytes((i * 5 + 1) & 0xFF for i in range(300))
@@ -123,7 +123,7 @@ class TestArqVaraTokens(unittest.TestCase):
                          "a short BW2300 burst was not the answer waveform")
         self.assertEqual(set(names), {phy.ANSWER_2300})
         self.assertTrue(all(vc.detect_token(b) is None for b in shorts),
-                        "the BW500 table named a burst no VARA HF station keys wide")
+                        "the BW500 table named a burst no station keys wide")
 
 
 class TestRealAcknowledgement(unittest.TestCase):

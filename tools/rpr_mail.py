@@ -218,7 +218,7 @@ def mail_flags(parser):
     parser.add_argument('--cwid-optional', action='store_true')
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
     prep = sub.add_parser('prepare')
@@ -235,6 +235,11 @@ def main():
     bound = sub.add_parser('stop-bound')
     bound.add_argument('path', type=Path)
     bound.add_argument('--cwid-optional', action='store_true')
+    return parser
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
     if args.action == 'prepare':
         prepare(args.source, args.centre, args.directory, port=args.rigctld_port, send=args.mail_send,

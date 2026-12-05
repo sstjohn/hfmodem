@@ -44,9 +44,9 @@ is the 2026-08-18 fault again with a passing report on top of it.
 
 The register is empty. It held kestrel at BW2300, on the ground that no burst
 available there could be shown to be a NAK, and the entry named the measurement
-that would settle it: a VARA HF station pair driven into an over that will not decode,
+that would settle it: a station pair driven into an over that will not decode,
 the responder's turnaround read against its answer to one that does. That was
-measured on 2026-09-07 — noise into a VARA HF receiver's input until it
+measured on 2026-09-07 — noise into a receiver's input until it
 registered a burst and failed CRC — and the turnaround is an 8-symbol two-tone burst the sender answers by dropping a speed level and
 re-sending. kestrel keys it, so the entry is struck and kestrel is graded on the
 asking like everything else.
@@ -76,7 +76,7 @@ class Stack:
 
 
 def _besra() -> Stack:
-    from hfmodem.besra.arq.session import (BREAK, _DATA_LADDER, _UNDELIVERED_BUDGET,
+    from hfmodem.besra.arq.session import (BREAK, IDLE, _DATA_LADDER, _UNDELIVERED_BUDGET,
                                            _is_datanak)
     from hfmodem.tests.besra.test_arq_robustness import Pair
 
@@ -86,12 +86,13 @@ def _besra() -> Stack:
     # responder breaks in and sends, which leaves the caller the IRS.
     iss, irs = pair.responder, pair.caller
     block = b"the peer"                 # one frame's worth at the base rung
-    # No clock between the delivery and the turnover. A peer that chirps IDLE
-    # first has settled the payload, and besra clears it there so a later copy
-    # of the same bytes is the new delivery it is; the frame `readable` puts
-    # back below is one this end answered into a fade, from an ISS deposed
-    # before it ever heard about it.
+    # No confirmed IDLE between delivery and turnover: a second IDLE settles
+    # the payload, so a later copy of the same bytes is a new delivery. One
+    # IDLE opens the pending BREAK response slot without settling it. The frame
+    # `readable` puts back below is one this end answered into a fade, from an ISS
+    # deposed before it ever heard about it.
     iss.queue_data(block)
+    iss.on_receive(IDLE, b"", iss._session, True)
     pair.pump()
     assert bytes(pair.obs_a.received) == block == irs._last_rx_payload
     # besra grades its budget against what the CURRENT stint has read, so the
@@ -99,6 +100,7 @@ def _besra() -> Stack:
     # and the peer takes the link straight back, which is the turnover a mail
     # client makes on every forward.
     irs.queue_data(b"and this end answers")
+    irs.on_receive(IDLE, b"", irs._session, True)
     pair.pump()
     assert bytes(pair.obs_b.received)
     irs.on_receive(BREAK, b"", irs._session, True)

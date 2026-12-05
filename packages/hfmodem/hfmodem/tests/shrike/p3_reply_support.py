@@ -169,6 +169,10 @@ def fallback():
     host, _ = granted()
     for _ in range(arq.ENTRY_GRANT_CYCLES):
         repeat(host)
+    # These fixtures replay a historical post-fallback reply geometry. Local
+    # entry budgets no longer create that state; select it explicitly without
+    # changing the reply/teardown behavior under test.
+    host.fall_back('historical post-fallback reply fixture')
     assert host.protocol == spec.Protocol.PACTOR1 and host.arq.role == arq.ISS
     return host
 

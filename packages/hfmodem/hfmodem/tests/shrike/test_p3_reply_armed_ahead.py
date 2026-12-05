@@ -427,6 +427,60 @@ def test_an_answer_nothing_commits_is_withdrawn_before_its_ptt(tmp_path):
     assert tx._p3_armed is None
 
 
+@pytest.mark.parametrize('guard', ['clock', 'overlap'])
+@pytest.mark.parametrize('decision', ['withdraw', 'replace', 'rearm', 'commit'])
+def test_cs6_diagnostics_follow_the_armed_word_and_emission(
+        tmp_path, monkeypatch, capsys, guard, decision):
+    from hfmodem.core.tx_events import read_line
+
+    s, tx, live, grid, origin, index = mail_link(tmp_path)
+    tx.aim(grid, index + 1)
+    onair._p3_place_reply(grid, tx, index + 1)
+    at = grid.boundary(tx.slot)
+    live.now = live.pos = at - CYCLE // 2
+    # The previous CS6 is still owed while its requested cycle is unconfirmed.
+    s.host.arq._cycle_request = True
+    tx._p3_keyed_word = onair._P3Reply(
+        (grid, index), s.host.arq.p3_acceptance, arq.CS_CYCLE_TOG)
+    if guard == 'clock':
+        monkeypatch.setattr(grid, 'p3_control_refusal', lambda slot: 'test clock')
+    else:
+        monkeypatch.setattr(grid, 'key_refusal', lambda *a, **kw:
+                            onair._KeyRefusal('test overlap', 'projected'))
+    capsys.readouterr()
+    tx.arm_p3_reply()
+    assert tx._p3_armed.cs == arq.CS_CYCLE_TOG
+    armed = capsys.readouterr().out
+    assert 'ARMING CS6' in armed and 'KEYING CS6' not in armed
+    assert not any(read_line(line) for line in armed.splitlines())
+    if decision == 'withdraw':
+        assert tx.withdraw_p3_reply()
+    else:
+        if decision == 'rearm':
+            tx._p3_keyed_word = None
+            tx.arm_p3_reply()
+            assert tx._p3_armed.cs == arq.CS_ACK
+        owe(s, tx, arq.CS_CYCLE_TOG if decision == 'commit' else arq.CS_ACK)
+        live.now = live.pos = at - 5000
+        tx.emit_pending_cs()
+    said = capsys.readouterr().out
+    events = [row for line in said.splitlines() if (row := read_line(line))
+              and row['event'] == 'completed']
+    if decision == 'withdraw':
+        assert not events
+    else:
+        assert len(events) == 1 and events[0]['outcome'] == 'sent'
+        word = 'CS6' if decision == 'commit' else 'CS1'
+        assert events[0]['label'].startswith(word)
+        assert events[0]['slot'] == tx.slot and events[0]['audio_start_sample'] == at
+        assert f'{word} ' in said and 'committed' in said
+    if decision != 'commit':
+        assert 'CS6' in said and 'cancelled' in said
+        assert 'KEYING CS6' not in said
+    else:
+        assert 'cancelled' not in said
+
+
 def test_an_answer_keyed_before_anything_commits_it_is_on_the_record(tmp_path):
     s, tx, live, grid, origin, index = mail_link(tmp_path)
     slot = top_of_cycle(tx, live, grid, index + 1)
@@ -748,7 +802,7 @@ def test_linked_p3_owed_cs1_keys_despite_projected_overlap(tmp_path, monkeypatch
     assert any(row['outcome'] == 'sent' and row['slot'] == slot
                and row['audio_start_sample'] == at for row in events)
     diagnostic = {'fresh': 'P3 ACK GUARD -- KEYING', 'generic': 'ACK GUARD -- KEYING',
-                  'control': 'P3 REPLY CLOCK -- KEYING', 'key': 'P3 ACK GUARD -- KEYING'}
+                  'control': 'P3 REPLY CLOCK -- ARMING', 'key': 'P3 ACK GUARD -- KEYING'}
     assert diagnostic[refusal] in said and 'ANYWAY' in said
     assert ('test clock overlap' if refusal == 'control' else 'test air overlap') in said
     assert tx.guard_drops == 0 and not tx.refused

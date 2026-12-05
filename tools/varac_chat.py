@@ -96,7 +96,7 @@ class _ConnectionLine(str):
 
 def chat_server(recording_events=None):
     """A host that reports CQ frames whatever its listen state, so the session can
-    monitor with auto-answer off; its port bytes are otherwise VARA's."""
+    monitor with auto-answer off; its port bytes otherwise follow the VARA host protocol."""
     from hfmodem.kestrel.host.server import ReportingSession as BaseSession, SessionState, VaraServer
 
     class ReportingSession(BaseSession):
@@ -123,7 +123,7 @@ def chat_server(recording_events=None):
     return ChatServer
 
 
-#: How long a peer's closing ident may hold ours back. A VARA HF station keys its
+#: How long a peer's closing ident may hold ours back. A station keys its
 #: ident 0.09 s behind its close and holds it 3.25 s for a six-letter call at 28 WPM.
 PEER_IDENT_S = 8.0
 PEER_IDENT_GAP_S = 0.5

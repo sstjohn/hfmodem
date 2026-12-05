@@ -130,7 +130,7 @@ class LiveMonitor:
         # never use.
         from .radio import RollingDecoder
         self._rate = CARD_RATE_HZ
-        self._rolling = RollingDecoder(demod, self._report)
+        self._rolling = RollingDecoder(demod, None, on_observed=self._report)
         self._source = source
         self._path = Path(wav_path)
         from ..core.recording import RecordingSession, resolve_recording

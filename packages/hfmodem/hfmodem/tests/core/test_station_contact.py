@@ -67,7 +67,7 @@ def test_nonblocking_admission_and_owner_retirement_do_not_retain_a_key_mutex():
     assert not ContactOwner(None, 'vara').admit()    # a read-only station cannot acquire
 
 
-def test_real_vara_request_and_ax25_sabm_compete_before_notifications():
+def test_vara_request_and_ax25_sabm_compete_before_notifications():
     from hfmodem.kestrel.vara import vara_arq as va, vara_frames as vf
     from hfmodem.ax25.connected import Connection, State, SABM
     from hfmodem.ax25.frame import Frame, address

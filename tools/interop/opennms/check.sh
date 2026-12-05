@@ -3,16 +3,16 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 set -euo pipefail
 here=$(cd -P -- "$(dirname -- "$0")" && pwd -P)
+python="${HFMODEM_INTEROP_PYTHON:-python3}"
+# Only this exact in-tree layout may use a checkout environment. Standalone
+# kits use PATH or the explicit override, never an enclosing tree's venv.
 root=$(cd -P -- "$here/../../.." && pwd -P)
-if [[ -n "${HFMODEM_INTEROP_PYTHON:-}" ]]; then
-    python="$HFMODEM_INTEROP_PYTHON"
-elif [[ -x "$root/.venv/bin/python" ]]; then
-    python="$root/.venv/bin/python"
-else
-    python=python3
-    # An extracted source kit has no Git metadata. Only a real checkout may
-    # borrow its shared repository's prepared environment.
-    if [[ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)" == "$root" ]]; then
+if [[ -z "${HFMODEM_INTEROP_PYTHON:-}" && "$here" == "$root/tools/interop/opennms" &&
+      -f "$root/packages/hfmodem/pyproject.toml" ]]; then
+    if [[ -x "$root/.venv/bin/python" ]]; then
+        python="$root/.venv/bin/python"
+    elif [[ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)" == "$root" ]]; then
+        # Linked worktrees may share the real checkout's prepared environment.
         common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)
         if [[ -x "$(dirname -- "$common")/.venv/bin/python" ]]; then
             python="$(dirname -- "$common")/.venv/bin/python"

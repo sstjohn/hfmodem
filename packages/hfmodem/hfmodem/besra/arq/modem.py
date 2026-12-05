@@ -144,7 +144,8 @@ class BesraModem(ModemCore):
         self._observer = observer
         self._session = ArqSession(
             self._mycall, transport=self, observer=_ObserverAdapter(observer, self),
-            bandwidth=self._bandwidth, timeout_s=self._timeout_s,
+            bandwidth=self._bandwidth, bandwidth_forced=self._bw_forced,
+            timeout_s=self._timeout_s,
             listen=self._listen, identify=self._identify_on_close)
         self._session.tick(self._clock)      # publishes the initial NEWSTATE DISC
         self._session.autobreak = self._autobreak
@@ -364,6 +365,7 @@ class BesraModem(ModemCore):
         with self._lock:
             if self._session is not None:
                 self._session.bandwidth = hz
+                self._session.bandwidth_forced = forced
 
     # -- ModemCore session verbs ------------------------------------------
 

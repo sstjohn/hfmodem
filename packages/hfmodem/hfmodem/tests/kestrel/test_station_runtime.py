@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""VARA HF station owner with synthetic input and a recording arbiter."""
+"""station owner with synthetic input and a recording arbiter."""
 import threading
 import socket
 import time
@@ -168,7 +168,7 @@ def test_receive_energy_detector_publishes_busy_edges_without_a_contact():
         noise = np.random.default_rng(1020).normal(0, .001, 48000)
         tone = .1*np.sin(2*np.pi*1500*np.arange(24000)/48000)
         audio = np.concatenate([noise, tone, noise])
-        # BUSY holds and clears on the clock, as VARA's does, so the PCM arrives in time.
+        # BUSY holds and clears on the recorded clock, so the PCM arrives in time.
         for at in range(0, len(audio), 2400):
             link.runtime.transport.feed(at, audio[at:at + 2400])
             time.sleep(.05)

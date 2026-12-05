@@ -4,7 +4,7 @@
 
 W9SSJ-1 read W9SSJ's level-4 over at SN -9.6 on 7105 kHz, 2026-10-28, and its
 continue asked level 5: below the base the reading was dropped, and a read with
-no measure asks one up. A VARA HF IRS steps a delivered frame read at low SN one
+no measure asks one up. An IRS steps a delivered frame read at low SN one
 level down with frame 5, never more (GEARSHIFT-OBSERVED §3, 0 of 373 fell
 further), and KC9GHZ keyed that frame at every low record (kc9ghz-downshift-0920).
 """

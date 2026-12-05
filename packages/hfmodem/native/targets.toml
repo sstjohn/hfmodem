@@ -6,13 +6,15 @@
 # must ship each crate's sources, and the darwin qualification leg retains and
 # allows exactly the listed artifacts: at least one per target, nothing else.
 # crate and artifacts are relative to packages/hfmodem; artifacts name what a
-# darwin build leaves.
+# darwin build leaves. wheel names are installed payloads for each OS.
 
 [dsp]
 crate = "native/adapter"
 kind = "pyo3"
 module = "hfmodem.core._dsp"
 artifacts = ["hfmodem/core/_dsp*.so"]
+# Installed PyO3 filenames derive from module and the wheel Python/ABI/platform
+# tags in build_support.py; build artifact globs above are not wheel contracts.
 
 # LONG replies need the native kernel to meet the slot; measured Python exceeds the budget.
 [p4long]
@@ -20,6 +22,7 @@ crate = "native/p4long"
 kind = "cdylib"
 module = "hfmodem.shrike._p4long_native"
 library = "hfmodem_p4long"
+wheel = { windows = "hfmodem/shrike/_p4long_native.dll", darwin = "hfmodem/shrike/_p4long_native.dylib", linux = "hfmodem/shrike/_p4long_native.so" }
 artifacts = ["hfmodem/shrike/_p4long_native.dylib", "native/p4long/target/release/libhfmodem_p4long.dylib"]
 
 # Table recovery's generator tiers 2 and 3 and its check search need the native kernel.
@@ -28,4 +31,5 @@ crate = "native/tablefit"
 kind = "cdylib"
 module = "hfmodem.kestrel.banks._tablefit_native"
 library = "hfmodem_tablefit"
+wheel = { windows = "hfmodem/kestrel/banks/_tablefit_native.dll", darwin = "hfmodem/kestrel/banks/_tablefit_native.dylib", linux = "hfmodem/kestrel/banks/_tablefit_native.so" }
 artifacts = ["hfmodem/kestrel/banks/_tablefit_native.dylib", "native/tablefit/target/release/libhfmodem_tablefit.dylib"]

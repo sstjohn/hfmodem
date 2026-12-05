@@ -11,6 +11,7 @@ import pytest
 from hfmodem.core import wav
 from hfmodem.shrike import monitor, p2rx, pactor2, spec
 from hfmodem.tests import evidence
+from hfmodem.tests.timing import within
 
 FS = 48000
 FIXTURES = evidence.CORPUS / 'regress/fixtures'
@@ -306,10 +307,14 @@ def test_boundary_clears_memory_and_track(reason):
 def test_deadline_abandons_and_counts_overload(monkeypatch, real_deadlines):
     x, _ = plant(level=3, count=3)
     called = []
+    now = [100.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: now[0])
     def stalled(wins, path, **kw):
         called.append(path.level)
-        time.sleep(5)
-        pytest.fail('decode continued past deadline')
+        for _ in range(20):
+            now[0] += .1
+            kw['on_trial']()
+        pytest.fail('rotation trials continued past deadline')
     monkeypatch.setattr(p2rx, 'decode_burst', stalled)
     started = time.monotonic()
     rx, events = replay(x)
@@ -318,6 +323,73 @@ def test_deadline_abandons_and_counts_overload(monkeypatch, real_deadlines):
     assert rx.stats.overloads == rx.stats.gaps == 1
     assert any(e.kind == 'gap' and e.monitor.reason == 'overload' for e in events)
     assert not packets(events)
+
+
+@pytest.mark.parametrize('long', [False, True])
+def test_windows_signal_surface_decodes_p2(monkeypatch, real_deadlines, long):
+    import signal
+
+    for name in ('SIGALRM', 'ITIMER_REAL', 'getitimer', 'setitimer', 'alarm'):
+        monkeypatch.delattr(signal, name, raising=False)
+    x, fields = plant(count=3, long=long)
+    # Exercise the real budget without making this a machine-speed assertion.
+    monkeypatch.setattr(time, 'monotonic', lambda: 100.0)
+    rx, events = replay(x)
+    assert [e.monitor.field for e in packets(events)] == fields
+    assert rx.stats.overloads == rx.stats.gaps == 0
+
+
+@pytest.mark.parametrize('stage', ['window', 'trial', 'success', 'combined'])
+def test_windows_deadline_covers_the_whole_slot(monkeypatch, real_deadlines, stage):
+    import signal
+    from hfmodem.shrike.p2stream import Anchor
+
+    for name in ('SIGALRM', 'ITIMER_REAL', 'getitimer', 'setitimer', 'alarm'):
+        monkeypatch.delattr(signal, name, raising=False)
+    rx = stream()
+    rx._anchor(Anchor(.25, 12, 4, 1, .99, False))
+    rx._anchor(Anchor(1.5, 12, 4, 1, .99, True))
+    rx.ready = 6.0
+    rx._z = np.ones((4800, 32), complex)
+    path = rx.track.seed.path
+    field = pactor2.build_field(bytes([17] * (path.crc_bytes - 3) + [0]), path)
+    now = [100.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: now[0])
+    # Acquisition already consumed .125 s of the .625 s short-slot budget.
+    rx._acq_rate, rx._acq_duration = .1, 6.0
+    calls = []
+
+    def window(*args, **kwargs):
+        now[0] += .125
+        if stage == 'window':
+            now[0] += .5
+        return [np.ones(path.n_symbols, complex)] * 2
+
+    def decode(wins, path, *, on_trial):
+        calls.append('decode')
+        on_trial()
+        if stage == 'combined' and len(calls) == 1:
+            now[0] += .25
+            return None
+        now[0] += .5
+        if stage in ('trial', 'combined'):
+            on_trial()
+            pytest.fail('expired rotation trial was admitted')
+        return field
+
+    rx.memory._path = path
+    rx.memory._copies.append([np.ones(path.n_symbols, complex)] * 2)
+    monkeypatch.setattr(p2rx, 'burst_window', window)
+    monkeypatch.setattr(p2rx, 'decode_burst', decode)
+    events = rx._drain(6.0)
+    assert not packets(events)
+    assert [e.monitor.reason for e in events] == ['overload']
+    assert rx.stats.overloads == rx.stats.gaps == 1
+    assert rx.stats.lost_samples == round((6.0 - .25) * FS)
+    assert rx.stats.trials == (0 if stage == 'window' else 2 if stage == 'combined' else 1)
+    assert len(calls) == (2 if stage == 'combined' else 1)
+    assert rx.track is None and not rx.memory._copies
+    assert not rx.stats.slots[-1].accepted
 
 
 @pytest.mark.parametrize('fixture', ['pos_vara_session', 'oracle_pactor3_dl6maa', 'pos_p1cs_ws8eoc', 'neg_ft8_local', 'neg_noise_chatham'])
@@ -441,6 +513,10 @@ def test_reference_clean_miss_and_combining_costs(level, long):
         assert rx.stats.overloads == 1 and any(e.kind == 'gap' for e in events)
         assert elapsed < cycle * .5 + .1
     else:
+        if rx.stats.overloads:
+            slow = max(rx.stats.slots, key=lambda s: s.seconds)
+            within(slow.seconds, f'SL{level+1} {"long" if long else "short"} slot t={slow.t:.4g} cost',
+                   at_most=cycle * .5)
         assert rx.stats.overloads == 0
         assert rx.stats.trials == 3 * (2 * (1 << path.bits_per_cell))**2
 

@@ -40,11 +40,12 @@ Each body, and what "repairable" means for it:
   repo's own captures, with their hashes in ``rf-corpus/CHECKSUMS``. Present means
   it should be whole.
 
-  The VARA HF recordings used to measure the BW500 and BW2300 alphabets are 92 MB
-  apiece and are stored outside this checkout. Nothing here may name it — shipping files
-  may not point at the repositories this was merged from — so the claim that they
-  are reachable is `KESTREL_CORPUS`, and it is the claim, not a directory, that
-  this holds to account. Its home is ``tools/arbiters.env``, beside `PMON_ORACLE`.
+  The session recordings used to measure the BW500 and BW2300 alphabets are 92 MB
+  apiece and are stored outside this checkout. ``KESTREL_CORPUS`` locates an
+  optional private archive, not a reproducible copy of every session. Missing
+  sessions skip by name even in a partially available archive; present sessions
+  still go through their decoder assertions. Its home is ``tools/arbiters.env``,
+  beside `PMON_ORACLE`.
 
   ``working/ardop/reference/`` holds besra's ground-truth renders. Git-ignored per
   that tree's own reading discipline, but cloned from a public repository — so an
@@ -143,7 +144,7 @@ def test_the_corpus_the_receive_side_is_measured_on_is_reachable():
 
 def test_the_logged_sessions_kestrels_alphabets_are_read_out_of_are_reachable(request):
     _reachable(corpora.VARA_TREE_RECORDINGS,
-               repairable=corpora.ROOT_DECLARED,
+               repairable=False,
                at=corpora.ROOT,
                what="logged VARA sessions",
                how="Point KESTREL_CORPUS at the archive holding them — its home is "
@@ -340,3 +341,13 @@ def test_public_robust_packet_recordings_are_reachable():
                repairable=any(p.exists() for p in corpus.RECORDINGS),
                at=corpus.ROOT, what="public Robust Packet recordings",
                how="The three named public recordings remain external corpus inputs.")
+
+
+def test_missing_external_vara_sessions_skip_even_with_a_declared_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(corpora, 'ROOT', tmp_path)
+    monkeypatch.setattr(corpora, 'ROOT_DECLARED', True)
+    monkeypatch.setattr(corpora, 'VARA_TREE_RECORDINGS', [tmp_path / 'external.wav'])
+    with pytest.warns(UserWarning, match='LOGGED VARA SESSIONS'):
+        with pytest.raises(pytest.skip.Exception, match='LOGGED VARA SESSIONS'):
+            test_the_logged_sessions_kestrels_alphabets_are_read_out_of_are_reachable(
+                type('Request', (), {'session': None})())

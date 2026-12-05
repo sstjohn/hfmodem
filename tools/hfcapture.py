@@ -27,7 +27,6 @@ import os
 import platform
 import queue
 import re
-import shutil
 import signal
 import socket
 import subprocess
@@ -38,6 +37,7 @@ import time
 import wave
 from datetime import UTC, datetime
 from pathlib import Path
+from hfhost import executables
 from hfmodem.core import band, claim, hamlib
 from hfmodem.core.audio import timestamp_limitation
 from hfmodem.core.hamlib import rigctld_port
@@ -82,7 +82,7 @@ MIN_PASSBAND = 2700
 DEVICE_HELP = "capture input: a name as `devices` prints it, or its index there"
 
 # Winlink publishes the signal CENTRE frequency; on USB the dial you tune to is
-# 1500 Hz below it (VARA's audio passband is centred on 1500 Hz). Tune the dial
+# 1500 Hz below it (the VARA audio passband is centred on 1500 Hz). Tune the dial
 # to the centre by mistake and the whole signal lands near 0 Hz audio, outside
 # the passband — a silently dead capture.
 DIAL_OFFSET_HZ = band.DIAL_OFFSET_HZ
@@ -158,7 +158,8 @@ def stop_native(child, timeout=3.0):
 
 
 def close_native(child, *, stopped=False):
-    if not stopped:
+    if not stopped or (os.name == 'nt' and child._process is not None
+                       and getattr(child._process, '_hfhost_child', None) is not None):
         stop_native(child)
     for stream in (child.stdin, child.stdout, child.stderr):
         if stream is not None:
@@ -170,6 +171,8 @@ def native_command(argv, *, input=None, timeout=4, descriptor=None):
     text encoding on POSIX. Both translate universal newlines."""
     if not 0 < timeout <= claim.ADMISSION_TIMEOUT:
         raise ValueError("native timeout must be in (0, 30] seconds")
+    if sys.platform == 'win32' and argv[0] in ('rigctl', 'rigctl.exe', 'rigctld', 'rigctld.exe'):
+        argv = [executables.executable_path(argv[0], required=True), *argv[1:]]
     with ExitStack() as stack:
         try:
             held = stack.enter_context(device_claim("CAT", descriptor=descriptor, devices=claim.Devices(
@@ -288,7 +291,7 @@ def die(msg: str) -> None:
 
 
 def ffmpeg() -> str:
-    exe = shutil.which("ffmpeg")
+    exe = executables.executable_path("ffmpeg")
     if not exe:
         die("ffmpeg not found. macOS: brew install ffmpeg. "
             "Windows: winget install Gyan.FFmpeg. Linux: apt install ffmpeg.")
@@ -1190,7 +1193,7 @@ def cmd_package(args: argparse.Namespace) -> None:
     print("Hand that file back whenever it's convenient.")
 
 
-def main() -> None:
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1250,6 +1253,11 @@ def main() -> None:
     p.add_argument("session")
     p.set_defaults(fn=cmd_package)
 
+    return ap
+
+
+def main() -> None:
+    ap = build_parser()
     args = ap.parse_args()
     args.fn(args)
 

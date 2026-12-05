@@ -27,7 +27,7 @@ CHUNK = 4800
 # qualification; it does not infer the hardware's mute recovery from software.
 ECHO_GUARD = 4800
 # A receive backlog past this is logged, and again when it clears. Only the lag
-# past it ages VARA's frames: the freshness limits were proven with a healthy
+# past it ages VARA frames: the freshness limits were proven with a healthy
 # host's lag inside them.
 LAG_NOTICE = RATE // 10
 

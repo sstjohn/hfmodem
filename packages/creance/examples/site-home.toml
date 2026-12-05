@@ -24,14 +24,16 @@ on_plain_peer = "disconnect"
 # One process fronts both sabir stations. python3 here is a placeholder for the
 # interpreter hfmodem is installed into; add `cwd` if your modem needs one.
 [spawn_group.sabir-pair]
-spawn = ["python3", "-m", "hfmodem.sabir.host.run_server", "--ports", "8320", "8330",
+# @python uses the interpreter running creance (including its virtualenv).
+spawn = ["@python", "-m", "hfmodem.sabir.host.run_server", "--ports", "8320", "8330",
          "--profile", "good", "--snr", "20", "--quiet"]
 
 [[modem]]
 name = "kestrel"
 cmd_port = 8300
 data_port = 8301
-spawn = ["python3", "-m", "hfmodem.kestrel.host.run_server", "--cmd-port", "8300", "--data-port", "8301",
+# @python uses the interpreter running creance (including its virtualenv).
+spawn = ["@python", "-m", "hfmodem.kestrel.host.run_server", "--cmd-port", "8300", "--data-port", "8301",
          "--iamalive-interval", "2", "--quiet"]
 bandwidth = "2300"
 compression = "OFF"

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""A VARA HF station calls kestrel at BW500 with chat on, 2026-10-20."""
+"""A station calls kestrel at BW500 with chat on, 2026-10-20."""
 import json
 from pathlib import Path
 
@@ -78,7 +78,7 @@ def feed(hs, x):
 
 
 def recorded(x, tones):
-    """The recorded VARA HF burst carries exactly these tones."""
+    """The recorded burst carries exactly these tones."""
     band = M.band_for('500')
     return any(list(M.demod_tones(x[at:], len(tones), band)) == list(tones)
                for at in range(0, 9600, 64))
@@ -121,7 +121,7 @@ def recorded_first_climb(hs):
 
 
 def recorded_plain_session():
-    """The VARA HF caller's own keyings, up to the caller handing over its turn."""
+    """The caller's own keyings, up to the caller handing over its turn."""
     hs, io = answerer(KESTREL, chat=False)
     recorded_first_climb(hs)
     for name in PLAIN:
@@ -176,7 +176,7 @@ def test_bw500_after_chat_on_moves_the_listener_to_500():
     assert len(transport.sent) == 1
 
 
-# -- failure 2: the answer profile a CHAT ON VARA HF answerer keys ----------
+# -- failure 2: the answer profile a CHAT ON answerer keys ----------
 
 def recorded_chat_session():
     hs, io = answerer(PEER, chat=True)
@@ -313,7 +313,7 @@ def test_dead_link_reaches_the_host_and_the_next_call_is_answered():
                                          (4096, 3072)])
 def test_recorded_request_is_answered_in_the_block_holding_its_last_symbol(name, kind, chunk, phase):
     """The caller retries 1.29 s after its request; kestrel's 0.98 s answer has
-    to start where a VARA HF answer does (+0.10-0.13), so the request is taken as soon as
+    to start at the recorded answer delay (+0.10-0.13), so the request is taken as soon as
     its last symbol is in, not a symbol later."""
     hs, io = answerer(PEER, chat=False)
     x = audio(GATE, name)
@@ -335,14 +335,14 @@ def test_recorded_request_is_answered_in_the_block_holding_its_last_symbol(name,
 # -- the answerer's own close, and its release forms behind a level-6 over ----
 
 def recorded_pairs(x, want):
-    """The recorded VARA HF two-tone burst carries exactly these pairs."""
+    """The recorded two-tone burst carries exactly these pairs."""
     band, want = M.band_for('500'), [tuple(sorted(p)) for p in want]
     return any([tuple(sorted(p)) for p in M.demod_tone_pairs(x[at:], len(want), band)] == want
                for at in range(0, 9600, 64))
 
 
 def chat_session_after_our_release():
-    """CHAT ON, the VARA HF caller-close run up to our f20 release behind L5."""
+    """CHAT ON, the caller-close run up to our f20 release behind L5."""
     hs, io = recorded_chat_session()
     for name in ('02', '04', '05', '07', '04'):
         feed(hs, audio(CHAT, f'chat-w9-on-callerclose-{name}-a2b'))
@@ -449,7 +449,7 @@ def r3_holding():
 
 def test_a_reply_written_while_holding_asks_with_frame_0_and_goes_out_on_peers_drained():
     """43.02: our frame 0, then the caller's 32-symbol session-drained (60/807) at
-    43.55, the go-ahead a VARA HF answerer sends its DATA on (item2, 773.09 and
+    43.55, the go-ahead an answerer sends its DATA on (item2, 773.09 and
     773.67). Kestrel took it for noise, asked six more times and closed with
     the 37 bytes queued."""
     hs, io = r3_holding()
@@ -486,7 +486,7 @@ def poll(hs, io):
 def test_a_write_just_after_our_poll_asks_behind_the_polls_answer():
     """42.69 our poll, 42.9 the host's write, 43.22 our frame 0 on top of
     the caller's keepalive-b answer (43.235, read as a 26-symbol burst), and
-    the line waited for the next poll: 19 s. A VARA HF answerer asks behind the
+    the line waited for the next poll: 19 s. An answerer asks behind the
     answer
     (item2: answer ends 772.745, frame 0 at 773.09)."""
     hs, io = b2_session((3.05, 5.70, 10.89, 13.07, 14.44, 19.62))
@@ -614,7 +614,7 @@ def test_peers_11_symbol_handover_behind_a_high_level_delivery_holds_the_turn():
 
 def test_clear_on_a_disconnected_modem_with_bytes_queued_fails():
     """r3c gate 3: 2720 bytes written after the link closed, CLEANTXBUFFER at
-    240.2; kestrel said OK, where the VARA host interface answers FAILED."""
+    240.2; kestrel said OK, where the recorded station's host interface answered FAILED."""
     session, modem, cmd, _ = host()
     command(session, modem, f'MYCALL {KESTREL}', 'BW500', 'CHAT ON')
     modem.transmit(b'line 0000 the quick brown fox\r' * 90)
@@ -650,7 +650,7 @@ def test_the_callers_timeout_ident_closes_the_link():
 
 
 def test_a_caller_holding_the_turn_asks_with_frame_0_and_closes_in_the_grant():
-    """P0 item7 caller-disc, 48.77-49.91: the VARA HF caller, holding an empty turn
+    """P0 item7 caller-disc, 48.77-49.91: the caller, holding an empty turn
     behind the callee's 11-symbol hand-over, keyed frame 0 0.07 s after its
     DISCONNECT, the callee granted with frame 13, and the close went 0.12 s
     behind it."""
@@ -768,7 +768,7 @@ def test_the_callers_request_behind_its_f20_is_granted_not_asked_across():
     """The same recording: the caller's f20 43.441-44.171 and, its client's opening
     queued at CONNECTED too, its 17-symbol request 44.465-45.195. Our frame-0
     ask went out at 44.47, 0.40 s under the request; the caller asked again with
-    32 symbols at 51.03 and was granted 5.8 s late. Two VARA HF stations collide
+    32 symbols at 51.03 and was granted 5.8 s late. Two stations collide
     the same way (2026-10-22) and the caller's request wins:
     the answerer grants it and asks for its own turn behind the caller's release."""
     hs, io = answerer(KESTREL, chat=True)

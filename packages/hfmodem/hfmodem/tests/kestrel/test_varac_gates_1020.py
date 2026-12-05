@@ -66,7 +66,7 @@ def test_clear_during_our_burst_is_answered_before_the_burst_ends():
 # -- gate 4 (a): the answerer's final ACK behind its own over ---------------
 
 def answerer_with_final_over():
-    """Gate 1's recorded VARA HF session up to our reply's level-6 over, as in
+    """Gate 1's recorded session up to our reply's level-6 over, as in
     gate 4, where the peer's release family is its 11-symbol form."""
     hs, io = recorded_plain_session()
     hs.send(b'ack from ours\n')
@@ -112,7 +112,7 @@ def released_caller():
 
 
 def test_close_after_release_asks_for_the_turn_then_closes_on_the_grant():
-    """VARA HF pair, 45.92 s: release, DISCONNECT, control frame 0, the answerer's
+    """pair, 45.92 s: release, DISCONNECT, control frame 0, the answerer's
     grant 0.57 s later, then the close."""
     hs, io = released_caller()
     hs.disconnect(acquire=True)
@@ -229,7 +229,7 @@ def test_no_nak_into_a_poll_the_stream_names_late_in_wall_time():
 def test_a_nak_the_peer_polled_over_does_not_step_its_resend():
     """486.92: our NAK, lost under the peer's poll; we name that poll's tail behind
     our unkey and NAK again at 489.09, which the peer hears and answers with
-    its L9 resend at 490.62. A VARA HF sender steps once per NAK it hears."""
+    its L9 resend at 490.62. A sender steps once per NAK it hears."""
     hs, io = owed_over_caller()
     Clock.t = 486.92
     assert hs._nak_owed_over() and hs._expect_level == 9
@@ -243,7 +243,7 @@ def test_a_nak_the_peer_polled_over_does_not_step_its_resend():
 
 def test_clear_just_before_our_next_over_keys_is_answered_at_once():
     """r4 caller mid-send: CLEANTXBUFFER 13 ms before our over keyed, answered
-    3.7 s later at its end; a VARA HF station answers at once."""
+    3.7 s later at its end; a station answers at once."""
     session, modem, cmd, transport = connected_caller_host()
     hs = modem.station
     hs.turn = A._TURN_OURS

@@ -13,13 +13,13 @@ overs still to come at every one of the seven. Three messages never arrived.
 
 Nothing in the state machine could reach that: no state recorded that an over had
 been answered and another was owed, the cadence fell to keepalive-a/b — which a
-VARA HF responder answers 0 of 6 — and the re-ack, the NAK and the ask were all
+responder answers 0 of 6 — and the re-ack, the NAK and the ask were all
 unreachable from it. What this file holds is the ladder that answers it, keyed
 into the peer's own listening gap rather than on our ~10 s clock.
 
 The rungs are the three continue-class frames and then the NAK. They differ in
 length by a factor of four (0.34 s, 0.68, 1.37), so a peer that read none of one
-may read another, and the NAK is what a VARA HF sender answers by re-sending the
+may read another, and the NAK is what a sender answers by re-sending the
 over rather than by waiting out its own timer.
 
 Nothing here opens a device or keys a radio.
@@ -143,7 +143,7 @@ def test_the_ladder_walks_the_other_two_frames_and_then_the_nak(setting):
     """Four rungs, four different bursts. The three continue-class frames are
     0.34, 0.68 and 1.37 s long, so which of them a peer reads through an occupant
     is not something this end can know in advance; the NAK is the one frame a
-    VARA HF sender answers by re-keying the over  [see test_vara_nak]."""
+    sender answers by re-keying the over  [see test_vara_nak]."""
     hs, io = _mid_delivery(setting)
     rungs = []
     for _ in range(VA._REACK_MAX):
@@ -259,7 +259,7 @@ def test_an_over_that_decodes_ends_the_ladder():
 
 
 def test_the_over_the_nak_draws_back_is_not_delivered_twice():
-    """What the last rung costs: a VARA HF sender answers the NAK by re-sending, and
+    """What the last rung costs: a sender answers the NAK by re-sending, and
     the over it re-sends is one the host already has  [see `_deliver`]."""
     hs, io = _mid_delivery()
     hs._rx_query(query_start=hs._unkeyed_at + 60)

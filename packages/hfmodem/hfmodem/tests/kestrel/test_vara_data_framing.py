@@ -4,8 +4,9 @@
 """VARA DATA over framing, against frames decoded off air  [spec 04 §4.2B].
 
 The bodies below are real Winlink RMS gateway overs (NS0A, KC9GHZ, 40 m BW2300),
-decoded CRC-clean by kestrel and cross-checked against the plaintext VARA delivered
-on its host port. They pin the layout kestrel must emit to be parsed by a gateway:
+decoded CRC-clean by kestrel and cross-checked against the plaintext delivered on
+the recorded receiving station's host port. They pin the layout kestrel must emit
+to be parsed by a gateway:
 payload at offset 0 using all 90 bytes, and a 0x14 trailer only when short.
 """
 import pytest
@@ -24,7 +25,7 @@ _KC9_FULL = bytes.fromhex(
 _KC9_SHORT = bytes.fromhex(
     "2d4232465749484a4d245d0d3b50513a2035353733343731330d434d5320766961204b43"
     "3947485a203e0d14f6" + "00" * 43 + "0302")
-# KB3AC-10, 2026-08-23 04:52z (`corpora.ONAIR_TURN_GRANTS`): stock RMS Trimode
+# KB3AC-10, 2026-08-23 04:52z (`corpora.ONAIR_TURN_GRANTS`): RMS Trimode
 # 1.4.2.0 on 80 m, the deepest session this station has held. Overs 1 and 3 of its
 # greeting, decoded off the recording at 23 and 22 of 24 reference columns.
 _KB3AC_FULL = bytes.fromhex(
@@ -33,8 +34,8 @@ _KB3AC_FULL = bytes.fromhex(
     "6e672077697468204b423341432d314d")
 _KB3AC_SHORT = bytes.fromhex(
     "61204b423341432d3130203e0d14f6" + "00" * 73 + "0482")
-# The one BW2300 session held with a VARA HF station at both ends (`corpora.BW2300_REFERENCE`),
-# initiator side, first over: 89 of the 126 payload bytes, VARA HF's own framing.
+# The one BW2300 session held with a station at both ends (`corpora.BW2300_REFERENCE`),
+# initiator side, first over: 89 of the 126 payload bytes, recorded framing.
 _RECORDED_FULL = bytes.fromhex(
     "4b45535452454c205245464552454e43452053455353494f4e20412d3e42203031323334"
     "3536373839204b45535452454c205245464552454e43452053455353494f4e20412d3e42"
@@ -59,7 +60,7 @@ def test_payload_extracted_from_real_gateway_frames(body, nbytes, head):
                                  _KB3AC_FULL, _KB3AC_SHORT, _RECORDED_FULL])
 def test_builder_reproduces_the_real_bodies(body):
     """Rebuild each captured body from its own payload. body[88:90] carries two
-    session fields we have not reversed, so the comparison stops there."""
+    session fields whose full semantics are unspecified, so the comparison stops there."""
     rebuilt = phy.vara_body(phy.vara_payload(body), "W9SSJ")
     assert rebuilt[:88] == body[:88]
 
@@ -72,7 +73,7 @@ _REAL_BODIES = ((_NS0A_SHORT, False), (_KC9_FULL, True), (_KC9_SHORT, False),
 def test_the_per_frame_field_is_never_zero_and_its_low_bit_says_full(body, full):
     """What closes a real over, measured rather than assumed.
 
-    body[88:90] is unreversed, and the population says two things about it. It is
+    body[88:90] has two consistent properties across these frames. It is
     never zero: the short forms here read ``01 02``, ``03 02`` and ``04 82``, and
     the full ones end 0x09, 0x4d and 0x81 — with 0x41, 0x49, 0x51, 0x89 and 0x91
     on the other overs of the same recordings. And bit 0 separates the two forms
@@ -88,12 +89,12 @@ def test_the_per_frame_field_is_never_zero_and_its_low_bit_says_full(body, full)
     assert bool(body[89] & 1) is full
 
 
-# Two VARA HF stations, 2026-08-26, one recording per direction — so each body
+# Two stations, 2026-08-26, one recording per direction — so each body
 # is attributable to the station that keyed it without a scorer in between. Every
 # one decoded CRC-clean off its recording by `rx.varahf2300.decode_overs`, and
 # every payload is known exactly because it was handed to that station's data port. Neither
-# modulator is ours, which is the whole value of these four: they are what a real
-# VARA renders, not a round trip through our own builder.
+# modulator is ours, which is the whole value of these four: they are what the recorded
+# stations transmitted, not a round trip through our own builder.
 #
 # The recordings run to tens of megabytes and are git-ignored, so the bodies are
 # inlined the way `test_turn_law`'s tone sequences are  [see that module's
@@ -123,7 +124,7 @@ _HANDOVER_SHORT = [
 def test_a_short_over_is_built_exactly_as_on_air_stations_build_it(payload, body):
     """The whole 90 bytes, not the first 88.
 
-    The bodies come from outside this tree: two VARA HF stations keying at each
+    The bodies come from outside this tree: two stations keying at each
     other with the payload known from the host port, so nothing here is a round
     trip through this tree's own encoder. Payload length spans 3 to 65 bytes and
     both stations and both directions are represented, which is what says
@@ -135,7 +136,7 @@ def test_a_short_over_is_built_exactly_as_on_air_stations_build_it(payload, body
 def test_the_terminator_is_the_only_thing_that_ever_differed():
     """What the 110 s silences cost, in bytes.
 
-    Against the same 65-byte block a VARA HF station rendered, this station's over was
+    Against the same 65-byte block a station rendered, this station's over was
     already byte-identical through body[87] — payload, trailer, callsign CRC and
     zero fill — and carried ``00 00`` where the real one carries ``04 82``. The
     peer read the payload out of both and answered only the second one by taking
@@ -168,15 +169,15 @@ def test_binary_payload_containing_0x14_is_ambiguous_without_a_length():
     """KNOWN LIMITATION, not a passing behaviour to rely on: a payload that itself
     contains 0x14 cannot be delimited by scanning for the trailer. Winlink traffic
     is compressed, so this WILL occur on air. The length has to come from the ARQ
-    layer until body[88:89] is reversed  [spec 04 §4.2B]."""
+    layer while the length semantics of body[88:89] remain unspecified  [spec 04 §4.2B]."""
     pl = bytes(range(90))                      # contains 0x14 at index 20
     assert phy.vara_payload(pl) == pl[:20]     # truncates: the ambiguity, demonstrated
     assert phy.vara_payload(pl, length=89) == pl[:89]
 
 
 def test_kestrel_marker_is_not_present():
-    """kestrel's own framing reserves body[0] as a control marker; VARA does not,
-    and a gateway will not parse an over that carries one."""
+    """Recorded gateway overs put payload at body[0], with no control marker.
+    A gateway will not parse an over that carries a marker there."""
     assert phy.vara_body(b"ABC", "W9SSJ")[0:3] == b"ABC"
 
 

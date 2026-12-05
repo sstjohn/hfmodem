@@ -212,11 +212,37 @@ def test_r2_prefix_state_is_reconstructed_and_replayable():
     other_turn, _ = machine(data='body')
     other, _ = Tape('1001-0344').prefix(other_turn, P4Receiver(FS, admitted=True), end=end)
     assert other == cut
+    # Absent optional provenance keeps the original frozen snapshot shape.
+    # Live provenance must still survive canonicalization (covered below).
+    for proposal in (turn.last, turn._next):
+        assert proposal.control_run is None
+        assert 'control_run' not in canonical(proposal)
     frozen = json.loads((FIXTURES/'default-prefix-state.json').read_text())
     assert frozen == dict(arm='1001-0344', end=end, state=cut)
     assert cut['role'] == 'iss'
     with pytest.raises(BoundaryError, match='longer driver'):
         Tape('1001-0344').prefix(other_turn, rx, end=second['audio_end']+1)
+
+
+def test_r2_canonical_preserves_live_control_run_provenance():
+    from hfmodem.shrike.p4turn import ControlRun, PeerPhase, PeerWatch
+    from hfmodem.tests.shrike.test_p4turn import word
+
+    plain = Proposal(Kind.BODY, FS, status=0x40, state=State.IRS_BREAKIN)
+    assert 'control_run' not in canonical(plain)
+    run = ControlRun((word('V27', FS-1000), word('V27', FS+59000)),
+                     PeerPhase(0, Kind.LONG, 180000, 7, (Kind.LONG, 0, 0x40, b'')),
+                     PeerWatch(0, 180000, 0., 8, attempts=1, last_attempt=FS),
+                     FS, 3.75, FS+960000, 3, 7)
+    row = canonical(replace(plain, control_run=run))['control_run']
+    assert [r['observation']['stream_sample'] for r in row['words']] == [FS-1000, FS+59000]
+    assert row['phase'] == dict(onset=0, kind='long', cycle=180000, generation=7,
+                              identity=['long', 0, 0x40, {'hex': ''}])
+    assert row['watch'] == dict(onset=0, cycle=180000, cfo_hz=0., generation=8,
+                              attempts=1, last_attempt=FS)
+    assert (row['consumed'], row['cycle'], row['next_offer_at']) == (FS, 3.75, FS+960000)
+    assert (row['receive_epoch'], row['peer_generation']) == (3, 7)
+    assert json.loads(json.dumps(canonical(replace(plain, control_run=run))))['control_run'] == row
 
 
 def driver_trace():
@@ -978,13 +1004,37 @@ def test_r2_breakin_phase_transitions():
         assert bounded._next.stream_sample == due
         bounded.keyed()
         assert bounded.breakins == keyed_count + 1
+        watch = bounded.peer_watch
+        assert watch.attempts == keyed_count + 1
+        assert watch.last_attempt == due
+        captured = bounded.last
         due += round(3.750 * FS)
         bounded.silence(due - bounded.lead)
         ledger.check()
     assert bounded.state == State.IRS_ANSWER
     assert bounded._next.kind == Kind.WORD and bounded._next.current_slot_accepted is False
     assert bounded.next_offer_at == first+3*round(3.750*FS)+20*FS
-    assert bounded.peer_watch.attempts == 4
+    assert watch.attempts == 4 and bounded.peer_watch is None
+    assert not bounded.can_key(captured) and bounded.can_key(bounded._next)
+    # Recovery retires crossing authority, not the peer's answer raster or
+    # the reoffer cooldown. The fourth attempt was counted before retirement.
+    assert bounded.peer_phase.onset == bounded_peer
+    assert bounded.peer_phase.cycle == round(3.750 * FS)
+    cooldown = bounded.next_offer_at
+    for _ in range(3):
+        answer = bounded.decide(due - bounded.lead)
+        assert answer.stream_sample == due
+        assert answer.kind == Kind.WORD and answer.word == 'X27'
+        assert answer.state == State.IRS_ANSWER
+        assert answer.current_slot_accepted is False
+        assert answer.peer_watch_generation is None
+        assert bounded.can_key(answer)
+        bounded.keyed()
+        assert bounded.peer_watch is None and bounded.breakins == 4
+        assert bounded.next_offer_at == cooldown
+        ledger.check()
+        due += round(3.750 * FS)
+        bounded.silence(due - bounded.lead)
     assert bytes(bounded_arq._outbuf) == b'our mail'
 
 

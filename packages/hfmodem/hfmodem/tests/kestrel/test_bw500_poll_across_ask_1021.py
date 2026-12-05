@@ -5,7 +5,7 @@
 its grant.
 
 The QSY contact, 2026-10-21.
-VARA HF station WI9YZA answered over #1 and we released at 42.36. The host wrote `<TL>`
+station WI9YZA answered over #1 and we released at 42.36. The host wrote `<TL>`
 and we keyed the 32-symbol turn-request at 42.64-44.07. WI9YZA, holding the turn
 with nothing queued, keyed its frame-1 poll at 43.93, under the request's tail,
 and again every 3.0 s (46.91, 49.92, 52.90) because nothing answered it. We took
@@ -28,7 +28,7 @@ from hfmodem.kestrel.vara import vara_arq as VA, vara_frames as VF, vara_mfsk as
 CALLER, CALLED = "W9SSJ", "WI9YZA"
 TAIL = np.zeros(int(0.13 * MK.FS))
 
-#: A VARA HF caller's CHAT ON request, demodulated.
+#: A caller's CHAT ON request, demodulated.
 PEER_SHORT_ASK = [62, 67, 72, 66, 62, 74, 52, 66, 62, 74, 76, 66, 66, 52, 60, 58, 70]
 #: The QSY contact, from our release's end: the host's `<TL>` write and the peer's poll.
 WRITE_S, POLL_S = 0.048, 1.568

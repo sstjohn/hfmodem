@@ -351,7 +351,7 @@ class Segmenter:
     The between-bursts part is the other half, and it is what makes the floor a
     description of the *band* rather than of the traffic on it. A window fed from
     every frame is fed from the bursts too, so each burst raises the threshold the
-    next one has to clear: on 44 s of VARA HF session traffic
+    next one has to clear: on 44 s of recorded session traffic
     (rf-corpus pos_vara_session, whose median frame sits 13 dB over its band) the
     floor walked from 0.054 to 0.444 — 18.3 dB — and two bursts came out of the
     file. Off that same recording with burst frames withheld the floor holds 0.054
@@ -799,7 +799,7 @@ SCAN_SHIFTS = tuple(range(-3, 4))
 # 28 tones on this lattice. The four that miss are each one bin off a lattice
 # carrier (65, 71, 53, 53), which is what a fading MFSK symbol reads as.
 #
-# Corroborated twice, off other recordings and other bursts. A VARA HF station's
+# Corroborated twice, off other recordings and other bursts. A station's
 # BW500 connect-response, recorded 2026-07-13 where the PTT ledger says
 # which station keyed it: preamble 8/8 exact, and all 15 payload tones even and
 # inside 50..72, scoring 1/15 against the BW2300 generator. And the third station
@@ -1216,7 +1216,7 @@ def _unnamed_burst(seg: np.ndarray, dur: float, n: int,
                    level_db: float | None) -> Result:
     """A burst that matched no handshake kind and no named token.
 
-    VARA's short rec3 index-mod session-setup frames land here, and so does
+    Short VARA rec3 index-mod session-setup frames land here, and so does
     everything else with a one-hot column spectrum — see :func:`_index_mod_frame`,
     which cannot tell them apart. This line used to read `session-setup ·
     initiator rec3 short frame`, three claims deep: that the burst was VARA, that

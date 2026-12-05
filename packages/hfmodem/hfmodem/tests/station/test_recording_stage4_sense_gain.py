@@ -32,7 +32,7 @@ def test_python_sense_every_window_uses_shared_lane(stage4, monkeypatch, policy,
     monkeypatch.setattr(module, 'FS', 8)
     monkeypatch.setattr(module, 'device_claim', lambda *a, **k: nullcontext())
     monkeypatch.setattr(module, 'device_opened', lambda: None)
-    monkeypatch.setattr(module, 'sd', NS(rec=lambda n, **k: pcm(0, n)[:, None],
+    monkeypatch.setitem(sys.modules, 'sounddevice', NS(rec=lambda n, **k: pcm(0, n)[:, None],
                                         wait=lambda: None, stop=lambda: None))
     monkeypatch.setattr(module, 'is_busy', lambda *a: (busy, [], 3. if busy else -3.))
     monkeypatch.setattr(module, 'scores', lambda *a: {'live_s': 2.})
@@ -313,7 +313,7 @@ def test_python_listen_keeps_five_seconds_and_verdict(stage4, monkeypatch, stall
     audio = pcm(0, 5 * module.FS)
     monkeypatch.setattr(module, 'device_claim', lambda *a, **k: nullcontext())
     monkeypatch.setattr(module, 'device_opened', lambda: None)
-    monkeypatch.setattr(module, 'sd', NS(rec=lambda n, **k: audio[:, None],
+    monkeypatch.setitem(sys.modules, 'sounddevice', NS(rec=lambda n, **k: audio[:, None],
                                         wait=lambda: None, stop=lambda: None))
     monkeypatch.setattr(module, 'is_busy', lambda *a: (busy, [], 3. if busy else -3.))
     monkeypatch.setattr(module, 'scores', lambda *a: {'live_s': 5.})
@@ -363,7 +363,7 @@ def test_python_sense_persistence_failure_preserves_verdict(stage4, monkeypatch,
     monkeypatch.setattr(module, 'FS', 8)
     monkeypatch.setattr(module, 'device_claim', lambda *a, **k: nullcontext())
     monkeypatch.setattr(module, 'device_opened', lambda: None)
-    monkeypatch.setattr(module, 'sd', NS(rec=lambda n, **k: pcm(0, n)[:, None],
+    monkeypatch.setitem(sys.modules, 'sounddevice', NS(rec=lambda n, **k: pcm(0, n)[:, None],
                                         wait=lambda: None, stop=lambda: None))
     monkeypatch.setattr(module, 'is_busy', lambda *a: (False, [], -3.))
     monkeypatch.setattr(module, 'scores', lambda *a: {'live_s': 2.})

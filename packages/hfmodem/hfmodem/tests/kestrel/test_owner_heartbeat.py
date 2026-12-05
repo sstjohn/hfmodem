@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""A responsive TCP reader cannot impersonate a responsive live VARA owner."""
+"""A responsive TCP reader cannot impersonate a responsive VARA runtime owner."""
 import socket
 
 import pytest

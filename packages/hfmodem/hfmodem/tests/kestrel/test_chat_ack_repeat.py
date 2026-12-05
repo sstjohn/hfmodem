@@ -5,8 +5,8 @@
 Kestrel answering Kestrel, OpenSlot air loop, 3 dB moderate fading, seed
 20261111 (2026-11-10): the caller read our connected-ack and answered it with
 its f20, which faded (-3.9 dB); we keyed nothing more and closed the link 30 s
-on while the caller waited for our poll. A VARA HF CHAT answerer repeats its
-connected-ack every 3.0 s start-to-start until it is answered (stock silence
+on while the caller waited for our poll. A CHAT answerer repeats its
+connected-ack every 3.0 s start-to-start until it is answered (recorded silence
 controls, working/varac-on-air/ve6dnl-1024, 2026-10-24: 11.30, 14.29, 17.30,
 20.30 s and 11.31, 14.30, 17.28, 20.27, 23.26 s), and a caller answers the
 repeat as it answered the first.
@@ -28,7 +28,7 @@ from .test_idle_poll import clock as clock, _Clock as _Clock
 from .test_responder_control_stream import feed
 
 
-def test_an_unanswered_chat_ack_is_repeated_on_the_stock_cadence():
+def test_an_unanswered_chat_ack_is_repeated_on_the_recorded_cadence():
     hs, io = answerer('500', chat=True, greeting=b'<Q>')
     ack, acked_at = io.sent[0], hs._acked_at[1]
     due = acked_at + A._CHAT_ACK_REPEAT_S - len(ack) / M.FS

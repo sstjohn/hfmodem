@@ -8,7 +8,7 @@ next turnaround, and only there.
 into the middle of the peer's frame is heard by nobody. What it used to do
 instead was leave the ask to the idle cadence, and on 2026-09-03
 that put the request 6.3 s behind an unkey, into a gap that was already the
-peer's again: a VARA HF responder idling between our overs keys every 3.4 s and
+peer's again: a responder idling between our overs keys every 3.4 s and
 listens for 1.96 s, and the request itself is 1.37 s. The gap that fits it is
 the one that opens as the burst under which the ask was owed closes, and that
 instant is when the gate hands the bracket back.
@@ -90,7 +90,7 @@ def test_a_burst_nothing_names_still_opens_the_turnaround():
 
 
 def test_a_lost_ask_is_asked_again_at_the_next_idle(monkeypatch):
-    """This pinned one ask per owed ask until 2026-09-29. A VARA HF caller asks at
+    """This pinned one ask per owed ask until 2026-09-29. A caller asks at
     every idle the callee keys while its queue waits, twelve in a row
     [see _owes_turn]."""
     # Freshness is aged by wall time spent decoding; a loaded host must not change the answer.
@@ -121,7 +121,7 @@ def test_an_over_under_the_owed_ask_is_answered_and_not_also_asked_into(monkeypa
     that hands us the channel follows that acknowledgement, and a turn-request
     keyed in its place buys the ask and loses the release
     [see `_answer_data_over`]. So the ask outlives the delivery and goes out in
-    the peer's own cadence behind it, at its first idle: a VARA HF caller asks
+    the peer's own cadence behind it, at its first idle: a caller asks
     there rather than re-keying the ack (2026-09-29)
     [see `_reack_release`].
     """

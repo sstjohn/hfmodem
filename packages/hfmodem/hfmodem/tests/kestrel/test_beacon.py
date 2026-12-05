@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""VarAC's advanced beacon: the recorded frames, a VARA HF station's emission,
+"""VarAC's advanced beacon: the recorded frames, a station's emission,
 our synthesis, and the host's KISS port both ways."""
 import json
 from pathlib import Path
@@ -30,7 +30,7 @@ from .test_cq import MockSocket, replay
 FIXTURES = Path(__file__).with_name('fixtures') / 'varac-beacon-1023'
 PROVENANCE = json.loads((FIXTURES / 'provenance.json').read_text())
 #: KG9B's record-1 payload off 40 m (session 20261023T042123057106Z, 34943.25 s) and the
-#: one a VARA HF station keyed for the KISS frame `C0 02 "20OEN63BCW9SSJ      " C0`.
+#: one a station keyed for the KISS frame `C0 02 "20OEN63BCW9SSJ      " C0`.
 KG9B = bytes.fromhex('2164c27c59cd5a46992e3b984810204081020f14440000')
 PEER = bytes.fromhex('2164c27c59cd99c2875dcd3a7290204081020f14000000')
 
@@ -68,7 +68,7 @@ def test_recorded_beacons_decode_in_the_stream(name):
 
 
 def test_an_off_centre_beacon_is_read_where_peer_reads_it():
-    # A VARA HF station: KC3QLX's 200 Hz-low beacon not as heard, nor shifted +50 Hz; read
+    # A station: KC3QLX's 200 Hz-low beacon not as heard, nor shifted +50 Hz; read
     # shifted +75 to +300 Hz. The synthesised frames: read 140 Hz off the centre, not 150.
     rate, x = recording('kc3qlx-fn20aq-200hz-low')
     for hz in (0, 75, 100, 200, 300):

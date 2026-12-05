@@ -543,6 +543,71 @@ coincide. On a two-slot cadence the burst heard is the one from the cycle the ca
 did not transmit in, and the modulo-cycle gap folds it to the same figure:
 `(1250 + 977 - 960) mod 1250 = 17 ms`.
 
+### Callee crystal tracking in shrike
+
+The caller's transmit grid free-runs (§1), so a called station that also
+free-runs slides against it at the difference of the two clocks. The caller's
+receive anchor follows our control signals and our receive window follows its
+packets, so nothing fails at once; what closes is the gap between its packet
+and our answer. A called PACTOR-1 station therefore moves its transmit anchor
+with the caller's packets, as the 1990 description has the responder do.
+
+**The bound.** Clocks here are crystals. Two of the common ±50 ppm grade differ
+by at most 100 ppm, which is 0.125 ms a cycle (0.14 ms on the 1.4 s cycle).
+The peers measured sit well inside that: cycles of 1249.97 ms and 1249.99 ms
+against this station's card (24 and 8 ppm), a 16 ppm raster, and a card that is
+itself 1 to 7 ppm from the system clock; the worst clock on file is a KiwiSDR's
+at 94 ppm. The reference responder's loop (§1, an eighth of a sub-bit error per
+cycle) lags eight cycles of drift, a quarter bit at 250 ppm and half a bit at
+500, so a clock much past the crystal bound loses the link to a reference
+station too. The tracker is sized for 100 ppm and makes no attempt beyond 200.
+Even 24 ppm crosses a quarter bit in under two minutes, so any link longer than
+that needs the tracker, and one that holds its position for two minutes holds
+it for hours by the same rule.
+
+**The reading.** Only a packet whose CRC passed on a single copy is read, and
+only while the caller is the station sending packets. Envelope onsets, control
+signals and memory-combined packets steer nothing; while we send packets the
+transmitter holds. `p1rx.packet_clock_start` refines the decoder's alignment to
+the first data bit by matched-tone energy over the validated interior symbols,
+which gives one reference at 100 and 200 Bd, in either polarity.
+
+Each reading is that first bit against the grid as it stands,
+`(start + answer - anchor) mod cycle`: the quantity the packet re-lock places
+the grid on. Nothing is counted in cycles and nothing is summed. `home` is the
+median of the link's first five readings, the position the caller latched our
+control signal against, and it is kept for as long as the grid is; only the
+packet re-lock, which places the grid afresh, starts it again. A nominal
+position would not serve: the grid is placed off an envelope that sits 7 to 14
+ms from the first bit.
+
+**The rule.** The error is the median of the last five readings less `home`.
+Inside ±2 ms the transmitter does not move. Outside, it moves by the excess
+alone, at most twice the bound per cycle, once per packet read, on entering the
+next slot and before that slot's transmission is aimed (`RadioTx.aim`), so the
+anchor and the aimed boundary agree through decode, rendering and emission. The
+same amount comes off the receive gap, which leaves the receive window where
+`_track` has it.
+
+What follows from a position loop with a fixed `home`:
+
+  * timing that stays within 2 ms of `home` never moves the transmitter, in any
+    pattern and across any fades; wider wander moves it by the excess, once,
+    and never again for the same excursion;
+  * two wrong readings in five are outvoted;
+  * a fade moves nothing, and afterwards the transmitter makes up what the
+    clock really did at a bounded rate;
+  * under steady drift the transmitter sits 2 ms plus five cycles of drift
+    behind the caller: three cycles from reading to aim, plus two because
+    `home` is set from five readings. At 100 ppm the measured lag is ≈2.6 ms
+    on the normal path and ≈2.7 ms on the long path, slightly beyond the
+    quarter-bit (2.5 ms) point-read margin (§5); at the measured 24 ppm it is
+    about 2.2 ms.
+
+A sending stint of ours is not followed, and at the bound the answer gap closes
+after several minutes of one. The caller path and the packet re-lock are as
+they were.
+
 ## 10. Listen-window budget
 
 The window a caller must be able to save and decode is `boundary - settle - pos`,

@@ -68,3 +68,34 @@ def test_the_first_acked_p1_packet_starts_the_robust_shorts(tmp_path, monkeypatc
     assert probe["trigger_word"] == "P1 ACK"
     assert [e["slot"] for e in probe["emissions"]] == [aired[0][0] + 2, aired[0][0] + 3], (
         keyed, log)
+
+
+def test_robust_p4_normal_call_fallback_still_opens_p4(tmp_path, monkeypatch):
+    from hfmodem.core import wav as core_wav
+
+    wav = tmp_path / "peer.wav"
+    _peer_wav(wav)
+    audio = core_wav.read(wav, FS)
+    # Leave the robust call unanswered, then answer the ordinary call in P1.
+    audio[:2 * SLOT_N] = 0
+    onair.session.write_wav(str(wav), audio)
+    monkeypatch.setattr(onair, "_run_p4_link", lambda *a, **kw: "opening handed to link")
+    monkeypatch.setattr(onair, "_save_capture_async", lambda *a, **kw: None)
+    monkeypatch.setattr(p4probe, "code_revision", lambda *_: None)
+    monkeypatch.setattr(sys, "argv", [
+        "shrike.onair", "--replay", str(wav), "--max-cycles", "8",
+        "--mycall", "W9SSJ", "--dxcall", "N9VC", "--dial", "7100910",
+        "--outdir", str(tmp_path / "out"), "--p4-link", "--connect", "robust",
+        "--connect-fallback-after", "1", "--after-robust", "p4-robust",
+        "--p1-status-bits45", "2",
+    ])
+    log = io.StringIO()
+    with contextlib.redirect_stdout(log):
+        onair.main()
+    text = log.getvalue()
+    (tmp_path / "replay.log").write_text(text)
+    assert "FALLING BACK TO A NORMAL CONNECT" in text, text
+    assert "state CONNECTING -> CONNECTED" in text, text
+    probe = json.loads((tmp_path / "out" / "p4-probe.json").read_text())
+    assert [e["value"] for e in probe["emissions"]] == [6, 9, 8], text
+    assert probe["trigger_word"] == "P1 ACK"

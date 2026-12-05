@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The P2 lane owns the offered slot, including setup and ARQ cleanup."""
-from dataclasses import replace
-import inspect
+"""P2 claims and admitted bridge setup, payload accounting and cleanup."""
 import json
-import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,127 +10,24 @@ import pytest
 from hfmodem.shrike import onair, p3acquire, pactor2, placement, robust, rxfront, spec
 from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 from hfmodem.shrike.arq import PactorArq, State
-from hfmodem.shrike.onair import TX_ADMIT_RESERVE_S
 from hfmodem.shrike.ptc import PtcHost
 from hfmodem.tests.shrike import test_robust_p2_invite_1123 as invites
 from hfmodem.tests.shrike.test_robust_bridge_0927 import _bridge_keys, _k4mck, FS, SLOT
 from hfmodem.tests.shrike.test_robust_p3_after_answer_1122 import _robust_host
 
 
-@pytest.mark.parametrize('path,offered', [('peek', 7), ('drain', 9), ('arq', 11)])
-def test_claim_leaves_no_cleanup_key(tmp_path, monkeypatch, path, offered):
-    """Expose closing ID at the offline TX seam, with the claimed slot aimed.
-
-    Replay's real identify method returns before its TX seam. The claiming
-    lane owns the offered boundary here; cleanup must not use that boundary
-    for ID or request a QRT, regardless of which loop handed it over.
-    """
-    claims, ids, qrts = [], [], []
-    offer, key = onair._offer_p2, onair.RadioTx._tx
-    disconnect = PactorArq.on_host_disconnect
-
-    def own(args, tx, audio, origin, slot):
-        claimed = offer(args, tx, audio, origin, slot)
-        if claimed:
-            tx.aim(tx.raster, slot)
-            claims.append(slot)
-        return claimed
-
-    def offline_key(tx, audio, what, *a, **kw):
-        assert not tx.transmit and tx.rig is None
-        if what.startswith('ID '):
-            ids.append((tx.slot, tx.boundary, what))
-            tx.refused = False
-            return
-        return key(tx, audio, what, *a, **kw)
-
-    def identify(tx, call, **kw):
-        tx._tx(onair.cwid.audio(call, wpm=20), f'ID {call}', identification=True)
-
-    def qrt(arq):
-        if claims:
-            qrts.append(claims[-1])
-        return disconnect(arq)
-
-    monkeypatch.setattr(onair, '_offer_p2', own)
-    monkeypatch.setattr(onair.RadioTx, '_tx', offline_key)
-    monkeypatch.setattr(onair.RadioTx, 'identify', identify)
-    monkeypatch.setattr(PactorArq, 'on_host_disconnect', qrt)
-    tape = None if path == 'peek' else invites._spliced(slot7=path == 'drain')
-    run = invites._run(tmp_path, monkeypatch, 'F', claims=True, tape=tape)
-    assert run.invites[0].offered == offered
-    assert claims == [offered]
-    assert ids == [], f'closing ID used the claimed slot: {ids}'
-    assert qrts == [], f'cleanup requested QRT after claiming: {qrts}'
-    claimed = run.events.index(('read', offered))
-    assert [e for e in run.events[claimed + 1:] if e[0] == 'key'] == [], run.keyed
-
-
-class Taking:
-    def __init__(self, monkeypatch):
-        self.invites, self.ms, self.claims, self.renders = [], [], [], []
-        self.selections = []
-        self.take = robust.p2_take
-        render = pactor2.data_burst
-
-        def rendered(*a, **kw):
-            self.renders.append(bool(kw.get('swapped', False)))
-            return render(*a, **kw)
-
-        monkeypatch.setattr(pactor2, 'data_burst', rendered)
-
-    def __call__(self, invite, *ready):
-        self.invites.append(invite)
-        before = list(self.renders)
-        start = time.perf_counter()
-        claim = self.take(invite, *ready)
-        self.ms.append(time.perf_counter() - start)
-        self.claims.append(claim)
-        assert claim is not None, 'the production P2 lane declined tape F'
-        assert set(before) == {False, True}, 'both alias arrangements must be ready'
-        for alias in invite.aliases:
-            variant = replace(invite, aliases=(alias,))
-            start = time.perf_counter()
-            selected = self.take(variant, *ready)
-            self.ms.append(time.perf_counter() - start)
-            assert selected is not None
-            self.selections.append((alias, selected))
-        assert self.renders == before, 'p2_take rendered inside the admission reserve'
-        return claim
-
-
-@pytest.mark.realtime
-@pytest.mark.parametrize('path,offered', [('peek', 7), ('drain', 9), ('arq', 11)])
-def test_f_resumes_callsign_in_offered_slot(tmp_path, monkeypatch, path, offered):
-    take = Taking(monkeypatch)
-    resumed = []
-    bridge = onair._run_robust_bridge
-
-    def resume(*args):
-        resumed.append((args[1].candidate, args[4].slot))
-        return bridge(*args)
-
-    monkeypatch.setattr(onair, '_run_robust_bridge', resume)
-    tape = None if path == 'peek' else invites._spliced(slot7=path == 'drain')
-    run = invites._run(tmp_path, monkeypatch, 'F', take=take, tape=tape)
-    assert take.invites[0].offered == offered
-    assert resumed and resumed[0][1] == offered
-    ours = [k for k in run.sent if k[0] >= offered]
-    assert ours and ours[0][0] == offered
-    assert all('P2 ROBUST BRIDGE counter=1' in k[2] for k in ours)
-    assert not [k for k in run.keyed if k[0] >= offered and 'SL1 ENTRY' in k[2]]
-    assert 'marker=2' in ours[0][2]
-    expected = _bridge_keys(robust.Bridge('W9SSJ', 0, opening='none'), 2)
-    invite = take.invites[0]
-    swapped = int(invite.aliases[0][1]) ^ ((offered - invite.slot) & 1)
-    assert ours[0][3] == fingerprint(expected[swapped][0])
-    for alias, selected in take.selections:
-        swapped = int(alias[1]) ^ ((offered - invite.slot) & 1)
-        assert selected.swapped == bool(swapped)
-        assert_fingerprint(selected.audio, fingerprint(expected[swapped][0]))
-    assert run.events.count(('take',)) == (0 if path == 'peek' else 1)
-    assert max(take.ms) < TX_ADMIT_RESERVE_S / 2, take.ms
-    print(f'{path}: {len(take.ms)} alias selections, max {max(take.ms)*1e6:.3f} us')
+@pytest.mark.parametrize('slot,offered', [(6, 7), (8, 9), (10, 11)])
+@pytest.mark.parametrize('swapped', [False, True])
+def test_prepared_claim_selects_alias_without_render(monkeypatch, slot, offered, swapped):
+    bridge = robust.Bridge('W9SSJ', 0, opening='none')
+    bridge.prepare()
+    invite = robust.P2Invite(slot, offered, .9691, 0., 1, 3,
+                             ((slot * SLOT, swapped, int(swapped) ^ (slot & 1)),), 18)
+    monkeypatch.setattr(pactor2, 'data_burst', lambda *a, **kw: pytest.fail('late render'))
+    claim = robust.p2_take(invite, bridge)
+    assert claim is not None and claim.swapped == (not swapped)
+    assert claim.audio is bridge.packets[claim.swapped][0]
+    assert 'P2 ROBUST BRIDGE counter=1' in claim.what
 
 
 def test_bridge_reads_k4mck_through_shared_prefix_reader(monkeypatch):
@@ -185,13 +79,12 @@ def test_p2_capped_bridge_refuses_forced_p3():
     assert not host.peer.p3
 
 
-def test_late_claim_retires_the_robust_p3_entry():
+def test_late_claim_retires_a_granted_p3_entry():
     host = _robust_host()
     host.take_robust_answer()
+    assert host.take_bridge_grant()
     assert host.protocol is spec.Protocol.PACTOR3 and host.arq.entry_pending
-    resume = ({'resume': True} if 'resume' in inspect.signature(host.enter_robust_bridge).parameters
-              else {})
-    assert host.enter_robust_bridge(**resume), 'the underway robust P3 entry cannot resume P2'
+    assert host.enter_robust_bridge(resume=True)
     assert host.protocol is spec.Protocol.PACTOR2 and not host.arq.entry_pending
     count = len(host.peer.p3)
     host.take_robust_answer()
@@ -201,86 +94,43 @@ def test_late_claim_retires_the_robust_p3_entry():
     assert len(host.peer.p3) == count + 1 and host.arq._inflight.status == 0x1a
 
 
-@pytest.mark.parametrize('max_cycles', [None, 1], ids=['default', 'one-cycle'])
-def test_f_bridge_grant_hands_to_existing_p3_entry(tmp_path, monkeypatch, max_cycles):
-    take = Taking(monkeypatch)
-    key = onair.RadioTx._tx
-
-    def respond(tx, audio, what, *a, **kw):
-        if what.startswith('P2 ROBUST BRIDGE'):
-            reply = pactor2.control_signal(6, swapped=bool(tx.slot & 1)) * .15
-            at = tx.slot * SLOT + round(.9691 * FS) - pactor2.pulse_lead()
-            tx.live.audio[at:at+len(reply)] = reply
-        return key(tx, audio, what, *a, **kw)
-
-    monkeypatch.setattr(onair.RadioTx, '_tx', respond)
-    flags = () if max_cycles is None else ('--robust-p2-max', str(max_cycles))
-    run = invites._run(tmp_path, monkeypatch, 'F', take=take, flags=flags)
-    assert take.invites[0].offered == 7
-    assert [k[0] for k in run.sent if k[2].startswith('P2 ROBUST BRIDGE')] == [7]
-    p3 = [k for k in run.sent if 'SL1 ENTRY' in k[2]]
-    assert p3 and p3[0][0] == 8
-    assert 'status=0x1a' in p3[0][2]
-    assert "the bridge's entry 6: PACTOR-2 -> PACTOR-3" in run.log
-    assert ('take',) not in run.events
-    result = json.loads((tmp_path / 'out' / 'robust-bridge.json').read_text())
-    assert result['granted'] and not result['forced']
-    assert result['cycles'] == 1
-    assert [(r['slot'], r['entry'], r['confirmed']) for r in result['reads']] == [(7, 6, True)]
+@pytest.mark.parametrize('reason', ['ceiling', 'terminal'])
+def test_claim_resume_refusal_does_not_key(reason):
+    host = _robust_host()
+    bridge = robust.Bridge('W9SSJ', 0, opening='none')
+    bridge.prepare()
+    invite = robust.P2Invite(6, 7, .9691, 0., 1, 3, ((6 * SLOT, False, 0),), 18)
+    tx = SimpleNamespace(p2_claim=robust.p2_take(invite, bridge))
+    if reason == 'ceiling':
+        host.settings['MYLEVEL'] = '1'
+    else:
+        host.arq.on_host_disconnect()
+    assert onair._start_p2_claim(tx, host, object()) is None
+    assert not host.peer.p3 and not host.robust_bridge_active
 
 
-def test_claim_after_scheduled_listen_keys_callsign(tmp_path, monkeypatch):
-    """The hold's listening veto expires before the invited slot is keyed."""
-    take = Taking(monkeypatch)
-    schedules, starts = [], []
-    due, start = onair._listen_due, onair._start_p2_claim
+def test_resumed_bridge_grant_preserves_displaced_p1_payload():
+    host = _robust_host()
+    host.arq.on_host_data(b'HELLO')
+    host.tick()
+    assert host.arq._inflight.payload == b'HELLO'
+    assert host.enter_robust_bridge(resume=True)
+    pending = _payload_account(host)
+    assert pending == (5, 0, b'HELLO', 0, 0)
+    assert host.take_bridge_grant()
+    assert _payload_account(host) == pending
 
-    def scheduled(every, keyed, last):
-        result = due(every, keyed, last)
-        schedules.append((every, keyed, last, result))
-        return result
 
-    def starting(tx, host, raster):
-        assert not tx.transmit and tx.rig is None
-        starts.append((tx.slot, tx.p2_claim.invite.offered, tx.n, tx.listening))
-        return start(tx, host, raster)
-
-    monkeypatch.setattr(onair, '_listen_due', scheduled)
-    monkeypatch.setattr(onair, '_start_p2_claim', starting)
-    run = invites._run(tmp_path, monkeypatch, 'F', take=take, tape=invites._spliced(),
-                       flags=('--listen-every', '8'))
-    assert [(i.slot, i.offered) for i in take.invites] == [(9, 11)]
-    assert starts == [(10, 11, 8, True)]
-    assert (8, 8, 0, True) in schedules
-    assert any('slot 10,' in line and 'LISTENING CYCLE' in line
-               for line in run.log.splitlines())
-    assert not [k for k in run.sent if k[0] == 10]
+@pytest.mark.parametrize('max_cycles', [1, 10])
+def test_bridge_uses_every_callsign_attempt(tmp_path, monkeypatch, max_cycles):
+    run = invites._run(tmp_path, monkeypatch, 'F',
+                       flags=('--robust-p2-max', str(max_cycles)))
     calls = [k for k in run.sent if k[2].startswith('P2 ROBUST BRIDGE')]
-    assert calls and calls[0][0] == 11, run.log
-    assert calls[0][3] == fingerprint(take.claims[0].audio)
-    assert not [k for k in run.keyed if k[0] >= 11 and 'SL1 ENTRY' in k[2]]
-
-
-@pytest.mark.parametrize('path,offered', [('peek', 7), ('drain', 9), ('arq', 11)])
-def test_claim_uses_all_default_callsign_attempts(tmp_path, monkeypatch, path, offered):
-    """Each configured callsign attempt gets a key and its own response read."""
-    take = Taking(monkeypatch)
-    tape = None if path == 'peek' else invites._spliced(slot7=path == 'drain')
-    run = invites._run(tmp_path, monkeypatch, 'F', take=take, tape=tape)
-    assert take.invites[0].offered == offered
-    assert take.claims[0].bridge.max_cycles == 10
-    slots = list(range(offered, offered + 10))
-    calls = [k for k in run.sent if k[2].startswith('P2 ROBUST BRIDGE')]
-    assert [k[0] for k in calls] == slots, run.log
-    expected = _bridge_keys(robust.Bridge('W9SSJ', 0, opening='none'), 2)
-    for n, key in enumerate(calls):
-        swapped = take.claims[0].swapped ^ bool(n % 2)
-        assert key[3] == fingerprint(expected[swapped][0])
-    result = json.loads((tmp_path / 'out' / 'robust-bridge.json').read_text())
+    assert [k[0] for k in calls] == list(range(7, 7 + max_cycles))
+    assert not any('SL1 ENTRY' in k[2] for k in run.sent)
+    result = json.loads((tmp_path / 'out/robust-bridge.json').read_text())
+    assert result['cycles'] == max_cycles + 1
     assert not result['granted'] and not result['forced']
-    assert result['cycles'] == 10
-    assert [r['slot'] for r in result['reads']] == slots
-    assert not [k for k in run.keyed if k[0] >= offered and 'SL1 ENTRY' in k[2]]
 
 
 def _claim_tape(first_cs1=6):
@@ -320,7 +170,7 @@ def _claim_contact_peer(monkeypatch, *, acknowledge_payload, grant=True,
         peer.host = host
         if what.startswith('P2 ROBUST BRIDGE'):
             if peer.phase is None:
-                peer.phase = tx.p2_claim.invite.phase
+                peer.phase = .9691
                 tx.live.audio[tx.slot * SLOT:] = 0
             if not grant:
                 return result
@@ -376,18 +226,17 @@ def _offline_closing_id(tx, call):
     pytest.fail('closing ID exhausted its late-slot retries')
 
 
-def test_late_claim_requeues_unacknowledged_p1_message(tmp_path, monkeypatch):
-    """A callsign grant cannot acknowledge the P1 payload displaced by P2."""
-    take = Taking(monkeypatch)
+def test_bridge_grant_does_not_acknowledge_queued_message(tmp_path, monkeypatch):
     peer = _claim_contact_peer(monkeypatch, acknowledge_payload=False)
-    starts, grants = [], []
-    start, grant = onair._start_p2_claim, PtcHost.take_bridge_grant
+    answer = PactorArq.on_rx_robust_answer
 
-    def starting(tx, host, raster):
-        starts.append((tx.p2_claim.invite.slot, tx.p2_claim.invite.offered,
-                       host.protocol, bytes(host.arq._inflight.payload),
-                       _payload_account(host)))
-        return start(tx, host, raster)
+    def accepted(arq, entry):
+        answer(arq, entry)
+        arq.on_host_data(b'HELLO')
+
+    monkeypatch.setattr(PactorArq, 'on_rx_robust_answer', accepted)
+    grants = []
+    grant = PtcHost.take_bridge_grant
 
     def granted(host, **kw):
         before = _payload_account(host)
@@ -395,26 +244,18 @@ def test_late_claim_requeues_unacknowledged_p1_message(tmp_path, monkeypatch):
         grants.append((result, before, _payload_account(host)))
         return result
 
-    monkeypatch.setattr(onair, '_start_p2_claim', starting)
     monkeypatch.setattr(PtcHost, 'take_bridge_grant', granted)
-    run = invites._run(tmp_path, monkeypatch, 'F', take=take, tape=_claim_tape(11),
-                       flags=('--message', 'HELLO'))
+    run = invites._run(tmp_path, monkeypatch, 'F', tape=_claim_tape())
     pending = (5, 0, b'HELLO', 0, 0)
-    assert starts == [(11, 13, spec.Protocol.PACTOR1, b'HELLO', pending)]
-    p1 = [r for r in peer.keys if r['what'].startswith('P1 pkt') and r['payload'] == b'HELLO']
-    assert p1 and p1[0]['slot'] == 12 and p1[0]['confirmed'] == 0, run.log
     assert grants == [(True, pending, pending)], grants
     resent = [r for r in peer.keys if r['protocol'] is spec.Protocol.PACTOR3
               and r['what'].startswith('SL') and not r['entry'] and r['payload'] == b'HELLO']
-    assert resent and resent[0]['slot'] > 13, run.log
-    assert all(r['confirmed'] == 0 for r in resent)
+    assert resent and all(r['confirmed'] == 0 for r in resent), run.log
     assert peer.host.sent_total == 0
-    assert [k[2].split(' counter=')[0] for k in run.sent if k[0] == 13] == ['P2 ROBUST BRIDGE']
 
 
-def test_completed_claimed_contact_keys_closing_id(tmp_path, monkeypatch):
-    """Normal QRT completion releases claim ownership before closing CW ID."""
-    take = Taking(monkeypatch)
+def test_completed_bridge_contact_keys_closing_id(tmp_path, monkeypatch):
+    """Normal QRT completion closes bridge ownership before closing CW ID."""
     peer = _claim_contact_peer(monkeypatch, acknowledge_payload=True)
     ends, ids = [], []
     end = PtcHost._end_link
@@ -434,8 +275,7 @@ def test_completed_claimed_contact_keys_closing_id(tmp_path, monkeypatch):
 
     monkeypatch.setattr(PtcHost, '_end_link', ended)
     monkeypatch.setattr(onair.RadioTx, 'identify', identify)
-    run = invites._run(tmp_path, monkeypatch, 'F', take=take, tape=_claim_tape())
-    assert take.invites[0].offered == 7
+    run = invites._run(tmp_path, monkeypatch, 'F', tape=_claim_tape())
     assert "the bridge's entry 6: PACTOR-2 -> PACTOR-3" in run.log
     assert peer.host.arq.goodbye_acked
     assert peer.host.arq.state in (State.DISCONNECTED, State.LISTENING)
@@ -447,27 +287,26 @@ def test_completed_claimed_contact_keys_closing_id(tmp_path, monkeypatch):
     assert [k[2].split(' counter=')[0] for k in run.sent if k[0] == 7] == ['P2 ROBUST BRIDGE']
 
 
-CLAIM_EXIT_REASONS = (
+BRIDGE_EXIT_REASONS = (
     'normal-disconnect', 'gateway-disconnect', 'gateway-qrt',
     'link-timeout', 'link-loss-before-read', 'link-loss-after-read',
     'callsign-budget-exhausted', 'tx-refused-first', 'tx-refused-repeat',
     'operator-disconnect-before-read', 'operator-disconnect-after-read',
     'operator-abort', 'hold-budget-ended', 'hold-ceiling', 'p3-entry-unanswered',
-    'qrt-unanswered', 'grant-rejected', 'resume-rejected', 'resume-terminal',
+    'qrt-unanswered', 'grant-rejected',
     'forced-entry-disconnect',
 )
 
 
-@pytest.mark.parametrize('reason', CLAIM_EXIT_REASONS)
-def test_every_claimed_bridge_exit_keys_closing_id(tmp_path, monkeypatch, reason):
-    """Ordinary exits owe one final ID outside the offered slot.
+@pytest.mark.parametrize('reason', BRIDGE_EXIT_REASONS)
+def test_every_admitted_bridge_exit_keys_closing_id(tmp_path, monkeypatch, reason):
+    """Ordinary exits owe one final ID after the bridge keys.
 
     Like P4's link_down-reasons pin, lifecycle faults enter at the real state
     boundaries. Callsign grants and P3 ACKs use audio; refusal uses TX admission.
     Interrupts, exceptions and hardware failures retain P4's immediate-unkey
     policy. Replay's ID adapter reaches real TX admission without hardware.
     """
-    take = Taking(monkeypatch)
     p3_exits = {'normal-disconnect', 'gateway-disconnect', 'gateway-qrt',
                'hold-budget-ended', 'hold-ceiling', 'p3-entry-unanswered', 'qrt-unanswered',
                'forced-entry-disconnect'}
@@ -478,7 +317,7 @@ def test_every_claimed_bridge_exit_keys_closing_id(tmp_path, monkeypatch, reason
         acknowledge_qrt=reason != 'qrt-unanswered')
     seen = SimpleNamespace(host=None, tx=None, outcomes=[], triggered=[],
                            calls=0, keys=[], ids=[], closing=[], aborts=[])
-    start, run_bridge, read = onair._start_p2_claim, onair._run_robust_bridge, robust.Bridge.read
+    run_bridge, read = onair._run_robust_bridge, robust.Bridge.read
     tick, grant = PtcHost.tick, PtcHost.take_bridge_grant
     disconnect, abort = PactorArq.on_host_disconnect, PactorArq.on_host_abort
     key = onair.RadioTx._tx
@@ -505,23 +344,9 @@ def test_every_claimed_bridge_exit_keys_closing_id(tmp_path, monkeypatch, reason
         seen.triggered.append(reason)
         assert host.arq.terminal_pending or host.arq.state not in onair.LINKED
 
-    def starting(tx, host, raster):
-        seen.host, seen.tx = host, tx
-        assert isinstance(tx.p2_claim, robust.P2Claim)
-        if reason == 'resume-rejected':
-            host.settings['MYLEVEL'] = '1'
-        elif reason == 'resume-terminal':
-            host.arq.on_host_disconnect()
-        result = start(tx, host, raster)
-        if reason in ('resume-rejected', 'resume-terminal'):
-            assert result is None
-            seen.triggered.append(reason)
-        else:
-            assert result is take.claims[0].bridge
-        return result
-
     def running(args, bridge, live, raster, tx, host, sessrx, outdir):
-        assert live is not None and bridge is take.claims[0].bridge
+        assert live is not None
+        seen.host, seen.tx, seen.bridge = host, tx, bridge
         trigger(host, 'before-read')
         result = run_bridge(args, bridge, live, raster, tx, host, sessrx, outdir)
         seen.outcomes.append(result[1])
@@ -603,7 +428,6 @@ def test_every_claimed_bridge_exit_keys_closing_id(tmp_path, monkeypatch, reason
         _offline_closing_id(tx, call)
 
     monkeypatch.setattr(onair._HoldBudget, '__init__', holding)
-    monkeypatch.setattr(onair, '_start_p2_claim', starting)
     monkeypatch.setattr(onair, '_run_robust_bridge', running)
     monkeypatch.setattr(robust.Bridge, 'read', reading)
     monkeypatch.setattr(PtcHost, 'take_bridge_grant', granted)
@@ -614,12 +438,11 @@ def test_every_claimed_bridge_exit_keys_closing_id(tmp_path, monkeypatch, reason
     monkeypatch.setattr(onair.RadioTx, 'identify', identify)
     flags = ('--robust-p2-max', '1') if reason == 'callsign-budget-exhausted' else ()
     if reason == 'forced-entry-disconnect':
-        flags = ('--robust-p3-without-grant', '1')
-    run = invites._run(tmp_path, monkeypatch, 'F', take=take, tape=_claim_tape(), flags=flags)
-    assert len(take.invites) == 1 and take.invites[0].offered == 7
+        flags = ('--after-robust', 'p2', '--robust-p3-without-grant', '1')
+    run = invites._run(tmp_path, monkeypatch, 'F', tape=_claim_tape(), flags=flags)
     if reason == 'callsign-budget-exhausted':
-        assert seen.calls == 1 and take.claims[0].bridge.cycles == 1
-        assert take.claims[0].bridge.heard[0]['entry'] is None
+        assert seen.calls == 1 and seen.bridge.cycles == 2
+        assert seen.bridge.heard[-1]['entry'] is None
     elif reason == 'hold-budget-ended':
         assert "the hold's 12 idle cycles ran out" in run.log and seen.closing
         assert peer.host.arq.goodbye_acked
@@ -637,16 +460,15 @@ def test_every_claimed_bridge_exit_keys_closing_id(tmp_path, monkeypatch, reason
         assert not peer.host.arq.goodbye_acked
     else:
         assert seen.triggered == [reason], run.log
-    if reason in ('resume-rejected', 'resume-terminal'):
-        assert seen.outcomes == [] and seen.calls == 0
-    else:
-        assert seen.outcomes == [reason in p3_exits]
-    if reason.endswith('before-read') or reason in ('operator-abort', 'tx-refused-first'):
-        assert take.claims[0].bridge.cycles == 0
-    if reason.endswith('after-read') or reason in ('link-timeout', 'tx-refused-repeat'):
-        assert take.claims[0].bridge.cycles == 1
+    assert seen.outcomes == [reason in p3_exits]
+    if reason.endswith('before-read') or reason == 'operator-abort':
+        assert seen.bridge.cycles == 0
+    if reason.endswith('after-read') or reason in ('link-timeout', 'tx-refused-first'):
+        assert seen.bridge.cycles == 1
+    if reason == 'tx-refused-repeat':
+        assert seen.bridge.cycles == 2
     if reason == 'grant-rejected':
-        assert take.claims[0].bridge.heard[-1]['entry'] == 6
+        assert seen.bridge.heard[-1]['entry'] == 6
     if reason == 'forced-entry-disconnect':
         result = json.loads((tmp_path / 'out' / 'robust-bridge.json').read_text())
         assert result['forced'] and result['granted']
@@ -656,11 +478,11 @@ def test_every_claimed_bridge_exit_keys_closing_id(tmp_path, monkeypatch, reason
         assert seen.host.arq.state in (State.DISCONNECTED, State.LISTENING)
     ids = [k for k in seen.keys if k[0].startswith('ID ')]
     assert len(seen.ids) == len(ids) == 1, (seen.ids, seen.keys, run.log)
-    assert seen.keys[-1] == ids[0] and ids[0][1] > take.invites[0].offered
+    assert seen.keys[-1] == ids[0] and ids[0][1] > 7
     assert seen.keys[0][3] <= seen.keys[1][2]
     assert ids[0][2] is not None and all(k[3] <= ids[0][2] for k in seen.keys[:-1])
-    assert seen.tx.p2_claim is None
-    offered = [k for k in run.sent if k[0] == take.invites[0].offered]
+    assert getattr(seen.tx, 'p2_claim', None) is None
+    offered = [k for k in run.sent if k[0] == 7]
     assert all(k[2].startswith('P2 ROBUST BRIDGE') for k in offered), offered
 
 

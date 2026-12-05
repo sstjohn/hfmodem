@@ -4,7 +4,7 @@
 """VARA-station connection handshake over the MFSK bursts.
 
 Implements the observable connect handshake of [spec 05 §5.3, §5.3.1, §5.3.2]
-against a VARA HF station, using the spec-derived MFSK burst family
+against a station, using the spec-derived MFSK burst family
 ([spec 04 §4.2], via :mod:`vara_frames` + :mod:`vara_mfsk`):
 
   INITIATOR (host ``CONNECT mycall gateway``)  [spec 05 §5.3 steps 1,2,4,5,6]:
@@ -66,6 +66,8 @@ from ..arq import rxwindow as RW
 from ..rx.observation import CaptureContext, LocatedFrame
 from ..rx.receive_context import HOLD_SAMPLES
 from ..rx.ui_spans import CLEAR, CONTESTED, STALE
+
+from . import completion as _completion
 
 import bisect
 import inspect
@@ -153,7 +155,7 @@ _TURN_OURS = "ours"       # we send DATA overs; the peer answers each one
 # an attempt, and an unanswerable one must not hold the frequency.
 #
 # TWO IS THE NORMAL COST OF A GRANT AND THE FIRST ASK IS USUALLY SPENT. 35 asks
-# over ten fetches at a VARA HF responder, and the outcome is decided
+# over ten fetches at a responder, and the outcome is decided
 # by one thing with no exceptions either way: 21 of 21 grants came when the peer's
 # next key-down fell 0.08-0.14 s AFTER our last sample, and all 14 ignored asks
 # were still on the air when it keyed, by 0.01 to 0.34 s. This frame is 32
@@ -186,7 +188,7 @@ _TURN_YIELD_AFTER = 3
 # does an over that repeats the last one delivered — a station stuck resending is
 # not a session advancing, and an activity clock would hold that link up forever.
 #
-# Six, because on record a live VARA answers the idle cadence every time: the two
+# Six, because a recorded station answers the idle cadence every time: the two
 # off-air BW2300 gateway sessions hold ten answered idle frames, 0.112-0.150 s
 # behind the initiator's burst, and the 2026-07 recordings' responder answers every
 # keepalive, turn-request and over across 479 s. No recording holds a healthy link
@@ -203,18 +205,18 @@ _MAX_WITHOUT_PROGRESS = 6
 # Free pre-greeting NAKs must not keep an unfinished session open forever.
 _PRE_GREETING_MAX_S = 120.0
 # This station's own 30 s post-ack bound while the caller remains unheard.
-# A VARA HF station's 30 s PENDING timeout was the control run without a link-setup;
+# A station's 30 s PENDING timeout was the control run without a link-setup;
 # at BW500 each re-ack restarts our bound.
 _ACK_UNHEARD_S = 30.0
-# A VARA HF station gives up about 60 s after the peer's last frame; an on-air
+# A station gives up about 60 s after the peer's last frame; an on-air
 # gateway holding the turn gave up after 54 s.
 _ANSWERER_SILENCE_S = 60.0
-# VARA HF wide responder, 2026-09-16 BW2300/BW2750 setups: one ack,
+# wide responder, 2026-09-16 BW2300/BW2750 setups: one ack,
 # then an unbounded caller-keyed 1078/1 train at +5.7 s and every 3.64 s.
 # K0SI/AJ4GU on air corroborate caller-keyed requests during failed setup.
 _ACK_UNHEARD_ASK_FIRST_S = 5.7
 _ACK_UNHEARD_ASK_REPEAT_S = 3.64
-# A VARA HF BW500 CHAT answerer whose connected-ack draws nothing keys it again
+# A BW500 CHAT answerer whose connected-ack draws nothing keys it again
 # every 2.99 s start-to-start: 11.30, 14.29, 17.30, 20.30 s and 11.31, 14.30,
 # 17.28, 20.27, 23.26 s in the on-air silence controls with VE6DNL, 2026-10-24.
 _CHAT_ACK_REPEAT_S = 2.99
@@ -278,7 +280,7 @@ _OVER_CARRY = max((_RX2300.RECORDS[lv].ncols + _PROBE_COLS + 1)
                   * _RX2300.RECORDS[lv].dw50
                   for family in _RX2300.INDEX_LEVELS_BW.values() for lv in family)
 # Longest an acknowledgement waits for the peer to stop transmitting
-# [see _answer_over]. Two overs and a second: a VARA HF sender keys two of them
+# [see _answer_over]. Two overs and a second: a sender keys two of them
 # back to back once a delivery has had a run of successes, so the hold has to
 # cover a whole window of that shape, and a carrier that never falls away is not
 # a turnaround this end can wait out. Past it the answer goes out and the block
@@ -297,7 +299,7 @@ _IDLE_PAIR_MIN_S = 3.0
 # measures a query's unkey to its reply, and a responder does not answer an over
 # that fast. On the K0SI 40 m tape of 2026-09-16 our final over's last sample is
 # at 95.648 s and its two turn-requests at 101.262 and 104.922 s — +5.6 s and
-# +9.3 s — and between VARA HF stations the train starts +5.7 s behind the frame it
+# +9.3 s — and between stations the train starts +5.7 s behind the frame it
 # follows and cycles every 3.64 s. Three of those slots covers the train's first
 # three requests and stops well short of the peer's own next cadence
 # [docs/protocols/vara/20-peer-turn-measurements.md].
@@ -350,7 +352,7 @@ _OVER500_TAIL = 3 * _OVER500_COL
 # [see VaraStationHandshake._greeting_ask].
 _ASK_FLOORS = ((4, 12.0), (3, 10.0), (2, 9.0))
 # The same measure on a connect-request, at which the called station offers
-# each setup level  [see VaraStationHandshake._offer_for]. A VARA HF responder
+# each setup level  [see VaraStationHandshake._offer_for]. A responder
 # grades the request it heard: on 2026-09-09, flat noise to 2900 Hz
 # over our request, it offered level 4 to −1.1 dB, 3 at −3.9, 2 at −6 and −8.1
 # and 1 at −10.6 (positions 17/16/15/14).
@@ -359,7 +361,7 @@ _ASK_FLOORS = ((4, 12.0), (3, 10.0), (2, 9.0))
 _OFFER_FLOORS = ((4, 15.0), (3, 13.5), (2, 10.0))
 _FLOOR_SPAN = int(0.5 * MK.FS) // _OVER500_COL
 # Columns averaged to call the band lit, and the ratio over its lower quartile that does:
-# VARA's 0.48 s control burst stands 1.4-1.7x over the band at 0.6 RMS of added
+# The VARA 0.48 s control burst stands 1.4-1.7x over the band at 0.6 RMS of added
 # noise, 2.0-2.4x at 0.45, and ten columns of noise sit 1.0 +- 0.11; the
 # band's lower quartile sits near 0.8, so 1.7x it is 1.35x the mean.
 # Ten keep the peer's 1.4 s query lit end to end at 0.6, where five dropped out
@@ -509,9 +511,9 @@ _POLL_LIT_S = 0.8
 # the real ends of 17 polls and seven 1078/63 the band came 0.77 of
 # the way up at most, and behind the head of a DATA over 0.91  [see _lit_behind].
 _FELL_TO = 0.85
-# Holding the turn with nothing queued, a VARA HF station keys its control burst,
+# Holding the turn with nothing queued, a station keys its control burst,
 # frame 1, into the handover's turnaround, again on this cadence, and closes after
-# this many: VARA HF stations at BW500 and BW2300, 2026-09-28  [see _hold_idle].
+# this many: stations at BW500 and BW2300, 2026-09-28  [see _hold_idle].
 # Behind a turn grant the first gap is shorter, 11.14-11.16 s in r1b, r2a and
 # r4a; behind a release or drained handover it is the cadence, 12.04 s in r3a.
 _IDLE_POLL_FIRST_S = 11.15
@@ -522,17 +524,17 @@ _IDLE_POLLS = 7
 # drew the f20, 2026-10-18 pairs), L5 at BW2300 and BW2750 where L4 drew the f20
 # (2026-10-22)  [VF.idle_answer].
 _IDLE_HANDBACK_LEVEL = {"500": 6, "2300": 5, "2750": 5}
-# A VARA HF BW500 answerer handed an empty turn by the caller's f20 keys its first
+# A BW500 answerer handed an empty turn by the caller's f20 keys its first
 # poll 10.085 s past that frame's end, CHAT ON and OFF (item2, 2026-10-18).
 _HOLD_FIRST_POLL_S = 10.08
 # A CHAT ON caller whose host wrote behind its f20 asks the turn back 0.29-0.30 s
 # later with the 17-symbol request, 0.73 s long (2026-10-18 pairs; BW500 and
-# BW2300, 2026-10-22). A VARA HF answerer asks
+# BW2300, 2026-10-22). An answerer asks
 # with frame 0 0.12 s behind the f20 and the two collide by 0.28 s; the caller's
 # request wins, 1.2 s on at BW2300 and 9.8 s on at BW500 through both 32-symbol
 # requests. Ours waits the request out and grants it  [see _hold_released_turn].
 _F20_REASK_S = 1.5
-# A VARA HF station repeats an unanswered control burst every 2.3 s (gate 4).
+# A station repeats an unanswered control burst every 2.3 s (gate 4).
 _CONTROL_REPEAT_S = 2.3
 # A BW500 caller answers the holder's poll 0.06-0.11 s behind it with its
 # 1.37 s keepalive-b.
@@ -547,7 +549,7 @@ _CLOSE_ASK_REPEAT_S = _CONTROL_REPEAT_S + _POLL_ANSWER_S
 # behind the peer's poll, 0.44 s under it) and waits for its turnaround instead.
 _POLL_DUE_S = 1.0
 _POLL_LATE_S = 1.5
-# A VARA HF station keys its answer 0.11-0.14 s behind a peer's idle; a
+# A station keys its answer 0.11-0.14 s behind a peer's idle; a
 # 32-symbol over-NAK keyed 0.35 s or more behind the BW500 responder's poll
 # lands on its next one (2026-10-20).
 _IDLE_ANSWER_S = 0.25
@@ -582,26 +584,26 @@ _OVER_NAK_MAX = 2
 _OVER_RETRY_MAX = 3  # Confirmed retransmissions of one unacknowledged over.
 _FINAL_QUERY_MAX = 3  # Successfully keyed answer solicitations per pending frame.
 _FINAL_QUERY_REPLY_S = 2.0  # The peer's reply ended 1.46 s after query unkey.
-# A VARA HF BW500 caller whose over drew no answer keys its first query 1.2 s past
+# A BW500 caller whose over drew no answer keys its first query 1.2 s past
 # its unkey, each next one 1.75 s past the last one's unkey, and closes after the
 # eighteenth  [vara_frames.SESSION_ANSWER_QUERIES_SHORT].
 _BW500_QUERY_FIRST_S = 1.2
 _BW500_QUERY_GAP_S = 1.75
 _BW500_QUERY_MAX = 18
-# Interactive chat should fail promptly instead of spending a VARA HF station's
+# Interactive chat should fail promptly instead of spending a station's
 # entire mail recovery allowance on the same unconfirmed transmission, but not
 # before a peer that cannot hear the queries keys its own recovery: on its idle
 # cadence, 12.06 s behind its unkey at the latest  [_IDLE_POLL_S], and our tick
 # 10 s behind ours. Seven queries a little over 2 s apart hold the link 16 s;
 # four closed it at 10.5 s (simulated air, -17 dB one way, 2026-10-28).
 _CHAT_QUERY_MAX = 7
-# A VARA HF BW500 answerer queries its own unanswered over 1.355 s past its unkey
+# A BW500 answerer queries its own unanswered over 1.355 s past its unkey
 # (unread DATA, 2026-10-18).
 _ANSWER_QUERY_S = 1.35
-# VARA HF fo-resp-ack / fo-caller-ack, both wide BWs, 2026-10-30.
+# Recorded fo-resp-ack / fo-caller-ack, both wide BWs, 2026-10-30.
 _WIDE_FINAL_QUERY_S = {'initiator': 1.32, 'responder': 2.25}
 # How long an outstanding DATA over waits before this station keys for it again.
-# A VARA HF caller holding one it has had no answer for keys at 1.822 s past its own
+# A caller holding one it has had no answer for keys at 1.822 s past its own
 # unkey  [2026-09-12], and what makes that safe is that the answer is long
 # finished by then: a peer opens
 # 0.09-0.17 s behind our last sample, the longest thing it keys there is the 0.47 s
@@ -624,21 +626,21 @@ _WIDE_FINAL_QUERY_S = {'initiator': 1.32, 'responder': 2.25}
 # went into a channel it had left, at +10.24, +10.24 and +10.16 s.
 _OVER_RETRY_S = 1.8
 _RELEASE_ASK_GAP_S = 0.295
-# Where a VARA HF caller keys `session-over-nak` behind the responder's idle: 0.242 s
+# Where a caller keys `session-over-nak` behind the responder's idle: 0.242 s
 # after the idle's last sample on both arms of 2026-09-11, inside the 1.7-1.9 s
 # the idle's listening gap runs  [see _stream_recovery_cue]. The scan that keys it
 # is due there exactly: on the quarter-block grid it would land anywhere up to
 # 0.12 s later, and the frame's recogniser names it before its tail has arrived.
 _OVER_NAK_LEAD_S = 0.24
 # How old, on our stream, a BW500 peer frame is when the answer to it is keyed.
-# A VARA HF station answers 0.195-0.235 s behind the frame on the air
-# (all 11 VARA HF pairs with a query). On
+# A station answers 0.195-0.235 s behind the frame on the air
+# (all 11 pairs with a query). On
 # 2026-10-21 our answers reached the peer 0.08-0.16 s behind the
 # stream age they were keyed at, 0.115 s at the median over 14 matched answers;
 # keyed at 0.10 they land near 0.215 s. Answers were keyed when the frame was
 # named, 0.0-0.31 s behind.
 _ANSWER_HELD_S = 0.10
-# VARA HF wide final-query requests draw handover at +0.19–0.21 s
+# Recorded wide final-query requests draw handover at +0.19–0.21 s
 # (fo-caller-ack and fo-resp-ack sessions, 2026-10-30).
 _FINAL_REQUEST_HELD_S = 2 * _ANSWER_HELD_S
 # How long behind our 17-symbol release a BW500 caller waits for the peer's answer
@@ -646,7 +648,12 @@ _FINAL_REQUEST_HELD_S = 2 * _ANSWER_HELD_S
 # (2026-10-18 pairs), our receive stream runs up to 0.2 s behind the clock at
 # nice 19, and the answer's age is held on top.
 _RELEASE_ANSWER_WAIT_S = 1.0
-# And behind a release that answers the peer's 1078/1, where a VARA HF peer answers with
+# A grant lets an empty caller poll in its turnaround. Reserve the start gap,
+# the complete 11-symbol poll, its answer age, and the same 0.2 s receive-clock
+# allowance used above. A quiet gate before the poll arrives is not permission
+# to key (U1's delayed path). A complete poll can end this wait earlier.
+_POST_GRANT_POLL_WAIT_S = _RELEASE_ASK_GAP_S + _POLL_MIN / MK.FS + _ANSWER_HELD_S + 0.2
+# And behind a release that answers the peer's 1078/1, where a peer answers with
 # its over or with 1078/63, 0.08-0.17 s on and 1.39 s long, never with the poll
 # (TURN-REQUEST-63): the ask clears its next one, 3.17 s on, from up to 1.8 s.
 _TURN_IDLE_WAIT_S = 1.8
@@ -655,7 +662,7 @@ _CLOSE_WAIT_S = 3.0
 # B2F's quit alone in an over: the station that sent it closes the link.
 _B2F_QUIT = b"FQ\r"
 # How long a host DISCONNECT behind the peer's quit waits for the peer's close.
-# A stock quitter keyed its close 0.66-1.67 s behind the end of its quit over,
+# A recorded closing station keyed its close 0.66-1.67 s behind the end of its quit over,
 # and the close with its CW ident lasted 3.68 s (2026-09/10 fetch runs); either
 # one ends the link here, so the last of it is heard within 5.4 s.
 _QUIT_CLOSE_WAIT_S = 6.0
@@ -751,7 +758,7 @@ _ACK_MAX_CROWDED = 1
 # what makes it ours is only that it answers the over we just sent; the wider the
 # window, the more of a busy frequency's other sessions we are exposed to. Measured
 # off air: this gateway starts its connect-response 0.121-0.158 s after our last
-# transmitted sample (six attempts) and a VARA HF station's own session with it was answered
+# transmitted sample (six attempts) and a station's own session with it was answered
 # 0.171 s after the link-setup's last sample. A second is six times that, and it
 # holds the exposure to 3 s an attempt — against the ~710 s of listening on this
 # frequency that turned up one unrelated station's ack.
@@ -831,7 +838,7 @@ _BURST_MATCH_BW = ("2300", "2750")
 # keyed to our own call, and over the 24 recordings of the shared regression
 # corpus that carry no VARA at all, nine grids and three carrier shifts, 1.26 M
 # alignments, it reaches 1.596 once — `pos_p1_twosided_14110.wav` again, 21
-# alignments over 1.5 — and nothing reaches 1.8. Clean VARA HF acks
+# alignments over 1.5 — and nothing reaches 1.8. Clean recorded acks
 # score 3.15, and KB0WZI's weak-headed one off 40 m 2.17-2.24.
 _ACK_WHOLE_500 = 1.8
 # Base single overs a BW500 delivery keys, each continued at frame 0, before
@@ -841,7 +848,7 @@ _SINGLES_BEFORE_PAIR = 6
 # one it answers: frame 0 holds, 6 one up, 4 two, 7 three, 8 four, 5 one down.
 # A high speed capable ISS keys exactly the level asked on 428 of 428 delivered frames
 # at every bandwidth (docs/protocols/vara/evidence/ACK-LEVEL-REQUEST.md), and
-# eight speed limited BW500 VARA HF pairs step the same way below level 4.
+# eight speed limited BW500 pairs step the same way below level 4.
 _LEVEL_STEP = {0: 0, 6: 1, 4: 2, 7: 3, 8: 4, 5: -1}
 # Speed limited BW500 only: one down with only the first frame of a pair read,
 # the second re-sent (the byte count is 43 short without it).
@@ -856,7 +863,7 @@ _QUERY_ANSWERS = {0: VF.SESSION_INTERMEDIATE_QUERY_ANSWER,
                   6: VF.SESSION_RETRY_QUERY_ANSWER_B} | {
     f: replace(VF.SESSION_INTERMEDIATE_QUERY_ANSWER, preadv=1 + 62 * f) for f in (7, 8)}
 # The caller's positive answers on its own 32-symbol stream, 60/(1 + 62*frame):
-# a VARA HF caller keys frames 0, 4, 6, 7 and 8 at a callee ISS's first over, 55
+# a caller keys frames 0, 4, 6, 7 and 8 at a callee ISS's first over, 55
 # of 57 ladders (docs/protocols/vara/evidence/ACK-LEVEL-REQUEST.md), and
 # answered our query with frame 5 (VE6SCL, 12 exact repeats) and frame 8 (a
 # lost continue), 2026-10-24. Missing DATA drew frame 18, which is deliberately
@@ -894,9 +901,9 @@ _INDEX_FALL = -5.8
 # BW500 only, and ours: under record 3 nothing has been measured, so a read
 # there under the floor record 3 was measured to keeps stepping down, and
 # climbs back only at 3 dB over it. Level 2 is where the step stops; under it
-# only a NAK's fall goes. A VARA HF IRS steps a frame read at low SN down one
-# (GEARSHIFT-OBSERVED §3, levels 4 and up), and a VARA HF sender follows frame 5
-# at its low records (KC9GHZ, kc9ghz-downshift-0920); no VARA HF receiver has
+# only a NAK's fall goes. An IRS steps a frame read at low SN down one
+# (GEARSHIFT-OBSERVED §3, levels 4 and up), and a sender follows frame 5
+# at its low records (KC9GHZ, kc9ghz-downshift-0920); no receiver has
 # been seen asking it there.
 _INDEX_CLIMB_500 = _INDEX_CLIMB | {2: ((3, -3.0),), 1: ((2, -3.0),)}
 _CONFIRM_START = {VF.SESSION_CONFIRM: 4} | {
@@ -904,7 +911,7 @@ _CONFIRM_START = {VF.SESSION_CONFIRM: 4} | {
 _CONFIRM_LONG = {start: replace(VF.SESSION_KEEPALIVE_A, name='session-confirm-32',
                                preadv=1 + 62 * ((kind.preadv - 1) // 30))
                  for kind, start in _CONFIRM_START.items()}
-# VARA HF BW500 caller, independently observed at 15/15 and 31/31 payload tones:
+# BW500 caller, independently observed at 15/15 and 31/31 payload tones:
 # short index 6 starts level 7; its long followup uses the same stream index.
 _RESPONDER_CONFIRM_START_500 = _CONFIRM_START | {
     replace(VF.SESSION_CONFIRM, preadv=181): 7}
@@ -917,10 +924,10 @@ _RESPONDER_CONFIRM_LONG_500 = {
 _START_FLOORS = ((6, 18.0), (5, 15.0))
 _NARROW_DOWN, _NARROW_UP = 10, 6
 # The BW500 receiver says what record it will read, and a sender that keys any
-# other is not heard. VARA's short close ends ``<level> <field>`` where our
+# other is not heard. The VARA short close ends ``<level> <field>`` where our
 # renderer keys a constant ``04 82``: a gateway that heard our connect at -10 dB
 # closes its greeting ``03 42`` or ``02 42``, and its peer's next delivery comes
-# at that host level. On 2026-09-24 a VARA HF station, having closed ``04``,
+# at that host level. On 2026-09-24 a station, having closed ``04``,
 # read none of our record-1 overs and not our record-2 first over, even clean,
 # and read record 4 at noise 0.6; after an over-NAK it read record 0 and only
 # record 0 until its continue said otherwise  [_LEVEL_STEP]. A BW2300 pair does
@@ -943,7 +950,7 @@ _CONNECT_MAX_RESTARTS = 2
 #
 # THERE IS NO PREAMBLE HERE TO LOCK. Fourteen copies across five recorded
 # sessions share exactly one symbol — the first, which is the control burst's own
-# opening pair — and the seven behind it move from over to over: the two a VARA HF
+# opening pair — and the seven behind it move from over to over: the two a
 # responder keyed into one 178-byte delivery differ in all seven. So what names the
 # burst is its shape, and the shape is what our own frames do not have: eight
 # consecutive symbols each carrying a clean two-carrier pair, opening on that pair,
@@ -956,8 +963,8 @@ _CONT_SPAN = int(_CONT_OFF[-1])
 # five declared quiet stretches and 3404 s of this station's own off-air captures —
 # band noise on four bands, two channel senses, ten gateway sessions and the 80 m
 # QRN pair — nothing holds past 5, and the worst of those is 80 m band noise. The
-# one recording that reaches further is `qso_vara_ns0a.wav` at 17, which is a real
-# VARA session's own control burst and is claimed by the reader above before this
+# one recording that reaches further is `qso_vara_ns0a.wav` at 17, which is a recorded
+# session's own control burst and is claimed by the reader above before this
 # one runs. Genuine copies hold for 54 to 60, and still for 53 under additive noise
 # at 0 dB SNR. Twelve is over twice the floor and under a quarter of the narrowest
 # copy.
@@ -1120,7 +1127,7 @@ _PASSED_OVER = {"2300": frozenset({7, 8, 11, 14}),
 def _fall(bw: str, level: int, run: int, missing: bool, steep: bool = False) -> int:
     """One wideband fall, passing over records the peer does not land on.
     ``steep`` is the reported fall of 4 after a climb of 12 or more (16 to 12
-    at BW2300, one unverified on-air report); a reference implementation
+    at BW2300, one unverified on-air report); the gradual model
     falls 3 there."""
     fall = 4 if steep and run >= 12 else 3 if run >= 6 else 2 if run >= 4 or missing else 1
     to = max(level - fall, 1)
@@ -1290,7 +1297,7 @@ _RESP_MIN_HEARD = 8
 # written.
 #
 # Two carriers rather than three, and the bound is our own next transmission rather
-# than this search: 2 carriers is 47 Hz, and a VARA HF station stops decoding a link-setup
+# than this search: 2 carriers is 47 Hz, and a station stops decoding a link-setup
 # somewhere between +60 and +90 Hz of offset (2026-08-14 §4) — so an answer
 # taken at +-3 can come from a station that cannot read the link-setup we would
 # answer it with.
@@ -1359,7 +1366,7 @@ _CLEAR_DB = 2.0
 # negative corpus — the 31 shared regression fixtures, the verified clear
 # channel and the two 2026-08-06 calls nobody answered, 1362 s and 9,967,325
 # alignment-shifts — nothing reaches seven comparable preamble symbols exact at
-# any shift. Six is reached four times, all four in recordings of VARA HF stations
+# any shift. Six is reached four times, all four in recordings of station
 # sessions, and none of the four carries a payload this generator could have
 # emitted.
 _UNATTR_MIN_PRE = 7
@@ -1427,7 +1434,7 @@ _STREAM_BLOCK = MK.FS // 2
 # ...and the grid a buffer emptied by our own keying is scanned on until the peer's
 # answer to that keying has had its chance to arrive whole.
 #
-# THE TURNAROUND IS NOT A PLACE FOR HALF-SECOND QUANTISATION. VARA HF stations
+# THE TURNAROUND IS NOT A PLACE FOR HALF-SECOND QUANTISATION. Stations
 # answer each other's bursts 0.075-0.126 s after the last sample [vara_frames,
 # SESSION_TURN_RELEASE_RESPONDER], so a scan due one whole block behind the frame
 # cannot put our answer inside the window the peer is listening in, however early
@@ -1511,7 +1518,7 @@ def _idle_forms(called: str, bw: str, role: int) -> tuple:
 
 
 # --- the 11-symbol two-tone frames read on their weaker carrier ------------- #
-# A VARA HF peer answered kestrel's final over with its frame-1 control burst eleven
+# A peer answered kestrel's final over with its frame-1 control burst eleven
 # times on 2026-10-23 (noise 0.9 RMS on kestrel's input, -11.8 dB in
 # 2.9 kHz) and not one was read: `_complete_responder_pair` wants every pair's
 # two carriers to be the two strongest bins of their window, 2 dB clear, and at
@@ -1659,7 +1666,7 @@ def _next_scan(seen: int, first: int, step: int = _TURNAROUND_STEP) -> int:
 _PAY_OFF = _RESP_OFF[:VF.CONNECT_RESPONSE.n_payload]
 
 # The three lower-speed offers, alongside the canonical level-4 descriptor.
-# Observed VARA HF caller transmissions on 2026-09-20 establish speed selection, not rejection:
+# Observed caller transmissions on 2026-09-20 establish speed selection, not rejection:
 # BW2300 positions 14..17, BW2750 0..3, BW500 21..24 select host levels 1..4.
 _ANSWER_LATTICE = (14, 15, 16)
 _ANSWER_LATTICE_BY_BW = {"2300": _ANSWER_LATTICE, "2750": (0, 1, 2), "500": (21, 22, 23)}
@@ -2236,7 +2243,7 @@ CALLER_UNKNOWN = "UNKNOWN"      # mfsk_only responder: no link-setup ever arrive
 
 # Which of the two continue-class frames answers an INTERMEDIATE over
 # [see :meth:`VaraStationHandshake._tx_over_response`]. Both continue a delivery
-# against a VARA HF station and neither ever ends one, so what separates them is where they
+# against a station and neither ever ends one, so what separates them is where they
 # came from — and that is why the setting exists rather than a constant.
 #
 # GENERATED is built per callsign from the solved lattice, so it is correct for a
@@ -2244,7 +2251,7 @@ CALLER_UNKNOWN = "UNKNOWN"      # mfsk_only responder: no link-setup ever arrive
 # drawn a further over out of a real gateway: three overs at two gateways,
 # KB3AC-10 twice on 2026-08-31 and VE3KPG on 2026-09-03. BURST is the 8-symbol
 # two-tone continue, drawn now from the called station's own answer stream
-# [vara_frames, over_continue]; keyed as one link's copy it had one VARA HF
+# [vara_frames, over_continue]; keyed as one link's copy it had one
 # station and no gateway, 0 of 2 on the air.
 #
 # This air evidence originally selected GENERATED for a session's first
@@ -2259,7 +2266,7 @@ CALLER_UNKNOWN = "UNKNOWN"      # mfsk_only responder: no link-setup ever arrive
 # taking the turn back drew the idle cadence from the generated frame five times
 # at three gateways on 2026-09-06, the idle keyed at our last symbol, where the
 # next over comes 0.15-0.25 s after it before a handover. Recorded clean, the
-# phase is measurable: a VARA HF responder waits the 1.366 s frame out during its
+# phase is measurable: a responder waits the 1.366 s frame out during its
 # first delivery and re-keys 1.37-1.43 s after its own unkey once it is sending
 # again, before the frame has ended, eight runs of eight. So the frame that
 # answers there has to end early, and two do. BURST ends at +0.5 s and
@@ -2414,7 +2421,11 @@ class VaraStationHandshake:
                  high_speed: bool = False,
                  compression: str = "OFF", payload_limit: int = 65536,
                  chat: bool = False, low_confirm: bool = False,
-                 answer_cipher_modes: str = "none", regulatory: str = ""):
+                 answer_cipher_modes: str = "none", regulatory: str = "",
+                 clock=None, unkey_completion=None, timer_admission=None):
+        self._clock = (lambda: time.monotonic()) if clock is None else clock
+        self._unkey_completion = unkey_completion
+        self._timer_admission = timer_admission
         if tx_level is not None and (bw != "2750" or type(tx_level) is not int
                                      or tx_level not in (1, 2, 3, 4)):
             raise ValueError("tx_level requires BW2750 and host level 1, 2, 3 or 4")
@@ -2460,7 +2471,7 @@ class VaraStationHandshake:
         self._stream_backlog = self._backlog = 0.0
         self._ack_from = 0              # ``_heard`` when our last link-setup went out
         #: Which request goes out on a re-key: "full" is our 41-symbol one,
-        #: "rekey32" the 32-symbol form a VARA HF caller re-keys  [VF.connect_request_retry].
+        #: "rekey32" the 32-symbol form a caller re-keys  [VF.connect_request_retry].
         self.cr_retry_form = cr_retry_form
         #: Confirm a weak link-setup's ask of 1-3 with confirm frames 0-2
         #: rather than the canonical frame 3  [see _tx_session_confirm].
@@ -2807,7 +2818,7 @@ class VaraStationHandshake:
         self._nak_data_due = False
         # An acknowledgement decided and not yet keyed, as (last, a release is
         # owed behind it), with the audio taken since  [see _answer_over]. A
-        # station that is transmitting cannot hear us, and a VARA HF sender keys two
+        # station that is transmitting cannot hear us, and a sender keys two
         # overs in one window once it has had a run of successes.
         self._held_answer: tuple[bool, bool] | None = None
         self._held_samples = 0
@@ -2878,13 +2889,13 @@ class VaraStationHandshake:
         self._since_progress = 0
         self._released = False
         self._ask_not_before = 0.0
-        self._progress_at = time.monotonic()
+        self._progress_at = self._clock()
         self.progress += 1
 
     def _recovery_report(self, state: str) -> None:
         """Operator evidence, independent of verbosity and RF control decisions."""
         peer = self.caller if self.role == 'responder' else self.called
-        elapsed = max(0.0, time.monotonic() - self._progress_at)
+        elapsed = max(0.0, self._clock() - self._progress_at)
         pending = self.payload_ledger.pending
         retry = self._rx_resend is not None
         candidates = self._read_levels() or (self._expect_level,)
@@ -2917,7 +2928,7 @@ class VaraStationHandshake:
         The stream must have caught up and finished all pending candidates;
         channel activity and deferred answers take precedence. Use the existing
         missing-DATA NAK and rate history, with two extra requests at most.
-        This is a local recovery policy, not a claim about a VARA HF timer.
+        This is a local recovery policy, not a claim about a measured peer timer.
         """
         if (self.state != VaraState.CONNECTED or not self.chat
                 or self.bw != '500' or self.role != 'initiator'
@@ -2930,13 +2941,17 @@ class VaraStationHandshake:
                 or self._expect_500 or self._lv_found or self._lv_await_end
                 or (self._base_rx is not None and self._base_rx.pending)
                 or getattr(self.io, 'receiving', False) or self._band_busy()
-                or time.monotonic() - self._nak_unkeyed_at < _RX_SILENCE_WAIT_S
+                or self._clock() - self._nak_unkeyed_at < _RX_SILENCE_WAIT_S
                 or self._heard / MK.FS < _RX_SILENCE_WAIT_S):
             return None
-        if not self._nak_owed_over(quiet_retry=True):
-            return False
-        self._rx_silence_tries += 1
-        return True
+        def _tx_after_1():
+            self._rx_silence_tries += 1
+            return True
+        def _tx_resume_2(_tx_value_3):
+            if not _tx_value_3:
+                return False
+            return _tx_after_1()
+        return _completion.then(self._nak_owed_over(quiet_retry=True), _tx_resume_2)
 
     def _owe_nothing(self) -> None:
         """The peer took the answer we keyed, so the ladder behind it is spent
@@ -2974,7 +2989,7 @@ class VaraStationHandshake:
         where no rung may go out. The over behind the acknowledgement says the
         peer took it; a continue-class frame keyed now is read as the
         acknowledgement of the burst we could not read. On BW500 on
-        2026-09-11 a VARA HF sender took rung 3 for over #6 that way — `BUFFER
+        2026-09-11 a sender took rung 3 for over #6 that way — `BUFFER
         162, 153` — and 18 bytes of its greeting never reached the host.
         """
         return (self.role == "initiator" and self.state == VaraState.CONNECTED
@@ -3003,6 +3018,11 @@ class VaraStationHandshake:
         return _phy.uncovered(self.bw, bank.ceiling(self.bw) + 1, direction)
 
     def _key(self, on: bool) -> None:
+        if not on and self._unkey_completion is not None:
+            return self._unkey_completion(lambda: self._key_now(False))
+        return self._key_now(on)
+
+    def _key_now(self, on: bool) -> None:
         """Key or unkey, and drop what the over search was holding.
 
         A half-duplex transport stops delivering the channel while we transmit —
@@ -3046,7 +3066,7 @@ class VaraStationHandshake:
             if self.turn == _TURN_OURS:
                 self._lv_owed, self._lv_prompt = True, False
         else:
-            self._unkeyed_at, self._heard = time.monotonic(), 0
+            self._unkeyed_at, self._heard = self._clock(), 0
             self._tail_due = None
             self._em_buf = self._em_env = np.zeros(0)
             self._em_wide, self._em_fine = _LastAbove(), _LastAbove()
@@ -3060,35 +3080,40 @@ class VaraStationHandshake:
             if self.bw == "500" and self.role == "initiator":
                 self._expect_500, self._expect_tried = self._next_500, {}
         self.io.key(on)
+        return
 
     # ---- transmit turn ---------------------------------------------------
     def _tx_turn_request(self) -> bool:
         """Ask for the transmit turn: the caller-keyed turn-request frame. True
         when it reached the air.
 
-        A VARA HF station keys this the moment its host hands it a payload, without
+        A station keys this the moment its host hands it a payload, without
         waiting for the idle cadence, and starts its DATA overs once the peer has
         answered."""
+        sent: object
         if self._nak_data_due or self._host_ask_blocked():
             self._ask_owed = True
             return False
+        def _tx_after_1():
+            # `_asked` counts requests that reached the air — it is the budget that
+            # eventually gives the turn back as unanswered, and a request the
+            # transport declined was never put where the peer could answer it. The
+            # turn state still advances: the _TURN_ASKED idle cadence is the retry
+            # engine for exactly this kind of lost request.
+            self.turn = _TURN_ASKED
+            def _tx_resume_2(_tx_value_3):
+                nonlocal sent
+                sent = _tx_value_3
+                if sent:
+                    self._asked += 1
+                return sent
+            # A CHAT ON caller asks with the 17-symbol request, ending before
+            # the answerer's first poll  [2026-10-18; BW2300 and BW2750,
+            # 2026-10-22].
+            return _completion.then(self._send_burst(VF.SESSION_TURN_REQUEST_SHORT if self.chat and self._receive_ack_recovery is None else VF.SESSION_TURN_REQUEST), _tx_resume_2)
         if self._receive_ack_recovery == 'ack':
             return self._repeat_final_ack()
-        # `_asked` counts requests that reached the air — it is the budget that
-        # eventually gives the turn back as unanswered, and a request the
-        # transport declined was never put where the peer could answer it. The
-        # turn state still advances: the _TURN_ASKED idle cadence is the retry
-        # engine for exactly this kind of lost request.
-        self.turn = _TURN_ASKED
-        # A VARA HF CHAT ON caller asks with the 17-symbol request, ending before
-        # the answerer's first poll  [2026-10-18; BW2300 and BW2750,
-        # 2026-10-22].
-        sent = self._send_burst(VF.SESSION_TURN_REQUEST_SHORT if self.chat
-                                and self._receive_ack_recovery is None
-                                else VF.SESSION_TURN_REQUEST)
-        if sent:
-            self._asked += 1
-        return sent
+        return _tx_after_1()
 
     def _unverified_rx_context(self) -> str:
         peer = self.caller if self.role == 'responder' else self.called
@@ -3139,7 +3164,7 @@ class VaraStationHandshake:
             self._ask_owed = True
             return False
         if self._confirm_open():
-            # A VARA HF caller asks in answer to the callee's first poll, not across its
+            # A caller asks in answer to the callee's first poll, not across its
             # acknowledgement of our confirm  [see _took_confirm_ack].
             if not self._ask_owed:
                 self._ask_owed = True
@@ -3158,9 +3183,9 @@ class VaraStationHandshake:
             # the peer's 0.48 s answer to our release and the ask started 0.28-0.38
             # s into it. It goes behind it, at the age
             # any answer of ours is keyed at  [see _ANSWER_HELD_S, _peer_poll_held].
-            # A VARA HF receiver never asks while an over of the peer's is owed:
+            # A receiver never asks while an over of the peer's is owed:
             # the sender takes the ask as that over's acknowledgement
-            # (2026-10-21, 19 VARA HF pairs). The over a continue of ours asked
+            # (2026-10-21, 19 pairs). The over a continue of ours asked
             # for is owed before it starts: faded under the gate, it drew an
             # ask 3.6 s in whose turn change dropped the answer every later
             # query needed (BW500 CHAT, 3 dB moderate). An answer held for the end of the
@@ -3171,16 +3196,18 @@ class VaraStationHandshake:
             self._ask_owed = True
             return False
         self._ask_owed = False
+        def _tx_after_1():
+            return self._tx_turn_request()
         if self._release_answer_heard():
             return self._ask_behind_poll()
-        return self._tx_turn_request()
+        return _tx_after_1()
 
     def _ask_if_owed(self) -> None:
         """Key the ask a mid-burst :meth:`send` owed, in the turnaround that burst
         opened.
 
         The bracket closing IS the clear channel :meth:`_ask_for_turn` deferred
-        to, and it is the only gap wide enough. Measured against a VARA HF responder
+        to, and it is the only gap wide enough. Measured against a responder
         on 2026-09-03: idling between our overs it keys every 3.4 s and listens for
         1.96 s, and this frame is 1.37 s, so an ask left to the 12 s cadence went
         out 6.3 s behind an unkey — into a gap that was the peer's again. A gate
@@ -3194,9 +3221,15 @@ class VaraStationHandshake:
                 and self.role == "initiator"
                 and not getattr(self.io, "receiving", False)):
             return
-        if self._ask_for_turn():
-            self.io.log(f"{self.called} unkeyed — asking for the turn in its "
-                        f"turnaround, {len(self._txq)} block(s) queued")
+        def _tx_after_1():
+            return
+        def _tx_resume_2(_tx_value_3):
+            if _tx_value_3:
+                self.io.log(f"{self.called} unkeyed — asking for the turn in its "
+                            f"turnaround, {len(self._txq)} block(s) queued")
+                return _tx_after_1()
+            return _tx_after_1()
+        return _completion.then(self._ask_for_turn(), _tx_resume_2)
 
     def _release_turn(self, idle: bool = False, traffic: bool = False,
                       recovered: bool = False) -> bool:
@@ -3204,26 +3237,28 @@ class VaraStationHandshake:
 
         The peer may key a DATA over only while it holds the turn  [spec 05 §5.4],
         so this burst is the whole of what stands between a drained sender and the
-        reply already sitting on the far side's data port. VARA HF
-        stations passing the turn to each other on 2026-08-26 keyed it
+        reply already sitting on the far side's data port.
+        Stations passing the turn to each other on 2026-08-26 keyed it
         0.13-0.14 s after the answer to their own over and drew the peer's next
         over 0.07-0.10 s later, in every handover of every session
         [vara_frames, SESSION_TURN_RELEASE].
 
         Until that capture the turn went back as an assignment and nothing went on
         the air, which is a release only this process can read: KE8LVA held the
-        link to its own inactivity timeout on it, and a VARA HF station reproduced that
+        link to its own inactivity timeout on it, and a station reproduced that
         seven times with its answer queued and unsendable.
         """
-        # Below the BW500 base a VARA HF caller hands over with the 32-symbol
+        keyed: object
+        peer: object
+        # Below the BW500 base a caller hands over with the 32-symbol
         # frame: 1.49 s of key behind its last level-1 over on the noisy links
         # of 2026-09-23, where on clean ones it keys the 17-symbol release. Station
         # A answered nothing after our 17-symbol release at record 0.
         low = self.bw == "500" and self._rec500 < _phy.base_level(self.bw)
         answerer = self.role == 'responder'
-        # Under CHAT ON a VARA HF caller hands back an empty turn, behind the
+        # Under CHAT ON a caller hands back an empty turn, behind the
         # peer's frame-1 answer, with the f20 member  [phase-census 2026-10-18].
-        # That is true below the base record too: a record-2 link negotiated by VARA HF
+        # That is true below the base record too: a record-2 link in the recorded
         # departure test delivers the bytes but keeps retrying frame 1 after
         # SESSION_DRAINED. The f20 establishes its 10 s idle hold. A later
         # turn request must not be needed to repair this confirmation.
@@ -3232,48 +3267,65 @@ class VaraStationHandshake:
                 else VF.SESSION_DRAINED if low
                 else VF.SESSION_TURN_IDLE_SHORT if idle else VF.SESSION_TURN_RELEASE)
         # The initial answering DATA delivery has its own handover: independent
-        # BW500 greeting traces between VARA HF stations (2026-10-20) use called-keyed
+        # BW500 greeting traces between stations (2026-10-20) use called-keyed
         # responder answer frame 13, not the later single-tone release.
         initial = answerer and self._initial_answer_turn and not idle
-        # Behind a last over above the base level VARA's release family is
+        # Behind a last over above the base level the VARA release family is
         # its 11-symbol form: the grant for frame 0, the idle pair for frame 1.
         high = answerer and self._last_tx_level >= _IDLE_HANDBACK_LEVEL[self.bw]
-        if initial or high and not idle:
-            keyed = self._tx_responder_grant()
-        elif high:
+        def _tx_after_1():
+            nonlocal traffic
+            # A retry keeps what the refused release was granting  [see _granted_over_unread].
+            traffic = traffic or self._release_owed and self._release_traffic
+            self._release_owed, self._release_traffic = not keyed, traffic
+            self._release_idle = idle
+            if not keyed:
+                self.io.log("turn release was not transmitted — retaining the turn "
+                            "for a retry")
+                return False
+            if answerer:
+                self._released_form = ('grant' if initial or high and not idle else
+                                       'idle' if high else 'f20' if idle else 'f13')
+            def _tx_resume_2(_tx_value_3):
+                nonlocal peer
+                if traffic:
+                    self._traffic_granted = self._peer_over
+                # Behind the 17-symbol release a CHAT OFF peer answers every time,
+                # 0.08 s on with its 0.48 s control burst (2026-10-18 pairs); the ask waits for
+                # that answer to be heard and ended, or for longer than it could take
+                # [see _release_answer_owed]. A CHAT ON peer answers nothing there until
+                # its poll 1.5 s on (gate 5a), and its own caller asks 0.29 s behind.
+                self._release_answer_due = (self.bw == "500" and self.role == "initiator"
+                                            and not self.chat and kind is VF.SESSION_TURN_RELEASE)
+                if self._release_answer_due:
+                    self._ask_not_before = self._clock() + _RELEASE_ANSWER_WAIT_S
+                if answerer and self._released_form == 'grant':
+                    self._ask_not_before = self._clock() + _POST_GRANT_POLL_WAIT_S
+                peer = self.caller if self.role == "responder" else self.called
+                self.io.log(f"turn released to {peer} — {len(self._txq)} block(s) queued")
+                return keyed
+            return _completion.then(self._hand_turn_over(), _tx_resume_2)
+        if initial or (high and (not idle)):
+            def _tx_resume_4(_tx_value_5):
+                nonlocal keyed
+                keyed = _tx_value_5
+                return _tx_after_1()
+            return _completion.then(self._tx_responder_grant(), _tx_resume_4)
+        def _tx_after_6():
+            return _tx_after_1()
+        if high:
+            def _tx_resume_7(_tx_value_8):
+                nonlocal keyed
+                keyed = _tx_value_8
+                return _tx_after_6()
             # Recovered: the caller's 850/63 repeats a final ACK we never read,
             # and this confirms it; the caller's 850/1 and our grant follow.
-            keyed = self._tx_responder_reply(
-                VF.idle_answer(self.called, self.bw)[1],
-                'session-recovery-confirmation' if recovered else 'session-post-delivery-idle')
-        else:
-            keyed = self._send_burst(kind)
-        # A retry keeps what the refused release was granting  [see _granted_over_unread].
-        traffic = traffic or self._release_owed and self._release_traffic
-        self._release_owed, self._release_traffic = not keyed, traffic
-        self._release_idle = idle
-        if not keyed:
-            self.io.log("turn release was not transmitted — retaining the turn "
-                        "for a retry")
-            return False
-        if answerer:
-            self._released_form = ('grant' if initial or high and not idle else
-                                   'idle' if high else 'f20' if idle else 'f13')
-        self._hand_turn_over()
-        if traffic:
-            self._traffic_granted = self._peer_over
-        # Behind the 17-symbol release a CHAT OFF VARA HF peer answers every time,
-        # 0.08 s on with its 0.48 s control burst (2026-10-18 pairs); the ask waits for
-        # that answer to be heard and ended, or for longer than it could take
-        # [see _release_answer_owed]. A CHAT ON peer answers nothing there until
-        # its poll 1.5 s on (gate 5a), and its own caller asks 0.29 s behind.
-        self._release_answer_due = (self.bw == "500" and self.role == "initiator"
-                                    and not self.chat and kind is VF.SESSION_TURN_RELEASE)
-        if self._release_answer_due:
-            self._ask_not_before = time.monotonic() + _RELEASE_ANSWER_WAIT_S
-        peer = self.caller if self.role == "responder" else self.called
-        self.io.log(f"turn released to {peer} — {len(self._txq)} block(s) queued")
-        return keyed
+            return _completion.then(self._tx_responder_reply(VF.idle_answer(self.called, self.bw)[1], 'session-recovery-confirmation' if recovered else 'session-post-delivery-idle'), _tx_resume_7)
+        def _tx_resume_9(_tx_value_10):
+            nonlocal keyed
+            keyed = _tx_value_10
+            return _tx_after_6()
+        return _completion.then(self._send_burst(kind), _tx_resume_9)
 
     def _grant_peer_turn(self) -> bool:
         """Select the granted turn; return whether it needs a new receive G."""
@@ -3285,25 +3337,35 @@ class VaraStationHandshake:
         # can also select PEER before any grant. An existing W/A preserves
         # this turn's obligation even after DATA spends the greeting exemption.
         granted = changed or self._rx_window.W is None and self._rx_window.A is None
+        def _tx_after_1():
+            self._consume_setup_grant()
+            return granted
         if granted:
-            self._grant_rx_window()
-        self._consume_setup_grant()
-        return granted
+            def _tx_resume_2(_tx_value_3):
+                return _tx_after_1()
+            return _completion.then(self._grant_rx_window(), _tx_resume_2)
+        return _tx_after_1()
 
     def _hand_turn_over(self) -> None:
-        if self._grant_peer_turn():
-            self._query_data_due = True
-        self._ask_not_before = time.monotonic() + _RELEASE_ASK_GAP_S
-        self._released = self._handed_over = True
-        self._handed_high = False
-        self._poll_at = None
-        # The handover unkeyed with the turn still ours, so nothing armed the
-        # reader for the over the peer keys 0.07-0.10 s behind it.
-        self._lv_armed = (self._link_high_speed and bool(self._read_levels())
-                          and self._lv_owed)
+        def _tx_after_1():
+            self._ask_not_before = self._clock() + _RELEASE_ASK_GAP_S
+            self._released = self._handed_over = True
+            self._handed_high = False
+            self._poll_at = None
+            # The handover unkeyed with the turn still ours, so nothing armed the
+            # reader for the over the peer keys 0.07-0.10 s behind it.
+            self._lv_armed = (self._link_high_speed and bool(self._read_levels())
+                              and self._lv_owed)
+            return
+        def _tx_resume_2(_tx_value_3):
+            if _tx_value_3:
+                self._query_data_due = True
+                return _tx_after_1()
+            return _tx_after_1()
+        return _completion.then(self._grant_peer_turn(), _tx_resume_2)
 
     def _tx_turn_idle(self) -> bool:
-        """Hold the turn with nothing to fill it — what a VARA HF station keyed on the
+        """Hold the turn with nothing to fill it — what a station keyed on the
         idle cadence through both off-air sessions after taking the turn. True when
         it reached the air."""
         return self._send_burst(VF.SESSION_TURN_IDLE)
@@ -3332,11 +3394,11 @@ class VaraStationHandshake:
         """The record the over carrying ``payload`` is keyed at.
 
         The base level, except for the over that CLOSES a delivery that ran past
-        one over, which drops to record 2 the way every VARA HF delivery on tape
+        one over, which drops to record 2 the way every delivery on tape
         does behind a full over announcing ``0x81``  [see arq.phy.close_level].
         A close too long for record 2's 48-byte body stays where it is, and so
         does a delivery that fits in a single short over — no full over went out
-        in front of that one, and a VARA HF responder has read 36 of them
+        in front of that one, and a responder has read 36 of them
         byte-exact off the base level.
 
         A high speed capable link is held wherever the peer's last close or continue
@@ -3349,7 +3411,7 @@ class VaraStationHandshake:
         if self.tx_level is not None:
             # A new delivery starts at the negotiated base. Each full frame
             # announces one downward step until the requested target; a short
-            # close resets _full_keyed for the next delivery. A VARA HF receiver
+            # close resets _full_keyed for the next delivery. A receiver
             # rejects a first lower-level DATA frame even when its waveform is valid.
             return max(self._tx_level, _phy.base_level(self.bw) - self._full_keyed)
         close = _phy.close_level(self.bw)
@@ -3368,7 +3430,7 @@ class VaraStationHandshake:
         [see :meth:`_over_level`].
 
         One block an over, except where a BW500 delivery has run six single
-        overs: a VARA HF receiver then expects two  [see :meth:`_pair`].
+        overs: a receiver then expects two  [see :meth:`_pair`].
 
         Nothing commits until the transport confirms the burst went out: the
         block is somebody's mail, and an over that never happened must cost
@@ -3380,89 +3442,124 @@ class VaraStationHandshake:
         the unsent queue into `_tx_pending`; only an acknowledgment retires it.
         A later call with a pending frame solicits its answer instead of advancing.
         """
+        asked: object
+        at: object
+        audio: object
+        bodies: object
+        body: object
+        field: object
+        first: object
+        keyed_at: object
+        lead: object
+        level: object
+        over: object
+        payload: object
+        playback_end: object
+        second: object
+        sent: object
+        two: object
+        def _tx_after_1():
+            nonlocal audio, bodies, body, field, first, lead, level, over, payload, second
+            if not self._txq or self.bw not in _OVER_BW:
+                return False
+            self._poll_at = None
+            if (self.tx_level is None and not self._tx_recovery_levels
+                    and self._rec500 != _phy.base_level(self.bw)):
+                self._relevel(self._rec500, "a new delivery")
+            payload = self._txq[0]
+            level = self._over_level(payload)
+            field = (_frame_field(0, level <= self._tx_level)
+                     if self.tx_level in (1, 2, 3) and not self._tx_recovery_levels
+                     else self._fit_field(level, self._queued_rest()))
+            if self.bw == "500" and len(payload) < _phy.body_size(self.bw, level) - 1:
+                self._next_500 = self._read_level()
+            body = self._tx_body(payload, tail=field,
+                                  level=self._close_byte(),
+                                  body_len=_phy.body_size(self.bw, level))
+            first, bodies = None, [body]
+            if (second := self._pair(level)) is not None:
+                first, body = body, second
+                bodies.append(body)
+            over = self._over + 1
+            lead = self._over_lead(first=not self._full_keyed)
+            audio = self._render_over(bodies, over, level, lead)
+            if audio is None:
+                return True
+            def _tx_resume_2(_tx_value_3):
+                nonlocal keyed_at
+                keyed_at = self._clock()
+                def _tx_block_4():
+                    def _tx_resume_5(_tx_value_6):
+                        nonlocal playback_end, sent
+                        sent = _tx_value_6
+                        if sent:
+                            playback_end = self._tx_playback_end(keyed_at, len(audio))
+                        return _completion.NEXT
+                    return _completion.then(self._transmit_audio(audio, packet_kind='data', level=level, modulation=_phy.tx_modulation(self.bw, level), frame_count=len(bodies), over_id=over, retry=False), _tx_resume_5)
+                def _tx_block_7():
+                    return _completion.NEXT
+                def _tx_block_8():
+                    def _tx_resume_9(_tx_value_10):
+                        return _completion.NEXT
+                    return _completion.then(self._key(False), _tx_resume_9)
+                def _tx_after_11(_tx_flow_12):
+                    nonlocal asked, at, payload, two
+                    if _tx_flow_12.kind == "return":
+                        return _tx_flow_12.value
+                    if sent:
+                        self._commit_lead(lead)
+                        self._bind_text_over(bodies)
+                    if not sent:
+                        self.io.log(f"DATA over was not transmitted — {len(self._txq)} "
+                                    "block(s) stay queued")
+                        return True
+                    if first is not None:
+                        self._keyed_bodies.add(first)
+                        payload = self._txq.pop(0) + self._txq[0]
+                        if self._tx_recovery_levels:
+                            self._tx_recovery_levels.pop(0)
+                    self._txq.pop(0)
+                    if self._tx_recovery_levels:
+                        self._tx_recovery_levels.pop(0)
+                    self._reset_final_ack_recovery()
+                    self._tx_pending = (body, over, level)
+                    self._short_nak_keying = None
+                    # Queued playback cannot receive its answer before the rendered end,
+                    # for the original keying just as for a successful retry.
+                    self._short_nak_unkeyed_at = playback_end
+                    asked = self._tx_requested or _phy.host_level(self.bw, level)
+                    self._tx_climb = _climbed(self._tx_climb, asked)
+                    self._tx_resend = (asked, (), self._tx_climb[0])
+                    self._tx_pair = None if first is None else (self._tx_pending, first)
+                    # A new, successfully keyed frame owns a new recovery opportunity.
+                    # Repeated queries and refused transmissions never renew this budget.
+                    self._intermediate_query_attempted = False
+                    self._intermediate_query_attempts = 0
+                    self._intermediate_query_for = None
+                    self._intermediate_query_at = 0.0
+                    self._intermediate_query_samples = 0
+                    self._pending_answer_at = self._over_keyed_at = self._clock()
+                    self._tx_retries = 0
+                    self._keyed_bodies.add(body)
+                    self._over = over
+                    self._delivery_keyed += 1
+                    self._full_keyed = (self._full_keyed + 1
+                                        if not _phy.over_is_last(body, self.caller) else 0)
+                    if not self._full_keyed:
+                        self._query_retry_phase = 0
+                        self._singles = 0
+                    at = "" if level == _phy.base_level(self.bw) else f" at record {level}"
+                    two = " in two frames" if first is not None else ""
+                    self.io.log(f"tx DATA over #{self._over}{at}{two} ({len(payload)} payload "
+                                f"bytes, {len(self._txq)} block(s) still queued)")
+                    return True
+                return _completion.then(_completion.protected(_tx_block_4, [], _tx_block_7, _tx_block_8), _tx_after_11)
+            return _completion.then(self._key(True), _tx_resume_2)
         if self._tx_pending is not None:
-            self._retry_data_over()
-            return True
-        if not self._txq or self.bw not in _OVER_BW:
-            return False
-        self._poll_at = None
-        if (self.tx_level is None and not self._tx_recovery_levels
-                and self._rec500 != _phy.base_level(self.bw)):
-            self._relevel(self._rec500, "a new delivery")
-        payload = self._txq[0]
-        level = self._over_level(payload)
-        field = (_frame_field(0, level <= self._tx_level)
-                 if self.tx_level in (1, 2, 3) and not self._tx_recovery_levels
-                 else self._fit_field(level, self._queued_rest()))
-        if self.bw == "500" and len(payload) < _phy.body_size(self.bw, level) - 1:
-            self._next_500 = self._read_level()
-        body = self._tx_body(payload, tail=field,
-                              level=self._close_byte(),
-                              body_len=_phy.body_size(self.bw, level))
-        first, bodies = None, [body]
-        if (second := self._pair(level)) is not None:
-            first, body = body, second
-            bodies.append(body)
-        over = self._over + 1
-        lead = self._over_lead(first=not self._full_keyed)
-        audio = self._render_over(bodies, over, level, lead)
-        if audio is None:
-            return True
-        self._key(True)
-        keyed_at = time.monotonic()
-        try:
-            sent = self._transmit_audio(audio, packet_kind="data", level=level, modulation=_phy.tx_modulation(self.bw, level), frame_count=len(bodies), over_id=over, retry=False)
-            if sent:
-                playback_end = self._tx_playback_end(keyed_at, len(audio))
-        finally:
-            self._key(False)
-        if sent:
-            self._commit_lead(lead)
-            self._bind_text_over(bodies)
-        if not sent:
-            self.io.log(f"DATA over was not transmitted — {len(self._txq)} "
-                        "block(s) stay queued")
-            return True
-        if first is not None:
-            self._keyed_bodies.add(first)
-            payload = self._txq.pop(0) + self._txq[0]
-            if self._tx_recovery_levels:
-                self._tx_recovery_levels.pop(0)
-        self._txq.pop(0)
-        if self._tx_recovery_levels:
-            self._tx_recovery_levels.pop(0)
-        self._reset_final_ack_recovery()
-        self._tx_pending = (body, over, level)
-        self._short_nak_keying = None
-        # Queued playback cannot receive its answer before the rendered end,
-        # for the original keying just as for a successful retry.
-        self._short_nak_unkeyed_at = playback_end
-        asked = self._tx_requested or _phy.host_level(self.bw, level)
-        self._tx_climb = _climbed(self._tx_climb, asked)
-        self._tx_resend = (asked, (), self._tx_climb[0])
-        self._tx_pair = None if first is None else (self._tx_pending, first)
-        # A new, successfully keyed frame owns a new recovery opportunity.
-        # Repeated queries and refused transmissions never renew this budget.
-        self._intermediate_query_attempted = False
-        self._intermediate_query_attempts = 0
-        self._intermediate_query_for = None
-        self._intermediate_query_at = 0.0
-        self._intermediate_query_samples = 0
-        self._pending_answer_at = self._over_keyed_at = time.monotonic()
-        self._tx_retries = 0
-        self._keyed_bodies.add(body)
-        self._over = over
-        self._delivery_keyed += 1
-        self._full_keyed = (self._full_keyed + 1
-                            if not _phy.over_is_last(body, self.caller) else 0)
-        if not self._full_keyed:
-            self._query_retry_phase = 0
-            self._singles = 0
-        at = "" if level == _phy.base_level(self.bw) else f" at record {level}"
-        two = " in two frames" if first is not None else ""
-        self.io.log(f"tx DATA over #{self._over}{at}{two} ({len(payload)} payload "
-                    f"bytes, {len(self._txq)} block(s) still queued)")
-        return True
+            def _tx_resume_13(_tx_value_14):
+                return True
+            return _completion.then(self._retry_data_over(), _tx_resume_13)
+        return _tx_after_1()
 
     def _over_lead(self, first: bool = False) -> VB6Rnd | None:
         """The session lead stream for the DATA over about to render: every
@@ -3496,10 +3593,10 @@ class VaraStationHandshake:
         """The second body of a double over, or None to key one frame.
 
         A high speed capable sender keys two frames a burst after six delivered at the
-        top level, while two full loads remain: 52 of 52 on recorded VARA HF links, and
+        top level, while two full loads remain: 52 of 52 on recorded links, and
         none before the sixth. A speed limited BW500 sender does the same at
         level 4, and its receiver counts along: handed a seventh single over it
-        keys nothing at all. A VARA HF station did that to this station
+        keys nothing at all. A station did that to this station
         twice, at the seventh over of a 525-byte delivery both times; there the
         close may ride as the second frame, full length behind ``0x81``.
         """
@@ -3604,80 +3701,94 @@ class VaraStationHandshake:
         [see _stream_connect_ask]; our final over has actually gone out, which is
         what ``_pending_answer_at`` records at key-down; and the request arrived
         inside the window a responder answers an over in, which is measured off
-        the K0SI tape and recorded VARA HF links rather than borrowed from the query
+        the K0SI tape and recorded links rather than borrowed from the query
         reply  [see ``_TURN_REQUEST_ANSWER_S``].
         """
         return (self._final_short_over() and self.bw in ("2300", "500")
                 and self._stream_owns_turn_request
                 and self._pending_answer_at is not None
-                and (time.monotonic() - self._pending_answer_at
+                and (self._clock() - self._pending_answer_at
                      <= _TURN_REQUEST_ANSWER_S
-                     # A VARA HF station at BW500 answered each query about our record-0
+                     # A station at BW500 answered each query about our record-0
                      # close with its turn-request, three times, 2026-09-24.
                      or (self.bw == "500" and self._intermediate_query_fresh())))
 
     def _final_query_fresh(self) -> bool:
         return (self._final_query_for is not None
                 and self._final_query_for is self._tx_pending
-                and 0 <= time.monotonic() - self._final_query_at <= _FINAL_QUERY_REPLY_S
+                and 0 <= self._clock() - self._final_query_at <= _FINAL_QUERY_REPLY_S
                 and self._final_query_samples <= _FINAL_QUERY_REPLY_S * MK.FS)
 
     def _query_final_answer(self) -> bool:
         """Solicit a final answer; a successful query alone retires no bytes."""
         if not self._final_ack_candidate():
             return False
+        def _tx_after_1():
+            if self._final_query_fresh():
+                return False  # One query per open response window.
+            def _tx_after_2():
+                self._final_query_for = None
+                def _tx_after_3():
+                    self._final_query_for = self._tx_pending
+                    self._final_query_at = self._clock()
+                    self._final_query_samples = 0
+                    self._final_query_attempts += 1
+                    self._since_progress += 1
+                    self.idle_keyed += 1
+                    self.io.log(f"final-answer query {self._final_query_attempts}/"
+                                f"{_FINAL_QUERY_MAX} (60/683) — retaining {self._pending_context()}")
+                    return True
+                def _tx_resume_4(_tx_value_5):
+                    if not _tx_value_5:
+                        self.io.log(f"final-answer query refused — retaining {self._pending_context()}")
+                        return False
+                    return _tx_after_3()
+                return _completion.then(self._send_burst(VF.SESSION_FINAL_ANSWER_QUERY), _tx_resume_4)
+            if self._final_query_attempts >= _FINAL_QUERY_MAX:
+                self.io.log("final-answer query budget exhausted — closing with "
+                            f"delivery unconfirmed; {self._pending_context()}")
+                self._recording_reason = 'inactivity or recovery budget exhausted'
+                def _tx_resume_6(_tx_value_7):
+                    return False
+                return _completion.then(self.disconnect(), _tx_resume_6)
+            return _tx_after_2()
         if self._final_ack_confirmed == self._tx_pending:
             return self._finish_final_answer()
-        if self._final_query_fresh():
-            return False  # One query per open response window.
-        if self._final_query_attempts >= _FINAL_QUERY_MAX:
-            self.io.log("final-answer query budget exhausted — closing with "
-                        f"delivery unconfirmed; {self._pending_context()}")
-            self._recording_reason = 'inactivity or recovery budget exhausted'
-            self.disconnect()
-            return False
-        self._final_query_for = None
-        if not self._send_burst(VF.SESSION_FINAL_ANSWER_QUERY):
-            self.io.log(f"final-answer query refused — retaining {self._pending_context()}")
-            return False
-        self._final_query_for = self._tx_pending
-        self._final_query_at = time.monotonic()
-        self._final_query_samples = 0
-        self._final_query_attempts += 1
-        self._since_progress += 1
-        self.idle_keyed += 1
-        self.io.log(f"final-answer query {self._final_query_attempts}/"
-                    f"{_FINAL_QUERY_MAX} (60/683) — retaining {self._pending_context()}")
-        return True
+        return _tx_after_1()
 
     def _finish_final_answer(self) -> bool:
         """Commit a solicited final answer only after the measured drained TX."""
         if not (self._final_ack_candidate()
                 and self._final_ack_confirmed == self._tx_pending):
             return False
-        if not self._send_burst(VF.SESSION_DRAINED):
-            self.io.log("final-answer handover was not transmitted — "
-                        f"retaining the confirmed answer and {self._pending_context()}")
-            return False
-        self._close_echo_window()
-        self._owe_nothing()
-        self._settle_host_payload()
-        self._tx_pending = None
-        self._tx_recovering = False
-        self._tx_retries = 0
-        self._reset_final_ack_recovery()
-        self._into_our_turn = 0
-        self._progressed()
-        self._hand_turn_over()
-        self._release_owed = False
-        self._final_request_granted = True
-        self.io.log("solicited final answer confirmed — final over retired, "
-                    f"drained handover transmitted to {self.called}")
-        return True
+        def _tx_after_1():
+            self._close_echo_window()
+            self._owe_nothing()
+            self._settle_host_payload()
+            self._tx_pending = None
+            self._tx_recovering = False
+            self._tx_retries = 0
+            self._reset_final_ack_recovery()
+            self._into_our_turn = 0
+            self._progressed()
+            def _tx_resume_2(_tx_value_3):
+                self._release_owed = False
+                self._final_request_granted = True
+                self.io.log("solicited final answer confirmed — final over retired, "
+                            f"drained handover transmitted to {self.called}")
+                return True
+            return _completion.then(self._hand_turn_over(), _tx_resume_2)
+        def _tx_resume_4(_tx_value_5):
+            if not _tx_value_5:
+                self.io.log("final-answer handover was not transmitted — "
+                            f"retaining the confirmed answer and {self._pending_context()}")
+                return False
+            return _tx_after_1()
+        return _completion.then(self._send_burst(VF.SESSION_DRAINED), _tx_resume_4)
 
     def _intermediate_answer_candidate(self) -> bool:
         """A full pending record with further queued DATA at a supported bandwidth,
-        or at BW500 any pending over: a VARA HF receiver that missed a close answers
+        or at BW500 any pending over: a receiver that missed a close answers
         the query with the same over-NAK, and BW500 has no final query of its own."""
         if (not self.probe_intermediate_query
                 or self.state != VaraState.CONNECTED or self.role != "initiator"
@@ -3721,7 +3832,7 @@ class VaraStationHandshake:
     def _due_in(self, deadline: float) -> float:
         """Until ``deadline``, and until the stream has delivered the audio up to
         it unless the stream has stopped."""
-        due = deadline - time.monotonic()
+        due = deadline - self._clock()
         if self._scans_answers() and not self._stream_stalled():
             due = max(due, deadline - self._unkeyed_at - self._heard / MK.FS)
         return max(0.0, due)
@@ -3732,7 +3843,7 @@ class VaraStationHandshake:
         if self.bw != "500" or not self._unkeyed_at:
             return 0.0
         # The backlog is already in the fresh age it is added to.
-        return max(0.0, time.monotonic() - self._unkeyed_at - self._heard / MK.FS
+        return max(0.0, self._clock() - self._unkeyed_at - self._heard / MK.FS
                    - self._stream_backlog)
 
     def _peer_polled(self) -> None:
@@ -3740,11 +3851,11 @@ class VaraStationHandshake:
         sooner than an over could follow it did not, and its ladder has not
         stepped."""
         if (self.bw == "500" and self._nak_unkeyed_at is not None
-                and time.monotonic() - self._nak_unkeyed_at < _UNHEARD_NAK_S):
+                and self._clock() - self._nak_unkeyed_at < _UNHEARD_NAK_S):
             self._nak_unheard = True
 
     def _stream_stalled(self) -> bool:
-        return (time.monotonic() - self._unkeyed_at - self._heard / MK.FS
+        return (self._clock() - self._unkeyed_at - self._heard / MK.FS
                 > _STREAM_STALL_S)
 
     def _idle_fresh(self, limit: float) -> bool:
@@ -3794,19 +3905,42 @@ class VaraStationHandshake:
         """
         if not self._scans_answers():
             return True
+        def _tx_after_1():
+            return not self._ans_wake or self._stream_stalled()
         if not self._ans_wake and len(self._ans_buf) >= _ANSWER_MIN:
             self._ans_due = 0
-            if self._stream_answer(()) or self._held_answer_read():
-                return False
-        return not self._ans_wake or self._stream_stalled()
+            def _tx_after_2():
+                return _tx_after_1()
+            def _tx_resume_3(_tx_value_4):
+                if not _tx_value_4:
+                    def _tx_resume_5(_tx_value_6):
+                        if _tx_value_6:
+                            return False
+                        return _tx_after_2()
+                    return _completion.then(self._held_answer_read(), _tx_resume_5)
+                if _tx_value_4:
+                    return False
+                return _tx_after_2()
+            return _completion.then(self._stream_answer(()), _tx_resume_3)
+        return _tx_after_1()
 
     def _held_answer_read(self) -> bool:
         previous = getattr(self, '_control_reader', None)
         self._control_reader = 'held'
-        try:
-            return self._held_answer_read_read()
-        finally:
+        def _tx_block_1():
+            def _tx_resume_2(_tx_value_3):
+                return _completion.returned(_tx_value_3)
+            return _completion.then(self._held_answer_read_read(), _tx_resume_2)
+        def _tx_block_4():
+            return _completion.NEXT
+        def _tx_block_5():
             self._control_reader = previous
+            return _completion.NEXT
+        def _tx_after_6(_tx_flow_7):
+            if _tx_flow_7.kind == "return":
+                return _tx_flow_7.value
+            return
+        return _completion.then(_completion.protected(_tx_block_1, [], _tx_block_4, _tx_block_5), _tx_after_6)
 
     def _held_answer_read_read(self) -> bool:
         """The query's last look: everything heard since our keying, read whole.
@@ -3823,23 +3957,30 @@ class VaraStationHandshake:
             return False
         x = (self._front_raw.raw[-min(self._ans_held_n, self._front_heard):]
              if self._control_schedule is not None else np.concatenate(self._ans_held))
-        if self._peer_query_turn_idle(
-                x, self._cached_control(x, band=self._band, bin_offset=self._grid)):
+        def _tx_after_1():
+            def _tx_after_2():
+                def _tx_after_3():
+                    return False
+                if self._intermediate_query_open() and self._peer_intermediate_query_answer(x, self._cached_control(x, band=self._band, bin_offset=self._grid), whole=True):
+                    self._reset_answer_search()
+                    def _tx_resume_4(_tx_value_5):
+                        return True
+                    return _completion.then(self._took_intermediate_query_answer(whole=True), _tx_resume_4)
+                return _tx_after_3()
+            if self._held_continue(x):
+                self.io.log(f"rx over-continue from {self.called} — read whole before "
+                            "the query, the over was heard and the next one is asked for")
+                self._reset_answer_search()
+                def _tx_resume_6(_tx_value_7):
+                    return True
+                return _completion.then(self._took_over_continue(), _tx_resume_6)
+            return _tx_after_2()
+        if self._peer_query_turn_idle(x, self._cached_control(x, band=self._band, bin_offset=self._grid)):
             self._reset_answer_search()
-            self._took_query_turn_idle()
-            return True
-        if self._held_continue(x):
-            self.io.log(f"rx over-continue from {self.called} — read whole before "
-                        "the query, the over was heard and the next one is asked for")
-            self._reset_answer_search()
-            self._took_over_continue()
-            return True
-        if (self._intermediate_query_open() and self._peer_intermediate_query_answer(
-                x, self._cached_control(x, band=self._band, bin_offset=self._grid), whole=True)):
-            self._reset_answer_search()
-            self._took_intermediate_query_answer(whole=True)
-            return True
-        return False
+            def _tx_resume_8(_tx_value_9):
+                return True
+            return _completion.then(self._took_query_turn_idle(), _tx_resume_8)
+        return _tx_after_1()
 
     def _held_continue(self, x: np.ndarray) -> bool:
         """The link's continue, scored soft, clear of the floor and of its NAK.
@@ -3881,20 +4022,47 @@ class VaraStationHandshake:
 
     def query_intermediate_answer(self) -> bool:
         """Driver entry: call when due and the transport is not receiving."""
+        before: object
+        due: object
+        sent: object
+        def _tx_after_1():
+            nonlocal due
+            due = self.intermediate_query_due_in()
+            def _tx_after_2():
+                def _tx_after_3():
+                    def _tx_after_4():
+                        nonlocal before
+                        before = self._intermediate_query_attempts
+                        def _tx_resume_5(_tx_value_6):
+                            return self._intermediate_query_attempts > before
+                        return _completion.then(self._retry_data_over(), _tx_resume_5)
+                    if self._final_ack_candidate():
+                        def _tx_resume_7(_tx_value_8):
+                            nonlocal sent
+                            sent = _tx_value_8
+                            self._over_keyed_at = self._clock()
+                            return sent
+                        return _completion.then(self._query_final_answer(), _tx_resume_7)
+                    return _tx_after_4()
+                if self.role == 'responder':
+                    return self._query_answerer_over()
+                return _tx_after_3()
+            if not due is None:
+                if not due > 0:
+                    def _tx_resume_9(_tx_value_10):
+                        if not _tx_value_10:
+                            return False
+                        return _tx_after_2()
+                    return _completion.then(self._answer_scan_clear(), _tx_resume_9)
+                if due > 0:
+                    return False
+                return _tx_after_2()
+            if due is None:
+                return False
+            return _tx_after_2()
         if self._held_final_request_valid():
             return self.service_final_request()
-        due = self.intermediate_query_due_in()
-        if due is None or due > 0 or not self._answer_scan_clear():
-            return False
-        if self.role == "responder":
-            return self._query_answerer_over()
-        if self._final_ack_candidate():
-            sent = self._query_final_answer()
-            self._over_keyed_at = time.monotonic()
-            return sent
-        before = self._intermediate_query_attempts
-        self._retry_data_over()
-        return self._intermediate_query_attempts > before
+        return _tx_after_1()
 
     def _answer_query_due_in(self) -> float | None:
         """Query at the record's measured deadline, then after each reply window."""
@@ -3917,31 +4085,44 @@ class VaraStationHandshake:
         return min(_BW500_QUERY_MAX, _CHAT_QUERY_MAX) if self.chat else _BW500_QUERY_MAX
 
     def _query_answerer_over(self) -> bool:
-        if self._answer_scan_last_look():
-            return False
-        if (self._answer_query_at is None
-                or self._answer_query_at < self._pending_answer_at):
-            self._answer_queries = 0
-        if self._answer_queries >= self._answer_query_budget():
-            self.io.log("DATA answer unconfirmed after the query budget — closing; "
-                        f"retaining {self._pending_context()}")
-            self._recording_reason = 'inactivity or recovery budget exhausted'
-            self.disconnect()
-            return False
-        self._answer_query_for = None
-        pending = self._tx_pending
-        phase = (self._delivery_keyed - 1) % 2
-        sent = self._tx_responder_reply(VF.answer_query(self.called, self.bw, phase),
-                                        'answer-query')
-        self._answer_query_at = time.monotonic()
-        if sent:
-            self._answer_query_for = pending
-            self._answer_query_samples = 0
-            self._answer_query_sent_at = time.monotonic()
-            self._answer_queries += 1
-            self.io.log(f"no answer to our over — queried {self.caller} "
-                        f"({self._answer_queries}/{self._answer_query_budget()})")
-        return sent
+        pending: object
+        phase: object
+        sent: object
+        def _tx_after_1():
+            if (self._answer_query_at is None
+                    or self._answer_query_at < self._pending_answer_at):
+                self._answer_queries = 0
+            def _tx_after_2():
+                nonlocal pending, phase
+                self._answer_query_for = None
+                pending = self._tx_pending
+                phase = (self._delivery_keyed - 1) % 2
+                def _tx_resume_3(_tx_value_4):
+                    nonlocal sent
+                    sent = _tx_value_4
+                    self._answer_query_at = self._clock()
+                    if sent:
+                        self._answer_query_for = pending
+                        self._answer_query_samples = 0
+                        self._answer_query_sent_at = self._clock()
+                        self._answer_queries += 1
+                        self.io.log(f"no answer to our over — queried {self.caller} "
+                                    f"({self._answer_queries}/{self._answer_query_budget()})")
+                    return sent
+                return _completion.then(self._tx_responder_reply(VF.answer_query(self.called, self.bw, phase), 'answer-query'), _tx_resume_3)
+            if self._answer_queries >= self._answer_query_budget():
+                self.io.log("DATA answer unconfirmed after the query budget — closing; "
+                            f"retaining {self._pending_context()}")
+                self._recording_reason = 'inactivity or recovery budget exhausted'
+                def _tx_resume_5(_tx_value_6):
+                    return False
+                return _completion.then(self.disconnect(), _tx_resume_5)
+            return _tx_after_2()
+        def _tx_resume_7(_tx_value_8):
+            if _tx_value_8:
+                return False
+            return _tx_after_1()
+        return _completion.then(self._answer_scan_last_look(), _tx_resume_7)
 
     def _answer_scan_last_look(self) -> bool:
         """Read the turnaround's audio once more before a query goes out. Past
@@ -3959,7 +4140,7 @@ class VaraStationHandshake:
                 and self._tx_pending is not None
                 and self._answer_query_for is self._tx_pending
                 and not _phy.over_is_last(self._tx_pending[0], self.caller)
-                and 0 <= time.monotonic() - self._answer_query_sent_at <= _FINAL_QUERY_REPLY_S
+                and 0 <= self._clock() - self._answer_query_sent_at <= _FINAL_QUERY_REPLY_S
                 and self._answer_query_samples <= _FINAL_QUERY_REPLY_S * MK.FS)
 
     def _caller_over_nak_fresh(self) -> bool:
@@ -3967,7 +4148,7 @@ class VaraStationHandshake:
                 and self.state is VaraState.CONNECTED and self.turn == _TURN_OURS
                 and self._tx_pending is not None
                 and self._answer_query_for is self._tx_pending
-                and 0 <= time.monotonic() - self._answer_query_sent_at <= _FINAL_QUERY_REPLY_S
+                and 0 <= self._clock() - self._answer_query_sent_at <= _FINAL_QUERY_REPLY_S
                 and self._answer_query_samples <= _FINAL_QUERY_REPLY_S * MK.FS)
 
     def _take_unsolicited_short_nak(self, buf, track=None, *, stream=False) -> bool:
@@ -4002,24 +4183,28 @@ class VaraStationHandshake:
                 or not np.array_equal(heard[1:], expected[1:])):
             return False
         if self._tx_pending is not None:
-            heard_until = max(time.monotonic(), self._unkeyed_at + self._heard / MK.FS)
+            heard_until = max(self._clock(), self._unkeyed_at + self._heard / MK.FS)
             began = heard_until - (len(buf) - at + getattr(self, '_callback_lag', 0)) / MK.FS
             consumed = (self._short_nak_keying is not None
                         and self._short_nak_keying[0] == self._tx_pending[1]
                         and (self._short_nak_keying[1] == self._delivery_keyed
-                             or time.monotonic() < self._over_keyed_at))
+                             or self._clock() < self._over_keyed_at))
             if consumed or began < self._short_nak_unkeyed_at:
                 # Premature or repeated audio owns no new retry. Swallow it here
                 # so the bracket cannot reinterpret it as a caller confirm.
                 self._reset_answer_search()
                 return True
         self._reset_answer_search()
+        def _tx_after_1():
+            return True
         if self._tx_pending is not None:
             self._handover_unheard = False
             self._close_echo_window()
             self.io.log(f'rx unsolicited {kind.name} — repeating pending over at the same level')
-            self._retry_data_over(peer_asked=True)
-        return True
+            def _tx_resume_2(_tx_value_3):
+                return _tx_after_1()
+            return _completion.then(self._retry_data_over(peer_asked=True), _tx_resume_2)
+        return _tx_after_1()
 
     def _take_caller_over_nak(self, buf, track) -> bool:
         """VA7RMM 2026-10-25: a long caller NAK answers our DATA query.
@@ -4041,8 +4226,9 @@ class VaraStationHandshake:
         self._answer_query_for = None
         self._reset_answer_search()
         self.io.log(f'rx {kind.name} — {self.caller} did not read our over')
-        self._retry_data_over(peer_asked=True, adapt=True, nak_step=2)
-        return True
+        def _tx_resume_1(_tx_value_2):
+            return True
+        return _completion.then(self._retry_data_over(peer_asked=True, adapt=True, nak_step=2), _tx_resume_1)
 
     def _caller_step_answer_due(self) -> bool:
         """A high speed capable caller's 32-symbol answer may stand for its
@@ -4058,9 +4244,18 @@ class VaraStationHandshake:
     def _take_caller_query_answer(self, buf, track) -> bool:
         """A complete caller answer, solicited or the one a high speed capable
         caller keys unasked, names the continue's rate."""
+        at: object
+        clear: object
+        expected: object
+        frame: object
+        heard: object
+        kind: object
+        pending: object
         if not self._caller_answer_open() or len(buf) < _SESSION_NEED:
             return False
-        for frame, kind in _CALLER_QUERY_ANSWERS.items():
+        def _tx_block_2(_tx_item_1):
+            nonlocal at, clear, expected, frame, heard, kind
+            (frame, kind) = _tx_item_1
             expected = np.asarray(self._burst_tones(self.called, kind))
             heard, at = _payload_fit(buf, kind, expected, track, self._band)
             # On the terms the caller reads the answerer's 288 forms on: every
@@ -4068,20 +4263,30 @@ class VaraStationHandshake:
             # least, and the last among them  [_peer_intermediate_query_answer].
             # All 31 exact read 2 of 20 at -17 dB on simulated air.
             clear = heard[1:] >= 0
-            if (at < 0 or at + _span(kind) > len(buf) or clear.sum() < 20
-                    or not clear[-1]
-                    or not np.array_equal(heard[1:][clear], expected[1:][clear])):
-                continue
-            if not self._caller_answer_open():
-                return False
-            pending = self._tx_pending
-            self._answer_query_for = None
-            self._reset_answer_search()
-            self._continue_frame = (pending, frame)
-            self.io.log(f'rx caller 32-symbol answer frame {frame} — outstanding DATA heard')
-            self._took_over_continue()
-            return True
-        return False
+            def _tx_after_3():
+                def _tx_after_4():
+                    nonlocal pending
+                    pending = self._tx_pending
+                    self._answer_query_for = None
+                    self._reset_answer_search()
+                    self._continue_frame = (pending, frame)
+                    self.io.log(f'rx caller 32-symbol answer frame {frame} — outstanding DATA heard')
+                    def _tx_resume_5(_tx_value_6):
+                        return _completion.returned(True)
+                    return _completion.then(self._took_over_continue(), _tx_resume_5)
+                if not self._caller_answer_open():
+                    return _completion.returned(False)
+                return _tx_after_4()
+            if at < 0 or at + _span(kind) > len(buf) or clear.sum() < 20 or (not clear[-1]) or (not np.array_equal(heard[1:][clear], expected[1:][clear])):
+                return _completion.CONTINUE
+            return _tx_after_3()
+        def _tx_block_7():
+            return _completion.NEXT
+        def _tx_after_8(_tx_flow_9):
+            if _tx_flow_9.kind == "return":
+                return _tx_flow_9.value
+            return False
+        return _completion.then(_completion.for_loop(_CALLER_QUERY_ANSWERS.items(), _tx_block_2, _tx_block_7), _tx_after_8)
 
     def _release_ask_at(self) -> float | None:
         """When a lost final handover is next asked after, or None: one idle
@@ -4109,86 +4314,159 @@ class VaraStationHandshake:
         normal idle interval, preserving the receive debt until a grant arrives.
         """
         ask = self._release_ask_at()
-        now = time.monotonic()
+        now = self._clock()
         if ask is None or now < ask or not self._release_ask_clear():
             return False
         self._ask_not_before = now + _IDLE_POLL_S
-        if not self._send_burst(VF.SESSION_TURN_REQUEST_RESPONDER_SHORT):
-            return False
-        self.turn = _TURN_ASKED
-        self._release_asks += 1
-        self.io.log(f'caller release missing — requested the turn for queued DATA '
-                    f'({self._release_asks}/{_TURN_MAX_ASK}); waiting for a fresh grant')
-        return True
+        def _tx_after_1():
+            self.turn = _TURN_ASKED
+            self._release_asks += 1
+            self.io.log(f'caller release missing — requested the turn for queued DATA '
+                        f'({self._release_asks}/{_TURN_MAX_ASK}); waiting for a fresh grant')
+            return True
+        def _tx_resume_2(_tx_value_3):
+            if not _tx_value_3:
+                return False
+            return _tx_after_1()
+        return _completion.then(self._send_burst(VF.SESSION_TURN_REQUEST_RESPONDER_SHORT), _tx_resume_2)
 
     def _answerer_tick(self) -> None:
+        ask: object
+        before: object
+        due: object
+        gap: object
+        kind: object
+        now: object
+        since: object
+        def _tx_after_1():
+            def _tx_after_2():
+                if getattr(self.io, "receiving", False):
+                    return
+                def _tx_after_3():
+                    nonlocal kind, now
+                    def _tx_after_4():
+                        def _tx_after_5():
+                            nonlocal before, since
+                            # Before the window's first DATA — an over owed, granted or NAKed, or an
+                            # empty turn handed back — only the caller's silence ends the link: the responder
+                            # times out 60 s after the peer's last frame whoever holds the turn.
+                            # The setup greeting has its own cap.
+                            before = self._rx_window.before_data
+                            since = self._clock() - (max(self._progress_at, self._peer_heard_at) if before
+                                                        else self._progress_at)
+                            def _tx_after_6():
+                                nonlocal due
+                                def _tx_after_7():
+                                    return
+                                if self._tx_pending is not None:
+                                    due = self._answer_query_due_in()
+                                    def _tx_after_8():
+                                        return _tx_after_7()
+                                    if due is not None and due <= 0:
+                                        def _tx_resume_9(_tx_value_10):
+                                            return _tx_after_8()
+                                        return _completion.then(self._query_answerer_over(), _tx_resume_9)
+                                    return _tx_after_8()
+                                def _tx_after_11():
+                                    return _tx_after_7()
+                                def _tx_resume_12(_tx_value_13):
+                                    nonlocal ask
+                                    if _tx_value_13:
+                                        pass
+                                        return _tx_after_11()
+                                    def _tx_after_14():
+                                        return _tx_after_11()
+                                    if self._holding_idle():
+                                        def _tx_resume_15(_tx_value_16):
+                                            return _tx_after_14()
+                                        return _completion.then(self._idle_poll(), _tx_resume_15)
+                                    def _tx_after_17():
+                                        return _tx_after_14()
+                                    if self._released_form is not None and self._txq and (self.turn != _TURN_OURS):
+                                        def _tx_resume_18(_tx_value_19):
+                                            return _tx_after_17()
+                                        return _completion.then(self._ask_answerer_turn(), _tx_resume_18)
+                                    ask = self._quiet_peer_ask_due_at()
+                                    def _tx_after_20():
+                                        return _tx_after_17()
+                                    if ask is not None and self._clock() >= ask:
+                                        def _tx_after_21():
+                                            return _tx_after_20()
+                                        def _tx_resume_22(_tx_value_23):
+                                            nonlocal gap, kind
+                                            if _tx_value_23:
+                                                kind = VF.for_bw(VF.SESSION_TURN_REQUEST_RESPONDER, self.bw)
+                                                # The peer's cadence, and never less than its listening gap behind
+                                                # our unkey: an ask that reception delayed must not be followed
+                                                # at once by the next one, across the caller's answer.
+                                                gap = _ACK_UNHEARD_ASK_REPEAT_S - _span(kind) / MK.FS
+                                                self._quiet_peer_ask_at = max(ask + _ACK_UNHEARD_ASK_REPEAT_S,
+                                                                              self._unkeyed_at + gap)
+                                                return _tx_after_21()
+                                            return _tx_after_21()
+                                        return _completion.then(self._ask_answerer_turn(not_before=ask), _tx_resume_22)
+                                    return _tx_after_20()
+                                return _completion.then(self._recover_caller_release(), _tx_resume_12)
+                            if (not before or self._setup_greeting_at is None) and since >= _ANSWERER_SILENCE_S:
+                                self._recovery_report('closing')
+                                self.io.log(f"nothing from {self.caller} for "
+                                            f"{self._clock() - self._progress_at:.0f} s — closing the link, "
+                                            f"{len(self._txq)} block(s) still queued")
+                                self._recording_reason = 'inactivity or recovery budget exhausted'
+                                def _tx_resume_24(_tx_value_25):
+                                    return
+                                return _completion.then(self.disconnect(), _tx_resume_24)
+                            return _tx_after_6()
+                        if self._chat_ack_repeats():
+                            def _tx_after_26():
+                                return
+                            if self._clock() >= self._ack_turn_ask_at:
+                                def _tx_resume_27(_tx_value_28):
+                                    self._ack_turn_ask_at = max(self._ack_turn_ask_at + _CHAT_ACK_REPEAT_S,
+                                                                self._clock() + _CHAT_ACK_REPEAT_S - _POLL_MIN / MK.FS)
+                                    return _tx_after_26()
+                                return _completion.then(self._tx_connected_ack(), _tx_resume_27)
+                            return _tx_after_26()
+                        return _tx_after_5()
+                    if self.bw in ('2300', '2750') and self._ack_unheard():
+                        now = self._clock()
+                        def _tx_after_29():
+                            return
+                        if now >= self._ack_turn_ask_at:
+                            kind = VF.for_bw(VF.SESSION_TURN_REQUEST_RESPONDER, self.bw)
+                            def _tx_after_30():
+                                nonlocal gap
+                                gap = _ACK_UNHEARD_ASK_REPEAT_S - _span(kind) / MK.FS
+                                self._ack_turn_ask_at = max(self._ack_turn_ask_at + _ACK_UNHEARD_ASK_REPEAT_S,
+                                                            self._clock() + gap)
+                                return _tx_after_29()
+                            def _tx_resume_31(_tx_value_32):
+                                if _tx_value_32:
+                                    self._ack_turn_asked = True
+                                    return _tx_after_30()
+                                return _tx_after_30()
+                            return _completion.then(self._send_burst(kind), _tx_resume_31)
+                        return _tx_after_29()
+                    return _tx_after_4()
+                if self._ack_unheard() and self._clock() - self._acked_at[1] >= _ACK_UNHEARD_S:
+                    self.io.log(f"nothing from {self.caller} in {_ACK_UNHEARD_S:.0f} s behind our "
+                                "connected-ack — the caller never confirmed the link; closing it, "
+                                f"{len(self._txq)} block(s) still queued")
+                    self._recording_reason = 'inactivity or recovery budget exhausted'
+                    def _tx_resume_33(_tx_value_34):
+                        return
+                    return _completion.then(self.disconnect(), _tx_resume_33)
+                return _tx_after_3()
+            def _tx_resume_35(_tx_value_36):
+                if _tx_value_36:
+                    return
+                return _tx_after_2()
+            return _completion.then(self._service_query_ask(), _tx_resume_35)
         if self._held_answer is not None:
-            self._release_held_answer(0, clock=True)
-            return
-        if self._service_query_ask():
-            return
-        if getattr(self.io, "receiving", False):
-            return
-        if self._ack_unheard() and time.monotonic() - self._acked_at[1] >= _ACK_UNHEARD_S:
-            self.io.log(f"nothing from {self.caller} in {_ACK_UNHEARD_S:.0f} s behind our "
-                        "connected-ack — the caller never confirmed the link; closing it, "
-                        f"{len(self._txq)} block(s) still queued")
-            self._recording_reason = 'inactivity or recovery budget exhausted'
-            self.disconnect()
-            return
-        if self.bw in ('2300', '2750') and self._ack_unheard():
-            now = time.monotonic()
-            if now >= self._ack_turn_ask_at:
-                kind = VF.for_bw(VF.SESSION_TURN_REQUEST_RESPONDER, self.bw)
-                if self._send_burst(kind):
-                    self._ack_turn_asked = True
-                # The peer's cadence, and never less than its listening gap behind
-                # our unkey: an ask that reception delayed must not be followed
-                # at once by the next one, across the caller's answer.
-                gap = _ACK_UNHEARD_ASK_REPEAT_S - _span(kind) / MK.FS
-                self._ack_turn_ask_at = max(self._ack_turn_ask_at + _ACK_UNHEARD_ASK_REPEAT_S,
-                                            time.monotonic() + gap)
-            return
-        if self._chat_ack_repeats():
-            if time.monotonic() >= self._ack_turn_ask_at:
-                self._tx_connected_ack()
-                self._ack_turn_ask_at = max(self._ack_turn_ask_at + _CHAT_ACK_REPEAT_S,
-                                            time.monotonic() + _CHAT_ACK_REPEAT_S - _POLL_MIN / MK.FS)
-            return
-        # Before the window's first DATA — an over owed, granted or NAKed, or an
-        # empty turn handed back — only the caller's silence ends the link: VARA HF
-        # times out 60 s after the peer's last frame whoever holds the turn.
-        # The setup greeting has its own cap.
-        before = self._rx_window.before_data
-        since = time.monotonic() - (max(self._progress_at, self._peer_heard_at) if before
-                                    else self._progress_at)
-        if ((not before or self._setup_greeting_at is None)
-                and since >= _ANSWERER_SILENCE_S):
-            self._recovery_report('closing')
-            self.io.log(f"nothing from {self.caller} for "
-                        f"{time.monotonic() - self._progress_at:.0f} s — closing the link, "
-                        f"{len(self._txq)} block(s) still queued")
-            self._recording_reason = 'inactivity or recovery budget exhausted'
-            self.disconnect()
-            return
-        if self._tx_pending is not None:
-            due = self._answer_query_due_in()
-            if due is not None and due <= 0:
-                self._query_answerer_over()
-        elif self._recover_caller_release():
-            pass
-        elif self._holding_idle():
-            self._idle_poll()
-        elif self._released_form is not None and self._txq and self.turn != _TURN_OURS:
-            self._ask_answerer_turn()
-        else:
-            ask = self._quiet_peer_ask_due_at()
-            if ask is not None and time.monotonic() >= ask:
-                if self._ask_answerer_turn(not_before=ask):
-                    kind = VF.for_bw(VF.SESSION_TURN_REQUEST_RESPONDER, self.bw)
-                    gap = _ACK_UNHEARD_ASK_REPEAT_S - _span(kind) / MK.FS
-                    self._quiet_peer_ask_at = max(ask + _ACK_UNHEARD_ASK_REPEAT_S,
-                                                  self._unkeyed_at + gap)
+            def _tx_resume_37(_tx_value_38):
+                return
+            return _completion.then(self._release_held_answer(0, clock=True), _tx_resume_37)
+        return _tx_after_1()
 
     def _quiet_peer_ask_due_at(self) -> float | None:
         if not (self.role == 'responder' and self.state is VaraState.CONNECTED
@@ -4200,7 +4478,7 @@ class VaraStationHandshake:
                 and self._rx_resend is None and not self._nak_data_due
                 and not self._ack_unheard() and not getattr(self.io, 'receiving', False)):
             return None
-        # VARA HF (2026-08-30, BW2300) asks 0.18 s after queueing, 8.8 s after unkey;
+        # The recorded station (2026-08-30, BW2300) asks 0.18 s after queueing, 8.8 s after unkey;
         # 2026-09-16 setup supports the 5.7 s first delay; 20260826T191653Z
         # supports 3.64 s start-to-start repeats. Peer-over debt holds every ask
         # [test_bw500_unread_retry_1021]. CHAT-on is excluded: queued data gets idle
@@ -4240,17 +4518,32 @@ class VaraStationHandshake:
         The legacy return value counts DATA repeats only; timeout recovery now
         solicits feedback or closes, and never authorizes such a repeat.
         """
+        before: object
         due = self.data_retry_due_in()
-        if due is None or due > 0 or not self._answer_scan_clear():
+        def _tx_after_1():
+            nonlocal before
+            before = self._tx_retries
+            def _tx_resume_2(_tx_value_3):
+                self._over_keyed_at = self._clock()
+                if self._tx_retries == before:
+                    return False
+                self._since_progress += 1
+                self.idle_keyed += 1
+                return True
+            return _completion.then(self._retry_data_over(final_query=True), _tx_resume_2)
+        if not due is None:
+            if not due > 0:
+                def _tx_resume_4(_tx_value_5):
+                    if not _tx_value_5:
+                        return False
+                    return _tx_after_1()
+                return _completion.then(self._answer_scan_clear(), _tx_resume_4)
+            if due > 0:
+                return False
+            return _tx_after_1()
+        if due is None:
             return False
-        before = self._tx_retries
-        self._retry_data_over(final_query=True)
-        self._over_keyed_at = time.monotonic()
-        if self._tx_retries == before:
-            return False
-        self._since_progress += 1
-        self.idle_keyed += 1
-        return True
+        return _tx_after_1()
 
     def _probe_intermediate_answer(self) -> bool:
         """Ask for state without replaying DATA or retiring any pending bytes."""
@@ -4262,7 +4555,7 @@ class VaraStationHandshake:
         # Every successfully keyed full DATA frame, including a NAK retry,
         # advances phase. Repeated queries and refused writes retain it.
         if self.bw == "500":
-            # VARA HF CHAT ON at record 4 uses the full query even first;
+            # CHAT ON at record 4 uses the full query even first;
             # the short first query is measured at the higher records.
             full = self._intermediate_query_attempted or (self.chat and pending[2] == 4)
             kind = (VF.SESSION_INTERMEDIATE_ANSWER_QUERIES if full
@@ -4272,21 +4565,25 @@ class VaraStationHandshake:
                 (self._full_keyed + self._query_retry_phase - 1) % 2]
         self._intermediate_query_for = None
         self._intermediate_query_attempted = True
-        self._intermediate_query_at = time.monotonic()
-        if not self._send_burst(kind):
-            self.io.log(f"intermediate query refused — retaining {self._pending_context()}")
-            return False
-        self._intermediate_query_for = pending
-        self._intermediate_query_at = time.monotonic()
-        self._intermediate_query_samples = 0
-        self._intermediate_query_attempts += 1
-        self._reset_answer_search()
-        self._since_progress += 1
-        self.idle_keyed += 1
-        self.io.log(f"intermediate query {self._intermediate_query_attempts}/"
-                    f"{self._query_budget()} ({kind.seed_off}/{kind.preadv}) — "
-                    f"retaining {self._pending_context()}")
-        return True
+        self._intermediate_query_at = self._clock()
+        def _tx_after_1():
+            self._intermediate_query_for = pending
+            self._intermediate_query_at = self._clock()
+            self._intermediate_query_samples = 0
+            self._intermediate_query_attempts += 1
+            self._reset_answer_search()
+            self._since_progress += 1
+            self.idle_keyed += 1
+            self.io.log(f"intermediate query {self._intermediate_query_attempts}/"
+                        f"{self._query_budget()} ({kind.seed_off}/{kind.preadv}) — "
+                        f"retaining {self._pending_context()}")
+            return True
+        def _tx_resume_2(_tx_value_3):
+            if not _tx_value_3:
+                self.io.log(f"intermediate query refused — retaining {self._pending_context()}")
+                return False
+            return _tx_after_1()
+        return _completion.then(self._send_burst(kind), _tx_resume_2)
 
     def _query_budget(self) -> int:
         budget = _BW500_QUERY_MAX if self.bw == "500" else _FINAL_QUERY_MAX
@@ -4297,11 +4594,11 @@ class VaraStationHandshake:
         if self.bw != "500":
             return self._intermediate_query_fresh()
         return (self._intermediate_query_open()
-                and 0 <= time.monotonic() - self._intermediate_query_at < _BW500_QUERY_GAP_S)
+                and 0 <= self._clock() - self._intermediate_query_at < _BW500_QUERY_GAP_S)
 
     def _intermediate_query_fresh(self) -> bool:
         return (self._intermediate_query_open()
-                and 0 <= time.monotonic() - self._intermediate_query_at <= 4.5
+                and 0 <= self._clock() - self._intermediate_query_at <= 4.5
                 and self._intermediate_query_samples <= 4.5 * MK.FS)
 
     def _intermediate_query_open(self) -> bool:
@@ -4318,7 +4615,7 @@ class VaraStationHandshake:
     def _peer_query_turn_idle(self, samples, track=None) -> bool:
         """A solicited idle confirms the final over and the peer holding the turn.
 
-        VARA HF caller, 2026-10-24: after its record-4 final DATA and
+        caller, 2026-10-24: after its record-4 final DATA and
         60/683 query, both KE8PLM's native 1078/63 and the generated frame
         retire BUFFER and draw 60/1241. Silence repeats the query instead.
         Scope this to that final short over, not an unacknowledged full record.
@@ -4412,17 +4709,21 @@ class VaraStationHandshake:
                     and raw[-_POLL_UNFILTERED:].max() <= _POLL_NEWEST * np.median(raw))
 
     def _took_setup_turn_idle(self, said: str = "turn-idle-responder") -> None:
-        # VARA HF caller, K0EPI controls 2026-10-24: this named idle after a
+        # caller, K0EPI controls 2026-10-24: this named idle after a
         # transmitted setup completes the link and draws 60/1241, not confirm.
         # No DATA has been acknowledged; preserve any queued host payload.
         # The idle poll is the same state keyed the other way, answered alike.
         self._reset_stream()
         self.io.log(f"rx {said} from {self.called} after link setup — CONNECTED")
-        self._connected(confirm=False)
-        # Preserve the negotiated first-over reader established by _connected:
-        # the peer may next key DATA above the base levels without another setup.
-        self._hand_turn_over()
-        self._send_burst(VF.SESSION_KEEPALIVE_B)
+        def _tx_resume_1(_tx_value_2):
+            def _tx_resume_3(_tx_value_4):
+                def _tx_resume_5(_tx_value_6):
+                    return
+                return _completion.then(self._send_burst(VF.SESSION_KEEPALIVE_B), _tx_resume_5)
+            # Preserve the negotiated first-over reader established by _connected:
+            # the peer may next key DATA above the base levels without another setup.
+            return _completion.then(self._hand_turn_over(), _tx_resume_3)
+        return _completion.then(self._connected(confirm=False), _tx_resume_1)
 
     def _took_query_turn_idle(self) -> None:
         """Retire only the positively acknowledged final over, then answer idle."""
@@ -4442,11 +4743,14 @@ class VaraStationHandshake:
         self._tx_retries = 0
         self._intermediate_query_for = None
         self._reset_final_ack_recovery()
-        self._hand_turn_over()
-        self._release_owed = False
-        # The ACK already settled delivery. A refused keepalive must not turn
-        # it into another DATA retransmission, as with an ordinary peer poll.
-        self._send_burst(VF.SESSION_KEEPALIVE_B)
+        def _tx_resume_1(_tx_value_2):
+            self._release_owed = False
+            def _tx_resume_3(_tx_value_4):
+                return
+            # The ACK already settled delivery. A refused keepalive must not turn
+            # it into another DATA retransmission, as with an ordinary peer poll.
+            return _completion.then(self._send_burst(VF.SESSION_KEEPALIVE_B), _tx_resume_3)
+        return _completion.then(self._hand_turn_over(), _tx_resume_1)
 
     def _peer_intermediate_query_answer(self, samples, track=None, *,
                                         whole: bool = False) -> bool:
@@ -4455,7 +4759,7 @@ class VaraStationHandshake:
         BW500 requires >=20 clear payload tones, all exact; BW2300/2750 require
         >=15 exact payload tones with at most two wrong clear tones.
 
-        A VARA HF peer acknowledged an intermediate DATA that reached its host with this
+        A peer acknowledged an intermediate DATA that reached its host with this
         frame after its ordinary eight-symbol continue went unread. The live
         KC9GHZ query answer has 26 exact clear payload symbols. This recognizer
         is reachable only after our successful query for the same pending body;
@@ -4479,7 +4783,7 @@ class VaraStationHandshake:
                         and self._tx_recovery_levels)):
                 kinds += [VF.SESSION_RETRY_QUERY_ANSWER, VF.SESSION_RETRY_QUERY_ANSWER_B]
             # 288/311 acknowledges DATA and selects a lower next record. Observed
-            # VARA HF caller behaviour holds with four blocks still queued; it is
+            # caller behaviour holds with four blocks still queued; it is
             # not restricted to a short closing boundary.
             if (self._can_accept_downshift()
                     or (len(self._txq) == 1
@@ -4535,14 +4839,18 @@ class VaraStationHandshake:
         self.io.log(f"rx {name} — acknowledged {self._pending_context()}")
         self._matched_intermediate_answer = None
         frame = (kind.preadv - 1) // 62 if kind is not None else None
-        if frame is not None and (self._link_high_speed
-                                  or (self.bw != "500" and frame in (4, 6))):
+        def _tx_after_1():
+            if kind == VF.for_bw(VF.SESSION_RESPONDER_OVER_ANSWER, self.bw):
+                self._lower_acked_delivery()
+            def _tx_resume_2(_tx_value_3):
+                return
+            return _completion.then(self._took_control_burst(continue_reply=True), _tx_resume_2)
+        if frame is not None and (self._link_high_speed or (self.bw != '500' and frame in (4, 6))):
             self._continue_frame = (self._tx_pending, frame)
-            self._took_over_continue()
-            return
-        if kind == VF.for_bw(VF.SESSION_RESPONDER_OVER_ANSWER, self.bw):
-            self._lower_acked_delivery()
-        self._took_control_burst(continue_reply=True)
+            def _tx_resume_4(_tx_value_5):
+                return
+            return _completion.then(self._took_over_continue(), _tx_resume_4)
+        return _tx_after_1()
 
     def _retried_low(self) -> bool:
         """The pending over is the two-step retry an over-NAK draws."""
@@ -4575,7 +4883,7 @@ class VaraStationHandshake:
         """Retain only unsent bytes, repacked for the acknowledged speed change.
 
         Both generated 288/311 and KC9GHZ's September 20 native reply made
-        a VARA HF caller retire 89 pending bytes and send the next 47 at record 102.
+        a caller retire 89 pending bytes and send the next 47 at record 102.
         Later host writes remain separate deliveries and keep their own plan.
         """
         if not self._can_accept_downshift():
@@ -4617,7 +4925,7 @@ class VaraStationHandshake:
         # query cannot borrow this direct window: attempted queries exclude it.
         return (not self._intermediate_query_attempted
                 and self._pending_answer_at is not None
-                and 0 <= time.monotonic() - self._pending_answer_at <= 4.5)
+                and 0 <= self._clock() - self._pending_answer_at <= 4.5)
 
     def _peer_data_nak(self, samples, track=None) -> bool:
         """Called-keyed negative feedback, held past its complete frame interval."""
@@ -4695,10 +5003,20 @@ class VaraStationHandshake:
         self.io.log(f"rx {label} — NAK; retaining {self._pending_context()}, "
                     f"retrying at record {level}")
         self._close_echo_window()
-        try:
-            self._retry_data_over(peer_asked=True, adapt=True, nak_step=1)
-        finally:
+        def _tx_block_1():
+            def _tx_resume_2(_tx_value_3):
+                return _completion.NEXT
+            return _completion.then(self._retry_data_over(peer_asked=True, adapt=True, nak_step=1), _tx_resume_2)
+        def _tx_block_4():
+            return _completion.NEXT
+        def _tx_block_5():
             self._matched_data_nak = None
+            return _completion.NEXT
+        def _tx_after_6(_tx_flow_7):
+            if _tx_flow_7.kind == "return":
+                return _tx_flow_7.value
+            return
+        return _completion.then(_completion.protected(_tx_block_1, [], _tx_block_4, _tx_block_5), _tx_after_6)
 
     def _nak_repacketization(self, step: int = 2) -> tuple[tuple[bytes, int, int], list[bytes], list[int]] | None:
         """Prepare a measured NAK retry without committing any bytes.
@@ -4772,94 +5090,140 @@ class VaraStationHandshake:
         it, and a keyed ask is not the silence that gate guards against  [see
         :meth:`_took_responder_nak`].
         """
+        audio: object
+        bodies: object
+        body: object
+        failures: object
+        keyed_at: object
+        lead: object
+        level: object
+        over: object
+        playback_end: object
+        replacement: object
+        run: object
+        sent: object
+        start: object
         if self._tx_pending is None:
             return
         if self.state != VaraState.CONNECTED:
             return
-        if not peer_asked:
-            if self._final_ack_candidate():
-                self._query_final_answer()
-                return
-            if self._intermediate_answer_candidate():
-                if (self._query_window_open()
-                        or self._intermediate_query_attempts < self._query_budget()):
-                    self._probe_intermediate_answer()
+        def _tx_after_1():
+            # Shared by solicited and unsolicited NAKs. Consume before attempting
+            # playback: a refused retry has not created a new keying to reject.
+            self._short_nak_keying = (self._tx_pending[1], self._delivery_keyed)
+            def _tx_after_2():
+                nonlocal audio, bodies, body, lead, level, over, replacement
+                replacement = self._nak_repacketization(nak_step) if adapt else None
+                body, over, level = replacement[0] if replacement else self._tx_pending
+                bodies = [body] if replacement else self._over_bodies(body)
+                self._final_query_for = self._final_ack_confirmed = None
+                self._intermediate_query_for = None
+                lead = self._over_lead()
+                audio = self._render_over(bodies, over, level, lead)
+                if audio is None:
                     return
-            self.io.log("DATA answer unconfirmed — closing without blind DATA "
-                        f"retransmission; retaining {self._pending_context()}")
-            if self.role == "initiator":
+                def _tx_resume_3(_tx_value_4):
+                    nonlocal keyed_at
+                    keyed_at = self._clock()
+                    def _tx_block_5():
+                        def _tx_resume_6(_tx_value_7):
+                            nonlocal playback_end, sent
+                            sent = _tx_value_7
+                            if sent:
+                                playback_end = self._tx_playback_end(keyed_at, len(audio))
+                            return _completion.NEXT
+                        return _completion.then(self._transmit_audio(audio, packet_kind='data', level=level, modulation=_phy.tx_modulation(self.bw, level), over_id=over, retry=True), _tx_resume_6)
+                    def _tx_block_8():
+                        return _completion.NEXT
+                    def _tx_block_9():
+                        def _tx_resume_10(_tx_value_11):
+                            return _completion.NEXT
+                        return _completion.then(self._key(False), _tx_resume_10)
+                    def _tx_after_12(_tx_flow_13):
+                        nonlocal failures, run, start
+                        if _tx_flow_13.kind == "return":
+                            return _tx_flow_13.value
+                        if sent:
+                            # Some transports queue playback without advancing monotonic time.
+                            # Even then, another NAK cannot precede the rendered DATA's end.
+                            self._short_nak_unkeyed_at = playback_end
+                            self._commit_lead(lead)
+                            self._bind_text_over(bodies)
+                            if replacement is not None:
+                                self._tx_pending, self._txq, self._tx_recovery_levels = replacement
+                                self._tx_pair = None
+                                self._tx_recovering = True
+                                if self.bw == "500" or self._link_high_speed:
+                                    self._rec500 = level
+                                if self._link_high_speed:
+                                    start, failures, run = self._tx_resend or (
+                                        _phy.host_level(self.bw, level), (), self._tx_climb[0])
+                                    self._tx_resend = (start, failures + (nak_step != 1,), run)
+                                    self._tx_requested = _resend_level(
+                                        self.bw, *self._tx_resend,
+                                        steep=bool(self._peer_steep))
+                                    self._tx_climb = (0, self._tx_requested)
+                                self.io.log(f"NAK recovery repacketized at record {level}: "
+                                            f"{len(body) - 1} bytes pending, remaining bytes queued")
+                            self._tx_retries += 1
+                            self._delivery_keyed += 1
+                            if not _phy.over_is_last(body, self.caller):
+                                # A sender toggles the query phase after a keyed full retry
+                                # too. Keep this separate from the sender's rate-ladder index.
+                                self._query_retry_phase ^= 1
+                            # A NAK-requested retry has its own reply window. The previous
+                            # query's deadline may already have elapsed during DATA playback.
+                            self._pending_answer_at = self._over_keyed_at = self._clock()
+                            # A keyed retry is a new frame and owns a new query budget, as a
+                            # new over does; _OVER_RETRY_MAX bounds the whole.
+                            self._intermediate_query_attempted = False
+                            self._intermediate_query_attempts = 0
+                            self._reset_final_ack_recovery()
+                            self._keyed_bodies.add(body)
+                            self.io.log(f"retry DATA over #{over} "
+                                        f"({self._tx_retries}/{_OVER_RETRY_MAX}); {self._pending_context()}")
+                        else:
+                            self.io.log(f"NAK retry was not transmitted — retaining {self._pending_context()}")
+                        return
+                    return _completion.then(_completion.protected(_tx_block_5, [], _tx_block_8, _tx_block_9), _tx_after_12)
+                return _completion.then(self._key(True), _tx_resume_3)
+            if self._tx_retries >= _OVER_RETRY_MAX:
+                self.io.log("DATA over retry budget exhausted — closing with "
+                            f"delivery unconfirmed; {self._pending_context()}")
                 self._recording_reason = 'inactivity or recovery budget exhausted'
-                self.disconnect()
-            else:
-                self._disconnected('answer unconfirmed')
-            return
-        # Shared by solicited and unsolicited NAKs. Consume before attempting
-        # playback: a refused retry has not created a new keying to reject.
-        self._short_nak_keying = (self._tx_pending[1], self._delivery_keyed)
-        if self._tx_retries >= _OVER_RETRY_MAX:
-            self.io.log("DATA over retry budget exhausted — closing with "
-                        f"delivery unconfirmed; {self._pending_context()}")
-            self._recording_reason = 'inactivity or recovery budget exhausted'
-            self.disconnect()
-            return
-        replacement = self._nak_repacketization(nak_step) if adapt else None
-        body, over, level = replacement[0] if replacement else self._tx_pending
-        bodies = [body] if replacement else self._over_bodies(body)
-        self._final_query_for = self._final_ack_confirmed = None
-        self._intermediate_query_for = None
-        lead = self._over_lead()
-        audio = self._render_over(bodies, over, level, lead)
-        if audio is None:
-            return
-        self._key(True)
-        keyed_at = time.monotonic()
-        try:
-            sent = self._transmit_audio(audio, packet_kind="data", level=level, modulation=_phy.tx_modulation(self.bw, level), over_id=over, retry=True)
-            if sent:
-                playback_end = self._tx_playback_end(keyed_at, len(audio))
-        finally:
-            self._key(False)
-        if sent:
-            # Some transports queue playback without advancing monotonic time.
-            # Even then, another NAK cannot precede the rendered DATA's end.
-            self._short_nak_unkeyed_at = playback_end
-            self._commit_lead(lead)
-            self._bind_text_over(bodies)
-            if replacement is not None:
-                self._tx_pending, self._txq, self._tx_recovery_levels = replacement
-                self._tx_pair = None
-                self._tx_recovering = True
-                if self.bw == "500" or self._link_high_speed:
-                    self._rec500 = level
-                if self._link_high_speed:
-                    start, failures, run = self._tx_resend or (
-                        _phy.host_level(self.bw, level), (), self._tx_climb[0])
-                    self._tx_resend = (start, failures + (nak_step != 1,), run)
-                    self._tx_requested = _resend_level(
-                        self.bw, *self._tx_resend,
-                        steep=bool(self._peer_steep))
-                    self._tx_climb = (0, self._tx_requested)
-                self.io.log(f"NAK recovery repacketized at record {level}: "
-                            f"{len(body) - 1} bytes pending, remaining bytes queued")
-            self._tx_retries += 1
-            self._delivery_keyed += 1
-            if not _phy.over_is_last(body, self.caller):
-                # A VARA HF sender toggles the query phase after a keyed full retry
-                # too. Keep this separate from the sender's rate-ladder index.
-                self._query_retry_phase ^= 1
-            # A NAK-requested retry has its own reply window. The previous
-            # query's deadline may already have elapsed during DATA playback.
-            self._pending_answer_at = self._over_keyed_at = time.monotonic()
-            # A keyed retry is a new frame and owns a new query budget, as a
-            # new over does; _OVER_RETRY_MAX bounds the whole.
-            self._intermediate_query_attempted = False
-            self._intermediate_query_attempts = 0
-            self._reset_final_ack_recovery()
-            self._keyed_bodies.add(body)
-            self.io.log(f"retry DATA over #{over} "
-                        f"({self._tx_retries}/{_OVER_RETRY_MAX}); {self._pending_context()}")
-        else:
-            self.io.log(f"NAK retry was not transmitted — retaining {self._pending_context()}")
+                def _tx_resume_14(_tx_value_15):
+                    return
+                return _completion.then(self.disconnect(), _tx_resume_14)
+            return _tx_after_2()
+        if not peer_asked:
+            def _tx_after_16():
+                def _tx_after_17():
+                    self.io.log("DATA answer unconfirmed — closing without blind DATA "
+                                f"retransmission; retaining {self._pending_context()}")
+                    def _tx_after_18():
+                        return
+                    if self.role == 'initiator':
+                        self._recording_reason = 'inactivity or recovery budget exhausted'
+                        def _tx_resume_19(_tx_value_20):
+                            return _tx_after_18()
+                        return _completion.then(self.disconnect(), _tx_resume_19)
+                    self._disconnected('answer unconfirmed')
+                    return _tx_after_18()
+                if self._intermediate_answer_candidate():
+                    def _tx_after_21():
+                        return _tx_after_17()
+                    if self._query_window_open() or self._intermediate_query_attempts < self._query_budget():
+                        def _tx_resume_22(_tx_value_23):
+                            return
+                        return _completion.then(self._probe_intermediate_answer(), _tx_resume_22)
+                    return _tx_after_21()
+                return _tx_after_17()
+            if self._final_ack_candidate():
+                def _tx_resume_24(_tx_value_25):
+                    return
+                return _completion.then(self._query_final_answer(), _tx_resume_24)
+            return _tx_after_16()
+        return _tx_after_1()
 
     def _peer_nak_at(self, samples, track: tuple | None = None, *,
                      min_symbols: int = 8) -> int | None:
@@ -4974,16 +5338,22 @@ class VaraStationHandshake:
         self._handover_unheard = False
         self._close_echo_window()
         self.io.log(f"rx NAK from {self.called} — it did not read our answer")
-        self._rx_query(query_start=self._query_start if query_start is None else query_start)
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self._rx_query(query_start=self._query_start if query_start is None else query_start), _tx_resume_1)
 
     def _took_over_poll(self) -> None:
-        self._took_answer_query(1, query_start=self._query_start)
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self._took_answer_query(1, query_start=self._query_start), _tx_resume_1)
 
     def _took_answer_query(self, phase: int = 0, *, query_start=None) -> None:
         self._handover_unheard = False
         self._close_echo_window()
         self._peer_polled()
-        self._answer_caller_query(None, query_phase=phase, query_start=query_start)
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self._answer_caller_query(None, query_phase=phase, query_start=query_start), _tx_resume_1)
 
     def _took_responder_nak(self) -> None:
         """The peer could not read a DATA over of ours and is asking for it again
@@ -5003,7 +5373,9 @@ class VaraStationHandshake:
         self.io.log(f"rx responder NAK from {self.called} — repeating the "
                     f"outstanding over, named {self._nak_held:+.3f} s from its "
                     "last symbol")
-        self._retry_data_over(peer_asked=True, adapt=True)
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self._retry_data_over(peer_asked=True, adapt=True), _tx_resume_1)
 
     def _took_responder_nak_out_of_turn(self) -> None:
         """The same NAK while the turn is the peer's: what it could not read is
@@ -5044,7 +5416,9 @@ class VaraStationHandshake:
             return
         self.io.log(f"rx responder NAK from {self.called} — it did not read our "
                     f"answer, named {self._nak_held:+.3f} s from its last symbol")
-        self._rx_query(query_start=self._query_start)
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self._rx_query(query_start=self._query_start), _tx_resume_1)
 
     @property
     def state(self) -> str:
@@ -5107,7 +5481,7 @@ class VaraStationHandshake:
     def pending_bytes(self) -> int:
         """Pending host BUFFER units: originals for OFF/TEXT, wire for FILES."""
         if self.session_compression == 'TEXT':
-            # VARA's TEXT mode reports remaining originals, independently of the
+            # VARA TEXT mode reports remaining originals, independently of the
             # provisional/encoded representation of the outstanding over.
             return self.payload_ledger.pending
         depth = sum(map(len, self._txq))
@@ -5156,9 +5530,9 @@ class VaraStationHandshake:
             body_len = _phy.body_size(self.bw, self._tx_level)
         plain = _phy.vara_body(payload, self.caller, tail=tail,
                                body_len=body_len, level=level)
-        # A VARA HF receiver accepts plain fallback within a TEXT delivery. Keep the
+        # A receiver accepts plain fallback within a TEXT delivery. Keep the
         # terminal over plain: our coded terminal construction has not passed
-        # a VARA HF peer, although coded intermediate overs do. Ending with
+        # a peer, although coded intermediate overs do. Ending with
         # the established plain layout also leaves its level/trailer intact.
         if (self.session_compression != 'TEXT' or not payload
                 or len(payload) < body_len-1):
@@ -5231,17 +5605,22 @@ class VaraStationHandshake:
         """One bounded retry requested by the transport's connection cadence."""
         if self.role != "initiator" or self.state != VaraState.CONNECTING:
             return False
+        def _tx_after_1():
+            def _tx_after_2():
+                return False
+            if self.step == _I_LINKSETUP_SENT:
+                return self.resend_link_setup()
+            return _tx_after_2()
         if self.step == _I_CR_SENT:
+            def _tx_resume_3(_tx_value_4):
+                if self.step != _I_CR_SENT:
+                    return True
+                return self.originate(self.called, self.caller, retry=True)
             # The stream reads the answer in half-second blocks, so one that
             # ended since the last block is buffered and unread. Read it before
             # keying a request over the peer's answer to that request.
-            self.on_rx_stream(np.zeros(0), flush=True)
-            if self.step != _I_CR_SENT:
-                return True
-            return self.originate(self.called, self.caller, retry=True)
-        if self.step == _I_LINKSETUP_SENT:
-            return self.resend_link_setup()
-        return False
+            return _completion.then(self.on_rx_stream(np.zeros(0), flush=True), _tx_resume_3)
+        return _tx_after_1()
 
     @property
     def connect_request_pending(self) -> bool:
@@ -5312,18 +5691,27 @@ class VaraStationHandshake:
         self.turn = _TURN_PEER
 
     def _start_compression(self, mode: str) -> None:
-        self._perform_rx_actions(self._receive_window_event('T', new_session=True))
-        self._rx_compression = COMP.ReceiveCompression(mode)
-        self._rx_window = RW.ReceiveWindow(mode, high_speed=self._link_high_speed)
-        self._compression_negotiated = True
-        # Pre-connect host writes have provisional plain framing. Rebuild them
-        # once the caller's mode is known, before any DATA can be transmitted.
-        if self._preconnect_writes:
-            writes, self._preconnect_writes = self._preconnect_writes, []
-            self._txq.clear()
-            self.payload_ledger.reframe()
-            for payload in writes:
-                self._queue_host_payload(payload, accept=False)
+        payload: object
+        writes: object
+        _tx_arg_1 = self._perform_rx_actions
+        def _tx_resume_2(_tx_value_3):
+            _tx_arg_4 = _tx_value_3
+            def _tx_resume_5(_tx_value_6):
+                nonlocal payload, writes
+                self._rx_compression = COMP.ReceiveCompression(mode)
+                self._rx_window = RW.ReceiveWindow(mode, high_speed=self._link_high_speed)
+                self._compression_negotiated = True
+                # Pre-connect host writes have provisional plain framing. Rebuild them
+                # once the caller's mode is known, before any DATA can be transmitted.
+                if self._preconnect_writes:
+                    writes, self._preconnect_writes = self._preconnect_writes, []
+                    self._txq.clear()
+                    self.payload_ledger.reframe()
+                    for payload in writes:
+                        self._queue_host_payload(payload, accept=False)
+                return
+            return _completion.then(_tx_arg_1(_tx_arg_4), _tx_resume_5)
+        return _completion.then(self._receive_window_event('T', new_session=True), _tx_resume_2)
 
     def _queue_host_payload(self, payload: bytes, *, accept=True) -> None:
         if accept and self.payload_ledger.pending+len(payload) > self.payload_ledger.limit:
@@ -5341,23 +5729,29 @@ class VaraStationHandshake:
                 self._queue_wire_payload(wire)
         else:
             # TEXT is staged in original units; each actual over chooses coded
-            # prose or VARA's flag-clear fallback at the selected PHY capacity.
+            # prose or the VARA flag-clear fallback at the selected PHY capacity.
             self.payload_ledger.queue(payload, payload, accept=accept)
             self._queue_wire_payload(payload)
 
     def _queue_wire_payload(self, payload: bytes) -> None:
         if (payload and self._txq and self.tx_level is None
-                and not self._tx_recovering and not self._tx_recovery_levels
+                and not self._tx_recovering
                 and not (self._tx_pending is not None
                          and _phy.over_is_last(self._tx_pending[0], self.caller))
                 and self.session_compression != "FILES"):
             stop = 0
             if (self._full_keyed or (self._tx_pending is not None
                                     and not _phy.over_is_last(self._tx_pending[0], self.caller))):
-                n = self._tx_payload_size()
+                # Normal rate selection also uses the recovery-level list.
+                # Protect the announced delivery at its actual capacities;
+                # later, unannounced writes may still form one delivery.
+                levels = self._tx_recovery_levels
                 stop = next((i + 1 for i, block in enumerate(self._txq)
-                             if len(block) < n), len(self._txq))
+                             if len(block) < _phy.body_size(
+                                 self.bw, levels[i] if i < len(levels)
+                                 else self._tx_level) - 1), len(self._txq))
             payload, self._txq = b"".join(self._txq[stop:]) + payload, self._txq[:stop]
+            self._tx_recovery_levels = self._tx_recovery_levels[:stop]
         if self.tx_level is not None and payload:
             # Every host write is a separately closed delivery. Plan its entry
             # ladder from base, even when it queues behind a pending delivery.
@@ -5389,7 +5783,7 @@ class VaraStationHandshake:
         """Host data to put on the air, split into DATA-over blocks.
 
         Queueing is always allowed; keying is not, and there are two ways it is
-        not. An idle link keys at once: a VARA HF station put its turn-request on the
+        not. An idle link keys at once: a station put its turn-request on the
         air 0.17 s after its own host handed it a payload, breaking a 12 s
         keepalive cadence to do so, with its peer nine seconds from transmitting
         [vara_frames, SESSION_TURN_REQUEST]. Inside the delivery of an over the
@@ -5406,63 +5800,83 @@ class VaraStationHandshake:
             self.rx_discontinuity()
             self._compression_negotiated = False
             self._rx_compression = COMP.ReceiveCompression()
-        if self.state == VaraState.CONNECTED and not self._compression_negotiated:
+        def _tx_after_1():
+            if not self._compression_negotiated:
+                self._preconnect_writes.append(bytes(payload))
+            self._queue_host_payload(payload)
+            self.io.log(f"queued {len(payload)} bytes as {len(self._txq)} block(s)")
+            if (self.state is not VaraState.CONNECTED or self._answering
+                    or self._release_owed):
+                return
+            if self.role == 'responder' and self._awaiting_caller_confirm:
+                # CONNECTED can cause the external host to post its greeting
+                # immediately. The caller still owns the confirmation turnaround.
+                return
+            if self.turn != _TURN_OURS and self._host_ask_blocked():
+                self._ask_owed = True
+                return
+            if (self._answer_owed == _OWED_RELEASE and self.turn != _TURN_OURS
+                    and (self.role == 'responder' or self.bw == '500' or self.chat)):
+                # The host may reply as soon as the peer's BUFFER drains, while
+                # its final handover is already arriving. A quiet energy gate is
+                # not permission to interrupt that owed peer frame: Pat's reply
+                # keyed a turn-request 0.0-0.1 s behind our answer to the last over,
+                # across the peer's handover 0.29 s behind it (2026-10-21), and
+                # VarAC's QSY opening keyed one 0.06 s behind our frame-1 answer at
+                # BW2300, under the peer's 11-symbol hand-over 0.11 s behind it (10.9 s
+                # to the re-ask).
+                return
+            def _tx_after_2():
+                def _tx_after_3():
+                    return
+                # An over we already hold the turn for waits for the cadence.
+                if self.turn == _TURN_OURS:
+                    if self._tx_pending is not None:
+                        return  # Host writes cannot bypass the outstanding acknowledgment.
+                    def _tx_after_4():
+                        if getattr(self.io, "receiving", False):
+                            self.io.log(f"channel activity ({self._unverified_rx_context()}) — "
+                                        f"{len(self._txq)} block(s) queued, keying on the cadence")
+                            return
+                        def _tx_resume_5(_tx_value_6):
+                            return _tx_after_3()
+                        return _completion.then(self._tx_data_over(), _tx_resume_5)
+                    if self._poll_at is not None:
+                        def _tx_resume_7(_tx_value_8):
+                            return
+                        return _completion.then(self._ask_held_turn(), _tx_resume_7)
+                    return _tx_after_4()
+                def _tx_after_9():
+                    return _tx_after_3()
+                if self.turn == _TURN_PEER:
+                    def _tx_resume_10(_tx_value_11):
+                        return _tx_after_9()
+                    return _completion.then(self._ask_for_turn(), _tx_resume_10)
+                return _tx_after_9()
+            # A third way keying is not allowed, and the one the links of 2026-08-26
+            # found: the host writes on its own clock, and a burst keyed while the
+            # peer is mid-burst lands on top of it. That run put 1.63 s of
+            # turn-request across the middle of a 1.4 s frame, drew nothing, and spent
+            # the whole ask budget into a peer that had stopped listening. The queue is
+            # set either way; a request waits for a quiet channel and is keyed there
+            # [see _ask_for_turn], which is where a station's 0.17 s ask was
+            # measured: the turnaround the burst under it opens [see _ask_if_owed].
+            if self.role == 'responder' and (not self.mfsk_only or self.bw == '500' or self._chat_profile) and (self.turn != _TURN_OURS):
+                def _tx_after_12():
+                    return
+                if self._released_form is not None and self.turn == _TURN_PEER:
+                    def _tx_resume_13(_tx_value_14):
+                        return _tx_after_12()
+                    return _completion.then(self._ask_answerer_turn(), _tx_resume_13)
+                return _tx_after_12()
+            return _tx_after_2()
+        if self.state == VaraState.CONNECTED and (not self._compression_negotiated):
+            def _tx_resume_15(_tx_value_16):
+                return _tx_after_1()
             # The MFSK-only responder has no link-setup frame. Its session is
             # explicitly plain; these are live writes, not pre-connect data.
-            self._start_compression("OFF")
-        if not self._compression_negotiated:
-            self._preconnect_writes.append(bytes(payload))
-        self._queue_host_payload(payload)
-        self.io.log(f"queued {len(payload)} bytes as {len(self._txq)} block(s)")
-        if (self.state is not VaraState.CONNECTED or self._answering
-                or self._release_owed):
-            return
-        if self.role == 'responder' and self._awaiting_caller_confirm:
-            # CONNECTED can cause the external host to post its greeting
-            # immediately. The caller still owns the confirmation turnaround.
-            return
-        if self.turn != _TURN_OURS and self._host_ask_blocked():
-            self._ask_owed = True
-            return
-        if (self._answer_owed == _OWED_RELEASE and self.turn != _TURN_OURS
-                and (self.role == 'responder' or self.bw == '500' or self.chat)):
-            # The host may reply as soon as the peer's BUFFER drains, while
-            # its final handover is already arriving. A quiet energy gate is
-            # not permission to interrupt that owed peer frame: Pat's reply
-            # keyed a turn-request 0.0-0.1 s behind our answer to the last over,
-            # across the peer's handover 0.29 s behind it (2026-10-21), and
-            # VarAC's QSY opening keyed one 0.06 s behind our frame-1 answer at
-            # BW2300, under the peer's 11-symbol hand-over 0.11 s behind it (10.9 s
-            # to the re-ask).
-            return
-        # A third way keying is not allowed, and the one the links of 2026-08-26
-        # found: the host writes on its own clock, and a burst keyed while the
-        # peer is mid-burst lands on top of it. That run put 1.63 s of
-        # turn-request across the middle of a 1.4 s frame, drew nothing, and spent
-        # the whole ask budget into a peer that had stopped listening. The queue is
-        # set either way; a request waits for a quiet channel and is keyed there
-        # [see _ask_for_turn], which is where a VARA HF station's 0.17 s ask was
-        # measured: the turnaround the burst under it opens [see _ask_if_owed].
-        if (self.role == 'responder' and (not self.mfsk_only or self.bw == '500'
-                                         or self._chat_profile)
-                and self.turn != _TURN_OURS):
-            if self._released_form is not None and self.turn == _TURN_PEER:
-                self._ask_answerer_turn()
-            return
-        # An over we already hold the turn for waits for the cadence.
-        if self.turn == _TURN_OURS:
-            if self._tx_pending is not None:
-                return  # Host writes cannot bypass the outstanding acknowledgment.
-            if self._poll_at is not None:
-                self._ask_held_turn()
-                return
-            if getattr(self.io, "receiving", False):
-                self.io.log(f"channel activity ({self._unverified_rx_context()}) — "
-                            f"{len(self._txq)} block(s) queued, keying on the cadence")
-                return
-            self._tx_data_over()
-        elif self.turn == _TURN_PEER:
-            self._ask_for_turn()
+            return _completion.then(self._start_compression('OFF'), _tx_resume_15)
+        return _tx_after_1()
 
     def _close_echo_window(self) -> None:
         """Some other station has transmitted, so nothing we keyed before it can
@@ -5604,6 +6018,42 @@ class VaraStationHandshake:
                         "us")
         return True
 
+    def _peer_short_continue(self, samples, track=None) -> bool:
+        """The peer's called-keyed short16 ACK, with every payload tone exact.
+
+        Kestrel keys this after a handover at every bandwidth. Its 61/1 caller
+        and 289/1 responder streams are neither the eight-pair continue nor
+        the 32-symbol query ACK. Require the complete, fresh peer-role frame
+        before retiring an intermediate over; it cannot close a delivery.
+        """
+        if (self.state != VaraState.CONNECTED or self.turn != _TURN_OURS
+                or self._tx_pending is None or not self.called or self._held_answer is not None
+                or _phy.over_is_last(self._tx_pending[0], self.caller)
+                or len(samples) >= _DATA_OVER_MIN):
+            return False
+        kind = VF.for_bw(replace(VF.SESSION_OVER_RESPONSE_SHORT,
+            seed_off=289 if self.role == 'initiator' else 61), self.bw)
+        tones = np.asarray(VF.handshake_tones(self.called, kind))
+        if track is None:
+            track = self._cached_control(samples, band=self._band, bin_offset=self._grid)
+        heard, at = _payload_fit(samples, kind, tones, track, self._band)
+        if not np.array_equal(heard[1:], tones[1:]):
+            return False
+        held = len(samples) - at - _span(kind)
+        if held < 0:
+            self._wake_answer_scan(-held)
+            return False
+        began = self._query_audio_at() - (
+            len(samples) - at + getattr(self, '_callback_lag', 0)) / MK.FS
+        # Share the pending DATA's last-sample boundary with short NAKs. It
+        # survives intervening controls and advances on successful retries;
+        # tx()/unkey return can be either before or after playback completes.
+        if (began < self._short_nak_unkeyed_at
+                or self._fresh_held(held) > _GRANT_FRESH_S * MK.FS):
+            return False
+        self._continue_frame = (self._tx_pending, 0)
+        return True
+
     def _peer_over_continue(self, samples, track: tuple | None = None) -> bool:
         """True when this audio is the peer answering an INTERMEDIATE over of ours
         [vara_frames, over_continue].
@@ -5613,7 +6063,7 @@ class VaraStationHandshake:
         alone reads the end of its own delivery and nothing before it.
 
         Read off the responder's side of two recorded sessions, the only
-        audio held anywhere in which a VARA HF responder answers a VARA HF CALLER's
+        audio held anywhere in which a responder answers a CALLER's
         intermediate overs: three copies, eight symbols, 0.340-0.345 s at the key,
         0.170-0.175 s behind the caller's last transmitted sample, and two of the
         three tone for tone identical. It sits on no callsign's lattice — every
@@ -5668,7 +6118,7 @@ class VaraStationHandshake:
             # ACK and NACK share this entire eight-symbol shape. Unknown tails
             # require called-keyed query confirmation before any DATA is retired.
             if (self.turn == _TURN_OURS and self._pending_answer_at is not None
-                    and 0 <= time.monotonic() - self._pending_answer_at <= 4.5):
+                    and 0 <= self._clock() - self._pending_answer_at <= 4.5):
                 self.io.log("unclassified eight-symbol DATA reply — retaining "
                             f"{self._pending_context()} for query confirmation")
             return False
@@ -5770,7 +6220,7 @@ class VaraStationHandshake:
     def _peer_asks_behind_release(self, samples, track=None) -> bool:
         """The BW500 answerer's 16-symbol turn-request, 1079/1, behind a release
         of ours: it is still asking, so it never read the release. VA7RMM
-        2026-10-25: a VARA HF caller whose release faded answered this ask with
+        2026-10-25: a caller whose release faded answered this ask with
         a fresh copy of it  [see _recover_caller_release]. Read whole and fresh,
         since it is answered by keying."""
         if not (self.bw == '500' and self._released and self.turn != _TURN_OURS
@@ -5823,22 +6273,31 @@ class VaraStationHandshake:
     def _hold_handed_back_turn(self) -> None:
         """Hold the empty turn the answerer handed back: our frame 1 was the
         first poll, and the next comes on the cadence behind a hand-back, 11.15 s
-        on, as VARA HF keys it (s2s-2300 62.0 s). Text queued since asks with
-        frame 0 and goes out on the answerer's drained frame, as VARA HF's does
-        from a turn it holds (s2s-2300 73.0 s)  [see _ask_held_turn]."""
+        on (s2s-2300 62.0 s). Text queued since asks with frame 0 and goes out
+        on the answerer's drained frame, as recorded from a station holding the
+        turn (s2s-2300 73.0 s)  [see _ask_held_turn]."""
         self._hand_back_due = self._handover_unheard = False
         self.turn = _TURN_OURS
         self._into_our_turn = 0
         self._owe_nothing()
         self._progressed()
         self._idle_polls = 1
-        self._poll_at = time.monotonic() + _IDLE_POLL_FIRST_S
+        self._poll_at = self._clock() + _IDLE_POLL_FIRST_S
         self.io.log(f"rx {self.called} handed back an empty turn — holding it, "
                     f"{len(self._txq)} block(s) queued")
+        def _tx_after_1():
+            return
         if self._close_asked_at is not None or self._close_owed_at is not None:
-            self.disconnect(acquire=True)
-        elif self._txq:
-            self._ask_held_turn()
+            def _tx_resume_2(_tx_value_3):
+                return _tx_after_1()
+            return _completion.then(self.disconnect(acquire=True), _tx_resume_2)
+        def _tx_after_4():
+            return _tx_after_1()
+        if self._txq:
+            def _tx_resume_5(_tx_value_6):
+                return _tx_after_4()
+            return _completion.then(self._ask_held_turn(), _tx_resume_5)
+        return _tx_after_4()
 
     def _peer_receive_ack_confirmation(self, samples, track=None) -> bool:
         if (self._receive_ack_recovery != 'ack' or self.bw != '500'
@@ -5849,7 +6308,7 @@ class VaraStationHandshake:
             return False
         if track is None:
             track = self._cached_control(x, band=self._band, bin_offset=self._grid)
-        # A VARA HF peer may confirm the repaired delivery with its short turn-idle
+        # A peer may confirm the repaired delivery with its short turn-idle
         # (lost ACK, 2026-10-25). It still owes a grant.
         kind = VF.SESSION_TURN_IDLE_RESPONDER_SHORT
         _, at, matched = self._peer_frame(x, kind, self.called, track)
@@ -5922,7 +6381,7 @@ class VaraStationHandshake:
         grants and are not these.
 
         TWO FRAMES ARE THIS CADENCE AND NEITHER NAMES THE SITUATION. 683 is what a
-        VARA HF responder keys when its last over went unacknowledged — sixteen
+        responder keys when its last over went unacknowledged — sixteen
         keyings on a 3.155 s cadence with 1587 bytes still in its own queue, off
         the links of 2026-09-09 — and it is the same frame it keys with nothing
         left at all, so the frame cannot tell a stall from an idle. 745 is what it
@@ -6037,17 +6496,17 @@ class VaraStationHandshake:
         handover is this end's own state: the last over of the peer's delivery
         was acknowledged and its release is owed  [see :meth:`_key_over_answer`].
         Both BW500 arms of 2026-09-11 put
-        a VARA HF peer there — this frame 0.74 s behind our final ACK and again
+        a peer there — this frame 0.74 s behind our final ACK and again
         every 11.4 s, where the run before it keyed the 17-symbol release — and
-        it is the frame a VARA HF callee keys to a VARA HF caller after a delivery,
-        at 55.586-56.963 s of a recorded VARA HF exchange. That caller answered 0.242 s
+        it is the frame a callee keys to a caller after a delivery,
+        at 55.586-56.963 s of a recorded exchange. That caller answered 0.242 s
         after its last sample; this one spent two rungs of the release ladder,
         25.9 s per arm, before the turn-request drew the next copy.
 
         AN EMPTY QUEUE TAKES IT TOO. That exchange's caller had nothing
         queued, and its poll drew the callee's idle-response. Declined, the frame
         held the turn the peer's: on 2026-10-31, at BW2300, it
-        had a VARA HF callee key it 0.6 s behind our answer to its L3 close with a
+        had a callee key it 0.6 s behind our answer to its L3 close with a
         2000-byte reply written in the same instant, and again behind each of
         our four control-burst rungs, 10.6 s apart; its reply never went out and
         the link closed on 83 s without progress.
@@ -6083,7 +6542,7 @@ class VaraStationHandshake:
         [vara_frames, SESSION_TURN_RELEASE_RESPONDER].
 
         The responder's counterpart of the release this station keys, and until
-        the VARA HF links of 2026-08-26 read it whole it was in this file as a
+        the recorded links of 2026-08-26 read it whole it was in this file as a
         refusal. Two gateways answered our FIRST turn-request with it — KE8LVA at
         50.603 s of the 2026-08-26 12:59z recording, KB3AC-10 at 75.575 s of the
         2026-08-23 04:52z one — and this station logged "did not grant the turn"
@@ -6180,10 +6639,10 @@ class VaraStationHandshake:
         1.48-1.80 and placed their ends to the block.
 
         The other is 1078/63, a BW500 responder holding a turn we handed it
-        with nothing to send, every 3.17 s. A VARA HF caller with data asks 0.10 s
-        behind its end and only there (TURN-REQUEST-63, three VARA HF pairs); an
+        with nothing to send, every 3.17 s. A caller with data asks 0.10 s
+        behind its end and only there (TURN-REQUEST-63, three pairs); an
         ask 0.13 s behind our release on tip3-b2a0.6-1 went out on top of it.
-        At BW2300 and BW2750 a VARA HF CHAT ON answerer polls with frame 1 alone."""
+        At BW2300 and BW2750 a CHAT ON answerer polls with frame 1 alone."""
         if self.role != "initiator" or not self.called:
             return None
         x = np.asarray(samples, dtype=np.float64)
@@ -6192,9 +6651,9 @@ class VaraStationHandshake:
         polls = []
         if self.bw == "500" or self.chat:
             polls.append((VF.control_bursts(self.caller, self.bw, 1)[1], _POLL_MIN, "control-burst poll"))
-        # A wide CHAT OFF holder's 32-symbol idle: VARA HF callers ask behind 1078/63
+        # A wide CHAT OFF holder's 32-symbol idle: callers ask behind 1078/63
         # at BW500 and behind the callee's 32-symbol polls at BW2300 (2026-09-29);
-        # a wide 1078/63 itself is Xara's, not yet on a VARA HF tape.
+        # a wide 1078/63 itself is Xara's, not yet on a session tape.
         if self.bw == "500" or not self.chat:
             idle = self._burst_tones(self.caller, VF.SESSION_TURN_IDLE_RESPONDER)
             polls.append(([(t, t) for t in idle[-_TURN_IDLE_TAIL:]], _TURN_IDLE_SPAN,
@@ -6251,7 +6710,7 @@ class VaraStationHandshake:
         Keyed to the CALLER, as both turn frames in that file are, so it is scored
         against our own callsign and not the peer's.
 
-        The frame this tree spent whole sessions not holding: a VARA HF station
+        The frame this tree spent whole sessions not holding: a station
         with a reply on its data port keyed it eleven times into the gap
         after our release on 2026-08-26 and never transmitted, and three earlier
         sessions of the same shape ended with twelve askings, no greeting and no
@@ -6315,6 +6774,30 @@ class VaraStationHandshake:
 
     def _stream_connect_request(self, samples) -> bool:
         """Answer a complete, recent full or retry request before the gate closes."""
+        at: object
+        bw: object
+        call: object
+        candidates: object
+        comparable: object
+        count: object
+        enough: object
+        got: object
+        heard: object
+        held: object
+        hi: object
+        idx: object
+        j: object
+        kind: object
+        lo: object
+        need: object
+        off: object
+        origins: object
+        part: object
+        shift: object
+        start: object
+        tones: object
+        valid: object
+        x: object
         listening = self.state == VaraState.LISTENING
         if not (listening or self._awaiting_link_setup()):
             self._reset_connect_request_search()
@@ -6344,59 +6827,90 @@ class VaraStationHandshake:
         self._connect_request_track = tuple(a[keep // _ACK_GRID:] for a in track)
         self._connect_request_due = len(buf) - keep + _TURNAROUND_STEP
         calls = self.mycalls if listening else (self.called,)
-        for bw, kind in self._requests(listening):
+        def _tx_block_2(_tx_item_1):
+            nonlocal bw, hi, kind, lo, part, start, x
+            (bw, kind) = _tx_item_1
             start = max(0, (len(buf) - _span(kind) - 6 * MK.HOP) // _ACK_GRID)
             x = buf[start * _ACK_GRID:]
             part = tuple(a[start:] for a in track)
             lo = -MK.HOP
             hi = (len(x) - (len(kind.preamble) + _CR_MIN_HEARD - 1) * MK.HOP
                   - MK.NFFT)
+            def _tx_after_3():
+                nonlocal comparable, count, enough, idx, j, off, origins, valid
+                origins = np.arange(lo, hi + 1, _ACK_GRID)
+                off = (np.arange(len(kind.preamble), len(kind.preamble) + kind.n_payload)
+                       * MK.HOP + MK._WOFF)
+                idx = np.rint((origins[:, None] + off) / _ACK_GRID).astype(np.int64)
+                valid = (idx >= 0) & (idx < len(part[0]))
+                j = np.clip(idx, 0, len(part[0]) - 1)
+                comparable = (part[1][j, 0] >= _CLEAR_DB) & valid
+                count = comparable.sum(1)
+                enough = count >= _CR_MIN_HEARD
+                def _tx_after_4():
+                    nonlocal candidates, comparable, need
+                    candidates = part[0][j[enough], 0]
+                    comparable = comparable[enough]
+                    need = VF._ACCEPT_FRAC * count[enough]
+                    def _tx_block_6(_tx_item_5):
+                        nonlocal call, tones
+                        call = _tx_item_5
+                        tones = np.asarray(self._burst_tones(call, kind, bw), dtype=np.int32)
+                        def _tx_after_7():
+                            nonlocal at, heard, held
+                            heard, at = _payload_fit(x, kind, tones, part, self._band)
+                            held = len(x) - at - _span(kind)
+                            def _tx_after_8():
+                                def _tx_after_9():
+                                    def _tx_after_10():
+                                        self._reset_connect_request_search()
+                                        self.io.log(f"rx {kind.name} on the receive stream "
+                                                    f"({held / MK.FS:.3f} s past its last symbol)")
+                                        self._request_db = self._request_measure(x, kind, at)
+                                        def _tx_resume_11(_tx_value_12):
+                                            nonlocal got, idx, shift
+                                            if self._awaiting_link_setup() and self.called == call:
+                                                got = np.flatnonzero(heard == tones)
+                                                idx = np.rint((at + got * MK.HOP + MK._WOFF) / _ACK_GRID).astype(np.int64)
+                                                if len(idx):
+                                                    shift = int(part[0][idx[0], 0]) - int(tones[got[0]])
+                                                    self._note_peer_offset(part[2], idx, shift)
+                                            return _completion.returned(True)
+                                        return _completion.then(self.on_rx_tones(heard, kind), _tx_resume_11)
+                                    if held > 6 * MK.HOP:
+                                        return _completion.CONTINUE
+                                    return _tx_after_10()
+                                if held < 0:
+                                    self._connect_request_due = len(self._connect_request_buf) + min(
+                                        _TURNAROUND_STEP, -held)
+                                    return _completion.CONTINUE
+                                return _tx_after_9()
+                            if at < -MK.HOP or not self._matches(heard, call, kind, bw) or np.count_nonzero(heard[len(kind.preamble):] >= 0) < _CR_MIN_HEARD:
+                                return _completion.CONTINUE
+                            return _tx_after_8()
+                        if not any((np.any(((candidates == tones[len(kind.preamble):] + shift) & comparable).sum(1) >= need) for shift in _RESP_SHIFTS)):
+                            return _completion.CONTINUE
+                        return _tx_after_7()
+                    def _tx_block_13():
+                        return _completion.NEXT
+                    def _tx_after_14(_tx_flow_15):
+                        if _tx_flow_15.kind != "next":
+                            return _tx_flow_15
+                        return _completion.NEXT
+                    return _completion.then(_completion.for_loop(calls, _tx_block_6, _tx_block_13), _tx_after_14)
+                if not np.any(enough):
+                    return _completion.CONTINUE
+                return _tx_after_4()
             if hi < lo:
-                continue
-            origins = np.arange(lo, hi + 1, _ACK_GRID)
-            off = (np.arange(len(kind.preamble), len(kind.preamble) + kind.n_payload)
-                   * MK.HOP + MK._WOFF)
-            idx = np.rint((origins[:, None] + off) / _ACK_GRID).astype(np.int64)
-            valid = (idx >= 0) & (idx < len(part[0]))
-            j = np.clip(idx, 0, len(part[0]) - 1)
-            comparable = (part[1][j, 0] >= _CLEAR_DB) & valid
-            count = comparable.sum(1)
-            enough = count >= _CR_MIN_HEARD
-            if not np.any(enough):
-                continue
-            candidates = part[0][j[enough], 0]
-            comparable = comparable[enough]
-            need = VF._ACCEPT_FRAC * count[enough]
-            for call in calls:
-                tones = np.asarray(self._burst_tones(call, kind, bw), dtype=np.int32)
-                if not any(np.any(((candidates == tones[len(kind.preamble):] + shift)
-                                   & comparable).sum(1) >= need)
-                           for shift in _RESP_SHIFTS):
-                    continue
-                heard, at = _payload_fit(x, kind, tones, part, self._band)
-                held = len(x) - at - _span(kind)
-                if (at < -MK.HOP or not self._matches(heard, call, kind, bw)
-                        or np.count_nonzero(heard[len(kind.preamble):] >= 0) < _CR_MIN_HEARD):
-                    continue
-                if held < 0:
-                    self._connect_request_due = len(self._connect_request_buf) + min(
-                        _TURNAROUND_STEP, -held)
-                    continue
-                if held > 6 * MK.HOP:
-                    continue
-                self._reset_connect_request_search()
-                self.io.log(f"rx {kind.name} on the receive stream "
-                            f"({held / MK.FS:.3f} s past its last symbol)")
-                self._request_db = self._request_measure(x, kind, at)
-                self.on_rx_tones(heard, kind)
-                if self._awaiting_link_setup() and self.called == call:
-                    got = np.flatnonzero(heard == tones)
-                    idx = np.rint((at + got * MK.HOP + MK._WOFF) / _ACK_GRID).astype(np.int64)
-                    if len(idx):
-                        shift = int(part[0][idx[0], 0]) - int(tones[got[0]])
-                        self._note_peer_offset(part[2], idx, shift)
-                return True
-        return False
+                return _completion.CONTINUE
+            return _tx_after_3()
+        def _tx_block_16():
+            return _completion.NEXT
+        def _tx_after_17(_tx_flow_18):
+            if _tx_flow_18.kind == "return":
+                return _tx_flow_18.value
+            return False
+        return _completion.then(_completion.for_loop(self._requests(listening), _tx_block_2, _tx_block_16), _tx_after_17)
 
     def _reset_connect_ask_search(self) -> None:
         self._connect_ask_buf = np.zeros(0)
@@ -6405,10 +6919,20 @@ class VaraStationHandshake:
     def _stream_connect_ask(self, samples) -> bool:
         previous = getattr(self, '_control_reader', None)
         self._control_reader = 'request'
-        try:
-            return self._stream_connect_ask_read(samples)
-        finally:
+        def _tx_block_1():
+            def _tx_resume_2(_tx_value_3):
+                return _completion.returned(_tx_value_3)
+            return _completion.then(self._stream_connect_ask_read(samples), _tx_resume_2)
+        def _tx_block_4():
+            return _completion.NEXT
+        def _tx_block_5():
             self._control_reader = previous
+            return _completion.NEXT
+        def _tx_after_6(_tx_flow_7):
+            if _tx_flow_7.kind == "return":
+                return _tx_flow_7.value
+            return
+        return _completion.then(_completion.protected(_tx_block_1, [], _tx_block_4, _tx_block_5), _tx_after_6)
 
     def _stream_connect_ask_read(self, samples) -> bool:
         """Read a complete, recent turn request during setup or a held link.
@@ -6428,6 +6952,11 @@ class VaraStationHandshake:
         A request with our DATA still pending is observed but keys nothing; the
         rest of this audio must still reach the ACK and DATA searches.
         """
+        behind: object
+        fresh: object
+        guard: object
+        held: object
+        query_reply: object
         connecting = (self.state == VaraState.CONNECTING
                       and self.step == _I_LINKSETUP_SENT)
         connected = self.state == VaraState.CONNECTED
@@ -6469,59 +6998,77 @@ class VaraStationHandshake:
         self._connect_ask_buf = buf[-keep:]
         self._connect_ask_due = len(self._connect_ask_buf) + _TURNAROUND_STEP
         at = self._turn_request_at(buf)
+        def _tx_after_1():
+            nonlocal behind, fresh, held, query_reply
+            held = (len(buf) - at - _span(VF.SESSION_TURN_REQUEST_RESPONDER)
+                    + getattr(self, '_callback_lag', 0))
+            behind = len(buf) - at
+            query_reply = at >= 0 and self._final_query_samples >= behind
+            fresh = self._fresh_held(held)
+            def _tx_after_2():
+                nonlocal guard
+                guard = (_FINAL_REQUEST_HELD_S * MK.FS
+                         if connected and self._final_ack_candidate() and self._final_query_fresh()
+                         else MK.HOP)
+                if held < guard:
+                    # A request already named needs its remaining tail/guard, not a
+                    # whole additional scan interval (notably on 0.5 s input blocks).
+                    self._connect_ask_due = len(self._connect_ask_buf) + min(
+                        _TURNAROUND_STEP, int(np.ceil(guard - held)))
+                    return False
+                # Only the solicited window is an answer window; the unsolicited one
+                # keeps a link-up request for its evidence, so it stays on the samples.
+                if (fresh if solicited else held) > tail:
+                    if held <= tail:
+                        self._log_stale(VF.SESSION_TURN_REQUEST_RESPONDER.name, self.called,
+                                        fresh / MK.FS,
+                                        self._input_clock - (len(buf) - at
+                                                             - _span(VF.SESSION_TURN_REQUEST_RESPONDER)))
+                    return False
+                # Consuming the complete request drops its whole match plateau, even
+                # when pending DATA prevents us from transmitting. The stream owns the
+                # bracket route too, so the same burst cannot be reported again later.
+                self._reset_connect_ask_search()
+                def _tx_after_3():
+                    self.io.log(f"rx turn-request from {self.called} on the receive stream "
+                                f"({held / MK.FS:.3f} s past its last symbol) — already connected")
+                    self._handover_unheard = False
+                    return self._took_turn_request(raw=True, query_reply=query_reply)
+                if connecting:
+                    self.io.log(f"rx turn-request from {self.called} on the receive stream "
+                                f"({held / MK.FS:.3f} s past its last symbol) — the link is up")
+                    def _tx_resume_4(_tx_value_5):
+                        def _tx_resume_6(_tx_value_7):
+                            def _tx_after_8():
+                                return True
+                            # A QUEUE IS STILL OWED A CHANNEL. With a block queued the request
+                            # is declined — "retaining the turn" — but the turn came up the
+                            # PEER's, so retaining it retains nothing and no ask is ever
+                            # keyed: on the 2026-09-16 K0SI tape the link came up at 2.9 s and
+                            # the block was still queued through six keepalives at the close.
+                            # Answered here rather than in `_took_turn_request`, whose contract
+                            # is the frame and not the state a connect leaves behind.
+                            if self.turn == _TURN_PEER and self._txq:
+                                def _tx_resume_9(_tx_value_10):
+                                    return _tx_after_8()
+                                return _completion.then(self._ask_for_turn(), _tx_resume_9)
+                            return _tx_after_8()
+                        return _completion.then(self._took_turn_request(), _tx_resume_6)
+                    return _completion.then(self._connected(confirm=False), _tx_resume_4)
+                return _tx_after_3()
+            if solicited and query_reply and (0 <= held) and (fresh <= _STREAM_BLOCK):
+                self._reset_connect_ask_search()
+                self._hold_final_request(held, buf, VF.SESSION_TURN_REQUEST_RESPONDER, at)
+                return self.service_final_request()
+            return _tx_after_2()
         if at is None:
-            # The same fresh answer slot can hold the peer's NAK of the link-setup.
-            return connecting and self._link_setup_nacked(buf)
-        held = (len(buf) - at - _span(VF.SESSION_TURN_REQUEST_RESPONDER)
-                + getattr(self, '_callback_lag', 0))
-        behind = len(buf) - at
-        query_reply = at >= 0 and self._final_query_samples >= behind
-        fresh = self._fresh_held(held)
-        if solicited and query_reply and 0 <= held and fresh <= _STREAM_BLOCK:
-            self._reset_connect_ask_search()
-            self._hold_final_request(held, buf, VF.SESSION_TURN_REQUEST_RESPONDER, at)
-            return self.service_final_request()
-        guard = (_FINAL_REQUEST_HELD_S * MK.FS
-                 if connected and self._final_ack_candidate() and self._final_query_fresh()
-                 else MK.HOP)
-        if held < guard:
-            # A request already named needs its remaining tail/guard, not a
-            # whole additional scan interval (notably on 0.5 s input blocks).
-            self._connect_ask_due = len(self._connect_ask_buf) + min(
-                _TURNAROUND_STEP, int(np.ceil(guard - held)))
-            return False
-        # Only the solicited window is an answer window; the unsolicited one
-        # keeps a link-up request for its evidence, so it stays on the samples.
-        if (fresh if solicited else held) > tail:
-            if held <= tail:
-                self._log_stale(VF.SESSION_TURN_REQUEST_RESPONDER.name, self.called,
-                                fresh / MK.FS,
-                                self._input_clock - (len(buf) - at
-                                                     - _span(VF.SESSION_TURN_REQUEST_RESPONDER)))
-            return False
-        # Consuming the complete request drops its whole match plateau, even
-        # when pending DATA prevents us from transmitting. The stream owns the
-        # bracket route too, so the same burst cannot be reported again later.
-        self._reset_connect_ask_search()
-        if connecting:
-            self.io.log(f"rx turn-request from {self.called} on the receive stream "
-                        f"({held / MK.FS:.3f} s past its last symbol) — the link is up")
-            self._connected(confirm=False)
-            self._took_turn_request()
-            # A QUEUE IS STILL OWED A CHANNEL. With a block queued the request
-            # is declined — "retaining the turn" — but the turn came up the
-            # PEER's, so retaining it retains nothing and no ask is ever
-            # keyed: on the 2026-09-16 K0SI tape the link came up at 2.9 s and
-            # the block was still queued through six keepalives at the close.
-            # Answered here rather than in `_took_turn_request`, whose contract
-            # is the frame and not the state a connect leaves behind.
-            if self.turn == _TURN_PEER and self._txq:
-                self._ask_for_turn()
-            return True
-        self.io.log(f"rx turn-request from {self.called} on the receive stream "
-                    f"({held / MK.FS:.3f} s past its last symbol) — already connected")
-        self._handover_unheard = False
-        return self._took_turn_request(raw=True, query_reply=query_reply)
+            if connecting:
+                def _tx_resume_11(_tx_value_12):
+                    return _tx_value_12
+                # The same fresh answer slot can hold the peer's NAK of the link-setup.
+                return _completion.then(self._link_setup_nacked(buf), _tx_resume_11)
+            return connecting
+        return _tx_after_1()
 
     def _hold_final_request(self, held: int, buf: np.ndarray,
                             kind: VF.BurstKind, at: int) -> None:
@@ -6535,7 +7082,7 @@ class VaraStationHandshake:
                                [(t, t) for t in tones], self._band, self._peer_shift)
         if 0 <= center - at <= MK.HOP // 2:
             held -= center - at
-        now = time.monotonic()
+        now = self._clock()
         query_at = (self._final_query_at if self.role == 'initiator'
                     else self._answer_query_sent_at)
         self._held_final_request = (
@@ -6557,7 +7104,7 @@ class VaraStationHandshake:
                    else self._answer_query_samples)
         if (self.state != VaraState.CONNECTED or self.turn != _TURN_OURS
                 or pending is not self._tx_pending or pending is not current[0]
-                or query_at != current[1] or time.monotonic() > until
+                or query_at != current[1] or self._clock() > until
                 or self._heard > sample_until
                 or samples > _FINAL_QUERY_REPLY_S * MK.FS):
             self._held_final_request = None
@@ -6569,20 +7116,28 @@ class VaraStationHandshake:
         if not self._held_final_request_valid():
             return None
         return (0.0 if self._heard >= self._held_final_request[4] else
-                max(0.0, self._held_final_request[2] - time.monotonic()))
+                max(0.0, self._held_final_request[2] - self._clock()))
+
+    def _timers_admitted(self) -> bool:
+        """Real-time owners service timers inline; staged owners admit them."""
+        return self._timer_admission is None or self._timer_admission()
 
     def service_final_request(self) -> bool:
         """Answer only a retained complete request, even if its RX gate is open."""
+        if not self._timers_admitted():
+            return False
         if not self._held_final_request_valid():
             return False
-        if (time.monotonic() < self._held_final_request[2]
+        if (self._clock() < self._held_final_request[2]
                 and self._heard < self._held_final_request[4]):
             return False
         self._held_final_request = None
+        def _tx_after_1():
+            self._final_ack_confirmed = self._tx_pending
+            return self._finish_final_answer()
         if self.role == 'responder':
             return self._finish_responder_final_request()
-        self._final_ack_confirmed = self._tx_pending
-        return self._finish_final_answer()
+        return _tx_after_1()
 
     def _link_setup_nacked(self, buf) -> bool:
         """The called station's CRC-reject of our link-setup, and the resend it asks
@@ -6591,8 +7146,8 @@ class VaraStationHandshake:
         This frame was read as a connect confirmation, and both links it brought
         up on air, K7EK-10 on 09-20 and K0SI on 09-23, stall-closed without a byte
         either way; K0SI had keyed it behind our link-setup on three nights before,
-        and never answered the retries that followed 8-12 s later. VARA HF keys the
-        same payload when a frame's CRC fails, and a VARA HF responder behind a good
+        and never answered the retries that followed 8-12 s later. The station keys the
+        same payload when a frame's CRC fails, and a responder behind a good
         link-setup keys the two-tone connected-ack and nothing else. So the peer is
         saying it heard a link-setup and could not read it.
 
@@ -6608,7 +7163,7 @@ class VaraStationHandshake:
         level-3 link-setup on 2026-11-08 and answered none of the level-3 resends
         behind it, as KB8AY on 09-27 and K5FIT on 09-24 had; K5FIT's level-1
         offer after the restart connected. Having NAKed, the peer listens below
-        the level it could not read. What a VARA HF caller does after this frame
+        the level it could not read. What a caller does after this frame
         has never been recorded.
         """
         if not self.called:
@@ -6656,8 +7211,9 @@ class VaraStationHandshake:
         self.io.log(f"resending the link-setup at once, at level "
                     f"{max(1, self._setup_level - 1)} (floor 1): a peer that NAKed a "
                     "link-setup listens below the level it could not read")
-        self.resend_link_setup()
-        return True
+        def _tx_resume_1(_tx_value_2):
+            return True
+        return _completion.then(self.resend_link_setup(), _tx_resume_1)
 
     def _peer_over_answer(self, samples, track: tuple | None = None) -> bool:
         """True when this audio is the gateway answering a DATA over of ours
@@ -6762,7 +7318,7 @@ class VaraStationHandshake:
         wrong  [see _peer_data_nak].
 
         Read only as the answer to the first query of an over never retried,
-        which is where VE3WLR keyed it and then 288/1117 to the second. A VARA HF
+        which is where VE3WLR keyed it and then 288/1117 to the second. A
         responder keyed it too to a wrong-phase query behind a retry it had read
         on 2026-09-19, so there it is still nothing  [doc 24]."""
         if not self._first_query_fresh():
@@ -6822,9 +7378,9 @@ class VaraStationHandshake:
         believe the turn already is — a peer that is still asking has not read the
         one we keyed, and the frame is the only thing that says so. With a queue
         the turn stays here: our own over drains it and the release follows on the
-        peer's answer to that, which is where VARA HF stations put it.
+        peer's answer to that, which is where stations put it.
 
-        Behind a hand-over of ours the queue does not matter: a VARA HF peer repeats an
+        Behind a hand-over of ours the queue does not matter: a peer repeats an
         unread hand-over for as long as the peer repeats 1078/1, with data
         queued, and asks behind the 1078/63 that follows (TURN-REQUEST-63).
 
@@ -6833,95 +7389,129 @@ class VaraStationHandshake:
         confirmation, and the answerer, having released, asked for the turn.
         Held as unproven, the ask left each end waiting on the other for 78 s.
         """
+        changes_turn: object
+        keyed: object
+        pending: object
         self._handover_unheard = False
+        def _tx_after_1():
+            def _tx_after_2():
+                def _tx_after_3():
+                    def _tx_after_4():
+                        nonlocal changes_turn
+                        changes_turn = self.turn != _TURN_PEER
+                        def _tx_resume_5(_tx_value_6):
+                            nonlocal keyed
+                            keyed = _tx_value_6
+                            if keyed and changes_turn:
+                                self._progressed_past_release()
+                            return keyed
+                        return _completion.then(self._release_on_ask(), _tx_resume_5)
+                    if self._txq or self._tx_pending is not None:
+                        def _tx_after_7():
+                            nonlocal changes_turn
+                            def _tx_after_8():
+                                nonlocal pending
+                                pending = int(self._tx_pending is not None)
+                                self.io.log(f"rx turn-request from {self.called} — "
+                                            f"{pending} unacknowledged block(s), "
+                                            f"{len(self._txq)} queued; retaining the turn (not progress)")
+                                return False
+                            if raw and self._final_over_was_read():
+                                # A responder always keys the ACK before a turn-request, and no
+                                # session tape holds a turn-request without a preceding ACK, so a
+                                # turn-request IN THE TURNAROUND OF our final short over is proof
+                                # it was read — the BW2300 equivalent of the BW2750 final-answer
+                                # confirmation the 2026-09-10 BW2300/BW2750 handovers
+                                # measured, where every wide handover released on the
+                                # 17-symbol form [K0SI 40 m 2026-09-16]. Grant the turn rather
+                                # than retaining it and closing.
+                                self.io.log(f"rx turn-request from {self.called} behind our final "
+                                            "over — a responder acks before it asks, so the over "
+                                            "was read; granting the turn")
+                                changes_turn = self.turn != _TURN_PEER
+                                def _tx_after_9():
+                                    self._close_echo_window()
+                                    self._owe_nothing()
+                                    self._settle_host_payload()
+                                    self._tx_pending = None
+                                    self._tx_recovering = False
+                                    self._tx_retries = 0
+                                    self._reset_final_ack_recovery()
+                                    self._into_our_turn = 0
+                                    if changes_turn:
+                                        self._progressed_past_release()
+                                    return True
+                                def _tx_resume_10(_tx_value_11):
+                                    if not _tx_value_11:
+                                        # The release never reached the air, so the turn is still ours
+                                        # and so is the over: retiring it here would drop the last
+                                        # block of the message on a burst the peer never heard. And
+                                        # the release is NOT owed — `_release_turn` owes it on every
+                                        # refusal, and that branch runs ahead of the retry and hands
+                                        # the turn away with the over still pending, which strands it
+                                        # where nothing retries it  [see idle_keepalive]. The over
+                                        # comes first; the turn goes back when it is acknowledged.
+                                        self._release_owed = False
+                                        self.io.log("the release was not transmitted — retaining the "
+                                                    "turn and the final over for the retry")
+                                        return False
+                                    return _tx_after_9()
+                                return _completion.then(self._release_on_ask(), _tx_resume_10)
+                            return _tx_after_8()
+                        if self._final_ack_candidate():
+                            self.io.log(f"rx turn-request from {self.called} — "
+                                        "a final short over is still unacknowledged")
+                            def _tx_after_12():
+                                return self._query_final_answer()
+                            if raw and query_reply and self._stream_owns_turn_request and self._final_query_fresh():
+                                self._final_ack_confirmed = self._tx_pending
+                                return self._finish_final_answer()
+                            return _tx_after_12()
+                        return _tx_after_7()
+                    return _tx_after_4()
+                if self._receive_ack_recovery is not None:
+                    # A peer asks only once it has retired its delivery, so it took the
+                    # final ACK we were repeating and its confirmation went unread. Its
+                    # ask stands in for that confirmation; ours, 850/1, follows as it
+                    # does behind the confirmation, and the grant opens our over.
+                    if self._receive_ack_recovery == 'ack':
+                        self._owe_nothing()
+                        self._receive_ack_recovery = 'request'
+                        self._progressed()
+                    self.io.log(f"rx turn-request from {self.called} — it took our final "
+                                "DATA acknowledgement; requesting the turn")
+                    return self._tx_turn_request()
+                return _tx_after_3()
+            if self._released and self.turn != _TURN_OURS and (self._tx_pending is None):
+                self.io.log(f"rx turn-request from {self.called} behind our release — "
+                            f"it went unread, releasing again, {len(self._txq)} block(s) queued")
+                return self._release_on_ask(idle=self._release_idle)
+            return _tx_after_2()
         if self._final_request_granted and self.turn == _TURN_PEER:
-            return raw and self._send_burst(VF.SESSION_DRAINED)
-        if self._released and self.turn != _TURN_OURS and self._tx_pending is None:
-            self.io.log(f"rx turn-request from {self.called} behind our release — "
-                        f"it went unread, releasing again, {len(self._txq)} block(s) queued")
-            return self._release_on_ask(idle=self._release_idle)
-        if self._receive_ack_recovery is not None:
-            # A peer asks only once it has retired its delivery, so it took the
-            # final ACK we were repeating and its confirmation went unread. Its
-            # ask stands in for that confirmation; ours, 850/1, follows as it
-            # does behind the confirmation, and the grant opens our over.
-            if self._receive_ack_recovery == 'ack':
-                self._owe_nothing()
-                self._receive_ack_recovery = 'request'
-                self._progressed()
-            self.io.log(f"rx turn-request from {self.called} — it took our final "
-                        "DATA acknowledgement; requesting the turn")
-            return self._tx_turn_request()
-        if self._txq or self._tx_pending is not None:
-            if self._final_ack_candidate():
-                self.io.log(f"rx turn-request from {self.called} — "
-                            "a final short over is still unacknowledged")
-                if (raw and query_reply and self._stream_owns_turn_request
-                        and self._final_query_fresh()):
-                    self._final_ack_confirmed = self._tx_pending
-                    return self._finish_final_answer()
-                return self._query_final_answer()
-            if raw and self._final_over_was_read():
-                # A responder always keys the ACK before a turn-request, and no
-                # VARA HF tape holds a turn-request without a preceding ACK, so a
-                # turn-request IN THE TURNAROUND OF our final short over is proof
-                # it was read — the BW2300 equivalent of the BW2750 final-answer
-                # confirmation the 2026-09-10 BW2300/BW2750 handovers
-                # measured, where every wide handover released on the
-                # 17-symbol form [K0SI 40 m 2026-09-16]. Grant the turn rather
-                # than retaining it and closing.
-                self.io.log(f"rx turn-request from {self.called} behind our final "
-                            "over — a responder acks before it asks, so the over "
-                            "was read; granting the turn")
-                changes_turn = self.turn != _TURN_PEER
-                if not self._release_on_ask():
-                    # The release never reached the air, so the turn is still ours
-                    # and so is the over: retiring it here would drop the last
-                    # block of the message on a burst the peer never heard. And
-                    # the release is NOT owed — `_release_turn` owes it on every
-                    # refusal, and that branch runs ahead of the retry and hands
-                    # the turn away with the over still pending, which strands it
-                    # where nothing retries it  [see idle_keepalive]. The over
-                    # comes first; the turn goes back when it is acknowledged.
-                    self._release_owed = False
-                    self.io.log("the release was not transmitted — retaining the "
-                                "turn and the final over for the retry")
-                    return False
-                self._close_echo_window()
-                self._owe_nothing()
-                self._settle_host_payload()
-                self._tx_pending = None
-                self._tx_recovering = False
-                self._tx_retries = 0
-                self._reset_final_ack_recovery()
-                self._into_our_turn = 0
-                if changes_turn:
-                    self._progressed_past_release()
-                return True
-            pending = int(self._tx_pending is not None)
-            self.io.log(f"rx turn-request from {self.called} — "
-                        f"{pending} unacknowledged block(s), "
-                        f"{len(self._txq)} queued; retaining the turn (not progress)")
-            return False
-        changes_turn = self.turn != _TURN_PEER
-        keyed = self._release_on_ask()
-        if keyed and changes_turn:
-            self._progressed_past_release()
-        return keyed
+            if raw:
+                def _tx_resume_13(_tx_value_14):
+                    return _tx_value_14
+                return _completion.then(self._send_burst(VF.SESSION_DRAINED), _tx_resume_13)
+            return raw
+        return _tx_after_1()
 
     def _release_on_ask(self, idle: bool = False) -> bool:
         """The release the peer's 1078/1 asked for. What answers it is the
         peer's over or its 1078/63, not the poll. Waiting on the poll, the ask
         went 0.45-1.07 s into 1078/63 four times: the band dipped inside it, or never read lit under it, and the
         poll's wait ran out  [see _TURN_IDLE_WAIT_S]."""
-        keyed = self._release_turn(idle=idle)
-        if keyed and self._release_answer_due:
-            self._release_answer_due = False
-            self._ask_not_before = time.monotonic() + _TURN_IDLE_WAIT_S
-        elif keyed and self.bw != "500" and self.role == "initiator" and not self.chat:
-            # The wide CHAT OFF answer is taken to come as BW500's does.
-            self._ask_not_before = time.monotonic() + _TURN_IDLE_WAIT_S
-        return keyed
+        keyed: object
+        def _tx_resume_1(_tx_value_2):
+            nonlocal keyed
+            keyed = _tx_value_2
+            if keyed and self._release_answer_due:
+                self._release_answer_due = False
+                self._ask_not_before = self._clock() + _TURN_IDLE_WAIT_S
+            elif keyed and self.bw != "500" and self.role == "initiator" and not self.chat:
+                # The wide CHAT OFF answer is taken to come as BW500's does.
+                self._ask_not_before = self._clock() + _TURN_IDLE_WAIT_S
+            return keyed
+        return _completion.then(self._release_turn(idle=idle), _tx_resume_1)
 
     def _progressed_past_release(self) -> None:
         """Progress behind a release just keyed, which keeps that release's
@@ -6940,7 +7530,7 @@ class VaraStationHandshake:
         exactly as it drains on the peer's control burst. What it does NOT settle
         is the turn itself: no recording holds this frame answering a turn-request.
 
-        An empty queue keys nothing, and gives nothing back either. The VARA HF station
+        An empty queue keys nothing, and gives nothing back either. The station
         that recorded these sessions took this answer and said nothing for 11.7 s,
         and that silence is a station which had ALREADY RELEASED THE TURN: the
         consequence, not the act. Reading it as "do not key this instant" is what
@@ -6949,40 +7539,49 @@ class VaraStationHandshake:
         cadence's [see idle_keepalive], which reads the queue once a tick rather
         than once per burst the peer chooses to answer with.
         """
+        action: object
         self._handover_unheard = False
         if self._receive_ack_recovery == 'request':
             self.io.log('duplicate ACK confirmation while awaiting turn grant (not progress)')
             return
+        def _tx_after_1():
+            nonlocal action
+            self._close_echo_window()
+            self._into_our_turn = 0
+            self._progressed()
+            def _tx_after_2():
+                return
+            if self.turn == _TURN_OURS and (self._txq or self._tx_pending is not None):
+                action = ("soliciting the outstanding over's answer" if self._tx_pending else
+                          f"keying the next of {len(self._txq)} queued over(s)")
+                self.io.log("rx session-idle-response — the peer is listening; "
+                            + action)
+                def _tx_resume_3(_tx_value_4):
+                    return _tx_after_2()
+                return _completion.then(self._tx_data_over(), _tx_resume_3)
+            self.io.log("rx session-idle-response — the peer is listening")
+            return _tx_after_2()
         if self._receive_ack_recovery == 'ack':
-            # A VARA HF peer accepted our repeated final-DATA acknowledgement. It has
+            # A peer accepted our repeated final-DATA acknowledgement. It has
             # not granted the turn: ask with the long recovery request first.
             self._owe_nothing()
             self._receive_ack_recovery = 'request'
+            # The peer answered a burst of ours, which is what the idle budget is
+            # counting the absence of  [see _MAX_WITHOUT_PROGRESS].
             self._progressed()
             self.io.log('peer confirmed final DATA acknowledgement; '
                         'requesting the turn')
-            self._tx_turn_request()
-            return
-        self._close_echo_window()
-        self._into_our_turn = 0
-        # The peer answered a burst of ours, which is what the idle budget is
-        # counting the absence of  [see _MAX_WITHOUT_PROGRESS].
-        self._progressed()
-        if self.turn == _TURN_OURS and (self._txq or self._tx_pending is not None):
-            action = ("soliciting the outstanding over's answer" if self._tx_pending else
-                      f"keying the next of {len(self._txq)} queued over(s)")
-            self.io.log("rx session-idle-response — the peer is listening; "
-                        + action)
-            self._tx_data_over()
-        else:
-            self.io.log("rx session-idle-response — the peer is listening")
+            def _tx_resume_5(_tx_value_6):
+                return
+            return _completion.then(self._tx_turn_request(), _tx_resume_5)
+        return _tx_after_1()
 
     def _peer_low_record_answer(self, x: np.ndarray, track: tuple) -> bool:
-        """A VARA HF BW500 receiver's answer to a record-0 or record-1 over of ours:
+        """A BW500 receiver's answer to a record-0 or record-1 over of ours:
         the 32-symbol frame on the 288 stream at the continue's own frame index,
         ``1 + 62*frame``  [vara_frames, SESSION_RETRY_QUERY_ANSWER].
 
-        Read off the noisy VARA HF pair of 2026-09-23: B answered each level-1
+        Read off the noisy pair of 2026-09-23: B answered each level-1
         over the caller keyed with 288/1 or 288/373 0.04 s behind its last
         sample and nothing eight symbols long, and the caller took each as the
         continue it stands for."""
@@ -7014,7 +7613,9 @@ class VaraStationHandshake:
                 self._step_speed_limited(pending, frame)
         if not self._link_high_speed and self.bw == "500":
             self._singles = self._singles + 1 if frame == 0 else 0
-        self._took_control_burst(continue_reply=True)
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self._took_control_burst(continue_reply=True), _tx_resume_1)
 
     def _step_speed_limited(self, pending, frame: int) -> None:
         """A speed limited link: host levels 1-4 and BW500's frame-10 pair loss."""
@@ -7098,8 +7699,11 @@ class VaraStationHandshake:
         """The lawful answer to an over of ours: the turn is ours after all,
         whatever arrived into it before this  [see _over_into_our_turn].
 
-        With no over of ours out it answers our idle poll: a VARA HF peer answered
+        With no over of ours out it answers our idle poll: a peer answered
         the first of seven with a control burst on 2026-09-28."""
+        closed: object
+        high: object
+        quitting: object
         self._handover_unheard = False
         if (unresolved and self.chat and self.bw == "500"
                 and self._tx_pending is not None
@@ -7110,66 +7714,117 @@ class VaraStationHandshake:
             self.io.log("unnamed CHAT control tail — retaining final DATA "
                         "without delivery credit or turn release")
             return
+        def _tx_after_1():
+            nonlocal closed, high, quitting
+            if (self._intermediate_query_for is not None
+                    and self._intermediate_query_for == self._tx_pending
+                    and not continue_reply
+                    and not _phy.over_is_last(self._tx_pending[0], self.caller)):
+                self.io.log("control after intermediate query probe is not a "
+                            "validated continue — retaining pending DATA (not progress)")
+                return
+            self._intermediate_query_for = None
+            self._close_echo_window()
+            self._into_our_turn = 0
+            self._progressed()
+            self._owe_nothing()
+            self._settle_host_payload()
+            closed = (self._tx_pending is not None
+                      and _phy.over_is_last(self._tx_pending[0], self.caller))
+            quitting = closed and not self._txq and self._pending_is_quit()
+            if self._tx_pending is not None:
+                self._last_tx_level = _phy.host_level(self.bw, self._tx_pending[2])
+            high = (closed and self.chat and self.role == "initiator"
+                    and self._last_tx_level >= _IDLE_HANDBACK_LEVEL[self.bw])
+            if closed:
+                self._tx_recovering = False
+            self._tx_pending = None
+            self._tx_retries = 0
+            self._reset_final_ack_recovery()
+            def _tx_after_2():
+                def _tx_after_3():
+                    def _tx_after_4():
+                        return
+                    if not closed:
+                        def _tx_resume_5(_tx_value_6):
+                            if not _tx_value_6:
+                                def _tx_after_7():
+                                    return _tx_after_4()
+                                def _tx_resume_8(_tx_value_9):
+                                    if _tx_value_9:
+                                        if self._txq:
+                                            self._ask_owed = True
+                                            return _tx_after_7()
+                                        return _tx_after_7()
+                                    if _tx_value_9:
+                                        self._ask_owed = True
+                                        return _tx_after_7()
+                                    return _tx_after_7()
+                                # Behind a delivery that closed at level 6 or above a CHAT ON
+                                # caller can hand over in 11 symbols [data-census 2026-10-18].
+                                return _completion.then(self._release_turn(idle, traffic=ask, recovered=recovered), _tx_resume_8)
+                            return _tx_after_4()
+                        return _completion.then(self._tx_data_over(), _tx_resume_5)
+                    if closed:
+                        def _tx_after_10():
+                            return _tx_after_4()
+                        def _tx_resume_11(_tx_value_12):
+                            if _tx_value_12:
+                                if self._txq:
+                                    self._ask_owed = True
+                                    return _tx_after_10()
+                                return _tx_after_10()
+                            if _tx_value_12:
+                                self._ask_owed = True
+                                return _tx_after_10()
+                            return _tx_after_10()
+                        return _completion.then(self._release_turn(idle, traffic=ask, recovered=recovered), _tx_resume_11)
+                    return _tx_after_4()
+                if closed and high and (idle or ask) and (not self._txq):
+                    def _tx_after_13():
+                        return
+                    if idle:
+                        def _tx_resume_14(_tx_value_15):
+                            return _tx_after_13()
+                        return _completion.then(self._answer_final_ack_idle(), _tx_resume_14)
+                    def _tx_resume_16(_tx_value_17):
+                        return _tx_after_13()
+                    return _completion.then(self._grant_held_turn(), _tx_resume_16)
+                return _tx_after_3()
+            if quitting:
+                # A closing station keys its close 0.1 s behind the answer to its
+                # quit, with no release and no ask, host DISCONNECT or not
+                # (handover1, handover2, 2026-08-26).
+                self.io.log("our quit was answered — closing")
+                self.quit_answered = True
+                def _tx_resume_18(_tx_value_19):
+                    return
+                return _completion.then(self.disconnect(), _tx_resume_18)
+            return _tx_after_2()
         if self._holding_idle():
             self._close_echo_window()
             self._progressed()
-            if ask and not self._txq:
-                self._grant_held_turn()
-                return
-            if idle:
-                # Frame 1 is a poll, never the answer to ours: the peer holds the
-                # turn, and unanswered it repeats every 2.3 s.
-                self.io.log(f"rx control burst frame 1 from {self.called} — its "
-                            "poll; the turn is its own")
-                self._hand_turn_over()
-                self._took_poll()
-                return
-            self.io.log(f"rx control burst — {self.called} answered our poll")
-            return
-        if (self._intermediate_query_for is not None
-                and self._intermediate_query_for == self._tx_pending
-                and not continue_reply
-                and not _phy.over_is_last(self._tx_pending[0], self.caller)):
-            self.io.log("control after intermediate query probe is not a "
-                        "validated continue — retaining pending DATA (not progress)")
-            return
-        self._intermediate_query_for = None
-        self._close_echo_window()
-        self._into_our_turn = 0
-        self._progressed()
-        self._owe_nothing()
-        self._settle_host_payload()
-        closed = (self._tx_pending is not None
-                  and _phy.over_is_last(self._tx_pending[0], self.caller))
-        quitting = closed and not self._txq and self._pending_is_quit()
-        if self._tx_pending is not None:
-            self._last_tx_level = _phy.host_level(self.bw, self._tx_pending[2])
-        high = (closed and self.chat and self.role == "initiator"
-                and self._last_tx_level >= _IDLE_HANDBACK_LEVEL[self.bw])
-        if closed:
-            self._tx_recovering = False
-        self._tx_pending = None
-        self._tx_retries = 0
-        self._reset_final_ack_recovery()
-        if quitting:
-            # A stock quitter keys its close 0.1 s behind the answer to its
-            # quit, with no release and no ask, host DISCONNECT or not
-            # (handover1, handover2, 2026-08-26).
-            self.io.log("our quit was answered — closing")
-            self.quit_answered = True
-            self.disconnect()
-            return
-        if closed and high and (idle or ask) and not self._txq:
-            # Behind a delivery that closed at level 6 or above a VARA HF CHAT ON
-            # caller can hand over in 11 symbols [data-census 2026-10-18].
-            if idle:
-                self._answer_final_ack_idle()
-            else:
-                self._grant_held_turn()
-            return
-        if closed or not self._tx_data_over():
-            if self._release_turn(idle, traffic=ask, recovered=recovered) and self._txq:
-                self._ask_owed = True
+            def _tx_after_20():
+                def _tx_after_21():
+                    self.io.log(f"rx control burst — {self.called} answered our poll")
+                    return
+                if idle:
+                    # Frame 1 is a poll, never the answer to ours: the peer holds the
+                    # turn, and unanswered it repeats every 2.3 s.
+                    self.io.log(f"rx control burst frame 1 from {self.called} — its "
+                                "poll; the turn is its own")
+                    def _tx_resume_22(_tx_value_23):
+                        def _tx_resume_24(_tx_value_25):
+                            return
+                        return _completion.then(self._took_poll(), _tx_resume_24)
+                    return _completion.then(self._hand_turn_over(), _tx_resume_22)
+                return _tx_after_21()
+            if ask and (not self._txq):
+                def _tx_resume_26(_tx_value_27):
+                    return
+                return _completion.then(self._grant_held_turn(), _tx_resume_26)
+            return _tx_after_20()
+        return _tx_after_1()
 
     def _pending_is_quit(self) -> bool:
         if (self.chat or self._tx_pending is None
@@ -7179,34 +7834,47 @@ class VaraStationHandshake:
 
     def _answer_final_ack_idle(self) -> None:
         """Confirm the peer's empty turn after a high-speed final DATA ACK."""
-        if self.bw == "500":
-            # A stock peer delivers DATA to its host even when it rejects
+        def _tx_after_1():
+            def _tx_after_2():
+                self.io.log(f"tx caller-idle-answer keyed-by={self.called} — turn released, "
+                            "nothing queued")
+                def _tx_resume_3(_tx_value_4):
+                    self._handed_high = True
+                    return
+                return _completion.then(self._hand_turn_over(), _tx_resume_3)
+            def _tx_resume_5(_tx_value_6):
+                if not _tx_value_6:
+                    return
+                return _tx_after_2()
+            return _completion.then(self._tx_responder_reply(VF.idle_answer(self.called, self.bw)[0], 'caller-idle-answer'), _tx_resume_5)
+        if self.bw == '500':
+            def _tx_resume_7(_tx_value_8):
+                return
+            # A peer delivers DATA to its host even when it rejects
             # this handback, and a QSY then leaves it repeating frame 1 on the
             # old frequency. The complete f20 holds there at every record
             # (2026-10-25 departure bench); the 11-symbol form KI5IXX's peer
             # took on that bench is frame 20  [VF.idle_answer], not yet keyed
             # here on the air.
-            self._release_turn(idle=True)
-            return
-        if not self._tx_responder_reply(VF.idle_answer(self.called, self.bw)[0],
-                                        "caller-idle-answer"):
-            return
-        self.io.log(f"tx caller-idle-answer keyed-by={self.called} — turn released, "
-                    "nothing queued")
-        self._hand_turn_over()
-        self._handed_high = True
+            return _completion.then(self._release_turn(idle=True), _tx_resume_7)
+        return _tx_after_1()
 
     def _grant_held_turn(self) -> None:
         """The peer's frame 0 while the turn is ours, or behind our 11-symbol
-        handover, with nothing here: it has traffic, and a VARA HF holder grants it the
+        handover, with nothing here: it has traffic, and a holder grants it the
         turn with the caller's frame 13."""
-        if not self._tx_responder_reply(VF.caller_turn_grant(self.called, self.bw),
-                                        "caller-turn-grant"):
-            return
-        self.io.log(f"tx caller-turn-grant keyed-by={self.called} — {self.called} "
-                    "has traffic")
-        self._hand_turn_over()
-        self._traffic_granted = self._peer_over
+        def _tx_after_1():
+            self.io.log(f"tx caller-turn-grant keyed-by={self.called} — {self.called} "
+                        "has traffic")
+            def _tx_resume_2(_tx_value_3):
+                self._traffic_granted = self._peer_over
+                return
+            return _completion.then(self._hand_turn_over(), _tx_resume_2)
+        def _tx_resume_4(_tx_value_5):
+            if not _tx_value_5:
+                return
+            return _tx_after_1()
+        return _completion.then(self._tx_responder_reply(VF.caller_turn_grant(self.called, self.bw), 'caller-turn-grant'), _tx_resume_4)
 
     def _took_stall_answer(self) -> None:
         """The peer answered while it still owed us something: whatever the ladder
@@ -7230,7 +7898,7 @@ class VaraStationHandshake:
 
         A gateway releases after its own over has been answered, whether or not
         anything asked — three arms of 2026-08-29 keyed it 0.13-0.15 s behind our
-        control burst, and it is the same handover read between VARA HF
+        control burst, and it is the same handover read between
         stations. Nothing ran the search there: `_stream_grant` owns this frame only
         between a request of ours and its answer, and the turn was the peer's.
 
@@ -7238,7 +7906,7 @@ class VaraStationHandshake:
         it is the over; without one the channel goes straight back. Not the idle
         poll of an 11-symbol grant  [see _hold_idle]: the frame is what tells the
         two apart. A grant follows a peer's short close, drained (KD7UHR, and a
-        VARA HF station on 2026-09-28); this release followed a full 89-byte greeting over
+        station on 2026-09-28); this release followed a full 89-byte greeting over
         broken mid-word, with more to come (KB5LZK, N5TW, 2026-08-29). Neither
         answer is proven here on air: the one release keyed back in time, KE8LVA
         2026-08-30 at 77 ms, drew nothing further.
@@ -7268,10 +7936,21 @@ class VaraStationHandshake:
         self.io.log(f"rx session-turn-release-responder — {self.called} handed "
                     f"the channel over unasked, named {self._grant_held:+.3f} s "
                     "from its last symbol")
+        def _tx_after_1():
+            return
         if self._close_asked_at is not None or self._close_owed_at is not None:
-            self.disconnect(acquire=self._close_asked_at is not None)
-        elif not self._tx_data_over():
-            self._release_turn()
+            def _tx_resume_2(_tx_value_3):
+                return _tx_after_1()
+            return _completion.then(self.disconnect(acquire=self._close_asked_at is not None), _tx_resume_2)
+        def _tx_after_4():
+            return _tx_after_1()
+        def _tx_resume_5(_tx_value_6):
+            if not _tx_value_6:
+                def _tx_resume_7(_tx_value_8):
+                    return _tx_after_4()
+                return _completion.then(self._release_turn(), _tx_resume_7)
+            return _tx_after_4()
+        return _completion.then(self._tx_data_over(), _tx_resume_5)
 
     def _took_drained_handover(self) -> None:
         """The peer's delivery has drained while its release was owed: the turn
@@ -7279,7 +7958,7 @@ class VaraStationHandshake:
         [see :meth:`_drained_hands_over`].
 
         Empty, the turn is held and polled as behind the 11-symbol grant
-        [see :meth:`_hold_idle`]: a recorded VARA HF caller keyed
+        [see :meth:`_hold_idle`]: a recorded caller keyed
         its frame-1 poll 0.24 s behind this frame, and the callee answered with
         its idle-response, or asks with what it has since queued.
         """
@@ -7291,10 +7970,21 @@ class VaraStationHandshake:
         self.io.log(f"rx session-drained-responder — {self.called}'s delivery "
                     f"has drained, taking the turn, named "
                     f"{self._grant_held:+.3f} s from its last symbol")
+        def _tx_after_1():
+            return
         if self._close_asked_at is not None:
-            self.disconnect(acquire=True)
-        elif not self._tx_data_over():
-            self._hold_idle()
+            def _tx_resume_2(_tx_value_3):
+                return _tx_after_1()
+            return _completion.then(self.disconnect(acquire=True), _tx_resume_2)
+        def _tx_after_4():
+            return _tx_after_1()
+        def _tx_resume_5(_tx_value_6):
+            if not _tx_value_6:
+                def _tx_resume_7(_tx_value_8):
+                    return _tx_after_4()
+                return _completion.then(self._hold_idle(), _tx_resume_7)
+            return _tx_after_4()
+        return _completion.then(self._tx_data_over(), _tx_resume_5)
 
     def _took_turn_grant(self) -> None:
         """The same handover at 11 symbols  [see :meth:`_peer_turn_grant`]."""
@@ -7307,17 +7997,27 @@ class VaraStationHandshake:
         self.io.log(f"rx turn grant — {self.called}'s control burst handed the "
                     f"channel over unasked, named {self._grant_held:+.3f} s from "
                     "its last symbol")
+        def _tx_after_1():
+            def _tx_after_2():
+                return
+            def _tx_resume_3(_tx_value_4):
+                if not _tx_value_4:
+                    def _tx_resume_5(_tx_value_6):
+                        return _tx_after_2()
+                    return _completion.then(self._hold_idle(), _tx_resume_5)
+                return _tx_after_2()
+            return _completion.then(self._tx_data_over(), _tx_resume_3)
         if self._close_asked_at is not None:
-            self.disconnect(acquire=True)
-            return
-        if not self._tx_data_over():
-            self._hold_idle()
+            def _tx_resume_7(_tx_value_8):
+                return
+            return _completion.then(self.disconnect(acquire=True), _tx_resume_7)
+        return _tx_after_1()
 
     def _hold_idle(self) -> None:
         """Hold a turn we were handed with nothing to send: poll the peer rather
         than hand the turn straight back.
 
-        VARA HF stations at BW500 and BW2300, 2026-09-28: handed the turn empty, a
+        stations at BW500 and BW2300, 2026-09-28: handed the turn empty, a
         station keys its control burst, frame 1, into the grant's turnaround, then
         every 12.06 s; the peer answers each with session-idle-response, and after
         seven the holder keys the disconnect. Session-drained is keyed by a station
@@ -7328,8 +8028,10 @@ class VaraStationHandshake:
         handover keeps the release  [see _took_responder_release].
         """
         self._idle_polls = 0
-        self._poll_at = time.monotonic()
-        self._idle_poll()
+        self._poll_at = self._clock()
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self._idle_poll(), _tx_resume_1)
 
     def _holding_idle(self) -> bool:
         """Polling a turn we hold empty, or asking from it for data that came."""
@@ -7342,22 +8044,27 @@ class VaraStationHandshake:
         """Host data for a turn we hold and poll: ask with our control burst,
         frame 0, and deliver once the peer answers with its drained frame.
 
-        VARA HF stations at BW500, 2026-09-29: data queued between polls went out as frame 0 0.16 s after the
+        stations at BW500, 2026-09-29: data queued between polls went out as frame 0 0.16 s after the
         queue, the callee answered 288/807 0.58 s later, and the over followed.
         Keyed straight, our over went unread and the peer timed out (q1, q2).
         Unanswered, frame 0 goes again on the poll's cadence and within its
-        count: no recording has shown a VARA HF station's frame 0 go unanswered.
+        count: no recording has shown a station's frame 0 go unanswered.
 
         ``behind`` holds the ask for a frame of the peer's that is due first,
         as our poll's answer is: asked across it, frame 0 lands on it and goes
-        unheard (2026-10-21). A VARA HF station asks behind it."""
+        unheard (2026-10-21). A station asks behind it."""
         self.turn = _TURN_ASKED
-        now = time.monotonic()
+        now = self._clock()
         self._poll_at = max(now + behind, self._poll_answer_by if self.role == "responder" else 0.0)
         if self._poll_at > now:
             return
-        if not getattr(self.io, "receiving", False):
-            self._idle_poll()
+        def _tx_after_1():
+            return
+        if not getattr(self.io, 'receiving', False):
+            def _tx_resume_2(_tx_value_3):
+                return _tx_after_1()
+            return _completion.then(self._idle_poll(), _tx_resume_2)
+        return _tx_after_1()
 
     def idle_poll_due_in(self) -> float | None:
         """Time until the next idle poll of a turn we hold empty, or until a
@@ -7365,7 +8072,7 @@ class VaraStationHandshake:
         behind progress, and the ask's cadence is 12.06: on the tick alone it
         went out 20 s behind the handover it was missing."""
         if self._close_owed_at is not None:
-            return max(0.0, self._close_owed_at + _CLOSE_WAIT_S - time.monotonic())
+            return max(0.0, self._close_owed_at + _CLOSE_WAIT_S - self._clock())
         if self.bw in ('2300', '2750') and self._ack_unheard() or self._chat_ack_repeats():
             if self._held_answer is not None or getattr(self.io, 'receiving', False):
                 return None
@@ -7381,39 +8088,66 @@ class VaraStationHandshake:
     def _idle_poll(self) -> None:
         """The poll due now, or the close once the last has gone unspent.
 
-        Outside chat the count is not reset by answers: a VARA HF holder closed
+        Outside chat the count is not reset by answers: a holder closed
         after seven polls, all answered. Chat keeps polling while answers reset
         the separate no-progress budget."""
-        if time.monotonic() < self._poll_at:
+        count: object
+        first: object
+        peer: object
+        if self._clock() < self._poll_at:
             return
+        def _tx_after_1():
+            def _tx_after_2():
+                nonlocal count, first, peer
+                self._idle_polls += 1
+                first = self._idle_polls == 1 and self.role == "initiator"
+                self._poll_at = self._clock() + (_IDLE_POLL_FIRST_S if first else _IDLE_POLL_S)
+                self.idle_keyed += 1
+                count = (f"{self._idle_polls} polls" if self.chat
+                         else f"{self._idle_polls}/{_IDLE_POLLS}")
+                peer = self.caller if self.role == "responder" else self.called
+                def _tx_after_3():
+                    return
+                if self._txq:
+                    def _tx_after_4():
+                        return _tx_after_3()
+                    def _tx_resume_5(_tx_value_6):
+                        if _tx_value_6:
+                            self.io.log(f"{len(self._txq)} block(s) queued — asking "
+                                        f"{peer} for the turn we hold ({count})")
+                            return _tx_after_4()
+                        return _tx_after_4()
+                    return _completion.then(self._tx_control_burst(), _tx_resume_5)
+                def _tx_after_7():
+                    return _tx_after_3()
+                def _tx_resume_8(_tx_value_9):
+                    if _tx_value_9:
+                        self._poll_answer_by = self._clock() + _POLL_ANSWER_S
+                        self.io.log(f"holding the turn with nothing queued — polled "
+                                    f"{peer} ({count})")
+                        return _tx_after_7()
+                    return _tx_after_7()
+                return _completion.then(self._tx_control_burst(frame=1), _tx_resume_8)
+            if self.chat:
+                def _tx_after_10():
+                    self._since_progress += 1
+                    return _tx_after_2()
+                if self._since_progress >= _MAX_WITHOUT_PROGRESS:
+                    self._recovery_report('closing')
+                    self._recording_reason = 'inactivity or recovery budget exhausted'
+                    def _tx_resume_11(_tx_value_12):
+                        return
+                    return _completion.then(self.disconnect(), _tx_resume_11)
+                return _tx_after_10()
+            return _tx_after_2()
         if not self.chat and self._idle_polls >= _IDLE_POLLS:
             self.io.log(f"{_IDLE_POLLS} polls with nothing to send either way — "
                         f"closing the link to {self.called}")
             self._recording_reason = 'inactivity or recovery budget exhausted'
-            self.disconnect()
-            return
-        if self.chat:
-            if self._since_progress >= _MAX_WITHOUT_PROGRESS:
-                self._recovery_report('closing')
-                self._recording_reason = 'inactivity or recovery budget exhausted'
-                self.disconnect()
+            def _tx_resume_13(_tx_value_14):
                 return
-            self._since_progress += 1
-        self._idle_polls += 1
-        first = self._idle_polls == 1 and self.role == "initiator"
-        self._poll_at = time.monotonic() + (_IDLE_POLL_FIRST_S if first else _IDLE_POLL_S)
-        self.idle_keyed += 1
-        count = (f"{self._idle_polls} polls" if self.chat
-                 else f"{self._idle_polls}/{_IDLE_POLLS}")
-        peer = self.caller if self.role == "responder" else self.called
-        if self._txq:
-            if self._tx_control_burst():
-                self.io.log(f"{len(self._txq)} block(s) queued — asking "
-                            f"{peer} for the turn we hold ({count})")
-        elif self._tx_control_burst(frame=1):
-            self._poll_answer_by = time.monotonic() + _POLL_ANSWER_S
-            self.io.log(f"holding the turn with nothing queued — polled "
-                        f"{peer} ({count})")
+            return _completion.then(self.disconnect(), _tx_resume_13)
+        return _tx_after_1()
 
     def _confirm_open(self) -> bool:
         """Our confirm is on the air and the callee has neither delivered nor
@@ -7437,7 +8171,7 @@ class VaraStationHandshake:
         """The callee acknowledged our confirm with its control burst, frame 0:
         key the confirm again at 32 symbols, which hands it the turn.
 
-        A VARA HF caller does, every time and at both bandwidths: VARA HF stations,
+        A caller does, every time and at both bandwidths: stations,
         2026-09-28/29, five sessions. 1551/181 is answered by the ack and the ack by 1550/373 0.57 s
         behind it, the same lattice position at 32 symbols; the callee then
         polls, or delivers if it has something. Keepalive-A, 1550/187, is that
@@ -7449,7 +8183,9 @@ class VaraStationHandshake:
         self._released = True
         long = _CONFIRM_LONG[self._confirm_start]
         self.io.log(f"rx control burst — {self.called} acknowledged our confirm")
-        self._send_burst(long)
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self._send_burst(long), _tx_resume_1)
 
     def _took_peer_close(self, kind='session-disconnect-request-responder') -> None:
         """The callee closed the link  [vara_frames, SESSION_DISCONNECT_REQ_RESPONDER].
@@ -7521,33 +8257,48 @@ class VaraStationHandshake:
 
     def _took_peer_control(self, frame: int | None) -> None:
         """The peer's control burst in its own turn behind our release. Under
-        CHAT ON frame 0 is its ask, and a VARA HF caller with nothing queued
+        CHAT ON frame 0 is its ask, and a caller with nothing queued
         answers it with the f13 release; anything else is its poll."""
         self._handover_unheard = False
+        def _tx_after_1():
+            # Any other frame ends the setup: from here frame 1 is a poll.
+            self._ack_answered = None
+            def _tx_after_2():
+                def _tx_resume_3(_tx_value_4):
+                    return
+                return _completion.then(self._took_poll(), _tx_resume_3)
+            if frame == 0 and (not self._txq) and (self._tx_pending is None):
+                def _tx_after_5():
+                    self.io.log(f"rx control burst frame 0 from {self.called} — it has "
+                                "traffic, handing the turn over")
+                    def _tx_resume_6(_tx_value_7):
+                        return
+                    return _completion.then(self._release_turn(traffic=True), _tx_resume_6)
+                if self._handed_high:
+                    def _tx_resume_8(_tx_value_9):
+                        return
+                    return _completion.then(self._grant_held_turn(), _tx_resume_8)
+                return _tx_after_5()
+            return _tx_after_2()
         if frame == 1 and self._ack_again():
             self.io.log(f"rx {self.called}'s connected-ack again — our f20 went unheard; "
                         "answering it again")
-            if self._release_turn(idle=True):
-                self._ack_answered = (self.progress, time.monotonic())
-            return
-        # Any other frame ends the setup: from here frame 1 is a poll.
-        self._ack_answered = None
-        if frame == 0 and not self._txq and self._tx_pending is None:
-            if self._handed_high:
-                self._grant_held_turn()
+            def _tx_after_10():
                 return
-            self.io.log(f"rx control burst frame 0 from {self.called} — it has "
-                        "traffic, handing the turn over")
-            self._release_turn(traffic=True)
-            return
-        self._took_poll()
+            def _tx_resume_11(_tx_value_12):
+                if _tx_value_12:
+                    self._ack_answered = (self.progress, self._clock())
+                    return _tx_after_10()
+                return _tx_after_10()
+            return _completion.then(self._release_turn(idle=True), _tx_resume_11)
+        return _tx_after_1()
 
     def _took_poll(self, said: str = "control-burst poll") -> None:
         """The peer's control burst while the turn is its own and nothing is
         queued here: it is polling, and the answer is the idle cadence's burst
         keyed into its turnaround.
 
-        A VARA HF responder handed the channel keys this burst every
+        A responder handed the channel keys this burst every
         2.3 s from 0.4 s after our release, for 60 s if nothing answers it, with
         its reply queued the whole while. On 2026-09-03 the reply came in every
         run where a keepalive of ours landed whole in the gap behind one poll: the
@@ -7558,7 +8309,7 @@ class VaraStationHandshake:
         the poll's turnaround restarts the polling: 38 of them answered 28 polls
         on 2026-09-03 and drew nothing.
 
-        Every poll is answered, with keepalive-B, and none is charged: VARA HF
+        Every poll is answered, with keepalive-B, and none is charged:
         stations on 2026-09-28 answered all seven of the callee's polls so,
         0.57 s behind each, and the callee closed the link itself at ~84 s. The
         2.3 s polls of 2026-09-03 are the same frame, control stream 1080 frame 1
@@ -7567,38 +8318,57 @@ class VaraStationHandshake:
         """
         self._handover_unheard = False
         self._polled = True
-        self._peer_poll_at = time.monotonic()
+        self._peer_poll_at = self._clock()
         self._confirm_acks = None
+        def _tx_after_1():
+            def _tx_after_2():
+                self.io.log(f"rx {said} from {self.called} — answering in "
+                            "its turnaround")
+                # Through the cadence, because everything else it decides still applies
+                # here — the give-up budget that closes a peer we cannot reach, an owed
+                # release, an owed ask, a rung of the ladder. What the flag says is that
+                # this tick was ASKED FOR: the peer's turn keys nothing on our own clock,
+                # and a poll is not our own clock  [see idle_keepalive].
+                self._answering_poll = True
+                def _tx_block_3():
+                    def _tx_resume_4(_tx_value_5):
+                        return _completion.NEXT
+                    return _completion.then(self.idle_keepalive(), _tx_resume_4)
+                def _tx_block_6():
+                    return _completion.NEXT
+                def _tx_block_7():
+                    self._answering_poll = False
+                    return _completion.NEXT
+                def _tx_after_8(_tx_flow_9):
+                    if _tx_flow_9.kind == "return":
+                        return _tx_flow_9.value
+                    return
+                return _completion.then(_completion.protected(_tx_block_3, [], _tx_block_6, _tx_block_7), _tx_after_8)
+            if self._txq and self._tx_pending is None:
+                # A station asks in answer to the poll
+                # [2026-09-28].
+                self.io.log(f"rx {said} from {self.called} — "
+                            f"{len(self._txq)} block(s) queued, asking for the turn")
+                self._ask_owed = False
+                def _tx_resume_10(_tx_value_11):
+                    return
+                return _completion.then(self._ask_behind_poll(), _tx_resume_10)
+            return _tx_after_2()
         if self._close_asked_at is not None or self._close_owed_at is not None:
             self.io.log(f"rx {said} from {self.called} — closing, "
                         "asking in its turnaround")
             if not self._host_ask_blocked():
                 self._close_owed_at = None
+            def _tx_after_12():
+                return
             if self._close_asks < _TURN_MAX_ASK:
-                self._ask_to_close()
-            else:
-                self.disconnect()
-            return
-        if self._txq and self._tx_pending is None:
-            # A VARA HF station asks in answer to the poll
-            # [2026-09-28].
-            self.io.log(f"rx {said} from {self.called} — "
-                        f"{len(self._txq)} block(s) queued, asking for the turn")
-            self._ask_owed = False
-            self._ask_behind_poll()
-            return
-        self.io.log(f"rx {said} from {self.called} — answering in "
-                    "its turnaround")
-        # Through the cadence, because everything else it decides still applies
-        # here — the give-up budget that closes a peer we cannot reach, an owed
-        # release, an owed ask, a rung of the ladder. What the flag says is that
-        # this tick was ASKED FOR: the peer's turn keys nothing on our own clock,
-        # and a poll is not our own clock  [see idle_keepalive].
-        self._answering_poll = True
-        try:
-            self.idle_keepalive()
-        finally:
-            self._answering_poll = False
+                def _tx_resume_13(_tx_value_14):
+                    return _tx_after_12()
+                return _completion.then(self._ask_to_close(), _tx_resume_13)
+            def _tx_resume_15(_tx_value_16):
+                return _tx_after_12()
+            return _completion.then(self.disconnect(), _tx_resume_15)
+        return _tx_after_1()
 
     def _took_poll_across_ask(self, said: str = "control burst") -> None:
         """A BW500 control burst other than frame 13 is the peer polling from a
@@ -7609,15 +8379,21 @@ class VaraStationHandshake:
         self.io.log(f"rx {said} from {self.called} across our turn-request "
                     "— not its grant; asking again in its turnaround, "
                     f"{len(self._txq)} block(s) queued")
-        self._ask_behind_poll()
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self._ask_behind_poll(), _tx_resume_1)
 
     def _ask_behind_poll(self) -> bool:
         """The turn-request in the turnaround of the peer's poll. The poll
         carries the next one too: a repeat on our own clock lands on its
         repeating poll and goes unheard  [see _peer_poll_held]."""
-        keyed = self._tx_turn_request()
-        self._keyed_on_peer_burst |= keyed
-        return keyed
+        keyed: object
+        def _tx_resume_1(_tx_value_2):
+            nonlocal keyed
+            keyed = _tx_value_2
+            self._keyed_on_peer_burst |= keyed
+            return keyed
+        return _completion.then(self._tx_turn_request(), _tx_resume_1)
 
     def _turn_granted(self, samples, said: str | None = None) -> None:
         """The peer answered our turn-request. Take the turn and start sending.
@@ -7641,10 +8417,21 @@ class VaraStationHandshake:
         age = (f", named {self._grant_held:+.3f} s from its last symbol"
                if payload_grant else "")
         self.io.log(f"turn granted (peer answered with {said or 'unread'}{age})")
+        def _tx_after_1():
+            return
         if self._close_asked_at is not None or self._close_owed_at is not None:
-            self.disconnect(acquire=self._close_asked_at is not None)
-        elif not self._tx_data_over():
-            self._tx_turn_idle()
+            def _tx_resume_2(_tx_value_3):
+                return _tx_after_1()
+            return _completion.then(self.disconnect(acquire=self._close_asked_at is not None), _tx_resume_2)
+        def _tx_after_4():
+            return _tx_after_1()
+        def _tx_resume_5(_tx_value_6):
+            if not _tx_value_6:
+                def _tx_resume_7(_tx_value_8):
+                    return _tx_after_4()
+                return _completion.then(self._tx_turn_idle(), _tx_resume_7)
+            return _tx_after_4()
+        return _completion.then(self._tx_data_over(), _tx_resume_5)
 
     # ---- burst rendering -------------------------------------------------
     def _tx_went_out(self) -> bool:
@@ -7671,7 +8458,7 @@ class VaraStationHandshake:
 
     def _requests(self, listening: bool) -> tuple[tuple[str, VF.BurstKind], ...]:
         """``(bandwidth, kind)`` for each connect request this station answers.
-        Listening at BW2750 that includes BW2300's, which VARA HF brings up at 2300
+        Listening at BW2750 that includes BW2300's, which establishes a link at 2300
         [spec 04 §4.2.2]; at any other width, or once a call is pending, only the
         width's own."""
         own = tuple((self.bw, k) for k in (VF.connect_request(self.bw),
@@ -7806,11 +8593,11 @@ class VaraStationHandshake:
         return heard, at, matched
 
     def _query_audio_at(self) -> float:
-        return time.monotonic() if self._rx_audio_at is None else self._rx_audio_at
+        return self._clock() if self._rx_audio_at is None else self._rx_audio_at
 
     def _query_age(self, trailing: int) -> float:
         return ((trailing + getattr(self, '_callback_lag', 0)) / MK.FS
-                + (0 if self._rx_audio_at is None else time.monotonic() - self._rx_audio_at))
+                + (0 if self._rx_audio_at is None else self._clock() - self._rx_audio_at))
 
     def _fresh_age(self, trailing: int) -> float:
         """The age a freshness limit is held to. The limits were proven on
@@ -7891,6 +8678,9 @@ class VaraStationHandshake:
     def _transmit_audio(self, audio, *, packet_kind, level=None, modulation="MFSK",
                         **details) -> bool:
         """Supply identity from the sender, independently of receiving its audio."""
+        handover: object
+        idle_handback: object
+        sent: object
         note = getattr(self.io, "tx_metadata", None)
         if note is not None:
             if level is not None:
@@ -7899,26 +8689,28 @@ class VaraStationHandshake:
                  speed_level=level, bandwidth_hz=int(self.bw), modulation=modulation,
                  link_state=self.state, local_role=self.role,
                  caller=self.caller, called=self.called, **details)
-        self.io.tx(audio)
-        sent = self._tx_went_out()
-        # A regrant can start DATA even while the peer already owns the turn.
-        # An idle confirmation of its existing empty turn cannot: new traffic
-        # there first asks with control f0. Only a new idle hand-back grants DATA.
-        handover = packet_kind in (
-            VF.SESSION_TURN_RELEASE.name, VF.SESSION_TURN_RELEASE_RESPONDER.name,
-            VF.SESSION_DRAINED.name, VF.SESSION_DRAINED_RESPONDER.name,
-            'session-turn-grant', 'caller-turn-grant',
-            VF.SESSION_CONFIRM.name, 'session-confirm-32')
-        idle_handback = packet_kind in (
-            VF.SESSION_TURN_IDLE_SHORT.name, VF.SESSION_TURN_IDLE_RESPONDER_SHORT.name,
-            'session-post-delivery-idle', 'caller-idle-answer')
-        if sent and (handover or idle_handback and self.turn != _TURN_PEER):
-            self._handover_unheard = self.bw in ('2300', '2750')
-            if self._handover_unheard:
-                self._query_data_due = True
-        if self._rx_key_active:
-            self._rx_key_sent |= sent
-        return sent
+        def _tx_resume_1(_tx_value_2):
+            nonlocal handover, idle_handback, sent
+            sent = self._tx_went_out()
+            # A regrant can start DATA even while the peer already owns the turn.
+            # An idle confirmation of its existing empty turn cannot: new traffic
+            # there first asks with control f0. Only a new idle hand-back grants DATA.
+            handover = packet_kind in (
+                VF.SESSION_TURN_RELEASE.name, VF.SESSION_TURN_RELEASE_RESPONDER.name,
+                VF.SESSION_DRAINED.name, VF.SESSION_DRAINED_RESPONDER.name,
+                'session-turn-grant', 'caller-turn-grant',
+                VF.SESSION_CONFIRM.name, 'session-confirm-32')
+            idle_handback = packet_kind in (
+                VF.SESSION_TURN_IDLE_SHORT.name, VF.SESSION_TURN_IDLE_RESPONDER_SHORT.name,
+                'session-post-delivery-idle', 'caller-idle-answer')
+            if sent and (handover or idle_handback and self.turn != _TURN_PEER):
+                self._handover_unheard = self.bw in ('2300', '2750')
+                if self._handover_unheard:
+                    self._query_data_due = True
+            if self._rx_key_active:
+                self._rx_key_sent |= sent
+            return sent
+        return _completion.then(self.io.tx(audio), _tx_resume_1)
 
     def _send_burst(self, kind: VF.BurstKind) -> bool:
         """Key up, synth the MFSK burst, transmit, key down. True when the burst
@@ -7930,33 +8722,47 @@ class VaraStationHandshake:
         them  [spec 05 §5.3.3]. Which alphabet it goes out on is the session's
         [vara_frames, for_bw], and this is the one place every generated burst
         passes through."""
+        sent: object
         callsign = self.caller if kind.keyed_by == "caller" else self.called
         kind = VF.for_bw(kind, self.bw)
+        def _tx_resume_1(_tx_value_2):
+            def _tx_block_3():
+                def _tx_resume_4(_tx_value_5):
+                    nonlocal sent
+                    sent = _tx_value_5
+                    return _completion.NEXT
+                return _completion.then(self._transmit_audio(MK.synth_burst(callsign, kind), packet_kind=kind.name), _tx_resume_4)
+            def _tx_block_6():
+                return _completion.NEXT
+            def _tx_block_7():
+                def _tx_resume_8(_tx_value_9):
+                    return _completion.NEXT
+                return _completion.then(self._key(False), _tx_resume_8)
+            def _tx_after_10(_tx_flow_11):
+                if _tx_flow_11.kind == "return":
+                    return _tx_flow_11.value
+                # The tx line must say what happened: logging `tx ... keyed-by=` after a
+                # tx() the transport declined puts a transmission in the transcript and
+                # silence on the band, and `keyed-by=` is what onair_session reads as
+                # proof the attempt reached the air.
+                self.io.log(f"tx {kind.name} keyed-by={callsign}" if sent
+                            else f"{kind.name} was not transmitted")
+                if (sent and kind.name in (VF.SESSION_OVER_NAK.name, VF.SESSION_OVER_NAK_SHORT.name)
+                        and self.bw == "500"):
+                    # Whichever path keyed it, the answer is a record-0 resend: AA5AF's
+                    # came 0.3 s behind the one our idle answer keyed on 2026-09-24,
+                    # CRC-clean offline, and nothing was looking for it.
+                    self._next_500 = 1
+                return sent
+            return _completion.then(_completion.protected(_tx_block_3, [], _tx_block_6, _tx_block_7), _tx_after_10)
         # `finally`, always: an exception between key-up and key-down leaves the
         # transmitter keyed. On a shared band, with an unattended run, that is the
         # one failure here with consequences outside this process.
-        self._key(True)
-        try:
-            sent = self._transmit_audio(MK.synth_burst(callsign, kind), packet_kind=kind.name)
-        finally:
-            self._key(False)
-        # The tx line must say what happened: logging `tx ... keyed-by=` after a
-        # tx() the transport declined puts a transmission in the transcript and
-        # silence on the band, and `keyed-by=` is what onair_session reads as
-        # proof the attempt reached the air.
-        self.io.log(f"tx {kind.name} keyed-by={callsign}" if sent
-                    else f"{kind.name} was not transmitted")
-        if (sent and kind.name in (VF.SESSION_OVER_NAK.name, VF.SESSION_OVER_NAK_SHORT.name)
-                and self.bw == "500"):
-            # Whichever path keyed it, the answer is a record-0 resend: AA5AF's
-            # came 0.3 s behind the one our idle answer keyed on 2026-09-24,
-            # CRC-clean offline, and nothing was looking for it.
-            self._next_500 = 1
-        return sent
+        return _completion.then(self._key(True), _tx_resume_1)
 
     def _tx_session_confirm(self) -> None:
         """Step 6: the initiator's post-CONNECTED confirm burst, keyed to the CALLED
-        callsign  [spec 05 §5.3.3]. A VARA HF station expects this after the connected-ack;
+        callsign  [spec 05 §5.3.3]. A station expects this after the connected-ack;
         without it the peer sees a silent link.
 
         On a high speed capable link its frame index starts the called station's first
@@ -7965,9 +8771,9 @@ class VaraStationHandshake:
         start = 4
         low = self._link_high_speed and self._setup_ask < 4
         if low and self.low_confirm:
-            # Off by default: frames 0-2 sit on the 1 + 30*i lattice VARA HF keys
-            # 3, 4, 5 and 6 on (ACK-LEVEL-REQUEST.md; 181 from a VARA HF BW500
-            # caller), and no VARA HF station has been seen keying or answering
+            # Off by default: frames 0-2 sit on the 1 + 30*i lattice used for frames
+            # 3, 4, 5 and 6 (ACK-LEVEL-REQUEST.md; 181 from a BW500
+            # caller), and no station has been seen keying or answering
             # them. A callee that cannot read the confirm loses it.
             start = self._setup_ask
         elif self._link_high_speed and self._heard_db is not None and not low:
@@ -7977,11 +8783,18 @@ class VaraStationHandshake:
         # confirm says  [_start_at], and that is where we read it.
         expect = self._setup_ask if low and self._chat_profile else start
         self._expect_level, self._lv_owed, self._lv_prompt = expect, True, False
-        self._confirm_start, self._confirm_at = start, time.monotonic()
+        self._confirm_start, self._confirm_at = start, self._clock()
         kind = next(k for k, lv in _CONFIRM_START.items() if lv == start)
-        if self._send_burst(kind):
-            self._grant_peer_turn()
-            self._confirm_acks = 0
+        def _tx_after_1():
+            return
+        def _tx_resume_2(_tx_value_3):
+            if _tx_value_3:
+                def _tx_resume_4(_tx_value_5):
+                    self._confirm_acks = 0
+                    return _tx_after_1()
+                return _completion.then(self._grant_peer_turn(), _tx_resume_4)
+            return _tx_after_1()
+        return _completion.then(self._send_burst(kind), _tx_resume_2)
 
     def _start_at(self, start: int, source: str = "confirm") -> None:
         """The level the caller's confirm starts our first over at, within what
@@ -7993,7 +8806,7 @@ class VaraStationHandshake:
         self._tx_requested = start
         if self._chat_profile:
             # With no confirm to carry it, the level the caller's own overs climb
-            # to is its ask: L4 first, then the ask (two VARA HF pairs at BW2300
+            # to is its ask: L4 first, then the ask (two pairs at BW2300
             # and BW2750, 2026-10-22). The base finder reads the rest.
             self._expect_level = start
 
@@ -8003,7 +8816,7 @@ class VaraStationHandshake:
 
     def _offer_for(self) -> int:
         """The setup level our connect-response offers, from how well the request
-        reached us: a VARA HF responder grades the request it heard and a weak
+        reached us: a responder grades the request it heard and a weak
         caller gets a lower setup, which is the frame its reader can take
         [see _OFFER_FLOORS]. A request read without the measure is offered the
         base level, as every one was before."""
@@ -8034,10 +8847,14 @@ class VaraStationHandshake:
     def _tx_connected_ack(self) -> bool:
         """Step 5: the responder's connected-ack — the link's 11-symbol control
         burst  [spec 04 §4.2C]. True when it reached the transmitter."""
-        sent = self._tx_control_burst(int(self._chat_profile))
-        self.io.log("tx connected-ack" if sent
-                    else "connected-ack was not transmitted")
-        return sent
+        sent: object
+        def _tx_resume_1(_tx_value_2):
+            nonlocal sent
+            sent = _tx_value_2
+            self.io.log("tx connected-ack" if sent
+                        else "connected-ack was not transmitted")
+            return sent
+        return _completion.then(self._tx_control_burst(int(self._chat_profile)), _tx_resume_1)
 
     def _tx_control_burst(self, frame: int = 0) -> bool:
         """The 11-symbol two-tone control burst for our end of the link, frame 0
@@ -8046,27 +8863,41 @@ class VaraStationHandshake:
         A link's two bursts are keyed to the station that CALLED it AND to the
         bandwidth it came up at, and role picks ours out of the two
         [vara_frames, control_bursts]. The difference is read: the responder's
-        keyed from this end leaves a VARA HF station idling to its own timeout, and the
+        keyed from this end leaves a station idling to its own timeout, and the
         caller's frees it in the turnaround.
 
         An MFSK-only responder never learns the caller, so its tail is keyed to
         ``CALLER_UNKNOWN`` and is no link's. It still goes out — a kestrel caller
         reads the preamble and nothing behind it — but not silently.
         """
+        sent: object
         if self.caller == CALLER_UNKNOWN:
             self.io.log("the caller was never named — keying a control burst "
                         "whose tail is no link's")
         burst = VF.control_bursts(self.caller, self.bw, frame)[self.role == "responder"]
-        self._key(True)
-        try:
-            sent = self._transmit_audio(MK.synth_tone_pairs(burst), packet_kind="session-control")
-        finally:
-            self._key(False)
-        # Our idle at the answerer's last over, first or repeated, is the last
-        # thing keyed: its empty hand-back is due behind it  [see _peer_idle_hand_back].
-        self._hand_back_due = (sent and self.role == "initiator" and frame == 1
-                               and self.turn == _TURN_PEER and self._over_answer == ("control", 1))
-        return sent
+        def _tx_resume_1(_tx_value_2):
+            def _tx_block_3():
+                def _tx_resume_4(_tx_value_5):
+                    nonlocal sent
+                    sent = _tx_value_5
+                    return _completion.NEXT
+                return _completion.then(self._transmit_audio(MK.synth_tone_pairs(burst), packet_kind='session-control'), _tx_resume_4)
+            def _tx_block_6():
+                return _completion.NEXT
+            def _tx_block_7():
+                def _tx_resume_8(_tx_value_9):
+                    return _completion.NEXT
+                return _completion.then(self._key(False), _tx_resume_8)
+            def _tx_after_10(_tx_flow_11):
+                if _tx_flow_11.kind == "return":
+                    return _tx_flow_11.value
+                # Our idle at the answerer's last over, first or repeated, is the last
+                # thing keyed: its empty hand-back is due behind it  [see _peer_idle_hand_back].
+                self._hand_back_due = (sent and self.role == "initiator" and frame == 1
+                                       and self.turn == _TURN_PEER and self._over_answer == ("control", 1))
+                return sent
+            return _completion.then(_completion.protected(_tx_block_3, [], _tx_block_6, _tx_block_7), _tx_after_10)
+        return _completion.then(self._key(True), _tx_resume_1)
 
     def _tx_over_continue(self) -> bool:
         """The 8-symbol answer to an over with another one behind it
@@ -8075,7 +8906,7 @@ class VaraStationHandshake:
         A shorter two-tone burst than the one below, and either it or the
         32-symbol `session-over-response` is the whole difference between reading
         a delivery and taking its first over: answered with the 11-symbol burst at
-        its FIRST over a VARA HF responder released the turn with 267 of a 356-byte
+        its FIRST over a responder released the turn with 267 of a 356-byte
         greeting still queued, which is the shape seven gateways returned,
         byte-count and all.
 
@@ -8096,11 +8927,23 @@ class VaraStationHandshake:
         burst = self._continue_tail()
         if burst is None:
             return False
-        self._key(True)
-        try:
-            return self._transmit_audio(MK.synth_tone_pairs(burst), packet_kind="over-continue")
-        finally:
-            self._key(False)
+        def _tx_resume_1(_tx_value_2):
+            def _tx_block_3():
+                def _tx_resume_4(_tx_value_5):
+                    return _completion.returned(_tx_value_5)
+                return _completion.then(self._transmit_audio(MK.synth_tone_pairs(burst), packet_kind='over-continue'), _tx_resume_4)
+            def _tx_block_6():
+                return _completion.NEXT
+            def _tx_block_7():
+                def _tx_resume_8(_tx_value_9):
+                    return _completion.NEXT
+                return _completion.then(self._key(False), _tx_resume_8)
+            def _tx_after_10(_tx_flow_11):
+                if _tx_flow_11.kind == "return":
+                    return _tx_flow_11.value
+                return
+            return _completion.then(_completion.protected(_tx_block_3, [], _tx_block_6, _tx_block_7), _tx_after_10)
+        return _completion.then(self._key(True), _tx_resume_1)
 
     def _continue_tail(self) -> tuple | None:
         """Our 8-symbol continue on this link, carrying the level we ask the
@@ -8160,7 +9003,7 @@ class VaraStationHandshake:
                     step -= 1
                 frame = _STEP_FRAME[step]
         if closing and (quality is None or frame != 5):
-            # A VARA HF close names the level it heard; ours names one lower only
+            # A recorded close names the level the receiver heard; ours names one lower only
             # on a measured weak read, and never climbs on one.
             frame = 0
         self._expect_level = min(max(level + _LEVEL_STEP[frame], 1), _phy.TOP[self.bw])
@@ -8175,7 +9018,7 @@ class VaraStationHandshake:
         We asked for more on a fixed table: two levels up behind every level-2
         over and one behind every level-1 over, whatever the channel. K5FIT
         on 40 m, 2026-09-24 05:30Z, went from level 2 to 4 on it, and the
-        next level-4 over was lost. A VARA HF receiver steps one level at a time,
+        next level-4 over was lost. A receiver steps one level at a time,
         on the strength of what it hears; ours steps on what it has read."""
         level, marker = self._peer_over_state
         if level > 1 and marker == 0x81:
@@ -8187,7 +9030,7 @@ class VaraStationHandshake:
 
     def _read_level(self) -> int:
         """The host level our close names for the peer's next delivery: the one
-        we last read it at, where a VARA HF close names what its receiver heard.
+        we last read it at, where a recorded close names what its receiver heard.
         We used to name 4 whatever we could read."""
         state = self._peer_over_state
         return state[0] if self.bw == "500" and state else _phy._VARA_SHORT_END[0]
@@ -8230,7 +9073,7 @@ class VaraStationHandshake:
         portability between sessions. The final ACK below is unchanged by this
         choice [see OVER_CONTINUE_ANSWERS, over_continue_default].
 
-        The control burst was measured between VARA HF stations
+        The control burst was measured between stations
         passing the turn to each other on 2026-08-26, each direction recorded
         separately so every burst is attributed by which recording holds it. Across three sessions each station answered
         every DATA over with this burst and with nothing else — thirteen
@@ -8250,7 +9093,7 @@ class VaraStationHandshake:
         idle cadence; answered with this one it hands the turn straight back.
 
         The seven state symbols behind the fixed preamble are the link's, as at
-        step 5  [vara_frames, control_bursts]: each VARA HF station answered
+        step 5  [vara_frames, control_bursts]: each station answered
         every over of the three sessions with its own unchanging tail.
 
         Whatever the last over still owed is settled here: the peer sending on is
@@ -8258,11 +9101,45 @@ class VaraStationHandshake:
         repeats instead  [see :meth:`_reack`]. What this one owes is set behind
         the burst that goes out.
         """
+        answer: object
+        went: object
+        why: object
         self._owe_nothing()
         self._released_form = None
         # A close ends the peer's delivery: nothing more is due from it at a
         # level until the turn has been ours.
         self._lv_owed = self._lv_prompt = not last
+        def _tx_after_1():
+            nonlocal answer, why
+            answer = self.over_continue_after if self._handed_over else self.over_continue
+            if self._link_high_speed:
+                # A high speed capable caller answers the callee's first over with the
+                # 32-symbol frame, and every other answer is the burst; both carry
+                # the step  [see _tx_continue_answer].
+                answer = (OVER_CONTINUE_GENERATED
+                          if self.role == "initiator" and self._peer_over <= 1
+                          else OVER_CONTINUE_BURST)
+            # Accepting DATA creates the ACK obligation even when the transport
+            # cannot key now. A fresh peer gap must retry that ACK, not a keepalive.
+            self._answer_owed = _OWED_OVER
+            self._reack_frame = answer
+            # The obligation exists even when keying is refused. A later query
+            # must repeat this ACK, never the previous delivery's saved answer.
+            self._over_answer = ("continue", answer)
+            why = ("(the over is full, so another follows it"
+                   + (", and the peer is sending again after a handover)"
+                      if self._handed_over else ")"))
+            def _tx_resume_2(_tx_value_3):
+                nonlocal went
+                went = _tx_value_3
+                if went is None:
+                    self.io.log("per-over ACK transmission declined — acknowledgement still owed")
+                    return
+                self._reack_frame = went
+                self._over_answer = ("continue", went)
+                self.io.log(f"tx per-over response — {OVER_CONTINUE_NAMED[went]} {why}")
+                return
+            return _completion.then(self._tx_continue_answer(answer), _tx_resume_2)
         if last:
             if (self._link_high_speed and self.bw == "500" and self._rx_read
                     and self._rx_read[0] <= 4):
@@ -8271,47 +9148,28 @@ class VaraStationHandshake:
                 # path's next delivery starts lower, as a delivered frame read
                 # at low SN steps down  [_irs_step].
                 self._irs_step(closing=True)
-            # Under CHAT a VARA HF station says idle with frame 1 and traffic
+            # Under CHAT a station says idle with frame 1 and traffic
             # with frame 0, the caller at the answerer's last over as well
             # (BW500 pairs 2026-10-18; s2s-2300 and s2s-2750, 2026-10-22);
             # plain answers frame 0 either way.
             chat = self._chat_profile or self.role == 'initiator' and self.chat
             frame = int(chat and not self._txq)
             self._over_answer = ("control", frame)
-            if self._tx_control_burst(frame):
-                if self.bw in ('2300', '2750'):
-                    self._ask_owed = False
-                self._notify_received_over_acknowledged()
-                self._peer_run_500, self._peer_paired_500 = 0, False
-                self._peer_delivery_open = False
-                self.io.log("tx per-over response — 11-symbol control burst "
-                            "(the over is short, so the delivery ends here)")
-            return
-        answer = self.over_continue_after if self._handed_over else self.over_continue
-        if self._link_high_speed:
-            # A high speed capable caller answers the callee's first over with the
-            # 32-symbol frame, and every other answer is the burst; both carry
-            # the step  [see _tx_continue_answer].
-            answer = (OVER_CONTINUE_GENERATED
-                      if self.role == "initiator" and self._peer_over <= 1
-                      else OVER_CONTINUE_BURST)
-        # Accepting DATA creates the ACK obligation even when the transport
-        # cannot key now. A fresh peer gap must retry that ACK, not a keepalive.
-        self._answer_owed = _OWED_OVER
-        self._reack_frame = answer
-        # The obligation exists even when keying is refused. A later query
-        # must repeat this ACK, never the previous delivery's saved answer.
-        self._over_answer = ("continue", answer)
-        why = ("(the over is full, so another follows it"
-               + (", and the peer is sending again after a handover)"
-                  if self._handed_over else ")"))
-        went = self._tx_continue_answer(answer)
-        if went is None:
-            self.io.log("per-over ACK transmission declined — acknowledgement still owed")
-            return
-        self._reack_frame = went
-        self._over_answer = ("continue", went)
-        self.io.log(f"tx per-over response — {OVER_CONTINUE_NAMED[went]} {why}")
+            def _tx_after_4():
+                return
+            def _tx_resume_5(_tx_value_6):
+                if _tx_value_6:
+                    if self.bw in ('2300', '2750'):
+                        self._ask_owed = False
+                    self._notify_received_over_acknowledged()
+                    self._peer_run_500, self._peer_paired_500 = 0, False
+                    self._peer_delivery_open = False
+                    self.io.log("tx per-over response — 11-symbol control burst "
+                                "(the over is short, so the delivery ends here)")
+                    return _tx_after_4()
+                return _tx_after_4()
+            return _completion.then(self._tx_control_burst(frame), _tx_resume_5)
+        return _tx_after_1()
 
     def _tx_continue_answer(self, answer: str, step: int | None = None) -> str | None:
         """Key one continue-class answer to an intermediate over, and return which
@@ -8322,6 +9180,9 @@ class VaraStationHandshake:
         ``step`` is the step frame it carries again, where a query asks after
         an answer already keyed  [see _reanswer_over].
         """
+        kind: object
+        role_offset: object
+        short: object
         # A BW500 caller's tail reports the over's state, and one never seen on
         # tape has none; generated short16 is the bounded fallback, including
         # when the recovery ladder selects the burst again.
@@ -8331,64 +9192,96 @@ class VaraStationHandshake:
             answer = OVER_CONTINUE_SHORT
         if self._rx_key_active and not self._rx_window._pending_key.reanswer:
             self._reack_frame = answer
-        if answer == OVER_CONTINUE_BURST and self._tx_over_continue():
+        def _tx_after_1():
+            nonlocal role_offset, short
+            # Generated continues use the same role split as the two-tone answer
+            # stream: caller 60/61, responder 288/289. The established solicited
+            # intermediate ACK (SESSION_INTERMEDIATE_QUERY_ANSWER) is the responder's
+            # 32-symbol frame at this same position; the handshake ACK is separate.
+            role_offset = 228 if self.role == 'responder' else 0
+            short = replace(VF.SESSION_OVER_RESPONSE_SHORT,
+                            seed_off=VF.SESSION_OVER_RESPONSE_SHORT.seed_off + role_offset)
+            def _tx_after_2():
+                nonlocal kind
+                kind = replace(VF.SESSION_OVER_RESPONSE,
+                               seed_off=VF.SESSION_OVER_RESPONSE.seed_off + role_offset)
+                if step is not None:
+                    self._continue_step = step
+                elif self._link_high_speed:
+                    self._continue_step = self._irs_step()
+                else:
+                    self._continue_step = 0
+                kind = replace(kind, preadv=1 + 62 * self._continue_step)
+                def _tx_after_3():
+                    return None
+                def _tx_resume_4(_tx_value_5):
+                    if _tx_value_5:
+                        return OVER_CONTINUE_GENERATED
+                    return _tx_after_3()
+                return _completion.then(self._send_burst(kind), _tx_resume_4)
+            if answer == OVER_CONTINUE_SHORT:
+                self._continue_step = 0
+                def _tx_after_6():
+                    return _tx_after_2()
+                def _tx_resume_7(_tx_value_8):
+                    if _tx_value_8:
+                        return OVER_CONTINUE_SHORT
+                    return _tx_after_6()
+                return _completion.then(self._send_burst(short), _tx_resume_7)
+            return _tx_after_2()
+        if answer == OVER_CONTINUE_BURST:
+            def _tx_resume_9(_tx_value_10):
+                if _tx_value_10:
+                    return OVER_CONTINUE_BURST
+                return _tx_after_1()
+            return _completion.then(self._tx_over_continue(), _tx_resume_9)
+        if answer == OVER_CONTINUE_BURST:
             return OVER_CONTINUE_BURST
-        # Generated continues use the same role split as the two-tone answer
-        # stream: caller 60/61, responder 288/289. The established solicited
-        # intermediate ACK (SESSION_INTERMEDIATE_QUERY_ANSWER) is the responder's
-        # 32-symbol frame at this same position; the handshake ACK is separate.
-        role_offset = 228 if self.role == 'responder' else 0
-        short = replace(VF.SESSION_OVER_RESPONSE_SHORT,
-                        seed_off=VF.SESSION_OVER_RESPONSE_SHORT.seed_off + role_offset)
-        if answer == OVER_CONTINUE_SHORT:
-            self._continue_step = 0
-            if self._send_burst(short):
-                return OVER_CONTINUE_SHORT
-        kind = replace(VF.SESSION_OVER_RESPONSE,
-                       seed_off=VF.SESSION_OVER_RESPONSE.seed_off + role_offset)
-        if step is not None:
-            self._continue_step = step
-        elif self._link_high_speed:
-            self._continue_step = self._irs_step()
-        else:
-            self._continue_step = 0
-        kind = replace(kind, preadv=1 + 62 * self._continue_step)
-        if self._send_burst(kind):
-            return OVER_CONTINUE_GENERATED
-        return None
+        return _tx_after_1()
 
     def _reack(self, *, query_start=None, recognized=None) -> bool:
-        if (self._rx_window.A is None and self._rx_window.W is None
-                and self._answer_owed == _OWED_OVER and (self._owed_block or self._rx_failed)):
-            self._grant_rx_window(greeting=False)
-        if self._answer_owed == _OWED_RELEASE and (
-                self._rx_window.A is None or self._rx_window.A.kind != 'final'):
-            keyed = self._reack_release()
-            if keyed:
-                self._keyed_on_peer_burst = True
-                self._since_progress += 1
-                self.idle_keyed += 1
-            return keyed
-        if self._answer_owed is None and self._rx_window.A is None:
-            return False
-        if self._owed_block and not self._has_idle_over_nak() and not self._nak_on_tape() and self.bw != '500':
-            self.io.log("unread window still missing — no caller's NAK is on tape; closing")
-            self._record_rx_report(self._rx_window._report(
-                'R8', "unread window still missing — no caller's NAK is on tape"))
-            self._recording_reason = 'inactivity or recovery budget exhausted'
-            self.disconnect()
-            return False
-        if recognized is None:
-            recognized = bool(self._answering_poll)
-        return self._rx_query(event='R', explicit=False, recognized=recognized,
-                              query_start=query_start)
+        keyed: object
+        def _tx_after_1():
+            def _tx_after_2():
+                if self._answer_owed is None and self._rx_window.A is None:
+                    return False
+                def _tx_after_3():
+                    nonlocal recognized
+                    if recognized is None:
+                        recognized = bool(self._answering_poll)
+                    return self._rx_query(event='R', explicit=False, recognized=recognized, query_start=query_start)
+                if self._owed_block and (not self._has_idle_over_nak()) and (not self._nak_on_tape()) and (self.bw != '500'):
+                    self.io.log("unread window still missing — no caller's NAK is on tape; closing")
+                    self._record_rx_report(self._rx_window._report(
+                        'R8', "unread window still missing — no caller's NAK is on tape"))
+                    self._recording_reason = 'inactivity or recovery budget exhausted'
+                    def _tx_resume_4(_tx_value_5):
+                        return False
+                    return _completion.then(self.disconnect(), _tx_resume_4)
+                return _tx_after_3()
+            if self._answer_owed == _OWED_RELEASE and (self._rx_window.A is None or self._rx_window.A.kind != 'final'):
+                def _tx_resume_6(_tx_value_7):
+                    nonlocal keyed
+                    keyed = _tx_value_7
+                    if keyed:
+                        self._keyed_on_peer_burst = True
+                        self._since_progress += 1
+                        self.idle_keyed += 1
+                    return keyed
+                return _completion.then(self._reack_release(), _tx_resume_6)
+            return _tx_after_2()
+        if self._rx_window.A is None and self._rx_window.W is None and (self._answer_owed == _OWED_OVER) and (self._owed_block or self._rx_failed):
+            def _tx_resume_8(_tx_value_9):
+                return _tx_after_1()
+            return _completion.then(self._grant_rx_window(greeting=False), _tx_resume_8)
+        return _tx_after_1()
 
     def _has_over_nak_frame(self) -> bool:
         """The called-keyed ``SESSION_OVER_NAK`` is generated for this link.
 
-        The CALLSIGN generates the frame, and the bandwidth does not: VARA HF W9SSJ
+        The CALLSIGN generates the frame, and the bandwidth does not: W9SSJ
         keys it behind the responder's 683 idle at both wide bandwidths — all 32
-        symbols on the 2026-09-16 BW2750 VARA HF recording, and 31 of 31 across 20
+        symbols on the 2026-09-16 BW2750 session recording, and 31 of 31 across 20
         keyings at BW2300  [docs/protocols/vara/20-peer-turn-measurements.md].
         Says nothing about the responder role, where no such frame is on tape.
         """
@@ -8398,7 +9291,7 @@ class VaraStationHandshake:
         """Measured wideband caller RECOVERY, distinct from the short NAK and from
         the idle answer above.
 
-        VARA HF W9SSJ at BW2750 requests unread DATA behind the responder's idle
+        W9SSJ at BW2750 requests unread DATA behind the responder's idle
         using the called-keyed SESSION_OVER_NAK, and the responder returns the
         missing bytes at levels 2,3,4
         [see _reack_over, _stream_recovery_cue].
@@ -8419,10 +9312,10 @@ class VaraStationHandshake:
         return self._has_over_nak_frame() and self.bw == "2750"
 
     def _answer_peer_idle(self) -> bool:
-        """The one burst a VARA HF caller keys back at the peer's own idle cadence,
+        """The one burst a caller keys back at the peer's own idle cadence,
         with the turn the peer's and nothing owed. True when it went out.
 
-        Measured 2026-09-16 against a VARA HF station, 45 of 45 idles answered at
+        Measured 2026-09-16 against a station, 45 of 45 idles answered at
         both bandwidths: `session-responder-idle` (683) draws one
         `session-over-nak` and `session-responder-over-idle` (745) one
         `session-keepalive-a`, each 0.11-0.14 s behind the idle's tail, one per
@@ -8447,33 +9340,51 @@ class VaraStationHandshake:
         2026-08-16 failure `_MAX_WITHOUT_PROGRESS` exists to stop. So this path
         keeps its own count and leaves the driver's clock alone.
         """
+        kind: object
+        def _tx_after_1():
+            def _tx_after_2():
+                nonlocal kind
+                def _tx_after_3():
+                    def _tx_after_4():
+                        # One rung per turnaround: the idle tick must not key a second burst into
+                        # the gap this one already answered  [see _reack, idle_keepalive].
+                        self._keyed_on_peer_burst = True
+                        self.idle_answers += 1
+                        return True
+                    def _tx_resume_5(_tx_value_6):
+                        if not _tx_value_6:
+                            return False
+                        return _tx_after_4()
+                    return _completion.then(self._send_burst(kind), _tx_resume_5)
+                if self._idle_kind is VF.SESSION_RESPONDER_OVER_IDLE:
+                    kind = VF.SESSION_KEEPALIVE_A
+                    return _tx_after_3()
+                def _tx_after_7():
+                    return _tx_after_3()
+                if self._has_over_nak_frame():
+                    def _tx_after_8():
+                        nonlocal kind
+                        kind = VF.SESSION_OVER_NAK
+                        return _tx_after_7()
+                    if self._first_over_owed() or self._query_data_due:
+                        def _tx_resume_9(_tx_value_10):
+                            return self._rx_query(event='R', explicit=False, recognized=True)
+                        return _completion.then(self._grant_rx_window(greeting=False), _tx_resume_9)
+                    return _tx_after_8()
+                return False
+            if self._txq or self._tx_pending is not None:
+                return self._ask_in_gap()
+            return _tx_after_2()
         if self._rx_window.W is not None or self._rx_window.A is not None:
             return self._rx_query(event='R', explicit=False, recognized=True)
-        if self._txq or self._tx_pending is not None:
-            return self._ask_in_gap()
-        if self._idle_kind is VF.SESSION_RESPONDER_OVER_IDLE:
-            kind = VF.SESSION_KEEPALIVE_A
-        elif self._has_over_nak_frame():
-            if self._first_over_owed() or self._query_data_due:
-                self._grant_rx_window(greeting=False)
-                return self._rx_query(event='R', explicit=False, recognized=True)
-            kind = VF.SESSION_OVER_NAK
-        else:
-            return False
-        if not self._send_burst(kind):
-            return False
-        # One rung per turnaround: the idle tick must not key a second burst into
-        # the gap this one already answered  [see _reack, idle_keepalive].
-        self._keyed_on_peer_burst = True
-        self.idle_answers += 1
-        return True
+        return _tx_after_1()
 
     def _owes_turn(self) -> bool:
         """A caller in the peer's turn with DATA of its own waiting, and nothing
         of the peer's unread: every idle the peer keys is answered with the
         turn-request.
 
-        VARA HF stations at BW500 and BW2300, 2026-09-29 (four sessions; eight more
+        stations at BW500 and BW2300, 2026-09-29 (four sessions; eight more
         without a resend): the caller's s852 idx0 ack of the
         callee's last over is lost, and the callee polls 289/361 then 288/745,
         or 8-symbol idx11, 289/331 then 288/683, every 3.13 s. The caller answers
@@ -8509,16 +9420,22 @@ class VaraStationHandshake:
         Not charged to the give-up budget and not ``idle_keyed``, for
         :meth:`_answer_peer_idle`'s reasons: the peer keying is the opposite of
         the silence the budget counts."""
+        def _tx_after_1():
+            def _tx_after_2():
+                self._ask_owed = False
+                self._keyed_on_peer_burst = True
+                self.idle_answers += 1
+                self.io.log(f"asked for the turn in {self.called}'s gap "
+                            f"({self._asked} unanswered), {len(self._txq)} block(s) queued")
+                return True
+            def _tx_resume_3(_tx_value_4):
+                if not _tx_value_4:
+                    return False
+                return _tx_after_2()
+            return _completion.then(self._tx_turn_request(), _tx_resume_3)
         if self._needs_final_ack_recovery():
             return self._repeat_final_ack()
-        if not self._tx_turn_request():
-            return False
-        self._ask_owed = False
-        self._keyed_on_peer_burst = True
-        self.idle_answers += 1
-        self.io.log(f"asked for the turn in {self.called}'s gap "
-                    f"({self._asked} unanswered), {len(self._txq)} block(s) queued")
-        return True
+        return _tx_after_1()
 
     def _needs_final_ack_recovery(self) -> bool:
         return (self.bw == '500' and self.chat and self.role == 'initiator'
@@ -8528,29 +9445,42 @@ class VaraStationHandshake:
                 and bool(self._txq))
 
     def _repeat_final_ack(self) -> bool:
-        if not self._rx_key_active and self._rx_window.A is not None and self._rx_window.A.kind == 'final':
-            self._consume_located_unread()
-            return self._perform_rx_actions(self._receive_window_event('Q',
-                budget=self._since_progress < _MAX_WITHOUT_PROGRESS), final_repeat=True)
-        # After losing the final ACK,
-        # a VARA HF caller repeats caller-keyed 850/63, then asks with 850/1 only after
-        # the peer's idle-response. A short request skips that recovery stage.
-        if not self._send_burst(VF.SESSION_TURN_IDLE):
-            return False
-        self._receive_ack_recovery = 'ack'
-        self.turn = _TURN_PEER
-        self._ask_owed = False
-        self._keyed_on_peer_burst = True
-        self.idle_answers += 1
-        self.io.log('repeating final DATA acknowledgement; waiting for peer '
-                    'confirmation before requesting the turn')
-        return True
+        def _tx_after_1():
+            def _tx_after_2():
+                self._receive_ack_recovery = 'ack'
+                self.turn = _TURN_PEER
+                self._ask_owed = False
+                self._keyed_on_peer_burst = True
+                self.idle_answers += 1
+                self.io.log('repeating final DATA acknowledgement; waiting for peer '
+                            'confirmation before requesting the turn')
+                return True
+            def _tx_resume_3(_tx_value_4):
+                if not _tx_value_4:
+                    return False
+                return _tx_after_2()
+            # After losing the final ACK,
+            # a caller repeats caller-keyed 850/63, then asks with 850/1 only after
+            # the peer's idle-response. A short request skips that recovery stage.
+            return _completion.then(self._send_burst(VF.SESSION_TURN_IDLE), _tx_resume_3)
+        if not self._rx_key_active and self._rx_window.A is not None and (self._rx_window.A.kind == 'final'):
+            def _tx_resume_5(_tx_value_6):
+                _tx_arg_7 = self._perform_rx_actions
+                def _tx_resume_8(_tx_value_9):
+                    _tx_arg_10 = _tx_value_9
+                    _tx_arg_11 = True
+                    def _tx_resume_12(_tx_value_13):
+                        return _tx_value_13
+                    return _completion.then(_tx_arg_7(_tx_arg_10, final_repeat=_tx_arg_11), _tx_resume_12)
+                return _completion.then(self._receive_window_event('Q', budget=self._since_progress < _MAX_WITHOUT_PROGRESS), _tx_resume_8)
+            return _completion.then(self._consume_located_unread(), _tx_resume_5)
+        return _tx_after_1()
 
     def _reack_over(self, *, query_start=None) -> bool:
         return self._rx_query(event='R', explicit=False, recognized=True, query_start=query_start)
 
     def _missing_nak(self, other: VF.BurstKind) -> VF.BurstKind:
-        """The missing-DATA NAK, ``other`` but for a BW500 caller. VARA HF keys 60/1117
+        """The missing-DATA NAK, ``other`` but for a BW500 caller. The caller keys 60/1117
         while nothing of the delivery has been read and 61/541 once an over of
         it has. Pat at 0.6 RMS of noise,
         2026-10-21: 60/1117 behind four read overs drew only the peer's idles, four
@@ -8560,90 +9490,149 @@ class VaraStationHandshake:
         return VF.SESSION_OVER_NAK_SHORT if self._delivery_read else VF.SESSION_OVER_NAK
 
     def _nak_owed_over(self, *, quiet_retry=False) -> bool:
-        if (self._rx_window.A is None and self._rx_window.W is None
-                and (self._lv_owed or self._rx_failed or self._owed_block)):
-            self._grant_rx_window(greeting=False)
-        return self._rx_query(event='R', explicit=False, recognized=not quiet_retry)
+        def _tx_after_1():
+            return self._rx_query(event='R', explicit=False, recognized=not quiet_retry)
+        if self._rx_window.A is None and self._rx_window.W is None and (self._lv_owed or self._rx_failed or self._owed_block):
+            def _tx_resume_2(_tx_value_3):
+                return _tx_after_1()
+            return _completion.then(self._grant_rx_window(greeting=False), _tx_resume_2)
+        return _tx_after_1()
 
     def _key_rx_nak(self, *, quiet_retry=False, reanswer=False, budgeted=True) -> bool:
         """A high speed capable peer idling with an over of its due is waiting for the
         answer to one this end did not read, and a positive frame there is
-        read as that over's acknowledgement: the over is lost. A VARA HF IRS
+        read as that over's acknowledgement: the over is lost. An IRS
         keys its short over-NAK behind the ISS's poll, and the resend comes
         lower  [docs 06 §6.2, GEARSHIFT-OBSERVED §3; see _resend_level]. A BW500
         caller keys 60/1117 there instead, 0.1 s behind the responder's short
         idles on 2026-09-27  [vara_frames,
         SESSION_RESPONDER_IDLE_SHORT]."""
+        again: object
+        burst: object
+        failures: object
+        generated: object
+        kind: object
+        level: object
+        peer: object
+        run: object
+        sent: object
+        start: object
+        timing: object
+        def _tx_after_1():
+            nonlocal again, burst
+            def _tx_after_2():
+                nonlocal generated
+                def _tx_after_3():
+                    nonlocal kind
+                    kind = self._missing_nak(VF.SESSION_OVER_NAK_SHORT)
+                    if self.role == "responder":
+                        kind = (VF.SESSION_OVER_NAK_RESPONDER if self._rx_resend
+                                else VF.SESSION_OVER_NAK_RESPONDER_SHORT)
+                    def _tx_after_4():
+                        nonlocal failures, level, peer, run, start, timing
+                        self._peer_run_500, self._peer_paired_500 = 0, False
+                        self._reacks += int(budgeted)
+                        level = self._expect_level
+                        if not self._nak_unheard:
+                            self._advance_resend(missing=True)
+                        elif self._rx_resend and not self._rx_resend[1][-1]:
+                            # The peer queried across our NAK of a read-but-bad over: to it that
+                            # over probably drew this missing-DATA NAK instead. Timing does not
+                            # prove the direct NAK was unheard: retain the rate reached if it
+                            # heard both replies, for complete CRC-clean base DATA only.
+                            # KL7QR 2026-10-25 sent L3 after 6,N,M while we predicted 6,M,M=L1.
+                            start, failures, run = self._rx_resend
+                            self._rx_retry_rates.add(_resend_level(self.bw, start, failures + (True,), run))
+                            self._rx_resend = start, failures[:-1], run
+                            self._advance_resend(missing=True)
+                        self._nak_unkeyed_at, self._nak_unheard = self._clock(), False
+                        self._lv_armed = bool(self._read_levels())
+                        self._recovery_naks += 1
+                        self._recovery_report('requested')
+                        peer = self.caller if self.role == "responder" else self.called
+                        timing = 'after a quiet receive timeout' if quiet_retry else 'in its cadence'
+                        self.io.log(f"{peer}'s over due at level {level} was not read — "
+                                    f"NAK ({self._reacks}/{_REACK_MAX}) {timing}, "
+                                    f"its resend due at level {self._expect_level}")
+                        return True
+                    def _tx_resume_5(_tx_value_6):
+                        if not _tx_value_6:
+                            return False
+                        return _tx_after_4()
+                    return _completion.then(self._send_burst(kind), _tx_resume_5)
+                if self._owed_recovery or getattr(self, '_rx_nak_form', None) == 'direct':
+                    generated = self._has_idle_over_nak() or (
+                        self.bw == '500' and self.role == 'initiator')
+                    if generated:
+                        def _tx_resume_7(_tx_value_8):
+                            nonlocal sent
+                            sent = _tx_value_8
+                            if sent:
+                                self._reacks += int(budgeted)
+                                self.io.log(f'tx NAK ({self._reacks}/{_REACK_MAX}) — unread window still missing')
+                                self._peer_run_500, self._peer_paired_500 = 0, False
+                            elif self._nak_on_tape() or generated:
+                                self.io.log('NAK transmission declined — unread window still owed')
+                            return sent
+                        return _completion.then(self._send_burst(self._missing_nak(VF.SESSION_OVER_NAK)), _tx_resume_7)
+                    def _tx_resume_9(_tx_value_10):
+                        nonlocal sent
+                        sent = _tx_value_10
+                        if sent:
+                            self._reacks += int(budgeted)
+                            self.io.log(f'tx NAK ({self._reacks}/{_REACK_MAX}) — unread window still missing')
+                            self._peer_run_500, self._peer_paired_500 = 0, False
+                        elif self._nak_on_tape() or generated:
+                            self.io.log('NAK transmission declined — unread window still owed')
+                        return sent
+                    return _completion.then(self._tx_nak(), _tx_resume_9)
+                return _tx_after_3()
+            if getattr(self, '_rx_nak_form', None) == 'crc' and (not reanswer):
+                again = self._rx_failed
+                if self.bw == '500' and self.role == 'initiator':
+                    again = not self._delivery_read
+                def _tx_after_11():
+                    if sent:
+                        self._advance_resend(missing=False)
+                        self._peer_run_500, self._peer_paired_500 = 0, False
+                        self._nak_unkeyed_at, self._nak_unheard = self._clock(), False
+                        self._lv_armed = bool(self._read_levels())
+                        self._recovery_naks += 1
+                        self._recovery_report('requested')
+                        self.io.log(f'rx expected DATA at level {self._rx_read[0]} failed '
+                                    f'({self._unverified_rx_context()}): NAK, '
+                                    f'retry due at level {self._expect_level}')
+                    return sent
+                if again:
+                    def _tx_resume_12(_tx_value_13):
+                        nonlocal sent
+                        sent = _tx_value_13
+                        return _tx_after_11()
+                    return _completion.then(self._send_burst(VF.SESSION_DATA_NAK_SHORT if self.role == 'responder' else VF.SESSION_DATA_NAK_CALLER_SHORT), _tx_resume_12)
+                burst = VF.nak(self.called, self.bw)[self.role == 'responder']
+                def _tx_resume_14(_tx_value_15):
+                    def _tx_block_16():
+                        def _tx_resume_17(_tx_value_18):
+                            nonlocal sent
+                            sent = _tx_value_18
+                            return _completion.NEXT
+                        return _completion.then(self._transmit_audio(MK.synth_tone_pairs(burst), packet_kind='data-nak'), _tx_resume_17)
+                    def _tx_block_19():
+                        return _completion.NEXT
+                    def _tx_block_20():
+                        def _tx_resume_21(_tx_value_22):
+                            return _completion.NEXT
+                        return _completion.then(self._key(False), _tx_resume_21)
+                    def _tx_after_23(_tx_flow_24):
+                        if _tx_flow_24.kind == "return":
+                            return _tx_flow_24.value
+                        return _tx_after_11()
+                    return _completion.then(_completion.protected(_tx_block_16, [], _tx_block_19, _tx_block_20), _tx_after_23)
+                return _completion.then(self._key(True), _tx_resume_14)
+            return _tx_after_2()
         if budgeted and self._reacks >= _REACK_MAX:
             return self._reack_spent()
-        if getattr(self, '_rx_nak_form', None) == 'crc' and not reanswer:
-            again = self._rx_failed
-            if self.bw == '500' and self.role == 'initiator':
-                again = not self._delivery_read
-            if again:
-                sent = self._send_burst(VF.SESSION_DATA_NAK_SHORT if self.role == 'responder'
-                                        else VF.SESSION_DATA_NAK_CALLER_SHORT)
-            else:
-                burst = VF.nak(self.called, self.bw)[self.role == 'responder']
-                self._key(True)
-                try:
-                    sent = self._transmit_audio(MK.synth_tone_pairs(burst), packet_kind='data-nak')
-                finally:
-                    self._key(False)
-            if sent:
-                self._advance_resend(missing=False)
-                self._peer_run_500, self._peer_paired_500 = 0, False
-                self._nak_unkeyed_at, self._nak_unheard = time.monotonic(), False
-                self._lv_armed = bool(self._read_levels())
-                self._recovery_naks += 1
-                self._recovery_report('requested')
-                self.io.log(f'rx expected DATA at level {self._rx_read[0]} failed '
-                            f'({self._unverified_rx_context()}): NAK, '
-                            f'retry due at level {self._expect_level}')
-            return sent
-        if self._owed_recovery or getattr(self, '_rx_nak_form', None) == 'direct':
-            generated = self._has_idle_over_nak() or (
-                self.bw == '500' and self.role == 'initiator')
-            sent = (self._send_burst(self._missing_nak(VF.SESSION_OVER_NAK))
-                    if generated else self._tx_nak())
-            if sent:
-                self._reacks += int(budgeted)
-                self.io.log(f'tx NAK ({self._reacks}/{_REACK_MAX}) — unread window still missing')
-                self._peer_run_500, self._peer_paired_500 = 0, False
-            elif self._nak_on_tape() or generated:
-                self.io.log('NAK transmission declined — unread window still owed')
-            return sent
-        kind = self._missing_nak(VF.SESSION_OVER_NAK_SHORT)
-        if self.role == "responder":
-            kind = (VF.SESSION_OVER_NAK_RESPONDER if self._rx_resend
-                    else VF.SESSION_OVER_NAK_RESPONDER_SHORT)
-        if not self._send_burst(kind):
-            return False
-        self._peer_run_500, self._peer_paired_500 = 0, False
-        self._reacks += int(budgeted)
-        level = self._expect_level
-        if not self._nak_unheard:
-            self._advance_resend(missing=True)
-        elif self._rx_resend and not self._rx_resend[1][-1]:
-            # The peer queried across our NAK of a read-but-bad over: to it that
-            # over probably drew this missing-DATA NAK instead. Timing does not
-            # prove the direct NAK was unheard: retain the rate reached if it
-            # heard both replies, for complete CRC-clean base DATA only.
-            # KL7QR 2026-10-25 sent L3 after 6,N,M while we predicted 6,M,M=L1.
-            start, failures, run = self._rx_resend
-            self._rx_retry_rates.add(_resend_level(self.bw, start, failures + (True,), run))
-            self._rx_resend = start, failures[:-1], run
-            self._advance_resend(missing=True)
-        self._nak_unkeyed_at, self._nak_unheard = time.monotonic(), False
-        self._lv_armed = bool(self._read_levels())
-        self._recovery_naks += 1
-        self._recovery_report('requested')
-        peer = self.caller if self.role == "responder" else self.called
-        timing = 'after a quiet receive timeout' if quiet_retry else 'in its cadence'
-        self.io.log(f"{peer}'s over due at level {level} was not read — "
-                    f"NAK ({self._reacks}/{_REACK_MAX}) {timing}, "
-                    f"its resend due at level {self._expect_level}")
-        return True
+        return _tx_after_1()
 
     def _reack_on_idle(self) -> bool:
         """The peer's idle, answered by one rule on a high speed capable link in
@@ -8652,21 +9641,31 @@ class VaraStationHandshake:
         behind our NAK, or behind an emission as long as an over, an over of its
         went unread, and it draws the over-NAK. KC9GHZ, 2026-09-27 05:32Z: its
         greeting went unread behind our NAK, which owes nothing, and its 745
-        drew keepalive-a. With neither, it draws what a VARA HF caller keys  [see
+        drew keepalive-a. With neither, it draws what a caller keys  [see
         _answer_peer_idle]. A spent ladder with the over still owed starts
         again rather than fall to keepalive-a."""
         receiving = self._link_high_speed and self.turn == _TURN_PEER and self._lv_owed
         detected = receiving and not self._answer_unheard() and self._over_heard()
-        # An existing obligation can dispatch the NAK too; record the DATA
-        # event before either route can consume its answer's phase.
+        def _tx_after_1():
+            def _tx_after_2():
+                def _tx_after_3():
+                    return False
+                # An existing obligation can dispatch the NAK too; record the DATA
+                # event before either route can consume its answer's phase.
+                if self._answer_owed is None and receiving and (self._rx_failed or detected):
+                    self._answer_owed = _OWED_OVER
+                    return self._reack(recognized=True)
+                return _tx_after_3()
+            def _tx_resume_4(_tx_value_5):
+                if _tx_value_5:
+                    return True
+                return _tx_after_2()
+            return _completion.then(self._reack(recognized=True), _tx_resume_4)
         if detected:
-            self._owe_unread_over()
-        if self._reack(recognized=True):
-            return True
-        if self._answer_owed is None and receiving and (self._rx_failed or detected):
-            self._answer_owed = _OWED_OVER
-            return self._reack(recognized=True)
-        return False
+            def _tx_resume_6(_tx_value_7):
+                return _tx_after_1()
+            return _completion.then(self._owe_unread_over(), _tx_resume_6)
+        return _tx_after_1()
 
     def _track_band(self, samples) -> None:
         buf = np.asarray(samples, np.float64)
@@ -8680,7 +9679,7 @@ class VaraStationHandshake:
         e = self._band_columns(buf)
         env = self._em_env = np.concatenate([self._em_env, e])
         self._em_hist = np.concatenate([self._em_hist, e])[-_OVER500_HIST:]
-        # The caller's band is read every block of a turn that can run minutes:
+        # The peer's band is read every block of a turn that can run minutes:
         # a column's means are taken once, and the floor's window kept sorted.
         for track, kernel in ((self._em_wide, _LIT_KERNEL), (self._em_fine, _FINE_KERNEL)):
             first = max(0, len(env) - n - len(kernel) + 1)
@@ -8763,23 +9762,23 @@ class VaraStationHandshake:
 
     def _release_answer_owed(self) -> bool:
         """The answer to our 17-symbol release may still be on the air: not
-        heard, and inside its wait or lit since our unkey. A VARA HF peer answers every
+        heard, and inside its wait or lit since our unkey. A peer answers every
         time, 0.08 s on, with its 0.48 s poll or with 1078/63, which runs past
         the wait; the ask goes behind either."""
         return not self._release_answer_heard() and (
-            time.monotonic() < self._ask_not_before
+            self._clock() < self._ask_not_before
             or self._release_answer_due and self._em_lit_at is not None)
 
     def _peer_poll_due(self) -> bool:
         """The holder's next 12.06 s poll is imminent or just late."""
         if self._peer_poll_at is None:
             return False
-        since = time.monotonic() - self._peer_poll_at
+        since = self._clock() - self._peer_poll_at
         return _IDLE_POLL_S - _POLL_DUE_S <= since <= _IDLE_POLL_S + _POLL_LATE_S
 
     def _band_busy(self) -> bool:
         """A BW500 or CHAT ON caller's band lit, or quiet for less than an
-        answer's age. A VARA HF CHAT ON caller closed 0.09 s behind the end of the
+        answer's age. A CHAT ON caller closed 0.09 s behind the end of the
         answer its poll drew at BW2300 and BW2750."""
         if self.role != "initiator" or not (self.bw == "500" or self.chat):
             return False
@@ -8806,7 +9805,7 @@ class VaraStationHandshake:
 
     def _answer_early(self) -> int:
         """Samples to wait before answering a BW500 peer frame just named, so the
-        answer reaches it where a VARA HF station's would  [see _ANSWER_HELD_S];
+        answer reaches it at the measured delay  [see _ANSWER_HELD_S];
         0 to answer now. Only behind a fall the band tracker saw: a frame named
         with the band lit, or never lit, is answered as before."""
         if self.bw != "500" or self.role != "initiator":
@@ -8883,7 +9882,7 @@ class VaraStationHandshake:
         """The over our last answer asked for may still be on the air: the
         window behind our unkey that holds it whole has not passed."""
         return (self._lv_prompt and self.turn != _TURN_OURS
-                and time.monotonic() - self._unkeyed_at
+                and self._clock() - self._unkeyed_at
                 < self._expected_window_samples() / MK.FS)
 
     def _expected_window_samples(self) -> int:
@@ -8895,47 +9894,73 @@ class VaraStationHandshake:
                    + _EXPECT_LEAD + _EXPECT_SLACK)
 
     def _reack_release(self) -> bool:
-        if not self._rx_key_active and self._rx_window.A is not None and self._rx_window.A.kind == 'final':
-            return self._rx_query(event='R', explicit=False, recognized=True)
-        """The ladder for the release a delivery's last over owes us  [see
-        :meth:`_reack`].
+        frame: object
+        peer: object
+        saved: object
+        def _tx_after_1():
+            """The ladder for the release a delivery's last over owes us  [see
+            :meth:`_reack`].
 
-        With nothing queued it is the control burst again: the peer's release
-        follows our acknowledgement of its last over  [vara_frames,
-        SESSION_TURN_RELEASE_RESPONDER]. With a queue it is the turn-request and
-        only that, which a VARA HF callee releases to  [see _owes_turn]. An ask the
-        channel defers is still owed and nothing is spent on it.
-        """
-        if self._needs_final_ack_recovery():
-            return self._repeat_final_ack()
-        if self._txq or self._tx_pending is not None:
-            # A VARA HF responder that read the over answers the caller's query
-            # with its own 1078/1  [VF.SESSION_ANSWER_QUERIES_SHORT]; the caller's
-            # 17-symbol request from us went unread four times (Kestrel pair,
-            # 3 dB moderate, 2026-11-10).
-            if not (self._ask_answerer_turn(not_before=0.0) if self.role == 'responder'
-                    else self._ask_for_turn()):
-                return False
-            self._reacks += 1
-            peer = self.caller if self.role == 'responder' else self.called
-            self.io.log(f"no release in {peer}'s cadence — asking for the "
-                        f"turn ({self._asked} unanswered)")
-            return True
-        if self._reacks >= _REACK_MAX:
-            return self._reack_spent()
-        saved = (self._rx_window.A.original if self._rx_key_active
-                 and self._rx_window.A is not None and self._rx_window.A.kind == 'final'
-                 else self._over_answer)
-        frame = saved[1] if isinstance(saved, tuple) and saved[0] == 'control' else 0
-        if not self._tx_control_burst(frame):
-            return False
-        self._notify_received_over_acknowledged()
-        self._peer_run_500, self._peer_paired_500 = 0, False
-        self._peer_delivery_open = False
-        self._reacks += 1
-        self.io.log(f"no release in {self.called}'s cadence — re-keying the "
-                    f"11-symbol control burst ({self._reacks}/{_REACK_MAX})")
-        return True
+            With nothing queued it is the control burst again: the peer's release
+            follows our acknowledgement of its last over  [vara_frames,
+            SESSION_TURN_RELEASE_RESPONDER]. With a queue it is the turn-request and
+            only that, which a callee releases to  [see _owes_turn]. An ask the
+            channel defers is still owed and nothing is spent on it.
+            """
+            def _tx_after_2():
+                def _tx_after_3():
+                    def _tx_after_4():
+                        nonlocal frame, saved
+                        saved = (self._rx_window.A.original if self._rx_key_active
+                                 and self._rx_window.A is not None and self._rx_window.A.kind == 'final'
+                                 else self._over_answer)
+                        frame = saved[1] if isinstance(saved, tuple) and saved[0] == 'control' else 0
+                        def _tx_after_5():
+                            self._notify_received_over_acknowledged()
+                            self._peer_run_500, self._peer_paired_500 = 0, False
+                            self._peer_delivery_open = False
+                            self._reacks += 1
+                            self.io.log(f"no release in {self.called}'s cadence — re-keying the "
+                                        f"11-symbol control burst ({self._reacks}/{_REACK_MAX})")
+                            return True
+                        def _tx_resume_6(_tx_value_7):
+                            if not _tx_value_7:
+                                return False
+                            return _tx_after_5()
+                        return _completion.then(self._tx_control_burst(frame), _tx_resume_6)
+                    if self._reacks >= _REACK_MAX:
+                        return self._reack_spent()
+                    return _tx_after_4()
+                if self._txq or self._tx_pending is not None:
+                    def _tx_after_8():
+                        nonlocal peer
+                        self._reacks += 1
+                        peer = self.caller if self.role == 'responder' else self.called
+                        self.io.log(f"no release in {peer}'s cadence — asking for the "
+                                    f"turn ({self._asked} unanswered)")
+                        return True
+                    if self.role == 'responder':
+                        def _tx_resume_9(_tx_value_10):
+                            if not _tx_value_10:
+                                return False
+                            return _tx_after_8()
+                        # A responder that read the over answers the caller's query
+                        # with its own 1078/1  [VF.SESSION_ANSWER_QUERIES_SHORT]; the caller's
+                        # 17-symbol request from us went unread four times (Kestrel pair,
+                        # 3 dB moderate, 2026-11-10).
+                        return _completion.then(self._ask_answerer_turn(not_before=0.0), _tx_resume_9)
+                    def _tx_resume_11(_tx_value_12):
+                        if not _tx_value_12:
+                            return False
+                        return _tx_after_8()
+                    return _completion.then(self._ask_for_turn(), _tx_resume_11)
+                return _tx_after_3()
+            if self._needs_final_ack_recovery():
+                return self._repeat_final_ack()
+            return _tx_after_2()
+        if not self._rx_key_active and self._rx_window.A is not None and (self._rx_window.A.kind == 'final'):
+            return self._rx_query(event='R', explicit=False, recognized=True)
+        return _tx_after_1()
 
     def _reack_spent(self) -> bool:
         """The ladder is out of rungs: say so, stop owing, and put the queue where
@@ -8950,9 +9975,11 @@ class VaraStationHandshake:
                 f" (the peer had said {_delivery_stage(self._peer_hint)})")
         self.io.log(f"over #{self._peer_over} unacknowledged after {spent} "
                     f"attempt(s){left} — {len(self._txq)} block(s) queued")
+        def _tx_after_1():
+            return False
         if self._txq or self._tx_pending is not None:
             return self._ask_for_turn()
-        return False
+        return _tx_after_1()
 
     def idle_keepalive(self) -> None:
         """Key the idle-cadence burst for the turn we are in  [spec 05 §5.3.3].
@@ -8976,7 +10003,7 @@ class VaraStationHandshake:
         of the peer's since the last tick, that is the next rung of the
         re-acknowledgement ladder  [see :meth:`_reack`].
 
-        Otherwise, in the peer's turn with nothing owed, it keys NOTHING. A VARA HF
+        Otherwise, in the peer's turn with nothing owed, it keys NOTHING. A
         caller left alone there keys nothing for 60 s and then disconnects on a
         silence timer  [2026-09-16]; the one prompted burst is the answer to
         the peer's control-burst poll, which is a keepalive-B  [see _took_poll].
@@ -8985,11 +10012,11 @@ class VaraStationHandshake:
         the other side: that ~12 s spacing is the responder's own poll cadence of
         12.07 s, so those are four answers rather than a cadence of the caller's.
 
-        THE 11-SYMBOL POLL BELONGS HERE AND IT DOES NOT WORK. VARA HF stations
+        THE 11-SYMBOL POLL BELONGS HERE AND IT DOES NOT WORK. Stations
         on 2026-08-30 say a caller with an empty queue keys the
         11-symbol control burst every 12.07 s and its responder answers every one,
         while our keepalives drew no key-up at all across 59 s. Flown
-        against a VARA HF station on 2026-09-02 it answers the poll and **does not key
+        against a station on 2026-09-02 it answers the poll and **does not key
         the over it is
         holding**: the responder's queued reply reached our host in 4 of 4 sessions
         on this cadence and in 1 of 5 on the poll, over the same code and the same
@@ -9012,175 +10039,291 @@ class VaraStationHandshake:
         ``_MAX_WITHOUT_PROGRESS`` bounds that, and closes the link when it is spent
         rather than leaving the decision to whoever is listening.
         """
+        before: object
+        idle_before: object
+        keyed: object
+        receive_retry: object
+        snapshot: object
         if self.state is not VaraState.CONNECTED:
             return
-        if self._close_expired_greeting():
-            return
-        if self._held_answer is not None:
-            self._release_held_answer(0, clock=True)
-            return
-        if self._pair_pending_500():
-            return
-        if self._close_owed_at is not None:
-            self.disconnect(acquire=True)
-            return
-        if self._held_final_request_valid():
-            self.service_final_request()
-            return
-        if self.role == "responder":
-            self._answerer_tick()
-            return
-        if self.role != "initiator":
-            return
-        idle_before = self.idle_keyed
-        if self._since_progress >= _MAX_WITHOUT_PROGRESS:
-            # The counter spans the run of bursts since the session last moved,
-            # never the session, and "nothing this build can read back" read as a
-            # verdict on both: it closed a KB3AC-10 link on 2026-08-30 over a log
-            # holding fifteen frames named from that gateway. What is measured is
-            # that no turnaround in THIS run read as an answer — not that none
-            # carried one, and not that none ever did — so the session's own
-            # count goes out beside it.
-            self._recovery_report('closing')
-            self.io.log(f"{self._since_progress} idle checks without protocol "
-                        f"progress — closing the stalled link to {self.called}. "
-                        "Recognized idle traffic does not advance the exchange; "
-                        f"{self.progress} progress event(s) in this session, "
-                        f"{len(self._txq)} block(s) still queued")
-            self._recording_reason = 'inactivity or recovery budget exhausted'
-            self.disconnect()
-            return
-        receive_retry = self._retry_receive_on_silence()
-        if receive_retry is not None:
-            # Transmitting recovery consumes the existing no-progress budget;
-            # it never resets that budget or credits host payload.
-            self._keyed_on_peer_burst = False
-            return
-        if self._rx_resend is not None:
-            snapshot = (self._since_progress, self._expect_level, self.payload_ledger.pending)
-            if snapshot != self._recovery_wait_shown:
-                self._recovery_wait_shown = snapshot
-                self._recovery_report('waiting')
-        if self._release_owed:
-            keyed = self._release_turn(idle=self._release_idle)
-            if keyed and self._txq:
-                self._ask_owed = True
-        elif self.turn == _TURN_OURS:
-            if self._tx_pending is not None:
-                before = self._tx_retries
-                self._retry_data_over(final_query=True)
-                keyed = self._tx_retries > before
-            elif self._txq:
-                keyed = self._tx_turn_idle()
-            elif self._poll_at is None:
-                keyed = self._release_turn()
-            else:
-                self._idle_poll()
-                keyed = False
-        elif self.turn == _TURN_ASKED and self._close_asked_at is not None:
-            # The close's asks are its own  [see disconnect].
-            keyed = False
-        elif self.turn == _TURN_ASKED and self._poll_at is not None:
-            self._idle_poll()
-            keyed = False
-        elif self.turn == _TURN_ASKED:
-            if self._keyed_on_peer_burst:
-                # The peer's own cadence is carrying the ask  [see _owes_turn].
-                keyed = False
-            elif self._peer_over_outstanding():
-                # The peer took the turn back with a delivery we continued: the
-                # ask waits behind its last over, and an unanswered one draws
-                # the ladder rather than another request. Behind a NAK a VARA HF
-                # receiver keys nothing until the resend or the sender's query,
-                # so that wait spends the silence budget.
-                keyed = False
-                if self._rx_resend is not None:
-                    if not getattr(self.io, 'receiving', False):
-                        self._since_progress += 1
-                elif not self._over_expected():
-                    keyed = self._reack()
-            elif self._asked < _TURN_MAX_ASK and self._band_busy():
-                # Our clock is not the peer's: at 0.6 RMS of noise these asks
-                # went 0.8-1.1 s into the peer's 1.4 s query, which the gate never
-                # opened on. The ask goes behind it instead.
-                self.io.log(f"turn-request {self._asked}x unanswered — "
-                            f"channel activity ({self._unverified_rx_context()}), asking behind it")
-                self._ask_owed = True
-                keyed = False
-            elif self._asked < _TURN_MAX_ASK:
-                self.io.log(f"turn-request {self._asked}x unanswered — "
-                            "asking again")
-                keyed = self._tx_turn_request()
-            else:
-                self.io.log(f"turn-request unanswered {self._asked}x — giving the "
-                            f"turn back, {len(self._txq)} block(s) still queued")
-                self.turn = _TURN_PEER
-                self._asked = 0
-                self._ask_owed = False
-                keyed = False
-        elif (self._ask_owed and not self._peer_over_outstanding()
-              and not self._host_ask_blocked()):
-            # Spend the owed ask once: a stuck receive gate must not starve it.
-            keyed = False
-            if time.monotonic() >= self._ask_not_before and not self._band_busy():
-                self._ask_owed = False
-                keyed = self._tx_turn_request()
-        elif self.bw == "500" and self._expect_500 and not self._answering_poll:
-            # The peer's over may be under way where we cannot hear it. A VARA HF
-            # record-2 message, noise 0.9, 2026-09-24, began 0.05 s
-            # behind our release, and a second release 3.4 s later keyed into it
-            # and wiped the half the reader held; at 1.1 a re-ack keyed into its
-            # 11 s pair the same way. A poll says no over is under way.
-            keyed = False
-            if (self._rx_resend is not None and not self._keyed_on_peer_burst
-                    and not getattr(self.io, 'receiving', False) and not self._band_busy()):
-                self._since_progress += 1
-        elif self._answer_owed is not None:
-            # The backstop behind the peer's own turnaround  [see _reack]: a peer
-            # whose cadence this build cannot name still owes an answer, and a
-            # keepalive is not what asks for one. Only when no rung went out in a
-            # gap of the peer's since the last tick — a ladder keyed twice per
-            # turnaround is two stations transmitting at once.
-            keyed = (False if self._keyed_on_peer_burst or self._over_expected()
-                     else self._reack())
-        else:
-            # In the peer's turn a VARA HF caller keys NOTHING on its own clock: with
-            # no peer frames it stays silent for ~60 s and then disconnects on a
-            # silence timer, not on a cadence of its own [2026-09-16]. The
-            # peer's own idles draw their single answer in the gap they open
-            # [see _answer_peer_idle], and an owed over draws the ladder above.
-            #
-            # UNLESS THE PEER ASKED. Its control-burst poll is a prompt, not our
-            # clock: a VARA HF responder handed the channel with a reply queued keys
-            # that burst every 2.3 s and releases only once one of ours lands in
-            # the gap behind one, 5 of 5 on 2026-09-03  [see _took_poll]. The
-            # answer and the tick behind it are not charged: a polling peer is
-            # alive, and a VARA HF caller waits for it to close  [2026-09-28].
-            if self._answering_poll:
-                if self._send_burst(VF.SESSION_KEEPALIVE_B):
-                    self.idle_keyed += 1
-                keyed = False
-            elif self._polled:
-                self._polled = False
-                keyed = False
-            else:
-                # WHAT THIS TICK SPENDS IS THE PEER'S SILENCE, and that is the
-                # peer's whatever this station's transmitter is doing — so it is
-                # charged unconditionally. `tx_went_out` cannot be asked here:
-                # `_refused` is decided afresh at each key-up and is stale outside
-                # a keyed region  [see VaraIO.tx_went_out], so reading it latched a
-                # dead rig's refusal and left the budget at zero on a link nothing
-                # was answering. The transmissions-not-intentions rule still
-                # governs every branch that keys; this one does not key.
-                keyed = False
-                self._since_progress += 1
-        # A budget spends transmissions, not intentions [see originate]: a burst the
-        # transport declined put nothing on the air for the peer to answer, so the
-        # silence it left is not the peer's.
-        if keyed and self.idle_keyed == idle_before:
-            self._since_progress += 1
-            self.idle_keyed += 1
-        self._keyed_on_peer_burst = False
+        def _tx_after_1():
+            def _tx_after_2():
+                if self._pair_pending_500():
+                    return
+                def _tx_after_3():
+                    def _tx_after_4():
+                        def _tx_after_5():
+                            nonlocal idle_before
+                            if self.role != "initiator":
+                                return
+                            idle_before = self.idle_keyed
+                            def _tx_after_6():
+                                def _tx_resume_7(_tx_value_8):
+                                    nonlocal before, keyed, receive_retry, snapshot
+                                    receive_retry = _tx_value_8
+                                    if receive_retry is not None:
+                                        # Transmitting recovery consumes the existing no-progress budget;
+                                        # it never resets that budget or credits host payload.
+                                        self._keyed_on_peer_burst = False
+                                        return
+                                    if self._rx_resend is not None:
+                                        snapshot = (self._since_progress, self._expect_level, self.payload_ledger.pending)
+                                        if snapshot != self._recovery_wait_shown:
+                                            self._recovery_wait_shown = snapshot
+                                            self._recovery_report('waiting')
+                                    def _tx_after_9():
+                                        # A budget spends transmissions, not intentions [see originate]: a burst the
+                                        # transport declined put nothing on the air for the peer to answer, so the
+                                        # silence it left is not the peer's.
+                                        if keyed and self.idle_keyed == idle_before:
+                                            self._since_progress += 1
+                                            self.idle_keyed += 1
+                                        self._keyed_on_peer_burst = False
+                                        return
+                                    if self._release_owed:
+                                        def _tx_resume_10(_tx_value_11):
+                                            nonlocal keyed
+                                            keyed = _tx_value_11
+                                            if keyed and self._txq:
+                                                self._ask_owed = True
+                                            return _tx_after_9()
+                                        return _completion.then(self._release_turn(idle=self._release_idle), _tx_resume_10)
+                                    def _tx_after_12():
+                                        return _tx_after_9()
+                                    if self.turn == _TURN_OURS:
+                                        def _tx_after_13():
+                                            return _tx_after_12()
+                                        if self._tx_pending is not None:
+                                            before = self._tx_retries
+                                            def _tx_resume_14(_tx_value_15):
+                                                nonlocal keyed
+                                                keyed = self._tx_retries > before
+                                                return _tx_after_13()
+                                            return _completion.then(self._retry_data_over(final_query=True), _tx_resume_14)
+                                        def _tx_after_16():
+                                            return _tx_after_13()
+                                        if self._txq:
+                                            def _tx_resume_17(_tx_value_18):
+                                                nonlocal keyed
+                                                keyed = _tx_value_18
+                                                return _tx_after_16()
+                                            return _completion.then(self._tx_turn_idle(), _tx_resume_17)
+                                        def _tx_after_19():
+                                            return _tx_after_16()
+                                        if self._poll_at is None:
+                                            def _tx_resume_20(_tx_value_21):
+                                                nonlocal keyed
+                                                keyed = _tx_value_21
+                                                return _tx_after_19()
+                                            return _completion.then(self._release_turn(), _tx_resume_20)
+                                        def _tx_resume_22(_tx_value_23):
+                                            nonlocal keyed
+                                            # The close's asks are its own  [see disconnect].
+                                            # The peer's own cadence is carrying the ask  [see _owes_turn].
+                                            keyed = False
+                                            return _tx_after_19()
+                                        return _completion.then(self._idle_poll(), _tx_resume_22)
+                                    def _tx_after_24():
+                                        return _tx_after_12()
+                                    if self.turn == _TURN_ASKED and self._close_asked_at is not None:
+                                        # The peer took the turn back with a delivery we continued: the
+                                        # ask waits behind its last over, and an unanswered one draws
+                                        # the ladder rather than another request. Behind a NAK a
+                                        # receiver keys nothing until the resend or the sender's query,
+                                        # so that wait spends the silence budget.
+                                        keyed = False
+                                        return _tx_after_24()
+                                    def _tx_after_25():
+                                        return _tx_after_24()
+                                    if self.turn == _TURN_ASKED and self._poll_at is not None:
+                                        def _tx_resume_26(_tx_value_27):
+                                            nonlocal keyed
+                                            keyed = False
+                                            return _tx_after_25()
+                                        return _completion.then(self._idle_poll(), _tx_resume_26)
+                                    def _tx_after_28():
+                                        return _tx_after_25()
+                                    if self.turn == _TURN_ASKED:
+                                        def _tx_after_29():
+                                            return _tx_after_28()
+                                        if self._keyed_on_peer_burst:
+                                            keyed = False
+                                            return _tx_after_29()
+                                        def _tx_after_30():
+                                            return _tx_after_29()
+                                        if self._peer_over_outstanding():
+                                            # Spend the owed ask once: a stuck receive gate must not starve it.
+                                            keyed = False
+                                            def _tx_after_31():
+                                                return _tx_after_30()
+                                            if self._rx_resend is not None:
+                                                if not getattr(self.io, 'receiving', False):
+                                                    self._since_progress += 1
+                                                return _tx_after_31()
+                                            def _tx_after_32():
+                                                return _tx_after_31()
+                                            if not self._over_expected():
+                                                def _tx_resume_33(_tx_value_34):
+                                                    nonlocal keyed
+                                                    keyed = _tx_value_34
+                                                    return _tx_after_32()
+                                                # The backstop behind the peer's own turnaround  [see _reack]: a peer
+                                                # whose cadence this build cannot name still owes an answer, and a
+                                                # keepalive is not what asks for one. Only when no rung went out in a
+                                                # gap of the peer's since the last tick — a ladder keyed twice per
+                                                # turnaround is two stations transmitting at once.
+                                                return _completion.then(self._reack(), _tx_resume_33)
+                                            return _tx_after_32()
+                                        def _tx_after_35():
+                                            return _tx_after_30()
+                                        if self._asked < _TURN_MAX_ASK and self._band_busy():
+                                            # Our clock is not the peer's: at 0.6 RMS of noise these asks
+                                            # went 0.8-1.1 s into the peer's 1.4 s query, which the gate never
+                                            # opened on. The ask goes behind it instead.
+                                            self.io.log(f"turn-request {self._asked}x unanswered — "
+                                                        f"channel activity ({self._unverified_rx_context()}), asking behind it")
+                                            self._ask_owed = True
+                                            # The peer's over may be under way where we cannot hear it. A recorded
+                                            # record-2 message, noise 0.9, 2026-09-24, began 0.05 s
+                                            # behind our release, and a second release 3.4 s later keyed into it
+                                            # and wiped the half the reader held; at 1.1 a re-ack keyed into its
+                                            # 11 s pair the same way. A poll says no over is under way.
+                                            keyed = False
+                                            return _tx_after_35()
+                                        def _tx_after_36():
+                                            return _tx_after_35()
+                                        if self._asked < _TURN_MAX_ASK:
+                                            self.io.log(f"turn-request {self._asked}x unanswered — "
+                                                        "asking again")
+                                            def _tx_resume_37(_tx_value_38):
+                                                nonlocal keyed
+                                                keyed = _tx_value_38
+                                                return _tx_after_36()
+                                            return _completion.then(self._tx_turn_request(), _tx_resume_37)
+                                        self.io.log(f"turn-request unanswered {self._asked}x — giving the "
+                                                    f"turn back, {len(self._txq)} block(s) still queued")
+                                        self.turn = _TURN_PEER
+                                        self._asked = 0
+                                        self._ask_owed = False
+                                        keyed = False
+                                        return _tx_after_36()
+                                    def _tx_after_39():
+                                        return _tx_after_28()
+                                    if self._ask_owed and (not self._peer_over_outstanding()) and (not self._host_ask_blocked()):
+                                        keyed = False
+                                        def _tx_after_40():
+                                            return _tx_after_39()
+                                        if self._clock() >= self._ask_not_before and (not self._band_busy()):
+                                            self._ask_owed = False
+                                            def _tx_resume_41(_tx_value_42):
+                                                nonlocal keyed
+                                                keyed = _tx_value_42
+                                                return _tx_after_40()
+                                            return _completion.then(self._tx_turn_request(), _tx_resume_41)
+                                        return _tx_after_40()
+                                    def _tx_after_43():
+                                        return _tx_after_39()
+                                    # In the peer's turn a caller keys NOTHING on its own clock: with
+                                    # no peer frames it stays silent for ~60 s and then disconnects on a
+                                    # silence timer, not on a cadence of its own [2026-09-16]. The
+                                    # peer's own idles draw their single answer in the gap they open
+                                    # [see _answer_peer_idle], and an owed over draws the ladder above.
+                                    # UNLESS THE PEER ASKED. Its control-burst poll is a prompt, not our
+                                    # clock: a responder handed the channel with a reply queued keys
+                                    # that burst every 2.3 s and releases only once one of ours lands in
+                                    # the gap behind one, 5 of 5 on 2026-09-03  [see _took_poll]. The
+                                    # answer and the tick behind it are not charged: a polling peer is
+                                    # alive, and a caller waits for it to close  [2026-09-28].
+                                    if self.bw == '500' and self._expect_500 and (not self._answering_poll):
+                                        keyed = False
+                                        if (self._rx_resend is not None and not self._keyed_on_peer_burst
+                                                and not getattr(self.io, 'receiving', False) and not self._band_busy()):
+                                            self._since_progress += 1
+                                        return _tx_after_43()
+                                    def _tx_after_44():
+                                        return _tx_after_43()
+                                    if self._answer_owed is not None:
+                                        if self._keyed_on_peer_burst or self._over_expected():
+                                            keyed = False
+                                            return _tx_after_44()
+                                        def _tx_resume_45(_tx_value_46):
+                                            nonlocal keyed
+                                            keyed = _tx_value_46
+                                            return _tx_after_44()
+                                        return _completion.then(self._reack(), _tx_resume_45)
+                                    def _tx_after_47():
+                                        return _tx_after_44()
+                                    if self._answering_poll:
+                                        def _tx_after_48():
+                                            nonlocal keyed
+                                            keyed = False
+                                            return _tx_after_47()
+                                        def _tx_resume_49(_tx_value_50):
+                                            if _tx_value_50:
+                                                self.idle_keyed += 1
+                                                return _tx_after_48()
+                                            return _tx_after_48()
+                                        return _completion.then(self._send_burst(VF.SESSION_KEEPALIVE_B), _tx_resume_49)
+                                    elif self._polled:
+                                        self._polled = False
+                                        keyed = False
+                                    else:
+                                        # WHAT THIS TICK SPENDS IS THE PEER'S SILENCE, and that is the
+                                        # peer's whatever this station's transmitter is doing — so it is
+                                        # charged unconditionally. `tx_went_out` cannot be asked here:
+                                        # `_refused` is decided afresh at each key-up and is stale outside
+                                        # a keyed region  [see VaraIO.tx_went_out], so reading it latched a
+                                        # dead rig's refusal and left the budget at zero on a link nothing
+                                        # was answering. The transmissions-not-intentions rule still
+                                        # governs every branch that keys; this one does not key.
+                                        keyed = False
+                                        self._since_progress += 1
+                                    return _tx_after_47()
+                                return _completion.then(self._retry_receive_on_silence(), _tx_resume_7)
+                            if self._since_progress >= _MAX_WITHOUT_PROGRESS:
+                                # The counter spans the run of bursts since the session last moved,
+                                # never the session, and "nothing this build can read back" read as a
+                                # verdict on both: it closed a KB3AC-10 link on 2026-08-30 over a log
+                                # holding fifteen frames named from that gateway. What is measured is
+                                # that no turnaround in THIS run read as an answer — not that none
+                                # carried one, and not that none ever did — so the session's own
+                                # count goes out beside it.
+                                self._recovery_report('closing')
+                                self.io.log(f"{self._since_progress} idle checks without protocol "
+                                            f"progress — closing the stalled link to {self.called}. "
+                                            "Recognized idle traffic does not advance the exchange; "
+                                            f"{self.progress} progress event(s) in this session, "
+                                            f"{len(self._txq)} block(s) still queued")
+                                self._recording_reason = 'inactivity or recovery budget exhausted'
+                                def _tx_resume_51(_tx_value_52):
+                                    return
+                                return _completion.then(self.disconnect(), _tx_resume_51)
+                            return _tx_after_6()
+                        if self.role == 'responder':
+                            def _tx_resume_53(_tx_value_54):
+                                return
+                            return _completion.then(self._answerer_tick(), _tx_resume_53)
+                        return _tx_after_5()
+                    if self._held_final_request_valid():
+                        def _tx_resume_55(_tx_value_56):
+                            return
+                        return _completion.then(self.service_final_request(), _tx_resume_55)
+                    return _tx_after_4()
+                if self._close_owed_at is not None:
+                    def _tx_resume_57(_tx_value_58):
+                        return
+                    return _completion.then(self.disconnect(acquire=True), _tx_resume_57)
+                return _tx_after_3()
+            if self._held_answer is not None:
+                def _tx_resume_59(_tx_value_60):
+                    return
+                return _completion.then(self._release_held_answer(0, clock=True), _tx_resume_59)
+            return _tx_after_2()
+        def _tx_resume_61(_tx_value_62):
+            if _tx_value_62:
+                return
+            return _tx_after_1()
+        return _completion.then(self._close_expired_greeting(), _tx_resume_61)
 
     def _tx_link_setup(self, offer: int = 4, *, measure: bool = True) -> bool:
         """Step 4: TX the link-setup over carrying the caller (MYCALL)  [spec 05
@@ -9188,8 +10331,8 @@ class VaraStationHandshake:
 
         The caller-ID frame rides the session bandwidth's ordinary wideband burst
         (spec 04 §4.2A), synthesised byte-exact by ``varahf2300_tx`` or
-        ``varahf500_tx``. A VARA HF station requires this over to complete the
-        connect, and on 2026-08-15 a VARA HF station completed to CONNECTED on
+        ``varahf500_tx``. A station requires this over to complete the
+        connect, and on 2026-08-15 a station completed to CONNECTED on
         the BW500 one.
 
         Once the peer has NAKed a link-setup, each one keyed goes a level below
@@ -9198,8 +10341,9 @@ class VaraStationHandshake:
         ``offer`` a repeated connect-response makes. A burst that does not go
         out moves nothing, the level or the greeting expected behind it.
         """
+        sent: object
         if self.mfsk_only:
-            self.io.log("link-setup SKIPPED (mfsk_only) — a VARA HF station will not complete it")
+            self.io.log("link-setup SKIPPED (mfsk_only) — a station will not complete it")
             return True
         if self.bw not in OF.LINK_SETUP_BW:
             # Keying another bandwidth's frame instead would put its whole
@@ -9215,7 +10359,7 @@ class VaraStationHandshake:
         self._link_high_speed = self.high_speed
         lead = None
         if self.high_speed:
-            # A high speed capable VARA HF caller grades its ask as well: 06 on the
+            # A high speed capable caller grades its ask as well: 06 on the
             # clean recorded links, 05 from KD2WNY and 01 from a BBS gateway on the air.
             # Only a strong path asks the top level.
             if ask >= 4:
@@ -9230,27 +10374,37 @@ class VaraStationHandshake:
                 self.io.warning(f"call to {self.called}: {refused}")
                 self._disconnected("encryption unsupported")
                 return False
-        self._key(True)
-        try:
-            sent = self._transmit_audio(OF.link_setup_tx(self.caller, bw=self.bw, level=self._setup_level,
-                                        ask=ask, grade=grade, high_speed=self.high_speed,
-                                        lead=lead, compression=self.session_compression,
-                                        encryption=self._cipher_mode), packet_kind="link-setup", level=self._setup_level, modulation="index modulation")
-        finally:
-            self._key(False)
-        if sent and lead is not None:
-            self._lead = lead
-        if sent:
-            self._setup_ask = ask
-            self._cipher, self._cipher_level = cipher, self._setup_level
-        else:
-            self._setup_level, self._next_500, self._expect_500 = prior
-        self.io.log(f"tx link-setup caller={self.caller} level={self._setup_level} "
-                    f"asking level {ask}"
-                    + (" (high speed capable by our flag; the callee's first over confirms it)"
-                       if self.high_speed else "") if sent
-                    else "link-setup was not transmitted")
-        return sent
+        def _tx_resume_1(_tx_value_2):
+            def _tx_block_3():
+                def _tx_resume_4(_tx_value_5):
+                    nonlocal sent
+                    sent = _tx_value_5
+                    return _completion.NEXT
+                return _completion.then(self._transmit_audio(OF.link_setup_tx(self.caller, bw=self.bw, level=self._setup_level, ask=ask, grade=grade, high_speed=self.high_speed, lead=lead, compression=self.session_compression, encryption=self._cipher_mode), packet_kind='link-setup', level=self._setup_level, modulation='index modulation'), _tx_resume_4)
+            def _tx_block_6():
+                return _completion.NEXT
+            def _tx_block_7():
+                def _tx_resume_8(_tx_value_9):
+                    return _completion.NEXT
+                return _completion.then(self._key(False), _tx_resume_8)
+            def _tx_after_10(_tx_flow_11):
+                if _tx_flow_11.kind == "return":
+                    return _tx_flow_11.value
+                if sent and lead is not None:
+                    self._lead = lead
+                if sent:
+                    self._setup_ask = ask
+                    self._cipher, self._cipher_level = cipher, self._setup_level
+                else:
+                    self._setup_level, self._next_500, self._expect_500 = prior
+                self.io.log(f"tx link-setup caller={self.caller} level={self._setup_level} "
+                            f"asking level {ask}"
+                            + (" (high speed capable by our flag; the callee's first over confirms it)"
+                               if self.high_speed else "") if sent
+                            else "link-setup was not transmitted")
+                return sent
+            return _completion.then(_completion.protected(_tx_block_3, [], _tx_block_6, _tx_block_7), _tx_after_10)
+        return _completion.then(self._key(True), _tx_resume_1)
 
     def _greeting_ask(self, measure: bool = True) -> tuple[int, int]:
         """The level our link-setup asks the called station's greeting at, and
@@ -9258,7 +10412,7 @@ class VaraStationHandshake:
 
         We asked for level 4 whatever we heard, and the gateways sent it: AA5AF
         and K5FIT keyed level-4 greetings we could not read on 2026-09-24. A
-        VARA HF caller asks by what it heard  [vara_frames.link_setup_frame]; on
+        caller asks by what it heard  [vara_frames.link_setup_frame]; on
         clean links its asks fell at 11.9, 11.3-9.4, 9.1 and 8.8 on the measure
         below, which reads 8-23 off the air. The called station's own offer is
         the same path heard the other way, and the lower of the two is asked.
@@ -9307,28 +10461,57 @@ class VaraStationHandshake:
         opened, the burst reached no reader, and the connect died at
         CANCELPENDING twice. Fed the same audio the locator reads it CRC-clean
         0.09 s behind its last column."""
-        while self._base_ready:
+        delay: object
+        frame: object
+        over: object
+        raw: object
+        sn: object
+        x: object
+        def _tx_test_1():
+            return self._base_ready
+        def _tx_block_2():
+            nonlocal over
             over = self._base_ready.pop(0)
+            def _tx_after_3():
+                nonlocal frame
+                frame = next((f for f in over.frames if f.crc_ok), None)
+                def _tx_after_4():
+                    nonlocal delay, raw, sn, x
+                    raw = self._front_raw
+                    delay = _shift500.DELAY if self._base_shift.hz else 0
+                    x = raw.raw[max(0, over.candidate.start - delay - raw.origin):
+                                max(0, over.end - delay - raw.origin)]
+                    sn = _RX500.quality(x) if len(x) else None
+                    if sn is not None:
+                        self._report_snr(sn)
+                    def _tx_after_5():
+                        return _completion.NEXT
+                    def _tx_resume_6(_tx_value_7):
+                        if _tx_value_7:
+                            return _completion.returned()
+                        return _tx_after_5()
+                    return _completion.then(self._take_link_setup(bytes(frame.frame_bytes)), _tx_resume_6)
+                if frame is None:
+                    self.io.log("rx wideband burst on the receive stream but no "
+                                "link-setup decoded — waiting")
+                    return _completion.CONTINUE
+                return _tx_after_4()
             if over.generation != self._front_generation:
-                continue
-            frame = next((f for f in over.frames if f.crc_ok), None)
-            if frame is None:
-                self.io.log("rx wideband burst on the receive stream but no "
-                            "link-setup decoded — waiting")
-                continue
-            raw = self._front_raw
-            delay = _shift500.DELAY if self._base_shift.hz else 0
-            x = raw.raw[max(0, over.candidate.start - delay - raw.origin):
-                        max(0, over.end - delay - raw.origin)]
-            sn = _RX500.quality(x) if len(x) else None
-            if sn is not None:
-                self._report_snr(sn)
-            if self._take_link_setup(bytes(frame.frame_bytes)):
-                return
+                return _completion.CONTINUE
+            return _tx_after_3()
+        def _tx_block_8():
+            return _completion.NEXT
+        def _tx_after_9(_tx_flow_10):
+            if _tx_flow_10.kind == "return":
+                return _tx_flow_10.value
+            return
+        return _completion.then(_completion.while_loop(_tx_test_1, _tx_block_2, _tx_block_8), _tx_after_9)
 
     def _take_link_setup(self, frame: bytes) -> bool:
         """Complete the connect on a decoded link-setup frame  [spec 05 §5.3.2,
         §5.3 step 5]. A clean frame that is not a link-setup is waited out."""
+        refused: object
+        setup_level: object
         if not VF.is_link_setup(frame):
             self.io.log("rx a clean frame that is not a link-setup — waiting")
             return False
@@ -9343,75 +10526,81 @@ class VaraStationHandshake:
             self.io.warning(CIPHER.declined(mode, caller))
             self._disconnected("encrypted link declined")
             return False
-        self._start_compression(VF.link_setup_compression(frame))
-        try:
-            setup_level = VF.link_setup_level(frame, self.bw)
-        except ValueError:
-            setup_level = None
-        if mode and setup_level is None:
-            refused = (f"{CIPHER.kind(mode)} link-setup of {len(frame)} bytes matches no "
-                       "link-setup form; the payload cipher is not opened")
-        else:
-            refused = self._open_cipher(mode, setup_level)
-        if refused:
-            self.io.warning(f"link request from {caller}: {refused}")
-            self._disconnected("encryption unsupported")
-            return False
-        # The caller's marks say which level space it keys and reads; our flag
-        # only says whether we may join it.
-        self._link_high_speed = self.high_speed and marked
-        if self._link_high_speed:
-            self._lead = VB6Rnd(VF.lead_state(caller, True, self.bw))
-        self.io.log(f"rx link-setup — caller is {caller} "
-                    f"({'high speed capable' if marked else 'speed limited'}, ask {ask})"
-                    + (" — the link runs levels 1-4" if self.high_speed and not marked
-                       else ""))
-        self._setup_ask = ask
-        if self.bw == "500" and not self._link_high_speed and 1 <= ask < 4:
-            # The ask is the caller's reading of our connect-response, the weak
-            # direction's measure: a VARA HF caller that asked 3, 2 or 1 drew its
-            # greeting at that level  [VF.link_setup_frame].
-            self._rec500 = _phy.level_key(self.bw, ask)
-            self._tx_requested = ask
-            self.io.log(f"the caller's link-setup asks our first over at level {ask}")
-        # The link is up when the ack is on the air, and not before. An ack the
-        # transport declined leaves the initiator re-sending its link-setup, and
-        # this is the state that answers those repeats — from CONNECTED a repeat
-        # arrives as a data-phase burst and is refused for being a link-setup, so
-        # a connect both ends want cannot recover from either.
-        self._setup_answer_for = None
-        if not self._tx_connected_ack():             # step 5
-            return False
-        self.peer_high_speed = marked
-        self.state = VaraState.CONNECTED
-        self._setup_grant_pending = True
-        # The caller's confirmation grants the initial answering turn at
-        # every HF bandwidth. CONNECTED-time host writes must wait for it.
-        self._awaiting_caller_confirm = not self._chat_profile
-        self._initial_answer_turn = False
-        self._released_form = None
-        self._progressed()
-        self._acked_at = (self.progress, time.monotonic())
-        self._ack_turn_ask_at = self._acked_at[1] + (
-            _CHAT_ACK_REPEAT_S - _POLL_MIN / MK.FS if self._chat_ack_repeats()
-            else _ACK_UNHEARD_ASK_FIRST_S)
-        self._ack_turn_asked = False
-        self._chat_opening = self.progress if self._chat_profile else None
-        # VE6DNL 2026-10-24, BW500 CHAT: a full called-keyed
-        # 60/683 after setup draws caller-keyed 1078/63 (32/32, three replies),
-        # even with a greeting queued. a BBS gateway on 2026-10-25 queries high-speed-flagged.
-        # Wide and non-CHAT extrapolate: session frames share one lattice;
-        # only the alphabet changes [VF.for_bw]. No VARA HF wide or non-CHAT
-        # caller has been recorded querying after setup. Xara keys
-        # this query at every bandwidth after a missed ack and reads 1078/63
-        # as link proof.
-        self._setup_answer_for = (self.caller, self.called, self.progress)
-        if self._chat_profile and self._link_high_speed:
-            # No confirm follows under CHAT; the link-setup's ask is the start.
-            self._start_at(ask, "link-setup")
-        self._record_connected()
-        self.io.connected(self.caller, self.called, self.bw)
-        return True
+        def _tx_resume_1(_tx_value_2):
+            nonlocal refused, setup_level
+            try:
+                setup_level = VF.link_setup_level(frame, self.bw)
+            except ValueError:
+                setup_level = None
+            if mode and setup_level is None:
+                refused = (f"{CIPHER.kind(mode)} link-setup of {len(frame)} bytes matches no "
+                           "link-setup form; the payload cipher is not opened")
+            else:
+                refused = self._open_cipher(mode, setup_level)
+            if refused:
+                self.io.warning(f"link request from {caller}: {refused}")
+                self._disconnected("encryption unsupported")
+                return False
+            # The caller's marks say which level space it keys and reads; our flag
+            # only says whether we may join it.
+            self._link_high_speed = self.high_speed and marked
+            if self._link_high_speed:
+                self._lead = VB6Rnd(VF.lead_state(caller, True, self.bw))
+            self.io.log(f"rx link-setup — caller is {caller} "
+                        f"({'high speed capable' if marked else 'speed limited'}, ask {ask})"
+                        + (" — the link runs levels 1-4" if self.high_speed and not marked
+                           else ""))
+            self._setup_ask = ask
+            if self.bw == "500" and not self._link_high_speed and 1 <= ask < 4:
+                # The ask is the caller's reading of our connect-response, the weak
+                # direction's measure: a caller that asked 3, 2 or 1 drew its
+                # greeting at that level  [VF.link_setup_frame].
+                self._rec500 = _phy.level_key(self.bw, ask)
+                self._tx_requested = ask
+                self.io.log(f"the caller's link-setup asks our first over at level {ask}")
+            # The link is up when the ack is on the air, and not before. An ack the
+            # transport declined leaves the initiator re-sending its link-setup, and
+            # this is the state that answers those repeats — from CONNECTED a repeat
+            # arrives as a data-phase burst and is refused for being a link-setup, so
+            # a connect both ends want cannot recover from either.
+            self._setup_answer_for = None
+            def _tx_after_3():
+                self.peer_high_speed = marked
+                self.state = VaraState.CONNECTED
+                self._setup_grant_pending = True
+                # The caller's confirmation grants the initial answering turn at
+                # every HF bandwidth. CONNECTED-time host writes must wait for it.
+                self._awaiting_caller_confirm = not self._chat_profile
+                self._initial_answer_turn = False
+                self._released_form = None
+                self._progressed()
+                self._acked_at = (self.progress, self._clock())
+                self._ack_turn_ask_at = self._acked_at[1] + (
+                    _CHAT_ACK_REPEAT_S - _POLL_MIN / MK.FS if self._chat_ack_repeats()
+                    else _ACK_UNHEARD_ASK_FIRST_S)
+                self._ack_turn_asked = False
+                self._chat_opening = self.progress if self._chat_profile else None
+                # VE6DNL 2026-10-24, BW500 CHAT: a full called-keyed
+                # 60/683 after setup draws caller-keyed 1078/63 (32/32, three replies),
+                # even with a greeting queued. a BBS gateway on 2026-10-25 queries high-speed-flagged.
+                # Wide and non-CHAT extrapolate: session frames share one lattice;
+                # only the alphabet changes [VF.for_bw]. No wide or non-CHAT
+                # caller has been recorded querying after setup. Xara keys
+                # this query at every bandwidth after a missed ack and reads 1078/63
+                # as link proof.
+                self._setup_answer_for = (self.caller, self.called, self.progress)
+                if self._chat_profile and self._link_high_speed:
+                    # No confirm follows under CHAT; the link-setup's ask is the start.
+                    self._start_at(ask, "link-setup")
+                self._record_connected()
+                self.io.connected(self.caller, self.called, self.bw)
+                return True
+            def _tx_resume_4(_tx_value_5):
+                if not _tx_value_5:
+                    return False
+                return _tx_after_3()
+            return _completion.then(self._tx_connected_ack(), _tx_resume_4)
+        return _completion.then(self._start_compression(VF.link_setup_compression(frame)), _tx_resume_1)
 
     def _ack_unheard(self) -> bool:
         """Our connected-ack is the last thing on this link: the caller has not
@@ -9421,7 +10610,7 @@ class VaraStationHandshake:
 
     def _chat_ack_repeats(self) -> bool:
         """Our BW500 CHAT connected-ack is still unanswered, and is keyed again
-        on a VARA HF answerer's cadence until it is  [_CHAT_ACK_REPEAT_S]. The caller read
+        on the measured answerer cadence until it is  [_CHAT_ACK_REPEAT_S]. The caller read
         our ack and answered it with its f20, which faded (Kestrel pair, 3 dB
         moderate, 2026-11-10): keyed once, the link waited out our 30 s bound."""
         return self.bw == '500' and self._chat_profile and self._ack_unheard()
@@ -9429,7 +10618,7 @@ class VaraStationHandshake:
     def _repeated_link_setup(self, frame: bytes) -> bool:
         """The caller re-keying its link-setup behind our ack, which it did not
         hear. BW500 re-acks (7105 kHz, 2026-10-28, three calls of four);
-        VARA HF wide ignores repeats (2026-09-16 setups, K0SI/AJ4GU)."""
+        A wide-bandwidth responder ignores repeats (2026-09-16 setups, K0SI/AJ4GU)."""
         if not (VF.is_link_setup(frame) and self._ack_unheard()
                 and VF.caller_from_link_setup(frame) == self.caller):
             return False
@@ -9438,10 +10627,15 @@ class VaraStationHandshake:
             return True
         self.io.log(f"rx repeated link-setup from {self.caller} — our connected-ack "
                     "was not heard; resending it")
-        if self._tx_connected_ack():
-            self._acked_at = (self.progress, time.monotonic())
-            self._ack_turn_ask_at = self._acked_at[1] + _CHAT_ACK_REPEAT_S - _POLL_MIN / MK.FS
-        return True
+        def _tx_after_1():
+            return True
+        def _tx_resume_2(_tx_value_3):
+            if _tx_value_3:
+                self._acked_at = (self.progress, self._clock())
+                self._ack_turn_ask_at = self._acked_at[1] + _CHAT_ACK_REPEAT_S - _POLL_MIN / MK.FS
+                return _tx_after_1()
+            return _tx_after_1()
+        return _completion.then(self._tx_connected_ack(), _tx_resume_2)
 
     # ---- host-driven entry points ---------------------------------------
     def originate(self, called: str, caller: str | None = None,
@@ -9450,7 +10644,7 @@ class VaraStationHandshake:
         True when the connect-request reached the transmitter.
 
         ``retry`` is a re-key of a request already made, which under
-        ``cr_retry_form="rekey32"`` goes out in the shorter form a VARA HF caller uses
+        ``cr_retry_form="rekey32"`` goes out in the shorter form a caller uses
         [VF.connect_request_retry].
 
         The caller drives the CR train, so the caller owns its budget — and a
@@ -9478,6 +10672,8 @@ class VaraStationHandshake:
         up are the caller's, and `_connected` transmits them. Neither is
         `_cr_restarts`, which is this attempt's own ladder.]
         """
+        kind: object
+        sent: object
         if refusal := self._uncovered_base("TX setup"):
             self.io.log(refusal)
             return False
@@ -9487,6 +10683,78 @@ class VaraStationHandshake:
         self.called = called.upper()
         self.caller = (caller or (self.mycalls[0] if self.mycalls else "")).upper()
         self._setup_level = 4
+        def _tx_after_1():
+            self.state = VaraState.CONNECTING
+            self._linksetup_tx = 0
+            self._setup_nacked = False
+            self._peer_shift = 0
+            self._peer_offset = None
+            self._peer_offset_said = 0.0
+            self._burst_match_said = False
+            self._soft_pairs_said = False
+            self._keyed_bodies.clear()
+            self._over = 0
+            self._query_retry_phase = 0
+            self._delivery_keyed = 0
+            self._peer_received_phase = self._peer_answered = None
+            self._peer_fresh = False
+            self._peer_query_phase = None
+            self._full_keyed = 0
+            self._singles = 0
+            self._rec500 = _phy.base_level(self.bw)
+            self._close_low = 4
+            self._link_high_speed = False
+            self._lead = None
+            self._tx_requested, self._tx_resend, self._rx_resend = None, None, None
+            self._reset_resend_models()
+            self._delivery_read = False
+            self._expect_500 = 0
+            self._next_500 = 4
+            self._tx_pair = None
+            self._tx_recovery_levels.clear()
+            self._tx_recovering = False
+            self._tx_pending = None
+            self._tx_retries = 0
+            self._reset_final_ack_recovery()
+            self._pending_answer_at = None
+            self._over_keyed_at = None
+            self._intermediate_query_attempted = False
+            self._intermediate_query_attempts = 0
+            self._intermediate_query_for = None
+            self._intermediate_query_at = 0.0
+            self._intermediate_query_samples = 0
+            self._release_owed = False
+            self._owe_nothing()
+            self._peer_hint = None
+            self._peer_over_state = None
+            self._peer_over = 0
+            self._traffic_granted = None
+            self._peer_delivery_open = False
+            self._held_answer = None
+            self._owed_block = False
+            self.turn = _TURN_PEER
+            _tx_arg_2 = self._perform_rx_actions
+            def _tx_resume_3(_tx_value_4):
+                _tx_arg_5 = _tx_value_4
+                def _tx_resume_6(_tx_value_7):
+                    nonlocal kind
+                    self._handed_over = False
+                    self._initial_answer_turn = False
+                    self._asked = 0
+                    self._into_our_turn = 0
+                    self._progressed()
+                    self.answer_retry = False
+                    kind = (VF.connect_request_retry(self.bw)
+                            if retry and self.cr_retry_form == "rekey32"
+                            else VF.connect_request(self.bw))
+                    def _tx_resume_8(_tx_value_9):
+                        nonlocal sent
+                        sent = _tx_value_9
+                        self.step = _I_CR_SENT
+                        return sent
+                    return _completion.then(self._send_burst(kind), _tx_resume_8)
+                return _completion.then(_tx_arg_2(_tx_arg_5), _tx_resume_6)
+            return _completion.then(self._receive_window_event('T', new_session=True), _tx_resume_3)
         if not (retry and self._compression_negotiated):
             self._cipher_mode = 0
             provider = None if self.mfsk_only else CIPHER.provider()
@@ -9500,70 +10768,10 @@ class VaraStationHandshake:
                 self.io.warning(f"call to {self.called}: {refused}")
                 self._disconnected("encryption unsupported")
                 return False
-            self._start_compression(COMP.caller_mode(
-                self.compression, self.high_speed and not self.mfsk_only))
-        self.state = VaraState.CONNECTING
-        self._linksetup_tx = 0
-        self._setup_nacked = False
-        self._peer_shift = 0
-        self._peer_offset = None
-        self._peer_offset_said = 0.0
-        self._burst_match_said = False
-        self._soft_pairs_said = False
-        self._keyed_bodies.clear()
-        self._over = 0
-        self._query_retry_phase = 0
-        self._delivery_keyed = 0
-        self._peer_received_phase = self._peer_answered = None
-        self._peer_fresh = False
-        self._peer_query_phase = None
-        self._full_keyed = 0
-        self._singles = 0
-        self._rec500 = _phy.base_level(self.bw)
-        self._close_low = 4
-        self._link_high_speed = False
-        self._lead = None
-        self._tx_requested, self._tx_resend, self._rx_resend = None, None, None
-        self._reset_resend_models()
-        self._delivery_read = False
-        self._expect_500 = 0
-        self._next_500 = 4
-        self._tx_pair = None
-        self._tx_recovery_levels.clear()
-        self._tx_recovering = False
-        self._tx_pending = None
-        self._tx_retries = 0
-        self._reset_final_ack_recovery()
-        self._pending_answer_at = None
-        self._over_keyed_at = None
-        self._intermediate_query_attempted = False
-        self._intermediate_query_attempts = 0
-        self._intermediate_query_for = None
-        self._intermediate_query_at = 0.0
-        self._intermediate_query_samples = 0
-        self._release_owed = False
-        self._owe_nothing()
-        self._peer_hint = None
-        self._peer_over_state = None
-        self._peer_over = 0
-        self._traffic_granted = None
-        self._peer_delivery_open = False
-        self._held_answer = None
-        self._owed_block = False
-        self.turn = _TURN_PEER
-        self._perform_rx_actions(self._receive_window_event('T', new_session=True))
-        self._handed_over = False
-        self._initial_answer_turn = False
-        self._asked = 0
-        self._into_our_turn = 0
-        self._progressed()
-        self.answer_retry = False
-        kind = (VF.connect_request_retry(self.bw)
-                if retry and self.cr_retry_form == "rekey32"
-                else VF.connect_request(self.bw))
-        sent = self._send_burst(kind)                    # step 1, keyed to CALLED
-        self.step = _I_CR_SENT
-        return sent
+            def _tx_resume_10(_tx_value_11):
+                return _tx_after_1()
+            return _completion.then(self._start_compression(COMP.caller_mode(self.compression, self.high_speed and (not self.mfsk_only))), _tx_resume_10)
+        return _tx_after_1()
 
     def resend_link_setup(self) -> bool:
         """Key step 4 again on a driver's clock. True when it went out.
@@ -9573,17 +10781,21 @@ class VaraStationHandshake:
         Same ``max_link_setups`` budget, charged only by a burst that went out,
         and the ack window reopens with it as it does on that path.
         """
+        sent: object
         if self._linksetup_tx >= self.max_link_setups:
             return False
+        def _tx_resume_1(_tx_value_2):
+            nonlocal sent
+            sent = _tx_value_2
+            if sent:
+                self._linksetup_tx += 1
+                self._reset_stream()
+                self._ack_from = self._heard
+            return sent
         # The answer measured is the connect-response's: on this clock the
         # recent audio is whatever followed the setup, the peer's polls among it
         # (W0TRM, 2026-11-08: 15.9 at its response, 6.9 off its polls).
-        sent = self._tx_link_setup(measure=False)
-        if sent:
-            self._linksetup_tx += 1
-            self._reset_stream()
-            self._ack_from = self._heard
-        return sent
+        return _completion.then(self._tx_link_setup(measure=False), _tx_resume_1)
 
     def link_setup_unanswered(self) -> bool:
         """The link-setups drew no connected-ack: go back to the connect-request
@@ -9637,10 +10849,57 @@ class VaraStationHandshake:
         elif not on and self.state == VaraState.LISTENING:
             self._disconnected()
 
+    def disconnect_due_in(self) -> float | None:
+        """Next runnable host-close attempt, following ``disconnect(acquire=True)``.
+
+        Receive gates are re-evaluated on RX admission. Clock gates remain
+        visible even when ordinary connected keepalives are not runnable.
+        This query neither admits a close nor changes real-time polling.
+        """
+        if (self.role not in ('initiator', 'responder')
+                or self.state not in (VaraState.CONNECTED, VaraState.DISCONNECTING)):
+            return None
+        now = self._clock()
+        def elapsed_delay(anchor, interval):
+            # disconnect compares elapsed time, not an absolute deadline.
+            # Preserve that predicate when rounding its deadline to samples.
+            deadline = anchor + interval
+            if deadline - anchor < interval:
+                deadline = float(np.nextafter(deadline, np.inf))
+            return max(0.0, deadline - now)
+        if self.state == VaraState.CONNECTED and self._peer_quit_at is not None:
+            delay = elapsed_delay(self._peer_quit_at, _QUIT_CLOSE_WAIT_S)
+            if delay > 0:
+                return delay
+        acquiring = self.state == VaraState.CONNECTED and (self.bw == '500' or self.chat)
+        owed = None if self._close_owed_at is None else elapsed_delay(self._close_owed_at, _CLOSE_WAIT_S)
+        if acquiring and (self._host_ask_blocked() or owed is not None and owed <= 0):
+            return 0.0 if owed is None else max(0.0, owed)
+        holding = (self.role == 'initiator' and self.chat and self.turn == _TURN_OURS
+                   and self._tx_pending is None and self._close_asked_at is None)
+        asking = acquiring and (self.turn != _TURN_OURS or holding)
+        if asking and self._close_answer_by is not None and now < self._close_answer_by:
+            return self._close_answer_by - now
+        if asking and self._close_asks < _TURN_MAX_ASK:
+            if holding and self._band_busy() and (owed is None or owed > 0):
+                return 0.0 if owed is None else owed
+            if (self.role == 'initiator' and self.turn == _TURN_PEER
+                    and self._close_asked_at is None and self._peer_poll_due()):
+                # The first attempt records a bounded wait for the peer's poll.
+                return 0.0 if owed is None else max(0.0, owed)
+            if self._close_asked_at is not None:
+                delay = elapsed_delay(self._close_asked_at, _CLOSE_ASK_REPEAT_S)
+                if delay > 0:
+                    return delay
+            return None if getattr(self.io, 'receiving', False) else 0.0
+        if self._band_busy() and (owed is None or owed > 0):
+            return 0.0 if owed is None else owed
+        return 0.0
+
     def disconnect(self, acquire: bool = False) -> None:
         """Host ``DISCONNECT``: key the close  [spec 05 §5.6].
 
-        **One burst, and nothing answers it.** A VARA HF station keys the 32-symbol
+        **One burst, and nothing answers it.** A station keys the 32-symbol
         `session-disconnect-request` once, immediately ahead of its own CW ident,
         and the only thing that follows is the peer's ident
         [vara_frames, SESSION_DISCONNECT_REQ]. A run of 2026-09-02
@@ -9657,82 +10916,99 @@ class VaraStationHandshake:
         The answering station uses the independently observed responder close
         descriptor. Both roles retire only after their own burst was transmitted.
         """
+        asking: object
+        holding: object
+        kind: object
         if (self.role not in ("initiator", "responder")
                 or self.state not in (VaraState.CONNECTED,
                                       VaraState.DISCONNECTING)):
             return
         if (acquire and self.state == VaraState.CONNECTED and self._peer_quit_at is not None
-                and time.monotonic() - self._peer_quit_at < _QUIT_CLOSE_WAIT_S):
-            # A stock station that read the peer's quit keys only its answer
+                and self._clock() - self._peer_quit_at < _QUIT_CLOSE_WAIT_S):
+            # A station that read the peer's quit keys only its answer
             # and waits for the quitter's close; ours collided with it on air
             # (KD7UHR, N5TW, September).
             return
-        if (acquire and (self.bw == "500" or self.chat) and self.state == VaraState.CONNECTED
-                and (self._host_ask_blocked() or self._close_owed_at is not None
-                     and time.monotonic() - self._close_owed_at >= _CLOSE_WAIT_S)):
-            self._ask_to_close()
-            return
-        # A CHAT ON caller holding the turn empty asks for it all the same, with
-        # frame 0 as it asks for data, and closes in the grant: f13 at BW500
-        # (P0 item7 caller-disc 48.77), the drained frame at BW2300 and BW2750
-        # (2026-10-22).
-        self._answer_query_for = None
-        holding = (self.role == "initiator" and self.chat and self.turn == _TURN_OURS
-                   and self._tx_pending is None and self._close_asked_at is None)
-        asking = (acquire and (self.bw == "500" or self.chat) and self.state == VaraState.CONNECTED
-                  and (self.turn != _TURN_OURS or holding))
-        if (asking and self._close_answer_by is not None
-                and time.monotonic() < self._close_answer_by):
-            # The last ask is owed its answer as the others were: closed at once,
-            # the holder's grant keyed across our close (Kestrel pair, 2026-11-10).
-            return
-        if asking and self._close_asks < _TURN_MAX_ASK:
-            # A VARA HF station closes in its own turn: it asks, the peer grants,
-            # and the close goes there (VARA HF pairs, caller and called closes). The caller and an answerer behind its 11-symbol
-            # forms ask with control frame 0; behind its 17-symbol release the
-            # answerer asks with its 1079 short request.
-            if holding and self._band_busy() and (self._close_owed_at is None or time.monotonic()
-                                                  - self._close_owed_at < _CLOSE_WAIT_S):
-                # Across the answer to our own poll the ask goes unheard: it
-                # waits for the band as the close does, keyed from the stream.
-                if self._close_owed_at is None:
-                    self._close_owed_at = time.monotonic()
-                    self.io.log(f"channel activity ({self._unverified_rx_context()}) — "
-                                "asking to close behind it")
+        def _tx_after_1():
+            nonlocal asking, holding
+            # A CHAT ON caller holding the turn empty asks for it all the same, with
+            # frame 0 as it asks for data, and closes in the grant: f13 at BW500
+            # (P0 item7 caller-disc 48.77), the drained frame at BW2300 and BW2750
+            # (2026-10-22).
+            self._answer_query_for = None
+            holding = (self.role == "initiator" and self.chat and self.turn == _TURN_OURS
+                       and self._tx_pending is None and self._close_asked_at is None)
+            asking = (acquire and (self.bw == "500" or self.chat) and self.state == VaraState.CONNECTED
+                      and (self.turn != _TURN_OURS or holding))
+            if (asking and self._close_answer_by is not None
+                    and self._clock() < self._close_answer_by):
+                # The last ask is owed its answer as the others were: closed at once,
+                # the holder's grant keyed across our close (Kestrel pair, 2026-11-10).
                 return
-            if (self.role == "initiator" and self.turn == _TURN_PEER
-                    and self._close_asked_at is None and self._peer_poll_due()):
-                # The holder's poll is about to key: the ask goes into its
-                # turnaround, where the holder listens  [see _took_poll].
-                if self._close_owed_at is None:
-                    self._close_owed_at = time.monotonic()
-                    self.io.log(f"{self.called}'s poll is due — asking to close "
-                                "in its turnaround")
+            def _tx_after_2():
+                nonlocal kind
+                self.state = VaraState.DISCONNECTING
+                # A station closes in its own turn: it asks, the peer grants,
+                # and the close goes there (pairs, caller and called closes). The caller and an answerer behind its 11-symbol
+                # forms ask with control frame 0; behind its 17-symbol release the
+                # answerer asks with its 1079 short request.
+                if self._band_busy() and (self._close_owed_at is None or self._clock()
+                                          - self._close_owed_at < _CLOSE_WAIT_S):
+                    # A close keyed 0.84 s into the peer's 1.4 s query went unheard and the
+                    # link died unclosed (bn2-b2a0.6-1, PAT-NOISE-6): it waits for the
+                    # band like any ask of ours, keyed from the stream.
+                    if self._close_owed_at is None:
+                        self._close_owed_at = self._clock()
+                        self.io.log(f"channel activity ({self._unverified_rx_context()}) — "
+                                    "closing behind it")
+                    return
+                self._close_owed_at = None
+                # The burst no longer says it: what goes out is the release, and the log
+                # is where a close is legible now.
+                self.io.log(f"disconnecting from {self.called}")
+                kind = (VF.SESSION_DISCONNECT_REQ if self.role == "initiator"
+                        else VF.SESSION_DISCONNECT_REQ_RESPONDER)
+                def _tx_after_3():
+                    return
+                def _tx_resume_4(_tx_value_5):
+                    if _tx_value_5:
+                        self._disconnected()
+                        self.io.log(f"close keyed to {self.called} — session closed")
+                        return _tx_after_3()
+                    return _tx_after_3()
+                return _completion.then(self._send_burst(kind), _tx_resume_4)
+            if asking and self._close_asks < _TURN_MAX_ASK:
+                if holding and self._band_busy() and (self._close_owed_at is None or self._clock()
+                                                      - self._close_owed_at < _CLOSE_WAIT_S):
+                    # Across the answer to our own poll the ask goes unheard: it
+                    # waits for the band as the close does, keyed from the stream.
+                    if self._close_owed_at is None:
+                        self._close_owed_at = self._clock()
+                        self.io.log(f"channel activity ({self._unverified_rx_context()}) — "
+                                    "asking to close behind it")
+                    return
+                if (self.role == "initiator" and self.turn == _TURN_PEER
+                        and self._close_asked_at is None and self._peer_poll_due()):
+                    # The holder's poll is about to key: the ask goes into its
+                    # turnaround, where the holder listens  [see _took_poll].
+                    if self._close_owed_at is None:
+                        self._close_owed_at = self._clock()
+                        self.io.log(f"{self.called}'s poll is due — asking to close "
+                                    "in its turnaround")
+                    return
+                def _tx_after_6():
+                    return
+                if not (getattr(self.io, 'receiving', False) or (self._close_asked_at is not None and self._clock() - self._close_asked_at < _CLOSE_ASK_REPEAT_S)):
+                    def _tx_resume_7(_tx_value_8):
+                        return _tx_after_6()
+                    return _completion.then(self._ask_to_close(), _tx_resume_7)
+                return _tx_after_6()
+            return _tx_after_2()
+        if acquire and (self.bw == '500' or self.chat) and (self.state == VaraState.CONNECTED) and (self._host_ask_blocked() or (self._close_owed_at is not None and self._clock() - self._close_owed_at >= _CLOSE_WAIT_S)):
+            def _tx_resume_9(_tx_value_10):
                 return
-            if not (getattr(self.io, "receiving", False) or self._close_asked_at is not None
-                    and time.monotonic() - self._close_asked_at < _CLOSE_ASK_REPEAT_S):
-                self._ask_to_close()
-            return
-        self.state = VaraState.DISCONNECTING
-        if self._band_busy() and (self._close_owed_at is None or time.monotonic()
-                                  - self._close_owed_at < _CLOSE_WAIT_S):
-            # A close keyed 0.84 s into the peer's 1.4 s query went unheard and the
-            # link died unclosed (bn2-b2a0.6-1, PAT-NOISE-6): it waits for the
-            # band like any ask of ours, keyed from the stream.
-            if self._close_owed_at is None:
-                self._close_owed_at = time.monotonic()
-                self.io.log(f"channel activity ({self._unverified_rx_context()}) — "
-                            "closing behind it")
-            return
-        self._close_owed_at = None
-        # The burst no longer says it: what goes out is the release, and the log
-        # is where a close is legible now.
-        self.io.log(f"disconnecting from {self.called}")
-        kind = (VF.SESSION_DISCONNECT_REQ if self.role == "initiator"
-                else VF.SESSION_DISCONNECT_REQ_RESPONDER)
-        if self._send_burst(kind):
-            self._disconnected()
-            self.io.log(f"close keyed to {self.called} — session closed")
+            return _completion.then(self._ask_to_close(), _tx_resume_9)
+        return _tx_after_1()
 
     # ---- RX ---------------------------------------------------------------
     def _expected_kind(self) -> VF.BurstKind | None:
@@ -9785,7 +11061,7 @@ class VaraStationHandshake:
     def _soft_connected_ack(self) -> int | None:
         """The BW500 connected-ack in the ack window's audio on its weaker
         carriers  [see _soft_pairs]: the responder's control burst keyed to our
-        call — frame 1 from a VARA HF CHAT ON answerer (2026-10-23), frame 0 from KB0WZI  [see _ack_whole_500] — whole
+        call — frame 1 from a CHAT ON answerer (2026-10-23), frame 0 from KB0WZI  [see _ack_whole_500] — whole
         in what the stream has held since our link-setup. Its frame, or None."""
         if self.bw != "500" or len(self._st_raw) < _POLL_MIN:
             return None
@@ -9797,7 +11073,7 @@ class VaraStationHandshake:
         return None
 
     def _short_connected_ack(self) -> bool:
-        """VARA's 17-symbol connected-ack to a greeting ask below level 4, whole
+        """The VARA 17-symbol connected-ack to a greeting ask below level 4, whole
         in the ack window's audio  [vara_frames, SESSION_CONNECTED_ACK_SHORT]."""
         kind = VF.SESSION_CONNECTED_ACK_SHORT
         if self.bw != "500" or len(self._st_raw) < _span(kind):
@@ -9881,20 +11157,26 @@ class VaraStationHandshake:
         self.io.log(f"rx connect-response confirmed for {self.called}, level {level}"
                     + (" (repeat — resending link-setup)"
                        if self.step == _I_LINKSETUP_SENT else ""))
-        if self._tx_link_setup(level):
-            self._linksetup_tx += 1
-        elif self.state == VaraState.DISCONNECTED:
+        def _tx_after_1():
+            self._ack_from = self._heard
+            self.step = _I_LINKSETUP_SENT
+            self._reset_stream()
             return
-        self._ack_from = self._heard
-        self.step = _I_LINKSETUP_SENT
-        self._reset_stream()
+        def _tx_resume_2(_tx_value_3):
+            if _tx_value_3:
+                self._linksetup_tx += 1
+                return _tx_after_1()
+            elif self.state == VaraState.DISCONNECTED:
+                return
+            return _tx_after_1()
+        return _completion.then(self._tx_link_setup(level), _tx_resume_2)
 
     def _peer_answer(self, track: np.ndarray, clear: np.ndarray, live: np.ndarray,
                      lat: int, resid: np.ndarray | None = None,
                      include_base: bool = False) -> bool:
         """Recognize lower-speed connect offers by the called station's payload.
 
-        A VARA HF caller accepts these responses and sends its caller-ID frame
+        A caller accepts these responses and sends its caller-ID frame
         at the selected speed. A damaged request can provoke a lower-speed offer;
         that observation never established the previous rejection interpretation.
 
@@ -9905,6 +11187,16 @@ class VaraStationHandshake:
         BW2750 and BW500 on 09-20, were answered 0.60-0.67 s after they ended
         against 0.00-0.20 for level 4, and none of those link-setups drew a reply.
         """
+        at: object
+        level: object
+        m: object
+        off: object
+        position: object
+        r: object
+        rows: object
+        shift: object
+        took: object
+        want: object
         if not self.called or self.role != "initiator" or self.step not in (
                 _I_CR_SENT, _I_LINKSETUP_SENT):
             return False
@@ -9918,34 +11210,58 @@ class VaraStationHandshake:
         c = comparable.sum(1)
         top = (kind.preadv - 1) // VF.lattice_step(kind)
         positions = _ANSWER_LATTICE_BY_BW.get(self.bw, ()) + ((top,) if include_base else ())
-        for position in positions:
+        def _tx_block_2(_tx_item_1):
+            nonlocal level, position
+            position = _tx_item_1
             level = 4 + position - top
+            def _tx_after_3():
+                nonlocal want
+                want = np.asarray(VF.payload_bins(self.called,
+                                  VF.connect_response(self.bw, level)), dtype=np.int32)
+                def _tx_block_5(_tx_item_4):
+                    nonlocal m, rows, shift
+                    shift = _tx_item_4
+                    m = ((heard == want + shift) & comparable).sum(1)
+                    rows = np.flatnonzero(_answers(m, c))
+                    def _tx_after_6():
+                        nonlocal at, off, r, took
+                        r = int(rows[np.lexsort((c[rows] - m[rows], -m[rows]))[0]])
+                        at = (lat + r) * _ACK_GRID / MK.FS
+                        self.answers.append(PeerAnswer(
+                            at, position, shift, int(m[r]), int(c[r]),
+                            tuple(int(t) - shift if lv else -1
+                                  for t, lv in zip(heard[r], comparable[r]))))
+                        self._peer_shift = shift
+                        if resid is not None:
+                            took = comparable[r] & (heard[r] == want + shift)
+                            self._note_peer_offset(resid, idx[r][took], shift)
+                        off = f", {MK.carrier_to_hz(shift):+.0f} Hz off frequency" if shift else ""
+                        self.io.log(f"rx {self.called} BW{self.bw} connect-response "
+                                    f"at lattice frame {position}: level {level} "
+                                    f"({int(m[r])}/{int(c[r])} tones{off})")
+                        def _tx_resume_7(_tx_value_8):
+                            return _completion.returned(True)
+                        return _completion.then(self._accept_connect_response(level), _tx_resume_7)
+                    if not len(rows):
+                        return _completion.CONTINUE
+                    return _tx_after_6()
+                def _tx_block_9():
+                    return _completion.NEXT
+                def _tx_after_10(_tx_flow_11):
+                    if _tx_flow_11.kind != "next":
+                        return _tx_flow_11
+                    return _completion.NEXT
+                return _completion.then(_completion.for_loop(_RESP_SHIFTS, _tx_block_5, _tx_block_9), _tx_after_10)
             if level not in (1, 2, 3, 4):
-                continue
-            want = np.asarray(VF.payload_bins(self.called,
-                              VF.connect_response(self.bw, level)), dtype=np.int32)
-            for shift in _RESP_SHIFTS:
-                m = ((heard == want + shift) & comparable).sum(1)
-                rows = np.flatnonzero(_answers(m, c))
-                if not len(rows):
-                    continue
-                r = int(rows[np.lexsort((c[rows] - m[rows], -m[rows]))[0]])
-                at = (lat + r) * _ACK_GRID / MK.FS
-                self.answers.append(PeerAnswer(
-                    at, position, shift, int(m[r]), int(c[r]),
-                    tuple(int(t) - shift if lv else -1
-                          for t, lv in zip(heard[r], comparable[r]))))
-                self._peer_shift = shift
-                if resid is not None:
-                    took = comparable[r] & (heard[r] == want + shift)
-                    self._note_peer_offset(resid, idx[r][took], shift)
-                off = f", {MK.carrier_to_hz(shift):+.0f} Hz off frequency" if shift else ""
-                self.io.log(f"rx {self.called} BW{self.bw} connect-response "
-                            f"at lattice frame {position}: level {level} "
-                            f"({int(m[r])}/{int(c[r])} tones{off})")
-                self._accept_connect_response(level)
-                return True
-        return False
+                return _completion.CONTINUE
+            return _tx_after_3()
+        def _tx_block_12():
+            return _completion.NEXT
+        def _tx_after_13(_tx_flow_14):
+            if _tx_flow_14.kind == "return":
+                return _tx_flow_14.value
+            return False
+        return _completion.then(_completion.for_loop(positions, _tx_block_2, _tx_block_12), _tx_after_13)
 
     def _unattributed_answer(self, heard: np.ndarray, comparable: np.ndarray,
                              kind: VF.BurstKind) -> None:
@@ -10078,28 +11394,43 @@ class VaraStationHandshake:
         """Step 5 accepted on the answerer's control burst, ``frame`` read off
         its tail under CHAT ON.
 
-        A VARA HF CHAT ON answerer acknowledges the link-setup with frame 1, its
+        A CHAT ON answerer acknowledges the link-setup with frame 1, its
         idle, and the caller answers it instead of confirming: the f20 0.13 s
         behind it, and the 851 request once its host has written (2026-10-18
         pair, chat-w9-on-callerclose). An answerer that holds its idle until it
         is answered so, as Xara does, otherwise repeats it until it closes.
         Frame 0, or a tail not read, takes the confirm."""
         self._ack_tail_due = None
+        def _tx_after_1():
+            def _tx_resume_2(_tx_value_3):
+                # No greeting is owed: the peer has said it holds nothing.
+                self._setup_grant_pending = False
+                if self.bw == '500' and self._setup_ask < 4:
+                    # A caller's overs start at L4 and climb to its ask; a path
+                    # whose setup was read below the base starts at that level.
+                    self._rec500 = _phy.level_key(self.bw, self._setup_ask)
+                def _tx_after_4():
+                    return
+                if self._txq:
+                    def _tx_resume_5(_tx_value_6):
+                        def _tx_resume_7(_tx_value_8):
+                            return _tx_after_4()
+                        return _completion.then(self._tx_turn_request(), _tx_resume_7)
+                    return _completion.then(self._hand_turn_over(), _tx_resume_5)
+                def _tx_after_9():
+                    return _tx_after_4()
+                def _tx_resume_10(_tx_value_11):
+                    if _tx_value_11:
+                        self._ack_answered = (self.progress, self._clock())
+                        return _tx_after_9()
+                    return _tx_after_9()
+                return _completion.then(self._release_turn(idle=True), _tx_resume_10)
+            return _completion.then(self._connected(confirm=False), _tx_resume_2)
         if not (self.chat and frame == 1):
-            self._connected()
-            return
-        self._connected(confirm=False)
-        # No greeting is owed: the peer has said it holds nothing.
-        self._setup_grant_pending = False
-        if self.bw == '500' and self._setup_ask < 4:
-            # A VARA HF caller's overs start at L4 and climb to its ask; a path
-            # whose setup was read below the base starts at that level.
-            self._rec500 = _phy.level_key(self.bw, self._setup_ask)
-        if self._txq:
-            self._hand_turn_over()
-            self._tx_turn_request()
-        elif self._release_turn(idle=True):
-            self._ack_answered = (self.progress, time.monotonic())
+            def _tx_resume_12(_tx_value_13):
+                return
+            return _completion.then(self._connected(), _tx_resume_12)
+        return _tx_after_1()
 
     def _ack_again(self) -> bool:
         """The answerer's frame 1 behind the f20 that answered its connected-ack,
@@ -10110,7 +11441,7 @@ class VaraStationHandshake:
             return False
         progress, at = self._ack_answered
         return (progress == self.progress and self.bw == '500' and not self._txq
-                and self._tx_pending is None and time.monotonic() - at < _HOLD_FIRST_POLL_S)
+                and self._tx_pending is None and self._clock() - at < _HOLD_FIRST_POLL_S)
 
     def _connected(self, confirm: bool = True) -> None:
         """Step 5 accepted: the link is up, and the initiator confirms it
@@ -10134,9 +11465,15 @@ class VaraStationHandshake:
             if self._link_high_speed:
                 self._expect_level, self._lv_owed, self._lv_prompt = self._setup_ask, True, False
             return
-        self._tx_session_confirm()
-        if self._txq:                    # host queued data before the link came up
-            self._ask_for_turn()
+        def _tx_resume_1(_tx_value_2):
+            def _tx_after_3():
+                return
+            if self._txq:
+                def _tx_resume_4(_tx_value_5):
+                    return _tx_after_3()
+                return _completion.then(self._ask_for_turn(), _tx_resume_4)
+            return _tx_after_3()
+        return _completion.then(self._tx_session_confirm(), _tx_resume_1)
 
     def _reset_stream(self) -> None:
         if self.bw in _RX2300.BASE_LEVELS and self._awaiting_link_setup():
@@ -10189,11 +11526,13 @@ class VaraStationHandshake:
         if 'HOLD' in decisions:
             context = self.receive_context
             self._pending_receive = dict(observations=observations, resume=resume,
-                deadline=context.input_clock + HOLD_SAMPLES, deferred=[], started=time.monotonic())
+                deadline=context.input_clock + HOLD_SAMPLES, deferred=[], started=self._clock())
             return None
         return decisions
 
     def _release_receive_attempt(self, *, ceiling=False):
+        kind: object
+        kwargs: object
         pending = self._pending_receive
         if pending is None:
             return
@@ -10209,20 +11548,54 @@ class VaraStationHandshake:
             for o, d in zip(pending['observations'], decisions)}
         self._admission_ceiling = ceiling
         epoch = self._decoder_epoch
-        try:
-            pending['resume']()
-            if not ceiling and epoch == self._decoder_epoch:
-                for kind, kwargs in pending['deferred']:
-                    self._perform_rx_actions(self._receive_window_event(kind, **kwargs))
-        finally:
+        def _tx_block_1():
+            def _tx_resume_2(_tx_value_3):
+                def _tx_after_4():
+                    return _completion.NEXT
+                if not ceiling and epoch == self._decoder_epoch:
+                    def _tx_block_6(_tx_item_5):
+                        nonlocal kind, kwargs
+                        (kind, kwargs) = _tx_item_5
+                        _tx_arg_7 = self._perform_rx_actions
+                        def _tx_resume_8(_tx_value_9):
+                            _tx_arg_10 = _tx_value_9
+                            def _tx_resume_11(_tx_value_12):
+                                return _completion.NEXT
+                            return _completion.then(_tx_arg_7(_tx_arg_10), _tx_resume_11)
+                        return _completion.then(self._receive_window_event(kind, **kwargs), _tx_resume_8)
+                    def _tx_block_13():
+                        return _completion.NEXT
+                    def _tx_after_14(_tx_flow_15):
+                        if _tx_flow_15.kind != "next":
+                            return _tx_flow_15
+                        return _tx_after_4()
+                    return _completion.then(_completion.for_loop(pending['deferred'], _tx_block_6, _tx_block_13), _tx_after_14)
+                return _tx_after_4()
+            return _completion.then(pending['resume'](), _tx_resume_2)
+        def _tx_block_16():
+            return _completion.NEXT
+        def _tx_block_17():
             self._admission_decisions = {}
             self._admission_ceiling = False
+            return _completion.NEXT
+        def _tx_after_18(_tx_flow_19):
+            if _tx_flow_19.kind == "return":
+                return _tx_flow_19.value
+            return
+        return _completion.then(_completion.protected(_tx_block_1, [], _tx_block_16, _tx_block_17), _tx_after_18)
 
     def _receive_window_event(self, kind, **kwargs):
+        def _tx_after_1():
+            return self._rx_window.event(kind, **kwargs)
         if kind == 'T':
             self._pending_receive = None
-        elif kind == 'C':
-            self._release_receive_attempt(ceiling=True)
+            return _tx_after_1()
+        def _tx_after_2():
+            return _tx_after_1()
+        if kind == 'C':
+            def _tx_resume_3(_tx_value_4):
+                return _tx_after_2()
+            return _completion.then(self._release_receive_attempt(ceiling=True), _tx_resume_3)
         elif kind in ('E', 'Q'):
             if self._admission_ceiling:
                 return []
@@ -10231,15 +11604,25 @@ class VaraStationHandshake:
                 deferred[:] = [(k, v) for k, v in deferred if k != kind]
                 deferred.append((kind, kwargs))
                 return []
-        return self._rx_window.event(kind, **kwargs)
+        return _tx_after_2()
 
     def _resume_data_read(self, samples, *, result=None, read=None, hold=False):
         previous = self._resend_decoded, self._level_read
         self._resend_decoded, self._level_read = result, read
-        try:
-            return self._answer_data_over(samples, hold=hold)
-        finally:
+        def _tx_block_1():
+            def _tx_resume_2(_tx_value_3):
+                return _completion.returned(_tx_value_3)
+            return _completion.then(self._answer_data_over(samples, hold=hold), _tx_resume_2)
+        def _tx_block_4():
+            return _completion.NEXT
+        def _tx_block_5():
             self._resend_decoded, self._level_read = previous
+            return _completion.NEXT
+        def _tx_after_6(_tx_flow_7):
+            if _tx_flow_7.kind == "return":
+                return _tx_flow_7.value
+            return
+        return _completion.then(_completion.protected(_tx_block_1, [], _tx_block_4, _tx_block_5), _tx_after_6)
 
     def _covered_observations(self, observations):
         context = self.receive_context
@@ -10316,7 +11699,7 @@ class VaraStationHandshake:
         self._pending_receive = None
         self._decoder_epoch += 1
         self._front_start = self._capture_start
-        self._front_audio_at = time.monotonic()
+        self._front_audio_at = self._clock()
         self._rx_front = None
         self._control = None
         self._control_schedule = None
@@ -10362,7 +11745,7 @@ class VaraStationHandshake:
         self._lv_restart()
 
     def _feed_shared_front(self, samples) -> None:
-        audio_at = time.monotonic() if self._rx_audio_at is None else self._rx_audio_at
+        audio_at = self._clock() if self._rx_audio_at is None else self._rx_audio_at
         # The locator runs from the connect-response on: the caller's link-setup
         # is the first base-level burst it has to find  [see _stream_link_setup_500].
         armed = self.bw == '500' and (self.state == VaraState.CONNECTED
@@ -10479,18 +11862,37 @@ class VaraStationHandshake:
                      backlog: int = 0) -> None:
         """``backlog`` is how many samples past a healthy host's delivery lag
         capture had run beyond the end of ``samples``."""
+        exc: object
         previous_at = self._rx_audio_at
         if previous_at is None:
-            self._rx_audio_at = time.monotonic()
+            self._rx_audio_at = self._clock()
             self._stream_backlog = self._backlog = backlog / MK.FS
-        try:
-            with self._mfsk_scan():
-                self._on_rx_stream(samples, sample_start=sample_start, flush=flush)
-        except RuntimeError as exc:
+        def _tx_block_1():
+            def _tx_block_2():
+                def _tx_resume_3(_tx_value_4):
+                    return _completion.NEXT
+                return _completion.then(self._on_rx_stream(samples, sample_start=sample_start, flush=flush), _tx_resume_3)
+            def _tx_after_5(_tx_flow_6):
+                if _tx_flow_6.kind != "next":
+                    return _tx_flow_6
+                return _completion.NEXT
+            return _completion.then(_completion.with_context(self._mfsk_scan(), _tx_block_2), _tx_after_5)
+        def _tx_block_7():
+            return _completion.NEXT
+        def _tx_block_8():
+            self._rx_audio_at = previous_at
+            return _completion.NEXT
+        def _tx_block_10(_tx_error_9):
+            nonlocal exc
+            exc = _tx_error_9
             self.io.log(f"receive stream reset after invariant failure: {exc}")
             self.rx_discontinuity()
-        finally:
-            self._rx_audio_at = previous_at
+            return _completion.NEXT
+        def _tx_after_11(_tx_flow_12):
+            if _tx_flow_12.kind == "return":
+                return _tx_flow_12.value
+            return
+        return _completion.then(_completion.protected(_tx_block_1, [(lambda error: isinstance(error, RuntimeError), _tx_block_10)], _tx_block_7, _tx_block_8), _tx_after_11)
 
     def _on_rx_stream(self, samples, *, sample_start=None, flush: bool = False) -> None:
         """Search the raw receive stream for the gateway's answers, gate or no gate.
@@ -10567,7 +11969,7 @@ class VaraStationHandshake:
         The connected-ack rides here too, once the link-setup has gone out, and it
         is the burst that most needs to. Measured on the on-air recordings: NS0A
         starts its connect-response 0.12-0.16 s after our last transmitted sample
-        (six attempts), and it answered a VARA HF station's link-setup 0.17 s after that
+        (six attempts), and it answered a station's link-setup 0.17 s after that
         burst's last sample — while this station's input stayed dead for 0.4 s after
         every transmission, and stays dead for 167-180 ms of it now. What reaches an
         energy gate in that window is band noise against a floor the dropout has
@@ -10581,6 +11983,38 @@ class VaraStationHandshake:
         audio and splattering audio give the same answer and no filter is needed
         here.
         """
+        at: object
+        best: object
+        bins: object
+        block: object
+        c: object
+        cached: object
+        clear: object
+        comparable: object
+        effective: object
+        frame: object
+        heard: object
+        idle_span: object
+        idx: object
+        j: object
+        keep: object
+        kind: object
+        last: object
+        lat: object
+        live: object
+        m: object
+        n: object
+        npre: object
+        nwin: object
+        off: object
+        resid: object
+        result: object
+        shift: object
+        span: object
+        tones: object
+        took: object
+        track: object
+        wide: object
         indexed, had_samples = sample_start is not None, bool(len(samples))
         sample_start = self._input_clock if sample_start is None else sample_start
         previous = getattr(self, '_input_end', sample_start)
@@ -10591,303 +12025,523 @@ class VaraStationHandshake:
         sample_start += skip
         if not len(samples) and (indexed or had_samples):
             return
-        if self.state == VaraState.CONNECTED and self.bw == '500' and len(samples) > 4096:
-            try:
-                for j in range(0, len(samples), 1024):
+        def _tx_after_1():
+            nonlocal result
+            self._capture_start = sample_start
+            self._input_end = sample_start + len(samples)
+            self._input_clock = max(self._input_clock, self._input_end)
+            def _tx_after_2():
+                self._feed_shared_front(samples)
+                self._stream_owns_response = True
+                self._heard += len(samples)
+                if self.state is VaraState.CONNECTING:
+                    self._rx_recent = np.concatenate(
+                        [self._rx_recent, np.asarray(samples, dtype=np.float64)])[-2 * MK.FS:]
+                if self._answer_query_for is not None:
+                    self._answer_query_samples += len(samples)
+                if self._final_query_for is not None:
+                    self._final_query_samples += len(samples)
+                if self._intermediate_query_for is not None:
+                    self._intermediate_query_samples += len(samples)
+                def _tx_after_3():
+                    def _tx_after_4():
+                        def _tx_after_5():
+                            def _tx_after_6():
+                                def _tx_after_7():
+                                    def _tx_after_8():
+                                        def _tx_after_9():
+                                            def _tx_after_10():
+                                                def _tx_after_11():
+                                                    def _tx_after_12():
+                                                        def _tx_after_13():
+                                                            nonlocal frame
+                                                            self._reset_over_search()
+                                                            if self._expected_kind() is not VF.connect_response(self.bw):
+                                                                self._reset_stream()
+                                                                return
+                                                            self._st_buf = np.concatenate(
+                                                                [self._st_buf, np.asarray(samples, dtype=np.float64)])
+                                                            def _tx_after_14():
+                                                                nonlocal idle_span
+                                                                def _tx_after_15():
+                                                                    nonlocal bins, cached, clear, effective, frame, keep, last, lat, live, n, nwin, resid, span, track, wide
+                                                                    effective = len(self._st_buf)
+                                                                    if effective < MK.NFFT + (_ACK_GRID if flush else _STREAM_BLOCK):
+                                                                        return
+                                                                    # Windows start at buf[0], which stays lattice-aligned because exactly the
+                                                                    # samples consumed by the windows just taken are dropped.
+                                                                    nwin = (effective - MK.NFFT) // _ACK_GRID + 1
+                                                                    span = MK.NFFT + (nwin - 1) * _ACK_GRID
+                                                                    # ON OUR OWN GRID, WHOEVER THE PEER TURNS OUT TO BE. This lattice
+                                                                    # accumulates across blocks, so it can only be taken at one offset, and
+                                                                    # the one it has to be taken at is the one the link has not been measured
+                                                                    # on yet. The response is what measures it  [see _note_peer_offset], and
+                                                                    # a single-tone payload is read the same either way.
+                                                                    cached = (self._response_origin % 8 == 0
+                                                                              and self._response_origin >= self._control.oldest_start)
+                                                                    if cached:
+                                                                        bins, clear, resid = _top3_track(self._st_buf[:span], band=self._band,
+                                                                                                        frontend=self._control, origin=self._response_origin)
+                                                                        live = self._control.live(self._response_origin, self._response_origin + span)
+                                                                        live = np.concatenate((live, _live_track(self._st_buf[len(live) * _ACK_GRID:span])))
+                                                                    else:
+                                                                        bins, clear, resid = _top3_track(self._st_buf[:span], band=self._band)
+                                                                        live = _live_track(self._st_buf[:span])
+                                                                    self._st_track = np.concatenate([self._st_track, bins])
+                                                                    self._st_clear = np.concatenate([self._st_clear, clear])
+                                                                    self._st_resid = np.concatenate([self._st_resid, resid])
+                                                                    self._st_live = np.concatenate([self._st_live, live])
+                                                                    self._st_buf = self._st_buf[nwin * _ACK_GRID:]
+                                                                    self._response_origin += nwin * _ACK_GRID
+                                                                    n = len(self._st_track) - _RESP_SPAN
+                                                                    if n <= 0:
+                                                                        return
+                                                                    track, lat, live = self._st_track, self._st_lat, self._st_live
+                                                                    clear, resid = self._st_clear, self._st_resid
+                                                                    self._st_track = track[n:]               # keep only the unscored tail
+                                                                    self._st_clear = clear[n:]
+                                                                    self._st_resid = resid[n:]
+                                                                    self._st_live = live[n:]
+                                                                    self._st_lat = lat + n
+                                                                    def _tx_after_16():
+                                                                        nonlocal best, c, comparable, heard, idx, kind, m, npre, shift, tones
+                                                                        idx = np.arange(n)[:, None] + _RESP_OFF
+                                                                        heard = track[idx][:, :, 0]
+                                                                        comparable = live[idx] & (clear[idx][:, :, 0] >= _CLEAR_DB)
+                                                                        kind = VF.connect_response(self.bw)
+                                                                        npre = len(kind.preamble)
+                                                                        tones = np.asarray(self._burst_tones(self.called, kind), dtype=np.int32)
+                                                                        best, shift, m, c = _best_fit(heard, comparable, tones, npre)
+                                                                        def _tx_after_17():
+                                                                            nonlocal off, took
+                                                                            self._reset_stream()                     # one accept per burst
+                                                                            self._peer_shift = shift                 # where its ack will arrive too
+                                                                            off = f", {MK.carrier_to_hz(shift):+.0f} Hz off frequency" if shift else ""
+                                                                            self.io.log(f"rx connect-response for {self.called} found on the receive "
+                                                                                        f"stream ({m}/{c} tones the receiver delivered, of "
+                                                                                        f"{kind.n_payload}{off}) — no burst was gated")
+                                                                            # ...and the fraction of a carrier under that shift, off the same symbols,
+                                                                            # which is the first thing on the link that can say where the peer is
+                                                                            # transmitting rather than which bin it lands nearest.
+                                                                            took = comparable[best] & (heard[best] == tones + shift)
+                                                                            self._note_peer_offset(resid, idx[best][npre:][took[npre:]], shift)
+                                                                            def _tx_resume_18(_tx_value_19):
+                                                                                return
+                                                                            # Symbols the receiver delivered no tone through go on as -1, not as
+                                                                            # whatever the argmax happened to land on: the recogniser behind this scores
+                                                                            # them as not comparable, and handing it the mute's own constant carrier —
+                                                                            # or a noise peak out of the recovery — would be inventing evidence. The
+                                                                            # rest go on at zero offset, so the recogniser judges what the peer said
+                                                                            # rather than where it was tuned.
+                                                                            return _completion.then(self.on_rx_tones([int(t) - shift if lv else -1 for t, lv in zip(heard[best], comparable[best])], kind), _tx_resume_18)
+                                                                        if not _answers(m, c):
+                                                                            def _tx_after_20():
+                                                                                nonlocal at
+                                                                                if m >= _RESP_MIN_TONES - 1:
+                                                                                    # The called station keyed the connect-response itself and it fell
+                                                                                    # one tone short of the offer gate. This describes our reception
+                                                                                    # of the reply, not the peer's reception of our request. Previously the
+                                                                                    # attempt read silence; a 12/13 K7EK-10 frame is what that hid.
+                                                                                    at = (lat + best) * _ACK_GRID / MK.FS
+                                                                                    if (self._near_miss_at is None
+                                                                                            or abs(at - self._near_miss_at) >= _ANSWER_SPAN_S):
+                                                                                        self._near_miss_at = at
+                                                                                        self.io.log(
+                                                                                            f"rx {self.called} keyed the connect-response but only "
+                                                                                            f"{m}/{c} of {kind.n_payload} tones reached us — one short "
+                                                                                            "of confirming the response")
+                                                                                else:
+                                                                                    self._unattributed_answer(heard, comparable, kind)
+                                                                                return
+                                                                            def _tx_resume_21(_tx_value_22):
+                                                                                if _tx_value_22:
+                                                                                    return
+                                                                                return _tx_after_20()
+                                                                            return _completion.then(self._peer_answer(track, clear, live, lat, resid, include_base=True), _tx_resume_21)
+                                                                        return _tx_after_17()
+                                                                    # The ack first: a gateway that repeats its connect-response is telling us
+                                                                    # it never heard the link-setup, so the two cannot both be true, and this
+                                                                    # is the one whose preamble no other burst on the band has ever matched.
+                                                                    # It is matched at the offset the response came in on, and at that one only.
+                                                                    # The gateway that answers one carrier low acks one carrier low, so a zero-only
+                                                                    # ack cannot complete the connect the response search has just opened — but
+                                                                    # the ack names nobody, six bins over three symbols is the whole of its
+                                                                    # evidence, and a shift IT went looking for would have nothing to keep it
+                                                                    # honest.
+                                                                    # Measured over the corpus below: at zero offset the preamble holds only
+                                                                    # where a VARA session's own control bursts are, while at -1 carrier it holds
+                                                                    # for 52 consecutive alignments in pos_p1_twosided_14110.wav — a two-tone
+                                                                    # PACTOR-1 exchange with no VARA in it, and a wider plateau than the ack of
+                                                                    # 2026-08-19 this recogniser was rebuilt to find.
+                                                                    # ``_peer_shift`` is not that search: it is thirteen or more tones keyed to
+                                                                    # the callsign we dialled, already confirmed on this attempt.
+                                                                    if self.step == _I_LINKSETUP_SENT and lat * _ACK_GRID < _ACK_WINDOW:
+                                                                        last = _ACK_WINDOW // _ACK_GRID - lat        # alignments still in window
+                                                                        keep = slice(None, last + _ACK_SPAN)
+                                                                        wide = _ack_hold(track[keep], clear[keep], live[keep], self._peer_shift)
+                                                                        def _tx_after_23():
+                                                                            nonlocal frame
+                                                                            def _tx_after_24():
+                                                                                def _tx_after_25():
+                                                                                    return _tx_after_16()
+                                                                                if self._short_connected_ack():
+                                                                                    self._reset_stream()
+                                                                                    self.io.log(f"rx {VF.SESSION_CONNECTED_ACK_SHORT.name} on the receive "
+                                                                                                "stream — CONNECTED")
+                                                                                    def _tx_resume_26(_tx_value_27):
+                                                                                        return
+                                                                                    # Frame 1 of the answerer's 16-symbol connect stream: its idle.
+                                                                                    return _completion.then(self._connected_by_ack(1), _tx_resume_26)
+                                                                                return _tx_after_25()
+                                                                            if (frame := self._soft_connected_ack()) is not None:
+                                                                                self._reset_stream()
+                                                                                self.io.log("rx connected-ack on the receive stream, read on its "
+                                                                                            "weaker carriers — CONNECTED")
+                                                                                def _tx_resume_28(_tx_value_29):
+                                                                                    return
+                                                                                return _completion.then(self._connected_by_ack(frame), _tx_resume_28)
+                                                                            return _tx_after_24()
+                                                                        if wide >= _ACK_PLATEAU:
+                                                                            frame = self._chat_frame(self._st_raw)
+                                                                            if self.chat and frame is None and self._ack_tail_due is None:
+                                                                                # Its tail says what answers it, and may not all be in yet.
+                                                                                self._ack_tail_due = self._heard + _POLL_MIN
+                                                                                return
+                                                                            self._reset_stream()
+                                                                            self.io.log(f"rx connected-ack on the receive stream (preamble "
+                                                                                        f"holds for {wide} alignments) — CONNECTED")
+                                                                            def _tx_resume_30(_tx_value_31):
+                                                                                return
+                                                                            return _completion.then(self._connected_by_ack(frame), _tx_resume_30)
+                                                                        return _tx_after_23()
+                                                                    return _tx_after_16()
+                                                                if self.step == _I_LINKSETUP_SENT and self.bw == '500':
+                                                                    self._setup_idle_scan_samples += len(samples)
+                                                                    idle_span = _span(VF.for_bw(VF.SESSION_TURN_IDLE_RESPONDER, self.bw))
+                                                                    def _tx_after_32():
+                                                                        return _tx_after_15()
+                                                                    # A complete frame plus held tail is needed before any FFT work.
+                                                                    # Scan at most every 0.1 s, inside the 0.1..0.5 s fresh-tail window.
+                                                                    if len(self._st_raw) >= idle_span + int(_ANSWER_HELD_S * MK.FS) and self._setup_idle_scan_samples >= int(0.1 * MK.FS):
+                                                                        self._setup_idle_scan_samples = 0
+                                                                        def _tx_after_33():
+                                                                            def _tx_after_34():
+                                                                                return _tx_after_32()
+                                                                            # Past the ack window only: inside it this frame is the
+                                                                            # connected-ack, read below and confirmed.
+                                                                            if self._heard - self._ack_from >= _ACK_WINDOW + _POLL_MIN and self._peer_setup_poll(self._st_raw):
+                                                                                def _tx_resume_35(_tx_value_36):
+                                                                                    # This burst's bracket is still to come, and is answered.
+                                                                                    self._stream_owns_over = self._stream_owns_answer = True
+                                                                                    return
+                                                                                return _completion.then(self._took_setup_turn_idle('idle poll keyed to our call'), _tx_resume_35)
+                                                                            return _tx_after_34()
+                                                                        if self._peer_setup_turn_idle(self._st_raw):
+                                                                            def _tx_resume_37(_tx_value_38):
+                                                                                return
+                                                                            return _completion.then(self._took_setup_turn_idle(), _tx_resume_37)
+                                                                        return _tx_after_33()
+                                                                    return _tx_after_32()
+                                                                return _tx_after_15()
+                                                            if self.step == _I_LINKSETUP_SENT and (self.bw == '500' or self.chat):
+                                                                # Under CHAT the ack's tail says what answers it  [see _connected_by_ack].
+                                                                self._st_raw = np.concatenate(
+                                                                    [self._st_raw, np.asarray(samples, dtype=np.float64)])[-(_ACK_WINDOW + (1 + self.chat) * _POLL_MIN):]
+                                                                def _tx_after_39():
+                                                                    return _tx_after_14()
+                                                                if self._ack_tail_due is not None:
+                                                                    def _tx_after_40():
+                                                                        return
+                                                                    if self._heard >= self._ack_tail_due:
+                                                                        frame = self._chat_frame(self._st_raw)
+                                                                        self._reset_stream()
+                                                                        self.io.log("rx connected-ack on the receive stream, its tail "
+                                                                                    f"{'frame ' + str(frame) if frame is not None else 'unread'}"
+                                                                                    " — CONNECTED")
+                                                                        def _tx_resume_41(_tx_value_42):
+                                                                            return _tx_after_40()
+                                                                        return _completion.then(self._connected_by_ack(frame), _tx_resume_41)
+                                                                    return _tx_after_40()
+                                                                return _tx_after_39()
+                                                            return _tx_after_14()
+                                                        # BW500 finds its overs by span, and everything shorter the same way the
+                                                        # wide bandwidths do. The bracket was all it had for those, and on air a
+                                                        # gateway's short burst does not open it: on 2026-09-24 KB0WZI keyed its
+                                                        # turn release, its turn grant and three over-NAKs at us, 3.5-3.7 on the
+                                                        # whole-frame score, and not one reached a reader. A station
+                                                        # keys the same over-NAK after an
+                                                        # over of ours it did not hear, and the bracket missed it there too.
+                                                        if self.state == VaraState.CONNECTED and self.role in ('initiator', 'responder') and (self.bw == '500'):
+                                                            self._stream_owns_over = True
+                                                            def _tx_after_43():
+                                                                self._stream_owns_answer = True
+                                                                def _tx_after_44():
+                                                                    def _tx_after_45():
+                                                                        def _tx_resume_46(_tx_value_47):
+                                                                            return
+                                                                        return _completion.then(self._release_held_answer(len(samples), certain_only=True), _tx_resume_46)
+                                                                    def _tx_resume_48(_tx_value_49):
+                                                                        if not _tx_value_49:
+                                                                            def _tx_resume_50(_tx_value_51):
+                                                                                if not _tx_value_51:
+                                                                                    def _tx_resume_52(_tx_value_53):
+                                                                                        return _tx_after_45()
+                                                                                    return _completion.then(self._stream_over_500(samples), _tx_resume_52)
+                                                                                return _tx_after_45()
+                                                                            return _completion.then(self._stream_answer(samples), _tx_resume_50)
+                                                                        if not _tx_value_49:
+                                                                            def _tx_resume_54(_tx_value_55):
+                                                                                return _tx_after_45()
+                                                                            return _completion.then(self._stream_over_500(samples), _tx_resume_54)
+                                                                        return _tx_after_45()
+                                                                    return _completion.then(self._stream_grant(samples), _tx_resume_48)
+                                                                # Before the over search, and instead of it when either fires: an
+                                                                # answer taken keys, and the audio either side of that keying is not
+                                                                # one signal for `_stream_over` to score  [see _key]. An ask owed to a
+                                                                # clear channel is due here for the same reason and on the same terms.
+                                                                if self._ask_owed:
+                                                                    def _tx_resume_56(_tx_value_57):
+                                                                        if _tx_value_57:
+                                                                            return
+                                                                        return _tx_after_44()
+                                                                    return _completion.then(self._ask_for_turn(), _tx_resume_56)
+                                                                if self._ask_owed:
+                                                                    return
+                                                                return _tx_after_44()
+                                                            if self._owed_recovery:
+                                                                def _tx_after_58():
+                                                                    def _tx_resume_59(_tx_value_60):
+                                                                        return
+                                                                    return _completion.then(self._release_held_answer(len(samples), certain_only=True), _tx_resume_59)
+                                                                def _tx_resume_61(_tx_value_62):
+                                                                    if not _tx_value_62:
+                                                                        def _tx_resume_63(_tx_value_64):
+                                                                            return _tx_after_58()
+                                                                        return _completion.then(self._stream_over_500(samples), _tx_resume_63)
+                                                                    return _tx_after_58()
+                                                                return _completion.then(self._stream_recovery_cue(samples), _tx_resume_61)
+                                                            return _tx_after_43()
+                                                        return _tx_after_13()
+                                                    # Once the link is up the burst worth finding is the peer's DATA over, and
+                                                    # it needs finding for the same reason and against the same gate.
+                                                    if self.state == VaraState.CONNECTED and self.role == 'initiator' and (self.bw in _RX2300.BASE_LEVELS):
+                                                        self._stream_owns_over = self._stream_owns_answer = True
+                                                        def _tx_after_65():
+                                                            def _tx_after_66():
+                                                                def _tx_after_67():
+                                                                    def _tx_resume_68(_tx_value_69):
+                                                                        return
+                                                                    # Last, and after the over search this block fed: an answer held for
+                                                                    # the peer's turnaround is keyed the moment the channel goes quiet,
+                                                                    # and a second over of the same window replaces it before that
+                                                                    # [see _answer_over, _release_held_answer].
+                                                                    return _completion.then(self._release_held_answer(len(samples)), _tx_resume_68)
+                                                                if self._ask_owed:
+                                                                    if self.turn == _TURN_PEER:
+                                                                        def _tx_resume_70(_tx_value_71):
+                                                                            if _tx_value_71:
+                                                                                return
+                                                                            return _tx_after_67()
+                                                                        return _completion.then(self._ask_for_turn(), _tx_resume_70)
+                                                                    if self.turn == _TURN_PEER:
+                                                                        return
+                                                                    return _tx_after_67()
+                                                                if self._ask_owed:
+                                                                    return
+                                                                return _tx_after_67()
+                                                            if self._owed_recovery and self._has_idle_over_nak():
+                                                                def _tx_after_72():
+                                                                    return _tx_after_66()
+                                                                def _tx_resume_73(_tx_value_74):
+                                                                    if not _tx_value_74:
+                                                                        def _tx_resume_75(_tx_value_76):
+                                                                            return _tx_after_72()
+                                                                        # The wide bandwidths' over finder, as the caller runs it; a
+                                                                        # answerer at BW2300 or BW2750 had no reader for the
+                                                                        # caller's overs at all before 2026-10-22.
+                                                                        return _completion.then(self._stream_over(samples), _tx_resume_75)
+                                                                    return _tx_after_72()
+                                                                return _completion.then(self._stream_recovery_cue(samples), _tx_resume_73)
+                                                            def _tx_after_77():
+                                                                return _tx_after_66()
+                                                            def _tx_resume_78(_tx_value_79):
+                                                                if not _tx_value_79:
+                                                                    def _tx_resume_80(_tx_value_81):
+                                                                        if not _tx_value_81:
+                                                                            def _tx_resume_82(_tx_value_83):
+                                                                                return _tx_after_77()
+                                                                            return _completion.then(self._stream_over(samples), _tx_resume_82)
+                                                                        return _tx_after_77()
+                                                                    return _completion.then(self._stream_answer(samples), _tx_resume_80)
+                                                                if not _tx_value_79:
+                                                                    def _tx_resume_84(_tx_value_85):
+                                                                        return _tx_after_77()
+                                                                    return _completion.then(self._stream_over(samples), _tx_resume_84)
+                                                                return _tx_after_77()
+                                                            return _completion.then(self._stream_grant(samples), _tx_resume_78)
+                                                        if self._ask_owed:
+                                                            def _tx_after_86():
+                                                                return _tx_after_65()
+                                                            if self._query_data_due:
+                                                                # An ask can acknowledge the peer's pending DATA. Read its
+                                                                # query first so unread DATA draws a NAK instead of credit.
+                                                                self._ans_due = 0
+                                                                return _tx_after_86()
+                                                            def _tx_after_87():
+                                                                return _tx_after_86()
+                                                            def _tx_resume_88(_tx_value_89):
+                                                                if _tx_value_89:
+                                                                    return
+                                                                return _tx_after_87()
+                                                            return _completion.then(self._ask_for_turn(), _tx_resume_88)
+                                                        return _tx_after_65()
+                                                    return _tx_after_12()
+                                                if self.state == VaraState.CONNECTED and self.role == 'initiator' and (self._link_high_speed or self.bw == '500' or self.chat):
+                                                    self._track_band(samples)
+                                                    def _tx_after_90():
+                                                        if self.bw == "500":
+                                                            self._wake_at_band_fall()
+                                                        return _tx_after_11()
+                                                    if self._close_owed_at is not None and self._timers_admitted():
+                                                        def _tx_resume_91(_tx_value_92):
+                                                            return _tx_after_90()
+                                                        return _completion.then(self.disconnect(acquire=True), _tx_resume_91)
+                                                    return _tx_after_90()
+                                                return _tx_after_11()
+                                            if self.state == VaraState.DISCONNECTING and self._close_owed_at is not None and (self.role == 'initiator'):
+                                                self._track_band(samples)
+                                                def _tx_after_93():
+                                                    return
+                                                if self._timers_admitted() and (not self._band_busy() or self._clock() - self._close_owed_at >= _CLOSE_WAIT_S):
+                                                    def _tx_resume_94(_tx_value_95):
+                                                        return _tx_after_93()
+                                                    return _completion.then(self.disconnect(), _tx_resume_94)
+                                                return _tx_after_93()
+                                            return _tx_after_10()
+                                        if self.state == VaraState.CONNECTED and self.role == 'responder':
+                                            # Ask servicing needs this block's activity even with
+                                            # the receive gate closed, including high-speed links.
+                                            self._track_band(samples)
+                                            self._stream_owns_responder_control = True
+                                            self._stream_owns_over = True
+                                            def _tx_after_96():
+                                                def _tx_after_97():
+                                                    def _tx_after_98():
+                                                        def _tx_after_99():
+                                                            def _tx_resume_100(_tx_value_101):
+                                                                return
+                                                            return _completion.then(self._release_held_answer(len(samples)), _tx_resume_100)
+                                                        if self.bw == '500':
+                                                            def _tx_resume_102(_tx_value_103):
+                                                                return _tx_after_99()
+                                                            return _completion.then(self._stream_over_500(samples), _tx_resume_102)
+                                                        def _tx_resume_104(_tx_value_105):
+                                                            return _tx_after_99()
+                                                        return _completion.then(self._stream_over(samples), _tx_resume_104)
+                                                    def _tx_resume_106(_tx_value_107):
+                                                        if _tx_value_107:
+                                                            def _tx_resume_108(_tx_value_109):
+                                                                return
+                                                            return _completion.then(self._release_held_answer(len(samples)), _tx_resume_108)
+                                                        return _tx_after_98()
+                                                    return _completion.then(self._stream_responder_control(samples), _tx_resume_106)
+                                                if self._ask_owed:
+                                                    if self._released_form is not None:
+                                                        if self._txq:
+                                                            if self.turn == _TURN_PEER:
+                                                                def _tx_resume_110(_tx_value_111):
+                                                                    if _tx_value_111:
+                                                                        return
+                                                                    return _tx_after_97()
+                                                                return _completion.then(self._ask_answerer_turn(), _tx_resume_110)
+                                                            if self.turn == _TURN_PEER:
+                                                                return
+                                                            return _tx_after_97()
+                                                        if self._txq:
+                                                            return
+                                                        return _tx_after_97()
+                                                    if self._released_form is not None:
+                                                        return
+                                                    return _tx_after_97()
+                                                if self._ask_owed:
+                                                    return
+                                                return _tx_after_97()
+                                            def _tx_resume_112(_tx_value_113):
+                                                if _tx_value_113:
+                                                    return
+                                                return _tx_after_96()
+                                            return _completion.then(self._service_query_ask(), _tx_resume_112)
+                                        return _tx_after_9()
+                                    if self.bw in _RX2300.BASE_LEVELS and self._awaiting_link_setup():
+                                        def _tx_resume_114(_tx_value_115):
+                                            return
+                                        return _completion.then(self._stream_over(samples), _tx_resume_114)
+                                    return _tx_after_8()
+                                if self.bw == '500' and self._awaiting_link_setup():
+                                    def _tx_resume_116(_tx_value_117):
+                                        return
+                                    return _completion.then(self._stream_link_setup_500(), _tx_resume_116)
+                                return _tx_after_7()
+                            def _tx_resume_118(_tx_value_119):
+                                if _tx_value_119:
+                                    return
+                                return _tx_after_6()
+                            return _completion.then(self._stream_connect_ask(samples), _tx_resume_118)
+                        def _tx_resume_120(_tx_value_121):
+                            if _tx_value_121:
+                                return
+                            return _tx_after_5()
+                        return _completion.then(self._stream_connect_request(samples), _tx_resume_120)
+                    if self.state == VaraState.CONNECTED and self._close_owed_at is not None and self._timers_admitted():
+                        def _tx_resume_122(_tx_value_123):
+                            if self.state != VaraState.CONNECTED:
+                                return
+                            return _tx_after_4()
+                        return _completion.then(self.disconnect(acquire=True), _tx_resume_122)
+                    return _tx_after_4()
+                def _tx_resume_124(_tx_value_125):
+                    if _tx_value_125:
+                        return
+                    return _tx_after_3()
+                return _completion.then(self.service_final_request(), _tx_resume_124)
+            if self.receive_context is not None:
+                self.receive_context.feed(samples, sample_start, sink=self.io.cq_sink)
+                self.receive_context.advance(self.receive_frontiers)
+                def _tx_resume_126(_tx_value_127):
+                    return _tx_after_2()
+                return _completion.then(self._release_receive_attempt(), _tx_resume_126)
+            elif self.cq_detector is not None:
+                for result in self.cq_detector.feed(samples, ui=self.state != VaraState.CONNECTED):
+                    self.io.cq(result)
+            return _tx_after_2()
+        if self.state == VaraState.CONNECTED and self.bw == '500' and (len(samples) > 4096):
+            def _tx_block_128():
+                def _tx_block_130(_tx_item_129):
+                    nonlocal block, j
+                    j = _tx_item_129
                     block = samples[j:j + 1024]
                     self._callback_lag = len(samples) - j - len(block)
-                    self.on_rx_stream(block, sample_start=sample_start + j)
-            finally:
+                    def _tx_resume_131(_tx_value_132):
+                        return _completion.NEXT
+                    return _completion.then(self.on_rx_stream(block, sample_start=sample_start + j), _tx_resume_131)
+                def _tx_block_133():
+                    return _completion.NEXT
+                def _tx_after_134(_tx_flow_135):
+                    if _tx_flow_135.kind != "next":
+                        return _tx_flow_135
+                    return _completion.NEXT
+                return _completion.then(_completion.for_loop(range(0, len(samples), 1024), _tx_block_130, _tx_block_133), _tx_after_134)
+            def _tx_block_136():
+                return _completion.NEXT
+            def _tx_block_137():
                 self._callback_lag = 0
-            return
-        self._capture_start = sample_start
-        self._input_end = sample_start + len(samples)
-        self._input_clock = max(self._input_clock, self._input_end)
-        if self.receive_context is not None:
-            self.receive_context.feed(samples, sample_start, sink=self.io.cq_sink)
-            self.receive_context.advance(self.receive_frontiers)
-            self._release_receive_attempt()
-        elif self.cq_detector is not None:
-            for result in self.cq_detector.feed(samples, ui=self.state != VaraState.CONNECTED):
-                self.io.cq(result)
-        self._feed_shared_front(samples)
-        self._stream_owns_response = True
-        self._heard += len(samples)
-        if self.state is VaraState.CONNECTING:
-            self._rx_recent = np.concatenate(
-                [self._rx_recent, np.asarray(samples, dtype=np.float64)])[-2 * MK.FS:]
-        if self._answer_query_for is not None:
-            self._answer_query_samples += len(samples)
-        if self._final_query_for is not None:
-            self._final_query_samples += len(samples)
-        if self._intermediate_query_for is not None:
-            self._intermediate_query_samples += len(samples)
-        if self.service_final_request():
-            return
-        if self.state == VaraState.CONNECTED and self._close_owed_at is not None:
-            self.disconnect(acquire=True)
-            if self.state != VaraState.CONNECTED:
+                return _completion.NEXT
+            def _tx_after_138(_tx_flow_139):
+                if _tx_flow_139.kind == "return":
+                    return _tx_flow_139.value
                 return
-        if self._stream_connect_request(samples):
-            return
-        if self._stream_connect_ask(samples):
-            return
-        if self.bw == '500' and self._awaiting_link_setup():
-            self._stream_link_setup_500()
-            return
-        if self.bw in _RX2300.BASE_LEVELS and self._awaiting_link_setup():
-            self._stream_over(samples)
-            return
-        if self.state == VaraState.CONNECTED and self.role == 'responder':
-            self._stream_owns_responder_control = True
-            self._stream_owns_over = True
-            if self._service_query_ask():
-                return
-            if (self._ask_owed and self._released_form is not None and self._txq
-                    and self.turn == _TURN_PEER and self._ask_answerer_turn()):
-                return
-            if self._stream_responder_control(samples):
-                self._release_held_answer(len(samples))
-                return
-            if self.bw == '500':
-                self._stream_over_500(samples)
-            else:
-                # The wide bandwidths' over finder, as the caller runs it; a
-                # answerer at BW2300 or BW2750 had no reader for the
-                # caller's overs at all before 2026-10-22.
-                self._stream_over(samples)
-            self._release_held_answer(len(samples))
-            return
-        if (self.state == VaraState.DISCONNECTING and self._close_owed_at is not None
-                and self.role == "initiator"):
-            self._track_band(samples)
-            if not self._band_busy() or time.monotonic() - self._close_owed_at >= _CLOSE_WAIT_S:
-                self.disconnect()
-            return
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and (self._link_high_speed or self.bw == "500" or self.chat)):
-            self._track_band(samples)
-            if self._close_owed_at is not None:
-                self.disconnect(acquire=True)
-            if self.bw == "500":
-                self._wake_at_band_fall()
-        # Once the link is up the burst worth finding is the peer's DATA over, and
-        # it needs finding for the same reason and against the same gate.
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and self.bw in _RX2300.BASE_LEVELS):
-            self._stream_owns_over = self._stream_owns_answer = True
-            # Before the over search, and instead of it when either fires: an
-            # answer taken keys, and the audio either side of that keying is not
-            # one signal for `_stream_over` to score  [see _key]. An ask owed to a
-            # clear channel is due here for the same reason and on the same terms.
-            if self._ask_owed:
-                if self._query_data_due:
-                    # An ask can acknowledge the peer's pending DATA. Read its
-                    # query first so unread DATA draws a NAK instead of credit.
-                    self._ans_due = 0
-                elif self._ask_for_turn():
-                    return
-            if self._owed_recovery and self._has_idle_over_nak():
-                if not self._stream_recovery_cue(samples):
-                    self._stream_over(samples)
-            elif not self._stream_grant(samples) and not self._stream_answer(samples):
-                self._stream_over(samples)
-            if self._ask_owed and self.turn == _TURN_PEER and self._ask_for_turn():
-                return
-            # Last, and after the over search this block fed: an answer held for
-            # the peer's turnaround is keyed the moment the channel goes quiet,
-            # and a second over of the same window replaces it before that
-            # [see _answer_over, _release_held_answer].
-            self._release_held_answer(len(samples))
-            return
-        # BW500 finds its overs by span, and everything shorter the same way the
-        # wide bandwidths do. The bracket was all it had for those, and on air a
-        # gateway's short burst does not open it: on 2026-09-24 KB0WZI keyed its
-        # turn release, its turn grant and three over-NAKs at us, 3.5-3.7 on the
-        # whole-frame score, and not one reached a reader. A VARA HF station
-        # keys the same over-NAK after an
-        # over of ours it did not hear, and the bracket missed it there too.
-        if (self.state == VaraState.CONNECTED and self.role in ("initiator", "responder")
-                and self.bw == "500"):
-            self._stream_owns_over = True
-            if self._owed_recovery:
-                if not self._stream_recovery_cue(samples):
-                    self._stream_over_500(samples)
-                self._release_held_answer(len(samples), certain_only=True)
-                return
-            self._stream_owns_answer = True
-            if self._ask_owed and self._ask_for_turn():
-                return
-            if not self._stream_grant(samples) and not self._stream_answer(samples):
-                self._stream_over_500(samples)
-            self._release_held_answer(len(samples), certain_only=True)
-            return
-        self._reset_over_search()
-        if self._expected_kind() is not VF.connect_response(self.bw):
-            self._reset_stream()
-            return
-        self._st_buf = np.concatenate(
-            [self._st_buf, np.asarray(samples, dtype=np.float64)])
-        if self.step == _I_LINKSETUP_SENT and (self.bw == "500" or self.chat):
-            # Under CHAT the ack's tail says what answers it  [see _connected_by_ack].
-            self._st_raw = np.concatenate(
-                [self._st_raw, np.asarray(samples, dtype=np.float64)])[-(_ACK_WINDOW + (1 + self.chat) * _POLL_MIN):]
-            if self._ack_tail_due is not None:
-                if self._heard >= self._ack_tail_due:
-                    frame = self._chat_frame(self._st_raw)
-                    self._reset_stream()
-                    self.io.log("rx connected-ack on the receive stream, its tail "
-                                f"{'frame ' + str(frame) if frame is not None else 'unread'}"
-                                " — CONNECTED")
-                    self._connected_by_ack(frame)
-                return
-        if self.step == _I_LINKSETUP_SENT and self.bw == "500":
-            self._setup_idle_scan_samples += len(samples)
-            idle_span = _span(VF.for_bw(VF.SESSION_TURN_IDLE_RESPONDER, self.bw))
-            # A complete frame plus held tail is needed before any FFT work.
-            # Scan at most every 0.1 s, inside the 0.1..0.5 s fresh-tail window.
-            if (len(self._st_raw) >= idle_span + int(_ANSWER_HELD_S * MK.FS)
-                    and self._setup_idle_scan_samples >= int(0.1 * MK.FS)):
-                self._setup_idle_scan_samples = 0
-                if self._peer_setup_turn_idle(self._st_raw):
-                    self._took_setup_turn_idle()
-                    return
-                # Past the ack window only: inside it this frame is the
-                # connected-ack, read below and confirmed.
-                if (self._heard - self._ack_from >= _ACK_WINDOW + _POLL_MIN
-                        and self._peer_setup_poll(self._st_raw)):
-                    self._took_setup_turn_idle("idle poll keyed to our call")
-                    # This burst's bracket is still to come, and is answered.
-                    self._stream_owns_over = self._stream_owns_answer = True
-                    return
-        effective = len(self._st_buf)
-        if effective < MK.NFFT + (_ACK_GRID if flush else _STREAM_BLOCK):
-            return
-        # Windows start at buf[0], which stays lattice-aligned because exactly the
-        # samples consumed by the windows just taken are dropped.
-        nwin = (effective - MK.NFFT) // _ACK_GRID + 1
-        span = MK.NFFT + (nwin - 1) * _ACK_GRID
-        # ON OUR OWN GRID, WHOEVER THE PEER TURNS OUT TO BE. This lattice
-        # accumulates across blocks, so it can only be taken at one offset, and
-        # the one it has to be taken at is the one the link has not been measured
-        # on yet. The response is what measures it  [see _note_peer_offset], and
-        # a single-tone payload is read the same either way.
-        cached = (self._response_origin % 8 == 0
-                  and self._response_origin >= self._control.oldest_start)
-        if cached:
-            bins, clear, resid = _top3_track(self._st_buf[:span], band=self._band,
-                                            frontend=self._control, origin=self._response_origin)
-            live = self._control.live(self._response_origin, self._response_origin + span)
-            live = np.concatenate((live, _live_track(self._st_buf[len(live) * _ACK_GRID:span])))
-        else:
-            bins, clear, resid = _top3_track(self._st_buf[:span], band=self._band)
-            live = _live_track(self._st_buf[:span])
-        self._st_track = np.concatenate([self._st_track, bins])
-        self._st_clear = np.concatenate([self._st_clear, clear])
-        self._st_resid = np.concatenate([self._st_resid, resid])
-        self._st_live = np.concatenate([self._st_live, live])
-        self._st_buf = self._st_buf[nwin * _ACK_GRID:]
-        self._response_origin += nwin * _ACK_GRID
-        n = len(self._st_track) - _RESP_SPAN
-        if n <= 0:
-            return
-        track, lat, live = self._st_track, self._st_lat, self._st_live
-        clear, resid = self._st_clear, self._st_resid
-        self._st_track = track[n:]               # keep only the unscored tail
-        self._st_clear = clear[n:]
-        self._st_resid = resid[n:]
-        self._st_live = live[n:]
-        self._st_lat = lat + n
-        # The ack first: a gateway that repeats its connect-response is telling us
-        # it never heard the link-setup, so the two cannot both be true, and this
-        # is the one whose preamble no other burst on the band has ever matched.
-        #
-        # It is matched at the offset the response came in on, and at that one only.
-        # The gateway that answers one carrier low acks one carrier low, so a zero-only
-        # ack cannot complete the connect the response search has just opened — but
-        # the ack names nobody, six bins over three symbols is the whole of its
-        # evidence, and a shift IT went looking for would have nothing to keep it
-        # honest.
-        # Measured over the corpus below: at zero offset the preamble holds only
-        # where a VARA session's own control bursts are, while at -1 carrier it holds
-        # for 52 consecutive alignments in pos_p1_twosided_14110.wav — a two-tone
-        # PACTOR-1 exchange with no VARA in it, and a wider plateau than the ack of
-        # 2026-08-19 this recogniser was rebuilt to find.
-        # ``_peer_shift`` is not that search: it is thirteen or more tones keyed to
-        # the callsign we dialled, already confirmed on this attempt.
-        if self.step == _I_LINKSETUP_SENT and lat * _ACK_GRID < _ACK_WINDOW:
-            last = _ACK_WINDOW // _ACK_GRID - lat        # alignments still in window
-            keep = slice(None, last + _ACK_SPAN)
-            wide = _ack_hold(track[keep], clear[keep], live[keep], self._peer_shift)
-            if wide >= _ACK_PLATEAU:
-                frame = self._chat_frame(self._st_raw)
-                if self.chat and frame is None and self._ack_tail_due is None:
-                    # Its tail says what answers it, and may not all be in yet.
-                    self._ack_tail_due = self._heard + _POLL_MIN
-                    return
-                self._reset_stream()
-                self.io.log(f"rx connected-ack on the receive stream (preamble "
-                            f"holds for {wide} alignments) — CONNECTED")
-                self._connected_by_ack(frame)
-                return
-            if (frame := self._soft_connected_ack()) is not None:
-                self._reset_stream()
-                self.io.log("rx connected-ack on the receive stream, read on its "
-                            "weaker carriers — CONNECTED")
-                self._connected_by_ack(frame)
-                return
-            if self._short_connected_ack():
-                self._reset_stream()
-                self.io.log(f"rx {VF.SESSION_CONNECTED_ACK_SHORT.name} on the receive "
-                            "stream — CONNECTED")
-                # Frame 1 of the answerer's 16-symbol connect stream: its idle.
-                self._connected_by_ack(1)
-                return
-        idx = np.arange(n)[:, None] + _RESP_OFF
-        heard = track[idx][:, :, 0]
-        comparable = live[idx] & (clear[idx][:, :, 0] >= _CLEAR_DB)
-        kind = VF.connect_response(self.bw)
-        npre = len(kind.preamble)
-        tones = np.asarray(self._burst_tones(self.called, kind), dtype=np.int32)
-        best, shift, m, c = _best_fit(heard, comparable, tones, npre)
-        if not _answers(m, c):
-            if self._peer_answer(track, clear, live, lat, resid, include_base=True):
-                return
-            if m >= _RESP_MIN_TONES - 1:
-                # The called station keyed the connect-response itself and it fell
-                # one tone short of the offer gate. This describes our reception
-                # of the reply, not the peer's reception of our request. Previously the
-                # attempt read silence; a 12/13 K7EK-10 frame is what that hid.
-                at = (lat + best) * _ACK_GRID / MK.FS
-                if (self._near_miss_at is None
-                        or abs(at - self._near_miss_at) >= _ANSWER_SPAN_S):
-                    self._near_miss_at = at
-                    self.io.log(
-                        f"rx {self.called} keyed the connect-response but only "
-                        f"{m}/{c} of {kind.n_payload} tones reached us — one short "
-                        "of confirming the response")
-            else:
-                self._unattributed_answer(heard, comparable, kind)
-            return
-        self._reset_stream()                     # one accept per burst
-        self._peer_shift = shift                 # where its ack will arrive too
-        off = f", {MK.carrier_to_hz(shift):+.0f} Hz off frequency" if shift else ""
-        self.io.log(f"rx connect-response for {self.called} found on the receive "
-                    f"stream ({m}/{c} tones the receiver delivered, of "
-                    f"{kind.n_payload}{off}) — no burst was gated")
-        # ...and the fraction of a carrier under that shift, off the same symbols,
-        # which is the first thing on the link that can say where the peer is
-        # transmitting rather than which bin it lands nearest.
-        took = comparable[best] & (heard[best] == tones + shift)
-        self._note_peer_offset(resid, idx[best][npre:][took[npre:]], shift)
-        # Symbols the receiver delivered no tone through go on as -1, not as
-        # whatever the argmax happened to land on: the recogniser behind this scores
-        # them as not comparable, and handing it the mute's own constant carrier —
-        # or a noise peak out of the recovery — would be inventing evidence. The
-        # rest go on at zero offset, so the recogniser judges what the peer said
-        # rather than where it was tuned.
-        self.on_rx_tones([int(t) - shift if lv else -1
-                          for t, lv in zip(heard[best], comparable[best])], kind)
+            return _completion.then(_completion.protected(_tx_block_128, [], _tx_block_136, _tx_block_137), _tx_after_138)
+        return _tx_after_1()
 
     # ---- DATA-over recognition ------------------------------------------- #
     def _reset_over_search(self) -> None:
@@ -10937,11 +12591,21 @@ class VaraStationHandshake:
     def _stream_over(self, samples) -> None:
         previous = self._decode_context
         self._ov_inflight_start = None
-        try:
-            self._stream_over_audio(samples)
-        finally:
+        def _tx_block_1():
+            def _tx_resume_2(_tx_value_3):
+                return _completion.NEXT
+            return _completion.then(self._stream_over_audio(samples), _tx_resume_2)
+        def _tx_block_4():
+            return _completion.NEXT
+        def _tx_block_5():
             self._ov_inflight_start = None
             self._decode_context = previous
+            return _completion.NEXT
+        def _tx_after_6(_tx_flow_7):
+            if _tx_flow_7.kind == "return":
+                return _tx_flow_7.value
+            return
+        return _completion.then(_completion.protected(_tx_block_1, [], _tx_block_4, _tx_block_5), _tx_after_6)
 
     def _stream_over_audio(self, samples) -> None:
         """Search the raw receive stream for link-setup or DATA, gate or no gate.
@@ -11011,169 +12675,238 @@ class VaraStationHandshake:
         grew is what is carried between scans and not the threshold the first
         scan waits for  [see ``_OVER_CARRY``].
         """
+        after: object
+        answered: object
+        at: object
+        audio_at: object
+        buf: object
+        buf_start: object
+        end: object
+        frame: object
+        g: object
+        hits: object
+        lv: object
+        mag: object
+        nacked: object
+        of: object
+        onset: object
+        previous_open: object
+        r: object
+        record: object
+        refined: object
+        seg: object
+        start: object
+        state: object
         setup = self._awaiting_link_setup()
-        if not setup and self._read_expected_level(samples):
-            return
-        samples = np.asarray(samples, dtype=np.float64)
-        if not len(self._ov_buf):
-            self._ov_start = self._capture_start
-        self._ov_buf = np.concatenate([self._ov_buf, samples])
-        self._hops.feed(samples)
-        if len(self._ov_buf) < self._ov_due:
-            return
-        buf = self._ov_buf
-        buf_start = self._ov_start
-        self._ov_inflight_start = buf_start
-        self._decode_context = self.capture_context(buf_start)
-        # Only what cannot yet hold a whole frame is carried forward; everything
-        # else has been scored at every alignment it has. The next scan is due
-        # behind that rather than behind the whole buffer, which is what holds the
-        # scan rate where it belongs now that what is carried is longer than the
-        # shortest frame worth scoring.
-        self._ov_buf = buf[-(_OVER_CARRY - 1):]
-        self._ov_start = buf_start + len(buf) - len(self._ov_buf)
-        self._ov_due = _next_scan(len(self._ov_buf), _OVER_NEED,
-                                  _OVER_TURNAROUND_STEP)
-        audio_at = time.monotonic() if self._rx_audio_at is None else self._rx_audio_at
-        self._ov_scanned_at = audio_at - getattr(self, '_callback_lag', 0) / MK.FS
-        lv, hits, of, mag = self._index_alignment(buf)
-        if mag is None:
-            return
-        r = _RX2300.RECORDS[lv]
-        if not len(mag) % r.ncols:
-            # AN ALIGNMENT ENDING AT THE BUFFER'S LAST COLUMN IS NOT A VERDICT ON
-            # THIS ROUTE, because here the buffer is still growing. A base over is
-            # 4.36 s of emission around a 4.21 s frame and this rescans every
-            # 31 ms, so a scan lands inside the 0.15 s between: the true alignment
-            # is past where the buffer reaches, the scan takes the last one that
-            # fits and reads the frame a column early, and that scores 18-20 of 24
-            # — over `_OVER_GUARD_MIN`, so it is claimed — and cannot decode. That
-            # is `_UNDECODED`: the NAK budget spent on a frame nobody broke, and
-            # the search reset under audio that reads 24 of 24 one scan later. Six
-            # of the 286 peer overs across 32 fetches were read there, five
-            # of them costing the delivery. The bracket route has no such wait to
-            # make — what it hands over is a burst that has closed — so the check
-            # is here rather than in :meth:`_peer_data_over`. A whole multiple of
-            # the record is the same reading for a window holding two overs, which
-            # is a thing a VARA HF sender keys  [see _peer_data_over].
-            # Keep an undecided edge on the fine cadence, as for _UNKNOWN
-            # below. Lower records outlast the base turnaround interval; the
-            # ordinary schedule there would defer this verdict by half a second.
-            self._ov_due = len(self._ov_buf) + _OVER_TURNAROUND_STEP
-            return
-        if setup:
-            # A caller keys only this frame before awaiting its connected-ack;
-            # six tail columns protect alignment, but a keying verdict adds nothing.
-            # It comes at the level offered until we NAK it. Behind our NAK our
-            # caller keys each one a level lower, a silent retry included
-            # [see _tx_link_setup], so any level may then complete the connect;
-            # a failed one draws another NAK only down to a level a NAK of ours
-            # has sent it to.
-            record = _RX2300.BASE_LEVELS[self.bw] - 4
-            nacked = self._setup_read < self._offer_level
-            if lv < record + (1 if nacked else self._setup_read):
+        def _tx_after_1():
+            nonlocal after, at, audio_at, buf, buf_start, end, frame, g, hits, lv, mag, nacked, of, onset, r, record, refined, samples, seg, start
+            samples = np.asarray(samples, dtype=np.float64)
+            if not len(self._ov_buf):
+                self._ov_start = self._capture_start
+            self._ov_buf = np.concatenate([self._ov_buf, samples])
+            self._hops.feed(samples)
+            if len(self._ov_buf) < self._ov_due:
                 return
-            if len(mag) < r.ncols + _KEYING_COLS:
+            buf = self._ov_buf
+            buf_start = self._ov_start
+            self._ov_inflight_start = buf_start
+            self._decode_context = self.capture_context(buf_start)
+            # Only what cannot yet hold a whole frame is carried forward; everything
+            # else has been scored at every alignment it has. The next scan is due
+            # behind that rather than behind the whole buffer, which is what holds the
+            # scan rate where it belongs now that what is carried is longer than the
+            # shortest frame worth scoring.
+            self._ov_buf = buf[-(_OVER_CARRY - 1):]
+            self._ov_start = buf_start + len(buf) - len(self._ov_buf)
+            self._ov_due = _next_scan(len(self._ov_buf), _OVER_NEED,
+                                      _OVER_TURNAROUND_STEP)
+            audio_at = self._clock() if self._rx_audio_at is None else self._rx_audio_at
+            self._ov_scanned_at = audio_at - getattr(self, '_callback_lag', 0) / MK.FS
+            lv, hits, of, mag = self._index_alignment(buf)
+            if mag is None:
+                return
+            r = _RX2300.RECORDS[lv]
+            if not len(mag) % r.ncols:
+                # AN ALIGNMENT ENDING AT THE BUFFER'S LAST COLUMN IS NOT A VERDICT ON
+                # THIS ROUTE, because here the buffer is still growing. A base over is
+                # 4.36 s of emission around a 4.21 s frame and this rescans every
+                # 31 ms, so a scan lands inside the 0.15 s between: the true alignment
+                # is past where the buffer reaches, the scan takes the last one that
+                # fits and reads the frame a column early, and that scores 18-20 of 24
+                # — over `_OVER_GUARD_MIN`, so it is claimed — and cannot decode. That
+                # is `_UNDECODED`: the NAK budget spent on a frame nobody broke, and
+                # the search reset under audio that reads 24 of 24 one scan later. Six
+                # of the 286 peer overs across 32 fetches were read there, five
+                # of them costing the delivery. The bracket route has no such wait to
+                # make — what it hands over is a burst that has closed — so the check
+                # is here rather than in :meth:`_peer_data_over`. A whole multiple of
+                # the record is the same reading for a window holding two overs, which
+                # is a thing a sender keys  [see _peer_data_over].
+                # Keep an undecided edge on the fine cadence, as for _UNKNOWN
+                # below. Lower records outlast the base turnaround interval; the
+                # ordinary schedule there would defer this verdict by half a second.
                 self._ov_due = len(self._ov_buf) + _OVER_TURNAROUND_STEP
                 return
-            frame = _RX2300.frame_at(mag, lv)
-            after = _after_frame(buf, mag, r)
-            if not frame.crc_ok:
-                # Refine this frame only: another over's CRC cannot acquit it.
-                at = len(buf) - len(mag) * r.dw50
-                start = at - 2 * r.dw50
-                end = min(len(buf), at + (r.ncols + 2) * r.dw50)
-                seg = np.concatenate([np.zeros(max(0, -start)),
-                    _RX2300.retune(buf[max(0, start):end], self._peer_hz)])
-                for onset, g, refined in _RX2300._alignments(seg, _RX2300._GUARD_TRIES, lv):
-                    if _RX2300._guard_scores(refined[g:g + r.ncols], lv)[0][0] < _OVER_GUARD_MIN:
-                        break
-                    frame = _RX2300.frame_at(refined[g:], lv)
-                    if frame.crc_ok:
-                        after = buf[max(0, start + onset + (g + r.ncols) * r.dw50):]
-                        break
-            if not frame.crc_ok and lv < record + self._setup_read:
-                self.io.log("rx link-setup failed CRC below the level our NAK "
-                            "asked for — waiting")
-                self._reset_over_search()
-            elif not frame.crc_ok:
-                self.io.log("rx link-setup failed CRC — sending link-setup NAK")
-                # Evidence is BW2300; BW2750 uses the session alphabet via for_bw.
-                if self._send_burst(VF.SESSION_LINK_SETUP_NAK):
-                    self._setup_read = max(1, self._setup_read - 1)
-                    self.io.log("taking a clean resend at any level; NAKing a failed "
-                                f"one at level {self._setup_read} or above")
-                self._reset_over_search()
-            elif VF.is_link_setup(frame.frame_bytes):
-                if frame.quality is not None:
-                    self._report_snr(frame.quality)
-                self._take_link_setup(bytes(frame.frame_bytes))
-            else:
+            def _tx_after_2():
+                nonlocal previous_open, state
+                state = _window_state(mag, r)
+                if state is _UNKNOWN:
+                    # The frame is whole and what follows it does not say yet whether the
+                    # peer has finished. Waiting is bounded by the reading itself — at
+                    # `_PROBE_COLS` the structure decides — and it is the difference
+                    # between answering a window and answering the first block of one
+                    # [see _window_state]. On the FINE grid while it lasts: the buffer is
+                    # long by now and the standing schedule is half a second, which would
+                    # spend a whole block of turnaround waiting for 341 ms of columns.
+                    self._ov_due = len(self._ov_buf) + _OVER_TURNAROUND_STEP
+                    return
+                self._note_frame_end(len(buf) - len(_after_frame(buf, mag, r)), len(buf), audio_at=audio_at)
+                previous_open = getattr(self, '_window_read_open', False)
+                self._window_read_open = True
+                def _tx_block_3():
+                    def _tx_resume_4(_tx_value_5):
+                        nonlocal answered
+                        answered = _tx_value_5
+                        return _completion.NEXT
+                    return _completion.then(self._answer_data_over(buf, hold=state is _KEYING), _tx_resume_4)
+                def _tx_block_6():
+                    return _completion.NEXT
+                def _tx_block_7():
+                    self._window_read_open = previous_open
+                    self._decode_context = None
+                    return _completion.NEXT
+                def _tx_after_8(_tx_flow_9):
+                    if _tx_flow_9.kind == "return":
+                        return _tx_flow_9.value
+                    if not answered:
+                        return
+                    if self._held_answer is None:
+                        self._reset_over_search()    # consumed, and we have just transmitted
+                        return
+                    # Nothing was keyed, so the audio behind the over we just read is still
+                    # the peer's and still arriving — the second over of a window it has not
+                    # unkeyed from. The ordinary carry would leave the FIRST over whole in the
+                    # buffer for another scan or two, where it reads as the peer repeating
+                    # itself and would replace the held answer with the one that ends a
+                    # delivery. So the buffer restarts at the frame's own end, to within the
+                    # column the alignment was found on.
+                    self._ov_buf = _after_frame(buf, mag, r)
+                    self._ov_start = buf_start + len(buf) - len(self._ov_buf)
+                    self._ov_due = _next_scan(len(self._ov_buf), _OVER_NEED,
+                                              _OVER_TURNAROUND_STEP)
+                    return
+                return _completion.then(_completion.protected(_tx_block_3, [], _tx_block_6, _tx_block_7), _tx_after_8)
+            if setup:
+                # A caller keys only this frame before awaiting its connected-ack;
+                # six tail columns protect alignment, but a keying verdict adds nothing.
+                # It comes at the level offered until we NAK it. Behind our NAK our
+                # caller keys each one a level lower, a silent retry included
+                # [see _tx_link_setup], so any level may then complete the connect;
+                # a failed one draws another NAK only down to a level a NAK of ours
+                # has sent it to.
+                record = _RX2300.BASE_LEVELS[self.bw] - 4
+                nacked = self._setup_read < self._offer_level
+                if lv < record + (1 if nacked else self._setup_read):
+                    return
+                if len(mag) < r.ncols + _KEYING_COLS:
+                    self._ov_due = len(self._ov_buf) + _OVER_TURNAROUND_STEP
+                    return
+                frame = _RX2300.frame_at(mag, lv)
+                after = _after_frame(buf, mag, r)
+                if not frame.crc_ok:
+                    # Refine this frame only: another over's CRC cannot acquit it.
+                    at = len(buf) - len(mag) * r.dw50
+                    start = at - 2 * r.dw50
+                    end = min(len(buf), at + (r.ncols + 2) * r.dw50)
+                    seg = np.concatenate([np.zeros(max(0, -start)),
+                        _RX2300.retune(buf[max(0, start):end], self._peer_hz)])
+                    for onset, g, refined in _RX2300._alignments(seg, _RX2300._GUARD_TRIES, lv):
+                        if _RX2300._guard_scores(refined[g:g + r.ncols], lv)[0][0] < _OVER_GUARD_MIN:
+                            break
+                        frame = _RX2300.frame_at(refined[g:], lv)
+                        if frame.crc_ok:
+                            after = buf[max(0, start + onset + (g + r.ncols) * r.dw50):]
+                            break
+                def _tx_after_10():
+                    # _heard restarts on unkey, even for a refused ACK. Suppress only
+                    # brackets overlapping this read; a fresh retry may need that route.
+                    self._stream_link_setup_at = self._heard
+                    return
+                if not frame.crc_ok and lv < record + self._setup_read:
+                    self.io.log("rx link-setup failed CRC below the level our NAK "
+                                "asked for — waiting")
+                    self._reset_over_search()
+                    return _tx_after_10()
+                def _tx_after_11():
+                    return _tx_after_10()
+                if not frame.crc_ok:
+                    self.io.log("rx link-setup failed CRC — sending link-setup NAK")
+                    def _tx_after_12():
+                        self._reset_over_search()
+                        return _tx_after_11()
+                    def _tx_resume_13(_tx_value_14):
+                        if _tx_value_14:
+                            self._setup_read = max(1, self._setup_read - 1)
+                            self.io.log("taking a clean resend at any level; NAKing a failed "
+                                        f"one at level {self._setup_read} or above")
+                            return _tx_after_12()
+                        return _tx_after_12()
+                    # Evidence is BW2300; BW2750 uses the session alphabet via for_bw.
+                    return _completion.then(self._send_burst(VF.SESSION_LINK_SETUP_NAK), _tx_resume_13)
+                def _tx_after_15():
+                    return _tx_after_11()
+                if VF.is_link_setup(frame.frame_bytes):
+                    if frame.quality is not None:
+                        self._report_snr(frame.quality)
+                    def _tx_resume_16(_tx_value_17):
+                        return _tx_after_15()
+                    return _completion.then(self._take_link_setup(bytes(frame.frame_bytes)), _tx_resume_16)
                 self._ov_buf = after
                 self._ov_start = buf_start + len(buf) - len(after)
                 self._ov_due = _next_scan(len(self._ov_buf), _OVER_NEED,
                                           _OVER_TURNAROUND_STEP)
                 return
-            # _heard restarts on unkey, even for a refused ACK. Suppress only
-            # brackets overlapping this read; a fresh retry may need that route.
-            self._stream_link_setup_at = self._heard
+            return _tx_after_2()
+        if not setup:
+            def _tx_resume_18(_tx_value_19):
+                if _tx_value_19:
+                    return
+                return _tx_after_1()
+            return _completion.then(self._read_expected_level(samples), _tx_resume_18)
+        if not setup:
             return
-        state = _window_state(mag, r)
-        if state is _UNKNOWN:
-            # The frame is whole and what follows it does not say yet whether the
-            # peer has finished. Waiting is bounded by the reading itself — at
-            # `_PROBE_COLS` the structure decides — and it is the difference
-            # between answering a window and answering the first block of one
-            # [see _window_state]. On the FINE grid while it lasts: the buffer is
-            # long by now and the standing schedule is half a second, which would
-            # spend a whole block of turnaround waiting for 341 ms of columns.
-            self._ov_due = len(self._ov_buf) + _OVER_TURNAROUND_STEP
-            return
-        self._note_frame_end(len(buf) - len(_after_frame(buf, mag, r)), len(buf), audio_at=audio_at)
-        previous_open = getattr(self, '_window_read_open', False)
-        self._window_read_open = True
-        try:
-            answered = self._answer_data_over(buf, hold=state is _KEYING)
-        finally:
-            self._window_read_open = previous_open
-            self._decode_context = None
-        if not answered:
-            return
-        if self._held_answer is None:
-            self._reset_over_search()    # consumed, and we have just transmitted
-            return
-        # Nothing was keyed, so the audio behind the over we just read is still
-        # the peer's and still arriving — the second over of a window it has not
-        # unkeyed from. The ordinary carry would leave the FIRST over whole in the
-        # buffer for another scan or two, where it reads as the peer repeating
-        # itself and would replace the held answer with the one that ends a
-        # delivery. So the buffer restarts at the frame's own end, to within the
-        # column the alignment was found on.
-        self._ov_buf = _after_frame(buf, mag, r)
-        self._ov_start = buf_start + len(buf) - len(self._ov_buf)
-        self._ov_due = _next_scan(len(self._ov_buf), _OVER_NEED,
-                                  _OVER_TURNAROUND_STEP)
+        return _tx_after_1()
 
     def _stream_over_500(self, samples) -> None:
+        frames: object
+        rec: object
+        span: object
         seen = (self._front_generation, self._front_heard)
         if self._rx_front is None or getattr(self, '_base_stream_seen', None) == seen:
             self._feed_shared_front(samples)
         self._base_stream_seen = (self._front_generation, self._front_heard)
-        if self._read_expected_level(samples):
-            return
-        if self._retire_ident_500() or self._screen_ident_500():
-            return
-        self._take_located_500()
-        if self._expect_500 and self._base_rx is not None and not self._base_rx.pending:
-            rec = _RX500.INDEX_RECORDS.get(self._expect_500)
-            frames = 2 if self._peer_pairs_500(self._expect_500) else 1
-            span = ((rec.lead + frames * rec.ncols) * rec.dw if rec else
-                    (9 + frames * _RX500.NSYM) * _RX500.H)
-            if self._front_heard >= _EXPECT_LEAD + span + _RX500._PAD:
-                self._expect_500 = 0
+        def _tx_after_1():
+            if self._retire_ident_500() or self._screen_ident_500():
+                return
+            def _tx_resume_2(_tx_value_3):
+                nonlocal frames, rec, span
+                if self._expect_500 and self._base_rx is not None and not self._base_rx.pending:
+                    rec = _RX500.INDEX_RECORDS.get(self._expect_500)
+                    frames = 2 if self._peer_pairs_500(self._expect_500) else 1
+                    span = ((rec.lead + frames * rec.ncols) * rec.dw if rec else
+                            (9 + frames * _RX500.NSYM) * _RX500.H)
+                    if self._front_heard >= _EXPECT_LEAD + span + _RX500._PAD:
+                        self._expect_500 = 0
+                return
+            return _completion.then(self._take_located_500(), _tx_resume_2)
+        def _tx_resume_4(_tx_value_5):
+            if _tx_value_5:
+                return
+            return _tx_after_1()
+        return _completion.then(self._read_expected_level(samples), _tx_resume_4)
 
     def _screen_ident_500(self) -> bool:
-        """A stock ident holds its 750 Hz tone through every mark, so under noise
+        """A recorded ident holds its 750 Hz tone through every mark, so under noise
         it need lock no base record for the readers above to look at it: the
         stream is screened for it twice a second as well. Only an ident the
         band has gone quiet behind is a close; one with an over keyed right
@@ -11189,7 +12922,7 @@ class VaraStationHandshake:
         return self._read_ident_500(self._front_heard)
 
     def _read_ident_500(self, end) -> bool:
-        # A VARA HF closing ident can lock a base record under noise, from inside
+        # A recorded closing ident can lock a base record under noise, from inside
         # its 3.25 s: it is read as the ident, from far enough back to hold all
         # of it, and is never asked for as an unread over.
         raw = self._front_raw
@@ -11210,88 +12943,152 @@ class VaraStationHandshake:
         return False
 
     def _take_located_500(self) -> bool:
+        bodies: object
+        body: object
+        broadcast: object
+        count: object
+        decisions: object
+        delay: object
+        end: object
+        frame: object
+        observations: object
+        over: object
+        raw: object
+        result: object
+        sn: object
+        start: object
+        taken: object
+        where: object
+        x: object
         if not self._base_window_owned():
             self._base_ready.clear()
             return False
-        while self._base_ready:
+        def _tx_test_1():
+            return self._base_ready
+        def _tx_block_2():
+            nonlocal over
             over = self._base_ready.pop(0)
+            def _tx_after_3():
+                def _tx_after_4():
+                    def _tx_after_5():
+                        nonlocal broadcast, delay, end, observations, raw, result, start, x
+                        result = getattr(over, 'result', None)
+                        observations = (result.observations if result is not None
+                                        and any(f.origin is not None for f in over.frames) else ())
+                        broadcast = any(_BEACON.is_broadcast_frame(frame) for frame in over.frames)
+                        def _tx_after_6():
+                            nonlocal decisions
+                            decisions = self._gate_receive_attempt(observations,
+                                lambda over=over: self._resume_located_500(over))
+                            def _tx_after_7():
+                                nonlocal bodies
+                                def _tx_after_8():
+                                    def _tx_after_9():
+                                        nonlocal body, count, frame, sn, where
+                                        if self._expect_500 and over.result.complete:
+                                            count = 'two frames' if len(over.frames) == 2 else 'one frame'
+                                            where = ('where it was due' if over.candidate.level == self._expect_level
+                                                     else f'while level {self._expect_level} was predicted')
+                                            self.io.log(f"rx {self.called}'s over at level {over.candidate.level} "
+                                                        f"{where}, {count} located on the receive stream")
+                                            self._expect_500 = 0
+                                            self._expect_tried = {}
+                                        if any(f.crc_ok for f in over.frames):
+                                            sn = _RX500.quality(x)
+                                            for frame in over.frames:
+                                                if frame.crc_ok:
+                                                    frame.quality = sn
+                                        def _tx_after_10():
+                                            self._resend_decoded = over.result
+                                            def _tx_block_11():
+                                                self._note_frame_end(over.end - delay, self._front_heard,
+                                                                     audio_at=self._front_audio_at)
+                                                def _tx_resume_12(_tx_value_13):
+                                                    nonlocal taken
+                                                    taken = _tx_value_13
+                                                    return _completion.NEXT
+                                                return _completion.then(self._answer_data_over(x), _tx_resume_12)
+                                            def _tx_block_14():
+                                                return _completion.NEXT
+                                            def _tx_block_15():
+                                                self._resend_decoded = None
+                                                return _completion.NEXT
+                                            def _tx_after_16(_tx_flow_17):
+                                                if _tx_flow_17.kind != "next":
+                                                    return _tx_flow_17
+                                                if any(f.crc_ok for f in over.frames) and self.turn == _TURN_PEER:
+                                                    self._peer_turn_proven = True
+                                                def _tx_after_18():
+                                                    return _completion.NEXT
+                                                if taken:
+                                                    return _completion.returned(True)
+                                                return _tx_after_18()
+                                            return _completion.then(_completion.protected(_tx_block_11, [], _tx_block_14, _tx_block_15), _tx_after_16)
+                                        # A high speed capable sender keys two frames a burst at the top
+                                        # level only, "no frame at any other level is long" (GEARSHIFT-
+                                        # OBSERVED §5): a weak read of a level-1 over that took it for a
+                                        # pair answered frame 10 to a single over it had read, and the
+                                        # sender queried it until it closed (simulated air, -17 dB).
+                                        if over.pair and (not over.result.complete) and over.frames[0].crc_ok and (not self._link_high_speed) and (over.end <= self._front_heard) and (not any((f.crc_ok for f in over.frames[1:]))):
+                                            body = bytes(over.frames[0].frame_bytes[:-2])
+                                            def _tx_after_19():
+                                                return _tx_after_10()
+                                            if body not in self._keyed_bodies:
+                                                def _tx_resume_20(_tx_value_21):
+                                                    self._peer_turn_proven = self.turn == _TURN_PEER
+                                                    return _completion.returned(True)
+                                                return _completion.then(self._answer_pair_loss_500(over.frames[0], body), _tx_resume_20)
+                                            return _tx_after_19()
+                                        return _tx_after_10()
+                                    if broadcast:
+                                        self._base_rx.history = [item for item in self._base_rx.history if item is not over]
+                                        self.io.log('rx KISS broadcast while linked — not session DATA; not answering')
+                                        return _completion.CONTINUE
+                                    return _tx_after_9()
+                                if 'X' in decisions and (self._covered_observations(observations) or self._admission_decisions):
+                                    self._rx_read = (observations[0].origin.level, None)
+                                    bodies = self._span_data_bodies(observations, decisions,
+                                        _phy.base_non_data_origins(over.frames),
+                                        matches=self._resend_matches(observations[0].origin.level)
+                                            or over.result.complete and all(f.crc_ok for f in over.result.data_frames)
+                                            and self._previous_base_retry_rate(observations[0].origin.level))
+                                    self._holds_envelope = 'double' if len(bodies) > 1 else 'single'
+                                    def _tx_resume_22(_tx_value_23):
+                                        return _completion.returned(_tx_value_23)
+                                    return _completion.then(self._accept_data_over(np.zeros(0), bodies, False, (self._peer_run_500, self._peer_paired_500, self._peer_over_state)), _tx_resume_22)
+                                return _tx_after_8()
+                            if decisions is None:
+                                return _completion.returned(self._pending_receive is not None)
+                            return _tx_after_7()
+                        if not broadcast:
+                            raw = self._front_raw
+                            delay = _shift500.DELAY if self._base_shift.hz else 0
+                            start = max(raw.origin, over.candidate.start - delay - _OVER500_LEAD)
+                            end = min(raw.samples, over.end - delay + _OVER500_TAIL)
+                            x = raw.raw[start - raw.origin:end - raw.origin]
+                            def _tx_after_24():
+                                return _tx_after_6()
+                            if self._read_ident_500(end):
+                                self._base_rx.history = [o for o in self._base_rx.history if o is not over]
+                                return _completion.returned(True)
+                            return _tx_after_24()
+                        return _tx_after_6()
+                    if self._front_heard - max(over.end, over.decision) > MK.FS:
+                        return _completion.CONTINUE
+                    return _tx_after_5()
+                if not over.frames:
+                    return _completion.CONTINUE
+                return _tx_after_4()
             if over.generation != self._front_generation:
-                continue
-            if not over.frames:
-                continue
-            if self._front_heard - max(over.end, over.decision) > MK.FS:
-                continue
-            result = getattr(over, 'result', None)
-            observations = (result.observations if result is not None
-                            and any(f.origin is not None for f in over.frames) else ())
-            broadcast = any(_BEACON.is_broadcast_frame(frame) for frame in over.frames)
-            if not broadcast:
-                raw = self._front_raw
-                delay = _shift500.DELAY if self._base_shift.hz else 0
-                start = max(raw.origin, over.candidate.start - delay - _OVER500_LEAD)
-                end = min(raw.samples, over.end - delay + _OVER500_TAIL)
-                x = raw.raw[start - raw.origin:end - raw.origin]
-                if self._read_ident_500(end):
-                    self._base_rx.history = [o for o in self._base_rx.history if o is not over]
-                    return True
-            decisions = self._gate_receive_attempt(observations,
-                lambda over=over: self._resume_located_500(over))
-            if decisions is None:
-                return self._pending_receive is not None
-            if 'X' in decisions and (self._covered_observations(observations)
-                                      or self._admission_decisions):
-                self._rx_read = (observations[0].origin.level, None)
-                bodies = self._span_data_bodies(observations, decisions,
-                    _phy.base_non_data_origins(over.frames),
-                    matches=self._resend_matches(observations[0].origin.level)
-                        or over.result.complete and all(f.crc_ok for f in over.result.data_frames)
-                        and self._previous_base_retry_rate(observations[0].origin.level))
-                self._holds_envelope = 'double' if len(bodies) > 1 else 'single'
-                return self._accept_data_over(np.zeros(0), bodies, False,
-                    (self._peer_run_500, self._peer_paired_500, self._peer_over_state))
-            if broadcast:
-                self._base_rx.history = [item for item in self._base_rx.history if item is not over]
-                self.io.log('rx KISS broadcast while linked — not session DATA; not answering')
-                continue
-            if self._expect_500 and over.result.complete:
-                count = 'two frames' if len(over.frames) == 2 else 'one frame'
-                where = ('where it was due' if over.candidate.level == self._expect_level
-                         else f'while level {self._expect_level} was predicted')
-                self.io.log(f"rx {self.called}'s over at level {over.candidate.level} "
-                            f"{where}, {count} located on the receive stream")
-                self._expect_500 = 0
-                self._expect_tried = {}
-            if any(f.crc_ok for f in over.frames):
-                sn = _RX500.quality(x)
-                for frame in over.frames:
-                    if frame.crc_ok:
-                        frame.quality = sn
-            # A high speed capable sender keys two frames a burst at the top
-            # level only, "no frame at any other level is long" (GEARSHIFT-
-            # OBSERVED §5): a weak read of a level-1 over that took it for a
-            # pair answered frame 10 to a single over it had read, and the
-            # sender queried it until it closed (simulated air, -17 dB).
-            if (over.pair and not over.result.complete and over.frames[0].crc_ok
-                    and not self._link_high_speed
-                    and over.end <= self._front_heard
-                    and not any(f.crc_ok for f in over.frames[1:])):
-                body = bytes(over.frames[0].frame_bytes[:-2])
-                if body not in self._keyed_bodies:
-                    self._answer_pair_loss_500(over.frames[0], body)
-                    self._peer_turn_proven = self.turn == _TURN_PEER
-                    return True
-            self._resend_decoded = over.result
-            try:
-                self._note_frame_end(over.end - delay, self._front_heard,
-                                     audio_at=self._front_audio_at)
-                taken = self._answer_data_over(x)
-            finally:
-                self._resend_decoded = None
-            if any(f.crc_ok for f in over.frames) and self.turn == _TURN_PEER:
-                self._peer_turn_proven = True
-            if taken:
-                return True
-        return False
+                return _completion.CONTINUE
+            return _tx_after_3()
+        def _tx_block_25():
+            return _completion.NEXT
+        def _tx_after_26(_tx_flow_27):
+            if _tx_flow_27.kind == "return":
+                return _tx_flow_27.value
+            return False
+        return _completion.then(_completion.while_loop(_tx_test_1, _tx_block_2, _tx_block_25), _tx_after_26)
 
     def _resume_located_500(self, over):
         self._base_ready.insert(0, over)
@@ -11304,9 +13101,9 @@ class VaraStationHandshake:
         return heard is not None and heard.startswith(VF.normalize_callsign(peer).split("-")[0])
 
     def _took_peer_ident(self) -> None:
-        # VARA HF keys its CW ident behind every close, and a caller that gives up
+        # The closing station keys its CW ident behind every close, and a caller that gives up
         # on its link keys only the ident.
-        # A VARA HF caller reports the link closed behind the closer's ident, CHAT
+        # A caller reports the link closed behind the closer's ident, CHAT
         # ON and OFF (P0 item7 called-disc): at either end, at every bandwidth,
         # the link is closed.
         peer = self.caller if self.role == "responder" else self.called
@@ -11320,10 +13117,22 @@ class VaraStationHandshake:
         self._note_peer_window(frame.level, [body], False, False)
         self._peer_over += 1
         self._received_data_phase()
-        self._deliver([body])
-        self._rx_window.W.limited_pair = True
-        self._perform_rx_actions(self._receive_window_event('X'))
-        self._perform_rx_actions(self._receive_window_event('E'))
+        def _tx_resume_1(_tx_value_2):
+            self._rx_window.W.limited_pair = True
+            _tx_arg_3 = self._perform_rx_actions
+            def _tx_resume_4(_tx_value_5):
+                _tx_arg_6 = _tx_value_5
+                def _tx_resume_7(_tx_value_8):
+                    _tx_arg_9 = self._perform_rx_actions
+                    def _tx_resume_10(_tx_value_11):
+                        _tx_arg_12 = _tx_value_11
+                        def _tx_resume_13(_tx_value_14):
+                            return
+                        return _completion.then(_tx_arg_9(_tx_arg_12), _tx_resume_13)
+                    return _completion.then(self._receive_window_event('E'), _tx_resume_10)
+                return _completion.then(_tx_arg_3(_tx_arg_6), _tx_resume_7)
+            return _completion.then(self._receive_window_event('X'), _tx_resume_4)
+        return _completion.then(self._deliver([body]), _tx_resume_1)
 
     def _unread_over_500(self) -> bool:
         if (not self._base_window_owned() or self._owed_recovery
@@ -11354,10 +13163,25 @@ class VaraStationHandshake:
         full, draws our NAK  [see _irs_nak] and never a continue. A window
         that holds nothing slides on behind the peer's retry  [see
         _fall_expected]."""
+        buf: object
+        drop: object
+        ended: object
+        fresh: object
+        got: object
+        head_ready: object
+        heard: object
+        level: object
+        levels: object
+        onset: object
+        ownership: object
+        read: object
+        under: object
+        whole: object
+        window: object
         if not self._lv_armed or self.turn == _TURN_OURS:
             return self._pending_receive is not None
         samples = np.asarray(samples, np.float64)
-        now = time.monotonic()
+        now = self._clock()
         if self._lv_t0 is None:
             self._lv_t0 = self._lv_seen = now - len(samples) / MK.FS
         self._lv_credit = min(_EXPECT_CREDIT,
@@ -11371,6 +13195,67 @@ class VaraStationHandshake:
         if self._pending_receive is not None:
             return True
         incomplete_end = False
+        def _tx_after_1():
+            nonlocal buf, drop, ended, fresh, got, head_ready, heard, level, levels, onset, ownership, read, under, whole, window
+            if incomplete_end:
+                self._lv_ended = True
+            if self._lv_await_end and _phy.emission_ended(self._lv_buf, self.bw,
+                                                          self._expect_level):
+                self._lv_await_end, self._lv_ended = False, True
+            if len(self._lv_buf) < self._lv_due:
+                return False
+            ended = self._lv_ended
+            head_ready = (self._peer_double_verdict() == 'CERTAIN'
+                          and not self._lv_registered
+                          and self._lv_first is not None
+                          and self._lv_heard >= self._lv_first * _EXPECT_STEP
+                              + _phy.burst_samples(self.bw, self._expect_level))
+            if self._lv_credit < (0 if ended or self._lv_found else _EXPECT_RESERVE):
+                return False
+            if not ended and (now < self._lv_next and not head_ready
+                              or now - self._lv_t0 - self._lv_heard / MK.FS > _EXPECT_BEHIND
+                              or not self._lv_found and not head_ready
+                              and self._lv_heard // _EXPECT_STEP < self._lv_hold):
+                return False
+            self._lv_ended = self._lv_found = False
+            window = self._expected_window_samples()
+            if (drop := len(self._lv_buf) - window) > 0:
+                self._lv_buf = self._lv_buf[drop:]
+                self._lv_start += drop
+                if self._lv_quiet is not None:
+                    self._lv_quiet += drop
+                    if self._lv_quiet >= window and not self._fall_expected():
+                        return False
+            buf = self._lv_buf
+            self._lv_due = len(buf) + (1 if head_ready else _EXPECT_STEP)
+            # Leading silence behind our unkey does not exhaust the peer's window.
+            onset = 0 if self._lv_first is None else self._lv_first * _EXPECT_STEP
+            whole = self._lv_quiet is None and self._lv_heard - onset >= window
+            heard = self._lv_heard
+            fresh, self._lv_judged = heard - self._lv_judged, heard
+            under = heard - self._lv_under
+            if ended or whole or under >= _phy.LONGEST_BASE[self.bw]:
+                self._lv_under = heard
+            else:
+                under = 0
+            read = None
+            ownership = {'expect_pair': self._peer_pairs_500} if self.bw == '500' else {}
+            levels = ((self._lv_pending.level,) if self._lv_pending is not None
+                      and self._lv_possible_nonqam(self._lv_pending.level) else self._read_levels())
+            for level in levels:
+                got = _phy.decode_level(buf, self.bw, level, fresh, under,
+                                        self._peer_hz, context=self.capture_context(self._lv_start),
+                                        receive_observations=self.receive_context is not None,
+                                        **ownership)
+                if got is None:
+                    continue
+                if got.frames and not got.lost:
+                    read = got
+                    break
+                # A tone-family candidate can report a lost burst on an OFDM over;
+                # a later candidate may still read that over clean.
+                read = read or got
+            return self._take_expected_read(read, buf, now, ended, whole, heard, onset, window, incomplete_end)
         if self._current_lv_pending() is not None:
             unkeyed = self._lv_end_evidence(self._lv_pending)
             fell = self._lv_fell
@@ -11378,179 +13263,169 @@ class VaraStationHandshake:
                 fell is not None and (fell + _EDGE_BLOCKS) * _EXPECT_STEP
                     >= self._lv_pending_activity
                 and self._lv_heard >= (fell + _EDGE_BLOCKS) * _EXPECT_STEP))
+            def _tx_after_2():
+                return _tx_after_1()
             if self._lv_pending_deadline is not None and self._lv_heard >= self._lv_pending_deadline:
                 self._lv_armed = False
-                self._irs_nak(self._lv_pending)
-                self._lv_restart()
-                self._reset_over_search()
-                return True
-        if incomplete_end:
-            self._lv_ended = True
-        if self._lv_await_end and _phy.emission_ended(self._lv_buf, self.bw,
-                                                      self._expect_level):
-            self._lv_await_end, self._lv_ended = False, True
-        if len(self._lv_buf) < self._lv_due:
-            return False
-        ended = self._lv_ended
-        head_ready = (self._peer_double_verdict() == 'CERTAIN'
-                      and not self._lv_registered
-                      and self._lv_first is not None
-                      and self._lv_heard >= self._lv_first * _EXPECT_STEP
-                          + _phy.burst_samples(self.bw, self._expect_level))
-        if self._lv_credit < (0 if ended or self._lv_found else _EXPECT_RESERVE):
-            return False
-        if not ended and (now < self._lv_next and not head_ready
-                          or now - self._lv_t0 - self._lv_heard / MK.FS > _EXPECT_BEHIND
-                          or not self._lv_found and not head_ready
-                          and self._lv_heard // _EXPECT_STEP < self._lv_hold):
-            return False
-        self._lv_ended = self._lv_found = False
-        window = self._expected_window_samples()
-        if (drop := len(self._lv_buf) - window) > 0:
-            self._lv_buf = self._lv_buf[drop:]
-            self._lv_start += drop
-            if self._lv_quiet is not None:
-                self._lv_quiet += drop
-                if self._lv_quiet >= window and not self._fall_expected():
-                    return False
-        buf = self._lv_buf
-        self._lv_due = len(buf) + (1 if head_ready else _EXPECT_STEP)
-        # Leading silence behind our unkey does not exhaust the peer's window.
-        onset = 0 if self._lv_first is None else self._lv_first * _EXPECT_STEP
-        whole = self._lv_quiet is None and self._lv_heard - onset >= window
-        heard = self._lv_heard
-        fresh, self._lv_judged = heard - self._lv_judged, heard
-        under = heard - self._lv_under
-        if ended or whole or under >= _phy.LONGEST_BASE[self.bw]:
-            self._lv_under = heard
-        else:
-            under = 0
-        read = None
-        ownership = {'expect_pair': self._peer_pairs_500} if self.bw == '500' else {}
-        levels = ((self._lv_pending.level,) if self._lv_pending is not None
-                  and self._lv_possible_nonqam(self._lv_pending.level) else self._read_levels())
-        for level in levels:
-            got = _phy.decode_level(buf, self.bw, level, fresh, under,
-                                    self._peer_hz, context=self.capture_context(self._lv_start),
-                                    receive_observations=self.receive_context is not None,
-                                    **ownership)
-            if got is None:
-                continue
-            if got.frames and not got.lost:
-                read = got
-                break
-            # A tone-family candidate can report a lost burst on an OFDM over;
-            # a later candidate may still read that over clean.
-            read = read or got
-        return self._take_expected_read(read, buf, now, ended, whole, heard,
-                                        onset, window, incomplete_end)
+                def _tx_resume_3(_tx_value_4):
+                    self._lv_restart()
+                    self._reset_over_search()
+                    return True
+                return _completion.then(self._irs_nak(self._lv_pending), _tx_resume_3)
+            return _tx_after_2()
+        return _tx_after_1()
 
     def _take_expected_read(self, read, buf, now, ended, whole, heard,
                             onset=0, window=None, incomplete_end=False):
+        absolute: object
+        doubles: object
+        incomplete: object
+        limited: object
+        possible: object
+        second: object
+        undecided: object
+        unkey_pending: object
+        unkeyed: object
         window = self._expected_window_samples() if window is None else window
         if read is not None and not read.acquired:
             read = None
+        def _tx_after_1():
+            nonlocal absolute, doubles, incomplete, limited, possible, read, second, undecided, unkey_pending, unkeyed
+            if read is None and self._current_lv_pending() is not None:
+                read = replace(self._lv_pending, end=(None if self._lv_pending.end is None
+                               else self._lv_pending.end - heard + len(buf)))
+            if read is not None:
+                self._holds_envelope = _phy.burst_extent(buf, self.bw, read.level)
+            doubles = self._peer_double_verdict(
+                level=read.level if read is not None else self._expect_level) == "CERTAIN"
+            unkey_pending = False
+            if read is not None and read.located == 1:
+                second = _phy.second_frame(buf, self.bw, read.level)
+                absolute = replace(read, end=(None if read.end is None
+                                              else heard - len(buf) + read.end))
+                unkeyed = self._lv_end_evidence(absolute)
+                possible = self._lv_possible_nonqam(read.level)
+                unkey_pending = (not read.lost and second is not True
+                                 and (possible or not self._peer_may_double()) and not unkeyed)
+                undecided = doubles or self._peer_may_double() and not (
+                    unkeyed if possible else ended)
+                doubles = doubles or (undecided if second is None else second)
+            incomplete = (read is not None and self._lv_pending_activity is not None
+                          and (read.end is None or self._lv_pending_activity
+                               > heard - len(buf) + read.end + _EDGE_BLOCKS * _EXPECT_STEP))
+            unkey_pending = unkey_pending or incomplete
+            self._lv_next = now + _EXPECT_EVERY
+            self._lv_credit -= self._clock() - now
+            if read is None:
+                # An end read before the quiet behind the burst can judge it.
+                self._lv_await_end = ended and self.bw == "500"
+                if whole:
+                    self._fall_expected()
+                return False
+            def _tx_after_2():
+                if read.lost and self.bw == "500" and not whole and not _phy.emission_ended(
+                        buf, self.bw, read.level):
+                    # A BW500 base over under 4 locates as a failed tone burst while
+                    # it is still arriving; whole, the base read takes it. AA5AF's
+                    # level-1 greeting, 40 m 2026-09-27 08:21Z, drew our NAK 0.2 s
+                    # before it ended. Read again once the channel is quiet: this
+                    # waited for a base over's length behind our unkey, and the NAK
+                    # went 0.9-1.1 s behind the peer's over where a caller's goes
+                    # 0.2-0.3 s behind (2026-10-21).
+                    self._lv_found = self._lv_await_end = True
+                    return False
+                self._lv_armed = False
+                def _tx_after_3():
+                    self._lv_restart()
+                    self._reset_over_search()
+                    return True
+                if unkey_pending or read.lost or read.located < 1 + doubles:
+                    def _tx_resume_4(_tx_value_5):
+                        return _tx_after_3()
+                    return _completion.then(self._irs_nak(read), _tx_resume_4)
+                self.io.log(f"rx {self.called}'s over at level {read.level} (asked "
+                            f"{self._expect_level})" + (", two frames" if len(read.frames) > 1
+                                                       else ""))
+                self._level_read = read
+                def _tx_block_6():
+                    def _tx_resume_7(_tx_value_8):
+                        return _completion.NEXT
+                    return _completion.then(self._answer_data_over(buf), _tx_resume_7)
+                def _tx_block_9():
+                    return _completion.NEXT
+                def _tx_block_10():
+                    self._level_read = None
+                    return _completion.NEXT
+                def _tx_after_11(_tx_flow_12):
+                    if _tx_flow_12.kind == "return":
+                        return _tx_flow_12.value
+                    return _tx_after_3()
+                return _completion.then(_completion.protected(_tx_block_6, [], _tx_block_9, _tx_block_10), _tx_after_11)
+            if (unkey_pending or read.located < 1 + doubles) and (not whole) and (not incomplete_end) or (self._lv_registered and (read.lost or read.located < 1 + doubles) and self._certain_companion_pending()):
+                # Register the decoded head without answering a partial over. The
+                # whole-over callback still receives both frames when they arrive.
+                self._lv_found = True
+                if self._lv_pending is None:
+                    self._lv_pending = replace(read, end=(None if read.end is None
+                                               else heard - len(buf) + read.end))
+                    self._lv_pending_deadline = onset + window
+                def _tx_after_13():
+                    # False means the whole over has not been taken yet. In particular,
+                    # callers feeding until True must keep supplying the companion.
+                    return False
+                if read.frames and (not read.lost) and (not self._lv_registered):
+                    limited = self._peer_run_500, self._peer_paired_500, self._peer_over_state
+                    self._level_read = read
+                    def _tx_block_14():
+                        def _tx_resume_15(_tx_value_16):
+                            nonlocal bodies
+                            bodies = _tx_value_16
+                            return _completion.NEXT
+                        return _completion.then(self._peer_data_over(buf), _tx_resume_15)
+                    def _tx_block_17():
+                        return _completion.NEXT
+                    def _tx_block_18():
+                        self._level_read = None
+                        return _completion.NEXT
+                    def _tx_after_19(_tx_flow_20):
+                        if _tx_flow_20.kind == "return":
+                            return _tx_flow_20.value
+                        def _tx_after_21():
+                            return _tx_after_13()
+                        if bodies:
+                            self._lv_registered = len(bodies)
+                            self._lv_registered_end = (None if read.end is None else
+                                                      heard - len(buf) + read.end)
+                            def _tx_resume_22(_tx_value_23):
+                                return _tx_after_21()
+                            return _completion.then(self._accept_data_over(buf, bodies, True, limited), _tx_resume_22)
+                        return _tx_after_21()
+                    return _completion.then(_completion.protected(_tx_block_14, [], _tx_block_17, _tx_block_18), _tx_after_19)
+                return _tx_after_13()
+            return _tx_after_2()
         if read is not None:
             decisions = self._gate_receive_attempt(read.observations,
                 lambda: self._take_expected_read(read, buf, now, ended, whole, heard,
                                                  onset, window, incomplete_end))
             if decisions is None:
                 return self._pending_receive is not None
-            if 'X' in decisions and (self._covered_observations(read.observations)
-                                      or self._admission_decisions):
+            def _tx_after_24():
+                nonlocal read
+                if read.broadcast or not self._read_matches(read):
+                    read = None
+                return _tx_after_1()
+            if 'X' in decisions and (self._covered_observations(read.observations) or self._admission_decisions):
                 self._rx_read = (read.level, None)
                 bodies = self._span_data_bodies(read.observations, decisions,
                     read.non_data_origins, matches=self._read_matches(read))
                 self._holds_envelope = 'double' if len(bodies) > 1 else 'single'
-                self._accept_data_over(buf, bodies, False,
-                    (self._peer_run_500, self._peer_paired_500, self._peer_over_state))
-                self._lv_restart()
-                self._reset_over_search()
-                return True
-            if read.broadcast or not self._read_matches(read):
-                read = None
-        if read is None and self._current_lv_pending() is not None:
-            read = replace(self._lv_pending, end=(None if self._lv_pending.end is None
-                           else self._lv_pending.end - heard + len(buf)))
-        if read is not None:
-            self._holds_envelope = _phy.burst_extent(buf, self.bw, read.level)
-        doubles = self._peer_double_verdict(
-            level=read.level if read is not None else self._expect_level) == "CERTAIN"
-        unkey_pending = False
-        if read is not None and read.located == 1:
-            second = _phy.second_frame(buf, self.bw, read.level)
-            absolute = replace(read, end=(None if read.end is None
-                                          else heard - len(buf) + read.end))
-            unkeyed = self._lv_end_evidence(absolute)
-            possible = self._lv_possible_nonqam(read.level)
-            unkey_pending = (not read.lost and second is not True
-                             and (possible or not self._peer_may_double()) and not unkeyed)
-            undecided = doubles or self._peer_may_double() and not (
-                unkeyed if possible else ended)
-            doubles = doubles or (undecided if second is None else second)
-        incomplete = (read is not None and self._lv_pending_activity is not None
-                      and (read.end is None or self._lv_pending_activity
-                           > heard - len(buf) + read.end + _EDGE_BLOCKS * _EXPECT_STEP))
-        unkey_pending = unkey_pending or incomplete
-        self._lv_next = now + _EXPECT_EVERY
-        self._lv_credit -= time.monotonic() - now
-        if read is None:
-            # An end read before the quiet behind the burst can judge it.
-            self._lv_await_end = ended and self.bw == "500"
-            if whole:
-                self._fall_expected()
-            return False
-        if ((unkey_pending or read.located < 1 + doubles) and not whole and not incomplete_end
-                or self._lv_registered and (read.lost or read.located < 1 + doubles)
-                and self._certain_companion_pending()):
-            # Register the decoded head without answering a partial over. The
-            # whole-over callback still receives both frames when they arrive.
-            self._lv_found = True
-            if self._lv_pending is None:
-                self._lv_pending = replace(read, end=(None if read.end is None
-                                           else heard - len(buf) + read.end))
-                self._lv_pending_deadline = onset + window
-            if read.frames and not read.lost and not self._lv_registered:
-                limited = self._peer_run_500, self._peer_paired_500, self._peer_over_state
-                self._level_read = read
-                try:
-                    bodies = self._peer_data_over(buf)
-                finally:
-                    self._level_read = None
-                if bodies:
-                    self._lv_registered = len(bodies)
-                    self._lv_registered_end = (None if read.end is None else
-                                              heard - len(buf) + read.end)
-                    self._accept_data_over(buf, bodies, True, limited)
-            # False means the whole over has not been taken yet. In particular,
-            # callers feeding until True must keep supplying the companion.
-            return False
-        if read.lost and self.bw == "500" and not whole and not _phy.emission_ended(
-                buf, self.bw, read.level):
-            # A BW500 base over under 4 locates as a failed tone burst while
-            # it is still arriving; whole, the base read takes it. AA5AF's
-            # level-1 greeting, 40 m 2026-09-27 08:21Z, drew our NAK 0.2 s
-            # before it ended. Read again once the channel is quiet: this
-            # waited for a base over's length behind our unkey, and the NAK
-            # went 0.9-1.1 s behind the peer's over where a VARA HF caller's goes
-            # 0.2-0.3 s behind (2026-10-21).
-            self._lv_found = self._lv_await_end = True
-            return False
-        self._lv_armed = False
-        if unkey_pending or read.lost or read.located < 1 + doubles:
-            self._irs_nak(read)
-        else:
-            self.io.log(f"rx {self.called}'s over at level {read.level} (asked "
-                        f"{self._expect_level})" + (", two frames" if len(read.frames) > 1
-                                                   else ""))
-            self._level_read = read
-            try:
-                self._answer_data_over(buf)
-            finally:
-                self._level_read = None
-        self._lv_restart()
-        self._reset_over_search()
-        return True
+                def _tx_resume_25(_tx_value_26):
+                    self._lv_restart()
+                    self._reset_over_search()
+                    return True
+                return _completion.then(self._accept_data_over(buf, bodies, False, (self._peer_run_500, self._peer_paired_500, self._peer_over_state)), _tx_resume_25)
+            return _tx_after_24()
+        return _tx_after_1()
 
     def _current_lv_pending(self) -> _phy.LevelRead | None:
         # A retained head decoded before a decoder reset is a stale result; it
@@ -11597,7 +13472,7 @@ class VaraStationHandshake:
     def _read_levels(self) -> tuple[int, ...]:
         """Where the peer's next over is decoded above 4: our prediction, then,
         in a wideband recovery, where each known sender's ladder stands at this
-        point. A reference implementation's ladder (xara keys the same) and
+        point. The gradual ladder (also used by xara) and
         the reported steep one; a sender that keys neither is not searched for."""
         levels = (self._expect_level,)
         if self._rx_resend is not None and self.bw != "500" and self._link_high_speed:
@@ -11628,7 +13503,7 @@ class VaraStationHandshake:
         candidate or a level admitted by :meth:`_lower_retry`. A sender that
         missed our NAK keys the level it was keying: VA2OPS, 2026-11-08, sent its
         level-6 over again behind our NAK of it, predicting 5, read clean on the
-        tone family's other row. A VARA HF receiver refuses every off-level
+        tone family's other row. A receiver refuses every off-level
         resend (2026-10-20 ladders); above 4 we read only where a known sender
         keys."""
         clean = bool(read.frames) and not read.lost
@@ -11776,12 +13651,33 @@ class VaraStationHandshake:
         self._held_answer = None
         self._holds_asked_from = read.level
         self._received_data_phase()
+        def _tx_after_1():
+            _tx_arg_2 = self._perform_rx_actions
+            def _tx_resume_3(_tx_value_4):
+                _tx_arg_5 = _tx_value_4
+                def _tx_resume_6(_tx_value_7):
+                    return
+                return _completion.then(_tx_arg_2(_tx_arg_5), _tx_resume_6)
+            return _completion.then(self._receive_window_event('E'), _tx_resume_3)
         if self._rx_window.W is None:
-            self._perform_rx_actions(self._receive_window_event('X', level=read.level,
-                verdict='CERTAIN' if read.located > 1 else self._peer_double_verdict()))
-        elif None not in self._rx_window.W.frames:
-            self._perform_rx_actions(self._receive_window_event('X'))
-        self._perform_rx_actions(self._receive_window_event('E'))
+            _tx_arg_8 = self._perform_rx_actions
+            def _tx_resume_9(_tx_value_10):
+                _tx_arg_11 = _tx_value_10
+                def _tx_resume_12(_tx_value_13):
+                    return _tx_after_1()
+                return _completion.then(_tx_arg_8(_tx_arg_11), _tx_resume_12)
+            return _completion.then(self._receive_window_event('X', level=read.level, verdict='CERTAIN' if read.located > 1 else self._peer_double_verdict()), _tx_resume_9)
+        def _tx_after_14():
+            return _tx_after_1()
+        if None not in self._rx_window.W.frames:
+            _tx_arg_15 = self._perform_rx_actions
+            def _tx_resume_16(_tx_value_17):
+                _tx_arg_18 = _tx_value_17
+                def _tx_resume_19(_tx_value_20):
+                    return _tx_after_14()
+                return _completion.then(_tx_arg_15(_tx_arg_18), _tx_resume_19)
+            return _completion.then(self._receive_window_event('X'), _tx_resume_16)
+        return _tx_after_14()
 
     def _fall_expected(self) -> bool:
         self._lv_quiet = 0
@@ -11911,10 +13807,10 @@ class VaraStationHandshake:
 
     def _stream_recovery_cue(self, samples) -> bool:
         """The responder's idle on the raw stream while an over of its is
-        owed the recovery, answered with `session-over-nak` where a VARA HF caller
+        owed the recovery, answered with `session-over-nak` where a caller
         keys it. True when that answer went out.
 
-        The measured form, off VARA HF BW500 links of 2026-09-11: a
+        The measured form, off recorded BW500 links of 2026-09-11: a
         caller that could not read the greeting keys nothing into the over's
         turnaround, the responder idles 1.5 s after its unkey, the caller keys
         this frame 0.242 s after the idle's last sample, and the responder
@@ -11925,10 +13821,11 @@ class VaraStationHandshake:
         Owns the idle only while the debt is owed, so every other BW500 idle
         stays the bracket route's.
 
-        A VARA HF station at BW2750 uses the same generated request behind its idle
-        after unread DATA (VARA HF recordings 2026-09-16). Its retransmission starts
+        A station at BW2750 uses the same generated request behind its idle
+        after unread DATA (session recordings 2026-09-16). Its retransmission starts
         at host level 2; the receive search retains that bandwidth's own ladder.
         """
+        lead: object
         self._stream_owns_answer = self._owed_recovery
         if not self._owed_recovery:
             self._reset_answer_search()
@@ -11944,32 +13841,41 @@ class VaraStationHandshake:
         buf = self._ans_buf
         self._ans_buf = buf[-_SESSION_NEED:]
         self._ans_due = _next_scan(len(self._ans_buf), _ANSWER_MIN)
+        def _tx_after_1():
+            nonlocal lead
+            if self._peer_short_close(buf):
+                self._reset_answer_search()
+                self._took_peer_close(VF.SESSION_DISCONNECT_REQ_RESPONDER_SHORT.name)
+                return True
+            if (len(buf) < _SESSION_MIN or not self._peer_responder_idle(
+                    buf, self._cached_control(buf, band=self._band,
+                                     bin_offset=self._grid))):
+                return False
+            # At BW500 our transmit path supplies most of that lead: keyed at the lead
+            # on the stream, the request went out 0.40-0.45 s behind the peer's idle and
+            # drew only idles (Pat at 0.6, 2026-10-21)  [see
+            # _ANSWER_HELD_S].
+            lead = _ANSWER_HELD_S if self.bw == "500" else _OVER_NAK_LEAD_S
+            if self._idle_held < lead:
+                self._ans_due = len(self._ans_buf) + int((lead - self._idle_held) * MK.FS)
+                return False
+            self._reset_answer_search(_SESSION_NEED)
+            self.io.log(f"rx {self._idle_kind.name} — {self.called} is still "
+                        f"transmitting, named {self._idle_held:+.3f} s from its "
+                        "last symbol (not progress)")
+            if not self._idle_stale(_GRANT_FRESH_S):
+                if self._a_gap():
+                    def _tx_resume_2(_tx_value_3):
+                        return _tx_value_3
+                    return _completion.then(self._reack(recognized=True), _tx_resume_2)
+                return self._a_gap()
+            return not self._idle_stale(_GRANT_FRESH_S)
         if (phase := self._peer_answer_query_phase(buf)) is not None:
             self._reset_answer_search(_SESSION_NEED)
-            self._took_answer_query(phase, query_start=self._query_start)
-            return True
-        if self._peer_short_close(buf):
-            self._reset_answer_search()
-            self._took_peer_close(VF.SESSION_DISCONNECT_REQ_RESPONDER_SHORT.name)
-            return True
-        if (len(buf) < _SESSION_MIN or not self._peer_responder_idle(
-                buf, self._cached_control(buf, band=self._band,
-                                 bin_offset=self._grid))):
-            return False
-        # At BW500 our transmit path supplies most of that lead: keyed at the lead
-        # on the stream, the request went out 0.40-0.45 s behind the peer's idle and
-        # drew only idles (Pat at 0.6, 2026-10-21)  [see
-        # _ANSWER_HELD_S].
-        lead = _ANSWER_HELD_S if self.bw == "500" else _OVER_NAK_LEAD_S
-        if self._idle_held < lead:
-            self._ans_due = len(self._ans_buf) + int((lead - self._idle_held) * MK.FS)
-            return False
-        self._reset_answer_search(_SESSION_NEED)
-        self.io.log(f"rx {self._idle_kind.name} — {self.called} is still "
-                    f"transmitting, named {self._idle_held:+.3f} s from its "
-                    "last symbol (not progress)")
-        return (not self._idle_stale(_GRANT_FRESH_S) and self._a_gap()
-                and self._reack(recognized=True))
+            def _tx_resume_4(_tx_value_5):
+                return True
+            return _completion.then(self._took_answer_query(phase, query_start=self._query_start), _tx_resume_4)
+        return _tx_after_1()
 
     def _stream_grant(self, samples) -> bool:
         """Search the raw receive stream for the peer's answer to our turn-request,
@@ -12054,8 +13960,9 @@ class VaraStationHandshake:
                         "so the turn is not taken on it")
             return False
         self._close_echo_window()
-        self._turn_granted(buf, granted)
-        return True
+        def _tx_resume_1(_tx_value_2):
+            return True
+        return _completion.then(self._turn_granted(buf, granted), _tx_resume_1)
 
     def _complete_responder_pair(self, buf, pairs, track, power=None, *, erased_pair=False) -> bool:
         """The whole frame, or behind our own keying the frame with at most three
@@ -12212,18 +14119,30 @@ class VaraStationHandshake:
         self._owe_nothing()
         self._progressed()
         self.io.log(f'rx caller handover — {self.caller} released the turn')
+        def _tx_after_1():
+            def _tx_after_2():
+                # A station keys control frame 1 into this turnaround and then holds the
+                # empty turn on its poll cadence (item7 plain-called-disc, 2026-10-18).
+                self._idle_polls = 0
+                self._poll_at = self._clock() + _IDLE_POLL_S
+                def _tx_after_3():
+                    return
+                def _tx_resume_4(_tx_value_5):
+                    if _tx_value_5:
+                        self.io.log('nothing queued — holding the turn')
+                        return _tx_after_3()
+                    return _tx_after_3()
+                return _completion.then(self._tx_control_burst(1), _tx_resume_4)
+            if self._txq:
+                def _tx_resume_6(_tx_value_7):
+                    return
+                return _completion.then(self._tx_data_over(), _tx_resume_6)
+            return _tx_after_2()
         if self._close_asked_at is not None or self._close_owed_at is not None:
-            self.disconnect(acquire=self._close_asked_at is not None)
-            return
-        if self._txq:
-            self._tx_data_over()
-            return
-        # A VARA HF station keys control frame 1 into this turnaround and then holds the
-        # empty turn on its poll cadence (item7 plain-called-disc, 2026-10-18).
-        self._idle_polls = 0
-        self._poll_at = time.monotonic() + _IDLE_POLL_S
-        if self._tx_control_burst(1):
-            self.io.log('nothing queued — holding the turn')
+            def _tx_resume_8(_tx_value_9):
+                return
+            return _completion.then(self.disconnect(acquire=self._close_asked_at is not None), _tx_resume_8)
+        return _tx_after_1()
 
     def _hold_released_turn(self):
         self.turn = _TURN_OURS
@@ -12233,17 +14152,25 @@ class VaraStationHandshake:
         self._released_form = None
         self._owe_nothing()
         self._progressed()
+        def _tx_after_1():
+            self._idle_polls = 0
+            self._poll_at = self._clock() + _HOLD_FIRST_POLL_S
+            self.io.log(f'rx {self.caller} handed over an empty turn — holding it, '
+                        f'{len(self._txq)} block(s) queued')
+            def _tx_after_2():
+                return
+            if self._txq:
+                def _tx_resume_3(_tx_value_4):
+                    return _tx_after_2()
+                # A chat caller may want the turn straight back  [_F20_REASK_S]; its
+                # request is granted and our ask waits for its release.
+                return _completion.then(self._ask_held_turn(behind=_F20_REASK_S if self.chat else 0.0), _tx_resume_3)
+            return _tx_after_2()
         if self._close_owed_at is not None:
-            self.disconnect()
-            return
-        self._idle_polls = 0
-        self._poll_at = time.monotonic() + _HOLD_FIRST_POLL_S
-        self.io.log(f'rx {self.caller} handed over an empty turn — holding it, '
-                    f'{len(self._txq)} block(s) queued')
-        if self._txq:
-            # A chat caller may want the turn straight back  [_F20_REASK_S]; its
-            # request is granted and our ask waits for its release.
-            self._ask_held_turn(behind=_F20_REASK_S if self.chat else 0.0)
+            def _tx_resume_5(_tx_value_6):
+                return
+            return _completion.then(self.disconnect(), _tx_resume_5)
+        return _tx_after_1()
 
     def _keep_audio_behind_hand_back(self, buf, end: int) -> None:
         """Keep what the stream holds past a hand-back we now hold, and heard
@@ -12261,65 +14188,98 @@ class VaraStationHandshake:
             notify()
 
     def _reanswer_over(self, *, query_phase=None, query_start=None) -> None:
-        self._rx_query(phase=query_phase, query_start=query_start)
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self._rx_query(phase=query_phase, query_start=query_start), _tx_resume_1)
 
     def _answer_caller_query(self, kind, *, query_phase=None, query_held=0.0,
                              query_start=None) -> None:
+        remaining: object
         if (self.state != VaraState.CONNECTED or self._tx_pending is not None
                 or self._close_asked_at is not None
                 or self.turn not in (_TURN_PEER, _TURN_ASKED)):
             return
+        def _tx_after_1():
+            def _tx_after_2():
+                def _tx_resume_3(_tx_value_4):
+                    nonlocal remaining
+                    if (self.role == 'responder' and self._ask_owed and self._txq
+                            and self._answer_owed == _OWED_RELEASE
+                            and self._over_answer == ('control', 0)):
+                        remaining = max(0.0, _IDLE_ANSWER_S - query_held - self._backlog)
+                        self._query_ask_until = (self._clock() + remaining,
+                                                 self._heard + remaining * MK.FS)
+                    return
+                return _completion.then(self._rx_query(phase=query_phase, query_start=query_start), _tx_resume_3)
+            if self._rx_window.A is None and self._rx_window.W is None:
+                def _tx_after_5():
+                    return _tx_after_2()
+                if self._query_data_due or self._first_over_owed():
+                    def _tx_resume_6(_tx_value_7):
+                        return _tx_after_5()
+                    return _completion.then(self._grant_rx_window(), _tx_resume_6)
+                def _tx_after_8():
+                    return
+                if kind is VF.SESSION_INTERMEDIATE_ANSWER_QUERIES[0]:
+                    def _tx_resume_9(_tx_value_10):
+                        return _tx_after_8()
+                    return _completion.then(self._answer_setup_query(), _tx_resume_9)
+                return _tx_after_8()
+            return _tx_after_2()
         # The setup reply keeps its named idle waveform for its own G's
         # unread debt only. An open DATA window must end on Q first.
         if self._setup_query_pending():
-            if kind is VF.SESSION_INTERMEDIATE_ANSWER_QUERIES[0]:
-                self._answer_setup_query()
-            return
-        if self._rx_window.A is None and self._rx_window.W is None:
-            if self._query_data_due or self._first_over_owed():
-                self._grant_rx_window()
-            else:
-                if kind is VF.SESSION_INTERMEDIATE_ANSWER_QUERIES[0]:
-                    self._answer_setup_query()
+            def _tx_after_11():
                 return
-        self._rx_query(phase=query_phase, query_start=query_start)
-        if (self.role == 'responder' and self._ask_owed and self._txq
-                and self._answer_owed == _OWED_RELEASE
-                and self._over_answer == ('control', 0)):
-            remaining = max(0.0, _IDLE_ANSWER_S - query_held - self._backlog)
-            self._query_ask_until = (time.monotonic() + remaining,
-                                     self._heard + remaining * MK.FS)
+            if kind is VF.SESSION_INTERMEDIATE_ANSWER_QUERIES[0]:
+                def _tx_resume_12(_tx_value_13):
+                    return _tx_after_11()
+                return _completion.then(self._answer_setup_query(), _tx_resume_12)
+            return _tx_after_11()
+        return _tx_after_1()
 
     def _ask_to_close(self) -> None:
-        if (self._close_owed_at is not None
-                and time.monotonic() - self._close_owed_at >= _CLOSE_WAIT_S):
-            self.disconnect()
-            return
-        if self._host_ask_blocked():
-            if self._close_owed_at is None:
-                self._close_owed_at = time.monotonic()
-            return
-        self._close_owed_at = None
-        self._close_asked_at = time.monotonic()
-        self._poll_at = None
-        if self.role == "responder" and (self.bw != "500"
-                                         or self._released_form not in ('grant', 'idle')):
-            # A VARA HF answerer asks to close with the 17-symbol request at BW500
-            # (item7 48.76) and, whatever it last handed over with, the 32-symbol
-            # one at BW2300 and BW2750, where the caller's
-            # control frame 1 is the go-ahead.
-            asked = self._send_burst(VF.SESSION_TURN_REQUEST_RESPONDER_SHORT if self.bw == "500"
-                                     else VF.SESSION_TURN_REQUEST_RESPONDER)
-        else:
-            asked = self._tx_control_burst(0)
-        if asked:
-            self._close_asks += 1
-            if self._close_asks == _TURN_MAX_ASK:
-                self._close_answer_by = time.monotonic() + _CLOSE_ASK_REPEAT_S
-            if self.role == "responder" or self.turn == _TURN_OURS:
-                self.turn = _TURN_ASKED
-            peer = self.caller if self.role == "responder" else self.called
-            self.io.log(f"disconnecting — asked {peer} for the turn to close in")
+        asked: object
+        peer: object
+        def _tx_after_1():
+            if self._host_ask_blocked():
+                if self._close_owed_at is None:
+                    self._close_owed_at = self._clock()
+                return
+            self._close_owed_at = None
+            self._close_asked_at = self._clock()
+            self._poll_at = None
+            def _tx_after_2():
+                nonlocal peer
+                if asked:
+                    self._close_asks += 1
+                    if self._close_asks == _TURN_MAX_ASK:
+                        self._close_answer_by = self._clock() + _CLOSE_ASK_REPEAT_S
+                    if self.role == "responder" or self.turn == _TURN_OURS:
+                        self.turn = _TURN_ASKED
+                    peer = self.caller if self.role == "responder" else self.called
+                    self.io.log(f"disconnecting — asked {peer} for the turn to close in")
+                return
+            if self.role == 'responder' and (self.bw != '500' or self._released_form not in ('grant', 'idle')):
+                def _tx_resume_3(_tx_value_4):
+                    nonlocal asked
+                    asked = _tx_value_4
+                    return _tx_after_2()
+                # An answerer asks to close with the 17-symbol request at BW500
+                # (item7 48.76) and, whatever it last handed over with, the 32-symbol
+                # one at BW2300 and BW2750, where the caller's
+                # control frame 1 is the go-ahead.
+                return _completion.then(self._send_burst(VF.SESSION_TURN_REQUEST_RESPONDER_SHORT if self.bw == '500' else VF.SESSION_TURN_REQUEST_RESPONDER), _tx_resume_3)
+            def _tx_resume_5(_tx_value_6):
+                nonlocal asked
+                asked = _tx_value_6
+                return _tx_after_2()
+            return _completion.then(self._tx_control_burst(0), _tx_resume_5)
+        if self._close_owed_at is not None and self._clock() - self._close_owed_at >= _CLOSE_WAIT_S:
+            def _tx_resume_7(_tx_value_8):
+                return
+            return _completion.then(self.disconnect(), _tx_resume_7)
+        return _tx_after_1()
 
     def _caller_holds_released_turn(self) -> bool:
         return (self._released_form in ('f13', 'f20', 'grant', 'idle') and self.turn != _TURN_OURS
@@ -12327,7 +14287,7 @@ class VaraStationHandshake:
 
     def _caller_holds_control(self, frame: int) -> None:
         self._handover_unheard = False
-        self._peer_heard_at = time.monotonic()
+        self._peer_heard_at = self._clock()
         if self._idle_contact_is_progress():
             self._progressed()
         form = self._released_form
@@ -12335,33 +14295,67 @@ class VaraStationHandshake:
             # Its poll holds an empty turn: no over of the traffic we granted
             # is coming.
             self._traffic_granted = None
+        def _tx_after_1():
+            return
         if frame == 0 and form == 'idle':
-            # Behind the 11-symbol idle form VARA HF hands over with its drained
-            # frame (VARA HF pair, L13 delivery, 2026-10-18). Frame 0 is
+            def _tx_after_2():
+                return _tx_after_1()
+            def _tx_resume_3(_tx_value_4):
+                if _tx_value_4:
+                    self._traffic_granted = self._peer_over
+                    return _tx_after_2()
+                return _tx_after_2()
+            # Behind the 11-symbol idle form the caller hands over with its drained
+            # frame (pair, L13 delivery, 2026-10-18). Frame 0 is
             # traffic: until its over is read no ask of ours may answer it.
-            if self._send_burst(VF.SESSION_DRAINED_RESPONDER):
-                self._traffic_granted = self._peer_over
-        elif frame == 0:
-            self._release_turn(traffic=True)
-        elif form in ('f13', 'grant') and not self._txq:
-            self._release_turn(idle=True)
-        elif self._close_asked_at is not None and self.turn == _TURN_ASKED and self.bw != "500":
+            return _completion.then(self._send_burst(VF.SESSION_DRAINED_RESPONDER), _tx_resume_3)
+        def _tx_after_5():
+            return _tx_after_1()
+        if frame == 0:
+            def _tx_resume_6(_tx_value_7):
+                return _tx_after_5()
+            return _completion.then(self._release_turn(traffic=True), _tx_resume_6)
+        def _tx_after_8():
+            return _tx_after_5()
+        if form in ('f13', 'grant') and (not self._txq):
+            def _tx_resume_9(_tx_value_10):
+                return _tx_after_8()
+            return _completion.then(self._release_turn(idle=True), _tx_resume_9)
+        def _tx_after_11():
+            return _tx_after_8()
+        if self._close_asked_at is not None and self.turn == _TURN_ASKED and (self.bw != '500'):
+            def _tx_resume_12(_tx_value_13):
+                return _tx_after_11()
             # The caller's frame 1 behind our 32-symbol close ask is its go-ahead
             # (2026-10-22): close in the turn it hands us.
-            self._take_caller_release()
-        elif self._close_asked_at is not None:
+            return _completion.then(self._take_caller_release(), _tx_resume_12)
+        def _tx_after_14():
+            return _tx_after_11()
+        if self._close_asked_at is not None:
+            def _tx_resume_15(_tx_value_16):
+                return _tx_after_14()
             # The caller listens behind its poll: the close's ask goes there.
-            self._ask_to_close()
-        elif self._txq:
-            self._ask_answerer_turn(not_before=0.0)
-        elif self._send_burst(VF.SESSION_IDLE_RESPONSE):
-            self.idle_answers += 1
+            return _completion.then(self._ask_to_close(), _tx_resume_15)
+        def _tx_after_17():
+            return _tx_after_14()
+        if self._txq:
+            def _tx_resume_18(_tx_value_19):
+                return _tx_after_17()
+            return _completion.then(self._ask_answerer_turn(not_before=0.0), _tx_resume_18)
+        def _tx_after_20():
+            return _tx_after_17()
+        def _tx_resume_21(_tx_value_22):
+            if _tx_value_22:
+                self.idle_answers += 1
+                return _tx_after_20()
+            return _tx_after_20()
+        return _completion.then(self._send_burst(VF.SESSION_IDLE_RESPONSE), _tx_resume_21)
 
     def _service_query_ask(self) -> bool:
         if self._query_ask_until is None:
             return False
         wall, samples = self._query_ask_until
-        if (time.monotonic() > wall or self._heard > samples
+        if (self._clock() > wall or self._heard > samples
                 or self.state is not VaraState.CONNECTED
                 or self.role != 'responder' or self.turn not in (_TURN_PEER, _TURN_ASKED)
                 or self._tx_pending is not None or not self._txq
@@ -12386,28 +14380,61 @@ class VaraStationHandshake:
                    < rose * _EXPECT_STEP + self._expected_window_samples()
                    or self._rx_resend is not None or self._nak_data_due)
         if (self._host_ask_blocked() or getattr(self.io, 'receiving', False)
-                or time.monotonic() < not_before or reading):
+                or self._clock() < not_before or reading
+                or self._released_form == 'grant' and not self._release_ask_clear()):
             self._ask_owed = True
             return False
         self._ask_owed = False
-        self._ask_not_before = time.monotonic() + _IDLE_POLL_S
+        self._ask_not_before = self._clock() + _IDLE_POLL_S
         turn, self.turn = self.turn, _TURN_ASKED
-        if not self._send_burst(VF.SESSION_TURN_REQUEST_RESPONDER):
-            self.turn = turn
-            self._ask_owed = True
-            return False
-        self._asked += 1
-        self.io.log(f'{len(self._txq)} block(s) queued — asked {self.caller} for the turn')
-        return True
+        def _tx_after_1():
+            self._asked += 1
+            self.io.log(f'{len(self._txq)} block(s) queued — asked {self.caller} for the turn')
+            return True
+        def _tx_resume_2(_tx_value_3):
+            if not _tx_value_3:
+                self.turn = turn
+                self._ask_owed = True
+                return False
+            return _tx_after_1()
+        return _completion.then(self._send_burst(VF.SESSION_TURN_REQUEST_RESPONDER), _tx_resume_2)
 
     def _stream_responder_control(self, samples) -> bool:
         """Caller confirms/keepalives, independent of the energy gate.
 
-        A VARA HF responder answers a confirm with its caller-keyed control
+        A responder answers a confirm with its caller-keyed control
         frame 0, and the long followup/keepalives with frame 1. The transport's
         echo guard may cut at most three leading symbols. Every remaining
         symbol (at least thirteen) and the complete tail must be received.
         """
+        _: object
+        allowed: object
+        at: object
+        behind: object
+        bins: object
+        clear: object
+        context: object
+        expected: object
+        filtered: object
+        final_pending: object
+        fit: object
+        frame: object
+        grant: object
+        heard: object
+        held: object
+        idle_ack: object
+        is_query: object
+        kind: object
+        kinds: object
+        narrow_track: object
+        pairs: object
+        phase: object
+        possible: object
+        power: object
+        query_start: object
+        repeat_initial_grant: object
+        roles: object
+        trail: object
         self._ans_buf = np.concatenate([self._ans_buf, np.asarray(samples, np.float64)])
         if len(self._ans_buf) < self._ans_due:
             return False
@@ -12427,235 +14454,380 @@ class VaraStationHandshake:
                     else _ANSWER_MIN if intermediate else _SESSION_NEED)
         self._ans_due = _next_scan(len(self._ans_buf), shortest)
         track = self._cached_control(buf, band=self._band, bin_offset=self._grid)
-        if self._take_unsolicited_short_nak(buf, track, stream=True):
-            return True
-        if (self.turn in (_TURN_PEER, _TURN_ASKED)
-                and (self._rx_window.A is not None or self._rx_window.W is not None)
-                and (phase := self._peer_answer_query_phase(buf, track)) is not None):
-            self._reset_answer_search()
-            self._took_answer_query(phase, query_start=self._query_start)
-            return True
-        power = self._cached_power(buf, self._band, self._grid)
-        if self._take_caller_over_nak(buf, track):
-            return True
-        if (self.chat and self._holding_idle() and not self._txq
-                and self._complete_responder_pair(
-                    buf, VF.control_bursts(self.caller, self.bw, 0)[0], track, power)):
-            # Frame 0 requests the turn for traffic or close (P0 item7
-            # caller-disc; wide s2s caller-close-ask). An empty holder must
-            # grant it too, rather than ignore it until the caller aborts.
-            self._reset_answer_search()
-            self._progressed()
-            self._release_turn()
-            return True
-        if intermediate:
-            # An intermediate over needs the caller's exact called-keyed tail,
-            # including its requested rate step. The common eight-symbol shape
-            # also carries NAK/close/unknown states and earns no credit alone.
-            for frame, roles in VF.over_continue_frames(self.called, self.bw, _LEVEL_STEP).items():
-                if self._complete_responder_pair(buf, roles[0], track, power,
-                                                  erased_pair=self.bw in ('2300', '2750')):
-                    self._reset_answer_search()
-                    self._continue_frame = (self._tx_pending, frame)
-                    self.io.log(f'rx caller over-continue frame {frame} — outstanding DATA heard')
-                    self._took_over_continue()
+        def _tx_after_1():
+            nonlocal phase
+            def _tx_after_2():
+                nonlocal power
+                power = self._cached_power(buf, self._band, self._grid)
+                def _tx_after_3():
+                    def _tx_after_4():
+                        def _tx_after_5():
+                            def _tx_after_6():
+                                nonlocal final_pending, pairs, repeat_initial_grant
+                                final_pending = (self.turn == _TURN_OURS and self._tx_pending is not None
+                                                 and _phy.over_is_last(self._tx_pending[0], self.caller))
+                                repeat_initial_grant = (self.turn in (_TURN_OURS, _TURN_PEER)
+                                                        and self._tx_pending is None and self._initial_answer_turn
+                                                        and (self._released or self._release_owed))
+                                def _tx_after_7():
+                                    def _tx_after_8():
+                                        def _tx_after_9():
+                                            nonlocal grant
+                                            def _tx_after_10():
+                                                nonlocal _, bins, clear, context, kinds, possible
+                                                kinds = (*_RESPONDER_CONFIRM_START_500, *_RESPONDER_CONFIRM_LONG_500.values(),
+                                                             VF.SESSION_KEEPALIVE_A, VF.SESSION_KEEPALIVE_B,
+                                                             VF.SESSION_TURN_REQUEST, VF.SESSION_TURN_REQUEST_SHORT,
+                                                             VF.SESSION_TURN_RELEASE, VF.SESSION_TURN_IDLE_SHORT, VF.SESSION_TURN_IDLE,
+                                                             VF.SESSION_DRAINED, VF.SESSION_OVER_NAK_SHORT,
+                                                             *VF.SESSION_ANSWER_QUERIES_SHORT, *VF.SESSION_INTERMEDIATE_ANSWER_QUERIES,
+                                                             VF.SESSION_DISCONNECT_REQ)
+                                                context = (self.caller, self.called, self.bw)
+                                                if getattr(self, '_responder_template_context', None) != context:
+                                                    self._responder_templates = tuple(np.asarray(self._burst_tones(
+                                                        self.caller if kind.keyed_by == 'caller' else self.called, kind), np.int32)
+                                                        for kind in kinds)
+                                                    self._responder_template_context = context
+                                                bins, clear, _ = track
+                                                # Four exact top bins in a row admit a kind to the fit below, which still
+                                                # wants no clear tone behind the head wrong and three quarters exact  [_read_whole]. Asking the four to be
+                                                # clear as well kept the peer's 32-symbol turn-idle out at -11.8 dB
+                                                # (2026-10-23) while the fit read it 29 of 32. Any of three runs of four
+                                                # admits: one faded symbol in the first kept the caller's close out
+                                                # read 31 and 27 of 32 with none wrong (Kestrel pair, 3 dB moderate,
+                                                # 2026-11-10).
+                                                possible = np.asarray(exact_control_candidates(bins[:, 0], clear[:, 0],
+                                                    np.array([tones[head:head + 4] for head in (3, 7, 11)
+                                                              for tones in self._responder_templates]),
+                                                    _RESP_SHIFTS, clearance=0)).reshape(3, len(kinds)).any(axis=0)
+                                                def _tx_block_12(_tx_item_11):
+                                                    nonlocal allowed, expected, kind
+                                                    (kind, expected, allowed) = _tx_item_11
+                                                    def _tx_after_13():
+                                                        nonlocal filtered, fit, is_query, narrow_track
+                                                        is_query = kind in (*VF.SESSION_ANSWER_QUERIES_SHORT, *VF.SESSION_INTERMEDIATE_ANSWER_QUERIES)
+                                                        fit = (self._answerable_query_fit(buf, kind, expected, track) if is_query
+                                                               else _payload_fit(buf, kind, expected, track, self._band))
+                                                        if (fit is None and kind is VF.SESSION_INTERMEDIATE_ANSWER_QUERIES[0]
+                                                                and self.bw == '500' and self._setup_query_pending()):
+                                                            # BBS gateway 2026-10-25: adjacent-slot energy leaks through the
+                                                            # short FFT window, hiding half of an otherwise complete query.
+                                                            filtered = oaconvolve(buf, _setup_query_filter(), mode='same')
+                                                            narrow_track = _top3_track(filtered, band=self._band, bin_offset=self._grid)
+                                                            fit = self._answerable_query_fit(filtered, kind, expected, narrow_track)
+                                                            if fit is not None and not 400 <= fit <= len(buf) - _span(kind) - 400:
+                                                                fit = None
+                                                        def _tx_after_14():
+                                                            nonlocal at, heard
+                                                            def _tx_after_15():
+                                                                nonlocal behind, held
+                                                                self._handover_unheard = False
+                                                                def _tx_after_16():
+                                                                    # Frame 0 requests the turn for traffic or close (P0 item7
+                                                                    # caller-disc; wide s2s caller-close-ask). An empty holder must
+                                                                    # grant it too, rather than ignore it until the caller aborts.
+                                                                    self._reset_answer_search()
+                                                                    self._query_start = self._query_audio_at() - (len(buf) - at
+                                                                        + getattr(self, '_callback_lag', 0)) / MK.FS
+                                                                    def _tx_resume_17(_tx_value_18):
+                                                                        self._keep_audio_behind_hand_back(buf, at + _span(kind))
+                                                                        return _completion.returned(True)
+                                                                    return _completion.then(self._answer_responder_control(kind, query_held=(len(buf) - at - _span(kind) + getattr(self, '_callback_lag', 0)) / MK.FS), _tx_resume_17)
+                                                                if kind in (VF.SESSION_TURN_REQUEST, VF.SESSION_TURN_REQUEST_SHORT) and self.bw != '500' and self._caller_over_nak_fresh() and _phy.over_is_last(self._tx_pending[0], self.caller):
+                                                                    behind = len(buf) - at
+                                                                    held = behind - _span(kind) + getattr(self, '_callback_lag', 0)
+                                                                    def _tx_after_19():
+                                                                        def _tx_after_20():
+                                                                            def _tx_after_21():
+                                                                                # Behind a delivery that closed above the base level a
+                                                                                # caller hands over its empty turn in 11 symbols, not the f20:
+                                                                                # its idle answer (chat-clean 57.075, 2026-10-18; an L13 close
+                                                                                # on 2026-10-21)  [VF.idle_answer].
+                                                                                # Its frame 0 behind our idle answer to its last over asks for
+                                                                                # the turn, as its 17- and 32-symbol requests do: Xara keys
+                                                                                # the 11-symbol form first.
+                                                                                self._reset_answer_search()
+                                                                                self._hold_final_request(held, buf, kind, at)
+                                                                                def _tx_resume_22(_tx_value_23):
+                                                                                    return _completion.returned(_tx_value_23)
+                                                                                return _completion.then(self.service_final_request(), _tx_resume_22)
+                                                                            if self._fresh_held(held) > _GRANT_FRESH_S * MK.FS:
+                                                                                return _completion.CONTINUE
+                                                                            return _tx_after_21()
+                                                                        if held < 0:
+                                                                            return _completion.returned(False)
+                                                                        return _tx_after_20()
+                                                                    if at < 0 or self._answer_query_samples < behind:
+                                                                        return _completion.CONTINUE
+                                                                    return _tx_after_19()
+                                                                return _tx_after_16()
+                                                            if is_query:
+                                                                at = fit
+                                                                return _tx_after_15()
+                                                            heard, at = fit
+                                                            def _tx_after_24():
+                                                                return _tx_after_15()
+                                                            if at < -3 * MK.HOP or at + _span(kind) > len(buf) or (not _read_whole(heard, expected)):
+                                                                return _completion.CONTINUE
+                                                            return _tx_after_24()
+                                                        if fit is None:
+                                                            return _completion.CONTINUE
+                                                        return _tx_after_14()
+                                                    if not allowed:
+                                                        return _completion.CONTINUE
+                                                    return _tx_after_13()
+                                                def _tx_block_25():
+                                                    return _completion.NEXT
+                                                def _tx_after_26(_tx_flow_27):
+                                                    if _tx_flow_27.kind == "return":
+                                                        return _tx_flow_27.value
+                                                    return False
+                                                return _completion.then(_completion.for_loop(zip(kinds, self._responder_templates, possible), _tx_block_12, _tx_block_25), _tx_after_26)
+                                            if (self._caller_holds_released_turn()
+                                                    or self._initial_answer_turn and self._released_form == 'grant'
+                                                    and self.turn == _TURN_ASKED and self._txq):
+                                                # Behind a grant frame 0 is a close answer, except while the grant
+                                                # it asked for is unanswered: then it is that ask again.
+                                                # An initial-turn request still outstanding can hear frame 1
+                                                # too; it repeats the same request behind that complete poll.
+                                                grant = (self._initial_answer_turn or self._released_form in ('f13', 'grant')
+                                                         and not self._granted_over_unread())
+                                                def _tx_block_29(_tx_item_28):
+                                                    nonlocal frame
+                                                    frame = _tx_item_28
+                                                    def _tx_after_30():
+                                                        return _completion.NEXT
+                                                    if self._complete_responder_pair(buf, VF.control_bursts(self.caller, self.bw, frame)[0], track, power):
+                                                        if frame == 1 and self._released_form == 'grant' and self._txq:
+                                                            held = len(buf) - self._responder_pair_at - _POLL_MIN
+                                                            if held < _ANSWER_HELD_S * MK.FS:
+                                                                self._ans_due = len(self._ans_buf) + int(np.ceil(_ANSWER_HELD_S * MK.FS - held))
+                                                                return _completion.CONTINUE
+                                                        self._reset_answer_search()
+                                                        def _tx_resume_31(_tx_value_32):
+                                                            return _completion.returned(True)
+                                                        return _completion.then(self._caller_holds_control(frame), _tx_resume_31)
+                                                    return _tx_after_30()
+                                                def _tx_block_33():
+                                                    return _completion.NEXT
+                                                def _tx_after_34(_tx_flow_35):
+                                                    if _tx_flow_35.kind == "return":
+                                                        return _tx_flow_35.value
+                                                    return _tx_after_10()
+                                                return _completion.then(_completion.for_loop((1,) if grant else (1, 0), _tx_block_29, _tx_block_33), _tx_after_34)
+                                            return _tx_after_10()
+                                        if (self._answer_owed is not None or self._query_data_due) and self.turn in (_TURN_PEER, _TURN_ASKED):
+                                            def _tx_after_36():
+                                                def _tx_after_37():
+                                                    nonlocal query_start, trail
+                                                    def _tx_after_38():
+                                                        return _tx_after_9()
+                                                    if self._complete_responder_pair(buf, VF.over_poll(self.called, self.bw)[0], track, power) and 0 <= self._query_age((trail := (len(buf) - self._responder_pair_at - ((VF.OVER_CONTINUE_NSYM - 1) * MK.HOP + MK.STRIDE)))) and (self._fresh_age(trail) <= _GRANT_FRESH_S):
+                                                        query_start = (self._query_audio_at() - (len(buf) - self._responder_pair_at
+                                                                       + getattr(self, '_callback_lag', 0)) / MK.FS)
+                                                        self._reset_answer_search()
+                                                        def _tx_resume_39(_tx_value_40):
+                                                            return True
+                                                        return _completion.then(self._answer_caller_query(None, query_start=query_start), _tx_resume_39)
+                                                    return _tx_after_38()
+                                                if self._answer_owed == _OWED_RELEASE and self._over_answer == ('control', 1) and self._complete_responder_pair(buf, VF.control_bursts(self.caller, self.bw, 0)[0], track, power):
+                                                    self._reset_answer_search()
+                                                    def _tx_resume_41(_tx_value_42):
+                                                        return True
+                                                    return _completion.then(self._answer_responder_control(VF.SESSION_TURN_REQUEST), _tx_resume_41)
+                                                return _tx_after_37()
+                                            if self._answer_owed == _OWED_RELEASE and any((self._complete_responder_pair(buf, pairs, track, power) for pairs in _idle_forms(self.called, self.bw, 0))):
+                                                self._reset_answer_search()
+                                                def _tx_after_43():
+                                                    return True
+                                                if self._tx_pending is None:
+                                                    def _tx_resume_44(_tx_value_45):
+                                                        self._keep_audio_behind_hand_back(
+                                                            buf, self._responder_pair_at + (VF.CONNECTED_ACK_NSYM - 1) * MK.HOP + MK.STRIDE)
+                                                        return _tx_after_43()
+                                                    return _completion.then(self._hold_released_turn(), _tx_resume_44)
+                                                return _tx_after_43()
+                                            return _tx_after_36()
+                                        return _tx_after_9()
+                                    if self.turn == _TURN_PEER and self._released and self._initial_answer_turn and self._complete_responder_pair(buf, VF.control_bursts(self.caller, self.bw, 1)[0], track, power):
+                                        self._reset_answer_search()
+                                        self._peer_heard_at = self._clock()
+                                        def _tx_after_46():
+                                            return True
+                                        def _tx_resume_47(_tx_value_48):
+                                            if _tx_value_48:
+                                                self.idle_answers += 1
+                                                # Keying the idle reply clears generic ask debt.
+                                                # Keep queued traffic's deferred request, with the
+                                                # normal gap behind this reply, rather than waiting
+                                                # a whole idle cadence to rediscover the queue.
+                                                if self._txq:
+                                                    self._ask_owed = True
+                                                    self._ask_not_before = max(self._ask_not_before,
+                                                        self._clock() + _RELEASE_ASK_GAP_S)
+                                                return _tx_after_46()
+                                            return _tx_after_46()
+                                        # A caller polls once before acting on a newly queued
+                                        # write, then asks with frame 0. Answering this poll is neither a
+                                        # new grant nor DATA settlement and must not wind the idle clock.
+                                        return _completion.then(self._tx_responder_reply(VF.idle_answer(self.called, self.bw)[1], 'session-idle-response'), _tx_resume_47)
+                                    return _tx_after_8()
+                                if final_pending or repeat_initial_grant:
+                                    # The caller's full role-specific ACK can settle an outstanding
+                                    # final over. A common preamble or our own responder tail cannot.
+                                    pairs = VF.control_bursts(self.caller, self.bw)[0]
+                                    def _tx_after_49():
+                                        nonlocal idle_ack
+                                        # Under CHAT the caller settles a final over with frame 1 when it
+                                        # has nothing to send, and the release is the f20 form.
+                                        idle_ack = VF.control_bursts(self.caller, self.bw, 1)[0]
+                                        def _tx_after_50():
+                                            return _tx_after_7()
+                                        if final_pending and (self._complete_responder_pair(buf, idle_ack, track, power) or self._final_ack_erased_head(buf, idle_ack, track, power)):
+                                            self._reset_answer_search()
+                                            def _tx_resume_51(_tx_value_52):
+                                                return True
+                                            return _completion.then(self._took_control_burst(idle=True), _tx_resume_51)
+                                        return _tx_after_50()
+                                    if self._complete_responder_pair(buf, pairs, track, power) or (final_pending and self._final_ack_erased_head(buf, pairs, track, power)):
+                                        self._reset_answer_search()
+                                        def _tx_after_53():
+                                            return True
+                                        if repeat_initial_grant:
+                                            self._peer_heard_at = self._clock()
+                                            def _tx_resume_54(_tx_value_55):
+                                                return _tx_after_53()
+                                            # A missed handover makes the caller repeat its final ACK.
+                                            # Re-grant without settling bytes or extending progress.
+                                            return _completion.then(self._release_turn(), _tx_resume_54)
+                                        def _tx_resume_56(_tx_value_57):
+                                            return _tx_after_53()
+                                        # Under CHAT frame 0 says the caller has traffic: its over
+                                        # is owed, and an ask keyed now lands on it  [_granted_over_unread].
+                                        return _completion.then(self._took_control_burst(ask=self.chat), _tx_resume_56)
+                                    return _tx_after_49()
+                                return _tx_after_7()
+                            if (self._answer_owed == _OWED_RELEASE or self.turn == _TURN_ASKED or (self._ack_turn_asked and self._ack_unheard())) and self._complete_responder_pair(buf, VF.caller_turn_grant(self.called, self.bw), track, power):
+                                self._reset_answer_search()
+                                def _tx_resume_58(_tx_value_59):
+                                    return True
+                                return _completion.then(self._take_caller_release(), _tx_resume_58)
+                            return _tx_after_6()
+                        if intermediate:
+                            def _tx_after_60():
+                                def _tx_block_62(_tx_item_61):
+                                    nonlocal frame, roles
+                                    (frame, roles) = _tx_item_61
+                                    def _tx_after_63():
+                                        return _completion.NEXT
+                                    if self._complete_responder_pair(buf, roles[0], track, power, erased_pair=self.bw in ('2300', '2750')):
+                                        self._reset_answer_search()
+                                        self._continue_frame = (self._tx_pending, frame)
+                                        self.io.log(f'rx caller over-continue frame {frame} — outstanding DATA heard')
+                                        def _tx_resume_64(_tx_value_65):
+                                            return _completion.returned(True)
+                                        return _completion.then(self._took_over_continue(), _tx_resume_64)
+                                    return _tx_after_63()
+                                def _tx_block_66():
+                                    return _completion.NEXT
+                                def _tx_after_67(_tx_flow_68):
+                                    if _tx_flow_68.kind == "return":
+                                        return _tx_flow_68.value
+                                    def _tx_after_69():
+                                        return _tx_after_5()
+                                    def _tx_resume_70(_tx_value_71):
+                                        if _tx_value_71:
+                                            return True
+                                        return _tx_after_69()
+                                    return _completion.then(self._take_caller_query_answer(buf, track), _tx_resume_70)
+                                # An intermediate over needs the caller's exact called-keyed tail,
+                                # including its requested rate step. The common eight-symbol shape
+                                # also carries NAK/close/unknown states and earns no credit alone.
+                                return _completion.then(_completion.for_loop(VF.over_continue_frames(self.called, self.bw, _LEVEL_STEP).items(), _tx_block_62, _tx_block_66), _tx_after_67)
+                            if self._peer_short_continue(buf, track):
+                                self._reset_answer_search()
+                                self.io.log('rx caller short16 over-continue — outstanding DATA heard')
+                                def _tx_resume_72(_tx_value_73):
+                                    return True
+                                return _completion.then(self._took_over_continue(), _tx_resume_72)
+                            return _tx_after_60()
+                        return _tx_after_5()
+                    # Idle BREAK -> GO_AHEAD is independent of CHAT; only fresh
+                    # receive audio may grant the caller a turn for traffic or close.
+                    if (self._holding_idle() and not self._txq
+                            and self._complete_responder_pair(
+                                buf, VF.control_bursts(self.caller, self.bw, 0)[0], track, power)
+                            and self._fresh_age(len(buf) - self._responder_pair_at - _POLL_MIN)
+                                <= _GRANT_FRESH_S):
+                        self._reset_answer_search()
+                        self._progressed()
+                        def _tx_resume_74(_tx_value_75):
+                            return True
+                        return _completion.then(self._release_turn(), _tx_resume_74)
+                    return _tx_after_4()
+                def _tx_resume_76(_tx_value_77):
+                    if _tx_value_77:
+                        return True
+                    return _tx_after_3()
+                return _completion.then(self._take_caller_over_nak(buf, track), _tx_resume_76)
+            if self.turn in (_TURN_PEER, _TURN_ASKED) and (self._rx_window.A is not None or self._rx_window.W is not None) and ((phase := self._peer_answer_query_phase(buf, track)) is not None):
+                self._reset_answer_search()
+                def _tx_resume_78(_tx_value_79):
                     return True
-            if self._take_caller_query_answer(buf, track):
+                return _completion.then(self._took_answer_query(phase, query_start=self._query_start), _tx_resume_78)
+            return _tx_after_2()
+        def _tx_resume_80(_tx_value_81):
+            if _tx_value_81:
                 return True
-        if ((self._answer_owed == _OWED_RELEASE or self.turn == _TURN_ASKED
-                or self._ack_turn_asked and self._ack_unheard())
-                and self._complete_responder_pair(buf, VF.caller_turn_grant(self.called, self.bw), track, power)):
-            self._reset_answer_search()
-            self._take_caller_release()
-            return True
-        final_pending = (self.turn == _TURN_OURS and self._tx_pending is not None
-                         and _phy.over_is_last(self._tx_pending[0], self.caller))
-        repeat_initial_grant = (self.turn in (_TURN_OURS, _TURN_PEER)
-                                and self._tx_pending is None and self._initial_answer_turn
-                                and (self._released or self._release_owed))
-        if final_pending or repeat_initial_grant:
-            # The caller's full role-specific ACK can settle an outstanding
-            # final over. A common preamble or our own responder tail cannot.
-            pairs = VF.control_bursts(self.caller, self.bw)[0]
-            if (self._complete_responder_pair(buf, pairs, track, power)
-                    or final_pending and self._final_ack_erased_head(buf, pairs, track, power)):
-                self._reset_answer_search()
-                if repeat_initial_grant:
-                    # A missed handover makes the caller repeat its final ACK.
-                    # Re-grant without settling bytes or extending progress.
-                    self._peer_heard_at = time.monotonic()
-                    self._release_turn()
-                else:
-                    # Under CHAT frame 0 says the caller has traffic: its over
-                    # is owed, and an ask keyed now lands on it  [_granted_over_unread].
-                    self._took_control_burst(ask=self.chat)
-                return True
-            # Under CHAT the caller settles a final over with frame 1 when it
-            # has nothing to send, and the release is the f20 form.
-            idle_ack = VF.control_bursts(self.caller, self.bw, 1)[0]
-            if final_pending and (self._complete_responder_pair(buf, idle_ack, track, power)
-                    or self._final_ack_erased_head(buf, idle_ack, track, power)):
-                self._reset_answer_search()
-                self._took_control_burst(idle=True)
-                return True
-        if (self.turn == _TURN_PEER and self._released and self._initial_answer_turn
-                and self._complete_responder_pair(
-                    buf, VF.control_bursts(self.caller, self.bw, 1)[0], track, power)):
-            self._reset_answer_search()
-            self._peer_heard_at = time.monotonic()
-            # A VARA HF caller polls once before acting on a newly queued
-            # write, then asks with frame 0. Answering this poll is neither a
-            # new grant nor DATA settlement and must not wind the idle clock.
-            if self._tx_responder_reply(VF.idle_answer(self.called, self.bw)[1],
-                                        'session-idle-response'):
-                self.idle_answers += 1
-            return True
-        if ((self._answer_owed is not None or self._query_data_due)
-                and self.turn in (_TURN_PEER, _TURN_ASKED)):
-            if (self._answer_owed == _OWED_RELEASE and any(
-                    self._complete_responder_pair(buf, pairs, track, power)
-                    for pairs in _idle_forms(self.called, self.bw, 0))):
-                # Behind a delivery that closed above the base level a VARA HF
-                # caller hands over its empty turn in 11 symbols, not the f20:
-                # its idle answer (chat-clean 57.075, 2026-10-18; an L13 close
-                # on 2026-10-21)  [VF.idle_answer].
-                self._reset_answer_search()
-                if self._tx_pending is None:
-                    self._hold_released_turn()
-                    self._keep_audio_behind_hand_back(
-                        buf, self._responder_pair_at + (VF.CONNECTED_ACK_NSYM - 1) * MK.HOP + MK.STRIDE)
-                return True
-            if (self._answer_owed == _OWED_RELEASE and self._over_answer == ('control', 1)
-                    and self._complete_responder_pair(
-                        buf, VF.control_bursts(self.caller, self.bw, 0)[0], track, power)):
-                # Its frame 0 behind our idle answer to its last over asks for
-                # the turn, as its 17- and 32-symbol requests do: Xara keys
-                # the 11-symbol form first.
-                self._reset_answer_search()
-                self._answer_responder_control(VF.SESSION_TURN_REQUEST)
-                return True
-            if (self._complete_responder_pair(buf, VF.over_poll(self.called, self.bw)[0], track, power)
-                    and 0 <= self._query_age(trail := len(buf) - self._responder_pair_at
-                    - ((VF.OVER_CONTINUE_NSYM - 1) * MK.HOP + MK.STRIDE))
-                    and self._fresh_age(trail) <= _GRANT_FRESH_S):
-                query_start = (self._query_audio_at() - (len(buf) - self._responder_pair_at
-                               + getattr(self, '_callback_lag', 0)) / MK.FS)
-                self._reset_answer_search()
-                self._answer_caller_query(None, query_start=query_start)
-                return True
-        if self._caller_holds_released_turn():
-            # Behind a grant frame 0 is a close answer, except while the grant
-            # it asked for is unanswered: then it is that ask again.
-            grant = self._released_form in ('f13', 'grant') and not self._granted_over_unread()
-            for frame in (1,) if grant else (1, 0):
-                if self._complete_responder_pair(
-                        buf, VF.control_bursts(self.caller, self.bw, frame)[0], track, power):
-                    self._reset_answer_search()
-                    self._caller_holds_control(frame)
-                    return True
-        kinds = (*_RESPONDER_CONFIRM_START_500, *_RESPONDER_CONFIRM_LONG_500.values(),
-                     VF.SESSION_KEEPALIVE_A, VF.SESSION_KEEPALIVE_B,
-                     VF.SESSION_TURN_REQUEST, VF.SESSION_TURN_REQUEST_SHORT,
-                     VF.SESSION_TURN_RELEASE, VF.SESSION_TURN_IDLE_SHORT, VF.SESSION_TURN_IDLE,
-                     VF.SESSION_DRAINED, VF.SESSION_OVER_NAK_SHORT,
-                     *VF.SESSION_ANSWER_QUERIES_SHORT, *VF.SESSION_INTERMEDIATE_ANSWER_QUERIES,
-                     VF.SESSION_DISCONNECT_REQ)
-        context = (self.caller, self.called, self.bw)
-        if getattr(self, '_responder_template_context', None) != context:
-            self._responder_templates = tuple(np.asarray(self._burst_tones(
-                self.caller if kind.keyed_by == 'caller' else self.called, kind), np.int32)
-                for kind in kinds)
-            self._responder_template_context = context
-        bins, clear, _ = track
-        # Four exact top bins in a row admit a kind to the fit below, which still
-        # wants no clear tone behind the head wrong and three quarters exact  [_read_whole]. Asking the four to be
-        # clear as well kept the peer's 32-symbol turn-idle out at -11.8 dB
-        # (2026-10-23) while the fit read it 29 of 32. Any of three runs of four
-        # admits: one faded symbol in the first kept the caller's close out
-        # read 31 and 27 of 32 with none wrong (Kestrel pair, 3 dB moderate,
-        # 2026-11-10).
-        possible = np.asarray(exact_control_candidates(bins[:, 0], clear[:, 0],
-            np.array([tones[head:head + 4] for head in (3, 7, 11)
-                      for tones in self._responder_templates]),
-            _RESP_SHIFTS, clearance=0)).reshape(3, len(kinds)).any(axis=0)
-        for kind, expected, allowed in zip(kinds, self._responder_templates, possible):
-            if not allowed:
-                continue
-            is_query = kind in (*VF.SESSION_ANSWER_QUERIES_SHORT, *VF.SESSION_INTERMEDIATE_ANSWER_QUERIES)
-            fit = (self._answerable_query_fit(buf, kind, expected, track) if is_query
-                   else _payload_fit(buf, kind, expected, track, self._band))
-            if (fit is None and kind is VF.SESSION_INTERMEDIATE_ANSWER_QUERIES[0]
-                    and self.bw == '500' and self._setup_query_pending()):
-                # BBS gateway 2026-10-25: adjacent-slot energy leaks through the
-                # short FFT window, hiding half of an otherwise complete query.
-                filtered = oaconvolve(buf, _setup_query_filter(), mode='same')
-                narrow_track = _top3_track(filtered, band=self._band, bin_offset=self._grid)
-                fit = self._answerable_query_fit(filtered, kind, expected, narrow_track)
-                if fit is not None and not 400 <= fit <= len(buf) - _span(kind) - 400:
-                    fit = None
-            if fit is None:
-                continue
-            if is_query:
-                at = fit
-            else:
-                heard, at = fit
-                if (at < -3*MK.HOP or at + _span(kind) > len(buf)
-                        or not _read_whole(heard, expected)):
-                    continue
-            self._handover_unheard = False
-            if (kind in (VF.SESSION_TURN_REQUEST, VF.SESSION_TURN_REQUEST_SHORT)
-                    and self.bw != '500' and self._caller_over_nak_fresh()
-                    and _phy.over_is_last(self._tx_pending[0], self.caller)):
-                behind = len(buf) - at
-                held = behind - _span(kind) + getattr(self, '_callback_lag', 0)
-                if at < 0 or self._answer_query_samples < behind:
-                    continue
-                if held < 0:
-                    return False
-                if self._fresh_held(held) > _GRANT_FRESH_S * MK.FS:
-                    continue
-                self._reset_answer_search()
-                self._hold_final_request(held, buf, kind, at)
-                return self.service_final_request()
-            self._reset_answer_search()
-            self._query_start = self._query_audio_at() - (len(buf) - at
-                + getattr(self, '_callback_lag', 0)) / MK.FS
-            self._answer_responder_control(kind, query_held=(
-                len(buf) - at - _span(kind) + getattr(self, '_callback_lag', 0)) / MK.FS)
-            self._keep_audio_behind_hand_back(buf, at + _span(kind))
-            return True
-        return False
+            return _tx_after_1()
+        return _completion.then(self._take_unsolicited_short_nak(buf, track, stream=True), _tx_resume_80)
 
     def _finish_responder_final_request(self) -> bool:
-        if not self._tx_responder_grant():
-            return False
-        self._close_echo_window()
-        self._owe_nothing()
-        self._settle_host_payload()
-        self._last_tx_level = _phy.host_level(self.bw, self._tx_pending[2])
-        self._tx_pending = None
-        self._tx_recovering = False
-        self._tx_retries = 0
-        self._reset_final_ack_recovery()
-        self._into_our_turn = 0
-        self._progressed()
-        self._hand_turn_over()
-        self._release_owed = False
-        self._released_form = 'grant'
-        self._final_request_granted = True
-        self.io.log(f'final-over query answered — granted the turn to {self.caller}')
-        return True
+        def _tx_after_1():
+            self._close_echo_window()
+            self._owe_nothing()
+            self._settle_host_payload()
+            self._last_tx_level = _phy.host_level(self.bw, self._tx_pending[2])
+            self._tx_pending = None
+            self._tx_recovering = False
+            self._tx_retries = 0
+            self._reset_final_ack_recovery()
+            self._into_our_turn = 0
+            self._progressed()
+            def _tx_resume_2(_tx_value_3):
+                self._release_owed = False
+                self._released_form = 'grant'
+                self._final_request_granted = True
+                self.io.log(f'final-over query answered — granted the turn to {self.caller}')
+                return True
+            return _completion.then(self._hand_turn_over(), _tx_resume_2)
+        def _tx_resume_4(_tx_value_5):
+            if not _tx_value_5:
+                return False
+            return _tx_after_1()
+        return _completion.then(self._tx_responder_grant(), _tx_resume_4)
 
     def _tx_responder_grant(self):
-        return self._tx_responder_reply(VF.turn_grant(self.called, self.bw),
-                                         'session-turn-grant')
+        return self._tx_responder_reply(VF.turn_grant(self.called, self.bw), 'session-turn-grant')
 
     def _tx_responder_reply(self, pairs, packet_kind):
-        self._key(True)
-        try:
-            return self._transmit_audio(MK.synth_tone_pairs(pairs), packet_kind=packet_kind)
-        finally:
-            self._key(False)
+        def _tx_resume_1(_tx_value_2):
+            def _tx_block_3():
+                def _tx_resume_4(_tx_value_5):
+                    return _completion.returned(_tx_value_5)
+                return _completion.then(self._transmit_audio(MK.synth_tone_pairs(pairs), packet_kind=packet_kind), _tx_resume_4)
+            def _tx_block_6():
+                return _completion.NEXT
+            def _tx_block_7():
+                def _tx_resume_8(_tx_value_9):
+                    return _completion.NEXT
+                return _completion.then(self._key(False), _tx_resume_8)
+            def _tx_after_10(_tx_flow_11):
+                if _tx_flow_11.kind == "return":
+                    return _tx_flow_11.value
+                return
+            return _completion.then(_completion.protected(_tx_block_3, [], _tx_block_6, _tx_block_7), _tx_after_10)
+        return _completion.then(self._key(True), _tx_resume_1)
 
     def _setup_query_pending(self) -> bool:
         context = (self.caller, self.called, self.progress)
@@ -12669,7 +14841,7 @@ class VaraStationHandshake:
                 and self._answer_owed is None
                 and machine.W is None
                 and (machine.A is None or machine.before_data and machine.A.kind == 'nak')
-                and time.monotonic() - self._progress_at < _MAX_WITHOUT_PROGRESS * _IDLE_POLL_S)
+                and self._clock() - self._progress_at < _MAX_WITHOUT_PROGRESS * _IDLE_POLL_S)
 
     def _idle_contact_is_progress(self) -> bool:
         """Keep an idle chat alive, but never extend an unfinished exchange."""
@@ -12678,30 +14850,53 @@ class VaraStationHandshake:
                 and self._close_asked_at is None)
 
     def _answer_setup_query(self) -> bool:
+        sent: object
         if not self._setup_query_pending():
             return False
+        def _tx_after_1():
+            def _tx_resume_2(_tx_value_3):
+                nonlocal sent
+                sent = _tx_value_3
+                def _tx_after_4():
+                    self.io.log('rx post-setup answer query — ' +
+                                ('sent responder idle' if sent else 'responder idle was not transmitted'))
+                    return sent
+                if sent:
+                    def _tx_after_5():
+                        # The query proves the caller heard setup; its greeting now
+                        # belongs to the setup grant, not the unconfirmed-ack timer.
+                        self._acked_at = None
+                        return _tx_after_4()
+                    if self._setup_grant_pending:
+                        def _tx_resume_6(_tx_value_7):
+                            self._consume_setup_grant()
+                            return _tx_after_5()
+                        # The setup idle grants a receive window without taking back
+                        # an outstanding ask of ours. Repeated queries only re-key it.
+                        return _completion.then(self._grant_rx_window(), _tx_resume_6)
+                    return _tx_after_5()
+                return _tx_after_4()
+            return _completion.then(self._send_burst(VF.SESSION_TURN_IDLE_RESPONDER), _tx_resume_2)
+        def _tx_resume_8(_tx_value_9):
+            if _tx_value_9:
+                return False
+            return _tx_after_1()
         # Preserve pending host bytes and the peer's turn. Neither this query
         # nor our own reply advances the no-progress deadline. A refused reply
         # leaves this obligation available for the next complete query.
-        if self._close_expired_greeting():
-            return False
-        sent = self._send_burst(VF.SESSION_TURN_IDLE_RESPONDER)
-        if sent:
-            if self._setup_grant_pending:
-                # The setup idle grants a receive window without taking back
-                # an outstanding ask of ours. Repeated queries only re-key it.
-                self._grant_rx_window()
-                self._consume_setup_grant()
-            # The query proves the caller heard setup; its greeting now
-            # belongs to the setup grant, not the unconfirmed-ack timer.
-            self._acked_at = None
-        self.io.log('rx post-setup answer query — ' +
-                    ('sent responder idle' if sent else 'responder idle was not transmitted'))
-        return sent
+        return _completion.then(self._close_expired_greeting(), _tx_resume_8)
 
     def _answer_responder_control(self, kind, *, query_held: float = 0.0):
+        long: object
+        opening: object
+        phase: object
+        repeated: object
+        sent: object
+        short: object
+        start: object
+        traffic: object
         self._handover_unheard = False
-        self._peer_heard_at = time.monotonic()
+        self._peer_heard_at = self._clock()
         queries = (*VF.SESSION_ANSWER_QUERIES_SHORT, *VF.SESSION_INTERMEDIATE_ANSWER_QUERIES)
         if kind not in queries:
             self._setup_answer_for = None
@@ -12712,173 +14907,269 @@ class VaraStationHandshake:
             self.io.log('rx disconnect-request — session closed')
             self._disconnected()
             return
-        if kind in (VF.SESSION_TURN_REQUEST, VF.SESSION_TURN_REQUEST_SHORT):
-            if self._final_request_granted and self.turn == _TURN_PEER:
-                self._tx_responder_grant()
-                return
-            if (self._tx_pending is not None or self._held_answer is not None
-                    or self._close_asked_at is not None):
-                return
-            repeated = (self.turn == _TURN_PEER
-                        and self._answer_owed == _OWED_OVER)
-            if repeated and not self._owed_block:
-                # DATA already arrived in this turn. A late request cannot
-                # replace its ACK with a missing-DATA obligation.
-                return
-            sent = self._tx_responder_grant()
-            if sent:
-                if repeated:
-                    # A lost grant may be repeated, but that is neither a new
-                    # receive transaction nor forward progress.
+        def _tx_after_1():
+            def _tx_after_2():
+                def _tx_after_3():
+                    def _tx_after_4():
+                        nonlocal phase
+                        def _tx_after_5():
+                            def _tx_after_6():
+                                def _tx_after_7():
+                                    nonlocal phase
+                                    def _tx_after_8():
+                                        def _tx_after_9():
+                                            nonlocal long, opening, short, start
+                                            self.io.log(f'rx {kind.name} for {self.called} — answering with responder control')
+                                            if kind in _RESPONDER_CONFIRM_START_500 and self._link_high_speed:
+                                                start = _RESPONDER_CONFIRM_START_500[kind]
+                                                if self._chat_profile:
+                                                    # Under CHAT the link-setup's ask already started us, and a
+                                                    # confirm (a CHAT caller keys none) cannot raise it past
+                                                    # what the caller said it reads.
+                                                    start = min(start, self._setup_ask)
+                                                self._start_at(start)
+                                            short = kind in _RESPONDER_CONFIRM_START_500
+                                            long = kind in _RESPONDER_CONFIRM_LONG_500.values() or kind is VF.SESSION_KEEPALIVE_A
+                                            # Nothing waits for the confirm under CHAT, but the caller's 32-symbol
+                                            # confirm behind our answer to its first still hands us the turn  [see
+                                            # _took_confirm_ack], and a greeting queued at CONNECTED is delivered there.
+                                            if chat_opening and short:
+                                                self._chat_opening = self.progress
+                                            opening = self._awaiting_caller_confirm or chat_opening and long and bool(self._txq)
+                                            def _tx_after_10():
+                                                nonlocal traffic
+                                                # Under CHAT an answerer says traffic with frame 0 and idle with
+                                                # frame 1, and a caller holding the turn hands it over on frame 0. An
+                                                # answerer with host data asks with frame 0 and waits for the caller's
+                                                # handover (2026-10-18 pairs), so a keepalive
+                                                # behind an ask whose handover was lost is asked again.
+                                                # With CHAT off, no session recording answers a caller keepalive with
+                                                # data queued. A BW2300 responder not holding the turn requested
+                                                # it with 1078/1 when a payload arrived and transmitted after the grant
+                                                # (2026-08-30; 2026-08-26 in vara_frames
+                                                # SESSION_TURN_REQUEST_RESPONDER). The non-CHAT frame-0 answer is an
+                                                # extrapolation at every bandwidth, for any keepalive reaching this
+                                                # fallthrough with data queued.
+                                                traffic = (bool(self._txq)
+                                                           and self.turn in (_TURN_PEER, _TURN_ASKED)
+                                                           and self._tx_pending is None and self._answer_owed is None)
+                                                def _tx_after_11():
+                                                    return
+                                                def _tx_resume_12(_tx_value_13):
+                                                    if _tx_value_13:
+                                                        if traffic:
+                                                            if not short:
+                                                                self.turn = _TURN_ASKED
+                                                                self.io.log(f'{len(self._txq)} block(s) queued — asked {self.caller} '
+                                                                            'for the turn in answer to its keepalive')
+                                                                return _tx_after_11()
+                                                            return _tx_after_11()
+                                                        if traffic:
+                                                            self.turn = _TURN_ASKED
+                                                            self.io.log(f'{len(self._txq)} block(s) queued — asked {self.caller} '
+                                                                        'for the turn in answer to its keepalive')
+                                                            return _tx_after_11()
+                                                        return _tx_after_11()
+                                                    if _tx_value_13:
+                                                        self.turn = _TURN_ASKED
+                                                        self.io.log(f'{len(self._txq)} block(s) queued — asked {self.caller} '
+                                                                    'for the turn in answer to its keepalive')
+                                                        return _tx_after_11()
+                                                    return _tx_after_11()
+                                                return _completion.then(self._tx_control_burst(0 if short or traffic else 1), _tx_resume_12)
+                                            if opening and (short and self._txq or long):
+                                                self.turn = _TURN_OURS
+                                                self._initial_answer_turn = self.bw == '500'
+                                                self._owe_nothing()
+                                                def _tx_after_14():
+                                                    self._awaiting_caller_confirm = False
+                                                    def _tx_resume_15(_tx_value_16):
+                                                        return
+                                                    # An empty initial turn is held and polled, just like a later
+                                                    # handover. The peer answers this IDLE before a new host write
+                                                    # can ask with BREAK; sending DATA now collides with that answer.
+                                                    return _completion.then(self._hold_idle(), _tx_resume_15)
+                                                if self._txq:
+                                                    def _tx_resume_17(_tx_value_18):
+                                                        if self._tx_pending is not None:
+                                                            self._awaiting_caller_confirm = False
+                                                        elif chat_opening:
+                                                            self._chat_opening = self.progress   # the next confirm opens it again
+                                                        return
+                                                    return _completion.then(self._tx_data_over(), _tx_resume_17)
+                                                return _tx_after_14()
+                                            return _tx_after_10()
+                                        if kind is VF.SESSION_KEEPALIVE_B and self._holding_idle():
+                                            self._progressed()
+                                            self.io.log(f'rx {kind.name} — {self.caller} answered our poll')
+                                            self._poll_answer_by = 0.0
+                                            def _tx_after_19():
+                                                return
+                                            if self._txq and self.turn == _TURN_ASKED:
+                                                self._poll_at = self._clock()
+                                                def _tx_resume_20(_tx_value_21):
+                                                    return _tx_after_19()
+                                                return _completion.then(self._idle_poll(), _tx_resume_20)
+                                            return _tx_after_19()
+                                        return _tx_after_9()
+                                    if kind is VF.SESSION_KEEPALIVE_B and self.bw in ('2300', '2750') and (self._answer_owed == _OWED_RELEASE) and (self._over_answer == ('control', 0)) and (self.turn in (_TURN_PEER, _TURN_ASKED)):
+                                        phase = next((i for group in (VF.SESSION_ANSWER_QUERIES_SHORT,
+                                            VF.SESSION_INTERMEDIATE_ANSWER_QUERIES) for i, query in enumerate(group)
+                                            if kind is query), None)
+                                        def _tx_resume_22(_tx_value_23):
+                                            return
+                                        return _completion.then(self._answer_caller_query(kind, query_phase=phase, query_held=query_held, query_start=self._query_start), _tx_resume_22)
+                                    return _tx_after_8()
+                                if kind is VF.SESSION_OVER_NAK_SHORT:
+                                    def _tx_after_24():
+                                        return
+                                    if self._caller_over_nak_fresh():
+                                        self._answer_query_for = None
+                                        self.io.log(f'rx {kind.name} — {self.caller} did not read our over')
+                                        def _tx_resume_25(_tx_value_26):
+                                            return _tx_after_24()
+                                        return _completion.then(self._retry_data_over(peer_asked=True, adapt=True, nak_step=2), _tx_resume_25)
+                                    return _tx_after_24()
+                                return _tx_after_7()
+                            if kind is VF.SESSION_DRAINED:
+                                def _tx_after_27():
+                                    return
+                                # A caller polled from a held turn answers our frame 0 with its
+                                # drained frame, and the answerer's DATA follows. Below the base
+                                # level it is also the caller's hand-over behind our answer to its
+                                # last over, or behind the traffic we granted it, which it had
+                                # not  [see _release_turn, _granted_over_unread].
+                                if self.turn == _TURN_ASKED or (self.turn == _TURN_PEER and (self._answer_owed == _OWED_RELEASE or self._granted_over_unread())):
+                                    def _tx_resume_28(_tx_value_29):
+                                        return _tx_after_27()
+                                    return _completion.then(self._take_caller_release(), _tx_resume_28)
+                                return _tx_after_27()
+                            return _tx_after_6()
+                        if kind in (*VF.SESSION_ANSWER_QUERIES_SHORT, *VF.SESSION_INTERMEDIATE_ANSWER_QUERIES):
+                            phase = next((i for group in (VF.SESSION_ANSWER_QUERIES_SHORT,
+                                VF.SESSION_INTERMEDIATE_ANSWER_QUERIES) for i, query in enumerate(group)
+                                if kind is query), None)
+                            def _tx_resume_30(_tx_value_31):
+                                return
+                            return _completion.then(self._answer_caller_query(kind, query_phase=phase, query_held=query_held, query_start=self._query_start), _tx_resume_30)
+                        return _tx_after_5()
+                    if kind is VF.SESSION_TURN_IDLE:
+                        def _tx_after_32():
+                            return
+                        # The caller holding its turn idle has nothing outstanding from us:
+                        # The recorded station keys it every 3.1 s behind eleven unanswered frame-1 acks
+                        # of our last over (2026-10-23, noise 0.55 and 0.9), where
+                        # an over it had not read draws its NAKs and queries instead.
+                        if self.turn == _TURN_OURS and self._tx_pending is not None and _phy.over_is_last(self._tx_pending[0], self.caller):
+                            self.io.log(f"rx {kind.name} — {self.caller} holds the turn idle, "
+                                        "so our last over was taken")
+                            def _tx_resume_33(_tx_value_34):
+                                return _tx_after_32()
+                            return _completion.then(self._took_control_burst(idle=True, recovered=True), _tx_resume_33)
+                        def _tx_after_35():
+                            return _tx_after_32()
+                        if self.turn == _TURN_PEER and self._released and self._initial_answer_turn and (self._tx_pending is None) and (not self._txq):
+                            self._peer_heard_at = self._clock()
+                            def _tx_after_36():
+                                return _tx_after_35()
+                            def _tx_resume_37(_tx_value_38):
+                                if _tx_value_38:
+                                    self.idle_answers += 1
+                                    return _tx_after_36()
+                                return _tx_after_36()
+                            # Behind the greeting's grant a caller with nothing to send
+                            # polls once in 11 symbols, then holds the turn in this form.
+                            # Like that poll's answer, this one winds no clock.
+                            return _completion.then(self._send_burst(VF.SESSION_IDLE_RESPONSE), _tx_resume_37)
+                        def _tx_after_39():
+                            return _tx_after_35()
+                        if self._caller_holds_released_turn():
+                            def _tx_resume_40(_tx_value_41):
+                                return _tx_after_39()
+                            # The idle at 32 symbols is the poll control frame 1 is: an
+                            # answerer answers it with the 32-symbol idle response,
+                            # and Xara repeats it unanswered until its watchdog closes.
+                            return _completion.then(self._caller_holds_control(1), _tx_resume_40)
+                        elif self._idle_contact_is_progress():
+                            self._progressed()
+                        return _tx_after_39()
+                    return _tx_after_4()
+                if kind is VF.SESSION_TURN_IDLE_SHORT:
+                    def _tx_after_42():
+                        return
+                    if self._tx_pending is None:
+                        def _tx_resume_43(_tx_value_44):
+                            return _tx_after_42()
+                        return _completion.then(self._hold_released_turn(), _tx_resume_43)
+                    return _tx_after_42()
+                return _tx_after_3()
+            if kind is VF.SESSION_TURN_RELEASE:
+                def _tx_resume_45(_tx_value_46):
                     return
-                # A request is traffic: its over follows at the level we last
-                # asked, also from a turn we held while asking for it ourselves.
-                self._lv_owed = True
-                self._hand_turn_over()
-                self._owe_nothing()
-                self._over_answer = None
-                self._answer_owed = _OWED_OVER
-                self._owed_block = True
-                self._poll_at = None
-                self._released_form = None
-                self._awaiting_caller_confirm = False
-                self._progressed()
-            return
-        if kind is VF.SESSION_TURN_RELEASE:
-            self._take_caller_release()
-            return
-        if kind is VF.SESSION_TURN_IDLE_SHORT:
-            if self._tx_pending is None:
-                self._hold_released_turn()
-            return
-        if kind is VF.SESSION_TURN_IDLE:
-            # The caller holding its turn idle has nothing outstanding from us:
-            # VARA HF keys it every 3.1 s behind eleven unanswered frame-1 acks
-            # of our last over (2026-10-23, noise 0.55 and 0.9), where
-            # an over it had not read draws its NAKs and queries instead.
-            if (self.turn == _TURN_OURS and self._tx_pending is not None
-                    and _phy.over_is_last(self._tx_pending[0], self.caller)):
-                self.io.log(f"rx {kind.name} — {self.caller} holds the turn idle, "
-                            "so our last over was taken")
-                self._took_control_burst(idle=True, recovered=True)
-            elif (self.turn == _TURN_PEER and self._released and self._initial_answer_turn
-                    and self._tx_pending is None and not self._txq):
-                # Behind the greeting's grant a caller with nothing to send
-                # polls once in 11 symbols, then holds the turn in this form.
-                # Like that poll's answer, this one winds no clock.
-                self._peer_heard_at = time.monotonic()
-                if self._send_burst(VF.SESSION_IDLE_RESPONSE):
-                    self.idle_answers += 1
-            elif self._caller_holds_released_turn():
-                # The idle at 32 symbols is the poll control frame 1 is: a
-                # VARA HF answerer answers it with the 32-symbol idle response,
-                # and Xara repeats it unanswered until its watchdog closes.
-                self._caller_holds_control(1)
-            elif self._idle_contact_is_progress():
-                self._progressed()
-            return
-        if kind in (*VF.SESSION_ANSWER_QUERIES_SHORT, *VF.SESSION_INTERMEDIATE_ANSWER_QUERIES):
-            phase = next((i for group in (VF.SESSION_ANSWER_QUERIES_SHORT,
-                VF.SESSION_INTERMEDIATE_ANSWER_QUERIES) for i, query in enumerate(group)
-                if kind is query), None)
-            self._answer_caller_query(kind, query_phase=phase, query_held=query_held,
-                                      query_start=self._query_start)
-            return
-        if kind is VF.SESSION_DRAINED:
-            # A caller polled from a held turn answers our frame 0 with its
-            # drained frame, and the answerer's DATA follows. Below the base
-            # level it is also the caller's hand-over behind our answer to its
-            # last over, or behind the traffic we granted it, which it had
-            # not  [see _release_turn, _granted_over_unread].
-            if (self.turn == _TURN_ASKED or self.turn == _TURN_PEER
-                    and (self._answer_owed == _OWED_RELEASE or self._granted_over_unread())):
-                self._take_caller_release()
-            return
-        if kind is VF.SESSION_OVER_NAK_SHORT:
-            if self._caller_over_nak_fresh():
-                self._answer_query_for = None
-                self.io.log(f'rx {kind.name} — {self.caller} did not read our over')
-                self._retry_data_over(peer_asked=True, adapt=True, nak_step=2)
-            return
-        if (kind is VF.SESSION_KEEPALIVE_B and self.bw in ('2300', '2750')
-                and self._answer_owed == _OWED_RELEASE
-                and self._over_answer == ("control", 0)
-                and self.turn in (_TURN_PEER, _TURN_ASKED)):
-            phase = next((i for group in (VF.SESSION_ANSWER_QUERIES_SHORT,
-                VF.SESSION_INTERMEDIATE_ANSWER_QUERIES) for i, query in enumerate(group)
-                if kind is query), None)
-            self._answer_caller_query(kind, query_phase=phase, query_held=query_held,
-                                      query_start=self._query_start)
-            return
-        if kind is VF.SESSION_KEEPALIVE_B and self._holding_idle():
-            self._progressed()
-            self.io.log(f'rx {kind.name} — {self.caller} answered our poll')
-            self._poll_answer_by = 0.0
-            if self._txq and self.turn == _TURN_ASKED:
-                self._poll_at = time.monotonic()
-                self._idle_poll()
-            return
-        self.io.log(f'rx {kind.name} for {self.called} — answering with responder control')
-        if kind in _RESPONDER_CONFIRM_START_500 and self._link_high_speed:
-            start = _RESPONDER_CONFIRM_START_500[kind]
-            if self._chat_profile:
-                # Under CHAT the link-setup's ask already started us, and a
-                # confirm (a VARA HF CHAT caller keys none) cannot raise it past
-                # what the caller said it reads.
-                start = min(start, self._setup_ask)
-            self._start_at(start)
-        short = kind in _RESPONDER_CONFIRM_START_500
-        long = kind in _RESPONDER_CONFIRM_LONG_500.values() or kind is VF.SESSION_KEEPALIVE_A
-        # Nothing waits for the confirm under CHAT, but the caller's 32-symbol
-        # confirm behind our answer to its first still hands us the turn  [see
-        # _took_confirm_ack], and a greeting queued at CONNECTED is delivered there.
-        if chat_opening and short:
-            self._chat_opening = self.progress
-        opening = self._awaiting_caller_confirm or chat_opening and long and bool(self._txq)
-        if opening and (short and self._txq or long):
-            self.turn = _TURN_OURS
-            self._initial_answer_turn = self.bw == '500'
-            self._owe_nothing()
-            if self._txq:
-                self._tx_data_over()
-                if self._tx_pending is not None:
-                    self._awaiting_caller_confirm = False
-                elif chat_opening:
-                    self._chat_opening = self.progress   # the next confirm opens it again
-                return
-            self._awaiting_caller_confirm = False
-            # An empty initial turn is held and polled, just like a later
-            # handover. The peer answers this IDLE before a new host write
-            # can ask with BREAK; sending DATA now collides with that answer.
-            self._hold_idle()
-            return
-        # Under CHAT a VARA HF answerer says traffic with frame 0 and idle with
-        # frame 1, and a caller holding the turn hands it over on frame 0. An
-        # answerer with host data asks with frame 0 and waits for the caller's
-        # handover (2026-10-18 VARA HF pairs), so a keepalive
-        # behind an ask whose handover was lost is asked again.
-        # With CHAT off, no VARA HF recording answers a caller keepalive with
-        # data queued. A VARA HF BW2300 responder not holding the turn requested
-        # it with 1078/1 when a payload arrived and transmitted after the grant
-        # (2026-08-30; 2026-08-26 in vara_frames
-        # SESSION_TURN_REQUEST_RESPONDER). The non-CHAT frame-0 answer is an
-        # extrapolation at every bandwidth, for any keepalive reaching this
-        # fallthrough with data queued.
-        traffic = (bool(self._txq)
-                   and self.turn in (_TURN_PEER, _TURN_ASKED)
-                   and self._tx_pending is None and self._answer_owed is None)
-        if self._tx_control_burst(0 if short or traffic else 1) and traffic and not short:
-            self.turn = _TURN_ASKED
-            self.io.log(f'{len(self._txq)} block(s) queued — asked {self.caller} '
-                        'for the turn in answer to its keepalive')
+                return _completion.then(self._take_caller_release(), _tx_resume_45)
+            return _tx_after_2()
+        if kind in (VF.SESSION_TURN_REQUEST, VF.SESSION_TURN_REQUEST_SHORT):
+            def _tx_after_47():
+                nonlocal repeated
+                if (self._tx_pending is not None or self._held_answer is not None
+                        or self._close_asked_at is not None):
+                    return
+                repeated = (self.turn == _TURN_PEER
+                            and self._answer_owed == _OWED_OVER)
+                if repeated and not self._owed_block:
+                    # DATA already arrived in this turn. A late request cannot
+                    # replace its ACK with a missing-DATA obligation.
+                    return
+                def _tx_resume_48(_tx_value_49):
+                    nonlocal sent
+                    sent = _tx_value_49
+                    def _tx_after_50():
+                        return
+                    if sent:
+                        if repeated:
+                            # A lost grant may be repeated, but that is neither a new
+                            # receive transaction nor forward progress.
+                            return
+                        # A request is traffic: its over follows at the level we last
+                        # asked, also from a turn we held while asking for it ourselves.
+                        self._lv_owed = True
+                        def _tx_resume_51(_tx_value_52):
+                            self._owe_nothing()
+                            self._over_answer = None
+                            self._answer_owed = _OWED_OVER
+                            self._owed_block = True
+                            self._poll_at = None
+                            self._released_form = None
+                            self._awaiting_caller_confirm = False
+                            self._progressed()
+                            return _tx_after_50()
+                        return _completion.then(self._hand_turn_over(), _tx_resume_51)
+                    return _tx_after_50()
+                return _completion.then(self._tx_responder_grant(), _tx_resume_48)
+            if self._final_request_granted and self.turn == _TURN_PEER:
+                def _tx_resume_53(_tx_value_54):
+                    return
+                return _completion.then(self._tx_responder_grant(), _tx_resume_53)
+            return _tx_after_47()
+        return _tx_after_1()
 
     def _stream_answer(self, samples) -> bool:
         previous = getattr(self, '_control_reader', None)
         self._control_reader = 'answer'
-        try:
-            return self._stream_answer_read(samples)
-        finally:
+        def _tx_block_1():
+            def _tx_resume_2(_tx_value_3):
+                return _completion.returned(_tx_value_3)
+            return _completion.then(self._stream_answer_read(samples), _tx_resume_2)
+        def _tx_block_4():
+            return _completion.NEXT
+        def _tx_block_5():
             self._control_reader = previous
+            return _completion.NEXT
+        def _tx_after_6(_tx_flow_7):
+            if _tx_flow_7.kind == "return":
+                return _tx_flow_7.value
+            return
+        return _completion.then(_completion.protected(_tx_block_1, [], _tx_block_4, _tx_block_5), _tx_after_6)
 
     def _stream_answer_read(self, samples) -> bool:
         """Everything else the peer keys at us in the connected state, found on the
@@ -12937,6 +15228,17 @@ class VaraStationHandshake:
         each search took its own. The fourth added 1.1 ms to a 0.5 s block, which
         is what a search that reuses the transform costs.
         """
+        aged: object
+        continues: object
+        data_nak: object
+        frame: object
+        limit: object
+        phase: object
+        poll: object
+        query_ends_window: object
+        query_start: object
+        took: object
+        wait: object
         if self.state != VaraState.CONNECTED or self.role != "initiator":
             self._reset_answer_search()
             return False
@@ -12968,290 +15270,370 @@ class VaraStationHandshake:
         self._ans_due = _next_scan(len(self._ans_buf), _SESSION_MIN)
         self._ans_wake = False
         track = self._cached_control(buf, band=self._band, bin_offset=self._grid)
-        if self._take_unsolicited_short_nak(buf, track, stream=True):
-            return True
-        if self._peer_receiver_close(buf, track):
-            self._reset_answer_search()
-            self._took_peer_close('receiver-disconnect')
-            return True
-        if self._peer_short_close(buf, track):
-            self._reset_answer_search()
-            self._took_peer_close(VF.SESSION_DISCONNECT_REQ_RESPONDER_SHORT.name)
-            return True
-        took, aged, query_ends_window = None, False, False
-        self._responder_nak_wait_samples = 0
-        self._intermediate_answer_wait_samples = 0
-        data_nak = self._peer_data_nak(buf, track)
-        if self._data_nak_wait_samples:
-            self._wake_answer_scan(self._data_nak_wait_samples)
-        if data_nak:
-            took = self._took_data_nak
-        elif self._peer_query_turn_idle(buf, track):
-            took = self._took_query_turn_idle
-            aged = True
-        elif (self.turn == _TURN_PEER and self._released and self._tx_pending is None
-              and (poll := self._peer_poll_held(buf)) is not None
-              and poll[1] == VF.SESSION_TURN_IDLE_RESPONDER.name):
-            # The idle at 32 symbols, 1078/63: VARA HF holds a BW500 turn with it,
-            # Xara polls the empty turn our release handed it with it. Either way
-            # it is a poll, answered behind its end.
-            if (took := self._answer_to_poll(*poll)) is None:
+        def _tx_after_1():
+            nonlocal aged, continues, data_nak, frame, limit, phase, poll, query_ends_window, query_start, took
+            if self._peer_receiver_close(buf, track):
+                self._reset_answer_search()
+                self._took_peer_close('receiver-disconnect')
+                return True
+            if self._peer_short_close(buf, track):
+                self._reset_answer_search()
+                self._took_peer_close(VF.SESSION_DISCONNECT_REQ_RESPONDER_SHORT.name)
+                return True
+            took, aged, query_ends_window = None, False, False
+            self._responder_nak_wait_samples = 0
+            self._intermediate_answer_wait_samples = 0
+            data_nak = self._peer_data_nak(buf, track)
+            if self._data_nak_wait_samples:
+                self._wake_answer_scan(self._data_nak_wait_samples)
+            def _tx_after_2():
+                nonlocal wait
+                if took is not None and self._held_answer is not None and not query_ends_window:
+                    # A WINDOW OF THE PEER'S IS STILL OPEN. Whatever this frame was, the
+                    # peer cannot be answering us in the middle of its own transmission,
+                    # and the burst that would go out here lands on the block this
+                    # station is still waiting to decode  [see _answer_over]. The over
+                    # search keeps the audio either way.
+                    self.io.log(f"{self.called} is mid-window — not answering the frame "
+                                "named in it")
+                    return False
+                if took is None:
+                    if self._intermediate_answer_wait_samples:
+                        self._wake_answer_scan(self._intermediate_answer_wait_samples)
+                    if self._responder_nak_wait_samples:
+                        self._wake_answer_scan(self._responder_nak_wait_samples)
+                    # False even where the cadence was named: only a keying makes the
+                    # audio either side of this block two signals, and the over search is
+                    # still owed every sample of a block that keyed nothing  [see _key].
+                    return False
+                if not aged and (wait := self._answer_early()):
+                    self._wake_answer_scan(wait)
+                    return False
+                self._handover_unheard = False
+                self._reset_answer_search()
+                def _tx_resume_3(_tx_value_4):
+                    return True
+                return _completion.then(took(), _tx_resume_3)
+            if data_nak:
+                took = self._took_data_nak
+                return _tx_after_2()
+            def _tx_after_5():
+                return _tx_after_2()
+            if self._peer_query_turn_idle(buf, track):
+                took = self._took_query_turn_idle
+                aged = True
+                return _tx_after_5()
+            def _tx_after_6():
+                return _tx_after_5()
+            if self.turn == _TURN_PEER and self._released and (self._tx_pending is None) and ((poll := self._peer_poll_held(buf)) is not None) and (poll[1] == VF.SESSION_TURN_IDLE_RESPONDER.name):
+                # The idle at 32 symbols, 1078/63: a BW500 station holds the turn with it,
+                # Xara polls the empty turn our release handed it with it. Either way
+                # it is a poll, answered behind its end.
+                # Read whole, so ahead of the length below: the peer's poll behind our
+                # release ends 0.55 s past our unkey. Asked, its grant is read first.
+                if (took := self._answer_to_poll(*poll)) is None:
+                    # The continue burst is the only frame here short enough to be whole
+                    # in a buffer this size, and its own recogniser needs all eight of its
+                    # symbols delivered. The others are named off a third of themselves —
+                    # the control burst off its four-pair preamble, the 32-symbol frames
+                    # off nine of their tones — and every one of them is answered by
+                    # keying, which at this length would go out across a peer that is
+                    # still transmitting.
+                    return False
+                aged = True
+                return _tx_after_6()
+            def _tx_after_7():
+                return _tx_after_6()
+            if self._peer_intermediate_query_answer(buf, track):
+                took = self._took_intermediate_query_answer
+                return _tx_after_7()
+            def _tx_after_8():
+                return _tx_after_7()
+            if self._peer_receive_ack_confirmation(buf, track):
+                took = self._took_idle_response
+                return _tx_after_8()
+            def _tx_after_9():
+                return _tx_after_8()
+            if self._peer_idle_hand_back(buf, track):
+                took = self._hold_handed_back_turn
+                return _tx_after_9()
+            def _tx_after_10():
+                return _tx_after_9()
+            if self._peer_low_record_answer(buf, track):
+                self.io.log(f"rx {self.called}'s answer to a record-"
+                            f"{self._tx_pending[2]} over, frame "
+                            f"{self._continue_frame[1]} — it was heard")
+                took = self._took_over_continue
+                return _tx_after_10()
+            def _tx_after_11():
+                return _tx_after_10()
+            if self._peer_short_continue(buf, track):
+                self.io.log('rx responder short16 over-continue — outstanding DATA heard')
+                took = self._took_over_continue
+                return _tx_after_11()
+            def _tx_after_12():
+                return _tx_after_11()
+            if self.turn == _TURN_PEER and self._link_high_speed and self._lv_owed and (self._held_answer is None) and (not self._repeat_query_500()) and (self._peer_over_poll_at(buf, track) is not None):
+                # Ahead of the continue reader, whose generic eight-symbol shape
+                # takes this frame as a stall answer and clears the debt.
+                took = self._took_over_poll
+                return _tx_after_12()
+            def _tx_after_13():
+                return _tx_after_12()
+            if self.turn in (_TURN_PEER, _TURN_ASKED) and (self._rx_window.W is not None or self._answer_owed in (_OWED_OVER, _OWED_RELEASE) or self._first_over_owed() or self._query_data_due or (self._link_high_speed and self._lv_owed and self._rx_failed)) and ((phase := self._peer_answer_query_phase(buf, track)) is not None):
+                took = lambda: self._took_answer_query(phase, query_start=self._query_start)
+                query_ends_window = True
+                return _tx_after_13()
+            def _tx_after_14():
+                return _tx_after_13()
+            if (self.turn == _TURN_OURS or self._stalled()) and self._tx_pending is None and ((query_start := self._peer_nak_query_start(buf, track)) is not None):
+                took = lambda: self._took_nak(query_start=query_start)
+                return _tx_after_14()
+            def _tx_after_15():
+                return _tx_after_14()
+            if (self.turn == _TURN_OURS or self._stalled()) and self._tx_pending is not None and self._peer_over_continue(buf, track):
+                self.io.log(f"rx over-continue from {self.called} — the over was "
+                            "heard and the next one is asked for")
+                took = (self._took_over_continue if self.turn == _TURN_OURS
+                        else self._took_stall_answer)
+                return _tx_after_15()
+            def _tx_after_16():
+                return _tx_after_15()
+            if self._held_continue(buf):
+                # The fallback, at the first scan its span has ended in. VE3WLR's
+                # transmitter loses the first two symbols of every burst, and on
+                # 2026-09-23 every continue it keyed was left to the query's last
+                # look: the next over went out 1.3-1.5 s late, and both that did
+                # drew silence  [see _held_continue].
+                self.io.log(f"rx over-continue from {self.called} — scored whole at "
+                            f"frame {self._continue_frame[1]}, the over was heard and "
+                            "the next one is asked for")
+                took = self._took_over_continue
+                return _tx_after_16()
+            def _tx_after_17():
+                return _tx_after_16()
+            if self.turn == _TURN_PEER and self._released and self._ask_outstanding() and ((poll := self._peer_poll_held(buf)) is not None):
+                if (took := self._answer_to_poll(*poll)) is None:
+                    return False
+                aged = True
+                return _tx_after_17()
+            def _tx_after_18():
+                return _tx_after_17()
+            if len(buf) < _SESSION_MIN:
                 return False
-            aged = True
-        elif self._peer_intermediate_query_answer(buf, track):
-            took = self._took_intermediate_query_answer
-        elif self._peer_receive_ack_confirmation(buf, track):
-            took = self._took_idle_response
-        elif self._peer_idle_hand_back(buf, track):
-            took = self._hold_handed_back_turn
-        elif self._peer_low_record_answer(buf, track):
-            self.io.log(f"rx {self.called}'s answer to a record-"
-                        f"{self._tx_pending[2]} over, frame "
-                        f"{self._continue_frame[1]} — it was heard")
-            took = self._took_over_continue
-        elif (self.turn == _TURN_PEER and self._link_high_speed and self._lv_owed
-              and self._held_answer is None
-              and not self._repeat_query_500()
-              and self._peer_over_poll_at(buf, track) is not None):
-            # Ahead of the continue reader, whose generic eight-symbol shape
-            # takes this frame as a stall answer and clears the debt.
-            took = self._took_over_poll
-        elif (self.turn in (_TURN_PEER, _TURN_ASKED)
-              and (self._rx_window.W is not None
-                   or self._answer_owed in (_OWED_OVER, _OWED_RELEASE) or self._first_over_owed()
-                   or self._query_data_due
-                   or (self._link_high_speed and self._lv_owed and self._rx_failed))
-              and (phase := self._peer_answer_query_phase(buf, track)) is not None):
-            took = lambda: self._took_answer_query(phase, query_start=self._query_start)
-            query_ends_window = True
-        elif ((self.turn == _TURN_OURS or self._stalled())
-              and self._tx_pending is None
-              and (query_start := self._peer_nak_query_start(buf, track)) is not None):
-            took = lambda: self._took_nak(query_start=query_start)
-        elif ((self.turn == _TURN_OURS or self._stalled())
-              and self._tx_pending is not None
-              and self._peer_over_continue(buf, track)):
-            self.io.log(f"rx over-continue from {self.called} — the over was "
-                        "heard and the next one is asked for")
-            took = (self._took_over_continue if self.turn == _TURN_OURS
-                    else self._took_stall_answer)
-        elif self._held_continue(buf):
-            # The fallback, at the first scan its span has ended in. VE3WLR's
-            # transmitter loses the first two symbols of every burst, and on
-            # 2026-09-23 every continue it keyed was left to the query's last
-            # look: the next over went out 1.3-1.5 s late, and both that did
-            # drew silence  [see _held_continue].
-            self.io.log(f"rx over-continue from {self.called} — scored whole at "
-                        f"frame {self._continue_frame[1]}, the over was heard and "
-                        "the next one is asked for")
-            took = self._took_over_continue
-        elif (self.turn == _TURN_PEER and self._released and self._ask_outstanding()
-              and (poll := self._peer_poll_held(buf)) is not None):
-            # Read whole, so ahead of the length below: the peer's poll behind our
-            # release ends 0.55 s past our unkey. Asked, its grant is read first.
-            if (took := self._answer_to_poll(*poll)) is None:
-                return False
-            aged = True
-        elif len(buf) < _SESSION_MIN:
-            # The continue burst is the only frame here short enough to be whole
-            # in a buffer this size, and its own recogniser needs all eight of its
-            # symbols delivered. The others are named off a third of themselves —
-            # the control burst off its four-pair preamble, the 32-symbol frames
-            # off nine of their tones — and every one of them is answered by
-            # keying, which at this length would go out across a peer that is
-            # still transmitting.
-            return False
-        elif self._peer_asks_behind_release(buf, track):
-            took = self._took_turn_request
-        elif ((self.turn == _TURN_OURS or self._stalled())
-              and self._peer_responder_nak(buf, track)):
-            # Out of turn what the peer could not read is our acknowledgement, so
-            # the ladder re-keys that and no DATA goes out  [see _took_nak, the
-            # same split on the caller-side NAK].
-            took = (self._took_responder_nak if self.turn == _TURN_OURS
-                    else self._took_responder_nak_out_of_turn)
-        elif ((self.turn == _TURN_OURS or self._receive_ack_recovery == 'ack')
-              and self._peer_idle_response(buf, track)):
-            took = self._took_idle_response
-        elif self.turn == _TURN_OURS and self._peer_control_burst(buf, track):
-            frame = self._chat_frame(buf)
-            if self._chat_tail_due(frame):
-                return False
-            if (self.chat and self.bw == "500" and frame is None
-                    and self._tx_pending is not None
-                    and _phy.over_is_last(self._tx_pending[0], self.caller)):
-                # No named answer was consumed and nothing keyed. Keep this
-                # callback available to the over reader, including its tail.
-                return False
-            took = lambda: self._took_control_burst(idle=frame == 1, ask=frame == 0,
-                                                 unresolved=frame is None)
-        elif self.turn == _TURN_PEER and self._peer_responder_release(buf, track):
-            took = self._took_responder_release
-        elif self.turn == _TURN_PEER and self._drained_hands_over(buf, track):
-            # The same handover at 32 symbols. `on_rx_audio` has owned it since
-            # the BW500 arms of 2026-09-11, and at 2300/2750 the bracket route is
-            # not where it arrives: K0SI keyed it at 67.334 and 76.734 s of the
-            # 2026-09-16 40 m tape, 31/31 tones, and the energy gate that has
-            # never seen a gateway's short burst missed both — the run named "no
-            # release in K0SI's cadence" and re-keyed the control burst with the
-            # handover on the tape  [see _drained_hands_over].
-            took = self._took_drained_handover
-        elif (self.turn in (_TURN_PEER, _TURN_ASKED)
-              and self._peer_turn_grant(buf, track)):
-            # Before the poll: both are control bursts by their preamble, and
-            # only the tail tells the grant from it. Asked, it is the peer's answer
-            # to our turn-request  [2026-09-28].
-            took = self._took_turn_grant
-        elif (self.turn == _TURN_ASKED and self._ask_outstanding()
-              and (poll := self._peer_poll_held(buf)) is not None):
-            if (took := self._answer_to_poll(*poll)) is None:
-                return False
-            aged = True
-        elif (self.turn == _TURN_PEER and (self._released or self._confirm_open())
-              and not (self.bw == "500" and not self.chat and self._ask_outstanding())
-              and self._peer_control_burst(buf, track)):
-            if not self._confirm_open():
+            def _tx_after_19():
+                return _tx_after_18()
+            if self._peer_asks_behind_release(buf, track):
+                took = self._took_turn_request
+                return _tx_after_19()
+            def _tx_after_20():
+                return _tx_after_19()
+            if (self.turn == _TURN_OURS or self._stalled()) and self._peer_responder_nak(buf, track):
+                # Out of turn what the peer could not read is our acknowledgement, so
+                # the ladder re-keys that and no DATA goes out  [see _took_nak, the
+                # same split on the caller-side NAK].
+                took = (self._took_responder_nak if self.turn == _TURN_OURS
+                        else self._took_responder_nak_out_of_turn)
+                return _tx_after_20()
+            def _tx_after_21():
+                return _tx_after_20()
+            if (self.turn == _TURN_OURS or self._receive_ack_recovery == 'ack') and self._peer_idle_response(buf, track):
+                took = self._took_idle_response
+                return _tx_after_21()
+            def _tx_after_22():
+                return _tx_after_21()
+            if self.turn == _TURN_OURS and self._peer_control_burst(buf, track):
                 frame = self._chat_frame(buf)
-                if self.chat and frame is None:
-                    # The shared preamble cannot distinguish a traffic request
-                    # (frame 0) from an idle poll (frame 1). Keep receiving the
-                    # tail rather than answering an unfinished request as a poll.
-                    self._wake_answer_scan(MK.HOP)
-                    return False
-                if self.bw == "500" and not self._poll_whole(buf, frame if self.chat else 1):
-                    self._wake_answer_scan(_TURNAROUND_STEP // 2)
-                    return False
                 if self._chat_tail_due(frame):
                     return False
-                took = lambda: self._took_peer_control(frame)
-            else:
-                frame = self._peer_control_frame(buf)
-                if frame is None:
-                    # Named off its preamble; the tail that says which is due.
-                    self._wake_answer_scan(4 * MK.HOP)
+                if (self.chat and self.bw == "500" and frame is None
+                        and self._tx_pending is not None
+                        and _phy.over_is_last(self._tx_pending[0], self.caller)):
+                    # No named answer was consumed and nothing keyed. Keep this
+                    # callback available to the over reader, including its tail.
                     return False
-                if self.bw == "500" and not self._poll_whole(buf, frame):
-                    # The callee delivers behind our 32-symbol confirm, and that
-                    # over's head carries the preamble too.
-                    self._wake_answer_scan(_TURNAROUND_STEP // 2)
+                took = lambda: self._took_control_burst(idle=frame == 1, ask=frame == 0,
+                                                     unresolved=frame is None)
+                return _tx_after_22()
+            def _tx_after_23():
+                return _tx_after_22()
+            if self.turn == _TURN_PEER and self._peer_responder_release(buf, track):
+                took = self._took_responder_release
+                return _tx_after_23()
+            def _tx_after_24():
+                return _tx_after_23()
+            if self.turn == _TURN_PEER and self._drained_hands_over(buf, track):
+                # The same handover at 32 symbols. `on_rx_audio` has owned it since
+                # the BW500 arms of 2026-09-11, and at 2300/2750 the bracket route is
+                # not where it arrives: K0SI keyed it at 67.334 and 76.734 s of the
+                # 2026-09-16 40 m tape, 31/31 tones, and the energy gate that has
+                # never seen a gateway's short burst missed both — the run named "no
+                # release in K0SI's cadence" and re-keyed the control burst with the
+                # handover on the tape  [see _drained_hands_over].
+                took = self._took_drained_handover
+                return _tx_after_24()
+            def _tx_after_25():
+                return _tx_after_24()
+            if self.turn in (_TURN_PEER, _TURN_ASKED) and self._peer_turn_grant(buf, track):
+                # Before the poll: both are control bursts by their preamble, and
+                # only the tail tells the grant from it. Asked, it is the peer's answer
+                # to our turn-request  [2026-09-28].
+                took = self._took_turn_grant
+                return _tx_after_25()
+            def _tx_after_26():
+                return _tx_after_25()
+            if self.turn == _TURN_ASKED and self._ask_outstanding() and ((poll := self._peer_poll_held(buf)) is not None):
+                if (took := self._answer_to_poll(*poll)) is None:
                     return False
-                took = self._took_confirm_ack if frame == 0 else self._took_poll
-        elif self._peer_frame(buf, VF.SESSION_DISCONNECT_REQ_RESPONDER,
-                              self.called, track)[2]:
-            took = self._took_peer_close
-        elif self._peer_responder_idle(buf, track):
-            if self._idle_held < 0:
-                self._wake_answer_scan(int(np.ceil(-self._idle_held * MK.FS)))
-                # Its last symbol has not arrived, and this frame is named off
-                # about a third of itself: the fit is allowed a start outside the
-                # audio, which is what reads a burst our own mute cut the head
-                # from. The buffer keeps it and the scan 0.34 s behind this one
-                # names it whole, where taking it here would leave the gap it
-                # opens unmeasurable until the peer keys another 3.4 s later.
-                return False
-            limit = (_IDLE_ANSWER_S if self.bw == "500" and self.role == "initiator"
-                     else _GRANT_FRESH_S)
-            if not self._idle_complete_exact:
-                if self._idle_held < _ANSWER_HELD_S:
-                    self._wake_answer_scan(int(np.ceil((_ANSWER_HELD_S - self._idle_held) * MK.FS)))
+                aged = True
+                return _tx_after_26()
+            def _tx_after_27():
+                return _tx_after_26()
+            if self.turn == _TURN_PEER and (self._released or self._confirm_open()) and (not (self.bw == '500' and (not self.chat) and self._ask_outstanding())) and self._peer_control_burst(buf, track):
+                if not self._confirm_open():
+                    frame = self._chat_frame(buf)
+                    if self.chat and frame is None:
+                        # The shared preamble cannot distinguish a traffic request
+                        # (frame 0) from an idle poll (frame 1). Keep receiving the
+                        # tail rather than answering an unfinished request as a poll.
+                        self._wake_answer_scan(MK.HOP)
+                        return False
+                    if self.bw == "500" and not self._poll_whole(buf, frame if self.chat else 1):
+                        self._wake_answer_scan(_TURNAROUND_STEP // 2)
+                        return False
+                    if self._chat_tail_due(frame):
+                        return False
+                    took = lambda: self._took_peer_control(frame)
+                else:
+                    frame = self._peer_control_frame(buf)
+                    if frame is None:
+                        # Named off its preamble; the tail that says which is due.
+                        self._wake_answer_scan(4 * MK.HOP)
+                        return False
+                    if self.bw == "500" and not self._poll_whole(buf, frame):
+                        # The callee delivers behind our 32-symbol confirm, and that
+                        # over's head carries the preamble too.
+                        self._wake_answer_scan(_TURNAROUND_STEP // 2)
+                        return False
+                    took = self._took_confirm_ack if frame == 0 else self._took_poll
+                return _tx_after_27()
+            def _tx_after_28():
+                return _tx_after_27()
+            if self._peer_frame(buf, VF.SESSION_DISCONNECT_REQ_RESPONDER, self.called, track)[2]:
+                took = self._took_peer_close
+                return _tx_after_28()
+            def _tx_after_29():
+                return _tx_after_28()
+            if self._peer_responder_idle(buf, track):
+                if self._idle_held < 0:
+                    self._wake_answer_scan(int(np.ceil(-self._idle_held * MK.FS)))
+                    # Its last symbol has not arrived, and this frame is named off
+                    # about a third of itself: the fit is allowed a start outside the
+                    # audio, which is what reads a burst our own mute cut the head
+                    # from. The buffer keeps it and the scan 0.34 s behind this one
+                    # names it whole, where taking it here would leave the gap it
+                    # opens unmeasurable until the peer keys another 3.4 s later.
                     return False
-                if self._held_answer is not None:
-                    self._wake_answer_scan(_TURNAROUND_STEP // 2)
+                limit = (_IDLE_ANSWER_S if self.bw == "500" and self.role == "initiator"
+                         else _GRANT_FRESH_S)
+                if not self._idle_complete_exact:
+                    if self._idle_held < _ANSWER_HELD_S:
+                        self._wake_answer_scan(int(np.ceil((_ANSWER_HELD_S - self._idle_held) * MK.FS)))
+                        return False
+                    if self._held_answer is not None:
+                        self._wake_answer_scan(_TURNAROUND_STEP // 2)
+                        return False
+                    if self._idle_fresh(limit):
+                        # The hold counts decode lag, so a slow scan reaches it
+                        # before the last symbols are in and the fit cannot be
+                        # exact yet; dropping the frame then misses the slot.
+                        self._wake_answer_scan(MK.HOP // 2)
+                        return False
+                self._handover_unheard = False
+                if (self.bw == "500" and self.role == "initiator"
+                        and self._idle_held < _ANSWER_HELD_S and self._rx_resend is not None):
+                    # Our NAK is outstanding: the answer to the peer's query is due in
+                    # its window, not inside its turnaround  [see _ANSWER_HELD_S].
+                    self._wake_answer_scan(int(np.ceil(
+                        (_ANSWER_HELD_S - self._idle_held) * MK.FS)))
                     return False
-                if self._idle_fresh(limit):
-                    # The hold counts decode lag, so a slow scan reaches it
-                    # before the last symbols are in and the fit cannot be
-                    # exact yet; dropping the frame then misses the slot.
-                    self._wake_answer_scan(MK.HOP // 2)
-                    return False
-            self._handover_unheard = False
-            if (self.bw == "500" and self.role == "initiator"
-                    and self._idle_held < _ANSWER_HELD_S and self._rx_resend is not None):
-                # Our NAK is outstanding: the answer to the peer's query is due in
-                # its window, not inside its turnaround  [see _ANSWER_HELD_S].
-                self._wake_answer_scan(int(np.ceil(
-                    (_ANSWER_HELD_S - self._idle_held) * MK.FS)))
-                return False
-            # NOT `_progressed`. The frame says the peer is transmitting and
-            # nothing else, and a peer transmitting is exactly what a stalled
-            # session looks like: on 2026-08-31 a reply over that
-            # would not decode was followed by eighteen of these, each one zeroing
-            # the give-up budget, and the session hung ~100 s on the mail timeout
-            # with no route out. The budget counts turnarounds this build read an
-            # ANSWER in  [see _MAX_WITHOUT_PROGRESS].
-            self._reset_answer_search(_SESSION_NEED)
-            # WHAT THE FIGURE BUYS is the one instant a rung is worth keying. The
-            # frame opens the peer's own 1.7-1.9 s listening gap, and the audio
-            # held past its last symbol is how much of that gap has already gone;
-            # a scan that arrives a block or more late is naming a burst the peer
-            # has keyed past  [see _reack, _GRANT_FRESH_S].
-            self.io.log(f"rx {self._idle_kind.name} — {self.called} is still "
-                        f"transmitting, named {self._idle_held:+.3f} s from its "
-                        "last symbol (not progress)")
-            if self._idle_stale(limit):
-                return False
-            if not self._a_gap():
-                return False       # a window of the peer's is still open
-            self._consume_located_unread()
-            if self._owes_turn():
-                return self._ask_in_gap()
-            if self._reack_on_idle():
-                return True
-            # Nothing owed. Only in the peer's turn: holding the turn, the burst
-            # due in this gap is our own DATA over or the grant we are reading for,
-            # and a keepalive keyed on top of either is the frame that replaces it.
-            if self.turn == _TURN_PEER and self._answer_peer_idle():
-                return True
-        elif self._peer_over_answer(buf, track):
-            # With a queue this is the same answer the two shorter frames carry
-            # and it continues the delivery. With none it is what it always was:
-            # no recording says what a station keys at this frame with nothing
-            # left to send, and the one that holds it holds no second gateway
-            # transmission afterwards  [see _peer_over_answer].
-            continues = self.turn == _TURN_OURS and bool(
-                self._txq or self._tx_pending is not None)
-            if continues and self._answer_held < 0:
-                self._wake_answer_scan(int(np.ceil(-self._answer_held * MK.FS)))
-                # Its last symbol has not arrived yet. Nothing is owed until it
-                # has: the two shorter answers are whole when they are named and
-                # this one is named off its first third.
-                return False
-            self.io.log(f"rx session-responder-over-answer — {self.called} "
-                        "answered the DATA over")
-            if continues:
-                took = self._took_control_burst
-            else:
+                # NOT `_progressed`. The frame says the peer is transmitting and
+                # nothing else, and a peer transmitting is exactly what a stalled
+                # session looks like: on 2026-08-31 a reply over that
+                # would not decode was followed by eighteen of these, each one zeroing
+                # the give-up budget, and the session hung ~100 s on the mail timeout
+                # with no route out. The budget counts turnarounds this build read an
+                # ANSWER in  [see _MAX_WITHOUT_PROGRESS].
                 self._reset_answer_search(_SESSION_NEED)
-                self._progressed()
-        if took is not None and self._held_answer is not None and not query_ends_window:
-            # A WINDOW OF THE PEER'S IS STILL OPEN. Whatever this frame was, the
-            # peer cannot be answering us in the middle of its own transmission,
-            # and the burst that would go out here lands on the block this
-            # station is still waiting to decode  [see _answer_over]. The over
-            # search keeps the audio either way.
-            self.io.log(f"{self.called} is mid-window — not answering the frame "
-                        "named in it")
-            return False
-        if took is None:
-            if self._intermediate_answer_wait_samples:
-                self._wake_answer_scan(self._intermediate_answer_wait_samples)
-            if self._responder_nak_wait_samples:
-                self._wake_answer_scan(self._responder_nak_wait_samples)
-            # False even where the cadence was named: only a keying makes the
-            # audio either side of this block two signals, and the over search is
-            # still owed every sample of a block that keyed nothing  [see _key].
-            return False
-        if not aged and (wait := self._answer_early()):
-            self._wake_answer_scan(wait)
-            return False
-        self._handover_unheard = False
-        self._reset_answer_search()
-        took()
-        return True
+                # WHAT THE FIGURE BUYS is the one instant a rung is worth keying. The
+                # frame opens the peer's own 1.7-1.9 s listening gap, and the audio
+                # held past its last symbol is how much of that gap has already gone;
+                # a scan that arrives a block or more late is naming a burst the peer
+                # has keyed past  [see _reack, _GRANT_FRESH_S].
+                self.io.log(f"rx {self._idle_kind.name} — {self.called} is still "
+                            f"transmitting, named {self._idle_held:+.3f} s from its "
+                            "last symbol (not progress)")
+                if self._idle_stale(limit):
+                    return False
+                if not self._a_gap():
+                    return False       # a window of the peer's is still open
+                def _tx_resume_30(_tx_value_31):
+                    def _tx_after_32():
+                        def _tx_after_33():
+                            def _tx_after_34():
+                                return _tx_after_29()
+                            if self.turn == _TURN_PEER:
+                                def _tx_resume_35(_tx_value_36):
+                                    if _tx_value_36:
+                                        return True
+                                    return _tx_after_34()
+                                # Nothing owed. Only in the peer's turn: holding the turn, the burst
+                                # due in this gap is our own DATA over or the grant we are reading for,
+                                # and a keepalive keyed on top of either is the frame that replaces it.
+                                return _completion.then(self._answer_peer_idle(), _tx_resume_35)
+                            if self.turn == _TURN_PEER:
+                                return True
+                            return _tx_after_34()
+                        def _tx_resume_37(_tx_value_38):
+                            if _tx_value_38:
+                                return True
+                            return _tx_after_33()
+                        return _completion.then(self._reack_on_idle(), _tx_resume_37)
+                    if self._owes_turn():
+                        return self._ask_in_gap()
+                    return _tx_after_32()
+                return _completion.then(self._consume_located_unread(), _tx_resume_30)
+            elif self._peer_over_answer(buf, track):
+                # With a queue this is the same answer the two shorter frames carry
+                # and it continues the delivery. With none it is what it always was:
+                # no recording says what a station keys at this frame with nothing
+                # left to send, and the one that holds it holds no second gateway
+                # transmission afterwards  [see _peer_over_answer].
+                continues = self.turn == _TURN_OURS and bool(
+                    self._txq or self._tx_pending is not None)
+                if continues and self._answer_held < 0:
+                    self._wake_answer_scan(int(np.ceil(-self._answer_held * MK.FS)))
+                    # Its last symbol has not arrived yet. Nothing is owed until it
+                    # has: the two shorter answers are whole when they are named and
+                    # this one is named off its first third.
+                    return False
+                self.io.log(f"rx session-responder-over-answer — {self.called} "
+                            "answered the DATA over")
+                if continues:
+                    took = self._took_control_burst
+                else:
+                    self._reset_answer_search(_SESSION_NEED)
+                    self._progressed()
+            return _tx_after_29()
+        def _tx_resume_39(_tx_value_40):
+            if _tx_value_40:
+                return True
+            return _tx_after_1()
+        return _completion.then(self._take_unsolicited_short_nak(buf, track, stream=True), _tx_resume_39)
 
     def _answer_to_poll(self, held: float, said: str):
         """The ask a poll draws, keyed behind its last symbol and not off its
-        preamble: a VARA HF peer keys its next poll on its own clock whatever it hears.
+        preamble: a peer keys its next poll on its own clock whatever it hears.
         None until the answer's age has passed  [see _ANSWER_HELD_S]."""
         if held < _ANSWER_HELD_S:
             self._wake_answer_scan(int(np.ceil((_ANSWER_HELD_S - held) * MK.FS)))
@@ -13512,6 +15894,32 @@ class VaraStationHandshake:
         ours; what narrows it further is session state the caller holds (CONNECTED,
         initiator), not anything the frame carries.
         """
+        alignment: object
+        ask: object
+        base: object
+        clean: object
+        cp: object
+        decision: object
+        end: object
+        fr: object
+        frame: object
+        high_speed: object
+        hits: object
+        level: object
+        lower: object
+        lv: object
+        mag: object
+        matches: object
+        of: object
+        ofdm: object
+        reads: object
+        rec: object
+        spans: object
+        start: object
+        useful: object
+        who: object
+        whose: object
+        why: object
         x = np.asarray(samples, dtype=np.float64)
         secs = len(x) / MK.FS
         if (read := self._level_read) is not None:
@@ -13553,94 +15961,106 @@ class VaraStationHandshake:
                 self._rx_read = (read.level, read.quality)
                 self._note_close_level([b for b in bodies if b is not None])
             return bodies
-        if self.bw == "500":
-            return self._peer_data_over_500(x, secs)
-        if self.bw not in _RX2300.BASE_LEVELS:
-            self.io.log(f"rx {secs:.1f} s burst at BW{self.bw}: no over recogniser "
-                        "for this bandwidth — not answering")
-            return []
-        base = _RX2300.BASE_LEVELS[self.bw]
-        # ONE WINDOW MAY HOLD TWO OVERS. A VARA HF sender keys them back to back
-        # inside one PTT once a delivery has had a run of successes: on the links
-        # of 2026-09-09 its keyings run 4.38 s until the seventh over of a
-        # four-message fetch, where it keys 8.60 s. Read off that capture the two
-        # frames are column-contiguous, 24 of 24 reference columns and CRC-clean
-        # each, 89 payload bytes each — and a station that reads only the first
-        # loses the other's 89 bytes outright and acknowledges a window it has
-        # half of. What follows an over is searched rather than assumed to start
-        # at the record's own next column: nothing measures the gap between two
-        # overs of one window, and the alignment search is what would have to find
-        # it either way. Nor is the first frame found the first keyed: two clean
-        # frames tie on reference columns, and which one the search takes is a
-        # matter of hundredths in the band share, so the audio ahead of it is
-        # searched too.
-        alignment = self._index_alignment(x)
-        lv, hits, of, mag = alignment
-        level = _phy.host_level(self.bw, lv)
-        matches = self._resend_matches(level)
-        lower = not matches and self._lower_retry(level)
-        if not matches and not lower and not self._previous_base_retry_rate(level):
-            return []
-        rec = "" if lv == base else f" at record {lv}"
-        if mag is None:
-            why = ("not a wideband over" if lv == base
-                   else "an over this buffer does not hold whole")
-            useful, cp = _RX2300.cp_repetition(x)
-            ofdm = (f", CP-OFDM {useful}+{_RX2300.CP_SAMPLES} at {cp:.2f}"
-                    if cp >= _RX2300.CP_FLOOR else "")
-            self.io.log(f"rx {secs:.1f} s burst: {hits}/{of} reference columns"
-                        f"{rec} — {why}, not answering{ofdm}")
-            return []
-        fr = _RX2300.frame_at(mag, lv)
-        reads = self._window_reads(x, (lv, hits, of, mag, fr,
-                                     getattr(alignment, 'sample_start', None)))
-        if lower and not all(item[3] is not None and item[3].crc_ok for item in reads):
-            return []
-        observations = tuple(LocatedFrame(i,
-            frame.origin if frame is not None and frame.origin is not None else
-            (self._decode_context or self.capture_context()).origin(
-                start, end, _phy.host_level(self.bw, lv), int(self.bw)),
-            bytes(frame.payload) if frame is not None and frame.crc_ok else None)
-            for i, (lv, hits, of, frame, start, end) in enumerate(reads))
-        decisions = self._gate_receive_attempt(observations, lambda: None)
-        if decisions is None:
-            return []
-        if not fr.crc_ok and not any(item[3] is not None and item[3].crc_ok for item in reads):
-            if not matches:
+        def _tx_after_1():
+            nonlocal alignment, base, cp, decisions, fr, frame, hits, level, lower, lv, mag, matches, observations, of, ofdm, reads, rec, useful, why
+            if self.bw not in _RX2300.BASE_LEVELS:
+                self.io.log(f"rx {secs:.1f} s burst at BW{self.bw}: no over recogniser "
+                            "for this bandwidth — not answering")
                 return []
-            self.io.log(f"rx {secs:.1f} s burst: {hits}/{of} reference columns"
-                        f"{rec} but the frame will not decode")
-            return [_UNDECODED]
-        frame = bytes(fr.frame_bytes)
-        if fr.crc_ok and self._repeated_link_setup(frame):
-            return []
-        if fr.crc_ok and VF.is_link_setup(frame):
-            who = VF.caller_from_link_setup(frame)
-            whose = ("our own transmission back through the receiver"
-                     if who == self.caller else f"{who} opening a session")
-            high_speed, ask = VF.link_setup_marks(frame)
-            self.io.log(f"rx wideband link-setup naming {who} "
-                        f"({'high speed capable' if high_speed else 'speed limited'}, ask {ask})"
-                        f" — {whose}, not answering")
-            return []
-        if fr.crc_ok and bytes(fr.payload) in self._keyed_bodies:
-            self.io.log(f"rx wideband over: {hits}/{of} reference columns{rec} "
-                        "and a body we keyed — our own transmission back through "
-                        "the receiver, not answering")
-            return []
-        clean = [item for item, decision in zip(reads, decisions) if decision == 'F']
-        spans = [item[5] - item[4] for item in clean]
-        if spans:
-            self._note_frame_end(clean[-1][5], len(x))
-        bodies = []
-        for (lv, hits, of, frame, start, end), decision in zip(reads, decisions):
-            if decision != 'F':
-                bodies.append(None)
-            else:
-                self._rx_read = (_phy.host_level(self.bw, lv), frame.quality)
-                bodies.append(bytes(frame.payload))
-        self._note_close_level([b for b in bodies if b is not None])
-        return bodies
+            base = _RX2300.BASE_LEVELS[self.bw]
+            # ONE WINDOW MAY HOLD TWO OVERS. A sender keys them back to back
+            # inside one PTT once a delivery has had a run of successes: on the links
+            # of 2026-09-09 its keyings run 4.38 s until the seventh over of a
+            # four-message fetch, where it keys 8.60 s. Read off that capture the two
+            # frames are column-contiguous, 24 of 24 reference columns and CRC-clean
+            # each, 89 payload bytes each — and a station that reads only the first
+            # loses the other's 89 bytes outright and acknowledges a window it has
+            # half of. What follows an over is searched rather than assumed to start
+            # at the record's own next column: nothing measures the gap between two
+            # overs of one window, and the alignment search is what would have to find
+            # it either way. Nor is the first frame found the first keyed: two clean
+            # frames tie on reference columns, and which one the search takes is a
+            # matter of hundredths in the band share, so the audio ahead of it is
+            # searched too.
+            alignment = self._index_alignment(x)
+            lv, hits, of, mag = alignment
+            level = _phy.host_level(self.bw, lv)
+            matches = self._resend_matches(level)
+            lower = not matches and self._lower_retry(level)
+            if not matches and not lower and not self._previous_base_retry_rate(level):
+                return []
+            rec = "" if lv == base else f" at record {lv}"
+            if mag is None:
+                why = ("not a wideband over" if lv == base
+                       else "an over this buffer does not hold whole")
+                useful, cp = _RX2300.cp_repetition(x)
+                ofdm = (f", CP-OFDM {useful}+{_RX2300.CP_SAMPLES} at {cp:.2f}"
+                        if cp >= _RX2300.CP_FLOOR else "")
+                self.io.log(f"rx {secs:.1f} s burst: {hits}/{of} reference columns"
+                            f"{rec} — {why}, not answering{ofdm}")
+                return []
+            fr = _RX2300.frame_at(mag, lv)
+            reads = self._window_reads(x, (lv, hits, of, mag, fr,
+                                         getattr(alignment, 'sample_start', None)))
+            if lower and not all(item[3] is not None and item[3].crc_ok for item in reads):
+                return []
+            observations = tuple(LocatedFrame(i,
+                frame.origin if frame is not None and frame.origin is not None else
+                (self._decode_context or self.capture_context()).origin(
+                    start, end, _phy.host_level(self.bw, lv), int(self.bw)),
+                bytes(frame.payload) if frame is not None and frame.crc_ok else None)
+                for i, (lv, hits, of, frame, start, end) in enumerate(reads))
+            decisions = self._gate_receive_attempt(observations, lambda: None)
+            if decisions is None:
+                return []
+            if not fr.crc_ok and not any(item[3] is not None and item[3].crc_ok for item in reads):
+                if not matches:
+                    return []
+                self.io.log(f"rx {secs:.1f} s burst: {hits}/{of} reference columns"
+                            f"{rec} but the frame will not decode")
+                return [_UNDECODED]
+            frame = bytes(fr.frame_bytes)
+            def _tx_after_2():
+                nonlocal ask, bodies, clean, decision, end, frame, high_speed, hits, lv, of, spans, start, who, whose
+                if fr.crc_ok and VF.is_link_setup(frame):
+                    who = VF.caller_from_link_setup(frame)
+                    whose = ("our own transmission back through the receiver"
+                             if who == self.caller else f"{who} opening a session")
+                    high_speed, ask = VF.link_setup_marks(frame)
+                    self.io.log(f"rx wideband link-setup naming {who} "
+                                f"({'high speed capable' if high_speed else 'speed limited'}, ask {ask})"
+                                f" — {whose}, not answering")
+                    return []
+                if fr.crc_ok and bytes(fr.payload) in self._keyed_bodies:
+                    self.io.log(f"rx wideband over: {hits}/{of} reference columns{rec} "
+                                "and a body we keyed — our own transmission back through "
+                                "the receiver, not answering")
+                    return []
+                clean = [item for item, decision in zip(reads, decisions) if decision == 'F']
+                spans = [item[5] - item[4] for item in clean]
+                if spans:
+                    self._note_frame_end(clean[-1][5], len(x))
+                bodies = []
+                for (lv, hits, of, frame, start, end), decision in zip(reads, decisions):
+                    if decision != 'F':
+                        bodies.append(None)
+                    else:
+                        self._rx_read = (_phy.host_level(self.bw, lv), frame.quality)
+                        bodies.append(bytes(frame.payload))
+                self._note_close_level([b for b in bodies if b is not None])
+                return bodies
+            if fr.crc_ok:
+                def _tx_resume_3(_tx_value_4):
+                    if _tx_value_4:
+                        return []
+                    return _tx_after_2()
+                return _completion.then(self._repeated_link_setup(frame), _tx_resume_3)
+            if fr.crc_ok:
+                return []
+            return _tx_after_2()
+        if self.bw == '500':
+            return self._peer_data_over_500(x, secs)
+        return _tx_after_1()
 
     def _window_reads(self, x: np.ndarray, found: tuple | None = None,
                       offset: int = 0, followed: bool = False) -> list[tuple]:
@@ -13707,11 +16127,11 @@ class VaraStationHandshake:
                 normal = _resend_level(self.bw, start, failures, run)
                 steep = _resend_level(self.bw, start, failures, run, steep=True)
                 if normal != steep and self._rx_read[0] in (normal, steep):
-                    # The first unambiguous fall decides once per link: a reference
-                    # implementation never shows the steep fall as a sender, and the sender's
-                    # model is assumed to match its receiver's expectation.
+                    # The first unambiguous fall decides once per link. Recorded senders
+                    # use the gradual fall; the sender's model is assumed to match
+                    # its receiver's expectation.
                     self._peer_steep = self._rx_read[0] == steep
-                    model = "steep" if self._peer_steep else "reference implementation"
+                    model = "steep" if self._peer_steep else "gradual"
                     self.io.log(f"peer retry model learned: {model}, from level {start}")
 
     def _note_close_level(self, bodies: list[bytes]) -> None:
@@ -13757,6 +16177,14 @@ class VaraStationHandshake:
         reported as an over that would not decode, which owes the measured
         recovery rather than a token  [see _undecoded_over].
         """
+        bodies: object
+        good: object
+        last: object
+        locked: object
+        one: object
+        same: object
+        single_override: object
+        unread: object
         if not self._base_window_owned():
             return []
         res = self._resend_decoded or _RX500.decode_stream(
@@ -13792,86 +16220,99 @@ class VaraStationHandshake:
                 and not (res.complete and all(f.crc_ok for f in got)
                          and self._previous_base_retry_rate(got[0].level))):
             return []
-        if not got:
-            if any(f.crc_ok and self._repeated_link_setup(bytes(f.frame_bytes))
-                   for f in res.frames):
+        def _tx_after_1():
+            nonlocal bodies, good, got, last, one, same, single_override, unread
+            good = [bytes(f.payload) + bytes([f.marker]) for f in got if f.crc_ok]
+            if any(b in self._keyed_bodies for b in good):
                 return []
-            # A span that holds no frame the decoder could reach may still be
-            # an over: its grid locks where its bytes do not  [_unread_over_500].
-            locked = self._unread_over_500()
-            if locked and self._first_over_owed():
-                self.io.log(f"rx {secs:.1f} s burst at BW500 that will not decode "
-                            f"— {self.called}'s first over is owed and this "
-                            "burst is not ours")
-                return [_UNDECODED]
-            if locked and self._unread_over_follows_ack():
-                self.io.log(f"rx {secs:.1f} s burst at BW500 that will not decode "
-                            f"behind over #{self._peer_over}, which {self.called} "
-                            "has taken our answer to — the unread over is owed, "
-                            "not another acknowledgement")
-                return [_UNREAD_OVER]
-            self.io.log(f"rx {secs:.1f} s burst at BW500: no data frame in it — "
-                        "not answering")
-            return []
-        good = [bytes(f.payload) + bytes([f.marker]) for f in got if f.crc_ok]
-        if any(b in self._keyed_bodies for b in good):
-            return []
-        if not res.complete and not good:
-            unread = res.refined_lock >= _UNREAD_LOCK or res.unread_shape
-            if unread and self._first_over_owed():
-                return [_UNDECODED]
-            if (unread and self._unread_over_follows_ack()
-                    and got[0].burst_columns >= _UNREAD_OVER_MIN_COLS):
-                return [_UNREAD_OVER]
-            return []
-        single_override = False
-        if not res.complete and good:
-            one = good[0]
-            if (self._link_high_speed and got[0].crc_ok
-                    and self._peer_double_verdict(level=got[0].level) == 'NONE'
-                    and (one[-1] & (COMP.TEXT_FLAG | 1) or _phy.over_is_last(one, self.caller))
-                    and not any(f.crc_ok for f in got[1:])):
-                got = got[:1]
-                single_override = True
-            elif not (self._peer_delivery_open or self._rx_window.W is not None
-                      or self._rx_window.A is not None and self._rx_window.A.kind == 'nak'):
+            if not res.complete and not good:
+                unread = res.refined_lock >= _UNREAD_LOCK or res.unread_shape
+                if unread and self._first_over_owed():
+                    return [_UNDECODED]
+                if (unread and self._unread_over_follows_ack()
+                        and got[0].burst_columns >= _UNREAD_OVER_MIN_COLS):
+                    return [_UNREAD_OVER]
                 return []
-        bodies = [bytes(f.payload) + bytes([f.marker]) if f.crc_ok else None for f in got]
-        if not res.complete and not single_override and any(b is not None for b in bodies):
-            if len(bodies) == 1:
-                bodies = ([None] + bodies if getattr(got[0], 'fk', 0) else bodies + [None])
-        if any(b is None for b in bodies):
-            if all(b is None for b in bodies):
-                return [_UNDECODED] if self._first_over_owed() else []
-            self._rx_read = (got[0].level, getattr(got[0], 'quality', None))
+            single_override = False
+            if not res.complete and good:
+                one = good[0]
+                if (self._link_high_speed and got[0].crc_ok
+                        and self._peer_double_verdict(level=got[0].level) == 'NONE'
+                        and (one[-1] & (COMP.TEXT_FLAG | 1) or _phy.over_is_last(one, self.caller))
+                        and not any(f.crc_ok for f in got[1:])):
+                    got = got[:1]
+                    single_override = True
+                elif not (self._peer_delivery_open or self._rx_window.W is not None
+                          or self._rx_window.A is not None and self._rx_window.A.kind == 'nak'):
+                    return []
+            bodies = [bytes(f.payload) + bytes([f.marker]) if f.crc_ok else None for f in got]
+            if not res.complete and not single_override and any(b is not None for b in bodies):
+                if len(bodies) == 1:
+                    bodies = ([None] + bodies if getattr(got[0], 'fk', 0) else bodies + [None])
+            if any(b is None for b in bodies):
+                if all(b is None for b in bodies):
+                    return [_UNDECODED] if self._first_over_owed() else []
+                self._rx_read = (got[0].level, getattr(got[0], 'quality', None))
+                return bodies
+            if any(b in self._keyed_bodies for b in bodies):
+                self.io.log(f"rx {secs:.1f} s burst at BW500 carries a body we keyed "
+                            "— our own transmission back through the receiver, not "
+                            "answering")
+                return []
+            if not self._resend_matches(got[0].level):
+                self.io.log(f"CRC-clean retry at level {got[0].level}, predicted "
+                            f"{self._expect_level} — accepting "
+                            + ("a base-level retry" if self._expect_level > 4
+                               else "an earlier requested rate"))
+            last = self._peer_over_state
+            same = bool(last) and last[0] == got[-1].level
+            self._read_streak = self._read_streak + 1 if same else 1
+            self._note_peer_500(got[-1].level, bodies)
+            self._rx_read = (got[-1].level, getattr(got[-1], "quality", None))
+            if self._resend_decoded is None:
+                self._note_frame_end(max(_phy.base_frame_end(frame, i)
+                                         for i, frame in enumerate(got)), len(x))
+            self._note_close_level(bodies)
+            self.io.log(f"rx BW500 burst: {len(bodies)} frame(s) at level "
+                        f"{got[0].level}, CRC clean, not a connect — a DATA over of "
+                        "this session")
             return bodies
-        if any(b in self._keyed_bodies for b in bodies):
-            self.io.log(f"rx {secs:.1f} s burst at BW500 carries a body we keyed "
-                        "— our own transmission back through the receiver, not "
-                        "answering")
-            return []
-        if not self._resend_matches(got[0].level):
-            self.io.log(f"CRC-clean retry at level {got[0].level}, predicted "
-                        f"{self._expect_level} — accepting "
-                        + ("a base-level retry" if self._expect_level > 4
-                           else "an earlier requested rate"))
-        last = self._peer_over_state
-        same = bool(last) and last[0] == got[-1].level
-        self._read_streak = self._read_streak + 1 if same else 1
-        self._note_peer_500(got[-1].level, bodies)
-        self._rx_read = (got[-1].level, getattr(got[-1], "quality", None))
-        if self._resend_decoded is None:
-            self._note_frame_end(max(_phy.base_frame_end(frame, i)
-                                     for i, frame in enumerate(got)), len(x))
-        self._note_close_level(bodies)
-        self.io.log(f"rx BW500 burst: {len(bodies)} frame(s) at level "
-                    f"{got[0].level}, CRC clean, not a connect — a DATA over of "
-                    "this session")
-        return bodies
+        if not got:
+            def _tx_after_2():
+                nonlocal locked
+                # A span that holds no frame the decoder could reach may still be
+                # an over: its grid locks where its bytes do not  [_unread_over_500].
+                locked = self._unread_over_500()
+                if locked and self._first_over_owed():
+                    self.io.log(f"rx {secs:.1f} s burst at BW500 that will not decode "
+                                f"— {self.called}'s first over is owed and this "
+                                "burst is not ours")
+                    return [_UNDECODED]
+                if locked and self._unread_over_follows_ack():
+                    self.io.log(f"rx {secs:.1f} s burst at BW500 that will not decode "
+                                f"behind over #{self._peer_over}, which {self.called} "
+                                "has taken our answer to — the unread over is owed, "
+                                "not another acknowledgement")
+                    return [_UNREAD_OVER]
+                self.io.log(f"rx {secs:.1f} s burst at BW500: no data frame in it — "
+                            "not answering")
+                return []
+            def _tx_predicate_3(f):
+                if f.crc_ok:
+                    def _tx_resume_4(_tx_value_5):
+                        return _tx_value_5
+                    return _completion.then(self._repeated_link_setup(bytes(f.frame_bytes)), _tx_resume_4)
+                return f.crc_ok
+            def _tx_resume_6(_tx_value_7):
+                if _tx_value_7:
+                    return []
+                return _tx_after_2()
+            return _completion.then(_completion.any_value(res.frames, _tx_predicate_3), _tx_resume_6)
+        return _tx_after_1()
 
     def _nak_on_tape(self) -> bool:
         """The responder's NAK at every bandwidth and the caller's at BW2300 are
-        what a VARA HF sender has been taped dropping a record for; a caller's at
+        what a sender has been taped dropping a record for; a caller's at
         the others never has."""
         return self.role == "responder" or self.bw == "2300"
 
@@ -13883,67 +16324,106 @@ class VaraStationHandshake:
         [vara_frames, nak]: the receiver that failed the over keys it — the caller
         in RESPONDER, the responder in CALLER.
 
-        Only a NAK a VARA HF sender has been taped answering goes out
+        Only a NAK a sender has been taped answering goes out
         [see :meth:`_nak_on_tape`].
         """
+        sent: object
         if not self._nak_on_tape():
             self.io.log("no caller's NAK is on tape for this link")
             return False
         burst = VF.nak(self.called, self.bw)[self.role == "responder"]
-        self._key(True)
-        try:
-            sent = self._transmit_audio(MK.synth_tone_pairs(burst), packet_kind="data-nak")
-            if sent:
-                self._peer_run_500, self._peer_paired_500 = 0, False
-            return sent
-        finally:
-            self._key(False)
+        def _tx_resume_1(_tx_value_2):
+            def _tx_block_3():
+                def _tx_resume_4(_tx_value_5):
+                    nonlocal sent
+                    sent = _tx_value_5
+                    if sent:
+                        self._peer_run_500, self._peer_paired_500 = 0, False
+                    return _completion.returned(sent)
+                return _completion.then(self._transmit_audio(MK.synth_tone_pairs(burst), packet_kind='data-nak'), _tx_resume_4)
+            def _tx_block_6():
+                return _completion.NEXT
+            def _tx_block_7():
+                def _tx_resume_8(_tx_value_9):
+                    return _completion.NEXT
+                return _completion.then(self._key(False), _tx_resume_8)
+            def _tx_after_10(_tx_flow_11):
+                if _tx_flow_11.kind == "return":
+                    return _tx_flow_11.value
+                return
+            return _completion.then(_completion.protected(_tx_block_3, [], _tx_block_6, _tx_block_7), _tx_after_10)
+        return _completion.then(self._key(True), _tx_resume_1)
 
     def _owe_unread_over(self) -> bool:
         return self._undecoded_over(defer=True)
 
     def _consume_located_unread(self) -> None:
+        def _tx_after_1():
+            return
         if self._unread_over_500():
             self._pair_loss_500 = False
-            self._owe_unread_over()
+            def _tx_resume_2(_tx_value_3):
+                return _tx_after_1()
+            return _completion.then(self._owe_unread_over(), _tx_resume_2)
+        return _tx_after_1()
 
     def _undecoded_over(self, *, defer=False) -> bool:
+        crc: object
+        deferred: object
         self._undecoded += int(not (self.bw == '500' and self.role == 'initiator'
                                    and not self._link_high_speed))
+        def _tx_after_1():
+            nonlocal crc
+            crc = self._link_high_speed and self._expect_level <= 4
+            if crc:
+                self._rx_read = self._expect_level, None
+            self._received_data_phase()
+            _tx_arg_2 = self._perform_rx_actions
+            def _tx_resume_3(_tx_value_4):
+                _tx_arg_5 = _tx_value_4
+                def _tx_resume_6(_tx_value_7):
+                    nonlocal deferred
+                    deferred = defer or not crc and ((self.bw == '500' and self.role == 'initiator'
+                                        and not self._link_high_speed) or self._has_idle_over_nak())
+                    self._owed_recovery = deferred
+                    self._rx_nak_form = ('crc' if crc
+                                         else 'direct')
+                    if deferred:
+                        self.io.log(f"{self.called}'s over will not decode — keying nothing into its turnaround; "
+                                    'the acknowledgement ladder stops here')
+                    _tx_arg_8 = self._perform_rx_actions
+                    def _tx_resume_9(_tx_value_10):
+                        _tx_arg_11 = _tx_value_10
+                        def _tx_resume_12(_tx_value_13):
+                            self._held_answer = None
+                            self._owed_block = self._nak_data_due = True
+                            self._answer_owed = _OWED_OVER
+                            return True
+                        return _completion.then(_tx_arg_8(_tx_arg_11), _tx_resume_12)
+                    return _completion.then(self._receive_window_event('E', peer_keying=deferred), _tx_resume_9)
+                return _completion.then(_tx_arg_2(_tx_arg_5), _tx_resume_6)
+            return _completion.then(self._receive_window_event('X', level=self._rx_read[0], verdict=self._peer_double_verdict()), _tx_resume_3)
         if self._undecoded > _OVER_NAK_MAX:
-            self._close_stalled_link()
-            return True
-        crc = self._link_high_speed and self._expect_level <= 4
-        if crc:
-            self._rx_read = self._expect_level, None
-        self._received_data_phase()
-        self._perform_rx_actions(self._receive_window_event('X', level=self._rx_read[0],
-            verdict=self._peer_double_verdict()))
-        deferred = defer or not crc and ((self.bw == '500' and self.role == 'initiator'
-                            and not self._link_high_speed) or self._has_idle_over_nak())
-        self._owed_recovery = deferred
-        self._rx_nak_form = ('crc' if crc
-                             else 'direct')
-        if deferred:
-            self.io.log(f"{self.called}'s over will not decode — keying nothing into its turnaround; "
-                        'the acknowledgement ladder stops here')
-        self._perform_rx_actions(self._receive_window_event('E', peer_keying=deferred))
-        self._held_answer = None
-        self._owed_block = self._nak_data_due = True
-        self._answer_owed = _OWED_OVER
-        return True
+            def _tx_resume_14(_tx_value_15):
+                return True
+            return _completion.then(self._close_stalled_link(), _tx_resume_14)
+        return _tx_after_1()
 
     def _close_stalled_link(self) -> None:
         self._recovery_report('closing')
         self.io.log('receive recovery budget exhausted — closing the link without progress')
         self._recording_reason = 'inactivity or recovery budget exhausted'
-        self.disconnect()
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self.disconnect(), _tx_resume_1)
 
     def _grant_rx_window(self, *, greeting=True) -> None:
         self._rx_nak_form = 'missing'
         if greeting and not self._rx_window.before_data:
-            self._greeting_at = time.monotonic()
-        self._receive_window_event('G', greeting=greeting)
+            self._greeting_at = self._clock()
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self._receive_window_event('G', greeting=greeting), _tx_resume_1)
 
     def _consume_setup_grant(self) -> None:
         # Only an aired grant consumes setup provenance. Refusal and query
@@ -13951,46 +16431,70 @@ class VaraStationHandshake:
         if self._setup_grant_pending:
             self._setup_grant_pending = False
             if self._rx_window.before_data:
-                self._setup_greeting_at = time.monotonic()
+                self._setup_greeting_at = self._clock()
 
     def _close_expired_greeting(self) -> bool:
-        if (self._rx_window.before_data and self._setup_greeting_at is not None
-                and time.monotonic() - self._setup_greeting_at >= _PRE_GREETING_MAX_S):
+        def _tx_after_1():
+            return False
+        if self._rx_window.before_data and self._setup_greeting_at is not None and (self._clock() - self._setup_greeting_at >= _PRE_GREETING_MAX_S):
             self.io.log('pre-greeting session give-up cap exhausted')
-            self._perform_rx_actions(self._receive_window_event('R', session_budget=False))
-            return True
-        return False
+            _tx_arg_2 = self._perform_rx_actions
+            def _tx_resume_3(_tx_value_4):
+                _tx_arg_5 = _tx_value_4
+                def _tx_resume_6(_tx_value_7):
+                    return True
+                return _completion.then(_tx_arg_2(_tx_arg_5), _tx_resume_6)
+            return _completion.then(self._receive_window_event('R', session_budget=False), _tx_resume_3)
+        return _tx_after_1()
 
     def _rx_query(self, *, event='Q', phase=None, query_start=None,
                   explicit=True, recognized=True) -> bool:
-        if self._close_expired_greeting():
-            return False
-        self._consume_located_unread()
-        if recognized:
-            self._peer_heard_at = time.monotonic()
-            self._peer_polled()
-        machine = self._rx_window
-        machine.high_speed = self._link_high_speed
-        if machine.A is None and machine.W is None and self._query_data_due:
-            self._grant_rx_window()
-        start = query_start
-        if start is None:
-            start = (self._idle_end - _span(self._idle_kind) / MK.FS
-                     if recognized and not explicit else self._query_audio_at())
-        single = (machine.W is not None and self._decoded_frame_end is not None
-                  and start < self._decoded_frame_end + self._companion_samples() / MK.FS)
-        a = machine.A
-        if machine.W is None and a is not None and a.kind in ('continue', 'frame10'):
-            self._rx_nak_form = ('missing' if self._link_high_speed or phase is not None
-                                 else 'direct')
-        budget = (self._since_progress < _MAX_WITHOUT_PROGRESS
-                  and (a is None or a.kind != 'nak' or self._reacks < _REACK_MAX))
-        if not budget and a is not None and a.kind == 'nak':
-            self.io.log('unread window still missing — recovery budget exhausted')
-        actions = self._receive_window_event(event, phase=phase, inside=self._answer_unheard(start),
-            single=single, explicit=explicit, recognized=recognized, budget=budget,
-            bw500_poll=self.bw == '500' and phase == 1)
-        return self._perform_rx_actions(actions)
+        a: object
+        actions: object
+        budget: object
+        machine: object
+        single: object
+        start: object
+        def _tx_after_1():
+            def _tx_resume_2(_tx_value_3):
+                nonlocal machine
+                if recognized:
+                    self._peer_heard_at = self._clock()
+                    self._peer_polled()
+                machine = self._rx_window
+                machine.high_speed = self._link_high_speed
+                def _tx_after_4():
+                    nonlocal a, budget, single, start
+                    start = query_start
+                    if start is None:
+                        start = (self._idle_end - _span(self._idle_kind) / MK.FS
+                                 if recognized and not explicit else self._query_audio_at())
+                    single = (machine.W is not None and self._decoded_frame_end is not None
+                              and start < self._decoded_frame_end + self._companion_samples() / MK.FS)
+                    a = machine.A
+                    if machine.W is None and a is not None and a.kind in ('continue', 'frame10'):
+                        self._rx_nak_form = ('missing' if self._link_high_speed or phase is not None
+                                             else 'direct')
+                    budget = (self._since_progress < _MAX_WITHOUT_PROGRESS
+                              and (a is None or a.kind != 'nak' or self._reacks < _REACK_MAX))
+                    if not budget and a is not None and a.kind == 'nak':
+                        self.io.log('unread window still missing — recovery budget exhausted')
+                    def _tx_resume_5(_tx_value_6):
+                        nonlocal actions
+                        actions = _tx_value_6
+                        return self._perform_rx_actions(actions)
+                    return _completion.then(self._receive_window_event(event, phase=phase, inside=self._answer_unheard(start), single=single, explicit=explicit, recognized=recognized, budget=budget, bw500_poll=self.bw == '500' and phase == 1), _tx_resume_5)
+                if machine.A is None and machine.W is None and self._query_data_due:
+                    def _tx_resume_7(_tx_value_8):
+                        return _tx_after_4()
+                    return _completion.then(self._grant_rx_window(), _tx_resume_7)
+                return _tx_after_4()
+            return _completion.then(self._consume_located_unread(), _tx_resume_2)
+        def _tx_resume_9(_tx_value_10):
+            if _tx_value_10:
+                return False
+            return _tx_after_1()
+        return _completion.then(self._close_expired_greeting(), _tx_resume_9)
 
     def _prepare_rx_window(self) -> bool:
         machine = self._rx_window
@@ -14020,107 +16524,187 @@ class VaraStationHandshake:
         return self._perform_rx_actions(actions, parser=parser)
 
     def _perform_rx_actions(self, actions, *, parser=None, final_repeat=False) -> bool:
+        a: object
+        action: object
+        answer: object
+        first: object
+        machine: object
+        sent: object
         if not self._rx_window.before_data:
             self._setup_greeting_at = None
         keyed = False
         previous_answering = self._answering
         self._answering = True
-        try:
-            for action in actions:
+        def _tx_block_1():
+            def _tx_block_3(_tx_item_2):
+                nonlocal action
+                action = _tx_item_2
+                def _tx_after_4():
+                    return _completion.NEXT
                 if isinstance(action, RW.Ready):
-                    keyed |= self._prepare_rx_window()
-                elif isinstance(action, RW.Commit):
+                    _tx_previous_5 = keyed
+                    def _tx_resume_6(_tx_value_7):
+                        nonlocal keyed
+                        keyed = _tx_previous_5 | _tx_value_7
+                        return _tx_after_4()
+                    return _completion.then(self._prepare_rx_window(), _tx_resume_6)
+                def _tx_after_8():
+                    return _tx_after_4()
+                if isinstance(action, RW.Commit):
                     if parser is not None:
                         self._rx_compression = parser
                         parser.files = self._rx_window.files
                     if action.progressed:
                         self._progressed()
-                elif isinstance(action, RW.Emit):
+                    return _tx_after_8()
+                def _tx_after_9():
+                    return _tx_after_8()
+                if isinstance(action, RW.Emit):
                     self._deliver_block(action.data)
-                elif isinstance(action, RW.Key):
-                    if action.kind == 'nak' and action.budgeted and self._reacks >= _REACK_MAX:
-                        self._rx_window.sent(action, False)
-                        self._consume_located_unread()
-                        self._perform_rx_actions(self._receive_window_event('R', budget=False))
-                        continue
-                    first = not self._rx_window.A.sent
-                    if first:
-                        self._peer_received_phase = self._rx_window.A.phase
-                        self._peer_fresh = True
-                    self._rx_key_active, self._rx_key_sent = True, False
-                    try:
-                        if action.reanswer:
-                            self.io.log(f'answering again for over #{self._peer_over}: {action.kind}')
-                            if action.kind == 'final':
-                                if final_repeat:
-                                    self._repeat_final_ack()
-                                else:
-                                    self._recover_rx_final()
-                            elif action.kind == 'frame10':
-                                self._pair_loss_500 = True
-                                self._tx_over_continue()
-                            elif action.kind == 'continue':
-                                self.io.log('saved positive answer identified — re-keying it')
-                                answer = (OVER_CONTINUE_GENERATED if action.form == 'query32'
-                                          else self._rx_window.A.original)
-                                self._tx_continue_answer(answer, action.step)
-                            else:
-                                self._key_rx_nak(reanswer=True, budgeted=action.budgeted)
-                        elif action.kind == 'nak':
-                            self._owed_block = self._nak_data_due = self._query_data_due = True
-                            self._answer_owed = _OWED_OVER
-                            self._held_answer = None
-                            self._key_rx_nak(budgeted=action.budgeted)
-                        elif action.kind == 'frame10':
-                            self._held_answer = None
-                            self._pair_loss_500 = self._owed_block = True
-                            self._next_500 = self._expect_level = max(1, self._rx_read[0] - 1)
-                            self._lv_owed = self._lv_prompt = True
-                            self._answer_owed = _OWED_OVER
-                            self._tx_over_continue()
-                        else:
+                    return _tx_after_9()
+                def _tx_after_10():
+                    return _tx_after_9()
+                if isinstance(action, RW.Key):
+                    def _tx_after_11():
+                        nonlocal first
+                        first = not self._rx_window.A.sent
+                        if first:
+                            self._peer_received_phase = self._rx_window.A.phase
+                            self._peer_fresh = True
+                        self._rx_key_active, self._rx_key_sent = True, False
+                        def _tx_block_12():
+                            nonlocal answer
+                            def _tx_after_13():
+                                return _completion.NEXT
+                            if action.reanswer:
+                                self.io.log(f'answering again for over #{self._peer_over}: {action.kind}')
+                                def _tx_after_14():
+                                    return _tx_after_13()
+                                if action.kind == 'final':
+                                    def _tx_after_15():
+                                        return _tx_after_14()
+                                    if final_repeat:
+                                        def _tx_resume_16(_tx_value_17):
+                                            return _tx_after_15()
+                                        return _completion.then(self._repeat_final_ack(), _tx_resume_16)
+                                    def _tx_resume_18(_tx_value_19):
+                                        return _tx_after_15()
+                                    return _completion.then(self._recover_rx_final(), _tx_resume_18)
+                                def _tx_after_20():
+                                    return _tx_after_14()
+                                if action.kind == 'frame10':
+                                    self._pair_loss_500 = True
+                                    def _tx_resume_21(_tx_value_22):
+                                        return _tx_after_20()
+                                    return _completion.then(self._tx_over_continue(), _tx_resume_21)
+                                def _tx_after_23():
+                                    return _tx_after_20()
+                                if action.kind == 'continue':
+                                    self.io.log('saved positive answer identified — re-keying it')
+                                    answer = (OVER_CONTINUE_GENERATED if action.form == 'query32'
+                                              else self._rx_window.A.original)
+                                    def _tx_resume_24(_tx_value_25):
+                                        return _tx_after_23()
+                                    return _completion.then(self._tx_continue_answer(answer, action.step), _tx_resume_24)
+                                def _tx_resume_26(_tx_value_27):
+                                    return _tx_after_23()
+                                return _completion.then(self._key_rx_nak(reanswer=True, budgeted=action.budgeted), _tx_resume_26)
+                            def _tx_after_28():
+                                return _tx_after_13()
+                            if action.kind == 'nak':
+                                self._owed_block = self._nak_data_due = self._query_data_due = True
+                                self._answer_owed = _OWED_OVER
+                                self._held_answer = None
+                                def _tx_resume_29(_tx_value_30):
+                                    return _tx_after_28()
+                                return _completion.then(self._key_rx_nak(budgeted=action.budgeted), _tx_resume_29)
+                            def _tx_after_31():
+                                return _tx_after_28()
+                            if action.kind == 'frame10':
+                                self._held_answer = None
+                                self._pair_loss_500 = self._owed_block = True
+                                self._next_500 = self._expect_level = max(1, self._rx_read[0] - 1)
+                                self._lv_owed = self._lv_prompt = True
+                                self._answer_owed = _OWED_OVER
+                                def _tx_resume_32(_tx_value_33):
+                                    return _tx_after_31()
+                                return _completion.then(self._tx_over_continue(), _tx_resume_32)
                             self._held_answer = None
                             self._owed_block = self._nak_data_due = self._query_data_due = False
-                            self._tx_over_response(action.kind == 'final')
-                            a = self._rx_window.A
-                            a.step = self._continue_step
-                            a.original = (self._over_answer if action.kind == 'final'
-                                          else self._reack_frame)
-                            if action.kind == 'final' and self.turn == _TURN_PEER:
-                                self._answer_owed = _OWED_RELEASE
-                    finally:
-                        self._rx_key_active = False
-                    sent = self._rx_key_sent
-                    self._perform_rx_actions(self._rx_window.sent(action, sent))
-                    if sent:
-                        self._peer_answered = (None if action.kind == 'final'
-                                               else self._rx_window.A.phase)
-                        self._peer_fresh = False
-                        self._peer_query_phase = None
-                        if action.kind == 'final':
-                            self._peer_delivery_open = False
-                    if self._rx_turn_changed:
-                        self._rx_turn_changed = False
-                        self._perform_rx_actions(self._receive_window_event('T'))
-                    keyed |= sent
-                    if sent and first:
-                        if action.kind == 'nak':
-                            self._holds_nak_double = self._rx_window.A.retry_double
-                            self._holds_nak_level = self._rx_window.A.retry_level
-                        self._peer_answer_keyed(1 if action.kind == 'nak' else
-                                                10 if action.kind == 'frame10' else self._continue_step)
-                        if action.kind == 'frame10':
-                            self._peer_run_500, self._peer_paired_500 = 0, False
-                        if action.kind == 'final':
-                            self._reset_peer_holds(confirmed=True)
-                    if sent and action.reanswer and action.kind == 'continue':
-                        self._positive_reacks += 1
-                        self._since_progress += 1
-                        self._keyed_on_peer_burst = True
-                    elif sent and action.budgeted and (action.reanswer or action.kind == 'nak'):
-                        self._keyed_on_peer_burst = True
-                        self._since_progress += 1
-                        self.idle_keyed += 1
+                            def _tx_resume_34(_tx_value_35):
+                                nonlocal a
+                                a = self._rx_window.A
+                                a.step = self._continue_step
+                                a.original = (self._over_answer if action.kind == 'final'
+                                              else self._reack_frame)
+                                if action.kind == 'final' and self.turn == _TURN_PEER:
+                                    self._answer_owed = _OWED_RELEASE
+                                return _tx_after_31()
+                            return _completion.then(self._tx_over_response(action.kind == 'final'), _tx_resume_34)
+                        def _tx_block_36():
+                            return _completion.NEXT
+                        def _tx_block_37():
+                            self._rx_key_active = False
+                            return _completion.NEXT
+                        def _tx_after_38(_tx_flow_39):
+                            nonlocal sent
+                            if _tx_flow_39.kind != "next":
+                                return _tx_flow_39
+                            sent = self._rx_key_sent
+                            def _tx_resume_40(_tx_value_41):
+                                if sent:
+                                    self._peer_answered = (None if action.kind == 'final'
+                                                           else self._rx_window.A.phase)
+                                    self._peer_fresh = False
+                                    self._peer_query_phase = None
+                                    if action.kind == 'final':
+                                        self._peer_delivery_open = False
+                                def _tx_after_42():
+                                    nonlocal keyed
+                                    keyed |= sent
+                                    if sent and first:
+                                        if action.kind == 'nak':
+                                            self._holds_nak_double = self._rx_window.A.retry_double
+                                            self._holds_nak_level = self._rx_window.A.retry_level
+                                        self._peer_answer_keyed(1 if action.kind == 'nak' else
+                                                                10 if action.kind == 'frame10' else self._continue_step)
+                                        if action.kind == 'frame10':
+                                            self._peer_run_500, self._peer_paired_500 = 0, False
+                                        if action.kind == 'final':
+                                            self._reset_peer_holds(confirmed=True)
+                                    if sent and action.reanswer and action.kind == 'continue':
+                                        self._positive_reacks += 1
+                                        self._since_progress += 1
+                                        self._keyed_on_peer_burst = True
+                                    elif sent and action.budgeted and (action.reanswer or action.kind == 'nak'):
+                                        self._keyed_on_peer_burst = True
+                                        self._since_progress += 1
+                                        self.idle_keyed += 1
+                                    return _tx_after_10()
+                                if self._rx_turn_changed:
+                                    self._rx_turn_changed = False
+                                    _tx_arg_43 = self._perform_rx_actions
+                                    def _tx_resume_44(_tx_value_45):
+                                        _tx_arg_46 = _tx_value_45
+                                        def _tx_resume_47(_tx_value_48):
+                                            return _tx_after_42()
+                                        return _completion.then(_tx_arg_43(_tx_arg_46), _tx_resume_47)
+                                    return _completion.then(self._receive_window_event('T'), _tx_resume_44)
+                                return _tx_after_42()
+                            return _completion.then(self._perform_rx_actions(self._rx_window.sent(action, sent)), _tx_resume_40)
+                        return _completion.then(_completion.protected(_tx_block_12, [], _tx_block_36, _tx_block_37), _tx_after_38)
+                    if action.kind == 'nak' and action.budgeted and (self._reacks >= _REACK_MAX):
+                        self._rx_window.sent(action, False)
+                        def _tx_resume_49(_tx_value_50):
+                            _tx_arg_51 = self._perform_rx_actions
+                            def _tx_resume_52(_tx_value_53):
+                                _tx_arg_54 = _tx_value_53
+                                def _tx_resume_55(_tx_value_56):
+                                    return _completion.CONTINUE
+                                return _completion.then(_tx_arg_51(_tx_arg_54), _tx_resume_55)
+                            return _completion.then(self._receive_window_event('R', budget=False), _tx_resume_52)
+                        return _completion.then(self._consume_located_unread(), _tx_resume_49)
+                    return _tx_after_11()
                 elif isinstance(action, RW.Close):
                     self._record_rx_report(action.report)
                     if action.report.code == 'budget':
@@ -14138,14 +16722,30 @@ class VaraStationHandshake:
                     self._record_rx_report(action)
                 elif isinstance(action, RW.ResetDecoder):
                     self._rx_compression = COMP.ReceiveCompression(self.session_compression)
-        finally:
+                return _tx_after_10()
+            def _tx_block_57():
+                return _completion.NEXT
+            def _tx_after_58(_tx_flow_59):
+                if _tx_flow_59.kind != "next":
+                    return _tx_flow_59
+                return _completion.NEXT
+            return _completion.then(_completion.for_loop(actions, _tx_block_3, _tx_block_57), _tx_after_58)
+        def _tx_block_60():
+            return _completion.NEXT
+        def _tx_block_61():
             self._answering = previous_answering
-        machine = self._rx_window
-        if not machine.closed and machine.W is None and machine.A is not None and machine.A.kind == 'nak':
-            self._held_answer = None
-            self._owed_block = self._nak_data_due = self._query_data_due = True
-            self._answer_owed = _OWED_OVER
-        return keyed
+            return _completion.NEXT
+        def _tx_after_62(_tx_flow_63):
+            nonlocal machine
+            if _tx_flow_63.kind == "return":
+                return _tx_flow_63.value
+            machine = self._rx_window
+            if not machine.closed and machine.W is None and machine.A is not None and machine.A.kind == 'nak':
+                self._held_answer = None
+                self._owed_block = self._nak_data_due = self._query_data_due = True
+                self._answer_owed = _OWED_OVER
+            return keyed
+        return _completion.then(_completion.protected(_tx_block_1, [], _tx_block_60, _tx_block_61), _tx_after_62)
 
     def _record_rx_report(self, report) -> None:
         self._receive_reports.append(report)
@@ -14157,48 +16757,106 @@ class VaraStationHandshake:
     def _recover_rx_final(self) -> None:
         a = self._rx_window.A
         saved = a.original if a is not None and a.kind == 'final' else self._over_answer
-        if (self.bw in ('2300', '2750') and self._txq
-                and saved == ('control', 0)):
+        def _tx_after_1():
+            return
+        if self.bw in ('2300', '2750') and self._txq and (saved == ('control', 0)):
+            def _tx_after_2():
+                return _tx_after_1()
             if self.role == 'initiator':
-                self._ask_in_gap()
-            else:
-                self._ask_answerer_turn(not_before=0.0)
-        else:
-            self._reack_release()
+                def _tx_resume_3(_tx_value_4):
+                    return _tx_after_2()
+                return _completion.then(self._ask_in_gap(), _tx_resume_3)
+            def _tx_resume_5(_tx_value_6):
+                return _tx_after_2()
+            return _completion.then(self._ask_answerer_turn(not_before=0.0), _tx_resume_5)
+        def _tx_resume_7(_tx_value_8):
+            return _tx_after_1()
+        return _completion.then(self._reack_release(), _tx_resume_7)
 
     def _deliver(self, bodies: list[bytes], hold: bool = False, *, verdict=None) -> None:
+        ambiguous: object
+        body: object
+        exc: object
+        frame: object
+        last: object
+        limited_pair: object
+        w: object
+        def _tx_after_1():
+            nonlocal limited_pair, verdict
+            self._rx_window.mode = self.session_compression
+            verdict = self._peer_double_verdict() if verdict is None else verdict
+            limited_pair = self.bw == '500' and not self._link_high_speed
+            def _tx_block_3(_tx_item_2):
+                nonlocal body, w
+                body = _tx_item_2
+                def _tx_after_4():
+                    nonlocal ambiguous, last
+                    last = _phy.over_is_last(body, self.caller)
+                    ambiguous = last and body[-2:] == b'\x14\x80'
+                    def _tx_block_5():
+                        _phy.vara_payload(body, caller=self.caller, body_len=len(body))
+                        return _completion.NEXT
+                    def _tx_block_6():
+                        return _completion.NEXT
+                    def _tx_block_7():
+                        return _completion.NEXT
+                    def _tx_block_9(_tx_error_8):
+                        nonlocal exc
+                        exc = _tx_error_8
+                        self._record_rx_report(RW.Report('malformed', str(exc), rejected=body))
+                        _tx_arg_10 = self._perform_rx_actions
+                        def _tx_resume_11(_tx_value_12):
+                            _tx_arg_13 = _tx_value_12
+                            def _tx_resume_14(_tx_value_15):
+                                return _completion.CONTINUE
+                            return _completion.then(_tx_arg_10(_tx_arg_13), _tx_resume_14)
+                        return _completion.then(self._receive_window_event('X', level=self._rx_read[0], verdict=verdict, envelope=self._holds_envelope, limited_pair=limited_pair), _tx_resume_11)
+                    def _tx_after_16(_tx_flow_17):
+                        nonlocal frame
+                        if _tx_flow_17.kind != "next":
+                            return _tx_flow_17
+                        frame = RW.Frame(body, full=bool(body[-1] & 1), last=last,
+                            compressed=bool(body[-1] & COMP.TEXT_FLAG), hint=_phy.fit_hint(body[-1]),
+                            ambiguous=ambiguous)
+                        _tx_arg_18 = self._perform_rx_actions
+                        def _tx_resume_19(_tx_value_20):
+                            _tx_arg_21 = _tx_value_20
+                            def _tx_resume_22(_tx_value_23):
+                                return _completion.NEXT
+                            return _completion.then(_tx_arg_18(_tx_arg_21), _tx_resume_22)
+                        return _completion.then(self._receive_window_event('F', frame=frame, level=self._rx_read[0], verdict=verdict, envelope=self._holds_envelope, limited_pair=limited_pair), _tx_resume_19)
+                    return _completion.then(_completion.protected(_tx_block_5, [(lambda error: isinstance(error, ValueError), _tx_block_9)], _tx_block_6, _tx_block_7), _tx_after_16)
+                if body is None:
+                    w = self._rx_window.W
+                    def _tx_after_24():
+                        _tx_arg_25 = self._perform_rx_actions
+                        def _tx_resume_26(_tx_value_27):
+                            _tx_arg_28 = _tx_value_27
+                            def _tx_resume_29(_tx_value_30):
+                                return _completion.CONTINUE
+                            return _completion.then(_tx_arg_25(_tx_arg_28), _tx_resume_29)
+                        return _completion.then(self._receive_window_event('X', level=self._rx_read[0], verdict=verdict, envelope=self._holds_envelope, limited_pair=limited_pair), _tx_resume_26)
+                    if w is not None and len(w.frames) == 2:
+                        def _tx_resume_31(_tx_value_32):
+                            return _completion.returned()
+                        # Active audio beyond both slots is failure evidence for
+                        # this window, not a third frame. Close it before any E
+                        # can commit its otherwise clean pair.
+                        return _completion.then(self._finish_delivery_window(complete=False), _tx_resume_31)
+                    return _tx_after_24()
+                return _tx_after_4()
+            def _tx_block_33():
+                return _completion.NEXT
+            def _tx_after_34(_tx_flow_35):
+                if _tx_flow_35.kind == "return":
+                    return _tx_flow_35.value
+                return
+            return _completion.then(_completion.for_loop(bodies, _tx_block_3, _tx_block_33), _tx_after_34)
         if not self._compression_negotiated:
-            self._start_compression('OFF')
-        self._rx_window.mode = self.session_compression
-        verdict = self._peer_double_verdict() if verdict is None else verdict
-        limited_pair = self.bw == '500' and not self._link_high_speed
-        for body in bodies:
-            if body is None:
-                w = self._rx_window.W
-                if w is not None and len(w.frames) == 2:
-                    # Active audio beyond both slots is failure evidence for
-                    # this window, not a third frame. Close it before any E
-                    # can commit its otherwise clean pair.
-                    self._finish_delivery_window(complete=False)
-                    return
-                self._perform_rx_actions(self._receive_window_event('X', level=self._rx_read[0],
-                    verdict=verdict, envelope=self._holds_envelope, limited_pair=limited_pair))
-                continue
-            last = _phy.over_is_last(body, self.caller)
-            ambiguous = last and body[-2:] == b'\x14\x80'
-            try:
-                _phy.vara_payload(body, caller=self.caller, body_len=len(body))
-            except ValueError as exc:
-                self._record_rx_report(RW.Report('malformed', str(exc), rejected=body))
-                self._perform_rx_actions(self._receive_window_event('X', level=self._rx_read[0],
-                    verdict=verdict, envelope=self._holds_envelope, limited_pair=limited_pair))
-                continue
-            frame = RW.Frame(body, full=bool(body[-1] & 1), last=last,
-                compressed=bool(body[-1] & COMP.TEXT_FLAG), hint=_phy.fit_hint(body[-1]),
-                ambiguous=ambiguous)
-            self._perform_rx_actions(self._receive_window_event('F', frame=frame,
-                level=self._rx_read[0], verdict=verdict,
-                envelope=self._holds_envelope, limited_pair=limited_pair))
+            def _tx_resume_36(_tx_value_37):
+                return _tx_after_1()
+            return _completion.then(self._start_compression('OFF'), _tx_resume_36)
+        return _tx_after_1()
 
     def _retry_payload(self, body: bytes) -> bytes:
         """TEXT retries may re-encode the same plaintext at another over size."""
@@ -14212,12 +16870,20 @@ class VaraStationHandshake:
 
 
     def _finish_delivery_window(self, complete: bool = True) -> None:
+        def _tx_after_1():
+            return
         if self._rx_window.W is not None and (not complete or not self._certain_companion_pending()):
-            self._perform_rx_actions(self._receive_window_event('E' if complete else 'C',
-                single=complete, peer_keying=not complete))
+            _tx_arg_2 = self._perform_rx_actions
+            def _tx_resume_3(_tx_value_4):
+                _tx_arg_5 = _tx_value_4
+                def _tx_resume_6(_tx_value_7):
+                    return _tx_after_1()
+                return _completion.then(_tx_arg_2(_tx_arg_5), _tx_resume_6)
+            return _completion.then(self._receive_window_event('E' if complete else 'C', single=complete, peer_keying=not complete), _tx_resume_3)
+        return _tx_after_1()
 
     def _deliver_block(self, data: bytes) -> None:
-        self._peer_quit_at = (time.monotonic() if data == _B2F_QUIT and not self.chat
+        self._peer_quit_at = (self._clock() if data == _B2F_QUIT and not self.chat
                               else None)
         if data:
             self.io.data(data)
@@ -14228,92 +16894,136 @@ class VaraStationHandshake:
 
 
     def _answer_data_over(self, samples, hold: bool = False) -> bool:
+        bodies: object
         registered = self._lv_registered if self._level_read is not None else 0
         limited = self._peer_run_500, self._peer_paired_500, self._peer_over_state
         self._admission_hold = hold
-        try:
-            bodies = self._peer_data_over(samples)
-        finally:
+        def _tx_block_1():
+            def _tx_resume_2(_tx_value_3):
+                nonlocal bodies
+                bodies = _tx_value_3
+                return _completion.NEXT
+            return _completion.then(self._peer_data_over(samples), _tx_resume_2)
+        def _tx_block_4():
+            return _completion.NEXT
+        def _tx_block_5():
             self._admission_hold = False
-        if not bodies:
-            return False
-        if bodies[0] is _UNDECODED:
-            return self._undecoded_over()
-        if bodies[0] is _UNREAD_OVER:
-            self._acked_at = None
-            return self._owe_unread_over()
-        return self._accept_data_over(samples, bodies, hold, limited, registered=registered)
+            return _completion.NEXT
+        def _tx_after_6(_tx_flow_7):
+            if _tx_flow_7.kind == "return":
+                return _tx_flow_7.value
+            if not bodies:
+                return False
+            def _tx_after_8():
+                def _tx_after_9():
+                    return self._accept_data_over(samples, bodies, hold, limited, registered=registered)
+                if bodies[0] is _UNREAD_OVER:
+                    self._acked_at = None
+                    return self._owe_unread_over()
+                return _tx_after_9()
+            if bodies[0] is _UNDECODED:
+                return self._undecoded_over()
+            return _tx_after_8()
+        return _completion.then(_completion.protected(_tx_block_1, [], _tx_block_4, _tx_block_5), _tx_after_6)
 
     def _accept_data_over(self, samples, bodies, hold, limited, *, registered=0) -> bool:
         """Feed newly decoded frames to W, retaining a partial over's reader."""
+        bitrate: object
+        deferred: object
+        incomplete: object
+        level: object
+        reason: object
+        says: object
+        verdict: object
+        w: object
         pending_before = self.payload_ledger.pending
         clean = [b for b in bodies if b is not None]
+        def _tx_after_1():
+            nonlocal bitrate, level, says, verdict
+            self._rx_climb = _climbed(self._rx_climb, self._rx_read[0])
+            self._acked_at = None
+            if self._rx_read[1] is not None:
+                self._report_snr(_phy.host_sn(self.bw, *self._rx_read))
+                bitrate = getattr(self.io, 'bitrate', None)
+                if bitrate is not None:
+                    level = self._rx_read[0]
+                    bitrate(level, _phy.HOST_BPS[self.bw][level - 1], False)
+            if (self._link_high_speed and not self._peer_over and self._confirm_start > 4
+                    and self._rx_read[0] == 4 and not self._rx_failed
+                    and self._clock() - self._confirm_at < _EXPECT_WINDOW[self.bw] / MK.FS):
+                self._limited_peer()
+            self._undecoded = 0
+            self._pair_loss_500 = False
+            self._close_echo_window()
+            self._peer_poll_at = None
+            if self.turn == _TURN_OURS:
+                self._over_into_our_turn()
+            if not self._admission_decisions and not any(b is None for b in bodies):
+                self._holds_envelope = _phy.burst_extent(samples, self.bw, self._rx_read[0])
+            self._note_peer_window(self._rx_read[0], clean, False, hold)
+            if self._rx_window.W is None:
+                self._peer_over += 1
+                self._received_data_phase()
+            self._peer_delivery_open = True
+            says = ('' if self._peer_hint is None else
+                    f' — the peer says {_delivery_stage(self._peer_hint)}')
+            self.io.log(f'rx DATA over #{self._peer_over} '
+                        f'({len(samples) / MK.FS:.1f} s) — answering{says}')
+            verdict = ('CERTAIN' if any(b is None for b in bodies) and len(bodies) == 2
+                       and self._holds_envelope == 'double' else
+                       self._peer_double_verdict(limited=limited))
+            def _tx_resume_2(_tx_value_3):
+                nonlocal deferred, incomplete, reason, w
+                w = self._rx_window.W
+                def _tx_after_4():
+                    def _tx_after_5():
+                        return True
+                    if self.turn == _TURN_OURS and self._tx_pending is None and self._txq and (self.payload_ledger.pending > pending_before) and (not getattr(self.io, 'receiving', False)):
+                        def _tx_resume_6(_tx_value_7):
+                            return _tx_after_5()
+                        return _completion.then(self._tx_data_over(), _tx_resume_6)
+                    return _tx_after_5()
+                if w is not None:
+                    def _tx_after_8():
+                        return _tx_after_4()
+                    if self._certain_companion_pending() or (hold and len(w.frames) == 1):
+                        self._held_answer = (False, False)
+                        self._held_samples = self._held_idles = self._held_idle_at = 0
+                        self._held_at = self._clock()
+                        self._idle_pair_seen = False
+                        self._held_idle_early = self._idle_complete_exact = False
+                        reason = 'is still keying' if hold else 'has an open window'
+                        self.io.log(f'{self.called} {reason} — holding the answer '
+                                    'for the end of its window')
+                        return _tx_after_8()
+                    incomplete = any(b is None for b in bodies)
+                    deferred = incomplete and (self._has_idle_over_nak() or
+                        self.bw == '500' and self.role == 'initiator' and not self._link_high_speed)
+                    if incomplete:
+                        self._owed_recovery = deferred
+                        self._rx_nak_form = 'direct'
+                    _tx_arg_9 = self._perform_rx_actions
+                    def _tx_resume_10(_tx_value_11):
+                        _tx_arg_12 = _tx_value_11
+                        def _tx_resume_13(_tx_value_14):
+                            return _tx_after_8()
+                        return _completion.then(_tx_arg_9(_tx_arg_12), _tx_resume_13)
+                    return _completion.then(self._receive_window_event('E', single=not hold, peer_keying=hold or deferred, envelope=self._holds_envelope), _tx_resume_10)
+                return _tx_after_4()
+            return _completion.then(self._deliver(bodies[registered:], hold, verdict=verdict), _tx_resume_2)
         if not clean:
             self._rx_nak_form = 'direct'
             self._rx_window.high_speed = self._link_high_speed
-            self._deliver(bodies, hold, verdict='CERTAIN' if len(bodies) == 2 else 'NONE')
-            self._perform_rx_actions(self._receive_window_event('E', single=not hold,
-                peer_keying=hold or getattr(self.io, 'receiving', False),
-                envelope=self._holds_envelope))
-            return True
-        self._rx_climb = _climbed(self._rx_climb, self._rx_read[0])
-        self._acked_at = None
-        if self._rx_read[1] is not None:
-            self._report_snr(_phy.host_sn(self.bw, *self._rx_read))
-            bitrate = getattr(self.io, 'bitrate', None)
-            if bitrate is not None:
-                level = self._rx_read[0]
-                bitrate(level, _phy.HOST_BPS[self.bw][level - 1], False)
-        if (self._link_high_speed and not self._peer_over and self._confirm_start > 4
-                and self._rx_read[0] == 4 and not self._rx_failed
-                and time.monotonic() - self._confirm_at < _EXPECT_WINDOW[self.bw] / MK.FS):
-            self._limited_peer()
-        self._undecoded = 0
-        self._pair_loss_500 = False
-        self._close_echo_window()
-        self._peer_poll_at = None
-        if self.turn == _TURN_OURS:
-            self._over_into_our_turn()
-        if not self._admission_decisions and not any(b is None for b in bodies):
-            self._holds_envelope = _phy.burst_extent(samples, self.bw, self._rx_read[0])
-        self._note_peer_window(self._rx_read[0], clean, False, hold)
-        if self._rx_window.W is None:
-            self._peer_over += 1
-            self._received_data_phase()
-        self._peer_delivery_open = True
-        says = ('' if self._peer_hint is None else
-                f' — the peer says {_delivery_stage(self._peer_hint)}')
-        self.io.log(f'rx DATA over #{self._peer_over} '
-                    f'({len(samples) / MK.FS:.1f} s) — answering{says}')
-        verdict = ('CERTAIN' if any(b is None for b in bodies) and len(bodies) == 2
-                   and self._holds_envelope == 'double' else
-                   self._peer_double_verdict(limited=limited))
-        self._deliver(bodies[registered:], hold, verdict=verdict)
-        w = self._rx_window.W
-        if w is not None:
-            if self._certain_companion_pending() or hold and len(w.frames) == 1:
-                self._held_answer = (False, False)
-                self._held_samples = self._held_idles = self._held_idle_at = 0
-                self._held_at = time.monotonic()
-                self._idle_pair_seen = False
-                self._held_idle_early = self._idle_complete_exact = False
-                reason = 'is still keying' if hold else 'has an open window'
-                self.io.log(f'{self.called} {reason} — holding the answer '
-                            'for the end of its window')
-            else:
-                incomplete = any(b is None for b in bodies)
-                deferred = incomplete and (self._has_idle_over_nak() or
-                    self.bw == '500' and self.role == 'initiator' and not self._link_high_speed)
-                if incomplete:
-                    self._owed_recovery = deferred
-                    self._rx_nak_form = 'direct'
-                self._perform_rx_actions(self._receive_window_event('E', single=not hold,
-                    peer_keying=hold or deferred, envelope=self._holds_envelope))
-        if (self.turn == _TURN_OURS and self._tx_pending is None and self._txq
-                and self.payload_ledger.pending > pending_before
-                and not getattr(self.io, 'receiving', False)):
-            self._tx_data_over()
-        return True
+            def _tx_resume_15(_tx_value_16):
+                _tx_arg_17 = self._perform_rx_actions
+                def _tx_resume_18(_tx_value_19):
+                    _tx_arg_20 = _tx_value_19
+                    def _tx_resume_21(_tx_value_22):
+                        return True
+                    return _completion.then(_tx_arg_17(_tx_arg_20), _tx_resume_21)
+                return _completion.then(self._receive_window_event('E', single=not hold, peer_keying=hold or getattr(self.io, 'receiving', False), envelope=self._holds_envelope), _tx_resume_18)
+            return _completion.then(self._deliver(bodies, hold, verdict='CERTAIN' if len(bodies) == 2 else 'NONE'), _tx_resume_15)
+        return _tx_after_1()
 
     def _certain_companion_pending(self) -> bool:
         """Keep a CERTAIN head while its companion's keying is still open."""
@@ -14343,54 +17053,93 @@ class VaraStationHandshake:
         return False
 
     def _answer_over(self, last: bool, owes_release: bool, hold: bool) -> None:
-        if self._rx_window.W is not None and not self._certain_companion_pending():
-            self._perform_rx_actions(self._receive_window_event('E', single=not hold,
-                                                            peer_keying=hold))
+        def _tx_after_1():
+            return
+        if self._rx_window.W is not None and (not self._certain_companion_pending()):
+            _tx_arg_2 = self._perform_rx_actions
+            def _tx_resume_3(_tx_value_4):
+                _tx_arg_5 = _tx_value_4
+                def _tx_resume_6(_tx_value_7):
+                    return _tx_after_1()
+                return _completion.then(_tx_arg_2(_tx_arg_5), _tx_resume_6)
+            return _completion.then(self._receive_window_event('E', single=not hold, peer_keying=hold), _tx_resume_3)
+        return _tx_after_1()
 
     def _key_over_answer(self, last: bool, owes_release: bool) -> None:
-        self._answer_over(last, owes_release, False)
+        def _tx_resume_1(_tx_value_2):
+            return
+        return _completion.then(self._answer_over(last, owes_release, False), _tx_resume_1)
 
     def _release_held_answer(self, taken: int, *, certain_only: bool = False,
                              clock: bool = False) -> None:
+        w: object
         pending = self._pending_receive
-        if pending is not None:
-            if self.receive_context.input_clock >= pending['deadline']:
-                self._release_receive_attempt()
-            if (self._pending_receive is not None
-                    and time.monotonic() - pending['started'] >= _ANSWER_HOLD_MAX / MK.FS):
-                self._perform_rx_actions(self._receive_window_event('C', peer_keying=(
-                    not clock or self._band_busy() or getattr(self.io, 'receiving', False))))
-            if self._pending_receive is not None:
+        def _tx_after_1():
+            nonlocal w
+            w = self._rx_window.W
+            if w is None:
+                self._held_answer = None
                 return
-        w = self._rx_window.W
-        if w is None:
-            self._held_answer = None
-            return
-        if certain_only and w.verdict != 'CERTAIN':
-            return
-        self._held_samples += taken
-        if self._held_at is not None:
-            self._held_samples = max(self._held_samples,
-                                    int(max(0, time.monotonic() - self._held_at) * MK.FS))
-        if self._held_idle_early or self._idle_pair_seen:
-            self._held_idle_early = self._idle_pair_seen = False
-            self._rx_query(explicit=False, recognized=True, query_start=self._query_start)
-        elif (w.verdict == 'CERTAIN' and self._rx_window.state == 'OPEN'
-              and not self._certain_companion_pending()):
-            self._answer_over(False, False,
-                              self._band_busy() or getattr(self.io, 'receiving', False))
-        elif self._held_samples >= _ANSWER_HOLD_MAX:
-            self._owed_recovery = (self._has_idle_over_nak() or
-                self.bw == '500' and self.role == 'initiator' and not self._link_high_speed)
-            self._rx_nak_form = 'direct'
-            self._perform_rx_actions(self._receive_window_event('C', peer_keying=(
-                not clock or self._band_busy() or getattr(self.io, 'receiving', False))))
-            if self._rx_window.A is not None and self._rx_window.A.kind == 'nak':
-                self.io.log(f'{self.called} has been keying for '
-                            f'{self._held_samples / MK.FS:.1f} s with no complete window '
-                            '— no positive acknowledgement sent')
-        if self._rx_window.W is None:
-            self._held_answer = None
+            if certain_only and w.verdict != 'CERTAIN':
+                return
+            self._held_samples += taken
+            if self._held_at is not None:
+                self._held_samples = max(self._held_samples,
+                                        int(max(0, self._clock() - self._held_at) * MK.FS))
+            def _tx_after_2():
+                if self._rx_window.W is None:
+                    self._held_answer = None
+                return
+            if self._held_idle_early or self._idle_pair_seen:
+                self._held_idle_early = self._idle_pair_seen = False
+                def _tx_resume_3(_tx_value_4):
+                    return _tx_after_2()
+                return _completion.then(self._rx_query(explicit=False, recognized=True, query_start=self._query_start), _tx_resume_3)
+            def _tx_after_5():
+                return _tx_after_2()
+            if w.verdict == 'CERTAIN' and self._rx_window.state == 'OPEN' and (not self._certain_companion_pending()):
+                def _tx_resume_6(_tx_value_7):
+                    return _tx_after_5()
+                return _completion.then(self._answer_over(False, False, self._band_busy() or getattr(self.io, 'receiving', False)), _tx_resume_6)
+            def _tx_after_8():
+                return _tx_after_5()
+            if self._held_samples >= _ANSWER_HOLD_MAX:
+                self._owed_recovery = (self._has_idle_over_nak() or
+                    self.bw == '500' and self.role == 'initiator' and not self._link_high_speed)
+                self._rx_nak_form = 'direct'
+                _tx_arg_9 = self._perform_rx_actions
+                def _tx_resume_10(_tx_value_11):
+                    _tx_arg_12 = _tx_value_11
+                    def _tx_resume_13(_tx_value_14):
+                        if self._rx_window.A is not None and self._rx_window.A.kind == 'nak':
+                            self.io.log(f'{self.called} has been keying for '
+                                        f'{self._held_samples / MK.FS:.1f} s with no complete window '
+                                        '— no positive acknowledgement sent')
+                        return _tx_after_8()
+                    return _completion.then(_tx_arg_9(_tx_arg_12), _tx_resume_13)
+                return _completion.then(self._receive_window_event('C', peer_keying=not clock or self._band_busy() or getattr(self.io, 'receiving', False)), _tx_resume_10)
+            return _tx_after_8()
+        if pending is not None:
+            def _tx_after_15():
+                def _tx_after_16():
+                    if self._pending_receive is not None:
+                        return
+                    return _tx_after_1()
+                if self._pending_receive is not None and self._clock() - pending['started'] >= _ANSWER_HOLD_MAX / MK.FS:
+                    _tx_arg_17 = self._perform_rx_actions
+                    def _tx_resume_18(_tx_value_19):
+                        _tx_arg_20 = _tx_value_19
+                        def _tx_resume_21(_tx_value_22):
+                            return _tx_after_16()
+                        return _completion.then(_tx_arg_17(_tx_arg_20), _tx_resume_21)
+                    return _completion.then(self._receive_window_event('C', peer_keying=not clock or self._band_busy() or getattr(self.io, 'receiving', False)), _tx_resume_18)
+                return _tx_after_16()
+            if self.receive_context.input_clock >= pending['deadline']:
+                def _tx_resume_23(_tx_value_24):
+                    return _tx_after_15()
+                return _completion.then(self._release_receive_attempt(), _tx_resume_23)
+            return _tx_after_15()
+        return _tx_after_1()
 
     def on_rx_audio(self, samples: np.ndarray, *, sample_start=None,
                     backlog: int = 0) -> None:
@@ -14398,22 +17147,39 @@ class VaraStationHandshake:
 
         ``backlog`` is the stream's, as for :meth:`on_rx_stream`, when the
         bracket is handed over."""
-        previous_at, self._rx_audio_at = self._rx_audio_at, time.monotonic()
+        previous_at, self._rx_audio_at = self._rx_audio_at, self._clock()
         previous_backlog, self._backlog = self._backlog, backlog / MK.FS
         # A bracket is a burst of its own and does not move the input clock
         # that tells stream rereads of one frame apart  [see _log_stale].
         self._stale_logged_end = -np.inf
         previous_context = self._decode_context
         self._decode_context = self.capture_context(sample_start)
-        try:
-            with self._mfsk_scan():
-                self._read_burst(samples)
-                self._release_held_answer(0, certain_only=True)
-                self._ask_if_owed()
-        finally:
+        def _tx_block_1():
+            def _tx_block_2():
+                def _tx_resume_3(_tx_value_4):
+                    def _tx_resume_5(_tx_value_6):
+                        def _tx_resume_7(_tx_value_8):
+                            return _completion.NEXT
+                        return _completion.then(self._ask_if_owed(), _tx_resume_7)
+                    return _completion.then(self._release_held_answer(0, certain_only=True), _tx_resume_5)
+                return _completion.then(self._read_burst(samples), _tx_resume_3)
+            def _tx_after_9(_tx_flow_10):
+                if _tx_flow_10.kind != "next":
+                    return _tx_flow_10
+                return _completion.NEXT
+            return _completion.then(_completion.with_context(self._mfsk_scan(), _tx_block_2), _tx_after_9)
+        def _tx_block_11():
+            return _completion.NEXT
+        def _tx_block_12():
             self._rx_audio_at = previous_at
             self._backlog = previous_backlog
             self._decode_context = previous_context
+            return _completion.NEXT
+        def _tx_after_13(_tx_flow_14):
+            if _tx_flow_14.kind == "return":
+                return _tx_flow_14.value
+            return
+        return _completion.then(_completion.protected(_tx_block_1, [], _tx_block_11, _tx_block_12), _tx_after_13)
 
     def _read_burst(self, samples: np.ndarray) -> None:
         """Demodulate one received MFSK burst and advance the handshake.
@@ -14423,6 +17189,28 @@ class VaraStationHandshake:
         at that burst's known symbol count if the measured length is close —
         rather than dropping it on an exact-length miss.
         """
+        at: object
+        began: object
+        cands: object
+        en: object
+        exp: object
+        found: object
+        frame: object
+        group: object
+        head: object
+        heard: object
+        kind: object
+        matched: object
+        n: object
+        n_sym: object
+        need: object
+        off: object
+        phase: object
+        query_start: object
+        seg: object
+        step: object
+        tail: object
+        want: object
         # The graceful close is over the moment the burst is on the air
         # [see disconnect], so this state is only ever the one a close the
         # transport declined leaves behind — and the recovery for that is
@@ -14433,456 +17221,640 @@ class VaraStationHandshake:
             return
         if self.state == VaraState.DISCONNECTING and self.role == "initiator":
             return
-
-        if self._take_unsolicited_short_nak(samples):
-            return
-
-        if (self.state == VaraState.CONNECTED
-                and self.turn in (_TURN_PEER, _TURN_ASKED)
-                and (self._rx_window.A is not None or self._rx_window.W is not None)
-                and (phase := self._peer_answer_query_phase(samples)) is not None):
-            self._took_answer_query(phase, query_start=self._query_start)
-            return
-
-        if (self.state == VaraState.CONNECTED and self.role == 'responder'
-                and not self._stream_owns_responder_control):
-            for group in (VF.SESSION_ANSWER_QUERIES_SHORT,
-                          VF.SESSION_INTERMEDIATE_ANSWER_QUERIES):
-                for phase, kind in enumerate(group):
-                    want = np.asarray(self._burst_tones(self.called, kind), np.int32)
-                    at = self._answerable_query_fit(samples, kind, want)
-                    if at is not None:
-                        self._query_start = self._query_audio_at() - (
-                            len(samples) - at + getattr(self, '_callback_lag', 0)) / MK.FS
-                        self._answer_caller_query(kind, query_phase=phase,
-                                                 query_start=self._query_start)
+        def _tx_after_1():
+            def _tx_after_2():
+                nonlocal phase
+                def _tx_after_3():
+                    def _tx_after_4():
+                        def _tx_after_5():
+                            def _tx_after_6():
+                                def _tx_after_7():
+                                    def _tx_after_8():
+                                        def _tx_after_9():
+                                            def _tx_after_10():
+                                                def _tx_after_11():
+                                                    def _tx_after_12():
+                                                        def _tx_after_13():
+                                                            def _tx_after_14():
+                                                                def _tx_after_15():
+                                                                    def _tx_after_16():
+                                                                        def _tx_after_17():
+                                                                            def _tx_after_18():
+                                                                                def _tx_after_19():
+                                                                                    def _tx_after_20():
+                                                                                        def _tx_after_21():
+                                                                                            nonlocal query_start
+                                                                                            def _tx_after_22():
+                                                                                                def _tx_after_23():
+                                                                                                    nonlocal frame
+                                                                                                    def _tx_after_24():
+                                                                                                        nonlocal at, exp, n_sym, need, seg
+                                                                                                        # Lock onto the burst we are waiting for by its fixed preamble, rather than
+                                                                                                        # trusting where the envelope segmenter thought the burst began. Measured on
+                                                                                                        # real gateway audio: the segmenter handed us a 0.11 s fragment 176 ms before
+                                                                                                        # a real gateway connect-response, and demodulating that fragment from sample 0
+                                                                                                        # matched 0/8 preamble tones — which the log reports as the gateway not
+                                                                                                        # answering. Locking first gives 8/8 and the response is recognised.
+                                                                                                        if self.state == VaraState.LISTENING and self._stream_owns_connect_request:
+                                                                                                            return
+                                                                                                        exp = self._expected_kind()
+                                                                                                        if exp is VF.connect_response(self.bw) and self._stream_owns_response:
+                                                                                                            exp = None                  # found on the stream or not at all
+                                                                                                        def _tx_after_25():
+                                                                                                            nonlocal at, cands, en, found, head, heard, kind, matched, n, n_sym, off, samples, step, tail, want
+                                                                                                            n = len(samples)
+                                                                                                            n_sym = max(1, round((n - MK.STRIDE) / MK.HOP) + 1)
+                                                                                                            # NAMED BY RECOGNITION, NOT BY LENGTH. A bracket is the keyed region plus
+                                                                                                            # the gate's pre-roll ahead of it and its hangover behind — ten frames of
+                                                                                                            # 1024 samples between them, which is exactly five symbols — so dividing
+                                                                                                            # its length puts every session frame five symbols long. Live on the links
+                                                                                                            # of 2026-08-26 a peer's 32-symbol frames arrived as 37, a count `_NSYM`
+                                                                                                            # has no key for, and every turn grant and turn-request of the session was
+                                                                                                            # logged "not an MFSK handshake burst".
+                                                                                                            # Trimming the padding away was the wrong half to fix: the pre-roll is the
+                                                                                                            # head of a burst the gate opened late on, and the hangover is the
+                                                                                                            # trailing window `demod_tones` needs for the last symbol of a burst that
+                                                                                                            # ends at the bracket's edge — without it a station's connect-response
+                                                                                                            # stops being readable and kestrel's own loopback stops connecting. So the
+                                                                                                            # padding stays and the length stops being the name: each kind this
+                                                                                                            # bandwidth can carry is demodulated at each start the gate could have
+                                                                                                            # opened at, and the one the CALLSIGN takes is the burst. That is strictly
+                                                                                                            # narrower than naming by length and recognising afterwards, which is what
+                                                                                                            # let a 0.7 s noise swell be logged as a session-confirm.
+                                                                                                            found = None
+                                                                                                            head, step = ((2 * MK.HOP, MK.HOP // 2) if self.role == "initiator"
+                                                                                                                          else (4 * MK.HOP, MK.HOP // 4))
+                                                                                                            for off in range(0, head + 1, step):
+                                                                                                                tail = samples[off:]
+                                                                                                                if len(tail) < MK.STRIDE:
+                                                                                                                    break
+                                                                                                                for want, cands in _candidates_for(
+                                                                                                                        self.bw, self.state == VaraState.LISTENING).items():
+                                                                                                                    heard = MK.demod_tones(_padded(tail, want), want, self._band)
+                                                                                                                    matched = next((c for c in cands
+                                                                                                                                    if any(self._matches(heard, cs, c,
+                                                                                                                                                         "2300" if c in _NARROW_REQUESTS else None)
+                                                                                                                                           for cs in (self.called, *self.mycalls) if cs)), None)
+                                                                                                                    if matched is not None:
+                                                                                                                        found = (matched, want, off)
+                                                                                                                        break
+                                                                                                                if found is not None:
+                                                                                                                    break
+                                                                                                            if found is not None:
+                                                                                                                kind, n_sym, at = found
+                                                                                                                samples = samples[at:]
+                                                                                                            else:
+                                                                                                                kind = _kind_for(n_sym, self.bw)
+                                                                                                            if kind is None and exp is not None:
+                                                                                                                en = len(exp.preamble) + exp.n_payload
+                                                                                                                if abs(n_sym - en) <= 3:                     # segmentation slop
+                                                                                                                    kind, n_sym = exp, en
+                                                                                                            if kind is None:
+                                                                                                                self.io.log(f"rx burst with {n_sym} symbols — not an MFSK handshake burst")
+                                                                                                                return
+                                                                                                            if kind is VF.connect_response(self.bw) and self._stream_owns_response:
+                                                                                                                return                      # the same answer, arriving the slow way
+                                                                                                            if any(kind == k for _, k in self._requests(True)):
+                                                                                                                if self._stream_owns_connect_request:
+                                                                                                                    return
+                                                                                                                self._request_db = self._request_measure(samples, kind, 0)
+                                                                                                            def _tx_resume_26(_tx_value_27):
+                                                                                                                return
+                                                                                                            return _completion.then(self.on_rx_tones(MK.demod_tones(_padded(samples, n_sym), n_sym, self._band), kind), _tx_resume_26)
+                                                                                                        if exp is not None and len(exp.preamble) >= 2:
+                                                                                                            at = MK.lock_preamble(samples, exp, band=self._band)
+                                                                                                            def _tx_after_28():
+                                                                                                                nonlocal heard
+                                                                                                                def _tx_after_29():
+                                                                                                                    return _tx_after_25()
+                                                                                                                # No preamble to lock. A connect-response can still be found by its
+                                                                                                                # payload, which is what recovers an answer that overlapped our own
+                                                                                                                # transmission; nothing else here can be, so nothing else tries.
+                                                                                                                if exp is VF.connect_response(self.bw):
+                                                                                                                    heard = self._response_by_payload(samples)
+                                                                                                                    def _tx_after_30():
+                                                                                                                        return _tx_after_29()
+                                                                                                                    if heard is not None:
+                                                                                                                        def _tx_resume_31(_tx_value_32):
+                                                                                                                            return
+                                                                                                                        return _completion.then(self.on_rx_tones(heard, exp), _tx_resume_31)
+                                                                                                                    return _tx_after_30()
+                                                                                                                return _tx_after_29()
+                                                                                                            if at is not None:
+                                                                                                                n_sym = len(exp.preamble) + exp.n_payload
+                                                                                                                need = (n_sym - 1) * MK.HOP + MK.STRIDE
+                                                                                                                seg = samples[at:]
+                                                                                                                if len(seg) < need:
+                                                                                                                    seg = np.concatenate([seg, np.zeros(need - len(seg))])
+                                                                                                                self.io.log(f"rx {exp.name} preamble locked at +{at} samples")
+                                                                                                                def _tx_resume_33(_tx_value_34):
+                                                                                                                    return
+                                                                                                                return _completion.then(self.on_rx_tones(MK.demod_tones(seg, n_sym, self._band), exp), _tx_resume_33)
+                                                                                                            return _tx_after_28()
+                                                                                                        return _tx_after_25()
+                                                                                                    # Our turn-request, or one of our own DATA overs, has been answered. Any
+                                                                                                    # burst the peer keys in the turnaround is that answer: it is far shorter
+                                                                                                    # than an over, and the peer transmits nothing else while we hold the turn.
+                                                                                                    # What it says is read for the log by _turn_granted; what it settles is
+                                                                                                    # that the peer is listening, which is the whole precondition for keying.
+                                                                                                    # At BW500 only frame 13 grants: the peer's poll is a control burst too.
+                                                                                                    if self.state == VaraState.CONNECTED and self.role == 'initiator' and (not self._stream_owns_answer) and (self.turn != _TURN_PEER) and self._peer_control_burst(samples):
+                                                                                                        def _tx_after_35():
+                                                                                                            return
+                                                                                                        # At every bandwidth the stream may already have consumed this
+                                                                                                        # grant and keyed DATA. Re-reading its bracket in the new turn
+                                                                                                        # would falsely acknowledge that DATA before the peer heard it.
+                                                                                                        if self.turn == _TURN_ASKED and (self.bw == '500' or self.chat):
+                                                                                                            def _tx_after_36():
+                                                                                                                return _tx_after_35()
+                                                                                                            if self._peer_turn_grant(samples):
+                                                                                                                def _tx_resume_37(_tx_value_38):
+                                                                                                                    return _tx_after_36()
+                                                                                                                return _completion.then(self._took_turn_grant(), _tx_resume_37)
+                                                                                                            def _tx_resume_39(_tx_value_40):
+                                                                                                                return _tx_after_36()
+                                                                                                            return _completion.then(self._took_poll_across_ask(), _tx_resume_39)
+                                                                                                        def _tx_after_41():
+                                                                                                            return _tx_after_35()
+                                                                                                        if self.turn == _TURN_ASKED:
+                                                                                                            self._close_echo_window()
+                                                                                                            def _tx_resume_42(_tx_value_43):
+                                                                                                                return _tx_after_41()
+                                                                                                            return _completion.then(self._turn_granted(samples), _tx_resume_42)
+                                                                                                        frame = self._chat_frame(samples)
+                                                                                                        def _tx_resume_44(_tx_value_45):
+                                                                                                            return _tx_after_41()
+                                                                                                        return _completion.then(self._took_control_burst(idle=frame == 1, ask=frame == 0, unresolved=frame is None), _tx_resume_44)
+                                                                                                    return _tx_after_24()
+                                                                                                if self.state == VaraState.CONNECTED and self.role == 'initiator' and (self.turn == _TURN_OURS or self._stalled()) and (not self._stream_owns_answer) and self._peer_over_continue(samples):
+                                                                                                    self.io.log(f"rx over-continue from {self.called} — the over was "
+                                                                                                                "heard and the next one is asked for")
+                                                                                                    def _tx_after_46():
+                                                                                                        return
+                                                                                                    if self.turn == _TURN_OURS:
+                                                                                                        def _tx_resume_47(_tx_value_48):
+                                                                                                            return _tx_after_46()
+                                                                                                        return _completion.then(self._took_over_continue(), _tx_resume_47)
+                                                                                                    self._took_stall_answer()
+                                                                                                    return _tx_after_46()
+                                                                                                return _tx_after_23()
+                                                                                            # The peer asking for the next over of a delivery of ours. The 8-symbol
+                                                                                            # burst, which the branch below cannot take: it carries only the lead pair
+                                                                                            # of the 11-symbol frame's four-pair preamble, and its own recogniser is
+                                                                                            # the one that reads it. `_stream_answer` owns it on the wide bandwidths
+                                                                                            # and the stream route does not run at BW500, so without this a delivery
+                                                                                            # of ours waits out the idle cadence between overs — 12 s where a recorded
+                                                                                            # pair turns round in half of one, measured against a station on
+                                                                                            # 2026-09-02, and by the second over the peer had stopped reading.
+                                                                                            if self.state == VaraState.CONNECTED and self.role == 'initiator' and (self.turn == _TURN_OURS or self._stalled()) and (not self._stream_owns_answer) and (self._tx_pending is None) and ((query_start := self._peer_nak_query_start(samples)) is not None):
+                                                                                                def _tx_resume_49(_tx_value_50):
+                                                                                                    return
+                                                                                                return _completion.then(self._took_nak(query_start=query_start), _tx_resume_49)
+                                                                                            return _tx_after_22()
+                                                                                        # The same frame arriving BEFORE we consider ourselves connected is the
+                                                                                        # peer telling us the link is up: it is keyed only on a session, and a
+                                                                                        # station with a queue and no channel is what a gateway is the instant it
+                                                                                        # answers a call. A caller reads it that way — keyed into the
+                                                                                        # turnaround behind its link setup it confirms the connect as often as the
+                                                                                        # connected-ack itself does (5 of 10 against 5 of 11), where the release
+                                                                                        # keyed into the same slot confirms nothing (0 of 9) and an empty slot
+                                                                                        # leaves it keying link setups to its own timeout.
+                                                                                        # Which is what AJ4GU spent four keyings saying on 2026-08-29 — 72.857,
+                                                                                        # 96.618, 106.667 and 111.688 s, up to 32 of 32 tones — while this station
+                                                                                        # resent link setups and then fell back to connect requests at a gateway
+                                                                                        # that had already connected it.
+                                                                                        if self.state == VaraState.CONNECTING and self.role == 'initiator' and (self.step == _I_LINKSETUP_SENT) and (not self._stream_owns_connect_ask) and self._peer_wants_turn(samples):
+                                                                                            self.io.log(f"rx turn-request from {self.called} before the "
+                                                                                                        "connected-ack — the link is up")
+                                                                                            def _tx_resume_51(_tx_value_52):
+                                                                                                def _tx_resume_53(_tx_value_54):
+                                                                                                    return
+                                                                                                return _completion.then(self._took_turn_request(), _tx_resume_53)
+                                                                                            return _completion.then(self._connected(confirm=False), _tx_resume_51)
+                                                                                        return _tx_after_21()
+                                                                                    if not self._stream_owns_answer and self._held_answer is None and self._peer_intermediate_query_answer(samples):
+                                                                                        def _tx_resume_55(_tx_value_56):
+                                                                                            return
+                                                                                        return _completion.then(self._took_intermediate_query_answer(), _tx_resume_55)
+                                                                                    return _tx_after_20()
+                                                                                if not self._stream_owns_answer and self._held_answer is None and self._peer_query_turn_idle(samples):
+                                                                                    def _tx_resume_57(_tx_value_58):
+                                                                                        return
+                                                                                    return _completion.then(self._took_query_turn_idle(), _tx_resume_57)
+                                                                                return _tx_after_19()
+                                                                            # BW500 has no wideband answer scanner. A sender can report a
+                                                                            # failed lowest-record retry through the queried 288/1117 missing-DATA
+                                                                            # answer instead of a direct CRC NACK. Keep this bracket route bound to
+                                                                            # a solicited full lowest record; its existing retry preserves the rate.
+                                                                            if self.bw == '500' and (not self._stream_owns_answer) and (self._held_answer is None) and self._intermediate_answer_candidate() and self._intermediate_query_fresh() and (self._tx_pending[2] == 0) and self._peer_responder_nak(samples):
+                                                                                def _tx_resume_59(_tx_value_60):
+                                                                                    return
+                                                                                return _completion.then(self._took_responder_nak(), _tx_resume_59)
+                                                                            return _tx_after_18()
+                                                                        if not self._stream_owns_answer and self._held_answer is None and self._peer_data_nak(samples):
+                                                                            def _tx_resume_61(_tx_value_62):
+                                                                                return
+                                                                            return _completion.then(self._took_data_nak(), _tx_resume_61)
+                                                                        return _tx_after_17()
+                                                                    # Bracket-only transports retain this route. The raw reader waits for
+                                                                    # the fitted frame's complete tail and guard before taking the request;
+                                                                    # it then owns this route to avoid acting twice on one received burst.
+                                                                    if self.state == VaraState.CONNECTED and self.role == 'initiator' and (not self._stream_owns_turn_request) and self._peer_wants_turn(samples):
+                                                                        def _tx_resume_63(_tx_value_64):
+                                                                            return
+                                                                        return _completion.then(self._took_turn_request(), _tx_resume_63)
+                                                                    return _tx_after_16()
+                                                                # The gateway's own idle cadence, which asks for nothing and is answered
+                                                                # only when it owes us something. `_stream_answer` owns it where the raw
+                                                                # stream is fed; here it is the bracket route's, and without this branch a
+                                                                # transport that only brackets logs every one of them as "not an MFSK
+                                                                # handshake burst" — which is what the loopback did through a whole
+                                                                # delivery the peer had stopped mid-way.
+                                                                # THE BRACKET IS THE TURNAROUND. On the stream the frame's age decides
+                                                                # whether the peer is still listening; a bracket closes six quiet frames
+                                                                # after the last keyed sample, so a named idle in one is a gap that has
+                                                                # just opened  [see _ask_if_owed]. The window is the frame's own span, for
+                                                                # the release branch's reason above: this recogniser carries no length
+                                                                # guard and a six-second sweep finds a 32-symbol payload in band noise.
+                                                                if self.state == VaraState.CONNECTED and self.role == 'initiator' and (not self._stream_owns_answer) and (_SESSION_NEED <= len(samples) <= _SESSION_NEED + 6 * MK.HOP) and self._peer_responder_idle(samples) and (self._idle_held >= 0):
+                                                                    self._handover_unheard = False
+                                                                    self.io.log(f"rx {self._idle_kind.name} — {self.called} is still "
+                                                                                "transmitting (not progress)")
+                                                                    if self._idle_missed is not None:
+                                                                        self._log_stale(self._idle_kind.name, self.called, *self._idle_missed)
+                                                                        return
+                                                                    if not self._a_gap():
+                                                                        return
+                                                                    def _tx_after_65():
+                                                                        return
+                                                                    if not self._owes_turn():
+                                                                        def _tx_resume_66(_tx_value_67):
+                                                                            return _tx_after_65()
+                                                                        return _completion.then(self._reack_on_idle(), _tx_resume_66)
+                                                                    def _tx_after_68():
+                                                                        return _tx_after_65()
+                                                                    if getattr(self.io, 'receiving', False):
+                                                                        def _tx_resume_69(_tx_value_70):
+                                                                            return _tx_after_68()
+                                                                        # The bracket closed, so a gate open again is the next burst,
+                                                                        # and the ask is owed to its turnaround  [see _ask_for_turn].
+                                                                        return _completion.then(self._ask_for_turn(), _tx_resume_69)
+                                                                    def _tx_resume_71(_tx_value_72):
+                                                                        return _tx_after_68()
+                                                                    return _completion.then(self._ask_in_gap(), _tx_resume_71)
+                                                                return _tx_after_15()
+                                                            # The gateway answering an idle frame of ours. Named before the positional
+                                                            # branch below can guess at it, because this one is an identification: 31
+                                                            # tones keyed to the call we dialled, not a length and a turnaround.
+                                                            # What it settles is that the peer is listening, and while the turn is ours
+                                                            # that is the precondition for the next over — so a queue drains on it
+                                                            # exactly as it drains on the peer's control burst. What it does NOT settle
+                                                            # is the turn itself, and it is deliberately not wired to _turn_granted: no
+                                                            # recording holds it answering a turn-request, and what those requests drew
+                                                            # is the branch above  [vara_frames, SESSION_IDLE_RESPONSE].
+                                                            # An empty queue keys nothing, and gives nothing back either. The station in
+                                                            # these recorded sessions took this answer and said nothing for
+                                                            # 11.7 s, and that silence is a station which had ALREADY RELEASED THE
+                                                            # TURN: the consequence, not the act. Reading it as "do not key this
+                                                            # instant" is what left the 2026-08-22 session holding a turn it could not
+                                                            # spend and probing for an answer the gateway had no way to give. The
+                                                            # release is the idle cadence's [see idle_keepalive], which reads the queue
+                                                            # once a tick rather than once per burst the peer chooses to answer with.
+                                                            if self.state == VaraState.CONNECTED and self.role == 'initiator' and (self._peer_idle_response(samples) or self._peer_receive_ack_confirmation(samples)):
+                                                                def _tx_resume_73(_tx_value_74):
+                                                                    return
+                                                                return _completion.then(self._took_idle_response(), _tx_resume_73)
+                                                            return _tx_after_14()
+                                                        # The same peer polling with its control burst after our release. The
+                                                        # stream route names it first where it runs; here it is the bracket
+                                                        # route's, so a transport that only brackets answers it too, and the
+                                                        # window is the frame's own span for the release's reason above.
+                                                        if self.state == VaraState.CONNECTED and self.role == 'initiator' and (self.turn == _TURN_PEER) and self._released and (not self._txq) and (not self._stream_owns_answer) and (_POLL_MIN <= len(samples) <= _POLL_MIN + 6 * MK.HOP) and self._peer_control_burst(samples):
+                                                            def _tx_resume_75(_tx_value_76):
+                                                                return
+                                                            return _completion.then(self._took_peer_control(self._chat_frame(samples)), _tx_resume_75)
+                                                        return _tx_after_13()
+                                                    # The same handover as an 11-symbol control burst, named by its tail
+                                                    # before the poll below can name it by its preamble.
+                                                    if self.state == VaraState.CONNECTED and self.role == 'initiator' and (self.turn == _TURN_PEER) and (not self._stream_owns_answer) and (_POLL_MIN <= len(samples) <= _POLL_MIN + 6 * MK.HOP) and self._peer_turn_grant(samples):
+                                                        def _tx_resume_77(_tx_value_78):
+                                                            return
+                                                        return _completion.then(self._took_turn_grant(), _tx_resume_77)
+                                                    return _tx_after_12()
+                                                # The answerer's empty hand-back behind our frame 1, for a transport
+                                                # that only brackets  [see _peer_idle_hand_back].
+                                                if self.state == VaraState.CONNECTED and self.role == 'initiator' and (not self._stream_owns_answer) and (len(samples) <= _SESSION_NEED + 6 * MK.HOP) and self._peer_idle_hand_back(samples, fresh=False):
+                                                    def _tx_resume_79(_tx_value_80):
+                                                        return
+                                                    return _completion.then(self._hold_handed_back_turn(), _tx_resume_79)
+                                                return _tx_after_11()
+                                            # The same handover at 32 symbols. The recorded station keyed the release above at
+                                            # this position in the BW500 run of 2026-09-11 06:37z and
+                                            # `session-drained-responder` at it in the 13:35z rerun, both arms, every
+                                            # ~11.4 s until something took it; the branch above declines it on length
+                                            # and the grant branch above that on the turn, so it reached the release
+                                            # ladder instead and each arm paid 25.9 s of it. What makes it the handover rather than the
+                                            # peer's own cadence is this end's state, and that is `_drained_hands_over`'s
+                                            # [see _took_drained_handover]. `_stream_answer` names it first at the wide
+                                            # bandwidths, where a gateway's short burst never opens the gate that
+                                            # feeds this route at all; here it is BW500's and any transport that only
+                                            # brackets.
+                                            if self.state == VaraState.CONNECTED and self.role == 'initiator' and (self.turn == _TURN_PEER) and (not self._stream_owns_answer) and self._drained_hands_over(samples):
+                                                def _tx_resume_81(_tx_value_82):
+                                                    return
+                                                return _completion.then(self._took_drained_handover(), _tx_resume_81)
+                                            return _tx_after_10()
+                                        # The gateway handing the channel over unasked, at the end of its own
+                                        # delivery. `_stream_grant` owns this frame on the wide bandwidths and
+                                        # only between a request of ours and its answer; at BW500 the stream route
+                                        # owns the over and nothing shorter, so without this branch the release
+                                        # reaches nothing
+                                        # and the log says "rx burst with 17 symbols — not an MFSK handshake
+                                        # burst". Measured against a station on 2026-09-02: the responder
+                                        # answered our control burst at its last over with
+                                        # `session-turn-release-responder`, 17 of 17 carriers keyed to the station
+                                        # we dialled, and then said nothing for 59 s while this station keyed
+                                        # keepalives at a peer that had already given it the channel.
+                                        # The guard is a WINDOW round this frame's own span, the way
+                                        # `_peer_wants_turn` bounds its own: a floor because the release is 17
+                                        # symbols where the 32-symbol frames are twice that, so `_SESSION_NEED`
+                                        # would decline a bracket holding the whole of it — and a ceiling because
+                                        # the recogniser carries none and sweeping a six-second bracket for a
+                                        # 0.73 s payload finds it in band noise. Unbounded it took six windows of
+                                        # the 2026-08-06 KC9GHZ recording that hold no gateway over at all.
+                                        if self.state == VaraState.CONNECTED and self.role == 'initiator' and (self.turn == _TURN_PEER) and (not self._stream_owns_answer) and (_SESSION_MIN <= len(samples) <= _SESSION_MIN + 6 * MK.HOP) and self._peer_responder_release(samples):
+                                            def _tx_resume_83(_tx_value_84):
+                                                return
+                                            return _completion.then(self._took_responder_release(), _tx_resume_83)
+                                        return _tx_after_9()
+                                    # The gateway granting the turn we asked for. First of the connected-state
+                                    # branches because it is the only one that reads a burst longer than an
+                                    # over, and because everything below would decline it on length alone —
+                                    # which is what a gate riding the band noise open cost this station on
+                                    # 2026-08-22, twice in one session  [see _peer_drained].
+                                    # The length guard is `_stream_grant`'s, for its reason: `_peer_drained`
+                                    # carries none of its own, so a bracket too short to hold the frame can
+                                    # take a grant out of a 32-symbol answer still arriving and key the over
+                                    # across the peer's tail.
+                                    if self.state == VaraState.CONNECTED and self.role == 'initiator' and (self.turn == _TURN_ASKED or self._close_asked_at is not None) and (len(samples) >= _SESSION_NEED) and self._peer_drained(samples):
+                                        self._close_echo_window()
+                                        def _tx_resume_85(_tx_value_86):
+                                            return
+                                        return _completion.then(self._turn_granted(samples, VF.SESSION_DRAINED_RESPONDER.name), _tx_resume_85)
+                                    return _tx_after_8()
+                                if self.state == VaraState.CONNECTED:
+                                    if self.role == 'initiator':
+                                        if not self._stream_owns_over:
+                                            if len(samples) >= _DATA_OVER_MIN:
+                                                def _tx_resume_87(_tx_value_88):
+                                                    if _tx_value_88:
+                                                        return
+                                                    return _tx_after_7()
+                                                # Data phase: a gateway DATA over is a wideband OFDM burst, far longer than
+                                                # any MFSK burst. An initiator answers each one with the per-over response
+                                                # (spec 05 §5.3.3) — a responder uses the short DBPSK data-ack instead, so
+                                                # this is deliberately initiator-only. Without an answer the gateway stops.
+                                                # Length is the cheap precondition and _peer_data_over is the decision:
+                                                # answering on length alone keys the transmitter at whatever the segmenter
+                                                # happened to bracket. Not a return — a piece that is not an over may still
+                                                # be a handshake burst, and used to be swallowed here.
+                                                # This is the bracket route, kept for transports that only bracket (the
+                                                # loopback is one). Where the receive stream is fed, _stream_over owns the
+                                                # burst instead and both routes would answer the same over twice — one
+                                                # wasted keying, and one the peer reads as a station transmitting out of
+                                                # turn.
+                                                return _completion.then(self._answer_data_over(samples), _tx_resume_87)
+                                            if len(samples) >= _DATA_OVER_MIN:
+                                                return
+                                            return _tx_after_7()
+                                        if not self._stream_owns_over:
+                                            return
+                                        return _tx_after_7()
+                                    if self.role == 'initiator':
+                                        return
+                                    return _tx_after_7()
+                                if self.state == VaraState.CONNECTED:
+                                    return
+                                return _tx_after_7()
+                            # Deliberately NOT a return. This branch used to swallow every burst that
+                            # arrived in this step, so one missed ack was terminal even while the
+                            # gateway was still talking: its repeated connect-response — which means
+                            # it did not hear our link-setup — could never be recognised.
+                            # Step 4 (responder): after our connect-response, the next wideband burst
+                            # should be the initiator's link-setup naming the caller. Only a decode
+                            # completes the connect; over-length audio that is not a link-setup is
+                            # waited out rather than acked  [spec 05 §5.3.2].
+                            if self._awaiting_link_setup() and len(samples) >= _DATA_OVER_MIN:
+                                def _tx_after_89():
+                                    return
+                                if self._stream_link_setup_at is None or self._heard - len(samples) > self._stream_link_setup_at:
+                                    def _tx_resume_90(_tx_value_91):
+                                        return _tx_after_89()
+                                    return _completion.then(self._rx_link_setup(samples), _tx_resume_90)
+                                return _tx_after_89()
+                            return _tx_after_6()
+                        # Step 5: the connected-ack is 11 two-tone symbols opening on a fixed
+                        # preamble  [spec 04 §4.2C] — not a member of the MFSK burst family, so it
+                        # is recognised here, ahead of the sizing that would try to read it as one.
+                        # This branch used to accept ANY audio as the ack: ten zero samples, an
+                        # empty array, a carrier from someone tuning up, our own link-setup tail
+                        # arriving late off the segmenter. On a live band the segmenter supplies
+                        # such a trigger almost immediately, so the connect could not fail, and
+                        # "CONNECTED" carried no evidence the gateway had answered at all.
+                        if self.role == 'initiator' and self.step == _I_LINKSETUP_SENT:
+                            def _tx_after_92():
+                                nonlocal began
+                                # The stream's count since our link-setup; a transport that only
+                                # brackets leaves it at zero.
+                                began = self._heard - self._ack_from - len(samples)
+                                def _tx_after_93():
+                                    return _tx_after_5()
+                                if began >= _ACK_WINDOW + _ACK_BRACKET_SLACK:
+                                    def _tx_after_94():
+                                        if self._ack_evidence(samples):
+                                            self.io.log(f"bracketed connected-ack began {began / MK.FS:.1f} s "
+                                                        "after our link-setup — outside the answer window, "
+                                                        "not ours")
+                                        return _tx_after_93()
+                                    if self._peer_setup_poll(samples):
+                                        def _tx_resume_95(_tx_value_96):
+                                            return
+                                        return _completion.then(self._took_setup_turn_idle('idle poll keyed to our call'), _tx_resume_95)
+                                    return _tx_after_94()
+                                def _tx_after_97():
+                                    return _tx_after_93()
+                                if self._ack_evidence(samples):
+                                    self.io.log("rx connected-ack (preamble confirmed) — CONNECTED")
+                                    def _tx_resume_98(_tx_value_99):
+                                        return
+                                    return _completion.then(self._connected_by_ack(self._chat_frame(samples)), _tx_resume_98)
+                                return _tx_after_97()
+                            if self._peer_setup_turn_idle(samples):
+                                def _tx_resume_100(_tx_value_101):
+                                    return
+                                return _completion.then(self._took_setup_turn_idle(), _tx_resume_100)
+                            return _tx_after_92()
+                        return _tx_after_5()
+                    if self.state == VaraState.CONNECTED and self.role == 'responder' and (not self._stream_owns_responder_control):
+                        def _tx_block_103(_tx_item_102):
+                            nonlocal group
+                            group = _tx_item_102
+                            def _tx_block_105(_tx_item_104):
+                                nonlocal at, kind, phase, want
+                                (phase, kind) = _tx_item_104
+                                want = np.asarray(self._burst_tones(self.called, kind), np.int32)
+                                at = self._answerable_query_fit(samples, kind, want)
+                                def _tx_after_106():
+                                    return _completion.NEXT
+                                if at is not None:
+                                    self._query_start = self._query_audio_at() - (
+                                        len(samples) - at + getattr(self, '_callback_lag', 0)) / MK.FS
+                                    def _tx_resume_107(_tx_value_108):
+                                        return _completion.returned()
+                                    return _completion.then(self._answer_caller_query(kind, query_phase=phase, query_start=self._query_start), _tx_resume_107)
+                                return _tx_after_106()
+                            def _tx_block_109():
+                                return _completion.NEXT
+                            def _tx_after_110(_tx_flow_111):
+                                if _tx_flow_111.kind != "next":
+                                    return _tx_flow_111
+                                return _completion.NEXT
+                            return _completion.then(_completion.for_loop(enumerate(group), _tx_block_105, _tx_block_109), _tx_after_110)
+                        def _tx_block_112():
+                            return _completion.NEXT
+                        def _tx_after_113(_tx_flow_114):
+                            if _tx_flow_114.kind == "return":
+                                return _tx_flow_114.value
+                            return _tx_after_4()
+                        return _completion.then(_completion.for_loop((VF.SESSION_ANSWER_QUERIES_SHORT, VF.SESSION_INTERMEDIATE_ANSWER_QUERIES), _tx_block_103, _tx_block_112), _tx_after_113)
+                    return _tx_after_4()
+                if self.state == VaraState.CONNECTED and self.turn in (_TURN_PEER, _TURN_ASKED) and (self._rx_window.A is not None or self._rx_window.W is not None) and ((phase := self._peer_answer_query_phase(samples)) is not None):
+                    def _tx_resume_115(_tx_value_116):
                         return
-
-        # Step 5: the connected-ack is 11 two-tone symbols opening on a fixed
-        # preamble  [spec 04 §4.2C] — not a member of the MFSK burst family, so it
-        # is recognised here, ahead of the sizing that would try to read it as one.
-        # This branch used to accept ANY audio as the ack: ten zero samples, an
-        # empty array, a carrier from someone tuning up, our own link-setup tail
-        # arriving late off the segmenter. On a live band the segmenter supplies
-        # such a trigger almost immediately, so the connect could not fail, and
-        # "CONNECTED" carried no evidence the gateway had answered at all.
-        if self.role == "initiator" and self.step == _I_LINKSETUP_SENT:
-            if self._peer_setup_turn_idle(samples):
-                self._took_setup_turn_idle()
-                return
-            # The stream's count since our link-setup; a transport that only
-            # brackets leaves it at zero.
-            began = self._heard - self._ack_from - len(samples)
-            if began >= _ACK_WINDOW + _ACK_BRACKET_SLACK:
-                if self._peer_setup_poll(samples):
-                    self._took_setup_turn_idle("idle poll keyed to our call")
+                    return _completion.then(self._took_answer_query(phase, query_start=self._query_start), _tx_resume_115)
+                return _tx_after_3()
+            if not (self._stream_owns_responder_control if self.role == 'responder' else self._stream_owns_answer) and self._peer_short_continue(samples):
+                self.io.log('rx short16 over-continue — outstanding DATA heard')
+                def _tx_resume_117(_tx_value_118):
                     return
-                if self._ack_evidence(samples):
-                    self.io.log(f"bracketed connected-ack began {began / MK.FS:.1f} s "
-                                "after our link-setup — outside the answer window, "
-                                "not ours")
-            elif self._ack_evidence(samples):
-                self.io.log("rx connected-ack (preamble confirmed) — CONNECTED")
-                self._connected_by_ack(self._chat_frame(samples))
+                return _completion.then(self._took_over_continue(), _tx_resume_117)
+            return _tx_after_2()
+        def _tx_resume_119(_tx_value_120):
+            if _tx_value_120:
                 return
-            # Deliberately NOT a return. This branch used to swallow every burst that
-            # arrived in this step, so one missed ack was terminal even while the
-            # gateway was still talking: its repeated connect-response — which means
-            # it did not hear our link-setup — could never be recognised.
-
-        # Step 4 (responder): after our connect-response, the next wideband burst
-        # should be the initiator's link-setup naming the caller. Only a decode
-        # completes the connect; over-length audio that is not a link-setup is
-        # waited out rather than acked  [spec 05 §5.3.2].
-        if self._awaiting_link_setup() and len(samples) >= _DATA_OVER_MIN:
-            if (self._stream_link_setup_at is None
-                    or self._heard - len(samples) > self._stream_link_setup_at):
-                self._rx_link_setup(samples)
-            return
-
-        # Data phase: a gateway DATA over is a wideband OFDM burst, far longer than
-        # any MFSK burst. An initiator answers each one with the per-over response
-        # (spec 05 §5.3.3) — a responder uses the short DBPSK data-ack instead, so
-        # this is deliberately initiator-only. Without an answer the gateway stops.
-        # Length is the cheap precondition and _peer_data_over is the decision:
-        # answering on length alone keys the transmitter at whatever the segmenter
-        # happened to bracket. Not a return — a piece that is not an over may still
-        # be a handshake burst, and used to be swallowed here.
-        #
-        # This is the bracket route, kept for transports that only bracket (the
-        # loopback is one). Where the receive stream is fed, _stream_over owns the
-        # burst instead and both routes would answer the same over twice — one
-        # wasted keying, and one the peer reads as a station transmitting out of
-        # turn.
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and not self._stream_owns_over
-                and len(samples) >= _DATA_OVER_MIN
-                and self._answer_data_over(samples)):
-            return
-
-        # The gateway granting the turn we asked for. First of the connected-state
-        # branches because it is the only one that reads a burst longer than an
-        # over, and because everything below would decline it on length alone —
-        # which is what a gate riding the band noise open cost this station on
-        # 2026-08-22, twice in one session  [see _peer_drained].
-        #
-        # The length guard is `_stream_grant`'s, for its reason: `_peer_drained`
-        # carries none of its own, so a bracket too short to hold the frame can
-        # take a grant out of a 32-symbol answer still arriving and key the over
-        # across the peer's tail.
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and (self.turn == _TURN_ASKED or self._close_asked_at is not None)
-                and len(samples) >= _SESSION_NEED
-                and self._peer_drained(samples)):
-            self._close_echo_window()
-            self._turn_granted(samples, VF.SESSION_DRAINED_RESPONDER.name)
-            return
-
-        # The gateway handing the channel over unasked, at the end of its own
-        # delivery. `_stream_grant` owns this frame on the wide bandwidths and
-        # only between a request of ours and its answer; at BW500 the stream route
-        # owns the over and nothing shorter, so without this branch the release
-        # reaches nothing
-        # and the log says "rx burst with 17 symbols — not an MFSK handshake
-        # burst". Measured against a VARA HF station on 2026-09-02: the responder
-        # answered our control burst at its last over with
-        # `session-turn-release-responder`, 17 of 17 carriers keyed to the station
-        # we dialled, and then said nothing for 59 s while this station keyed
-        # keepalives at a peer that had already given it the channel.
-        #
-        # The guard is a WINDOW round this frame's own span, the way
-        # `_peer_wants_turn` bounds its own: a floor because the release is 17
-        # symbols where the 32-symbol frames are twice that, so `_SESSION_NEED`
-        # would decline a bracket holding the whole of it — and a ceiling because
-        # the recogniser carries none and sweeping a six-second bracket for a
-        # 0.73 s payload finds it in band noise. Unbounded it took six windows of
-        # the 2026-08-06 KC9GHZ recording that hold no gateway over at all.
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and self.turn == _TURN_PEER and not self._stream_owns_answer
-                and _SESSION_MIN <= len(samples) <= _SESSION_MIN + 6 * MK.HOP
-                and self._peer_responder_release(samples)):
-            self._took_responder_release()
-            return
-
-        # The same handover at 32 symbols. VARA HF keyed the release above at
-        # this position in the BW500 run of 2026-09-11 06:37z and
-        # `session-drained-responder` at it in the 13:35z rerun, both arms, every
-        # ~11.4 s until something took it; the branch above declines it on length
-        # and the grant branch above that on the turn, so it reached the release
-        # ladder instead and each arm paid 25.9 s of it. What makes it the handover rather than the
-        # peer's own cadence is this end's state, and that is `_drained_hands_over`'s
-        # [see _took_drained_handover]. `_stream_answer` names it first at the wide
-        # bandwidths, where a gateway's short burst never opens the gate that
-        # feeds this route at all; here it is BW500's and any transport that only
-        # brackets.
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and self.turn == _TURN_PEER and not self._stream_owns_answer
-                and self._drained_hands_over(samples)):
-            self._took_drained_handover()
-            return
-
-        # The answerer's empty hand-back behind our frame 1, for a transport
-        # that only brackets  [see _peer_idle_hand_back].
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and not self._stream_owns_answer
-                and len(samples) <= _SESSION_NEED + 6 * MK.HOP
-                and self._peer_idle_hand_back(samples, fresh=False)):
-            self._hold_handed_back_turn()
-            return
-
-        # The same handover as an 11-symbol control burst, named by its tail
-        # before the poll below can name it by its preamble.
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and self.turn == _TURN_PEER and not self._stream_owns_answer
-                and _POLL_MIN <= len(samples) <= _POLL_MIN + 6 * MK.HOP
-                and self._peer_turn_grant(samples)):
-            self._took_turn_grant()
-            return
-
-        # The same peer polling with its control burst after our release. The
-        # stream route names it first where it runs; here it is the bracket
-        # route's, so a transport that only brackets answers it too, and the
-        # window is the frame's own span for the release's reason above.
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and self.turn == _TURN_PEER and self._released and not self._txq
-                and not self._stream_owns_answer
-                and _POLL_MIN <= len(samples) <= _POLL_MIN + 6 * MK.HOP
-                and self._peer_control_burst(samples)):
-            self._took_peer_control(self._chat_frame(samples))
-            return
-
-        # The gateway answering an idle frame of ours. Named before the positional
-        # branch below can guess at it, because this one is an identification: 31
-        # tones keyed to the call we dialled, not a length and a turnaround.
-        #
-        # What it settles is that the peer is listening, and while the turn is ours
-        # that is the precondition for the next over — so a queue drains on it
-        # exactly as it drains on the peer's control burst. What it does NOT settle
-        # is the turn itself, and it is deliberately not wired to _turn_granted: no
-        # recording holds it answering a turn-request, and what those requests drew
-        # is the branch above  [vara_frames, SESSION_IDLE_RESPONSE].
-        #
-        # An empty queue keys nothing, and gives nothing back either. The real
-        # VARA that recorded these sessions took this answer and said nothing for
-        # 11.7 s, and that silence is a station which had ALREADY RELEASED THE
-        # TURN: the consequence, not the act. Reading it as "do not key this
-        # instant" is what left the 2026-08-22 session holding a turn it could not
-        # spend and probing for an answer the gateway had no way to give. The
-        # release is the idle cadence's [see idle_keepalive], which reads the queue
-        # once a tick rather than once per burst the peer chooses to answer with.
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and (self._peer_idle_response(samples)
-                     or self._peer_receive_ack_confirmation(samples))):
-            self._took_idle_response()
-            return
-
-        # The gateway's own idle cadence, which asks for nothing and is answered
-        # only when it owes us something. `_stream_answer` owns it where the raw
-        # stream is fed; here it is the bracket route's, and without this branch a
-        # transport that only brackets logs every one of them as "not an MFSK
-        # handshake burst" — which is what the loopback did through a whole
-        # delivery the peer had stopped mid-way.
-        #
-        # THE BRACKET IS THE TURNAROUND. On the stream the frame's age decides
-        # whether the peer is still listening; a bracket closes six quiet frames
-        # after the last keyed sample, so a named idle in one is a gap that has
-        # just opened  [see _ask_if_owed]. The window is the frame's own span, for
-        # the release branch's reason above: this recogniser carries no length
-        # guard and a six-second sweep finds a 32-symbol payload in band noise.
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and not self._stream_owns_answer
-                and _SESSION_NEED <= len(samples) <= _SESSION_NEED + 6 * MK.HOP
-                and self._peer_responder_idle(samples) and self._idle_held >= 0):
-            self._handover_unheard = False
-            self.io.log(f"rx {self._idle_kind.name} — {self.called} is still "
-                        "transmitting (not progress)")
-            if self._idle_missed is not None:
-                self._log_stale(self._idle_kind.name, self.called, *self._idle_missed)
-                return
-            if not self._a_gap():
-                return
-            if not self._owes_turn():
-                self._reack_on_idle()
-            elif getattr(self.io, "receiving", False):
-                # The bracket closed, so a gate open again is the next burst,
-                # and the ask is owed to its turnaround  [see _ask_for_turn].
-                self._ask_for_turn()
-            else:
-                self._ask_in_gap()
-            return
-
-        # Bracket-only transports retain this route. The raw reader waits for
-        # the fitted frame's complete tail and guard before taking the request;
-        # it then owns this route to avoid acting twice on one received burst.
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and not self._stream_owns_turn_request
-                and self._peer_wants_turn(samples)):
-            self._took_turn_request()
-            return
-
-        if (not self._stream_owns_answer
-                and self._held_answer is None
-                and self._peer_data_nak(samples)):
-            self._took_data_nak()
-            return
-
-        # BW500 has no wideband answer scanner. A VARA HF sender can report a
-        # failed lowest-record retry through the queried 288/1117 missing-DATA
-        # answer instead of a direct CRC NACK. Keep this bracket route bound to
-        # a solicited full lowest record; its existing retry preserves the rate.
-        if (self.bw == "500" and not self._stream_owns_answer
-                and self._held_answer is None
-                and self._intermediate_answer_candidate()
-                and self._intermediate_query_fresh()
-                and self._tx_pending[2] == 0
-                and self._peer_responder_nak(samples)):
-            self._took_responder_nak()
-            return
-
-        if (not self._stream_owns_answer
-                and self._held_answer is None
-                and self._peer_query_turn_idle(samples)):
-            self._took_query_turn_idle()
-            return
-
-        if (not self._stream_owns_answer
-                and self._held_answer is None
-                and self._peer_intermediate_query_answer(samples)):
-            self._took_intermediate_query_answer()
-            return
-
-        # The same frame arriving BEFORE we consider ourselves connected is the
-        # peer telling us the link is up: it is keyed only on a session, and a
-        # station with a queue and no channel is what a gateway is the instant it
-        # answers a call. A VARA HF caller reads it that way — keyed into the
-        # turnaround behind its link setup it confirms the connect as often as the
-        # connected-ack itself does (5 of 10 against 5 of 11), where the release
-        # keyed into the same slot confirms nothing (0 of 9) and an empty slot
-        # leaves it keying link setups to its own timeout.
-        #
-        # Which is what AJ4GU spent four keyings saying on 2026-08-29 — 72.857,
-        # 96.618, 106.667 and 111.688 s, up to 32 of 32 tones — while this station
-        # resent link setups and then fell back to connect requests at a gateway
-        # that had already connected it.
-        if (self.state == VaraState.CONNECTING and self.role == "initiator"
-                and self.step == _I_LINKSETUP_SENT
-                and not self._stream_owns_connect_ask
-                and self._peer_wants_turn(samples)):
-            self.io.log(f"rx turn-request from {self.called} before the "
-                        "connected-ack — the link is up")
-            self._connected(confirm=False)
-            self._took_turn_request()
-            return
-
-        # The peer asking for the next over of a delivery of ours. The 8-symbol
-        # burst, which the branch below cannot take: it carries only the lead pair
-        # of the 11-symbol frame's four-pair preamble, and its own recogniser is
-        # the one that reads it. `_stream_answer` owns it on the wide bandwidths
-        # and the stream route does not run at BW500, so without this a delivery
-        # of ours waits out the idle cadence between overs — 12 s where a VARA HF
-        # pair turns round in half of one, measured against a VARA HF station on
-        # 2026-09-02, and by the second over the peer had stopped reading.
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and (self.turn == _TURN_OURS or self._stalled())
-                and not self._stream_owns_answer and self._tx_pending is None
-                and (query_start := self._peer_nak_query_start(samples)) is not None):
-            self._took_nak(query_start=query_start)
-            return
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and (self.turn == _TURN_OURS or self._stalled())
-                and not self._stream_owns_answer
-                and self._peer_over_continue(samples)):
-            self.io.log(f"rx over-continue from {self.called} — the over was "
-                        "heard and the next one is asked for")
-            if self.turn == _TURN_OURS:
-                self._took_over_continue()
-            else:
-                self._took_stall_answer()
-            return
-
-        # Our turn-request, or one of our own DATA overs, has been answered. Any
-        # burst the peer keys in the turnaround is that answer: it is far shorter
-        # than an over, and the peer transmits nothing else while we hold the turn.
-        # What it says is read for the log by _turn_granted; what it settles is
-        # that the peer is listening, which is the whole precondition for keying.
-        # At BW500 only frame 13 grants: the peer's poll is a control burst too.
-        if (self.state == VaraState.CONNECTED and self.role == "initiator"
-                and not self._stream_owns_answer
-                and self.turn != _TURN_PEER and self._peer_control_burst(samples)):
-            # At every bandwidth the stream may already have consumed this
-            # grant and keyed DATA. Re-reading its bracket in the new turn
-            # would falsely acknowledge that DATA before the peer heard it.
-            if self.turn == _TURN_ASKED and (self.bw == "500" or self.chat):
-                if self._peer_turn_grant(samples):
-                    self._took_turn_grant()
-                else:
-                    self._took_poll_across_ask()
-            elif self.turn == _TURN_ASKED:
-                self._close_echo_window()
-                self._turn_granted(samples)
-            else:
-                frame = self._chat_frame(samples)
-                self._took_control_burst(idle=frame == 1, ask=frame == 0,
-                                         unresolved=frame is None)
-            return
-
-        # Lock onto the burst we are waiting for by its fixed preamble, rather than
-        # trusting where the envelope segmenter thought the burst began. Measured on
-        # real gateway audio: the segmenter handed us a 0.11 s fragment 176 ms before
-        # a real gateway connect-response, and demodulating that fragment from sample 0
-        # matched 0/8 preamble tones — which the log reports as the gateway not
-        # answering. Locking first gives 8/8 and the response is recognised.
-        if self.state == VaraState.LISTENING and self._stream_owns_connect_request:
-            return
-        exp = self._expected_kind()
-        if exp is VF.connect_response(self.bw) and self._stream_owns_response:
-            exp = None                  # found on the stream or not at all
-        if exp is not None and len(exp.preamble) >= 2:
-            at = MK.lock_preamble(samples, exp, band=self._band)
-            if at is not None:
-                n_sym = len(exp.preamble) + exp.n_payload
-                need = (n_sym - 1) * MK.HOP + MK.STRIDE
-                seg = samples[at:]
-                if len(seg) < need:
-                    seg = np.concatenate([seg, np.zeros(need - len(seg))])
-                self.io.log(f"rx {exp.name} preamble locked at +{at} samples")
-                self.on_rx_tones(MK.demod_tones(seg, n_sym, self._band), exp)
-                return
-            # No preamble to lock. A connect-response can still be found by its
-            # payload, which is what recovers an answer that overlapped our own
-            # transmission; nothing else here can be, so nothing else tries.
-            if exp is VF.connect_response(self.bw):
-                heard = self._response_by_payload(samples)
-                if heard is not None:
-                    self.on_rx_tones(heard, exp)
-                    return
-
-        n = len(samples)
-        n_sym = max(1, round((n - MK.STRIDE) / MK.HOP) + 1)
-        # NAMED BY RECOGNITION, NOT BY LENGTH. A bracket is the keyed region plus
-        # the gate's pre-roll ahead of it and its hangover behind — ten frames of
-        # 1024 samples between them, which is exactly five symbols — so dividing
-        # its length puts every session frame five symbols long. Live on the links
-        # of 2026-08-26 a peer's 32-symbol frames arrived as 37, a count `_NSYM`
-        # has no key for, and every turn grant and turn-request of the session was
-        # logged "not an MFSK handshake burst".
-        #
-        # Trimming the padding away was the wrong half to fix: the pre-roll is the
-        # head of a burst the gate opened late on, and the hangover is the
-        # trailing window `demod_tones` needs for the last symbol of a burst that
-        # ends at the bracket's edge — without it a VARA HF station's connect-response
-        # stops being readable and kestrel's own loopback stops connecting. So the
-        # padding stays and the length stops being the name: each kind this
-        # bandwidth can carry is demodulated at each start the gate could have
-        # opened at, and the one the CALLSIGN takes is the burst. That is strictly
-        # narrower than naming by length and recognising afterwards, which is what
-        # let a 0.7 s noise swell be logged as a session-confirm.
-        found = None
-        head, step = ((2 * MK.HOP, MK.HOP // 2) if self.role == "initiator"
-                      else (4 * MK.HOP, MK.HOP // 4))
-        for off in range(0, head + 1, step):
-            tail = samples[off:]
-            if len(tail) < MK.STRIDE:
-                break
-            for want, cands in _candidates_for(
-                    self.bw, self.state == VaraState.LISTENING).items():
-                heard = MK.demod_tones(_padded(tail, want), want, self._band)
-                matched = next((c for c in cands
-                                if any(self._matches(heard, cs, c,
-                                                     "2300" if c in _NARROW_REQUESTS else None)
-                                       for cs in (self.called, *self.mycalls) if cs)), None)
-                if matched is not None:
-                    found = (matched, want, off)
-                    break
-            if found is not None:
-                break
-        if found is not None:
-            kind, n_sym, at = found
-            samples = samples[at:]
-        else:
-            kind = _kind_for(n_sym, self.bw)
-        if kind is None and exp is not None:
-            en = len(exp.preamble) + exp.n_payload
-            if abs(n_sym - en) <= 3:                     # segmentation slop
-                kind, n_sym = exp, en
-        if kind is None:
-            self.io.log(f"rx burst with {n_sym} symbols — not an MFSK handshake burst")
-            return
-        if kind is VF.connect_response(self.bw) and self._stream_owns_response:
-            return                      # the same answer, arriving the slow way
-        if any(kind == k for _, k in self._requests(True)):
-            if self._stream_owns_connect_request:
-                return
-            self._request_db = self._request_measure(samples, kind, 0)
-        self.on_rx_tones(MK.demod_tones(_padded(samples, n_sym), n_sym,
-                                        self._band), kind)
+            return _tx_after_1()
+        return _completion.then(self._take_unsolicited_short_nak(samples), _tx_resume_119)
 
     def on_rx_tones(self, tones: Sequence[int], kind: VF.BurstKind) -> None:
         """Advance the handshake given a demodulated burst of ``kind``."""
+        level: object
+        recognized: object
         # -- responder: inbound CR keyed to one of MYCALL (step 1) ----------
         listening = self.state == VaraState.LISTENING
         bw = next((b for b, k in self._requests(listening) if k == kind), None)
         request = bw is not None
+        def _tx_after_1():
+            def _tx_after_2():
+                nonlocal level
+                def _tx_after_3():
+                    nonlocal recognized
+                    # -- responder: the initiator's disconnect-request ends the session, and
+                    # nothing goes back  [see disconnect]. The acknowledgement this used to
+                    # key, and the final it waited for behind it, are a reading off an early
+                    # recording: on the 2026-08-26 links the closing station keys the request once
+                    # and the only thing that follows in either direction is the peer's own ident.
+                    # It shares the keepalives' symbol count, so it arrives here labelled as
+                    # one and the tones decide; anything else at that count falls through to
+                    # the keepalive branch below.
+                    if (self.role == "responder"
+                            and kind in (VF.SESSION_KEEPALIVE_A, VF.SESSION_DISCONNECT_REQ)
+                            and self.state in (VaraState.CONNECTED, VaraState.DISCONNECTING)
+                            and self._matches(tones, self.called, VF.SESSION_DISCONNECT_REQ)):
+                        self.io.log("rx disconnect-request — session closed")
+                        self._disconnected()
+                        return
+                    # -- responder: the initiator has handed the channel back. Nothing is
+                    # owed on the air — what the release settles is that this end may key an
+                    # over now  [vara_frames, SESSION_TURN_RELEASE].
+                    if (kind is VF.SESSION_TURN_RELEASE and self.role == "responder"
+                            and self.state == VaraState.CONNECTED):
+                        if self._matches(tones, self.called, kind):
+                            self._handover_unheard = False
+                            self.io.log(f"rx turn-release — {self.caller} has handed the "
+                                        "channel back")
+                        return
+                    def _tx_after_4():
+                        # -- initiator: the peer's answer to our confirm/keepalive is its ordinary
+                        # connect-response burst; expected on a live link, not an error.
+                        if (kind is VF.CONNECT_RESPONSE and self.state == VaraState.CONNECTED
+                                and self.role == "initiator"):
+                            self.io.log("rx session answer (connect-response) — link alive")
+                            return
+                        # ``kind`` may be nothing but a symbol count. on_rx_audio names a bracket by
+                        # its length when no preamble locked, and _NSYM has no tone in it: measured
+                        # over the 2026-08-06 call to KD9USW, a band-noise swell bracketed 0.70 s
+                        # long arrived here as a "session-confirm" and was logged as one — a frame
+                        # name, a role and a rejection, off a duration. Every branch above earns its
+                        # name with VF.recognize before acting on it; this one has to earn its name
+                        # before reporting it, or the log reads as an answer this station refused.
+                        if not any(self._matches(tones, cs, kind)
+                                   for cs in (self.called, *self.mycalls) if cs):
+                            self.io.log(f"rx burst with {len(tones)} symbols — not an MFSK "
+                                        "handshake burst")
+                            return
+                        self.io.log(f"rx {kind.name} unexpected in state={self.state} "
+                                    f"role={self.role} step={self.step} — ignored")
+                        return
+                    if (kind in _CONFIRM_START or kind is VF.SESSION_KEEPALIVE_A or (kind is VF.SESSION_KEEPALIVE_B and self.bw in ('2300', '2750'))) and self.state == VaraState.CONNECTED and (self.role == 'responder'):
+                        if self._stream_owns_responder_control:
+                            return
+                        recognized = next((k for k in (*_CONFIRM_START, VF.SESSION_KEEPALIVE_A,
+                                                       VF.SESSION_KEEPALIVE_B)
+                                           if self._matches(tones, self.called, k)), None)
+                        def _tx_after_5():
+                            return
+                        if recognized is not None:
+                            def _tx_resume_6(_tx_value_7):
+                                return _tx_after_5()
+                            return _completion.then(self._answer_responder_control(recognized), _tx_resume_6)
+                        self.io.log(f"rx {kind.name} not keyed to {self.called} — ignored")
+                        return _tx_after_5()
+                    return _tx_after_4()
+                # -- initiator: connect-response keyed to the gateway (step 2) ------
+                # Also accepted after we have already sent the link-setup: a gateway that
+                # did not hear it repeats this burst, and answering the repeat is the only
+                # way an attempt recovers from a link-setup lost to the channel.
+                if kind is VF.connect_response(self.bw) and self.role == 'initiator' and (self.step in (_I_CR_SENT, _I_LINKSETUP_SENT)):
+                    level = next((level for level in (4, 3, 2, 1)
+                                  if self._matches(tones, self.called,
+                                                   VF.connect_response(self.bw, level))), None)
+                    def _tx_after_8():
+                        return
+                    if level is None:
+                        self.io.log("rx connect-response did NOT match dialled call — ignored")
+                        return _tx_after_8()
+                    def _tx_resume_9(_tx_value_10):
+                        return _tx_after_8()
+                    return _completion.then(self._accept_connect_response(level), _tx_resume_9)
+                return _tx_after_3()
+            # -- responder: an initiator that did not hear our connect-response
+            # repeats its CR; answering the repeat is the only way this connect
+            # recovers, exactly as the initiator treats a repeated connect-response.
+            if request and self._awaiting_link_setup():
+                def _tx_after_11():
+                    return
+                if self._matches(tones, self.called, kind):
+                    self.io.pending()
+                    self.io.log(f"rx repeated CR for {self.called} — resending "
+                                "connect-response")
+                    self._offer_level = self._setup_read = self._offer_for()
+                    def _tx_resume_12(_tx_value_13):
+                        return _tx_after_11()
+                    return _completion.then(self._send_burst(self._connect_answer()), _tx_resume_12)
+                self.io.log("rx CR while awaiting the link-setup, not keyed to "
+                            f"{self.called} — ignored")
+                return _tx_after_11()
+            return _tx_after_2()
         if request and listening:
             # A preamble lock names the burst by our own width's request; at
             # BW2750 the BW2300 one shares that preamble and only the callsign
@@ -14892,6 +17864,8 @@ class VaraStationHandshake:
                              and any(self._matches(tones, c, k, b) for c in self.mycalls)),
                             (bw, kind))
             call, m, nn = VF.best_match(tones, self.mycalls, VF.for_bw(kind, bw))
+            def _tx_after_14():
+                return
             if self._matches(tones, call, kind, bw):
                 admit = getattr(self.io, 'admit_contact', None)
                 if admit is not None and not admit():
@@ -14910,116 +17884,34 @@ class VaraStationHandshake:
                 self.io.pending()                    # PENDING [spec 05 §5.2]
                 self.io.log(f"rx CR matched MYCALL={call} ({m}/{nn})")
                 self._offer_level = self._setup_read = self._offer_for()
-                self._send_burst(self._connect_answer())   # step 2
-                self.step = _R_RESP_SENT
-                if self.mfsk_only:
-                    # kestrel<->kestrel MFSK-only: no link-setup will come, so
-                    # ack now and report the caller unlearned  [spec 05 §5.3.2].
-                    self.caller = CALLER_UNKNOWN
-                    if self._tx_connected_ack():     # step 5
-                        self._start_compression("OFF")
-                        self.state = VaraState.CONNECTED
-                        self._progressed()
-                        self._record_connected()
-                        self.io.connected(self.caller, self.called, self.bw)
-                # Otherwise stay CONNECTING: the ack answers the link-setup that
-                # names the caller (step 4), which on_rx_audio decodes next.
-            else:
-                self.io.log(f"rx CR not for MYCALL (best {call} {m}/{nn}) — ignored")
-            return
-
-        # -- responder: an initiator that did not hear our connect-response
-        # repeats its CR; answering the repeat is the only way this connect
-        # recovers, exactly as the initiator treats a repeated connect-response.
-        if request and self._awaiting_link_setup():
-            if self._matches(tones, self.called, kind):
-                self.io.pending()
-                self.io.log(f"rx repeated CR for {self.called} — resending "
-                            "connect-response")
-                self._offer_level = self._setup_read = self._offer_for()
-                self._send_burst(self._connect_answer())
-            else:
-                self.io.log("rx CR while awaiting the link-setup, not keyed to "
-                            f"{self.called} — ignored")
-            return
-
-        # -- initiator: connect-response keyed to the gateway (step 2) ------
-        # Also accepted after we have already sent the link-setup: a gateway that
-        # did not hear it repeats this burst, and answering the repeat is the only
-        # way an attempt recovers from a link-setup lost to the channel.
-        if (kind is VF.connect_response(self.bw) and self.role == "initiator"
-                and self.step in (_I_CR_SENT, _I_LINKSETUP_SENT)):
-            level = next((level for level in (4, 3, 2, 1)
-                          if self._matches(tones, self.called,
-                                           VF.connect_response(self.bw, level))), None)
-            if level is None:
-                self.io.log("rx connect-response did NOT match dialled call — ignored")
-            else:
-                self._accept_connect_response(level)
-            return
-
-        # -- responder: the initiator's disconnect-request ends the session, and
-        # nothing goes back  [see disconnect]. The acknowledgement this used to
-        # key, and the final it waited for behind it, are a reading off an early
-        # recording: on the 2026-08-26 links the closing station keys the request once
-        # and the only thing that follows in either direction is the peer's own ident.
-        # It shares the keepalives' symbol count, so it arrives here labelled as
-        # one and the tones decide; anything else at that count falls through to
-        # the keepalive branch below.
-        if (self.role == "responder"
-                and kind in (VF.SESSION_KEEPALIVE_A, VF.SESSION_DISCONNECT_REQ)
-                and self.state in (VaraState.CONNECTED, VaraState.DISCONNECTING)
-                and self._matches(tones, self.called, VF.SESSION_DISCONNECT_REQ)):
-            self.io.log("rx disconnect-request — session closed")
-            self._disconnected()
-            return
-
-        # -- responder: the initiator has handed the channel back. Nothing is
-        # owed on the air — what the release settles is that this end may key an
-        # over now  [vara_frames, SESSION_TURN_RELEASE].
-        if (kind is VF.SESSION_TURN_RELEASE and self.role == "responder"
-                and self.state == VaraState.CONNECTED):
-            if self._matches(tones, self.called, kind):
-                self._handover_unheard = False
-                self.io.log(f"rx turn-release — {self.caller} has handed the "
-                            "channel back")
-            return
-
-        if ((kind in _CONFIRM_START or kind is VF.SESSION_KEEPALIVE_A
-             or kind is VF.SESSION_KEEPALIVE_B and self.bw in ('2300', '2750'))
-                and self.state == VaraState.CONNECTED and self.role == "responder"):
-            if self._stream_owns_responder_control:
-                return
-            recognized = next((k for k in (*_CONFIRM_START, VF.SESSION_KEEPALIVE_A,
-                                           VF.SESSION_KEEPALIVE_B)
-                               if self._matches(tones, self.called, k)), None)
-            if recognized is not None:
-                self._answer_responder_control(recognized)
-            else:
-                self.io.log(f"rx {kind.name} not keyed to {self.called} — ignored")
-            return
-
-        # -- initiator: the peer's answer to our confirm/keepalive is its ordinary
-        # connect-response burst; expected on a live link, not an error.
-        if (kind is VF.CONNECT_RESPONSE and self.state == VaraState.CONNECTED
-                and self.role == "initiator"):
-            self.io.log("rx session answer (connect-response) — link alive")
-            return
-
-        # ``kind`` may be nothing but a symbol count. on_rx_audio names a bracket by
-        # its length when no preamble locked, and _NSYM has no tone in it: measured
-        # over the 2026-08-06 call to KD9USW, a band-noise swell bracketed 0.70 s
-        # long arrived here as a "session-confirm" and was logged as one — a frame
-        # name, a role and a rejection, off a duration. Every branch above earns its
-        # name with VF.recognize before acting on it; this one has to earn its name
-        # before reporting it, or the log reads as an answer this station refused.
-        if not any(self._matches(tones, cs, kind)
-                   for cs in (self.called, *self.mycalls) if cs):
-            self.io.log(f"rx burst with {len(tones)} symbols — not an MFSK "
-                        "handshake burst")
-            return
-        self.io.log(f"rx {kind.name} unexpected in state={self.state} "
-                    f"role={self.role} step={self.step} — ignored")
+                def _tx_resume_15(_tx_value_16):
+                    self.step = _R_RESP_SENT
+                    def _tx_after_17():
+                        return _tx_after_14()
+                    if self.mfsk_only:
+                        # kestrel<->kestrel MFSK-only: no link-setup will come, so
+                        # ack now and report the caller unlearned  [spec 05 §5.3.2].
+                        self.caller = CALLER_UNKNOWN
+                        def _tx_after_18():
+                            return _tx_after_17()
+                        def _tx_resume_19(_tx_value_20):
+                            if _tx_value_20:
+                                def _tx_resume_21(_tx_value_22):
+                                    self.state = VaraState.CONNECTED
+                                    self._progressed()
+                                    self._record_connected()
+                                    self.io.connected(self.caller, self.called, self.bw)
+                                    return _tx_after_18()
+                                return _completion.then(self._start_compression('OFF'), _tx_resume_21)
+                            return _tx_after_18()
+                        return _completion.then(self._tx_connected_ack(), _tx_resume_19)
+                    return _tx_after_17()
+                return _completion.then(self._send_burst(self._connect_answer()), _tx_resume_15)
+            # Otherwise stay CONNECTING: the ack answers the link-setup that
+            # names the caller (step 4), which on_rx_audio decodes next.
+            self.io.log(f"rx CR not for MYCALL (best {call} {m}/{nn}) — ignored")
+            return _tx_after_14()
+        return _tx_after_1()
 
 
 # Every entry point runs under the station's own bank, from any thread: a

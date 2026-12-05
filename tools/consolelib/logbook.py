@@ -15,31 +15,54 @@ through here, so there is one reader as well as one record.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import modes, operator, roster, station
 
 
-def records(mode):
-    """Every arm one mode has flown, newest first, exactly as it was written.
+def read_metadata(path, *, call=None, skipped=None, mode_name=None):
+    """Filter cheap metadata before opening its capture; never repair history.
 
-    A mode whose older arms were written by something else keeps a reader of its
-    own (`Mode.records`) and maps them onto the common core there. That is a
-    reader and nothing more: nothing in this file writes, and no arm is rewritten
-    on disk to suit the view.
+    The preliminary row is only a filter. Every returned row still passes the
+    capture identity reader. Unavailable or invalid historical evidence is advice
+    lost, not a reason to refuse an arm.
     """
     from hfmodem.core.capture_identity import metadata_record
-    read = (mode.records(mode) if mode.records else
-            [metadata_record(path) for path in mode.arms.glob('*/provenance.json')])
-    # Attended applications write ordinary arms too. A mode's roster/launcher
-    # directory is not an exhaustive list of its contact producers.
+    try:
+        row = json.loads(path.read_text(encoding='utf-8'))
+        if call is not None and row.get('call') != call:
+            return None
+        if mode_name and (row.get('protocol') or row['arm'].split('-', 1)[0]) != mode_name:
+            return None
+        row = metadata_record(path)
+        row['arm']
+        moment(row['started_utc'])
+        if row.get('ended_utc'):
+            moment(row['ended_utc'])
+        return row
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        if skipped is not None:
+            skipped.append(path)
+        return None
+
+
+def records(mode, *, call=None, skipped=None):
+    """Readable arms, newest first; optionally count unavailable history.
+
+    Mode adapters map older records onto the same core without rewriting them.
+    Peer filtering precedes capture validation, including attended contacts.
+    """
+    read = (mode.records(mode, call=call, skipped=skipped) if mode.records else
+            [row for path in mode.arms.glob('*/provenance.json')
+             if (row := read_metadata(path, call=call, skipped=skipped)) is not None])
     for path in (operator.data_root() / 'working').glob('*/arms/*/provenance.json'):
         if path.parent.parent.resolve() == mode.arms.resolve():
             continue
-        record = metadata_record(path)
-        if (record.get('protocol') or record['arm'].split('-', 1)[0]) == mode.name:
-            read.append(record)
+        row = read_metadata(path, call=call, skipped=skipped, mode_name=mode.name)
+        if row is not None:
+            read.append(row)
     return sorted(read, key=lambda record: record['started_utc'], reverse=True)
 
 
@@ -94,7 +117,7 @@ def entries(names=None, station=None, band=None, hours=None, since=None, until=N
     return (rows[:limit] if limit else rows), waiting
 
 
-#: VARA's `cleared` is its own sense and every mode's `keyed` is our carrier going
+#: The VARA `cleared` event reports its channel assessment and every mode's `keyed` is our carrier going
 #: up; neither says the far end heard anything.
 OURS = ('cleared', 'keyed')
 

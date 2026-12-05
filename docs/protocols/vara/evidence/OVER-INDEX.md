@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
-# Over index: recorded VARA HF links
+# Over index: recorded links
 
 `cut_overs.py` reads every recording (5 manifest sessions, 57 sweep ladders) and writes
 `overs.jsonl`: 1979 keyings, one record per `PTT ON`/`PTT OFF` pair a station reported, plus a `call` field
@@ -15,7 +15,7 @@ Nothing here copies audio out of them. Rerun it to regenerate the tables below; 
 - `measured_on/off`: `[measured_on, measured_off)` is the burst. Each edge is where a 5 ms power window (behind the
   sample for the rise, ahead of it for the fall) crosses the dB midpoint between the floor on that side of the edge
   and the burst power just inside it. The floor is clamped to 40 dB below the burst, so on a clean leg the cut falls
-  at the foot of VARA's ramp. On the clean manifest legs the rise is a median 4 samples after the first non-zero
+  at the foot of the recorded ramp. On the clean manifest legs the rise is a median 4 samples after the first non-zero
   sample and the fall 3 samples after the last, within 30 and 37 samples for 90% of keyings. Each edge uses its own
   side's floor because the noise switches on and off independently.
 - `floor_rms`: RMS in [-400, -100] ms before PTT ON (after PTT OFF when there is no room before). `burst_rms`:
@@ -29,7 +29,7 @@ Nothing here copies audio out of them. Rerun it to regenerate the tables below; 
   `BITRATE (N) … RX` before the station's next keying. Where both exist they never disagree.
 - `session_ok`: delivery status (`ok` and `byte_exact`) on manifest tapes. On ladders it is true only when
   the `data_rx` chunks add up to the `data_tx` length and each chunk starts at the right counter offset. False for
-  `N0CALL-W9SSJ-bw500-counter65536` (VARA HF delivered 49174 of 65536 bytes, not byte-exact) and for
+  `N0CALL-W9SSJ-bw500-counter65536` (the receiver delivered 49174 of 65536 bytes, not byte-exact) and for
   `sweep-bw2750-quiet/…060706Z`, which ends mid-transfer (14471/32768 bytes; its wav header has a zero data size).
 
 ## Mapping

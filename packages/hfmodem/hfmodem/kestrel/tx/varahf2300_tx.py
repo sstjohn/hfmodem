@@ -21,8 +21,8 @@ Chain (section refs in the RX module):
 
 Every index-law over is prefixed by the training preamble (spec/01 §2300 "gDC
 REFERENCE PREAMBLE"): 2 silent PTT lead-in blocks, then one-hot ``−1j`` tones whose
-bins come from VARA's VB6 ``Rnd`` stream, then data column 1. It carries no payload;
-emitting it makes the burst time-domain identical to VARA's. Its length is the
+bins come from the VB6 ``Rnd`` stream, then data column 1. It carries no payload;
+emitting it reproduces the recorded time-domain burst. Its length is the
 record's own symbol count — 12 / 6 / 4 / 2 at records 3 / 2 / 1 / 0 — which is a
 fixed 6144 samples only at the two records where 6144 happens to divide evenly;
 below them it is 4096. It has no table of its own: symbol ``s``, counted from 1,
@@ -49,7 +49,7 @@ payload_bytes = _rx.payload_bytes
 OUT_SCALE = 1.0            # RX is scale-invariant
 
 # Training preamble (spec/01 §2300): its fixed length in samples, and the VB6 Rnd
-# state VARA reaches by the first DATA over of an ARQ session.
+# state the recorded stations reach by the first DATA over of an ARQ session.
 PREAMBLE_SAMPLES = 6144
 PREAMBLE_SEED = 4107106
 
@@ -191,7 +191,7 @@ def column_bins(onair: np.ndarray, level: int) -> np.ndarray:
 
 def _synth_index(onair: np.ndarray, level: int) -> np.ndarray:
     """One-hot index modulation: each emission column is one lit bin (−1j) in a
-    dw50-FFT, at :func:`column_bins`. Byte-matches VARA's on-air layout
+    dw50-FFT, at :func:`column_bins`. Byte-matches the recorded on-air layout
     (interop-validated)."""
     r = RECORDS[level]
     out = np.empty(r.ncols * r.dw50)

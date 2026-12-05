@@ -134,7 +134,7 @@ def test_each_over_draws_the_burst_it_asks_for(setting):
     """One burst per over, and which one is the over's own property — against a
     real gateway's own two overs rather than a synthesised pair.
 
-    The lengths are measured and not chosen: VARA HF stations on 2026-08-30, one
+    The lengths are measured and not chosen: stations on 2026-08-30, one
     recording per direction, put the 11-symbol two-tone control burst at 0.470 s behind
     the LAST over of a delivery and a continue-class frame behind every
     intermediate one. This asserted 0.470 s for both until then, which is the
@@ -177,9 +177,10 @@ def test_each_over_draws_the_burst_it_asks_for(setting):
 @pytest.mark.parametrize("session", ["NS0A_2300", "KC9GHZ_2300"])
 def test_gateway_payload_reassembles_byte_exact(session):
     """Decode every DATA over in a real session and concatenate. The result must
-    equal the plaintext VARA delivered on its host port during that same session —
-    independent ground truth, so this pins the whole receive chain: segmentation,
-    alignment search, rec3 demod, turbo decode, CRC and the payload boundary."""
+    equal the plaintext delivered on the recorded receiving station's host port
+    during that same session — independent ground truth, so this pins the whole
+    receive chain: segmentation, alignment search, rec3 demod, turbo decode, CRC
+    and the payload boundary."""
     from hfmodem.kestrel.arq import phy
     from hfmodem.kestrel.rx import varahf2300 as RX
 

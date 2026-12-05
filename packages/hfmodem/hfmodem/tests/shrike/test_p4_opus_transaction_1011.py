@@ -47,8 +47,10 @@ def test_f8_full_write_set_nested_close_and_final_ack(kind, callback):
     episode = DataEpisode(1, KEY, Kind.BODY, 0, b'old')
     yielded = HeldWordYield(episode, KEY+44880, KEY, None)
     m._data_episode, m._held_word_yield = episode, yielded
+    # Exercise the nested close state without scheduling a separate quiet-
+    # timeout resumption over the deferred ACK after crossing-watch retirement.
     m.close_context = CloseContext(None, False, b'TEST\r', b'', KEY, 10., KEY+30*FS,
-                                   held_word_yield=yielded, progress_at=AT)
+                                   resumed=True, held_word_yield=yielded, progress_at=AT)
     ctx = m.close_context
     rx = P4Receiver(FS, admitted=True, chirp=True)
     rx.sync_peer_watch(m.peer_watch)
@@ -131,6 +133,12 @@ def test_f8_displaced_dropped_refinement_rollback(kind):
     m.observe(header, now=AT+CYCLE+40000)
     m.decide(KEY+CYCLE-m.lead)
     assert AT+CYCLE in m._decided and AT+CYCLE in m._dropped
+    assert m.peer_watch is None  # Ordinary reception has no crossing watch.
+    # Open a real crossing before testing the late completion's watched
+    # transaction; the ordinary header above still owns the dropped context.
+    m._body(KEY+CYCLE, 0x40, State.ISS_GRANT)
+    m.keyed()
+    rx.sync_peer_watch(m.peer_watch)
     with rx.scoped_clock(rx.peer_watch.clock, watch_generation=rx.peer_watch.generation):
         reg = rx.register(full)
     assert reg.replaced is header.observation
@@ -140,12 +148,12 @@ def test_f8_displaced_dropped_refinement_rollback(kind):
         migration.append((full.stream_sample in m.pending, full.stream_sample in m._decided,
                           full.stream_sample in m._dropped, AT+CYCLE in m.pending))
         return False
-    with m.adapter.admission(deny): m.observe(reg, now=AT+CYCLE+158400)
+    with m.adapter.admission(deny): m.observe(reg, now=KEY+CYCLE+60000)
     assert migration == [(True, True, True, False)]
     assert turn_state(m) == before and not delivered
-    with m.adapter.admission(lambda: True): m.observe(reg, now=AT+CYCLE+158400)
+    with m.adapter.admission(lambda: True): m.observe(reg, now=KEY+CYCLE+60000)
     assert delivered == [b'refined\r'] and a.tx_acked_bytes == 0
-    m.observe(rx.register(full), now=AT+CYCLE+158400)
+    m.observe(rx.register(full), now=KEY+CYCLE+60000)
     assert delivered == [b'refined\r']
 
 

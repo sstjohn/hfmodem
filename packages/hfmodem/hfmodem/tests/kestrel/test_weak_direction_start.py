@@ -6,7 +6,7 @@ W9SSJ-1 called W9SSJ on 7105 kHz, 2026-10-28 16:57Z: the callee heard the
 requests at 17-21 on the tone measure and offered level 4, the caller heard the
 answers at 7.1-8.6 and logged "asking its greeting at level 1", and the link-setup
 it keyed still asked 6. The ask is the one on-wire field a caller has for its own
-reading, and VARA HF high speed capable callers grade it: 06 on clean
+reading, and recorded high speed capable callers grade it: 06 on clean
 recordings, 05 from KD2WNY and 01 from N0BBS on the air.
 """
 import collections
@@ -84,7 +84,7 @@ def keyed_confirm(io, start):
 
 @pytest.mark.parametrize('ask', [1, 2, 3])
 def test_by_default_a_weak_callers_confirm_stays_canonical_and_expects_it(ask):
-    """Confirm frames 0-2 have never been seen from or answered by a VARA HF
+    """Confirm frames 0-2 have never been seen from or answered by a
     station; the default keys frame 3, and reads the greeting where it says."""
     hs, io = weak_caller(ask)
     assert keyed_confirm(io, 4)

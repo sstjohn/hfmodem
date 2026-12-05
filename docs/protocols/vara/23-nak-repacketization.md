@@ -2,9 +2,9 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # NAK-triggered repacketization
 
-For a missing full base-record DATA frame, a VARA HF responder answers the
+For a missing full base-record DATA frame, a responder answers the
 caller's state query with called-keyed 288/1117. Independent recordings between
-VARA HF stations at BW2300 (2026-09-19) and BW2750 (2026-09-12) show the
+stations at BW2300 (2026-09-19) and BW2750 (2026-09-12) show the
 caller restarting with the first **22 unconfirmed bytes** at record 1 / 101,
 then returning to base records with the remaining stream. All three decoded
 frames in each capture have clean CRCs; the lower frame's full-body field is
@@ -30,7 +30,7 @@ an explicit transmit-rate ladder, or another record retains the original retry
 geometry. Continuous SNR-based rate selection remains unimplemented.
 
 The production sender completed clean and missing-first-DATA exchanges with
-a VARA HF station at both wide bandwidths: 393 bytes sent and 225 bytes received,
+a station at both wide bandwidths: 393 bytes sent and 225 bytes received,
 byte-for-byte, with no pending bytes or queued blocks at completion. Independent
 recordings verify the unread first DATA, intact query and 288/1117 reply,
 CRC-clean 22-byte retry, and the exact concatenated continuation. No RF validation is
@@ -44,7 +44,7 @@ production scheduling order; subsequent runs use `mail_session` directly.
 
 Short 94-byte clean/missing-DATA pairs also pass at both bandwidths, with independent
 CRC and exact-byte audits. A rejected earlier candidate jumped from the 22-byte
-retry to a short base closing frame; the VARA HF responder did not accept that
+retry to a short base closing frame; the responder did not accept that
 unannounced jump. The revised sender holds the lower record through
 22/22/22/22/6-byte frames. Recordings: `20260919T165735Z-2300-*` and
 `20260919T165938Z-2750-*`.

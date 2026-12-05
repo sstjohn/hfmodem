@@ -236,6 +236,7 @@ pactor_try() {
 }
 
 vara_try() {
+  require_vara_line_ptt || return $?
   local call="$1" centre="$2" tag
   tag="$OUT/vara-$call-$centre"          # see pactor_try: bash 3.2 and `local`
   shift 2

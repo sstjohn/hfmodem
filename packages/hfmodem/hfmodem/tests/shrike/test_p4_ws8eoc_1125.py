@@ -89,28 +89,20 @@ def test_peer_v27_run_on_our_held_word_is_logged():
     assert run and round(run[0]['at'] / FS, 2) == 77.86
 
 
-def test_peer_v27_run_closes_after_its_hold():
-    # The close is the v53 hold's: the link ends through 0x20 and the closing ID.
+def test_peer_v27_run_cannot_close_incomplete_mail_at_its_copy_bound():
     probe = ladder(p4_turn_entry='current')
-    exit, = events(probe, 'peer-v27-run-exit')
-    assert (exit['copies'], exit['action']) == (24, 'close')
-    assert round(exit['at'] / FS, 2) == round(76.609 + 23 * 1.25, 2)
-    after = slots.keyed(probe, exit['at'] / FS)
-    assert any(e['kind'] == 'body' and e['status'] == 0x20 for e in after)
+    assert not events(probe, 'peer-v27-run-exit')
+    after = slots.keyed(probe, 76.609 + 23 * 1.25, 119.2)
+    assert after and all(e['kind'] == 'word' and e['state'] == 'IRS_ANSWER' for e in after)
 
 
-def test_peer_v27_run_under_the_ladder_entry_takes_the_turn():
-    # The gateway keeps its V27s at our key + 0.93 to 119.109, the answer slot
-    # of whatever we key from the turn: none of them seeds our hand-back.
+def test_peer_v27_run_under_the_ladder_entry_also_waits_for_mail():
     probe = ladder()
-    exit, = events(probe, 'peer-v27-run-exit')
-    assert exit['action'] == 'turn'
-    after = slots.keyed(probe, exit['at'] / FS)
-    assert after and after[0]['state'] not in ('IRS_ANSWER', 'IRS_CLOSE', 'IRS_BREAKIN')
-    run = [e for e in slots.keyed(probe, exit['at'] / FS, 119.2)]
-    assert all(e['kind'] != 'short' for e in run), [(round(e['at'] / FS, 3), e['kind']) for e in run]
-    assert not events(probe, 'handback-seed', exit['at'] / FS, 119.2)
-    assert not [e for e in events(probe, 'IssAck', exit['at'] / FS, 119.2) if e['verdict'] == 'ack']
+    assert not events(probe, 'peer-v27-run-exit')
+    run = slots.keyed(probe, 76.609 + 23 * 1.25, 119.2)
+    assert run and all(e['kind'] == 'word' and e['state'] == 'IRS_ANSWER' for e in run)
+    assert not events(probe, 'handback-seed', 76.609, 119.2)
+    assert not [e for e in events(probe, 'IssAck', 76.609, 119.2) if e['verdict'] == 'ack']
 
 
 def test_incoherent_provisional_normals_keep_the_held_answer_on_its_raster():

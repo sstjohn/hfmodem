@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Idle command-port exchanges as a reference implementation gave them.
+"""Recorded idle command-port exchanges.
 A command can draw multiple replies. A line is matched as sent: case, spacing and argument
 count are part of the command."""
 import pytest

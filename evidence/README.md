@@ -5,7 +5,7 @@
 This index covers recordings in this directory and the site examples. Shorter
 recordings also ship as test fixtures.
 The external recording corpus is not part of the release. Protocol measurements at
-levels 5–17 also use recorded VARA HF links that are separate from the on-air
+levels 5–17 also use recorded links that are separate from the on-air
 recordings below.
 
 | Record | Result | Included material |

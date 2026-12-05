@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 import ctypes as C
 from ctypes import wintypes as W
@@ -67,30 +67,38 @@ class Settings:
         if self.backend in ('none', 'guard'):
             print(f'CAT {self.backend}', flush=True)
             return 'none'
-        try:
-            if self.backend == 'serial':
-                from .cat import CatDesync, QueryRefused, YaesuCat
-                # A radio still busy after unkeying answers '?;', and a reply
-                # nothing asked for poisons the driver, so each try opens afresh:
-                # the open drains whatever the last one left behind.
-                for pause in (*CAT_RETRY_S, None):
-                    driver = YaesuCat(self.cat_port, self.profile)
-                    # CAT opens in its worker; carry this proof's refusal scope into it.
-                    driver._run = partial(copy_context().run, driver._run)
-                    try:
-                        driver.open()
-                        hz = driver.freq()
-                        break
-                    except (QueryRefused, CatDesync):
-                        if pause is None:
-                            raise
-                    finally:
-                        driver.close()
-                    time.sleep(pause)
-            else:
-                deadline = time.monotonic() + 2
-                with socket.create_connection((self.host, self.port), timeout=2) as connection:
-                    connection.sendall(b'f\n')
+        if self.backend == 'serial':
+            from .cat import CatDesync, QueryRefused, YaesuCat
+            # A radio still busy after unkeying answers '?;', and a reply
+            # nothing asked for poisons the driver, so each try opens afresh:
+            # the open drains whatever the last one left behind.
+            for pause in (*CAT_RETRY_S, None):
+                driver = YaesuCat(self.cat_port, self.profile)
+                # CAT opens in its worker; carry this proof's refusal scope into it.
+                driver._run = partial(copy_context().run, driver._run)
+                try:
+                    driver.open()
+                    hz = driver.freq()
+                    if not self.ptt_port and driver.ptt_state() is not False:
+                        raise claim.ClaimError('CAT PTT not confirmed unkeyed')
+                    break
+                except (QueryRefused, CatDesync):
+                    if pause is None:
+                        raise
+                finally:
+                    driver.close()
+                time.sleep(pause)
+        else:
+            deadline = time.monotonic() + 2
+            with socket.create_connection((self.host, self.port), timeout=2) as connection:
+                readings = []
+                # A verified PTT line supplies the unkeyed reading. Our
+                # line-backed daemons use ptt_type=None and cannot answer t.
+                # Without a line, disable Hamlib's cache before reading PTT:
+                # a cached OFF value is not evidence of the radio's state.
+                commands = (b'f\n',) if self.ptt_port else (b'f\n', b'\\set_cache 0\n', b't\n')
+                for command in commands:
+                    connection.sendall(command)
                     reply = b''
                     while b'\n' not in reply and len(reply) < 128:
                         connection.settimeout(max(.001, deadline - time.monotonic()))
@@ -98,13 +106,16 @@ class Settings:
                         if not data or time.monotonic() >= deadline:
                             break
                         reply += data
-                    text = reply.split(b'\n', 1)[0].strip()
-                    hz = int(text) if text.isdigit() else 0
-            if hz <= 0:
-                raise claim.ClaimError('CAT frequency readback invalid')
-        except Exception:
-            print('CAT failed', flush=True)
-            raise
+                    if not reply.endswith(b'\n') or reply.count(b'\n') != 1:
+                        raise claim.ClaimError('CAT readback incomplete or ambiguous')
+                    if command == b'\\set_cache 0\n' and reply.strip() != b'RPRT 0':
+                        raise claim.ClaimError('CAT PTT cache disable not confirmed')
+                    readings.append(reply.strip())
+                hz = int(readings[0]) if readings[0].isdigit() else 0
+                if not self.ptt_port and readings[-1] != b'0':
+                    raise claim.ClaimError('CAT PTT not confirmed unkeyed')
+        if hz <= 0:
+            raise claim.ClaimError('CAT frequency readback invalid')
         print('CAT ok', flush=True)
         return 'ok'
 
@@ -168,6 +179,51 @@ def endpoint_inventory(path=None):
                            for key in ('input', 'output'))
 
 
+def record_cat_backend(descriptor, backend):
+    """Save an arm's actual CAT transport for inherited or emergency cleanup."""
+    if backend not in {'serial', 'rigctld', 'x6100_pc', 'guard', 'none'}:
+        raise claim.ClaimError('Unknown cleanup CAT backend')
+    row = dict(nonce=str(claim.holder(descriptor).nonce), backend=backend)
+    target = claim.state_dir() / 'cat-backend.json'
+    fd, temporary = tempfile.mkstemp(prefix='cat-backend-', dir=target.parent)
+    with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+        json.dump(row, stream)
+    os.replace(temporary, target)
+
+
+def selected_cat_settings(settings, descriptor=None):
+    """Use the arm's saved transport, including standalone emergency cleanup.
+
+    Match the saved nonce to the arm's publication under the cleanup gate,
+    and retain that publication until cleanup is confirmed. Starting rigctld
+    clears this handoff.
+    """
+    try:
+        row = json.loads((claim.state_dir() / 'cat-backend.json').read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return settings
+    try:
+        if descriptor is not None or os.name == 'nt':
+            owner = claim.holder(descriptor)
+        else:
+            probe = os.open(claim.claim_path(), os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+            try:
+                owner = claim.holder(probe)
+            finally:
+                os.close(probe)
+    except (OSError, claim.ClaimError) as exc:
+        print(f'CAT note: saved backend arm unavailable ({exc}); '
+              f'using configured {settings.backend}', flush=True)
+        return settings
+    if row['nonce'] != str(owner.nonce):
+        print(f'CAT note: saved backend nonce does not match cleanup arm; '
+              f'using configured {settings.backend}', flush=True)
+        return settings
+    if row['backend'] not in {'serial', 'rigctld', 'x6100_pc', 'guard', 'none'}:
+        raise claim.ClaimError('Unknown cleanup CAT backend')
+    return replace(settings, backend=row['backend'])
+
+
 def record_daemon_stop(descriptor):
     # Bind the stop to this claim: a later session must still detect a dead daemon.
     (claim.state_dir() / 'rigctld-stopped').write_text(str(claim.holder(descriptor).nonce), encoding='ascii')
@@ -175,6 +231,8 @@ def record_daemon_stop(descriptor):
 
 def clear_daemon_stop():
     (claim.state_dir() / 'rigctld-stopped').unlink(missing_ok=True)
+    # A fresh daemon ends a direct-CAT handoff within the same claim.
+    (claim.state_dir() / 'cat-backend.json').unlink(missing_ok=True)
 
 
 def _daemon_stopped(descriptor):
@@ -233,7 +291,13 @@ class Flow:
     def poll(self):
         for stopper in self.stoppers.values():
             terminated = stopper.kill_deadline is not None
+            pending = stopper.result is None
             result = stopper.poll()
+            fault = getattr(stopper, 'fault', None)
+            if pending and result is not None and fault is not None:
+                print(f'pid {stopper.entry.pid} -- stop step failed: {fault}', flush=True)
+                if not isinstance(fault, Exception):
+                    raise fault
             if (not terminated and stopper.kill_deadline is not None
                     and not getattr(self.backend, 'reports_termination', False)):
                 print(f'pid {stopper.entry.pid} -- terminated', flush=True)
@@ -244,6 +308,24 @@ class Flow:
         return [stopper for stopper in self.stoppers.values() if stopper.result is None]
 
     def settle(self, acquire=None):
+        try:
+            return self._settle(acquire)
+        except Refusal:
+            raise
+        except BaseException:
+            # A refusal is this command's verdict and leaves the scene as found.
+            # A settle abandoned by anything else still owes every accepted
+            # target its own ladder: its remaining grace, then termination,
+            # each on its own deadline whatever happens to the others.
+            finishing = [stopper for stopper in self.pending() if hasattr(stopper, 'finish')]
+            if finishing:
+                finishing[0].finish(finishing)
+                for stopper in finishing:
+                    if stopper.fault is not None:
+                        print(f'pid {stopper.entry.pid} -- stop step failed: {stopper.fault}', flush=True)
+            raise
+
+    def _settle(self, acquire=None):
         deadline = time.monotonic() + SETTLE_S
         self.backend.issue()
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix='down-inventory') as worker:
@@ -298,6 +380,7 @@ class Flow:
     def run(self):
         gate = descriptor = None
         inherited = False
+        confirmed = False
         try:
             claim.bootstrap()
             descriptor = self.backend.received()
@@ -305,8 +388,11 @@ class Flow:
             self.backend.inherited = inherited
             self.backend.recover()
             gate = self.backend.gate()
+            self.settings = selected_cat_settings(self.settings, descriptor)
+            self.backend.settings = self.settings
             if descriptor is None:
-                descriptor = self.settle(lambda: claim.acquire('cleanup', 'down', cleanup=gate))
+                descriptor = self.settle(lambda: claim.acquire(
+                    'cleanup', 'down', cleanup=gate, publish=False))
             else:
                 self.settle()
             with self.backend.proof():
@@ -319,14 +405,29 @@ class Flow:
                     print('CAT confirmation skipped: daemon intentionally stopped', flush=True)
                     cat = 'skipped'
                 else:
-                    cat = self.settings.cat_proof()
+                    try:
+                        cat = self.settings.cat_proof()
+                    except Exception as exc:
+                        if line != 'low':
+                            print('CAT failed', flush=True)
+                            raise
+                        # A real line readback already proved unkeying. CAT is
+                        # supplementary; its failure must not invalidate proof.
+                        cat = 'failed'
+                        print(f'CAT note: {exc}', flush=True)
             _record(line, cat)
+            if line != 'low' and cat != 'ok':
+                raise Refusal('no PTT-line or CAT reading confirmed unkeyed')
+            confirmed = True
             print('CLEANUP COMPLETE', flush=True)
             return 0
         finally:
             try:
                 if descriptor is not None:
-                    (claim.close if inherited else claim.release)(descriptor)
+                    if inherited or not confirmed:
+                        claim.close(descriptor)
+                    else:
+                        claim.release(descriptor, cleanup=gate)
             finally:
                 try:
                     if gate is not None:

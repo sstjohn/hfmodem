@@ -54,6 +54,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
+from scipy.fft import set_workers
 
 from . import spec, tablegen
 from scipy.signal import oaconvolve, resample_poly
@@ -442,7 +443,8 @@ def _baseband(audio: np.ndarray, cn: int, fs: int, pulse: np.ndarray) -> np.ndar
     over a 2.00 s window -- 0.131 of real time to 0.122.
     """
     bb = audio * carrier(cn, fs, 0, len(audio))
-    return oaconvolve(bb, pulse)
+    with set_workers(1):
+        return oaconvolve(bb, pulse)
 
 
 def pilot_corr(Z: dict, starts: np.ndarray, delay: int, dA: np.ndarray) -> np.ndarray:
@@ -588,12 +590,19 @@ def cs_bits(Z: dict, start: int, delay: int, sps: int = SPS_DEFAULT):
     CS scan. Both header tones carry the same bits and are summed before slicing.
     Returns None when the 21 symbols run past the end of the baseband."""
     acc = np.zeros(spec.CS_BITS_PER_TONE)
+    reference = getattr(Z, 'reference', None)
+    magnitude = np.zeros_like(acc) if reference is not None else None
     for cn in HEADER_TONES:
         idx = start + np.arange(spec.CS_BITS_PER_TONE + 1) * sps + delay
         if idx[-1] >= len(Z[cn]):
             return None
         y = Z[cn][idx]
-        acc += (y[1:] * np.conj(y[:-1])).real        # DBPSK: Re>0 => bit 0
+        d = y[1:] * np.conj(y[:-1])
+        acc += d.real        # DBPSK: Re>0 => bit 0
+        if reference is not None:
+            magnitude += np.abs(d)
+    if reference is not None and np.any(np.abs(acc) <= 2e-12 + 2e-11 * magnitude):
+        return cs_bits(reference(), start, delay, sps)
     return (acc < 0).astype(np.uint8)
 
 

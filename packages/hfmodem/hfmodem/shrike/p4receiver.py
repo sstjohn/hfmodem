@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """P4 session receiver: one physical-emission registry and a role-aware raster."""
 
-from dataclasses import InitVar, dataclass, replace
+from dataclasses import InitVar, dataclass, field, replace
 from contextlib import contextmanager
 from enum import StrEnum
 from functools import lru_cache
@@ -11,6 +11,7 @@ from time import monotonic
 import numpy as np
 from . import p4oracle, p4words, p4robusttx, p4rx, p4shorttx, p4chirprx, p4short, p4chirp, p4robustrx, p4sf8rx, p4long, p4longtx
 from . import p4shortlevels, p4longdecode, p4longrates
+from . import p4robustlongtx
 from .p4observation import (Kind, Observation, PEER_WORD_CFO_HZ, Registered, RegisteredObservation,
                             RESPONSE_S, WORD_HORIZON_S)
 
@@ -108,6 +109,24 @@ class PeerPacketWatch:
     clock: Clock
     attempts: int
     last_attempt: int | None
+    acquired_raster: tuple[int, int] | None = None
+    answer_raster: tuple[int, int] | None = None
+    # Onset of the burst held long on hearing alone; `verdicts` keeps each
+    # heard onset's one reading.
+    heard_on: int | None = None
+    reference: tuple[float, float] | None = None
+    verdicts: dict = field(default_factory=dict)
+    answer_candidates: tuple[tuple[int, int], ...] = ()
+    located_raster: tuple[int, int] | None = None
+
+
+def _band_power(audio, fs, n=None):
+    """Mean 600-2400 Hz power of each whole `n`-sample block (30 ms unless given):
+    the band every packet kind occupies."""
+    n = n or round(.030*fs)
+    blocks = np.asarray(audio[:len(audio)//n*n], float).reshape(-1, n)
+    lo, hi = round(600*n/fs), round(2400*n/fs)
+    return (np.abs(np.fft.rfft(blocks, axis=1)[:, lo:hi+1])**2).sum(axis=1)/n**2
 
 
 @dataclass
@@ -664,7 +683,7 @@ class P4Receiver:
         long = em.kind in (Kind.LONG, Kind.CHIRP)
         peer_long = (
             em.role == Role.IRS
-            and (self.peer_watch is not None
+            and (self.peer_watch is not None and self.peer_watch.clock.cycle_s == 3.75
                  or self.clock is not None and self.clock.cycle_s == 3.75)
         )
         after = (.330 if close_grant else
@@ -701,12 +720,199 @@ class P4Receiver:
             clock = Clock(Expect.PACKET, watch.onset+watch.cycle, .330,
                           watch.cycle/self.fs, watch.cfo_hz)
             self.peer_watch = PeerPacketWatch(watch.generation, watch.onset, clock,
-                                             watch.attempts, watch.last_attempt)
+                                             watch.attempts, watch.last_attempt,
+                                             (watch.onset, watch.cycle),
+                                             (watch.onset, watch.cycle))
             if receiving and self.clock is not None and (
                     self.clock.expects == Expect.WORD or self._watch_read_generation is not None):
                 self.clock = replace(clock, next_due=watch.onset)
         else:
             old.attempts, old.last_attempt = watch.attempts, watch.last_attempt
+
+    def _protect_peer_packet(self, onset, kind, *, checked=False):
+        """Retain physical acquisition separately from CRC-qualified ownership.
+
+        A long's header holds the long raster before any CRC. Only a checked
+        short is a short: an unchecked one leaves the slot as it was heard.
+        """
+        watch = self.peer_watch
+        long = kind in (Kind.LONG, Kind.CHIRP)
+        if (watch is None or self.clock is None or self.clock.expects != Expect.PACKET
+                or self._watch_read_generation not in (None, watch.generation)
+                or abs(onset-watch.clock.next_due) > round(.100*self.fs)
+                or not (long or checked)):
+            return
+        cycle_s = 3.75 if long else 1.25
+        if not self._locate_peer_packet(watch, onset, round(cycle_s*self.fs)):
+            return
+        if watch.acquired_raster is not None and onset < watch.acquired_raster[0]-round(.035*self.fs):
+            return
+        watch.acquired_raster = onset, round(cycle_s*self.fs)
+        watch.clock.cycle_s = cycle_s
+        watch.heard_on = None
+
+    def _locate_peer_packet(self, watch, onset, cycle):
+        """A placed head resolves older hypotheses, never newer evidence."""
+        slack = round(.035*self.fs)
+        if watch.located_raster is not None and onset < watch.located_raster[0]-slack:
+            return False
+        watch.located_raster = onset, cycle
+        later = tuple(r for r in watch.answer_candidates
+                      if r[0] >= onset+cycle-round(.410*self.fs))
+        watch.answer_candidates = later or ((onset, cycle),)
+        watch.answer_raster = max(watch.answer_candidates)
+        return True
+
+    def _robust_peer_head(self, z, nominal, cfo):
+        """Locate the SF16 header shared by SL2, SL3 and SL4, without a CRC.
+
+        Despreading alone also locks inside a body. Require its twenty-symbol
+        header's differential pattern before resolving any onset uncertainty.
+        """
+        matched = p4rx.matched_filter(z*np.exp(-2j*np.pi*cfo*np.arange(len(z))/28800))
+        starts = nominal+p4short.WIDE
+        indices = starts[:, None]+128+16*np.arange(320)
+        chips = matched[indices].reshape(len(starts), 20, 16)
+        symbols = chips @ p4rx.SPREAD16.conj()/16
+        fraction = (abs(symbols)**2).sum(1)*16/np.maximum((abs(chips)**2).sum((1, 2)), 1e-30)
+        differential = symbols[:, 1:]*symbols[:, :-1].conj()
+        differential /= np.maximum(abs(differential), 1e-30)
+        templates = np.array([p4robustlongtx.header_symbols(k) for k in p4robustlongtx.HEADER_STEPS])
+        steps = templates[:, 1:]*templates[:, :-1].conj()
+        scores = abs(differential @ steps.conj().T).max(1)/19
+        scores[fraction < p4oracle.ROBUST_FRACTION_KNEE] = 0
+        best = int(scores.argmax())
+        return int(starts[best]) if scores[best] >= .85 else None
+
+    def _heard(self, audio, origin, start, end):
+        """In-band power of each 30 ms heard of [start, end), or None where
+        under 120 ms of it was heard.
+
+        We are deaf under our own emissions, from 30 ms ahead of each to the
+        receiver's 60 ms return from it; the reading goes around them.
+        """
+        fs, block = self.fs, round(.030*self.fs)
+        start, end = max(start, origin), min(end, origin+len(audio))
+        if any(a < end and b > start for a, b in self.capture_gaps):
+            return None
+        deaf = sorted((e.stream_sample-block, e.stream_sample+round((e.duration_s+.060)*fs))
+                      for e in self.emissions)
+        powers, at = [], start
+        for a, b in (*deaf, (end, end)):
+            if min(a, end)-at >= block:
+                powers.append(_band_power(audio[at-origin:min(a, end)-origin], fs))
+            at = max(at, min(b, end))
+        if at == end and end-start >= block and not any(a < end <= b for a, b in deaf):
+            # Energy returning in the last instants must not drown in a 30 ms
+            # mean: the final 30 ms is also read in 10 ms parts.
+            powers.append(_band_power(audio[end-block-origin:end-origin], fs, block//3))
+        powers = np.concatenate(powers) if powers else np.empty(0)
+        return powers if len(powers) >= 4 else None
+
+    def hear_peer_extent(self, watch, audio, origin, onset=None):
+        """Whether a burst may be on the air from a watched onset.
+
+        A wrong "off" keys over the peer; a wrong "on" costs answer slots. So
+        off has to be proven. The peer's checked packets still in the capture
+        give its level and, from their answer gaps, the channel floor; their
+        midpoint divides the two.
+
+        Off is an onset with nothing over that midpoint in all that was heard
+        from it to the next onset, at least through its answer gap. A quiet
+        stretch proves nothing where energy resumes, and no reading short of
+        a CRC makes a burst a short. Whatever the capture cannot show is on.
+
+        On protects a full long from that onset. Every onset is read for
+        itself: what came before it never shortens what it protects, so the
+        hold is the latest onset heard on.
+        """
+        fs = self.fs
+        onset = watch.clock.next_due if onset is None else onset
+        # A long capture can pass several short reader horizons. Locate every
+        # heard head before consulting the cached extent verdict, so a later
+        # packet can establish its own grid even with interference ahead of it.
+        prefix, support = round(.050*fs), round(.875*fs)
+        if (onset-prefix >= origin and onset+support <= origin+len(audio)
+                and (watch.located_raster is None or onset > watch.located_raster[0]+round(.035*fs))
+                and not any(a < onset+support and b > onset for a, b in self.capture_gaps)
+                and not any(e.stream_sample < onset+support
+                            and e.stream_sample+round((e.duration_s+.060)*fs) > onset
+                            for e in self.emissions)):
+            z = p4rx.audio_to_baseband(audio[onset-prefix-origin:onset+support-origin], fs)
+            nominal = round(.050*28800)+p4short.GEOM
+            placed = p4short.place_short(z, nominal, watch.clock.cfo_hz, acquisition=True)
+            robust = self._robust_peer_head(z, nominal-p4short.GEOM, watch.clock.cfo_hz)
+            if robust is not None or placed is not None and placed[0] >= p4short.NORMAL_ACQUIRE_KNEE:
+                offset = robust-(nominal-p4short.GEOM) if robust is not None else placed[1]-nominal
+                head = onset+round(offset*fs/28800)
+                # Preserve the watched onset within ordinary placement tolerance.
+                head = onset if abs(head-onset) <= round(.035*fs) else head
+                self._locate_peer_packet(watch, head, round(3.75*fs))
+        if onset in watch.verdicts:
+            return watch.verdicts[onset]
+        block = round(.030*fs)
+        checked = {o.stream_sample: o.stream_sample+round((3.345 if o.kind in (Kind.LONG, Kind.CHIRP) else .845)*fs)
+                   for o in self.observations
+                   if o.stream_sample < onset-fs//2 and not o.weak and not o.provisional
+                   and (o.frame is not None
+                        or o.kind == Kind.SHORT and o.placed and o.value is not None)}
+        known = [(float(np.median(body)), float(_band_power(audio[gap-origin:gap+block-origin], fs)[0]))
+                 for at, gap in checked.items() if gap+block <= origin+len(audio)
+                 and (body := self._heard(audio, origin, at+round(.060*fs), at+round(.780*fs))) is not None]
+        if known:
+            # The watch keeps this past the capture's six seconds.
+            watch.reference = (float(np.median([body for body, _ in known])),
+                               float(np.mean([gap for _, gap in known])))
+        level, floor = watch.reference or (0., 0.)
+        midpoint = (level*floor)**.5
+        # Under 2 dB of peer over channel the two cannot be told apart.
+        told = level >= 1.6*floor and level > 0
+        following = onset+round(1.25*fs)
+        slot = self._heard(audio, origin, onset+round(.060*fs), following+round(.060*fs)) if told else None
+        through = origin+len(audio) >= onset+round(.875*fs)
+        on = bool(slot is None or not through or slot.max() > midpoint)
+        row = dict(event='peer extent', at=onset,
+                   reason='empty' if not on else 'unheard' if slot is None or not through else 'burst')
+        if slot is not None:
+            row['peak_db'] = round(float(10*np.log10(max(slot.max(), 1e-30)/max(floor, 1e-30))), 1)
+        held = watch.heard_on
+        if on:
+            # Without a placed head this can be a continuation or a newer
+            # burst of any kind. Retain both possible latest onsets. A known
+            # long's interior energy supplies no additional onset hypothesis.
+            located = watch.located_raster
+            heard_burst = slot is not None and through and slot.max() > midpoint
+            if ((heard_burst or watch.answer_raster is None
+                 or watch.answer_raster[1] != round(3.75*fs))
+                    and (located is None or onset >= located[0]+located[1]-round(.410*fs))):
+                candidate = onset, round(3.75*fs)
+                candidates = tuple(r for r in watch.answer_candidates if r[1] == candidate[1])
+                if located is not None:
+                    candidates = tuple(r for r in candidates if r[0] > located[0]+round(.035*fs))
+                if (not candidates and located is None and watch.answer_raster is not None
+                        and watch.answer_raster[1] == candidate[1]):
+                    candidates = (watch.answer_raster,)
+                # Equal phases impose the same grid; retain only their latest
+                # onset, including when admission reads slots newest first.
+                same = tuple(r for r in candidates if (onset-r[0]) % candidate[1] == 0)
+                candidate = max((*same, candidate))
+                candidates = tuple(r for r in candidates if (onset-r[0]) % candidate[1])
+                watch.answer_candidates = tuple(sorted((*candidates, candidate)))
+                watch.answer_raster = max(watch.answer_candidates)
+            if held is None or onset > held:
+                watch.acquired_raster, watch.heard_on = (onset, round(3.75*fs)), onset
+            if watch.clock.next_due == onset:
+                watch.clock.cycle_s = 3.75
+        elif held is None or onset >= held+round(3.340*fs):
+            # Silence clears physical protection, retaining the answer grid.
+            watch.acquired_raster, watch.heard_on = (watch.onset, round(1.25*fs)), None
+        if on or origin+len(audio) >= following+round(.060*fs):
+            # An "off" is asked again until the whole cycle has been heard.
+            watch.verdicts[onset] = on
+        for old in [at for at in watch.verdicts if at < onset-6*fs]:
+            del watch.verdicts[old]
+        self.live_events.append(dict(row, runs_on=on, answer_candidates=watch.answer_candidates))
+        return on
 
     @contextmanager
     def scoped_clock(self, clock, *, watch_generation=None):
@@ -728,6 +934,9 @@ class P4Receiver:
         current = self.peer_watch
         if current is not None and abs(current.clock.next_due-onset) <= round(.035*self.fs):
             current.clock.next_due += round(current.clock.cycle_s*self.fs)
+            if current.heard_on is not None:
+                # Hearing, not a reader, held this slot long. The next is read afresh.
+                current.clock.cycle_s = 1.25
         return silent
 
     def note_gap(self, begin, end):
@@ -896,9 +1105,9 @@ class P4Receiver:
         reg = self._register(obs)
         generation = self._watch_read_generation
         independent = generation is not None
-        watched = generation is not None and obs.kind in (Kind.LONG, Kind.CHIRP)
+        watched = generation is not None and obs.kind in (Kind.SHORT, Kind.NORMAL, Kind.LONG, Kind.CHIRP)
         previous_watch = reg.replaced.stream_sample if reg.replaced is not None else obs.stream_sample
-        if not watched and obs.kind in (Kind.LONG, Kind.CHIRP):
+        if not watched and obs.kind in (Kind.SHORT, Kind.NORMAL, Kind.LONG, Kind.CHIRP):
             generation = self._peer_watch_evidence.get(previous_watch)
             watched = generation is not None
         if (obs.kind == Kind.SHORT and obs.value is not None and not obs.provisional
@@ -1129,6 +1338,12 @@ class P4Receiver:
         if audio is not None:
             obs = self._on_lock(obs, audio, origin, whole, work)
         off_lock = self._off_lock(obs)
+        if (obs.kind in (Kind.SHORT, Kind.NORMAL, Kind.LONG, Kind.CHIRP)
+                and not obs.weak and not obs.unexpected
+                and (obs.placed or obs.frame is not None or obs.lattice > 0)):
+            self._protect_peer_packet(obs.stream_sample, obs.kind, checked=obs.frame is not None
+                or obs.kind == Kind.SHORT and obs.placed and obs.header in ('A', 'B')
+                and obs.value is not None and 0 <= obs.value < 64)
         if off_lock:
             self.live_events.append(dict(event='off-lock word', at=obs.stream_sample,
                                          word=obs.word, cfo_hz=round(obs.cfo_hz, 2),
@@ -1671,6 +1886,8 @@ class P4Receiver:
             entry['decoder'] = decoder_type(
                 ranked, costs=self._normal_costs, events=self.hold.events, at=at,
                 status_ok=self.hold.status_ok, now=self.hold.now)
+            if not qam:
+                entry['decoder'] = p4shortlevels.FadingShortDecode(entry['decoder'], z, training, cfo)
             if qam:
                 entry['qam_owner'] = (self._train_generation, self.clock.expects,
                                       self.clock.next_due, at)
@@ -2152,6 +2369,7 @@ class P4Receiver:
                          complete=False, alias=alias)
             self._long_cache[key] = entry
             self.clock.cycle_s = 3.75
+            self._protect_peer_packet(at, Kind.LONG)
             self.clock.misses = 0
             self.live_events.append(dict(event='long-candidate', at=at,
                                          coherence=coherence, trainings=5))
@@ -2555,6 +2773,8 @@ class P4Receiver:
                                 and abs(o.stream_sample-onset) < self.fs//10
                                 for o in self.observations)):
                 self.clock.cycle_s = previous[2]
+                if self.peer_watch is not None and self.clock is self.peer_watch.clock:
+                    self.peer_watch.acquired_raster = onset, round(previous[2]*self.fs)
                 self.live_events.append(dict(event='chirp header unread', at=onset,
                                              restored_cycle_s=previous[2]))
 
@@ -2785,6 +3005,7 @@ class P4Receiver:
                 first = None
             if first is not None:
                 self.clock.cycle_s = 3.75
+                self._protect_peer_packet(origin+first, Kind.CHIRP)
             if partial and first is not None and len(audio)-first > round(.80*fs):
                 return Observation(Kind.CHIRP, fs, origin, first, origin+first,
                                    (len(audio)-first)/fs, self.clock.cfo_hz, 0., provisional=True, form='chirp')

@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+"""One flushed, timestamped session stream, shared by its published contacts."""
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import codecs
+import os
+import queue
+import sys
+import threading
+
+
+ENVIRONMENT = 'HFMODEM_SESSION_TRANSCRIPT'
+
+
+class SessionTranscript:
+    def __init__(self, output):
+        self.output = output
+        self._line_start = True
+        self._after_cr = False
+        self._lock = threading.RLock()
+        self._local = threading.local()
+
+    def write(self, text):
+        # Leave payload lines intact: tx_event and other transcript readers use
+        # their original prefixes. A separate marker dates each following line.
+        with self._lock:
+            count = len(text)
+            # A CRLF may straddle writes (or UTF-8 transport blocks). Never
+            # insert a timestamp between its two bytes.
+            if self._after_cr and text.startswith('\n'):
+                self.output.write('\n')
+                text = text[1:]
+                self._after_cr = False
+            for part in text.splitlines(keepends=True):
+                if self._line_start:
+                    self.output.write(f'[transcript {datetime.now(timezone.utc).isoformat()}]\n')
+                self.output.write(part)
+                self._line_start = part.endswith(('\n', '\r'))
+                self._after_cr = part.endswith('\r')
+            self.output.flush()
+        return count
+
+    def flush(self):
+        with self._lock:
+            self.output.flush()
+
+    @contextmanager
+    def screen_output(self):
+        """The raw launcher line is already saved before View renders it."""
+        previous = getattr(self._local, 'screen', False)
+        self._local.screen = True
+        try:
+            yield
+        finally:
+            self._local.screen = previous
+
+    @contextmanager
+    def console(self, path):
+        stdout, stderr = sys.stdout, sys.stderr
+        previous = os.environ.get(ENVIRONMENT)
+        os.environ[ENVIRONMENT] = str(path)
+        sys.stdout, sys.stderr = _Tee(stdout, self), _Tee(stderr, self)
+        try:
+            yield
+        finally:
+            sys.stdout, sys.stderr = stdout, stderr
+            if previous is None:
+                os.environ.pop(ENVIRONMENT, None)
+            else:
+                os.environ[ENVIRONMENT] = previous
+            self.flush()
+
+
+class _Tee:
+    def __init__(self, stream, transcript):
+        self.stream, self.transcript = stream, transcript
+
+    def write(self, text):
+        if not getattr(self.transcript._local, 'screen', False):
+            self.transcript.write(text)
+        return self.stream.write(text)
+
+    def flush(self):
+        self.transcript.flush()
+        self.stream.flush()
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+def copy_stream(source, output, screen):
+    """Drain the modem independently of disk/terminal I/O, then flush through EOF.
+
+    As in the console's pipe reader, the queue is deliberately unbounded: a
+    slow transcript must neither stall a PACTOR timing loop nor drop evidence.
+    """
+    blocks = queue.SimpleQueue()
+    def read():
+        try:
+            while block := source.read1(65536):
+                blocks.put(block)
+        except BaseException as error:
+            blocks.put(error)
+        finally:
+            blocks.put(None)
+    reader = threading.Thread(target=read, name='transcript-reader', daemon=True)
+    reader.start()
+    transcript = SessionTranscript(output)
+    decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+    error = None
+    while (block := blocks.get()) is not None:
+        if isinstance(block, BaseException):
+            error = block
+            continue
+        transcript.write(decoder.decode(block))
+        if screen is not None:
+            try:
+                screen.write(block)
+                screen.flush()
+            except BrokenPipeError:
+                # A closed downstream display cannot discard the saved tail.
+                screen = None
+    transcript.write(decoder.decode(b'', final=True))
+    reader.join()
+    if error is not None:
+        raise error

@@ -203,13 +203,18 @@ def analyze(path, *, bw=None, requested_level=None, direction=None):
     return result
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('path', type=Path)
     parser.add_argument('--bw', type=int, choices=(500, 2300, 2750))
     parser.add_argument('--requested-level', type=int, choices=range(1, 18))
     parser.add_argument('--direction', choices=('tx', 'rx', 'either'),
                         help='Default: manifest direction, otherwise either')
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
     args = parser.parse_args(argv)
     try:
         report = analyze(args.path, bw=args.bw, requested_level=args.requested_level, direction=args.direction)

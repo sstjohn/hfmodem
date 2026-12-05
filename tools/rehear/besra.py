@@ -8,10 +8,11 @@ in full and the recorder sits UPSTREAM of the only drop the live path makes. Tha
 makes the two arms exact:
 
 live
-    `RollingDecoder(Demodulator(), on_frame, resample=True)` fed the recording as
-    0.1 s float32 blocks at 48 kHz, with every block overlapping a keyed interval
-    withheld exactly as the mute withholds it, `pump()` after each block and
-    `flush()` at the end. This is the live receive path, not a model of it.
+    `RollingDecoder(Demodulator(), None, on_observed=report, resample=True)` fed
+    the recording as 0.1 s float32 blocks at 48 kHz, with every block overlapping
+    a keyed interval withheld exactly as the mute withholds it. It calls `pump()`
+    after each block and `flush()` at the end, observing deduplicated verdicts,
+    including frames acquired too late to advance live ARQ safely.
 
 ungated
     The same `RollingDecoder` over the same blocks, withholding nothing, less the
@@ -561,16 +562,19 @@ class _Party:
 def _rolling(card: np.ndarray, keyed: Sequence[tuple[float, float]],
              log: sessionlog.SessionLog | None,
              offset: float) -> list[tuple[float, DecodedFrame]]:
-    """The live receive path over the recording, withholding what ``keyed`` covers.
+    """Observe the live decoder over the recording, withholding ``keyed`` blocks.
 
     Both arms are this, told the same things by the same log, and the ungated one
     passes no intervals at all — so the two differ in which blocks reached the
     decoder and in nothing else.
+    Neither arm drives ARQ: retiring an old observation because a newer frame
+    was found first would erase real frames from the recording's inventory.
     """
     got: list[tuple[int, DecodedFrame]] = []
     arq = _Party.of(log, offset)
     rx = RollingDecoder(Demodulator(expect_session=arq.expect, rx_epoch=arq.epoch),
-                        lambda pos, f: got.append((pos, f)), resample=True)
+                        None, on_observed=lambda pos, f: got.append((pos, f)),
+                        resample=True)
     pushed: list[int] = []                   # the recording block each pushed block came from
     for i in range(0, card.size, _BLOCK):
         arq.at = (i + _BLOCK) / FS_RADIO

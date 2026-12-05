@@ -8,6 +8,7 @@ import ast
 import hashlib
 import importlib
 import importlib.util
+import importlib.metadata
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,12 @@ import sys
 import tomllib
 
 INTEROP = Path(__file__).resolve().parent
-REPOSITORY = INTEROP.parents[1]
+# Preserve prepared-cache namespaces in a full hfmodem tree. Independent kits
+# use their own installation directory, without borrowing an enclosing checkout.
+REPOSITORY = (INTEROP.parents[1]
+              if INTEROP.name == 'interop' and INTEROP.parent.name == 'tools'
+              and (INTEROP.parents[1] / 'packages/hfmodem/pyproject.toml').is_file()
+              else INTEROP)
 CAPS = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
         'VECLIB_MAXIMUM_THREADS', 'NUMEXPR_NUM_THREADS', 'BLIS_NUM_THREADS')
 
@@ -34,13 +40,15 @@ def default_cache(kit, root):
     return base / 'hfmodem' / f'{kit}-interop' / namespace
 
 
-ROOT = configured_path('HFMODEM_INTEROP_ROOT', REPOSITORY)
+# Installed packages are the default in both the independent and in-tree kits.
+_source = os.environ.get('HFMODEM_TREE') or os.environ.get('HFMODEM_INTEROP_ROOT')
+ROOT = Path(_source).expanduser().resolve() if _source else None
 
 
 def cache(kit):
     """Each kit keeps its own cache, also under an explicit HFMODEM_INTEROP_CACHE."""
     override = os.environ.get('HFMODEM_INTEROP_CACHE')
-    return Path(override).expanduser().resolve() / kit if override else default_cache(kit, ROOT)
+    return Path(override).expanduser().resolve() / kit if override else default_cache(kit, ROOT or REPOSITORY)
 
 
 def selection(receipt):
@@ -81,6 +89,8 @@ def git_metadata(root):
 
 def source_identity(root):
     """Hash runtime packages and their metadata, not a whole release archive."""
+    if root is None:
+        return installed_identity()
     root = Path(root)
     versions, files = {}, {}
     for name in ('hfmodem', 'hfhost', 'creance'):
@@ -88,6 +98,8 @@ def source_identity(root):
         metadata = project / 'pyproject.toml'
         try:
             versions[name] = tomllib.loads(metadata.read_text())['project']['version']
+            if not isinstance(versions[name], str):
+                raise ValueError('package version must be a string')
             module = ast.parse((project / name / '__init__.py').read_text())
             declared = [ast.literal_eval(node.value) for node in module.body
                         if isinstance(node, ast.Assign) and any(
@@ -113,30 +125,61 @@ def source_identity(root):
                       'excludes tests, __pycache__, .pytest_cache, pyc and pyo')
 
 
-def kestrel_provenance():
-    metadata = git_metadata(ROOT)
-    return {'kestrel_source_root': str(ROOT),
-            'kestrel_source_kind': 'git-checkout' if metadata is not None else 'archive',
+def installed_identity():
+    """Bind evidence to the installed runtimes, including editable installs."""
+    versions, files, origins, installs = {}, {}, {}, {}
+    for name in ('hfmodem', 'hfhost', 'creance'):
+        module = importlib.import_module(name)
+        distribution = importlib.metadata.distribution(name)
+        versions[name] = distribution.version
+        if module.__version__ != distribution.version:
+            raise RuntimeError(f'{name} runtime version disagrees with installed package metadata')
+        origin = Path(module.__file__).resolve().parent
+        origins[name] = str(origin)
+        direct = distribution.read_text('direct_url.json')
+        installs[name] = json.loads(direct) if direct else None
+        for directory, subdirs, names in os.walk(origin):
+            subdirs[:] = sorted(d for d in subdirs if d not in ('tests', '__pycache__', '.pytest_cache'))
+            for filename in sorted(names):
+                path = Path(directory) / filename
+                if path.is_file() and path.suffix not in ('.pyc', '.pyo'):
+                    files[f'{name}/{path.relative_to(origin).as_posix()}'] = sha256(path)
+    if len(set(versions.values())) != 1:
+        raise RuntimeError(f'installed package versions disagree: {versions}')
+    content = {'package_versions': versions, 'files': files}
+    digest = hashlib.sha256(json.dumps(content, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    return dict(content, schema_version=1, sha256=digest, package_origins=origins,
+                direct_urls=installs, scope='installed runtime package trees; excludes tests and Python caches')
+
+
+def kestrel_provenance(root=ROOT):
+    metadata = git_metadata(root) if root is not None else None
+    return {'kestrel_source_root': str(root) if root is not None else None,
+            'kestrel_source_kind': ('installed' if root is None else
+                                    'git-checkout' if metadata is not None else 'archive'),
             'kestrel_commit': metadata['commit'] if metadata is not None else None,
             'kestrel_tracked_changes': metadata['tracked_changes'] if metadata is not None else None,
             'kestrel_status': metadata['status'] if metadata is not None else None,
-            'kestrel_source_identity': source_identity(ROOT)}
+            'kestrel_source_identity': source_identity(root)}
 
 
 def validate_kestrel_imports():
     packages = ('hfmodem', 'hfhost', 'creance')
-    for name in packages:
-        source = ROOT / 'packages' / name
+    if ROOT is None:
+        for name in packages:
+            importlib.import_module(name)
+        return
+    sources = [ROOT / 'packages' / name for name in packages]
+    for name, source in zip(packages, sources):
         if not (source / name / '__init__.py').is_file():
             raise RuntimeError(f'selected Kestrel root {ROOT} is missing packages/{name}; '
                                'refusing an editable-install fallback')
-        sys.path.insert(0, str(source))
-    for name in packages:
+    sys.path[:0] = list(map(str, sources))
+    for name, source in zip(packages, sources):
         module = importlib.import_module(name)
-        expected = (ROOT / 'packages' / name).resolve()
-        if not Path(module.__file__).resolve().is_relative_to(expected):
+        if not Path(module.__file__).resolve().is_relative_to(source.resolve()):
             raise RuntimeError(f'{name} was already imported outside selected Kestrel root {ROOT}; '
-                               'start a fresh interpreter with HFMODEM_INTEROP_ROOT set')
+                               'start a fresh interpreter with HFMODEM_TREE set')
 
 
 def load_kit(name):
@@ -154,7 +197,7 @@ def command_line(doc, here, kinds):
     """check.sh's entry: nice 19, the six thread caps at 1, then setup, selftest or a run kind."""
     if len(sys.argv) < 2 or sys.argv[1] in ('-h', '--help'):
         print(doc)
-        print('Use check.sh setup to fetch the pinned peer; all other commands require setup.')
+        print('Fetch peers only with their own kit check.sh setup; selftests need no peers with -k peer_free.')
         print('Use check.sh COMMAND --help for options. No command is part of default builds/tests.')
         return 0 if len(sys.argv) > 1 else 2
     for name in CAPS:
@@ -167,13 +210,18 @@ def command_line(doc, here, kinds):
         print(f'warning: unable to set nice 19: {error}', file=sys.stderr)
     kind = sys.argv[1]
     try:
-        if kind == 'setup':
+        if kind == 'pair':
+            from interop_pair import main
+            default = Path(here).name
+            return main(default_a=default if default in ('speedbird', 'opennms', 'xara', 'xara-streisand') else None)
+        if kind == 'setup' and Path(here) != INTEROP:
             import prepare
             return prepare.main(sys.argv[2:])
         if kind == 'selftest':
             import pytest
             # The repository suite's conftest forbids native launches; these selftests exist to make them.
-            return pytest.main(['--noconftest', '-p', 'no:cacheprovider', str(Path(here) / 'checks.py'),
+            checks = [] if Path(here) == INTEROP else [str(Path(here) / 'checks.py')]
+            return pytest.main(['--noconftest', '-p', 'no:cacheprovider', *checks,
                                 str(INTEROP / 'interop_checks.py'), *sys.argv[2:]])
         if kind not in kinds:
             print(f'unknown command: {kind}', file=sys.stderr)

@@ -257,7 +257,7 @@ def test_a_burst_does_not_raise_the_floor_the_next_burst_has_to_clear():
     is mostly fed from the traffic: it settles at the level of the bursts, and the
     threshold over it is then twice the amplitude of the very signal it is meant to
     find. Each burst pushes the bar the next one has to clear. Measured on
-    rf-corpus ``pos_vara_session`` — 44 s of VARA HF station session traffic — that is a
+    rf-corpus ``pos_vara_session`` — 44 s of station session traffic — that is a
     floor walking 18.2 dB up across the run and two bursts bracketed out of
     fourteen; here it is 25 of 30, and the run ends with the gate shut for good.
     """
@@ -872,7 +872,7 @@ def test_the_gate_takes_its_floor_from_the_band_and_not_from_the_answer():
     twice the response's own amplitude and the connected-ack behind it never opens
     it. The attempt ends as "NOT connected" against a station that answered
     everything — and only when the station answered *promptly*, which is why it
-    reads as intermittent. Against a VARA HF station at 20 dB SNR that
+    reads as intermittent. Against a station at 20 dB SNR that
     was 2 connects in 6, the four failures being exactly the four first-time
     answers; with the listen window supplying the floor it is 6 in 6.
 

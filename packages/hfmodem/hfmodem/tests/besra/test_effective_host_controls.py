@@ -79,6 +79,8 @@ def test_manual_break_works_with_autobreak_disabled():
     pair.responder.queue_data(b"answer")
     assert not any(ft == S.BREAK for _, ft in pair.relay.log)
     pair.responder.request_break()
+    assert not any(ft == S.BREAK for _, ft in pair.relay.log)
+    pair.responder.on_receive(S.IDLE, b"", pair.responder._session, True)
     assert any(ft == S.BREAK for _, ft in pair.relay.log)
 
 

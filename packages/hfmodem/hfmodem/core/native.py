@@ -8,6 +8,7 @@ import ctypes
 from dataclasses import dataclass, field, replace
 import errno
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -108,6 +109,10 @@ class NativeChild:
 
     def _alive(self, *, refresh_identity=False):
         if os.name == "nt":
+            owner = getattr(self._process, '_hfhost_child', None)
+            if owner is not None and owner.retired:
+                self._record_exit()
+                return False
             gone = self._win_entry is None or self._win_entry.wait()
             if gone:
                 self._record_exit()
@@ -158,23 +163,37 @@ class NativeChild:
     def interrupt(self):
         if os.name == "nt":
             from . import winproc
-            if not self.alive():
+            if self._win_entry is None:
                 return winproc.StopResult("stopped", "already exited")
-            if winproc.request_interrupt(self._win_entry) is not None:
-                return winproc.StopResult("requested", "interrupt channel")
-            return self._force("no interrupt channel; TerminateProcess")
+            try:
+                if winproc.notify("int", self._win_entry):
+                    return winproc.StopResult("requested", "interrupt channel")
+            except BaseException:
+                # The event may have been set before the failure, so the
+                # child may already be unkeying: it keeps its whole allowance.
+                self._stop(REAP_GRACE_S)
+                raise
+            # No interrupt channel: the stop ladder, with its request and grace.
+            return self._stop(REAP_GRACE_S)
         return self._signal(signal.SIGINT)
 
     def kill(self):
         if os.name == "nt":
-            from . import winproc
-            if not self.alive():
-                return winproc.StopResult("stopped", "already exited")
+            if self._process is not None and getattr(self._process, '_hfhost_child', None) is not None:
+                return self._force('owned Job forced; PTT unconfirmed')
             return self._force("TerminateProcess")
         return self._signal(signal.SIGKILL)
 
     def _force(self, detail):
-        from . import winproc
+        from . import winproc, winownership
+        if self._process is not None and getattr(self._process, '_hfhost_child', None) is not None:
+            winownership.stop(self._process, 0, KILL_WAIT_S, force=True)
+            self._record_exit(report=True)
+            return winproc.StopResult('terminated', detail)
+        if self._win_entry is None:
+            return winproc.StopResult("stopped", "already exited")
+        # Terminate before any observation; a process already gone refuses
+        # the call and the wait below still reports it gone.
         deadline = time.monotonic() + KILL_WAIT_S
         error = None
         try:
@@ -189,27 +208,55 @@ class NativeChild:
             self._record_exit()
         return result
 
-    def _record_exit(self):
-        if self._process is not None and isinstance(self._process, _WindowsPopen):
-            self._process.poll()
+    def _record_exit(self, *, report=False):
+        # Liveness answers come from the kernel and must survive a launch
+        # record that cannot be written. The record stays pending; a
+        # completed stop reports the failure once the tree is retired.
+        try:
+            publish = getattr(self._process, 'publish_exit', None)
+            if publish is not None:
+                self._process.poll()
+                publish()
+                return
+            owner = getattr(self._process, '_hfhost_child', None)
+            if owner is not None and owner.retired and self._win_entry is not None:
+                from . import winownership
+                winownership.record_exit(self._win_entry)
+        except Exception:
+            if report:
+                raise
 
     def _stop(self, grace):
-        from . import winproc
-        if not self.alive():
+        from . import winproc, winownership
+        if self._process is not None and getattr(self._process, '_hfhost_child', None) is not None:
+            result = winownership.stop(self._process, grace)
+            self._record_exit(report=True)
+            return winproc.StopResult('terminated' if result.forced else 'stopped',
+                                      'owned Job retired; PTT unconfirmed')
+        if self._win_entry is None:
             return winproc.StopResult("stopped", "already exited")
+        # The stopper is the first act: it has requested the stop, and owns
+        # the deadline to TerminateProcess, before anything here can fail.
         stdin = self.stdin if not getattr(self.stdin, "closed", False) else None
         stopper = winproc.Stopper(self._win_entry, stdin=stdin, reap_grace=grace)
-        coexist.event("native_stop", child_pid=self.pid, detail=stopper.channel)
-        if stopper.grace is None:
-            return self._force("no stop channel; TerminateProcess")
-        winproc._inspect_checkpoint("native_after_term")
-        result = stopper.wait()
+        try:
+            coexist.event("native_stop", child_pid=self.pid, detail=stopper.channel)
+            if stopper.grace is not None:
+                winproc._inspect_checkpoint("native_after_term")
+        finally:
+            result = stopper.wait()
         if result:
             self._record_exit()
+        if stopper.fault is not None:
+            raise stopper.fault
         return result
 
     def wait_gone(self, timeout):
         if os.name == "nt":
+            owner = getattr(self._process, '_hfhost_child', None)
+            if owner is not None and owner.retired:
+                self._record_exit()
+                return True
             gone = self._win_entry is None or self._win_entry.wait(timeout)
             if gone:
                 self._record_exit()
@@ -973,8 +1020,26 @@ def _supervise(config):
 if os.name == "nt":
     class _WindowsPopen(subprocess.Popen):
         _launch_record = None
+        _exit_unpublished = False
+
+        def publish_exit(self):
+            if self.returncode is not None and self._launch_record is not None:
+                from hfhost._lifecycle_worker import worker
+                worker.call(self._publish_exit)
 
         def _exited(self):
+            # The stop ladder reads exit status through poll() and wait(). A
+            # record that cannot be written is not an unobservable process:
+            # it stays pending for the next observation and for stop to report.
+            try:
+                self.publish_exit()
+            except Exception:
+                if not self._exit_unpublished:
+                    self._exit_unpublished = True
+                    logging.getLogger(__name__).warning(
+                        'pid %s exit record not published', self.pid, exc_info=True)
+
+        def _publish_exit(self):
             if self.returncode is not None and self._launch_record is not None:
                 from . import winproc
                 with winproc._launch_lock:
@@ -994,28 +1059,31 @@ if os.name == "nt":
 
 
 def _start_windows(argv, claim_fd, streams, *, role, device=None, own_session=False):
-    from . import winclaim, winproc
+    from hfhost._lifecycle_worker import worker
+    return worker.call(_start_windows_owned, argv, claim_fd, streams, role=role,
+                       device=device, own_session=own_session)
+
+
+def _start_windows_owned(argv, claim_fd, streams, *, role, device=None, own_session=False):
+    from . import winclaim, winproc, winownership
     from .winconsole import child_streams
     streams = child_streams(streams)
     checkpoint = winproc._inspect_checkpoint
     python = os.path.normcase(os.path.abspath(argv[0])) in {
         os.path.normcase(os.path.abspath(path)) for path in (sys.executable, sys._base_executable)}
-    flags = winproc.creation_flags(role, python=python, own_session=own_session)
-    environment = dict(os.environ)
-    if python:
-        argv = [sys._base_executable, *argv[1:]]
-        environment["__PYVENV_LAUNCHER__"] = sys.executable
-    child = process = None
+    flags = winproc.owned_creation_flags(
+        winproc.creation_flags(role, python=python, own_session=own_session))
+    child = owner = None
     admission = claim.inherited(claim_fd, launch=True)
-    try:
-        process = _WindowsPopen(argv, close_fds=True, creationflags=4 | flags,
-                                env=environment, stdin=streams[0], stdout=streams[1],
-                                stderr=streams[2])
+    def prepare(process):
+        nonlocal child
         started, _ = winclaim.process_info(process.pid, handle=int(process._handle))
         child = NativeChild(process.pid, started, process.stdin, process.stdout,
                             process.stderr, process)
         entry = child._win_entry
+        process._hfmodem_launch_entry = entry
         process._launch_record = entry
+        entry._lifecycle_process = process
         coexist.event("native_spawn", child_pid=child.pid, child_started=started, argv=argv)
         checkpoint("native_after_creation")
         winproc.create_launch(entry, role=role, device=device, grace=REAP_GRACE_S)
@@ -1025,27 +1093,27 @@ def _start_windows(argv, claim_fd, streams, *, role, device=None, own_session=Fa
         checkpoint("native_after_push_claim")
         winproc.advance_launch(entry, "resuming")
         checkpoint("native_after_resuming")
-        winproc.resume(entry)
+    def request(process):
+        if winproc.notify("stop", child._win_entry):
+            return True
+        if child.stdin is not None and not child.stdin.closed:
+            result = winproc.bounded_write(child.stdin, b'q\n')
+            if not result.confirmed:
+                raise claim.ClaimError('native stop write unresolved')
+            return result.status == 'written'
+        return False
+    try:
+        owner = winownership.spawn(claim_fd, argv, prepare=prepare, native=not python,
+                                   request_stop=request, creationflags=flags,
+                                   resume_process=lambda proc: winproc.resume(child._win_entry),
+                                   process_type=_WindowsPopen, bufsize=0,
+                                   stdin=streams[0], stdout=streams[1], stderr=streams[2])
         checkpoint("native_after_resume")
         return child
     except BaseException as exc:
-        gone = process is None
-        if process is not None:
-            try:
-                process.terminate()
-            except Exception:
-                pass
-            try:
-                process.wait(timeout=KILL_WAIT_S)
-                gone = True
-            except Exception:
-                gone = False
-            if child is None:
-                for stream in (process.stdin, process.stdout, process.stderr):
-                    if stream is not None:
-                        stream.close()
-        raise NativeSpawnError(str(exc) + ("" if gone else "; termination unresolved"),
-                               child) from exc
+        if owner is not None:
+            winownership.stop(owner.proc, REAP_GRACE_S)
+        raise NativeSpawnError(str(exc), child) from exc
     finally:
         admission.failed()
 
@@ -1176,7 +1244,13 @@ def _supervise_windows(config):
 
 
 def _spawn_windows(argv, *, claim_fd, cleanup_fd, long_lived, device, streams, own_session):
-    from . import winclaim, winproc
+    from hfhost._lifecycle_worker import worker
+    return worker.call(_spawn_windows_owned, argv, claim_fd=claim_fd, cleanup_fd=cleanup_fd,
+                       long_lived=long_lived, device=device, streams=streams, own_session=own_session)
+
+
+def _spawn_windows_owned(argv, *, claim_fd, cleanup_fd, long_lived, device, streams, own_session):
+    from . import winproc, winownership
     if cleanup_fd is not None:
         raise claim.ClaimError(WINDOWS_SHELL_UNSUPPORTED)
     argv = list(map(os.fspath, argv))
@@ -1184,104 +1258,30 @@ def _spawn_windows(argv, *, claim_fd, cleanup_fd, long_lived, device, streams, o
         raise ValueError("empty native command")
     long_lived = _long_lived(argv, long_lived)
     observation = _observation(argv, device) if long_lived else None
-    admission = claim.inherited(claim_fd, launch=True)
-    launch = reader = child = None
+    child = _start_windows(argv, claim_fd, streams or (subprocess.PIPE,) * 3,
+                           role="native" if long_lived else "one-shot", device=device,
+                           own_session=own_session or long_lived)
     try:
-        if not long_lived:
-            return _start_windows(argv, admission.claim, streams or (subprocess.PIPE,) * 3,
-                                  role="one-shot", device=device, own_session=own_session)
-        with _Descriptors() as stack:
-            reader, writer = winproc.pipe_pair()
-            status = stack.add(winclaim._crt(writer, os.O_WRONLY | os.O_BINARY | os.O_NOINHERIT,
-                                             role="native-status"))
-            stdin_read, stdin_write = map(stack.add, os.pipe())
-            stdout_read, stdout_write = map(stack.add, os.pipe())
-            stderr_read, stderr_write = map(stack.add, os.pipe())
-            nodes, output, audio, listener = _Observation(*observation)
-            child_streams = (stdin_read, stdout_write, stderr_write)
-            if streams is not None:
-                if audio and output is None:
-                    raise claim.ClaimError("shell capture requires file output; use spawn_native for pipes")
-                child_streams = tuple(stack.add(os.dup(i if stream is None else stream))
-                                      for i, stream in enumerate(streams))
+        if long_lived:
+            nodes, output, audio, listener = observation
             config = dict(argv=argv, nodes=nodes, output=output, audio=audio, device=device,
-                          listener=listener,
+                          listener=listener, output_fd=child.stdout.fileno() if child.stdout else None,
                           port=None if audio or listener is not None else _serial_device(argv, device))
-            extras = dict(zip(("stdin", "stdout", "stderr"), child_streams))
-            extras.update(status=status, output=stdout_read)
-            launch = claim.spawn(admission, [sys.executable, "-m", "hfmodem.core.native",
-                                            "--supervise", json.dumps(config)],
-                                 role="supervisor", handles=extras, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            for fd in set((status, stdin_read, stdout_write, stderr_write, *child_streams)):
-                stack.close(fd)
-            result = bytearray()
-            deadline = time.monotonic() + OPEN_TIMEOUT_S + REAP_GRACE_S + KILL_WAIT_S + 15
-            while b"\n" not in result:
-                if time.monotonic() >= deadline:
-                    raise NativeSpawnError("native supervisor response timed out; termination unresolved")
-                chunk = reader.read(16384, deadline=min(deadline, time.monotonic() + POLL_S))
-                if not chunk.confirmed:
-                    raise NativeSpawnError("native supervisor status read unresolved; termination unresolved")
-                if chunk.status == "deadline":
-                    continue
-                if chunk.status == "eof":
-                    raise NativeSpawnError("native supervisor exited without acknowledgement")
-                if chunk.status != "data":
-                    raise NativeSpawnError(f"native supervisor status read {chunk.status}")
-                result.extend(chunk.data)
-                if len(result) > 16384:
-                    raise NativeSpawnError("native supervisor response too large")
-            reply = json.loads(result)
-            child = None
-            if reply.get("pid") is not None:
-                pipes = (None,) * 3 if streams is not None else [
-                    os.fdopen(os.dup(fd), mode, buffering=0) for fd, mode in
-                    ((stdin_write, "wb"), (stdout_read, "rb"), (stderr_read, "rb"))]
-                try:
-                    child = NativeChild(reply["pid"], reply["started"], *pipes)
-                except (claim.ClaimError, OSError) as exc:
-                    for stream in pipes:
-                        if stream is not None:
-                            stream.close()
-                    message = f"cannot identify native child pid {reply['pid']}: {exc}"
-                    if "error" in reply:
-                        message = f"{reply['error']}; {message}"
-                    raise NativeSpawnError(message) from exc
-            if "error" in reply:
-                raise NativeSpawnError(reply["error"], child)
-            return child
-    except BaseException:
-        if launch is not None and not launch.child.wait():
-            try:
-                supervisor = NativeChild(launch.child.pid, launch.child.started, None, None, None,
-                                         launch.process, _win_entry=launch.child)
-                _end(supervisor)
-            except Exception:
-                pass
-        raise
-    finally:
-        failure = sys.exc_info()[1]
-        retired = reader is None or reader.close()
-        supervisor_gone = True
+            _observe_windows(child, config, lambda: winownership.cancelled(claim_fd))
+            if winownership.cancelled(claim_fd):
+                raise NativeSpawnError('claim release cancelled native acknowledgement', child)
+            _check_windows_child(child)
+            winproc.advance_launch(child._win_entry, 'acknowledged')
+            coexist.event('native_admitted', child_pid=child.pid, child_started=child.started)
+        if winownership.cancelled(claim_fd):
+            raise NativeSpawnError('claim release cancelled native launch', child)
+        return child
+    except BaseException as exc:
         try:
-            if launch is not None:
-                try:
-                    supervisor_gone = launch.child.wait(KILL_WAIT_S)
-                    if supervisor_gone:
-                        launch.process.poll()
-                        winproc._update_launch(launch.child, "exited")
-                finally:
-                    launch.child.close()
-        finally:
-            admission.failed()
-        if not retired:
-            raise NativeSpawnError("native supervisor status read unresolved; termination unresolved")
-        if not supervisor_gone:
-            message = f"native supervisor did not exit within {KILL_WAIT_S:g}s; termination unresolved"
-            if failure is not None:
-                message = f"{failure}; {message}"
-            raise NativeSpawnError(message, getattr(failure, "child", child)) from failure
+            _end(child)
+        except BaseException as cleanup_error:
+            raise NativeSpawnError(f'{exc}; retirement unresolved: {cleanup_error}', child) from exc
+        raise
 
 
 def spawn_native(argv, *, claim_fd, cleanup_fd=None, long_lived=False, device=None,

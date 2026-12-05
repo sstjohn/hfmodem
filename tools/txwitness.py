@@ -103,7 +103,7 @@ while it is still being written.
 
 WHERE THE AUDIO IS, is read off the level in the whole transmit passband against the
 unkeyed baseline, so it reads the same for shrike's 200 Hz FSK pair, for ARDOP, and
-for VARA's 2300 Hz of OFDM. Nothing here may key off a particular modem's tones: a
+for the 2300 Hz VARA OFDM waveform. Nothing here may key off a particular modem's tones: a
 test for a tone pair cannot see OFDM at all, and cannot see FSK either, which sends
 one tone at a time.
 
@@ -821,7 +821,7 @@ def record(seconds: float, path: str, device: str, *, ownership=None) -> int:
         return 1 if stalled else 0
 
 
-def main() -> int:
+def build_parser():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -834,6 +834,12 @@ def main() -> int:
     capture_producer.arguments(r)
     for name in ("measure", "edges"):
         sub.add_parser(name).add_argument("path")
+    return p
+
+
+def main() -> int:
+    from hfmodem.core import capture_producer
+    p = build_parser()
     args = p.parse_args()
     if args.cmd == "record":
         ownership = capture_producer.prepare(args.path, capture_id=args.capture_id,

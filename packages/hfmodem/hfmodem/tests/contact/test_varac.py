@@ -171,7 +171,7 @@ def p0_reply(path, command, who):
     return result
 
 
-def test_cq_command_waits_for_stock_completion_and_keeps_notifications():
+def test_cq_command_waits_for_recorded_completion_and_keeps_notifications():
     command = 'CQFRAME W9SSJ 500'
     reply = p0_reply('item4/20261018-135808-chat.jsonl', command, 'A')
     assert 'PENDING' in reply and 'CANCELPENDING' in reply
@@ -183,7 +183,7 @@ def test_cq_command_waits_for_stock_completion_and_keeps_notifications():
 
 
 @pytest.mark.parametrize('reply', ['CLEANTXBUFFER BUFFEREMPTY', 'CLEANTXBUFFER FAILED ', 'CLEANTXBUFFER OK'])
-def test_clean_buffer_exact_stock_replies(reply):
+def test_clean_buffer_exact_recorded_replies(reply):
     require_input(P0_FIXTURE)
     assert any(row['text'] == reply for rows in P0.values() for row in rows)
     host = Host(replies={'CLEANTXBUFFER': ['IAMALIVE', reply]})
@@ -1858,7 +1858,7 @@ def test_client_open_remembers_the_kiss_endpoint_for_a_failed_write():
 
 
 @pytest.mark.parametrize('level,bps', [(1, 18), (2, 41), (4, 88)])
-@pytest.mark.parametrize('spaces', [' ', '  '], ids=['single-space', 'stock'])
+@pytest.mark.parametrize('spaces', [' ', '  '], ids=['single-space', 'double-space'])
 def test_tx_bitrate_classifies_a_shared_hosts_bracket(level, bps, spaces):
     host = Host()
     c = host.client

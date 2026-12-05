@@ -4,7 +4,7 @@
 
 `table_bw2750_const.py` prints every table below (about 3 min, nothing written). It runs the BW2300 chain
 (`TABLE-bw2300-const.md`, now shared through `table_common.py`) on 59 carriers and demodulates 69 frames off
-recorded VARA HF links: 65 overs, four of them double L17 overs. **All 69 frames are CRC-clean and
+recorded links: 65 overs, four of them double L17 overs. **All 69 frames are CRC-clean and
 byte-exact** against the delivered payload bytes: 8 at L11, 6 at L12, 3 at L13, 4 at L14, 14 at L15,
 11 at L16 and 23 at L17. Raw channel bit errors before FEC are 0 on 61 frames. The other 8 are the four
 L14 overs (529 / 166 / 78 / 173 bits; every L14 over on tape carries noise) and four
@@ -26,15 +26,17 @@ interleaver seeds (one chain, no new generator) and the Rnd footprints that scal
    62 rows (BW2300 used 57). Column origin and the per-frame restart are unchanged.
 3. **Interleavers: one Rnd chain, continuous with BW2300's.** BW2750 shares `tablegen.BW2300` up to record
    9's seed 15908083. At BW2750 that seed opens L10 (the 13-tone level) with stage 1 over 8944 and stage 2
-   over 4466, then a 39-draw gap. The state left is **11548315, L11's stage-1 seed**. A 2^24 search of
-   L12's and L11's first carrier against the known systematic bits found it on tape independently, and
-   L10's (8944, 4466, 39) is the only neighbouring choice that lands on it (4465, 4467, 8943 and 8946 do
-   not). From L11, each level runs stage 1 (`coded`), stage 2 (`N`), then **a 59-draw gap** (one per
-   carrier), and the state left is the next level's seed. Every seed through L17 then decodes. So the N
-   values below are confirmed by the chain as well as by the decode: a wrong N moves every later seed.
+   over 4466, then a 39-draw gap. The state left is **11548315, L11's stage-1 seed**.
+   Against the recorded L11 and L12 first-carrier systematic bits, a check of all
+   2^24 stage-1 seeds admits one seed per level, independently agreeing with the
+   chain. L10's (8944, 4466, 39) is the only neighbouring combination that reaches
+   L11's seed: alternatives 4465, 4467, 8943 and 8946 fail.
+   From L11, each level runs stage 1 (`coded`), stage 2 (`N`), then **a 59-draw gap**
+   (one per carrier), and the state left is the next level's seed. Every seed
+   through L17 decodes the recorded frames. Changing N changes every later seed.
    L17's chain ends on 4061299, and no level uses it.
 4. **Gap cells.** One per carrier, bin-major from bin 3. PSK: repeat cell at symbol `7 + Int(Rnd*142)`.
-   QAM: the +1 cell right after pilot row `Int(Rnd*19)`. The same law as BW2300 (the BW500 closure has
+   QAM: the +1 cell right after pilot row `Int(Rnd*19)`. The same law as BW2300 (the BW500 layout has
    4 per carrier with a redraw on repeats; `table_common.Level.per_bin` covers all three).
 5. **Pilots (L16-17).** Absolute-even bins at frame row 8j, absolute-odd bins at 8j+1. That is the BW2300
    rule by absolute bin, so bin 3 (index 0) carries its pilots on the odd row. With 20 pilot rows plus the
@@ -48,7 +50,7 @@ interleaver seeds (one chain, no new generator) and the Rnd footprints that scal
 7. **Lead.** `LUT[Int(Rnd·2^bpc)]` bin-major from the session stream: 4 × 59 = **236 draws** per PSK over
    and 5 × 59 = **295** per QAM frame. A double L17 over consumes 590, although only one lead is keyed.
    Consecutive decoded overs of a tape differ by 236, 295, 590 or sums of them (472, 531), except where
-   other keyings sit between them. The state is recovered on 62 of 65 overs. The misses are one noisy
+   other keyings sit between them. The state is identified on 62 of 65 overs. The misses are one noisy
    L13 over and two overs whose symbol 0 carries the edge taper (L15 1533662, L16 1741375).
 8. **Frame tail.** Full frames end with one control byte: 0x99, 0x95, 0x91, 0x89, 0x85, 0x81 seen. Short
    frames read data, `14 09`, zero fill, `06`, `82`, CRC, as at BW2300.

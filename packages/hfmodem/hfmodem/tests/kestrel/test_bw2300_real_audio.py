@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""BW2300 interop proof — kestrel decodes REAL captured VARA HF BW2300 audio.
+"""BW2300 receiver regression against recorded on-air audio.
 
 The staged capture is VARA HF, BW2300, DATA-over audio (station A's TX), known payload
 `counter512` (byte at position p = p%256), 6 DATA overs of 89 bytes + 1 link-setup
 burst. kestrel's BW2300 base receiver — built only from spec/01 §2300 (the promoted
 bin-placement law) + spec/tables/bw2300 — must recover every DATA over CRC-clean
-and reconstruct counter512 byte-exact. This proves kestrel's placement bit-matches
-VARA's on-air layout.
+and reconstruct counter512 byte-exact. The placement matches the
+BW2300 on-air layout.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def _over_index(payload89: bytes):
 
 
 @requires_bw2300_capture
-def test_decode_real_vara_bw2300_counter512():
+def test_decode_recorded_bw2300_counter512():
     frames = rx.decode_wav(str(BW2300_CAPTURE))
     clean = [f for f in frames if f.crc_ok]
     overs = {}

@@ -73,6 +73,7 @@ import contextlib
 import ctypes
 import gc
 import logging
+import math
 import statistics
 import threading
 import time
@@ -83,6 +84,9 @@ from typing import Callable, NamedTuple, Protocol
 import numpy as np
 
 from hfmodem.core import gil, levels, rates, resample
+from hfmodem.core.audio_telemetry import Distribution
+from hfmodem.core.wasapi_stream import native_stream_format
+from hfmodem.core.audio_policy import StreamPolicy, negotiated, validate_buffer
 from hfmodem.core.operations import LeaseTimeout, OperationGate, leased
 from hfhost.waits import join, wait_until
 
@@ -108,6 +112,10 @@ _LAT_MEDIAN_N = 64
 #: A stream that starts and delivers nothing is the silent-total failure this
 #: module exists to make loud. It takes about 15 ms in practice.
 STARTUP_DEADLINE_S = 2.0
+
+#: WASAPI callbacks silent this long mean the stream is gone. Short dropouts
+#: arrive as xrun flags; this catches a device that stops without saying so.
+CALLBACKS_STOPPED_S = 0.25
 
 #: The final hop onto a sample boundary, in short sleeps. A long `time.sleep`
 #: lands up to 9 ms late, which was two thirds of the observed PTT jitter.
@@ -359,7 +367,7 @@ def hold_output(device, samplerate: float, channels: int = 1) -> None:
     CoreAudio starting the device before a sample leaves — measured from a second
     process on the cable, 0.150-0.192 s per burst, against 0.016-0.021 s once the
     stream has been running. That 0.15 s stands in front of every answer this
-    station keys, and a VARA HF responder tolerates about one symbol of a late
+    station keys, and a VARA responder tolerates about one symbol of a late
     answer's tail.
 
     ONLY WHERE NOTHING ELSE HOLDS THE DEVICE. Two PortAudio streams on one
@@ -863,10 +871,13 @@ class TxStream:
             got += len(take)
         return np.concatenate(out) if out else np.zeros(0, np.float32)
 
-    def _emitted(self, got: int, card: int) -> None:
+    def _account(self, got: int, card: int) -> Progress:
         was = self.progress
         runs = was.runs if was.runs and was.end == card else was.runs + ((was.emitted, card),)
-        self.progress = Progress(was.emitted + got, card + got, runs)
+        return Progress(was.emitted + got, card + got, runs)
+
+    def _emitted(self, got: int, card: int) -> None:
+        self.progress = self._account(got, card)
 
 
 def timestamp_limitation(host_name: str | None) -> str | None:
@@ -950,9 +961,30 @@ class StationAudio:
 
     def __init__(self, *, input_device, output_device, gain: float | None = None,
                  blocksize: int = BLOCKSIZE, tx_latency_n: int = 0,
-                 trace=None, channels: int = 1) -> None:
+                 trace=None, channels: int = 1, latency: str = LATENCY,
+                 wasapi_mode: str = "exclusive", wasapi_auto_convert: bool = False) -> None:
         if not isinstance(channels, int) or channels < 1:
             raise ValueError("channels must be an int >= 1")
+        self.policy = StreamPolicy(wasapi_mode, wasapi_auto_convert)
+        self._requested = dict(rate=CARD_RATE_HZ, channels=channels, dtype="float32",
+                               blocksize=blocksize, latency=latency, wasapi_mode=wasapi_mode,
+                               wasapi_auto_convert=wasapi_auto_convert)
+        #: Set by `open()`. Stream supervision and telemetry exist only on WASAPI.
+        self._wasapi = False
+        self._negotiated = None
+        self._stream_fault: AudioError | None = None
+        #: Capture index the output is committed to. See `_commit`.
+        self._out_end = 0
+        #: One WASAPI block's progress, staged by the fill until `_commit`.
+        self._pending: dict | None = None
+        self._closing = False
+        self._entered_at = time.monotonic()
+        self._stamps = None
+        self._callback_frames = {}
+        self._xruns = dict(input_overflow=0, output_underflow=0,
+                           input_underflow=0, output_overflow=0)
+        self._distributions = {name: Distribution() for name in (
+            "input_stamp_age_s", "output_stamp_lead_s", "callback_interval_s")}
         self.channels = channels
         self.input_device = input_device
         self.output_device = output_device
@@ -1053,6 +1085,14 @@ class StationAudio:
             def make(latency):
                 return sd.Stream(device=(self.input_device, self.output_device),
                                  latency=latency, callback=self._callback, **options)
+        try:
+            settings = self.policy.settings(sd, self.input_device, self.output_device, CARD_RATE_HZ)
+            self._wasapi = settings is not None
+            if self._wasapi:
+                validate_buffer(self.blocksize, self._requested["latency"])
+                options.update(extra_settings=settings, finished_callback=self._finished)
+        except ValueError as exc:
+            raise AudioError(str(exc)) from exc
         # What exists now lives as long as the station. Frozen, it drops out of
         # every later collection, and a collection can land on the callback: a
         # full pass over the unfrozen heap held the interpreter 7-18 ms against
@@ -1060,13 +1100,23 @@ class StationAudio:
         gc.collect()
         gc.freeze()
         self._frozen = True
-        self._stream, in_lat = open_stream(make, self.input_device, self.blocksize)
+        if self._wasapi:
+            try:
+                self._stream = make(self._requested["latency"])
+                self._admit_wasapi(sd)
+            except Exception as exc:
+                self.close()
+                raise AudioError(f"WASAPI {self.policy.mode} stream open failed: {exc}") from exc
+            in_lat = input_latency(self._stream.latency)
+        else:
+            self._stream, in_lat = open_stream(make, self.input_device, self.blocksize)
         if in_lat != input_latency(self._stream.latency):
             logging.getLogger(__name__).info(
                 "capture ring: input latency %.1f ms, %.1f ms on \"low\" and in the "
                 "holdback; stream latency %s", input_latency(self._stream.latency) * 1e3,
                 in_lat * 1e3, self._stream.latency)
-        self.timestamp_limitation = timestamp_limitation(host_api_name(self._stream))
+        self.timestamp_limitation = timestamp_limitation(
+            "Windows WASAPI" if self._wasapi else host_api_name(self._stream))
         if self.trace is not None:
             self.trace.timestamp_limitation = self.timestamp_limitation
         self._floor_loss = (rates.FloorLoss(self.blocksize, CARD_RATE_HZ)
@@ -1081,13 +1131,21 @@ class StationAudio:
                 "PortAudio's reported buffering; %s, so transmit indices are "
                 "estimates until the station's tx_latency_ms is measured on "
                 "this host", self.lat, self.timestamp_limitation)
-        self._stream.start()
+        self._entered_at = time.monotonic()
+        try:
+            self._stream.start()
+        except Exception as exc:
+            if not self._wasapi:
+                raise
+            # An exclusive endpoint left open stays busy for every later attempt.
+            self.close()
+            raise AudioError(f"WASAPI {self.policy.mode} stream start failed: {exc}") from exc
 
         deadline = time.monotonic() + STARTUP_DEADLINE_S
         while self.samples == 0 or (self.output_device is not None and self.lat is None):
             if self.failure is not None:
                 self.close()
-                raise AudioError(f"the audio callback failed: {self.failure}")
+                raise self._failure()
             if time.monotonic() > deadline:
                 self.close()
                 raise AudioError(
@@ -1098,8 +1156,20 @@ class StationAudio:
 
         if self.failure is not None:
             self.close()
-            raise AudioError(f"the audio callback failed: {self.failure}")
+            raise self._failure()
         self.holdback = self.blocksize + round(in_lat * CARD_RATE_HZ)
+
+    def _admit_wasapi(self, sd) -> None:
+        duplex = self.output_device is not None
+        self._negotiated = negotiated(self._stream, rate=CARD_RATE_HZ, channels=self.channels,
+                                      blocksize=self.blocksize, duplex=duplex)
+        native = native_stream_format(sd, self._stream, duplex=duplex)
+        self._negotiated["native_format"] = native
+        self.policy.admit(native, rate=CARD_RATE_HZ, channels=self.channels)
+        if not self.blocksize:
+            # Host-selected buffering: every block-sized allowance (TX notice,
+            # holdback, loss thresholds) takes the largest buffer the host may hand over.
+            self.blocksize = max(n for n in native["host_buffer_frames"] if n)
 
     def breathe(self) -> None:
         """Hand the callback the interpreter on a clock, until `close()`.
@@ -1114,6 +1184,9 @@ class StationAudio:
         self._breathing.enter_context(gil.breathing())
 
     def close(self) -> None:
+        # A stream that had already stopped must not pass for one we stopped.
+        self.fault()
+        self._closing = True
         deadline = time.monotonic() + self.close_budget_s
         self.operations.close(self.close_budget_s)
         self._breathing.close()
@@ -1150,6 +1223,8 @@ class StationAudio:
         try:
             self._body(indata, None, frames, t, status)
         except BaseException as exc:
+            if self._wasapi:
+                self._fault(f"the audio callback failed: {exc}")
             self.failure = exc
 
     def _callback(self, indata, outdata, frames, t, status) -> None:
@@ -1167,7 +1242,126 @@ class StationAudio:
             self._body(indata, outdata, frames, t, status)
         except BaseException as exc:            # noqa: BLE001 — nothing may escape
             outdata[:] = 0.0
+            if self._wasapi:
+                self._fault(f"the audio callback failed: {exc}")
             self.failure = exc
+        if self._wasapi:
+            self._commit(outdata)
+
+    def _commit(self, outdata) -> None:
+        """The callback's last act on WASAPI: let the filled block out, or not.
+
+        Everything that can stall or raise (lanes, the trace) has run by now,
+        and the fill kept this block's progress to itself. A fault latched at
+        any point before this zeroes the block and publishes nothing, so no
+        reader ever sees progress for audio that did not go out.
+        """
+        pending, self._pending = self._pending, None
+        if self._stream_fault is not None:
+            outdata[:] = 0.0
+            return
+        if pending is None:
+            return
+        with self._lock:
+            if self._stream_fault is not None:      # latched while this waited
+                outdata[:] = 0.0
+                return
+            self._out_end = pending["end"]
+            if "stream" in pending:
+                stream, stream.progress = pending["stream"]
+            # A burst cancelled or re-armed since the fill owes this block nothing.
+            if "burst" in pending and pending["burst"][0] is self._burst:
+                _, self._consumed, self._emitted = pending["burst"]
+
+    def _failure(self) -> AudioError:
+        if self._stream_fault is not None:
+            return AudioError(f"audio timing is invalid: {self._stream_fault}; reopen the stream")
+        return AudioError(f"the audio callback failed: {self.failure}")
+
+    # -- WASAPI stream supervision -------------------------------------------
+
+    def _fault(self, reason: str) -> None:
+        """Latch a stream fault. Callable from any thread; waits on nothing.
+
+        One attribute store is the whole act: `_commit` reads it as the last
+        thing a callback does, so no block leaves once it is set, nothing
+        clears it, and whoever holds PTT finds it by polling `fault()`. No
+        lock, log or lane is touched, so a stalled subscriber can delay neither
+        the silence nor the unkey.
+        """
+        if self._stream_fault is None:
+            self._stream_fault = AudioError(reason)
+            if self.failure is None:
+                # Where every host's pre-key checks already look.
+                self.failure = self._stream_fault
+
+    def _finished(self) -> None:
+        # PortAudio's stream-finished callback: the stream stopped, and unless
+        # this is our own close the device went away.
+        if not self._closing:
+            self._fault("the audio stream stopped; device removed")
+
+    def fault(self) -> AudioError | None:
+        """The latched WASAPI stream fault, or None. Other hosts never have one.
+
+        Attribute reads and one clock compare, so the transmit supervisor asks
+        on every pass. Stopped callbacks are found here because nothing else is
+        left running to report them.
+        """
+        if not self._wasapi:
+            return None
+        if (self._stream_fault is None and not self._closing
+                and time.monotonic() - self._entered_at > CALLBACKS_STOPPED_S):
+            self._fault("the audio callbacks stopped")
+        return self._stream_fault
+
+    def _watch(self, outdata, frames, t, status) -> bool:
+        """Record one WASAPI callback and latch whatever invalidates its timing.
+        False once faulted; `_commit` zeroes the output."""
+        entered = time.monotonic()
+        if self._stream_fault is None:
+            self._callback_frames[frames] = self._callback_frames.get(frames, 0) + 1
+            for name in self._xruns:
+                if getattr(status, name, False):
+                    self._xruns[name] += 1
+                    self._fault(name.replace("_", " "))
+            self.overflows += bool(getattr(status, "input_overflow", False))
+            self.underruns += bool(getattr(status, "output_underflow", False))
+            stamps = (t.currentTime, t.inputBufferAdcTime,
+                      t.currentTime if outdata is None else t.outputBufferDacTime)
+            if not all(map(math.isfinite, stamps)):
+                self._fault("non-finite audio timestamp")
+            elif self._stamps is not None:
+                if any(now < before for now, before in zip(stamps, self._stamps)):
+                    self._fault("audio timestamp backstep")
+                self._distributions["callback_interval_s"].add(entered - self._entered_at)
+            self._stamps = stamps
+        self._entered_at = entered
+        if self._stream_fault is None:
+            self._distributions["input_stamp_age_s"].add(t.currentTime - t.inputBufferAdcTime)
+            if outdata is not None:
+                self._distributions["output_stamp_lead_s"].add(
+                    t.outputBufferDacTime - t.currentTime)
+            return True
+        return False
+
+    def telemetry(self) -> dict | None:
+        """What a WASAPI stream was asked for, what it negotiated and how it has
+        run; None on other hosts. Stamp distributions are callback timestamps,
+        not measured converter latency."""
+        if not self._wasapi:
+            return None
+        fault = self.fault()
+        return dict(
+            schema=1, requested=self._requested, negotiated=self._negotiated,
+            blocksize=self.blocksize, xruns=self._xruns.copy(),
+            callback_frames={str(n): count for n, count in self._callback_frames.copy().items()},
+            latency={name: dist.report() for name, dist in self._distributions.items()},
+            timing_valid=fault is None,
+            fault=None if fault is None else dict(sample=self._silent_from, **self.tx_fault()),
+            timing_provenance="nominal" if self.timestamp_limitation else self.lat_provenance,
+            converter_timing_proven=False, timestamp_limitation=self.timestamp_limitation,
+            measured_lost_samples=self.lost, estimated_lost_samples=self.estimated_lost)
 
     def alive(self) -> None:
         """Raise if the card has stopped being trustworthy.
@@ -1175,8 +1369,12 @@ class StationAudio:
         Checked before a burst is armed, because a dead stream and a quiet band
         look identical from above.
         """
+        if self._wasapi:
+            if self.fault() is not None:
+                raise self._failure()
+            return
         if self.failure is not None:
-            raise AudioError(f"the audio callback failed: {self.failure}")
+            raise self._failure()
         if self._stream is not None and not self._stream.active:
             raise AudioError("the audio stream is no longer active")
 
@@ -1211,6 +1409,8 @@ class StationAudio:
         return m - w0 if abs(w0 - current) < abs(m - current) else 0.0
 
     def _body(self, indata, outdata, frames, t, status) -> None:
+        if self._wasapi and not self._watch(outdata, frames, t, status):
+            return
         t_in = time.monotonic() if self.trace is not None else 0.0
         shift = self._callback_stamp_shift(t.currentTime)
         adc_time = t.inputBufferAdcTime + shift
@@ -1242,6 +1442,11 @@ class StationAudio:
             lost_at = n0
         else:
             lost, lost_at = self._floor_loss.update(ahead, n0, frames)
+        if lost and self._wasapi:
+            # Silence before anything that can wait, the log line included.
+            self.estimated_lost += lost
+            self._fault("uncertain timestamp gap")
+            return
         if self.timestamp_limitation:
             if lost and not self.estimated_lost:
                 logging.getLogger(__name__).warning(
@@ -1331,6 +1536,8 @@ class StationAudio:
         with self._lock:
             self.callback_count += 1
             self._callback_at = time.monotonic()
+            if self._wasapi:
+                self._pending = dict(end=n0 + frames)
             self._fill_locked(outdata, frames, n0)
 
     def _fill_locked(self, outdata, frames: int, n0: int) -> None:
@@ -1354,8 +1561,11 @@ class StationAudio:
         if self._reserved and lo - at != self._consumed:
             self._tx_invalid = (f"the card took sample {lo - at} of the burst "
                                 f"after {self._consumed}")
-        self._consumed += hi - lo
-        self._emitted = hi - at
+        booked = self._consumed + hi - lo, hi - at
+        if self._pending is None:
+            self._consumed, self._emitted = booked
+        else:
+            self._pending["burst"] = burst, *booked
 
     def _fill_stream(self, outdata, frames: int, n0: int) -> None:
         stream = self._tx_stream
@@ -1366,7 +1576,10 @@ class StationAudio:
         got = stream._read(frames - offset)
         outdata[offset:offset + len(got), 0] = got
         if len(got):
-            stream._emitted(len(got), start + offset)
+            if self._pending is None:
+                stream._emitted(len(got), start + offset)
+            else:
+                self._pending["stream"] = stream, stream._account(len(got), start + offset)
         if len(got) < frames - offset and not stream.closed:
             if stream.starved_at is None:
                 stream.starved_at = n0
@@ -1389,6 +1602,30 @@ class StationAudio:
             return 0.0
         t0, n0 = self._last
         return n0 + (time.monotonic() - t0) * CARD_RATE_HZ
+
+    def cut_now(self) -> float:
+        """Where a transmission stopped now ends: `sample_now()`, held at a
+        stream fault because the output has been silent since."""
+        now = self.sample_now()
+        return now if self._stream_fault is None else min(now, self._silent_from)
+
+    @property
+    def _silent_from(self) -> int:
+        return self._out_end + (self.loop_lat or 0)
+
+    def tx_fault(self) -> dict | None:
+        """The marker a submitted-TX recording carries after a stream fault: its
+        lane may hold a block from this capture index that never reached the output."""
+        fault = self.fault()
+        return None if fault is None else dict(reason=str(fault), not_sent_from=self._out_end)
+
+    def disarm(self) -> None:
+        """Drop whatever is armed without waiting on anything: plain stores, for
+        containing a faulted stream. `cancel_burst` settles the books afterwards."""
+        stream = self._tx_stream
+        self._burst = self._tx_stream = None
+        if stream is not None:
+            stream.close()
 
     def dac_time(self, output_frame: int) -> float:
         if self._dac is None:
@@ -1473,6 +1710,8 @@ class StationAudio:
         One immutable store, not three fields: a callback landing between two of
         them would emit the new burst against the previous index.
         """
+        if self._wasapi:
+            self.alive()
         if self.output_device is None:
             raise AudioError("capture-only audio cannot transmit")
         buf = np.asarray(audio, np.float32)
@@ -1492,6 +1731,8 @@ class StationAudio:
         Both `at` and the returned index are on-air; `deadline` is the key's
         capture-clock deadline, so the fit check removes TX latency.
         """
+        if self._wasapi:
+            self.alive()
         if self.output_device is None:
             raise AudioError("capture-only audio cannot transmit")
         buf = np.asarray(audio, np.float32)
@@ -1513,6 +1754,8 @@ class StationAudio:
         `at` or the earliest this card can still meet. Write to what comes back;
         `finish_burst` ends it, as it ends a burst.
         """
+        if self._wasapi:
+            self.alive()
         if self.output_device is None:
             raise AudioError("capture-only audio cannot transmit")
         stream = TxStream(max(at, int(self.samples) + self.loop_lat + 3 * self.blocksize),

@@ -46,10 +46,13 @@ TAP_DEVICE = 'CUBILUX HLMS-C4 Line IN'
 STATION_GRID = 'EN63bc'
 
 
-def launcher_command(verb, *args):
-    from .launch import AVAILABLE, PORTED
+def launcher_command(verb, *args, profile=None):
+    from .launch import AVAILABLE, CAT_PTT_FLIGHTS, PORTED
     # Windows has no Bash fallback; POSIX verbs switch after their rig-slot proof.
     python = verb in (AVAILABLE if os.name == 'nt' else PORTED)
+    flight = args[0] if verb == 'pounce' and args else verb
+    python = python or (flight in CAT_PTT_FLIGHTS
+                        and cat_ptt(default_selection().RIG_PROFILE if profile is None else profile))
     head = [sys.executable, str(ONAIR.with_suffix('.py'))] if python else [str(ONAIR)]
     return [*head, verb, *args]
 

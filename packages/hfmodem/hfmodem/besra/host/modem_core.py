@@ -18,9 +18,8 @@ Split of responsibilities (see `server.py` for the transport half):
     (BUSY / PENDING), and the connect/disconnect edges. It reports these by
     calling back into a `ModemObserver`.
 
-Unlike VARA's server, which infers state from side effects, ARDOP's modem
-*publishes* its state: the core drives NEWSTATE transitions explicitly and the
-server relays them verbatim.
+The ARDOP core drives NEWSTATE transitions explicitly, and the server relays
+them verbatim.
 """
 
 from __future__ import annotations

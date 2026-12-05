@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 
 use crate::Complex;
 
-fn buffer<T: Element>(obj: &Bound<'_, PyAny>, ndim: usize) -> PyResult<PyBuffer<T>> {
+pub(crate) fn buffer<T: Element>(obj: &Bound<'_, PyAny>, ndim: usize) -> PyResult<PyBuffer<T>> {
     let buf = PyBuffer::get(obj).map_err(|e| PyValueError::new_err(e.to_string()))?;
     let prefix = buf.format().to_bytes().first().copied();
     let foreign_endian = match prefix {
@@ -22,7 +22,7 @@ fn buffer<T: Element>(obj: &Bound<'_, PyAny>, ndim: usize) -> PyResult<PyBuffer<
     Ok(buf)
 }
 
-fn overlap<A: Element, B: Element>(a: &PyBuffer<A>, b: &PyBuffer<B>) -> bool {
+pub(crate) fn overlap<A: Element, B: Element>(a: &PyBuffer<A>, b: &PyBuffer<B>) -> bool {
     let ap = a.buf_ptr() as usize;
     let bp = b.buf_ptr() as usize;
     a.len_bytes() != 0
@@ -38,11 +38,11 @@ fn invalid(message: &str) -> PyErr {
 // SAFETY: callers validate format, alignment, rank and contiguity. Buffer
 // exports live across detach; Python callers must not mutate inputs or access
 // outputs during a call, as with NumPy's own GIL-free numerical loops.
-unsafe fn input<T: Element>(buf: &PyBuffer<T>) -> &[T] {
+pub(crate) unsafe fn input<T: Element>(buf: &PyBuffer<T>) -> &[T] {
     unsafe { buf.as_slice_ptr().unwrap().as_ref() }
 }
 
-unsafe fn output<T: Element>(buf: &PyBuffer<T>) -> &mut [T] {
+pub(crate) unsafe fn output<T: Element>(buf: &PyBuffer<T>) -> &mut [T] {
     unsafe { buf.as_slice_ptr().unwrap().as_mut() }
 }
 

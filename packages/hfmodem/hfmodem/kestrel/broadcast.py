@@ -38,7 +38,7 @@ def _address(call, width, *, last=False, command=False):
 def encode_ui(source: str, destination: str, info: bytes, *, command=1) -> bytes:
     """Encode a direct UI envelope; PHY admission is a separate operation.
 
-    Internal hyphens are representable in the host envelope. A VARA HF station's
+    Internal hyphens are representable in the host envelope. A station's
     RF encoder, as measured, truncates X-W9SSJ to X; this function does not silently perform
     that lossy conversion or assert it is interoperable over the air.
     """

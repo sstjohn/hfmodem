@@ -28,7 +28,8 @@ on_plain_peer = "disconnect"
 name = "kestrel"
 cmd_port = 8300
 data_port = 8301
-spawn = ["/opt/hfmodem/.venv/bin/python", "-m", "hfmodem.kestrel.host.run_server",
+# @python uses the interpreter running creance (including its virtualenv).
+spawn = ["@python", "-m", "hfmodem.kestrel.host.run_server",
          "--cmd-port", "8300", "--data-port", "8301", "--quiet"]
 bandwidth = "2300"
 compression = "OFF"
@@ -43,7 +44,8 @@ name = "sabir"
 dialect = "hostapi"
 cmd_port = 8310
 data_port = 0
-spawn = ["/opt/hfmodem/.venv/bin/python", "-m", "hfmodem.sabir.host.run_server",
+# @python uses the interpreter running creance (including its virtualenv).
+spawn = ["@python", "-m", "hfmodem.sabir.host.run_server",
          "--ports", "8310", "8312", "--quiet"]
 sim_time = true
 rev = "simulated-pair"

@@ -748,42 +748,46 @@ def test_missing_device_is_not_guessed_to_be_portless(argv):
 
 
 @pytest.mark.parametrize("platform", ["posix", "windows"])
-def test_portless_daemon_routes_to_supervisor(monkeypatch, platform):
-    released = []
+def test_portless_daemon_routes_to_owned_observer(monkeypatch, platform):
+    released, stopped = [], []
     admission = SimpleNamespace(fd=0, claim=object(), failed=lambda: released.append(True))
     monkeypatch.setattr(claim, "inherited", lambda *a, **kw: admission)
     monkeypatch.setattr(claim, "_fd", lambda fd: 0)
     monkeypatch.setattr(native, "_start", lambda *a, **kw: pytest.fail("one-shot path"))
-    monkeypatch.setattr(native, "_start_windows", lambda *a, **kw: pytest.fail("one-shot path"))
-    class SupervisorReached(Exception):
+    class ObserverReached(Exception):
         pass
-    def supervise(config):
+    def observe(config):
         assert config["listener"] == ("127.0.0.1", 14532)
         assert config["nodes"] == () and not config["audio"]
-        raise SupervisorReached
+        assert config.get("port") is None
+        raise ObserverReached
     if platform == "posix":
         def helper(verb, config, **kwargs):
             assert verb == "--supervise"
-            supervise(config)
+            observe(config)
         monkeypatch.setattr(native, "_helper", helper)
     else:
-        monkeypatch.setattr(native, "os", SimpleNamespace(**(vars(os) | {
-            "name": "nt", "O_BINARY": 0, "O_NOINHERIT": 0})))
-        monkeypatch.setattr(winclaim, "_crt", lambda handle, *a, **kw: handle)
-        monkeypatch.setattr(winproc, "pipe_pair", lambda: (
-            SimpleNamespace(close=lambda: True), os.open(os.devnull, os.O_WRONLY)))
-        def spawn(admission, argv, **kwargs):
-            assert kwargs["role"] == "supervisor" and argv[-2] == "--supervise"
-            config = json.loads(argv[-1])
-            config["nodes"] = tuple(config["nodes"])
-            config["listener"] = tuple(config["listener"])
-            assert config["port"] is None
-            supervise(config)
-        monkeypatch.setattr(claim, "spawn", spawn)
-    with pytest.raises(SupervisorReached):
+        # Windows now observes the child in the launcher's owned Job; there is
+        # no separate supervisor process or status-pipe handshake.
+        monkeypatch.setattr(native, "os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
+        child = SimpleNamespace(stdout=None)
+        def start(argv, descriptor, streams, **options):
+            assert descriptor is admission.claim
+            assert options == dict(role="native", device=None, own_session=True)
+            assert argv[0] == "rigctld"
+            return child
+        def observing(actual, config, cancelled):
+            assert actual is child
+            observe(config)
+        monkeypatch.setattr(native, "_start_windows", start)
+        monkeypatch.setattr(native, "_observe_windows", observing)
+        monkeypatch.setattr(native, "_end", lambda actual: stopped.append(actual) or True)
+        monkeypatch.setattr(claim, "spawn", lambda *a, **kw: pytest.fail("obsolete supervisor spawn"))
+    with pytest.raises(ObserverReached):
         native.spawn_native(["rigctld", "-P", "NONE", "-m", "1", "--set-conf=ptt_type=None", "-T", "127.0.0.1", "-t", "14532"],
-                            claim_fd=object(), long_lived=False)
-    assert released == [True]
+                            claim_fd=admission.claim, long_lived=False)
+    assert released == ([True] if platform == "posix" else [])
+    assert stopped == ([] if platform == "posix" else [child])
 
 
 @pytest.mark.parametrize("reply,expected", [
@@ -1210,122 +1214,142 @@ def test_windows_shell_and_cleanup_refuse_before_open_or_spawn(monkeypatch, entr
             getattr(native, entry)([], claim_fd=-1, cleanup_fd=8)
 
 
-@pytest.mark.parametrize("reply", [None, {"error": "original launch failure"}, {}])
-def test_windows_supervisor_failure_uses_pinned_entry(monkeypatch, reply):
-    monkeypatch.setattr(native, "os", SimpleNamespace(**(vars(os) | {
-        "name": "nt", "O_BINARY": 0, "O_NOINHERIT": 0})))
-    monkeypatch.setattr(native, "_observation", lambda *args: ((), None, True))
-    released, stopped, closed = [], [], []
-    admission = SimpleNamespace(claim=object(), failed=lambda: released.append(True))
-    entry = winproc.Pinned(101, 1234, "win:1", "python.exe")
-    process = SimpleNamespace(_handle=100, poll=lambda: None)
-    monkeypatch.setattr(claim, "inherited", lambda *a, **k: admission)
-    monkeypatch.setattr(claim, "spawn", lambda *a, **k: claim.Launch(process, entry))
-    monkeypatch.setattr(winclaim, "_crt", lambda handle, *a, **k: handle)
+@pytest.mark.parametrize("failure", ["exited", "inspection", "original launch failure"])
+def test_windows_observation_failure_uses_pinned_owned_child(monkeypatch, failure):
+    from hfmodem.core import winownership
+    monkeypatch.setattr(native, "os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
+    monkeypatch.setattr(native, "_observation", lambda *args: native._Observation((), None, True))
+    stopped, closed, published = [], [], []
+    entry = winproc.Pinned(101, 1234, "win:1", "capture.exe")
+    owner = SimpleNamespace(retired=False)
+    process = SimpleNamespace(_hfhost_child=owner, poll=lambda: None)
     monkeypatch.setattr(winclaim, "duplicate", lambda handle: handle + 100)
     monkeypatch.setattr(winclaim, "close_handle", closed.append)
-    monkeypatch.setattr(winproc, "_wait", lambda handle, timeout: timeout > 0)
-    updated = []
-    monkeypatch.setattr(winproc, "_update_launch", lambda entry, phase: updated.append(phase))
-    monkeypatch.setattr(winproc, "_pin", lambda *a: pytest.fail("re-pinned the supervisor"))
-    def denied(pid, rights):
-        assert pid == 4321
-        raise winproc.ProcessAccessError(pid, rights)
-    monkeypatch.setattr(winproc, "open", denied)
-    if reply is None:
-        response = winproc.IOResult("eof")
-    else:
-        response = winproc.IOResult("data", (json.dumps(dict(reply, pid=4321, started="win:2"))
-                                             + "\n").encode())
-    reader = SimpleNamespace(read=lambda *a, **k: response, close=lambda: True)
-    monkeypatch.setattr(winproc, "pipe_pair", lambda: (reader, os.open(os.devnull, os.O_WRONLY)))
-    monkeypatch.setattr(native, "_end", lambda child: stopped.append(child) or True)
+    monkeypatch.setattr(winproc, "_pin", lambda *a: pytest.fail("re-pinned owned child"))
+    monkeypatch.setattr(winproc, "open", lambda *a, **kw: pytest.fail("looked up child by PID"))
+    monkeypatch.setattr(claim, "spawn", lambda *a, **kw: pytest.fail("obsolete supervisor spawn"))
+    child = native.NativeChild(entry.pid, entry.started, None, None, None, process,
+                               _win_entry=entry)
+    monkeypatch.setattr(native, "_start_windows", lambda *a, **kw: child)
+    def observe(actual, config, cancelled):
+        assert actual is child and actual._win_entry.handle == 201
+        raise native.NativeSpawnError(failure, actual)
+    monkeypatch.setattr(native, "_observe_windows", observe)
+    def stop(actual, grace):
+        assert actual is process and grace == native.REAP_GRACE_S
+        assert child._win_entry.identity == (1234, "win:1")
+        stopped.append(actual)
+        owner.retired = True
+        return SimpleNamespace(forced=False)
+    monkeypatch.setattr(winownership, "stop", stop)
+    def publish(actual):
+        assert owner.retired and actual is child._win_entry
+        published.append(actual.identity)
+    monkeypatch.setattr(winownership, "record_exit", publish)
     try:
-        with pytest.raises(native.NativeSpawnError) as failure:
+        with pytest.raises(native.NativeSpawnError, match=failure) as raised:
             native._spawn_windows(["capture"], claim_fd=object(), cleanup_fd=None,
                                   long_lived=True, device=None, streams=None, own_session=False)
-        message = str(failure.value)
-        if reply is None:
-            assert message == "native supervisor exited without acknowledgement"
-        else:
-            assert "cannot identify native child pid 4321" in message
-            assert "access denied" in message
-            if "error" in reply:
-                assert message.startswith(reply["error"] + "; ")
-        supervisor, = stopped
-        assert supervisor._process is process
-        assert supervisor._win_entry.identity == (1234, "win:1")
-        assert supervisor._win_entry.handle == 201
-        assert entry.handle is None
-        assert updated == ["exited"]
-        assert closed == [101]
-        assert released == [True]
+        assert raised.value.child is child
+        assert stopped == [process] and published == [(1234, "win:1")]
+        # NativeChild owns its duplicate; it must not close the lender's pin.
+        assert entry.handle == 101 and closed == []
     finally:
-        for child in stopped:
-            child._win_entry.close()
+        child._win_entry.close()
+        entry.close()
+    assert closed == [201, 101]
+
+
+@pytest.mark.parametrize('alive,cancelled', [(True, False), (False, False), (True, True)])
+def test_windows_acknowledgement_requires_live_uncancelled_owner(monkeypatch, alive, cancelled):
+    from hfmodem.core import winownership
+    events = []
+    descriptor, entry = object(), object()
+    child = SimpleNamespace(pid=1234, started='win:1', stdout=None, _win_entry=entry,
+                            alive=lambda: alive, _process=SimpleNamespace(poll=lambda: 23))
+    monkeypatch.setattr(native, '_start_windows', lambda *a, **kw: child)
+    monkeypatch.setattr(native, '_observation', lambda *a: native._Observation((), None, True))
+    def observe(actual, config, interrupted):
+        assert actual is child and config['output_fd'] is None
+        events.append('observed')
+    monkeypatch.setattr(native, '_observe_windows', observe)
+    def cancellation(actual):
+        assert actual is descriptor
+        return cancelled
+    monkeypatch.setattr(winownership, 'cancelled', cancellation)
+    monkeypatch.setattr(winproc, 'advance_launch',
+                        lambda actual, phase: events.append((actual, phase)))
+    monkeypatch.setattr(native, '_end', lambda actual: events.append(('stop', actual)) or True)
+    def launch():
+        return native._spawn_windows(['capture'], claim_fd=descriptor, cleanup_fd=None,
+                                     long_lived=True, device=None, streams=None, own_session=False)
+    if alive and not cancelled:
+        assert launch() is child
+        assert events == ['observed', (entry, 'acknowledged')]
+    else:
+        with pytest.raises(native.NativeSpawnError, match='cancelled' if cancelled else 'exit code 23') as raised:
+            launch()
+        assert raised.value.child is child
+        assert events == ['observed', ('stop', child)]
 
 
 @pytest.mark.parametrize("gone", [False, True])
-@pytest.mark.parametrize("reply_error", [False, True])
-@pytest.mark.parametrize("stop_result", [False, True])
-def test_windows_supervisor_waits_before_releasing_admission(monkeypatch, gone, reply_error,
-                                                           stop_result):
-    monkeypatch.setattr(native, "os", SimpleNamespace(**(vars(os) | {
-        "name": "nt", "O_BINARY": 0, "O_NOINHERIT": 0})))
-    monkeypatch.setattr(native, "_observation", lambda *args: ((), None, True))
-    events, children = [], []
-    admission = SimpleNamespace(claim=object(), failed=lambda: events.append("released"))
-    def wait(timeout=0):
-        events.append(("wait", timeout))
-        return gone if timeout else False
-    entry = SimpleNamespace(pid=1234, started="win:1", wait=wait,
-                            close=lambda: events.append("closed"))
-    process = SimpleNamespace(poll=lambda: events.append("polled"))
-    monkeypatch.setattr(claim, "inherited", lambda *a, **k: admission)
-    monkeypatch.setattr(claim, "spawn", lambda *a, **k: claim.Launch(process, entry))
-    monkeypatch.setattr(winclaim, "_crt", lambda handle, *a, **k: handle)
-    monkeypatch.setattr(winproc, "_update_launch",
-                        lambda child, phase: events.append((child, phase)))
-    reply = dict(pid=4321, started="win:2")
-    if reply_error:
-        reply["error"] = "original launch failure"
-    reader = SimpleNamespace(
-        read=lambda *a, **k: winproc.IOResult("data", (json.dumps(reply) + "\n").encode()),
-        close=lambda: True)
-    monkeypatch.setattr(winproc, "pipe_pair", lambda: (reader, os.open(os.devnull, os.O_WRONLY)))
-    def child(pid, started, stdin, stdout, stderr, *args, **kwargs):
-        result = SimpleNamespace(pid=pid, started=started, stdin=stdin, stdout=stdout, stderr=stderr)
-        children.append(result)
-        return result
-    monkeypatch.setattr(native, "NativeChild", child)
-    monkeypatch.setattr(native, "_end", lambda child: events.append("ended") or stop_result)
+@pytest.mark.parametrize("observation_error", [False, True])
+@pytest.mark.parametrize("stop_error", [False, True])
+def test_windows_observation_retains_claim_until_owned_retirement(monkeypatch, gone,
+                                                                 observation_error, stop_error):
+    from hfmodem.core import winownership
+    monkeypatch.setattr(native, "_observation", lambda *args: native._Observation((), None, True))
+    events = []
+    entry = SimpleNamespace(close=lambda: events.append("closed"))
+    owner = SimpleNamespace(retired=False, retirement_started=False)
+    process = SimpleNamespace(_hfhost_child=owner, _hfmodem_launch_entry=entry)
+    # Build a synthetic already-pinned owner without calling the Win32 API.
+    child = native.NativeChild(1234, "win:1", None, None, None)
+    monkeypatch.setattr(native, "os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
+    child._process, child._win_entry = process, entry
+    retained = os.open(os.devnull, os.O_RDONLY)
+    owners = {1: ((1, 2, 3), retained, SimpleNamespace(child=owner))}
+    owner.proc = process
+    monkeypatch.setattr(winownership, "_owners", owners)
+    monkeypatch.setattr(native, "_start_windows", lambda *a, **kw: child)
+    def observe(actual, config, cancelled):
+        assert actual is child and owners
+        raise native.NativeSpawnError("original observation failure" if observation_error
+                                      else "child exited before acknowledgement", child)
+    monkeypatch.setattr(native, "_observe_windows", observe)
+    def stop(grace, reap_timeout, **options):
+        assert grace == native.REAP_GRACE_S and reap_timeout == native.KILL_WAIT_S
+        assert options == dict(request=None, declared=True)
+        assert owners and os.fstat(retained)
+        owner.retirement_started = True
+        events.append("stop")
+        if stop_error or not gone:
+            raise RuntimeError("termination unresolved; PTT unconfirmed")
+        owner.retired = True
+        return SimpleNamespace(forced=True)
+    owner.stop = stop
+    monkeypatch.setattr(winownership, "record_exit", lambda actual: events.append("exited"))
     try:
-        if gone and not reply_error:
-            result = native._spawn_windows(["capture"], claim_fd=object(), cleanup_fd=None,
-                long_lived=True, device=None, streams=None, own_session=False)
-            assert result is children[0]
+        with pytest.raises(native.NativeSpawnError) as raised:
+            native._spawn_windows(["capture"], claim_fd=object(), cleanup_fd=None,
+                                  long_lived=True, device=None, streams=None, own_session=False)
+        assert raised.value.child is child
+        assert str(raised.value).startswith("original observation failure" if observation_error
+                                            else "child exited before acknowledgement")
+        assert owner.retirement_started
+        if stop_error or not gone:
+            assert "retirement unresolved" in str(raised.value)
+            assert owners and not owner.retired and os.fstat(retained)
+            assert events == ["stop"]
         else:
-            with pytest.raises(native.NativeSpawnError) as failure:
-                native._spawn_windows(["capture"], claim_fd=object(), cleanup_fd=None,
-                    long_lived=True, device=None, streams=None, own_session=False)
-            assert failure.value.child is children[0]
-            if reply_error:
-                assert str(failure.value).startswith("original launch failure")
-                if gone:
-                    assert str(failure.value) == "original launch failure"
-            if not gone:
-                assert "supervisor did not exit within 5s; termination unresolved" in str(failure.value)
-        expected = ([("wait", 0), "ended"] if reply_error else [])
-        expected += [("wait", native.KILL_WAIT_S)]
-        if gone:
-            expected += ["polled", (entry, "exited")]
-        expected += ["closed", "released"]
-        assert events == expected
+            assert not owners and owner.retired
+            with pytest.raises(OSError):
+                os.fstat(retained)
+            assert events == ["stop", "closed", "exited"]
     finally:
-        for result in children:
-            for stream in (result.stdin, result.stdout, result.stderr):
-                if stream is not None:
-                    stream.close()
+        if owners:
+            os.close(retained)
 
 
 def test_windows_pinned_child_duplicate_failure_keeps_borrowed_entry(monkeypatch):

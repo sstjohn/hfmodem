@@ -3,7 +3,7 @@
 
 """The 'modem core' seam for the kestrel host-side VARA-protocol server.
 
-The server in ``server.py`` speaks VARA's *documented TCP host interface* to an
+The server in ``server.py`` speaks the *documented VARA TCP host interface* to an
 application (Pat, Winlink Express, or any conforming host-API client).
 Everything below that -- the actual link establishment, the over-the-air
 transfer, the flow-control cadence -- is delegated to a :class:`ModemCore`.
@@ -26,7 +26,7 @@ Split of responsibilities (see server.py for the transport half):
     state. It reports these by calling back into a :class:`ModemObserver`.
 
 The server implements :class:`ModemObserver` and turns each callback into the
-exact wire message VARA would emit.
+exact wire message specified by the VARA host interface.
 """
 
 from __future__ import annotations
@@ -195,7 +195,7 @@ class ModemCore(abc.ABC):
 class LoopbackModem(ModemCore):
     """A radio-less modem that connects to itself and echoes payload back.
 
-    NOT a model of VARA's waveform -- it has none. Its only job is to make the
+    It has no waveform. Its job is to make the
     server exercisable end-to-end: a CONNECT succeeds after a short simulated
     handshake, and every byte written to the data port is looped straight back
     to the same data port after a small simulated over-the-air delay, with the
@@ -245,7 +245,7 @@ class LoopbackModem(ModemCore):
         self._worker = threading.Thread(
             target=self._tx_worker, name="loopback-tx", daemon=True)
         self._worker.start()
-        # A VARA modem reports its registration state shortly after start.
+        # Recorded host sessions report registration state shortly after start.
         observer.modem_registered("LINK REGISTERED")
 
     def stop(self) -> None:
@@ -359,7 +359,7 @@ class LoopbackModem(ModemCore):
         threading.Thread(target=self._do_disconnect, daemon=True).start()
 
     def _do_disconnect(self) -> None:
-        # VARA promises DISCONNECT flushes the TX queue first.
+        # In recorded host sessions, DISCONNECT flushes the TX queue first.
         deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
             with self._lock:

@@ -12,7 +12,7 @@ that followed went out on our ~10 s clock — two of them across the peer's
 transmissions, and the one it heard clean drew the grant 0.19 s later.
 
 So the over draws the frame it asks for, and the ask waits for the peer's own
-listening gap. VARA HF stations, 2026-09-29: with the ack lost and a queue waiting, the caller answers every one of the
+listening gap. Stations, 2026-09-29: with the ack lost and a queue waiting, the caller answers every one of the
 callee's idles with the turn-request, never the control burst again and with no
 cap, and the callee releases to the first it hears. With nothing queued the
 control burst is still what goes again.
@@ -57,7 +57,7 @@ def test_the_last_over_is_acknowledged_and_the_ask_is_held():
 
 
 def test_an_unasked_release_ends_it_with_nothing_asked():
-    """What a VARA HF responder does 0.13-0.15 s behind our control burst, three
+    """What a responder does 0.13-0.15 s behind our control burst, three
     arms of 2026-08-29: it hands the channel over, and the ask was never needed."""
     hs, io = _awaiting_release()
     hs.on_rx_audio(MK.synth_burst(CALLED, VF.SESSION_TURN_RELEASE_RESPONDER))
@@ -69,7 +69,7 @@ def test_an_unasked_release_ends_it_with_nothing_asked():
 
 def test_with_a_queue_the_first_rung_is_the_ask():
     """Until 2026-09-29 the first rung was the control burst again and the ask
-    came second. A VARA HF caller never re-keys the control burst here: it asks at
+    came second. A caller never re-keys the control burst here: it asks at
     the callee's first idle, 0.08-0.14 s behind it."""
     hs, io = _awaiting_release()
     hs.on_rx_audio(idle())
@@ -80,7 +80,7 @@ def test_with_a_queue_the_first_rung_is_the_ask():
 
 
 def test_every_idle_draws_the_ask_past_the_turn_budget():
-    """This pinned the asks to ``_TURN_MAX_ASK`` until 2026-09-29. The VARA HF
+    """This pinned the asks to ``_TURN_MAX_ASK`` until 2026-09-29. The
     caller asked twelve times in a row with no cap; a peer
     that stops keying is still closed by the give-up budget
     [see _MAX_WITHOUT_PROGRESS]."""

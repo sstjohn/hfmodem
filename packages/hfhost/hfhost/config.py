@@ -13,6 +13,12 @@ to compose them, and each consumer owns its own top-level load().
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
+import os
+from os.path import isfile
+from pathlib import Path
+import shutil
+import shlex
+import sys
 from typing import Protocol
 
 from .wire import BANDWIDTHS, COMPRESSION_MODES
@@ -20,6 +26,69 @@ from .wire import BANDWIDTHS, COMPRESSION_MODES
 
 class ConfigError(ValueError):
     pass
+
+
+def spawn_argv(spawn: tuple[str, ...], ctx: str) -> list[str]:
+    """Validate the legacy command-string grammar and literal argv grammar."""
+    try:
+        if not (isinstance(spawn, (tuple, list)) and spawn
+                and all(isinstance(word, str) for word in spawn)):
+            raise ValueError('expected a non-empty sequence of strings')
+        if any('\x00' in word for word in spawn):
+            raise ValueError('NUL characters are not allowed')
+        argv = (shlex.split(spawn[0]) if len(spawn) == 1 and not isfile(spawn[0])
+                else list(spawn))
+        if not argv or not argv[0].strip():
+            raise ValueError('executable is empty')
+        return argv
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f'{ctx}: invalid spawn: {exc}; use a spawn argv list '
+                          'with the executable and each argument in separate entries') from exc
+
+
+def resolve_spawn(spawn: tuple[str, ...], ctx: str) -> tuple[str, ...]:
+    """Freeze portable interpreter names while loading configuration.
+
+    @python explicitly chooses this application's interpreter. PATH names
+    choose the first resolved executable, never a shell or Store alias. A py
+    command is unambiguous here only for -m/-c in an activated virtualenv;
+    launcher defaults, version selectors and script shebangs need an explicit
+    interpreter instead. No discovery command executes the configured payload.
+    """
+    names = ('python', 'python3', 'py', 'python.exe', 'python3.exe', 'py.exe')
+    words = spawn_argv(spawn, ctx)
+    if len(spawn) == 1:
+        # Preserve the supervisor's historical single-command-string grammar,
+        # but resolve its interpreter before a later session can start it.
+        if words[0].lower() in (*names, '@python'):
+            spawn = tuple(words)
+    command, *args = spawn
+    if command == '@python':
+        return (sys.executable, *args)
+    if os.name != 'nt' or command.lower() not in names:
+        return spawn
+    try:
+        if command.lower() in ('py', 'py.exe'):
+            venv = os.environ.get('VIRTUAL_ENV')
+            if not venv or not args or args[0] not in ('-m', '-c'):
+                raise ValueError('py selection requires an activated virtualenv and -m or -c')
+            if not Path(venv).is_absolute():
+                raise ValueError('VIRTUAL_ENV must be an absolute path')
+            executable = Path(venv) / 'Scripts' / 'python.exe'
+        else:
+            found = shutil.which(command)
+            if not found:
+                raise ValueError(f'{command} was not found on PATH')
+            executable = Path(found).resolve(strict=True)
+        from ._winlifecycle import python_command
+        # Validate now, retaining the venv path so launch can preserve its
+        # package environment. The lifecycle boundary normalizes it again.
+        python_command([str(executable), *args], {})
+        return (str(executable), *args)
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f'{ctx}: cannot resolve {command!r}: {exc}; use @python '
+                          'for this application interpreter, or an absolute path to '
+                          'python.exe in the spawn argv list') from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,12 +120,19 @@ class ModemConfig:
     spawn_group: str | None = None
     quirks: Quirks = field(default_factory=Quirks)
 
+    def __post_init__(self):
+        if self.spawn is not None:
+            object.__setattr__(self, 'spawn', resolve_spawn(self.spawn, f'[[modem]] {self.name}'))
+
 
 @dataclass(frozen=True, slots=True)
 class SpawnGroupConfig:
     name: str
     spawn: tuple[str, ...]
     cwd: str | None = None
+
+    def __post_init__(self):
+        object.__setattr__(self, 'spawn', resolve_spawn(self.spawn, f'[spawn_group.{self.name}]'))
 
 
 @dataclass(frozen=True, slots=True)

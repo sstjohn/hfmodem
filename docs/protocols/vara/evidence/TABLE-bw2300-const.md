@@ -3,7 +3,7 @@
 # BW2300 levels 10-16 closed from recorded transmissions
 
 `table_bw2300_const.py` prints every table and result below (about 80 s, nothing written). It demodulates
-46 frames off recorded VARA HF links (40 overs, six of them double L16 overs) with our coding chain
+46 frames off recorded links (40 overs, six of them double L16 overs) with our coding chain
 plus the raster described here. All 46 are CRC-clean and byte-exact against the delivered payload
 bytes: 10 frames at L10, 5 at L11, 6 at L12, 2 at L13, 3 at L14, 2 at L15 and 18 at L16. Raw channel bit
 errors before FEC are 0 on 45 frames. The exception is 67 of 14406 on L11 909025, whose first 57 symbols
@@ -52,8 +52,9 @@ samples, counted from the burst's first symbol). "Rnd" is the 24-bit LCG already
    - QAM is coherent: `cell = LUT[v]`. Pilots and extra cells are +1 (LUT units), which is 1.215× the
      16QAM rms and 1.053× the 32-cross rms, matching the raster's pilot levels.
    - **LUT = `tablegen.constellation(pos)[v]` indexed directly by the raw bit group v**, with no Gray pass
-     in front at any column. Our pos 3 (16QAM) and **pos 4 (32-cross, all 32 labels, including the 22
-     "adopted" ones)** are exact on the tape.
+     in front at any column. Pos 3 (16QAM) agrees exactly with recordings.
+     All 32 pos-4 labels are observed in recordings. The L16 waveform check below covers every label,
+     including the 22 previously inferred from sign symmetry.
 
 5. **Puncture.** Rate 1/2 (L10) is our mux unchanged. At every other rate the info bits go in groups of
    k (k = 2 at L11/L13, 4 at L12/L14/L16, 5 at L15):
@@ -95,6 +96,16 @@ samples, counted from the burst's first symbol). "Rnd" is the 24-bit LCG already
 - At QAM, the S table fits with the column origin at symbol 5 (100 % on inner and corner rings). The
   second frame fits only with a restart at symbol 159 (980/980 pilots at one phase). A contingency table
   of predicted labels against measured points is 100 % diagonal for our pos-3 and pos-4 columns.
+- **Pos-4 label coverage.** In the `N0CALL-W9SSJ-bw2300-counter65536` recording
+  of 2026-09-26, the first L16 frame of the over at sample **3044455** contains
+  all 32 raw-bit-group labels, **183–232 data cells per label** (6517 total).
+  Using the `table_bw2300_const.py` raster and coding chain, this frame passes
+  CRC, matches the delivered counter payload byte-for-byte and re-encodes with
+  **0/32585 bit errors**. After descrambling and pilot gain correction, the
+  largest interior-cell deviation from the labelled LUT point is **0.000430**
+  (rounded up). This checks every label against measured cells, rather than
+  inferring coverage from a successful payload decode alone. The earlier
+  10-observed/22-inferred count predates these L16 measurements.
 - The lead is a 2-D window of one pattern: row j+4 equals row j shifted by one bin. That makes it a 1-D
   sequence laid out bin-major, 4 symbols per bin, and a 2^24 search finds `Int(Rnd*4)` through the LUT
   on 196/196 cells.
@@ -104,7 +115,7 @@ samples, counted from the burst's first symbol). "Rnd" is the 24-bit LCG already
 | where | change |
 |---|---|
 | `rx/tablegen.py` (with `whitener`, :99) | add the scramble table: `Int(Rnd*129)` continuing from seed 29318, 409 columns per FFT-bin row, rows from bin 0. It shares its states with the whitener's first draws. Add the per-record gap cell `7 + Int(Rnd*142)` (PSK) or pilot row `Int(Rnd*19)` (QAM) from the 49-draw gap after each of records 9-15. |
-| `rx/tablegen.py:429-441` (`_cross32` docstring) | the 22 inferred pos-4 labels are now observed; drop "not observed". |
+| `rx/tablegen.py:429-441` (`_cross32` docstring) | All 32 pos-4 labels are observed in recordings. |
 | `rx/varahf2300.py:246-252` (records 9-15) | span 49, first_bin 8. Lead 4 (PSK) or 5 (QAM). 153 symbols at PSK; 5 + 154·frames at QAM, where L16 carries 1 or 2 frames per over. `frame_bytes` stays payload + 3, with the third byte the control byte (fix the "payload + 2-byte CRC" comment at :299-301 accordingly). |
 | `rx/varahf2300.py:326-341` (`const_points`) | use `range(2**bpc)` at every pos. The PSK Gray pass is a second Gray and disagrees with the recorded waveform. |
 | `rx/varahf2300.py:523` (`_demod_const`), `:548` (`burst_length`) | rewrite to the raster above: descramble, per-carrier differential at PSK, pilot-referenced at QAM, bin-major gather, frame length from the lead + frame rows. |

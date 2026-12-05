@@ -1316,3 +1316,122 @@ def test_a_halted_over_logs_where_the_carrier_dropped_and_not_the_audio_end(benc
                             if 'tx_event ' in line).split('tx_event ', 1)[1])
     assert event['outcome'] == 'interrupted'
     assert event['end_index'] <= drop
+
+
+def slow_unkey(loop, keyer):
+    """The line drops at once; its readback returns 200 callbacks later."""
+    key = keyer.key
+
+    def slow(on, note=''):
+        down = key(on, note)
+        if not on:
+            for _ in range(200):
+                loop.block()
+        return down
+    keyer.key = slow
+
+
+@pytest.mark.parametrize('path', ['halt', 'turnover'])
+def test_the_cut_is_taken_before_the_unkey_however_long_the_unkey_takes(bench, path):
+    loop, keyer, session, out = bench()
+    for ch in 'ABCD' if path == 'turnover' else 'RYRYRYRYRYRYRYRYRYRY':
+        session.type(ch)
+    session.key()
+    assert run(loop, session, 2, until=lambda: session._tx_stream.emitted > 3000)
+    slow_unkey(loop, keyer)
+    if path == 'halt':
+        session.halt('the watchdog')
+        assert session._cut == keyer.events[-1][1]
+    else:
+        session.turn_over()
+    assert run(loop, session, 6, until=lambda: session.state == 'rx')
+    drop = keyer.events[-1][1]
+    event = json.loads(next(line for line in said(session, out).splitlines()
+                            if 'tx_event ' in line).split('tx_event ', 1)[1])
+    assert event['end_index'] <= drop
+    if path == 'halt':
+        assert event['outcome'] == 'interrupted' and session.typeahead
+
+
+def test_a_faulted_wasapi_stream_declines_rtty_keying(bench):
+    loop, keyer, session, out = bench()
+    loop.sa._wasapi = True
+    loop.sa._fault('input overflow')
+    session.key()
+    assert not keyer.events and session.state == 'rx'
+
+
+def test_a_removed_wasapi_device_drops_rtty_ptt_and_books_only_what_went_out(bench):
+    loop, keyer, session, out = bench()
+    loop.sa._wasapi = True
+    for ch in 'RYRYRYRYRYRYRYRYRYRY':
+        session.type(ch)
+    session.key()
+    assert run(loop, session, 2, until=lambda: session._tx_stream.emitted > 3000)
+    loop.sa._finished()
+    silent_from = loop.sa.telemetry()['fault']['sample']
+    # The worker keeps stepping and the card keeps calling back before the watchdog runs.
+    run(loop, session, .5)
+    assert keyer.up
+    session.watchdog()
+    assert not keyer.up and session._cut <= silent_from
+    assert run(loop, session, 2, until=lambda: session.state == 'rx')
+    event = json.loads(next(line for line in said(session, out).splitlines()
+                            if 'tx_event ' in line).split('tx_event ', 1)[1])
+    assert event['outcome'] == 'interrupted' and event['end_index'] <= silent_from
+    assert session.typeahead
+
+
+def test_the_terminal_opens_the_card_with_the_stations_stream_profile(whole, monkeypatch):
+    from types import SimpleNamespace
+    from hfmodem.core import audio as card_module
+    cfg = SimpleNamespace(audio=SimpleNamespace(blocksize=256, latency='high',
+                                                wasapi_mode='shared', wasapi_auto_convert=True))
+    profile = dict(blocksize=256, latency='high', wasapi_mode='shared', wasapi_auto_convert=True)
+    assert qso._stream_profile(cfg, 'win32') == profile
+    assert qso._stream_profile(cfg, 'darwin') == qso._stream_profile(cfg, 'linux') == {}
+    assert qso._stream_profile(None, 'win32') == {}
+    opened = []
+
+    class Recorded(card_module.StationAudio):
+        def __init__(self, **kw):
+            opened.append(kw)
+            super().__init__(**kw)
+
+    monkeypatch.setattr(card_module, 'StationAudio', Recorded)
+    monkeypatch.setattr(qso, '_stream_profile', lambda cfg: profile)
+    whole(lambda session: None)
+    assert opened and profile.items() <= opened[0].items()
+
+
+def test_the_rtty_watchdog_polls_the_stream_fault_latch_for_stopped_callbacks(bench, tmp_path):
+    loop, keyer, session, out = bench()
+    loop.sa._wasapi = True
+    for ch in 'RYRYRYRYRYRYRYRYRYRY':
+        session.type(ch)
+    session.key()
+    assert run(loop, session, 2, until=lambda: session._tx_stream.emitted > 3000)
+    session.watchdog()
+    assert keyer.up
+    sent = session._tx_stream.emitted
+    # The device stops calling back; the worker and its beat keep running.
+    loop.t += card.CALLBACKS_STOPPED_S + .053
+    session._beat = loop.t
+    session.watchdog()
+    assert not keyer.up and 'callbacks stopped' in str(loop.sa.fault())
+    assert session._tx_stream.emitted == sent
+    session._beat = loop.t
+    session.step()
+    session.close()
+    session.finish()
+    lanes = json.loads(next(tmp_path.rglob('recording.json')).read_text())['lanes']
+    assert lanes['submitted-tx']['not_sent'] == loop.sa.tx_fault()
+
+
+@pytest.mark.parametrize('host', ['Windows WASAPI', 'Core Audio', 'ALSA'])
+def test_the_rtty_recording_claims_no_converter_time_the_stamps_lack(bench, host):
+    loop, keyer, session, out = bench()
+    loop.sa.timestamp_limitation = card.timestamp_limitation(host)
+    run(loop, session, .2)
+    uncertainty = session._record_rx._timing['clock_uncertainty_s']
+    assert uncertainty is None if host == 'Windows WASAPI' else uncertainty == 0.

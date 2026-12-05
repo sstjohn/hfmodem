@@ -328,13 +328,18 @@ def main():
         raise SystemExit(2) from None
 
 
-def _main():
+def build_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['launch', 'prepared', 'classify', 'ended', 'transcript-complete'])
     parser.add_argument('--repo', type=Path, required=True)
     parser.add_argument('--script', type=Path)
     parser.add_argument('--returncode', type=int)
     parser.add_argument('--outcome', choices=['finalized', 'partial'], default='finalized')
+    return parser
+
+
+def _main():
+    parser = build_parser()
     args, remaining = parser.parse_known_args()
     if remaining[:1] == ['--']:
         remaining = remaining[1:]

@@ -34,6 +34,7 @@ import pytest
 from hfmodem.shrike import onair, p1rx, p3acquire, p4oracle, pactor1, ptc, rxfront, spec
 from hfmodem.shrike.arq import ISS, State
 from hfmodem.tests.shrike import p4_stock_peer as stock, test_grid as bench
+from hfmodem.tests.shrike.onair_support import delivered
 from hfmodem.tests.shrike.test_ackplace import _receive_cs
 
 FS = onair.FS
@@ -292,6 +293,7 @@ def _fly(monkeypatch, tmp_path, *, variant: str, hz: float, noise: float = 0.05,
         return air
 
     scan = p4oracle.word_scan
+    received = delivered(monkeypatch)
 
     def charged(*a, **kw):
         if "air" in made:
@@ -319,6 +321,7 @@ def _fly(monkeypatch, tmp_path, *, variant: str, hz: float, noise: float = 0.05,
     log = io.StringIO()
     with contextlib.redirect_stdout(log):
         onair.main()
+    made["air"].delivered = received
     return made["air"], made["host"], log.getvalue()
 
 
@@ -366,10 +369,10 @@ def test_an_answered_call_carries_data_both_ways(monkeypatch, tmp_path,
         assert abs(gap) < round(p1rx.CS_ANCHOR_S * FS), (at, gap)
 
     # The link came up and carried data in both directions.
-    got = bytes(caller.host.channel(caller.host.ptchn).rx)
+    got = air.delivered(caller.host)
     assert SAID.encode() in got, (got, log[-4000:])
     assert host.arq.dxcall == CALLER
-    assert b"GOOD MORNING FROM THE CALLER" in bytes(host.channel(host.ptchn).rx)
+    assert b"GOOD MORNING FROM THE CALLER" in air.delivered(host)
     assert host.arq.goodbye_acked, log[-3000:]
 
 
@@ -400,7 +403,8 @@ def test_a_called_station_watches_for_p4_behind_its_key(monkeypatch, tmp_path):
     _, host, log = _fly(monkeypatch, tmp_path, variant="normal", hz=120.0, scan_s=0.040)
     assert "CALLED:" in log and host.arq.goodbye_acked, log[-3000:]
     late = [l for l in log.splitlines()
-            if onair.LATE_KEY in l or onair.SLOT_GONE in l or onair.KEYED_LATE in l]
+            if onair.LATE_KEY in l or onair.KEYED_LATE in l
+            or (onair.SLOT_GONE in l and ' -- slot search is ' not in l)]
     assert not late, late[:3]
 
 

@@ -849,7 +849,7 @@ GOLDEN: dict[str, dict[str, str]] = {
         # grammar probe must still FAIL, solely for CHAT ON -> WRONG; the exact
         # remaining successful replies are required by _GOLDEN_FAILURE_EVIDENCE.
         "listen_semantics": FAIL,
-        "bw_forms": FAIL,               # BW 500 answers WRONG, as stock does
+        "bw_forms": FAIL,               # BW 500 answers WRONG
         "preconnect_queue": PASS,
         "buffer_cadence": PASS,         # was FAIL, and the FAIL was ours: the
                                         # connect after preconnect_queue's ABORT

@@ -269,6 +269,8 @@ def _fix23_station(monkeypatch, *, host="Windows WASAPI", varying=True,
 
     class ScriptedStream(FakeStream):
         device = (17, 18)
+        samplerate = audio.CARD_RATE_HZ
+        dtype = ('float32', 'float32')
         active = True
 
         def start(self):
@@ -287,8 +289,12 @@ def _fix23_station(monkeypatch, *, host="Windows WASAPI", varying=True,
         made.append(s)
         return s
 
+    native = dict(rate=audio.CARD_RATE_HZ, channels=1)
+    monkeypatch.setattr(audio, "native_stream_format", lambda *a, **kw: dict(
+        input=native, output=native, host_buffer_frames=[128, 128]))
     monkeypatch.setitem(__import__("sys").modules, "sounddevice", SimpleNamespace(
-        Stream=stream, query_devices=lambda device: {"hostapi": 3},
+        Stream=stream, WasapiSettings=lambda **kw: kw,
+        query_devices=lambda device: {"hostapi": 3},
         query_hostapis=lambda api: {"name": host}))
     return StationAudio(input_device="fake-in", output_device="fake-out", blocksize=128), made
 

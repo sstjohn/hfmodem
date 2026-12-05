@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""VARA HF stations: a queried final 1078/63 acknowledges the over,
+"""stations: a queried final 1078/63 acknowledges the over,
 then draws 60/1241, not the DATA retry the KE8PLM postmortem supposed.
 """
 import numpy as np

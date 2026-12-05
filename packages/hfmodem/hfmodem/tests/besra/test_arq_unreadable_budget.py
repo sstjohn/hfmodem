@@ -33,7 +33,7 @@ import re
 
 from hfmodem.besra import crc
 from hfmodem.besra.arq.session import (
-    BREAK, CONACK, DISC, END, _UNDELIVERED_BUDGET, ArqSession, _dataack_for,
+    BREAK, CONACK, DISC, END, IDLE, _UNDELIVERED_BUDGET, ArqSession, _dataack_for,
     _datanak_for, _is_datanak, _type_of,
 )
 from hfmodem.besra.host import protocol as P
@@ -182,6 +182,7 @@ class _Link:
         """Take the link and hand it straight back: the peer's next frame opens a
         stint that has read nothing of its own."""
         self.sess.queue_data(b"a reply")
+        self.sess.on_receive(IDLE, b"", _SID, True)
         self.sess.on_receive(_dataack_for(90), b"", _SID, True)
         self.sess.on_receive(BREAK, b"", _SID, True)
 

@@ -4,6 +4,7 @@
 """Config loading: the shipped example parses; every validation error fires."""
 
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -38,7 +39,7 @@ def test_example_config(tmp_path):
     assert all(m.data_port == 0 for m in cfg.modems[-2:])
 
     kestrel = cfg.modem("kestrel")
-    assert kestrel.spawn is not None and kestrel.spawn[0] == "python3"
+    assert kestrel.spawn is not None and kestrel.spawn[0] == sys.executable
     assert kestrel.spawn[2] == "hfmodem.kestrel.host.run_server"
     assert kestrel.quirks.preconnect_queue is True       # LoopbackModem buffers pre-connect writes (spec §7.4)
     assert kestrel.quirks.version_reply is True          # default
@@ -133,3 +134,14 @@ def test_rig_section(tmp_path):
 def test_validation_errors(tmp_path, text, match):
     with pytest.raises(ConfigError, match=match):
         load_text(tmp_path, text)
+
+
+@pytest.mark.parametrize('filename', ['site-home.toml', 'site-remote.toml'])
+def test_every_shipped_spawn_uses_configured_absolute_interpreter(filename, tmp_path):
+    from hfhost.supervisor import Supervisor
+    cfg = load(EXAMPLE.parent / filename)
+    sup = Supervisor(cfg, str(tmp_path))
+    owners = [sup.process_for(modem.name) for modem in cfg.modems
+              if modem.spawn is not None or modem.spawn_group is not None]
+    assert owners
+    assert all(owner.argv[0] == sys.executable and owner.pid is None for owner in owners)

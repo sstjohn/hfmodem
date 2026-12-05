@@ -9,7 +9,7 @@ message types, the marker bit assignment, the length-prefixed data framing — i
 **kestrel's own** design for the kestrel<->kestrel link, and is not the VARA HF
 control-frame format: those control bytes ride a separate CONTROL waveform the
 spec does not describe (spec 05 §5.7). So these frames link two kestrels; a
-VARA HF peer's connect/ACK exchange is not what this module encodes.
+peer's connect/ACK exchange is not what this module encodes.
 
 Marker byte (the CRC-protected 44th frame byte, `FrameResult.marker`):
     * DATA frame:    bit7 = last-block-of-over flag, bits0..5 = sequence (mod 64).
@@ -148,7 +148,7 @@ def classify(frame_result) -> RxFrame:
 # --------------------------------------------------------------------------- #
 # Length-prefixed data framing (ours) — reassembly across 43-byte blocks.
 #
-# VARA signals total message length out-of-band (rx docstring); kestrel<->kestrel
+# Recorded sessions carry total message length out-of-band (rx docstring); kestrel<->kestrel
 # instead prefixes each host `transmit()` blob with a 4-byte big-endian length,
 # concatenates, and chops into 43-byte blocks (last one zero-padded). The
 # receiver parses length prefixes to deliver exactly the bytes written, ignoring

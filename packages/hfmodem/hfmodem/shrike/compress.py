@@ -144,6 +144,14 @@ def bit_stream(data_type: int) -> bool:
 _TEXT, _SIC, _PARAMETERS = range(3)
 
 
+class SupervisorLimitError(ValueError):
+    """Bounded supervisor assembly failed; text before the boundary survives."""
+
+    def __init__(self, reason: str, text: bytes = b""):
+        super().__init__(reason)
+        self.text = text
+
+
 class Supervisor:
     """One link direction's character stream turned back into host bytes.
 
@@ -163,13 +171,36 @@ class Supervisor:
     witness for the pair is a keyed link, `test_p1transparent`.
     """
 
-    def __init__(self):
+    def __init__(self, *, max_block_bytes: int | None = None,
+                 max_block_seconds: float | None = None,
+                 max_blocks: int | None = None):
+        if any(v is not None and v <= 0 for v in
+               (max_block_bytes, max_block_seconds, max_blocks)):
+            raise ValueError("supervisor limits must be positive")
+        self.max_block_bytes = max_block_bytes
+        self.max_block_seconds = max_block_seconds
+        self.max_blocks = max_blocks
+        self._opened = None
         self._state = _TEXT
         self._block = bytearray()
         self.blocks: list[tuple[str, bytes]] = []
         """Function blocks read and not yet taken: code, parameters."""
 
-    def feed(self, chars: bytes) -> bytes:
+    def advance(self, now: float) -> None:
+        if (self._state != _TEXT and self._opened is not None
+                and self.max_block_seconds is not None
+                and now - self._opened >= self.max_block_seconds):
+            self._fail("supervisor expiry")
+
+    def _fail(self, reason: str, text: bytes = b"") -> None:
+        self._state = _TEXT
+        self._block.clear()
+        self._opened = None
+        raise SupervisorLimitError(reason, text)
+
+    def feed(self, chars: bytes, *, now: float | None = None) -> bytes:
+        if now is not None:
+            self.advance(now)
         out = bytearray()
         for c in chars:
             if c == spec.IDLE:
@@ -183,12 +214,19 @@ class Supervisor:
                     self._state = _PARAMETERS
             elif self._state == _PARAMETERS:
                 if c == SI_END:
+                    if self.max_blocks is not None and len(self.blocks) >= self.max_blocks:
+                        self._fail("supervisor metadata overflow", bytes(out))
                     self.blocks.append((chr(self._block[0]), bytes(self._block[1:])))
+                    self._block.clear()
                     self._state = _TEXT
                 else:
+                    if (self.max_block_bytes is not None
+                            and len(self._block) >= self.max_block_bytes):
+                        self._fail("supervisor overflow", bytes(out))
                     self._block.append(c)
             elif c == SB:
                 self._state = _SIC
+                self._opened = now
             else:
                 out.append(c)
         return bytes(out)

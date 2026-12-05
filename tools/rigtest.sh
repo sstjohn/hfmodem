@@ -262,7 +262,7 @@ vara() {
   # wrapper advertising a bandwidth the tool refuses cost two full preflights
   # on 2026-08-13. BW500 is a genuinely different alphabet -- 14 carriers on a
   # 46.9 Hz lattice against kestrel's 70 on 23.4 Hz. kestrel both reads and keys
-  # it as of 2026-08-15, and a VARA HF station answers the request -- but the connect
+  # it as of 2026-08-15, and a station answers the request -- but the connect
   # cannot COMPLETE: step 4 rides a wideband DATA frame and the 500 Hz byte
   # layout is unestablished, so the gateway answers and then waits out its
   # pending timer for a caller-ID that never arrives. Still refused, now for the

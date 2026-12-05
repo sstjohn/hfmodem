@@ -410,6 +410,9 @@ def recorded_session():
 
 
 def sample_arm(monkeypatch, *, breathe, keyed=False):
+    # This clock charges Python calls, not native CPU work. Keep its workload
+    # in Python; native latency is covered by elapsed-time admission tests.
+    monkeypatch.setenv('HFMODEM_NATIVE', '0')
     reader = recorded_session()
     reader.breathe = breathe
     device = SampleCapture(monkeypatch)

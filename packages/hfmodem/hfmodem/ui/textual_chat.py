@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 from __future__ import annotations
 
-import argparse
 import asyncio
 from contextlib import contextmanager
 from dataclasses import replace
@@ -1240,11 +1239,12 @@ class ChatApp(App):
         self.screen_stack[0].set_class(event.size.width < 40 or event.size.height < 12, 'compact')
 
 
+from .chat_parser import build_parser
+
+
 def main(argv=None):
     from ..contact.chat_fake import FakeSession, SCENARIOS
-    parser = argparse.ArgumentParser(description='Kestrel chat offline prototype; no radio attachment')
-    parser.add_argument('--scenario', choices=tuple(SCENARIOS), default='idle-monitoring')
-    parser.add_argument('--list', action='store_true', help='list the fake scenarios and exit')
+    parser = build_parser()
     args = parser.parse_args(argv)
     if args.list:
         print('\n'.join(SCENARIOS))

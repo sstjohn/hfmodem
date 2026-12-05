@@ -944,3 +944,11 @@ def test_barrier_wait_continues_for_an_orphaned_descendant(harness):
         parent.wait(timeout=10)
     assert harness.reached('orphan')['point'] == 'orphan'
     harness.release('orphan')
+
+
+def test_shim_refuses_wasapi_and_native_pointers():
+    with pytest.raises(shim.PortAudioError, match='does not support WASAPI'):
+        shim.WasapiSettings(exclusive=True)
+    for owner, name in ((shim._ffi, 'addressof'), (shim._lib, 'Pa_GetDeviceInfo')):
+        with pytest.raises(shim.PortAudioError, match='no native PortAudio pointers'):
+            getattr(owner, name)

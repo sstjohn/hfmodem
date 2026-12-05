@@ -49,13 +49,15 @@ def test_r1_genuine_admitted_phase_refinement_keeps_floor_and_answer_precedence(
                  peer_watch_generation=m.peer_watch.generation)
     m.observe(reg, now=at+158400)
     assert m.peer_phase.onset == at
-    assert m.next_offer_at == KEY+960000 and m.peer_watch.attempts == 1
+    assert m.next_offer_at == KEY+960000 and m.peer_watch is None
+    assert m.breakins == 1
     m.reschedule_breakin(at+163200-m.lead)
     p = m.decide(at+163200-m.lead)
     assert p.state == p4turn.State.IRS_ANSWER and p.accepted_target == at
     assert p.stream_sample == at+163200 and m.can_key(p)
     m.keyed(p.stream_sample)
-    assert m.next_offer_at == KEY+960000 and m.peer_watch.attempts == 1
+    assert m.next_offer_at == KEY+960000 and m.peer_watch is None
+    assert m.breakins == 1
     assert a.tx_acked_bytes == 0
 
 

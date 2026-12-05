@@ -184,14 +184,14 @@ def test_the_greeting_is_answered_once_and_the_rest_of_the_session_is_silent():
 
     Two of those seconds are a third station calling two gateways in turn
     (`corpora.ONAIR_STRANGER_REQUESTS`), which is the harder half of the claim:
-    somebody else's handshake on our frequency is a VARA HF station, and answering it
+    somebody else's handshake on our frequency is a station, and answering it
     would key at a station we are not in session with.
 
     One keying, and it is the per-over response that leaves the gateway sending
     [spec 05 §5.3.3]: the turn was the peer's and nothing was queued here, so
     claiming it would be the turn-idle mistake that killed the earlier sessions.
 
-    That answer is the 11-symbol two-tone control burst. VARA HF stations on
+    That answer is the 11-symbol two-tone control burst. Stations on
     2026-08-26, one recording per direction, answered every DATA over of three sessions with it and with nothing else —
     thirteen occurrences, both directions — and neither keyed a 32-symbol frame
     anywhere in any of the three, which is what `session-over-response` would
@@ -406,7 +406,7 @@ def test_the_second_over_of_a_greeting_is_read_off_the_columns_not_the_argmax():
     read hands the turbo decoder hundreds of confidently wrong bits and the soft
     one does not. The surviving tap reads 19/24 hard on over 2 and still fails
     its CRC; both soft reads retain the exact original payloads. Those bytes
-    matched what a VARA HF receiver delivered off the original rig recording,
+    matched what a receiver delivered off the original rig recording,
     all 154 of them.
     """
     got = []

@@ -659,10 +659,15 @@ class Converter:
             path.write_text(json.dumps(record, indent=2) + '\n')
 
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--root', type=Path, default=None, help='repository holding working/ and station.toml')
     ap.add_argument('--dry-run', action='store_true', help='read and count, write nothing')
+    return ap
+
+
+def main():
+    ap = build_parser()
     args = ap.parse_args()
     conv = Converter(args.root or default_root())
     got = conv.run(write=not args.dry_run)

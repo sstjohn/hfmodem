@@ -10,11 +10,14 @@ host CLI remains the radio-less loopback server.
 """
 from __future__ import annotations
 
+from ..vara import completion as _completion
+
 import inspect
 import queue
 import re
 import threading
 import time
+import math
 from collections import deque
 from dataclasses import dataclass
 
@@ -30,7 +33,7 @@ from ..tx.cq import synth_frame
 from ..vara import cipher as CIPHER
 from ..vara.vara_arq import CALLER_UNKNOWN, VaraStationHandshake, VaraState
 
-#: VARA's BUSY (an idle VARA HF station hearing 14 CQFRAMEs): ON
+#: VARA BUSY (an idle station hearing 14 CQFRAMEs): ON
 #: 0.02-0.21 s after the far end keys, OFF 1.48-1.75 s after it unkeys, and never for
 #: continuous band noise at -5 dB SNR. Our gate closes
 #: 0.13 s after a signal, so a 1.45 s hold lands OFF inside that span, and a minimum
@@ -114,14 +117,14 @@ class _HostIO:
         self._refused = self.modem._stopping
         if not self._refused:
             if marks is None:
-                self.transport.tx(samples)
+                return self.transport.tx(samples)
             elif 'marks' in inspect.signature(self.transport.tx).parameters:
-                self.transport.tx(samples, marks=marks)
+                return self.transport.tx(samples, marks=marks)
             else:
                 if not getattr(self.transport, '_refused', False):
                     for k in range(len(marks[0])):
                         marks[1](k)
-                self.transport.tx(samples)
+                return self.transport.tx(samples)
 
     def warning(self, message):
         report = getattr(self.transport, 'warning', None)
@@ -150,7 +153,8 @@ class _HostIO:
             if report is not None and not self.modem.station._cipher_mode:
                 report('UNENCRYPTED LINK')
             self.modem.observer.modem_connected(caller, called, bw)
-            # VARA reports the received caller's capability after CONNECTED.
+            # Recorded host sessions report the received caller's capability
+            # after CONNECTED.
             # Our local high-speed enable is not evidence about that caller.
             report = getattr(self.modem.observer, 'modem_registered', None)
             marked = self.modem.station.peer_high_speed
@@ -220,7 +224,9 @@ class VaraHostModem(ModemCore):
     def __init__(self, transport, *, bandwidth='2300', high_speed=True,
                  answer_cipher_modes='none', regulatory='', clock=time.monotonic,
                  kiss_tx_queue=None, receive_context=None,
-                 payload_boundary=None, authority=None, control_fence=None):
+                 payload_boundary=None, authority=None, control_fence=None,
+                 station_options=None):
+        self._station_options = {} if station_options is None else dict(station_options)
         inherit_boundaries(self, transport)
         self.observer = None
         self._clock = clock
@@ -292,7 +298,8 @@ class VaraHostModem(ModemCore):
                                        compression=self._compression, chat=self._chat,
                                        answer_cipher_modes=self._answer_cipher_modes,
                                        regulatory=self._regulatory,
-                                       cr_retry_form='rekey32' if self._session_mode else 'full')
+                                       cr_retry_form='rekey32' if self._session_mode else 'full',
+                                       **self._station_options)
         inherit_boundaries(station, self)
         station.receive_context = self.receive_context
         station.cq_detector = self._cq_detector
@@ -397,8 +404,8 @@ class VaraHostModem(ModemCore):
             if self._heartbeat_reply is None:
                 self._heartbeat_reply = reply
 
-    def report_channel_activity(self, active, *, kiss_active=None):
-        """Publish owner-observed receive activity as VARA's BUSY, independently of link state."""
+    def report_channel_activity(self, active, *, kiss_active=None, timers=True):
+        """Publish owner-observed receive activity as VARA BUSY, independently of link state."""
         now, active = self._clock(), bool(active)
         if active != self._activity:
             self._activity, self._activity_since = active, now
@@ -410,7 +417,7 @@ class VaraHostModem(ModemCore):
             busy = False
         if self.kiss_tx_queue is not None:
             self.kiss_tx_queue.activity(active if kiss_active is None else kiss_active)
-        if self._stopping or busy == self._channel_busy:
+        if not timers or self._stopping or busy == self._channel_busy:
             return
         self._channel_busy = busy
         detail = getattr(self._transport, 'busy_detail', None)
@@ -419,6 +426,25 @@ class VaraHostModem(ModemCore):
         report = getattr(self.observer, 'modem_busy', None)
         if report is not None:
             report(busy)
+
+    def channel_activity_due_in(self):
+        """Next BUSY transition for the most recently admitted receive activity."""
+        if self._stopping:
+            return None
+        if self._activity and not self._channel_busy:
+            hold = BUSY_ON_S
+        elif not self._activity and self._channel_busy is not False:
+            if self._channel_busy is None:
+                return 0.0
+            hold = BUSY_HOLD_S
+        else:
+            return None
+        deadline = self._activity_since + hold
+        # Match report_channel_activity's subtraction, including its rounding.
+        # For example 1.27 - 1.07 is still less than the native 0.2 s hold.
+        if deadline - self._activity_since < hold:
+            deadline = math.nextafter(deadline, math.inf)
+        return max(0.0, deadline - self._clock())
 
     def _enqueue(self, event):
         if self._stopping:
@@ -498,9 +524,10 @@ class VaraHostModem(ModemCore):
 
     def clean_tx_buffer(self):
         with self._lock:
-            # VARA answers at once. The owner may be keying, or about to: the
-            # verdict it published at key-up, or the station's own now, answers
-            # a refusal here; only a clear that succeeds waits for the owner.
+            # Recorded host sessions answer at once. The owner may be keying,
+            # or about to: the verdict it published at key-up, or the station's
+            # own now, answers a refusal here; only a clear that succeeds waits
+            # for the owner.
             verdict = self._keyed_clean or self.station.clean_verdict
             if self.observer and (verdict == 'FAILED ' or verdict == 'BUFFEREMPTY'
                                   and not self._queued_original):
@@ -549,6 +576,9 @@ class VaraHostModem(ModemCore):
         return None
 
     def _send_broadcast(self, message):
+        note: object
+        result: object
+        sent: object
         station = self.station
         if self._frame_admission_refusal() or self.observer is None or self._channel_busy:
             return TxDisposition.CONTENDED
@@ -563,28 +593,49 @@ class VaraHostModem(ModemCore):
                 self.observer.modem_bitrate(level, {1: 18, 2: 41, 4: 88}[level], True)
         self.attempt_caller = None
         self._broadcast_bracket = True
-        try:
-            station._key(True)
-            note = getattr(station.io, 'tx_metadata', None)
-            if note is not None:
-                note(protocol='VARA', packet_kind='BROADCAST', label='BROADCAST',
-                     speed_level=level, bandwidth_hz=500,
-                     modulation='DBPSK' if level == 4 else 'index modulation',
-                     host_bitrate_level=level, frame_count=len(frames),
-                     source=message.source, destination=message.destination,
-                     link_state=station.state)
-            station.io.tx(audio, marks=(offsets, started))
-            sent = station._tx_went_out()
-            result = self._kiss_tx_result(sent)
-        finally:
-            try:
-                station._key(False)
-            finally:
+        def _tx_block_1():
+            def _tx_resume_2(_tx_value_3):
+                nonlocal note
+                note = getattr(station.io, 'tx_metadata', None)
+                if note is not None:
+                    note(protocol='VARA', packet_kind='BROADCAST', label='BROADCAST',
+                         speed_level=level, bandwidth_hz=500,
+                         modulation='DBPSK' if level == 4 else 'index modulation',
+                         host_bitrate_level=level, frame_count=len(frames),
+                         source=message.source, destination=message.destination,
+                         link_state=station.state)
+                def _tx_resume_4(_tx_value_5):
+                    nonlocal result, sent
+                    sent = station._tx_went_out()
+                    result = self._kiss_tx_result(sent)
+                    return _completion.NEXT
+                return _completion.then(station.io.tx(audio, marks=(offsets, started)), _tx_resume_4)
+            return _completion.then(station._key(True), _tx_resume_2)
+        def _tx_block_6():
+            return _completion.NEXT
+        def _tx_block_7():
+            def _tx_block_8():
+                def _tx_resume_9(_tx_value_10):
+                    return _completion.NEXT
+                return _completion.then(station._key(False), _tx_resume_9)
+            def _tx_block_11():
+                return _completion.NEXT
+            def _tx_block_12():
                 if self._broadcast_keyed:
                     station.io.report_ptt(False)
                 self._broadcast_bracket = self._broadcast_keyed = False
-        self._check_unkey()
-        return result
+                return _completion.NEXT
+            def _tx_after_13(_tx_flow_14):
+                if _tx_flow_14.kind != "next":
+                    return _tx_flow_14
+                return _completion.NEXT
+            return _completion.then(_completion.protected(_tx_block_8, [], _tx_block_11, _tx_block_12), _tx_after_13)
+        def _tx_after_15(_tx_flow_16):
+            if _tx_flow_16.kind == "return":
+                return _tx_flow_16.value
+            self._check_unkey()
+            return result
+        return _completion.then(_completion.protected(_tx_block_1, [], _tx_block_6, _tx_block_7), _tx_after_15)
 
     def _check_unkey(self):
         unkeyed = getattr(self._transport, 'unkey_confirmed', None)
@@ -602,39 +653,71 @@ class VaraHostModem(ModemCore):
         return TxDisposition.PARTIAL
 
     def service_kiss_queue(self):
+        admit: object
+        head: object
+        keys: object
+        result: object
+        unkeyed: object
         tx_queue = self.kiss_tx_queue
         if tx_queue is None:
             return None
-        with self._lock:
-            if (self._frame_admission_refusal() or self.observer is None
-                    or self._channel_busy or self._activity):
-                return None
-            head = tx_queue.claim()
-            if head is None:
-                return None
-            result = TxDisposition.REFUSED_BEFORE_KEY
-            keys = self.key_sequence
-            try:
-                admit = getattr(self._transport, 'admit_kiss', None)
-                result = admit(self) if admit is not None else None
-                if result is None:
-                    result = self._send_broadcast(head.value)
-                    if result is TxDisposition.PARTIAL:
-                        raise OSError('KISS transmit failed after keying')
-                    if result is TxDisposition.UNKEY_UNCONFIRMED:
-                        raise RuntimeError('KISS physical unkey was not confirmed')
-            except BaseException:
-                unkeyed = getattr(self._transport, 'unkey_confirmed', None)
-                result = (TxDisposition.UNKEY_UNCONFIRMED
-                          if result is TxDisposition.UNKEY_UNCONFIRMED or self._ptt_active
-                          or (unkeyed is not None and not unkeyed())
-                          else TxDisposition.PARTIAL
-                          if result is TxDisposition.PARTIAL or self.key_sequence != keys
-                          else TxDisposition.REFUSED_BEFORE_KEY)
-                tx_queue.finish(head, result)
-                raise
-            tx_queue.finish(head, result)
-            return result
+        def _tx_block_1():
+            def _tx_after_2():
+                nonlocal head
+                head = tx_queue.claim()
+                def _tx_after_3():
+                    nonlocal keys, result
+                    result = TxDisposition.REFUSED_BEFORE_KEY
+                    keys = self.key_sequence
+                    def _tx_block_4():
+                        nonlocal admit, result
+                        admit = getattr(self._transport, 'admit_kiss', None)
+                        result = admit(self) if admit is not None else None
+                        def _tx_after_5():
+                            return _completion.NEXT
+                        if result is None:
+                            def _tx_resume_6(_tx_value_7):
+                                nonlocal result
+                                result = _tx_value_7
+                                if result is TxDisposition.PARTIAL:
+                                    raise OSError('KISS transmit failed after keying')
+                                if result is TxDisposition.UNKEY_UNCONFIRMED:
+                                    raise RuntimeError('KISS physical unkey was not confirmed')
+                                return _tx_after_5()
+                            return _completion.then(self._send_broadcast(head.value), _tx_resume_6)
+                        return _tx_after_5()
+                    def _tx_block_8():
+                        return _completion.NEXT
+                    def _tx_block_9():
+                        return _completion.NEXT
+                    def _tx_block_11(_tx_error_10):
+                        nonlocal result, unkeyed
+                        unkeyed = getattr(self._transport, 'unkey_confirmed', None)
+                        result = (TxDisposition.UNKEY_UNCONFIRMED
+                                  if result is TxDisposition.UNKEY_UNCONFIRMED or self._ptt_active
+                                  or (unkeyed is not None and not unkeyed())
+                                  else TxDisposition.PARTIAL
+                                  if result is TxDisposition.PARTIAL or self.key_sequence != keys
+                                  else TxDisposition.REFUSED_BEFORE_KEY)
+                        tx_queue.finish(head, result)
+                        raise _tx_error_10
+                    def _tx_after_12(_tx_flow_13):
+                        if _tx_flow_13.kind != "next":
+                            return _tx_flow_13
+                        tx_queue.finish(head, result)
+                        return _completion.returned(result)
+                    return _completion.then(_completion.protected(_tx_block_4, [(lambda error: isinstance(error, BaseException), _tx_block_11)], _tx_block_8, _tx_block_9), _tx_after_12)
+                if head is None:
+                    return _completion.returned(None)
+                return _tx_after_3()
+            if self._frame_admission_refusal() or self.observer is None or self._channel_busy or self._activity:
+                return _completion.returned(None)
+            return _tx_after_2()
+        def _tx_after_14(_tx_flow_15):
+            if _tx_flow_15.kind == "return":
+                return _tx_flow_15.value
+            return
+        return _completion.then(_completion.with_context(self._lock, _tx_block_1), _tx_after_14)
 
     def send_cq(self, call, bw, *, force=False):
         if self._cq_pending:
@@ -685,6 +768,7 @@ class VaraHostModem(ModemCore):
     def _send_cq(self, kind, value, force=False, admitted_station=None):
         # Kestrel-only one-shot override: bypass detected channel occupancy,
         # never connection ownership, a prior key-up, or transport/hardware guards.
+        result: object
         if (self.observer is None or (self._channel_busy and not force)
                 or self._stopping or self._admission_closing or self._intent_active
                 or self.incoming_pending or self._ptt_active or self._keyed_clean is not None
@@ -695,20 +779,40 @@ class VaraHostModem(ModemCore):
         audio = synth_beacon(value) if beacon else synth_frame(value)
         self.attempt_caller = None
         self.observer.modem_pending()
-        try:
-            self.station._key(True)
-            self._release_cq_rejections()
-            self.observer.modem_bitrate(*((2, 41) if beacon else (1, 18)), True)
-            self.station._transmit_audio(audio, packet_kind='BEACON' if beacon else 'CQ', modulation='MFSK')
-            result = self._kiss_tx_result(self.station._tx_went_out())
-            if force and not self.station._tx_went_out():
-                self.observer.modem_forced_frame_refused()
-        finally:
-            try:
-                self.station._key(False)
-            finally:
+        def _tx_block_1():
+            def _tx_resume_2(_tx_value_3):
+                self._release_cq_rejections()
+                self.observer.modem_bitrate(*((2, 41) if beacon else (1, 18)), True)
+                def _tx_resume_4(_tx_value_5):
+                    nonlocal result
+                    result = self._kiss_tx_result(self.station._tx_went_out())
+                    if force and not self.station._tx_went_out():
+                        self.observer.modem_forced_frame_refused()
+                    return _completion.NEXT
+                return _completion.then(self.station._transmit_audio(audio, packet_kind='BEACON' if beacon else 'CQ', modulation='MFSK'), _tx_resume_4)
+            return _completion.then(self.station._key(True), _tx_resume_2)
+        def _tx_block_6():
+            return _completion.NEXT
+        def _tx_block_7():
+            def _tx_block_8():
+                def _tx_resume_9(_tx_value_10):
+                    return _completion.NEXT
+                return _completion.then(self.station._key(False), _tx_resume_9)
+            def _tx_block_11():
+                return _completion.NEXT
+            def _tx_block_12():
                 self.observer.modem_pending(cancel=True)
-        return result
+                return _completion.NEXT
+            def _tx_after_13(_tx_flow_14):
+                if _tx_flow_14.kind != "next":
+                    return _tx_flow_14
+                return _completion.NEXT
+            return _completion.then(_completion.protected(_tx_block_8, [], _tx_block_11, _tx_block_12), _tx_after_13)
+        def _tx_after_15(_tx_flow_16):
+            if _tx_flow_16.kind == "return":
+                return _tx_flow_16.value
+            return result
+        return _completion.then(_completion.protected(_tx_block_1, [], _tx_block_6, _tx_block_7), _tx_after_15)
 
     def disconnect(self):
         with self._lock:
@@ -731,13 +835,45 @@ class VaraHostModem(ModemCore):
 
     def poll(self):
         """Apply queued host commands and publish driver state on its owner thread."""
-        with self._lock:
-            self._poll()
-            reply, self._heartbeat_reply = self._heartbeat_reply, None
-            if reply is not None and not self._stopping:
-                reply()
+        reply: object
+        def _tx_block_1():
+            def _tx_resume_2(_tx_value_3):
+                nonlocal reply
+                reply, self._heartbeat_reply = self._heartbeat_reply, None
+                if reply is not None and not self._stopping:
+                    reply()
+                return _completion.NEXT
+            return _completion.then(self._poll(), _tx_resume_2)
+        def _tx_after_4(_tx_flow_5):
+            if _tx_flow_5.kind == "return":
+                return _tx_flow_5.value
+            return
+        return _completion.then(_completion.with_context(self._lock, _tx_block_1), _tx_after_4)
 
-    def _poll(self):
+    def poll_registration(self):
+        due = self._registration_due
+        if due is not None and self.observer is not None and self._clock() >= due:
+            # A modem answers each MYCALL five seconds later, naming the
+            # calls when high speed capable, then reports its encryption.
+            self._registration_due = None
+            report = getattr(self.observer, 'modem_registered', None)
+            if report is not None:
+                report(' '.join(['REGISTERED', *self._mycall]) if self._high_speed else 'REGISTERED')
+                if CIPHER.provider() is None:
+                    report('ENCRYPTION DISABLED')
+
+    def _poll(self, *, timers=True, commands=True, close=True):
+        """Publish state, with explicit admission for staged commands and close.
+
+        The real-time owner retains the default combined drain. A staged RX
+        continuation may publish its result without consuming HOST or TIMERS.
+        """
+        _: object
+        depth: object
+        kind: object
+        listening: object
+        live: object
+        result: object
         if self._stopping:
             if self._retired_attachment:
                 return
@@ -759,168 +895,240 @@ class VaraHostModem(ModemCore):
             self._connected = False
             self.observer = None
             return
-        due = self._registration_due
-        if due is not None and self.observer is not None and self._clock() >= due:
-            # A VARA HF modem answers each MYCALL five seconds later, naming the
-            # calls when high speed capable, then reports its encryption.
-            self._registration_due = None
-            report = getattr(self.observer, 'modem_registered', None)
-            if report is not None:
-                report(' '.join(['REGISTERED', *self._mycall]) if self._high_speed else 'REGISTERED')
-                if CIPHER.provider() is None:
-                    report('ENCRYPTION DISABLED')
+        if timers:
+            self.poll_registration()
         pending_cq = None
-        for _ in range(64):
-            if self._stopping:
-                self._poll()
-                return
-            try:
-                ev = self._events.get_nowait()
-            except queue.Empty:
-                break
-            kind = ev[0]
-            if kind in ('abort', 'stop'):
-                if kind == 'stop':
-                    pending_cq = None
-                    self._cq_pending = False
-                    self._cq_rejections.clear()
-                self._replace_station(reason='host abort')
-                if self._connected and self.observer:
-                    self.observer.modem_disconnected()
-                self._connected = False
-                if kind == 'stop':
-                    self.observer = None
-                elif self._listen:
-                    self.station.listen()
-                if kind == 'abort' and len(ev) > 1 and ev[1] is not None:
-                    ev[1]()
-            elif kind in ('cq', 'beacon'):
-                if pending_cq is None:
-                    pending_cq = ev
-            elif kind == 'calls':
-                self._mycall = ev[1]
-                self._registration_due = self._clock() + 5.0
-                self.station.mycalls = list(self._mycall)
-            elif kind == 'compression':
-                self.station.set_compression(ev[1])
-                self._compression = ev[1]
-            elif kind == 'bandwidth':
-                self._bandwidth = ev[1]  # next connection, never mutate live PHY
-                if (self.station.bw != ev[1] and not self._intent_active
-                        and self.station.state in (VaraState.DISCONNECTED, VaraState.LISTENING)):
-                    listening = self.station.state == VaraState.LISTENING
-                    self._replace_station(preserve_data=True)
-                    if listening:
-                        self.station.listen()
-            elif kind == 'session':
-                self._session_mode = ev[1]
-            elif kind == 'listen':
-                self._listen = ev[1]
-                if self.station.state in (VaraState.CONNECTED, VaraState.DISCONNECTING):
-                    # LISTEN is a contact boundary even when its value does not
-                    # change. Unlike DISCONNECT, VARA does not drain pending
-                    # payload. Keep the ledger until actual close retirement:
-                    # unsent bytes are discarded, never credited as delivered.
-                    self._admission_closing = True
-                    self._closing = self._close_discards = True
-                    self._close_reason = 'LISTEN ON' if ev[1] else 'LISTEN OFF'
-                else:
-                    if self.station.state == VaraState.DISCONNECTED:
+        def _tx_block_2(_tx_item_1):
+            nonlocal _
+            _ = _tx_item_1
+            def _tx_after_3():
+                def _tx_block_4():
+                    nonlocal ev
+                    ev = self._events.get_nowait()
+                    return _completion.NEXT
+                def _tx_block_5():
+                    return _completion.NEXT
+                def _tx_block_6():
+                    return _completion.NEXT
+                def _tx_block_8(_tx_error_7):
+                    return _completion.BREAK
+                def _tx_after_9(_tx_flow_10):
+                    nonlocal kind, listening, pending_cq, result
+                    if _tx_flow_10.kind != "next":
+                        return _tx_flow_10
+                    kind = ev[0]
+                    def _tx_after_11():
+                        return _completion.NEXT
+                    if kind in ('abort', 'stop'):
+                        if kind == 'stop':
+                            pending_cq = None
+                            self._cq_pending = False
+                            self._cq_rejections.clear()
+                        self._replace_station(reason='host abort')
+                        if self._connected and self.observer:
+                            self.observer.modem_disconnected()
+                        self._connected = False
+                        if kind == 'stop':
+                            self.observer = None
+                        elif self._listen:
+                            self.station.listen()
+                        if kind == 'abort' and len(ev) > 1 and ev[1] is not None:
+                            ev[1]()
+                        return _tx_after_11()
+                    def _tx_after_12():
+                        return _tx_after_11()
+                    if kind in ('cq', 'beacon'):
+                        if pending_cq is None:
+                            pending_cq = ev
+                        return _tx_after_12()
+                    def _tx_after_13():
+                        return _tx_after_12()
+                    if kind == 'calls':
+                        self._mycall = ev[1]
+                        self._registration_due = self._clock() + 5.0
+                        self.station.mycalls = list(self._mycall)
+                        return _tx_after_13()
+                    def _tx_after_14():
+                        return _tx_after_13()
+                    if kind == 'compression':
+                        self.station.set_compression(ev[1])
+                        self._compression = ev[1]
+                        return _tx_after_14()
+                    def _tx_after_15():
+                        return _tx_after_14()
+                    if kind == 'bandwidth':
+                        self._bandwidth = ev[1]  # next connection, never mutate live PHY
+                        if (self.station.bw != ev[1] and not self._intent_active
+                                and self.station.state in (VaraState.DISCONNECTED, VaraState.LISTENING)):
+                            listening = self.station.state == VaraState.LISTENING
+                            self._replace_station(preserve_data=True)
+                            if listening:
+                                self.station.listen()
+                        return _tx_after_15()
+                    def _tx_after_16():
+                        return _tx_after_15()
+                    if kind == 'session':
+                        self._session_mode = ev[1]
+                        return _tx_after_16()
+                    def _tx_after_17():
+                        return _tx_after_16()
+                    if kind == 'listen':
+                        self._listen = ev[1]
+                        if self.station.state in (VaraState.CONNECTED, VaraState.DISCONNECTING):
+                            # LISTEN is a contact boundary even when its value does not
+                            # change. In recorded sessions, LISTEN closes without draining
+                            # pending payload; DISCONNECT drains it first. Keep the ledger
+                            # until actual close retirement:
+                            # unsent bytes are discarded, never credited as delivered.
+                            self._admission_closing = True
+                            self._closing = self._close_discards = True
+                            self._close_reason = 'LISTEN ON' if ev[1] else 'LISTEN OFF'
+                        else:
+                            if self.station.state == VaraState.DISCONNECTED:
+                                # Host writes before CONNECT belong to this connection. Preserve
+                                # their original bytes, not provisional framing from another BW.
+                                self._replace_station(preserve_data=True)
+                            self.station.listen(ev[1])
+                        return _tx_after_17()
+                    def _tx_after_18():
+                        return _tx_after_17()
+                    if kind == 'chat':
+                        self._chat = self.station.chat = ev[1]
+                        return _tx_after_18()
+                    def _tx_after_19():
+                        return _tx_after_18()
+                    if kind == 'clean':
+                        result = self.station.clean_tx_buffer()
+                        if result == 'OK':
+                            self._buffer = self.station.pending_bytes
+                        if self.observer:
+                            self.observer.modem_clean_tx_buffer(result)
+                            if result == 'OK':
+                                self.observer.modem_buffer(0)
+                        return _tx_after_19()
+                    def _tx_after_20():
+                        return _tx_after_19()
+                    if kind == 'connect':
+                        if pending_cq is not None:
+                            pending_cq = None
+                            self._cq_pending = False
                         self._replace_station(preserve_data=True)
-                    self.station.listen(ev[1])
-            elif kind == 'chat':
-                self._chat = self.station.chat = ev[1]
-            elif kind == 'clean':
-                result = self.station.clean_tx_buffer()
-                if result == 'OK':
-                    self._buffer = self.station.pending_bytes
-                if self.observer:
-                    self.observer.modem_clean_tx_buffer(result)
-                    if result == 'OK':
-                        self.observer.modem_buffer(0)
-            elif kind == 'connect':
-                if pending_cq is not None:
-                    pending_cq = None
-                    self._cq_pending = False
-                # Host writes before CONNECT belong to this connection. Preserve
-                # their original bytes, not provisional framing from another BW.
-                self._replace_station(preserve_data=True)
-                self._intent_active = True
-                self.station.originate(ev[2], ev[1])
-            elif kind == 'data':
-                self._queued_original -= len(ev[1])
-                self.station.send(ev[1])
-            elif kind == 'disconnect':
-                if pending_cq is not None:
-                    pending_cq = None
-                    self._cq_pending = False
-                self._closing = False
-                if self.station.state in (VaraState.CONNECTED, VaraState.DISCONNECTING):
-                    if self.station.role in ('initiator', 'responder'):
-                        self._closing = True
-                    elif self.observer:
-                        # Do not promise a close the protocol driver cannot key.
-                        self.observer.modem_disconnect_refused(
-                            'WRONG DISCONNECT: session role is unavailable')
-                        self._admission_closing = False
-                else:
-                    # Defensive DISCONNECT cancels an attempt, never a future link.
-                    self._replace_station()
+                        self._intent_active = True
+                        def _tx_resume_21(_tx_value_22):
+                            return _tx_after_20()
+                        return _completion.then(self.station.originate(ev[2], ev[1]), _tx_resume_21)
+                    def _tx_after_23():
+                        return _tx_after_20()
+                    if kind == 'data':
+                        self._queued_original -= len(ev[1])
+                        def _tx_resume_24(_tx_value_25):
+                            return _tx_after_23()
+                        return _completion.then(self.station.send(ev[1]), _tx_resume_24)
+                    elif kind == 'disconnect':
+                        if pending_cq is not None:
+                            pending_cq = None
+                            self._cq_pending = False
+                        self._closing = False
+                        if self.station.state in (VaraState.CONNECTED, VaraState.DISCONNECTING):
+                            if self.station.role in ('initiator', 'responder'):
+                                self._closing = True
+                            elif self.observer:
+                                # Do not promise a close the protocol driver cannot key.
+                                self.observer.modem_disconnect_refused(
+                                    'WRONG DISCONNECT: session role is unavailable')
+                                self._admission_closing = False
+                        else:
+                            # Defensive DISCONNECT cancels an attempt, never a future link.
+                            self._replace_station()
+                            if self._listen:
+                                self.station.listen()
+                            if self.observer:
+                                self.observer.modem_disconnected()
+                            self._admission_closing = False
+                    return _tx_after_23()
+                return _completion.then(_completion.protected(_tx_block_4, [(lambda error: isinstance(error, queue.Empty), _tx_block_8)], _tx_block_5, _tx_block_6), _tx_after_9)
+            if self._stopping:
+                def _tx_resume_26(_tx_value_27):
+                    return _completion.returned()
+                return _completion.then(self._poll(), _tx_resume_26)
+            return _tx_after_3()
+        def _tx_block_28():
+            return _completion.NEXT
+        def _tx_after_29(_tx_flow_30):
+            if _tx_flow_30.kind == "return":
+                return _tx_flow_30.value
+            def _tx_after_31():
+                if (self._intent_active and not self._connected and self.station.role == 'initiator'
+                        and self.station.state == VaraState.DISCONNECTED):
+                    # Once the link negotiated, the writes live only in its framed queue.
+                    self._replace_station(reason='call refused',
+                                          preserve_data=not self.station._compression_negotiated)
+                    self._intent_active = self._admission_closing = False
                     if self._listen:
                         self.station.listen()
                     if self.observer:
                         self.observer.modem_disconnected()
+                if self.incoming_pending and self.station.state in (VaraState.DISCONNECTED, VaraState.LISTENING):
+                    self._replace_station(reason='incoming acquisition failed')
                     self._admission_closing = False
-        if self._stopping:
-            self._poll()
-            return
-        if (self._intent_active and not self._connected and self.station.role == 'initiator'
-                and self.station.state == VaraState.DISCONNECTED):
-            # Once the link negotiated, the writes live only in its framed queue.
-            self._replace_station(reason='call refused',
-                                  preserve_data=not self.station._compression_negotiated)
-            self._intent_active = self._admission_closing = False
-            if self._listen:
-                self.station.listen()
-            if self.observer:
-                self.observer.modem_disconnected()
-        if self.incoming_pending and self.station.state in (VaraState.DISCONNECTED, VaraState.LISTENING):
-            self._replace_station(reason='incoming acquisition failed')
-            self._admission_closing = False
-            if self._listen:
-                self.station.listen()
-        if pending_cq is not None:
-            try:
-                self._send_cq(*pending_cq)
-            finally:
-                self._release_cq_rejections()
-                with self._cq_reply_lock:
-                    self._cq_pending = False
-                    self._cq_started = False
-        if not self._cq_pending and self._cq_rejections:
-            self._release_cq_rejections()
-            self._cq_started = False
-        if self._closing and (self._close_discards or not self.station.data_pending):
-            self.station.disconnect(acquire=True)
-        live = self.station.state in (VaraState.CONNECTED, VaraState.DISCONNECTING)
-        if self._connected and not live:
-            contact_ended(self.station, self._close_reason)
-            self._connected = False
-            self._closing = False
-            if self.observer:
-                self.observer.modem_disconnected()
-            self._replace_station(reason=self._close_reason)
-            self._admission_closing = False
-            if self._listen:
-                self.station.listen()
-        # LISTEN accepted behind ABORT can observe the old live station and
-        # latch closing admission. Reconcile only after the owner has consumed
-        # every queued intent and has actually settled at an idle boundary.
-        if (not self._closing and not self._intent_active and self._events.empty()
-                and self.station.state in (VaraState.DISCONNECTED, VaraState.LISTENING)):
-            self._admission_closing = False
-        depth = self.station.pending_bytes
-        if depth != self._buffer:
-            self._buffer = depth
-            if self.observer:
-                self.observer.modem_buffer(depth)
+                    if self._listen:
+                        self.station.listen()
+                def _tx_after_32():
+                    if not self._cq_pending and self._cq_rejections:
+                        self._release_cq_rejections()
+                        self._cq_started = False
+                    def _tx_after_33():
+                        nonlocal depth, live
+                        live = self.station.state in (VaraState.CONNECTED, VaraState.DISCONNECTING)
+                        if self._connected and not live:
+                            contact_ended(self.station, self._close_reason)
+                            self._connected = False
+                            self._closing = False
+                            if self.observer:
+                                self.observer.modem_disconnected()
+                            self._replace_station(reason=self._close_reason)
+                            self._admission_closing = False
+                            if self._listen:
+                                self.station.listen()
+                        # LISTEN accepted behind ABORT can observe the old live station and
+                        # latch closing admission. Reconcile only after the owner has consumed
+                        # every queued intent and has actually settled at an idle boundary.
+                        if (not self._closing and not self._intent_active and self._events.empty()
+                                and self.station.state in (VaraState.DISCONNECTED, VaraState.LISTENING)):
+                            self._admission_closing = False
+                        depth = self.station.pending_bytes
+                        if depth != self._buffer:
+                            self._buffer = depth
+                            if self.observer:
+                                self.observer.modem_buffer(depth)
+                        return
+                    if close and self._closing and (self._close_discards or not self.station.data_pending):
+                        def _tx_resume_34(_tx_value_35):
+                            return _tx_after_33()
+                        return _completion.then(self.station.disconnect(acquire=True), _tx_resume_34)
+                    return _tx_after_33()
+                if pending_cq is not None:
+                    def _tx_block_36():
+                        def _tx_resume_37(_tx_value_38):
+                            return _completion.NEXT
+                        return _completion.then(self._send_cq(*pending_cq), _tx_resume_37)
+                    def _tx_block_39():
+                        return _completion.NEXT
+                    def _tx_block_40():
+                        self._release_cq_rejections()
+                        with self._cq_reply_lock:
+                            self._cq_pending = False
+                            self._cq_started = False
+                        return _completion.NEXT
+                    def _tx_after_41(_tx_flow_42):
+                        if _tx_flow_42.kind == "return":
+                            return _tx_flow_42.value
+                        return _tx_after_32()
+                    return _completion.then(_completion.protected(_tx_block_36, [], _tx_block_39, _tx_block_40), _tx_after_41)
+                return _tx_after_32()
+            if self._stopping:
+                def _tx_resume_43(_tx_value_44):
+                    return
+                return _completion.then(self._poll(), _tx_resume_43)
+            return _tx_after_31()
+        return _completion.then(_completion.for_loop(range(64 if commands else 0), _tx_block_2, _tx_block_28), _tx_after_29)

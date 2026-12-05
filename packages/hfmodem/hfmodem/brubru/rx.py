@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 
+from hfhost import executables
 import numpy as np
 from scipy.signal import hilbert, resample_poly
 
@@ -303,7 +304,7 @@ def main() -> None:
     parser.add_argument("files", nargs="+")
     args = parser.parse_args()
     for path in args.files:
-        decoded = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-f", "f32le",
+        decoded = subprocess.run([executables.executable_path("ffmpeg", required=True), "-v", "error", "-i", path, "-f", "f32le",
                                   "-ac", "1", "-ar", str(w.RATE), "-"],
                                  capture_output=True, check=True)
         for burst in receive(np.frombuffer(decoded.stdout, "<f4")):

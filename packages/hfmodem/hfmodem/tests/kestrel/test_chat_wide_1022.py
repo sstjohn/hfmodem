@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""VarAC chat at BW2300 and BW2750 between VARA HF stations, 2026-10-22.
+"""VarAC chat at BW2300 and BW2750 between stations, 2026-10-22.
 
 The recorded pair is a VARA HF link in CHAT ON; the faults are the pinned
 kestrel runs beside them."""
@@ -129,7 +129,7 @@ def delivered(bw):
     return hs, io
 
 
-# -- the answerer: a VARA HF station calls kestrel ---------------------------
+# -- the answerer: a station calls kestrel ---------------------------
 
 @pytest.mark.parametrize('bw', BWS)
 def test_the_chat_answerer_answers_short_and_acks_with_frame_1(bw):
@@ -305,7 +305,7 @@ def test_the_callers_close_reaches_the_host_and_the_next_call_is_answered():
     assert modem.station.state == A.VaraState.CONNECTING and len(transport.sent) == sent + 1
 
 
-# -- the caller: kestrel calls a VARA HF station -----------------------------
+# -- the caller: kestrel calls a station -----------------------------
 
 def caller(bw='2300'):
     io = IO()
@@ -350,7 +350,7 @@ def stream(hs, x):
 
 
 def test_the_callers_close_ask_waits_out_the_answer_to_its_poll():
-    """A VARA HF station keys nothing across its peer: the ask that opens a close from a
+    """A station keys nothing across its peer: the ask that opens a close from a
     held turn goes behind the answer our poll drew."""
     hs, io = holding_caller()
     answer = M.synth_burst(PEER, F.for_bw(F.SESSION_IDLE_RESPONSE, '2300'))
@@ -370,7 +370,7 @@ def test_a_write_behind_our_final_answer_waits_for_peers_hand_over():
     """fix2b53 cq2300-kestrel-cqs 118.4, the QSY'd contact: WI9YZA's over
     answered, the opening queued behind the answer, and our 17-symbol ask keyed
     0.06 s behind it, under its 11-symbol hand-over 0.11 s behind it. Our answer
-    says idle, as a VARA HF caller's does (s2300-caller-f1), and the opening
+    says idle, as a caller's does (s2300-caller-f1), and the opening
     waits for the hand-over."""
     hs, io = caller()
     feed(hs, audio('fix2b53-cq2300-qsy-over'))
@@ -382,7 +382,7 @@ def test_a_write_behind_our_final_answer_waits_for_peers_hand_over():
 
 
 def test_a_wide_caller_asks_behind_peers_poll_not_behind_a_bw500_frame():
-    """Holding the turn empty at BW2300 and BW2750 a VARA HF answerer polls with
+    """Holding the turn empty at BW2300 and BW2750 an answerer polls with
     frame 1 alone (s2s-2300, s2s-2750): 1078/63 is BW500's."""
     hs, io = holding_caller()
     feed(hs, audio('cq2300-turn-request-responder'))
@@ -393,7 +393,7 @@ def test_a_wide_caller_asks_behind_peers_poll_not_behind_a_bw500_frame():
 
 
 def recorded_tones(x, tones, bw):
-    """The recorded VARA HF burst carries exactly these tones."""
+    """The recorded burst carries exactly these tones."""
     return any(list(M.demod_tones(x[at:], len(tones), M.band_for(bw))) == list(tones)
                for at in range(0, 9600, 64))
 
@@ -406,7 +406,7 @@ def recorded_pairs(x, want, bw):
 
 @pytest.mark.parametrize('bw', BWS)
 def test_a_caller_holding_the_turn_asks_with_frame_0_and_closes_in_the_drained_grant(bw):
-    """s2s-2300 132.89 and s2s-2750 132.83: the VARA HF caller, holding an empty
+    """s2s-2300 132.89 and s2s-2750 132.83: the caller, holding an empty
     turn, keyed frame 0 on DISCONNECT, the answerer granted with its drained
     frame, and the 32-symbol close went 0.09 s behind it."""
     io = IO()

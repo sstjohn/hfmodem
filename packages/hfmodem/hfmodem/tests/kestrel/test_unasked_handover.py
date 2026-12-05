@@ -8,7 +8,7 @@ Three arms of the 2026-08-29 day slot, two gateways, each took one over of 89
 bytes and then went quiet for 100-200 s without disconnecting. What the gateway
 keyed 0.13-0.15 s behind this station's control burst is
 ``SESSION_TURN_RELEASE_RESPONDER``, the responder's release — the same handover
-VARA HF stations pass, arriving here with nothing having asked for it.
+stations pass, arriving here with nothing having asked for it.
 
 The recogniser was already right. `_peer_responder_release` takes all three at
 every alignment a live buffer can present them at; what it was never given was a
@@ -19,7 +19,7 @@ Given one, it was still a second late. The buffer these frames are found on wait
 for the longest of them plus a scan block before it looked at anything, so a
 0.73 s release lying 0.03 s past the cursor sat there whole for 1.11-1.18 s —
 1.31-1.36 s on the air once the key-up is counted, against the 0.075-0.126 s two
-VARA HF stations answer each other in. Both gateways had stopped listening.
+stations answer each other in. Both gateways had stopped listening.
 """
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ def test_the_burst_is_the_responders_release_at_its_own_lattice_position(
 
 def test_the_second_callsign_is_what_separates_the_state_from_the_identity():
     """Both gateways key one state at one position; neither reproduces the other's
-    tones. A pair derived from a single recording would prove neither."""
+    tones. A pair from a single recording would establish neither."""
     calls = {called for _, called, *_ in E.UNASKED}
     assert len(calls) > 1
     for path, called, at, _tones, _state in E.UNASKED:
@@ -254,7 +254,7 @@ _OVER_AT = {"kb5lzk-0829-141915-session": 67.340,
 #: these searches run on begins.
 _CURSOR = 0.10
 
-#: VARA HF stations answer each other's bursts this long after the last sample
+#: stations answer each other's bursts this long after the last sample
 #: [vara_frames, SESSION_TURN_RELEASE_RESPONDER]. It is a recorded-audio measurement and
 #: carries no PTT, so it is the bound on the scan grid rather than on the air.
 _OBSERVED_TURNAROUND = 0.126
@@ -332,7 +332,7 @@ def test_the_over_is_answered_wherever_the_cursor_fell_in_front_of_it(
     it can fall in — swept here rather than taken at the one offset these arms
     happened to run. On a half-second grid it ran 0.09-0.54 s decided by nothing
     but that offset, which is what put our acknowledgement 0.51-0.63 s behind an
-    over a VARA HF station answers in 0.155-0.169. On a quarter block it still ran
+    over a station answers in 0.155-0.169. On a quarter block it still ran
     0.037-0.137 by the same lottery; on the over route's own step it is
     -0.003-0.037 across all eighteen, and the offset decides 0.04 s of it.
 

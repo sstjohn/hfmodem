@@ -25,7 +25,7 @@ samples, four training columns ahead of them — and records 1 and 0 (host level
 interleaver columns; see "the index ladder" below.
 
 Reuses the RX's fixed tables and turbo codec. ``bw500_pulse`` holds the measured
-base-level envelope, independently checked against VARA HF stations' own payloads.
+base-level envelope, independently checked against stations' own payloads.
 """
 from __future__ import annotations
 
@@ -137,8 +137,8 @@ def synth_burst(frame_bytes: bytes | Sequence[bytes], onset: int = 0,
 
     A later frame starts ``NSYM`` columns behind the one before it and reads the
     reference one entry further on, its first ``C0`` columns being the tail of
-    the frame ahead  [rx.varahf500._frame_gh]: 797 columns for two, where a VARA
-    HF sender's two-frame over measures 796.
+    the frame ahead  [rx.varahf500._frame_gh]: 797 columns for two, where a
+    sender's two-frame over measures 796.
 
     ``lead``, the session's ``VB6Rnd``, keys the eight columns ahead of the
     reference in the tone family's layout with a half-turn alphabet
@@ -185,7 +185,7 @@ def synth_burst(frame_bytes: bytes | Sequence[bytes], onset: int = 0,
 # --------------------------------------------------------------------------- #
 # the index ladder (host BITRATE(3), (2), (1)): one-hot index modulation, the exact
 # inverse of ``rx.varahf500._l3_align``/``_l3_decode``; ``level`` picks the record
-# (``rx.varahf500.INDEX_RECORDS``) and defaults to record 2, the one a VARA HF pair
+# (``rx.varahf500.INDEX_RECORDS``) and defaults to record 2, the one a pair
 # keys the over that closes a delivery at.
 #
 # Scale: a column is a single tone, so this puts the burst at the base level's
@@ -197,8 +197,8 @@ def _l3_training_bins(level: int = ROBUST_LEVEL) -> list:
     """The training columns ahead of the frame.
 
     A STAND-IN, and the one thing in this module that is not the recording's own
-    value. VARA draws these from its VB6 Rnd stream — at BW2300 the law is
-    ``alloc[1:1+n]`` offset by ``Int(Rnd*16)`` per column — but BW500's stream is
+    value. The recorded stations draw these from the VB6 Rnd stream — at BW2300
+    the law is ``alloc[1:1+n]`` offset by ``Int(Rnd*16)`` per column — but BW500's stream is
     unlocatable: its base level carries no one-hot preamble to invert, and the
     whole corpus holds two record-2 overs, whose eight bins cannot fix a 24-bit
     stream position and a gap. So the allocation stands with the draw at zero.
@@ -266,7 +266,7 @@ def synth_l3_burst(frame_bytes: bytes | Sequence[bytes], onset: int = 0,
     ``onset`` is the first sample of training column 0 — the columns butt up
     against each other with no pulse shaping, so it is a boundary here where the
     base level's ``onset`` is a symbol centre. Later frames follow the first on
-    the same grid with no training of their own, as a VARA HF sender keys them
+    the same grid with no training of their own, as a sender keys them
     [rx.varahf500._l3_frames]. ``training`` replaces the stand-in training columns
     where the recording fixes them, as the KISS broadcast frame's are."""
     dw = _rx.INDEX_RECORDS[level].dw

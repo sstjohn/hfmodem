@@ -3,7 +3,7 @@
 
 """A const-law over is named by its cyclic prefix, and nothing without one is.
 
-The positive is kestrel's own BW2300 L10 (record 9) transmitter under noise; the negatives are VARA HF station overs at the base level,
+The positive is kestrel's own BW2300 L10 (record 9) transmitter under noise; the negatives are station overs at the base level,
 which carry no prefix, and band noise."""
 from __future__ import annotations
 

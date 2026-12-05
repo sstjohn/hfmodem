@@ -30,15 +30,15 @@ base-record links; broader query recovery does not extend that exception.
 
 Full BW2300 record 2 remains outside the query scope. The ordinary sender uses
 that record for a short close; no full-record-2 query exchange was qualified.
-Each test also receives the same exact 225-byte greeting from the VARA HF station.
+Each test also receives the same exact 225-byte greeting from the station.
 
 BW2750 runs: `20260919T170553Z` (record102), `20260919T170930Z` (record101),
 `20260919T171254Z` (record100). BW2300 closing-record run: `20260919T171639Z`.
 
-Each run drives the production `mail_session` against a VARA HF station.
+Each run drives the production `mail_session` against a station.
 Each rate has a clean baseline, an erased intermediate ACK, and an erased
-short-final ACK. Independent recordings retain the original VARA HF
-station's answer; Kestrel's receive recording contains zeros across the selected
+short-final ACK. Independent recordings retain the original peer's
+answer; Kestrel's receive recording contains zeros across the selected
 callback range. The subsequent query and complete reply are decoded
 independently, as are the CRC and payload of every transmitted DATA frame.
 Success requires exact bytes in both directions, no pending/queued DATA, no
@@ -78,7 +78,7 @@ Treating that response as an ACK failed to complete delivery. It is explicitly
 rejected; its waveform is retained only as a negative regression fixture.
 Interpretations that failed remain in the development captures.
 
-VARA HF recordings: clean `20260919T175448Z` and double-loss
+Session recordings: clean `20260919T175448Z` and double-loss
 `20260919T180025Z`, a missing DATA over followed by a missing ACK.
 
 Kestrel-to-Kestrel double-loss and lost-retry negative controls exercise both

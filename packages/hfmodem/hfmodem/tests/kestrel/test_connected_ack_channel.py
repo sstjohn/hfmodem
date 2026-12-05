@@ -164,7 +164,7 @@ def test_every_fade_clear_of_the_preamble_is_survived():
 def test_a_clipped_ack_is_still_the_ack():
     """Segmentation slop takes samples off the end, and everything the recogniser
     needs is at the start — so an ack is recognised down to its four preamble
-    symbols, six symbols shorter than the burst VARA keyed."""
+    symbols, six symbols shorter than the recorded burst."""
     for missing in (1, 100, MK.HOP, 2 * MK.HOP, 6 * MK.HOP):
         hs = _awaiting_ack()
         hs.on_rx_audio(_ack()[:_ACK_LEN - missing])
@@ -318,7 +318,7 @@ def test_the_live_gate_hands_over_the_real_gateway_ack_and_nothing_else():
     chunks: of the 27 brackets it hands over across 108 s of 40 m — gateway DATA
     overs, our own transmissions through a muted receiver, and whatever else was
     on the frequency — exactly one scores at all, and it is the 1.1 s bracket
-    holding the ack that answered VARA's link-setup. A regression here is a live
+    holding the ack that answered the VARA link-setup. A regression here is a live
     connect that does not complete.
     """
     path = corpora.OFFAIR / "NS0A_2300" / "rig_rx.wav"

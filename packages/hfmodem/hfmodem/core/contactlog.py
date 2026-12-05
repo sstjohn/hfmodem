@@ -18,8 +18,10 @@ import tempfile
 import threading
 import wave
 
+from hfhost import executables
 from hfmodem.core.band import AMATEUR_HF_BANDS, DIAL_OFFSET_HZ
 from hfmodem.core.capture_identity import _absolute
+from hfmodem.core.session_transcript import ENVIRONMENT
 from hfmodem.core.tx_events import read_line
 
 
@@ -156,7 +158,7 @@ def _cut_audio_resolved(source, target, first, last):
                 encoded = Path(tmp) / 'source.flac'
                 with encoded.open('wb') as out:
                     shutil.copyfileobj(source, out)
-                subprocess.run(['flac', '-d', '--silent', '--force', f'--skip={first}',
+                subprocess.run([executables.executable_path('flac', required=True), '-d', '--silent', '--force', f'--skip={first}',
                                 f'--until=+{last-first}', '-o', str(temporary), str(encoded)],
                                check=True, capture_output=True)
             with wave.open(str(temporary), 'rb') as clip:
@@ -218,7 +220,7 @@ def _index(recording, directory):
 
 
 class ContactLog:
-    """Publish contact metadata, selected audio and clipped transcript events."""
+    """Publish contact metadata, selected audio and the full session transcript."""
     def __init__(self, session, *, protocol='vara', application='VarAC', recording=None, mycall=None):
         self.session = Path(session).resolve()
         self.protocol, self.application = protocol, application
@@ -229,6 +231,7 @@ class ContactLog:
         self.records = {}
         self.ended = set()
         self._lock = threading.RLock()
+        self.transcript = _absolute(os.environ.get(ENVIRONMENT, self.session / 'arm.log')).resolve()
         if recording is not None:
             recording.publish = self.publish
 
@@ -253,6 +256,7 @@ class ContactLog:
             record.update(self._source_location(recording_id))
         path = _absolute(record['directory']) / 'provenance.json'
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._bind_transcript(record)
         if path.exists():
             previous = json.loads(path.read_text())
             record['recording'] = previous.get('recording', {})
@@ -302,6 +306,23 @@ class ContactLog:
         name = f'{protocol or self.protocol}-link-{self.session.name}-{cid}'
         return dict(arm=name, directory=str(self.session.parent.parent / 'arms' / name))
 
+    def _bind_transcript(self, record):
+        """Retain the live stream, including output after contact publication.
+
+        A snapshot here loses the launcher's close and the console's teardown.
+        Hard links preserve the bytes even if the original name is removed.
+        """
+        if not self.transcript.is_file():
+            return False
+        target = _absolute(Path(record['directory']) / 'arm.log')
+        try:
+            os.link(_absolute(self.transcript), target)
+        except FileExistsError:
+            if not target.samefile(self.transcript):
+                raise FileExistsError(f'Contact transcript already exists: {target}')
+        record.setdefault('source', {})['transcript'] = str(self.transcript)
+        return True
+
     def publish(self, selected):
         with self._lock:
             record = self.records.get(selected['id'])
@@ -318,6 +339,7 @@ class ContactLog:
                                   sample_rate=rx.rate if rx is not None else None))
                 self.records[selected['id']] = record
                 _absolute(record['directory']).mkdir(parents=True, exist_ok=True)
+                self._bind_transcript(record)
                 record['recording']['index'] = _index(self.recording, record['directory'])
             if record.get('ended_utc') is None:
                 record['ended_utc'] = datetime.now(timezone.utc).isoformat()
@@ -343,7 +365,7 @@ class ContactLog:
                      [f'recording policy: {recording["policy"]}'])
             if recording.get('timing_basis'):
                 lines.append(f'contact recording timing: {recording["timing_basis"]}')
-            parent_log = self.session / 'arm.log'
+            parent_log = self.transcript
             if parent_log.is_file():
                 for line in parent_log.read_text(errors='replace').splitlines():
                     event = read_line(line)
@@ -386,7 +408,14 @@ class ContactLog:
                             <= datetime.fromisoformat(record['ended_utc'])):
                         continue
                     lines.append('application_event ' + json.dumps(event, ensure_ascii=False))
-            _absolute(directory / 'arm.log').write_text('\n'.join(lines) + '\n')
+            # Selected/clipped events have their own clock; never truncate the
+            # shared full transcript to publish this recording summary.
+            # Keep this name even if the live transcript has not appeared yet;
+            # a metadata fallback at arm.log would prevent a later live binding.
+            self._bind_transcript(record)
+            name = 'contact-events.log'
+            record.setdefault('source', {})['contact_events'] = str(directory / name)
+            _absolute(directory / name).write_text('\n'.join(lines) + '\n', encoding='utf-8')
             if legacy:
                 recording['state'] = 'complete'
             recording.pop('error', None)

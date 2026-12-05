@@ -36,6 +36,13 @@ from hfmodem.tests.hermetic import fake_claim_audio_metadata  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("fake_claim_audio_metadata")
 
+
+@pytest.fixture(autouse=True)
+def native_prerequisites(monkeypatch):
+    # These tests measure audio/keying logic; native admission has separate tests.
+    from hfmodem.core import native_capabilities
+    monkeypatch.setattr(native_capabilities, 'require_station', lambda: {})
+
 CONFIG = """\
 schema = 1
 
@@ -1166,3 +1173,29 @@ def test_generic_recovery_advice_names_station_key(cfg):
     assert p.lines[-1].verdict == preflight.STOP
     assert "Raise [rig.profiles.generic] tr_switch_s to 0.095" in p.lines[-1].note
     assert "TR_RECOVERY_S" not in p.lines[-1].note
+
+
+def test_preflight_stream_uses_selected_policy(cfg, monkeypatch):
+    from dataclasses import replace
+    cfg = replace(cfg, audio=replace(cfg.audio, wasapi_mode='shared',
+                                    wasapi_auto_convert=True, latency='high', blocksize=256))
+    opened = []
+    class Audio:
+        def __init__(self, **kw):
+            opened.append(kw)
+        def open(self):
+            pass
+        def subscribe(self, lane):
+            return lane
+    p = preflight.Preflight(cfg)
+    monkeypatch.setattr(preflight, 'StationAudio', Audio)
+    monkeypatch.setattr(preflight, '_device', lambda *a: 123)
+    monkeypatch.setattr(preflight.time, 'sleep', lambda *a: None)
+    monkeypatch.setattr(p, '_read', lambda: (np.zeros(128), None))
+    for method in ('_duplex', '_xruns', '_offset'):
+        monkeypatch.setattr(p, method, lambda *a: None)
+    p._card(None)
+    assert opened[0]['wasapi_mode'] == 'shared'
+    assert opened[0]['wasapi_auto_convert'] is True
+    assert opened[0]['latency'] == 'high'
+    assert opened[0]['blocksize'] == 256

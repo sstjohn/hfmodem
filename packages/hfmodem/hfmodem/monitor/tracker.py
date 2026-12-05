@@ -89,7 +89,7 @@ EDGE_DB = 26.0
 #: Over the floor at all, where a short burst's mean is too noisy to hold a
 #: -26 dB edge.
 EDGE_GUARD_DB = 3.0
-#: The edge walk steps over the dips of a comb (VARA's carriers sit 47 Hz
+#: The edge walk steps over the dips of a comb (VARA carriers sit 47 Hz
 #: apart).
 EDGE_BRIDGE_BINS = 4
 EDGE_PAD_BINS = 4

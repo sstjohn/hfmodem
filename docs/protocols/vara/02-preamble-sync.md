@@ -82,7 +82,7 @@ steady) cleanly separates the two populations:
 |-----------|-------|
 | Control-burst family present? | Yes — every responder over is a control burst; **no k=±1 tone alternation** (metric ≈0.06–0.23 vs DATA ≈0.99) |
 | Short data-ACK burst | **~0.36 s**, spectral peak at the **1500 Hz centre carrier**; punctuates every DATA over (one ACK per DATA over, stop-and-wait → [`05 §5.4`](05-arq-session-state-machine.md)) |
-| Duration ↔ function taxonomy | ~0.36 s data-ACK · ~0.49 s connected/keepalive · ~0.70–0.75 s **turn release** — read as a disconnect request until 2026-08-26, when VARA HF stations were observed running both sessions running on for two more overs after it ([`05 §5.6.1`](05-arq-session-state-machine.md)) · ~1.0 s connect-response · ~1.4 s idle-keepalive · ~1.37 s disconnect · ~1.7 s connect-request |
+| Duration ↔ function taxonomy | ~0.36 s data-ACK · ~0.49 s connected/keepalive · ~0.70–0.75 s **turn release** — read as a disconnect request until 2026-08-26, when both recorded sessions continued for two more overs after it ([`05 §5.6.1`](05-arq-session-state-machine.md)) · ~1.0 s connect-response · ~1.4 s idle-keepalive · ~1.37 s disconnect · ~1.7 s connect-request |
 | Internal structure | Centre-carrier-dominated (short ACKs peak at 1500 Hz), **not** the alternating comb of DATA; onset/preamble sub-structure vs payload split not specified here |
 
 **Control-burst modulation: raw DBPSK on the k=−1 (1350 Hz) sub-band.** Under the
@@ -141,8 +141,8 @@ tail flag (`0000` vs `1111`); the data-ACK is its own constant token.
 > with its own +/-1-bin Hann skirt and nothing between them — for pairs as far apart
 > as bins 52 and 86, which no single 1350 Hz DBPSK carrier produces. The DBPSK
 > templates recorded above are still usable as kestrel-to-kestrel tokens and are
-> still what `vara_control` emits, but they are **not** a demodulation of what VARA
-> keys at CONNECT setup, and the row's name should not be read as evidence about
+> still what `vara_control` emits, but they are **not** a demodulation of what the recorded stations
+> key at CONNECT setup, and the row's name should not be read as evidence about
 > step 5. What the *idle-keepalive* row is, this document does not fix.
 
 The construction is a canned token set rather than a coded frame with a sequence
@@ -173,17 +173,17 @@ tokens.
 **BW2300 control channel — RETRACTED 2026-08-23.** This section asserted until
 2026-08-23 that BW2300's control channel is the same DBPSK-constant-token family as
 BW500, and gave four band-specific bit patterns for it. **It is not, and they are
-not.** No VARA HF station has been recorded keying a single-carrier DBPSK control token at
+not.** No station has been recorded keying a single-carrier DBPSK control token at
 BW2300, and the four patterns match nothing:
 
-- On a 2026-08-14 link between VARA HF stations at BW2300 — **both
+- On a 2026-08-14 link between stations at BW2300 — **both
   directions recorded**, with every burst attributable to a side and protocol event — the session's thirteen short
   control bursts match none of the four patterns at Hamming 2, and a bit search over
   the whole of both sides at sixteen independent column phases matches none of them
   either.
 - Off air: zero token lines across all four 2026-08-23 monitor runs, both successful
   connects included. A bit search over `offair/KC9GHZ_2300`, `offair/NS0A_2300` and the
-  three 2026-07-24 confirmed QSOs — VARA HF stations at both ends of every one — returns 1 to 2
+  three 2026-07-24 confirmed QSOs — stations at both ends of every one — returns 1 to 2
   hits per recording at ±60 Hz, which is exactly what the same search returns on
   material that holds no responder burst at all (see below), and nothing clustered,
   repeated or in a turnaround.
@@ -233,11 +233,11 @@ which is how the BW500 NAK was solved and what BW2300 has never had.
 
 `vara_control._TOKENS_2300` is gone, along with the band parameter that dispatched to
 it: BW500 is the only bandwidth with a token vocabulary, so there is nothing to select.
-What used to index it — `vara_arq._send_token("nak")` — is gone: a VARA HF station ignored
+What used to index it — `vara_arq._send_token("nak")` — is gone: a station ignored
 the BW500 NAK token keyed into a turnaround (2026-09-11), and a BW500 caller now asks
 behind the responder's idle instead. The reference session holds the BW500 vocabulary
 to the same standard, resolving none of its thirteen short bursts
-(`test_this_vocabulary_names_nothing_in_a_real_vara_bw2300_session`). The short-burst
+(`test_this_vocabulary_names_nothing_in_a_recorded_bw2300_session`). The short-burst
 path at BW2300 reads `vara_arq._ack_plateau` instead, in the live receiver and in
 `kestrel/arq/phy.detect_token` alike.
 
@@ -246,13 +246,13 @@ synthesise. A real BW500 data-ACK is multi-carrier, with energy at ~1311/1500/16
 kestrel's token synth is **single-carrier**: it carries the
 correct differential bits (its own detector, and the demod that read them off real audio,
 score it at Hamming 0) and round-trips kestrel↔kestrel, but its *waveform* correlates only
-~0.1 with a real token. This is not what VARA specifies; it is a stopgap until a
+~0.1 with a real token. This is a stopgap until a
 waveform-faithful synth exists. Such a synth is achievable offline — reconstructing each
 constant token from its measured per-column OFDM cells (≈125 complex cells) hits
 correlation **0.965** against the real averaged token — but whether it is *needed* is an
-on-air question: if VARA's receiver demodulates the DBPSK bits (as kestrel's RX does), the
+on-air question: if a receiver demodulates the DBPSK bits, the
 bit-faithful single-carrier token already decodes and the multi-carrier waveform is
-surplus. It is not built, because it cannot be validated without a VARA HF station to accept it
+surplus. It is not built, because it cannot be validated without a station to accept it
 and may be unnecessary; the on-air `vara_compat` test resolves which synth is required.
 
 **What a control-burst demod needs**: (1) a **burst-sync /

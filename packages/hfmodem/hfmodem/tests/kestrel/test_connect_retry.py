@@ -12,7 +12,7 @@ nothing at all and therefore says nothing at all. These drive the real
 
 Behind the link-setup ladder is the CR ladder it falls back to. A gateway that
 answers the request and then says nothing is what a fade looks like from this end
-— the 4.36 s over dies in fades the 1.77 s request rides through, for a VARA HF station
+— the 4.36 s over dies in fades the 1.77 s request rides through, for a station
 as much as for kestrel — so the attempt
 goes back to step 1 and calls again rather than ending on it.
 """

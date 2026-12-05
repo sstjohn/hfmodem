@@ -782,7 +782,7 @@ def test_new_contact_recognizes_only_a_published_pre_birth_transmit_flush():
 
 
 @pytest.mark.parametrize("host", ["Windows WASAPI", "Core Audio", "ALSA"])
-def test_stamp_delivery_age_does_not_retire_wasapi_capture(monkeypatch, host, caplog):
+def test_stamp_delivery_gap_retires_capture_without_claiming_wasapi_loss(monkeypatch, host, caplog):
     from hfmodem.core import audio
     from hfmodem.tests.core.test_audio import _fix23_station, _fix23_stamps, _Status
 
@@ -801,35 +801,76 @@ def test_stamp_delivery_age_does_not_retire_wasapi_capture(monkeypatch, host, ca
     live, _ = port(capture_factory=lambda: sa)
     lane = sa.subscribe(audio.StreamLane(48000))
     sa.open()
+    caplog.clear()
     data = np.zeros((128, 1), np.float32)
     got = 0
     try:
         for i, t in enumerate(stamps):
+            out = np.ones_like(data)
             if i:
-                sa._callback(data, data.copy(), 128, t, _Status())
-            assert sa.failure is None
+                sa._callback(data, out, 128, t, _Status())
             for block in lane.poll():
                 live.feed(block)
+            if host == "Windows WASAPI" and sa.fault() is not None:
+                # P4B deliberately fails closed on a sustained uncertain gap.
+                # It must never promote delivery age to measured missing air.
+                assert str(sa.fault()) == "uncertain timestamp gap"
+                assert sa.failure is sa.fault()
+                assert not out.any() and sa.lost == 0
+                assert sa.estimated_lost == live.estimated_lost == 480
+                assert got == live.pos == i * 128
+                assert sa.samples == (i + 1) * 128
+                assert live.timestamp_limitation == sa.timestamp_limitation
+                assert live.lat_provenance == "nominal"
+                assert not caplog.records
+                with pytest.raises(audio.AudioError, match="uncertain timestamp gap"):
+                    sa.alive()
+                # No more capture is delivered. Expire the reader's bounded
+                # stall wait immediately, without sleeping on a fake stream.
+                live.stall_timeout = 0
+                with pytest.raises(ConnectionAbortedError, match="capture stopped"):
+                    live.read(128)
+                assert live.closed
+                return
+            assert sa.failure is None
             if host != "Windows WASAPI" and sa.lost:
                 with pytest.raises(ConnectionAbortedError, match="timestamp loss"):
                     live.read(128)
                 assert live.closed and sa.lost == 480 and sa.estimated_lost == 0
                 return
             got += len(live.read(128))
-        assert host == "Windows WASAPI"
-        assert got == sa.samples == 119936
-        assert not live.closed and sa.lost == 0
-        assert sa.estimated_lost == live.estimated_lost == 480
-        assert live.timestamp_limitation == sa.timestamp_limitation
-        assert live.lat_provenance == "nominal"
-        assert "uncertain" in caplog.text and "converter time" in caplog.text
-        # A confirmed driver overflow still retires this same WASAPI contact.
-        sa._callback(data, data.copy(), 128, stamps[-1], _Status(overflow=True))
+        pytest.fail(f"{host} accepted a sustained timestamp gap")
+    finally:
+        live.close()
+        sa.close()
+
+
+def test_wasapi_driver_overflow_still_retires_capture(monkeypatch):
+    from hfmodem.core import audio
+    from hfmodem.tests.core.test_audio import _fix23_station, _fix23_stamps, _Status
+
+    stamps = list(_fix23_stamps(varying=False))[:2]
+    sa, _ = _fix23_station(monkeypatch, stamps=stamps[:1])
+    live, st = port(capture_factory=lambda: sa)
+    lane = sa.subscribe(audio.StreamLane(48000))
+    sa.open()
+    try:
         for block in lane.poll():
             live.feed(block)
-        with pytest.raises(ConnectionAbortedError, match="resync"):
+        assert len(live.read(128)) == 128
+        out = np.ones((128, 1), np.float32)
+        sa._callback(np.zeros_like(out), out, 128, stamps[1], _Status(overflow=True))
+        assert str(sa.fault()) == "input overflow"
+        assert sa.failure is sa.fault()
+        assert not out.any() and lane.poll() == []
+        assert sa.lost == sa.estimated_lost == 0
+        assert sa.samples == live.pos == 128
+        with pytest.raises(audio.AudioError, match="input overflow"):
+            sa.alive()
+        live.stall_timeout = 0
+        with pytest.raises(ConnectionAbortedError, match="capture stopped"):
             live.read(128)
-        assert live.closed
+        assert live.closed and not st.rig.edges
     finally:
         live.close()
         sa.close()

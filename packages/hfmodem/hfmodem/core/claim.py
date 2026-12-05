@@ -932,7 +932,14 @@ def line_factory(port, *, line=None):
 
 
 def acquire(kind, operation, *, prove_line=False, cleanup=None, devices=None,
-            ptt_factory=None, fd=None, pid=None, **device_options):
+            ptt_factory=None, fd=None, pid=None, publish=True, **device_options):
+    """Acquire exclusively; cleanup may retain the previous arm's publication.
+
+    With publish=False, close preserves that publication on failure; release
+    with the same cleanup mutex clears it after confirmed cleanup.
+    """
+    if not publish and cleanup is None:
+        raise ClaimError("unpublished acquisition requires the cleanup mutex")
     if os.name == "nt" and fd is not None:
         _close(_fd(fd))
         raise ClaimError("claim requires its own share-mode open on Windows")
@@ -969,7 +976,8 @@ def acquire(kind, operation, *, prove_line=False, cleanup=None, devices=None,
         _check_inode(claim_fd, claim_path())
         _event("claim_acquired", claim_fd)
         coexist.checkpoint("after_claim_flock")
-        _publish(claim_fd, kind=kind, operation=operation, pid=pid)
+        if publish:
+            _publish(claim_fd, kind=kind, operation=operation, pid=pid)
         check_devices(devices, **device_options)
         coexist.checkpoint("after_device_check")
         if prove_line:
@@ -986,7 +994,7 @@ def acquire(kind, operation, *, prove_line=False, cleanup=None, devices=None,
     except BaseException:
         if claim_fd is not None:
             try:
-                if locked:
+                if locked and publish:
                     os.ftruncate(claim_fd, 0)
                     _event("claim_closed", claim_fd, ClaimDescriptor(claim_fd).offset(), failed=True)
             finally:
@@ -1005,7 +1013,26 @@ def close(descriptor):
         _close(fd)
 
 
-def release(descriptor, *, pid=None):
+def release(descriptor, *, pid=None, cleanup=None):
+    if cleanup is not None:
+        # An unpublished cleanup claim keeps the arm's handoff recoverable
+        # until proof and evidence publication both succeed.
+        verify_cleanup(cleanup)
+        descriptor = ClaimDescriptor(_fd(descriptor))
+        _check_inode(descriptor.fd, claim_path())
+        if not _owned_regular(descriptor.fd) or descriptor.offset() != 0:
+            raise ClaimError("cleanup release requires an unpublished description")
+        if os.name != "nt":
+            fcntl.flock(descriptor.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            os.ftruncate(descriptor.fd, 0)
+            _event("claim_released", descriptor.fd)
+        finally:
+            close(descriptor)
+        return
+    if os.name == 'nt':
+        from . import winownership
+        return winownership.release(descriptor, pid=pid)
     _release(descriptor, pid=pid)
 
 
@@ -1044,7 +1071,7 @@ def _release(descriptor, *, pid=None, cleanup=False):
     coexist.checkpoint("after_release")
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser()
     verbs = parser.add_subparsers(dest="verb", required=True)
     paths = verbs.add_parser("path")
@@ -1074,6 +1101,11 @@ def main(argv=None):
             sub.add_argument("--playback")
         elif verb == "inherited":
             sub.add_argument("--launch", type=int)
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
     args = parser.parse_args(argv)
     try:
         if os.name == "nt" and args.verb not in ("path", "bootstrap"):

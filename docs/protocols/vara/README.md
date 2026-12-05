@@ -9,15 +9,13 @@ This folder specifies the VARA HF waveform, coding, framing, ARQ link layer and
 host API in the detail an implementer needs. The **constant data tables** the
 waveform depends on — reference sequences, interleave maps, whitener PN,
 constellations, OFDM scramble, tone grid rows, pilots and gap cells — are not shipped as data files: the companion implementation
-produces them in code, in `hfmodem/kestrel/rx/tablegen.py`, which derives each
-table under a byte-exactness gate and records how it is known (PRNG stream,
-closed form, or measurement). Where this folder cites a table by a file name,
+produces them in code, in `hfmodem/kestrel/rx/tablegen.py`, which defines each
+table and checks its values against fixed references. Where this folder cites a table by a file name,
 the name identifies the table; the generator is where its values come from.
 
-Table values were derived from recorded on-air transmissions and match the
-publicly documented Visual Basic `Rnd` generator
-([Microsoft KB 231847](../../../RELATED-WORK.md)). Each stream is confirmed by
-closure: its draws end exactly on the next record's seed.
+The pseudorandom tables use the publicly documented Visual Basic `Rnd` generator
+([Microsoft KB 231847](../../../RELATED-WORK.md)). Each record's stream ends
+exactly on the next record's seed.
 
 Coverage is uneven, and the table below says where. Areas marked **partial** are
 partial in this document, not approximate in the protocol: where a value is not
@@ -48,7 +46,7 @@ campaign’s conditions rather than an implementation speed ceiling.
 | Host-API command and notification map | **Specified** | [`07`](07-host-api-mapping.md) | |
 | ARQ state machine and timing (500 Hz) | **Specified** | [`05`](05-arq-session-state-machine.md) | Stop-and-wait; ~85 ms turnaround; gear-shift direction |
 | 500 Hz DATA coding and constellation | **Specified (L3–13)** | [`03 §3.6`](03-coding.md), [`03 §3.7`](03-coding.md) | L4 via the 2-subband (1350/1650 Hz, H=512) model; L5–6 tone, L7–13 OFDM |
-| Gear-shift | **Specified as observed**; VARA HF SN thresholds partial | [`06 §6.2–6.5`](06-speed-gearshift.md), [`04 §4.2C`](04-frame-block-formats.md) | The receiver drives by its answer's frame index; start 4–6 by the confirm; kestrel's own policy stated as ours |
+| Gear-shift | **Specified as observed**; observed SN thresholds partial | [`06 §6.2–6.5`](06-speed-gearshift.md), [`04 §4.2C`](04-frame-block-formats.md) | The receiver drives by its answer's frame index; start 4–6 by the confirm; kestrel's own policy stated as ours |
 | Speed levels 5–17, all bandwidths | **Specified**; validated on recordings across the level tables; RF validation is limited to named sessions and rates | [`01 §1.0`](01-physical-layer.md), [`06 §6.1c`](06-speed-gearshift.md) | Tone and OFDM families; every row decodes byte-exact off high speed capable recordings |
 | Session lead stream | **Specified** | [`01 §1.1`](01-physical-layer.md) | One `Rnd` stream per station per session, keyed to the caller; per-over draw counts |
 | 2750 Hz base level | **Specified** | [`01 §2750`](01-physical-layer.md) | BW2300 record 3's index law on a 20-bin comb — the same 395 draws, coding chain and 92-byte frame |

@@ -10,7 +10,7 @@ second rung of the release ladder asked while the 745's tail was still being
 read, the ask was deferred and charged as spent, keepalive-a went out instead and
 cleared it, and that loop ran fourteen times to the mail timeout.
 
-VARA HF stations, 2026-09-29, at BW500 and BW2300: the callee polls 289/361 then 288/745, or 8-symbol
+stations, 2026-09-29, at BW500 and BW2300: the callee polls 289/361 then 288/745, or 8-symbol
 idx11, 289/331 then 288/683, and the caller answers every one with the
 turn-request 0.08-0.14 s behind it, twelve times with no cap. The callee
 releases with 288/807 to the first one it hears.
@@ -119,7 +119,7 @@ def _k5fit():
 
 
 def test_our_ack_with_data_queued_is_peers_s852_idx0():
-    """A VARA HF caller acks the callee's last over with 11-symbol s852 idx0 with
+    """A caller acks the callee's last over with 11-symbol s852 idx0 with
     data queued, and so do we; our own tap of the
     K5FIT arm reads s852 idx0 11/11 at 187.56, 238.59 and 242.41 s."""
     hs, io = _k5fit()

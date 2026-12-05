@@ -3,7 +3,7 @@
 # BW500 levels 7-13 closed from recorded transmissions
 
 `table_bw500_const.py` prints every table below (about 25 s, nothing written). It takes the BW2300 law
-(`TABLE-bw2300-const.md`) onto BW500's 11 carriers and demodulates 60 frames off recorded VARA HF links
+(`TABLE-bw2300-const.md`) onto BW500's 11 carriers and demodulates 60 frames off recorded links
 (53 overs, three of them double L13 overs): 2 at L7, 13 at L8, 6 at L9, 8 at L10, 5 at L11, 16 at L12 and
 10 at L13. All 60 are CRC-clean and byte-exact against the delivered payload bytes, with **0 raw
 channel bit errors before FEC on every frame**. Every interior cell equals the chain's predicted cell to
@@ -47,7 +47,7 @@ The BW2300 law holds unchanged except for the carrier set and the number of gap 
    Whitener, turbo, il1 (gather) and il2 are the held BW500 columns.
 8. **Lead.** `LUT[Int(Rnd·2^bpc)]` drawn bin-major, symbol fastest, from the session's continuing Rnd
    stream. That is 44 draws per PSK over, 55 per QAM frame, and 110 for a double L13 over, although only
-   one lead is sent. The state is recovered on all 53 overs. It sits about 3.335 M draws past the L4
+   one lead is sent. The state is identified on all 53 overs. It sits about 3.335 M draws past the L4
    training seed 4107106, as at BW2300. Consecutive decoded overs of one tape differ by sums of 44 and 55,
    except where non-const keyings sit between them (the 524 and 4345 rows).
 9. **Residual.** None in the data path. One L13 over (@2600000) shows a pilot phase ramp of −9° to −13°

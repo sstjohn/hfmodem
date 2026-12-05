@@ -1364,7 +1364,8 @@ def test_native_spawn_admission_shrike_handle(harness, request, with_line, fake_
 @pytest.mark.parametrize('kill_root', [False, True], ids=['root-live', 'root-killed'])
 def test_inherited_launch_admitted_before_cleanup(harness, request, with_line, point,
                                                  kill_launcher, kill_root):
-    from .test_rows_ownership import down, inventory, shell_setup, station_file
+    from .test_rows_ownership import (assert_cleanup_readback, down, inventory,
+                                      shell_setup, station_file)
 
     line = request.getfixturevalue('proof_line') if with_line else None
     observe(harness, [line[0]] if line else ())
@@ -1465,14 +1466,14 @@ def test_inherited_launch_admitted_before_cleanup(harness, request, with_line, p
             harness.reached('campaign-root-done', quiescent=True)
         targets = refresh()
         admission_held = not kill_launcher or point == 'modem-before-open'
-        expected = 2 if admission_held else (0 if kill_root else 7)
+        expected = 2 if admission_held else ((0 if line else 1) if kill_root else 7)
         out, err = completed(down(harness, setup, line=line[0] if line else ''), expected,
                              targets=targets)
         if admission_held:
             assert 'admission in progress' in out + err
             assert 'CLEANUP COMPLETE' not in out and 'PTT LINE' not in out
         elif kill_root:
-            assert 'CLEANUP COMPLETE' in out
+            assert_cleanup_readback(out, line=bool(line))
         else:
             assert 'holds the claim' in out
         assert not any(e['event'] == 'device_open' and e['path'] == str(harness.audio)
@@ -1483,8 +1484,10 @@ def test_inherited_launch_admitted_before_cleanup(harness, request, with_line, p
             harness.reached('campaign-admitted', quiescent=True)
             targets = refresh()
             out, err = completed(down(harness, setup, line=line[0] if line else ''),
-                                 0 if kill_root else 7, targets=targets)
-            assert ('CLEANUP COMPLETE' in out) is kill_root, (out, err)
+                                 (0 if line else 1) if kill_root else 7, targets=targets)
+            assert ('CLEANUP COMPLETE' in out) is (kill_root and bool(line)), (out, err)
+            if kill_root:
+                assert_cleanup_readback(out, line=bool(line))
         elif point == 'modem-before-open':
             starter = barrier_event['pid']
             started = next(e['start'] for e in harness.events()
@@ -1495,8 +1498,10 @@ def test_inherited_launch_admitted_before_cleanup(harness, request, with_line, p
             '''))
             targets = refresh()
             out, err = completed(down(harness, setup, line=line[0] if line else ''),
-                                 0 if kill_root else 7, targets=targets)
-            assert ('CLEANUP COMPLETE' in out) is kill_root, (out, err)
+                                 (0 if line else 1) if kill_root else 7, targets=targets)
+            assert ('CLEANUP COMPLETE' in out) is (kill_root and bool(line)), (out, err)
+            if kill_root:
+                assert_cleanup_readback(out, line=bool(line))
     finally:
         # These waits bound termination after the scenario's intentional holds;
         # traced shell startup and cleanup must not spend those holds' budget.
@@ -1577,7 +1582,8 @@ def test_inherited_launch_admitted_before_cleanup_onair_entry(harness, request, 
 @pytest.mark.parametrize('point', ['down-inventory', 'down-between-signals'])
 @pytest.mark.parametrize('bypass', [False, True], ids=['compliant', 'injected-bypass'])
 def test_inherited_launch_during_cleanup(harness, request, with_line, point, bypass):
-    from .test_rows_ownership import down, inventory, shell_setup, station_file
+    from .test_rows_ownership import (assert_cleanup_readback, down, inventory,
+                                      shell_setup, station_file)
 
     line = request.getfixturevalue('proof_line') if with_line else None
     observe(harness, [line[0]] if line else ())
@@ -1667,8 +1673,8 @@ with sounddevice.RawInputStream():
             assert any(e['event'] == 'late_launch_refused' for e in harness.events())
             assert not any(e['event'] == 'native_spawn' for e in harness.events())
         harness.release(point)
-        out, err = completed(cleanup, targets=1 + bypass)
-        assert 'CLEANUP COMPLETE' in out, err
+        out, err = completed(cleanup, 0 if line else 1, targets=1 + bypass)
+        assert_cleanup_readback(out, line=bool(line))
         assert f'pid {modem} -- SIGKILL' in out
         if bypass:
             assert f'pid {newcomer} -- SIGTERM' in out

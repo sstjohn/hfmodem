@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Offline Kestrel/Xara interop. Run from any directory; no radio or sound I/O."""
+"""VARA compatibility tests between Kestrel and Xara over generated PCM.
+
+A pass shows agreement for the tested versions, channel settings and cases."""
 from __future__ import annotations
 
 import argparse
@@ -26,7 +28,8 @@ from contextlib import ExitStack
 from functools import lru_cache
 
 from paths import (HERE, ROOT, XARA, PROBE, PIN, XARA_URL, git, sha256, selection,
-                   validate_probe, validate_kestrel_imports, git_metadata, source_identity)
+                   validate_probe, validate_kestrel_imports)
+from interop_kit import kestrel_provenance
 validate_kestrel_imports()
 
 import numpy as np
@@ -49,23 +52,16 @@ def invoke(*args):
 
 def provenance():
     chosen = selection()
-    metadata = git_metadata(ROOT)
-    identity = source_identity(ROOT)
     return {'xara_commit': git(XARA, 'rev-parse', 'HEAD'),
             'xara_requested_ref': chosen.get('requested_ref', PIN),
             'xara_resolved_commit': git(XARA, 'rev-parse', 'HEAD'),
             'xara_source_url': chosen.get('source_url', XARA_URL),
             'xara_dirty': git(XARA, 'status', '--porcelain'),
-            'kestrel_source_root': str(ROOT),
-            'kestrel_source_kind': 'git-checkout' if metadata is not None else 'archive',
-            'kestrel_commit': metadata['commit'] if metadata is not None else None,
-            'kestrel_tracked_changes': metadata['tracked_changes'] if metadata is not None else None,
-            'kestrel_status': metadata['status'] if metadata is not None else None,
-            'kestrel_source_identity': identity,
+            **kestrel_provenance(ROOT),
             'harness_root': str(HERE), 'xara_source_root': str(XARA),
             'platform': sys.platform, 'python': sys.version,
             'process_nice': os.getpriority(os.PRIO_PROCESS, 0),
-            'harness_sha256': HARNESS_HASHES,
+            'harness_sha256': dict(HARNESS_HASHES, interop_kit=sha256(HERE.parent / 'interop_kit.py')),
             'argv': sys.argv,
             'thread_caps': {k: os.environ.get(k) for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS',
                              'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'NUMEXPR_NUM_THREADS', 'BLIS_NUM_THREADS')},
@@ -693,6 +689,7 @@ def endpoint_disconnected(endpoint):
 
 
 def classify(error, phase, connected, corruption):
+    """Classify the tested session; pass means its delivery and close checks completed."""
     if corruption:
         return 'corruption'
     if error is None:
@@ -1075,6 +1072,7 @@ def conditions(full=False):
 
 
 def paired(session, control):
+    """Compare one Kestrel/Xara case with its matching Xara/Xara control."""
     if session.get('corruption_receiver') == 'a':
         return 'kestrel-corruption'
     if 'invalid' in (session['outcome'], control['outcome']):
@@ -1093,6 +1091,7 @@ def paired(session, control):
 
 
 def thresholds(cases, seeds, seed=None):
+    """Compare covered ladder rungs for the tested callers and seed replicates."""
     groups = {}
     for pair in cases:
         row = pair['session']

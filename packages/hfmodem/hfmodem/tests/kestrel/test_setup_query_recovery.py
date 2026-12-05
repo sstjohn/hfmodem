@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Fresh VARA HF responder query controls and VE6DNL's exact on-air request."""
+"""Fresh responder query controls and VE6DNL's exact on-air request."""
 from pathlib import Path
 
 import numpy as np
@@ -203,7 +203,7 @@ def test_setup_query_ends_decoded_open_window_before_answering(bw, route, chat):
 @pytest.mark.parametrize('opening', [True, False])
 @pytest.mark.parametrize('marked', [False, True])
 def test_a_peer_chat_caller_gets_the_greeting(opening, marked):
-    """A VARA HF CHAT caller keys no confirm: VE6DNL's setup query, answered with
+    """A CHAT caller keys no confirm: VE6DNL's setup query, answered with
     the VARA HF idle even with a greeting queued, then either its own opening
     over, whose answer says traffic and draws its release (N0BBS 2026-10-25,
     our away greeting went on that release), or its keepalive while it holds

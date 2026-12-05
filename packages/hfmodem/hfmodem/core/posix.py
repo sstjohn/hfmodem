@@ -16,6 +16,7 @@ provides the same remaining-time, reschedule and cancel seam.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import importlib
 import os
 import signal
@@ -26,6 +27,50 @@ from .windeadman import Watchdog
 
 
 _windows_deadman = Watchdog() if os.name == "nt" else None
+
+
+def require_native_deadman(*, armed: bool = False) -> None:
+    """Windows TX admission needs protection that survives a held GIL.
+
+    Keep the Python fallback available for cleanup and receive-only work.
+    Availability permits preflight and opening LOW. ON additionally requires
+    a live unwind deadline armed by the caller for its key; a stop deadline
+    cannot authorize another transmission.
+    """
+    if _windows_deadman is None or not _windows_deadman.native:
+        raise OSError('Windows native deadman unavailable; transmit refused')
+    if armed and not _windows_deadman.armed:
+        raise OSError('Windows native deadman not armed for key; transmit refused')
+
+
+def submit_native_key(submit, *args, undo=None):
+    """Run a key-up inside the native deadman's key window."""
+    require_native_deadman()
+    return _windows_deadman.submit_key(submit, *args, undo=undo)
+
+
+def key_line(handle, operation):
+    """Raise a serial line: only inside a key window, only through the native gate."""
+    require_native_deadman()
+    return _windows_deadman.key_line(handle, operation)
+
+
+def key_socket(sock, raw):
+    """Send a rigctld key-up only through the native permit gate."""
+    require_native_deadman()
+    return _windows_deadman.key_socket(sock, raw)
+
+
+def refuse_ungated_key(what) -> None:
+    """A Windows key-up with no native gate of its own never happens."""
+    raise OSError(f'Windows {what} key-up has no native deadman gate; transmit refused')
+
+
+def open_guard(seconds, *, safe=None):
+    """A deadline over a Windows port open, whose line levels are the driver's
+    until the first DCB lands. No deadman at all leaves cleanup opens possible."""
+    return nullcontext() if _windows_deadman is None else _windows_deadman.guard(seconds, safe=safe)
+
 
 SIGHUP = signal.SIGHUP if os.name == "posix" else signal.SIGBREAK
 

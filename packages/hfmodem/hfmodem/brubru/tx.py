@@ -100,12 +100,8 @@ def transmit(frames: list[bytes], level: int = 0, *, suggestion: int = 0,
     return result
 
 
-def main() -> None:
+def build_parser():
     import argparse
-    import wave
-
-    from hfmodem.ax25.frame import ui_frame
-
     parser = argparse.ArgumentParser(description="Render a Robust Packet UI frame offline")
     parser.add_argument("source")
     parser.add_argument("destination")
@@ -113,6 +109,15 @@ def main() -> None:
     parser.add_argument("output")
     parser.add_argument("--level", type=int, choices=(0, 1), default=0)
     parser.add_argument("--no-limiter", action="store_true")
+    return parser
+
+
+def main() -> None:
+    import wave
+
+    from hfmodem.ax25.frame import ui_frame
+
+    parser = build_parser()
     args = parser.parse_args()
     burst, = transmit([ui_frame(args.source, args.destination, args.text.encode())],
                       args.level, limiter=not args.no_limiter)

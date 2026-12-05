@@ -84,8 +84,9 @@ def test_legacy_emission_has_independent_watch():
     m.observe(packet(), now=AT+158400)
     rx = P4Receiver(FS, admitted=True, chirp=True)
     rx.clock = Clock(Expect.PACKET, AT, .330, 3.75, -.19)
-    rx.sync_peer_watch(m.peer_watch)
+    assert m.peer_watch is None
     legacy(m)
+    rx.sync_peer_watch(m.peer_watch)
     rx.note_emission(Emission(Kind.BODY, Role.ISS, KEY, .800))
     assert rx.clock.expects == Expect.WORD and rx.clock.next_due == 8236750
     assert rx.peer_watch.clock.next_due == 8208670
@@ -100,7 +101,7 @@ def test_four_actual_keys_and_strict_cooldown():
     m.observe(packet(), now=AT+158400)
     p = m.decide(KEY-m.lead)
     m.refused('deadline')
-    assert m.peer_watch.attempts == 0 and m._next.stream_sample == KEY+CYCLE
+    assert m.peer_watch is None and m._next.stream_sample == KEY+CYCLE
     # Fresh group gives the exact approved four-key pin.
     m, a = setup(b'TEST\r')
     m.observe(packet(), now=AT+158400)
@@ -112,7 +113,7 @@ def test_four_actual_keys_and_strict_cooldown():
         m.silence(at+60000)
     p = m.decide(8911870-m.lead)
     assert (p.state, p.word, p.stream_sample) == (State.IRS_ANSWER, 'X27', 8911870)
-    assert m.next_offer_at == 9691870 and m.peer_watch.attempts == 4
+    assert m.next_offer_at == 9691870 and m.peer_watch is None
     m.keyed()
     for at in range(9091870, 9811871, CYCLE):
         m.silence(at-m.lead, answer_due=at)
@@ -285,7 +286,7 @@ def test_continuations_do_not_renew_cooldown_or_application_deadline():
     m.keyed(KEY+1)
     for i in (1, 2, 3):
         at = AT+i*CYCLE
-        m.observe(packet(at, Kind.LONG, 0x42, peer_watch_generation=m.peer_watch.generation), now=at+158400)
+        m.observe(packet(at, Kind.LONG, 0x42, peer_watch_generation=m.peer_watch.generation if m.peer_watch else None), now=at+158400)
         assert m.next_offer_at == KEY+1+960000 and m.application_deadline == 20.
         p = m.decide(at+163200-m.lead)
         assert p.word == 'X27'
@@ -339,6 +340,7 @@ def test_watch_source_replay_keeps_normal_long_ledger_until_real_ownership():
 def test_receiver_watch_provenance_scoping_and_once_per_cycle():
     m, _ = setup()
     m.observe(packet(), now=AT+158400)
+    legacy(m)
     rx = P4Receiver(FS, admitted=True, chirp=True)
     rx.enable_hold()
     rx.clock = Clock(Expect.PACKET, AT, .330, 3.75, -.19)
@@ -373,7 +375,7 @@ def test_managed_renewal_after_recovery_ack_and_live_invitation():
     m.keyed()
     for i in range(1, 10):
         at, due = AT+i*CYCLE, KEY+i*CYCLE
-        m.observe(packet(at, Kind.LONG, 0x42, peer_watch_generation=m.peer_watch.generation), now=at+158400)
+        m.observe(packet(at, Kind.LONG, 0x42, peer_watch_generation=m.peer_watch.generation if m.peer_watch else None), now=at+158400)
         p = m.decide(due-m.lead)
         assert p.word == ('Y27' if due >= KEY+960000 else 'X27')
         m.keyed()
@@ -453,7 +455,7 @@ def test_current_watch_complete_enrichment_recovers_once(outcome):
     assert m.peer_watch is watch and m.state == State.ISS_GRANT
     r = replace(r, outcome=outcome, replaced=provisional if outcome != Registered.NEW else None)
     m.observe(r, now=AT+CYCLE+158400)
-    assert m.state == State.IRS_ANSWER and m.peer_watch.generation != watch.generation
+    assert m.state == State.IRS_ANSWER and m.peer_watch is None
     current = m.peer_watch
     m.observe(r, now=AT+CYCLE+158400)
     assert m.peer_watch is current
@@ -496,7 +498,7 @@ def test_sample_wall_and_postdecision_watch_ownership_bounds():
         m.observe(r, now=AT+CYCLE+158400)
         rx.sync_peer_watch(m.peer_watch, receiving=True)
     assert rx.clock.expects == Expect.PACKET and rx.clock.next_due == AT+CYCLE
-    assert rx.peer_watch.generation != watch.generation
+    assert rx.peer_watch is None
     m.link_down('sample ceiling')
     rx.sync_peer_watch(m.peer_watch)
     assert rx.peer_watch is None
@@ -537,6 +539,7 @@ def test_revoked_terminal_watch_does_not_release_peer_or_end_epoch():
 def test_previous_call_generation_and_nonmail_groups_stay_finite():
     old, _ = setup()
     old.observe(packet(), now=AT+158400)
+    legacy(old)
     generation = old.peer_watch.generation
     m, a = machine(role='irs', data='body',  prekey_lead=.025)
     a.on_host_data(b'TEST\r')
@@ -550,7 +553,7 @@ def test_previous_call_generation_and_nonmail_groups_stay_finite():
     assert m.peer_watch is current and m.next_offer_at == KEY+3*CYCLE+960000
     m.keyed()
     m.silence(9811870-m.lead, answer_due=9811870)
-    assert m.decide(9811870-m.lead).word == 'X27' and m.peer_watch.attempts == 4
+    assert m.decide(9811870-m.lead).word == 'X27' and m.peer_watch is None
     assert a.tx_acked_bytes == 0
 
 

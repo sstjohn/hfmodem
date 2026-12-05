@@ -325,7 +325,8 @@ class ArqSession:
     `Transport` and reports through the `Observer`."""
 
     def __init__(self, mycall: str, transport: Transport, observer: Observer,
-                 *, bandwidth: int = 500, timeout_s: float = 90.0,
+                 *, bandwidth: int = 500, bandwidth_forced: bool = False,
+                 timeout_s: float = 90.0,
                  listen: bool = False,
                  identify: Callable[[str], None] | None = None) -> None:
         self.mycall = mycall
@@ -334,7 +335,8 @@ class ArqSession:
         # The production modem supplies the IDFrame/CW producer. Frame-only
         # consumers can omit it without adding DSP to this state machine.
         self._identify = identify
-        self.bandwidth = bandwidth           # our ARQBW ceiling (MAX-style)
+        self.bandwidth = bandwidth           # ARQBW ceiling or required width
+        self.bandwidth_forced = bandwidth_forced
         self._timeout_s = timeout_s
         self.listen = listen
         self.autobreak = True
@@ -378,6 +380,7 @@ class ArqSession:
         self._last_rx_payload: bytes | None = None   # ...and its bytes, which outlive a reversal
         self._stint_delivered = False        # ...and whether one reached the application
         self._last_acked_type = -1           # last data frame we ACKed
+        self._break_requested = False       # host request awaiting an ISS response slot
         self._heard_once = -1                # bare control awaiting its corroborating repeat
         # Decode quality of the last frame that had a body to grade — the reference's
         # `intLastRcvdFrameQuality`. Bare control frames carry no body, so the previous
@@ -455,8 +458,8 @@ class ArqSession:
         self._remote = _canon_call(target)
         self._session = crc.session_id(_canon_call(self.mycall), self._remote)
         self._session_bw = self.bandwidth
-        forced = False                       # v1: MAX-style negotiation only
-        self._conreq_type = (CONREQ_FORCED if forced else CONREQ_MAX)[self.bandwidth]
+        self._conreq_type = (CONREQ_FORCED if self.bandwidth_forced
+                             else CONREQ_MAX)[self.bandwidth]
         self._conreq_repeats = 0
         self._conreq_budget = repeats
         self._listening_out = False
@@ -482,21 +485,21 @@ class ArqSession:
         self.accepted_total += len(data)
         self._outbound += data
         self._obs.buffer(len(self._outbound))
-        # Kick the pipe if we're idle and own (or can seize) the link.
+        # Only the ISS owns transmission timing. An IRS with queued bytes waits
+        # for the peer's next IDLE and substitutes BREAK for its ACK (rule 3.3).
+        # Host arrival can coincide with the peer starting IDLE or DATA; it is
+        # not a response slot, even if an earlier IDLE was already received.
         if self._state == P.ArdopState.ISS and self._sub == _Sub.ISS_DATA and self._last_data_type < 0:
             self._send_data()
         elif self._state == P.ArdopState.IDLE:
             self._set_state(P.ArdopState.ISS)
             self._sub = _Sub.ISS_DATA
             self._send_data()
-        elif (self.autobreak and self._state == P.ArdopState.IRS
-              and self._sub == _Sub.IRS_DATA):
-            self._begin_break()
 
     def request_break(self) -> None:
-        """Host BREAK: manual turnover, independent of AUTOBREAK."""
+        """Request turnover at the next eligible response, independent of AUTOBREAK."""
         if self._state == P.ArdopState.IRS and self._sub == _Sub.IRS_DATA:
-            self._begin_break()
+            self._break_requested = True
 
     def purge(self) -> None:
         """Empty the outbound queue, leaving the link alone (host PURGEBUFFER).
@@ -701,12 +704,18 @@ class ArqSession:
         self._arm_conack(dur)
 
     def _negotiate(self, conreq_type: int) -> int | None:
-        """The ConAck type granting a ConReq under our bandwidth ceiling, or None
-        (ConRejBW). v1: MAX-style — negotiate down to the lower of the two."""
+        """Grant a width allowed by both ARQBW policies, or reject with None.
+
+        MAX permits any width up to its ceiling; FORCED permits exactly its
+        configured width. This is ardopcf's IRSNegotiateBW table, including
+        a FORCED listener accepting a wider MAX request at the listener's width.
+        """
         req_bw = _CONREQ_BW[conreq_type]
         forced = conreq_type in CONREQ_FORCED.values()
         granted = min(req_bw, self.bandwidth)
-        if forced and req_bw > self.bandwidth:
+        if forced and granted != req_bw:
+            return None
+        if self.bandwidth_forced and granted != self.bandwidth:
             return None
         return CONACK[granted]
 
@@ -801,11 +810,8 @@ class ArqSession:
             confirmed_idle = self._corroborated(ft)
             if confirmed_idle:
                 self._last_rx_payload = None
-            # An idle ISS is one that has said its piece. An IRS holding bytes
-            # queued mid-handover — the instant between conceding and the new
-            # ISS's first frame, when `queue_data` cannot kick — seizes the
-            # link now; one with nothing to say acknowledges the keepalive.
-            if self._outbound and self.autobreak:
+            # This IDLE opens the response slot for automatic or manual turnover.
+            if (self._outbound and self.autobreak) or self._break_requested:
                 self._begin_break()
             else:
                 # Answering the chirp is not progress: the peer has said its piece
@@ -1026,6 +1032,7 @@ class ArqSession:
         # `_stint_delivered`: both are about what THIS stint has got through.
         self._last_rx_type = -1
         self._last_acked_type = -1
+        self._break_requested = False
         self._heard_once = -1
         self._stint_delivered = False
         self._unrepaired = 0
@@ -1137,21 +1144,23 @@ class ArqSession:
         return False
 
     def _receive_data(self, ft: int, payload: bytes, ok: bool) -> None:
+        # A manual BREAK replaces the ACK/NAK of a not-yet-ACKed frame (rule
+        # 3.4), leaving its bytes at the old ISS. Re-ACK an already accepted
+        # frame instead, so a lost ACK cannot make the peer replay delivered
+        # bytes after turnover. Header-only guesses never reach this handler.
+        if (self._break_requested and self._sub == _Sub.IRS_DATA
+                and ft != self._last_acked_type):
+            self._begin_break()
+            return
         if not ok:
             if ft == self._last_acked_type:
                 self._dataack(self._rx_quality)              # already delivered
                 return
             self._unreadable(ft)
             return
-        # The frame is acknowledged BEFORE its payload reaches the application,
-        # and the handshake-tail sub-state is retired before either. Both
-        # matter to an application that answers from inside `data_received`,
-        # which the mail client does: `queue_data`'s break-in kick reads the
-        # sub-state, so an answer queued against IRS_FROM_ISS sat in the buffer
-        # while this end ACKed idle chirps forever; and a break-in provoked by
-        # the delivery used to overtake the DATAACK, so the deposed ISS unwound
-        # a frame this end had already delivered and re-sent it — a duplicate
-        # the type-alternation dedupe cannot catch across a role reversal.
+        # ACK before delivering to an application that may queue its response
+        # from this callback. That response waits for IDLE; it cannot overtake
+        # the ACK or interrupt the peer's next data frame.
         if self._sub == _Sub.IRS_FROM_ISS:
             self._sub = _Sub.IRS_DATA
         self._concessions = 0                # the peer took the link: the seizure completed
@@ -1171,6 +1180,7 @@ class ArqSession:
     # -- turnover ----------------------------------------------------------
 
     def _begin_break(self) -> None:
+        self._break_requested = False
         self._set_state(P.ArdopState.IRStoISS)
         self._obs.status("QUEUE BREAK new Protocol State IRStoISS")
         self._progress()

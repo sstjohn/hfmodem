@@ -94,7 +94,7 @@ def test_unanswered_word_request_recovers_after_four_actual_keys():
     assert (proposal.kind, proposal.word, proposal.state) == (
         Kind.WORD, 'X27', State.IRS_ANSWER)
     assert m.state == State.IRS_ANSWER and m.breakins == 4
-    assert m.peer_watch.attempts == 4 and m.next_offer_at == at+960000
+    assert m.peer_watch is None and m.next_offer_at == at+960000
     assert m._held_answer.answer.word == 'X27'
     assert not m.outbox.inflight and bytes(a._outbuf) == SID
     assert a.tx_acked_bytes == 0 and not proposal.payload

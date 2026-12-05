@@ -84,7 +84,7 @@
   "description": "40 m calling frequency, 2026-10-23: advanced beacon header at 2.0 s, WR9R EN60VA"
  },
  "peer-kiss2-w9ssj": {
-  "source": "recorded VARA HF link, 2026-10-23 (peer-kiss2-w9ssj)",
+  "source": "recorded link, 2026-10-23 (peer-kiss2-w9ssj)",
   "samples": [
    312000,
    792000
@@ -95,7 +95,7 @@
   "dial_hz": null,
   "text": "20OEN63BCW9SSJ",
   "sn_live": null,
-  "description": "2026-10-23: a VARA HF station (WI9YZA, host attached, CHAT ON) keys the KISS command-2 frame \"20OEN63BCW9SSJ      \"; the other station hands the same frame back"
+  "description": "2026-10-23: a station (WI9YZA, host attached, CHAT ON) keys the KISS command-2 frame \"20OEN63BCW9SSJ      \"; the other station hands the same frame back"
  },
  "kc3qlx-fn20aq-200hz-low": {
   "source": "station receive recording, 2026-10-23 22:25:33Z",
@@ -109,7 +109,7 @@
   "dial_hz": 7105000,
   "text": "20OFN20AQKC3QLX",
   "sn_live": null,
-  "description": "40 m calling frequency, 2026-10-23 22:28:42Z: advanced beacon header at 2.0 s, KC3QLX FN20AQ, keyed about 200 Hz low. Missed live; a VARA HF station reads it only once shifted +75 to +300 Hz, not as heard or shifted +50",
+  "description": "40 m calling frequency, 2026-10-23 22:28:42Z: advanced beacon header at 2.0 s, KC3QLX FN20AQ, keyed about 200 Hz low. Missed live; a station reads it only once shifted +75 to +300 Hz, not as heard or shifted +50",
   "offset_hz": -200
  }
 }

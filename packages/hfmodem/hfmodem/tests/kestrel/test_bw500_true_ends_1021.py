@@ -3,7 +3,7 @@
 
 """Five overlaps at relay noise 0.6, 2026-10-21.
 
-Four asks went 0.45-1.07 s into the VARA HF station's 1078/63, each the first ask
+Four asks went 0.45-1.07 s into the station's 1078/63, each the first ask
 behind a release that answered its 1078/1. The turn-idle reader drew none of
 them: the release's answer wait took the band for its 0.48 s poll. Twice the band
 dipped inside the 1.38 s frame and read as the poll's end. Twice it never read

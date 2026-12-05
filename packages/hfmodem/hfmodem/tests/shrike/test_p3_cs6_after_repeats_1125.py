@@ -9,11 +9,18 @@ settled all 623 bytes (log:1053) and went short with an idle seq=0 (log:1046).
 VE3KPG answered CS6 to every copy, 35 retained (log:1070-1663), at 0 bit
 errors and never a CS5, then fell silent; our retries ended in QRT.
 
+P3-TAIL-FF-1205 replaces the six-short-attempt QRT with a diagnostic:
+keep the original counter and bytes available for the peer's FF turn. Only
+ordinary silence/refusal exhaustion starts automatic teardown. The byte and
+credit invariants below apply both while waiting and after that teardown.
+
 W6IDS 80 m 2026-11-17 06:25Z (log:518-602) and WS8EOC 80 m 2026-11-25 01:45Z
 (log:505-596) sent the same kind of CS6 and did take the counter: a distinct
 CS1 came after two and three held CS6s. Those settle late and restore nothing.
 """
-from hfmodem.shrike import arq, onair, spec
+import pytest
+
+from hfmodem.shrike import arq, onair, placement, spec
 from hfmodem.tests.shrike.p3_arq_support import control
 from hfmodem.tests.shrike.test_p3_idle_climb_1121 import cycle, keyed, recorded, scene
 
@@ -22,28 +29,50 @@ W6IDS = '20261117T062500Z'
 WS8EOC = '20261125T014521Z'
 
 
+def finite_scene(*args, **kwargs):
+    host, seam = scene(*args, **kwargs)
+    emit = seam.send_packet
+    # A short SL3 packet cannot carry the whole 162-byte long tail. This
+    # replay must report actual emission, rather than an unlimited fake seam.
+    seam.send_packet = lambda sl, payload, status, **kw: emit(
+        sl, payload[:placement.SPEED_PATHS[sl].crc_bytes - 3], status, **kw)
+    seam.send_long_packet = lambda sl, payload, status: emit(
+        sl, payload[:placement.LONG_PATHS[sl].crc_bytes - 3], status)
+    return host, seam
+
+
 def ve3kpg(**cfg):
     words, fields = recorded(VE3KPG, 977, 1150)
     assert [cs for _, cs in words] == [1, 1, 1] + [6] * 7
     assert [f[1:] for f in fields] == [(3, 3, 0, 162)] * 4 + [(3, 0, 6, 0)] * 7
-    host, seam = scene('VE3KPG', sl=3, seq=3, sent=162, queued=0, **cfg)
+    host, seam = finite_scene('VE3KPG', sl=3, seq=3, sent=162, queued=0, **cfg)
     return host, seam, words
 
 
-def test_ve3kpg_1343_six_held_cs6s_with_an_unsettled_counter_end_in_qrt():
+def test_ve3kpg_1343_six_short_tail_attempts_wait_for_peer_unconfirmed():
     host, seam, words = ve3kpg()
     for _, cs in words[:-1]:
         cycle(host, cs)
         assert not host.arq.terminal_pending
-    assert host.arq._p3_unsettled.seq == 3
+    assert host.arq._inflight.seq == 3
+    assert len(host.arq._inflight.payload) == 162
     assert host.arq.tx_acked_bytes == 0
-    assert keyed(seam) == [(3, 3, 162)] * 4 + [(3, 0, 0)] * 6
+    assert keyed(seam) == [(3, 3, 162)] * 4 + [(3, 3, 59)] * 6
     cycle(host, words[-1][1])
-    assert host.arq.terminal_pending
+    assert host.arq.state == arq.State.CONNECTED and not host.arq.terminal_pending
+    assert host.arq._qrt_keyed is None
+    assert keyed(seam) == [(3, 3, 162)] * 4 + [(3, 3, 59)] * 7
+    assert host.arq._inflight.cs6_tail_attempts == 7
+    assert host.arq._inflight.payload == seam.frames[0][2]
+    assert host.arq.tx_acked_bytes == host.wire_sent_total == host.sent_total == 0
     assert not any('the CS6 did not take' in line for line in host.log_lines)
-    assert any('P3 held CS6 x6 with unsettled seq=3 -> QRT' in line
+    assert any('P3 CS6 tail seq=3 still unconfirmed; waiting for peer turn, not closing' in line
                for line in host.log_lines)
-    assert not any(payload for _, _, payload in seam.frames[4:])
+    control(host, 3)
+    assert host.arq.state == arq.State.CONNECTED and host.arq.role == arq.IRS
+    assert not host.arq.terminal_pending
+    assert host.arq.transfer_unconfirmed['field'] == seam.frames[0][2]
+    assert host.arq.tx_acked_bytes == host.wire_sent_total == host.sent_total == 0
 
 
 def six_cs6_close():
@@ -51,6 +80,16 @@ def six_cs6_close():
     original = seam.frames[0]
     for _, cs in words:
         cycle(host, cs)
+    # CS6 no longer closes a live peer. Preserve the QRT-ACK/CS3 credit tests
+    # by exhausting the ordinary silence budget, at its exact existing bound.
+    for _ in range(host.arq.cfg.max_retries):
+        host.tick()
+        assert not host.arq.terminal_pending
+        assert host.arq._inflight.payload == original[2]
+        assert host.arq.tx_acked_bytes == host.wire_sent_total == host.sent_total == 0
+    host.tick()
+    assert host.arq.terminal_pending
+    assert host.arq.transfer_unconfirmed['field'] == original[2]
     assert host.arq._inflight is host.arq._qrt_keyed
     assert host.arq._inflight.status & spec.STATUS_QRT
     return host, original
@@ -135,7 +174,7 @@ def test_repeated_trial_cs6_with_restore_off_never_uses_cs4_recovery(monkeypatch
 
 
 def test_repeat_then_cs5_then_cs6_still_leaves_the_field_provisional():
-    host, seam = scene('VE3KPG', sl=3, seq=3, sent=162, queued=0)
+    host, seam = finite_scene('VE3KPG', sl=3, seq=3, sent=162, queued=0)
     a = host.arq
     packet = a._inflight
     cycle(host, 1)
@@ -161,42 +200,105 @@ def test_cs6_restore_config_and_flag_default_off():
     assert parser.parse_args(['--p3-cs6-restore']).p3_cs6_restore is True
 
 
-def test_ve3kpg_1343_six_held_cs6s_key_the_unsettled_counter_again_on_its_cycle():
+def test_ve3kpg_1343_restore_option_does_not_rewind_tail_or_revert_cycle():
     host, seam, words = ve3kpg(p3_cs6_restore=True)
-    original = seam.frames[0]
-    for _, cs in words:
+    for _, cs in words[:-1]:
         cycle(host, cs)
-    assert keyed(seam) == [(3, 3, 162)] * 4 + [(3, 0, 0)] * 6 + [(3, 3, 162)]
-    assert seam.frames[-1] == original
-    assert host.arq.cycle_long
+    assert keyed(seam) == [(3, 3, 162)] * 4 + [(3, 3, 59)] * 6
+    assert not host.arq.cycle_long
     assert host.arq.tx_acked_bytes == 0
-    assert any('the CS6 did not take seq=3 -> 162B again, LONG cycle' in line
-               for line in host.log_lines)
+    assert not any('the CS6 did not take' in line for line in host.log_lines)
 
 
-def test_ve3kpg_1343_the_restore_is_the_original_field_byte_for_byte():
+def test_ve3kpg_1343_short_retries_retain_original_field_byte_for_byte():
     host, seam, words = ve3kpg(p3_cs6_restore=True)
     sl, status, payload = seam.frames[0]
     for _, cs in words:
         cycle(host, cs)
-    restored = host.arq._inflight
-    assert (restored.sl, restored.status, restored.payload) == (sl, status, payload)
-    assert len(seam.frames[-1][2]) == len(payload) == 162
+        packet = host.arq._inflight
+        assert (packet.sl, packet.status, packet.payload) == (sl, status, payload)
+        assert host.arq.tx_acked_bytes == host.wire_sent_total == host.sent_total == 0
+        assert host.arq.payload_ledger.unconfirmed == payload
+        assert bytes(host.arq._outbuf) == b''
+        assert not host.arq.terminal_pending
+    # The original remains active until changeover, then moves to history.
+    assert host.arq.transfer_unconfirmed is None
+    control(host, 3)
+    assert host.arq.state == arq.State.CONNECTED and host.arq.role == arq.IRS
+    assert not host.arq.terminal_pending
+    retained = host.arq.transfer_unconfirmed
+    assert (retained['sl'], retained['status'], retained['field']) == (sl, status, payload)
+    assert len(payload) == 162
+    assert [frame[2] for frame in seam.frames[4:10]] == [payload[:59]] * 6
+    assert [frame[2] for frame in seam.frames[4:]] == [payload[:59]] * 7
     assert bytes(host.arq._outbuf) == b''
+    host.arq.on_host_abort()
+    assert_unconfirmed_close(host, (sl, status, payload))
 
 
-def test_ve3kpg_1343_six_more_held_cs6s_over_the_restore_end_in_qrt():
-    host, seam, words = ve3kpg(p3_cs6_restore=True)
+@pytest.mark.parametrize('restore', [False, True])
+@pytest.mark.parametrize('exhaustion', ['silence', 'maxerror', 'refusal'])
+def test_ve3kpg_1343_restore_option_cannot_buy_a_second_recovery_budget(
+        restore, exhaustion, monkeypatch):
+    host, seam, words = ve3kpg(p3_cs6_restore=restore)
+    a = host.arq
+    original = seam.frames[0]
+    packet, next_seq = a._inflight, a._next_seq
     for _, cs in words:
         cycle(host, cs)
-    for _ in range(arq.P3_CS6_UNSETTLED_REPEATS - 1):
-        cycle(host, 6)
-        assert not host.arq.terminal_pending
-    cycle(host, 6)
-    assert host.arq.terminal_pending
-    assert any('P3 repeated CS6 x6 over the restored seq=3 -> QRT' in line
-               for line in host.log_lines)
-    assert sum('the CS6 did not take' in line for line in host.log_lines) == 1
+        assert a._inflight is packet and a._next_seq == next_seq
+        assert packet.payload == original[2] and not a._outbuf
+        assert a.tx_acked_bytes == host.wire_sent_total == host.sent_total == 0
+        assert not a.terminal_pending
+    assert packet.cs6_tail_attempts == 7
+    assert sum('P3 CS6 tail seq=3: short retry' in line for line in host.log_lines) == 7
+
+    if exhaustion == 'maxerror':
+        a.cfg.host_error_limit = 30
+    elif exhaustion == 'refusal':
+        # MAXError=255 disables air timeout, never the independent refusal bound.
+        a.cfg.host_error_limit = 255
+        monkeypatch.setattr(seam, 'send_packet', lambda *args, **kwargs: arq.REFUSED)
+    charged = 30 if exhaustion == 'maxerror' else a.cfg.max_retries + 1
+    # Refusal begins after the last actual emission: the first slot attempts
+    # (and refuses) a repeat; the following slots charge those refusals.
+    slots = charged + (exhaustion == 'refusal')
+    for slot in range(1, slots):
+        host.tick()
+        assert a.state == arq.State.CONNECTED and not a.terminal_pending
+        assert a._inflight is packet and a._next_seq == next_seq
+        assert packet.cs6_tail_attempts == 7 + slot
+        assert packet.payload == original[2] and not a._outbuf
+        assert a.payload_ledger.unconfirmed == original[2]
+        assert a.tx_acked_bytes == host.wire_sent_total == host.sent_total == 0
+        if exhaustion == 'refusal':
+            assert a._refused_cycles == slot - 1 and packet.retries == 1
+        else:
+            assert packet.retries == slot
+    host.tick()
+    assert a.terminal_pending
+    # Refusal exhaustion schedules QRT; the next slot builds its first packet.
+    assert a.state == (arq.State.CONNECTED if exhaustion == 'refusal'
+                       else arq.State.DISCONNECTING)
+    assert packet.cs6_tail_attempts == 7 + slots - 1
+    assert a.transfer_unconfirmed['field'] == original[2]
+    assert a.payload_ledger.unconfirmed == original[2]
+    assert a.tx_acked_bytes == host.wire_sent_total == host.sent_total == 0
+    if exhaustion == 'refusal':
+        assert a._refused_cycles == charged and a._host_air_errors == 0
+    else:
+        assert packet.retries == charged
+        if exhaustion == 'maxerror':
+            assert a._host_air_errors == charged
+    assert sum('P3 CS6 tail seq=3: short retry' in line for line in host.log_lines) == 7 + slots - 1
+    assert not any('the CS6 did not take' in line for line in host.log_lines)
+    # Exhaustion must also finish, rather than acquire another recovery budget.
+    closed_at = {'silence': 14, 'maxerror': 31, 'refusal': 22}[exhaustion]
+    for _ in range(closed_at - slots - 1):
+        host.tick()
+        assert a.state == arq.State.DISCONNECTING
+    host.tick()
+    assert_unconfirmed_close(host, original)
 
 
 def test_restore_with_data_in_flight_settles_once_and_requeues_in_fifo_order():

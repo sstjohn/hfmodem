@@ -36,7 +36,7 @@ VM = corpora.harness("vara_monitor")
 # kestrel keyed; the answers are KB9MMT's, both 15/15 against KB9MMT and 0/15
 # against our own call. The third station is unaddressed: its connect-request
 # preamble locks 10/10 two tone-bins low, and no candidate callsign fits its
-# payload, because the narrowband payload tone law is not reversed.
+# payload, because the narrowband payload tone law is not used here.
 GATEWAY = "KB9MMT"
 OUR_CALLS = (5.32, 12.40, 20.77, 29.13, 37.46, 45.76, 54.10, 62.37)
 THEIR_ANSWERS = (56.02, 63.98)
@@ -109,9 +109,9 @@ def test_the_third_station_is_calling_at_bw500():
     Measured 2026-08-14: every one of its 28 payload tones lands on the 14-carrier
     46.9 Hz lattice inside 1172-1781 Hz that a BW500 station transmits on, against
     the 70-carrier 23.4 Hz alphabet the payload was being scored against. So the
-    payload law was not unreversed — it was the wrong law.
+    payload was being scored against the wrong law.
 
-    The right law is :data:`VF.CR500`, solved 2026-08-15, and the scanner
+    The applicable law is :data:`VF.CR500` (verified 2026-08-15), and the scanner
     regenerates against it whenever the lattice says to. This burst stays
     unaddressed anyway: it is a station calling somebody who is not on the
     candidate list, which is a gap in the list rather than in the alphabet."""
@@ -334,7 +334,7 @@ def test_a_burst_that_was_not_decoded_names_no_protocol_and_no_role():
     every keyed narrowband carrier, and it put 30 of these lines on five corpus
     recordings that hold no VARA at all, the PACTOR-2 reference among them. Here it is
     the PACTOR-1 fixtures that make the point, because their traffic could not be
-    VARA's caller under any reading.
+    the VARA caller under any reading.
     """
     p1 = corpora.REGRESS_FIXTURES / "pos_p1_kb8ay_float.wav"
     if not p1.exists():
@@ -370,7 +370,7 @@ def test_an_undecoded_burst_carries_its_level_over_the_tracked_floor():
 def test_a_dbpsk_burst_names_no_protocol_and_no_role():
     """The catch-all one duration bin along, and the log that made it visible.
 
-    A DBPSK collapse on VARA's control sub-bands with no token pattern within
+    A DBPSK collapse on VARA control sub-bands with no token pattern within
     Hamming 2 used to print `session · DBPSK control/keepalive (token vocabulary
     unknown)` — a session it could not place the burst in, a keepalive it had not
     read, and a vocabulary miss dressed as a name. Against KC9GHZ on 2026-08-18 it
@@ -392,7 +392,7 @@ def test_a_dbpsk_burst_names_no_protocol_and_no_role():
 
 
 def _multicarrier_dbpsk(cols: int, seed: int = 0) -> np.ndarray:
-    """Differential BPSK on every one of VARA's control sub-bands at once, `cols`
+    """Differential BPSK on every VARA control sub-band at once, `cols`
     columns long and carrying no token pattern — what :func:`_dbpsk_collapse`
     measures, over a floor that keeps it off the one-hot branch ahead of it."""
     rng = np.random.default_rng(seed)

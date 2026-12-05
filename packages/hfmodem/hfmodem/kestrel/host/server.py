@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Host-side TCP server for VARA's documented protocol -- the modem side.
+"""Host-side TCP server for the documented VARA protocol -- the modem side.
 
 Where a client library is the *application* side (what Pat / Winlink
 Express do when they talk to a VARA modem), this is the *modem* side:
@@ -260,9 +260,9 @@ class HostSession(ModemObserver):
         self._event('command', "PTT ON" if on else "PTT OFF")
 
     def modem_buffer(self, nbytes: int) -> None:
-        # VARA reports its buffer only while a link is up: bytes written before
-        # CONNECTED, and clears answered then, draw no BUFFER line, and the
-        # first after CONNECTED is the drain's BUFFER 0.
+        # Recorded host sessions report BUFFER only while a link is up: bytes
+        # written before CONNECTED, and clears answered then, draw no BUFFER
+        # line, and the first after CONNECTED is the drain's BUFFER 0.
         if self.state in (SessionState.CONNECTED, SessionState.DISCONNECTING):
             self._event('command', f"BUFFER {nbytes}")
 
@@ -303,7 +303,7 @@ class HostSession(ModemObserver):
 
     def modem_beacon(self, result) -> None:
         """A heard KISS broadcast: SN on the command port as every chat-mode frame
-        earns one, the twenty characters on the KISS port as VARA hands them over."""
+        earns one, the twenty characters delivered on the KISS port."""
         if self.chat:
             self.modem_snr(result.sn)
         if self._kiss is not None:
@@ -348,7 +348,7 @@ class HostSession(ModemObserver):
                     try:
                         self._dispatch_live(cmd)
                     except (ValueError, NotImplementedError) as error:
-                        # Keep VARA's wire grammar; the local log explains refusal.
+                        # Keep the VARA wire grammar; the local log explains refusal.
                         verb = cmd.split()[0] if cmd.split() else '<empty>'
                         self._log('rejected', f'{verb}: {error}')
                         self._send_cmd(WRONG)
@@ -369,7 +369,7 @@ class HostSession(ModemObserver):
         if verb == "MYCALL":
             self._set_mycall(args)
             return
-        # A VARA HF station takes a command as sent: case and spacing included.
+        # A station takes a command as sent: case and spacing included.
         if verb != verb.upper() or "" in words:
             self._send_cmd(WRONG)
             return
@@ -526,14 +526,14 @@ class HostSession(ModemObserver):
 
         # -- compatibility commands --------------------------------------
         elif up in ("PUBLIC ON", "PUBLIC OFF", "CWID ON", "CWID OFF"):
-            # VARA acknowledges these exact forms without changing a setting or
-            # invoking an RF control.
+            # Recorded host sessions acknowledge these exact forms without
+            # changing a setting or invoking an RF control.
             self._send_cmd(OK)
 
         elif up in ("IGNOREKISSDCD ON", "IGNOREKISSDCD OFF", "GATEWAY ON", "GATEWAY OFF") \
                 or verb == "RETRIES" and len(args) == 1 \
                 or verb == "DRIVELEVEL" and len(args) == 1 and args[0].lstrip("-").isdigit():
-            # Acknowledged as a VARA HF station does; the station owns drive
+            # Acknowledge without changing settings; the station owns drive
             # level and retry policy.
             self._send_cmd(OK)
 
@@ -553,7 +553,7 @@ class HostSession(ModemObserver):
             self._send_cmd(WRONG)
 
     def _set_mycall(self, calls: list[str]) -> None:
-        """Up to five calls. A VARA HF station answers WRONG for a call it
+        """Up to five calls. A station answers WRONG for a call it
         cannot take or a sixth, then OK; the valid ones of the five stand."""
         from ..vara.vara_frames import valid_callsign
         if not calls:
@@ -631,7 +631,7 @@ class ReportingSession(HostSession):
 class VaraServer:
     """Listens on the command + data ports and serves attached applications.
 
-    Serves one application session at a time (as a VARA modem does).
+    Serves one application session at a time.
     When the application drops, it loops back to accept the next one. A fresh
     :class:`ModemCore` is created per session via ``modem_factory``.
     """

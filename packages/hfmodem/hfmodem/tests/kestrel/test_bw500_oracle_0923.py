@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""BW500 as a caller, 2026-09-23/24: KB0WZI off 40 m and a VARA HF station.
+"""BW500 as a caller, 2026-09-23/24: KB0WZI off 40 m and a station.
 
 KB0WZI acked our level-1 link-setup with a connected-ack whose opening symbols
 did not reach us; the frame read whole is the ack. The rest of the session's
@@ -129,7 +129,7 @@ def test_a_two_frame_over_renders_and_reads_back():
 
 
 def test_the_seventh_over_of_a_delivery_goes_in_two_frames():
-    """Station A keyed nothing at our seventh single over, twice; a VARA HF sender
+    """Station A keyed nothing at our seventh single over, twice; a sender
     keys two frames there and the receiver continues them at frame 0."""
     hs, io = _sending()
     hs.send(bytes(525))
@@ -166,7 +166,7 @@ def test_kb0wzi_over_nak_after_our_query_resends_lower():
 
 
 def test_frame_ten_behind_a_pair_resends_its_second_frame():
-    """A VARA HF pair's 665-byte delivery is 43 bytes short unless the record-2
+    """A pair's 665-byte delivery is 43 bytes short unless the record-2
     over behind frame 10 carries the pair's second frame."""
     hs, io = _sending()
     data = bytes(i % 251 for i in range(525))
@@ -192,7 +192,7 @@ def test_frame_ten_behind_a_pair_resends_its_second_frame():
     ('peer-record0-answer-frame0', 0, 0),
     ('peer-record0-answer-frame6', VA._NARROW_UP, 1)])
 def test_a_low_record_over_is_answered_on_the_288_stream(name, frame, record):
-    """A VARA HF station answers a level-1 over with 288/(1 + 62*frame) and no eight-symbol
+    """A station answers a level-1 over with 288/(1 + 62*frame) and no eight-symbol
     continue; the caller takes it as that continue."""
     hs, io = _sending()
     hs._tx_pending = (bytes(9) + b'\x89', 3, 0)
@@ -212,7 +212,7 @@ def test_a_record_zero_close_keeps_its_short_end_out_of_the_mail():
 
 def test_a_pairs_second_frame_reads_on_its_own_cells():
     """Frame 2 of a burst reads the used-map, the grid and the placement one
-    on. VARA HF second frames put 13 cells where frame 0's map would not, and
+    on. Recorded second frames put 13 cells where frame 0's map would not, and
     station A lost the second frame of both pairs we keyed on frame 0's."""
     frames = [bytes(range(43)) + b'\x8d', bytes(range(60, 103)) + b'\x81']
     x = OF.data_over_tx(frames, bw='500', level=4)
@@ -241,7 +241,7 @@ def test_a_sender_left_low_stays_there_until_told():
 
 @pytest.mark.parametrize('level_byte,record', [(4, 4), (3, 2), (2, 1), (1, 0)])
 def test_the_next_delivery_starts_where_the_peers_close_says(level_byte, record):
-    """A VARA HF station closes ``<level> <field>``; its peer's next delivery comes at that
+    """A station closes ``<level> <field>``; its peer's next delivery comes at that
     level, and a delivery at any other is not read."""
     hs, io = _station('W1AW')
     hs._relevel(4, 'test')
@@ -257,7 +257,7 @@ def test_the_next_delivery_starts_where_the_peers_close_says(level_byte, record)
 
 
 def test_an_unanswered_close_is_queried_and_goes_again_lower():
-    """A close at record 1 that the VARA HF peer did not hear drew no final query at BW500
+    """A close at record 1 that the peer did not hear drew no final query at BW500
     and the link closed with it outstanding; the query's over-NAK now sends
     it again two records down."""
     hs, io = _sending('KB0WZI')
@@ -302,7 +302,7 @@ def test_short_frames_alone_do_not_lock_as_an_over(name):
 @pytest.mark.parametrize('start,frame,record', [
     (4, 5, 2), (2, 5, 1), (1, 6, 2), (2, 6, 4), (0, 7, 4), (1, 4, 4), (4, 0, 4)])
 def test_a_continue_frame_steps_the_level(start, frame, record):
-    """Eight VARA HF pair sessions: 5 one level down, 6 one up, 0 the same.
+    """Eight pair sessions: 5 one level down, 6 one up, 0 the same.
     Station A answered our record-0 over with 7 and read the next at level 4 and not at 3,
     and our record-1 over with 4."""
     hs, io = _sending()
@@ -336,7 +336,7 @@ def _wide(called='K5FIT'):
 
 def test_k5fit_2300_close_names_level_2_for_our_delivery():
     """K5FIT closed its greeting ``02 42`` on 40 m and read none of our level-4
-    overs; a VARA HF pair at BW2300 does the same with ``02 02``."""
+    overs; a pair at BW2300 does the same with ``02 02``."""
     hs, io = _wide()
     _stream(hs, clip('k5fit-2300-close-02'))
     hs.turn = VA._TURN_OURS
@@ -396,7 +396,7 @@ def test_aa5af_record0_resend_behind_an_idle_nak_is_read():
 
 def test_we_ask_one_level_up_after_two_clean_reads_and_never_two():
     """We asked K5FIT for two levels behind its level-2 over, 05:30Z, and lost
-    the level-4 over it sent next. A VARA HF receiver steps one at a time."""
+    the level-4 over it sent next. A receiver steps one at a time."""
     hs, io = _station('K5FIT')
     frames = {}
     for i, lv in enumerate((2, 2, 2)):

@@ -3,10 +3,41 @@
 
 import hashlib
 import json
+from pathlib import Path
+import runpy
 
 import pytest
 
 from hfmodem.tests import evidence
+
+
+@pytest.mark.parametrize('name', ['p3_established_stall_1205', 'p3_tail_ff_1205'])
+@pytest.mark.parametrize('missing', [False, True])
+def test_private_p3_replay_skips_only_absent_input(monkeypatch, name, missing):
+    module = Path(__file__).parents[1] / 'shrike' / f'test_{name}.py'
+    fixture = module.parent / 'fixtures' / (name.replace('_', '-') + '.json')
+    stat, read_text = Path.stat, Path.read_text
+
+    def input_stat(path, *args, **kwargs):
+        if path == fixture:
+            if missing:
+                raise FileNotFoundError(2, 'missing replay input', str(path))
+            return stat(module, *args, **kwargs)
+        return stat(path, *args, **kwargs)
+
+    def input_text(path, *args, **kwargs):
+        if path == fixture:
+            return '{broken metadata'
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', input_stat)
+    monkeypatch.setattr(Path, 'read_text', input_text)
+    outcome = pytest.skip.Exception if missing else json.JSONDecodeError
+    with pytest.raises(outcome) as caught:
+        runpy.run_path(str(module))
+    if missing:
+        assert caught.value.allow_module_level
+        assert str(fixture) in str(caught.value)
 
 
 def test_public_operator_tools_do_not_require_private_recording_counts(tmp_path):

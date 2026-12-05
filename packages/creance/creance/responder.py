@@ -48,7 +48,7 @@ from .hproto import Desync, NotCwp
 from .metrics import compute
 from .report import write_session
 from .scenarios import CwpSession, ScenarioResult, SessionCancelled
-from hfhost.supervisor import Supervisor
+from hfhost.supervisor import Supervisor, cleanup_errors
 from hfhost.transcript import Transcript
 from hfhost.transcript import read as read_transcript
 from hfhost.waits import join, sleep_until
@@ -327,27 +327,28 @@ class Responder:
         with self._session_start_lock:
             self._cancel.set()
             worker = self._worker
-        if self._ticker is not None:
-            join(self._ticker, time.monotonic() + self.tick_s + 1.0)
-        if worker is not None:
-            join(worker, time.monotonic() + self.join_timeout_s)
-        if self._sweeper is not None:
-            join(self._sweeper, time.monotonic() + self.tick_s + 1.0)
-        for client in self._links.values():
-            client.set_transcript(None)
-            client.close()
-        for name in sorted(self._held):
-            self.supervisor.release(name)
+        with cleanup_errors("responder shutdown failed") as cleanup:
+            if self._ticker is not None:
+                cleanup("joining ticker", join, self._ticker, time.monotonic() + self.tick_s + 1.0)
+            if worker is not None:
+                cleanup("joining session", join, worker, time.monotonic() + self.join_timeout_s)
+            if self._sweeper is not None:
+                cleanup("joining sweeper", join, self._sweeper, time.monotonic() + self.tick_s + 1.0)
+            for name, client in self._links.items():
+                cleanup(f"detaching transcript {name}", client.set_transcript, None)
+                cleanup(f"closing link {name}", client.close)
+            for name in sorted(self._held):
+                cleanup(f"releasing {name}", self.supervisor.release, name)
+            if self._session_t is not None:
+                cleanup("closing session transcript", self._session_t.close)
+            for _, t in self._closing:
+                cleanup("closing old transcript", t.close)
+            if self._owns_supervisor:
+                cleanup("stopping station", self.supervisor.stop_all)
+            cleanup("closing daemon transcript", self.transcript.close)
         self._held.clear()
-        if self._session_t is not None:
-            self._session_t.close()
-            self._session_t = None
-        for _, t in self._closing:
-            t.close()
+        self._session_t = None
         self._closing.clear()
-        if self._owns_supervisor:
-            self.supervisor.stop_all()
-        self.transcript.close()
 
     # -- modem bring-up ----------------------------------------------------
 

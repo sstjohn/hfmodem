@@ -267,6 +267,7 @@ def test_deposed_iss_replays_queued_data_after_regaining_iss():
     # Caller has data outstanding when the responder seizes the link with a BREAK.
     pair.caller.queue_data(b"CALLER-DATA")
     pair.responder.queue_data(b"RESP-DATA")
+    pair.responder.request_break()  # Interrupt the outstanding, unACKed DATA.
     pair.pump()
 
     assert pair.caller.state == P.ArdopState.IRS, "caller conceded to the BREAK"
@@ -275,6 +276,7 @@ def test_deposed_iss_replays_queued_data_after_regaining_iss():
 
     # Caller reclaims the link; the preserved bytes plus new ones both go out.
     pair.caller.queue_data(b"-AND-MORE")
+    pair.caller.on_receive(IDLE, b"", pair.caller._session, True)
     pair.pump()
 
     assert bytes(pair.obs_b.received) == b"CALLER-DATA-AND-MORE"
@@ -343,6 +345,7 @@ def test_a_header_only_drop_after_a_turnaround_is_not_acked():
     assert len(theirs) == len(forward) == 16
 
     pair.responder.queue_data(theirs)
+    pair.responder.on_receive(IDLE, b"", pair.responder._session, True)
     pair.pump()
     assert bytes(pair.obs_a.received) == theirs
     acked = pair.caller._last_acked_type
@@ -363,6 +366,7 @@ def test_a_header_only_drop_after_a_turnaround_is_not_acked():
     pair.relay.corrupt = corrupt
     pair.responder._tx_even = not acked & 1       # WW2MI's ISS reopens every stint on even
     pair.responder.queue_data(forward)
+    pair.responder.on_receive(IDLE, b"", pair.responder._session, True)
     pair.pump()
 
     assert corrupted == [acked], "the peer's first frame back repeats the ACKed type"
@@ -394,6 +398,7 @@ def test_a_guessed_type_may_ask_for_a_repeat_but_may_never_acknowledge_one():
 
     first, second = b"the forward block, frame one....", b"the forward block, frame two..."
     pair.responder.queue_data(first)
+    pair.responder.on_receive(IDLE, b"", pair.responder._session, True)
     pair.pump()
     assert bytes(pair.obs_a.received) == first
     acked = pair.caller._last_acked_type
@@ -430,6 +435,7 @@ def test_a_guess_that_reads_as_a_control_frame_still_asks_for_the_frame_again():
     pair = Pair()
     pair.connect()
     pair.responder.queue_data(b"the forward block, frame one....")
+    pair.responder.on_receive(IDLE, b"", pair.responder._session, True)
     pair.pump()
     marks = len(pair.relay.log)
 
@@ -483,6 +489,7 @@ def test_a_guessed_frame_is_not_a_grade_of_the_path():
     pair = Pair()
     pair.connect()
     pair.responder.queue_data(b"the forward block, frame one....")
+    pair.responder.on_receive(IDLE, b"", pair.responder._session, True)
     pair.pump()
     irs, graded = pair.caller, pair.caller._rx_quality
 
@@ -556,10 +563,9 @@ def test_a_frame_replayed_across_a_reversal_is_not_appended_twice():
     regains the link (ardopcf SaveQueueOnBreak).
 
     An application that answers from inside `data_received` — which the mail
-    client does — is what makes the two meet: the break-in it queues overtakes
-    this end's DATAACK, so the frame is delivered here and unacknowledged there
-    at the same instant. The bytes are then the only identity left, and they are
-    the same bytes, so the replay is acknowledged again and delivered once.
+    client does — used to make the two meet by breaking before its ACK was
+    heard. AUTOBREAK now waits for IDLE. Lost ACKs must still produce exactly
+    one delivery, and the queued application reply must survive that wait.
 
     What it costs when it is missed is not a corrupt message: fed a doubled
     frame at every frame boundary of the recovered WW2MI turn, and a doubled STX
@@ -572,7 +578,9 @@ def test_a_frame_replayed_across_a_reversal_is_not_appended_twice():
     class _Answering(Recorder):
         def data_received(self, k, b):
             super().data_received(k, b)
-            pair.caller.queue_data(ours)
+            # Answer the complete application request, not each PHY fragment.
+            if bytes(self.received) == theirs:
+                pair.caller.queue_data(ours)
 
     pair.obs_a.__class__ = _Answering
     pair.connect()
@@ -589,6 +597,7 @@ def test_a_frame_replayed_across_a_reversal_is_not_appended_twice():
 
     pair.relay.drop = drop
     pair.responder.queue_data(theirs)
+    pair.responder.on_receive(IDLE, b"", pair.responder._session, True)
     pair.run(12.0)
     assert len(lost) == 3, "the ACKs this end owed were not the ones dropped"
 
@@ -655,14 +664,16 @@ def test_a_deduped_replay_does_not_license_the_standing_nak_train():
     pair.connect()
     iss, irs = pair.responder, pair.caller
     block = b"unsettled"          # one frame at the base rung
-    # No clock between the delivery and the turnover: a peer that chirps IDLE
-    # first has settled the bytes, and a later copy of them is a new delivery.
+    # No confirmed IDLE between delivery and turnover: one bare IDLE does
+    # not establish that the previous payload has settled.
     iss.queue_data(block)
+    iss.on_receive(IDLE, b"", iss._session, True)
     pair.pump()
     assert bytes(pair.obs_a.received) == block
     ft = irs._last_rx_type
 
     irs.queue_data(b"and this end answers")
+    irs.on_receive(IDLE, b"", irs._session, True)
     pair.pump()
     irs.on_receive(S.BREAK, b"", irs._session, True)
 
@@ -886,6 +897,7 @@ def test_a_data_frame_minted_into_a_control_frame_is_never_acknowledged(control)
 
     pair.relay.mint = mint
     pair.responder.queue_data(forward)
+    pair.responder.on_receive(IDLE, b"", pair.responder._session, True)
     pair.pump()
 
     assert marks, "the peer's data frame was never minted into a control frame"
@@ -919,6 +931,7 @@ def test_a_data_frame_minted_into_a_disc_does_not_tear_the_link_down():
 
     pair.relay.mint = mint
     pair.responder.queue_data(forward)
+    pair.responder.on_receive(IDLE, b"", pair.responder._session, True)
     pair.pump()
 
     assert marks, "the peer's data frame was never minted into a DISC"
@@ -935,6 +948,7 @@ def test_a_disc_that_repeats_still_ends_the_session():
     pair = Pair()
     pair.connect()
     pair.responder.queue_data(b"a frame, so this end is IRS with the peer sending")
+    pair.responder.on_receive(IDLE, b"", pair.responder._session, True)
     pair.pump()
 
     for _ in range(2):

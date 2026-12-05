@@ -461,7 +461,10 @@ def prove_cleanup(processes, ports, ptys, root):
 
 def run(args, *, station_launcher=launch_station, pat_launcher=subprocess.Popen, limits=Limits()):
     if os.name != 'posix':
-        print('hfmodem pat requires Unix process groups and PTYs', file=sys.stderr)
+        print('hfmodem pat uses POSIX pipe selectors, inherited file descriptors and '
+              'process-group cleanup; its PACTOR adapter also creates a PTY. '
+              'Use the console mail modes on Windows, or run hfmodem pat on macOS/Linux.',
+              file=sys.stderr)
         return 2
     env = child_environment(os.environ)
     station_file = Path(args.station or os.environ.get(config.STATION_ENV, 'station.toml')).expanduser().resolve()

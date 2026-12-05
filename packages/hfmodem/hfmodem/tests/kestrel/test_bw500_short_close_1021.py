@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""A VARA HF answerer closing in its own turn with the 16-symbol close.
+"""An answerer closing in its own turn with the 16-symbol close.
 
 2026-10-21, two runs: kestrel called, WI9YZA's last over drew our frame 0, it
 released (289/391), we released back (61/391), and its host closed. WI9YZA

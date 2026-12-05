@@ -365,19 +365,21 @@ def _keyed(monkeypatch):
 
 
 @pytest.mark.parametrize("d_ms", [KB5LZK_D_MS, VE3KPG_D_MS])
-def test_direct_p3_preserves_third_slot_entry_after_the_answered_call(tmp_path, monkeypatch,
-                                                                      d_ms):
+def test_p3_starts_bridge_in_next_slot_and_waits_for_entry6(tmp_path, monkeypatch,
+                                                         d_ms):
     _script_wav(tmp_path / "peer.wav", "1" * 16, d_ms)
     keyed = _keyed(monkeypatch)
     log = _air(tmp_path, "--after-robust", "p3")
     after = _after(log)
     calls = [slot for slot, what, _ in keyed if what.startswith("connect")]
     slot, what, n = next(k for k in keyed if not k[1].startswith("connect"))
-    assert slot == calls[-1] + 3, keyed
-    assert what.startswith("SL1 ENTRY") and "status=0x1a" in what, what
+    assert slot == calls[-1] + 1, keyed
+    assert what.startswith("P2 ROBUST OPENING k9"), what
     assert n < CALL_N + round(d_ms / 1000 * FS), n
-    assert "PACTOR-3 entry packet at counter 2" in log, log
-    # The FSK answer repeated at the entry is the connect answer, not an ACK of it.
+    assert not any("SL1 ENTRY" in label for _, label, _ in keyed), keyed
+    bridge = json.loads((tmp_path / "out/robust-bridge.json").read_text())
+    assert not bridge['granted'] and not bridge['forced']
+    # Repeated FSK answers never grant P3.
     assert "the peer answered the entry packet" not in after, after
 
 
@@ -426,26 +428,31 @@ def _recorded_p3_experiment(tmp_path, monkeypatch):
     return keyed, log, _after(log)
 
 
-def test_direct_p3_experiment_keeps_recorded_entry_slot_without_p2(tmp_path, monkeypatch):
-    """A declined P2 invite preserves the historical direct-entry experiment."""
-    monkeypatch.setattr(robust, 'p2_take', lambda *a: None)
+def test_p3_bridge_requires_no_direct_entry_invite_claim(tmp_path, monkeypatch):
+    """Admission belongs to the bridge, without the retired invite takeover."""
+    monkeypatch.setattr(robust, 'p2_take',
+                        lambda *a: pytest.fail('bridge used direct-entry takeover'))
     keyed, log, after = _recorded_p3_experiment(tmp_path, monkeypatch)
-    assert 'slot 2 declined, keyed as scheduled' in log
-    assert [(slot, what.split()[0]) for slot, what, _ in keyed[:2]] == [
-        (0, "connect->K7ABC"), (3, "SL1")], keyed
-    assert "status=0x1a field=0f8f87c7c31a6689" in keyed[1][1], keyed
+    assert [(slot, what.split()[0]) for slot, what, _ in keyed[:4]] == [
+        (0, "connect->K7ABC"), (1, "P2"), (2, "P2"), (3, "SL1")], keyed
+    assert keyed[1][1].startswith('P2 ROBUST OPENING k9')
+    assert keyed[2][1].startswith('P2 ROBUST BRIDGE counter=1')
+    bridge = json.loads((tmp_path / "out/robust-bridge.json").read_text())
+    assert bridge['granted'] and not bridge['forced']
+    assert [row['entry'] for row in bridge['reads']] == [0, 6]
+    assert "status=0x1a field=0f8f87c7c31a6689" in keyed[3][1], keyed
     assert "RX P3 CS4 SPEED-UP" in after, after
     assert "the peer answered the entry packet -> SL1" in after, after
 
 
-def test_p3_experiment_takes_recorded_p2_invite(tmp_path, monkeypatch):
+def test_p3_bridge_takes_recorded_entry6_before_p3(tmp_path, monkeypatch):
     """The P3 path takes CS1, sends its callsign, then enters P3 on entry 6."""
     keyed, log, after = _recorded_p3_experiment(tmp_path, monkeypatch)
-    assert [(slot, what.split()[0]) for slot, what, _ in keyed[:3]] == [
-        (0, "connect->K7ABC"), (2, "P2"), (3, "SL1")], keyed
-    assert 'slot 2 claimed by the P2 lane' in log
-    assert 'P2 ROBUST BRIDGE counter=1' in keyed[1][1]
-    assert "status=0x1a field=0f8f87c7c31a6689" in keyed[2][1], keyed
+    assert [(slot, what.split()[0]) for slot, what, _ in keyed[:4]] == [
+        (0, "connect->K7ABC"), (1, "P2"), (2, "P2"), (3, "SL1")], keyed
+    assert 'P2 ROBUST OPENING k9' in keyed[1][1]
+    assert 'P2 ROBUST BRIDGE counter=1' in keyed[2][1]
+    assert "status=0x1a field=0f8f87c7c31a6689" in keyed[3][1], keyed
     assert "the bridge's entry 6: PACTOR-2 -> PACTOR-3" in log
     assert "RX P3 CS4 SPEED-UP" in after, after
     assert "the peer answered the entry packet -> SL1" in after, after

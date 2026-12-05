@@ -80,7 +80,8 @@ class StationCapture:
         self._next = block.n0 + len(block.samples)
         self.rx.push(block.n0, block.samples,
                      timing=dict(monotonic_origin=block.adc_time - block.n0 / self.rx.rate,
-                                 clock_uncertainty_s=0.))
+                                 clock_uncertainty_s=(None if getattr(
+                                     self.audio, 'timestamp_limitation', None) else 0.)))
 
     def push_tx(self, first_sample, pcm):
         self.tx.push(first_sample, pcm)
@@ -101,13 +102,19 @@ class StationCapture:
             self.rx.row.update(audio_lost_samples=getattr(self.audio, 'lost', 0),
                                audio_overflows=getattr(self.audio, 'overflows', 0),
                                audio_underruns=getattr(self.audio, 'underruns', 0))
+            telemetry = getattr(self.audio, 'telemetry', None)
+            if telemetry and (report := telemetry()) is not None:
+                self.rx.row['audio_telemetry'] = report
+                if not report['timing_valid']:
+                    self.rx.row['continuous'] = False
+                    self.tx.row['not_sent'] = report['fault']
             if limitation := getattr(self.audio, 'timestamp_limitation', None):
                 lost = (self.missing or self.rx.row['audio_lost_samples']
                         or self.rx.row['audio_overflows'])
                 self.rx.row.update(
                     timestamp_limitation=limitation,
                     estimated_lost_samples=getattr(self.audio, 'estimated_lost', 0),
-                    continuous=False if lost else None)
+                    continuous=(False if lost or self.rx.row.get("continuous") is False else None))
         try:
             # Under the station's 5 s no-rig deadman the recorder takes 3 s of it, and never the rest.
             self.session.close(3.0) if posix.itimer_left() > 0 else self.session.close()

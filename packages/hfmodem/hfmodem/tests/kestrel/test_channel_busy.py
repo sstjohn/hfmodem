@@ -482,7 +482,7 @@ def test_real_gateway_traffic_reads_busy(session):
 def test_a_wideband_occupant_that_never_stops_keying_is_still_heard(clear):
     """The defect that most needed a new metric: a signal filling the passband with
     no gaps has almost no temporal contrast, so ``max - min`` measured 0.9 dB on it
-    — clear. VARA HF station burst audio, tiled to remove the gaps, mixed into the
+    — clear. Station burst audio, tiled to remove the gaps, mixed into the
     verified clear capture."""
     x = _wav(corpora.OFFAIR / "NS0A_2300" / "rig_rx.wav")
     burst = x[int(92.6 * FS):int(93.8 * FS)]

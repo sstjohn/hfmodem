@@ -75,9 +75,9 @@ def test_the_ladder_says_when_it_is_spent(clock):
 
 def test_a_spent_ladder_owes_the_ask_while_the_wide_delivery_is_open(clock):
     """The queue is not thrown away with the ladder, and it does not take the
-    channel either. A VARA HF wide receiver never asks while an over
-    of the peer's may be owed, and asks only in answer to the peer's query (both
-    ends VARA HF, 16 sessions, 2026-10-30): an unprompted ask here would credit
+    channel either. A wide receiver never asks while an over
+    of the peer's may be owed, and asks only in answer to the peer's query (16 recorded
+    peer sessions, 2026-10-30): an unprompted ask here would credit
     bytes of the delivery this station never read."""
     hs, io = answering(b"FC EM ABCDEF 100 90 0\rF> 3b\r")
     hs.on_rx_audio(over(b"A" * 89))
@@ -93,7 +93,7 @@ def test_a_spent_ladder_owes_the_ask_while_the_wide_delivery_is_open(clock):
 
 def test_the_cadence_carries_the_ladder_when_the_peer_says_nothing(clock):
     """A peer whose cadence this build cannot name still owes an answer, and a
-    keepalive is not what asks for one: a VARA HF responder answers the keepalives
+    keepalive is not what asks for one: a responder answers the keepalives
     0 of 6."""
     hs, io = _mid_delivery()
     _tick(hs, clock)

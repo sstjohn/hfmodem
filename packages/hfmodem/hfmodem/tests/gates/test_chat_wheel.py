@@ -45,6 +45,7 @@ def test_installed_chat_wheel_without_textual(tmp_path):
     # A native run's HFMODEM_NATIVE=1 would pull in setuptools-rust, which the base
     # interpreter need not have.
     env.pop('HFMODEM_NATIVE', None)
+    env['HFMODEM_PURE'] = '1'
     # setuptools-rust, loaded by every setuptools build, probes for a Rust toolchain.
     hermetic.guard.admit(['rustc'], env)
     result = subprocess.run([sys._base_executable, '-m', 'pip', 'wheel', '--no-index',

@@ -45,7 +45,7 @@ def test_a_repeated_release_behind_our_over_is_not_a_new_turn():
 
 def test_the_query_budget_outlasts_the_callers_own_recovery():
     """The caller, deaf to our queries, re-keys its answer on its own tick, 10 s
-    behind its unkey and on a VARA HF caller's 12.06 s idle cadence at the latest."""
+    behind its unkey and on a caller's 12.06 s idle cadence at the latest."""
     hs, io = answerer_sending(chat=True)
     hs._progressed()
     first, start = hs._tx_pending, _Clock.t

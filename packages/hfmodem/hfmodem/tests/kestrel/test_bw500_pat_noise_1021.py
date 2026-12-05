@@ -3,12 +3,12 @@
 
 """Pat at BW500 with noise on kestrel's input, 2026-10-21.
 
-The inbound message was lost 2 of 2 at 0.6 RMS. Four overs of the VARA HF
+The inbound message was lost 2 of 2 at 0.6 RMS. Four overs of the
 station's message were read, the fifth was not, and it idled (288/745) behind it
 every 3.1 s. We answered each idle with 60/1117, three of the four clear of its
 keying, drew only more idles and closed the link; its own level-1 resend began
-0.17 s after our close. Behind a read over a VARA HF caller keys 61/541 there
-(VARA HF pairs).
+0.17 s after our close. Behind a read over a caller keys 61/541 there
+(pairs).
 
 The requests went 0.40-0.45 s behind the station's idles, where its own receiver
 keys them 0.20-0.24 s behind and ours, on the cadence path, drew its resend at
@@ -16,7 +16,7 @@ keys them 0.20-0.24 s behind and ours, on the cadence path, drew its resend at
 
 Pat's reply was written 0.0-0.1 s after our answer to the station's last over,
 and we keyed the turn-request at once: its 288/807 handover, 0.29 s behind our
-answer, went out under it, and the turn came 11.7 s later on our retry. A VARA HF
+answer, went out under it, and the turn came 11.7 s later on our retry. A
 caller waits for that handover (A's control f0, then B's release or grant).
 """
 import numpy as np

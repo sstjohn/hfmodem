@@ -10,7 +10,7 @@ backend-path = ["native"]
 
 [project]
 name = "hfmodem"
-version = "0.7.1"
+version = "0.8.0"
 maintainers = [{ email = "hfmodem@ssj.lol" }]
 description = "Experimental HF modems, receive monitors and shared radio station tools."
 # Inline, not a file path: this package directory carries no README.md, and
@@ -60,7 +60,9 @@ radio = []
 # Optional logbook certificate signing.
 operator = ["cryptography>=42"]
 tui = ["textual>=8.2.8,<9"]
-dev = ["pytest>=7", "pytest-xdist", "ruff>=0.5"]
+# Distribution contract tests inspect setup.py in the test interpreter; isolated
+# build requirements are installed only in the backend's temporary environment.
+dev = ["pytest>=8.2", "pytest-xdist", "ruff>=0.5", "setuptools>=77", "setuptools-rust>=1.9"]
 
 [project.scripts]
 hfmodem = "hfmodem.cli:main"

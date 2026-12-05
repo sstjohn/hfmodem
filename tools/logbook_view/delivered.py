@@ -100,11 +100,16 @@ def deliverer(message: dict, arms: list[dict]) -> dict | None:
     return max(before, key=lambda a: (a['how'] >= 2, a['started_utc']), default=None)
 
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('mbox', type=Path, nargs='*', help='Gmail Takeout mboxes; a MID in several is counted once')
     ap.add_argument('--imap', metavar='ACCOUNT', help="read this Gmail account's mail over IMAP")
     ap.add_argument('--root', type=Path, default=None, help='repository holding working/ and station.toml')
+    return ap
+
+
+def main():
+    ap = build_parser()
     args = ap.parse_args()
     if not (args.mbox or args.imap):
         ap.error('give --imap ACCOUNT, an MBOX, or both')

@@ -45,7 +45,7 @@ channel.
 
 WHAT IS ON THE CHANNEL IS ASKED OF THE MODE THAT WOULD TRANSMIT. That falls out
 of `campaign.Call` and needed nothing here: PACTOR's assessor judges the band its
-own emission fills and VARA's judges the width its channel is listed at, so the
+own emission fills and the VARA assessor judges the width its channel is listed at, so the
 same frequency is read differently depending on which mode is about to key on it,
 which is the whole point of the `assess` seam.
 """

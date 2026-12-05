@@ -303,3 +303,59 @@ class ShortDecode:
             if event['reason'] == 'accepted' or iteration == 8:
                 self.pending.pop(0)
         return self.frame
+
+
+class FadingShortDecode:
+    """Retry a failed SL7/8 read with local training fits, within the same budget.
+
+    The ordinary decoder remains first. Retain deferred work for refinement;
+    successful primary reads and the separate QAM admission path are unchanged.
+    """
+    def __init__(self, primary, baseband, start, cfo):
+        self.primary = primary
+        self.work = baseband, start, cfo
+        self.retry = None
+        self.frame = self.width = None
+        self.done = False
+
+    def decode(self, deadline=None):
+        now = self.primary.now
+        if self.done:
+            return None if deadline is not None and now() >= deadline else self.frame
+        frame = self.primary.decode(deadline)
+        if frame is not None:
+            self.frame, self.width, self.done = frame, self.primary.width, True
+            self.work = None
+            return frame
+        if not self.primary.done:
+            return None
+        if len(self.primary.crc_valid) > 1:
+            self.done = True
+            self.work = None
+            return None
+        if self.retry is None:
+            # Leave room for the six small MMSE solves before beginning them.
+            if deadline is not None and deadline-now() < .010:
+                return None
+            z, start, cfo = self.work
+            equalized = p4short.fading_symbols(z, first_training_start=start, frequency_offset=cfo)
+            self.work = None
+            ranked = []
+            if equalized is not None:
+                symbols, noise = equalized
+                # Keep BPSK's existing memory/combining budget authoritative.
+                for width in (2, 3):
+                    fields = demap(symbols, 1., width)/np.repeat(noise[_SYMBOL_ORDER], width)
+                    ranked.append((width, fields))
+                ranked.sort(key=lambda pair: agreement(pair[1]), reverse=True)
+            self.primary.events.append(dict(event='normal-equalizer-retry', at=self.primary.at,
+                                            method='adjacent-training', candidates=len(ranked)))
+            self.retry = ShortDecode(ranked, costs=self.primary.costs, events=self.primary.events,
+                at=self.primary.at, status_ok=self.primary.status_ok, now=now)
+        frame = self.retry.decode(deadline)
+        if deadline is not None and now() >= deadline:
+            return None
+        self.done = self.retry.done
+        if frame is not None and self.primary.status_ok(frame, combined=False):
+            self.frame, self.width = frame, self.retry.width
+        return self.frame

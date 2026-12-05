@@ -553,9 +553,7 @@ def operating_capture(args, out, ownership, receiver, got, probe, t0, blocks,
     return 0
 
 
-@restore_signals
-def main(argv: list[str] | None = None, client=None) -> int:
-    global PLACE_S
+def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dial", type=float, required=True, help="receiver dial in kHz")
     ap.add_argument("--mode", choices=('usb', 'lsb'), default='usb', help='receiver sideband (default USB)')
@@ -581,6 +579,14 @@ def main(argv: list[str] | None = None, client=None) -> int:
     ap.add_argument("--place-seconds", type=float, default=PLACE_S,
                     help="how long the walk may take to start recording; a camp "
                          "has no arm to keep up with and can wait for a busy Kiwi")
+    return ap
+
+
+@restore_signals
+def main(argv: list[str] | None = None, client=None) -> int:
+    from hfmodem.core import capture_producer
+    global PLACE_S
+    ap = build_parser()
     args = ap.parse_args(argv)
     PLACE_S = args.place_seconds
     if args.passband is not None and not 0 <= args.passband[0] < args.passband[1] <= 6000:

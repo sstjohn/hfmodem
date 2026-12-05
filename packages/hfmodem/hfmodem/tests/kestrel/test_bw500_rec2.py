@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""BW500 record 2 — the speed level below base — decoded off VARA HF station audio.
+"""BW500 record 2 — the speed level below base — decoded off station audio.
 
 Host ``BITRATE (3)``, 61 bps, 34 payload bytes a block, 4.94 s. It is the level a
-VARA HF BW500 pair opens a delivery at, so until it was read no BW500 transfer could
+BW500 pair opens a delivery at, so until it was read no BW500 transfer could
 start; and it is not the base waveform one gear slower but one-hot index
 modulation, 226 columns of 1024 samples lighting one bin of eleven apiece.
 
@@ -13,7 +13,7 @@ both zeros. Both decode CRC-clean to those bytes here, and the base level reads
 neither. Nothing in the chain is measured: the 226 base bins and 24 reference
 classes are the draws of the record's own interleaver gap.
 
-Its 4 training columns are not reversed — they differ between the two overs, and
+Its 4 training column values are unspecified — they differ between the two overs, and
 no VB6 Rnd stream anchored anywhere reproduces both. They are training a peer
 cannot check, so the transmitter keys a stand-in ahead of a body that is the
 recording's own columns bin for bin.
@@ -255,7 +255,7 @@ def _delivery(payload: bytes) -> list:
 
 
 def test_the_close_after_a_full_over_is_keyed_at_record_2():
-    """The record a VARA HF BW500 pair closes on: its 200-byte delivery is four
+    """The record a BW500 pair closes on: its 200-byte delivery is four
     level-4 bodies and then a 35-byte record-2 body  [spec 04 §4.2B]. 47 bytes
     here is one full over and a 4-byte close, and the close goes out at record 2
     carrying the same trailer the base level would have."""
@@ -275,7 +275,7 @@ def test_the_close_after_a_full_over_is_keyed_at_record_2():
 
 def test_a_delivery_that_fits_one_over_stays_at_level_4():
     """No full over in front of it announces anything, so the close is the base
-    level's — the login block a VARA HF responder read byte-exact is one of these."""
+    level's — the login block a responder read byte-exact is one of these."""
     (only,) = _delivery(b"y" * 30)
     assert only.level == rx.BASE_LEVEL and only.crc_ok
     body = bytes(only.payload) + bytes([only.marker])

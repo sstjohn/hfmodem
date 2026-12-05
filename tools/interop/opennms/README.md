@@ -1,48 +1,42 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 
-# Offline Kestrel/opennmsmodem validation
+# Offline Kestrel/opennmsmodem compatibility tests
 
-This source validation kit connects the real Kestrel host/runtime and an unchanged
-opennmsmodem station through generated PCM. It checks exact payloads in both
-directions, orderly disconnect and what both VARA host interfaces report, without a
-radio, sound device, CAT, socket server or VM. opennmsmodem is an independent peer;
-these checks do not establish VARA conformance.
+This kit supports ongoing compatibility testing between Kestrel and
+opennmsmodem, two open implementations of the VARA protocol. It exchanges
+generated PCM and checks exact payloads both ways, orderly disconnect and both
+host interfaces. A pass shows agreement for the tested versions and cases.
+Runs need no radio, sound device, CAT, socket server or VM.
 
-The kit is included in the complete source release. It also runs from a Git
-checkout. A wheel-only installation does not contain this source tool. Nothing
-fetches opennmsmodem, builds the adapter or runs these checks during normal package
-installation, builds, pytest or release qualification. All commands below are
-explicit requests.
+Run the kit from hfinterop or from `tools/interop` in hfmodem. Setup and test
+commands run only when requested. Normal package installation, builds, pytest
+and release qualification do not prepare peers or run these cases.
 
 ## Start in a clean environment
 
-Extract the complete source release and change to its top-level directory, the
-one containing `packages/` and `tools/`. Install Python 3.13 or later, Git, CMake
-3.13 or later, zlib development files and a C11 compiler: Xcode Command Line Tools
-on macOS, or build-essential and zlib1g-dev on Debian/Ubuntu. First setup needs
-network access to GitLab. No station configuration or hardware access is needed.
+Use the [shared Python environment and Kestrel selection](../README.md#first-pair).
+Commands below run from the interop root (hfinterop, or `tools/interop` in hfmodem).
+Install Git, CMake 3.13 or later, zlib development files and a C11 compiler
+(Xcode Command Line Tools on macOS, or build-essential and zlib1g-dev on Debian/Ubuntu).
+First setup needs network access to GitLab. No station configuration or hardware access is needed.
 
 ```sh
-python3.13 -m venv .venv
-.venv/bin/python -m pip install --no-cache-dir ./packages/hfhost ./packages/creance ./packages/hfmodem
-bash tools/interop/opennms/check.sh setup
-bash tools/interop/opennms/check.sh session --bw 500 --caller kestrel \
+bash opennms/check.sh setup
+bash opennms/check.sh session --bw 500 --caller kestrel \
   --out /tmp/hfmodem-opennms-first
 ```
 
-The shell entry uses `HFMODEM_INTEROP_PYTHON` when set, then this source tree's
-`.venv`, then `python3`. A real Git worktree may also reuse its shared repository's
-`.venv`; an extracted archive never borrows an enclosing checkout's environment.
-Setup itself uses only the Python standard library. Sessions use the installed
-runtime dependencies, including NumPy and SciPy.
+The shell entry uses `HFMODEM_INTEROP_PYTHON` when set, otherwise `python3`
+on PATH. Kestrel uses installed packages unless `HFMODEM_TREE` selects a complete
+checkout. Setup itself uses only the Python standard library.
 
 Pytest is needed only for the explicit harness selftests. Those named `peer_free`
 need no setup; the rest need it:
 
 ```sh
-bash tools/interop/opennms/check.sh selftest -q
-bash tools/interop/opennms/check.sh selftest -q -k peer_free
+bash opennms/check.sh selftest -q
+bash opennms/check.sh selftest -q -k peer_free
 ```
 
 ## Select the peer explicitly
@@ -52,8 +46,8 @@ Default setup fetches opennmsmodem commit
 <https://gitlab.com/nmsgroup/opennmsmodem>. Another ref is a request:
 
 ```sh
-bash tools/interop/opennms/check.sh setup --opennms-ref main
-bash tools/interop/opennms/check.sh setup --opennms-url /path/to/a/local/mirror
+bash opennms/check.sh setup --opennms-ref main
+bash opennms/check.sh setup --opennms-url /path/to/a/local/mirror
 ```
 
 Setup resolves the request to an immutable commit, creates a separate detached
@@ -87,27 +81,27 @@ request nice 19 and set the six numerical thread caps to 1.
 
 ```sh
 # All three HF bandwidths, both callers, 256 bytes each way.
-bash tools/interop/opennms/check.sh session --keep-going --record-audio \
+bash opennms/check.sh session --keep-going --record-audio \
   --out /tmp/hfmodem-opennms-limited
 
 # High speed capable, 4096 bytes each way, TEXT compression.
-bash tools/interop/opennms/check.sh session --registered --bytes 4096 \
+bash opennms/check.sh session --registered --bytes 4096 \
   --compression TEXT --keep-going --out /tmp/hfmodem-opennms-hs
 
 # The same cases between two opennmsmodem stations, for comparison.
-bash tools/interop/opennms/check.sh control --registered --bytes 4096 \
+bash opennms/check.sh control --registered --bytes 4096 \
   --keep-going --out /tmp/hfmodem-opennms-control
 
 # Two minutes of idle link before the payloads, other callsigns, BW500 and BW2750.
-bash tools/interop/opennms/check.sh session --bw 500 --bw 2750 --idle 120 \
+bash opennms/check.sh session --bw 500 --bw 2750 --idle 120 \
   --call-a KD9ABC --call-b N1XYZ --keep-going --out /tmp/hfmodem-opennms-idle
 
 # A dialled spelling that differs from the answerer's MYCALL.
-bash tools/interop/opennms/check.sh session --bw 2300 --caller kestrel \
+bash opennms/check.sh session --bw 2300 --caller kestrel \
   --call-b N1XYZ-01 --dial N1XYZ-1 --out /tmp/hfmodem-opennms-ssid
 
 # The same host commands sent to both host servers, replies compared.
-bash tools/interop/opennms/check.sh host --bw 500 --bw 2300 --bw 2750 \
+bash opennms/check.sh host --bw 500 --bw 2300 --bw 2750 \
   --out /tmp/hfmodem-opennms-host
 ```
 
@@ -127,7 +121,7 @@ holds only by retrying, is `idle-unanswered`. `host` sends each command in
 `HOST_COMMANDS` to both servers and records whether their replies match line for
 line; differences are reported, not judged.
 
-Stations, cases and checks live in `tools/interop/interop_sessions.py`, shared with
+Stations, cases and checks live in `interop_sessions.py`, shared with
 the [SPEEDBIRD kit](../speedbird/README.md), which can also put opennmsmodem on
 the air with SPEEDBIRD and compare all three host servers.
 
@@ -143,13 +137,13 @@ and a content identity of its runtime packages instead.
 
 Downloaded sources, CMake builds, adapter binaries and the receipt go under
 `${XDG_CACHE_HOME:-$HOME/.cache}/hfmodem/opennms-interop/<source-id>`, namespaced
-by the resolved Kestrel source path. Every run validates the clean peer commit
+by the selected checkout or kit path. Every run validates the clean peer commit
 and the receipt against the current adapter sources and binary digest. Moving
 the kit or changing adapter sources requires setup again.
 
 | Variable | Purpose |
 | --- | --- |
-| `HFMODEM_INTEROP_ROOT` | Select another complete Kestrel source tree |
+| `HFMODEM_TREE` | Select a complete Kestrel checkout instead of installed packages |
 | `HFMODEM_INTEROP_CACHE` | Move the generated-product cache to `<path>/opennms` |
 | `HFMODEM_INTEROP_OPENNMS` | Use a clean checkout matching the resolved peer commit |
 | `HFMODEM_INTEROP_PYTHON` | Select the interpreter for check.sh |
@@ -163,3 +157,15 @@ cadence; its output is normalized to 0.12 RMS, and opennmsmodem keeps its defaul
 The kit does not exercise impaired channels, FM, KISS, encryption, real-time CPU
 deadlines, audio devices or RF. Running it does not qualify a release, operate a
 station or publish anything.
+
+## Any modem pair
+
+`pair` delegates to the [shared entry](../README.md); A defaults to this kit,
+B is `--with`, and either station may call. Each selected external peer needs
+its own explicit setup; pairing never fetches it. All three HF bandwidths and
+both callers run by default.
+
+```sh
+bash opennms/check.sh pair --with xara --bw 500 \
+  --keep-going --out /tmp/opennms-xara-pair
+```

@@ -188,7 +188,7 @@ def test_k5fit_a_faded_short_over_nak_behind_the_first_query_is_read(monkeypatch
 
 
 def last_over_at_record_6(monkeypatch):
-    """Against a VARA HF station, 2026-09-27: our last full over at level 7 unread,
+    """Against a station, 2026-09-27: our last full over at level 7 unread,
     and the peer silent until our final-answer query."""
     hs, io, clock = station(monkeypatch, 'WI9YZA', 7, bytes(255))
     assert hs._tx_pending[2] == 6 and hs._final_ack_candidate()

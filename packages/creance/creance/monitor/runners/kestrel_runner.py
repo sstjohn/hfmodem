@@ -49,7 +49,7 @@ TILE_HZ = 7 * TONE_HZ
 #: How near the channel's edge the last tile's centre may sit: a BW500 request
 #: is 610 Hz wide.
 TILE_EDGE_HZ = 250.0
-#: VARA's widest waveform, BW2750, when no width is asked for
+#: The widest VARA waveform, BW2750, when no width is asked for
 BW_HZ = 3000.0
 READ_BYTES = 9600
 CONFIRMED, TENTATIVE = "confirmed", "tentative"
@@ -68,7 +68,7 @@ _HANDSHAKE = {"CR", "connect-response", "connected-ack"}
 # VARA at all, the PACTOR-2 reference among them. A shape is not a protocol.
 #
 # `DBPSK burst` is here on the same measurement and a larger one. It is a
-# differential-BPSK collapse on VARA's control sub-bands with no token pattern
+# differential-BPSK collapse on VARA control sub-bands with no token pattern
 # resolved, and over the shared regression corpus it fires 45 times across seven
 # recordings holding no VARA — 16 on 80 m band noise, 19 across the three
 # PACTOR-1 captures, 8 across two PACTOR-3 recordings, 2 on the ARDOP suspect —
@@ -162,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     # power in one tone and stand ~12 dB proud of the broadband floor; a
     # wideband over spreads the same power across the whole passband and lifts
     # frame RMS far less. Measured 2026-08-10 on this station's receiver at
-    # 7101.5 kHz, a channel carrying a live VARA session a KiwiSDR had just
+    # 7101.5 kHz, a channel carrying a recorded VARA session a KiwiSDR had just
     # decoded 14 frames on: `Segmenter` bracketed 1 burst in 30 s and the
     # monitor called the first two windows quiet; `MonitorGate` (2.5x, and
     # mute-aware) bracketed 13 and heard the session's DBPSK control bursts.

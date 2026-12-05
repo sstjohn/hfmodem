@@ -369,7 +369,7 @@ def test_the_entry_render_is_byte_identical_and_built_once_per_payload(tmp_path)
 
 
 def test_p1_alternation_and_p3_ownership_survive_the_campaign(tmp_path):
-    """Pending P3 ownership survives listens; counted owned grants end it."""
+    """Pending P3 ownership survives listens and every counted owned grant."""
     p1 = Replay('e08', tmp_path).run()
     assert {c['protocol'] for c in p1.cycles} == {'PACTOR1'}
     assert p1.tx.p1_seq == sorted(p1.tx.p1_seq)
@@ -380,12 +380,10 @@ def test_p1_alternation_and_p3_ownership_survive_the_campaign(tmp_path):
     assert 0 < entry.host.arq._upgrade_requests < arq.ENTRY_GRANT_CYCLES
     host, _ = granted()
     from hfmodem.tests.shrike.p3_arq_support import repeat
-    for n in range(arq.ENTRY_GRANT_CYCLES):
+    for n in range(2 * arq.ENTRY_GRANT_CYCLES):
         repeat(host)
         assert host.arq._upgrade_requests == n + 1
-        if n + 1 < arq.ENTRY_GRANT_CYCLES:
-            assert host.protocol is spec.Protocol.PACTOR3 and host.arq.entry_pending
-    assert host.protocol is spec.Protocol.PACTOR1 and not host.arq.entry_pending
+        assert host.protocol is spec.Protocol.PACTOR3 and host.arq.entry_pending
 
 
 def test_postponed_aim_keeps_actual_key_admission(tmp_path):

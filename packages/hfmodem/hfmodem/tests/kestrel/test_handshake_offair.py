@@ -3,8 +3,8 @@
 
 """The handshake recogniser against real off-air gateway answers.
 
-Ground truth: recordings of sessions where VARA itself connected to a named
-gateway through the rig, so the called callsign is known. Measured with
+Ground truth: recorded sessions logged as CONNECTED to named gateways
+through the rig, so the called callsign is known. Measured with
 ``lock_preamble`` locating each burst:
 
     KC9GHZ  connect-request   29/31 = 0.935

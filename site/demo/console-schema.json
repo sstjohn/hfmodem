@@ -6622,7 +6622,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "what a re-keyed connect-request goes out as: this station's 41-symbol request (one arm's default) or the 32-symbol form a VARA HF caller re-keys (a campaign's)",
+          "help": "what a re-keyed connect-request goes out as: this station's 41-symbol request (one arm's default) or the 32-symbol form a caller re-keys (a campaign's)",
           "group": "VARA link"
         },
         {
@@ -7830,7 +7830,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "what a re-keyed connect-request goes out as: this station's 41-symbol request (one arm's default) or the 32-symbol form a VARA HF caller re-keys (a campaign's)",
+          "help": "what a re-keyed connect-request goes out as: this station's 41-symbol request (one arm's default) or the 32-symbol form a caller re-keys (a campaign's)",
           "group": "VARA link"
         },
         {

@@ -11,6 +11,9 @@ from hfmodem.core import serialline
 
 @pytest.fixture
 def platform(monkeypatch):
+    # Byte-I/O fakes expose setters; the native timeout-only API is covered by
+    # test_windows_key_window over a COMMTIMEOUTS recorder.
+    monkeypatch.setattr(serialline, '_set_timeout', lambda ser, name, value: setattr(ser, name, value))
     def switch(name):
         monkeypatch.setattr(serialline, 'os', SimpleNamespace(**{**vars(serialline.os), 'name': name}))
     return switch
@@ -85,12 +88,14 @@ def test_open_order(platform, monkeypatch, name, options, stopbits):
     monkeypatch.setattr(serialline, 'fcntl', SimpleNamespace(ioctl=lambda *a: events.append(('ioctl', *a))))
     monkeypatch.setattr(serialline, 'termios', SimpleNamespace(TIOCEXCL=99))
     monkeypatch.setattr(serialline.os, 'set_blocking', lambda *a: events.append(('blocking', *a)), raising=False)
-    ser = serialline.open_port(factory, 'COM41', baudrate=38400, rts=False, dtr=True,
+    # A line may open high only off Windows, where raising one is a gated key-up.
+    dtr = name == 'posix'
+    ser = serialline.open_port(factory, 'COM41', baudrate=38400, rts=False, dtr=dtr,
                                write_timeout=.25, **options)
     port = r'\\.\COM41' if name == 'nt' else 'COM41'
     assert events == [('factory', dict(port=None, baudrate=38400, bytesize=8, parity='N',
         stopbits=stopbits, timeout=0, write_timeout=.25,
-        **(dict(rtscts=False, dsrdtr=False) if name == 'nt' else {}))), ('rts', False), ('dtr', True),
+        **(dict(rtscts=False, dsrdtr=False) if name == 'nt' else {}))), ('rts', False), ('dtr', dtr),
         ('port', port), ('open', port)] + ([('ioctl', 17, 99), ('blocking', 17, False)] if name == 'posix' else [])
     assert ser.port == port
 
@@ -261,7 +266,7 @@ def test_posix_write_no_progress(platform, monkeypatch, count):
         serialline.write(SimpleNamespace(fileno=lambda: 17), b'ID;', 10.25)
 
 
-def test_windows_cat_exchange_and_ptt_alias(platform, monkeypatch):
+def test_windows_cat_exchange_and_ptt_alias(platform, monkeypatch, tmp_path):
     from hfmodem.core import winproc
     monkeypatch.setattr(winproc, 'record_port', lambda port: None)
     import time
@@ -269,9 +274,13 @@ def test_windows_cat_exchange_and_ptt_alias(platform, monkeypatch):
     from hfmodem.core.rigs import RIGS
     from hfmodem.tests.core.fakeyaesu import READBACKS
 
+    from serial.tools import list_ports
+    endpoint = str(tmp_path / 'emulated-cat')
+    monkeypatch.setattr(list_ports, 'comports', lambda: [
+        SimpleNamespace(device=endpoint, vid=0x0403, pid=0x6001)])
     platform('nt')
     with pytest.raises(RigError, match='PTT port'):
-        YaesuCat('com41', {**RIGS['ft891'], 'ptt_port': r'\\.\COM41'}).open()
+        YaesuCat(endpoint.upper(), {**RIGS['ft891'], 'ptt_port': endpoint}).open()
 
     class Peer(WindowsSerial):
         def __init__(self, **kwargs):
@@ -282,7 +291,7 @@ def test_windows_cat_exchange_and_ptt_alias(platform, monkeypatch):
 
         def open(self):
             assert not self.rts and not self.dtr
-            assert self.port == r'\\.\COM41'
+            assert self.port == endpoint
             self.closed = False
 
         def close(self):
@@ -304,7 +313,7 @@ def test_windows_cat_exchange_and_ptt_alias(platform, monkeypatch):
                 assert command == 'AI0;'
             return count
 
-    driver = YaesuCat('COM41', serial_factory=Peer)
+    driver = YaesuCat(endpoint, serial_factory=Peer)
     ser = None
     try:
         driver.open()

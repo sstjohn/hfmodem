@@ -51,12 +51,12 @@ others, and the rig's own TX time-out timer under all of them.
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import threading
 import time
 from dataclasses import replace
 
+from hfhost import executables
 import numpy as np
 
 from hfmodem.core import levels
@@ -85,7 +85,7 @@ def rigctl_path() -> str | None:
     """`rigctl` off PATH, or None. No shipped directory default -- a
     home-directory path here was one station's, and what PATH does not carry the
     launcher supplies (`tools/lib/ports.sh`)."""
-    return shutil.which("rigctl")
+    return executables.executable_path("rigctl")
 
 
 #: Read before anything is armed, so a station with no rigctl finds out there

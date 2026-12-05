@@ -80,7 +80,7 @@ So the decode, per record, is:
        -> CRC-16/GENIBUS over the frame ahead of its last two bytes.
     4. the frame is payload + marker + CRC.
 
-One burst, N frames, at these records too: a VARA HF sender packs a second frame
+One burst, N frames, at these records too: a sender packs a second frame
 behind the first once a low-level delivery has had a run of successes, and the
 frames butt up on the record's own column grid — no gap, no training of their
 own, the same base bins and reference layout from the first column of each.
@@ -90,16 +90,16 @@ columns there and read byte-exact (:func:`_l3_frames`). The frame count is the
 burst's measured length on that grid, rounded, as at the base level.
 
 The ``_l3_`` functions are named for the level they were first read at, host
-level 3; ``level`` picks the record and defaults to it. The training columns
-are not reversed. They are training the peer cannot check — a receiver has no
+level 3; ``level`` picks the record and defaults to it. The training column values
+are unspecified. They are training the peer cannot check — a receiver has no
 way to know the transmitter's Rnd stream position — so `tx/varahf500_tx` keys
 these records with a stand-in and the body is exact.
 
 The de-rotation grid, Stage-1 permutation, pilot map and PN whitener are
 fixed session-independent tables carrying no payload data. They are generated
 by :mod:`hfmodem.kestrel.rx.tablegen`; the
-one genuinely measured input, ``grid480``'s 786 recovered lattice integers, is
-written out in that module as literals, because nothing derives a measurement.
+fixed input, ``grid480``'s 786 lattice integers, is
+written out in that module as literals.
 Records 2 and 1 need no measured table at all: their base bins and 24 reference
 classes are the draws of their own interleaver gaps, which land exactly on the
 next record's seed, and their reference columns are a closed form. Record 0's
@@ -145,7 +145,7 @@ _PAD = 1500                   # guard samples kept either side of the burst
 #: Columns the alignment search reaches ahead of the detected burst start and
 #: behind it. Ahead is bounded by the preamble: a burst that lost more than its
 #: nine lead columns has lost data cells too. Behind covers the envelope edge
-#: preceding the grid by a column (the 2026-09-11 VARA HF terminal window).
+#: preceding the grid by a column (the 2026-09-11 recorded terminal window).
 _ALIGN_EARLY, _ALIGN_LATE = _PREAMBLE, 2
 _LEAD = _PAD + _ALIGN_EARLY * H   # samples kept ahead of the burst start
 #: The band a burst is detected in and the shortest run that is one: ~3 s, where a
@@ -207,7 +207,7 @@ def covers_frame(fk: int) -> bool:
 def frame_cells(fk: int = 0) -> tuple:
     """The data cells of frame ``fk`` of a burst, ``(sub, column)`` in emission
     order. A later frame reads the pilot map ``fk`` columns on, as it reads the
-    grid and the placement: a VARA HF sender's second frames put 13 of their 748
+    grid and the placement: a sender's second frames put 13 of their 748
     cells where frame 0's map would not, and every one of them on the advanced map."""
     if not covers_frame(fk):
         raise banks.Undecodable(f"BW500 frame advance {fk}: psk-phase cells not covered by the table bank")
@@ -429,7 +429,7 @@ class DecodeResult:
     def payload(self) -> bytes:
         """Concatenated 43-byte payloads of the data frames (untrimmed).
 
-        VARA signals the total message length out of band; trim to the known
+        Recorded sessions carry the total message length out of band; trim to the known
         length to drop the final frame's short-frame padding (see module docs)."""
         return b"".join(f.payload for f in self.data_frames)
 

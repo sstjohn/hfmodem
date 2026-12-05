@@ -47,7 +47,10 @@ def _decode(samples: np.ndarray) -> str:
         with wave.open(path, "w") as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(12000)
             w.writeframes(np.concatenate([_LEAD, samples, _TAIL]).tobytes())
-        r = subprocess.run([_ARDOPCF, "--nologfile", "--decodewav", path],
+        from hfmodem.tests import hermetic
+        argv = [_ARDOPCF, "--nologfile", "--decodewav", path]
+        hermetic.guard.admit(argv, os.environ, exact=True)
+        r = subprocess.run(argv,
                            capture_output=True, text=True, timeout=60)
         return r.stdout + r.stderr
     finally:
@@ -89,3 +92,24 @@ def test_ardopcf_reads_the_quality_our_acks_report(q):
         assert f"{kind} FrameType (0x{frame_type:02X})" in out
         assert f"decode quality ({38 + 2 * (frame_type & 0x1F)}/100)" in out
         assert "RXO 5E" in out               # and addressed to the right session
+
+
+def test_file_decoder_wrapper_is_admitted_exactly(tmp_path, monkeypatch):
+    from hfmodem.tests import hermetic
+    wrapper = tmp_path / 'decoder'
+    wrapper.write_text('#!/bin/sh\ntest "$1" = --nologfile && test "$2" = --decodewav && test -f "$3" || exit 2\nprintf "offline decoder\\n"\n')
+    wrapper.chmod(0o700)
+    monkeypatch.setitem(globals(), '_ARDOPCF', str(wrapper))
+    admitted = []
+    admit = hermetic.guard.admit
+
+    def exact(argv, environment, **kwargs):
+        admitted.append((argv, kwargs))
+        return admit(argv, environment, **kwargs)
+
+    monkeypatch.setattr(hermetic.guard, 'admit', exact)
+    assert _decode(np.zeros(120, dtype='<i2')) == 'offline decoder\n'
+    argv, kwargs = admitted[-1]
+    assert argv[:3] == [str(wrapper), '--nologfile', '--decodewav']
+    assert kwargs == {'exact': True}
+    assert not Path(argv[3]).exists()

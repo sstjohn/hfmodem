@@ -19,8 +19,8 @@ same 92-byte frame on a 20-bin comb, 4.36 s) or BW500 level 4 (46-byte frame,
         -> :func:`vara_frames.is_link_setup`
         -> :func:`vara_frames.caller_from_link_setup`
 
-The BW500 side interoperates with a VARA HF station, not only with this decoder:
-on 2026-08-15 a VARA HF station took the burst :func:`link_setup_tx` renders and reported ``CONNECTED <caller> W1AW
+The BW500 side interoperates with a station, not only with this decoder:
+on 2026-08-15 a station took the burst :func:`link_setup_tx` renders and reported ``CONNECTED <caller> W1AW
 500`` for W9SSJ, for KD9ZZZ — a callsign in no recording — and for G4ABC-7.
 
 An earlier waveform model was superseded by the measured record-3 placement
@@ -48,11 +48,11 @@ FS = _rx.FS
 # dropped for want of room. Matches ``arq.phy.ONSET``.
 ONSET_500 = 3000
 
-# 403 columns is what a VARA HF station keys, and what is asked for here — but only 394
+# 403 columns is what a station keys, and what is asked for here — but only 394
 # of them come out. ``grid480`` reads 0 at the nine indices the lead-in columns
 # address, so kestrel cannot render them and the recovered table has never held a
 # value there. Those nine are pure reference cells ahead of the frame: a
-# VARA HF station completed the connect on a burst without them three times out of
+# station completed the connect on a burst without them three times out of
 # three (2026-08-15). What the gap does cost is that an energy detector puts OUR
 # burst's start nine columns late, which is why the receive path below reads a
 # peer's burst by its detected span and kestrel's own by :data:`ONSET_500`.

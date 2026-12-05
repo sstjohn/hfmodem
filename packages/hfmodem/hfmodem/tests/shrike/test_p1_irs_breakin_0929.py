@@ -13,6 +13,7 @@ import pytest
 from hfmodem.tests.evidence import CAPTURES, require_input
 from hfmodem.shrike import onair, p4probe, pactor1
 from hfmodem.shrike.p4receiver import P4Receiver
+from hfmodem.tests.shrike.onair_support import delivered
 from hfmodem.tests.shrike.test_p1_robust_0926 import FS, PACKET_N, SLOT_N
 
 # onair-0929-1240: 789 ms for the 6.08 s IRS window of hold 3, 659 ms for 4.83 s.
@@ -81,6 +82,7 @@ def run_irs(tmp_path, monkeypatch):
         streams[0].spend(round(len(audio) * READ_MS_PER_S / 1000))
         return read(self, audio, origin, carrier_end=carrier_end)
 
+    received = delivered(monkeypatch)
     monkeypatch.setattr(onair, '_ReplayInput', stream)
     monkeypatch.setattr(onair.RadioTx, '_tx', tx)
     monkeypatch.setattr(P4Receiver, 'read_breakin', charged)
@@ -97,7 +99,7 @@ def run_irs(tmp_path, monkeypatch):
     with contextlib.redirect_stdout(output):
         onair.main()
     host = made[0].host
-    return keyed, bytes(host.channel(host.ptchn).rx), output.getvalue()
+    return keyed, received(host), output.getvalue()
 
 
 def test_irs_keys_every_cs_inside_its_cycle_and_reads_the_greeting(tmp_path, monkeypatch):

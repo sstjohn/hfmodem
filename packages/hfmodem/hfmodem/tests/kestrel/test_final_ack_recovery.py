@@ -32,7 +32,7 @@ def pending(bw='2750', payload=79, extra=False):
 
 
 def peer_reply():
-    # Native response to the VARA HF station's successfully keyed query. Its fitted first
+    # Native response to the station's successfully keyed query. Its fitted first
     # symbol is0.336667s into the crop; retain80ms leading audio, matching the
     # measured query-unkey -> responder-key gap, plus its complete tail.
     x = recorded('responder-turn-request')
@@ -121,7 +121,7 @@ def test_pending_shapes_query_finals_and_close_nonfinals_without_blind_data_retr
 
 
 def test_a_narrow_close_is_queried_rather_than_closed_on():
-    """BW500 has no final query, and a VARA HF receiver that missed the close
+    """BW500 has no final query, and a receiver that missed the close
     answers the ordinary query with its over-NAK  [test_bw500_oracle_0923]."""
     hs, io = pending('500', 12)
     original = hs._tx_pending

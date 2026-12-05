@@ -5,9 +5,9 @@
 The figures the peer's-turn code is written against. Cited from `vara_arq` by path
 so the constants are checkable against something in the tree.
 
-## What a VARA HF caller answers an idle with
+## What a caller answers an idle with
 
-A VARA HF station as caller, 2026-09-16, four idle trains.
+A station as caller, 2026-09-16, four idle trains.
 **45 of 45 idles answered**, one burst each, keyed 0.11-0.14 s after the idle's
 last sample:
 

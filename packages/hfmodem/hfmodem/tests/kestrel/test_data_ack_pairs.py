@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Positive tails recorded from VARA HF stations are distinct from the common NACK shape."""
+"""Positive tails recorded from stations are distinct from the common NACK shape."""
 import json
 import time
 from pathlib import Path

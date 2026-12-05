@@ -237,7 +237,7 @@ def test_read_only_compatibility_lanes_do_not_require_a_ptc_transmitter():
 
 def test_the_station_serves_each_dialect_on_its_own_port():
     """Four modems present four control surfaces and that is deliberate — an
-    application driving VARA expects VARA's sockets. What unifies them is where
+    application driving VARA expects VARA sockets. What unifies them is where
     they run, so a station with four enabled is indistinguishable from four
     stations, from the application's side."""
     import socket

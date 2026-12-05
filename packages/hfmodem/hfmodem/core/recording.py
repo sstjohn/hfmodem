@@ -3491,15 +3491,22 @@ def recover(directory, *, report=print):
     return recovered
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='command', required=True)
     commands = {'discard-candidate': discard_candidate, 'recover': recover}
     for name in commands:
-        sub.add_parser(name).add_argument('directory')
+        command = sub.add_parser(name)
+        command.add_argument('directory')
+        command.set_defaults(operation=commands[name])
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        commands[args.command](args.directory)
+        args.operation(args.directory)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"Cannot {args.command.replace('-', ' ')}: {exc}", file=sys.stderr)
         return 1

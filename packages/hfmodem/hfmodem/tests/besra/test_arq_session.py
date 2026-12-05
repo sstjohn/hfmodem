@@ -18,6 +18,7 @@ from collections import deque
 
 import pytest
 
+from hfmodem.besra.arq import session as S
 from hfmodem.besra.crc import session_id
 from hfmodem.besra.host import protocol as P
 from hfmodem.besra.arq.session import (ArqSession, BREAK, CONACK, DISC, END,
@@ -238,12 +239,12 @@ def test_break_turnover_reverses_the_link():
     pair.connect()
 
     pair.responder.queue_data(b"reverse path")
+    pair.responder.on_receive(S.IDLE, b"", pair.responder._session, True)
     pair.pump()
 
     assert bytes(pair.obs_a.received) == b"reverse path"
     assert pair.responder.state == P.ArdopState.ISS
     assert pair.caller.state == P.ArdopState.IRS
-    from hfmodem.besra.arq import session as S
     assert any(ft == S.BREAK for _, ft in pair.relay.log)
 
 
@@ -493,6 +494,8 @@ def test_ack_precedes_break_when_the_reply_is_queued_in_callback():
 
     pair.caller.queue_data(b"ping")
     pair.pump()
+    pair.tick(2.0)  # The ISS offers IDLE after its data has been ACKed.
+    pair.pump()
 
     from hfmodem.besra.arq import session as S
     log = pair.relay.log
@@ -508,7 +511,8 @@ def test_reply_after_a_reversal_turns_the_link_again():
     callback) still gets the link back on an already-reversed session."""
     pair = Pair()
     pair.connect()
-    pair.responder.queue_data(b"seize")             # responder takes the link
+    pair.responder.queue_data(b"seize")
+    pair.responder.on_receive(S.IDLE, b"", pair.responder._session, True)
     pair.pump()
     assert bytes(pair.obs_a.received) == b"seize"
     assert pair.caller.state == P.ArdopState.IRS
@@ -546,6 +550,7 @@ def test_break_repeats_until_the_concession_is_heard():
     pair = Pair()
     pair.connect()
     pair.responder.queue_data(b"seize")
+    pair.responder.on_receive(S.IDLE, b"", pair.responder._session, True)
     dest, ft, payload, sid = pair.relay.q.popleft()
     assert ft == S.BREAK
     dest.on_receive(ft, payload, sid, True)         # caller concedes...
@@ -568,6 +573,7 @@ def _yield_and_lose_the_ack(pair) -> int:
     session id the peer's BREAKs carry."""
     from hfmodem.besra.arq import session as S
     pair.responder.queue_data(b"seize")
+    pair.responder.on_receive(S.IDLE, b"", pair.responder._session, True)
     dest, ft, payload, sid = pair.relay.q.popleft()
     assert ft == S.BREAK
     dest.on_receive(ft, payload, sid, True)
@@ -684,6 +690,7 @@ def test_disc_while_seizing_still_tears_down():
     pair = Pair()
     pair.connect()
     pair.responder.queue_data(b"unsent")
+    pair.responder.on_receive(S.IDLE, b"", pair.responder._session, True)
     pair.relay.q.clear()                            # the BREAK never arrives
     pair.caller.disconnect()
     pair.pump()
@@ -1100,6 +1107,7 @@ def test_the_ladder_survives_a_turnover_and_not_the_link():
     assert pair.caller._rung == 2
 
     pair.responder.queue_data(b"y" * 300)
+    pair.responder.on_receive(S.IDLE, b"", pair.responder._session, True)
     pair.pump()
     assert pair.responder._rung == 2
     assert pair.caller._rung == 2, "a turnover is not a new path"
@@ -1268,6 +1276,7 @@ def test_a_stint_opens_on_the_parity_after_the_last_frame_acked():
     message = b2f.feed(b"FS Y\r")
     assert message[:1] == b"\x01"
     iss.session.queue_data(message)
+    iss.session.on_receive(S.IDLE, b"", iss.sid, True)
     assert iss.tap.sent[-1][0] == BREAK
     peer.take_the_turn_back()
     iss.session.on_receive(_dataack_for(100), b"", iss.sid, True)

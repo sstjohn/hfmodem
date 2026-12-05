@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The host's BUSY against VARA's: when it rises, how long it holds, what does not count."""
+"""BUSY compared with recorded reports: when it rises, how long it holds, what does not count."""
 from datetime import datetime
 import json
 from pathlib import Path
@@ -83,7 +83,7 @@ def test_busy_rises_and_clears_where_peers_does_around_a_cq():
     pairs = list(peer_cqs())
     assert len(pairs) == 14
     for keyed, unkeyed, on, off in pairs:
-        # VARA's BUSY: ON 0.02-0.21 s after the far end keys, OFF 1.48-1.75 s after it unkeys.
+        # Recorded BUSY: ON 0.02-0.21 s after the far end keys, OFF 1.48-1.75 s after it unkeys.
         assert 0 < on - keyed < .21 and 1.48 <= off - unkeyed < 1.76
         edges = replay([(keyed, True), (unkeyed + GATE_TAIL_S, False)], unkeyed + 3)
         (rose, up), (fell, down) = edges[-2:]
@@ -92,7 +92,7 @@ def test_busy_rises_and_clears_where_peers_does_around_a_cq():
 
 
 def test_a_static_crash_is_not_busy_and_a_frame_is():
-    # 0.16 s is the median vetoing burst on 20 m; 0.45 s is VARA's shortest frame.
+    # 0.16 s is the median vetoing burst on 20 m; 0.45 s is the shortest recorded frame.
     assert [on for _, on in replay([(0, True), (.16, False)], 5)] == [False]
     assert [on for _, on in replay([(0, True), (.45, False)], 5)] == [True, False]
 
@@ -190,7 +190,7 @@ def test_each_busy_edge_logs_what_the_gate_read():
                         'BUSY OFF: floor -40.0 dBFS']
 
 
-# -- the BW500 band: what VARA's BUSY hears (10-23) ----------------------------------
+# -- the BW500 band: recorded BUSY responses (10-23) ----------------------------------
 
 def receiver(rng, seconds, rms=.01):
     """Band noise as the FTDX10's 3 kHz DATA filter delivers it."""
@@ -240,7 +240,7 @@ FRAMES = {'cq': synth_frame(build_frame('W9SSJ-9', 500), amplitude=.1),
           'beacon': synth_beacon('20OEN63BCW9SSJ', amplitude=.1)}
 
 
-# VARA's own rows; the beacon 750 Hz up is left out because its BUSY rose on it once,
+# Recorded rows; the beacon 750 Hz up is left out because its BUSY rose on it once,
 # for its 1.46 s minimum, 4.2 s into the frame.
 @pytest.mark.parametrize('kind,hz,busy', [(kind, hz, abs(hz) < 750) for kind in FRAMES
                                           for hz in (0, 400, -400, 750, -750) if (kind, hz) != ('beacon', 750)])
@@ -257,7 +257,7 @@ def test_band_noise_steps_and_a_carrier_off_the_passband_are_not_busy():
 
 
 def test_the_40_m_session_is_busy_where_peer_was_busy_on_it():
-    # The live host's broadband gate was BUSY for 39 % of this session, VARA's for 22 % of
+    # The live host's broadband gate was BUSY for 39 % of this session, the recorded reports for 22 % of
     # the same audio. Our CQ is on the tape but never reached the host's gate.
     peer = json.loads(require_input(FIXTURES / 'peer-busy-live40-1023.json').read_text())
     from hfmodem.core.wav import read

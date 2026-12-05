@@ -3,7 +3,7 @@
 
 """The frame a station keys when its send queue has drained, against real tones.
 
-Ground truth: two bidirectional real-VARA <-> real-VARA BW2300 sessions with
+Ground truth: two recorded bidirectional BW2300 sessions with
 DIFFERENT callsign pairs (W9SSJ/W1AW 2026-08-14, K5ABC/N0DX 2026-08-15), 126
 bytes each way, each station's transmissions recorded separately so which
 one keyed a burst is a property of the recording. The tones below are what the modems

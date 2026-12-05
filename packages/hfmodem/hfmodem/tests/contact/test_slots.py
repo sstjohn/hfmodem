@@ -112,7 +112,7 @@ def test_one_side_of_a_link_holds_it_busy_through_the_far_sides_overs():
 
 
 def peer_ident(call, at_hz):
-    """A VARA HF station's closing ident: a 1500 Hz mark and 750 Hz space at 28 WPM,
+    """A station's closing ident: a 1500 Hz mark and 750 Hz space at 28 WPM,
     as recorded (tests/kestrel/test_bw500_peer_ident_1021), moved to a channel."""
     from hfmodem.tests.kestrel.test_bw500_peer_ident_1021 import peer_ident as recorded
     return S.shift_burst(recorded(call), at_hz - S.CENTRE_HZ)

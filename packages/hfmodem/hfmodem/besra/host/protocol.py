@@ -34,8 +34,8 @@ def data_port_for(control: str | int) -> str | int:
 
 
 # -- the async state machine ARDOP exposes (NEWSTATE <value>) ----------------
-# ARDOP's genuine improvement over VARA: the modem publishes its own state
-# instead of leaving the host to infer it from side effects. The eight tokens are
+# The ARDOP host interface publishes modem state explicitly, so the host
+# need not infer it from side effects. The eight tokens are
 # part of the host protocol and spelled exactly as clients expect them, mixed-case
 # IRStoISS included. See docs/protocols/ardop/10-HOST-API.md §4.
 

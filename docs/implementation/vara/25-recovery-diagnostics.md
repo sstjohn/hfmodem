@@ -177,7 +177,7 @@ retry, along with duplicate delivery prevention and fresh-history isolation.
 
 An observed queued 28-byte QSY response exposed a receive-side final-ACK
 recovery error. Repeated peer idles drew short turn requests even though the
-peer had not retired its last DATA. Between VARA HF stations, a BW500 CHAT
+peer had not retired its last DATA. Between stations, a BW500 CHAT
 link repeats caller-keyed long turn-idle (850/63) until delivery is
 confirmed, then sends the long turn request (850/1), and sends DATA only after a
 separate grant. Losing eight recovery replies does not change that sequence.
@@ -193,7 +193,7 @@ Recorded fixtures in `test_lost_final_ack_recovery.py` cover long idle-response,
 11-pair confirmation (the called station's idle answer, frame 20 of its
 responder stream: pair 135 for N5YYF, elsewhere for other calls), and short
 responder turn-idle confirmation. The last form was observed
-between kestrel and a VARA HF station after the VARA HF station retired its buffer. Separate
+between Kestrel and a peer after the peer retired its buffer. Separate
 recorded grants complete the exchange. Wrong-peer and duplicate confirmations
 cannot deliver bytes or refresh progress. The existing no-progress budget still
 bounds failed recovery.
@@ -201,6 +201,6 @@ bounds failed recovery.
 The recovery confirmation must also be complete before requesting the turn.
 The existing long-frame recognizer can identify a frame from a partial payload;
 using that identity immediately caused a request to overlap the remaining
-confirmation in the first kestrel-to-VARA link. Recovery now waits through the
+confirmation in the first recorded Kestrel-to-peer link. Recovery now waits through the
 last symbol. Prefix-only fixture tests require silence and unchanged progress
 until the rest of each confirmation arrives.

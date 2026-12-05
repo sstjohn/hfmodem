@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """VARA link compression, independently implemented from observed behaviour.
 
-FILES is block-framed raw deflate. TEXT uses VARA's dictionaries and state
+FILES is block-framed raw deflate. TEXT uses the VARA dictionaries and state
 transitions, transmitting through the prose code with plain fallback.
 No captured frames are required by this module.
 """
@@ -23,7 +23,7 @@ MODE_BITS = {'OFF': 0, 'TEXT': 2, 'FILES': 4}
 
 def validate_mode(mode: str) -> str:
     if mode == 'ON':
-        mode = 'TEXT'  # VARA's legacy host command selects TEXT on the wire.
+        mode = 'TEXT'  # The legacy VARA host command selects TEXT on the wire.
     if mode not in MODES:
         raise ValueError(f'unknown compression mode: {mode!r}')
     return mode

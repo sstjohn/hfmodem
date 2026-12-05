@@ -567,11 +567,16 @@ class Logbook:
         # A converted arm keeps its transcript and recordings where they were made, and says what they held.
         converted = (p.get('source') or {}).get('converted_from')
         log = (self.served_path(converted) or self.root / converted) if converted else path.parent / 'arm.log'
+        # A contact keeps the full live session for inspection. Its clipped
+        # event stream alone describes this contact's recordings and clock.
+        events = (p.get('source') or {}).get('contact_events')
+        timing_log = self.served_path(events) if events else None
+        evidence = timing_log or log
         read, rederived = {}, []
         # The TX power a converted arm flew is read from its transcript here too,
         # not from what legacy.py stored: that field only catches up when it is re-run.
-        if log.is_file():
-            read = reading(log, log.stat().st_mtime_ns, protocol)
+        if evidence.is_file():
+            read = reading(evidence, evidence.stat().st_mtime_ns, protocol)
         if converted:
             got = p.get('link') or {}
             found = [(r['kind'], r['path']) for r in p.get('audio') or []]
@@ -649,6 +654,7 @@ class Logbook:
             'my_grid': p.get('my_grid') or p.get('locator'),
             'audio': sorted(recordings.values(), key=lambda r: audio.KINDS.index(r['kind'])),
             'transcript': self.url(log),
+            'timing_transcript': self.url(timing_log) if timing_log else None,
             'p4': got.get('p4'),
             # PACTOR connects at level 1, which ADIF gives no submode; only a read entry packet, or
             # PACTOR-4 both ways, moved the link up.
@@ -905,6 +911,7 @@ def export(book: Logbook, out: Path, audio_base: str | None, hostname: str | Non
         e.pop('viewer', None)  # replay artifacts are local, not part of the public snapshot
         e.pop('adif', None)
         e.pop('transcript')
+        e.pop('timing_transcript', None)
         e.pop('recording', None)
         keys = set()
         for r in e['audio']:
@@ -974,7 +981,7 @@ def mount(service, data_root, config, also=()):
     return book
 
 
-def main(argv=None):
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--root', type=Path, default=None, help='repository holding working/ and station.toml')
     ap.add_argument('--viewer-root', type=Path, help='derived replay artifact directory')
@@ -983,6 +990,11 @@ def main(argv=None):
     ap.add_argument('--audio-base', metavar='URL', help='where the exported page finds the uploaded taps')
     ap.add_argument('--hostname', help='optional hostname for the static export CNAME')
     ap.add_argument('--imap', metavar='ACCOUNT', help='refresh inbox delivery confirmations once')
+    return ap
+
+
+def main(argv=None):
+    ap = build_parser()
     args = ap.parse_args(argv)
     if args.adif and not args.export:
         ap.error('--adif needs --export')

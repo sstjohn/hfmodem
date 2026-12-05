@@ -13,7 +13,6 @@ import os
 import queue
 import re
 import select
-import shutil
 import signal
 import socket
 import subprocess
@@ -21,9 +20,10 @@ import sys
 import threading
 import time
 
+from hfhost import executables
 from hfhost.waits import sleep_until
 
-from . import claim, native, serialline
+from . import claim, native, posix, serialline
 from .cat import RigctldCat, RigError, _Refused
 from .operations import leased
 from .ptt import PttError
@@ -46,9 +46,18 @@ SERIAL_OFF_RESERVE_S = RAW_OFF_WRITE_S + .25
 # The least discovery time the daemon phase must leave (the old fixed cap).
 DISCOVERY_MIN_S = .5
 DAEMON_STOP_S = .5
+RECOVERY_S = 4.0
+HELPER_STOP_S = .75
+FATAL_CLEANUP_S = HELPER_STOP_S + RECOVERY_S
 STDERR_TAIL = 2048
 TERMINAL = frozenset(('accepted', 'negative', 'transport_error', 'expired', 'unknown'))
 LOG = logging.getLogger(__name__)
+
+
+WINDOWS_HELPER_LIMITATION = (
+    'The X6100/generic CAT helper polls POSIX pipes with select() and has no '
+    'Windows native key gate. Use a line-PTT rig profile, or run this CAT helper '
+    'on macOS/Linux.')
 
 
 @dataclass
@@ -461,7 +470,7 @@ def recover(daemon, endpoint, baud, *, connect=socket.create_connection,
     claim's discovery deadlines use. The raw OFF write may finish up to
     RAW_OFF_WRITE_S past the deadline.
     """
-    deadline = clock() + 4.0 if deadline is None else deadline
+    deadline = clock() + RECOVERY_S if deadline is None else deadline
     # A hung daemon must still leave its stop, one discovery and the serial OFF.
     wire_cap = deadline - DAEMON_STOP_S - DISCOVERY_MIN_S - SERIAL_OFF_RESERVE_S
     open_deadline = min(clock() + .5, wire_cap)
@@ -666,7 +675,8 @@ class CatKeyingLine:
     ONs return that receipt; failed OFFs advance through at most three attempts.
     OFF cancels unwritten ON.
     `assert_` allocates an internal generation on each ON, submits only, and
-    raises PttError only for an already lost helper. `sense` is cached daemon
+    raises PttError only for an already lost helper or, on Windows, for any ON:
+    nothing there can gate a key-up the helper performs. `sense` is cached daemon
     attribution (possibly None), never RF or a status poll. `release` posts OFF
     if a key exists and drains each remaining 3 s OFF accounting envelope.
     """
@@ -717,6 +727,9 @@ class CatKeyingLine:
     def submit(self, on: bool, generation: int) -> Receipt:
         if type(on) is not bool or type(generation) is not int or generation < 0:
             raise ValueError('expected bool and nonnegative integer generation')
+        if on and os.name == 'nt':
+            # A posted ON takes effect in the helper, past any gate this process holds.
+            posix.refuse_ungated_key('CAT')
         failure = None
         exhausted = False
         with self._lock:
@@ -776,7 +789,10 @@ class CatKeyingLine:
                 generation = self._generation
             else:
                 generation = self._current if self._current is not None else self._generation
-            self.submit(bool(on), generation)
+            try:
+                self.submit(bool(on), generation)
+            except OSError as exc:
+                raise PttError(str(exc)) from None
 
     def sense(self):
         return self.driver._state
@@ -803,6 +819,7 @@ class X6100PcCat(RigctldCat):
     """CAT surface routed exclusively through a supervised helper and its daemon."""
     #: Declared, not inferred: the station's fatal path chooses CAT recovery on it.
     ptt_backend = "cat"
+    fatal_cleanup_budget_s = FATAL_CLEANUP_S + RAW_OFF_WRITE_S
 
     def __init__(self, endpoint, *, profile='x6100', baud=19200, claim_fd=9,
                  max_key_s=30., voice_max_key_s=180., tune_max_key_s=20.,
@@ -841,6 +858,8 @@ class X6100PcCat(RigctldCat):
         self._recovery_attempted = False
         self._recovery_result = None
         self._recovery_error = None
+        self._recovery_active = False
+        self.before_fatal_cleanup = None
         self.lost = self._unowned_loss
 
     def _unowned_loss(self, why):
@@ -918,7 +937,7 @@ class X6100PcCat(RigctldCat):
         if not getattr(self, 'external_daemon', False):
             _endpoint(self.endpoint)
         if os.name != 'posix':
-            raise RigError('CAT helper currently requires POSIX')
+            raise RigError(WINDOWS_HELPER_LIMITATION)
         claim.inherited(self.claim_fd)
         config = self._helper_config()
         self._closed.clear()
@@ -950,7 +969,7 @@ class X6100PcCat(RigctldCat):
 
     def _helper_config(self):
         _endpoint(self.endpoint)
-        program = shutil.which('rigctld')
+        program = executables.executable_path('rigctld')
         if not program:
             raise RigError('rigctld is required for X6100 PC CAT')
         port = self._daemon_port
@@ -1205,18 +1224,23 @@ class X6100PcCat(RigctldCat):
                     return self._recovery_result
                 raise RigError(self._recovery_error or 'OFF recovery already in progress')
             self._recovery_attempted = True
-        deadline = time.monotonic() + 4.75
+        deadline = time.monotonic() + FATAL_CLEANUP_S
         self._closing = True
         self._closed.set()
         self.failure = self.failure or 'fatal cleanup; restart forbidden'
+        self._recovery_active = True
         try:
-            if self._helper and not _stop_child(self._helper, .75):
+            if self.before_fatal_cleanup is not None:
+                self.before_fatal_cleanup()
+            if self._helper and not _stop_child(self._helper, HELPER_STOP_S):
                 raise RigError('OFF unavailable: helper exit unresolved; recovery forbidden')
             self._recovery_result = self._recover(deadline)
             return self._recovery_result
         except BaseException as exc:
             self._recovery_error = str(exc)
             raise
+        finally:
+            self._recovery_active = False
 
     def _recover(self, deadline):
         return recover(self._daemon, self.endpoint, self.baud, deadline=deadline)

@@ -509,7 +509,7 @@ def _carrier_concurrency(seg: np.ndarray, f_lo: float, f_hi: float) -> float:
 
 
 # PACTOR-2's two carriers sit at 1400 and 1600 Hz -- 200 Hz apart, CENTRED ON 1500.
-# The centre is what the earlier gates were missing: VARA's two strongest peaks are
+# The centre is what the earlier gates were missing: the two strongest VARA peaks are
 # also ~200 Hz apart and comparably strong, but they land wherever its passband
 # happens to be (measured 605/405 Hz, centre 505), while an on-frequency P2 signal
 # measured 1400/1606, centre 1503. The window allows for receiver mistuning -- the
@@ -1392,6 +1392,7 @@ def _best_cs(Z: dict, delay: int, pos: int,
     may hold no burst or several, and there is no one burst for its alignments to
     be inside of; `SyncedRx._cs_at_lock` carries its own radius-1 rule instead.
     """
+    reference_span = span
     env = base = None
     if span is None:
         span = range(max(0, pos - 22 * SPS), pos + 2 * SPS, SPS // 16)
@@ -1417,8 +1418,14 @@ def _best_cs(Z: dict, delay: int, pos: int,
         else:
             best, plateau = (ci, be, st), [st]
     if len(plateau) > 1:
-        at = max(plateau, key=lambda st: _cs_coherence(Z, delay, st, best[0]))
-        best = (best[0], best[1], at)
+        scores = [_cs_coherence(Z, delay, st, best[0]) for st in plateau]
+        k = max(range(len(scores)), key=scores.__getitem__)
+        reference = getattr(Z, 'reference', None)
+        if reference is not None:
+            runner = max(s for i, s in enumerate(scores) if i != k)
+            if abs(scores[k] - runner) <= 2e-10:
+                return _best_cs(reference(), delay, pos, reference_span)
+        best = (best[0], best[1], plateau[k])
     return best
 
 
@@ -1638,7 +1645,8 @@ def decode_expected_p1_packet(audio: np.ndarray,
 
 
 def decode_expected_packet(audio: np.ndarray,
-                           memory: "p3rx.FieldMemory | None" = None
+                           memory: "p3rx.FieldMemory | None" = None, *,
+                           preparation: p3rx.HeadedPreparation | None = None
                            ) -> "Event | None":
     """Find a data frame in a window where one is DUE, at whatever level it is.
 
@@ -1671,7 +1679,8 @@ def decode_expected_packet(audio: np.ndarray,
     a memory built inside one scan can never see two of them.
     """
     try:
-        scan, _ = p3rx.decode_headed(audio, 0, len(audio), memory=memory)
+        scan, _ = p3rx.decode_headed(audio, 0, len(audio), memory=memory,
+                                    preparation=preparation)
     except Exception:
         return None
     p = max(scan.packets, key=lambda p: p.start, default=None)
@@ -2273,29 +2282,42 @@ def _sampled_kernels(tones: tuple) -> np.ndarray:
     return np.concatenate((k.real, k.imag), axis=1)
 
 
-def _sampled_baseband(audio: np.ndarray, tones, idx: np.ndarray) -> dict:
-    """`rx._baseband` for each tone, evaluated ONLY where `idx` reads it.
+@dataclass(frozen=True)
+class _SampledTone:
+    indices: np.ndarray
+    values: np.ndarray
+    size: int
 
-    The matched filter is 1860 taps and the convolution produces one output per
-    input sample -- some 43,000 for the window one data frame lives in, of which
-    the grid reads 81. A sweeping receiver has no choice, because it does not know
-    which 81. A receiver that has locked does know, and a filter evaluated only at
-    its sample instants is one small matrix product instead of six transforms of
-    the window. Measured on the station Pi, that convolution was 75% of a tracked
-    decode.
+    def __getitem__(self, idx):
+        idx = np.asarray(idx, dtype=np.intp)
+        rows = np.searchsorted(self.indices, idx)
+        if (np.any(idx < 0) or np.any(idx >= self.size)
+                or np.any(rows >= self.indices.size)
+                or np.any(self.indices[rows] != idx)):
+            raise IndexError('baseband sample was not prepared')
+        return self.values[rows]
 
-    Returns full-length arrays with only `idx` populated, so `rx.cells_from_baseband`
-    and `rx.cs_bits` index them exactly as they index the real thing. Real
-    histories are gathered once for all tones; mixing is in cached FIR kernels.
-    The full-filter equivalence pins agree at those positions to 2e-12.
+
+def _compact_baseband_python(audio: np.ndarray, tones, idx: np.ndarray) -> dict:
+    """Sparse matched-filter samples, retaining the full convolution's coordinates.
+
+    Missing samples must fail rather than masquerade as zero: header and body
+    readers use the virtual extent for completeness, then gather only prepared
+    indices. The correction and carrier phase still belong to the whole source.
     """
+    idx = np.unique(np.asarray(idx, dtype=np.intp))
     taps = _matched_filter()
     m = taps.size
+    if np.any(idx < 0) or np.any(idx >= len(audio) + m - 1):
+        raise IndexError('baseband sample outside convolution')
+    tones = tuple(tones)
+    if not idx.size:
+        return {cn: _SampledTone(idx, np.empty(0, complex), len(audio) + m - 1)
+                for cn in tones}
     lo, hi = int(idx.min()), int(idx.max())
     b0, b1 = max(0, lo - m + 1), min(len(audio), hi + 1)
     pad = np.zeros(m - 1, audio.dtype)
     rows = idx - b0
-    tones = tuple(tones)
     # Gathered rather than viewed: a sliding view over a long window is sized
     # whole, past what a 32-bit index can address (see `_cs_profile`).
     win = np.concatenate([pad, audio[b0:b1], pad])[
@@ -2308,13 +2330,34 @@ def _sampled_baseband(audio: np.ndarray, tones, idx: np.ndarray) -> dict:
         phase_idx = (idx.astype(np.intp, copy=False) - m + 1) % int(period)
     out = {}
     for rank, cn in enumerate(tones):
-        z = np.zeros(len(audio) + m - 1, complex)
         if tabulated:
             phase = rx._carrier_turn(cn, FS)[phase_idx]
         else:
             phase = rx.carrier(cn, FS, lo - m + 1, hi - lo + 1)[idx - lo]
-        z[idx] = values[:, rank] * phase
+        values[:, rank] *= phase
+        out[cn] = _SampledTone(idx, values[:, rank], len(audio) + m - 1)
+    return out
+
+
+def _compact_baseband(audio: np.ndarray, tones, idx: np.ndarray) -> dict:
+    from .p3_native import sampled
+    return sampled(audio, tones, idx)
+
+
+def _sampled_baseband(audio: np.ndarray, tones, idx: np.ndarray) -> dict:
+    """Sparse filtering with dense, zero-filled output for the general readers."""
+    return _dense_baseband(_compact_baseband(audio, tones, idx))
+
+
+def _dense_baseband(bank: dict) -> dict:
+    from .p3_native import _SampledBank
+    out = {}
+    for cn, samples in bank.items():
+        z = np.zeros(samples.size, complex)
+        z[samples.indices] = samples.values
         out[cn] = z
+    if isinstance(bank, _SampledBank):
+        return _SampledBank(out, lambda: _dense_baseband(bank.reference()))
     return out
 
 
@@ -2552,7 +2595,7 @@ class SyncedRx:
         idx = np.arange(starts.start - lead, starts[-1] + 1, SPS // 4) + delay
         # Both carrier arrangements share the tone set, but not their clocks.
         idx = np.unique(np.add.outer(idx, home.clock_offsets(SPS)).ravel())
-        z = _sampled_baseband(audio, home.tones, idx)
+        z = _compact_baseband(audio, home.tones, idx)
         h = p3rx.header_of(z, starts, home)
         credible = h is not None and h.fit >= p3rx.anchor_gate(home)
         if credible:
@@ -2573,7 +2616,7 @@ class SyncedRx:
                 continue
             idx = row + np.arange(-1, path.n_symbols) * SPS + delay
             idx = np.unique(np.add.outer(idx, path.clock_offsets(SPS)).ravel())
-            z = _sampled_baseband(audio, path.tones, idx)
+            z = _compact_baseband(audio, path.tones, idx)
             packet = p3rx.decode_at(audio, row, 1, Z=z, header=header)
             if packet is None:
                 continue
@@ -2610,8 +2653,8 @@ class SyncedRx:
         starts = range(at - SPS, at + SPS + 1, SPS // 4)
         idx = np.arange(starts.start - lead, starts[-1] + 1, SPS // 4) + delay
         idx = np.unique(np.add.outer(idx, home.clock_offsets(SPS)).ravel())
-        z = _sampled_baseband(audio, home.tones, idx)
-        header = p3rx.header_of(z, starts, home)
+        head = _sampled_baseband(audio, home.tones, idx)
+        header = p3rx.header_of(head, starts, home)
         credible = header is not None and header.fit >= p3rx.anchor_gate(home)
         if credible and (2 not in header.levels or header.long_cycle != long_cycle):
             return None
@@ -2624,11 +2667,12 @@ class SyncedRx:
         z = _sampled_baseband(audio, home.tones, idx)
         failed = {}
         keep = combine is not None and row - at in p3rx.STORE_SHIFTS
+        near = header.rot if header is not None else self.rotation or 0.0
+
         for swapped in (first, not first):
             h = p3frame.PacketHeader(row - lead, 2 | 8 * long_cycle, 0.0,
                                     carrier_swapped=swapped)
             path = p3rx.path_for(2, h)
-            near = header.rot if header is not None else self.rotation or 0.0
             rot, _ = p3rx.field_rotation(z, row, path, near)
             cells = p3rx._cells(audio, row, path, rot, Z=z)
             if cells is None:
@@ -3192,12 +3236,17 @@ class SyncedRx:
         """
         near = header.rot if self.rotation is None else self.rotation
         best = None
+        weights = []
         for swapped in (header.swapped, not header.swapped):
             h = replace(header, carrier_swapped=swapped)
             rot, weight = p3rx.field_rotation(Z, at, p3rx.path_for(sl, h),
                                               near, fs=FS)
+            weights.append(weight)
             if best is None or weight > best[0]:
                 best = weight, replace(h, rot=rot)
+        reference = getattr(Z, 'reference', None)
+        if reference is not None and np.isclose(weights[0], weights[1], atol=2e-12, rtol=2e-11):
+            return self._field_shape(reference(), at, sl, header)
         return best[1]
 
     def _combined_at_lock(self, audio: np.ndarray, at: int, cand: range,

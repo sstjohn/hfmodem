@@ -242,7 +242,7 @@ class CleanupRun:
         python.chmod(0o700)
         self.env['HFMODEM_PYTHON'] = str(python)
         self.station = self.root / 'station.toml'
-        self.station.write_text('[station]\nport = 18743\n[rig]\ncat = "none"\n')
+        self.station.write_text('schema = 1\n[station]\ncontrol = "local"\nregulatory = "unregulated"\nbecause = "coexist fake devices"\nport = 18743\n[rig]\ncat = "none"\n')
         self.env['HFMODEM_STATION'] = str(self.station)
         self.outputs = {}
         self.count = 0
@@ -438,7 +438,7 @@ def test_claim_free_cleanup_faults(cleanup_run, failure):
     run = cleanup_run
     run.observe()
     run.env['CLEANUP_CAT_DEVICE'] = str(run.h.audio)
-    run.station.write_text('[station]\nport = 18743\n[rig]\ncat = "yaesu"\n')
+    run.station.write_text('schema = 1\n[station]\ncontrol = "local"\nregulatory = "unregulated"\nbecause = "coexist fake devices"\nport = 18743\n[rig]\ncat = "yaesu"\n')
     actor = run.shell(env=dict(run.env, CLEANUP_DISCOVERY_FAULT=failure))
     output = run.finish(actor, 1)
     assert 'NOT CONFIRMED' in output
@@ -489,7 +489,7 @@ def test_cleanup_verdict_publication(proof_run, failure):
         _console_finalization(run, failure.removeprefix('console_'))
         return
     if failure == 'cat':
-        run.station.write_text('[rig]\ncat = "yaesu"\n')
+        run.station.write_text('schema = 1\n[station]\ncontrol = "local"\nregulatory = "unregulated"\nbecause = "coexist fake devices"\n[rig]\ncat = "yaesu"\n')
         run.env['CLEANUP_CAT_FAIL'] = '1'
     elif failure == 'evidence':
         (run.root / 'cleanup.json').mkdir()
@@ -514,7 +514,7 @@ def test_prove_down_exit_propagates(proof_run, point, action):
         if point in ('high', 'unreadable'):
             env['CLEANUP_LINE_FAULT'] = point
         elif point == 'cat':
-            run.station.write_text('[rig]\ncat = "yaesu"\n')
+            run.station.write_text('schema = 1\n[station]\ncontrol = "local"\nregulatory = "unregulated"\nbecause = "coexist fake devices"\n[rig]\ncat = "yaesu"\n')
             env['CLEANUP_CAT_FAIL'] = '1'
         else:
             (run.root / 'cleanup.json').mkdir()
@@ -533,7 +533,7 @@ def test_prove_down_exit_propagates(proof_run, point, action):
         return
     survivor = supervisor = None
     if point in ('cleanup_cat', 'after_cleanup_cat'):
-        run.station.write_text('[rig]\ncat = "yaesu"\n')
+        run.station.write_text('schema = 1\n[station]\ncontrol = "local"\nregulatory = "unregulated"\nbecause = "coexist fake devices"\n[rig]\ncat = "yaesu"\n')
     if point in ('before_cleanup_signal', 'after_cleanup_signal'):
         supervisor, survivor = _dead_root(run)
     if action == 'term':
@@ -647,8 +647,10 @@ finally:
     run.h.reached('service_ready', quiescent=True)
     directory = run.root / 'elsewhere'
     directory.mkdir()
-    output = run.finish(run.shell(f'cd {shlex.quote(str(directory))}\n"$REPO/tools/onair.sh" down'))
-    assert 'PTT LINE none' in output and 'CLEANUP COMPLETE' in output
+    output = run.finish(run.shell(f'cd {shlex.quote(str(directory))}\n"$REPO/tools/onair.sh" down'), expected=1)
+    assert 'PTT LINE none' in output and 'CAT none' in output
+    assert 'NOT CONFIRMED: no PTT-line or CAT reading confirmed unkeyed' in output
+    assert 'CLEANUP COMPLETE' not in output
     console = run.python(f'''
 import json
 from consolelib import claim as console_claim
@@ -1005,7 +1007,7 @@ path = Path(os.environ['HFMODEM_STATION'])
 service = Service(path, station=station, port=0)
 station.service = service
 service.bind()
-path.write_text('[station]\\nport = ' + str(service.port) + '\\n[rig]\\ncat = "none"\\n')
+path.write_text('schema = 1\\n[station]\\ncontrol = "local"\\nregulatory = "unregulated"\\nbecause = "coexist fake devices"\\nport = ' + str(service.port) + '\\n[rig]\\ncat = "none"\\n')
 Path(os.environ['HFMODEM_STATE_DIR'], 'listener.json').write_text(
     json.dumps(dict(pid=os.getpid(), port=service.port)))
 try:
@@ -1428,7 +1430,7 @@ path = Path(os.environ['HFMODEM_STATION'])
 service = Service(path, station=station, port=0)
 station.service = service
 service.bind()
-path.write_text('[station]\\nport = ' + str(service.port) + '\\n[rig]\\ncat = "none"\\n')
+path.write_text('schema = 1\\n[station]\\ncontrol = "local"\\nregulatory = "unregulated"\\nbecause = "coexist fake devices"\\nport = ' + str(service.port) + '\\n[rig]\\ncat = "none"\\n')
 Path(os.environ['HFMODEM_STATE_DIR'], 'listener.json').write_text(
     json.dumps(dict(pid=os.getpid(), port=service.port)))
 try:

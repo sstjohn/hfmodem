@@ -226,6 +226,7 @@ class RtsPtt:
         self._line = line
         self._serial = None
         self._deadman_token = None
+        self._key_lease = None
         self._bit = _RTS if line == "rts" else _DTR
         self._fd: int | None = None
         self._commanded = False
@@ -261,7 +262,7 @@ class RtsPtt:
             raise
         self._fd = fd
 
-    def _open_windows(self) -> None:
+    def _open_windows(self, *, cleanup: bool = False) -> None:
         if self._serial is not None:
             return
         require_char_device(self.port)
@@ -269,6 +270,9 @@ class RtsPtt:
 
         ser = token = None
         try:
+            if not cleanup:
+                posix.require_native_deadman()
+            serialline.require_role(self.port, 'ptt')
             ser = serialline.open_port(serial.Serial, self.port, baudrate=9600,
                                        rts=False, dtr=False, write_timeout=0.25)
             token = windeadman.register_handle(ser._port_handle)
@@ -365,6 +369,8 @@ class RtsPtt:
                     closed = True
                 if closed or self.released_low is True:
                     windeadman.unregister_handle(token)
+                if self.released_low is True:
+                    self._release_key_lease()
             return
         fd, self._fd = self._fd, None
         if fd is None:
@@ -390,7 +396,20 @@ class RtsPtt:
                 raise PttError(f"{self.port} is not open")
             import serial
             try:
-                serialline.drive(self._serial, self._line, on)
+                if on:
+                    posix.require_native_deadman(armed=True)
+                    if self._key_lease is None:
+                        watchdog = posix._windows_deadman
+                        self._key_lease = (watchdog, watchdog.borrow(60, armed=True))
+                    try:
+                        posix.submit_native_key(serialline.drive, self._serial, self._line, True,
+                                                undo=self._lower_refused)
+                    except BaseException:
+                        if self.sense() is False:
+                            self._release_key_lease()
+                        raise
+                else:
+                    serialline.drive(self._serial, self._line, False)
             except (OSError, serial.SerialException) as exc:
                 raise PttError(f"cannot drive PTT port {self.port}: {exc}") from None
             self._commanded = on
@@ -402,6 +421,20 @@ class RtsPtt:
         else:
             self._clear(self._fd, self._bit)
 
+    def _release_key_lease(self):
+        if self._key_lease is not None:
+            watchdog, token = self._key_lease
+            watchdog.release(token)
+            self._key_lease = None
+
+    def _lower_refused(self) -> None:
+        # The key window refused an ON the driver may already hold. The caller's
+        # own unkey still follows the refusal and reads the line back.
+        try:
+            serialline.drive(self._serial, self._line, False)
+        except Exception:
+            pass
+
     def sense(self) -> bool | None:
         """The configured output as the driver reports it; None if unreadable or closed."""
         if os.name == "nt":
@@ -410,7 +443,10 @@ class RtsPtt:
             bit = (serialline.SERIAL_RTS_STATE if self._line == "rts"
                    else serialline.SERIAL_DTR_STATE)
             state = _settled_outputs(self._serial, bit, self._commanded)
-            return bool(state & bit) if state is not None else None
+            high = bool(state & bit) if state is not None else None
+            if high is False and not self._commanded:
+                self._release_key_lease()
+            return high
         if self._fd is None:
             return None
         return self._sense_fd(self._fd)
@@ -539,6 +575,11 @@ class LineTransport:
         return self._ptt.released_low
 
 
+def alarm_unconfirmed_unkey(alarm: Callable[[str], None], detail: str) -> None:
+    """One escalation for an unconfirmed OFF, whether keyed by line or CAT."""
+    alarm(f"*** {detail}; TRANSMITTER MAY BE STUCK. Unkey it manually now. ***")
+
+
 class Keyer:
     def __init__(self, transport, log: Callable[[str], None],
                  alarm: Callable[[str], None] | None = None, *,
@@ -629,8 +670,7 @@ class Keyer:
             return True
         if a.detail:
             self._alarm(f"keying line: {a.detail}")
-        self._alarm("*** PTT OFF NOT CONFIRMED — the line will not go low; "
-                    "TRANSMITTER MAY BE STUCK. Unkey it manually now. ***")
+        alarm_unconfirmed_unkey(self._alarm, "PTT OFF NOT CONFIRMED — the line will not go low")
         self._retire()
         return False
 
@@ -724,7 +764,12 @@ def drop_rts(device: str | None, log: Callable[[str], None]) -> bool:
         return False
     ptt = RtsPtt(device)
     try:
-        ptt.open()
+        if os.name == 'nt':
+            # Missing TX protection must not disable the last-resort OFF path.
+            # assert_(True) still checks protection on this handle.
+            ptt._open_windows(cleanup=True)
+        else:
+            ptt.open()
     except PttError as exc:
         log(f"keying line: {exc}")
         return False

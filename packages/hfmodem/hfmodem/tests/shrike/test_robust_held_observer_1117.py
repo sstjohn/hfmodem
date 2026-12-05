@@ -195,7 +195,9 @@ def test_linked_replay_observes_d_without_changing_the_link(tmp_path, monkeypatc
 
             def update(self, *a, **kw):
                 result = original_update(self, *a, **kw)
-                witnesses = ('evidence', 'caller_evidence')
+                # Bridge setup also updates the caller clock. Compare its
+                # state, as with the witnesses, rather than object addresses.
+                witnesses = ('evidence', 'caller_evidence', '_p1_tx_clock')
                 grids.append({k: repr(v) for k, v in vars(self).items()
                               if k not in (*witnesses, 'sessrx')})
                 grids[-1].update((k, repr(vars(getattr(self, k)))) for k in witnesses)
@@ -214,11 +216,16 @@ def test_linked_replay_observes_d_without_changing_the_link(tmp_path, monkeypatc
             assert [int(s) for s, _, _ in observations if 20 <= int(s) <= 28] == list(range(20, 29)), log
             assert ('21', '18', '1400') in observations
             ended, = [line for line in log.splitlines() if line.startswith('session ended:')]
-            assert 'gateway held robust entry 3 (095AC5) in slots 20–29' in ended, ended
+            assert [int(s) for s, _, _ in observations] == list(range(18, 30)), log
+            assert 'gateway held robust entry 3 (095AC5) in slots 18–29' in ended, ended
             assert 'no P3 control decoded' in ended
             assert not any('held robust' in line for line in log.splitlines()
                            if line.startswith('verdict:'))
-            assert 'measured held robust entry 3' in log
+            # No P3 grid report runs before bridge admission. The observer
+            # still records every held answer without inventing a P3 grant.
+            assert 'P2 bridge exhausted; receive-only observe window complete' in ended
+            assert opening[0][0] == 18 and opening[0][1].startswith('P2 ROBUST OPENING k9')
+            assert not any('SL1 ENTRY' in label for _, label in opening)
     differences = [(i, k, left[k], right[k])
                    for i, (left, right) in enumerate(zip(results[0][4], results[1][4]))
                    for k in left if left[k] != right[k]]

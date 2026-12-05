@@ -218,7 +218,7 @@ def capability(device: str, scope_name="input", requested=None) -> dict:
         return result
 
 
-def main() -> int:
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--device", default=None)
@@ -228,8 +228,14 @@ def main() -> int:
                          "(set output low enough that the rig's ALC barely moves)")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--json", action="store_true", help="structured capability and optional write result")
-    from hfmodem.core.rigs import RIGS, launcher_defaults
+    from hfmodem.core.rigs import RIGS
     ap.add_argument("--rig", choices=tuple(RIGS))
+    return ap
+
+
+def main() -> int:
+    from hfmodem.core.rigs import launcher_defaults
+    ap = build_parser()
     args = ap.parse_args()
 
     if args.list:

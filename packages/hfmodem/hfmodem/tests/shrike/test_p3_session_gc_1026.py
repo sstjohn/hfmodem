@@ -104,7 +104,7 @@ def test_recent_ws8eoc_changeover_gets_ack_without_collection_or_overlap(
     got, collections = _replay_changeover(tmp_path, monkeypatch, attempt)
     peer, fs = got['peer'], loop.FS
     assert not collections, 'full GC would stall the live callback between slots'
-    assert bytes(got['host'].channel(got['host'].ptchn).rx) == b'RMS'
+    assert got['delivered'] == b'RMS'
     assert len(peer.entries) == 1, 'entry retransmission covered the peer changeover'
     assert any(ci == arq.CS_ACK and errors == 0 for _, _, ci, errors in peer.controls)
     for first, end, _, _ in peer.controls:

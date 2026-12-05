@@ -399,7 +399,7 @@ def test_the_session_that_stood_answers_its_over_and_then_closes(
 
 
 def test_the_channel_clearing_produces_no_keepalive_in_the_peers_turn(monkeypatch):
-    """In the peer's turn a VARA HF caller keys nothing on its own clock.
+    """In the peer's turn a caller keys nothing on its own clock.
 
     The cadence that used to key a keepalive here is gone: the channel clearing
     draws no burst, because there is no unprompted cadence in the peer's turn to

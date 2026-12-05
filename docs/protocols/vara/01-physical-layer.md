@@ -33,12 +33,11 @@ families differ between bandwidths only in a handful of per-row integers and
 have their own sections at the end of §1.1, as does the session lead stream
 every lead is drawn from. Per-level tables are in [`06`](06-speed-gearshift.md).
 
-The tone and OFDM families were measured on recorded VARA HF links, and every row decodes
-byte-exact from them
+Every tone and OFDM row decodes recorded links byte-exact
 (`evidence/TABLE-*.md`). They agree with the sigidwiki
-VARA HF level table on carrier count, baud rate and modulation at every level;
-the tape adds the scramble, leads, pilots and gap cells, which that table does
-not list.
+VARA level table on carrier count, baud rate and modulation at every level;
+the sections below specify the scramble, leads, pilots and gap cells, which
+that table does not list.
 
 ## 1.1 Global / per-bandwidth parameters
 
@@ -63,7 +62,7 @@ demodulation chain — de-rotation reference, cell selection, interleavers, FEC 
 
 That is the base level, host `BITRATE (4)`. **The level below it is a different
 waveform family**: record 2 (host `BITRATE (3)`, 61 bps, 34 payload bytes a block,
-the level a VARA HF pair opens a delivery at) is one-hot index modulation, not
+the level a station pair opens a delivery at) is one-hot index modulation, not
 sub-band DBPSK — one 1024-sample column lights exactly one bin of **27..37**
 (1265.6–1734.4 Hz, 46.875 baud), 4 training columns then 226 frame columns of
 which 202 carry three bits each. Its energy fills the band evenly where the base
@@ -226,9 +225,9 @@ session opens on the vectors below, whatever its payload.
 **Synthesis:** for each of the 12 symbols, `X[b] = −1j·97.7329`,
 `X[512−b] = +1j·97.7329`, length-512 IFFT (real), placed at blocks 2..13; the 395
 data columns follow at block 14. The preamble carries no payload — a receiver
-decodes the 92-byte frame CRC-clean from the 395 data columns alone, and VARA
-decodes a transmission that omits it. Emitting it makes the base-level transmit
-waveform time-domain byte-identical.
+decodes the 92-byte frame CRC-clean from the 395 data columns alone, and the
+recorded receiving station decodes a transmission that omits it. Emitting it
+makes the base-level transmit waveform time-domain byte-identical.
 
 #### Record 2 — the same preamble, six symbols long
 
@@ -252,9 +251,8 @@ table of its own at either record.
 
 The draws come from the one continuous stream: a rec2 over consumes its six back to
 back with no gap after the preceding over, whatever record that over used.
-Measured on a 2026-08-14 BW2300 session recorded in both directions — each
-station's own stream located by inverting its base-level preambles, and the same
-six allocations falling out of both:
+The 2026-08-14 BW2300 session uses these per-station stream states and six
+preamble allocations:
 
 | side | 6 preamble bins | Rnd state at the session's first captured preamble |
 |---|---|---|
@@ -411,18 +409,15 @@ position**, `(104k+93)//11`; **rec0's** are `(41k+33)//8` on its 124 columns —
 `4, 9, 14, 19, 24, 29, 34, 40, 45, 50, 55, 60, 65, 70, 75, 81, 86, 91, 96, 101,
 106, 111, 116, 122`.
 
-With the layout fixed, the frames fall out of the counter payload the responder
-was pushing, and every over gives the same table: nine record-1 frames and ten
-record-0 frames, identical column for column. Scored the way the base level's was
-— the table and its frame against the tape — each over reads **228 of 228** and
+Nine record-1 frames and ten record-0 frames use identical tables column for
+column. Against those recordings, each over reads **228 of 228** and
 **124 of 124** at one alignment and chance at every other, nulls 14 to 26 and 4 to
 45, with 24 of 24 on the reference columns the frame cannot flatter. 14 of 15
 record-1 overs and 49 of 51 record-0 overs decode to a clean CRC.
 
-Confirmed on a second run of the same night that neither table was measured from:
-7 of 8 record-1 overs and 50 of 53 record-0 overs at full score, all of them 24 of
-24 on the reference columns, and the layout recovered from that capture alone is
-the same one.
+A second recording from the same night, not used for the table measurement,
+independently gives the same layout: 7 of 8 record-1 overs and 50 of 53 record-0
+overs score fully, all with 24 of 24 reference columns matching.
 
 #### Base level — column order, blocks and amplitude
 
@@ -517,7 +512,7 @@ index law on a wider comb — nothing else about it differs:
 A 20-bin comb carries 16 values, so **four bins of every column carry nothing**; a
 demodulator that weighs all 20 against each other reads noise into every column.
 
-How it is known: the one early BW2750 recording (2026-07-21) holds a single
+The one early BW2750 recording (2026-07-21) holds a single
 wideband OFDM burst, the link-setup, whose 92 bytes are known in advance. Solving
 each data column's allocation against them puts all **395 of 395** in the two-value
 window a *shared* uniform deviate quantised to 20 instead of 16 allows, and nothing
@@ -745,8 +740,7 @@ callsigns with an SSID.
 > analysis window.** That model locks and produces coherent constellations but
 > never recovers a frame; §1.1 gives the geometry that does. The model that
 > decodes real audio is §1.1 plus [`03 §3.6`](03-coding.md). The 256-point view is
-> retained here because its numbers are self-consistent and will be re-derived by
-> anyone who analyses this waveform at that resolution.
+> retained here because its numbers are self-consistent.
 
 ## 1.2 Pilot / reference subcarriers
 

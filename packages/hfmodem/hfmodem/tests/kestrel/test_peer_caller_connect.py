@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Replay the recorded VARA HF caller's retry and low-level confirm sequences."""
+"""Replay the recorded caller's retry and low-level confirm sequences."""
 from dataclasses import replace
 from pathlib import Path
 

@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""The post-connect session frames, against the carriers a VARA HF station emitted at BW500.
+"""The post-connect session frames, against the carriers a station emitted at BW500.
 
 Ground truth: four VARA HF BW500 sessions with two callsign pairs —
 two of 2026-07-13 (`AAAA1` → `BBBB2`), the answered pair of 2026-08-30
-and a 2026-09-02 run against a VARA HF responder (both `W9SSJ` → `W1AW`), every
+and a 2026-09-02 run against a responder (both `W9SSJ` → `W1AW`), every
 keying attributed by the PTT ledger of the one-way recording that holds it. The
 carriers below are what ``vara_mfsk.demod_tones`` reads off those recordings over
 an offset sweep — the modem's own symbols, not a round trip through kestrel's

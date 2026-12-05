@@ -79,7 +79,7 @@ def test_called_station_disconnect_keys_the_observed_responder_close(modem, monk
 
 
 def test_chat_on_called_station_asks_for_the_turn_to_close_in(modem, monkeypatch):
-    """A VARA HF CHAT ON answerer asks with its 32-symbol request and closes in
+    """A CHAT ON answerer asks with its 32-symbol request and closes in
     the turn the caller hands it."""
     sent = []
     monkeypatch.setattr(modem.station, '_send_burst', lambda kind: sent.append(kind) or True)
@@ -378,7 +378,7 @@ def test_live_factory_routes_host_mode_into_audio_driver(monkeypatch):
             return None
     audio = Audio()
     runtime = runtime_class()(audio)
-    modem = runtime.modem_factory()  # same factory given to the live VaraServer
+    modem = runtime.modem_factory()  # same factory given to the running VaraServer
     cmd, appcmd = socket.socketpair()
     data, appdata = socket.socketpair()
     appcmd.settimeout(1)

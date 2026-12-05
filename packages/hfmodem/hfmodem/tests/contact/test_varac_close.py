@@ -240,7 +240,7 @@ def test_an_incoming_delivery_extends_the_farewell_until_our_73_is_acknowledged(
 
 
 def test_an_expired_drain_lets_disconnect_complete_on_vara_hf_timing_without_abort():
-    """A VARA HF station reports DISCONNECTED 4.5-6.3 s after DISCONNECT (varac-p0 items
+    """A station reports DISCONNECTED 4.5-6.3 s after DISCONNECT (varac-p0 items
     2, 5 and 7); an ABORT behind it at once never let the close frame key."""
     desk = stuck_desk(**{'DISCONNECT': ['OK'], 'ABORT': ['OK', 'PTT OFF']})
     start = desk.host.now

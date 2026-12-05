@@ -122,6 +122,18 @@ def require_input(path: Path | str, *, allow_module_level: bool = False) -> Path
     return path
 
 
+def source_fixture_manifest(path: Path):
+    """Read source recording metadata, allowing its absence only in a public drop."""
+    import json
+
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError as exc:
+        if exc.filename != os.fspath(path) or private_source_tree(TREE, RECORD):
+            raise
+        return None
+
+
 def manifest_rows(manifest: Path):
     """Read a group manifest or an existing single-recording sidecar."""
     import json

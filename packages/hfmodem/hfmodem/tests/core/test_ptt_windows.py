@@ -7,6 +7,7 @@ import os
 import sys
 import time
 import tomllib
+import uuid
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -17,6 +18,8 @@ from hfmodem.core import cat, config, ptt, rig, serialline, windeadman, winproc
 from hfmodem.core.regulatory import centred
 from hfmodem.tests.core import test_rig
 
+EMULATED = None
+
 READ_OUTPUTS = serialline.read_outputs
 rig_peer = test_rig.fake
 
@@ -26,7 +29,14 @@ def windows(monkeypatch):
     platform = SimpleNamespace(**{**vars(os), 'name': 'nt', 'devnull': 'nul'})
     monkeypatch.setattr(winproc, 'record_port', lambda port: None)
     monkeypatch.setattr(ptt, 'os', platform)
+    from hfmodem.tests.core.windows_serial_fixture import armed_watchdog
+    monkeypatch.setattr(ptt.posix, '_windows_deadman', armed_watchdog())
+    monkeypatch.setattr(serialline, 'require_role', lambda port, role: None)
     monkeypatch.setattr(serialline, 'os', platform)
+    # These ports are Python fakes. The COMMTIMEOUTS recorder in the key-window
+    # regressions covers the native timeout API without passing fake handles in.
+    monkeypatch.setattr(serialline, '_set_timeout',
+                        lambda ser, name, value: setattr(ser, name, value))
     monkeypatch.setattr(windeadman, '_handles', ())
     monkeypatch.setattr(serialline, 'read_outputs', lambda ser, wait_s=.25: 0)
     monkeypatch.setattr(ptt, '_registered_com', lambda name: name.upper() == 'COM41')
@@ -37,8 +47,11 @@ def windows(monkeypatch):
 
 
 @pytest.fixture
-def port(windows, monkeypatch):
+def port(windows, monkeypatch, tmp_path):
     events = []
+    endpoint = str(tmp_path / str(uuid.uuid4()))
+    monkeypatch.setattr(ptt, 'require_char_device', lambda path: None)
+    monkeypatch.setattr(sys.modules[__name__], 'EMULATED', endpoint)
 
     class Port:
         _port_handle = 123
@@ -76,14 +89,14 @@ def port(windows, monkeypatch):
 
 def test_open_order_and_idempotence(port):
     _, events = port
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     line.open()
     line.open()
     assert events == [
         ('factory', dict(port=None, baudrate=9600, bytesize=8, parity='N', stopbits=1,
                          timeout=0, write_timeout=.25, rtscts=False, dsrdtr=False)),
-        ('rts', False), ('dtr', False), ('port', r'\\.\COM41'),
-        ('open', r'\\.\COM41'), ('rts', False), ('dtr', False)]
+        ('rts', False), ('dtr', False), ('port', EMULATED),
+        ('open', EMULATED), ('rts', False), ('dtr', False)]
     assert line.sense() is False
     assert 'down' in repr(line)
     assert windeadman._handles == ((line._deadman_token, 123),)
@@ -95,7 +108,7 @@ def test_open_order_and_idempotence(port):
 def test_sense_reads_configured_output(port, monkeypatch, output, bit, state):
     _, events = port
     monkeypatch.setattr(serialline, 'read_outputs', lambda ser, wait_s=.25: state)
-    line = ptt.RtsPtt('COM41', line=output)
+    line = ptt.RtsPtt(EMULATED, line=output)
     assert line.sense() is None
     with pytest.raises(ptt.PttError, match='not open'):
         line.assert_(True)
@@ -122,7 +135,7 @@ def test_release_attempts_both_outputs_and_readback_before_close(port, monkeypat
         assert windeadman._handles == ((token, ser._port_handle),)
         return 0
     monkeypatch.setattr(serialline, 'read_outputs', readback)
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     line.open()
     ser, token = line._serial, line._deadman_token
     factory.fail_line, factory.fail_close = failure, close_failure
@@ -152,7 +165,7 @@ def test_failed_open_closes_without_masking_error(port, stage, close_failure):
             factory.fail_line = 'rts'
         factory.open = open_and_fail_clear
     factory.fail_close = close_failure
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     with pytest.raises(ptt.PttError, match='open failed|line failed'):
         line.open()
     assert events[-1] == ('close',)
@@ -164,7 +177,7 @@ def test_failed_open_closes_without_masking_error(port, stage, close_failure):
 
 def test_failed_open_cleanup_preserves_later_open_token(port, monkeypatch):
     factory, _ = port
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     later_ser = SimpleNamespace(_port_handle=456)
     close = factory.close
 
@@ -185,7 +198,7 @@ def test_failed_open_cleanup_preserves_later_open_token(port, monkeypatch):
 @pytest.mark.parametrize('state', [1, None])
 def test_release_keeps_unconfirmed_port_when_close_raises(port, monkeypatch, state):
     factory, _ = port
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     line.open()
     ser, token = line._serial, line._deadman_token
     factory.fail_close = 'before'
@@ -198,7 +211,7 @@ def test_release_keeps_unconfirmed_port_when_close_raises(port, monkeypatch, sta
 
 def test_drive_error_is_ptt_error(port):
     factory, _ = port
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     line.open()
     factory.fail_line = 'rts'
     with pytest.raises(ptt.PttError, match='line failed'):
@@ -218,10 +231,11 @@ def test_present_com_names_never_stat_or_open(windows, monkeypatch, name):
 
 
 @pytest.mark.parametrize('name', ['COM42', r'\\.\COM42', 'COMx', 'COM41junk', '/dev/ttyUSB0', 'file'])
-def test_invalid_or_missing_com_names_refused(port, name):
-    _, events = port
+def test_invalid_or_missing_com_names_refused(windows, monkeypatch, name):
+    events = []
+    monkeypatch.setattr(serial, "Serial", lambda **kw: events.append(kw))
     with pytest.raises(ptt.PttError, match='PTT port'):
-        ptt.RtsPtt(name).open()
+        ptt.require_char_device(name)
     assert 'REFUSING TO ARM' in ptt.arming_refusal(name)
     assert events == []
 
@@ -247,7 +261,7 @@ def test_drop_reports_only_confirmed_low(port, monkeypatch, state):
     _, events = port
     monkeypatch.setattr(serialline, 'read_outputs', lambda ser, wait_s=.25: state)
     logs = []
-    assert ptt.drop_rts('COM41', logs.append) is (state == 0)
+    assert ptt.drop_rts(EMULATED, logs.append) is (state == 0)
     assert ('taken down directly' if state == 0 else 'NOT CONFIRMED LOW') in logs[0]
     assert events[-3:] == [('rts', False), ('dtr', False), ('close',)]
 
@@ -334,14 +348,14 @@ def test_ioctl_completion_confirms_arm_release_and_drop(port, ioctl, pending):
     kernel, _ = ioctl
     kernel.error = 997 if pending else 0
     logs = []
-    keyer = ptt.LineKeyer('COM41', logs.append)
+    keyer = ptt.LineKeyer(EMULATED, logs.append)
     try:
         keyer.arm()
         assert keyer.last_drive.state is False and keyer.last_drive.state_read
     finally:
         keyer.hand_back()
     assert keyer.released_low is True
-    assert ptt.drop_rts('COM41', logs.append) is True
+    assert ptt.drop_rts(EMULATED, logs.append) is True
     assert 'taken down directly' in logs[-1]
 
 
@@ -362,16 +376,16 @@ def test_ioctl_failure_refuses_sense_release_and_admission(port, ioctl, rig_peer
     else:
         kernel.error = 997
         kernel.wait = 258 if fault == 'timeout' else 0xffffffff
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     line.open()
     assert line.sense() is None
-    assert repr(line) == "RtsPtt('COM41', unknown)"
+    assert repr(line) == f"RtsPtt({EMULATED!r}, unknown)"
     line.release()
     assert line.released_low is False
     logs = []
-    assert ptt.drop_rts('COM41', logs.append) is False
+    assert ptt.drop_rts(EMULATED, logs.append) is False
     assert 'NOT CONFIRMED LOW' in logs[-1]
-    keyer = ptt.LineKeyer('COM41', logs.append)
+    keyer = ptt.LineKeyer(EMULATED, logs.append)
     with pytest.raises(ptt.PttError, match='not confirmed low'):
         keyer.arm()
     assert keyer.must_retire and keyer.released_low is False
@@ -488,7 +502,7 @@ def inflight_readback(port, monkeypatch):
 @pytest.mark.parametrize('output', ['rts', 'dtr'])
 def test_inflight_sense_follows_each_command_without_redrive(inflight_readback, port, output):
     _, events = port
-    line = ptt.RtsPtt('COM41', line=output)
+    line = ptt.RtsPtt(EMULATED, line=output)
     try:
         line.open()
         events.clear()
@@ -504,7 +518,7 @@ def test_inflight_sense_follows_each_command_without_redrive(inflight_readback, 
 @pytest.mark.parametrize('output', ['rts', 'dtr'])
 def test_inflight_release_confirms_both_outputs_low(inflight_readback, port, output):
     _, events = port
-    line = ptt.RtsPtt('COM41', line=output)
+    line = ptt.RtsPtt(EMULATED, line=output)
     line.open()
     line.assert_(True)
     events.clear()
@@ -514,7 +528,7 @@ def test_inflight_release_confirms_both_outputs_low(inflight_readback, port, out
 
 
 def test_stuck_readback_waits_but_unreadable_returns_immediately(port, monkeypatch):
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     line.open()
     monkeypatch.setattr(serialline, 'read_outputs', lambda ser, wait_s=.25: 2)
     settle = getattr(ptt, '_READBACK_SETTLE_S', .2)
@@ -617,7 +631,7 @@ def windows_rig(line, cat_driver, *, max_key_s):
 
 @pytest.mark.parametrize('watchdog', [False, True])
 def test_inflight_rig_unkey_is_confirmed(inflight_readback, capfd, watchdog):
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     made = windows_rig(line, MemoryCat(), max_key_s=.2)
     timer = None
     try:
@@ -646,7 +660,7 @@ def test_inflight_rig_unkey_is_confirmed(inflight_readback, capfd, watchdog):
 
 
 def test_high_then_unreadable_after_unkey_takes_the_emergency_path(port, monkeypatch, capfd):
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     cat = MemoryCat()
     cat.emergency_unkey = Mock(return_value=None)
     made = windows_rig(line, cat, max_key_s=.2)
@@ -672,7 +686,7 @@ def test_high_then_unreadable_after_unkey_takes_the_emergency_path(port, monkeyp
 
 
 def test_a_low_read_that_completes_after_the_bound_does_not_confirm(port, monkeypatch):
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     line.open()
     clock = [0.0]
     monkeypatch.setattr(ptt.time, 'monotonic', lambda: clock[0])
@@ -691,7 +705,7 @@ def test_a_low_read_that_completes_after_the_bound_does_not_confirm(port, monkey
 
 
 def test_a_first_read_past_the_bound_confirms_nothing(port, monkeypatch):
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     line.open()
     clock = [0.0]
     waits = []
@@ -712,7 +726,7 @@ def test_a_first_read_past_the_bound_confirms_nothing(port, monkeypatch):
 
 
 def test_a_late_first_high_read_after_unkey_takes_the_emergency_path(port, monkeypatch, capfd):
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     cat = MemoryCat()
     cat.emergency_unkey = Mock(return_value=None)
     made = windows_rig(line, cat, max_key_s=5)
@@ -742,7 +756,7 @@ def test_a_late_first_high_read_after_unkey_takes_the_emergency_path(port, monke
 
 
 def test_inflight_line_transport_confirms_both_edges(inflight_readback):
-    transport = ptt.LineTransport('COM41')
+    transport = ptt.LineTransport(EMULATED)
     try:
         transport.arm()
         for on in (True, False):
@@ -754,7 +768,7 @@ def test_inflight_line_transport_confirms_both_edges(inflight_readback):
 
 
 def test_inflight_k1_proof_keeps_real_yaesu_cat_readable(inflight_readback, monkeypatch):
-    line = ptt.RtsPtt('COM41')
+    line = ptt.RtsPtt(EMULATED)
     commands = []
 
     class Ft891:
@@ -797,7 +811,7 @@ def test_inflight_k1_proof_keeps_real_yaesu_cat_readable(inflight_readback, monk
                     assert command in (b'AI0', b'TX0')
             return len(raw)
 
-    driver = cat.YaesuCat('COM42', serial_factory=Ft891)
+    driver = cat.YaesuCat(EMULATED + '-cat', serial_factory=Ft891)
     made = windows_rig(line, driver, max_key_s=1)
     original = made.unkey
     observed = []

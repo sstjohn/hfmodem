@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 from hfmodem.core import hamlib
+from hfhost import executables, windows_hamlib, windows_tools
 
 from . import gateways, operator
 
@@ -44,42 +45,80 @@ def choose(label, choices, default=0):
 def dependencies(install=False):
     windows = sys.platform == 'win32'
     names = ('rigctl', 'rigctld', 'flac', 'ffmpeg') if windows else ('rigctl', 'rigctld', 'flac', 'nc')
+    if windows:
+        if sys.maxsize <= 2**32:
+            raise ValueError('32-bit Python is unsupported on Windows; use x64 CPython for hfmodem 0.7.2.')
+        windows_tools.refresh_path()
 
     def available(name):
         return (hamlib.executable_path(name, required=False) if name in ('rigctl', 'rigctld')
-                else shutil.which(name))
+                else executables.executable_path(name))
+
+    def windows_instructions(missing):
+        commands = [['winget', 'install', package, '--scope', 'user'] for name, package in
+                    (('flac', 'Xiph.FLAC'), ('ffmpeg', 'Gyan.FFmpeg')) if name in missing]
+        descriptions = [f'{label} via winget' for name, label in
+                        (('flac', 'FLAC'), ('ffmpeg', 'ffmpeg')) if name in missing]
+        if any(name in missing for name in ('rigctl', 'rigctld')):
+            descriptions.append(f'Hamlib {windows_hamlib.HAMLIB_VERSION} downloaded from '
+                                'github.com/Hamlib/Hamlib releases into '
+                                f'{windows_hamlib.install_directory()}')
+        instruction = '; '.join(descriptions)
+        if any(name in missing for name in ('rigctl', 'rigctld')):
+            if configured := os.environ.get('HAMLIB_BIN'):
+                for directory in windows_tools.hamlib_directories(configured):
+                    expected = [directory / (name + '.exe') for name in ('rigctl', 'rigctld')]
+                    instruction += ('\nHAMLIB_BIN expected: ' + ', '.join(map(str, expected))
+                                    + '; absent: ' + (', '.join(str(path) for path in expected
+                                                               if not path.is_file()) or 'none'))
+                instruction += ('. You may also point HAMLIB_BIN at the extracted top folder '
+                                'containing hamlib-w64-*\\bin.')
+        return commands, instruction
 
     missing = [name for name in names if not available(name)]
     if not missing:
         return
     if windows:
-        commands = [['winget', 'install', package] for name, package in
-                    (('flac', 'Xiph.FLAC'), ('ffmpeg', 'Gyan.FFmpeg')) if name in missing]
-        instruction = '; '.join(' '.join(command) for command in commands)
-        if any(name in missing for name in ('rigctl', 'rigctld')):
-            instruction += ('\nDownload the Windows Hamlib binaries from https://hamlib.github.io/ '
-                            '(Hamlib is not on winget). Extract them and set HAMLIB_BIN to the '
-                            'directory containing rigctl.exe and rigctld.exe. In PowerShell: '
-                            '$env:HAMLIB_BIN = "C:\\Hamlib\\bin"')
+        commands, instruction = windows_instructions(missing)
     else:
         command = (['brew', 'install', 'hamlib', 'flac'] + ([] if shutil.which('nc') else ['netcat']) if shutil.which('brew') else
                    ['sudo', 'apt-get', 'install', '-y', 'libhamlib-utils', 'libportaudio2', 'flac', 'netcat-openbsd']
                    if shutil.which('apt-get') else None)
         commands = [command] if command else []
         instruction = ' '.join(command) if command else 'Install Hamlib using your system package manager.'
-    if commands and not install and sys.stdin.isatty():
+    can_install = bool(commands) or windows
+    if can_install and not install and sys.stdin.isatty():
         print('Radio tools are needed: ' + instruction)
         install = ask('Install it now? (y/n)', 'y').lower() in ('y', 'yes')
-    if commands and install:
-        print('Installing radio control and recording tools. This may take longer than a minute.')
-        try:
-            for command in commands:
+    if can_install and install:
+        if not windows:
+            print('Installing radio control and recording tools. This may take longer than a minute.')
+        for command in commands:
+            if windows:
+                label = 'FLAC' if command[2] == 'Xiph.FLAC' else 'ffmpeg'
+                print(f'Installing {label} via winget. This may take longer than a minute.')
+            try:
                 subprocess.run(command, check=True)
-        except subprocess.CalledProcessError as exc:
-            raise ValueError('The system installer did not finish. Complete the command above, then run hfmodem winlink again.') from exc
-        if all(available(name) for name in missing):
+            except subprocess.CalledProcessError as exc:
+                # APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE: an installed
+                # package has no newer version. HRESULT may be signed or unsigned.
+                # https://github.com/microsoft/winget-cli/blob/master/doc/windows/package-manager/winget/returnCodes.md
+                if not windows or (exc.returncode & 0xFFFFFFFF) != 0x8A15002B:
+                    raise ValueError('The system installer did not finish. Complete the command above, then run hfmodem winlink again.') from exc
+        if windows:
+            if any(name in missing for name in ('rigctl', 'rigctld')):
+                print(f'Downloading and installing Hamlib {windows_hamlib.HAMLIB_VERSION} '
+                      f'into {windows_hamlib.install_directory()}. This may take longer than a minute.')
+                windows_hamlib.install()
+            windows_tools.refresh_path()
+            missing = [name for name in names if not available(name)]
+            if not missing:
+                return
+            commands, instruction = windows_instructions(missing)
+        elif all(available(name) for name in missing):
             return
-    raise ValueError('Radio tools are missing (' + ', '.join(missing) + '). Run: ' + instruction +
+    action = '). Setup can install: ' if windows else '). Run: '
+    raise ValueError('Radio tools are missing (' + ', '.join(missing) + action + instruction +
                      '\nThen run hfmodem winlink again, or use hfmodem console setup --install-system-deps.')
 
 
@@ -91,6 +130,16 @@ def serial_choices():
 
 
 def audio_choices(kind, devices=None):
+    if sys.platform == 'win32':
+        from hfmodem.core.audio_endpoints import enumerate_endpoints
+        direction = 'in' if kind == 'input' else 'out'
+        endpoints = [e for e in enumerate_endpoints() if e.direction == direction
+                     and any(word in e.name.lower() for word in ('usb', 'signalink', 'digirig'))]
+        if not endpoints:
+            raise ValueError('No USB WASAPI endpoint found. Check Windows Sound settings and '
+                             'the driver; use setup --audio-in/--audio-out with an endpoint selector.')
+        return [(f'{e.name} [{e.direction}, {e.index}, {e.rate:g} Hz, '
+                 f'{e.stable_id or e.endpoint_id}]', e.selector()) for e in endpoints]
     if devices is None:
         try:
             import sounddevice
@@ -112,6 +161,11 @@ def audio_choices(kind, devices=None):
 def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licence,
                   regulatory, because, drive, power, transmit, model=None, baud=None, ptt_line=None):
     from hfmodem.core import config
+    if sys.platform == 'win32':
+        from hfmodem.core.audio_endpoints import bind_endpoint, enumerate_endpoints
+        endpoints = enumerate_endpoints()
+        audio_in = bind_endpoint(audio_in, 'in', endpoints=endpoints)
+        audio_out = bind_endpoint(audio_out, 'out', endpoints=endpoints)
     quote = json.dumps
     backend = "cat" if rig == "generic" and ptt_line is None else "rts"
     body = ('schema = 1\n[station]\n' + f'mycall = {quote(call)}\ngrid = {quote(grid)}\n'
@@ -139,7 +193,7 @@ def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licen
         Path(temporary).unlink(missing_ok=True)
 
 
-def setup(argv=None):
+def setup_parser():
     parser = argparse.ArgumentParser(prog='hfmodem console setup', description='Set up a Hamlib radio. Nothing here transmits.')
     parser.add_argument('--rig', choices=('ftdx10', 'ft891', 'generic'))
     parser.add_argument('--hamlib-model', type=int)
@@ -154,7 +208,12 @@ def setup(argv=None):
     parser.add_argument('--power', type=float, default=20, help='actual radio RF power in watts, for emission checks')
     parser.add_argument('--transmit', action='store_true', help='enable later explicit calls; setup itself never keys')
     parser.add_argument('--replace', action='store_true')
-    parser.add_argument('--install-system-deps', action='store_true', help='install missing Hamlib with the system package manager')
+    parser.add_argument('--install-system-deps', action='store_true', help='install missing radio tools (Windows: winget and a verified Hamlib download)')
+    return parser
+
+
+def setup(argv=None):
+    parser = setup_parser()
     args = parser.parse_args(argv)
     from . import capability
     capability.check('setup', 'dependencies')
@@ -287,8 +346,7 @@ def inbox():
     return 0
 
 
-def winlink(argv=None):
-    from hfmodem.core import config
+def winlink_parser():
     parser = argparse.ArgumentParser(prog='hfmodem winlink', description='Set up, choose a gateway and exchange Winlink mail. Ctrl-C stops the session.')
     parser.add_argument('mode', nargs='?', choices=('pactor', 'vara'))
     parser.add_argument('peer', nargs='?', help='gateway callsign or full channel ID')
@@ -304,6 +362,12 @@ def winlink(argv=None):
     parser.add_argument('--subject', help='subject for --to')
     parser.add_argument('--body', help='text for --to; otherwise ask interactively')
     parser.add_argument('--inbox', action='store_true', help='read saved received mail; no radio or network needed')
+    return parser
+
+
+def winlink(argv=None):
+    from hfmodem.core import config
+    parser = winlink_parser()
     args = parser.parse_args(argv)
     if args.inbox:
         return inbox()

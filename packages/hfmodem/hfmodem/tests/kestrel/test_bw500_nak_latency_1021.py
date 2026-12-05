@@ -3,10 +3,10 @@
 
 """An unreadable BW500 over is NAKed as soon as the quiet behind it says so.
 
-A VARA HF receiver NAKs 0.20-0.31 s behind the over's last sample on the 19
-VARA HF pairs of 2026-10-21, the same as it acknowledges a clean one; on the
+A receiver NAKs 0.20-0.31 s behind the over's last sample on the 19
+pairs of 2026-10-21, the same as it acknowledges a clean one; on the
 2026-10-18 recordings its answers come 0.13-0.18 s behind. Kestrel's NAKs at
-noise 0.6 came 0.92-1.07 s behind, and the VARA HF station's 289/361 query, 1.37 s behind
+noise 0.6 came 0.92-1.07 s behind, and the station's 289/361 query, 1.37 s behind
 its over, went out across the second. Two things held the verdict: a read at
 the burst's end comes before the 0.17 s of quiet the tone verdict needs and
 the next waited for the 0.5 s cadence, and every lost read waited for a base

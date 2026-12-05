@@ -47,17 +47,6 @@ def windows_code_page(monkeypatch):
     monkeypatch.setattr(io, 'text_encoding', lambda encoding, stacklevel=2: encoding or 'cp1252')
 
 
-def refuses_windows(callback, capsys, needs):
-    from . import capability
-    if not capability.windows():
-        return False
-    with pytest.raises(SystemExit) as stopped:
-        callback()
-    assert stopped.value.code == 2
-    assert needs in capsys.readouterr().err
-    return True
-
-
 def dispatch_signal(signum):
     handler = signal.getsignal(signum)
     if handler != signal.SIG_IGN:

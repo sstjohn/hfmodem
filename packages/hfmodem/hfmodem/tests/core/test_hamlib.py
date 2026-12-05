@@ -10,6 +10,7 @@ import pytest
 
 from hfmodem.tests import hermetic
 from hfmodem.core import hamlib
+from hfhost import executables, windows_tools
 
 
 @pytest.mark.parametrize('bind', [None, '', '127.0.0.1'])
@@ -41,6 +42,12 @@ def location(tmp_path, monkeypatch):
     configured = tmp_path / 'configured'
     configured.mkdir()
     monkeypatch.setattr(hamlib, 'os', SimpleNamespace(**{**vars(os), 'name': 'posix'}))
+    monkeypatch.setattr(windows_tools, '_native_architecture', lambda environ: 'x64')
+    # These PE headers model path selection, not executable programs. Version
+    # acceptance is faked; loader/probe failures have dedicated resolver tests.
+    monkeypatch.setattr(windows_tools, 'subprocess', SimpleNamespace(
+        **{**vars(subprocess), 'run': lambda *a, **kw: SimpleNamespace(returncode=0)}))
+    windows_tools._PROBE_CACHE.clear()
     monkeypatch.setenv('HOME', str(home))
     monkeypatch.setenv('USERPROFILE', str(home))
     monkeypatch.setattr(hamlib.shutil, 'which', lambda name, **kwargs: None)
@@ -75,13 +82,22 @@ def test_station_default(location):
     assert hamlib.rigctld_path({}) == str(default / 'rigctld')
 
 
+
+def pe_executable(path):
+    header = bytearray(64)
+    header[:2] = b'MZ'
+    header[60:64] = (64).to_bytes(4, 'little')
+    path.write_bytes(header + b'PE\0\0' + (0x8664).to_bytes(2, 'little'))
+
+
 def test_windows_executable_name(location, monkeypatch):
     configured, default = location
     monkeypatch.setattr(hamlib.os, 'name', 'nt')
-    (configured / 'rigctld.exe').touch(mode=0o755)
+    monkeypatch.setattr(executables.sys, 'platform', 'win32')
+    pe_executable(configured / 'rigctld.exe')
     assert hamlib.rigctld_path({'HAMLIB_BIN': str(configured)}) == str(configured / 'rigctld.exe')
     (configured / 'rigctld.exe').unlink()
-    (default / 'rigctld.exe').touch(mode=0o755)
+    pe_executable(default / 'rigctld.exe')
     assert hamlib.rigctld_path({'HAMLIB_BIN': str(configured)}) == str(default / 'rigctld.exe')
 
 
@@ -207,8 +223,9 @@ def test_real_dummy_rigctld():
 def test_windows_resolver_uses_pathext(location, monkeypatch, name, source):
     configured, default = location
     monkeypatch.setattr(hamlib.os, 'name', 'nt')
+    monkeypatch.setattr(executables.sys, 'platform', 'win32')
     executable = configured / (name + '.exe')
-    executable.touch(mode=0o644)
+    pe_executable(executable)
     env = {source: str(configured), 'PATHEXT': '.EXE;.CMD', 'PATH': str(configured)}
     if source == 'HAMLIB_BIN':
         env['PATH'] = ''
@@ -220,12 +237,13 @@ def test_windows_resolver_uses_pathext(location, monkeypatch, name, source):
 def test_windows_wrappers_cannot_shadow_native_executable(location, monkeypatch, name, source):
     configured, default = location
     monkeypatch.setattr(hamlib.os, 'name', 'nt')
+    monkeypatch.setattr(executables.sys, 'platform', 'win32')
     for directory in (configured, default):
         for suffix in ('.bat', '.cmd'):
             (directory / (name + suffix)).touch()
     directory = default if source == 'local' else configured
     executable = directory / (name + '.exe')
-    executable.touch()
+    pe_executable(executable)
     env = {'PATH': str(configured), 'PATHEXT': '.BAT;.CMD;.EXE'}
     if source == 'HAMLIB_BIN':
         env['HAMLIB_BIN'] = str(configured)
@@ -240,6 +258,7 @@ def test_windows_wrappers_cannot_shadow_native_executable(location, monkeypatch,
 def test_windows_missing_executable(location, monkeypatch, name):
     configured, default = location
     monkeypatch.setattr(hamlib.os, 'name', 'nt')
+    monkeypatch.setattr(executables.sys, 'platform', 'win32')
     env = {'HAMLIB_BIN': str(configured), 'PATH': '', 'PATHEXT': '.EXE'}
     assert hamlib.executable_path(name, env, required=False) is None
     with pytest.raises(FileNotFoundError, match=name + r'\.exe'):

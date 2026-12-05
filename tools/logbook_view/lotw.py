@@ -18,7 +18,6 @@ signature (src/location.cpp make_sign_data, tqsl_getGABBItCONTACTData).
 
 from __future__ import annotations
 
-import argparse
 import base64
 import getpass
 import gzip
@@ -29,7 +28,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections import Counter
-from datetime import UTC, date, datetime
+from datetime import date
 from pathlib import Path
 
 from cryptography import x509
@@ -217,15 +216,11 @@ def uploaded(ledger: Path) -> set[str]:
     return set(ledger.read_text().splitlines()) if ledger.is_file() else set()
 
 
+from logbook_view.lotw_parser import build_parser
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('--p12', type=Path, required=True, help='callsign certificate exported from TQSL')
-    ap.add_argument('--locations', type=Path, required=True, help='JSON station locations keyed by grid, with DXCC and GRIDSQUARE')
-    ap.add_argument('--root', type=Path, default=None, help='operator data directory')
-    ap.add_argument('--since', type=date.fromisoformat, help='only QSOs on or after this UTC date')
-    ap.add_argument('--limit', type=int, help='sign at most this many (the oldest new ones)')
-    ap.add_argument('--out', type=Path, default=Path(f'lotw-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.tq8'))
-    ap.add_argument('--upload', action='store_true', help='send to LoTW after confirmation')
+    ap = build_parser()
     args = ap.parse_args(argv)
 
     locations = load_locations(args.locations)

@@ -9,15 +9,15 @@ emission columns, the same 24 reference columns, the same coding chain and the
 same 92-byte frame. Its bin-allocation table is the same LCG stream quantised to
 20 bins instead of 16 (``tablegen.alloc_col3(span=20, first_bin=6)``). Nothing in
 the record is measured — the table is closed form — so what these fixtures test is
-that the closed form is VARA's.
+that the closed form matches recorded transmissions.
 
 Two independent bodies of audio, and the argument needs both:
 
-  * a 2026-07-21 VARA HF recording whose link-setup frame is known in advance. The
+  * a 2026-07-21 session recording whose link-setup frame is known in advance. The
     same recording holds a second, unlogged session 50 s later that is BW2300 — same
     modems, same callsigns — so one file carries a 20-bin over the base record
     cannot read and a 16-bin over it can.
-  * three 2026-07-24 off-air Winlink sessions that VARA itself reported as
+  * three 2026-07-24 off-air Winlink sessions recorded as
     ``CONNECTED ... 2750``, whose plaintext was not known in advance. Seven overs
     from three gateways, all CRC-clean, reading as continuous B2F greeting text.
 

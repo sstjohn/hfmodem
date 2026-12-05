@@ -202,10 +202,21 @@ def outsider(harness, source):
 def down(harness, setup, *, line=''):
     path = harness.root / 'station.toml'
     if not path.exists():
-        path.write_text('[station]\nport = 42371\n[rig]\ncat = "none"\n')
+        path.write_text('schema = 1\n[station]\ncontrol = "local"\nregulatory = "unregulated"\nbecause = "coexist fake devices"\nport = 42371\n[rig]\ncat = "none"\n')
     env = dict(harness.env, HFMODEM_STATION=str(path))
     return command(harness, ['/bin/bash', '-c', setup + '\nPTT_PORT=' + shlex.quote(line)
                              + '\n"$REPO/tools/onair.sh" down'], env=env)
+
+
+def assert_cleanup_readback(out, *, line=False):
+    """Only a real line or CAT unkey reading can confirm cleanup."""
+    if line:
+        assert 'PTT LINE low' in out, out
+        assert 'CLEANUP COMPLETE' in out, out
+        assert 'NOT CONFIRMED' not in out, out
+    else:
+        assert 'NOT CONFIRMED: no PTT-line or CAT reading confirmed unkeyed' in out, out
+        assert 'CLEANUP COMPLETE' not in out, out
 
 
 def test_cat_none_claims(harness):
@@ -223,8 +234,9 @@ station.release()
     harness.release('held')
     completed(owner)
     cleanup = down(harness, setup)
-    out, _ = completed(cleanup)
-    assert 'PTT LINE none\nCAT none\nCLEANUP COMPLETE' in out
+    out, _ = completed(cleanup, 1)
+    assert 'PTT LINE none\nCAT none\n' in out
+    assert_cleanup_readback(out)
     finish(harness)
 
 
@@ -247,7 +259,8 @@ CONSOLE_ENTRIES = {
     '_fly': '''
         from consolelib import arm
         arm.qualified = lambda mode, plan, qualify: (plan, {})
-        arm._fly(SimpleNamespace(name='coexist'), dict(directory=str(root / 'flight')))
+        # Real plans carry env; transcript setup now reads it before admission.
+        arm._fly(SimpleNamespace(name='coexist'), dict(directory=str(root / 'flight'), env={}))
     ''',
     'monitor': '''
         import console
@@ -515,7 +528,14 @@ def test_console_prepares_under_claim_without_station(harness, request, with_lin
                             claim_path=claim_path, nonce=nonce)
     harness.release('console-modem-open')
     out, _ = completed(console)
-    assert 'cleanup NOT CONFIRMED' not in out
+    if line:
+        assert 'cleanup NOT CONFIRMED' not in out
+    else:
+        assert 'cleanup NOT CONFIRMED' in out
+        assert 'CLEANUP COMPLETE' not in out
+        cleanup = json.loads((harness.root / 'flight/provenance.json').read_text())['cleanup']
+        assert cleanup == dict(complete=False, line='PTT LINE none', returncode=1)
+        assert_cleanup_readback((harness.root / 'flight/interrupt.log').read_text())
     evidence = finish(harness)
     assert {e['pid'] for e in evidence.events if e['event'] == 'device_open'} >= {child['pid']}
     if line:
@@ -673,14 +693,16 @@ def test_dead_root_discovery_unlocked_opener(harness, locked):
     inventory(harness, {event['pid']: 'unrelated-file-reader'})
     try:
         from hfmodem.core.down import SETTLE_S
-        out, err = completed(down(harness, setup), 1 if locked else 0,
+        out, err = completed(down(harness, setup), 1,
                              timeout=SETTLE_S + 15 if locked else 15)
         assert 'SIGTERM' not in out and 'SIGKILL' not in out
-        assert ('CLEANUP COMPLETE' in out) is (not locked), (out, err)
+        assert 'CLEANUP COMPLETE' not in out, (out, err)
         if locked:
             assert 'NOT CONFIRMED: cleanup inventory did not settle within 45 s' in out
             assert 'rig claimed:' in out
             assert (harness.root / 'rig.claim').read_bytes() == published
+        else:
+            assert_cleanup_readback(out)
         os.kill(event['pid'], 0)
     finally:
         harness.release('stale-unlocked-opener')
@@ -692,7 +714,8 @@ def test_dead_root_discovery_unlocked_opener(harness, locked):
 def test_generic_rig_down_kills_operator_rigctld(harness, fake_yaesu):
     observe(harness, [fake_yaesu.port])
     path = station_file(harness)
-    path.write_text(path.read_text().replace('model = "ft891"', 'model = "generic"'))
+    path.write_text(path.read_text().replace('model = "ft891"', 'model = "generic"')
+                    + '\n[rig.profiles.generic]\nmodel = 1\n[rig.ptt]\nbackend = "rts"\n')
     setup = shell_setup(harness, rig='generic')
     harness.pin('operator-daemon-held')
     daemon = outsider(harness, f'''
@@ -708,10 +731,10 @@ def test_generic_rig_down_kills_operator_rigctld(harness, fake_yaesu):
             coexist.event('device_close', path={fake_yaesu.port!r}, fd=fd)
     ''')
     event = harness.reached('operator-daemon-held', quiescent=True)
-    inventory(harness, {event['pid']: f'rigctld -m 0 -r {fake_yaesu.port} -t 42399 -P NONE'})
+    inventory(harness, {event['pid']: f'rigctld -m 1 -r {fake_yaesu.port} -t 42399 -P NONE'})
     try:
-        out, err = completed(down(harness, setup))
-        assert 'CLEANUP COMPLETE' in out, err
+        out, err = completed(down(harness, setup), 1)
+        assert_cleanup_readback(out)
         assert str(event['pid']) in out and 'SIGTERM' in out
         completed(daemon)
     finally:
@@ -801,9 +824,16 @@ def test_rigctld_backend_delegation(harness, request, fake_yaesu, with_line, dif
         harness.reached('delegate-released', quiescent=True)
         refresh()
         harness.release('delegate-released')
-        out, err = completed(cleanup)
+        out, err = completed(cleanup, 0 if line else 1)
         assert f'delegated rigctld pid {daemon_pid}' in out
-        assert 'CAT ok\nCLEANUP COMPLETE' in out, err
+        if line:
+            assert 'CAT ok\nCLEANUP COMPLETE' in out, err
+        else:
+            assert 'NOT CONFIRMED: CAT PTT not confirmed unkeyed' in out, err
+            assert 'CLEANUP COMPLETE' not in out
+            commands = [e['command'] for e in harness.events()
+                        if e['event'] == 'delegated_cat' and e['pid'] == daemon_pid]
+            assert commands[-3:] == ['f', '\\set_cache 0', 't'], commands
         assert 'SIGTERM' not in out and 'SIGKILL' not in out
         os.kill(daemon_pid, 0)
         readbacks = [e for e in harness.events() if e['event'] == 'delegated_cat'
@@ -1550,8 +1580,8 @@ def test_external_down_during_own(harness, request, with_line, failed):
             harness.reached('station-released', quiescent=True)
             inventory(harness, {event['pid']: f'hfmodem station {path}'})
             harness.release('station-released')
-        out, _ = completed(cleanup)
-        assert 'CLEANUP COMPLETE' in out
+        out, _ = completed(cleanup, 0 if with_line else 1)
+        assert_cleanup_readback(out, line=with_line)
         assert 'SIGTERM' not in out and 'SIGKILL' not in out
         if with_line:
             assert line_low(line)
@@ -1584,8 +1614,8 @@ finally:
     event = harness.reached('controlled', quiescent=True)
     inventory(harness, {event['pid']: f'hfmodem station {path}'})
     try:
-        out, err = completed(down(harness, setup))
-        assert 'CLEANUP COMPLETE' in out, (out, err)
+        out, err = completed(down(harness, setup), 1)
+        assert_cleanup_readback(out)
     finally:
         harness.release('controlled')
     completed(owner)
@@ -1658,8 +1688,9 @@ def cli_detach(harness, inherited, line=''):
             harness.reached('cli-released', quiescent=True)
             inventory(harness, {pid: f'hfmodem station {path} --detach'})
             harness.release('cli-released')
-            out, err = completed(cleanup)
-            assert f'PTT LINE {"low" if line else "none"}\nCAT none\nCLEANUP COMPLETE' in out, err
+            out, err = completed(cleanup, 0 if line else 1)
+            assert f'PTT LINE {"low" if line else "none"}\nCAT none\n' in out, err
+            assert_cleanup_readback(out, line=bool(line))
             os.kill(pid, 0)
         harness.release('cli-owned')
         harness.release('cli-stop')

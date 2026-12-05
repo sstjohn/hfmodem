@@ -7,7 +7,9 @@ from collections import deque
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+import logging
 import math
+import os
 import re
 import socket
 import threading
@@ -19,7 +21,7 @@ from .rig import IdentityMismatch, RigError
 from .rigs import RIGS
 from .rxreadiness import RadioMode
 from hfhost.waits import join, sleep_until, wait_until
-from . import serialline
+from . import posix, serialline
 
 
 EXCHANGE_S = 1.0
@@ -210,6 +212,11 @@ class _Request:
 
 
 class SerialTransport(_Driver):
+    @property
+    def serial_port(self):
+        """The serial endpoint, distinct from RigctldCat's TCP port."""
+        return self.port
+
     def __init__(self, port, profile='ft891', *, serial_factory=None):
         super().__init__(profile)
         self.port = port
@@ -241,6 +248,10 @@ class SerialTransport(_Driver):
                 raise RigError('CAT transport must be closed before reopening')
             if self.profile.get('ptt_port') and serialline.same_port(self.port, self.profile['ptt_port']):
                 raise RigError('CAT must not open the PTT port')
+            try:
+                serialline.require_role(self.port, 'cat')
+            except OSError as exc:
+                raise RigError(str(exc)) from exc
             for key in ('cat_rts', 'cat_dtr'):
                 if not isinstance(self.profile.get(key), bool):
                     raise RigError(f'{key} must be a profile boolean')
@@ -465,6 +476,49 @@ class SerialTransport(_Driver):
             elif now >= quiet and time.monotonic() < cap:
                 return
 
+    def _raise_lines(self, lines, deadline):
+        """Hold a profile's CAT lines high on Windows only once the radio says it
+        is receiving. Such a line can be the rig's PTT input, and no adapter
+        identity rules that wiring out: raising it is a key-up, made inside a key
+        window through the native gate, and lowered again unless `TX;` reads TX0.
+        """
+        low_confirmed = False
+
+        def lower():
+            nonlocal low_confirmed
+            failed = False
+            for line in lines:
+                try:
+                    serialline.drive(self._serial, line, False)
+                except Exception:
+                    failed = True
+            state = serialline.read_outputs(self._serial)
+            mask = sum(serialline.SERIAL_RTS_STATE if line == 'rts'
+                       else serialline.SERIAL_DTR_STATE for line in lines)
+            low_confirmed = not failed and state is not None and not state & mask
+            if not low_confirmed:
+                raise OSError('CAT line OFF not confirmed; native deadline retained')
+
+        def raise_and_prove():
+            for line in lines:
+                serialline.drive(self._serial, line, True)
+            # Replies the rig queued while the line was low prove nothing now.
+            self._drain_open(deadline)
+            self._write('TX;', deadline)
+            reply = b''
+            while not reply.endswith(b';'):
+                if self._stop.is_set() or time.monotonic() >= deadline:
+                    raise RigError('radio did not report receive with CAT lines high')
+                reply += serialline.read(self._serial, 0.01)
+            if reply != b'TX0;':
+                raise RigError(f'radio did not report receive with CAT lines high: {reply!r}')
+
+        try:
+            with posix.open_guard(EXCHANGE_S + 1, safe=lambda: low_confirmed):
+                posix.submit_native_key(raise_and_prove, undo=lower)
+        except OSError as exc:
+            raise RigError(f'cannot hold CAT lines high: {exc}') from exc
+
     def _run(self, deadline):
         try:
             if self._serial_factory is None:
@@ -476,10 +530,23 @@ class SerialTransport(_Driver):
                 self._serial = factory(**kwargs)
                 return self._serial
 
+            high = [line for line in ('rts', 'dtr') if self.profile['cat_' + line]]
+            windows = os.name == 'nt'
             self._serial = serialline.open_port(
                 create, self.port, baudrate=self.profile['baud'],
-                rts=self.profile['cat_rts'], dtr=self.profile['cat_dtr'],
+                rts=self.profile['cat_rts'] and not windows,
+                dtr=self.profile['cat_dtr'] and not windows,
                 write_timeout=WRITE_S, stopbits=self.profile['cat_stopbits'])
+            if windows and high:
+                if (posix._windows_deadman is None or not posix._windows_deadman.native
+                        or posix._windows_deadman._gate is None):
+                    logging.getLogger(__name__).warning(
+                        'Windows native key gate unavailable (unsupported architecture or '
+                        'dynamic-code policy); CAT %s kept LOW; receive and CAT queries '
+                        'remain available; keying through these lines is refused',
+                        '/'.join(line.upper() for line in high))
+                else:
+                    self._raise_lines(high, deadline)
             # A busy radio answers AI0; with '?;'. Draining after it, not before,
             # keeps that refusal from answering the first query.
             self._write('AI0;', deadline)

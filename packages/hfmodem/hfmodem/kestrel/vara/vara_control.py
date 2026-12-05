@@ -3,30 +3,29 @@
 
 """VARA BW500 control-token codec — the responder/initiator ACK & keepalive bursts.
 
-VARA's control channel is a small vocabulary of **fixed tokens** (spec 02 §2.6),
+VARA control channel is a small vocabulary of **fixed tokens** (spec 02 §2.6),
 not parametric frames: the data-ACK is one constant waveform (no sequence number —
 stop-and-wait, §5.4), and connected-ack / keepalive share a template differing only
 in a repetition-coded flag. Each token is **raw differential BPSK on the 1350 Hz
 sub-band**, 512-sample columns.
 
 This module synthesises those tokens (TX) and recognises them in received audio
-(RX, by matched correlation). It is what lets kestrel's ARQ emit acknowledgements a
-VARA HF station decodes, and read VARA's — the piece its own invented control frames
-(``kestrel/arq/frames``) stood in for before these tokens were promoted to spec
-facts.
+(RX, by matched correlation). Kestrel's ARQ uses them for acknowledgements and
+keepalives. The earlier local control frames (``kestrel/arq/frames``) used a
+different format.
 
 The BW500 bit strings are promoted spec facts (spec 02 §2.6), read from the
 2026-07-13 recordings and confirmed against them: more than forty data-ACKs
-at Hamming 0 off one logged session. Nothing here reads VARA internals.
+at Hamming 0 off one logged session.
 
 **Nothing here is BW2300's, and a table here used to be.** What that table said
-a BW2300 control burst is, no VARA HF station has ever been recorded keying: on the one BW2300
-recording held with a VARA HF station at both ends it matched none of the thirteen
+a BW2300 control burst is, no station has ever been recorded keying: on the one BW2300
+recording held with a station at both ends it matched none of the thirteen
 short control bursts, and a bit search over both whole sides at sixteen column
 phases matched none of them either. The reason is that 44 DBPSK columns of 512
 samples and 11 two-tone MFSK symbols of four columns each are the same 22528
 samples read two ways, and §4.2C's reading is the measured one: every short
-frame a VARA HF station keys at BW2300 is that shape, and ``vara_arq._ack_plateau``
+frame a station keys at BW2300 is that shape, and ``vara_arq._ack_plateau``
 is what reads it. So this module is BW500's, whole, and says nothing about the
 wide bandwidth.
 """

@@ -161,21 +161,39 @@ def test_the_retreat_is_not_a_verdict_and_a_second_grant_is_taken():
     assert keyed.p3 == [b""]
 
 
-def test_a_gear_command_restarts_the_rung_budget():
+@pytest.mark.parametrize('stall_repeats', [6, arq.UNREAD_RUNG_REPEATS + 2])
+def test_a_gear_command_restarts_the_rung_budget(stall_repeats):
     """CS5 is the IRS working the ladder, which is progress: the level it
     hands us gets the whole allowance rather than what is left of it."""
     host, _ = unread_announcement()
     host.arq.cfg.traffic_sl = 3  # Reproduce the historical SL3 trial explicitly.
+    host.arq.cfg.p3_established_stall_repeats = stall_repeats
     host.on_rx_event(grant())
     host.on_rx_event(cs_event(arq.CS_ACK, Protocol.PACTOR3))
     host.tick()
-    for _ in range(arq.UNREAD_RUNG_REPEATS):
+    repeats = min(stall_repeats - 1, arq.UNREAD_RUNG_REPEATS)
+    for _ in range(repeats):
         host.on_rx_event(cs_event(arq.CS_ACK, Protocol.PACTOR3))
+    assert host.arq.speed_level == 3
     host.on_rx_event(cs_event(arq.CS_NAK, Protocol.PACTOR3))    # CS5: gear down
     assert host.arq.speed_level == 2 and host.arq._inflight.repeats == 0
-    for _ in range(arq.UNREAD_RUNG_REPEATS):
-        host.on_rx_event(cs_event(arq.CS_REQUEST, Protocol.PACTOR3))
+    assert host.arq._inflight.stall_repeats == 0
+    counter = host.arq.tx_seq
+    for _ in range(repeats):
+        # Keep asking for the same counter; CS_REQUEST would ACK counter 3
+        # and start a new packet, hiding a failure to reset either budget.
+        host.on_rx_event(cs_event(arq.CS_ACK, Protocol.PACTOR3))
         assert host.protocol is Protocol.PACTOR3
+        assert host.arq.speed_level == 2 and host.arq.tx_seq == counter
+    assert host.arq._inflight.repeats == repeats
+    host.on_rx_event(cs_event(arq.CS_ACK, Protocol.PACTOR3))
+    if stall_repeats <= arq.UNREAD_RUNG_REPEATS:
+        assert host.protocol is Protocol.PACTOR3 and host.arq.speed_level == 1
+        assert host.arq.tx_seq == counter and not host.arq._qrt_pending
+    else:
+        # Isolate the original entry-rung allowance from the earlier automatic
+        # descent: all sixteen repeats are allowed after the real CS5 change.
+        assert host.protocol is Protocol.PACTOR1
 
 
 def test_an_uninvited_upgrade_is_not_bounded_by_the_rung_budget():

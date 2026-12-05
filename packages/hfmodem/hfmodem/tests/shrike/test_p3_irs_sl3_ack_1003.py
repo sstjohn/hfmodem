@@ -136,7 +136,7 @@ def listen_current(s, audio, origin, allowance=18.):
     return elapsed
 
 
-@pytest.fixture(scope='module')
+@pytest.fixture
 def audio_callback_load():
     station = cardaudio.StationAudio(input_device=None, output_device=None)
     station.subscribe(cardaudio._BaseLane(cardaudio.CARD_RATE_HZ))
@@ -154,13 +154,16 @@ def audio_callback_load():
             due += 128 / cardaudio.CARD_RATE_HZ
             stop.wait(max(0, due - time.perf_counter()))
     thread = threading.Thread(target=callbacks)
-    thread.start()
-    try:
-        assert ready.wait(10)
-        yield station
-    finally:
-        stop.set()
-        thread.join()
+    # Each test models one open stream, including the gaps between receive
+    # calls. Collection after a call must not leave callbacks catching up.
+    with onair._receive_gc(collect=True):
+        thread.start()
+        try:
+            assert ready.wait(10)
+            yield station
+        finally:
+            stop.set()
+            thread.join()
     assert station.failure is None
 
 
@@ -376,6 +379,24 @@ def test_recorded_current_ack_with_real_wall_budget(audio_callback_load, hold, a
 
 
 @pytest.mark.wall_clock
+def test_current_ack_has_zero_staged_work_budget(audio_callback_load, monkeypatch):
+    """The 14 ms on-air budget buys no staged continuation dispatch at all.
+
+    A wall-only threshold cannot reliably catch sub-microsecond callback
+    allocations. Enforce that work budget as well as the recorded deadline.
+    """
+    from hfmodem.shrike import completion, ptc
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('staged continuation exceeded the zero-call ACK budget')
+
+    for module in (arq, onair, ptc, completion):
+        monkeypatch.setattr(module, 'then', forbidden, raising=False)
+    monkeypatch.setattr(completion.Completion, '__init__', forbidden)
+    test_recorded_current_ack_with_real_wall_budget(audio_callback_load, 202, 14.)
+
+
+@pytest.mark.wall_clock
 def test_gen2_cannot_steal_current_sl2_ack(audio_callback_load, monkeypatch):
     audio, p = crop(207)
     events = []
@@ -478,6 +499,25 @@ def test_unaffordable_sl3_reads_sl1_with_real_wall_budget(audio_callback_load, m
             assert s.rx._p3_acquisition_fits(0)
 
 
+def test_callback_load_defers_automatic_collection(audio_callback_load):
+    thresholds, collections = gc.get_threshold(), []
+
+    def collecting(phase, info):
+        if phase == 'start':
+            collections.append(info['generation'])
+
+    gc.callbacks.append(collecting)
+    try:
+        gc.set_threshold(1, 1, 1)
+        for _ in range(100):
+            cycle = []
+            cycle.append(cycle)
+        assert not collections, 'automatic collection ran with the callback stream open'
+    finally:
+        gc.callbacks.remove(collecting)
+        gc.set_threshold(*thresholds)
+
+
 @pytest.mark.parametrize('hold', [201, 206])
 @pytest.mark.wall_clock
 def test_staged_sl3_loaded_post_capture_budget(audio_callback_load, hold):
@@ -502,9 +542,9 @@ def test_staged_sl3_loaded_post_capture_budget(audio_callback_load, hold):
         scan.append(listen_current(s, audio, p['origin']))
         assert len(s.packets) == 1 and s.packets[0].packet[3]
         assert s.host.peer.sent == [('cs', arq.CS_REQUEST)]
-    assert max(scan) <= 12.
     print(f'SL3_METRIC hold={hold} prep={max(preparation):.3f} '
           f'finish={max(finish):.3f} scan={max(scan):.3f}')
+    assert max(scan) <= 12.
 
 
 @pytest.mark.parametrize('damage', ['tail', 'body', 'noise', 'clock', 'carrier'])
