@@ -30,7 +30,7 @@ def shell(entry, manifest):
 def banner(entry, manifest):
     """The whole contact at a glance, on the time axis the inspector below shares."""
     strip=('<img src="spectrum.png" alt="" width="{0}" height="{1}">'.format(-int(-manifest['duration_s']//exchange.TRACE_CELL_S),exchange.SPECTRUM_ROWS)
-           if manifest.get('waterfall') and exchange.staged(entry) else '')
+           if (manifest.get('waterfall') or manifest.get('spectrum_strip')) and exchange.staged(entry) else '')
     return ('<figure class="contact-band">'+strip+exchange.trace_svg(exchange.trace(entry,manifest))+
             '<figcaption>Whole contact'+(' · spectrum 0–3 kHz' if strip else '')+' · upper rail: W9SSJ keyed · lower rail: heard</figcaption></figure>')
 
@@ -50,7 +50,7 @@ def build_entries(output, write_page, entries=None):
         if target.exists():
             shutil.rmtree(target)
         target.mkdir(parents=True, exist_ok=True)
-        if entry.get('replay') and entry['mode']=='VARA':
+        if entry.get('replay'):
             source=exchange.staged(entry)
             if source and source != ROOT/'site/examples'/entry['replay']:
                 shutil.copytree(source, output/'examples'/entry['replay'], dirs_exist_ok=True)
@@ -83,10 +83,9 @@ def public_rows(entries=None):
             source=next((s for s in [manifest['recording'],*manifest.get('sources',[])] if s.get('url')),manifest['recording'])
             row['audio']=(f"/examples/{e['replay']}/"+source['url'].removeprefix('./')) if e.get('replay') else next((config.audio_url(a['path']) for a in e['assets'] if a.get('store')=='audio' and a['path'].endswith('.mp3')), None)
             row['audioKind']=source['kind'] if e.get('replay') else ('remote witness' if 'witness' in e.get('source_recording',{}).get('path','') else 'rig rx')
-            row['previewHref']=f"/examples/logbook/{e['id']}/spectrum.png" if manifest.get('waterfall') and exchange.staged(e) else None
+            row['previewHref']=f"/examples/logbook/{e['id']}/spectrum.png" if (manifest.get('waterfall') or manifest.get('spectrum_strip')) and exchange.staged(e) else None
             row['frames'],row['verified']=exchange.frames(e)
-            row['renderState']=manifest.get('render_state', 'decoded' if e.get('replay') else 'unavailable')
-            row['renderGaps']=exchange.gaps(e,manifest)
+            row['renderState']='decoded' if manifest.get('render_state')=='decoded' else ''
             row['trace']=exchange.trace(e,manifest)
             rows.append(row)
     return rows
@@ -118,12 +117,28 @@ def wavelength(band):
     return int(band.split()[0])
 
 
+def compact_outcome(value):
+    """Short ledger values; the original cells retain the full accessible text."""
+    value = re.sub(r'(\d+) sent', r'↑\1', value)
+    value = re.sub(r'(\d+) received', r'↓\1', value)
+    for full, short in (
+        ('destination receipt confirmed', 'receipt✓'),
+        ('link closed', 'closed'), ('No mail moved', 'no mail'),
+        ('VarAC chat', 'chat'), ('remote text received', 'rx✓'),
+        ('peer ARQ receipt', 'arq✓'),
+    ):
+        value = value.replace(full, short)
+    return value.replace(' · ', ' ')
+
+
 def row_html(row):
     frequency = f'{row["dialHz"]/1000:.3f}' if row.get('dialHz') else '—'
     seconds = round(row['durationSeconds'])
     strip = f'<img class="strip" src="{row["previewHref"]}" width="{cells(row)}" height="{exchange.SPECTRUM_ROWS}" loading="lazy" alt="">' if row.get('previewHref') else ''
-    evidence = (f'{seconds//60}:{seconds%60:02d} · ' if seconds else '')+escape(row['renderState'])+(f' · {len(row["renderGaps"])} gaps' if row['renderGaps'] else '')
-    return f'''<tr class="ledger-row" data-entry="{escape(row['id'])}"><td class="numeric"><time datetime="{row['startedUtc']}">{escape(row['startedUtc'][:10])}<br>{escape(row['startedUtc'][11:19])}</time></td><td>{escape(row['band'])}</td><td class="numeric">{frequency}</td><td><span class="glyph" aria-hidden="true">{GLYPHS[row['mode']]}</span>{escape(row['mode'])}</td><th scope="row"><a href="{row['inspectorHref']}" aria-label="Open {escape(row['peer'])}, {escape(row['mode'])}, {escape(row['startedUtc'])}">{escape(row['peer'])}</a></th><td>{escape(row['outcome'])}</td><td class="evidence">{evidence}{strip}{exchange.trace_svg(row['trace'])}</td></tr>'''
+    evidence = ' · '.join(filter(None, [f'{seconds//60}:{seconds%60:02d}' if seconds else '', row['renderState'], f'{row["verified"]} verified' if row.get('verified') else '']))
+    coordinates = f'<span class="ledger-coordinates" aria-hidden="true"><span>{escape(row["startedUtc"][:10])} {escape(row["startedUtc"][11:19])}</span><span>{escape(row["band"])}</span></span>'
+    tuning = f'<span class="ledger-tuning" aria-hidden="true"><span>{frequency}</span><span>{escape(row["mode"])}</span><span>{escape(compact_outcome(row["outcome"]))}</span></span>'
+    return f'''<tr class="ledger-row" role="row" data-entry="{escape(row['id'])}"><td role="cell" data-label="Date UTC" class="numeric"><time datetime="{row['startedUtc']}">{escape(row['startedUtc'][:10])}<br>{escape(row['startedUtc'][11:19])}</time></td><td role="cell" data-label="Band">{escape(row['band'])}</td><td role="cell" data-label="Dial kHz" class="numeric">{frequency}</td><td role="cell" data-label="Mode"><span class="glyph" aria-hidden="true">{GLYPHS[row['mode']]}</span>{escape(row['mode'])}</td><th role="rowheader" scope="row"><a href="{row['inspectorHref']}" aria-label="Open {escape(row['peer'])}, {escape(row['mode'])}, {escape(row['startedUtc'])}"><span class="ledger-peer">{escape(row['peer'])}</span></a>{coordinates}{tuning}</th><td role="cell" data-label="Outcome">{escape(row['outcome'])}</td><td role="cell" data-label="Evidence" class="evidence">{evidence}{strip}{exchange.trace_svg(row['trace'])}</td></tr>'''
 
 
 def contact_field(rows):
@@ -160,17 +175,17 @@ def contact_field(rows):
     for moment,anchor in ((start,'end'),(end,'start')):
         x=80+970*(moment-start)/max(1,end-start)+(-6 if anchor=='end' else 6)
         axis.append(f'<text class="edge" x="{x:.2f}" y="12" text-anchor="{anchor}">{datetime.fromtimestamp(moment,timezone.utc).strftime("%b %d")}</text>')
-    return '<figure class="contact-field"><figcaption id="field-caption">UTC × band · ○ PACTOR-1 · ● PACTOR-3 · ■ VARA · ▲ ARDOP · × Voice</figcaption><a href="/#ledger">All contact data</a><div class="field-scroll"><svg id="contact-field" viewBox="0 0 1100 '+str(height+34)+'" role="group" tabindex="0" aria-label="Every recorded contact, UTC by band" aria-describedby="field-caption field-keys field-selected" aria-details="ledger"><g class="field-axis">'+''.join(axis)+'</g>'+''.join(marks)+'</svg></div><p id="field-keys">Arrow keys: contact · Enter: open</p><output id="field-selected" role="status" aria-live="polite" aria-atomic="true"></output></figure>'
+    return '<figure class="contact-field"><figcaption id="field-caption">UTC × band · ○ PACTOR-1 · ● PACTOR-3 · ■ VARA · ▲ ARDOP · × Voice</figcaption><a href="/#ledger">All contact data</a><div class="field-scroll"><svg id="contact-field" viewBox="0 0 1100 '+str(height+34)+'" role="group" tabindex="0" aria-label="Every recorded contact, UTC by band" aria-describedby="field-caption field-keys field-selected" aria-details="ledger"><g class="field-axis">'+''.join(axis)+'</g>'+''.join(marks)+'</svg></div><p class="field-touch">Swipe chart for later contacts</p><p id="field-keys">Arrow keys: contact · Enter: open</p><output id="field-selected" role="status" aria-live="polite" aria-atomic="true"></output></figure>'
 
 
-SHEET_WIDTH, SHEET_PITCH, SHEET_GAP = 1104, 27, 4
+SHEET_WIDTH, SHEET_NARROW_WIDTH, SHEET_PITCH, SHEET_GAP = 1104, 336, 27, 4
 
 
 def cells(row):
     return len(row['trace'])//2
 
 
-def sheet_layout(rows):
+def sheet_layout(rows, sheet_width=SHEET_WIDTH):
     """Recorded contacts set like lines of type, oldest first: (row index, x, line, first cell, width)."""
     x=line=0;segments=[]
     for index,row in sorted(enumerate(rows),key=lambda item:(item[1]['startedUtc'],item[1]['id'])):
@@ -178,23 +193,35 @@ def sheet_layout(rows):
             continue
         first=0
         while first<cells(row):
-            if SHEET_WIDTH-x<8:
+            if sheet_width-x<8:
                 x=0;line+=1
-            width=min(cells(row)-first,SHEET_WIDTH-x)
+            width=min(cells(row)-first,sheet_width-x)
             segments.append((index,x,line,first,width));first+=width;x+=width
         x+=SHEET_GAP
     return segments
 
 
+def sheet_geometry(rows, sheet_width=SHEET_WIDTH):
+    segments=sheet_layout(rows, sheet_width)
+    return dict(width=sheet_width,
+                height=segments[-1][2]*SHEET_PITCH+exchange.SPECTRUM_ROWS if segments else 0,
+                pitch=SHEET_PITCH, strip=exchange.SPECTRUM_ROWS,
+                areas=[[x,line,width,rows[index]['inspectorHref'],
+                        rows[index]['startedUtc'][:16].replace('T',' ')+' · '+rows[index]['peer']+' · '+rows[index]['mode']]
+                       for index,x,line,first,width in segments])
+
+
 def contact_sheet(rows):
-    segments=sheet_layout(rows)
-    if not segments:
+    layout=sheet_geometry(rows)
+    if not layout['areas']:
         return ''
-    height=segments[-1][2]*SHEET_PITCH+exchange.SPECTRUM_ROWS
-    recorded=len({index for index,*_ in segments})
-    areas=';'.join(f'{x},{line},{width},{escape(rows[index]["inspectorHref"])},{escape(rows[index]["startedUtc"][:16].replace("T"," "))} · {escape(rows[index]["peer"])} · {escape(rows[index]["mode"])}' for index,x,line,first,width in segments)
-    return (f'<figure class="sheet"><div class="plate"><img id="contact-sheet" src="/logbook-sheet.png" width="{SHEET_WIDTH}" height="{height}" data-pitch="{SHEET_PITCH}" data-areas="{areas}" '
-            f'alt="Spectrograms of {recorded} recorded contacts, oldest first, set end to end like lines of text."></div>'
+    narrow=sheet_geometry(rows, SHEET_NARROW_WIDTH)
+    recorded=len({index for index,*_ in sheet_layout(rows)})
+    data=lambda geometry: escape(json.dumps(geometry,separators=(',',':')))
+    return (f'<figure class="sheet"><div class="plate"><picture>'
+            f'<source media="(max-width: 600px)" srcset="/logbook-sheet-narrow.png" width="{narrow["width"]}" height="{narrow["height"]}" data-layout="{data(narrow)}">'
+            f'<img id="contact-sheet" src="/logbook-sheet.png" width="{layout["width"]}" height="{layout["height"]}" data-layout="{data(layout)}" '
+            f'alt="Spectrograms of {recorded} recorded contacts, oldest first, set end to end like lines of text."></picture></div>'
             '<figcaption><output id="sheet-selected"></output></figcaption></figure>')
 
 
@@ -207,19 +234,20 @@ def write_spectra(output, entries=None):
         if row['previewHref']:
             strips[index]=exchange.spectrum(entry,manifest_for(entry))
             (output/row['previewHref'].strip('/')).write_bytes(exchange.png(strips[index]))
-    segments=sheet_layout(rows)
-    if segments:
-        sheet=numpy.zeros((segments[-1][2]*SHEET_PITCH+exchange.SPECTRUM_ROWS,SHEET_WIDTH),numpy.uint8)
-        for index,x,line,first,width in segments:
-            sheet[line*SHEET_PITCH:line*SHEET_PITCH+exchange.SPECTRUM_ROWS,x:x+width]=strips[index][:,first:first+width]
-        (output/'logbook-sheet.png').write_bytes(exchange.png(sheet))
+    for sheet_width, name in ((SHEET_WIDTH,'logbook-sheet.png'),(SHEET_NARROW_WIDTH,'logbook-sheet-narrow.png')):
+        segments=sheet_layout(rows, sheet_width)
+        if segments:
+            sheet=numpy.zeros((segments[-1][2]*SHEET_PITCH+exchange.SPECTRUM_ROWS,sheet_width),numpy.uint8)
+            for index,x,line,first,width in segments:
+                sheet[line*SHEET_PITCH:line*SHEET_PITCH+exchange.SPECTRUM_ROWS,x:x+width]=strips[index][:,first:first+width]
+            (output/name).write_bytes(exchange.png(sheet))
 
 
 def readout(rows):
     moments=[datetime.fromtimestamp(pick(map(epoch,rows)),timezone.utc).strftime('%b %d') for pick in (min,max)]
     facts=[f"{len(rows)} contacts",f"{len({r['peer'] for r in rows})} stations",f"{len({r['mode'] for r in rows})} modes",f"{len({r['band'] for r in rows})} bands",
            f"{sum(r['frames'] for r in rows):,} frames observed",f"{sum(r['verified'] for r in rows):,} CRC-verified",' – '.join(moments)]
-    return '<p class="readout">'+' · '.join(facts)+'</p>'
+    return '<p class="readout">'+' <span class="readout-divider" aria-hidden="true">·</span> '.join(f'<span>{fact}</span>' for fact in facts)+'</p>'
 
 
 def hour_dial(rows):
@@ -300,7 +328,7 @@ def home(template, rows, all_rows=None, *, facet_name='', facet_value='', page=1
     pagination = '<nav class="ledger-pages" aria-label="Contact pages">'+''.join(
         f'<a href="{index_page_url(prefix,n)}"'+(' aria-current="page"' if n==page else '')+f'>{n}</a>' for n in range(1,pages+1))+'</nav>'
     count=f"{len(rows)} recorded contacts · {len({r['peer'] for r in rows})} stations"
-    body=contact_sheet(all_rows)+'<div class="station">'+dial_rulers(all_rows)+hour_dial(all_rows)+'</div>'+readout(all_rows)+contact_field(all_rows)+'<details class="filter-group"><summary>Filter contacts</summary>'+controls+'</details>'+f'<div class="filter-state"><p id="filter-count" role="status" aria-live="polite">{count}</p><p id="filter-labels">'+(f'{escape(facet_name)}: {escape(facet_value)}' if facet_name else 'All contacts')+'</p></div><p class="trace-key">Evidence · 1 px = 1 s · spectrum 0–3 kHz · upper rail: W9SSJ keyed · lower rail: heard <i class="v"></i>verified <i class="c"></i>control <i class="f"></i>failed <i class="s"></i>candidate</p><div id="ledger" class="ledger-scroll" role="region" aria-label="Station logbook table" tabindex="0"><table class="ledger-table"><caption>W9SSJ · recorded contacts · UTC</caption><thead><tr>'+''.join(f'<th scope="col">{label}</th>' for label in ['Date UTC','Band','Dial kHz','Mode','Peer','Outcome','Evidence'])+'</tr></thead><tbody id="ledger-rows">'+''.join(map(row_html,subset))+'</tbody></table></div><p class="ledger-empty" id="ledger-empty" hidden>No contacts match these filters. Use Clear to see all contacts.</p>'+pagination+static_links+'<p class="ledger-count"><a href="/examples/logbook/#data-loss">Recording coverage</a> · <a href="/examples/">More recordings and observations</a></p>'+(ROOT/'site/tools/home-fragments.html').read_text()
+    body=contact_sheet(all_rows)+'<div class="station">'+dial_rulers(all_rows)+hour_dial(all_rows)+'</div>'+readout(all_rows)+contact_field(all_rows)+'<details class="filter-group"><summary>Filter contacts</summary>'+controls+'</details>'+f'<div class="filter-state"><p id="filter-count" role="status" aria-live="polite">{count}</p><p id="filter-labels">'+(f'{escape(facet_name)}: {escape(facet_value)}' if facet_name else 'All contacts')+'</p></div><p class="trace-key">Evidence · 1 px = 1 s · spectrum 0–3 kHz · upper rail: W9SSJ keyed · lower rail: heard <i class="v"></i>verified <i class="c"></i>control <i class="f"></i>CRC mismatch <i class="s"></i>candidate</p><div id="ledger" class="ledger-scroll" role="region" aria-label="Station logbook table" tabindex="0"><table class="ledger-table" role="table"><caption>W9SSJ · recorded contacts · UTC</caption><thead role="rowgroup"><tr role="row">'+''.join(f'<th role="columnheader" scope="col">{label}</th>' for label in ['Date UTC','Band','Dial kHz','Mode','Peer','Outcome','Evidence'])+'</tr></thead><tbody id="ledger-rows" role="rowgroup">'+''.join(map(row_html,subset))+'</tbody></table></div><p class="ledger-empty" id="ledger-empty" hidden>No contacts match these filters. Use Clear to see all contacts.</p>'+pagination+static_links+'<p class="ledger-count"><a href="/examples/logbook/#data-loss">Recording coverage</a> · <a href="/examples/">More recordings and observations</a></p>'+(ROOT/'site/tools/home-fragments.html').read_text()
     text=template.replace('<!--ledger-->',body)
     text=text.replace('class="wrap ledger"',f'class="wrap ledger" data-facet="{escape(facet_name)}" data-value="{escape(facet_value)}" data-page="{page}"')
     canonical=index_page_url(prefix,page)
@@ -369,14 +397,13 @@ def escaped_bytes(data):
 
 
 def content_html(entry, target):
+    if not any(catalogue.asset_path(item) is not None for item in entry.get('content', [])):
+        return ''
     parts=['<section class="application-content" id="application-content"><h2>Application content · true bytes</h2>']
     parts.append('<p>Complete received objects and decoder packet bytes are separate layers. Downloads retain every original byte, including CR/LF and 8-bit values. Text below uses explicit escapes; repeats in the packet traffic are not extra messages.</p>')
-    if not entry.get('content'):
-        parts.append('<p>No complete original object file is retained here. Use the decoded packet bytes and the documented session outcome.</p>')
     for item in entry.get('content',[]):
         source=catalogue.asset_path(item)
         if source is None:
-            parts.append(f'<p>{escape(item["name"])} · {item["bytes"]} bytes · original object unavailable in this build.</p><p class="metadata">Pinned SHA-256 {escape(item["sha256"])}</p>')
             continue
         raw=source.read_bytes()
         if len(raw)!=item['bytes'] or hashlib.sha256(raw).hexdigest()!=item['sha256']:
@@ -394,20 +421,27 @@ def content_html(entry, target):
 
 def inventory(output):
     data=catalogue.load();rows=public_rows(data['entries'])
+    diagnostics={}
+    for entry in data['entries']:
+        if catalogue.admissible(entry):
+            manifest=manifest_for(entry)
+            diagnostics[entry['id']]=dict(renderState=manifest.get('render_state', ''),
+                                          renderGaps=exchange.gaps(entry,manifest))
     files=[p for p in output.rglob('*') if p.is_file() and p.name!='logbook-build.json']
     if any(p.is_symlink() for p in output.rglob('*')):
         raise ValueError('Site output must contain regular files, without symlinks')
     total=sum(p.stat().st_size for p in files)
-    startup=['index.html','style.css','logbook.css','release-notice.css','accessibility.css','js/accessibility.mjs','favicon.svg','logbook.json','js/logbook/home.mjs','js/logbook/filters.mjs','js/demo/public-qsos.mjs','js/logbook/reviewed.mjs','js/secret-desk.mjs']
+    startup=['index.html','style.css','logbook.css','release-notice.css','accessibility.css','js/accessibility.mjs','favicon.svg','logbook.json','js/logbook/home.mjs','js/logbook/sheet.mjs','js/logbook/filters.mjs','js/demo/public-qsos.mjs','js/logbook/reviewed.mjs','js/secret-desk.mjs']
     startup_bytes=sum(len(gzip.compress((output/p).read_bytes(),mtime=0)) for p in startup)
     audio = {a['path']: a['bytes'] for e in catalogue.chronological(data['entries']) if catalogue.admissible(e) for a in e['assets'] if a.get('store')=='audio'}
     report=dict(files=len(files)+1,bytes=total,home_compressed_bytes=startup_bytes,
         audio_base=config.audio_url(''), external_audio_bytes=sum(audio.values()),
-        rendering={mode:{state:sum(r['mode']==mode and r['renderState']==state for r in rows)
-                         for state in sorted({r['renderState'] for r in rows})}
+        rendering={mode:{state:sum(r['mode']==mode and diagnostics[r['id']]['renderState']==state for r in rows)
+                         for state in sorted({d['renderState'] for d in diagnostics.values()})}
                    for mode in sorted({r['mode'] for r in rows})},
         existing_audio_bytes=sum(p.stat().st_size for p in files if p.suffix in ('.flac','.mp3','.opus','.wav')),
         entries=[dict(id=e['id'],mode=e['mode'],audio_bytes=e['audio_bytes'],reused_replay_bytes=sum(p.stat().st_size for p in (output/'examples'/e['replay']).rglob('*') if p.is_file()) if e.get('replay') else 0,
+                      **diagnostics[e['id']],
                       added_bytes=sum(p.stat().st_size for p in (output/'examples/logbook'/e['id']).rglob('*') if p.is_file())) for e in catalogue.chronological(data['entries']) if catalogue.admissible(e)],
         held=[dict(peer=e['peer'],mode=e['mode'],reason=e['reason']) for e in data['entries'] if not catalogue.admissible(e)])
     target=output/'logbook-build.json'

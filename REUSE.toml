@@ -46,7 +46,7 @@ SPDX-License-Identifier = "CC-BY-4.0"
 # The project claims no copyright in and assigns no licence to these files.
 [[annotations]]
 path = ["captures/**", "packages/**/fixtures/**", "evidence/*/audio/**", "site/recordings/audio/**",
-        "site/examples/*/audio/**", "site/examples/*/data/**"]
+        "site/examples/*/audio/**", "site/examples/*/data/**", "site/logbook-evidence/*.zip"]
 SPDX-License-Identifier = "NOASSERTION"
 
 # The code and notes we write beside that data are ours.

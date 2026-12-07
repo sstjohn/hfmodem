@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 import assert from 'node:assert/strict';
+import {checkMobileLogbook} from './test_mobile_logbook_browser.mjs';
 export async function checkLogbook(page,baseURL,axeSource){
  const errors=[],audioRequests=[];
  page.on('pageerror',error=>errors.push(error.message));
@@ -29,28 +30,20 @@ export async function checkLogbook(page,baseURL,axeSource){
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${theme} home reflows at ${width}`);
   if(axeSource){await page.addScriptTag({content:axeSource});const result=await page.evaluate(()=>axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}}));assert.deepEqual(result.violations.map(v=>v.id),[]);}
  }
+ await checkMobileLogbook(page,baseURL);
+ await home();
  await page.setViewportSize({width:1280,height:900});await page.locator('.skip').press('Enter');assert.equal(await page.evaluate(()=>document.activeElement.id),'ledger');
  for(const entry of entries){
   const requestCount=audioRequests.length;
   await page.goto(new URL(entry.inspectorHref,baseURL).href);await page.locator('#workspace').waitFor({state:'visible'});
-  const unpublished=await page.locator('#recording-publication').count()===1;
-  assert.equal(await page.locator('audio').count(),unpublished?0:1,'unpublished audio has no player');
-  assert.equal(await page.locator('#listen').count(),unpublished?0:1);
-  if(!unpublished)assert.equal(await page.locator('audio').getAttribute('preload'),'none');
-  else {
-   assert.equal(await page.locator('#recording-publication').textContent(),'The recording is not yet published.');
-   assert.equal(await page.locator('#transcript').count(),1);
-   assert.doesNotMatch(await page.locator('#notice').textContent(),/No recording audio is retained|could not be loaded or decoded/);
-   if(await page.locator('#transport').isVisible()){
-    await page.locator('#play').click();await page.waitForFunction(()=>Number.parseFloat(document.getElementById('clock').textContent)>0);
-    await page.locator('#play').click();
-    await page.locator('#seek').press('ArrowRight');
-    await page.locator('#speed').selectOption('2');
-   }
-  }
-  assert.equal(await page.locator('#evidence-tables table caption').count(),1);
-  if(!entry.audio)assert.equal(audioRequests.length,requestCount,'unpublished contacts never request audio');
-  if(entry.renderGaps.length)assert.equal(await page.locator('.render-gaps').count(),1);
+  assert.equal(await page.locator('audio').count(),entry.audio?1:0,'only pinned published audio has a player');
+  assert.equal(await page.locator('#listen').count(),entry.audio?1:0);
+  assert.equal(await page.locator('#recording-publication, .render-gaps').count(),0);
+  if(entry.audio)assert.equal(await page.locator('audio').getAttribute('preload'),'none');
+  assert.equal(await page.locator('#evidence-tables table caption').count(),entry.frames?1:0);
+  if(!entry.audio)assert.equal(audioRequests.length,requestCount,'contacts without published audio never request it');
+  assert.doesNotMatch(await page.locator('body').innerText(),/\bgaps\b|unavailable|(?:close|text)\?/i);
+  assert.equal(await page.locator('#sessionOutcome').innerText(),entry.outcome);
   await page.setViewportSize({width:320,height:900});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),entry.peer+' mobile reflow');await page.setViewportSize({width:1280,height:900});
  }
  assert.ok(audioRequests.every(url=>!url.startsWith('https://sstjohn.github.io/hfmodem-audio/')));

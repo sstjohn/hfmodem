@@ -26,8 +26,8 @@ async function ready(route){
 }
 async function expandEvidence(){await page.evaluate(()=>document.querySelectorAll('details').forEach(el=>{el.open=true;}));}
 const entries=await(await page.request.get(origin+'/logbook.json')).json();
-const missing=entries.find(e=>e.renderState==='unavailable'&&!e.audio);
-const selected=[...new Set(entries.map(e=>e.mode))].map(mode=>entries.find(e=>e.mode===mode&&['decoded','measured audio'].includes(e.renderState)&&e.renderGaps.every(g=>!['Decoded bytes','Constellation','Per-frame breakdown and timing'].includes(g.panel)))||entries.find(e=>e.mode===mode&&['decoded','measured audio'].includes(e.renderState))||entries.find(e=>e.mode===mode));
+const missing=entries.find(e=>!e.renderState&&!e.audio&&!e.frames);
+const selected=[...new Set(entries.map(e=>e.mode))].map(mode=>entries.find(e=>e.mode===mode&&['decoded','measured audio'].includes(e.renderState))||entries.find(e=>e.mode===mode&&['decoded','measured audio'].includes(e.renderState))||entries.find(e=>e.mode===mode));
 const draftVoice=entries.find(e=>e.mode==='Voice');
 const routes=[...new Set(['/', '/about/',...selected.map(e=>e.inspectorHref),...(missing?[missing.inspectorHref]:[]),...(draftVoice?[draftVoice.inspectorHref]:[])])];
 for(const theme of ['light','dark']){
@@ -55,8 +55,8 @@ for(const route of routes){
  }
 }
 await writeFile(process.argv[4]||'/tmp/logbook-accessibility-evidence.json',JSON.stringify(report,null,2)+'\n');
-if(missing){await ready(missing.inspectorHref);assert.match(await page.locator('#sessionFacts').innerText(),/0 recording sources.*No retained recording/);assert.equal(await page.locator('.sourcebar').isVisible(),false);}
-if(draftVoice){await ready(draftVoice.inspectorHref);assert.match(await page.locator('#transcript summary').innerText(),/unreviewed machine draft/);assert.doesNotMatch(await page.locator('#sessionFacts').innerText(),/Mail delivery|local station is the caller/);}
+if(missing){await ready(missing.inspectorHref);assert.doesNotMatch(await page.locator('#sessionFacts').innerText(),/No retained recording/);assert.equal(await page.locator('.sourcebar').isVisible(),false);}
+if(draftVoice){await ready(draftVoice.inspectorHref);assert.equal(await page.locator('#transcript summary').count(),0);assert.doesNotMatch(await page.locator('#sessionFacts').innerText(),/Mail delivery|local station is the caller/);}
 await page.setViewportSize({width:1280,height:900});
 async function tabTo(predicate,max=80){
  for(let n=1;n<=max;n++){await page.keyboard.press('Tab');if(await page.evaluate(predicate))return n;}
@@ -90,7 +90,7 @@ for(const entry of selected){
  if(entry.audio)await page.waitForFunction(()=>!document.querySelector('audio').paused&&document.querySelector('audio').currentTime>0);
  else {
   assert.equal(await page.locator('audio, #listen').count(),0);
-  assert.equal(await page.locator('#recording-publication').textContent(),'The recording is not yet published.');
+  assert.equal(await page.locator('#recording-publication').count(),0);
   await page.waitForFunction(()=>Number.parseFloat(document.getElementById('clock').textContent)>0);
  }
  await page.keyboard.press('Enter');
@@ -110,15 +110,7 @@ for(const [place,route] of [['Home','/'],['Entry',selected[0].inspectorHref]])fo
 const voice=selected.find(e=>e.mode==='Voice');
 if(voice){
  await ready(voice.inspectorHref);
- const skip=await tabTo(()=>document.activeElement.matches('a.skip'));await page.keyboard.press('Enter');
- const jump=await tabTo(()=>document.activeElement.getAttribute('href')==='#transport');await page.keyboard.press('Enter');
- const play=await tabTo(()=>document.activeElement.id==='play');
- const transcript=await tabTo(()=>document.activeElement.getAttribute('href')==='#transcript');await page.keyboard.press('Enter');
- assert.equal(await page.locator('#transcript').evaluate(el=>el.open),true);
- assert.equal(await page.evaluate(()=>document.activeElement.matches('#transcript summary')),true);
- const text=await tabTo(()=>document.activeElement.matches('#transcript pre'));
- assert.ok((await page.locator('#transcript pre').innerText()).length>50);
- report.keyboard.push({task:'Voice: open spoken transcript',tabs:skip+jump+play+transcript,readTextTabs:text});
+ assert.equal(await page.locator('#transcript, a[href="#transcript"]').count(),0,'unreviewed speech stays internal');
 }
 await ready('/');await page.screenshot({path:process.argv[5]||'/tmp/logbook-home-evidence.png',fullPage:false});
 await browser.close();

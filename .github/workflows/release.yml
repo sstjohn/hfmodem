@@ -8,9 +8,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to build and test as a Windows wheel artifact
+        description: Optional existing tag for Windows wheel only; leave empty to build and test the selected branch
         type: string
-        required: true
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -21,7 +22,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag == '')
     needs: [test]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -67,7 +68,7 @@ jobs:
 
   windows-wheel:
     needs: [test]
-    if: ${{ !cancelled() && (needs.test.result == 'success' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && (needs.test.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -87,7 +88,7 @@ jobs:
       BLIS_NUM_THREADS: '1'
     steps:
       - name: Require a tag for build-only dispatch
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
         env:
           WHEEL_TAG: ${{ inputs.tag }}
         run: |
@@ -102,7 +103,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.sha }}
           path: wheel-source
       - uses: actions/setup-python@v6
         with:
@@ -127,7 +128,7 @@ jobs:
           if-no-files-found: error
 
   test:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     strategy:
@@ -157,6 +158,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends flac ffmpeg libportaudio2 strace lsof
       - name: Install editable packages and test tools
         run: publish/ci/release-check.sh install
+      - name: Keep exiting processes observable through procfs
+        # Match qualification preflight: apport otherwise resets this to 2,
+        # denying the same-UID coexist observer access during process exit.
+        run: |
+          sudo systemctl disable --now apport
+          sudo sysctl -w fs.suid_dumpable=1
       - name: Run release tests
         # Hosted runners do not guarantee station-class timing. The unchanged
         # realtime and wall-clock budgets are qualified separately before

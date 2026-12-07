@@ -3,6 +3,80 @@
   "scope": "W9SSJ station contacts",
   "entries": [
     {
+      "id": "2026-12-06-053236-ws8eoc-pactor-3",
+      "priority": 203,
+      "local": "W9SSJ",
+      "peer": "WS8EOC",
+      "mode": "PACTOR-3",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-06T05:32:36Z",
+      "band": "80 m",
+      "dial_hz": 3595000,
+      "centre_hz": 3596500,
+      "session_id": "47738d67-78b4-4006-ad4a-8e28d501fa51",
+      "route_bytes": 0,
+      "decision": "admit",
+      "reason": "Completed received mail, peer receipt of our body and final P3 terminal acknowledgment in the original session.",
+      "evidence": [
+        "operator-data/working/onair-20261206T053237012265Z-47738d67-78b4-4006-ad4a-8e28d501fa51/pactor-current-ws8eoc-80-force-20261206T053236Z-robust--47738d67-78b4-4006-ad4a-8e28d501fa51.log",
+        "operator-data/captures/onair-20261206T053237012265Z-47738d67-78b4-4006-ad4a-8e28d501fa51/capture-identity.json"
+      ],
+      "transcript_sha256": "759cfd66a4237bef60aeddc8777f2097351e787859203dacbecdf6eca4c2166f",
+      "transcript_facts": {
+        "sent": [
+          "QNQ6NX90K7LD"
+        ],
+        "received": [
+          "0NOX0DFYY6OC"
+        ],
+        "close": true
+      },
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 1,
+        "delivered": 0
+      },
+      "label": "1 sent \u00b7 1 received \u00b7 link closed",
+      "publication_limits": [
+        "Outbound body receipt is recorded; destination delivery is unconfirmed. The original end summary does not record a separate far-end FF."
+      ],
+      "assets": [
+        {
+          "path": "2026-12-06-053236-ws8eoc-pactor-3/listen.mp3",
+          "store": "audio",
+          "bytes": 2615084,
+          "sha256": "141948a053a81eecadf45a91a7a4f2225ae47f8992bd758dcbbf3e43fc55364b"
+        }
+      ],
+      "audio_bytes": 2615084,
+      "duration_s": 326.818667,
+      "audio_kind": "rig rx",
+      "source_recording": {
+        "path": "/Users/saul/src/radio/hfmodem/operator-data/captures/onair-20261206T053237012265Z-47738d67-78b4-4006-ad4a-8e28d501fa51/stream-l7278-20261206T0533Z-s00000000000000000000.flac",
+        "sha256": "24bfe292b937835c73ac123700f498e4b84deed0ad16b7a68caebc1a03d8a149",
+        "duration_s": 326.818667
+      },
+      "session_summary": [
+        {
+          "line": 2584,
+          "text": "The peer acknowledged all 628 scheduled outbound transport bytes. Outbound application object QNQ6NX90K7LD was accepted and its compressed body was prepared; destination delivery remains unconfirmed."
+        },
+        {
+          "line": 4626,
+          "text": "Application object 0NOX0DFYY6OC was received during the mail exchange."
+        },
+        {
+          "line": 5064,
+          "text": "The exchange completed in cycle 110. The final P3 terminal acknowledgment confirmed link close; a separate far-end FF was not recorded."
+        }
+      ],
+      "transcript_lines": []
+    },
+    {
       "id": "2026-12-05-191438-kb5lzk-pactor-3",
       "priority": 182,
       "local": "W9SSJ",
@@ -15584,6 +15658,228 @@
     "PACTOR-4 payload"
   ],
   "candidates": [
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T071513012959Z-83c00501-86bc-4d8c-bb1f-b0524e6e319a/pactor-p4-bench-ve3kpg-80-pounce-20261206T071512Z-p4-mail-replica--83c00501-86bc-4d8c-bb1f-b0524e6e319a.log",
+      "session_id": "83c00501-86bc-4d8c-bb1f-b0524e6e319a",
+      "started_utc": "2026-12-06T07:15:12Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T071513012959Z-83c00501-86bc-4d8c-bb1f-b0524e6e319a/pactor-p4-bench-ve3kpg-80-pounce-20261206T071512Z-p4-mail-replica--83c00501-86bc-4d8c-bb1f-b0524e6e319a.log",
+        "operator-data/captures/onair-20261206T071513012959Z-83c00501-86bc-4d8c-bb1f-b0524e6e319a/capture-identity.json"
+      ],
+      "peer": "VE3KPG",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T071255183526Z-7235d554-0486-4499-af16-b1143af923a9/pactor-p4-bench-ve3kpg-80-pounce-20261206T071253Z-p4-mail-replica--7235d554-0486-4499-af16-b1143af923a9.log",
+      "session_id": "7235d554-0486-4499-af16-b1143af923a9",
+      "started_utc": "2026-12-06T07:12:53Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T071255183526Z-7235d554-0486-4499-af16-b1143af923a9/pactor-p4-bench-ve3kpg-80-pounce-20261206T071253Z-p4-mail-replica--7235d554-0486-4499-af16-b1143af923a9.log",
+        "operator-data/captures/onair-20261206T071255183526Z-7235d554-0486-4499-af16-b1143af923a9/capture-identity.json"
+      ],
+      "peer": "VE3KPG",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T061313343189Z-54fc4d03-13ac-4b52-a7de-9091bc1a7d6c/pactor-p4-bench-ws8eoc-80-pounce-20261206T061311Z-p4-mail-replica--54fc4d03-13ac-4b52-a7de-9091bc1a7d6c.log",
+      "session_id": "54fc4d03-13ac-4b52-a7de-9091bc1a7d6c",
+      "started_utc": "2026-12-06T06:13:11Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T061313343189Z-54fc4d03-13ac-4b52-a7de-9091bc1a7d6c/pactor-p4-bench-ws8eoc-80-pounce-20261206T061311Z-p4-mail-replica--54fc4d03-13ac-4b52-a7de-9091bc1a7d6c.log",
+        "operator-data/captures/onair-20261206T061313343189Z-54fc4d03-13ac-4b52-a7de-9091bc1a7d6c/capture-identity.json"
+      ],
+      "peer": "WS8EOC",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T060833235536Z-048676ac-9ba2-48d9-b54f-29eb1902bf7b/pactor-p4-bench-ws8eoc-80-pounce-20261206T060832Z-p4-mail-replica--048676ac-9ba2-48d9-b54f-29eb1902bf7b.log",
+      "session_id": "048676ac-9ba2-48d9-b54f-29eb1902bf7b",
+      "started_utc": "2026-12-06T06:08:32Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T060833235536Z-048676ac-9ba2-48d9-b54f-29eb1902bf7b/pactor-p4-bench-ws8eoc-80-pounce-20261206T060832Z-p4-mail-replica--048676ac-9ba2-48d9-b54f-29eb1902bf7b.log",
+        "operator-data/captures/onair-20261206T060833235536Z-048676ac-9ba2-48d9-b54f-29eb1902bf7b/capture-identity.json"
+      ],
+      "peer": "WS8EOC",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T060440389967Z-993e1d62-84a2-455c-8956-564ad8f5cffe/pactor-p4-bench-ve3kpg-80-pounce-20261206T060439Z-p4-mail-replica--993e1d62-84a2-455c-8956-564ad8f5cffe.log",
+      "session_id": "993e1d62-84a2-455c-8956-564ad8f5cffe",
+      "started_utc": "2026-12-06T06:04:39Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T060440389967Z-993e1d62-84a2-455c-8956-564ad8f5cffe/pactor-p4-bench-ve3kpg-80-pounce-20261206T060439Z-p4-mail-replica--993e1d62-84a2-455c-8956-564ad8f5cffe.log",
+        "operator-data/captures/onair-20261206T060440389967Z-993e1d62-84a2-455c-8956-564ad8f5cffe/capture-identity.json"
+      ],
+      "peer": "VE3KPG",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T060234522337Z-134020ad-f041-4a2d-a5cb-dbc709c3c643/pactor-p4-bench-ws8eoc-80-pounce-20261206T060232Z-p4-mail-chain-b--134020ad-f041-4a2d-a5cb-dbc709c3c643.log",
+      "session_id": "134020ad-f041-4a2d-a5cb-dbc709c3c643",
+      "started_utc": "2026-12-06T06:02:32Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T060234522337Z-134020ad-f041-4a2d-a5cb-dbc709c3c643/pactor-p4-bench-ws8eoc-80-pounce-20261206T060232Z-p4-mail-chain-b--134020ad-f041-4a2d-a5cb-dbc709c3c643.log",
+        "operator-data/captures/onair-20261206T060234522337Z-134020ad-f041-4a2d-a5cb-dbc709c3c643/capture-identity.json"
+      ],
+      "peer": "WS8EOC",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T055416071134Z-f6294c74-66ab-4aa8-b7e4-500db33352f3/pactor-p4-bench-ve3kpg-80-pounce-20261206T055415Z-p4-mail-chain-b--f6294c74-66ab-4aa8-b7e4-500db33352f3.log",
+      "session_id": "f6294c74-66ab-4aa8-b7e4-500db33352f3",
+      "started_utc": "2026-12-06T05:54:15Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T055416071134Z-f6294c74-66ab-4aa8-b7e4-500db33352f3/pactor-p4-bench-ve3kpg-80-pounce-20261206T055415Z-p4-mail-chain-b--f6294c74-66ab-4aa8-b7e4-500db33352f3.log",
+        "operator-data/captures/onair-20261206T055416071134Z-f6294c74-66ab-4aa8-b7e4-500db33352f3/capture-identity.json"
+      ],
+      "peer": "VE3KPG",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T055114162911Z-7a1a0e18-6e02-4dd8-9663-3d1c5a2f5f80/pactor-p4-bench-ve3kpg-80-force-20261206T055113Z-p4-mail-u27-ack--7a1a0e18-6e02-4dd8-9663-3d1c5a2f5f80.log",
+      "session_id": "7a1a0e18-6e02-4dd8-9663-3d1c5a2f5f80",
+      "started_utc": "2026-12-06T05:51:13Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T055114162911Z-7a1a0e18-6e02-4dd8-9663-3d1c5a2f5f80/pactor-p4-bench-ve3kpg-80-force-20261206T055113Z-p4-mail-u27-ack--7a1a0e18-6e02-4dd8-9663-3d1c5a2f5f80.log",
+        "operator-data/captures/onair-20261206T055114162911Z-7a1a0e18-6e02-4dd8-9663-3d1c5a2f5f80/capture-identity.json"
+      ],
+      "peer": "VE3KPG",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T054844091913Z-1f8b95a4-26c9-4d88-bac1-28882f5df4c6/pactor-p4-bench-ve3kpg-80-force-20261206T054843Z-p4-mail-ack-x27--1f8b95a4-26c9-4d88-bac1-28882f5df4c6.log",
+      "session_id": "1f8b95a4-26c9-4d88-bac1-28882f5df4c6",
+      "started_utc": "2026-12-06T05:48:43Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T054844091913Z-1f8b95a4-26c9-4d88-bac1-28882f5df4c6/pactor-p4-bench-ve3kpg-80-force-20261206T054843Z-p4-mail-ack-x27--1f8b95a4-26c9-4d88-bac1-28882f5df4c6.log",
+        "operator-data/captures/onair-20261206T054844091913Z-1f8b95a4-26c9-4d88-bac1-28882f5df4c6/capture-identity.json"
+      ],
+      "peer": "VE3KPG",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T054540718752Z-2d2f459d-95be-432c-b405-7965b35f4bbc/pactor-p4-bench-k4msu-80-force-20261206T054539Z-p4-mail-replica--2d2f459d-95be-432c-b405-7965b35f4bbc.log",
+      "session_id": "2d2f459d-95be-432c-b405-7965b35f4bbc",
+      "started_utc": "2026-12-06T05:45:39Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T054540718752Z-2d2f459d-95be-432c-b405-7965b35f4bbc/pactor-p4-bench-k4msu-80-force-20261206T054539Z-p4-mail-replica--2d2f459d-95be-432c-b405-7965b35f4bbc.log",
+        "operator-data/captures/onair-20261206T054540718752Z-2d2f459d-95be-432c-b405-7965b35f4bbc/capture-identity.json"
+      ],
+      "peer": "K4MSU",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T054416075172Z-847ecb08-58d4-42c8-93e7-f329e9dfaec8/pactor-p4-bench-ws8eoc-80-force-20261206T054415Z-p4-mail-replica--847ecb08-58d4-42c8-93e7-f329e9dfaec8.log",
+      "session_id": "847ecb08-58d4-42c8-93e7-f329e9dfaec8",
+      "started_utc": "2026-12-06T05:44:15Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T054416075172Z-847ecb08-58d4-42c8-93e7-f329e9dfaec8/pactor-p4-bench-ws8eoc-80-force-20261206T054415Z-p4-mail-replica--847ecb08-58d4-42c8-93e7-f329e9dfaec8.log",
+        "operator-data/captures/onair-20261206T054416075172Z-847ecb08-58d4-42c8-93e7-f329e9dfaec8/capture-identity.json"
+      ],
+      "peer": "WS8EOC",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T054246857202Z-1c4b18a3-0b1e-4096-87e7-167c31037cce/pactor-p4-bench-ve3kpg-80-force-20261206T054245Z-p4-mail-replica--1c4b18a3-0b1e-4096-87e7-167c31037cce.log",
+      "session_id": "1c4b18a3-0b1e-4096-87e7-167c31037cce",
+      "started_utc": "2026-12-06T05:42:45Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T054246857202Z-1c4b18a3-0b1e-4096-87e7-167c31037cce/pactor-p4-bench-ve3kpg-80-force-20261206T054245Z-p4-mail-replica--1c4b18a3-0b1e-4096-87e7-167c31037cce.log",
+        "operator-data/captures/onair-20261206T054246857202Z-1c4b18a3-0b1e-4096-87e7-167c31037cce/capture-identity.json"
+      ],
+      "peer": "VE3KPG",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T054129335009Z-7ea43d13-d32c-40eb-b648-89be8dc13382/pactor-current-ve3kpg-80-force-20261206T054127Z-robust--7ea43d13-d32c-40eb-b648-89be8dc13382.log",
+      "session_id": "7ea43d13-d32c-40eb-b648-89be8dc13382",
+      "started_utc": "2026-12-06T05:41:27Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T054129335009Z-7ea43d13-d32c-40eb-b648-89be8dc13382/pactor-current-ve3kpg-80-force-20261206T054127Z-robust--7ea43d13-d32c-40eb-b648-89be8dc13382.log",
+        "operator-data/captures/onair-20261206T054129335009Z-7ea43d13-d32c-40eb-b648-89be8dc13382/capture-identity.json"
+      ],
+      "peer": "VE3KPG",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T053852870944Z-f5a85a8a-a5eb-4c92-ace8-baf967372f19/pactor-current-k4msu-80-force-20261206T053851Z-robust--f5a85a8a-a5eb-4c92-ace8-baf967372f19.log",
+      "session_id": "f5a85a8a-a5eb-4c92-ace8-baf967372f19",
+      "started_utc": "2026-12-06T05:38:51Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T053852870944Z-f5a85a8a-a5eb-4c92-ace8-baf967372f19/pactor-current-k4msu-80-force-20261206T053851Z-robust--f5a85a8a-a5eb-4c92-ace8-baf967372f19.log",
+        "operator-data/captures/onair-20261206T053852870944Z-f5a85a8a-a5eb-4c92-ace8-baf967372f19/capture-identity.json"
+      ],
+      "peer": "K4MSU",
+      "mode": "PACTOR-3",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T053237012265Z-47738d67-78b4-4006-ad4a-8e28d501fa51/pactor-current-ws8eoc-80-force-20261206T053236Z-robust--47738d67-78b4-4006-ad4a-8e28d501fa51.log",
+      "session_id": "47738d67-78b4-4006-ad4a-8e28d501fa51",
+      "started_utc": "2026-12-06T05:32:36Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T053237012265Z-47738d67-78b4-4006-ad4a-8e28d501fa51/pactor-current-ws8eoc-80-force-20261206T053236Z-robust--47738d67-78b4-4006-ad4a-8e28d501fa51.log",
+        "operator-data/captures/onair-20261206T053237012265Z-47738d67-78b4-4006-ad4a-8e28d501fa51/capture-identity.json"
+      ],
+      "peer": "WS8EOC",
+      "mode": "PACTOR-3",
+      "decision": "admit",
+      "reason": "Completed received mail, peer receipt of our body and final P3 terminal acknowledgment in the original session.",
+      "entry": "2026-12-06-053236-ws8eoc-pactor-3"
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T053031685852Z-bf5050d4-8ce6-47ee-b1bb-3b99e10533f0/pactor-current-kb5lzk-80-force-20261206T053031Z-robust--bf5050d4-8ce6-47ee-b1bb-3b99e10533f0.log",
+      "session_id": "bf5050d4-8ce6-47ee-b1bb-3b99e10533f0",
+      "started_utc": "2026-12-06T05:30:31Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T053031685852Z-bf5050d4-8ce6-47ee-b1bb-3b99e10533f0/pactor-current-kb5lzk-80-force-20261206T053031Z-robust--bf5050d4-8ce6-47ee-b1bb-3b99e10533f0.log",
+        "operator-data/captures/onair-20261206T053031685852Z-bf5050d4-8ce6-47ee-b1bb-3b99e10533f0/capture-identity.json"
+      ],
+      "peer": "KB5LZK",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
+    {
+      "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261206T052907755101Z-754a894e-a831-4dd1-a45b-b62d8f968b10/pactor-current-kb5lzk-40-force-20261206T052906Z-robust--754a894e-a831-4dd1-a45b-b62d8f968b10.log",
+      "session_id": "754a894e-a831-4dd1-a45b-b62d8f968b10",
+      "started_utc": "2026-12-06T05:29:06Z",
+      "evidence": [
+        "operator-data/working/onair-20261206T052907755101Z-754a894e-a831-4dd1-a45b-b62d8f968b10/pactor-current-kb5lzk-40-force-20261206T052906Z-robust--754a894e-a831-4dd1-a45b-b62d8f968b10.log",
+        "operator-data/captures/onair-20261206T052907755101Z-754a894e-a831-4dd1-a45b-b62d8f968b10/capture-identity.json"
+      ],
+      "peer": "KB5LZK",
+      "mode": "PACTOR-1",
+      "decision": "hold",
+      "reason": "No completed mail or acknowledged radio close in the retained original session."
+    },
     {
       "source": "/Users/saul/src/radio/hfmodem/operator-data/working/onair-20261205T192112933361Z-e8835634-e56e-4857-8bb0-9b5a91bb3d7b/pactor-current-kb5lzk-40-force-20261205T192111Z-robust--e8835634-e56e-4857-8bb0-9b5a91bb3d7b.log",
       "session_id": "e8835634-e56e-4857-8bb0-9b5a91bb3d7b",
@@ -94484,19 +94780,19 @@
   ],
   "inventory": {
     "original_run_files": 6293,
-    "distinct_candidates": 5616,
+    "distinct_candidates": 5633,
     "scope": "Retained original on-air transcripts, gateway audit, P3 census and VarAC contact census; identity and completion checked against retained provenance, capture metadata and private destination-mail evidence. No live station operation.",
     "recent_census": {
       "from_utc": "2026-12-03T00:00:00Z",
-      "through_utc": "2026-12-05T20:36:21Z",
-      "distinct_sessions": 76,
-      "admitted": 10,
-      "held": 66,
-      "native_arms": 76,
-      "retained_arms": 36,
-      "captures": 76,
+      "through_utc": "2026-12-06T23:59:59Z",
+      "distinct_sessions": 93,
+      "admitted": 11,
+      "held": 82,
+      "native_arms": 93,
+      "retained_arms": 53,
+      "captures": 93,
       "scope": "All native arm directories and capture identities in the UTC window, including missing transcripts; aliases joined by capture UUID. No voice sessions found.",
-      "retained_transcript_files": 204
+      "retained_transcript_files": 255
     },
     "recovery_1205": {
       "before": {

@@ -49,3 +49,23 @@ test('unpublished audio keeps the contact and its stable inspection and transpor
   assert.equal(silent.listenHref,contact.listenHref);
   assert.equal(silent.trace,contact.trace);
 });
+
+const {compactOutcome}=await import('../js/logbook/ledger-values.mjs');
+test('compact ledger outcomes retain established counts and receipts',()=>{
+ for(const [full,compact] of [
+  ['1 sent','↑1'],
+  ['1 sent · destination receipt confirmed','↑1 receipt✓'],
+  ['3 received · link closed','↓3 closed'],
+  ['link closed','closed'],
+  ['VarAC chat · remote text received · peer ARQ receipt','chat rx✓ arq✓'],
+  ['unfamiliar retained fact','unfamiliar retained fact']
+ ])assert.equal(compactOutcome(full),compact);
+});
+
+const {evidenceLabel}=await import('../js/logbook/ledger-values.mjs');
+test('evidence labels publish measurements and omit builder diagnostics',()=>{
+ for(const renderState of ['partial','unavailable','measured audio',''])
+  assert.equal(evidenceLabel({durationSeconds:65,renderState,renderGaps:[{panel:'test'}]}),'1:05');
+ assert.equal(evidenceLabel({durationSeconds:65,renderState:'decoded',verified:4}),'1:05 · decoded · 4 verified');
+ assert.equal(evidenceLabel({durationSeconds:0,renderState:'unavailable'}),'');
+});

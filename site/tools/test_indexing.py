@@ -126,6 +126,13 @@ class Indexing(unittest.TestCase):
             head = re.split(r'<body\b|<header\b|<main\b', text, maxsplit=1)[0]
             self.assertIn(descriptions[0], head, route)
 
+    def test_every_page_has_one_description(self):
+        for route, text in self.pages.items():
+            if '<meta http-equiv="refresh"' in text:
+                continue
+            descriptions = re.findall(r'<meta name="description" content="([^"]*)">', text)
+            self.assertEqual(len(descriptions), 1, route)
+
     def test_indexable_pages_link_to_directory_urls_not_index_html(self):
         for route in self.indexable():
             self.assertNotRegex(self.pages[route], r'href="[^"#]*index\.html', route)

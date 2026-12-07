@@ -99,9 +99,8 @@ METADATA = {
         'Recorded contacts from W9SSJ. Listen to an exchange and inspect what crossed the air.'
         ),
     'about/index.html': (
-        'hfmodem: PACTOR-3 software modem',
-        'A free, open-source HF data modem for PACTOR-1, -2 and -3. It also supports VARA, ARDOP, '
-        'Robust Packet, ALE, selcall, voice and CW, and monitors text modes.'),
+        'hfmodem: multimode software modem featuring PACTOR-3',
+        'Open-source multimode HF modem: the first PACTOR-3 beyond its original hardware, the first open-source PACTOR-4 monitor, VARA mail since September 2026.'),
     'pactor/index.html': (
         'PACTOR 1–4 in hfmodem: waveform, coding and ARQ',
         'How hfmodem’s shrike implements PACTOR-1, -2 and -3, with partial experimental '
@@ -442,6 +441,8 @@ def build(output):
             logbook_pages.exchange.compact(page.parent)
             manifest = json.loads((page.parent/'manifest.json').read_text())
             entry = next((e for e in logbook_pages.catalogue.load()['entries'] if e.get('replay')==page.parent.name), None)
+            if entry is not None:
+                manifest = logbook_pages.manifest_for(entry)
             if entry is None:
                 entry = dict(id=page.parent.name, peer=manifest['call'], mode=manifest['protocol'],
                              band=f"{manifest['session']['band_m']} m", started_utc=manifest['started_utc'],
@@ -534,7 +535,10 @@ def build(output):
             body = '<h1>'+html.escape(title)+'</h1>'+references.listing(title, raw)
         # Every reference source ships unchanged in the public repository, so
         # only the site's own pages are indexed.
-        write_reference(output, page, source, body, '<meta name="robots" content="noindex">')
+        write_reference(output, page, source, body,
+                        '<meta name="description" content="'+html.escape(source)
+                        +' as published in the hfmodem source tree.">'
+                        '<meta name="robots" content="noindex">')
     for old, new in MOVED.items():
         page = reference_route(old)
         target = html.escape(posixpath.relpath(reference_route(new).as_posix(), page.parent.as_posix())

@@ -47,6 +47,8 @@ jobs:
       - run: python -m pytest site/tools/test*.py -q
       - run: node --test site/tools/test_secret_desk.mjs site/tools/test_public_qsos.mjs site/tools/test_scroll_accessibility.mjs site/tools/test_forwarding_pages.mjs
       - run: python site/tools/build.py --output _site
+        env:
+          LOGBOOK_AUDIO_BASE: https://audio.ssj.lol/
       - name: Install accessibility test tools
         run: |
           npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/site-a11y" playwright@1.64.0 axe-core@4.14.0

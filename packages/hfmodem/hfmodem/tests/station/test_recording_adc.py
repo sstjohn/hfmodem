@@ -46,6 +46,7 @@ def test_adc_irregular_jitter_does_not_accumulate_rate_error(sessions, ppm):
         adc = 100. + (n * 128 + rng.uniform(-8., 8.)) / measured
         lane.push_adc(pcm(0, 128), NS(inputBufferAdcTime=adc, currentTime=adc),
                       captured_at=900. + adc)
+    flush(rec)
     assert lane.position == 2000 * 128
     assert lane.gaps == []
     assert 'uncertain' not in lane.row

@@ -396,6 +396,50 @@ def test_linux_inventory_uses_marker_not_process_group(tmp_path):
         fdinfo('flags: 02\n')
 
 
+@pytest.mark.parametrize('error', [FileNotFoundError, ProcessLookupError, PermissionError])
+@pytest.mark.parametrize('stage', ['fd-directory', 'fdinfo', 'identity'])
+def test_linux_descriptor_sampling_process_exit(tmp_path, monkeypatch, error, stage):
+    target = tmp_path / 'device'
+    target.touch()
+    directory = make_proc(tmp_path, 41, target=target)
+    (tmp_path / 'locks').write_text('')
+    observer = LinuxObserver('run', proc=tmp_path)
+    observer.capture()  # Retain the identity even when its next sample vanishes.
+    real_iterdir, real_read = Path.iterdir, Path.read_text
+    stat_reads = 0
+
+    def iterdir(path):
+        if stage == 'fd-directory' and path == directory / 'fd':
+            raise error('descriptor directory unavailable')
+        return real_iterdir(path)
+
+    def read_text(path, *args, **kwargs):
+        nonlocal stat_reads
+        if path == directory / 'stat':
+            stat_reads += 1
+        # Discovery reads stat twice; fail its later descriptor identity check.
+        if ((stage == 'fdinfo' and path == directory / 'fdinfo/9')
+                or (stage == 'identity' and path == directory / 'stat' and stat_reads == 3)):
+            raise error('descriptor metadata unavailable')
+        return real_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'iterdir', iterdir)
+    monkeypatch.setattr(Path, 'read_text', read_text)
+    if error is PermissionError:
+        # A live denied participant must still fail observation.
+        with pytest.raises(PermissionError):
+            observer.capture()
+    else:
+        snapshot = observer.capture()
+        if error is FileNotFoundError and stage == 'fdinfo':
+            # One descriptor may close while its process remains observable.
+            assert set(snapshot.participants) == {41}
+            assert snapshot.descriptors == {41: []}
+        else:
+            assert snapshot.participants == snapshot.descriptors == {}
+    assert observer._known[41]['start'] == '123'
+
+
 def test_unlogged_setsid_child_is_found_in_live_linux_inventory(harness):
     if sys.platform != 'linux':
         pytest.skip('live /proc run-marker discovery requires Linux; macOS has a separate ps/lsof test')

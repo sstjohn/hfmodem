@@ -222,17 +222,31 @@ class CatalogueTests(unittest.TestCase):
         census = self.data['inventory']['recent_census']
         recent = [c for c in self.data['candidates']
                   if c.get('started_utc', '') >= '2026-12-03T00:00:00Z']
-        self.assertEqual(len(recent), 76)
-        self.assertEqual(len({c['session_id'] for c in recent}), 76)
+        self.assertEqual(len(recent), 93)
+        self.assertEqual(len({c['session_id'] for c in recent}), 93)
         self.assertEqual([c['started_utc'] for c in recent],
                          sorted((c['started_utc'] for c in recent), reverse=True))
-        self.assertEqual((census['admitted'], census['held']), (10, 66))
-        self.assertEqual((census['native_arms'], census['captures']), (76, 76))
-        self.assertEqual(census['retained_transcript_files'], 204)
+        self.assertEqual((census['admitted'], census['held']), (11, 82))
+        self.assertEqual((census['native_arms'], census['captures']), (93, 93))
+        self.assertEqual(census['retained_transcript_files'], 255)
         self.assertEqual(sum('not retained' in c['reason'] for c in recent), 8)
         self.assertTrue(all(c['reason'] and c['evidence'] for c in recent))
         self.assertEqual([e['started_utc'] for e in self.data['entries']],
                          sorted((e['started_utc'] for e in self.data['entries']), reverse=True))
+
+    def test_december_six_receive_and_close_are_independent_of_destination_delivery(self):
+        entry = next(e for e in self.data['entries'] if e['id'] == '2026-12-06-053236-ws8eoc-pactor-3')
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual(entry['transcript_facts']['received'], ['0NOX0DFYY6OC'])
+        self.assertEqual(entry['transcript_facts']['sent'], ['QNQ6NX90K7LD'])
+        self.assertTrue(entry['outcome']['close'])
+        self.assertEqual(entry['outcome']['delivered'], 0)
+        self.assertEqual(entry['transcript_lines'], [])
+        text = '\n'.join(line['text'] for line in entry['session_summary'])
+        self.assertIn('acknowledged all 628 scheduled outbound transport bytes', text)
+        self.assertIn('final P3 terminal acknowledgment', text)
+        import logbook_pages
+        self.assertIn('Session evidence · derived summary', logbook_pages.shell(entry, logbook_pages.manifest_for(entry)))
 
     def test_later_mail_admissions_preserve_partial_mail_and_close_limits(self):
         expected = {
@@ -281,6 +295,14 @@ class CatalogueTests(unittest.TestCase):
     def test_recent_public_transcripts_select_transactions_without_product_greetings(self):
         for entry in self.data['entries']:
             if entry['started_utc'] < '2026-12-03T00:00:00Z':
+                continue
+            if 'session_summary' in entry:
+                self.assertFalse(entry.get('transcript_lines'))
+                self.assertTrue(entry['session_summary'])
+                for line in entry['session_summary']:
+                    self.assertGreater(line['line'], 0)
+                    self.assertTrue(line['text'].strip())
+                    self.assertNotRegex(line['text'], r'^(mail:|session ended:|\[host\])')
                 continue
             for line in entry['transcript_lines']:
                 self.assertRegex(line['text'],
@@ -350,7 +372,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertIn('N5TW',public)
         self.assertNotIn('WC9P-10',public)
 
-    def test_private_payload_absence_keeps_pins_and_present_bytes_are_verified(self):
+    def test_private_payload_absence_omits_panel_and_present_bytes_are_verified(self):
         import logbook_pages
         raw = b'Body: 5\r\n\r\nhello'
         entry = copy.deepcopy(next(e for e in self.data['entries'] if e.get('content')))
@@ -365,8 +387,8 @@ class CatalogueTests(unittest.TestCase):
             target.mkdir()
             self.assertIs(catalogue.validate(data), data)
             text = logbook_pages.content_html(entry, target)
-            self.assertIn('original object unavailable in this build', text)
-            self.assertIn(item['sha256'], text)
+            self.assertEqual(text, '')
+            self.assertEqual(entry['content'][0]['sha256'], item['sha256'])
             self.assertNotIn('download', text)
             self.assertNotIn('_site-media', text)
             self.assertFalse((target/'content').exists())
@@ -440,14 +462,14 @@ class CatalogueTests(unittest.TestCase):
             text=draft, sha256=hashlib.sha256(draft.encode()).hexdigest())
         self.data['entries'].append(e)
         text=recorded_exchange.render(e,recorded_exchange.empty_manifest(e),replay_base='./')
-        self.assertIn('Spoken transcript · unreviewed machine draft',text)
-        self.assertIn('recognition errors are uncorrected',text)
+        self.assertNotIn(draft,text)
+        self.assertNotIn('unreviewed machine draft',text)
         self.assertIn('Speech and radio noise',text)
         self.assertNotIn('not a spoken conversation',text)
-        self.assertLess(text.index('id="transport"'),text.index('id="transcript"'))
+        self.assertNotIn('<details id="transcript"',text)
         e['spoken_transcript']['clock']='recording seconds'
         text=recorded_exchange.render(e,recorded_exchange.empty_manifest(e),replay_base='./')
-        self.assertIn('Recording seconds; recognition errors',text)
+        self.assertNotIn(draft,text)
         self.assertNotIn('UTC timestamps',text)
         e['spoken_transcript']['recording_sha256']='another recording'
         with self.assertRaisesRegex(ValueError,'Spoken transcript binding changed'):
@@ -477,7 +499,7 @@ class CatalogueTests(unittest.TestCase):
                 self.assertNotIn('Release ', detail)
                 self.assertNotIn('software:', detail)
 
-    def test_every_mode_uses_the_full_example_template_with_explicit_gaps(self):
+    def test_every_mode_uses_template_without_public_gap_disclosures(self):
         import logbook_pages
         import recorded_exchange as exchange
         for mode in ('PACTOR-1','PACTOR-3','VARA','ARDOP','Voice'):
@@ -485,12 +507,10 @@ class CatalogueTests(unittest.TestCase):
                    next(e for e in self.data['entries'] if e['mode']==mode and catalogue.admissible(e)))
             manifest=logbook_pages.manifest_for(entry)
             text=logbook_pages.shell(entry,manifest)
-            for panel in ('waterfall','constellation','timeline','packetBytes','anatomyParts','events','signal-text','evidence-tables'):
+            for panel in ('waterfall','constellation','timeline','packetBytes','anatomyParts','events','signal-text'):
                 self.assertIn(f'id="{panel}"',text,mode)
-            unpublished = (not entry.get('replay')
-                           and any(a.get('store')=='audio' for a in entry['assets'])
-                           and not manifest['recording'].get('url'))
-            self.assertEqual(text.count('<audio '), 0 if unpublished else 1)
+            self.assertEqual(text.count('<audio '), int(bool(manifest['recording'].get('url'))))
+            self.assertNotIn('Rendering gaps',text)
         voice=self.voice_fixture()
         self.assertTrue(any(g['panel']=='Spoken transcript and contact timing' for g in exchange.gaps(voice)))
         self.assertIn('Speech has no modem frames',json.dumps(exchange.gaps(voice)))
@@ -510,7 +530,39 @@ class CatalogueTests(unittest.TestCase):
         for row in rows:
             self.assertIn(row['inspectorHref'],field)
             self.assertEqual(logbook_pages.row_html(row).count('<a '),1)
-            self.assertIn('renderGaps',row)
+            self.assertNotIn('renderGaps',row)
+
+    def test_static_rows_keep_labels_and_table_semantics_when_reflowed(self):
+        import logbook_pages
+        from test_accessibility import Semantics
+        row = dict(logbook_pages.public_rows()[0], peer='W9SSJ-10')
+        tags = Semantics(logbook_pages.row_html(row)).tags
+        cells = [attrs for tag, attrs in tags if tag in ('td', 'th')]
+        self.assertEqual([cell.get('data-label') for cell in cells],
+                         ['Date UTC', 'Band', 'Dial kHz', 'Mode', None, 'Outcome', 'Evidence'])
+        self.assertEqual([cell['role'] for cell in cells],
+                         ['cell'] * 4 + ['rowheader', 'cell', 'cell'])
+        self.assertIn('class="ledger-peer">W9SSJ-10</span>', logbook_pages.row_html(row))
+
+    def test_narrow_ledger_values_preserve_outcome_facts_and_accessible_cells(self):
+        import logbook_pages as pages
+        cases = {
+            '1 sent': '↑1',
+            '1 sent · destination receipt confirmed': '↑1 receipt✓',
+            '3 received · link closed': '↓3 closed',
+            'link closed': 'closed',
+            'VarAC chat · remote text received · peer ARQ receipt': 'chat rx✓ arq✓',
+            'unfamiliar retained fact': 'unfamiliar retained fact',
+        }
+        for full, compact in cases.items():
+            self.assertEqual(pages.compact_outcome(full), compact)
+        for row in pages.public_rows():
+            html = pages.row_html(row)
+            self.assertIn(f'<span>{pages.escape(pages.compact_outcome(row["outcome"]))}</span>', html)
+            self.assertIn(f'data-label="Outcome">{pages.escape(row["outcome"])}</td>', html)
+            self.assertIn('class="ledger-coordinates" aria-hidden="true"', html)
+            self.assertIn('class="ledger-tuning" aria-hidden="true"', html)
+            self.assertIn(f'<span>{row["startedUtc"][:10]} {row["startedUtc"][11:19]}</span>', html)
 
     def test_station_figures_and_traces_follow_the_catalogue(self):
         import math, re
@@ -530,13 +582,14 @@ class CatalogueTests(unittest.TestCase):
         self.assertIn(band,exchange.render(entry,manifest,replay_base='./',banner=band))
         some=rows[:len(rows)//2]
         for subset in (rows,some):
-            self.assertIn(f'{len(subset)} contacts · ',logbook_pages.readout(subset))
+            self.assertIn(f'<span>{len(subset)} contacts</span>',logbook_pages.readout(subset))
             recorded={index for index,row in enumerate(subset) if row['previewHref']}
-            layout=logbook_pages.sheet_layout(subset)
-            self.assertEqual({index for index,*_ in layout},recorded)
-            for index in recorded:
-                self.assertEqual(sum(width for i,x,line,first,width in layout if i==index),logbook_pages.cells(subset[index]))
-            self.assertTrue(all(x+width<=logbook_pages.SHEET_WIDTH for i,x,line,first,width in layout))
+            for sheet_width in (logbook_pages.SHEET_WIDTH,logbook_pages.SHEET_NARROW_WIDTH):
+                layout=logbook_pages.sheet_layout(subset,sheet_width)
+                self.assertEqual({index for index,*_ in layout},recorded)
+                for index in recorded:
+                    self.assertEqual(sum(width for i,x,line,first,width in layout if i==index),logbook_pages.cells(subset[index]))
+                self.assertTrue(all(x+width<=sheet_width for i,x,line,first,width in layout))
             self.assertEqual(logbook_pages.hour_dial(subset).count('<g transform'),len(subset))
             stems=logbook_pages.dial_rulers(subset).count('class="stem"')
             self.assertEqual(stems,len({(row['band'],row['dialHz']) for row in subset if row['dialHz']}))
@@ -548,7 +601,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertIsNone(manifest['waterfall'])
         self.assertIn('No attributable continuous recording',manifest['render_gaps'][0]['why'])
         text=exchange.render(entry,manifest,replay_base='./')
-        self.assertIn('Rendering gaps',text)
+        self.assertNotIn('Rendering gaps',text)
         self.assertIn('id="transcript"',text)
 
     def test_chronological_order_needs_no_release(self):
@@ -644,7 +697,7 @@ class CatalogueTests(unittest.TestCase):
                 self.assertEqual(bool(row['audio']), published)
                 self.assertEqual(text.count('<audio '), int(published))
                 self.assertEqual('id="listen"' in text, published)
-                self.assertEqual('The recording is not yet published.' in text, not published)
+                self.assertNotIn('The recording is not yet published.', text)
                 self.assertIn('id="transport"', text)
                 self.assertIn('id="packetBytes"', text)
                 self.assertIn('id="transcript"', text)
@@ -696,7 +749,7 @@ class CatalogueTests(unittest.TestCase):
         original = next(e for e in self.data['entries'] if e.get('replay') == 'pactor3-long')
         for key,value in [('peer','W1ABC'),('started_utc','2026-01-01T00:00:00Z'),('band','20 m'),('mode','VARA')]:
             entry=copy.deepcopy(original);entry[key]=value
-            with self.assertRaisesRegex(ValueError,'identity, mode, UTC or band'):
+            with self.assertRaisesRegex(ValueError,'identity, mode, UTC or band|evidence input binding changed'):
                 logbook_pages.manifest_for(entry)
         entry=copy.deepcopy(original);entry['assets']=entry['assets'][:-1]
         with self.assertRaisesRegex(ValueError,'selected bound asset'):

@@ -18,7 +18,7 @@ shown in a detail view, must come from that contact’s own logs and use
 `software: <version or short commit>`. Never infer it from the site’s version.
 
 Completed mail or an acknowledged radio close qualifies a data contact.
-Unfinished subsequent mail and unconfirmed close are reported explicitly.
+Unfinished subsequent mail and unconfirmed close stay in the internal record.
 A proposal, FS acceptance, prepared body, greeting or locally printed upgrade
 does not establish a completed transfer. Voice admission also requires proof
 that **all of W9SSJ's transmitted audio was synthesized**, with no microphone use. Record `tx_audio.entirely_synthesized: true`
@@ -47,7 +47,7 @@ close. Mark only received text `decoded`; mark peer-receipted local text
 buffer count followed by zero on the same link, before any buffer clear or
 disconnect, can establish receipt in older Kestrel records. Queue clearing,
 a locally keyed close and a disconnected status do not establish receipt.
-Report later unacknowledged text separately; admitting a contact does not imply
+Retain later unacknowledged text internally; admitting a contact does not imply
 an acknowledged radio close. A missing contact end does not invalidate an
 otherwise evidenced exchange.
 
@@ -116,9 +116,16 @@ Existing `site/examples` audio stays in place. New audio is never copied into
 hfmodem's Git tree or built site. Assets with `store: "audio"` are pinned by
 relative path, exact byte count and SHA-256 in the catalogue.
 
+The operator-approved publication lives in Cloudflare R2 bucket `hfmodem-audio`
+(account `0eeb04549c16550c6de403e92d6447ea`), served at
+`https://audio.ssj.lol/`. The durable local export is
+`/Users/saul/radio/logbook-audio`; keep recordings and derivatives outside Git.
+The Pages workflow sets this public base only for its build. Local builds with
+no base continue to hide unpublished players.
+
 `LOGBOOK_AUDIO_BASE` is the one base URL for these files. Until the operator
 sets it to a published audio host, store-`"audio"` contacts have no audio player
-or Listen control and say “The recording is not yet published.” Visual replay,
+or Listen control. Visual replay,
 packets and transcripts remain available. An unset or empty value, and the
 historical placeholder `https://sstjohn.github.io/hfmodem-audio/` (with or without
 a trailing slash), all select this unpublished mode. Existing example audio
@@ -146,7 +153,35 @@ already pinned P1 listening derivatives at their catalogue paths in the audio
 directory. Publish only the selected `store: "audio"` paths of admitted entries
 regardless of software release. A full source WAV is never substituted for a missing
 attributable recording. Where only a remote witness survives it is labelled as
-such; where no attributable audio survives the transcript entry says so.
+such. Contacts without attributable audio show no listening control.
+
+To fill missing pinned whole-recording derivatives without rerunning curation:
+
+```sh
+nice -n 19 python3 site/tools/import_logbook.py \
+  --source-root /Users/saul/src/radio/hfmodem \
+  --audio-directory /Users/saul/radio/logbook-audio --export-selected-audio
+```
+
+This verifies existing derivatives and the original source hash, requires the
+new derivative to match the catalogue, and refuses a full recording when a
+reviewed contact window is required. Restore such selected derivatives from
+their reviewed export instead.
+
+With Wrangler OAuth already logged in, upload new selected assets idempotently:
+
+```sh
+python3 site/tools/publish_logbook_audio.py \
+  --audio-directory /Users/saul/radio/logbook-audio --workers 4
+```
+
+The command validates all admitted `store: "audio"` files, then skips public
+objects whose ETag (local MD5), size, Content-Type and cache header match. Other
+selected keys are uploaded with `npx -y wrangler@4 r2 object put --remote` at
+exactly their catalogue paths, with explicit audio MIME types and
+`Cache-Control: public, max-age=31536000, immutable`, then checked again by HEAD.
+It creates no resources and deletes no objects. CORS permits GET/HEAD and Range
+from `https://hfmodem.ssj.lol` and `http://127.0.0.1:8790`.
 
 For a local build and preview, use the same origin and one external directory:
 
@@ -165,8 +200,7 @@ audio. Its file count and byte count describe the built site;
 external audio is reported separately.
 
 GitHub's [Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
-currently allow a published site of at most 1 GB and give a soft transfer limit
-of 100 GB per month. Count the main site and the audio Pages site independently.
+apply to the main site; external audio is served separately from R2.
 An estimated number of future recordings from today's mean is a capacity
 estimate, not a catalogue limit. Longer recordings change that estimate; the
 base URL can change without changing entry identities or existing example URLs.
@@ -178,6 +212,63 @@ later audit correction and the original transcript both leave its transfer
 unconfirmed; it remains held.
 
 ## Full recorded-exchange pages
+
+### Reproducible public evidence
+
+Ordinary builds read the committed `site/logbook-evidence/index.json` and its
+per-contact archives before considering an implicit private replay cache. The
+index binds every admitted contact to its session, selected recording and
+transcript hashes. Archive hashes detect damaged or stale snapshots. No private
+decoder, transcript, recording, audio host or staging directory is needed by
+GitHub Pages. An explicit `LOGBOOK_REPLAY_DIR` remains a local inspection override.
+
+Regenerate locally from the private original inputs, then freeze the selected
+derived measurements (both commands require explicit replacement):
+
+```sh
+LOGBOOK_REPLAY_DIR=/absolute/private-replays \
+nice -n 19 python3 site/tools/recorded_exchange.py \
+  --source-root /absolute/original-hfmodem --overwrite
+nice -n 19 python3 site/tools/freeze_logbook_evidence.py \
+  --replays /absolute/private-replays --overwrite
+nice -n 19 python3 site/tools/build.py --output /absolute/public-site
+```
+
+Use the station's heavy-job wrapper and numerical thread caps for generation.
+`recorded_exchange.py --refresh-pactor-live --overwrite` can refresh original
+receiver decisions in an existing `--output` cache without decoding PCM again;
+it preserves the replay observations and their independent bytes and symbols.
+For a full regeneration use the first command above. The freeze command is a
+private curation tool and is excluded from the public distribution.
+
+The archives contain selected manifests, timed frame observations, CRC
+verdicts, labels, payload bytes/bits, scalar measurements and spectrum strips.
+Receiver-specific frame evidence is retained as `receiver_evidence`; links to
+omitted decision-symbol arrays and per-frame signal arrays are removed. Detailed
+waterfall, tone-map and constellation panels are absent when their data is not
+retained. Private replay staging can still supply those views through the
+explicit local override above.
+
+Spectrum strips retain their displayed 24 rows and one column per recording
+second, including all original 32-level pixel values. They use lossless byte
+packing, optional preceding-row prediction and zlib compression. No float
+measurement, payload bit, event count or display-strip pixel is quantized during
+freezing. ZIP output is deterministic. Home/index builds need no signal
+processing or original recordings. Generation refuses snapshots over 40,000,000
+bytes total or 5,000,000 bytes per file, before replacing the existing snapshot.
+An existing derived snapshot can be compacted without private source inputs:
+
+```sh
+nice -n 19 python3 site/tools/freeze_logbook_evidence.py \
+  --snapshot site/logbook-evidence --overwrite
+```
+
+Freezing rejects private paths and nonpublic prose using the publication
+denylist. It never traverses or copies raw replay diagnostics, source recordings,
+session transcripts, private correspondence notes or original mail-object files.
+Original received-object panels appear only when their bytes are retained;
+pinned sizes/hashes stay in the curation source. Audio publication uses the
+configured base; no new audio is included in the built site.
 
 `recorded_exchange.py` calls `tools/logbook_view/vara_view.py:build` for all
 recorded data contacts. That builder dispatches to PACTOR and ARDOP adapters;
@@ -205,13 +296,17 @@ logs remain private. Only the example-format JSON measurements and existing
 pinned listening URLs enter the site output; no original PCM or raw logs are
 copied there. The listening base can change without decoding again.
 
-`logbook.json` reports each entry's `renderState` and panel-specific
-`renderGaps`. The same gaps are visible on its entry page. Missing original PCM,
-failed generation, unaligned receivers, absent payloads and absent decision
-symbols remain distinct. Voice uses the builder's measured waterfall and the
-same template; modem frames and constellations are inapplicable, and missing
-spoken transcripts are disclosed. Empty evidence panels are hidden; a missing
-recording never produces a fabricated frame clock.
+Public pages show what each contact demonstrates: positive transfer counts,
+verified frames, peer receipts and acknowledged closes, only as established by
+the evidence. Omit unknown outcomes, missing panels and absent audio without
+placeholders or disclosures. Never infer decoding or delivery. Keep the
+verified/control rails and measured frame marks; label CRC mismatches as
+measurements. Unreviewed spoken transcripts stay internal.
+
+`logbook-build.json` retains each entry's original `renderState` and
+panel-specific `renderGaps`; the catalogue and replay manifests retain the
+underlying limitations and outcome evidence. `logbook.json` carries only the
+public presentation. Reference regeneration still requires explicit overwrite.
 
 Measurement files use lossless gzip JSON transport, decoded by the same viewer.
 Inflation preserves every original JSON byte, including all floating-point
@@ -224,7 +319,7 @@ for witnesses named in the bound original transcript and monitor taps in its
 capture's native arm. These recordings enter the same builder's independent
 replay and alignment checks. Secondary listening URLs stay absent unless a
 listening asset is pinned; primary audio is never reused on a secondary clock.
-Unaligned or unreadable recordings remain explicit comparison gaps.
+Unaligned or unreadable recordings remain internal comparison diagnostics.
 
 ## VARA live frame evidence
 
@@ -296,3 +391,37 @@ A build without them retains the catalogue byte counts and SHA-256 pins and
 shows an availability note without a download link. Present objects must still
 match their pins and pass the complete-body check before rendering. Missing
 assets from the shipped site remain errors.
+
+## Phone layouts
+
+The home contact sheet uses the original 1104-pixel PNG above 600 CSS pixels,
+with the same desktop geometry. At 600 pixels and below, `<picture>` selects
+`logbook-sheet-narrow.png`, laid out at 336 pixels. Both use 24-pixel spectra,
+a 27-pixel line pitch and four-pixel contact gaps, retaining every time cell in
+chronological order. Only wrapping changes. Both are generated from the same
+available strips; `_site-media` remains optional.
+
+Each picture source carries its exact dimensions and selection areas. The
+browser uses the matching media query's geometry for hit testing and selection
+outlines, clears outlines on source changes, and ignores line gutters and the
+unused end of a line. Source dimensions also reserve the right aspect ratio
+before the PNG loads. The idle selection caption has no reserved phone height.
+
+Phone rulers use larger labels and readout facts stay together. The UTC contact
+field retains measured coordinates in its own horizontal scroller, with a swipe
+hint; the ledger and exchange evidence tables also scroll within their sections.
+Playback controls wrap and filter options expand in the form’s flow instead of
+overlapping each other. These phone rules leave the desktop layout unchanged.
+
+Run the site checks on macOS at low priority:
+
+```sh
+nice -n 19 python -m pytest site/tools -q
+```
+
+`test_mobile_sheet.py` checks exact cell coverage, generated PNG pixels and
+picture metadata, plus JavaScript hit testing and selection boxes at phone and
+desktop scales (Node required for that check). Visual review should include the
+whole home and an exchange page at 375×812, 390×844, 430×932 and 1440×900; check
+source changes on resize, click targets and local scrolling as well as the
+initial viewport.

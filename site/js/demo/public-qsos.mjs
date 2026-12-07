@@ -120,7 +120,7 @@ export function publicContacts(entries){
   for(const gap of renderGaps){publicText(gap.panel,'panel');publicText(gap.why,'gap reason');}
   check(/^[.t]+\|[.sfcv]+$/.test(entry.trace),'invalid exchange trace');
   // Explicit projection prevents accidental serialization of provenance extras.
-  return Object.freeze({...Object.fromEntries(['id','local','peer','mode','feature','activity','startedUtc','band','dialHz','centreHz','durationSeconds','outcome','outcomeFacts','inspectorHref','listenHref','priority','audio','audioKind','previewHref','trace'].map(key=>[key,key==='outcomeFacts'?Object.freeze(Object.fromEntries(['kind','complete','close','sent','received','delivered'].filter(k=>k in facts).map(k=>[k,facts[k]]))):entry[key]])),renderState:entry.renderState||'unavailable',renderGaps:Object.freeze(renderGaps.map(gap=>Object.freeze({panel:gap.panel,why:gap.why})))});
+  return Object.freeze({...Object.fromEntries(['id','local','peer','mode','feature','activity','startedUtc','band','dialHz','centreHz','durationSeconds','outcome','outcomeFacts','inspectorHref','listenHref','priority','audio','audioKind','previewHref','trace','frames','verified'].map(key=>[key,key==='outcomeFacts'?Object.freeze(Object.fromEntries(['kind','complete','close','sent','received','delivered'].filter(k=>k in facts).map(k=>[k,facts[k]]))):entry[key]])),renderState:entry.renderState||'',renderGaps:Object.freeze(renderGaps.map(gap=>Object.freeze({panel:gap.panel,why:gap.why})))});
  }));
 }
 export async function loadContactCatalogue(fetcher=globalThis.fetch){return publicContacts(await readJson('../../logbook.json',fetcher));}

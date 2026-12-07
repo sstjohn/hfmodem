@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+import {compactOutcome,evidenceLabel} from './ledger-values.mjs';
+import {sheetAreaAt,sheetMarks} from './sheet.mjs';
 import {loadContactCatalogue} from '../demo/public-qsos.mjs';
 import {selectContacts,contactPage} from './filters.mjs';
 const form=document.getElementById('ledger-filters'),host=document.getElementById('ledger-rows'),main=document.querySelector('.ledger');
@@ -13,28 +15,41 @@ function trace(value){
  return root;
 }
 function row(record){
- const tr=make('tr');tr.className='ledger-row';tr.dataset.entry=record.id;
+ const tr=make('tr');tr.className='ledger-row';tr.dataset.entry=record.id;tr.setAttribute('role','row');
  const date=make('td'),time=make('time');time.dateTime=record.startedUtc;time.append(record.startedUtc.slice(0,10),make('br'),record.startedUtc.slice(11,19));date.append(time);date.className='numeric';tr.append(date);
  for(const value of [record.band,record.dialHz?(record.dialHz/1000).toFixed(3):'—',record.mode])tr.append(make('td',value));
  tr.children[2].className='numeric';
  const glyph=make('span',glyphs[record.mode]);glyph.className='glyph';glyph.setAttribute('aria-hidden','true');tr.children[3].prepend(glyph);
- const peer=make('th'),link=make('a',record.peer);peer.scope='row';link.href=record.inspectorHref;
- link.setAttribute('aria-label',`Open ${record.peer}, ${record.mode}, ${record.startedUtc}`);peer.append(link);tr.append(peer);
- const seconds=Math.round(record.durationSeconds),evidence=make('td',`${seconds?`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')} · `:''}${record.renderState}${record.renderGaps.length?` · ${record.renderGaps.length} gaps`:''}`);evidence.className='evidence';
+ const peer=make('th'),link=make('a'),call=make('span',record.peer);call.className='ledger-peer';link.append(call);peer.scope='row';link.href=record.inspectorHref;
+ const coordinates=make('span');coordinates.className='ledger-coordinates';coordinates.setAttribute('aria-hidden','true');
+ coordinates.append(make('span',`${record.startedUtc.slice(0,10)} ${record.startedUtc.slice(11,19)}`),make('span',record.band));
+ const tuning=make('span');tuning.className='ledger-tuning';tuning.setAttribute('aria-hidden','true');
+ tuning.append(make('span',record.dialHz?(record.dialHz/1000).toFixed(3):'—'),make('span',record.mode),make('span',compactOutcome(record.outcome)));
+ link.setAttribute('aria-label',`Open ${record.peer}, ${record.mode}, ${record.startedUtc}`);peer.append(link,coordinates,tuning);tr.append(peer);
+ const evidence=make('td',evidenceLabel(record));evidence.className='evidence';
  if(record.previewHref){const strip=new Image(record.trace.length>>1,24);strip.className='strip';strip.loading='lazy';strip.alt='';strip.src=record.previewHref;evidence.append(strip);}
  evidence.append(trace(record.trace));
- tr.append(make('td',record.outcome),evidence);return tr;
+ tr.append(make('td',record.outcome),evidence);
+ for(const [i,label] of ['Date UTC','Band','Dial kHz','Mode','Peer','Outcome','Evidence'].entries()){
+  const cell=tr.children[i];cell.setAttribute('role',i===4?'rowheader':'cell');
+  if(i!==4)cell.dataset.label=label;
+ }
+ return tr;
 }
 const sheet=document.getElementById('contact-sheet');
 if(sheet){
- const areas=sheet.dataset.areas.split(';').map(area=>area.split(',')),pitch=Number(sheet.dataset.pitch),output=document.getElementById('sheet-selected');
- const under=event=>{const r=sheet.getBoundingClientRect(),scale=sheet.naturalWidth/r.width||1,x=(event.clientX-r.left)*scale,line=Math.floor((event.clientY-r.top)*scale/pitch);return areas.find(([left,row,width])=>Number(row)===line&&x>=Number(left)&&x<Number(left)+Number(width));};
- const rows=Number(sheet.getAttribute('height')),strip=rows%pitch,marks=[];let current;
+ const output=document.getElementById('sheet-selected'),plate=sheet.closest('.plate');
+ const fallback=JSON.parse(sheet.dataset.layout),sources=[...sheet.closest('picture').querySelectorAll('source[media]')].map(source=>({media:matchMedia(source.media),layout:JSON.parse(source.dataset.layout)}));
+ const activeLayout=()=>sources.find(source=>source.media.matches)?.layout||fallback;
+ const under=event=>sheetAreaAt(activeLayout(),sheet.getBoundingClientRect(),event.clientX,event.clientY);
+ const marks=[];let current;
  const show=area=>{if(area?.[3]===current)return;current=area?.[3];output.textContent=area?area[4]:'';sheet.style.cursor=area?'pointer':'';marks.splice(0).forEach(mark=>mark.remove());
-  for(const [left,row,width,href] of area?areas:[])if(href===current){const mark=document.createElement('i');mark.style.cssText=`left:${left/sheet.naturalWidth*100}%;top:${row*pitch/rows*100}%;width:${width/sheet.naturalWidth*100}%;height:${strip/rows*100}%`;sheet.parentNode.append(mark);marks.push(mark);}};
+  for(const box of area?sheetMarks(activeLayout(),current):[]){const mark=document.createElement('i');mark.style.cssText=`left:${box.left}%;top:${box.top}%;width:${box.width}%;height:${box.height}%`;plate.append(mark);marks.push(mark);}};
  sheet.addEventListener('pointermove',event=>show(under(event)));
  sheet.addEventListener('pointerleave',()=>show());
  sheet.addEventListener('click',event=>{const area=under(event);if(area)location.href=area[3];});
+ sheet.addEventListener('load',()=>show());
+ for(const source of sources)source.media.addEventListener('change',()=>show());
 }
 const field=document.getElementById('contact-field');
 if(field){

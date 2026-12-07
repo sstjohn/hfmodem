@@ -491,7 +491,9 @@ class LinuxObserver(_PollingObserver):
                     descriptors[pid] = linux_descriptors(pid, self.proc)
                     if proc_started((self.proc / str(pid) / 'stat').read_text(), pid) != info['start']:
                         raise ObservationError(f'pid reused during descriptor sampling: {pid}')
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
+                    # procfs can report ESRCH as well as ENOENT when a task
+                    # exits between discovery and its descriptor/identity reads.
                     descriptors.pop(pid, None)
                 except PermissionError as exc:
                     if not _linux_terminal(self.proc / str(pid), info['start'], info['uids'], denied=exc, budget=budget):

@@ -141,6 +141,28 @@ def load():
     return validate(json.loads(CATALOGUE.read_text()))
 
 
+def public_outcome(entry):
+    """Publish only established outcomes; the curation record keeps uncertainties."""
+    outcome = entry.get('outcome', {})
+    facts = []
+    if entry.get('activity') == 'VarAC chat':
+        chat = entry.get('chat_exchange', {})
+        if any(line.get('decoded') and line.get('evidence') and received_chat_text(line.get('text', ''))
+               for line in chat.get('rx', [])):
+            facts += ['VarAC chat', 'remote text received']
+        if any(line.get('acknowledged') and line.get('ack_evidence') for line in chat.get('tx', [])):
+            facts.append('peer ARQ receipt')
+    else:
+        facts += [f'{outcome[key]} {key}' for key in ('sent', 'received') if outcome.get(key, 0) > 0]
+        if outcome.get('delivered', 0) > 0:
+            facts.append('destination receipt confirmed')
+        if entry.get('mode') == 'Voice' and outcome.get('complete') is True:
+            facts.append('QSO logged')
+    if outcome.get('close') is True:
+        facts.append('link closed')
+    return ' · '.join(facts)
+
+
 def public_entry(entry, manifest):
     """Deliberately small allowlist; no original source paths or background logs."""
     if not admissible(entry):
@@ -150,7 +172,7 @@ def public_entry(entry, manifest):
                 feature=entry.get('feature',''),
                 activity=entry['activity'], startedUtc=entry['started_utc'], band=entry['band'],
                 dialHz=session.get('dial_hz'), centreHz=session.get('centre_hz'),
-                durationSeconds=manifest['duration_s'], outcome=entry['label'],
+                durationSeconds=manifest['duration_s'], outcome=public_outcome(entry),
                 outcomeFacts=dict(kind='mail' if entry['activity']=='Winlink mail' else 'text' if entry['activity']=='VarAC chat' else 'qso', complete=True, close='acknowledged' if entry['outcome']['close'] else 'unconfirmed', **{k:entry['outcome'][k] for k in ('sent','received','delivered') if k in entry['outcome']}),
                 inspectorHref=f"/examples/logbook/{entry['id']}/",
                 listenHref=f"/examples/logbook/{entry['id']}/#transport", priority=entry['priority'])

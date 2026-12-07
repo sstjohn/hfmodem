@@ -21,6 +21,34 @@ requires_live_sources = unittest.skipUnless(
 
 
 class RecordedExchange(unittest.TestCase):
+    @requires_live_sources
+    def test_refresh_preserves_independent_replay_views_and_adds_original_rx_evidence(self):
+        import sys
+        sys.path.insert(0, str(exchange.ROOT/'tools/logbook_view'))
+        import pactor_live
+        entry=dict(id='refresh-test',session_id='capture',mode='PACTOR-3',audio_kind='rig rx')
+        event=dict(id='replay-one',t0=1.0,t1=2.0,status='CRC pass',symbols='symbols-one.json.gz',
+                   kind='PACTOR-3 SL1',direction='rx',protocol='PACTOR-3',identity_verified=True,
+                   payloads=[dict(hex='00ff')])
+        manifest=dict(waterfall={'tiles':[]},duration_s=3,bw_hz=2400,limits=[],timing='Replay clock')
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)
+            exchange.dump(target/'manifest.json',manifest)
+            exchange.dump(target/'events.json',[event])
+            live=dict(text='',recording=target/'original.wav',kind='rig rx',sources=[],clock_binding=None)
+            with patch.object(exchange,'source_path',return_value=target/'original.wav'), \
+                 patch.object(exchange,'recording_clock',side_effect=lambda path:path), \
+                 patch.object(pactor_live,'prepare',return_value=live):
+                exchange.refresh_pactor_live(entry,target,target)
+            actual=json.loads((target/'events.json').read_text())[0]
+            self.assertEqual(actual['payloads'],event['payloads'])
+            self.assertEqual(actual['symbols'],event['symbols'])
+            self.assertEqual(actual['identity_provenance'],'replay')
+            self.assertAlmostEqual(actual['t0'],1.0,places=6)
+            updated=json.loads((target/'manifest.json').read_text())
+            self.assertEqual(updated['frame_counts']['received'],1)
+            self.assertTrue(updated['live_evidence']['missing'])
+
     def test_unaligned_tap_does_not_imply_local_tx_signal_is_available(self):
         entry=dict(mode='PACTOR-3')
         manifest=dict(timing='Measured clock',sources=[dict(id='rx',kind='rig rx',offset_s=0),
@@ -250,18 +278,20 @@ def test_pactor_summary_counts_controls_as_frames_and_excludes_energy():
 
 def test_pactor_page_separates_mail_and_frame_counts():
     entry=dict(id='contact',local='W9SSJ',peer='W1ABC',mode='PACTOR-3',band='40 m',started_utc='2026-09-27T07:31:40Z',
-               label='1 sent · 0 received',activity='Winlink mail',assets=[])
+               label='1 sent · 0 received',activity='Winlink mail',outcome=dict(sent=1),assets=[])
     manifest=dict(session=dict(dial_hz=7089500),frame_counts=dict(transmitted=20,received=17))
     with patch.object(exchange,'gaps',return_value=[]),patch.object(exchange,'staged',return_value=None):
         page=exchange.render(entry,manifest,replay_base='./')
     assert 'Frame evidence · independent of playhead state' in page
     assert 'Whole-frame replay result' not in page
-    assert 'Mail: 1 sent · 0 received' in page
+    assert 'Mail: 1 sent' in page
+    assert '0 received' not in page
     assert '17 received frames (including controls)' in page
     manifest['frame_counts']['recording_aligned']=False
     with patch.object(exchange,'gaps',return_value=[]),patch.object(exchange,'staged',return_value=None):
         page=exchange.render(entry,manifest,replay_base='./')
-    assert 'Live receiver: 17 frames received' in page and 'no retained recording' in page
+    assert 'Live receiver: 17 frames received' in page
+    assert 'no retained recording' not in page
 
 
 def test_snapshot_export_cannot_silently_build_a_different_catalogue(tmp_path):
@@ -271,3 +301,21 @@ def test_snapshot_export_cannot_silently_build_a_different_catalogue(tmp_path):
         '--source-root',str(tmp_path),'--catalogue',str(tmp_path/'snapshot.json'),
         '--site-output',str(tmp_path/'site')],capture_output=True,text=True)
     assert result.returncode==2 and 'separate site build against the same snapshot' in result.stderr
+
+
+def test_frame_table_keeps_labels_and_row_headers_for_mobile_reflow(tmp_path):
+    from test_accessibility import Semantics
+    entry = dict(id='contact', local='W9SSJ', peer='K5DAT-13', mode='PACTOR-3',
+                 band='40 m', started_utc='2026-09-27T07:31:40Z',
+                 label='1 sent', activity='Winlink mail', assets=[])
+    exchange.dump(tmp_path/'events.json', [dict(t0=1.25, t1=2.5, direction='tx',
+                  kind='connect→K5DAT-13', status='decoded')])
+    with patch.object(exchange, 'gaps', return_value=[]), patch.object(exchange, 'staged', return_value=tmp_path):
+        page = exchange.render(entry, dict(session=dict(dial_hz=7089500)), replay_base='./')
+    table = page.split('id="evidence-tables"', 1)[1]
+    tags = Semantics(table).tags
+    cells = [attrs for tag, attrs in tags if tag == 'td' or attrs.get('scope') == 'row']
+    assert [cell.get('data-label') for cell in cells] == [
+        'Start s', 'End s', 'Direction', None, 'Result', 'Evidence', 'Payload bytes']
+    assert [cell['role'] for cell in cells] == ['cell'] * 3 + ['rowheader'] + ['cell'] * 3
+    assert '>connect→K5DAT-13</th>' in table

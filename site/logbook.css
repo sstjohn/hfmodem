@@ -24,7 +24,7 @@
 .field-axis{font:14px var(--mono);fill:var(--muted)}.field-axis line{stroke:var(--line);stroke-width:1}.contact-field a{color:var(--ink);font:700 15px var(--mono)}.contact-field .hit{fill:transparent;pointer-events:none}.contact-field .point{fill:var(--bg);stroke:currentColor;stroke-width:1.2}.contact-field .solid{fill:currentColor}.contact-field a.selected .hit{stroke:var(--ink);stroke-width:2}
 
 .contact-heading{padding:1rem 0;max-width:70rem}.contact-heading h1{font-size:1.8rem;margin:.3rem 0}.contact-heading p{font-size:1rem}
-.entry-actions{display:flex;gap:1rem;flex-wrap:wrap}.entry-actions a{min-width:44px}.render-gaps{margin:1rem 0}
+.entry-actions{display:flex;gap:1rem;flex-wrap:wrap}.entry-actions a{min-width:44px}
 .application-content{margin:1.2rem 0}.application-content pre{overflow:auto;max-height:24rem;white-space:pre-wrap;overflow-wrap:anywhere}.application-content summary{padding:.6rem 0;font-size:1rem}.application-content .metadata{overflow-wrap:anywhere}
 /* The same evidence viewer on example and ledger routes. */
 body[data-contact]{color-scheme:light;--bg:#f5f4ef;--panel:#eeede7;--ink:#242522;--muted:#62635d;--line:#cdcec5;--accent:#b63827;font-size:16px;line-height:1.6}
@@ -48,6 +48,8 @@ body[data-contact] a:not(.skip),.contact-field>a{display:inline-flex;align-items
 body[data-contact] #ladder button,body[data-contact] #events button:hover{background:var(--panel);color:var(--ink)}
 body[data-contact] #ladder :is(time,small){font-size:.875rem}
 .masthead>a,.ledger a:not([tabindex="-1"]),footer a,.overview-intro a,.overview-intro~section a:not(.guide-feature){display:inline-flex;align-items:center;min-height:44px;min-width:44px}
+/* A link inside a sentence keeps the line; inline text links are exempt from target size. */
+.overview-intro .firsts a{display:inline;min-height:0;min-width:0}
 body[data-contact] pre{font-size:.875rem}
 body[data-contact] .bytespanel pre{background:var(--bg);color:var(--ink);border-color:var(--line)}
 .masthead nav a,.legacy-jumps a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}
@@ -90,3 +92,54 @@ body[data-contact] .panel h2,body[data-contact] #evidence-tables h2{font:.8125re
 .sheet .plate{position:relative}.sheet .plate i{position:absolute;box-sizing:content-box;margin:-3px;border:1px solid #f0f0e7;padding:2px;pointer-events:none}
 .contact-band{margin:1rem 0 0}.contact-band img,.contact-band .trace{display:block;width:100%;image-rendering:pixelated}.contact-band img{height:4.5rem;background:#0a101a}.contact-band .trace{height:1.25rem;margin-top:3px}
 body[data-contact] .contact-band figcaption{font:.75rem/1.5 var(--mono);letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-top:.5rem}
+
+.field-touch{display:none}
+@media(max-width:600px){
+  /* The narrow picture reserves its own height, with no idle selection band. */
+  .sheet figcaption{min-height:0;margin-top:0}
+  .sheet output:not(:empty){margin-top:.6rem}
+  .station .rulers text{font-size:17px}.station .rulers text.band{font-size:19px}
+  .station .dial text{font-size:14px}.station .dial text.band{font-size:14px}
+  .readout{display:flex;flex-wrap:wrap;gap:.2rem .8rem}
+  .readout span{white-space:nowrap}.readout .readout-divider{display:none}
+  .field-touch{display:block;color:var(--muted)}
+  .ledger-filters details{flex:1 1 8rem}
+  .ledger-filters .facet-options{position:static;min-width:0;max-width:none;padding:.5rem}
+  body[data-contact] #evidence-tables caption{text-align:left}
+  body[data-contact] #evidence-tables :is(th,td){overflow-wrap:normal}
+  body[data-contact] #evidence-tables td:last-child{overflow-wrap:anywhere}
+}
+
+/* Keep the peer and every contact fact in view on phones, including static indexes. */
+@media(max-width:600px){
+  .ledger-table,body[data-contact] #evidence-tables table{display:block;min-width:0}
+  .ledger-table caption,.ledger-table tbody,body[data-contact] #evidence-tables :is(caption,tbody){display:block}
+  .ledger-table thead,body[data-contact] #evidence-tables thead{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .ledger-row,body[data-contact] #evidence-tables tbody tr{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.8fr) minmax(0,1.2fr);gap:.5rem .75rem;padding:.6rem 0 .9rem;border-bottom:1px solid var(--line)}
+  .ledger-table .ledger-row>*,body[data-contact] #evidence-tables :is(th,td){min-width:0;padding:0;border:0;white-space:normal;overflow-wrap:anywhere}
+  body[data-contact] #evidence-tables [data-label]::before{content:attr(data-label);display:block;font:.6875rem/1.5 var(--mono);letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+  .ledger-row>th[scope=row],body[data-contact] #evidence-tables th[scope=row]{grid-column:1/-1;grid-row:1;overflow:visible}
+  .ledger-row th a{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+  .ledger-row>td:nth-child(4){grid-column:1/-1}
+  .ledger-row>td:nth-child(n+6){grid-column:1/-1}
+  body[data-contact] #evidence-tables td:nth-child(n+5){grid-column:1/-1;max-width:none}
+  .ledger-table .evidence{width:auto;max-width:none;overflow:visible;white-space:normal}
+  .ledger-table .strip{max-width:100%;height:24px}
+}
+
+/* Three lines of contact values; original cells keep their table associations. */
+.ledger-coordinates,.ledger-tuning{display:none}
+@media(max-width:600px){
+  .ledger-row{display:block;padding:.55rem 0 .65rem;font:.75rem/1.5 var(--mono)}
+  .ledger-row>td:not(.evidence){position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .ledger-row>th[scope=row]{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.15rem .75ch;font:inherit}
+  .ledger .ledger-row th a{min-height:0;min-width:0;text-decoration:none;font-weight:normal}
+  .ledger-peer{font-size:.875rem;font-weight:700;white-space:nowrap;text-decoration:underline;text-underline-offset:.15em}
+  .ledger-coordinates{display:flex;justify-content:flex-end;align-items:baseline;gap:1ch;white-space:nowrap}
+  .ledger-tuning{display:flex;grid-column:1/-1;gap:1ch;align-items:baseline;text-align:left}
+  .ledger-tuning>span{white-space:nowrap}
+  .ledger-tuning>span:last-child{white-space:normal;overflow-wrap:anywhere}
+  .ledger-table .evidence{display:block;margin-top:.15rem;font:inherit;color:var(--muted)}
+  .ledger-table .strip{margin-top:.3rem}
+  .ledger-table .trace{margin-top:2px}
+}

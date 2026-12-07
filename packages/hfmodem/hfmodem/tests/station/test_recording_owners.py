@@ -61,6 +61,32 @@ class Stream:
 
 
 @pytest.fixture
+def pactor_producer_gate(tools, monkeypatch):
+    """Keep callback facts upstream until the test asks the owner for positions."""
+    from hfmodem.shrike.onair import _LiveInput
+    release = threading.Event()
+    record, positions = _LiveInput._record_block, _LiveInput.positions
+
+    def delayed(owner, fact):
+        assert release.wait(TIMEOUT), 'recording producer barrier was not requested'
+        return record(owner, fact)
+
+    def admitted(owner):
+        release.set()
+        try:
+            return positions(owner)
+        finally:
+            release.clear()
+
+    monkeypatch.setattr(_LiveInput, '_record_block', delayed)
+    monkeypatch.setattr(_LiveInput, 'positions', admitted)
+    try:
+        yield
+    finally:
+        release.set()
+
+
+@pytest.fixture
 def owner_factory(tools, monkeypatch, tmp_path):
     monkeypatch.setattr(wav, 'SEGMENT_SAMPLES', 60 * 48000)
     monkeypatch.setattr(capture, 'CARD_RATE_HZ', RATE)
@@ -158,7 +184,7 @@ def test_owner_idle_pcm_obeys_policy(owner_factory, name, policy):
 
 @pytest.mark.parametrize('name', ('vara', 'pactor'))
 def test_standalone_acquisition_controls_survive_delayed_delivery_and_replacement(
-        owner_factory, tools, monkeypatch, tmp_path, name):
+        owner_factory, pactor_producer_gate, tools, monkeypatch, tmp_path, name):
     station = importlib.import_module('consolelib.station')
     now = [1015.]
     deadline = time.perf_counter() + TIMEOUT
@@ -189,6 +215,7 @@ def test_standalone_acquisition_controls_survive_delayed_delivery_and_replacemen
             owner._stream.callback(block, RATE, times, status)
         else:
             owner._stream.callback(block, np.zeros_like(block), RATE, times, status)
+            bounded(owner.positions)
         flush(parent)
 
     def receiver(fd, origin, clock):
@@ -202,6 +229,11 @@ def test_standalone_acquisition_controls_survive_delayed_delivery_and_replacemen
         child, control = receiver(rd, 1000., 'witness-1')
         if name == 'vara':
             capture(100., 115.)
+        else:
+            # begin() can accept an unanchored source. This test needs the
+            # callback's acquisition clock, admitted before control is sent.
+            bounded(owner.positions)
+            flush(parent)
         parent.begin('delayed', {parent.lanes['rx'].clock: 16})
         assert readable(rd)
         control.drain()
@@ -234,24 +266,32 @@ def test_standalone_acquisition_controls_survive_delayed_delivery_and_replacemen
 
 @pytest.mark.parametrize('name', OWNERS)
 @pytest.mark.parametrize('policy', ('contacts', 'everything'))
-def test_owner_contact_spans_rollover(owner_factory, monkeypatch, name, policy):
+def test_owner_contact_spans_rollover(owner_factory, pactor_producer_gate, monkeypatch, name, policy):
     owner, feed, root, sessions = owner_factory(name, policy)
     assert len(sessions) == 1, f'{name} bypasses RecordingSession'
     rec = sessions[0]
     rx = next(lane for lane in rec.lanes.values() if 'rx' in lane.name.lower()
               or 'receive' in lane.name.lower() or 'stream' in lane.name.lower())
+    if name == 'pactor':
+        bounded(owner.positions)
     start = rx.position
     origin = rx.origin if rx.origin is not None else start
     for first in range(start, start + 2 * RATE, RATE):
         feed(first, pcm(first, first + RATE))
+        if name == 'pactor':
+            bounded(owner.positions)
         flush(rec)
     rec.begin('c1', {rx.clock: start + 2 * RATE}, peer='K9ZZT')
     for first in range(start + 2 * RATE, start + 65 * RATE, RATE):
         feed(first, pcm(first, first + RATE))
+        if name == 'pactor':
+            bounded(owner.positions)
         flush(rec)
     rec.end('c1', {rx.clock: start + 65 * RATE})
     for first in range(start + 65 * RATE, start + 70 * RATE, RATE):
         feed(first, pcm(first, first + RATE))
+        if name == 'pactor':
+            bounded(owner.positions)
         flush(rec)
     bounded(owner.rec.close if name == 'vara' else owner.close)
     bounded(rec.close)
@@ -448,6 +488,9 @@ def test_submitted_tx_has_a_separate_lane(owner_factory, monkeypatch, name, poli
             owner._stream.feed(np.zeros(RATE, np.float32)) for _ in range(5)])
         owner.transmit(np.array([0., .1, -.1, 0.], np.float32))
         submitted = owner._stream.output
+        # The callback queues facts to a separate recording producer. Wait for
+        # its admission barrier before flushing the RecordingSession's PCM.
+        bounded(owner.positions)
     assert submitted and any(np.any(block) for block in submitted)
     assert len(sessions) == 1, 'submitted TX must share the owner RecordingSession'
     rec = sessions[0]

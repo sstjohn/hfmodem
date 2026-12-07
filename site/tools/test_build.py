@@ -50,13 +50,11 @@ class SiteBuild(unittest.TestCase):
             about = (root / 'about/index.html').read_text()
             self.assertIn('<title>W9SSJ station logbook · hfmodem</title>', home)
             self.assertIn('<h1 class="visually-hidden">W9SSJ station logbook</h1>', home)
-            self.assertIn('<title>hfmodem: PACTOR-3 software modem</title>', about)
-            self.assertIn('<h1><span>PACTOR-3</span> software modem</h1>', about)
-            self.assertIn('A free, open-source HF data modem for PACTOR-1, -2 and -3.', about)
+            self.assertIn('<title>hfmodem: multimode software modem featuring PACTOR-3</title>', about)
+            self.assertIn('<h1>Multimode software modem featuring <span>PACTOR-3</span></h1>', about)
+            self.assertIn('The first PACTOR-3 to run beyond its original hardware.', about)
             self.assertIn('It sends and receives Winlink mail with PACTOR-3, VARA and ARDOP, '
                           'and receives it with PACTOR-1.', about)
-            self.assertNotIn('first software PACTOR-3', about)
-            self.assertNotIn('first open', about)
             self.assertIn('current P3 entry, delayed-trial ACK, six-repeat safe descent, '
                           'tail close and staged runtime changes are not yet flown.', about)
             self.assertIn('Earlier mail contacts establish the narrower recorded outcomes.', about)
@@ -598,8 +596,13 @@ class SiteBuild(unittest.TestCase):
             self.assertTrue(manifests)
             for path in manifests:
                 manifest = json.loads(path.read_text())
-                self.assertTrue(manifest['waterfall']['tiles'][0]['file'].endswith('.json.gz'))
-                self.assertTrue((path.parent/'data'/manifest['waterfall']['tiles'][0]['file']).is_file())
+                if manifest.get('waterfall'):
+                    self.assertTrue(manifest['waterfall']['tiles'][0]['file'].endswith('.json.gz'))
+                    self.assertTrue((path.parent/'data'/manifest['waterfall']['tiles'][0]['file']).is_file())
+                else:
+                    self.assertFalse(manifest['detailed_signal_views'])
+                    self.assertTrue(manifest['spectrum_strip'])
+                    self.assertTrue((path.parent/'spectrum-strip.json').is_file())
                 recording = manifest['recording']['url']
                 self.assertIn(recording, [None] + [s['url'] for s in manifest['sources']])
                 for source in manifest['sources']:

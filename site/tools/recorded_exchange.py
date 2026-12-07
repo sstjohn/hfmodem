@@ -23,6 +23,8 @@ import zlib
 
 import logbook_catalogue as catalogue
 import logbook_config as config
+import logbook_evidence
+import raster_codec
 
 ROOT = catalogue.ROOT
 TEMPLATE = Path(__file__).with_name('exchange-template.html')
@@ -58,9 +60,16 @@ def compact(path):
 
 
 def staged(entry):
-    path = cache_root() / entry['id']
-    if entry.get('replay') and not (entry.get('mode')=='VARA' and (path/'manifest.json').is_file()):
+    path, explicit = cache_root() / entry['id'], os.environ.get('LOGBOOK_REPLAY_DIR')
+    # A curated example's committed replay keeps its full waterfall; the snapshot is compact.
+    if entry.get('replay') and not (explicit and entry.get('mode')=='VARA' and (path/'manifest.json').is_file()):
         return ROOT / 'site/examples' / entry['replay']
+    # An explicit replay directory is a private regeneration/inspection override.
+    # Ordinary builds use the committed snapshot, even in a development checkout.
+    if not explicit:
+        published = logbook_evidence.staged(entry)
+        if published is not None:
+            return published
     return path if (path/'manifest.json').is_file() else None
 
 
@@ -104,17 +113,25 @@ SPECTRUM_ROWS = 24
 SPECTRUM_RAMP = ((0, (10, 16, 26)), (90, (18, 46, 92)), (170, (40, 130, 150)), (225, (89, 217, 192)), (255, (240, 240, 231)))
 
 
-def spectrum(entry, manifest):
+def spectrum(entry, manifest, *, source=None):
     """The retained waterfall below 3 kHz, one column per trace cell, each strip scaled to its own range."""
     import numpy
-    waterfall, source = manifest.get('waterfall'), staged(entry)
-    if not waterfall or not source:
+    waterfall, source = manifest.get('waterfall'), source or staged(entry)
+    if not source:
+        return None
+    strip = source / 'spectrum-strip.json'
+    if strip.is_file():
+        value = json.loads(strip.read_text())
+        raster = raster_codec.unpack(value['raster_u8']) if 'raster_u8' in value else base64.b64decode(value['raster_base64'])
+        return numpy.frombuffer(raster, numpy.uint8).reshape(SPECTRUM_ROWS, -1)
+    if not waterfall:
         return None
     def tile(name):
         path = next(p for p in (source/'data'/name, source/'data'/name.removesuffix('.gz'), source/name) if p.is_file())
         raw = path.read_bytes()
-        raster = json.loads(gzip.decompress(raw) if raw[:2] == b'\x1f\x8b' else raw)['raster_base64']
-        return numpy.frombuffer(base64.b64decode(raster), numpy.uint8).reshape(-1, waterfall['bins'])
+        value = json.loads(gzip.decompress(raw) if raw[:2] == b'\x1f\x8b' else raw)
+        raster = raster_codec.unpack(value['raster_u8']) if 'raster_u8' in value else base64.b64decode(value['raster_base64'])
+        return numpy.frombuffer(raster, numpy.uint8).reshape(-1, waterfall['bins'])
     power = numpy.concatenate([tile(item['file']) for item in waterfall['tiles']])
     step = max(1, round(TRACE_CELL_S / waterfall['hop_s']))
     cells = max(1, -int(-manifest['duration_s'] // TRACE_CELL_S))
@@ -251,43 +268,41 @@ def pactor_frame_counts(events):
 
 def render(entry, manifest, *, replay_base, supplement='', banner=''):
     esc = lambda v: html.escape(str(v), quote=True)
-    summary=('Mail: ' if entry['mode'].startswith('PACTOR') and entry.get('activity')=='Winlink mail' else '')+entry['label']
+    outcome = catalogue.public_outcome(entry)
+    summary=('Mail: ' if outcome and entry.get('activity')=='Winlink mail' else '')+outcome
     heading = f'''<section class="contact-heading"><h1>W9SSJ ↔ {esc(entry['peer'])}</h1>
 <p>{esc(entry['mode'])} · {esc(entry['band'])} · <time>{esc(entry['started_utc'])}</time> · {(manifest['session'].get('dial_hz') or 0)/1000:.3f} kHz</p>
 <p>{esc(summary)}</p>{banner}</section>'''
     if entry['mode'].startswith('PACTOR') and manifest.get('frame_counts'):
         counts=manifest['frame_counts']
         if counts.get('recording_aligned') is False:
-            line=f'Live receiver: {counts["received"]} frames received (including controls); no retained recording.'
+            line=f'Live receiver: {counts["received"]} frames received (including controls)'
         else:
             line=f'{counts["received"]} received frames (including controls)'
         heading=heading.replace('</section>',f'<p>{line}</p></section>')
-    limits = gaps(entry, manifest)
-    evidence = ('<details class="render-gaps"><summary>Rendering gaps · '+str(len(limits))+'</summary><ul>'+
-                ''.join(f"<li><strong>{esc(g['panel'])}</strong>: {esc(g['why'])}</li>" for g in limits)+'</ul></details>') if limits else ''
-    transcript = '\n'.join(line['text'] for line in entry.get('transcript_lines', []))
-    if entry.get('spoken_transcript'):
+    transcript = '\n'.join(line['text'] for line in entry.get('session_summary', entry.get('transcript_lines', [])))
+    if entry.get('spoken_transcript', {}).get('reviewed') is True:
         clock = ('Recording seconds' if entry['spoken_transcript'].get('clock')=='recording seconds' else 'UTC timestamps')
         timing = esc(entry['spoken_transcript'].get('timing_note',''))
-        transcript = '<details id="transcript"><summary>Spoken transcript · unreviewed machine draft</summary><p>Whisper turbo draft of this recording window. '+clock+'; recognition errors are uncorrected, and noise or silence can produce invented words. '+timing+' Includes other callers, not only this contact.</p><pre tabindex="0">'+esc(entry['spoken_transcript']['text'])+'</pre></details>'
+        transcript = '<details id="transcript"><summary>Spoken transcript</summary><p>'+clock+' · '+timing+'</p><pre tabindex="0">'+esc(entry['spoken_transcript']['text'])+'</pre></details>'
     elif transcript:
-        transcript = '<details id="transcript"><summary>Session transcript · logged application evidence</summary><pre tabindex="0">'+esc(transcript)+'</pre></details>'
-    elif entry['mode']=='Voice':
-        transcript = '<p id="transcript">Speech recording; no spoken transcript is retained. ADIF: '+esc(entry['label'])+'.</p>'
+        title = 'Session evidence · derived summary' if entry.get('session_summary') else 'Session transcript · logged application evidence'
+        transcript = '<details id="transcript"><summary>'+title+'</summary><pre tabindex="0">'+esc(transcript)+'</pre></details>'
     else:
-        transcript = '<p id="transcript">Modem tones and radio noise. Timed events and decoded bytes below describe identified activity; unknown intervals remain unknown.</p>'
+        transcript = ''
     source = staged(entry)
     events = json.loads((source/'events.json').read_text()) if source else []
-    table = '<section id="evidence-tables" tabindex="-1"><h2>Frame data table</h2><a href="/">Return to ledger</a><div class="table-wrap" tabindex="0" role="region" aria-label="All frame timing and decoded evidence"><table><caption>All retained observations · recording seconds</caption><thead><tr>'+''.join(f'<th scope="col">{v}</th>' for v in ['Start s','End s','Direction','Frame','Result','Evidence','Payload bytes'])+'</tr></thead><tbody>'
+    columns = ['Start s','End s','Direction','Frame','Result','Evidence','Payload bytes']
+    table = '<section id="evidence-tables" tabindex="-1"><h2>Frame data table</h2><a href="/">Return to ledger</a><div class="table-wrap" tabindex="0" role="region" aria-label="All frame timing and decoded evidence"><table role="table"><caption>All retained observations · recording seconds</caption><thead role="rowgroup"><tr role="row">'+''.join(f'<th role="columnheader" scope="col">{v}</th>' for v in columns)+'</tr></thead><tbody role="rowgroup">'
     for event in events:
         cells = [f"{event['t0']:.3f}", f"{event['t1']:.3f}" if event.get('t1') is not None else 'Open',
                  event.get('direction','unknown'), event.get('kind',''), event.get('status',''),
                  event.get('identity_provenance',event.get('origin','')) + (': '+event['not_identified_reason'] if event.get('not_identified_reason') else ''),
                  ' '.join(p.get('hex','') for p in event.get('payloads',[]))]
-        table += '<tr>'+''.join(('<th scope="row">'+esc(v)+'</th>') if i==3 else '<td>'+esc(v)+'</td>' for i,v in enumerate(cells))+'</tr>'
+        table += '<tr role="row">'+''.join(('<th role="rowheader" scope="row">'+esc(v)+'</th>') if i==3 else f'<td role="cell" data-label="{columns[i]}">'+esc(v)+'</td>' for i,v in enumerate(cells))+'</tr>'
     if manifest.get('clock')=='Original receiver seconds; no retained recording':
         table=table.replace('recording seconds','original receiver seconds; no retained recording')
-    table += '</tbody></table></div></section>' if events else '</tbody></table><p>No decoded frame observations retained. See rendering gaps and session transcript.</p></div></section>'
+    table = table+'</tbody></table></div></section>' if events else ''
     unmapped=manifest.get('live_evidence',{}).get('unmapped_decisions',[])
     if unmapped:
         table+='<section><h2>Live decodes without recording alignment</h2><p>These original receiver records have no established position on this recording.</p><ul>'
@@ -295,21 +310,22 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
             table+=f'<li>Peer → us · {esc(record["kind"])} · CRC {esc(record.get("crc_verdict","not reported"))} · log line {record["line"]}: {esc(record["reason"])}</li>'
         table+='</ul></section>'
     values = {'page-title':f"W9SSJ ↔ {entry['peer']} · {entry['mode']}", 'contact-id':entry['id'],
-              'replay-base':replay_base, 'entry-heading':heading, 'entry-evidence':evidence,
+              'replay-base':replay_base, 'public-outcome':outcome, 'entry-heading':heading,
               'entry-transcript':transcript, 'entry-supplement':table+supplement,
-              'audio-description':('Speech and radio noise; the retained window includes other callers. See the spoken transcript and its coverage limits.' if entry['mode']=='Voice' else 'Modem tones and radio noise; timed events describe identified activity, sender and decode results. Unknown intervals remain unknown. Decoded bytes may be incomplete or compressed.')}
-    unpublished = (not entry.get('replay')
-                   and any(a.get('store') == 'audio' for a in entry['assets'])
-                   and not manifest['recording'].get('url'))
-    values['entry-publication'] = ('<p id="recording-publication">The recording is not yet published.</p>'
-                                   if unpublished else '')
-    values['audio-action'] = 'Visual replay' if unpublished else 'Play audio'
+              'audio-description':('Speech and radio noise.' if entry['mode']=='Voice' else 'Modem tones and radio noise; timed events identify activity, sender and decode results.')}
+    has_audio = bool(manifest.get('recording', {}).get('url') or any(s.get('url') for s in manifest.get('sources', [])))
+    values['audio-action'] = 'Play audio' if has_audio else 'Playback'
     text = TEMPLATE.read_text()
-    if unpublished:
+    if not has_audio:
         for section in ('listening-controls', 'audio-player'):
             text = re.sub(r'<!--'+section+r'-start-->.*?<!--'+section+r'-end-->', '', text, flags=re.S)
     for name, value in values.items():
         text = text.replace('<!--'+name+'-->', str(value) if name.startswith('entry-') else esc(value))
+    if not transcript:
+        text = text.replace(' aria-describedby="transcript"', '').replace('<a href="#transcript">Transcript</a>', '')
+    if not events:
+        text = text.replace('<a href="#evidence-tables">Data tables</a>', '')
+        text = text.replace('<a href="#evidence-tables">Timeline data table</a>', '')
     return text
 
 
@@ -414,6 +430,29 @@ def source_path(entry, source_root):
         if (base/path).is_file():
             return base/path
     return None
+
+
+def refresh_pactor_live(entry, source_root, target):
+    """Rebind existing measurements to original RX decisions without rehearing PCM."""
+    sys.path.insert(0, str(ROOT/'tools/logbook_view'))
+    from pactor_live import prepare, source_logs, unrecorded
+    manifest = json.loads((target/'manifest.json').read_text())
+    path = source_path(entry, source_root)
+    events = json.loads((target/'events.json').read_text())
+    if path is None or not manifest.get('waterfall'):
+        events, live = unrecorded(source_logs(entry, source_root, path), entry['session_id'])
+        manifest.update(live_evidence=live, clock='Original receiver seconds; no retained recording',
+                        duration_s=max((e['t1'] for e in events), default=0))
+    else:
+        path = recording_clock(path)
+        live = prepare(entry, source_root, path, entry.get('audio_kind', 'rig rx'))
+        apply_live_evidence(events, manifest, entry, live)
+    manifest['frame_counts'] = pactor_frame_counts(events)
+    manifest['frame_counts']['recording_aligned'] = bool(manifest.get('waterfall'))
+    manifest['render_counts'] = dict(events=len(events), constellations=sum(bool(e.get('symbols')) for e in events),
+                                    decoded_bytes=sum(bool(e.get('payloads')) for e in events))
+    dump(target/'events.json', events)
+    dump(target/'manifest.json', manifest)
 
 
 def vara_bandwidth(text):
@@ -633,6 +672,7 @@ def main():
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--overwrite', action='store_true')
     parser.add_argument('--compact', action='store_true', help='Losslessly compress staged measurements; requires --overwrite')
+    parser.add_argument('--refresh-pactor-live', action='store_true', help='Refresh original RX decisions in existing staged PACTOR evidence without decoding PCM; requires --overwrite')
     args = parser.parse_args()
     if args.catalogue and args.site_output:
         parser.error('--catalogue exports require a separate site build against the same snapshot; omit --site-output')
@@ -640,6 +680,14 @@ def main():
         catalogue.CATALOGUE=args.catalogue.resolve()
     entries = [e for e in catalogue.load()['entries'] if catalogue.admissible(e) and (not e.get('replay') or e['mode']=='VARA')
                and (not args.mode or e['mode']==args.mode) and (not args.entry or e['id'] in args.entry)]
+    if args.refresh_pactor_live:
+        if not args.overwrite:
+            parser.error('--refresh-pactor-live requires --overwrite')
+        for entry in entries:
+            target = args.output/entry['id']
+            if entry['mode'].startswith('PACTOR') and (target/'manifest.json').is_file():
+                refresh_pactor_live(entry, args.source_root, target)
+        return
     if args.compact:
         if not args.overwrite:
             parser.error('--compact requires --overwrite')
