@@ -6,6 +6,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and test as a Windows wheel artifact
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -16,6 +21,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name == 'push'
     needs: [test]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -59,15 +65,79 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  windows-wheel:
+    needs: [test]
+    if: ${{ !cancelled() && (needs.test.result == 'success' || github.event_name == 'workflow_dispatch') }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_TOOLCHAIN: '1.99.1-x86_64-pc-windows-msvc'
+      HFMODEM_NATIVE: '1'
+      HFMODEM_PURE: '0'
+      HFMODEM_WHEEL_PROFILE: native
+      HFMODEM_WHEEL_PLATFORM: win_amd64
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMEXPR_NUM_THREADS: '1'
+      VECLIB_MAXIMUM_THREADS: '1'
+      BLIS_NUM_THREADS: '1'
+    steps:
+      - name: Require a tag for build-only dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          WHEEL_TAG: ${{ inputs.tag }}
+        run: |
+          test -n "$WHEEL_TAG" || { echo 'Build-only mode requires an existing tag' >&2; exit 1; }
+          git check-ref-format "refs/tags/$WHEEL_TAG"
+      # Use this workflow's checks even when the source tag predates them.
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          path: wheel-ci
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          path: wheel-source
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Install pinned Rust MSVC toolchain
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc --version --verbose
+          cargo --version
+      - name: Build, validate and exercise installed native wheels
+        run: |
+          mkdir -p wheel-source/publish/ci
+          cp wheel-ci/publish/ci/{release-check.sh,native_wheel_tests.py,constraints.txt} wheel-source/publish/ci/
+          cp wheel-ci/publish/wheel_matrix.py wheel-source/publish/
+          cd wheel-source
+          publish/ci/release-check.sh build windows-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: wheel-source/windows-dist/
+          if-no-files-found: error
+
   test:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
         python: ['3.13']
     env:
+      # Bound worker heaps on 16 GiB hosted runners; retain all selected tests.
+      RELEASE_CHECK_WORKERS: '2'
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
@@ -93,10 +163,9 @@ jobs:
         # tagging; see docs/STATUS.md#release-qualification.
         run: publish/ci/release-check.sh test
   publish:
-    needs: [build, test]
-    # A branch dispatch rehearses build and test; a tag dispatch can recover a
-    # partially uploaded release, after every required check passes again.
-    if: github.ref_type == 'tag'
+    needs: [build, test, windows-wheel]
+    # Dispatches and their reruns only build artifacts, even when launched on a tag.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: pypi
@@ -115,6 +184,14 @@ jobs:
           path: dist/
       - name: Check distributions before upload
         run: publish/ci/release-check.sh check-dist dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-windows
+          path: windows-dist/
+      - name: Check and include the Windows native wheel
+        run: |
+          python publish/wheel_matrix.py windows-dist --profile native --platform win_amd64
+          cp windows-dist/hfmodem/*.whl dist/hfmodem/
       - name: Publish hfhost
         uses: pypa/gh-action-pypi-publish@release/v1
         with:

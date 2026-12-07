@@ -53,7 +53,7 @@ def session(patch):
     s.client = SimpleNamespace(closed=False, connected=False, ptt=False, pending=False, link_generation=0)
     s.mail_ack = MailAckOwner(s)
     s.flow = SimpleNamespace(state=BackendState.MONITORING, dial=CALLING_HZ[20],
-                             qsy_phase=None, qsy_slot=3)
+                             qsy_phase=None, qsy_slot=3, _channel=None)
     s.broadcast = SimpleNamespace(active=False, phase='waiting for admission', selected=None)
     s.email = SimpleNamespace(draft=None, waiting=False, phase=None)
     s.bbs_host = SimpleNamespace(active=False, name='example.txt')

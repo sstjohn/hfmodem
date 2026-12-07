@@ -431,7 +431,7 @@ LSB-first · continuous phase · no CRC</pre>
   <div class="sechead">
     <span class="n">THE ARQ CYCLE</span>
     <h2>ARQ timing and the host interface</h2>
-    <p>PACTOR uses cycle-locked stop-and-wait ARQ with control signals for acknowledgements, repeats and rate changes. Shrike exposes an SCS PTC serial host interface.</p>
+    <p>PACTOR uses cycle-locked stop-and-wait ARQ with control signals for acknowledgements, repeats and rate changes. Shrike exposes a serial host interface.</p>
   </div>
 
   <div class="grid cols7-5">
@@ -544,7 +544,7 @@ LSB-first · continuous phase · no CRC</pre>
       <tr><td>Carrier swap</td><td class="mono">tones swapped per cycle (involution, fixes 5↔12) — frequency diversity</td></tr>
       <tr><td>Speed adaptation</td><td class="mono">climb on ACK, drop on NAK (CS4 / CS5)</td></tr>
       <tr><td>Link-layer FSM</td><td class="mono">stop-and-wait + gear-shift + graceful disconnect</td></tr>
-      <tr><td>Host interface</td><td class="mono">SCS PTC serial hostmode</td></tr>
+      <tr><td>Host interface</td><td class="mono">Serial hostmode</td></tr>
     </tbody></table></div></div>
   </details>
 
@@ -553,7 +553,8 @@ LSB-first · continuous phase · no CRC</pre>
 
 <section id="pactor4"><div class="wrap"><div class="sechead"><h2>PACTOR-4: experimental, partial support</h2>
 <p>Shrike decodes selected chirp, changeover and normal frames from recordings. It also has transmit waveforms and an experimental link and host-data path.</p>
-<p>Coverage is incomplete. Normal-long SL6–10 decoding is available as offline diagnostics, outside the live receiver. Robust-long transmission is unimplemented.</p>
+<p>Coverage is incomplete. Live normal-long dispatch supports bounded SL5–10 decoding. Robust-long TX supports SL2/3 SF16 and SL4 SF8. Synthetic audio and local waveform tests do not establish on-air acceptance at every level.</p>
+<p><a href="../pactor3-operation.md">P3 operation and campaigns</a> · <a href="../pactor-robust.md">Robust connect</a> · <a href="../pactor-unproto.md">Receive-only unproto</a> · <a href="../pactor4-mail-experiment.md">Experimental P4 mail</a>.</p>
 <p>Recorded replay reaches a CMS prompt and queues B2F login/proposal traffic. <strong>No successful on-air PACTOR-4 mail transfer has been demonstrated.</strong> The Winlink results below are PACTOR-1 and PACTOR-3.</p>
 <p><a href="pactor4-explained.html">PACTOR-4 protocol guide</a> covers packet families, coding, permutations and the PRNG. <a href="../STATUS.md#pactor-4">Support and limits</a>.</p>
 </div></div></section>

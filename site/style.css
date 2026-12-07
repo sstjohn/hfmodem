@@ -706,3 +706,13 @@ footer nav {
 .replay-button { display:inline-flex; align-items:center; justify-content:center; gap:20px; min-height:44px; padding:10px 18px; background:var(--ink); color:var(--bg); font:600 14px/1.4 system-ui,sans-serif; text-decoration:none; }
 .replay-button:hover { text-decoration:underline; text-underline-offset:4px; }
 @media (max-width:700px) { .cycle .figure-heading { align-items:stretch; } .replay-button { width:100%; } }
+
+.visually-hidden {
+  position:absolute;
+  width:1px;
+  height:1px;
+  overflow:hidden;
+  clip:rect(0 0 0 0);
+  clip-path:inset(50%);
+  white-space:nowrap;
+}

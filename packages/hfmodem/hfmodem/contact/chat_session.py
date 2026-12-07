@@ -616,7 +616,7 @@ class SessionAdapter:
         if self._monitor_epoch is not None and self._monitor_epoch != epoch:
             self._coverage.clear()
         self._monitor_epoch = epoch
-        slot = next((n for n in f.codec.slots if v.slot_frequency(f.band, n, f.codec) == f.dial), None)
+        slot = next((n for n, hz in f.channel_plan.slots if hz == f.dial), None)
         key, description, next_action = se._operator_phase()
         phase, subphase = key if isinstance(key, tuple) else (key, None)
         pending, data_text = se._data_status()
@@ -624,7 +624,8 @@ class SessionAdapter:
         setup = tuple((str(k), str(val)) for k, val in (se.band_setup or {}).items())
         p = s.initial_snapshot()
         identity = s.Identity(c.mycall, se.idcall, f.band, f.dial, se.calling_hz, slot,
-                              c.bandwidth, se._band_fault, setup)
+                              c.bandwidth, se._band_fault, setup, f.channel_plan.protocol, f.channel_plan.profile,
+                              f.channel_plan.id, f.channel_plan.revision, se.link.attachment)
         link = s.Link(c.link_generation,
             'host-lost' if c.closed else 'closing' if se._closing else 'established' if c.connected else
             'connecting' if c.pending or f.state is v.State.CONNECTING else 'idle',
@@ -681,7 +682,8 @@ class SessionAdapter:
             file_state, self._mailbox, self._notices,
             s.MailAckState(ack.generation, ack.state, ack.kind, ack.result, ack.reason), parking_state)
         heard = tuple(s.HeardRow(e.n, e.call, e.slot, e.bw, e.sn, e.at, e.beacon, e.grid,
-                                e.status, e.via, e.band, se.where(e)) for e in se.heard)
+                                e.status, e.via, e.band, se.where(e), e.observation_id,
+                                e.revision, e.observation) for e in se.heard)
         if self._quit:
             slots, table_at = self._receive.slots, self._receive.table_audio_time
         else:
@@ -711,6 +713,10 @@ class SessionAdapter:
                        receive=self._receive, ownership=self._ownership, capabilities=capabilities)
 
     def _capability(self, kind, *, code=None, reason=None):
+        if (s.ACTIONS[kind][1] is s.Effect.X and kind not in
+                ('chat.close', 'chat.exit', 'chat.cancel_wait', 'buffer.clear')
+                and not self.session.link.capabilities.connected_tx):
+            code, reason = 'attachment-fenced', self.session.link.capabilities.unavailable_reason
         family = SERVICE_FAMILIES.get(kind)
         reservation = self._reservations.get(family, s.ServiceReservation(family, 'available', None)) if family else None
         if reservation and reservation.state != 'available':
@@ -731,6 +737,8 @@ class SessionAdapter:
         if cap.availability == 'blocked':
             return cap
         try:
+            if s.effect(action) is s.Effect.X and not isinstance(action, (s.ChatClose, s.ChatExit, s.ChatCancelWait, s.BufferClear)):
+                c._admit()
             if se.broadcast.possibly_outstanding and isinstance(action, (
                     s.ChatCall, s.ChatAnswer, s.ChatCQ, s.VMailCollect, s.BandSet, s.FollowSet,
                     s.AutoSet, s.AwaySet, s.AwayBack)):
@@ -765,14 +773,13 @@ class SessionAdapter:
             if isinstance(action, s.ChatCall):
                 v.callsign(action.peer)
                 if action.slot is not None:
-                    v.slot_frequency(se.flow.band, action.slot, se.flow.codec)
+                    se.flow.slot_frequency(action.slot)
             if isinstance(action, s.ChatAnswer):
-                if not 1 <= action.heard_number <= len(se.heard):
-                    raise ValueError('heard number outside current list')
-                if se.heard[action.heard_number - 1].band not in (None, se.flow.band):
-                    raise ValueError('heard station is on another band')
+                if action.observation_id is None or action.observation_revision is None:
+                    raise ValueError('answer requires observation identity and revision')
+                se.check_answer(action.heard_number, action.observation_id, action.observation_revision)
             if isinstance(action, (s.ChatQSY, s.ChatCQ)) and action.slot is not None:
-                v.slot_frequency(se.flow.band, action.slot, se.flow.codec)
+                se.flow.slot_frequency(action.slot)
             if isinstance(action, s.ChatQSY) and se.steps is not None:
                 raise ValueError('another exchange is in progress')
             if isinstance(action, s.BBSList):
@@ -922,7 +929,7 @@ class SessionAdapter:
                 if isinstance(a, s.ChatCall):
                     se.call(a.peer, a.slot, auto_qsy=a.auto_qsy)
                 elif isinstance(a, s.ChatAnswer):
-                    se.answer(a.heard_number)
+                    se.answer(a.heard_number, a.observation_id, a.observation_revision)
                 elif isinstance(a, s.ChatCQ):
                     se.cq(a.slot, a.repeat)
                 else:
@@ -988,6 +995,11 @@ class SessionAdapter:
                 row = se.mailbox.read(a.number)
                 header = s.MailHeader(a.number, row['id'], row['direction'], row['from'], row['to'], row['subject'], row['utc'])
                 disposition = Disposition('done', s.MailBody(header, row['body']))
+            elif isinstance(a, s.ChessCommand):
+                from .chess_service import command
+                text = command(se.mailbox.root / 'chess', a.command)
+                se.say(text)
+                disposition = Disposition('done', s.HelpText('chess', text))
             elif isinstance(a, s.ChatHelp):
                 disposition = Disposition('done', s.HelpText(a.topic, '\n'.join(se.COMMANDS)))
             else:

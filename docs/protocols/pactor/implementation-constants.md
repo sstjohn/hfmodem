@@ -2,10 +2,10 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # PACTOR implementation constants
 
-PACTOR is an **alpha** implementation. PACTOR-3 has successful mail exchanges.
-PACTOR-4 is an extension still under development, with narrower recorded and
-live protocol evidence.
-A recovered waveform or CRC-clean frame does not, by itself,
+PACTOR-1 and PACTOR-3 are **beta**. PACTOR-2 and PACTOR-4 are experimental.
+PACTOR-3 has successful mail exchanges. See [status](../../STATUS.md) for
+per-generation evidence and current changes that are not yet flown.
+A decoded waveform or CRC-clean frame does not, by itself,
 prove a complete interoperable mail session.
 
 The [illustrated guide](../../viz/pactor-explained.html) explains the signal and
@@ -70,41 +70,27 @@ is a separate packet-path rule. LLRs use positive values for bit zero.
 |---|---|
 | Constituent recurrence, termination and packing | [p4coding.rsc_encode](../../../packages/hfmodem/hfmodem/shrike/p4coding.py#L72), [p4coding.rsc_terminate](../../../packages/hfmodem/hfmodem/shrike/p4coding.py#L84), [p4coding.puncture](../../../packages/hfmodem/hfmodem/shrike/p4coding.py#L117); soft trellis and component exchange in [p4decode](../../../packages/hfmodem/hfmodem/shrike/p4decode.py). |
 | Status, CRC and packet-reset whitener | [p4frame](../../../packages/hfmodem/hfmodem/shrike/p4frame.py); status E/S1S0/M2M1M0/C1C0, payload + status + X.25 CRC little-endian, XOR register seed `0x00B770CD` with feedback `0x48000000` over all net bytes. |
-| C2 tables and integrity | [p4c2](../../../packages/hfmodem/hfmodem/shrike/p4c2.py); all 13 supported sizes, compressed-resource digests, canonical u16-LE permutation digests, base construction and replay order. [Full derivation and resource downloads](pactor4-c2-derivation.md). |
-| Original stochastic constructor and recipes | [__main__](../../../packages/hfmodem/hfmodem/shrike/c2proof/__main__.py) and [cml_generate.c](../../../packages/hfmodem/hfmodem/shrike/c2proof/cml/cml_generate.c) Twelve exact seed/history recipes; original 1160 seed/history unresolved. [Attribution](../../../packages/hfmodem/hfmodem/shrike/c2proof/NOTICE.md). |
+| C2 tables and integrity | [p4c2](../../../packages/hfmodem/hfmodem/shrike/p4c2.py); all 13 supported sizes, compressed-resource digests, canonical u16-LE permutation digests, base construction and replay order. [Table resources and limits](pactor4-c2-derivation.md). |
+| Table tools | [Table checks](../../../packages/hfmodem/hfmodem/shrike/c2proof/__main__.py), [table generator](../../../packages/hfmodem/hfmodem/shrike/c2proof/cml/cml_generate.c) and [resource notice](../../../packages/hfmodem/hfmodem/shrike/c2proof/NOTICE.md). These tools are separate from packet timing and host delivery. |
 | Symbol permutation and constellation labels | [tablegen.INTERLEAVERS](../../../packages/hfmodem/hfmodem/shrike/tablegen.py#L126), [tablegen.p4_symbol_permutation](../../../packages/hfmodem/hfmodem/shrike/tablegen.py#L146) and [tablegen.p4_constellation_points](../../../packages/hfmodem/hfmodem/shrike/tablegen.py#L156); arithmetic construction, Gray PSK ordering and the special 16/32-point geometries with scale/quantisation convention. |
 | Normal SHORT coding | [p4shorttx](../../../packages/hfmodem/hfmodem/shrike/p4shorttx.py) (352 systematic bits, 43 net bytes); [p4shortlevels](../../../packages/hfmodem/hfmodem/shrike/p4shortlevels.py) for widths 1–3 and [p4qam16](../../../packages/hfmodem/hfmodem/shrike/p4qam16.py) for width 4. The SHORT symbol permutation covers 1056 body symbols. |
-| Normal LONG coding | [p4longtx](../../../packages/hfmodem/hfmodem/shrike/p4longtx.py) / [p4long](../../../packages/hfmodem/hfmodem/shrike/p4long.py) for the BPSK path; [p4longrates](../../../packages/hfmodem/hfmodem/shrike/p4longrates.py) specifies SL6–10 widths 1–5, 4968 symbols, systematic sizes 4140/8280/12420/16560/20700 and net bytes 517/1034/1552/2069/2587. This higher-order module is a standalone diagnostic path, not a claim of live dispatch at every level. |
+| Normal LONG coding | [p4longtx](../../../packages/hfmodem/hfmodem/shrike/p4longtx.py) / [p4long](../../../packages/hfmodem/hfmodem/shrike/p4long.py) for the BPSK path; [p4longrates](../../../packages/hfmodem/hfmodem/shrike/p4longrates.py) specifies SL6–10 widths 1–5, 4968 symbols, systematic sizes 4140/8280/12420/16560/20700 and net bytes 517/1034/1552/2069/2587. The live receiver dispatches these paths with bounded decoding. Synthetic audio tests cover SL5–10; shared header assumptions do not establish on-air acceptance at each level. |
 | Training, pulse and spread factors | [p4normal](../../../packages/hfmodem/hfmodem/shrike/p4normal.py) gives 32-symbol CAZAC training and block layouts; [p4rx](../../../packages/hfmodem/hfmodem/shrike/p4rx.py) has the exact 129-tap pulse and SF8 chips; [p4sig](../../../packages/hfmodem/hfmodem/shrike/p4sig.py) has 1800 chip/s, 1500 Hz centre, SF16 and Chu header templates. Packet callers select the layout; this primitive does not infer header meanings. |
+| Robust LONG and waveform adapter | [p4robustlongtx](../../../packages/hfmodem/hfmodem/shrike/p4robustlongtx.py) renders SL2/3 SF16 and SL4 SF8. [p4waveforms](../../../packages/hfmodem/hfmodem/shrike/p4waveforms.py) connects packet forms to the timed transmitter. Local tests establish waveform behavior, not peer acceptance or completed P4 mail. |
 | Robust words, packets and entry | [p4robusttx](../../../packages/hfmodem/hfmodem/shrike/p4robusttx.py), [p4robustc2](../../../packages/hfmodem/hfmodem/shrike/p4robustc2.py), [p4robustrx](../../../packages/hfmodem/hfmodem/shrike/p4robustrx.py) and [p4words](../../../packages/hfmodem/hfmodem/shrike/p4words.py) define differential words, masks, spreading, robust-body geometry and placed receive rules. [p4sf8rx](../../../packages/hfmodem/hfmodem/shrike/p4sf8rx.py) defines SF8 geometry. [p4chirp](../../../packages/hfmodem/hfmodem/shrike/p4chirp.py) specifies chirp entry, shaping and CRC offset, using the marker/pulse laws in [pactor2](../../../packages/hfmodem/hfmodem/shrike/pactor2.py) and [p2rx](../../../packages/hfmodem/hfmodem/shrike/p2rx.py); [p4breakin](../../../packages/hfmodem/hfmodem/shrike/p4breakin.py) / [p4breakintx](../../../packages/hfmodem/hfmodem/shrike/p4breakintx.py) define break-in packets. |
 | Header interpretation and session timing | [p4short](../../../packages/hfmodem/hfmodem/shrike/p4short.py), [p4receiver](../../../packages/hfmodem/hfmodem/shrike/p4receiver.py), [p4turn](../../../packages/hfmodem/hfmodem/shrike/p4turn.py) and [p4host](../../../packages/hfmodem/hfmodem/shrike/p4host.py) separate waveform identification, ACK eligibility, timed turn-taking, source framing and host delivery. Use their documented eligibility rules rather than treating every CRC pass as an ACK. |
 
-## Compact tables and provenance
+## Compact table construction
 
-Runtime reconstruction is deterministic: concatenate stride-`isqrt(N)` walks,
-then replay the published ordered index swaps. Validate the resulting bijection
-and its canonical hash before using it as a direct gather. All thirteen tables,
-including **1160**, are exactly reconstructible this way. The swap records
-correct the arithmetic base; they are not the accepted-swap history of the
-original random constructor. The 1160 resource has 22 corrections. It is not
-presented as a recovered original seed or a documented generator-state doping
-recipe.
-
-The original CML constructor is a separate reproducibility route for twelve
-tables. Seed, prior construction stages, continuous generator state, draw rounding,
-guard windows and accepted-swap counts are all necessary. The
-[derivation](pactor4-c2-derivation.md) gives those recipes and known limits.
-Knowing the deployed permutation and knowing its original generation history
-are distinct evidence claims.
+The runtime concatenates stride-`isqrt(N)` walks and applies ordered index
+swaps. All thirteen tables, including 1160, have canonical hashes and complete
+resources. Validate the resulting bijection and hash before direct gathering.
+The 1160 resource has 22 corrections. See the
+[table reference](pactor4-c2-derivation.md) for resource downloads.
 
 ## Reading the remaining limits
 
-The source deliberately includes generic primitives, diagnostic decoders and
-measured waveform clones alongside live packet paths. In particular,
-`p4shorttx` and `p4longtx` document the provenance and semantic limits of their
-measured headers. Those values enable reproduction of that waveform; they do
-not fully specify every header meaning or prove peer acceptance of an arbitrary
-new transmission. [P4 framing](pactor4-framing.md) and the
-[implementation status](../../STATUS.md) retain those limits. This map provides
-the constants used by this implementation, rather than asserting a fully closed
-specification of every proprietary PACTOR-4 behavior.
+Generic primitives, diagnostic decoders and live packet paths have different
+coverage. Header arrays do not specify every header meaning. A locally rendered
+waveform does not establish peer acceptance. [P4 framing](pactor4-framing.md)
+and [status](../../STATUS.md) describe the remaining limits.

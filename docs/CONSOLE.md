@@ -2,7 +2,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # Console and operator tools
 
-The console provides per-mode monitoring, bounded PACTOR/VARA/ARDOP/RPR Winlink
+The console provides per-mode monitoring, including receive-only SafecomLink
+for P1 broadcasts and RUP beacons, bounded PACTOR/VARA/ARDOP/RPR Winlink
 attempts and campaigns, Kestrel chat with VarAC peers, supervised voice and CW,
 ALE/HFLINK, HF selcall, and a logbook with audio replay. The project remains an experimental prerelease for developers only. Successful live-radio
 mail exchanges are established; experimental waveform and host interoperability
@@ -179,7 +180,7 @@ hfmodem console pactor peers
 hfmodem console pactor fly N1TEST --band 40 --sense --no-witness --dry-run
 hfmodem console vara fly N1TEST --band 40 --bw 2300 --direction rx --sense --no-witness --dry-run
 hfmodem console ardop fly N1TEST --band 40 --bw 500 --sense --no-witness --dry-run
-hfmodem console pactor campaign --band 40 --cycles 1 --sense --no-witness --dry-run
+hfmodem console pactor campaign --band 40 --cycles 1 --pactor 3 --sense --no-witness --dry-run
 hfmodem console log
 ```
 
@@ -198,6 +199,12 @@ command or a local decode does not establish delivery to the far end.
 `--power WATTS` sets the radio's RF power at the start of a flight in place of
 the preset's, and every flight and chat session lowers a radio found above
 `[rig] power_clamp_w` to it; see [the station file](CONFIG.md#transmit-power).
+
+For PACTOR, use [P3 mail and campaign selection](pactor3-operation.md),
+[robust connect](pactor-robust.md), [experimental P4 mail](pactor4-mail-experiment.md)
+and [P4 opening](pactor4-entry.md). The [traffic key](implementation/pactor/console-traffic.md)
+explains prepared, cancelled and committed TX and unread receive loss.
+For passive P1/RUP reception use [SafecomLink](pactor-unproto.md).
 
 ## Robust Packet Winlink
 

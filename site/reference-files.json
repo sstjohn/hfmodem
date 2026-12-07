@@ -218,5 +218,18 @@
   "evidence/pactor4-k4spb-1027/README.md",
   "evidence/pactor4-ve3kpg-0929/README.md",
   "evidence/vara-mail-0918/README.md",
-  "docs/protocols/pactor/pactor4-prng.md"
+  "docs/protocols/pactor/pactor4-prng.md",
+  "docs/pactor3-operation.md",
+  "docs/pactor-robust.md",
+  "docs/pactor-unproto.md",
+  "docs/pactor4-entry.md",
+  "docs/pactor4-mail-experiment.md",
+  "docs/rup-rx.md",
+  "packages/hfmodem/hfmodem/shrike/p4robustlongtx.py",
+  "packages/hfmodem/hfmodem/shrike/p4waveforms.py",
+  "packages/hfmodem/hfmodem/shrike/unproto.py",
+  "packages/hfmodem/hfmodem/shrike/safecomlink.py",
+  "packages/hfmodem/hfmodem/shrike/rup.py",
+  "packages/creance/creance/monitor/runners/shrike_runner.py",
+  "packages/hfmodem/hfmodem/tests/shrike/test_p4_greeting_v27_1205.py"
 ]

@@ -520,6 +520,8 @@ class FakeSession:
                 ('application.email.waiting', draft.kind == 'email'),
                 ('operation.phase', s.Phase.VMAIL_ACK if draft.kind == 'vmail' else s.Phase.EMAIL)))
             return self._wait(request, s.MailResult(draft.kind, 'smr' if draft.kind == 'vmail' else 'er'))
+        if kind == 'chess.command':
+            return Disposition('done', s.HelpText('chess', 'Offline chess (simulated)'))
         if kind in ('chat.send', 'chat.tag', 'inquire.heard', 'bbs.input'):
             text = (a.text if hasattr(a, 'text') else '<LHR>' if kind == 'inquire.heard'
                     else f'<{a.name}' + (f':{a.value}' if a.value is not None else '') + '>')

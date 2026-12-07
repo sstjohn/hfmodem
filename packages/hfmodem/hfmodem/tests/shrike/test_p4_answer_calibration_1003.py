@@ -64,7 +64,7 @@ def test_evidence_is_required_and_zero_restores_prior_value(tmp_path):
     assert timing.latency_samples == round(.007 * FS)
 
 
-@pytest.mark.parametrize('offset', [.888, .910, .940])
+@pytest.mark.parametrize('offset', [.888, .926, .940])
 def test_offset_workaround_cannot_be_combined(tmp_path, offset):
     args = onair.build_parser().parse_args(['--p4-link', '--p4-answer-offset', str(offset)])
     args.tx_timing_plan = plan(tmp_path)

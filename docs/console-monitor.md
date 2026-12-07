@@ -21,6 +21,8 @@ and paging, use the [HFLINK console](console-hflink.md).
 
 ```sh
 hfmodem console pactor monitor
+hfmodem console safecomlink monitor
+hfmodem console safecomlink monitor --wav capture.wav
 hfmodem console rtty monitor --freq 14080
 hfmodem console vara monitor NS0A --band 40
 hfmodem console ardop monitor --peer W6IDS-40m-7061500-500
@@ -54,6 +56,7 @@ it does not tune the radio.
 
 | Command mode | What it decodes | Receive selection |
 |---|---|---|
+| `safecomlink` | P1 beacons, CQs, broadcasts and RUP beacons | Receive only; [fields and limits](pactor-unproto.md) |
 | `pactor` | PACTOR family receivers | Automatic within the PACTOR family |
 | `vara` | VARA | Automatic |
 | `ardop` | ARDOP | Automatic |
@@ -101,6 +104,9 @@ PACTOR monitoring is passive observation of the existing receiver outputs;
 it does not establish an ARQ session or promise to reconstruct arbitrary
 third-party mail.
 PACTOR-4 recognition is experimental.
+For opt-in unproto subscriptions, application verification labels, repeated
+copies and incomplete messages, see [SafecomLink](pactor-unproto.md).
+The integrated receive-only path is not yet flown as of December 5, 2026.
 Sabir's passive
 monitor recognizes its existing beacon and control formats. MOD monitoring
 does not claim to decode the unknown payload coding.

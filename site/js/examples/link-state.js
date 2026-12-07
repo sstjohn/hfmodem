@@ -5,8 +5,8 @@ export function setWaveforms(catalog){waveforms=catalog;}
 export function listenSources(manifest){return (manifest.sources||[{id:'rx',kind:manifest.recording.kind,url:manifest.recording.url,offset_s:0}]).filter(s=>s.url&&s.offset_s!==null);}
 export function waveformRows(protocol,bw){return Object.values(waveforms).filter(r=>protocol==='VARA'?r.protocol==='VARA'&&r.bandwidth_hz===bw:r.protocol.startsWith(protocol)).sort((a,b)=>a.protocol.localeCompare(b.protocol)||a.level-b.level);}
 // Replay evidence only: no future events, no inferred delivery or negotiated rate.
-const good = e => /^(CRC pass|decoded control|logged PTT)/.test(e.status || '');
-const localTx = e => e.evidence_type==='ptt' || !!e.transmit_label || e.tx_confirmed===true;
+const good = e => (e.identity_provenance==='live log'&&e.identity_verified===true)||/^(CRC pass|decoded control|logged PTT)/.test(e.status || '');
+const localTx = e => (e.identity_provenance==='live log'&&e.direction==='tx') || e.evidence_type==='ptt' || !!e.transmit_label || e.tx_confirmed===true;
 const txStart = e => e.burst_t0 ?? e.t0;
 const txEnd = e => e.burst_t1 ?? e.t1;
 const text = e => [e.kind,e.transmit_label].filter(Boolean).join(' ');
@@ -101,7 +101,7 @@ export function evidenceClass(e) {
   if(s.startsWith('CRC pass'))return 'verified';
   if(/CRC failed|body decode failed|truncated body/.test(s))return 'failed';
   if(/partial|training lock|header-only control|header candidate/.test(s))return 'partial';
-  if(s.startsWith('decoded control'))return 'control';
+  if(s.startsWith('decoded control')||(e.identity_provenance==='live log'&&e.frame_type==='control'&&e.direction==='rx'))return 'control';
   if(localTx(e)||s.startsWith('logged PTT'))return 'tx';
   return 'candidate';
 }
@@ -136,8 +136,8 @@ export function byteRecords(event, source=null) {
   if(!event)return [];
   // A chosen receiver must stand on its own evidence; never borrow another's bytes.
   const rows=source&&source!==event.source_id?(event.views?.[source]?.decoded||[]):[event];
-  return rows.filter(e=>(e.status||'').startsWith('CRC pass')).flatMap(e=>(e.payloads||[]).map((p,index)=>({
-    ...p,index,kind:e.kind,status:e.status,t0:e.t0??event.t0,t1:e.t1??event.t1,
+  return rows.filter(e=>(e.replay_evidence?.status||e.status||'').startsWith('CRC pass')).flatMap(e=>(e.payloads||[]).map((p,index)=>({
+    ...p,index,kind:e.replay_evidence?.kind||e.kind,status:e.replay_evidence?.status||e.status,provenance:e.payload_provenance,t0:e.t0??event.t0,t1:e.t1??event.t1,
     available_at_s:e.available_at_s??e.t1??event.t1,combined:!!e.combined
   })));
 }

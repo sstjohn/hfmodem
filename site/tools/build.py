@@ -17,6 +17,8 @@ import posixpath
 from urllib.parse import quote, unquote, urljoin, urlsplit
 import references
 import accessibility
+import logbook_pages
+import published_paths
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE = 'https://' + (ROOT / 'site/CNAME').read_text().strip() + '/'
@@ -93,7 +95,11 @@ MOVED = {f'docs/protocols/{name}': f'docs/implementation/{name}' for name in (
 # Search titles and descriptions for the site's own pages, by output route.
 METADATA = {
     'index.html': (
-        'hfmodem: the first open-source PACTOR-3 modem',
+        'W9SSJ station logbook · hfmodem',
+        'Recorded contacts from W9SSJ. Listen to an exchange and inspect what crossed the air.'
+        ),
+    'about/index.html': (
+        'hfmodem: PACTOR-3 software modem',
         'A free, open-source HF data modem for PACTOR-1, -2 and -3. It also supports VARA, ARDOP, '
         'Robust Packet, ALE, selcall, voice and CW, and monitors text modes.'),
     'pactor/index.html': (
@@ -195,6 +201,10 @@ METADATA = {
 }
 
 
+# Explicit page descriptions take precedence over catalogue defaults.
+METADATA = logbook_pages.metadata() | METADATA
+
+
 def page_route(path, home):
     return path.resolve().relative_to((path.parent / home).resolve()).as_posix()
 
@@ -276,7 +286,7 @@ MISSING = '''<!doctype html>
 <link rel="stylesheet" href="/style.css"></head><body>
 <header class="wrap masthead">
 <a class="brand" href="/" aria-label="hfmodem home">hf<span>modem</span></a>
-<nav aria-label="Main navigation"><a href="/#modes">Modes</a><a href="/#results">Results</a><a href="/#run">Winlink mail</a><a href="/#operate">Monitor &amp; call</a></nav>
+<nav aria-label="Main navigation"><a href="/about/#modes">Modes</a><a href="/about/#results">Results</a><a href="/start/#winlink">Winlink mail</a><a href="/start/#console">Monitor &amp; call</a></nav>
 </header>
 <main class="wrap document">
 <h1>Not found</h1>
@@ -413,15 +423,33 @@ def build(output):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / source, target)
     shutil.copyfile(ROOT / 'docs/viz/guide.css', output / 'guide.css')
-    index = (ROOT / 'site/index.html').read_text()
+    index = logbook_pages.home((ROOT / 'site/index.html').read_text(), logbook_pages.public_rows())
     colophon = COLOPHON.format(home='./').replace(
         'Saul St John', '<a href="https://ssj.lol/" rel="author">Saul St John</a>', 1)
     write_page(output / 'index.html', index.replace(MARK, colophon), homepage=True)
-    examples = output / 'examples'
+    for route in ('about','start'):
+        target = output / route / 'index.html'
+        target.parent.mkdir(exist_ok=True)
+        write_page(target, (ROOT / 'site' / route / 'index.html').read_text().replace(MARK, COLOPHON.format(home='../')), '../')
+    examples = output / 'examples' 
     shutil.copytree(ROOT / 'site/examples', examples, dirs_exist_ok=True)
     for page in examples.rglob('*.html'):
+        if page.parent.parent==examples/'logbook':
+            continue  # Catalogue entries are regenerated below from the same template.
         home = '../' * (len(page.relative_to(output).parts) - 1)
-        write_page(page, page.read_text().replace(MARK, COLOPHON.format(home=home)), home)
+        text = page.read_text()
+        if page.parent.parent==examples and (page.parent/'manifest.json').is_file() and 'id="workspace"' in text:
+            logbook_pages.exchange.compact(page.parent)
+            manifest = json.loads((page.parent/'manifest.json').read_text())
+            entry = next((e for e in logbook_pages.catalogue.load()['entries'] if e.get('replay')==page.parent.name), None)
+            if entry is None:
+                entry = dict(id=page.parent.name, peer=manifest['call'], mode=manifest['protocol'],
+                             band=f"{manifest['session']['band_m']} m", started_utc=manifest['started_utc'],
+                             replay=page.parent.name, label=manifest['comparison']['original_summary'])
+            caption = re.search(r'<p class="example-caption">.*?</p>', text)
+            text = logbook_pages.exchange.render(entry, manifest,
+                replay_base=f'/examples/{page.parent.name}/', supplement=caption[0] if caption else '')
+        write_page(page, text.replace(MARK, COLOPHON.format(home=home)), home)
     # Explicit reviewed public assets only; the moving frontend workspace
     # is never read by the site build.
     demo = output / 'demo'
@@ -440,9 +468,9 @@ def build(output):
             '<div class="site-heading"><a class="site-home" href="../" '
             'aria-label="hfmodem home">hfmodem</a>'
             '<nav class="site-global-nav" aria-label="Main navigation">'
-            '<a href="../#modes">Modes</a><a href="../#results">Results</a>'
-            '<a href="../#run">Winlink mail</a><a href="../#operate">Monitor &amp; call</a></nav></div>', text, count=1)
-        text = text.replace('<a class="site-home" href="../README.md">Documentation</a>', '<a class="site-home" href="../">Home</a>')
+            '<a href="../about/#modes">Modes</a><a href="../about/#results">Results</a>'
+            '<a href="../start/#winlink">Winlink mail</a><a href="../start/#console">Monitor &amp; call</a></nav></div>', text, count=1)
+        text = text.replace('<a class="site-home" href="../README.md">Documentation</a>', '<a class="site-home" href="../">Logbook</a>')
         text, nav_count = re.subn(r'<nav class="site-nav"[^>]*>.*?</nav>',
                                  lambda _: mode_navigation(filename), text, count=1, flags=re.S)
         if nav_count != 1:
@@ -481,7 +509,7 @@ def build(output):
 <a class="skip" href="#main">Skip to content</a>
 <header class="wrap masthead">
 <a class="brand" href="../" aria-label="hfmodem home">hf<span>modem</span></a>
-<nav aria-label="Main navigation"><a href="../#modes">Modes</a><a href="../#results">Results</a><a href="../#run">Winlink mail</a><a href="../#operate">Monitor &amp; call</a></nav>
+<nav aria-label="Main navigation"><a href="../about/#modes">Modes</a><a href="../about/#results">Results</a><a href="../start/#winlink">Winlink mail</a><a href="../start/#console">Monitor &amp; call</a></nav>
 </header>
 <main id="main" class="wrap document">{body}</main>
 <footer class="wrap">{deep}</footer></body></html>'''
@@ -515,8 +543,24 @@ def build(output):
                         f'<p>This page moved to <a href="{target}">{html.escape(new)}</a>.</p>',
                         f'<meta http-equiv="refresh" content="0; url={target}">'
                         f'<script>location.replace({json.dumps(target)} + location.hash)</script>')
+    shutil.copyfile(ROOT / "site/logbook.css", output / "logbook.css")
+    (output/'js/logbook/recording.mjs').unlink(missing_ok=True)
+    logbook_pages.build_entries(output, write_page)
+    logbook_pages.write_spectra(output)
+    logbook_pages.build_indexes(output, write_page, logbook_pages.public_rows())
+    # Preserve retired HTML addresses with the site's existing forwarding format.
+    for route in json.loads((ROOT / 'site/tools/retired-logbook-paths.json').read_text()):
+        page = output / route
+        if page.exists():
+            continue  # A later catalogue may legitimately reuse a browse route.
+        write_reference(output, Path(route), 'Station logbook',
+                        '<p>This entry was retired. <a href="/">Station logbook</a>.</p>',
+                        '<meta http-equiv="refresh" content="0; url=/">'
+                        '<script>location.replace("/")</script>')
+    published_paths.check(output, published_paths.baseline())
     write_sitemap(output)
     (output / f'{INDEXNOW_KEY}.txt').write_text(INDEXNOW_KEY)
+    logbook_pages.inventory(output)
 
 
 def write_sitemap(output):

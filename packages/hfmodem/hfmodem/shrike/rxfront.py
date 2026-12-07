@@ -1354,6 +1354,19 @@ def _cs_coherence(Z: dict, delay: int, st: int, ci: int) -> float:
     return num / den if den else 0.0
 
 
+def _cs_coherences(Z: dict, delay: int, starts: list[int], ci: int) -> np.ndarray:
+    """The scalar coherent metric over one decoded alignment plateau."""
+    signs = 1.0 - 2.0 * rx._CS_TABLE[ci]
+    idx = np.asarray(starts)[:, None] + np.arange(spec.CS_BITS_PER_TONE + 1) * SPS + delay
+    num, den = np.zeros(len(starts)), np.zeros(len(starts))
+    for cn in HDR_TONES:
+        y = Z[cn][idx]
+        d = y[:, 1:] * np.conj(y[:, :-1])
+        num += (d.real * signs).sum(axis=1)
+        den += np.abs(d).sum(axis=1)
+    return np.divide(num, den, out=np.zeros_like(num), where=den != 0)
+
+
 def _best_cs(Z: dict, delay: int, pos: int,
              span: range | None = None) -> tuple[int, int, int]:
     """Nearest control signal over the burst around `pos`, at its best alignment.
@@ -1400,13 +1413,17 @@ def _best_cs(Z: dict, delay: int, pos: int,
         env = _tone_envelope(Z, delay, base, span[-1] + 21 * SPS)
     best = (0, 99, pos)
     plateau: list[int] = []
-    for st in span:
-        if st < 0:
-            continue
-        bits = rx.cs_bits(Z, st, delay)
-        if bits is None:
-            break
-        ci, be = rx.nearest_control_signal(bits)
+    starts = np.asarray([st for st in span if st >= 0], dtype=int)
+    last = min(len(Z[cn]) for cn in HDR_TONES) - 1 - delay - spec.CS_BITS_PER_TONE * SPS
+    # The scalar walk stops at the first incomplete alignment.
+    incomplete = np.flatnonzero(starts > last)
+    if incomplete.size:
+        starts = starts[:incomplete[0]]
+    rows = rx.cs_bit_rows(Z, starts, delay)
+    errors = np.count_nonzero(rows[:, None, :] != rx._CS_TABLE, axis=2)
+    cis = errors.argmin(axis=1)
+    distances = errors[np.arange(starts.size), cis]
+    for st, ci, be in zip(starts.tolist(), cis.tolist(), distances.tolist()):
         extends = bool(plateau) and (ci, be) == best[:2] \
             and st - plateau[-1] == span.step
         if not (be < best[1] or extends):
@@ -1418,7 +1435,7 @@ def _best_cs(Z: dict, delay: int, pos: int,
         else:
             best, plateau = (ci, be, st), [st]
     if len(plateau) > 1:
-        scores = [_cs_coherence(Z, delay, st, best[0]) for st in plateau]
+        scores = _cs_coherences(Z, delay, plateau, best[0])
         k = max(range(len(scores)), key=scores.__getitem__)
         reference = getattr(Z, 'reference', None)
         if reference is not None:
@@ -2357,7 +2374,8 @@ def _dense_baseband(bank: dict) -> dict:
         z[samples.indices] = samples.values
         out[cn] = z
     if isinstance(bank, _SampledBank):
-        return _SampledBank(out, lambda: _dense_baseband(bank.reference()))
+        return _SampledBank(out, lambda: _dense_baseband(bank.reference()),
+                            bank.reference_at)
     return out
 
 

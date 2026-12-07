@@ -450,18 +450,33 @@ def run_paired(ctx_a: Ctx, ctx_b: Ctx) -> list[Finding]:
                 except Exception:
                     pass
         _wait(lambda: not (a.connected or b.connected), 2.0)
-        time.sleep(0.3)          # let the resets land before arming
         for side in (ctx_a, ctx_b):
             side.arm()
         for cl in (a, b):
             cl.subscribe_events([hostapi.LINK_STATS, hostapi.CAPABILITIES],
                                 stats_period=0.5)
-        b.set_listen(True)
+        # The two command streams run independently. A sleep cannot fence B's
+        # reset: a delayed Abort can otherwise arrive after A has connected.
+        # Require B's listening receipt before allowing the caller to proceed.
+        sub_b = b.subscribe(hostapi.STATE_CHANGED)
+        try:
+            b.set_listen(True)
+            deadline = time.monotonic() + ctx_b.reply_timeout_s
+            listening = False
+            while not listening:
+                try:
+                    msg = sub_b.get(timeout=max(0.0, deadline - time.monotonic()))
+                except queue.Empty:
+                    break
+                listening = msg.get("state") == hostapi.ST_LISTENING
+        finally:
+            b.unsubscribe(sub_b)
         a.bump_epoch()
         b.bump_epoch()
 
-        a.connect(ctx_b.mycall)
-        if _wait(lambda: a.connected and b.connected, ctx_a.reply_timeout_s * 6):
+        if listening:
+            a.connect(ctx_b.mycall)
+        if listening and _wait(lambda: a.connected and b.connected, ctx_a.reply_timeout_s * 6):
             ev["connected"] = True
             ev["a_peer"], ev["b_peer"] = a.peer, b.peer
 

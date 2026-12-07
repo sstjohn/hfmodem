@@ -830,6 +830,55 @@ def cs_anchored(audio: np.ndarray, t0: float, fs: int = FS) -> CS | None:
     return _cs_anchored(audio, t0, fs, CS_RECOVER_HALF_S, EYE_MIN, bare_only=True)
 
 
+def _cs_rank(scores: np.ndarray) -> np.ndarray:
+    """Rank descending with the control kernel's frozen scalar tie order.
+
+    This is NumPy's generic aquicksort (insertion cutoff 15), as frozen in
+    p1_control.rs. NumPy's default argsort can dispatch to an x86 SIMD sort
+    with a different tie order. Candidate order is a receive decision, so it
+    must not depend on the host CPU or NumPy's dispatch choices.
+    """
+    values = scores.tolist()
+    order = list(range(len(values)))
+
+    def sort(left: int, right: int) -> None:
+        if right - left > 15:
+            middle = (left + right) // 2
+            if values[order[middle]] > values[order[left]]:
+                order[middle], order[left] = order[left], order[middle]
+            if values[order[right]] > values[order[middle]]:
+                order[right], order[middle] = order[middle], order[right]
+            if values[order[middle]] > values[order[left]]:
+                order[middle], order[left] = order[left], order[middle]
+            pivot = values[order[middle]]
+            order[middle], order[right - 1] = order[right - 1], order[middle]
+            i, j = left, right - 1
+            while True:
+                i += 1
+                while values[order[i]] > pivot:
+                    i += 1
+                j -= 1
+                while pivot > values[order[j]]:
+                    j -= 1
+                if i >= j:
+                    break
+                order[i], order[j] = order[j], order[i]
+            order[i], order[right - 1] = order[right - 1], order[i]
+            sort(left, i - 1)
+            sort(i + 1, right)
+        else:
+            for i in range(left + 1, right + 1):
+                value = order[i]
+                j = i
+                while j > left and values[value] > values[order[j - 1]]:
+                    order[j] = order[j - 1]
+                    j -= 1
+                order[j] = value
+
+    sort(0, len(order) - 1)
+    return np.array(order, dtype=np.intp)
+
+
 def _cs_anchored(audio: np.ndarray, t0: float, fs: int,
                  half_s: float, eye_min: float, *, bare_only: bool = False) -> CS | None:
     """The control signal the GRID says is at `t0`, or None.
@@ -940,7 +989,7 @@ def _cs_anchored(audio: np.ndarray, t0: float, fs: int,
     score = (np.abs(T.mark[eye] - T.space[eye]).sum(axis=1)
              - T.env[tail].sum(axis=1))
     ahead = starts[:, None] + (np.arange(CS_ALIAS_BITS) - CS_ALIAS_BITS) * sps
-    for k in np.argsort(-score):
+    for k in _cs_rank(score):
         got = read(int(starts[k]))
         if got is None:
             continue
@@ -1131,26 +1180,25 @@ def cs_head(audio: np.ndarray, t0: float, fs: int = FS) -> CS | None:
     br = int(HEAD_BRACKET_S * FS)
     base = int(round(pre * FS / fs))
     want = base + 2 * br + (pactor1.CS_BITS + HEAD_SLIP_BITS) * sps
-    # ...but the buffer is asked for the WORD's reach and never the slips': a
-    # caller holding one listening window is the whole point of this reader, and a
-    # late slip that runs off the end scores badly and is refused, which is the
-    # right answer. Demanding its samples refuses the read instead -- which it
-    # did, on every cycle of `test_grid`'s changeover scene.
-    reach = base + 2 * br + pactor1.CS_BITS * sps
-    if x.size < reach - br:
+    # A quantized anchor can lie after the actual head. Search the part of
+    # its bracket that holds all twelve bits, even at the key deadline.
+    # Padding supplies score context only, never missing codeword samples.
+    captured = x.size
+    last = min(base + 2 * br, captured - pactor1.CS_BITS * sps)
+    if last < base:
         return None
-    # Audio past the window counts as silence, for `cs_bits`' reason: a station
-    # whose capture stops inside the head scores badly and fails, rather than
-    # having its last alignments win by having nothing to be charged for.
+    # The score's surrounding slots can be silent past capture; accepted
+    # alignments below still require the whole word in the original samples.
     x = np.concatenate([x, np.zeros(max(0, want - x.size))])
     T = _Tones(x, sps)
-    starts = np.arange(2 * br + 1) + base
+    starts = np.arange(base, last + 1)
     origin = int(starts[int(np.argmax(_head_score(T, starts, sps)))])
     trials = np.array([origin + j * sps
                        for j in range(-HEAD_SLIP_BITS, HEAD_SLIP_BITS + 1)])
     trials = trials[(trials >= HEAD_LEAD_BITS * sps)
+                    & (trials + pactor1.CS_BITS * sps <= captured)
                     & (trials + (pactor1.CS_BITS + HEAD_LEAD_BITS - 1) * sps < T.n)]
-    for k in trials[np.argsort(-_head_score(T, trials, sps))]:
+    for k in trials[_cs_rank(_head_score(T, trials, sps))]:
         got = _head_read(T, int(k), sps)
         if got is not None:
             return got

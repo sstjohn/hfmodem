@@ -447,6 +447,8 @@ def dispatch(mode, args):
 
 def run(argv):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ['chat']:
+        argv = ['vara', 'chat', *argv[1:]]
     if not argv or argv[0] in ('-h', '--help'):
         print(help_text().strip())
         return 0 if argv else 2

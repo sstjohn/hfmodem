@@ -51,7 +51,8 @@ class Accessibility(unittest.TestCase):
                 self.assertEqual(len(mains), 1, page)
                 self.assertEqual(mains[0]['tabindex'], '-1', page)
                 skips = [attrs for tag, attrs in tags if tag == 'a' and attrs.get('class') == 'skip']
-                self.assertEqual([x['href'] for x in skips], ['#'+mains[0]['id']], page)
+                target = '#ledger' if any(attrs.get('id')=='ledger' for _,attrs in tags) else '#'+mains[0]['id']
+                self.assertEqual([x['href'] for x in skips], [target], page)
                 self.assertLess(text.index('class="skip"'), text.index('class="release-notice"'), page)
                 self.assertIn('accessibility.css', text, page)
                 self.assertIn('>Accessibility</a>', text, page)

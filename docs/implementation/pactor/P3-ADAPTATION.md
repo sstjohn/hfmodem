@@ -27,18 +27,19 @@ replacement for that policy.
 
 Packet length is separate from speed level. Status bit 5 requests long packets
 when application bytes remain queued; CS6 grants a cycle-length change. The
-console keeps long cycles opt-in (`--long-cycle`); without it, bit 5 is clear
+console enables long cycles with `--p3-mail` or explicit `--long-cycle`;
+with `--no-long-cycle`, bit 5 is clear
 and we do not grant incoming requests to enter long cycles. Received CS6 is
 still followed to preserve the peer's clock. This is not a speed-up solicitation
 flag, and changing it is not evidence that a peer will issue CS4.
 
 ## Trial and receive-error limits
 
-The SCS PTC-IIIusb manual separates a sender's speed-up attempt from the
+The speed policy separates a sender's speed-up attempt from the
 receiver's decision to ask for a lower speed. Both settings are exposed by
 `hfmodem.shrike.onair`:
 
-| Flag | SCS command | Default | Range | Meaning |
+| Flag | Command | Default | Range | Meaning |
 | --- | --- | --- | --- | --- |
 | `--p3-max-try N` | MAXTry | 2 | 1–9 | Total emitted transmissions of the first packet at a trial speed |
 | `--p3-max-down N` | MAXDown | 6 | 2–30 | Consecutive receive errors before requesting one lower level with CS5 |
@@ -81,7 +82,7 @@ A refused or superseded CS5 does not spend the request; actual emission starts
 a new error run. SL1 cannot request a lower P3 speed.
 
 The driver accounting above is our mapping of observations to the documented
-packet counters. The manual does not specify SCS's internal detector or scheduling
+packet counters. The manual does not specify the peer detector or scheduling
 implementation. These settings do not claim equivalence of those internals.
 
 `--link-retries` remains the independent link timeout. P3 CRC failures use that
@@ -89,7 +90,7 @@ budget rather than the old three-bad-packet abort. A timeout shorter than MAXDow
 can still end the link first; for a large MAXDown, choose a sufficient
 `--link-retries` value. PACTOR-1/2 retain their existing behavior.
 
-Sources: SCS PTC-IIIusb 4.1 manual, §§6.55 and 6.58
+Sources: protocol manual, §§6.55 and 6.58
 ([English](https://www.scs-pactor.com/assets/downloads/SCS_Manual_PTC-IIIusb_4.1.pdf),
 [German](https://www.p4dragon.com/download/SCS_Handbuch_PTC-IIIusb_4.1.pdf)).
 The German MAXTry description explicitly counts how often the higher-speed packet
@@ -118,7 +119,7 @@ field uses `_sent` to put the suffix back at the queue head; only acknowledgment
 settles the transmitted prefix. No repeat count triggers QRT. The old
 `p3_repeat_bound` config and CLI switch remain accepted as compatibility no-ops.
 
-Six is a local policy, not an observed SCS established-speed threshold. The
+Six is a local policy, not an observed peer established-speed threshold. The
 manual describes receiver MAXDown and sender trial MAXTry separately and says
 requests reset MAXError. Recorded same-counter trial fallback supports the
 packet form, but remote acceptance of an established-speed descent still needs
@@ -173,35 +174,23 @@ This is a terminal packet, not an idle recovery probe. Its reply still passes
 the unsettled-field integrity guard; a CS2 that could answer the preceding
 odd counter cannot confirm the unread even trial.
 
-The tail recovery allows six emission attempts, including locally refused
-attempts. Silence, CS1/CS2 requests, CS5 and repeated CS6 cannot renew that budget.
-CS5 can lower the speed; another CS6 during this unresolved recovery repeats at
-the negotiated length and credits no bytes. A distinct positive answer can
-settle the original only if every emitted recovery copy carried the entire
-field. The transmitter's measured consumed-byte count supplies that evidence;
-an unmeasured emission supplies none.
+Tail recovery keeps retrying the same counter under ordinary silence and
+local refusal limits. Six attempts no longer terminate it. CS5 can lower the
+speed; repeated CS6 retains the negotiated length and credits no bytes.
+A distinct positive answer can settle the original only when every emitted
+recovery copy carried its entire field. An unmeasured emission cannot do so.
 
-For KB5LZK `20261203T054551Z`, the original SL3 seq=3 field is 172 bytes and
-SL3 short carries 59. Both an IRS that accepted all 172 bytes and one that first
-accepts the 59-byte retry can answer CS2. That answer cannot establish delivery
-of the omitted 113 bytes. Requeuing those bytes as seq=0 would duplicate them
-for the first IRS; crediting all 172 would lose them for the second. Therefore
-an answer after shortening, or exhaustion of the six attempts, ends with the
-complete original and subsequent host writes retained as **unconfirmed**.
-No partial field is silently placed back in the transmit queue. Break-in and
-teardown preserve the same accounting. This is bounded partial recovery, not
-a claim that the oversized tail can be completed safely from these answers.
+After a shortened retry, the same answer can mean either full acceptance of
+the original or acceptance of only its prefix. Keep the original and later
+host writes unconfirmed. Do not place a suffix under a fresh counter: that
+could duplicate bytes already accepted by the peer.
 
-The recorded log has five tail transmissions and four CS1 repeat replies
-(`arm.log:740..820`), followed by the CS6 train (`:820..930`). The replay also
-covers five repeat replies as requested. K4MSU `20261203T051106Z` is the
-unchanged control: CS5 at `:973` cuts 171 bytes to 116 at SL2 long, leaving 55
-queued; CS6, CS1, CS6, CS1 resolve the field and its suffix (`:993..1050`).
-The two peer models use ordinary last-counter suppression, without assuming
-hfmodem's receiver-side re-cut compensation. Further recovery of the oversized
-tail requires SCS receiver evidence that distinguishes the two histories or
-demonstrates compatible suffix suppression. Local PCM proves our transmission,
-not the remote decoder's acceptance.
+Recovery trims a shortened field to a safe stream-escape boundary. The peer
+can then take the turn and FF/FQ mail close
+can finish before goodbye. This does not confirm the unresolved tail. Break-in
+and teardown preserve the same byte accounting. The current tail recovery is
+**not yet flown** as of December 5, 2026. Software checks include
+`test_p3_tail_ff_1205.py` and `test_p3_cs6_recovery_1203.py`.
 
 The direction and cycle semantics follow
 [ITU-R M.1798-2, Annex 4 §1.6](https://www.itu.int/dms_pubrec/itu-r/rec/m/R-REC-M.1798-2-202102-I%21%21PDF-E.pdf):

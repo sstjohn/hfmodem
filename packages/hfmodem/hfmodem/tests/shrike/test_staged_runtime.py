@@ -35,8 +35,9 @@ def test_unsupported_levels_are_not_silent_fallbacks():
 
 
 class Pair:
-    def __init__(self, *, block=480, reverse=False):
-        self.stations = [StagedPactorRuntime(mycall=call) for call in ('W9SSJ', 'W1AW')]
+    def __init__(self, *, block=480, reverse=False, delay=720, **runtime):
+        self.stations = [StagedPactorRuntime(mycall=call, **runtime) for call in ('W9SSJ', 'W1AW')]
+        self.delay = delay
         self.block, self.reverse, self.sample = block, reverse, 0
         self.transmissions = [[], []]
         self.received = [bytearray(), bytearray()]
@@ -63,9 +64,10 @@ class Pair:
             if 1 - dst in self.muted:
                 continue
             for tx in self.transmissions[1 - dst]:
-                lo, hi = max(self.sample, tx.start_sample), min(stop, tx.end_sample)
+                start, end = tx.start_sample + self.delay, tx.end_sample + self.delay
+                lo, hi = max(self.sample, start), min(stop, end)
                 if lo < hi:
-                    pcm[dst][lo-self.sample:hi-self.sample] += tx.pcm[lo-tx.start_sample:hi-tx.start_sample]
+                    pcm[dst][lo-self.sample:hi-self.sample] += tx.pcm[lo-start:hi-start]
         order = (1, 0) if self.reverse else (0, 1)
         for i in order:
             s = self.stations[i]
@@ -89,7 +91,9 @@ class Pair:
             self.step()
             count += 1
             assert count < 100000, 'same-sample event did not quiesce'
-        assert predicate(), [(s.ptc.arq.state, s.ptc.arq.role, s.flow()) for s in self.stations]
+        assert predicate(), (self.delay, [(s.ptc.arq.state, s.ptc.arq.role, s.flow()) for s in self.stations],
+                             [[(t.key_sample, t.start_sample, t.end_sample) for t in ts[-3:]]
+                              for ts in self.transmissions])
 
 
 def session_trace(*, block=480, reverse=False):

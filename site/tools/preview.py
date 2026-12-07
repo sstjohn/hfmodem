@@ -14,6 +14,21 @@ import re
 
 
 class RecordingHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, audio_directory=None, **kwargs):
+        self.audio_directory = audio_directory
+        super().__init__(*args, **kwargs)
+
+    def translate_path(self, path):
+        from urllib.parse import unquote, urlsplit
+        requested = unquote(urlsplit(path).path)
+        if self.audio_directory and requested.startswith('/audio/'):
+            root = Path(self.audio_directory).resolve()
+            target = (root/requested.removeprefix('/audio/')).resolve()
+            if target.is_relative_to(root):
+                return str(target)
+            return str(root/'__invalid_path__')
+        return super().translate_path(path)
+
     def end_headers(self):
         self.send_header('Accept-Ranges', 'bytes')
         # This server previews files edited in place; cached modules can mix revisions.
@@ -66,8 +81,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, default=Path('_site'))
     parser.add_argument('--port', type=int, default=8767)
+    parser.add_argument('--audio-directory', type=Path)
     args = parser.parse_args()
-    handler = partial(RecordingHandler, directory=str(args.directory.resolve()))
+    handler = partial(RecordingHandler, directory=str(args.directory.resolve()), audio_directory=args.audio_directory)
     server = ThreadingHTTPServer(('127.0.0.1', args.port), handler)
     print(f'Site preview: http://localhost:{args.port}/', flush=True)
     try:

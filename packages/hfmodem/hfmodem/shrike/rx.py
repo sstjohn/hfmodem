@@ -606,6 +606,48 @@ def cs_bits(Z: dict, start: int, delay: int, sps: int = SPS_DEFAULT):
     return (acc < 0).astype(np.uint8)
 
 
+def cs_bit_rows(Z: dict, starts: np.ndarray, delay: int,
+                sps: int = SPS_DEFAULT) -> np.ndarray:
+    """Read complete CS alignments together, with the scalar slicer's fallback.
+
+    A cut word puts many differential symbols near zero. Resolving each
+    alignment separately repeats the native accumulation and uncertainty test
+    before reading the cached Python samples. Batching keeps the same per-bit
+    arithmetic and uses the scalar reader's bounds to resolve uncertain signs.
+    `starts` must contain only complete, nonnegative alignments.
+    """
+    starts = np.asarray(starts, dtype=int)
+    idx = starts[:, None] + np.arange(spec.CS_BITS_PER_TONE + 1) * sps + delay
+    acc = np.zeros((starts.size, spec.CS_BITS_PER_TONE))
+    reference = getattr(Z, 'reference', None)
+    magnitude = np.zeros_like(acc) if reference is not None else None
+    for cn in HEADER_TONES:
+        y = Z[cn][idx]
+        d = y[:, 1:] * np.conj(y[:, :-1])
+        acc += d.real
+        if reference is not None:
+            magnitude += np.abs(d)
+    bits = (acc < 0).astype(np.uint8)
+    if reference is not None:
+        uncertain = np.abs(acc) <= 2e-12 + 2e-11 * magnitude
+        if uncertain.any():
+            reference_at = getattr(Z, 'reference_at', None)
+            if reference_at is None:
+                rows = uncertain.any(axis=1)
+                bits[rows] = cs_bit_rows(reference(), starts[rows], delay, sps)
+            else:
+                # Unambiguous signs are already outside the native error
+                # bound. Only the two samples of each uncertain differential
+                # need the reference FIR, not every sample of every word.
+                before, after = idx[:, :-1][uncertain], idx[:, 1:][uncertain]
+                bank = reference_at(np.unique(np.r_[before, after]))
+                resolved = np.zeros(before.size)
+                for cn in HEADER_TONES:
+                    resolved += (bank[cn][after] * np.conj(bank[cn][before])).real
+                bits[uncertain] = resolved < 0
+    return bits
+
+
 def decode_control_signal(audio: np.ndarray, start: int, *,
                           fs: int = FS_DEFAULT) -> tuple[int, int]:
     """Decode one control signal starting at `start` (phase-reference symbol).

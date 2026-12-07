@@ -20,7 +20,7 @@ import pytest
 
 from hfmodem.shrike.p4observation import Kind
 from hfmodem.shrike.p4receiver import Emission, P4Receiver, Role
-from hfmodem.shrike.p4turn import ANSWER_S, TURNAROUND_S, State, T
+from hfmodem.shrike.p4turn import TURNAROUND_S, State, T as DEFAULT_TIMING
 from hfmodem.tests.shrike.test_p4turn import FS, body, machine, word
 from hfmodem.tests.shrike.test_p4_part_a_1011 import packet
 
@@ -32,7 +32,9 @@ def at(seconds):
     return round(seconds * FS)
 
 
-STOCK = dict(answer_offset=ANSWER_S, turnaround=TURNAROUND_S, breakin='stock')
+# Tape timing stays explicit when the station default changes.
+T = DEFAULT_TIMING | dict.fromkeys((Kind.SHORT, Kind.BODY, Kind.NORMAL), .926)
+STOCK = dict(answer_offset=.926, turnaround=TURNAROUND_S, breakin='stock')
 STOCK_LINK = {f'p4_{name}': value for name, value in STOCK.items()}
 
 
@@ -540,7 +542,7 @@ def test_stock_gateway_grants_our_body_request_and_takes_our_data(monkeypatch, g
 
 
 @pytest.mark.parametrize('extra,expected', [
-    ((), ('stock', .926, 3.400, .33)),
+    ((), ('body', .910, 3.400, .33)),
     (('--p4-breakin', 'body', '--p4-answer-offset', '0.920', '--p4-long-answer-offset', '3.43',
       '--p4-turnaround', '0.300'), ('body', .920, 3.43, .300)),
 ])

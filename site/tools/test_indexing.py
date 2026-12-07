@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Search engines see one canonical URL per page and a sitemap of exactly the indexable ones."""
 import html
+import json
 import re
 import tempfile
 import unittest
@@ -68,13 +69,17 @@ class Indexing(unittest.TestCase):
 
     def test_forwarding_pages_name_a_published_destination(self):
         destinations = {self.url(route) for route, text in self.pages.items() if not self.forward(text)}
-        forwards = 0
+        forwards = set()
         for route, text in self.pages.items():
             if self.forward(text):
-                forwards += 1
+                forwards.add(route)
                 href = re.search(r'<link rel="canonical" href="([^"]+)">', text)[1]
                 self.assertIn(href, destinations, route)
-        self.assertEqual(forwards, len(build.MOVED) + 2)
+        retired = json.loads((build.ROOT / 'site/tools/retired-logbook-paths.json').read_text())
+        expected = {build.reference_route(source).as_posix() for source in build.MOVED}
+        expected.update(('examples/vara/index.html', 'examples/pactor3/index.html'))
+        expected.update(retired)
+        self.assertEqual(forwards, expected)
 
     def test_only_the_hidden_desk_and_reference_mirrors_are_noindexed(self):
         noindexed = {route for route, text in self.pages.items()

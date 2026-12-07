@@ -234,10 +234,12 @@ class Rig:
         if cat is not None:
             cat.open()
         self.armed = armed
-        threading.Thread(target=self._watchdog, daemon=True).start()
+        self._workers = [threading.Thread(target=self._watchdog, daemon=True)]
         # Meter reads while keyed are CAT polling, which a CAT-keyed rig never gets.
         if self.addr is not None and cat is None:
-            threading.Thread(target=self._meter, daemon=True).start()
+            self._workers.append(threading.Thread(target=self._meter, daemon=True))
+        for worker in self._workers:
+            worker.start()
 
     # -- rigctld ---------------------------------------------------------------
     def _cmd(self, text: str, timeout: float = 3.0, want: int = 4096, *, whole: bool = False) -> str:
@@ -652,6 +654,13 @@ class Rig:
         if self.cat is not None:
             self._cat_closed = True
         self.retire()
+        # A stopped meter may still be finishing its last report. It must leave
+        # stdout before interpreter finalization: a daemon holding the buffered
+        # I/O lock there makes CPython abort. Unkey and release the line first.
+        for worker in self._workers:
+            if worker is not threading.current_thread():
+                # Bounded: a stdout nobody reads must not hold the shutdown.
+                worker.join(timeout=5.0)
 
     def retire(self) -> None:
         """Nothing may key through this rig again, and the watchdog may stand down."""

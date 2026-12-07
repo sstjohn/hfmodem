@@ -215,6 +215,8 @@ confirmations, with their evidence limits:
 | brubru / Robust Packet | Sep 30 | Public recordings and generated audio | Four frames decoded from three stations; three regeneration comparisons; all length classes at both levels in loopback | Station and KISS attachment tested in software loopback; newer Tracker/AGWPE connected hosts have software coverage ([status](docs/STATUS.md#robust-packet-brubru)); independent station bench remains |
 | sabir | Aug 29 | Two public RF receivers, our decoder | Presence beacon decoded | No exchange with a second transmitting station — a WebSDR cannot transmit (`docs/implementation/sabir/ONAIR.md`) |
 
+As of December 5, 2026, current P3 entry, delayed-trial ACK, six-repeat safe descent, tail close and staged runtime changes are not yet flown. Earlier mail contacts establish the narrower recorded outcomes. See [P3 operation](docs/pactor3-operation.md).
+
 [Development status](docs/STATUS.md) gives the dates, evidence and limits behind
 these milestones. [The documentation index](docs/README.md) maps the guides,
 protocol descriptions and historical notes. The project remains an experimental prerelease for developers only.

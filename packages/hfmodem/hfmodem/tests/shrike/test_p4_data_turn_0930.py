@@ -190,7 +190,9 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
     tx.p4_probe.emissions = probe['emissions'][:1]
     tx.p4_probe.handoff_audio = stream.pos-FS, audio[stream.pos-FS:stream.pos].copy()
     tx.p4_link_options = options(monkeypatch, '--mail-fetch', '--mail-wait-greeting',
-        '--p4-hold-cycles', '16', '--p4-link-timeout', '270')
+        '--p4-hold-cycles', '16', '--p4-link-timeout', '270',
+        # The 09-30 tape was flown with 0.920 s answers; replay it with them.
+        '--p4-answer-offset', '0.920')
     host = PtcHost(SimPeer(), mycall='W9SSJ')
     host.arq.state = arq.State.CONNECTED
     host.arq.role = arq.IRS

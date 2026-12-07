@@ -143,7 +143,7 @@ test('loader never follows an unapproved roster and reports missing public files
   await assert.rejects(loadPublicQsos(async url => {
     requests.push(url.href);
     return {ok:true, status:200, json:async () => Array.from({length:148}, () => entries[0])};
-  }), /exactly six/);
+  }), /reviewed replay roster/);
   assert.deepEqual(requests, [indexUrl.href]);
   await assert.rejects(loadPublicQsos(async () => ({ok:false, status:404})), /could not load.*404/);
   await assert.rejects(loadPublicQsos(async url => url.href === indexUrl.href

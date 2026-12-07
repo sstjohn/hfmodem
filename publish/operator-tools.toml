@@ -95,6 +95,7 @@ paths = [
   "tools/logbook_view/test_vara_packets.py",
   "tools/logbook_view/test_vara_timing.py",
   "tools/logbook_view/tx_timing.py",
+  "tools/logbook_view/vara_classify.py",
   "tools/logbook_view/vara_packets.py",
   "tools/logbook_view/vara_signal.py",
   "tools/logbook_view/vara_timing.py",

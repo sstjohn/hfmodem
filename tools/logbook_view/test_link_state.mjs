@@ -177,3 +177,16 @@ test('frequency view crops nominal signal bands and respects retained spectrum l
   assert.equal(view({...manifest,bw_hz:null},'signal').high,6000);
  }
 });
+
+import {byteRecords as publicByteRecords,radioMode as publicRadioMode,evidenceClass as publicEvidenceClass} from '../../site/js/examples/link-state.js';
+test('live labels retain independent replay CRC and bytes',()=>{
+ const e={t0:1,t1:2,kind:'Data L4',direction:'tx',frame_type:'data',level:4,
+  status:'live tx frame · CRC not reported',identity_verified:true,identity_provenance:'live log',
+  replay_evidence:{kind:'Base data L4',status:'CRC pass'},payload_provenance:'after-the-fact replay',
+  payloads:[{hex:'0102',payload_hex:'02'}]};
+ assert.equal(publicByteRecords(e)[0].status,'CRC pass');
+ assert.equal(publicByteRecords(e)[0].provenance,'after-the-fact replay');
+ assert.equal(publicEvidenceClass(e),'tx');
+ assert.notEqual(publicRadioMode(e,'VARA',2300),'Unconfirmed signal');
+ assert.equal(publicByteRecords({...e,replay_evidence:{status:'CRC failed'}}).length,0);
+});

@@ -58,6 +58,62 @@ def test_foreign_process_credentials_are_independent_of_directory_owner(tmp_path
     assert attempted == []
 
 
+@pytest.mark.parametrize('resolution', ['foreign', 'foreign_to_foreign', 'mixed_to_foreign',
+                                        'marked', 'unmarked', 'denied', 'mixed_denied',
+                                        'gone', 'missing', 'reused', 'unstable', 'malformed'])
+def test_unknown_foreign_uid_transition_requires_fresh_classification(tmp_path, monkeypatch, resolution):
+    foreign = (foreign_uid(),) * 4
+    ours = (os.getuid(),) * 4
+    initial = (*foreign[:3], ours[0]) if resolution == 'mixed_to_foreign' else foreign
+    directory = make_proc(tmp_path, uids=initial,
+                          run='other' if resolution == 'unmarked' else 'run')
+    read = Path.read_text
+    reads = []
+
+    def transition(path, *args, **kwargs):
+        if path == directory / 'status':
+            reads.append(path)
+            if len(reads) > 1:
+                if resolution == 'gone':
+                    raise ProcessLookupError(errno.ESRCH, 'exited', str(path))
+                if resolution == 'missing':
+                    raise FileNotFoundError(errno.ENOENT, 'exited', str(path))
+                if resolution == 'malformed':
+                    return 'Uid:\t0 0\n'
+                if resolution == 'reused':
+                    (directory / 'stat').write_text(exit_stat(start='11'))
+                # sshd can retain foreign real/saved IDs while temporarily
+                # using our effective/fs IDs, then restore all four IDs.
+                mixed = (foreign[0], ours[0], foreign[0], ours[0])
+                uids = mixed if resolution in ('foreign', 'mixed_denied') else ours
+                if resolution == 'foreign_to_foreign':
+                    other = max(foreign[0], ours[0]) + 1
+                    uids = (foreign[0], other, foreign[0], other)
+                if resolution == 'mixed_to_foreign':
+                    uids = foreign
+                if resolution == 'foreign' and len(reads) > 2:
+                    uids = foreign
+                if resolution == 'unstable':
+                    uids = foreign if len(reads) % 2 else ours
+                return 'Uid:\t' + '\t'.join(map(str, uids)) + '\n'
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', transition)
+    if resolution in ('denied', 'mixed_denied'):
+        deny_environment(monkeypatch, directory, owner=os.getuid())
+    if resolution in ('denied', 'mixed_denied', 'reused', 'unstable', 'malformed'):
+        with pytest.raises(observer.ObservationError, match={
+                'denied': 'discovery denied', 'mixed_denied': 'discovery denied', 'reused': 'pid reused',
+                'unstable': 'credentials changed', 'malformed': 'UID identity'}[resolution]):
+            observer.linux_participants('run', tmp_path, started_after=5)
+    else:
+        found = observer.linux_participants('run', tmp_path, started_after=5)
+        assert set(found) == ({41} if resolution == 'marked' else set())
+        if found:
+            assert found[41]['uids'] == ours
+    assert len(reads) <= 10  # instability must never turn discovery into an unbounded wait
+
+
 def test_pre_run_unknown_foreign_owned_environment_can_be_excluded(tmp_path, monkeypatch):
     directory = make_proc(tmp_path)
     attempted = deny_environment(monkeypatch, directory)

@@ -36,6 +36,12 @@ path = ["docs/viz/tools/**", "site/js/**", "site/tools/**"]
 SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
 SPDX-License-Identifier = "AGPL-3.0-only"
 
+# Page content templates retain the site content licence.
+[[annotations]]
+path = ["site/tools/exchange-template.html", "site/tools/home-fragments.html"]
+SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
+SPDX-License-Identifier = "CC-BY-4.0"
+
 # Recordings of on-air transmissions, any station's, and data decoded from them.
 # The project claims no copyright in and assigns no licence to these files.
 [[annotations]]

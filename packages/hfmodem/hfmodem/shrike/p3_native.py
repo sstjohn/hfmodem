@@ -53,11 +53,12 @@ def _carriers(tones, fs):
 
 
 class _SampledBank(dict):
-    def __init__(self, tones, reference):
+    def __init__(self, tones, reference, reference_at=None):
         super().__init__(tones)
         # Header and field decisions share the same immutable source. Reusing
         # its reference avoids repeating the Python FIR for every decision.
         self.reference = lru_cache(maxsize=1)(reference)
+        self.reference_at = reference_at
 
 
 def _header_rotation(Z, starts, path, fs):
@@ -93,7 +94,8 @@ def sampled(audio, tones, indices, *, origin=0, backend='auto'):
         return sampled(audio, tones, indices, origin=origin, backend='python')
     return _SampledBank(
         {c: rxfront._SampledTone(indices, values[:, i], extent) for i, c in enumerate(tones)},
-        lambda: sampled(audio, tones, indices, origin=origin, backend='python'))
+        lambda: sampled(audio, tones, indices, origin=origin, backend='python'),
+        lambda at: sampled(audio, tones, at, origin=origin, backend='python'))
 
 
 def _score_python(values, units, combs, orders, mode):

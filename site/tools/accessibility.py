@@ -18,7 +18,9 @@ def enhance(text, home, *, shortcuts=True):
     text = text[:main.start()] + '<main' + attrs + '>' + text[main.end():]
     # The bypass link comes before the shared notice, including on deep sources.
     text = re.sub(r'<a\b[^>]*class="skip"[^>]*>[\s\S]*?</a>', '', text)
-    skip = f'<a class="skip" href="#{target}">Skip to content</a>'
+    label = 'Skip to ledger' if 'id="ledger"' in text else 'Skip to entry content' if 'data-contact=' in text else 'Skip to content'
+    destination = 'ledger' if label=='Skip to ledger' else target
+    skip = f'<a class="skip" href="#{destination}">{label}</a>'
     text = re.sub(r'(<body\b[^>]*>)', r'\1' + skip, text, count=1)
     assets = (f'<link rel="stylesheet" href="{home}accessibility.css">'
               f'<script type="module" src="{home}js/accessibility.mjs"></script>')

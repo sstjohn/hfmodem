@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Checks for the homepage PACTOR-3 figure, its VE3KPG example and the older VE1YZ excerpt."""
+"""Checks for the PACTOR-3 figure generator, VE3KPG example and older VE1YZ excerpt."""
 import hashlib
 import json
 import re
@@ -75,13 +75,11 @@ def sent_message(events):
     return body, stream[j]
 
 
-class HomepageFigure(unittest.TestCase):
+class RecordedExchangeFigure(unittest.TestCase):
     def test_chart_draws_every_recovered_frame(self):
-        page = (excerpt.ROOT/'site/index.html').read_text()
-        figure = re.search(r'<div id="evidence-pactor"><figure class="cycle">.*?</figure>', page, re.S)[0]
         events = exchange_figure.events('pactor')
+        figure = exchange_figure.diagram('pactor', events)
         lo, hi = exchange_figure.FIGURES['pactor']['window']
-        self.assertIn(exchange_figure.diagram('pactor', events), figure)
         self.assertEqual(set(re.findall(r'data-event="([^"]+)"', figure)),
                          {e['id'] for e in events if exchange_figure.drawn(e, lo, hi)})
         self.assertNotIn('signal candidate', figure)

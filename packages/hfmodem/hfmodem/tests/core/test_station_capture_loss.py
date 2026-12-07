@@ -6,7 +6,9 @@
 Quiet-machine variants: HFMODEM_REALTIME=1 pytest -m realtime <this module>.
 
 The default gates replay converter stamps and recorded samples synchronously.
-The following description applies to the retained real-time bench.
+The loss-producing real-time control restores the pre-batching P3 header
+scan from `test_capture_loss`; the capture-wide breather is tested with both
+that historical load and the current production readers.
 
 The device there is a pipe and a thread; here the thread drives
 `StationAudio._callback` with the ticker's stamps as the converter's, so what is
@@ -34,7 +36,8 @@ import pytest
 from hfmodem.core import audio, gil
 from hfmodem.core.audio import StationAudio, StreamLane
 from hfmodem.tests.core.test_capture_loss import (
-    BLOCK, CYCLES, RING_S, _TICKER, _Session, _per_cycle)
+    BLOCK, CYCLES, RING_S, _TICKER, _Session, _per_cycle,
+    historical_reader_load as historical_reader_load)
 
 
 class _Times:
@@ -141,11 +144,12 @@ def _arm(monkeypatch, *, breathe: bool) -> tuple[int, int, float]:
 
 @pytest.mark.realtime
 @pytest.mark.skipif(os.environ.get("HFMODEM_REALTIME") != "1", reason="set HFMODEM_REALTIME=1 on a quiet machine")
-def test_the_station_loses_capture_under_the_listening_cycle_and_counts_it_realtime(monkeypatch):
+def test_the_station_loses_capture_under_the_listening_cycle_and_counts_it_realtime(
+        monkeypatch, historical_reader_load):
     overwritten, counted, worst = _arm(monkeypatch, breathe=False)
     assert _per_cycle(overwritten) > 150, (
         f"the unbreathed station lost {_per_cycle(overwritten):.0f} samples a "
-        "cycle, and the air's listening cycles lose 400-1400")
+        "cycle; the recorded listening cycles lost 400-1400")
     assert counted == pytest.approx(overwritten, rel=0.05), (
         f"the device overwrote {overwritten} samples and `StationAudio.lost` "
         f"read {counted}")
@@ -154,7 +158,11 @@ def test_the_station_loses_capture_under_the_listening_cycle_and_counts_it_realt
 
 @pytest.mark.realtime
 @pytest.mark.skipif(os.environ.get("HFMODEM_REALTIME") != "1", reason="set HFMODEM_REALTIME=1 on a quiet machine")
-def test_breathing_from_the_polling_thread_takes_the_stations_loss_to_zero_realtime(monkeypatch):
+@pytest.mark.parametrize('reader', ['current', 'historical'])
+def test_breathing_from_the_polling_thread_takes_the_stations_loss_to_zero_realtime(
+        monkeypatch, request, reader):
+    if reader == 'historical':
+        request.getfixturevalue('historical_reader_load')
     overwritten, counted, worst = _arm(monkeypatch, breathe=True)
     assert (overwritten, counted) == (0, 0), (
         f"{overwritten} samples went with the station breathing "

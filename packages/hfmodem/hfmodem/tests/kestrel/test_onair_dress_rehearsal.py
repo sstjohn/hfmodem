@@ -200,6 +200,41 @@ def _qsy_targets(cat: list[str]) -> list[int]:
 
 # -- the harness itself ------------------------------------------------------------
 
+
+def test_session_shutdown_finishes_its_background_report(rigctld, monkeypatch):
+    """A last meter report cannot outlive shutdown and enter Python finalization."""
+    import threading
+
+    entered, release, finished, done = (threading.Event() for _ in range(4))
+
+    def meter(rig):
+        rig._stop.wait()
+        entered.set()
+        release.wait()
+        finished.set()
+
+    monkeypatch.setattr(S.Rig, "_meter", meter)
+    server = rigctld()
+    cat = S.Cat(f"127.0.0.1:{server.port}")
+
+    def close():
+        cat.shutdown()
+        done.set()
+
+    closer = threading.Thread(target=close, daemon=True)
+    closer.start()
+    try:
+        assert entered.wait(5), "shutdown did not stop the meter"
+        returned_early = done.wait(0.1)
+    finally:
+        release.set()
+        closer.join(5)
+        cat.shutdown()
+    assert done.is_set(), "shutdown never finished"
+    assert finished.wait(5), "the background report never finished"
+    assert not returned_early, "shutdown returned while its report was still running"
+
+
 def test_the_rehearsal_cannot_reach_a_real_audio_device(tmp_path):
     """The one assumption everything else rests on.
 

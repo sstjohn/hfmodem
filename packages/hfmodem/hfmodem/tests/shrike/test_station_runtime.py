@@ -586,11 +586,17 @@ def test_scanner_hold_retires_capture_until_explicit_release(running):
 
 @PTY
 @pytest.mark.realtime
-def test_native_incoming_call_is_answered_with_monitoring_disabled(running):
+@pytest.mark.parametrize('csdelay', [13, 18])
+def test_native_incoming_call_is_answered_with_monitoring_disabled(running, csdelay):
     from hfmodem.shrike import pactor1, p1rx
     runtime, station, server = running
     client = Client(server.endpoint)
     try:
+        # The switching/path budget defaults to 65 ms. Also exercise the
+        # historical 90 ms phase as an explicit host setting, at the same
+        # sample tolerance; neither phase may borrow the rig's settle time.
+        assert runtime.host.settings['CSDELAY'] == '13'
+        assert client.command(f'#CSD {csdelay}').code == ptc.OK
         assert client.command('%L0').code == ptc.OK
         signal = pactor1.connect_signal('N0CALL', invert=True, lead_s=0, tail_s=0)
         at = station.audio.samples + 24000
@@ -617,7 +623,7 @@ def test_native_incoming_call_is_answered_with_monitoring_disabled(running):
         print(f'forced retirement: samples={used}/{budget}, wall={elapsed:.3f}s')
         assert not station.rig.keyed
         emitted_at, samples = station.audio.sent[0]
-        assert abs(emitted_at - (at + len(signal) + round(.09 * 48000))) <= 128
+        assert abs(emitted_at - (at + len(signal) + csdelay * 240)) <= 128
         assert len(samples) < p1rx.CALL_N  # actual native CS answer, not a call
         decoded = p1rx.decode_control_signal(np.pad(samples, (4800, 4800)),
                                             .1, len(samples) / 48000)

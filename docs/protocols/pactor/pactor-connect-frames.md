@@ -8,13 +8,10 @@ The PACTOR connect is classified by the receiver into one of five kinds:
 what a transmitter sends to select each. It is a companion to
 `docs/protocols/pactor/pactor3.md`, which covers the rest of the PACTOR-1 link.
 
-The dual-rate connect structure this document builds on — a 100 Bd address
-section carried alongside a 200 Bd Memory-ARQ copy — is described in the 1990
-PACTOR-1 description by DL6MAA and DF4KV and implemented in `hfkernel/fsk/pactor.c`
-of hf-pactor (Sailer, HB9JNX).
-
-Evidence tags are defined in `EVIDENCE.md`. The connect carries no capability
-field, which is §1's subject and is also where `pactor-capability.md` starts.
+The dual-rate connect has a 100 Bd address section and a 200 Bd redundant
+copy. The connect carries no generation capability field. See
+[capability negotiation](pactor-capability.md) and the
+[robust operator guide](../../pactor-robust.md).
 
 ---
 
@@ -119,12 +116,9 @@ The branch-B frame carries a frame CRC-16. The `Normal` / `Longpath` connect
 frame of §3 has no frame CRC. Both statements hold; they describe different
 frames.
 
-SCS's own packet builder, which reverses the callsign and adds a CRC-16, is
-not a connect frame. It is the PACTOR-1 QRT packet: an ordinary data packet
-whose field is `0x55` + the call, byte-reversed, with status bit 7 set and the
-usual packet CRC. Recorded gateway QRTs match it byte for byte (VE3KPG
-`0f 47 50 4b 33 45 56 55 83`; five decoded from VE3KPG and WS8EOC, all status
-0x83).
+The PACTOR-1 QRT packet is separate from a connect. Its data field is `0x55`
+followed by the byte-reversed callsign, status bit 7 and the ordinary packet
+CRC. Five recorded QRTs from VE3KPG and WS8EOC have status 0x83.
 
 ### Branch B's on-air framing  [P+S: 8 recordings, 3 bands, 2 months]
 
@@ -138,95 +132,32 @@ timing of the `Normal` / `Longpath` connect.
 | `Normal` / `Longpath` | 100 Bd then 200 Bd | 0.96 s | `0x55` | ASCII | none |
 | `Robust` / `Free Signal` | 100 Bd throughout | 0.88 s | none, three gates | 6-bit packed | CRC-16/X-25 |
 
-SCS's own monitor, version 1.0, over the public sigidwiki Free Signal sample
-(`rf-corpus/sigidwiki/PACTOR-FS.mp3`) prints
-`###CONNECT: [Free Signal Encrypted: DAO8]` five times, and prints it again
-after an 11 Hz retune, so what it reads is the whitening constant and not a
-tuning artefact [P+S: 1 recording]. That sample measures six bursts of 0.895 to
-0.898 s,
-tones 1411.3 and 1610.9 Hz (shift 199.6 Hz), four on a 2.50 s raster then two at
-1.25 s, consecutive bursts bit-identical in identity/complement pairs
-[P: 1 recording, 6 bursts]. A sixth burst closes the CRC on a garbage ident, so
-one CRC-valid
-burst does not settle a callsign.
+The retained Free Signal sample contains six bursts of 0.895–0.898 s, with
+199.6 Hz shift. Seven robust-call recordings span three bands and seven
+destinations. Bursts run 0.863–0.915 s on a 1.25 s raster. The decoded address
+is the destination, not the caller. A single CRC-valid burst does not establish
+a callsign or a working service.
 
-Seven off-air `Robust Call` trains carry the same framing from real SCS modems,
-read byte-clean by that same monitor across three bands, two months and four
-signal levels [P+S: 7 recordings, 7 destinations, 3 bands]:
+<a id="what-scs-calls-these-frames"></a>
 
-| destination | file | reports |
-|---|---|---|
-| `K6SDR` | `rf-corpus/10145k_055704.wav` | 10 |
-| `AJ7C` | `rf-corpus/10145k_055923.wav` | 5 |
-| `W5STX` | `rf-corpus/14109k_131254.wav` | 10 |
-| `KY4RY` | `offair/captures/20260722T025051Z_KB8AY-7.101MHz-VARA2750.wav` | 12 |
-| `WM4RB` | `offair/captures/20260722T024936Z_KB8AY-7.101MHz-VARA2750.wav` | 12 |
-| `KD4JWF` | `rf-corpus/7101k_192259.wav` | 5 |
-| `K4MSU` | `captures/onair-0803-201543-passive/listen.wav` | 2 |
+### Frame names
 
-Bursts there run 0.863 to 0.915 s on the 1.25 s raster. The address the monitor
-prints is the **destination**, not the caller: on the branch-A control
-(`rf-corpus/sigidwiki/PACTOR_SELCALLaudio.mp3`) it calls `OL1A` and the
-answering station's first packet is `1ol1b`. Plain 100 Bd FSK demodulation
-reaches every byte the parser reads, which puts SCS's "Distance Spreading"
-inside the 11 bytes rather than in a waveform of its own.
+Robust Connect and Free Signal share a frame family. Their whitening masks
+distinguish the frame kind. A Free Signal advertises availability; it is
+separate from [RUP beacon reception](../../pactor-unproto.md). No automatic
+reply or connection follows passive reception.
 
-### What SCS calls these frames
+For connected P3, the robust answer precedes the P2 opening and callsign
+bridge. Both `--after-robust p2` and `p3` require peer entry 6 before P3 SL1.
+An FSK answer alone is not admission. P4 uses `p4-robust`, normally 6,9,8;
+conflicting bridge options are refused before devices open. Ordinary-call
+fallback retains P4 entry. The current admission and P4 defaults are **not yet
+flown** as of December 5, 2026. Earlier robust P3 mail does not establish P4
+mail. See [operating limits](../../pactor-robust.md).
 
-SCS names two things here and never connects them in print, but they are one
-frame family with one coding and one length, separated only by the whitening
-constant that marks the kind. Every quotation below is from SCS's own
-published manuals, each named by its filename at the point it is cited.
-
-**Robust Connect** [A]. *Manual for Professional Firmware 3.2*
-(`profi32_eng.pdf`) §1.5, §1.4 in the 3.1d edition: link initiation is normally
-"based, for compatibility, on the so-called 'Level-I connect'", which works
-"only down to around -15 dB @ 4 kHz" while PACTOR-II data reaches -18 dB,
-leaving a connect "step" of about 3 dB. The replacement "uses a complex coding,
-developed by SCS, called Distance Spreading. It can produce a fast, reliable
-link, down to around -20 dB @ 4 kHz", and makes incorrect links from similar
-callsigns or from calling into an occupied channel "impossible". §1.5.2:
-`C %DL6MAA` starts one, `%` being the "Robust Connect Operator"; robust connects
-are "only allowed within the normal PACTOR time frame", so `C !%CALL` and
-`C %!CALL` are refused. §1.5.1 gives `CONType` 0 to 3, default 3, selecting
-which connect kinds the station accepts: 0 none, 1 PACTOR-I only, 2 robust only,
-3 all. The same table is in `SCS_Manual_PTC-II_4.0.pdf`,
-`SCS_Manual_PTC-IIusb_4.0.pdf` and `SCS_Manual_PTC-IIIusb_4.1.pdf` at §6.23.
-
-`SCS_Manual_PTC-II_4.0.pdf` §6.22.2 adds that "Up to firmware version 3.1, the
-Robust Connect has only been available as a part of the Professional PTC-II
-firmware. With version 3.1 Robust Connect will also be available as a part of
-the 'normal' firmware, but restricted to outgoing calls/connects", that this
-"is also valid for WA8DED hostmode", and that "The Robust Connect uses 'normal'
-PACTOR timing." **That acceptance restriction is absent in the USB generation**:
-the PTC-IIusb 4.0 and PTC-IIIusb 4.1 §6.22.2 keep only the `C %CALL` paragraph,
-PTC-IIIusb §1.6 lists Robust Connect among the former Professional features
-installed in that model, and the licence-gated list at PTC-IIusb §6.46 does not
-name it. Dragon firmware 2.40 (`Update_Info_DR7X00_Version_2_40_English.pdf`)
-adds `CONIntegrity`, 0 or 1, default 0, where 1 makes "the Robust Connect (SLAVE
-side) … searching for incoming calls with less error tolerance", raising the
-required SNR "by roughly 2 dB". A gateway on any of these at default settings is
-therefore expected to accept a robust call.
-
-**The PACTOR Free Signal Protocol** [A]. `profi32_eng.pdf` §1.4. A host with no
-link in progress repeats a short signal on the link frequency; clients that hear
-it may call, computing an access time from the host loading it advertises and
-randomising the call so collisions stay "less than 1 percent". §1.4.3 gives the
-framing this document's §4 measures: "The PACTOR FS is 0.88 sec long and is sent
-in 100 Bd FSK with a shift of 200 Hz. It sounds similar to the usual PACTOR
-connect packet. … The client PTC can read the PACTOR FS by means of a new, SCS
-developed, coding method known as 'Distance Spreading', in combination with
-'Memory-ARQ in progress' down to approximately -20 dB SNR in a 4 kHz noise
-bandwidth." §1.4.5 makes the FS the link initiation rather than an
-advertisement: a client in `FRee MOde 1` connects with a bare `C`, its callsign
-argument ignored, and the PTC "acknowledges" an FS with its own transmission
-after the randomised delay, `C +` acknowledging the very next FS heard. Once up,
-"the link is now a completely normal PACTOR link, client and host exchange their
-actual callsigns (MYcall)"; the FS ident (`FRee IDent`, 3 to 8 characters,
-default `MAILHOST`) "has absolutely NOTHING to do with" the host's MYcall.
-
-What the client's acknowledgement is on the air, and which of the six masks it
-carries, is not published anywhere and is not on tape here [C].
+A peer can hold setup without admitting a data generation. Local stop does
+not prove peer close. Retain unconfirmed bytes and wait at least three minutes
+before recalling the same peer after an unclosed attempt.
 
 ## 5. Frame constructions and the classification each produces
 
@@ -234,9 +165,9 @@ Each of these frames recovers the intended callsign:
 
 | construction | code | classification |
 |---|---|---|
-| stock `Normal` connect | 1 | Normal |
-| stock, address image byte 1 complemented | 5 | Longpath |
-| stock, whole frame complemented | 2 | Normal |
+| ordinary `Normal` connect | 1 | Normal |
+| ordinary, address image byte 1 complemented | 5 | Longpath |
+| ordinary, whole frame complemented | 2 | Normal |
 | complemented, image byte 1 flipped back | 6 | Longpath |
 | 6-bit-packed `DL6MAA`, CRC-16, fold inverted | 9 | Robust |
 | …complemented | 10 | Robust |
@@ -269,7 +200,7 @@ each image byte `T[0..8]` to all 256 values, for each callsign length, gives:
   `T[max(len+2, 7) .. 8]`, i.e. 1 byte for a 6-character call, 2 bytes for ≤5.
 
 **Consequence for using the connect as a capability channel.** Writing the
-trailing pad bytes cannot make a stock peer classify a connect as `Longpath` or
+trailing pad bytes cannot make a ordinary peer classify a connect as `Longpath` or
 `Robust`, because the kind is decided by (a) the address/redundancy complement
 relationship at index 0, (b) global waveform polarity, and (c) which of six
 whitening masks makes a *different frame's* CRC-16 close. None of those is

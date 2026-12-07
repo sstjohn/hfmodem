@@ -168,7 +168,8 @@ def test_paired_launcher_stdout_screen_and_canonical_logs(tools, monkeypatch, tm
     @contextmanager
     def host(audio):
         yield SimpleNamespace(server=SimpleNamespace(cmd_port=100, data_port=101),
-                              runtime=SimpleNamespace(), arm=lambda on: None, identify_steps=lambda *a: iter(()))
+                              runtime=SimpleNamespace(), arm=lambda on: None, identify_steps=lambda *a: iter(()),
+                              retune=lambda callback, valid: callback(), retire_attachment=lambda deadline: None)
     monkeypatch.setattr(launch, 'Host', host)
     terminal = launch.terminal
     reference = symbols(vars(launch))

@@ -17,6 +17,7 @@ class BroadcastClient:
         self._retune_command = None
         self._arm_restore_pending = False
         self.result = None
+        self.outcome = None
 
     def help(self):
         self.session.say('/all cf selects the calling frequency; /all slot N selects a slot without transmitting; '
@@ -89,7 +90,7 @@ class BroadcastClient:
             raise HostError('Broadcast refused while connected-data bytes remain queued')
 
     def command(self, text):
-        from .varac import HostError, State, slot_frequency
+        from .varac import State
         s, c = self.session, self.session.client
         words = text.split()
         if not words or words == ['help']:
@@ -117,12 +118,12 @@ class BroadcastClient:
                 s.say('Retune cancelled; possibly outstanding frames retained')
             return
         selecting = words == ['cf'] or words[:1] == ['slot']
-        self.idle(arming=selecting or words == ['off'])
         if selecting:
             if words != ['cf'] and len(words) != 2:
                 raise ValueError('usage: /all slot N')
             target = (s.calling_hz if words == ['cf'] else
-                      slot_frequency(s.flow.band, int(words[1]), s.flow.codec))
+                      s.flow.slot_frequency(int(words[1])))
+            self.idle(arming=True)
             place = 'calling frequency' if words == ['cf'] else f'slot {words[1]}'
             if target != self.selected and not self.confirm_retune('/all ' + text):
                 return
@@ -138,12 +139,19 @@ class BroadcastClient:
                   '/all TEXT sends, /all off returns to monitoring.')
             return
         if words == ['off']:
+            self.idle(arming=True)
             if not self.confirm_retune('/all off'):
                 return
             self.selected = None
             s.monitor()
             s.say('Broadcast slot hold ended; normal monitoring and beacon schedule resumed')
             return
+        self.send(text)
+
+    def send(self, text):
+        from .varac import HostError
+        s, c = self.session, self.session.client
+        self.idle()
         if self.selected is None or self.selected != s.flow.dial:
             raise HostError('Select a channel first with /all cf or /all slot N; no broadcast sent')
         if c.busy is True:
@@ -207,6 +215,7 @@ class BroadcastClient:
             from .varac import HostError
             raise HostError('the host has no KISS port; enable KISS in VARA')
         self.active, self.cancelled, self.result = True, False, None
+        self.outcome = None
         self.phase = 'preparing KISS write; nothing written'
         s._run(self._send(frame, dial, c.link_generation, valid=valid,
                           before_admit=before_admit, directed=directed))
@@ -278,14 +287,21 @@ class BroadcastClient:
                             identification.close()
             finally:
                 wait.close()
+            # A matching host transmission settles this submission, even though
+            # remote reception is unconfirmed. /all clear may already have
+            # acknowledged it while the wait was active.
+            self.possibly_outstanding = max(0, self.possibly_outstanding - 1)
             s.semantic('broadcast_sent')
+            self.outcome = 'complete'
             self.result = 'a host transmission matching this frame followed'
             s.say('Broadcast: ' + self.result + '; remote reception is unconfirmed')
         except InterruptedError as error:
+            self.outcome = 'unknown' if attempted else 'cancelled'
             self.result = str(error)
             yield from self._settle()
             s.semantic('broadcast_cancelled')
         except (HostError, OSError) as error:
+            self.outcome = 'unknown' if attempted else 'failed'
             self.result = str(error)
             if attempted:
                 s.say('Broadcast write or wait failed; the host may still key this frame')

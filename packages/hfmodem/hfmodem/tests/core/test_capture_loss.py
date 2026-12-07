@@ -8,12 +8,15 @@ Quiet-machine variants: HFMODEM_REALTIME=1 pytest -m realtime <this module>.
 `test_shortfall` establishes the fact off 66 recorded sessions: 871216 samples
 gone, every one of them in a listening cycle, none of the 1381 keyed cycles ever
 short a sample. It cannot say WHY, because the recordings hold no timing. This
-does, and it reproduces both halves -- a listening cycle that loses about one
-percent of itself and a keyed cycle that loses nothing -- out of the readers, a
-tick, and a thread.
+isolates that historical mechanism -- a long listening read starving the
+callback while a short keyed read does not -- with a tick and a thread. The
+loss-producing real-time arms explicitly restore the pre-batching header scan;
+they do not claim that today's optimized readers must still lose samples.
 
 The deterministic gates below replay recorded audio with a sample work clock.
-The historical measurements that follow describe the retained real-time bench.
+The measurements below describe the September 2026 workload. The real-time
+negative control retains that scan, while the station breather is also tested
+with the current readers. Neither bench calls `onair._drive_session`.
 
 THE DEVICE IS A PIPE AND AN IDLE PROCESS. A thread that sleeps to the block grid
 and stamps its own wake measures the OS timer and the GIL together and cannot
@@ -35,19 +38,20 @@ at 11 ms, to 0.00-0.01% at 43 ms -- which is why an identical session can read
 2026-09-02 and 09-03 arms read 0.003% and 0.000% against 08-30's 1.05% on the
 same cadence, the same rig and an untouched capture path, and their readers are
 DEARER, not cheaper -- the blind PACTOR-3 scan measures 48.7 ms at the 08-30
-revision and 77.2 ms today. Nothing was fixed between those days; the tail
+revision and 77.2 ms at the September revision. Nothing was fixed between those days; the tail
 landed inside the ring, and the exposure that put it past the ring on 08-30 is
 still there and bigger. Breathed, the worst stall is one `gil.PERIOD` and the
 loss is zero at every ring depth there is. That is the result worth having: not
 a smaller number, an insensitive one.
 
-AND WHY THE SESSION'S FIX HAS NOT REACHED THE AIR. `gil.breathing()` went into
-`live.RollingRx._decode` on 2026-08-26 and is still the only one in the package.
-The rolling decoder is not where a listening cycle spends itself: measured here,
-per 1.25 s cycle, the rolling flush costs 40 ms and the readers `onair` calls
-straight through to cost another 105 -- the blind PACTOR-3 scan alone is 67-89 --
-and every one of those runs outside the breather. Attributing each lost block to
-the stage that was running when it went puts 23552 of 23808 in the blind scan.
+WHY THE INITIAL FIX DID NOT REACH THE AIR. `gil.breathing()` went into
+`live.RollingRx._decode` on 2026-08-26; at the September measurement it covered
+only that decode. Capture-wide breathing followed in 8d3d1616f (2026-09-04).
+The rolling decoder was only part of the listening-cycle work: per 1.25 s
+cycle, its flush cost 40 ms and the readers `onair` called straight through
+cost another 105 -- the blind PACTOR-3 scan alone was 67-89 -- outside the
+original breather. Attributing each lost block to the stage running when it
+went put 23552 of 23808 in the blind scan.
 """
 from __future__ import annotations
 
@@ -159,9 +163,8 @@ def _cycle_audio(seed: int) -> np.ndarray:
     """One cycle of a link: a PACTOR-1 burst on an ordinary noise floor.
 
     Synthesised rather than read off a capture, because `captures/` is not in the
-    checkout and the readers cost what they cost on either -- the blind PACTOR-3
-    scan measures 67 ms here against 78-89 ms on `onair-0830-1215`, and the burst
-    detector 17 against 19.
+    checkout. The original blind PACTOR-3 scan measured 67 ms here against
+    78-89 ms on `onair-0830-1215`, and the burst detector 17 against 19.
     """
     rng = np.random.default_rng(seed)
     burst = np.asarray(pactor1.packet_signal(b"CAPTURELOSS", 100,
@@ -172,15 +175,16 @@ def _cycle_audio(seed: int) -> np.ndarray:
 
 
 class _Session:
-    """`onair`'s receive path for one cycle, at the shape the field flies.
+    """Historical `onair` receive work for one cycle, without the timing driver.
 
     A listening cycle bridges five 0.25 s slices, scans for the link's own frame
     before the key, and behind the carrier flushes, scans for the protocols the
     peer might be leading into, finds the peer's burst edges and reads the
     channel. A keyed cycle is the same tail over the 0.24 s our own carrier left.
 
-    `breathe` is where the argument is. False is what flies: the flush is inside
-    `RollingRx._decode`'s breather and every other reader is not.
+    False models the old decode-only breather: the flush is inside
+    `RollingRx._decode`'s breather and every other reader is not. The live
+    station now holds its breather for the capture lifetime.
     """
 
     def __init__(self, *, breathe: bool, audio=None) -> None:
@@ -244,19 +248,34 @@ def _per_cycle(lost: int) -> float:
     Not a fraction of the audio: the arms here run their cycles back to back
     with none of the 1.1 s a real cycle spends waiting on the card, so a rate
     against the audio would flatter whichever arm carries less of it. The air's
-    listening cycles lose 400-1400 samples apiece and its keyed cycles lose
-    none, and that is a count.
+    recorded listening cycles lost 400-1400 samples apiece and its keyed cycles
+    lost none, and that is a count.
     """
     return lost / CYCLES
 
 
+@pytest.fixture
+def historical_reader_load(monkeypatch):
+    """Retain the on-air loss mechanism as a real reader-work negative control."""
+    from hfmodem.tests.shrike.test_header_anchors_identity import _reference_header_anchors
+
+    # WHY: 367d1e57e batched the blind P3 scan that caused 23552/23808 lost
+    # samples in the original bench. Current readers can lose zero even without
+    # breathing (also at 783bc7d2c); requiring them to lose >150 is no longer a
+    # valid control. Use the existing pre-batching, identity-tested reader, not
+    # a delay or a lower loss floor. This keeps the listening/keyed distinction,
+    # loss accounting and breather tests exposed to the original GIL starvation.
+    # The P1 bridge never runs in this bench and cannot recover these blocks.
+    monkeypatch.setattr(p3rx, 'header_anchors', _reference_header_anchors)
+
+
 @pytest.mark.realtime
 @pytest.mark.skipif(os.environ.get("HFMODEM_REALTIME") != "1", reason="set HFMODEM_REALTIME=1 on a quiet machine")
-def test_a_listening_cycle_loses_capture_and_a_keyed_cycle_does_not_realtime():
-    """The record's own shape, off the readers rather than off the recordings.
+def test_a_listening_cycle_loses_capture_and_a_keyed_cycle_does_not_realtime(historical_reader_load):
+    """The record's own shape, off the historical reader rather than a delay.
 
-    The floor is 150 samples a cycle against the 1300-2300 this measures and the
-    400-1400 the air lost, so what fails here is the mechanism going away, not
+    The floor is 150 samples a cycle against the original bench's 1300-2300 and
+    the 400-1400 the air lost, so what fails here is the mechanism going away, not
     the machine having a good afternoon. The keyed arm runs the same tail over
     0.24 s instead of 1.25 and is asserted only against the listening one: the
     claim is the phase, and a bench that put them equal would have refuted it.
@@ -266,7 +285,7 @@ def test_a_listening_cycle_loses_capture_and_a_keyed_cycle_does_not_realtime():
 
     assert _per_cycle(heard) > 150, (
         f"a listening cycle costing {1e3 * busy / CYCLES:.0f} ms lost "
-        f"{_per_cycle(heard):.0f} samples, and the air's listening cycles lose "
+        f"{_per_cycle(heard):.0f} samples; the recorded listening cycles lost "
         "400-1400 apiece")
     assert heard_step == pytest.approx(heard, rel=0.05), (
         f"the loss the device took ({heard}) and the loss `rates.lost_step` "
@@ -282,10 +301,10 @@ def test_a_listening_cycle_loses_capture_and_a_keyed_cycle_does_not_realtime():
 
 @pytest.mark.realtime
 @pytest.mark.skipif(os.environ.get("HFMODEM_REALTIME") != "1", reason="set HFMODEM_REALTIME=1 on a quiet machine")
-def test_breathing_the_whole_receive_path_takes_the_loss_to_zero_realtime():
+def test_breathing_the_whole_receive_path_takes_the_loss_to_zero_realtime(historical_reader_load):
     """Not less loss -- none, and a stall bounded by the breather's own period.
 
-    Breathing only `RollingRx._decode`, which is what flies, is the arm above:
+    Breathing only `RollingRx._decode`, the historical defect, is the arm above:
     the flush is inside it and the readers `onair` calls straight through are not,
     and the loss is unmoved. What erases it is the breather held over the whole
     cycle.

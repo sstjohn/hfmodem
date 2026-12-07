@@ -42,30 +42,35 @@ check_dist() {
 }
 
 smoke() (
-    local dist=$1 scratch
+    local dist=$1 scratch venv_python
     dist=$(cd "$dist" && pwd)
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
     # A checkout on PYTHONPATH would satisfy pip and hide the wheels under test.
     unset PYTHONPATH
     "$PYTHON" -m venv "$scratch/venv"
-    "$scratch/venv/bin/python" -m pip install -c "$ROOT/publish/ci/constraints.txt" "$dist"/*/*.whl
+    venv_python="$scratch/venv/bin/python"
+    if [[ -f "$scratch/venv/Scripts/python.exe" ]]; then
+        venv_python="$scratch/venv/Scripts/python.exe"
+    fi
+    "$venv_python" -m pip install -c "$ROOT/publish/ci/constraints.txt" "$dist"/*/*.whl
     cd "$scratch"
     if [[ ${HFMODEM_WHEEL_PROFILE:-pure} == native ]]; then
-        "$scratch/venv/bin/python" -I - <<'PY'
+        "$venv_python" -I -c "from hfmodem.core import native_capabilities as n; n.require_station()"
+        "$venv_python" -m pip install -c "$ROOT/publish/ci/constraints.txt" pytest pytest-xdist
+        "$venv_python" -I -m pytest --noconftest --import-mode=importlib -c "$ROOT/pyproject.toml" -q -n 0 \
+            -k 'test_dsp or test_p4long or test_tablefit' "$ROOT/publish/ci/native_wheel_tests.py"
+        "$venv_python" -I - <<'PY'
 import hfmodem
 import hfhost
 import creance
 from hfmodem.kestrel.banks import fit
 from hfmodem.shrike import p4longnative
-from hfmodem.core.native_capabilities import require_station
-
-print(require_station())
 for module in (hfmodem, hfhost, creance, p4longnative, fit):
     print(module.__name__, getattr(module, "__version__", None), module.__file__)
 PY
     else
-    "$scratch/venv/bin/python" -I - <<'PY'
+    "$venv_python" -I - <<'PY'
 import hfmodem
 import hfhost
 import creance
@@ -111,12 +116,14 @@ shift
 case "$command" in
     install)
         [[ $# -eq 0 ]] || usage
+        # Exercise the required kernels shipped by the default installation.
+        export HFMODEM_NATIVE=1 HFMODEM_PURE=0
         "$PYTHON" -m pip install -c publish/ci/constraints.txt \
             -e 'packages/hfhost[dev]' -e 'packages/hfmodem[dev]' \
             -e 'packages/creance[dev]' pytest-xdist
         ;;
     test)
-        export HFMODEM_NATIVE=0
+        export HFMODEM_NATIVE=1 HFMODEM_PURE=0
         selection='not slow and not realtime and not wall_clock and not corpus and not hardware and not ardopcf'
         failed=0
         nice -n 19 "$PYTHON" -m pytest -c pyproject.toml -q -n "${RELEASE_CHECK_WORKERS:-auto}" --dist worksteal --durations=50 \

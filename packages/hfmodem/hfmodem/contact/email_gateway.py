@@ -45,17 +45,18 @@ class EmailClient:
         self.sent_generation = None
 
     def _guard(self, generation=None, *, owned=False):
-        from .varac import CALLING_HZ, HostError, State, decode_application
+        from .varac import HostError, State, decode_application
         s, c = self.session, self.session.client
         if c.closed or not c.connected or s._closing or s.flow.state is not State.CONNECTED:
             raise HostError('email needs an established link')
         if generation is not None and c.link_generation != generation:
             raise HostError('email link changed; no retry sent')
+        self.session.require_service('email', generation=generation)
         if not owned and c._messages.pending:
             raise HostError('VMail waits for the incomplete incoming application frame')
         if not owned and (s.mail_ack.busy or s.parking.active):
             raise HostError('A VMail acknowledgement owns this link; resolve it or reconnect')
-        if s.flow.dial in CALLING_HZ.values():
+        if s.on_calling_channel():
             raise HostError('email requires QSY off the calling frequency first; ' + s.qsy_hint())
         ready = any(part.raw in ('<E>', '<EA>') or
                     (re.fullmatch(r'<S:[VEAB]+>', part.raw) and 'E' in part.raw[3:-1])

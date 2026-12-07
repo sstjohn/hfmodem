@@ -84,10 +84,11 @@ def vara_payloads(events, caller):
                 continue
             for block in row.get('payloads') or []:
                 raw = bytes.fromhex(block['hex'])
-                base = (row.get('kind') or '').startswith('Base data')
+                base = row.get('stage') == 'base' or (row.get('kind') or '').startswith('Base ')
+                block_setup = setup or block.get('frame_family') == 'link-setup'
                 body = raw if base else raw[:-2]
                 block['layer'] = 'VARA decoded body' if base else 'VARA decoded frame · includes CRC'
-                block['payload_hex'] = None if setup else vara_payload(
+                block['payload_hex'] = None if block_setup else vara_payload(
                     body, caller=caller, body_len=len(body)).hex()
-                block['payload_length'] = (None if setup else len(block['payload_hex']) // 2)
-                block['payload_layer'] = 'VARA link setup fields' if setup else 'VARA DATA payload'
+                block['payload_length'] = (None if block_setup else len(block['payload_hex']) // 2)
+                block['payload_layer'] = 'VARA link setup fields' if block_setup else 'VARA DATA payload'

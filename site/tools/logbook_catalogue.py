@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+"""Reviewed station contacts. Private curation facts never serialize wholesale."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import logbook_config as config
+
+ROOT = Path(__file__).resolve().parents[2]
+CATALOGUE = Path(__file__).with_name('logbook-catalogue.json')
+
+
+def received_chat_text(text):
+    """Application text, including station reports and embedded message bodies.
+
+    Control tags, a heard-list response and a file offer are not chat text.
+    Keep the original text in the private source; select only the body of a
+    message for publication, without its addressing and subject envelope.
+    """
+    message = re.search(r'<MSG:([^>]+)>', text, re.S)
+    if message:
+        return message[1].strip()
+    if re.search(r'<(?:BL:|SF:|QSYF>)| / (?:BEACON|CQ) / ', text):
+        return ''
+    plain = re.sub(r'<[^>]*>|&[^&]*&', '', text).strip()
+    if not plain:
+        return ''
+    return text.strip()
+
+
+def admissible(entry):
+    chat = entry.get('activity') == 'VarAC chat'
+    if chat:
+        exchange = entry.get('chat_exchange', {})
+        if (entry.get('mode') != 'VARA'
+                or not re.fullmatch(r'[A-Z0-9/-]+', entry.get('peer') or '')
+                or re.split(r'[-/]', entry.get('peer', ''))[0] == entry.get('local')
+                or exchange.get('source') not in ('kestrel-session', 'varac-log')
+                or exchange.get('completed') is not True):
+            return False
+        def evidenced(line):
+            return (isinstance(line, dict)
+                    and isinstance(line.get('text'), str) and line['text'].strip()
+                    and isinstance(line.get('evidence'), list) and line['evidence']
+                    and all(isinstance(ref, str) and ref.strip() for ref in line['evidence']))
+        received = exchange.get('rx')
+        if (not isinstance(received, list) or not received
+                or not all(evidenced(line) and line.get('decoded') is True
+                           and received_chat_text(line['text']) for line in received)):
+            return False
+        # Our own text is known locally. Peer ARQ receipts establish delivery;
+        # decoding our transmitted waveform is neither needed nor implied.
+        transmitted = exchange.get('tx', [])
+        receipt = (isinstance(transmitted, list) and bool(transmitted)
+                   and all(evidenced(line) and line.get('acknowledged') is True
+                           and isinstance(line.get('ack_evidence'), list) and line['ack_evidence']
+                           and all(isinstance(ref, str) and ref.strip() for ref in line['ack_evidence'])
+                           for line in transmitted))
+        close = exchange.get('close', {})
+        close_receipt = (close.get('acknowledged') is True
+                         and entry.get('outcome', {}).get('close') is True
+                         and isinstance(close.get('evidence'), list) and bool(close['evidence'])
+                         and all(isinstance(ref, str) and ref.strip() for ref in close['evidence']))
+        if not (receipt or close_receipt):
+            return False
+    if entry.get('mode') == 'Voice':
+        proof = entry.get('tx_audio', {})
+        evidence = proof.get('evidence')
+        if (proof.get('entirely_synthesized') is not True
+                or not isinstance(evidence, list) or not evidence
+                or not all(isinstance(item, str) and item.strip() for item in evidence)):
+            return False
+    outcome = entry.get('outcome', {})
+    success = (outcome.get('sent', 0) + outcome.get('received', 0) > 0
+               or chat
+               or outcome.get('close') is True
+               or (entry.get('mode') == 'Voice' and entry.get('metadata_only') and entry.get('assets')))
+    return (entry.get('decision') == 'admit' and outcome.get('complete') is True
+            and success and outcome.get('synthetic') is False and bool(entry.get('evidence')))
+
+
+def asset_path(asset):
+    if asset.get('store') == 'audio':
+        root = config.audio_directory()
+        if root is None:
+            # A production build needs only the pinned manifest, not remote audio.
+            return None
+    else:
+        root = ROOT
+    root = root.resolve()
+    path = (root / asset['path']).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError('Asset escapes its store')
+    # Private payload staging is optional, just like the external audio store.
+    # Keep the catalogue's byte/hash pins when it is absent; verify any file
+    # that is present. Missing files in the shipped tree remain errors.
+    if path.is_relative_to(ROOT.resolve() / '_site-media') and not path.exists():
+        return None
+    return path
+
+
+def chronological(entries):
+    return sorted(sorted(entries, key=lambda e: e['id']),
+                  key=lambda e: e['started_utc'], reverse=True)
+
+
+def validate(data, *, verify_assets=True):
+    entries = data['entries']
+    for key in ('id', 'session_id'):
+        if len({e[key] for e in entries}) != len(entries):
+            raise ValueError(f'Duplicate contact {key}')
+    for e in entries:
+        if not re.fullmatch(r'[a-z0-9][a-z0-9-]+', e['id']):
+            raise ValueError('Invalid stable contact ID')
+        if e['local'] != 'W9SSJ' or not re.fullmatch(r'[A-Z0-9/-]+', e['peer']):
+            raise ValueError('Invalid station identity')
+        if e['decision'] not in ('review', 'hold', 'admit'):
+            raise ValueError('Unknown verdict')
+        if e['decision'] == 'admit' and not admissible(e):
+            raise ValueError(f"Incomplete admission evidence: {e['id']}")
+        spoken = e.get('spoken_transcript')
+        if spoken and (e['mode'] != 'Voice' or spoken['status'] != 'unreviewed machine draft'
+                       or spoken.get('clock','UTC') not in ('UTC','recording seconds')
+                       or spoken['recording_sha256'] != e['source_recording']['sha256']
+                       or hashlib.sha256(spoken['text'].encode()).hexdigest() != spoken['sha256']):
+            raise ValueError('Spoken transcript binding changed')
+        if verify_assets:
+            for asset in e['assets'] + e.get('content', []):
+                path = asset_path(asset)
+                if path is None:
+                    continue
+                if not path.is_file():
+                    raise ValueError(f"Missing selected asset: {asset['path']}")
+                if path.stat().st_size != asset['bytes'] or hashlib.sha256(path.read_bytes()).hexdigest() != asset['sha256']:
+                    raise ValueError(f"Selected asset changed: {asset['path']}")
+    return data
+
+
+def load():
+    return validate(json.loads(CATALOGUE.read_text()))
+
+
+def public_entry(entry, manifest):
+    """Deliberately small allowlist; no original source paths or background logs."""
+    if not admissible(entry):
+        raise ValueError('Contact has not passed admission')
+    session = manifest['session']
+    return dict(id=entry['id'], local=entry['local'], peer=entry['peer'], mode=entry['mode'],
+                feature=entry.get('feature',''),
+                activity=entry['activity'], startedUtc=entry['started_utc'], band=entry['band'],
+                dialHz=session.get('dial_hz'), centreHz=session.get('centre_hz'),
+                durationSeconds=manifest['duration_s'], outcome=entry['label'],
+                outcomeFacts=dict(kind='mail' if entry['activity']=='Winlink mail' else 'text' if entry['activity']=='VarAC chat' else 'qso', complete=True, close='acknowledged' if entry['outcome']['close'] else 'unconfirmed', **{k:entry['outcome'][k] for k in ('sent','received','delivered') if k in entry['outcome']}),
+                inspectorHref=f"/examples/logbook/{entry['id']}/",
+                listenHref=f"/examples/logbook/{entry['id']}/#transport", priority=entry['priority'])

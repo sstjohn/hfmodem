@@ -6,6 +6,12 @@ export async function checkInspectors(page, baseURL) {
  for(const route of ['vara-send','vara-receive','pactor3-long','pactor3-send','pactor3-receive','ardop-send','ardop-receive']){
   await page.goto(new URL(`examples/${route}/`,baseURL).href);
   await page.locator('#workspace').waitFor({state:'visible'});
+  await page.locator('#transport a[href="#transcript"]').click();
+  const transcript=page.locator('#transcript');
+  if(await transcript.evaluate(el=>el.tagName==='DETAILS')){
+   assert.equal(await transcript.evaluate(el=>el.open),true,route+' transcript opens');
+   assert.equal(await page.evaluate(()=>document.activeElement.matches('#transcript summary')),true);
+  }else assert.equal(await page.evaluate(()=>document.activeElement.id),'transcript',route+' transcript focus');
   const spectrum=await(await page.waitForFunction(()=>document.getElementById('waterfall').dataset.frequencyHigh)).jsonValue();
   const geometry=await page.evaluate(async()=>await(await fetch('./manifest.json')).json());
   assert.equal(Number(spectrum),(geometry.waterfall.bins-1)*geometry.waterfall.hz_per_bin);
@@ -15,7 +21,7 @@ export async function checkInspectors(page, baseURL) {
   await page.locator('#frequencyRange').selectOption('full');
   await page.waitForFunction(()=>document.getElementById('waterfall-text').textContent.includes('full retained spectrum'));
   await page.locator('.skip').press('Tab');
-  await page.getByRole('link',{name:'Skip to content',exact:true}).press('Enter');
+  await page.getByRole('link',{name:'Skip to entry content',exact:true}).press('Enter');
   assert.equal(await page.evaluate(()=>document.activeElement.id),'main',route+' skip focus');
   assert.ok(await page.locator('#events button:visible').count()<=25,route+' manageable event page');
   if(route==='vara-send'){
@@ -25,8 +31,15 @@ export async function checkInspectors(page, baseURL) {
    assert.equal(await page.evaluate(()=>document.activeElement.id),'play','audio loading retains Play focus');
    await page.waitForFunction(()=>document.getElementById('play').textContent==='Pause');
    assert.equal(await page.evaluate(()=>document.activeElement.id),'play','audio playback retains Play focus');
-  }else await page.locator('#play').click();
+  }else {await page.locator('#play').click();await page.waitForFunction(()=>document.getElementById('play').textContent==='Pause');}
   assert.equal(await page.locator('#play').innerText(),'Pause');
+  if(route==='vara-send'){
+   await page.locator('#play').click();
+   await page.goto(new URL('about/',baseURL).href);await page.goBack();
+   await page.locator('#workspace').waitFor({state:'visible'});
+   await page.locator('#play').click();
+   await page.waitForFunction(()=>!document.getElementById('audio').paused&&document.getElementById('audio').currentTime>0);
+  }
   await page.locator('#eventSearch').click();
   assert.equal(await page.locator('#play').innerText(),'Play',route+' focus pauses');
   assert.equal(await page.evaluate(()=>document.activeElement.id),'eventSearch');

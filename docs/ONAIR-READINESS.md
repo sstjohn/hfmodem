@@ -2,6 +2,15 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # On-air readiness — shrike
 
+Current status, December 5, 2026: P3 packets and mail have been accepted.
+VE3KPG exchanged mail in long cycles and closed normally. The older progress
+entries below are dated history, not current blockers. See [status](STATUS.md#pactor),
+[P3 operation](pactor3-operation.md) and the
+[long-cycle exchange](../evidence/pactor3-ve3kpg-1116/README.md).
+Current entry, delayed-trial ACK, safe descent, tail close and staged runtime
+changes are **not yet flown**. Reliability across gateways remains open.
+
+
 The demonstrated PACTOR mail transfers use PACTOR-1 and PACTOR-3.
 PACTOR-4 has partial experimental support; no successful on-air mail transfer
 has been demonstrated. See [PACTOR-4 limits](STATUS.md#pactor-4).
@@ -300,7 +309,7 @@ transmissions corroborate the reading independently of anything we keyed:
 `-005758` decodes the gateway's PACTOR-1 DATA frames carrying 8 bytes of
 ASCII, `'RMS Trim'`.
 
-What has not happened is a PACTOR-3 packet accepted. Each of those four sessions
+Historical position in August 2026: no PACTOR-3 packet had yet been accepted. Each of those four sessions
 keyed one SL3 packet — the upgrade offer `arq._on_ack` makes on the first
 acknowledgement — and each was answered by a PACTOR-1 control signal, with the
 peer's next transmission in PACTOR-1 too, which ruled the target out and dropped
@@ -309,11 +318,11 @@ been on the air yet: the offer waits for payload to carry, so the one SL3 packet
 those sessions keyed — an idle frame, the greeting having drained — would not go
 out at all now, and the answer to an upgrade is given `arq.UPGRADE_SILENCE_CYCLES`
 cycles before a PACTOR-1 frame is read as a verdict on it
-(`ptc.PtcHost._stale_pactor1`). No session has decoded a PACTOR-3 control signal or frame from a
-station at all. Nor has any link sustained the advance: three consecutive
+(`ptc.PtcHost._stale_pactor1`). At that date no session had decoded a PACTOR-3 control signal or frame from a
+station. Nor has any link sustained the advance: three consecutive
 per-cycle advances have never happened, on our counter or the peer's, and the
-exchange ends after pkt#3, whose break-in bit invites the changeover. No message
-has completed **over shrike** in either direction — shrike's buffer is a 7-byte
+exchange ends after pkt#3, whose break-in bit invites the changeover. At that date no message
+had completed **over shrike** in either direction — shrike's buffer is a 7-byte
 greeting that drains after three packets. Two figures in the paragraph above have
 since been joined by a third, on 2026-08-19 at 22:10 against K4MSU: the gateway
 broke in with `RMS Tri` in two windows two cycles apart, each decoding to
@@ -358,14 +367,9 @@ The stations above acknowledged. What their control signal cannot show is whethe
 the bytes arrived intact, because an acknowledgement is a codeword toggle and not
 a receipt. An independent *peer* now shows that half.
 
-Sailer HB9JNX's hf-pactor (`hfkernel/fsk/pactor.c` in the GPL `hf`/hfterm
-package, cited throughout `docs/protocols/pactor/`) is a complete PACTOR-1 ARQ
-implementation, and until now had only ever been read. Built from the Debian
-snapshot archive's `hf` 0.8 and run as a PACTOR-1 responder over a lock-step
-virtual channel, it took shrike's data packets and **handed the payload up to its
-own host byte-exact** — hfkernel's own `ARQ_SLAVE_CONNECT` state message, then
-`DATA_RECEIVE` carrying `1W9SSJ\r`, four times, with shrike's receiver out of the
-loop entirely.
+An independent PACTOR-1 responder accepted the data over a lock-step virtual
+channel. Its host received `1W9SSJ\r` byte-exact four times, with hfmodem's
+receiver outside the delivery path. This was a bench result, not an RF contact.
 
 Two negative arms say it means something. The same run with the packet counter
 frozen, and the same run with the data field mangled under the CRC the good field
@@ -387,12 +391,12 @@ the sense field the bench already records and simply is not fed back.
 Two facts fell out, both about sustaining a link rather than starting one:
 
   * **CS4 is what a good 100 Bd packet earns**, not a complaint — after a correct
-    packet it acknowledges and forces 200 Bd. A master that does not follow the
+    packet it acknowledges and forces 200 Bd. A caller that does not follow the
     speed change stalls a few packets in.
   * **The connect is marginal.** hfkernel's responder requires a Hamming-distance-0
     callsign match and intermittently read `W1AW` as `W1EW`. Whether that is
     shrike's connect frame or the bench's levels is unsettled and worth settling,
-    because an SCS modem applies the same exact-match rule.
+    because a peer modem applies the same exact-match rule.
 
 The peer runs outside this tree as a separate GPL program driven over a socket.
 It is a virtual channel with no loss, no noise and no frequency offset: it settles
@@ -452,17 +456,17 @@ Two kinds of evidence, kept apart:
 
 That second one is the load-bearing evidence, and its limit is that a monitor
 *reads*. It does not run ARQ, so it has never acknowledged a shrike packet, and a
-frame a monitor prints is not proof an SCS modem in a session will accept it. Only
+frame a monitor prints is not proof a peer modem in a session will accept it. Only
 the air settles that.
 
-What is left, then, is not the frame:
+Historical blockers, superseded by the current results below:
 
-* **No station has accepted a PACTOR-3 packet.** PACTOR-1 data packets have been
+* **At that date no station had accepted a PACTOR-3 packet.** PACTOR-1 data packets have been
   acknowledged — four sessions against two gateways, above — but every SL3 offer
   was answered in PACTOR-1 and the link fell back, and no session has decoded a
   PACTOR-3 control signal or frame from a station. That is an on-air result
   nothing offline can produce.
-* **A link cannot choose the 3.75 s cycle.** Its geometry renders and decodes
+* **At that date a link could not choose the 3.75 s cycle.** Its geometry renders and decodes
   — `placement.LONG_PATHS` through `data_packet` — but `link_packet` indexes the
   short-cycle table alone, so no session can select one; `arq.py` acknowledges
   CS6 and logs that the cycle is not built. That is the right answer for now:

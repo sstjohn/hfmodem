@@ -149,6 +149,7 @@ class _Caller:
             self._turn()
 
     def hear_us(self, first: int, audio: np.ndarray) -> None:
+        first += self.air.path_delay
         burst = audio * (0.11 / (np.abs(audio).max() or 1.0))
         end = min(first + burst.size, self.ear.size)
         self.ear[first:end] += burst[:end - first]
@@ -157,6 +158,10 @@ class _Caller:
         """`n` samples of what it hears from `at`, brought to its own tones, with
         `PAD_N` either side so the analytic signal's wrap stays off them."""
         seg = self.ear[at - PAD_N:at + n + PAD_N].astype(float)
+        # A reference caller cannot hear through its next PTT. Keep the same
+        # coordinates and erase future audio rather than inspecting it early.
+        stop = self.tx(self.k) - LEAD_N - (at - PAD_N)
+        seg[max(0, stop):] = 0
         return p3acquire.compensate(seg, self.hz)
 
     def _turn(self) -> None:
@@ -231,7 +236,7 @@ class _Caller:
         if not queue:
             return
         what, audio = queue[0]
-        at = self.tx(k)
+        at = self.tx(k) + self.air.path_delay
         if self.offer and what.startswith("PKT#"):
             self.offered.append(at)
             what = "P4"
@@ -249,6 +254,7 @@ class _Air(bench._Bench):
 
     caller: _Caller | None = None
     _keying = False
+    path_delay = 0
 
     def _advance(self, to: int) -> None:
         super()._advance(to)
@@ -278,13 +284,14 @@ def _tones(burst: np.ndarray, hz: float) -> tuple[float, float]:
 
 def _fly(monkeypatch, tmp_path, *, variant: str, hz: float, noise: float = 0.05,
          seed: int = 1, ppm: float = 0.0, argv: tuple = (), offer: bool = False,
-         scan_s: float = 0.0):
+         scan_s: float = 0.0, path_delay: int = 0):
     """`scan_s` charges each P4 word scan that much of the bench clock."""
     rng = np.random.default_rng(seed)
     made: dict = {}
 
     def live(*a, **kw):
         air = _Air(seconds=120.0)
+        air.path_delay = path_delay
         air.audio += rng.normal(0, noise, air.audio.size).astype(np.float32)
         air.ours = []
         air.caller = _Caller(air, variant=variant, hz=hz, t0_s=3.1,
@@ -343,12 +350,12 @@ def test_an_answered_call_carries_data_both_ways(monkeypatch, tmp_path,
     assert "NOT KEYING" not in log, [l for l in log.splitlines()
                                      if "NOT KEYING" in l][:3]
 
-    # The answer is keyed ANSWER_D_S past the caller's packet, and the caller's
+    # The answer uses the switching budget past the caller's packet; the caller's
     # own search finds it there.
     assert caller.latched is not None, log[-3000:]
     end, off = caller.latched
     first, burst = air.ours[0]
-    assert abs(first - end - round(onair.ANSWER_D_S * FS)) <= round(0.002 * FS)
+    assert abs(first - end - round(onair._p1_answer_delay(.04) * FS)) <= round(0.002 * FS)
     assert abs(first - end - off) <= round(0.002 * FS)
 
     # ...on the caller's tones: the call search's estimate, and every burst of

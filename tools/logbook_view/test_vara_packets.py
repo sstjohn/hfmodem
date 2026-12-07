@@ -102,3 +102,72 @@ def test_blind_replay_retains_crc_passing_base_bytes(tmp_path, monkeypatch, over
     assert events[0]['status'] == 'CRC pass'
     assert bytes.fromhex(events[0]['payloads'][0]['hex']) == raw
     assert 'energy-gate window' in events[0]['timing_precision']
+
+
+@pytest.mark.parametrize('width', [500, 2300, 2750])
+def test_base_receiver_runs_without_a_legacy_classifier_verdict(tmp_path, monkeypatch, width):
+    import numpy as np
+    from types import SimpleNamespace
+    import vara_view as view
+    samples=np.pad(view.phy.render(b'base evidence'.ljust(view.phy.payload_size(str(width)),b'\0'),0,bw=str(width)),(view.FS//4,view.FS//4))
+    class Gate:
+        def push(self, chunk): return []
+        def flush(self): return [(0,samples)]
+        def reference(self): return None
+    monkeypatch.setattr(view.monitor,'MonitorGate',Gate)
+    monkeypatch.setattr(view.monitor,'HandshakeScanner',lambda calls: SimpleNamespace(push=lambda chunk: []))
+    # A legacy classifier miss must not prevent a current base receiver read.
+    monkeypatch.setattr(view.monitor,'classify',lambda *a,**k: view.monitor.Result('unknown','',''))
+    got=view.replay(samples,width,['N0CALL','N1TEST'],tmp_path,progress=lambda *a,**k:None)
+    assert got and all(e['status']=='CRC pass' and e['bandwidth_hz']==width for e in got)
+    assert all(e['identity_verified'] and e['stage']=='base' for e in got)
+
+
+def test_alternate_width_requires_verified_bytes(tmp_path, monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace
+    import vara_view as view
+    samples=np.zeros(4*view.FS)
+    class Gate:
+        def push(self,chunk): return []
+        def flush(self): return [(0,samples)]
+        def reference(self): return None
+    monkeypatch.setattr(view.monitor,'MonitorGate',Gate)
+    monkeypatch.setattr(view.monitor,'HandshakeScanner',lambda calls: SimpleNamespace(push=lambda chunk: []))
+    miss=SimpleNamespace(ok=False,frames=(),level=4)
+    monkeypatch.setattr(view.varaofdm,'decode_burst',lambda *a,**k:miss)
+    monkeypatch.setattr(view.varatone,'decode_burst',lambda *a,**k:miss)
+    monkeypatch.setattr(view,'_tone_burst',lambda *a:False)
+    monkeypatch.setattr(view.monitor.RX,'detect_overs',lambda x:[])
+    trials=[]
+    def read(audio,bw,level):
+        trials.append(bw)
+        return SimpleNamespace(level=3,frames=(b'checked body',)) if bw=='2750' else None
+    monkeypatch.setattr(view.phy,'decode_level',read)
+    got=view.replay(samples,500,['N0CALL','N1TEST'],tmp_path,progress=lambda *a,**k:None)
+    assert trials==['500','2300','2750']
+    assert len(got)==1 and got[0]['kind']=='Base data L3'
+    assert got[0]['bandwidth_hz']==2750 and got[0]['status']=='CRC pass'
+
+
+def test_link_setup_body_is_never_exported_as_application_data():
+    from vara_packets import vara_payloads,packet_bytes
+    e=dict(kind='Base link-setup L4',stage='base',status='CRC pass',
+           payloads=[packet_bytes(b'checked setup body','VARA decoded body',frame_family='link-setup')])
+    vara_payloads([e],'N0CALL')
+    block=e['payloads'][0]
+    assert block['hex']==b'checked setup body'.hex()
+    assert block['payload_hex'] is None and block['payload_length'] is None
+    assert block['layer']=='VARA decoded body'
+
+
+def test_secondary_base_setup_preserves_the_complete_body_without_stage():
+    from vara_packets import vara_payloads,packet_bytes
+    body=b'complete checked setup body'
+    row=dict(kind='Base link-setup L4',status='CRC pass',
+             payloads=[packet_bytes(body,'VARA decoded body',frame_family='link-setup')])
+    event=dict(kind='Base data L4',status='CRC pass',views={'other':{'decoded':[row]}})
+    vara_payloads([event],'N0CALL')
+    assert row['payloads'][0]['layer']=='VARA decoded body'
+    assert row['payloads'][0]['payload_hex'] is None
+    assert row['payloads'][0]['hex']==body.hex()

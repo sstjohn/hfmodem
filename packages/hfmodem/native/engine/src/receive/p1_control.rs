@@ -373,14 +373,18 @@ async fn head_work(
     }
     let base = pre as usize;
     let want = base + 1440 + 14 * SPS;
+    let captured = hi.saturating_sub(lo);
+    // The onset may quantize late. Admit every alignment with twelve real
+    // bits, while keeping score-context padding out of the word itself.
     p.eligibility
-        .push(hi as f64 - lo as f64 - (base + 720 + 12 * SPS) as f64 + 0.5);
-    if hi.saturating_sub(lo) < base + 720 + 12 * SPS {
+        .push(captured as f64 - (base + 12 * SPS) as f64 + 0.5);
+    if captured < base + 12 * SPS {
         return Ok(p);
     }
+    let last = (base + 1440).min(captured - 12 * SPS);
     p.padding = want.saturating_sub(hi - lo);
     let t = Tones::new_work(&audio[lo..hi], lo, p.padding, marks).await?;
-    p.starts = leased(base..=base + 1440);
+    p.starts = leased(base..=last);
     p.scores = lease(p.starts.len());
     for chunk in p.starts.chunks(64) {
         p.scores.extend(chunk.iter().map(|&k| t.score(k, true)));
@@ -396,7 +400,11 @@ async fn head_work(
     p.origin = Some(origin);
     let trials: ArrayVec<usize, 5> = (-2..=2)
         .map(|j| origin as i64 + j * SPS as i64)
-        .filter(|&k| k >= 960 && k + 13 * (SPS as i64) < t.values.len() as i64)
+        .filter(|&k| {
+            k >= 960
+                && k + 12 * (SPS as i64) <= captured as i64
+                && k + 13 * (SPS as i64) < t.values.len() as i64
+        })
         .map(|k| k as usize)
         .collect();
     let scores: ArrayVec<f64, 5> = trials.iter().map(|&k| t.score(k, true)).collect();

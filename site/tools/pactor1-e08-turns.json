@@ -1,0 +1,47 @@
+[
+  {
+    "t": 0.352,
+    "kind": "Logged application milestone",
+    "text": "stage awaiting greeting"
+  },
+  {
+    "t": 82.552,
+    "kind": "Logged application milestone",
+    "text": "stage receiving"
+  },
+  {
+    "t": 125.897,
+    "kind": "Logged application milestone",
+    "text": "received JWKY65C2OZES: 'testing 8/26 this is a test'"
+  },
+  {
+    "t": 165.893,
+    "kind": "Logged application milestone",
+    "text": "received FP8L9JM4Q2L3: 'VARA fetch 0546z'"
+  },
+  {
+    "t": 215.896,
+    "kind": "Logged application milestone",
+    "text": "received YQKB3UDBH1KG: 'hey bestie'"
+  },
+  {
+    "t": 255.897,
+    "kind": "Logged application milestone",
+    "text": "received J7VQ9ZYDX9L5: 'VARA fetch test 2026-09-06'"
+  },
+  {
+    "t": 261.732,
+    "kind": "Logged application milestone",
+    "text": "remote closed the session (FQ)"
+  },
+  {
+    "t": 264.88,
+    "kind": "Recorded-clock control",
+    "text": "KB5LZK CS2; goodbye acknowledged in the original session record."
+  },
+  {
+    "t": 266.13,
+    "kind": "Recorded-clock control",
+    "text": "KB5LZK CS1; link down."
+  }
+]

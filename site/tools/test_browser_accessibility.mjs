@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 
 export async function checkGuides(page, baseURL) {
-  await page.goto(baseURL);
+  await page.goto(new URL('start/',baseURL).href);
   for (const width of [1280, 320]) {
     await page.setViewportSize({width, height:900});
     const layout = await page.evaluate(() => {

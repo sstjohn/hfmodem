@@ -104,12 +104,12 @@ class VarACEntrance:
                 pass
 
     def settled(self):
-        from ...contact.varac import State, CALLING_HZ
+        from ...contact.varac import State
         s, c = self.session, self.session.client
         # PTT also keys answers to received DATA; outgoing text is guarded
         # by pending, fresh buffer evidence and the writer, not the key alone.
         return bool(c.connected and not c.closed and not s._closing and not s._quitting
-                    and s.flow.state is State.CONNECTED and s.flow.dial not in CALLING_HZ.values()
+                    and s.flow.state is State.CONNECTED and not s.on_calling_channel() and s.service_ready('bbs')
                     and not (s.steps is not None or s._opening or s.flow.qsy_phase or s.flow.qsy_receiving
                              or s.files.active or s.bbs_host.active or s.email.waiting or s.mail_ack.busy or s.parking.active
                              or s.compose is not None or s.email.draft is not None

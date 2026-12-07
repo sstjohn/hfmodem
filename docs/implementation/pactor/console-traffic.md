@@ -36,3 +36,17 @@ For example, after a CS4 request from SL1 to SL2, another CRC-valid SL1
 packet produces `speed-up unconfirmed`. A subsequent SL2 packet produces
 `speed-up confirmed`. The requested level alone never changes the displayed
 observed RX level.
+
+## Timing and loss diagnostics
+
+Prepared TX is a candidate reply. It has not transmitted. Cancelled TX was
+withdrawn before commitment. Committed TX passed the send decision; use the
+actual emission record to establish what keyed. Skipped slots report the
+reason, such as lateness, overlap, changed evidence or an ineligible reply.
+They are not peer refusals. The staged diagnostics are **not yet flown** as of
+December 5, 2026.
+
+Receive-loss reports include audio discarded unread when processing falls
+behind. Such a gap is lost receive time even if no decoder inspected it.
+Buffered output can appear after the link; its print time is not its RF time.
+See [P3 operation](../../pactor3-operation.md) for outcome accounting.

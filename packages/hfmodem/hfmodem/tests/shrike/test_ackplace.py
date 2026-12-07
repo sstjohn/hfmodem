@@ -291,10 +291,10 @@ def test_a_link_we_answered_puts_nothing_on_the_air(capsys, tmp_path):
 
 def test_a_call_answered_on_its_own_grid_keys(capsys, tmp_path):
     """...and the grid placed from the call is the one it may key on: the
-    answer goes out `ANSWER_D_S` past the caller's 960 ms, in the call's shift."""
+    answer uses the switching budget past the caller's 960 ms, in its shift."""
     call = p1rx.Connect("Normal", "W9SSJ", True)
     g = onair._called_grid(5 * SLOT_N, call, 0.040, offset_n=0)
-    assert g.boundary(0) == 5 * SLOT_N + DATA_N + round(onair.ANSWER_D_S * FS)
+    assert g.boundary(0) == 5 * SLOT_N + DATA_N + round(onair._p1_answer_delay(.04) * FS)
     assert g.shift(0) and not g.shift(1) and not g.sending
     tx = onair.RadioTx(rig=None, transmit=False, outdir=tmp_path, settle=0.040)
     tx.live = _Live()

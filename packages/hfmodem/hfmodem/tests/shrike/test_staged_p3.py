@@ -20,11 +20,13 @@ def test_p3_render_waits_for_admitted_consumed_end(method, args):
     emission = s._pending[0]
     assert s.tx.tx_end is None
     assert s.tx._p3_emitted_cs is None
+    assert s.tx.tx_pulse_offsets is None
     s.complete(emission.key_sample)
     s.complete(emission.start_sample)
     s.complete(emission.end_sample)
     s.complete_tx(emission.token, emission.end_sample)
     assert s.tx.tx_end == emission.end_sample
+    assert s.tx.tx_pulse_offsets is not None
     assert s._pending is None
     if method == 'send_cs':
         assert s.tx._p3_emitted_cs == 0
@@ -51,28 +53,66 @@ def test_p3_refused_key_cannot_commit_render_bookkeeping(method, args):
     assert results == [REFUSED]
     assert not s.tx.keyed
     assert s.tx.tx_end is None
+    assert s.tx.tx_pulse_offsets is None
     assert s.tx._p3_emitted_cs is None
     assert s.tx._p3_emitted_turn is None
 
 
 def p3_pair(**kwargs):
     from hfmodem.tests.shrike.test_staged_runtime import Pair
-    pair = Pair(**kwargs)
-    pair.stations = [StagedPactorRuntime(mycall=call, level=3)
-                     for call in ('W9SSJ', 'W1AW')]
-    return pair
+    # Keep the established P3 turnover scenes on their original zero-delay
+    # channel; exercise a delayed shared P1 opening explicitly below.
+    kwargs.setdefault('delay', 0)
+    return Pair(level=3, **kwargs)
 
 
-def test_normal_opening_upgrades_from_pcm_and_delivers_p3():
+@pytest.mark.parametrize('delay', [0, 720, *range(1550, 1571)])
+@pytest.mark.parametrize('caller', [0, 1])
+def test_normal_opening_upgrades_from_pcm_and_delivers_p3(delay, caller):
     from hfmodem.shrike.arq import State
     from hfmodem.shrike.spec import Protocol
-    pair = p3_pair()
-    pair.command(0, 'connect', 'W1AW')
+    pair = p3_pair(delay=delay)
+    answerer = 1 - caller
+    a, b = pair.stations[caller], pair.stations[answerer]
+    pair.command(caller, 'connect', b.ptc.mycall)
     pair.until(lambda: all(s.ptc.arq.state == State.CONNECTED for s in pair.stations))
     payload = bytes(range(256)) * 2
-    pair.command(0, 'data', payload)
-    pair.until(lambda: bytes(pair.received[1]) == payload, seconds=180)
+    pair.command(caller, 'data', payload)
+    pair.until(lambda: bytes(pair.received[answerer]) == payload
+               and a.flow().confirmed_original == len(payload), seconds=180)
+    reverse_payload = bytes(reversed(range(256)))
+    trace_start = len(pair.trace)
+    pair.command(answerer, 'data', reverse_payload)
+    pair.command(answerer, 'breakin')
+    pair.until(lambda: bytes(pair.received[caller]) == reverse_payload
+               and b.flow().confirmed_original == len(reverse_payload), seconds=180)
+    assert bytes(pair.received[answerer]) == payload
+    assert any(i == answerer and event[0] == 'tx' and 'BREAK-IN' in event[1]
+               and event[2] == 'sent' for i, _, event in pair.trace[trace_start:])
     assert all(s.ptc.protocol == Protocol.PACTOR3 for s in pair.stations)
+
+
+@pytest.mark.parametrize('caller', [0, 1])
+def test_zero_switching_fifty_ms_opening_data_and_breakin(caller):
+    from hfmodem.shrike.arq import State
+    from hfmodem.shrike.spec import Protocol
+    pair = p3_pair(delay=2400, settle_samples=0, ptt_tail_samples=0,
+                   receive_guard_samples=0)
+    answerer = 1 - caller
+    a, b = pair.stations[caller], pair.stations[answerer]
+    pair.command(caller, 'connect', b.ptc.mycall)
+    pair.until(lambda: all(s.ptc.arq.state == State.CONNECTED for s in pair.stations))
+    first, second = bytes(range(256)) * 2, bytes(reversed(range(256)))
+    pair.command(caller, 'data', first)
+    pair.until(lambda: a.flow().confirmed_original == len(first), seconds=180)
+    pair.command(answerer, 'data', second)
+    pair.command(answerer, 'breakin')
+    pair.until(lambda: b.flow().confirmed_original == len(second), seconds=180)
+    assert bytes(pair.received[answerer]) == first
+    assert bytes(pair.received[caller]) == second
+    assert all(s.ptc.protocol == Protocol.PACTOR3 for s in pair.stations)
+    assert any(i == answerer and event[0] == 'tx' and 'BREAK-IN' in event[1]
+               and event[2] == 'sent' for i, _, event in pair.trace)
 
 
 def p3_session_trace(*, block=480, reverse=False):

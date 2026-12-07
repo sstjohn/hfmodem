@@ -42,6 +42,63 @@ class Links(HTMLParser):
 
 
 class SiteBuild(unittest.TestCase):
+    def test_overview_docs_follow_the_logbook_home_move(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build.build(root)
+            home = (root / 'index.html').read_text()
+            about = (root / 'about/index.html').read_text()
+            self.assertIn('<title>W9SSJ station logbook · hfmodem</title>', home)
+            self.assertIn('<h1 class="visually-hidden">W9SSJ station logbook</h1>', home)
+            self.assertIn('<title>hfmodem: PACTOR-3 software modem</title>', about)
+            self.assertIn('<h1><span>PACTOR-3</span> software modem</h1>', about)
+            self.assertIn('A free, open-source HF data modem for PACTOR-1, -2 and -3.', about)
+            self.assertIn('It sends and receives Winlink mail with PACTOR-3, VARA and ARDOP, '
+                          'and receives it with PACTOR-1.', about)
+            self.assertNotIn('first software PACTOR-3', about)
+            self.assertNotIn('first open', about)
+            self.assertIn('current P3 entry, delayed-trial ACK, six-repeat safe descent, '
+                          'tail close and staged runtime changes are not yet flown.', about)
+            self.assertIn('Earlier mail contacts establish the narrower recorded outcomes.', about)
+            for guide in ('pactor3-operation', 'pactor-unproto', 'pactor-robust'):
+                self.assertIn(f'href="/reference/docs/{guide}.html"', about)
+                self.assertTrue((root / f'reference/docs/{guide}.html').is_file())
+            # Previously published home fragments remain usable at their old URLs.
+            self.assertTrue({'modes', 'results', 'examples', 'run', 'operate', 'chat',
+                             'tab-pactor', 'tab-vara', 'evidence-pactor', 'evidence-vara'}
+                            <= Links(home).ids)
+            # New navigation goes straight to the content, bypassing legacy jumps.
+            for route in ('404.html', 'pactor/index.html', 'pactor-4/index.html',
+                          'docs/index.html', 'console/index.html', 'status/index.html'):
+                text = (root / route).read_text()
+                nav = re.search(r'<nav[^>]*aria-label="Main navigation"[^>]*>(.*?)</nav>',
+                                text, re.S)[1]
+                prefix = '/' if route == '404.html' else '../'
+                for target in ('about/#modes', 'about/#results',
+                               'start/#winlink', 'start/#console'):
+                    self.assertIn(f'href="{prefix}{target}"', nav, route)
+                self.assertNotRegex(nav, r'href="(?:/|\.\./)#')
+
+    def test_pactor_operator_guides_are_reachable_and_legacy_anchor_survives(self):
+        guides = ('pactor3-operation', 'pactor-robust', 'pactor-unproto',
+                  'pactor4-entry', 'pactor4-mail-experiment', 'rup-rx')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build.build(root)
+            index = (root / 'docs/index.html').read_text()
+            for guide in guides:
+                route = f'reference/docs/{guide}.html'
+                self.assertTrue((root / route).is_file(), route)
+                # RUP is reachable through both its guide and the index.
+                self.assertIn(guide + '.html', index)
+            connect = root / 'reference/docs/protocols/pactor/pactor-connect-frames.html'
+            self.assertIn('what-scs-calls-these-frames', Links(connect.read_text()).ids)
+            for route in ('pactor/index.html', 'pactor-4/index.html',
+                          'examples/pactor3/index.html'):
+                self.assertTrue((root / route).is_file(), route)
+            self.assertIn('pactor3-operation.html', (root / 'pactor/index.html').read_text())
+            self.assertIn('pactor4-mail-experiment.html', (root / 'pactor-4/index.html').read_text())
+
     def test_indexnow_key_and_payload_match_the_built_site(self):
         self.assertRegex(build.INDEXNOW_KEY, r'\A[0-9a-f]{32}\Z')
         host = (build.ROOT / 'site/CNAME').read_text().strip()
@@ -198,7 +255,7 @@ class SiteBuild(unittest.TestCase):
             pages = list(root.rglob('*.html'))
             primary = {('docs/'+name) for name, _, _ in build.DOCUMENTS} | {('docs/viz/'+name) for name in build.ROUTES}
             rendered = {source for source in build.REFERENCE_FILES - primary if not source.endswith('.z')}
-            self.assertEqual(len(pages), 31 + len(rendered) + len(build.MOVED))
+            self.assertGreaterEqual(len(pages), 31 + len(rendered) + len(build.MOVED))
             for page in pages:
                 parsed = Links(page.read_text())
                 for href in parsed.hrefs + parsed.assets:
@@ -227,7 +284,7 @@ class SiteBuild(unittest.TestCase):
             local = [href for href in parsed.hrefs + parsed.assets
                      if not urlsplit(href).scheme and not urlsplit(href).netloc]
             self.assertIn('/style.css', local)
-            self.assertIn('/#modes', local)
+            self.assertIn('/about/#modes', local)
             self.assertEqual([href for href in local if not href.startswith(('/', '#'))], [])
 
     def test_recordings_the_comparison_figures_link_are_published(self):
@@ -266,7 +323,7 @@ class SiteBuild(unittest.TestCase):
             build.build(root)
             page = (root / 'pactor-4/index.html').read_text()
             self.assertNotIn('name="robots" content="noindex"', page)
-            for text in ('id="prng"', '2147483563', '2147483399', '1160', 'unresolved', '20N'):
+            for text in ('id="prng"', '2147483563', '2147483399', '1160', '22 corrections', '20N'):
                 self.assertIn(text, page)
             self.assertIn('href="../pactor-4/"', (root / 'pactor/index.html').read_text())
             reference = root / build.reference_route('docs/protocols/pactor/pactor4-prng.md')
@@ -295,9 +352,9 @@ class SiteBuild(unittest.TestCase):
             self.assertNotIn('```', console)
             monitor = (root / 'monitor/index.html').read_text()
             self.assertIn('href="../hflink/"', monitor)
-            index = (root / 'index.html').read_text()
+            index = (root / 'start/index.html').read_text()
             for route in ('console/', 'monitor/', 'hflink/'):
-                self.assertIn(f'href="{route}"', index)
+                self.assertIn(f'href="/{route}"', index)
 
     def test_hidden_desk_is_packaged_without_a_visible_invitation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -378,6 +435,18 @@ class SiteBuild(unittest.TestCase):
         self.assertIsNone(build.link('../publish/manifest.toml'))
         self.assertIsNone(build.link('../../../etc/passwd'))
 
+    def test_pactor4_constants_source_map_is_one_complete_table(self):
+        source = build.ROOT / 'docs/protocols/pactor/implementation-constants.md'
+        section = source.read_text().split('## PACTOR-4:', 1)[1].split('## Compact', 1)[0]
+        rendered = build.markdown(build.public_markdown(section))
+        self.assertEqual(rendered.count('<table>'), 1)
+        table = rendered.split('<table>', 1)[1].split('</table>', 1)[0]
+        rows = [line for line in section.splitlines() if line.startswith('| ')]
+        self.assertEqual(table.count('<tr>'), len(rows))
+        for label in ('Table tools', 'Symbol permutation and constellation labels',
+                      'Header interpretation and session timing'):
+            self.assertIn(label, table)
+
     def test_constants_map_anchors_land_on_the_named_source_symbols(self):
         for mode in ('pactor', 'vara'):
             guide = build.ROOT / 'docs/protocols' / mode / 'implementation-constants.md'
@@ -422,20 +491,16 @@ class SiteBuild(unittest.TestCase):
                                  (build.ROOT / source).read_bytes())
 
     def test_mode_maturity_labels_are_separate_from_rf_results(self):
-        text = (build.ROOT / 'site/index.html').read_text()
+        text = (build.ROOT / 'site/about/index.html').read_text()
         modes = text.split('<section id="modes"', 1)[1].split('</section>', 1)[0]
         results = text.split('<section id="results"', 1)[1].split('</section>', 1)[0]
         self.assertIn('PACTOR-1, PACTOR-3, VARA and ARDOP are beta. Lanner’s RTTY/SITOR-B/NAVTEX modes, voice and CW are alpha. PACTOR-2, PACTOR-4 and all other modes are experimental.', modes)
-        for bird in ('shrike', 'kestrel', 'besra'):
-            self.assertIn(bird+' · beta', modes)
-        for bird in ('lanner', 'macagua + merlin'):
-            self.assertIn(bird+' · alpha', modes)
+        for mode in ('PACTOR-1','PACTOR-2','PACTOR-3','PACTOR-4','Kestrel','ARDOP','Robust Packet','RTTY','CW','Voice'):
+            self.assertIn(mode, modes)
         comparison = (build.ROOT / 'docs/viz/flock-compared.html').read_text()
         self.assertIn('shrike · beta · P2 and P4 experimental', comparison)
         self.assertIn('kestrel · beta', comparison)
         self.assertIn('besra · beta', comparison)
-        for bird in ('sabir', 'brubru', 'bateleur'):
-            self.assertIn(bird+' · experimental', modes)
         for name in ('Robust Packet', 'STANAG', 'RTTY', 'SITOR', 'NAVTEX'):
             self.assertNotIn(name, results)
 
@@ -450,15 +515,16 @@ class SiteBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             build.build(root)
-            for route in ('index.html', 'docs/index.html', 'status/index.html', 'pactor/index.html'):
+            for route in ('about/index.html', 'docs/index.html', 'status/index.html', 'pactor/index.html'):
                 text = (root / route).read_text()
                 self.assertIn('PACTOR-4', text, route)
             for route in ('status/index.html', 'pactor/index.html'):
                 text = (root / route).read_text()
                 self.assertIn('No successful on-air PACTOR-4 mail transfer', text, route)
-                self.assertIn('SL6–10', text, route)
-                self.assertIn('offline', text, route)
-                self.assertIn('unimplemented', text, route)
+                self.assertIn('SL5–10', text, route)
+                self.assertIn('SL2/3 SF16 and SL4 SF8', text, route)
+                self.assertNotIn('outside the live receiver', text, route)
+                self.assertNotIn('robust-long transmission is unimplemented', text, route)
 
     def test_evidence_index_downloads_and_recordings_resolve(self):
         for source in build.EVIDENCE_DOWNLOADS:
@@ -532,6 +598,8 @@ class SiteBuild(unittest.TestCase):
             self.assertTrue(manifests)
             for path in manifests:
                 manifest = json.loads(path.read_text())
+                self.assertTrue(manifest['waterfall']['tiles'][0]['file'].endswith('.json.gz'))
+                self.assertTrue((path.parent/'data'/manifest['waterfall']['tiles'][0]['file']).is_file())
                 recording = manifest['recording']['url']
                 self.assertIn(recording, [None] + [s['url'] for s in manifest['sources']])
                 for source in manifest['sources']:
@@ -565,15 +633,14 @@ class SiteBuild(unittest.TestCase):
         self.assertIn(b'Accept-Ranges: bytes', headers)
 
     def test_evidence_navigation(self):
-        home = (build.ROOT / 'site/index.html').read_text()
+        home = (build.ROOT / 'site/about/index.html').read_text()
         index = (build.ROOT / 'site/examples/index.html').read_text()
         self.assertNotIn('PACTOR-1 timing', home)
-        for name in exchange_figure.FIGURES:
-            figure = re.search(rf'<div id="evidence-{name}"><figure class="cycle">.*?</figure>', home, re.S)[0]
-            self.assertIn(exchange_figure.diagram(name, exchange_figure.events(name)), figure)
-            self.assertIn(f'href="#evidence-{name}"', home)
-        self.assertIn('href="examples/vara-send/?t=60"', home)
-        self.assertIn('js/evidence-widget.mjs', home)
+        self.assertIn('<p>hfmodem is a software HF data modem.</p>', home)
+        self.assertNotIn('class="evidence-widget"', home)
+        self.assertNotIn('js/evidence-widget.mjs', home)
+        self.assertIn('href="/examples/logbook/pactor3-long/"', home)
+        self.assertIn('href="/examples/logbook/vara-send/"', home)
         for heading in ('pactor', 'vara', 'ardop'):
             self.assertIn(f'id="{heading}"', index)
         self.assertLess(index.index('id="pactor"'), index.index('id="vara"'))

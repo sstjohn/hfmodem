@@ -47,6 +47,9 @@ def parser():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--ui', choices=('auto', 'textual', 'line'), default='auto',
                    help='chat interface (default: sense a rich terminal)')
+    p.add_argument('--channels', type=Path, help='saved channel JSON file')
+    p.add_argument('--channel', help='saved channel to activate')
+    p.add_argument('--heard-events', type=Path, help='read-only SafecomLink monitor JSONL history')
     p.add_argument('--band', type=int, choices=tuple(CALLING_HZ), default=20,
                    help='the band whose calling frequency to monitor (default 20)')
     p.add_argument('--dial', type=int, metavar='HZ',
@@ -81,6 +84,7 @@ def plan(args, now):
     from hfmodem.core import config
     from hfmodem.bbs.config import configured_path
 
+    selected_channel = saved_channel(args)
     station_path = os.environ.get(config.STATION_ENV)
     if not station_path and (station.ROOT / 'station.toml').is_file():
         station_path = station.ROOT / 'station.toml'
@@ -110,11 +114,17 @@ def plan(args, now):
     stamp = now.strftime('%Y%m%dT%H%M%S%fZ')
     directory = Path(args.record) if getattr(args, 'record', None) is not None else HOLDS.arms / stamp
     dial = CALLING_HZ[args.band] if args.dial is None else in_band(args.dial, args.band)
+    if getattr(args, 'heard_events', None) is not None and not args.heard_events.is_file():
+        raise ValueError('heard-events must name an existing monitor JSONL file')
     if args.bw != DEFAULT_BW:
         print(f'warning: VarAC keeps its calling frequencies and slots at {DEFAULT_BW} Hz; '
               f'this session monitors and calls at {args.bw} Hz')
     command = station.launcher_command('vara-chat') + [str(dial), '--band', str(args.band),
                '--bw', str(args.bw), '--session', str(directory)]
+    if selected_channel is not None:
+        command += ['--channels', str(args.channels), '--channel', selected_channel.id]
+    if getattr(args, 'heard_events', None) is not None:
+        command += ['--heard-events', str(args.heard_events)]
     if getattr(args, 'ui', 'auto') != 'auto':
         command += ['--ui', args.ui]
     if args.dial is not None:
@@ -146,6 +156,7 @@ def plan(args, now):
         env['HFMODEM_RIG'] = selection.RIG_NAME
     return dict(arm=f'vara-chat-{stamp}', directory=str(directory), mode='chat', call='',
                 band_m=args.band, dial_hz=dial, bandwidth_hz=args.bw, locator=args.loc,
+                protocol='vara', profile='varac', channel=selected_channel.id if selected_channel else None,
                 pskreporter=bool(getattr(args, 'pskreporter', False)),
                 flow=['monitor the calling frequency; list heard CQs as they come',
                       "/answer N: QSY to that CQ's slot at its bandwidth and connect",
@@ -177,6 +188,25 @@ def plan(args, now):
                 adjustments=dict(kiwi=args.kiwi, witness_seconds=rtty.SESSION_S, retune=True),
                 console_argv=getattr(args, 'console_argv', None), git=arm.git_head(),
                 env=env, command=command, recording=dict(policy=selected.policy, source=selected.source))
+
+
+def saved_channel(args):
+    from hfmodem.contact.chat_channels import Channels
+    if not getattr(args, 'channel', None) and not getattr(args, 'channels', None):
+        return None
+    if not args.channel or not args.channels:
+        raise ValueError('--channel and --channels are required together')
+    selected = Channels(args.channels).select(args.channel)
+    if selected.protocol != 'vara':
+        raise ValueError('PACTOR is receive-only; use --heard-events. Only VARA can activate a transmitter')
+    options = dict(selected.options)
+    if set(options) - {'bandwidth'}:
+        raise ValueError('unsupported VARA link option')
+    args.band, args.dial = selected.band, selected.dial_hz
+    args.bw = int(options.get('bandwidth', args.bw))
+    if args.bw not in BANDWIDTHS:
+        raise ValueError('unsupported VARA bandwidth')
+    return selected
 
 
 def in_band(dial, band):

@@ -30,8 +30,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
 LAUNCHER = ROOT / 'tools' / 'onair.sh'
 
-#: The forked child does nothing but exec bash, so the other threads this test
-#: process may hold cannot leave it a lock to deadlock on.
+#: The forked child only resets signals and execs bash, so the other threads this
+#: test process may hold cannot leave it a lock to deadlock on.
 pytestmark = [pytest.mark.posix_only('drives the bash launcher through a pty'),
               pytest.mark.skipif(not (LAUNCHER.is_file() and shutil.which('bash')),
                                  reason='needs the launcher and bash'),
@@ -90,6 +90,11 @@ class Terminal:
         hermetic.guard.admit(argv, env)
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
+            # An ignored signal survives exec; bash cannot trap one ignored on
+            # entry. Model an operator's shell even under nohup/detached CI,
+            # without changing the runner's own signal dispositions.
+            for sig in (signal.SIGINT, signal.SIGTERM, posix.SIGHUP):
+                signal.signal(sig, signal.SIG_DFL)
             os.execve(argv[0], argv, env)
         self.resize(24, 100)
         self.screen, self.status = b'', None
@@ -220,6 +225,23 @@ def test_the_backgrounded_terminal_takes_keys_resizes_and_unkeys_before_exit(ter
         tail = b'claim down\r\nCLAIM RELEASED\r\n'
     assert terminal.screen.endswith(tail), terminal.screen[-400:]
     assert 'hand back' in terminal.said()
+
+
+@pytest.mark.parametrize('stop', ['launcher-int', 'launcher-term', 'launcher-hup'])
+@pytest.mark.realtime
+def test_launcher_signal_survives_an_ignored_runner_disposition(tmp_path, stop):
+    previous = signal.signal(SIGNALS[stop], signal.SIG_IGN)
+    try:
+        terminal = Terminal(tmp_path)
+        try:
+            assert signal.getsignal(SIGNALS[stop]) == signal.SIG_IGN
+            signal.signal(SIGNALS[stop], previous)
+            test_the_backgrounded_terminal_takes_keys_resizes_and_unkeys_before_exit(
+                terminal, stop)
+        finally:
+            terminal.close()
+    finally:
+        signal.signal(SIGNALS[stop], previous)
 
 
 @pytest.mark.realtime

@@ -42,6 +42,48 @@ Every constant in this document is a protocol value. Padding one for safety chan
 the protocol: it places a transmission where the peer is not reading, and the peer
 has no mechanism to go looking for it.
 
+The runtime's propagation regression (`test_p1_path_delay.py`) accounts for
+switching explicitly. The default responder starts its CS at received packet
+end plus `max(PTT settle, receive recovery) + 10 ms`; the extra 10 ms covers the
+reference responder's processing allowance and our keyed packet tail. A host's
+explicit CSDelay overrides that default. The caller keeps its original 1250 ms
+grid and reads complete control words through its next PTT instant. The staged
+callee revisits the measured call-frame end instead of waiting for the next
+100 ms standby poll; its anchored read requires captured bits, not an additional
+10 ms of silence beyond a quantized onset. The on-air connect search adds a
+terminal anchored read only when the capture reaches the physical upper bound.
+
+For symmetric paths the one-way bound is
+`(170 ms - caller PTT settle - responder CS delay) / 2`.
+Thus 40 ms settle and 55 ms recovery give a 65 ms CS delay and **32.5 ms each
+way**, 20/20 ms switching gives **60 ms**, and zero switching with the retained
+10 ms allowance gives **80 ms**. The ideal 85 ms figure spends nothing at all on
+switching or processing. A 50 ms path with 40 ms settle at both ends cannot fit
+the normal cycle even with instantaneous processing; increasing the caller's
+cycle would violate its peer's clock. These are sample-clock bounds, not proof
+of a real device's processing latency.
+
+The staged regression sweeps both caller assignments in 60-sample (1.25 ms)
+steps through each bound, including its exact endpoint. Each contact requires
+forward delivery and confirmation, an emitted CS3 break-in, and reverse delivery
+and confirmation. CS3 searches only alignments holding twelve captured bits;
+a late quantized anchor does not require samples beyond the key deadline.
+The staged P3 opening separately sweeps every sample from 1550 through 1570.
+Its replies use the native packet-relative pulse slot (890 ms for a short
+packet), with the waveform's pulse lead removed from audio placement and the
+native PTT clearance retained. The historical 910 ms audio-start comb spent
+that lead again and clipped the answer at the boundary.
+The CS3 answer retains the yielding station's emitted pulse raster, and cold
+answer acquisition centres its bracket on the captured window. Both P1 and P3
+also exercise connection, confirmed bidirectional data and CS3 at 50 ms with
+zero settle, tail and receive guard, with either station calling.
+
+Runbook — **NOT YET FLOWN:** before relying on the earlier default CS phase on
+radio, measure the configured PTT lead and recovery, then verify connect, ACKs
+and bidirectional data against an SCS peer. Check received CS completion before
+each caller PTT and callee CS placement relative to the received packet end.
+The validation for this change uses offline PCM and fake devices only.
+
 ## 0. The cycle, stated as one grid
 
 Everything below is one 1.25 s grid, and every time is relative to the start of

@@ -21,7 +21,7 @@ CHAT_COMMAND_KINDS = frozenset({
     'beacon.hop.status',
     'email.status',
     'pskreporter.status',
-    'chat.send',
+    'chess.command', 'chat.send',
     'chat.call',
     'chat.answer',
     'chat.cq',

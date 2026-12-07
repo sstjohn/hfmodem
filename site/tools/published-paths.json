@@ -1,0 +1,106 @@
+{
+  "source": "https://hfmodem.ssj.lol/sitemap.xml",
+  "captured_utc": "2026-12-02",
+  "paths": [
+    {
+      "path": "/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/accessibility/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/ardop/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/compared/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/console/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/docs/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/examples/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/examples/ardop-receive/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/examples/ardop-send/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/examples/logbook/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/examples/pactor3-long/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/examples/pactor3-receive/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/examples/pactor3-send/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/examples/vara-receive/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/examples/vara-send/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/hflink/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/monitor/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/pactor-4/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/pactor/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/robust-packet/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/rtty/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/sabir/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/stanag/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/status/",
+      "content_type": "text/html"
+    },
+    {
+      "path": "/vara/",
+      "content_type": "text/html"
+    }
+  ]
+}

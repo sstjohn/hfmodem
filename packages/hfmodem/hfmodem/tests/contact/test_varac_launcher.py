@@ -280,7 +280,8 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
         assert transport is audio
         try:
             yield SimpleNamespace(server=SimpleNamespace(cmd_port=100, data_port=101),
-                                  runtime=SimpleNamespace(), arm=lambda on: setattr(rig, 'armed', on),
+                                  runtime=SimpleNamespace(), retune=lambda callback, valid: callback(),
+                                  retire_attachment=lambda deadline: None, arm=lambda on: setattr(rig, 'armed', on),
                                   identify_steps=lambda call, bw, after_peer, say:
                                       order.append(f'identify {call} BW{bw} after_peer={after_peer}')
                                       or Identification(True, 1))
@@ -289,6 +290,7 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
     monkeypatch.setattr(launch, 'Host', host)
 
     class Client:
+        semantic = staticmethod(lambda *a, **kw: None)
         transmission_count = 0
         sequence = 0
         link_generation = 0
@@ -620,7 +622,8 @@ def test_the_session_commands_are_the_terminals_help_line():
         '/away [MESSAGE]', '/back', '/vmail [N | send SUBJECT | send CALL SUBJECT (offline) | park CALL SUBJECT | parked [N] | cancel N | parking on|off | relay on|off | notify CALL | pending | collect CALL | dismiss CALL]',
         '/email send TO_EMAIL REPLY_EMAIL SUBJECT', '/bbs list|get N|request N|capture',
         '/inquire heard', '/pskreporter [status|off]', '/all [cf|slot N|TEXT|status|off|clear]',
-        '/verbose [on|off]', '/power [WATTS]', '/quit')
+        '/verbose [on|off]', '/power [WATTS]', '/quit',
+        '/chess new WHITE BLACK|list|board GAME|pgn GAME|move GAME MOVE|draw GAME|resign GAME COLOUR')
 
 
 def rigctld(script):

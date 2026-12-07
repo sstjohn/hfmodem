@@ -173,6 +173,42 @@ def test_paired_probes_run_over_a_bridged_pair(tmp_path):
         br.stop()
 
 
+
+def test_paired_probes_wait_for_a_delayed_peer_reset(tmp_path, monkeypatch):
+    """Do not mistake a fleeting link, overtaken by B's queued reset, for ready."""
+    import threading
+    import time
+
+    original = FakeHostApiModem._handle
+    connect = HostApiClient.connect
+    reset_done = threading.Event()
+    delayed = False
+
+    def handle(modem, msg):
+        nonlocal delayed
+        reset = (modem.modem_version == "B/1.0" and msg.get("m") == hostapi.ABORT
+                 and not delayed)
+        if reset:
+            delayed = True
+            time.sleep(0.8)
+        result = original(modem, msg)
+        if reset:
+            reset_done.set()
+        return result
+
+    def connecting(client, *args, **kwargs):
+        ref = connect(client, *args, **kwargs)
+        # Give the queued reset its turn before the caller samples link state.
+        # A readiness receipt makes this already set before Connect is sent.
+        assert reset_done.wait(5), "the peer never processed its reset"
+        return ref
+
+    monkeypatch.setattr(FakeHostApiModem, "_handle", handle)
+    monkeypatch.setattr(HostApiClient, "connect", connecting)
+    test_paired_probes_run_over_a_bridged_pair(tmp_path)
+    assert delayed
+
+
 def test_paired_probes_degrade_rather_than_raise_when_no_link_forms():
     """A pair that will not link is a finding, not a crash: every probe must
     still report, and everything downstream of the link as ABSENT.

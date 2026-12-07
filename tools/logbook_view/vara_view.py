@@ -29,6 +29,7 @@ sys.path.insert(0, str(TREE))
 import vara_timing
 from vara_signal import signal_view, align_audio, align_packets, align_handshakes
 from vara_packets import consolidate, packet_bytes, vara_payloads
+from vara_classify import short_frame, unresolved
 
 import numpy as np
 from scipy.signal import resample_poly
@@ -37,6 +38,7 @@ from hfmodem.core import wav
 from hfmodem.kestrel import monitor
 from hfmodem.kestrel.rx import varaofdm, varatone
 from hfmodem.kestrel.arq import phy
+from hfmodem.kestrel.vara import vara_frames as VF
 from hfmodem.kestrel.arq.phy import _tone_burst
 
 SCHEMA = 1
@@ -142,70 +144,100 @@ def replay(x, bw, calls, out, progress=print, tx=(), decode_tx=False, selection=
         events.append(event)
 
     def base_event(result, start, end, origin, timing):
+        # Bodies have already passed CRC in the receiver. The layout reader
+        # expects room for the removed CRC; those placeholder bytes are never
+        # published or treated as a received checksum.
+        setups = [VF.is_link_setup(body + bytes(2)) for body in result.frames]
         return {'id': f'base-{len(events):05d}', 't0': start, 't1': end,
-                'kind': f'Base data L{result.level}', 'direction': 'observed',
+                'kind': f'Base {"link-setup" if all(setups) else "data"} L{result.level}', 'direction': 'observed',
+                'stage': 'base', 'level': result.level, 'bandwidth_hz': bw, 'identity_verified': True,
                 'status': 'CRC pass', 'frame_type': 'data', 'symbols': None,
                 'frame_count': len(result.frames),
-                'payloads': [packet_bytes(f, 'VARA decoded body') for f in result.frames],
+                'unread_frame_count': max(0, getattr(result, 'located', len(result.frames)) - len(result.frames)),
+                'payloads': [packet_bytes(f, 'VARA decoded body', frame_family='link-setup' if setup else 'data')
+                             for f, setup in zip(result.frames, setups)],
                 'packet_sha256': hashlib.sha256(b''.join(result.frames)).hexdigest(),
                 'origin': origin, 'timing_precision': timing,
                 'detail': f'{len(result.frames)} CRC-valid frame(s); '
-                          f'{sum(len(f) for f in result.frames)} decoded bytes including protocol fields.',
+                          f'{sum(len(f) for f in result.frames)} decoded bytes including protocol fields. '
+                          f'{max(0, getattr(result, "located", len(result.frames)) - len(result.frames))} located frame(s) unread.',
                 'unavailable': ('Base index modulation; a PSK/QAM constellation does not describe these symbols.'
                                 if bw != 500 else 'Base BW500 symbol telemetry is not implemented.')}
 
     def burst(base, segment):
         # Gate intervals are candidates, not assertions that a frame was sent.
-        frames = []
+        reference = gate.reference()
+        level = gate.level_db(segment) if hasattr(gate, 'level_db') else None
+        lo, hi = max(0, base - FS // 4), min(len(x), base + len(segment) + FS // 4)
+        frames, decoded, selected_bw = [], None, bw
+        base_reads = []
+        attempted = []
         if len(segment) >= 3 * FS:
-            # Pad the cropped gate interval so the locator can see the lead/tail.
-            lo, hi = max(0, base - FS // 4), min(len(x), base + len(segment) + FS // 4)
-            decoded = varaofdm.decode_burst(x[lo:hi], bw, on_symbols=frames.append)
-            if not any(f.crc_ok for f in frames):
-                tone_frames = []
-                result = varatone.decode_burst(x[lo:hi], bw, on_symbols=tone_frames.append)
-                if result.ok or (not frames and _tone_burst(x[lo:hi], bw, result.level)):
-                    frames = tone_frames
-                    decoded = result
+            # A failed high-speed hypothesis must not suppress a base read.
+            # The base receiver searches all supported lower levels itself.
+            # Alternate widths are accepted only with a clean CRC.
+            for width in (bw, *(b for b in (500, 2300, 2750) if b != bw)):
+                attempted.append(width)
+                candidate_frames = []
+                candidate = varaofdm.decode_burst(x[lo:hi], width, on_symbols=candidate_frames.append)
+                if not any(f.crc_ok for f in candidate_frames):
+                    tone_frames = []
+                    tone = varatone.decode_burst(x[lo:hi], width, on_symbols=tone_frames.append)
+                    if tone.ok or (not candidate_frames and _tone_burst(x[lo:hi], width, tone.level)):
+                        candidate_frames, candidate = tone_frames, tone
+                if any(f.crc_ok for f in candidate_frames):
+                    frames, decoded, selected_bw = candidate_frames, candidate, width
+                    break
+                spans = (monitor.RX.detect_overs(x[lo:hi]) or [(0, hi-lo)]
+                         if width != 500 else [(0, hi-lo)])
+                for first, last in spans:
+                    read = phy.decode_level(x[lo+first:lo+last], str(width), 4)
+                    if read is not None and read.frames:
+                        base_reads.append((lo+first, lo+last, read, width))
+                if base_reads:
+                    frames = []
+                    break
+                if width == bw:
+                    frames, decoded = candidate_frames, candidate
+        if base_reads:
+            for first, last, read, width in base_reads:
+                event = base_event(read, first / FS, min(duration, last / FS),
+                                   'VARA base decoder in blind burst',
+                                   'energy-gate window; exact frame boundaries not exported')
+                event.update(level=read.level, bandwidth_hz=width, identity_verified=True)
+                append(event)
+        elif frames:
             clean = iter(decoded.frames)
             for frame in frames:
                 event = symbol_event(frame, lo, len(events), out, duration)
+                event.update(bandwidth_hz=selected_bw, identity_verified=bool(frame.crc_ok),
+                             attempted_bandwidths_hz=attempted)
                 if frame.crc_ok:
                     raw = next(clean)
                     event['packet_sha256'] = hashlib.sha256(raw).hexdigest()
                     event['payloads'] = [packet_bytes(raw, 'VARA decoded frame · includes protocol fields')]
+                else:
+                    event['kind'] += ' candidate'
                 append(event)
-        if not frames:
-            result = monitor.classify(segment, calls, decode_wideband=True,
-                                      reference=gate.reference())
-            # The classifier reports a CRC verdict, but intentionally discards
-            # bytes. Materialize base decoder frames before publishing that verdict.
-            base_reads = []
-            if result.kind == 'DATA over' and result.quality == 'CRC ok':
-                spans = (monitor.RX.detect_overs(segment) or [(0, len(segment))]
-                         if bw != 500 else [(0, len(segment))])
-                for first, last in spans:
-                    decoded = phy.decode_level(segment[first:last], str(bw), 4)
-                    if decoded is not None and decoded.frames:
-                        base_reads.append((first, last, decoded))
-            if base_reads:
-                for first, last, decoded in base_reads:
-                    append(base_event(decoded, (base + first) / FS,
-                                      min(duration, (base + last) / FS),
-                                      'VARA base decoder in blind burst',
-                                      'energy-gate window; exact frame boundaries not exported'))
+        else:
+            named = short_frame(x[lo:hi], calls, bw)
+            result = monitor.classify(segment, calls, decode_wideband=False,
+                                      level_db=level, reference=reference) if named is None else None
+            event = {'id': f'event-{len(events):05d}', 't0': base / FS,
+                     't1': min(duration, (base + len(segment)) / FS),
+                     'direction': 'observed', 'role': 'unknown', 'symbols': None,
+                     'origin': 'VARA burst classifier', 'attempted_bandwidths_hz': attempted,
+                     'unavailable': 'No PSK/QAM decision symbols for this observation.'}
+            if named is not None:
+                event.update(named)
+            elif (result.kind == 'connected-ack' or result.kind in monitor.VC.TOKENS
+                  or result.kind in ('CR', 'connect-response') and result.gateway):
+                event.update(kind=result.kind, status='control pattern matched · no CRC',
+                             frame_type='control', identity_verified=True,
+                             detail=' · '.join(filter(None, (result.info, result.quality))))
             else:
-                append({'id': f'event-{len(events):05d}', 't0': base / FS,
-                    't1': min(duration, (base + len(segment)) / FS),
-                    'kind': result.kind, 'direction': 'observed',
-                    'role': ('caller' if calls and result.kind == 'link-setup' and result.caller == calls[0]
-                             else ('caller' if result.kind == 'CR' else 'called')
-                             if calls and result.kind in ('CR', 'connect-response') and result.gateway == calls[-1]
-                             else 'unknown'),
-                    'status': 'CRC pass' if result.kind == 'DATA over' and result.quality == 'CRC ok' else 'classified burst',
-                    'frame_type': 'data' if result.kind == 'DATA over' else 'observation', 'detail': ' · '.join(filter(None, [result.info, result.quality])),
-                    'symbols': None, 'origin': 'VARA burst classifier',
-                    'unavailable': 'No supported decision symbols for this burst; index/MFSK/control symbol adapters are not implemented.'})
+                event.update(unresolved(result, segment, reference, level))
+            append(event)
         progress(f'  {base / FS:.1f}s: {len(frames)} symbol frame(s), {len(events)} events', flush=True)
 
     for base in range(0, len(x), 4800):
@@ -282,7 +314,7 @@ def source_fingerprint():
     files += [HERE / 'ardop_view.py',TREE / 'tools/rehear/besra.py',TREE / 'packages/hfmodem/hfmodem/station/sessionlog.py']
     files += list((TREE / 'packages/hfmodem/hfmodem/core').glob('*.py'))
     files += list((TREE / 'packages/hfmodem/hfmodem/shrike').glob('*.py'))
-    files += [Path(__file__), HERE / 'audio.py', HERE / 'vara_timing.py', HERE / 'vara_signal.py', HERE / 'vara_packets.py', HERE / 'pactor_view.py', HERE / 'pactor_timing.py', HERE / 'tx_timing.py', TREE / 'tools/consolelib/armsource.py']
+    files += [Path(__file__), HERE / 'audio.py', HERE / 'vara_timing.py', HERE / 'vara_signal.py', HERE / 'vara_packets.py', HERE / 'vara_classify.py', HERE / 'vara_live.py', HERE / 'pactor_view.py', HERE / 'pactor_timing.py', HERE / 'tx_timing.py', TREE / 'tools/consolelib/armsource.py']
     hashes = {str(p.relative_to(TREE)): sha(p) for p in sorted(files)}
     digest = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
     return digest, hashes
@@ -385,6 +417,16 @@ def build(book, entry, out_root, recording=None, bw=None):
         timing_fn=partial(ardop_view.intervals,log=log)
     if protocol=='pactor':
         replay_fn=partial(replay_fn,transcript=transcript_text)
+    if protocol=='vara' and entry.get('timing_clock_binding') and not rec:
+        binding=entry['timing_clock_binding']
+        def timing_fn(text, recording, kind, duration):
+            names=vara_timing.RECORDING.findall(text)
+            if len(names)!=1:
+                return [], 'Original log does not identify a unique capture clock.'
+            shift=binding['offset_s']
+            native,_=vara_timing.intervals(text,names[0],'rig rx',duration+abs(shift))
+            return [dict(e,t0=max(0,e['t0']+shift),t1=min(duration,e['t1']+shift))
+                    for e in native if e['t1']+shift>0 and e['t0']+shift<duration], binding['basis']
     p4_path=path.with_name('p4-probe.json') if not rec and protocol=='pactor' and selected['kind']=='rig rx' else None
     p4_hash=sha(p4_path) if p4_path is not None and p4_path.is_file() else None
     p4_record=json.loads(p4_path.read_text()) if p4_hash else (selection.probe if selection and selection.complete else None)
@@ -406,7 +448,7 @@ def build(book, entry, out_root, recording=None, bw=None):
     options = {'sources': [(r['url'],h) for r,p,h in other_paths], 'bw': bandwidth, 'calls': [entry['call'], book.station['call']] if entry.get('local_role') == 'called' else [book.station['call'], entry['call']],
                'transcript_sha256': transcript_hash, 'session': {k: entry.get(k) for k in ('dial_hz', 'centre_hz', 'band_m', 'tx_w', 'tx_w_max', 'reached', 'mail', 'speed')},
                 'local_role': entry.get('local_role', 'caller'), 'recording_window': entry.get('recording'),
-                'p4_record_sha256':p4_hash, 'schema': SCHEMA}
+                'p4_record_sha256':p4_hash, 'timing_clock_binding':entry.get('timing_clock_binding'), 'schema': SCHEMA}
     if rec:
         calls = selection.calls if selection.complete else {}
         local, peer = calls.get('local', ''), calls.get('peer', '')

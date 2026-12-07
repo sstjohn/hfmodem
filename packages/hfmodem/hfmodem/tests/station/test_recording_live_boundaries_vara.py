@@ -169,6 +169,7 @@ def test_application_refusal_or_shutdown_cannot_erase_source_contact(
         io.connected = seam.connected
     else:
         app = Session.__new__(Session)
+        app.link = NS(fenced=False)
         app.contact, app.intent = None, None
         app.verbose, app.auto = False, False
         app._closing = application == 'varac-shutdown'

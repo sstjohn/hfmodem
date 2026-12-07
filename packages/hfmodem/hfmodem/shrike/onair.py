@@ -534,16 +534,22 @@ MAX_ENTRY_DELAY_MS = 200.0
 # 39.1 ms latch that cost the 2026-08-10 link.
 D_MIN_S = 0.040
 
-# How long after the caller's connect frame a called station keys its answer, and
-# the whole link keeps that phase: the reference responder latches its transmit
-# clock at `frame end + txdelay + 10 ms` and free-runs from there (pactor.c:1745),
-# while the caller searches for the first control signal and then reads every
-# later one at the instant it found it. SCS gateways answer our calls 74-108 ms
-# after our data ends; a caller's receiver is still muted for tens of ms after
-# its own carrier (ours for 55, `TR_SWITCH_S`), and hf-pactor's search stops at
-# 138.75 ms. The rig's PTT settle has to fit in front of it with 10 ms to spare,
-# the reference's own margin, so a slow-keying rig cannot answer at all.
+# Historical response target, retained as the slow-rig admission ceiling.
+# Actual default placement uses _p1_answer_delay; a host's explicit CSDelay
+# remains authoritative. The caller learns that phase and the callee follows
+# the received packet clock throughout the link (pactor.c:1745).
 ANSWER_D_S = 0.090
+
+
+def _p1_answer_delay(settle: float, receive_guard: float | None = None) -> float:
+    """Answer on the received packet's clock, spending only switching time.
+
+    The reference responder uses txdelay + 10 ms. Retain that processing
+    allowance, and allow a zero-path peer to recover after the packet's 10 ms
+    keyed tail. The remaining part of 170 ms belongs to the round trip and
+    the caller's next PTT lead; it is not another fixed turnaround margin.
+    """
+    return max(settle, TR_SWITCH_S if receive_guard is None else receive_guard) + .010
 
 # WHERE A CHANGEOVER PACKET KEYS IS WHERE THE PEER READS, and the two questions
 # that look alike are not: where a reference modem keys ITS changeover at us, and
@@ -881,7 +887,8 @@ class RadioTx:
         self._host_fsk_mv: int | None = None
         self._host_psk_mv: int | None = None
         self._host_cw_lpm = round(5 * cwid.WPM)
-        self._host_csdelay = round(ANSWER_D_S / .005)
+        self._host_csdelay = math.ceil(
+            round(_p1_answer_delay(settle, tr_switch_s) * FS) / (FS // 200))
         #: (sounding RMS, peak drive) of the last link burst keyed, which the
         #: closing ID matches.
         self.burst_level: tuple[float, float] | None = None
@@ -1120,7 +1127,10 @@ class RadioTx:
     def validate_host_answer(self):
         """Admit the configured response phase before reserving/keying a call."""
         delay = self._host_csdelay * (FS // 200)
-        earliest = max(round(D_MIN_S * FS), round(self.settle * FS) + FS // 100)
+        # D_MIN_S rejects uncorroborated received energy/echoes; it is not a
+        # protocol minimum for a locally configured SCS CSDelay. Explicit
+        # placement needs the PTT lead and the responder's 10 ms allowance.
+        earliest = round(self.settle * FS) + FS // 100
         latest = _d_max_n(spec.CYCLE_SHORT_S, self.settle)
         if not earliest <= delay <= latest:
             if getattr(self, "cat_profile", False):
@@ -10023,7 +10033,7 @@ def _d_max_n(cycle: float, settle: float) -> int:
 
 
 def _called_grid(start: int, call: p1rx.Connect, settle: float, *,
-                 offset_n: int, response_delay_s: float = ANSWER_D_S) -> "_MasterGrid":
+                 offset_n: int, response_delay_s: float | None = None) -> "_MasterGrid":
     """The called station's grid, placed from the call it is answering.
 
     Slot 0 is the caller's cycle: its packet starts on `start`, where the call
@@ -10038,6 +10048,8 @@ def _called_grid(start: int, call: p1rx.Connect, settle: float, *,
     """
     cycle = (spec.CYCLE_SHORT_LONGPATH_S if call.variant == "Longpath"
              else spec.CYCLE_SHORT_S)
+    if response_delay_s is None:
+        response_delay_s = _p1_answer_delay(settle)
     slot_n, d_n = round(cycle * FS), round(response_delay_s * FS)
     packet_n, cs_n = round(spec.P1_PACKET_S * FS), round(spec.P1_CS_S * FS)
     g = _MasterGrid(start + packet_n + d_n, slot_n, offset_n, packet_n=packet_n,
@@ -10144,8 +10156,20 @@ def _connect_search(tx, seg: np.ndarray, seg_start: int, origins, d_max_n: int,
                                        ACQUIRE_READ_TAIL_S, tr_switch_s=getattr(tx, "tr_switch_s", None))
         if span > 0:
             evidence.note_search(span)
-            return (p1rx.acquire_control_signal(heard, t0, spec.P1_CS_S, span=span),
-                    t0, search_end, heard)
+            found = p1rx.acquire_control_signal(heard, t0, spec.P1_CS_S, span=span)
+            # The instantaneous-frequency search starts 4 ms ahead of its
+            # nominal band and keeps a rounding tail. Neither is protocol
+            # silence owed by a peer whose complete CS ends at our PTT.
+            # Only a window captured all the way to that physical limit gets
+            # this terminal anchored read; short/lost captures keep the same
+            # acquisition rules. The ordinary evidence gate still owns accept.
+            last = d_max_n - (seg_start - search_end)
+            if (found is None and last >= round(t0 * FS)
+                    and last + round(spec.P1_CS_S * FS) <= heard.size):
+                event = _SessionRx._p1_cs(heard[:last + round(spec.P1_CS_S * FS)], last)
+                if event is not None and event.cs in p1rx.ACQUIRE_ALPHABET:
+                    found = event.cs, last / FS - t0, event.sense
+            return found, t0, search_end, heard
     return None, 0.0, search_end, heard
 
 
@@ -16064,8 +16088,8 @@ def _collect(live, sessrx, seg: np.ndarray, seg_start: int,
     """Wait for capture sample `until`, take what the holdback left, and hold it.
 
     THE BRIDGE, and a keyed cycle spends it twice. Once where the PEER stopped
-    transmitting, which is `d` before our boundary and is the last instant the
-    frame scan can learn anything -- everything after it is our own turnaround.
+    transmitting, the last instant the frame scan can learn anything --
+    everything after it is our own turnaround.
     Once at the key instant itself, for the anchored control-signal read, which
     wants the codeword's last block and costs 0.3 ms to run. What goes between
     the two is the cycle's decode; what goes after the second is arithmetic.
@@ -16464,6 +16488,7 @@ def _p3_qualify_presence(sessrx, raster, tx, audio, origin, *, long_crc=None):
     op = a._receive_opportunity
     if op is None or sessrx.host.protocol != Protocol.PACTOR3:
         return
+    op.recovery_available = False
     generation = a._link_generation
     live = getattr(tx, 'live', None)
     if getattr(op, 'capture_lost', 0) != _capture_air_lost(live):
@@ -16492,6 +16517,11 @@ def _p3_qualify_presence(sessrx, raster, tx, audio, origin, *, long_crc=None):
         source = 'current CRC'
     owned = current_form and row is not None and a.p3_peer_receive_owned
     target = row + ((raster.boundary(tx.slot) - row) // cycle) * cycle if owned else None
+    if owned:
+        begin, end = _p3_frame_extent(sessrx, target)
+        op.recovery_available = bool(
+            origin <= begin < end <= origin + audio.size
+            and not any(lo < end and hi > begin for lo, hi in gaps))
     delivered = getattr(sessrx, '_p3_delivered_at', None)
     if not current and owned and op.crc and delivered is not None:
         for back, name in ((0, 'current CRC'), (1, 'previous CRC')):
@@ -23278,7 +23308,8 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
             # cannot leave PACTOR-1 must not pay it on the way to every key.
             host.arq.p4_admitted = sessrx.p4.admitted = (
                 not host.stay_in_pactor1 and host.allows_protocol("PACTOR-4"))
-            response_delay = tx.validate_host_answer() if host_controlled else ANSWER_D_S
+            response_delay = (tx.validate_host_answer() if host_controlled else
+                              _p1_answer_delay(tx.settle, getattr(tx, 'tr_switch_s', None)))
             raster = _called_grid(*called, tx.settle, offset_n=offset_n,
                                   response_delay_s=response_delay)
             slot_n, d_max_n, args.cycle = (raster.slot_n, raster.d_max_n,
@@ -23521,25 +23552,28 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
                 # delivered. The third station kind, `connect`, leaves CONNECTING,
                 # which the search's own guard below reads directly.
                 decoded_before = (len(sessrx.words_at), host.rcvd_total)
-                # The frame scan goes in front of the bridge, because the bridge runs
-                # to the key instant and everything after it is spent out of the rig's
-                # settle -- 8 ms of it on the FT-891, against a scan that measures
-                # 20.3. In front, it is spent out of `PREKEY_RESERVE_S`, which is
-                # channel time the bridge gives back below.
+                # Scan before the final bridge, spending PREKEY_RESERVE_S
+                # instead of the small admission reserve at the key instant.
                 if live is not None:
                     # Where this window sits on the stream, fixed BEFORE anything can
                     # key: every decode below can reach the FSM, and `_tx` flushes the
                     # capture queue and moves `pos`, after which the window's own
                     # origin can no longer be recovered from it.
                     seg_start = live.pos - seg.size
-                    # Read to where the PEER stopped transmitting rather than to our
-                    # own key: its packet ends `d` before our boundary, so nothing
-                    # after that instant can carry any of it, and the scan below has
-                    # `d - settle` to run in -- 65 ms at the measured turnaround.
+                    # A P1 IRS's d is the OPPOSITE turnaround. Its peer's
+                    # DATA ends one packet after the previous slot's rx_due,
+                    # not d before our boundary (40 ms early at a 65 ms reply).
+                    # Read the whole packet now so its scan can finish before
+                    # the final bridge, without deferring DATA into the next
+                    # cycle where a synchronous reply would drain a peer QRT.
+                    receiving_p1 = (host.protocol == Protocol.PACTOR1
+                                    and not raster.sending)
+                    frame_until = (raster.rx_due(slot - raster.ticks) + raster.data_n
+                                   if receiving_p1 else boundary - raster.d)
                     seg, seg_start, bridge = _collect(
                         live, sessrx, seg, seg_start,
                         sessrx.control_bridge_until(
-                            boundary - max(raster.d, settle_n),
+                            min(frame_until, boundary - settle_n),
                             boundary - _prekey_lead(live, settle_n),
                             max(live.pos, int(live.sample_now())), raster))
                     if seg.size:
@@ -25580,24 +25614,24 @@ def build_parser() -> argparse.ArgumentParser:
                          '(default %(default)s)')
     p4.add_argument('--p4-turn-entry', choices=('current', 'ladder'), default='current',
                     help='after V27 answers our hand-back body: current keys normal idles; ladder keys '
-                         'the stock robust-short ladder first (13,60 before a long, else 13,12,11,10 '
+                         'the robust-short ladder first (13,60 before a long, else 13,12,11,10 '
                          'and an SL5 idle offering the turn). ladder also takes V27 to our first body '
                          'of a turn as its ack and goes on 13,60 and the long (default %(default)s)')
     p4.add_argument('--p4-ack-flip', type=int, default=0, metavar='N',
                     help='after N repeats of a packet we acked, all answered with the same word, switch to '
                          'the partner word; the chain then follows it, so N more held repeats switch back '
                          '(default %(default)s, off)')
-    p4.add_argument('--p4-breakin', choices=('stock', 'body', 'y27'), default='stock',
+    p4.add_argument('--p4-breakin', choices=('stock', 'body', 'y27'), default='body',
                     help="how the IRS asks for the turn: stock keys a Y27 + idle 0x40 body in its answer slot, "
                          "also to a long offering the turn, and only the gateway's Y27 + idle 0x40 body grants it; "
-                         "body is the 11-25 entry (a bare Y27 to a long peer, and a V27 grants); y27 always asks "
+                         "body accepts V27 or a Y27 + 0x40 body grant (a bare Y27 request to a long peer); y27 always asks "
                          "with a bare Y27 (default %(default)s)")
     p4.add_argument('--p4-hold-cycles', type=int, default=6)
     p4.add_argument('--p4-answer-residual-ms', type=float,
                     help="replace the station's P4 answer residual, ms in [-80, 80]; positive keys earlier")
     p4.add_argument('--p4-answer-offset', type=float, default=ANSWER_S, metavar='SECONDS',
-                    help='IRS answer after a short, normal or body onset (default %(default)s, as KY2D; '
-                         'the 11-25 entry keyed 0.920)')
+                    help='IRS answer after a short, normal or body onset (default %(default)s; '
+                         '0.910 kept V27 an ACK at VE3KPG and WS8EOC on 12-06)')
     p4.add_argument('--p4-long-answer-offset', type=float, default=LONG_ANSWER_S, metavar='SECONDS',
                     help='IRS answer after a long or chirp onset (default %(default)s; stock keys 3.427-3.431, '
                          'which our span and SF8 deadlines do not yet admit)')

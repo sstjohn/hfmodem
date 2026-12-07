@@ -112,8 +112,30 @@ def _linux_read_withheld(theirs, ours):
 def _linux_identity_unchanged(directory, start, uids):
     if proc_started((directory / 'stat').read_text(), int(directory.name)) != start:
         raise ObservationError(f'pid reused during participant discovery: {directory.name}')
-    if _linux_uids(directory) != uids:
-        raise ObservationError(f'credentials changed during participant discovery: {directory.name}')
+    current = _linux_uids(directory)
+    if current != uids:
+        raise ObservationError(f'credentials changed during participant discovery: {directory.name}; '
+                               f'expected_uids={uids!r}, observed_uids={current!r}')
+
+
+def _linux_discovery_uids(directory, start, uids):
+    """Reclassify an unknown foreign/mixed-UID task across a bounded transition.
+
+    sshd temporarily switches effective/fs UIDs during authentication. A change
+    is neither exclusion evidence nor a terminal proof: require stable UIDs for
+    the same birth identity, then perform normal environment discovery if any
+    UID is ours. Known participants never enter this path.
+    """
+    for _ in range(4):
+        if proc_started((directory / 'stat').read_text(), int(directory.name)) != start:
+            raise ObservationError(f'pid reused during participant discovery: {directory.name}')
+        current = _linux_uids(directory)
+        if proc_started((directory / 'stat').read_text(), int(directory.name)) != start:
+            raise ObservationError(f'pid reused during participant discovery: {directory.name}')
+        if current == uids:
+            return current
+        uids = current
+    raise ObservationError(f'credentials changed during participant discovery: {directory.name}')
 
 
 # A niced task on a loaded VM can take milliseconds just to be scheduled.
@@ -269,10 +291,11 @@ def linux_participants(run, proc=Path('/proc'), *, started_after=None, known=Non
             previous = known.get(pid)
             if previous is not None and (previous['start'] != before or tuple(previous['uids']) != uids):
                 raise ObservationError(f'known participant identity changed: {pid}')
+            if previous is None and any(value != uid for value in uids):
+                uids = _linux_discovery_uids(directory, before, uids)
             if uid not in uids:
                 if previous is not None:
                     raise ObservationError(f'known participant credentials are foreign: {pid}')
-                _linux_identity_unchanged(directory, before, uids)
                 continue
             environment_path = directory / 'environ'
             try:

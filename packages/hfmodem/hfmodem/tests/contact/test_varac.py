@@ -615,6 +615,66 @@ class Desk:
         return [record for record in self.events if record['kind'] == kind]
 
 
+def test_pending_broadcast_confirmation_explains_blocked_commands():
+    from hfmodem.tests.contact.test_broadcast_client import desk, start, wire
+    d = desk()
+    start(d)
+    d.do('/stop')
+    d.do('/all off')
+    assert d.session.broadcast._retune_command == '/all off'
+    before = d.sent[:], d.texts[:], d.tunes[:], d.armed[:], wire(d)
+    # Include commands handled by _local as well as ordinary dispatch. None may
+    # replace the pending decision, write bytes, retune, or give an idle refusal.
+    for command in ('/beacon now', '/stop', '/bye', '/auto on', '/follow 2', '/band 40',
+                    '/all slot 12', '/all hello', '/cq 1', '/call K1ABC cf', '/qsy 2',
+                    '/bbs list', '/vmail collect K1ABC', 'hello', ''):
+        said = len(d.said)
+        assert d.session.command(command)
+        assert d.said[said:] == [
+            'Broadcast retune confirmation pending; /all yes acknowledges and proceeds; '
+            '/all no cancels the retune and stays here']
+        assert d.session.broadcast._retune_command == '/all off'
+        assert d.session.broadcast.possibly_outstanding == 1
+        assert d.session.steps is None and not d.session.broadcast.active
+        assert d.session.broadcast.selected == d.flow.dial == 14105750
+        assert (d.sent, d.texts, d.tunes, d.armed, wire(d)) == before
+    d.do('/all no')
+    assert d.session.broadcast._retune_command is None
+    assert d.session.broadcast.possibly_outstanding == 1 and d.flow.dial == 14105750
+    d.do('/stop')
+    assert d.said[-1] == 'nothing to stop'
+
+
+def test_pending_broadcast_confirmation_allows_reads_resolution_and_exit():
+    from hfmodem.tests.contact.test_broadcast_client import desk, start
+    for resolution in ('/all yes', '/all no', '/all clear', '/quit'):
+        d = desk()
+        start(d)
+        d.do('/stop')
+        d.do('/all off')
+        before = d.sent[:], d.texts[:], d.tunes[:], d.armed[:]
+        for command in ('/status', '/all status', '/help', '/help all', '/all help',
+                        '/heard', '/slots', '/vmail pending', '/email status'):
+            said = len(d.said)
+            assert d.session.command(command)
+            assert len(d.said) > said
+            assert not any('confirmation pending' in line for line in d.said[said:])
+            assert d.session.broadcast._retune_command == '/all off'
+            assert d.session.broadcast.possibly_outstanding == 1
+            assert (d.sent, d.texts, d.tunes, d.armed) == before
+        assert d.do(resolution) is (resolution != '/quit')
+        if resolution == '/all yes':
+            assert d.session.broadcast._retune_command is None
+            assert d.session.broadcast.possibly_outstanding == 0
+            assert d.flow.state is v.State.MONITORING and d.flow.dial == 14105000
+            assert d.session.broadcast.selected is None
+        else:
+            assert (d.sent, d.texts, d.tunes, d.armed) == before
+            assert d.flow.dial == d.session.broadcast.selected == 14105750
+            assert d.session.broadcast.possibly_outstanding == int(resolution != '/all clear')
+            assert d.session.broadcast._retune_command == ('/all off' if resolution == '/quit' else None)
+
+
 def test_answer_a_heard_cq_from_monitoring_to_monitoring(monkeypatch):
     monkeypatch.setattr(v.time, "time", lambda: 1700000000)
     desk = Desk(**{'CONNECT W9SSJ N0TEST': ['OK', 'CONNECTED W9SSJ N0TEST 500']})
@@ -794,7 +854,7 @@ def test_beacons_and_suffixless_cqs_are_listed_and_answered_on_the_calling_frequ
     assert desk.sent[-3:] == ['BW2750', 'LISTEN OFF', 'CONNECT W9SSJ AE5JO']
 
 
-def test_heard_list_keeps_numbers_and_ages_and_warns_on_a_stale_answer(monkeypatch):
+def test_heard_list_keeps_numbers_and_ages_and_rejects_a_stale_answer(monkeypatch):
     monkeypatch.setattr(v.time, 'time', lambda: 1792972799)
     desk = Desk(**{'CONNECT W9SSJ K7QB': ['OK', 'CONNECTED W9SSJ K7QB 500']})
     desk.hear('SN 1.0', 'CQFRAME K7QB-2 500')
@@ -809,8 +869,9 @@ def test_heard_list_keeps_numbers_and_ages_and_warns_on_a_stale_answer(monkeypat
                               '  2  WX2DX    slot 4   14102.000 kHz   500 Hz  SN  +1.0  now']
     desk.host.now += v.HEARD_STALE_S
     desk.do('/answer 1')
-    assert desk.legacy_said[-4] == 'K7QB called 17 min ago and has likely returned to the calling frequency'
-    assert desk.legacy_said[-1] == 'connected K7QB; Enter sends, /bye ends'
+    assert 'heard observation is stale' in desk.legacy_said[-1]
+    assert not desk.texts
+    assert not any(line.startswith('CONNECT ') for line in desk.sent)
 
 
 def test_errors_are_said_and_a_failed_call_returns_to_monitoring():

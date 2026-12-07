@@ -3,6 +3,7 @@
 
 from dataclasses import asdict
 import json
+import platform
 
 import numpy as np
 import pytest
@@ -262,12 +263,9 @@ def test_validation_and_explicit_selection():
         _dsp.rx_p1_crc_rows(b'', 2**32, 0, 'x25')
 
 
+@pytest.mark.skipif(platform.machine().lower() not in ('arm64', 'aarch64', 'armv7l'),
+                    reason='NEON target required')
 def test_neon_selection_matches_scalar():
-    from hfmodem.core import _dsp
-    try:
-        _dsp.rx_arithmetic_identity('p1-f32-neon-h64-v1')
-    except ValueError:
-        pytest.skip('NEON unavailable')
     audio = CASES['200-True-True']
     record, _ = audit(audio, arithmetic_id='p1-f32-neon-h64-v1')
     scalar = rx_native.packet_read(audio, **NATIVE)

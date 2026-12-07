@@ -3,12 +3,12 @@
 # PACTOR-2 mail implementation review — 2026-09-20
 
 `tools/console pactor ... --p2-mail` now selects a PACTOR-2 ceiling through the
-existing mail and radio paths. It is an experimental approximation of a PTC-II
-without PACTOR-3, not a claim of complete SCS interoperability.
+existing mail and radio paths. It is experimental. The maximum generation is P2; successful peer mail
+interoperability remains unproven.
 
 ## Intended behavior and evidence
 
-SCS's [PTC-II 4.0 manual](https://www.rigpix.com/textandimaging/scs_ptcii_v4_manual.pdf),
+[Protocol manual](https://www.rigpix.com/textandimaging/scs_ptcii_v4_manual.pdf),
 §6.64, defines `MYLevel 2` as a level-II controller that switches to PACTOR-II
 when the peer supports it. The implementation retains P1 setup and fallback,
 and enforces a maximum protocol of P2 in grant handling, upgrade selection and
@@ -17,17 +17,17 @@ received packet/control events. No new console mode is introduced.
 | Component | Current evidence / limitation |
 | --- | --- |
 | P2 modulation, FEC, CRC, markers | Implemented in `shrike/pactor2.py`; decoding in `p2rx.py`. |
-| SL1–3 transmit, short and long cycles | Independently decoded by SCS's own decoder with payload recovery in the September 17 grading. |
-| P2 SL1 entry waveform | SCS's decoder recovered it both cold and behind P1 setup. This establishes waveform readability, not successful negotiation. |
+| SL1–3 transmit, short and long cycles | An independent decoder decoded the payloads in the September 17 grading. |
+| P2 SL1 entry waveform | An independent decoder decoded it both cold and behind P1 setup. This establishes waveform readability, not successful negotiation. |
 | SL4 | Shaped short and long renders self-decode in both carrier arrangements. No off-air SL4 recording exists; no independent decoder has positively decoded SL4; independent trials were silent and inconclusive (CANNOT SAY). The ARQ ladder caps adaptation at SL3. |
-| Control signals and timing | HB9AK carries P2 CS1/CS2; AI4Y carries CS1 and bridge entry 6. A completed native P2 link with a responding stock peer is unrecorded. |
+| Control signals and timing | HB9AK carries P2 CS1/CS2; AI4Y carries CS1 and bridge entry 6. A completed native P2 link with a responding peer is unrecorded. |
 | Connected ARQ | Existing audio tests cover payload, speed changes, long cycles, changeover and QRT between two copies of our implementation. |
 | P1-to-P2 negotiation | `01` announcement / `0x6A9` response is the local capability hypothesis. The corpus search found established P2 traffic but no captured P1-to-P2 completion. |
 | Winlink mail | Existing B2F client is wired through P2. No real-peer P2 mail transfer was established in this review. |
 
 The recorded PACTOR-1-to-PACTOR-3 completions skip Level 2; K4MCK's robust-call
 bridge spends two slots in P2 before P3. No PACTOR-1-to-PACTOR-2 entry is
-recorded. SCS's decoder independently decoded our SL1-3 transmit fields. No
+recorded. An independent decoder independently decoded our SL1-3 transmit fields. No
 off-air SL4 recording exists; no independent decoder has positively decoded SL4;
 independent trials were silent and inconclusive (CANNOT SAY). The 1990
 capability digit appears as `1` in recorded P1-to-P3 sessions; it neither
@@ -49,7 +49,7 @@ levels below P3.
 
 ## Trials as a PACTOR-2-only station
 
-A stock peer will try to go to P3 or P4. To meet it as a PTC-II would, run
+A peer will try to go to P3 or P4. To meet it as a PTC-II would, run
 capped at P2. These three forms apply the same policy:
 
 ```sh
@@ -66,7 +66,7 @@ If the P2 entry draws no answer within its budget, the link falls back to P1.
 
 Without the cap, a caller announcing `0x31` that draws `0x6A9` three times
 resends as plain P1 and stays there. `--p2-6a9-grant` instead reads that `0x6A9`
-as a P2 grant. It is off by default until a stock P1-to-P2 entry is recorded.
+as a P2 grant. It is off by default until a peer P1-to-P2 entry is recorded.
 
 The modem preset enables mail, requests eventual changeover, announces `01`,
 and accepts `0x6A9` as experimental permission to enter P2 at SL1. `0x59A`
@@ -82,7 +82,7 @@ also applied to the P2 PSK phase; `p1_watts` remains the setup/fallback phase.
 
 ## Remaining interoperability work
 
-The decisive missing evidence is a cooperating SCS PTC-II at `MYLevel 2`, or a
+The decisive missing evidence is a cooperating peer at `MYLevel 2`, or a
 continuous recording covering its P1 call, announcement, response, P2 entry,
 controls, payload exchange and disconnect. Validate the `0x6A9` interpretation
 and control placement there before treating a timeout as a waveform defect or
@@ -138,13 +138,13 @@ Native P2 now holds queued mail and the handover request until a P2 response
 confirms entry. This state is separate from the special P3 entry renderer.
 Repeated FSK grants retain the existing finite retry budget and P1 fallback.
 The P2 header's low bit follows status counter parity, as observed in 30 matched
-CRC-valid stock HB9AK frames, including retransmissions.
+CRC-valid HB9AK frames, including retransmissions.
 
 After an emitted P2 packet, the reply reader checks the P2 predicted instant
 relative to that emission's phase reference. It preserves the separate P1
 reply clock for repeated grants. It does not search across the listening
 window. HB9AK's short-cycle answers occur 892.15 ms after the data reference;
-the long-cycle 3.392-second offset lacks a stock P2 recording. AI4Y's P2 CS1
+the long-cycle 3.392-second offset lacks a peer P2 recording. AI4Y's P2 CS1
 and bridge entry 6 establish the control alphabet.
 
 TX descriptions now contain the exact field, marker index and carrier
@@ -160,9 +160,16 @@ the slot boundary at 48 kHz. P1 setup and fallback and ordinary P3 rendering
 retain their own timing. The finite entry retry budget is unchanged.
 
 The IRS reply grid compensates by 900 samples so the emitted CS phase reference
-still answers a decoded peer packet at the stock 892 ms turnaround. ISS CS
+still answers a decoded peer packet at the 892 ms turnaround. ISS CS
 reads follow the recorded emitted phase; pre-key receive deadlines reserve
 only the pulse lead still ahead of the shifted grid boundary. TX descriptions
 and DAC metadata record the offset. Console plan provenance no longer has a
 `p2_phase_delay_ms` adjustment. This placement remains an offline timing
-hypothesis pending a completed native P2 link with a responding stock peer.
+hypothesis pending a completed native P2 link with a responding peer.
+
+## Robust P3 admission boundary
+
+November 26, 2026 robust P3 contacts moved mail. The current December 3 P2
+opening/callsign bridge and entry-6 admission changes are **not yet flown**.
+They do not establish robust P4 mail. The December 5 P4 default-route correction
+is also **not yet flown**. See [robust operation](../../pactor-robust.md).

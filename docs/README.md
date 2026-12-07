@@ -33,6 +33,10 @@ for an FTDX10 or FT-891 on macOS or Linux.
 
 | Subject | Reference |
 |---|---|
+| PACTOR-3 mail and campaigns | [P3 operation](pactor3-operation.md) |
+| Experimental PACTOR-4 | [Opening](pactor4-entry.md), [mail experiments](pactor4-mail-experiment.md) |
+| Robust PACTOR connect | [Setup and limits](pactor-robust.md) |
+| Receive-only PACTOR unproto | [SafecomLink](pactor-unproto.md), [RUP](rup-rx.md) |
 | Console setup, operator data and logbook | [Operator guide](CONSOLE.md) |
 | Station setup and operation | [Station setup](STATION.md), [service and ownership](README-station.md) |
 | Separate CW and digital callsigns | [Identification options](IDENTIFICATION.md) |

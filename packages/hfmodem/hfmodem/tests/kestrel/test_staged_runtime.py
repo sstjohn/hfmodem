@@ -1,12 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """The hfinterop staged contract; all PCM stays in memory."""
+import gc
+
 import numpy as np
 import pytest
 
 from hfmodem.kestrel.vara import vara_arq as VA
 from hfmodem.kestrel.vara import vara_frames as VF
 from hfmodem.kestrel.vara import vara_mfsk as MK
+
+
+@pytest.fixture(autouse=True)
+def collect_runtime_cycles():
+    yield
+    # Runtime observers, transports and continuations refer back to their owner.
+    # Collect their PCM buffers before this long-lived worker starts another case.
+    gc.collect()
 
 
 def runtime(**options):

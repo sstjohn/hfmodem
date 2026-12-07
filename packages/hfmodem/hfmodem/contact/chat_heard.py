@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+"""Receive provenance and action-time routing for the shared heard list."""
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path
+
+
+from .chat_state import Observation
+
+
+def validate(entry, *, observation_id=None, revision=None, protocol='vara',
+             profile='varac', channel=None, band=None, now, max_age):
+    obs = entry.observation
+    if observation_id is not None and (entry.observation_id, entry.revision) != (observation_id, revision):
+        raise ValueError('heard observation changed; select it again')
+    if now < entry.at or now - entry.at > max_age:
+        raise ValueError('heard observation is stale; wait for a fresh observation')
+    if entry.band not in (None, band):
+        raise ValueError(f'{entry.call} was heard on {entry.band} m; /band {entry.band} first')
+    if obs is not None:
+        if obs.peer and obs.peer != entry.call or obs.bandwidth_hz is not None and obs.bandwidth_hz != entry.bw:
+            raise ValueError('heard peer or bandwidth changed; select a fresh observation')
+        if (obs.protocol, obs.profile) != (protocol, profile):
+            raise ValueError('heard protocol/profile differs from the active attachment')
+        if channel is not None and obs.channel != channel:
+            raise ValueError('heard channel differs from the active attachment')
+        if not obs.actionable or obs.tentative_slot is not None:
+            raise ValueError('receive-only or tentative heard route')
+    return entry
+
+
+class MonitorHeard:
+    """Consume normalized shrike monitor events without access to a transmitter."""
+
+    def __init__(self):
+        self.incomplete = set()
+
+    def ingest(self, session, record, *, channel, band, dial_hz=None):
+        from .varac import Heard
+        from ..shrike import rup, safecomlink as sc
+        meta = record.get('monitor') or {}
+        if not meta.get('unproto'):
+            return None
+        event = meta.get('event')
+        source, epoch = meta.get('source', ''), meta.get('epoch', 0)
+        scope = channel, source, epoch
+        if event == 'gap':
+            self.incomplete.add(scope)
+            for entry in session.heard:
+                obs = entry.observation
+                if obs and (obs.channel, obs.source, obs.epoch) == scope and obs.coverage_complete:
+                    entry.observation = replace(obs, revision=obs.revision + 1, coverage_complete=False)
+                    entry.revision += 1
+            return None
+        if event not in ('envelope', 'rup'):
+            return None
+        raw = bytes.fromhex(meta['raw'])
+        if event == 'envelope':
+            messages = sc.Parser().feed(raw, meta['last_heard'], source=source, epoch=epoch)
+            if len(messages) != 1 or not isinstance(messages[0], sc.Envelope):
+                raise ValueError('invalid SafecomLink envelope event')
+            message = messages[0]
+            call, grid = sc.safe_text(message.sender), message.locator or ''
+            kind = {b'1': 'beacon', b'2': 'cq', b'3': 'broadcast'}.get(message.type, 'envelope')
+            first, last = meta['first_heard'], meta['last_heard']
+            slot = message.cq_slot[1] if message.cq_slot else None
+            validation, sn, basis = 'application check unverified', None, ''
+        else:
+            from ..shrike.coding import crc16
+            if len(raw) != 12 or crc16(raw[:10], 'ccitt-false') != int.from_bytes(raw[10:], 'big'):
+                raise ValueError('invalid RUP CRC')
+            fields = rup.decode_fields(raw)
+            obs = rup.Observation(raw, fields, meta['first_sample'], meta['end_sample'],
+                                  meta['frequency_offset'], meta['snr_db'], source, epoch)
+            if obs.call is None:
+                return None
+            call, grid, kind = obs.call, obs.locator or '', 'rup-beacon'
+            first, last = obs.first_sample / meta['fs'], obs.end_sample / meta['fs']
+            slot, validation, sn, basis = None, 'CRC valid; X opaque', obs.snr_db, 'RUP receiver estimate'
+        evidence = json.dumps(dict(meta, rf_hz=record.get('rf_hz')), sort_keys=True, separators=(',', ':'))
+        identity = hashlib.sha256(json.dumps((channel, source, epoch, event, first, last, raw.hex())).encode()).hexdigest()
+        if any(e.observation_id == identity for e in session.heard):
+            return None
+        observation = Observation(identity, 1, 'pactor', channel, 'safecomlink', dial_hz,
+                                  'USB dial' if dial_hz is not None else 'RF centre' if record.get('rf_hz') is not None else 'unknown', source, epoch,
+                                  first, last, kind, evidence, validation, False, slot,
+                                  scope not in self.incomplete, basis, record.get('rf_hz'), call)
+        entry = Heard(max((e.n for e in session.heard), default=0) + 1, call, None, 0, sn,
+                      session.client.clock(), kind in ('beacon', 'rup-beacon'), grid,
+                      via=source, band=band, observation=observation, observation_id=identity)
+        session.heard.append(entry)
+        session.say(session.listing(entry))
+        return entry
+
+
+class MonitorLog:
+    """Bounded read-only tail of an existing monitor JSONL file."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.offset = 0
+
+    def poll(self, session, limit=32):
+        with self.path.open('rb') as stream:
+            if self.path.stat().st_size < self.offset:
+                raise ValueError('monitor log truncated; select a new source')
+            stream.seek(self.offset)
+            for _ in range(limit):
+                line = stream.readline(65537)
+                if len(line) > 65536:
+                    raise ValueError('monitor record exceeds 64 KiB')
+                if not line.endswith(b'\n'):
+                    break
+                self.offset = stream.tell()
+                record = json.loads(line)
+                meta = record.get('monitor') or {}
+                session.ingest_monitor(record, channel=record.get('channel', 'monitor:' + meta.get('source', 'unknown')),
+                                       band=record.get('band_m'), dial_hz=record.get('dial_hz'))

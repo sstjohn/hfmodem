@@ -133,6 +133,7 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
             assert kwargs['power_clamp_w'] == 25
             from hfmodem.contact.mail_parking import ParkedStore
             self.parking = SimpleNamespace(store=ParkedStore(tmp_path / 'vmail'))
+            self.link = SimpleNamespace(bind_owner=lambda *a, **kw: seen.update(link_owner=kw))
             self.options = kwargs
             self.client = client
             self.flow = flow
@@ -212,7 +213,7 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
     registered = SimpleNamespace(id='registered-chat', authority=authority)
     bbs = SimpleNamespace(core=core, catalog=catalog, reload=reload_bbs,
                           close=lambda **kwargs: events.append('bbs-closed'))
-    runtime = SimpleNamespace(attachments=gate, failure=None,
+    runtime = SimpleNamespace(attachments=gate, failure=None, retune=lambda callback, valid: callback(),
         modem_factory=modem_factory, owner=SimpleNamespace(subscribe_payload_evidence=subscribe_payload_evidence))
     watts = [100.]
     cat = SimpleNamespace(clock=lambda: 0, read=lambda *args: f'{int(watts[0]):03d}',

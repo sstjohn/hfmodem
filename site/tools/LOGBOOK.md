@@ -1,0 +1,298 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
+
+# Curated station logbook
+
+`logbook-catalogue.json` is the private curation source. Each contact has a
+stable ID, original-session identity, optional `feature`,
+outcome facts, selected assets, and an admission or hold reason. `candidates`
+records every original run considered from the retained gateway audit, the
+mail-moving P3 census and the original on-air transcript directories. Duplicate references point to the same contact.
+`excluded` also records missing-mode and voice-window decisions.
+
+Contacts are ordered by UTC, newest first. Filtering and pagination
+work with or without JavaScript. There is no contact quota or audio quota in
+the catalogue. The optional feature line is for a specific demonstration;
+additional successful contacts need no feature line. Software attribution, if
+shown in a detail view, must come from that contact’s own logs and use
+`software: <version or short commit>`. Never infer it from the site’s version.
+
+Completed mail or an acknowledged radio close qualifies a data contact.
+Unfinished subsequent mail and unconfirmed close are reported explicitly.
+A proposal, FS acceptance, prepared body, greeting or locally printed upgrade
+does not establish a completed transfer. Voice admission also requires proof
+that **all of W9SSJ's transmitted audio was synthesized**, with no microphone use. Record `tx_audio.entirely_synthesized: true`
+and nonempty `tx_audio.evidence` references to original synthesis/submission and
+transmit records covering the entire contact. ADIF, a recording, a machine
+transcript, or missing microphone events alone are not proof. Operator ADIF
+completion and a matching pinned recording window may establish completion
+without a checked spoken transcript; retained windows can include other callers.
+`outcome.synthetic` describes a fabricated contact, not synthesized speech.
+
+A VarAC contact qualifies when the remote station's chat text was received
+(decoded by our Kestrel session), together with either peer ARQ acknowledgment
+of our transmissions or an acknowledged radio close in that same session. Our own
+transmitted text is known from our records; decoding it again is not required.
+Remote station greeting/identification text, including a callsign and signal
+report sent as application text, and received message bodies count as remote
+text. Bare protocol tags, heard lists and file offers alone do not. Keep local
+and test links, unattributed stations, sessions without remote text, and voice
+excluded.
+
+Record the waveform as `VARA`, the activity as `VarAC chat`, and bind
+`chat_exchange` to the original UTC contact interval and line references for
+received text, known transmitted text and its ARQ receipts, or the acknowledged
+close. Mark only received text `decoded`; mark peer-receipted local text
+`acknowledged` and retain separate `ack_evidence` references. A fresh positive
+buffer count followed by zero on the same link, before any buffer clear or
+disconnect, can establish receipt in older Kestrel records. Queue clearing,
+a locally keyed close and a disconnected status do not establish receipt.
+Report later unacknowledged text separately; admitting a contact does not imply
+an acknowledged radio close. A missing contact end does not invalidate an
+otherwise evidenced exchange.
+
+The 2026-12-05 VarAC review re-decides all 85 retained candidates using original
+session events, host receipts, modem logs and exact native-arm provenance;
+`chat_review` records each decision's references and hashes. VarAC's own logbook
+(ADIF on the Windows station) **has not been cross-checked yet because that
+machine is unreachable**. No missing Windows record is inferred from this review.
+The review admits 15 contacts (previously 4), from October 24 through November 8,
+2026: 12 on 20 m and 3 on 40 m. The 70 holds comprise 21 local/unattributed
+links, 19 without received text, 28 with only controls/lists/offers, and 2 with
+remote text but no peer receipt or acknowledged close. Station report text is
+identified as such on the contact page; no further conversation is claimed.
+
+The import and recovery commands below are private curation tools; they and
+their tests are excluded from the public export.
+
+To repeat only this review, without reading or exporting recordings:
+
+```sh
+nice -n 19 python3 site/tools/recover_logbook.py \
+  --source-root /path/to/original/hfmodem --varac-only --overwrite
+```
+
+Missing headers are an identity gap, not an automatic disqualification. Join
+only exact transcript references, native arm provenance, capture identities or
+recording metadata; deduplicate aliases by capture/contact identity. Operator
+ADIF and private destination-mail evidence can corroborate identity and
+completion. A delivered message naming a gateway and session UTC confirms that
+session's send, even when its local receipt was unconfirmed. Preserve the
+transcript's original facts separately, including incomplete subsequent mail
+and unconfirmed close. Match a unique peer/session within the subject's minute
+(allow up to 90 seconds for launch clocks); an ambiguous match stays held.
+An outbound message to the station, an undated summary, a nearby failed attempt
+or a prepared message does not establish a completed radio pickup or send.
+Never publish the private Gmail evidence, its subjects, or background logs.
+
+`recover_logbook.py` rechecks the header-only holds, joins retained metadata,
+and applies the reviewed destination-mail and VarAC evidence selections. It
+does not export audio. Regenerating the catalogue requires `--overwrite`:
+
+```sh
+nice -n 19 python3 site/tools/recover_logbook.py \
+  --source-root /path/to/original/hfmodem --overwrite
+```
+
+The 2026-10-11 data loss leaves incomplete recording and transcript coverage.
+The recovery inventory records what survives; missing evidence stays a gap,
+without extrapolating a contact count for that period.
+
+Retired logbook HTML routes are listed in `retired-logbook-paths.json` and use
+the site's meta-refresh and `location.replace` forwarding mechanism to the
+logbook index (`/`), with the destination as canonical. The six microphone
+contacts from October 10, 2026 are retired, including their voice browse route
+and the former eighth index page. Builds remove their generated evidence and
+manifest directories before writing forwards. The static host has no redirect
+mechanism for retired JSON, measurement or external audio URLs; these are not
+retained as contact evidence. External object removal requires a separate audio
+publication operation.
+New unfiltered index pages from the eighth onward use
+`/logbook/continued/page/N/`, preserving the retired eighth-page forward.
+
+## Audio
+
+Existing `site/examples` audio stays in place. New audio is never copied into
+hfmodem's Git tree or built site. Assets with `store: "audio"` are pinned by
+relative path, exact byte count and SHA-256 in the catalogue.
+
+`LOGBOOK_AUDIO_BASE` is the one base URL for these files. Until the operator
+sets it to a published audio host, store-`"audio"` contacts have no audio player
+or Listen control and say “The recording is not yet published.” Visual replay,
+packets and transcripts remain available. An unset or empty value, and the
+historical placeholder `https://sstjohn.github.io/hfmodem-audio/` (with or without
+a trailing slash), all select this unpublished mode. Existing example audio
+and contact URLs remain independent of this setting.
+
+Set `LOGBOOK_AUDIO_BASE` to an HTTP(S) URL or site-relative path to render the
+players and listening links as before. The operator is responsible for making
+those pinned paths available at that base. Nothing creates a remote repository,
+deploys, or provisions cloud resources.
+
+`LOGBOOK_AUDIO_DIR` optionally verifies the external directory against every
+pinned asset at build time. It does not enable listening by itself; a published
+base must also be given. Without that directory a build uses the pinned manifest;
+the audio does not need to be downloaded. To reproduce the
+curation from retained station transcripts and recordings:
+
+```sh
+nice -n 19 python3 site/tools/import_logbook.py \
+  --source-root /path/to/original/hfmodem \
+  --audio-directory /path/outside/hfmodem/logbook-audio
+```
+
+Existing derivatives are reused; regeneration requires `--overwrite`. Keep the
+already pinned P1 listening derivatives at their catalogue paths in the audio
+directory. Publish only the selected `store: "audio"` paths of admitted entries
+regardless of software release. A full source WAV is never substituted for a missing
+attributable recording. Where only a remote witness survives it is labelled as
+such; where no attributable audio survives the transcript entry says so.
+
+For a local build and preview, use the same origin and one external directory:
+
+```sh
+LOGBOOK_AUDIO_BASE=http://127.0.0.1:59069/audio/ \
+LOGBOOK_AUDIO_DIR=/path/to/scratchpad/logbook-audio \
+nice -n 19 python3 site/tools/build.py --output /path/to/scratchpad/logbook-site
+python3 site/tools/preview.py --directory /path/to/scratchpad/logbook-site \
+  --audio-directory /path/to/scratchpad/logbook-audio --port 59069
+```
+
+The preview serves byte ranges from that directory, without putting the audio
+under the main site's output. It rejects traversal outside the audio root.
+`logbook-build.json` reports site bytes, existing site audio, selected external
+audio. Its file count and byte count describe the built site;
+external audio is reported separately.
+
+GitHub's [Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
+currently allow a published site of at most 1 GB and give a soft transfer limit
+of 100 GB per month. Count the main site and the audio Pages site independently.
+An estimated number of future recordings from today's mean is a capacity
+estimate, not a catalogue limit. Longer recordings change that estimate; the
+base URL can change without changing entry identities or existing example URLs.
+
+PSK31 and digital voice are not shipped operator modes in this checkout.
+PACTOR-2 bridge openings followed by P3 mail remain P3 contacts. The retained
+P4 greetings and probes do not establish a completed payload contact. WC9P's
+later audit correction and the original transcript both leave its transfer
+unconfirmed; it remains held.
+
+## Full recorded-exchange pages
+
+`recorded_exchange.py` calls `tools/logbook_view/vara_view.py:build` for all
+recorded data contacts. That builder dispatches to PACTOR and ARDOP adapters;
+it owns acquisition, frame timing, decision symbols, bytes and measured signal
+views. `exchange-template.html` renders both the canonical example routes and
+every catalogue entry. There is no separate ledger recording player.
+
+Generate staged artifacts from the pinned original PCM before the site build:
+
+```sh
+memory_pressure | tail -1
+LOGBOOK_AUDIO_BASE=http://127.0.0.1:59069/audio/ \
+HEAVY_TREE=/Users/saul/src/radio/hfmodem-logbook HEAVY_LANE=logbook HEAVY_SLOTS=1 \
+sh ~/.cache/hfmodem-conductor/heavy-int.sh 19 \
+  /Users/saul/src/radio/hfmodem/.venv/bin/python site/tools/recorded_exchange.py \
+  --source-root /Users/saul/src/radio/hfmodem --site-output /path/to/logbook-site
+```
+
+The worker processes a representative with PCM from each mode first, then the
+remaining entries in recording-length order, serially with a 30 minute timeout
+per entry. Completed artifacts are reused; `--overwrite` explicitly regenerates
+them. `--entry ID` selects an entry. `LOGBOOK_REPLAY_DIR` relocates the default
+ignored `_site-media/replays` staging directory. Raw artifacts and diagnostic
+logs remain private. Only the example-format JSON measurements and existing
+pinned listening URLs enter the site output; no original PCM or raw logs are
+copied there. The listening base can change without decoding again.
+
+`logbook.json` reports each entry's `renderState` and panel-specific
+`renderGaps`. The same gaps are visible on its entry page. Missing original PCM,
+failed generation, unaligned receivers, absent payloads and absent decision
+symbols remain distinct. Voice uses the builder's measured waterfall and the
+same template; modem frames and constellations are inapplicable, and missing
+spoken transcripts are disclosed. Empty evidence panels are hidden; a missing
+recording never produces a fabricated frame clock.
+
+Measurement files use lossless gzip JSON transport, decoded by the same viewer.
+Inflation preserves every original JSON byte, including all floating-point
+values; event counts and integer rasters are unchanged. Existing staged exports
+can be compacted without rehearing with `--compact --overwrite` through the
+same heavy lane. Canonical example source assets remain unchanged.
+
+The adapter reuses the logbook's recording discovery and artifact validation
+for witnesses named in the bound original transcript and monitor taps in its
+capture's native arm. These recordings enter the same builder's independent
+replay and alignment checks. Secondary listening URLs stay absent unless a
+listening asset is pinned; primary audio is never reused on a secondary clock.
+Unaligned or unreadable recordings remain explicit comparison gaps.
+
+## VARA live frame evidence
+
+VARA labels use the original session's emitted-frame and receive-decision
+records first. The catalogue's evidence references and capture identity lead to
+the original logs; hashes and one-based line references bind each public live
+record. Raw prose and paths stay private. Sample counters bound local waveform
+spans and receive decisions between successive key transitions. A witness clock
+requires at least three matching transmissions across multiple frame families,
+a ten-second baseline, and no competing offset. Receive windows are explicitly
+approximate; they are not claimed to be exact frame boundaries.
+
+Replay supplies identities where no aligned live decision covers the burst.
+Its bytes, CRC results and decision symbols retain separate provenance even
+when the live record supplies the primary identity. A transmitted frame does
+not imply a peer CRC verdict. Mail completion does not classify pre-contact
+signals, ambiguous windows, or unaligned recordings. Those remain **not
+identified**, with the reason. Missing logs, missing clock anchors, and missing
+recordings are separate conditions in each manifest's `live_evidence`.
+
+Regenerate all VARA contacts (including the two canonical examples) with
+`recorded_exchange.py --mode VARA`, a fresh scratch `LOGBOOK_REPLAY_DIR`, and
+the same source root and heavy lane described above. The site build consumes
+that directory. Existing artifacts require `--overwrite` to regenerate.
+`audit_vara_replays.py --before BEFORE --after AFTER --output REPORT` reports
+live, replay and not-identified event counts per contact and in aggregate;
+replacing a report requires `--overwrite`. These are observation counts, not
+mail messages or unique protocol frames: a gate can split a logged over.
+
+## PACTOR live receive evidence
+
+PACTOR frame identities use the original receiver's `RX` decisions first.
+Explicit transcript references, the original-session UUID and capture-root
+provenance locate the logs. An exact session-stream path or matching capture
+identity plus segment sample offset binds the receiver clock. The adapter never
+aligns different attempts by callsign, date or a common recording basename.
+
+Each live frame carries its frame/control type, reported speed level (or null),
+CRC verdict, peer-to-us direction, original log hash and one-based line number.
+The adjacent traffic description enriches the same observation; it is not a
+second frame. Repeated transmissions at different times remain separate.
+Sample positions take precedence over rounded receiver timestamps. Older
+receive-window bounds are explicitly approximate. Candidates, predictions,
+application messages and local TX levels cannot establish a peer decode.
+
+Current-receiver replay supplies uncovered identities and retains separate
+provenance for its bytes, symbols and CRC decisions. Unidentified observations
+keep a reason. Original PTT intervals remain local transmission evidence even
+when the listening recording is muted there. The page reports received frames,
+including control words, separately from mail messages. If no recording was
+retained, logged frames remain available on the explicitly labelled original
+receiver clock, with no recording alignment or replay claim.
+
+Use `recorded_exchange.py --mode PACTOR-3` (and `--mode PACTOR-1`) with a fresh
+`--output` directory. An optional `--catalogue PATH` reads a frozen curation
+snapshot without changing the catalogue; build the site separately against
+that same snapshot (`--site-output` is not accepted with `--catalogue`).
+As with VARA, run serially through
+the heavy-job wrapper at nice 19 and keep all numerical thread caps at one.
+`audit_pactor_replays.py` compares a frozen contact-to-events JSON or replay
+directory with the resulting directory; replacing its report requires
+`--overwrite`. Counts distinguish peer observations, identified frames,
+recording-aligned live frames and live records without a retained recording.
+
+## Optional application objects
+
+Selected application objects in `_site-media` are private per-worktree staging.
+A build without them retains the catalogue byte counts and SHA-256 pins and
+shows an availability note without a download link. Present objects must still
+match their pins and pass the complete-body check before rendering. Missing
+assets from the shipped site remain errors.

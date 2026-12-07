@@ -34,6 +34,9 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--ui', choices=('auto', 'textual', 'line'), default='auto',
                    help='chat interface (default: sense a rich terminal)')
+    p.add_argument('--channels', type=Path)
+    p.add_argument('--channel')
+    p.add_argument('--heard-events', type=Path, help='read-only SafecomLink monitor JSONL history')
     p.add_argument('--mycall', type=str.upper, required=True,
                    help='the digital call, as the fly path takes it: a tactical call such as X-W9SSJ is fine')
     p.add_argument('--idcall', help='CW call for the closing ID; default IDCALL, [station] idcall, then --mycall')
@@ -76,8 +79,10 @@ def validate(args):
     if getattr(args, 'pskreporter', False):
         from hfmodem.station.pskreporter import Config
         Config(args.mycall, args.loc or '', enabled=True)
+    from consolelib.varac import saved_channel
+    args.saved_channel = saved_channel(args)
     args.identity = identification.resolve(args.mycall, args.idcall)
-    if args.dial is not None:
+    if args.dial is not None and args.saved_channel is None:
         # Every calling-frequency decision reads this table, so the session moves as one.
         CALLING_HZ[args.band] = args.dial
     args.identity.announce()
@@ -161,6 +166,7 @@ class Host:
         self.stepping = threading.Event()
         self.stepping.set()
         self.error = None
+        self.attachment_retired = False
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def stamp_event(self, item):
@@ -178,6 +184,20 @@ class Host:
         except BaseException as error:
             self.error = error
             self.stop.set()
+
+    def retune(self, callback, valid):
+        self.stepping.clear()
+        try:
+            with self.lock:
+                self.check()
+                if self.stop.is_set() or not valid():
+                    raise HostError('retune ownership revoked')
+                try:
+                    return callback()
+                finally:
+                    self.transport.retuned()
+        finally:
+            self.stepping.set()
 
     def _host_log(self, kind, detail):
         if kind == 'rejected':
@@ -315,6 +335,13 @@ class Host:
                     stop_recording = getattr(self.transport, 'stop_recording', None)
                     if stop_recording is not None:
                         stop_recording()
+
+    def retire_attachment(self, deadline):
+        session = self.server._session
+        self.server.stop(timeout=max(0, deadline - time.monotonic()))
+        if session is not None:
+            session.ensure_retired(deadline=deadline)
+        self.attachment_retired = True
 
     def __exit__(self, *exc):
         self.close()
@@ -765,7 +792,8 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
                                 recording=getattr(getattr(audio, 'rec', None), 'session', None))
         diagnostics = Diagnostics()
         audio.diagnostic = diagnostics.put
-        calling = CALLING_HZ[args.band]
+        saved = getattr(args, 'saved_channel', None)
+        calling = (saved.calling_hz or saved.dial_hz) if saved else CALLING_HZ[args.band]
         slots = SlotWatch(calling, calling, offset=offset, mycall=args.mycall)
         radio.callback(slots.close)
         # Our own transmission comes back through the codec; the watch hears silence then.
@@ -813,13 +841,14 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
                          kiss_port=getattr(host.server, "kiss_port", None), event=event, ready=ready) as client:
             client.initialize(args.mycall, args.bw)
             flow = Flow(client, lambda hz: tune(rig, hz + offset, args.bw, say), band=args.band,
+                        channel=getattr(args, 'saved_channel', None),
                         profile={field.upper(): getattr(args, field) for field in ('name', 'qth', 'loc')},
                         services=args.services)
             flow.received_retune_steps = received_retune_adapter(
                 host.runtime, client, flow.tuner,
                 lambda: not rig.keyed and rig.line_state() is False,
                 completed=flow.received_tuned, quitting=lambda: session is not None and session._quitting)
-            flow.dial = CALLING_HZ[args.band]
+            flow.dial = args.dial or flow.calling_hz
             def report(line):
                 print(line, flush=True)
                 say(line.strip())
@@ -842,6 +871,14 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
                               bbs_core=bbs_service.core if bbs_service is not None else None,
                               bbs_say=bbs_say,
                               bbs_reload=bbs_service.reload if bbs_service is not None else None)
+            session.link.bind_owner(session,
+                execute=host.retune, tuner=lambda hz: tune(rig, hz + offset, args.bw, say),
+                read_dial=lambda: rig.state()['frequency_hz'] - offset,
+                close_host=host.retire_attachment, host_retired=lambda: host.attachment_retired,
+                modem_retired=lambda: host.runtime.modem._retired_attachment)
+            if getattr(args, 'heard_events', None):
+                from hfmodem.contact.chat_heard import MonitorLog
+                session.monitor_log = MonitorLog(args.heard_events)
             session.say(session.parking.summary())
             if catalog is not None and not args.no_bbs:
                 export = bbs_service.config.export_root if bbs_service is not None else root
@@ -1059,7 +1096,7 @@ def claimed_main(args, bbs_service=None):
         model, dial = rig.identify()
         if args.expect_model.lower() not in model.lower() or not dial.isdigit():
             raise HostError(f'Rig identification failed: {model!r}, dial {dial!r}')
-        tune(rig, CALLING_HZ[args.band] + dial_offset(args), args.bw)
+        tune(rig, (args.dial or CALLING_HZ[args.band]) + dial_offset(args), args.bw)
         return run(args, rig, admission, bbs_service)
     finally:
         try:

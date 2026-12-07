@@ -3,6 +3,7 @@
 """Keep the whole-window Hilbert definition while compacting its carrier mix."""
 import sys
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -126,22 +127,35 @@ def test_mix_releases_gil():
     native = dsp()
     assert hasattr(native, 'p3_mix_correction'), 'correction mixer is not built'
     ready, stop, progress = threading.Event(), threading.Event(), [0]
+    checking = [False]
     def worker():
         ready.set()
         while not stop.is_set():
             progress[0] += 1
+            # Return the GIL promptly instead of occupying the 1 s timeslice.
+            if checking[0]:
+                return
     x = np.ones(4_000_000)
     q, out = np.ones_like(x), np.empty_like(x)
     turn, blocks = np.ones(1024, complex), np.ones((len(x) + 1023) // 1024, complex)
     thread = threading.Thread(target=worker)
-    thread.start()
-    ready.wait()
     interval = sys.getswitchinterval()
     try:
+        # Set this before starting the waiter: an existing GIL wait may still
+        # time out at the old interval and falsely satisfy the progress check.
         sys.setswitchinterval(1.)
+        thread.start()
+        ready.wait()
+        started = time.perf_counter()
         before = progress[0]
-        native.p3_mix_correction(x, q, turn, blocks, out)
-        assert progress[0] > before
+        checking[0] = True
+        # Allow repeated scheduling opportunities for a short native call.
+        while progress[0] == before and time.perf_counter() - started < .25:
+            native.p3_mix_correction(x, q, turn, blocks, out)
+        elapsed = time.perf_counter() - started
+        assert progress[0] > before, 'worker made no progress during native calls'
+        # Progress after the interpreter's normal GIL switch cannot pass.
+        assert elapsed < .5, f'GIL-release proof took {elapsed:.3f} s'
     finally:
         sys.setswitchinterval(interval)
         stop.set()

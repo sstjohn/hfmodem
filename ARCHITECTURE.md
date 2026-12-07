@@ -129,3 +129,5 @@ suite that quietly omits a test looks identical to one where it passed, and this
 project has been bitten by that twice — a conformance selftest returning 0 with an
 entire modem's stages skipped, and a lint gate that passed for weeks by shelling
 out to a tool that was not installed.
+
+[Passive P1/RUP acquisition, parsing and runner delivery](docs/pactor-unproto.md).

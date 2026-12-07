@@ -132,6 +132,7 @@ class _Tx(onair.RadioTx):
         super().__init__(transmit=False, outdir=Path('.'), settle=owner.settle / FS)
         self.owner = owner
         self.p1_status_bits45 = 0
+        self._pending_pulse_offsets = None
 
     def _log_tx_event(self, event, **fields):
         # The acknowledgement already supplies the sample coordinate and the
@@ -186,12 +187,39 @@ class _Tx(onair.RadioTx):
     def _advance_aim(self, **kwargs):
         self.owner._aim()
 
+    def p3_reply_shift(self, slot, cs_index=None):
+        r = self.raster
+        phase = r.p3_reply_phase()
+        if r.protocol != spec.Protocol.PACTOR3 or phase is None:
+            return super().p3_reply_shift(slot, cs_index)
+        # Use the native packet-relative pulse slot. The historical bare
+        # comb's 910 ms AUDIO start adds the pulse skirt to the response
+        # delay and loses a complete answer at the P1 path-delay boundary.
+        cs = self._pending_p3_cs if cs_index is None else cs_index
+        cs = onair.CS_ACK if cs is None else cs
+        answer = self.p3_long_answer_n if r.cycle_long else self.p3_answer_n
+        pulse = phase + answer
+        yielded = self._p3_yield_target(r, cs, getattr(r, '_p3_peer_identity', None))
+        if yielded is not None:
+            own, _ = yielded
+            pulse = own + round((pulse - own) / r.slot_n) * r.slot_n
+        target = max(pulse - self._p3_control_lead(cs),
+                     max(phase, r._p3_peer[0]) + r._p3_peer[1]
+                     + self.owner.settle + round(onair.P3_PTT_CLEAR_S * FS))
+        moved = r.p3_reply_shift(slot, target=target, own=yielded is not None)
+        if moved is not None:
+            return f'P3 reply pulse at {pulse}, audio at {target}, packet phase {phase}'
+        return None
+
     def _tx(self, audio, what, drive=None, lead_n=0, *, tail_n=0, **kwargs):
         placed, self.placed = self.placed, False
         self.unplaceable = None
         held = self.owner._held
         pcm = (held.reply.audio if self._p3_forcing and held is not None
                else self._keyed_audio(audio, drive, tail_n))
+        self._pending_pulse_offsets = kwargs.get('pulse_offsets')
+        if self._pending_pulse_offsets is None and 'pulse_offsets' in kwargs:
+            self._pending_pulse_offsets = (onair.placement.pulse_lead(audio),)
         return self.owner._submit(pcm, what, lead_n, placed=placed)
 
     def _p1_packet_emitted(self, emission, payload, bits45):
@@ -281,7 +309,9 @@ class _Rx(onair._SessionRx):
         # Centre cold acquisition within it; the previous P1 turnaround can
         # precede the end of our first CS3 and is not its answer's clock.
         if self.host.arq.unconfirmed_breakin and self._p3_answer_at is None:
-            at = max(at, (len(seg) - onair.P3_CS_N) // 2)
+            # Centre the search bracket, not the prospective word. Subtracting
+            # a word here cropped the tail of a complete late answer.
+            at = max(at, len(seg) // 2)
         return super()._p3_acquisition_search(seg, seg_start, at)
 
 
@@ -326,6 +356,7 @@ class StagedPactorRuntime:
         self.rx = _Rx(self.ptc, tag='STAGED')
         self.tx.sessrx = self.rx
         self._last_packet = self._last_word = -CYCLE
+        self._last_p3_data_pulse = None
         self._drain()
         self._observations.clear()
         self._delivery.clear()
@@ -382,7 +413,15 @@ class StagedPactorRuntime:
 
     def _sync_role(self):
         grid = self.tx.raster
+        yielding = (grid is not None and grid.sending and grid.turn_accepted
+                    and self.ptc.arq.role == onair.IRS
+                    and self.ptc.protocol == spec.Protocol.PACTOR3)
         if grid is not None and onair._grid_reversal(grid, self.ptc) is not None:
+            if yielding and self._last_p3_data_pulse is not None:
+                # The answer to CS3 stays on our emitted packet's raster,
+                # rotated by one short packet less a control word.
+                grid._p3_yield_pulse = (self._last_p3_data_pulse
+                                       + onair.P3_PACKET_N - grid.cs_n)
             self._aim()
 
     def _reset_grid(self):
@@ -394,6 +433,7 @@ class StagedPactorRuntime:
         self.tx.slots_used.clear()
         self.tx.slot = self._slot = 0
         self.rx.p1_memory.clear()
+        self._last_p3_data_pulse = None
 
     def _cancel_held(self):
         held, self._held = self._held, None
@@ -512,6 +552,7 @@ class StagedPactorRuntime:
             self._slot = 1
         if outcome == 'sent':
             self.tx.tx_audio_start, self.tx.tx_end = emission.start_sample, sample
+            self.tx.tx_pulse_offsets = self.tx._pending_pulse_offsets
             self.tx.last_dur = len(emission.pcm) / FS
             self.tx.keyed.append((self.tx.slot, self.tx.last_dur))
             self.tx.keyings.append((emission.key_sample, sample))
@@ -519,6 +560,9 @@ class StagedPactorRuntime:
             self.tx.raster.keyed_slot = self.tx.slot
             grid = self.tx.raster
             if self.ptc.protocol == spec.Protocol.PACTOR3:
+                if grid.sending and self.tx.tx_pulse_offsets:
+                    self._last_p3_data_pulse = (emission.start_sample
+                                               + min(self.tx.tx_pulse_offsets))
                 grid._p3_keyed_reply = (self.tx.slot, self.tx.boundary,
                     self.tx.boundary + len(emission.pcm), grid.cycle_n)
             grid.keying(self.ptc.protocol, extent_n=len(emission.pcm),
@@ -588,8 +632,10 @@ class StagedPactorRuntime:
             lo = max(0, len(self._buffer) - 2 * CYCLE)
             onair._scan_frame(self.rx, self._buffer[lo:], self._origin + lo, upgrade=True)
         if sample == self._rx_due and self._pending is None and self._unkey is None:
+            self._rx_due = None
             self._decode()
-            self._rx_due = sample + 4800 if self.tx.raster is None else None
+            if self.tx.raster is None and self._rx_due is None:
+                self._rx_due = sample + 4800
         return self._ack('RX')
 
     def _decode(self):
@@ -603,11 +649,19 @@ class StagedPactorRuntime:
                 if call.variant != 'Normal':
                     continue
                 end = origin + round(end * FS)
-                if end > self.sample or end < self.sample - 4800:
+                if end > self.sample:
+                    # The address is readable before the 960 ms frame ends.
+                    # Revisit its measured end, not the next 100 ms poll: that
+                    # poll used up most of the propagation budget on its own.
+                    self._rx_due = min(self.sample + 4800, end)
+                    continue
+                if end < self.sample - 4800:
                     continue
                 self._reset_grid()
                 self.tx.raster = onair._called_grid(end - PACKET, call,
-                    self.settle / FS, offset_n=0)
+                    self.settle / FS, offset_n=0,
+                    response_delay_s=onair._p1_answer_delay(
+                        self.settle / FS, (self.tail + self.guard) / FS))
                 self._slot = 0
                 self._aim()
                 self.ptc.on_rx_event(rxfront.Event(end / FS, 'connect', call.report(), connect=call))
@@ -657,10 +711,18 @@ class StagedPactorRuntime:
         # Native anchored CS reader, positioned in this cycle's PCM envelope.
         # Older audio retained for call acquisition is not a fresh ARQ input.
         for start in onsets:
-            if start <= self._last_word + CONTROL or self.sample < start + CONTROL + 480:
+            # The onset is quantized; it can sit beyond the true first bit.
+            # The anchored reader itself requires twelve captured bits, and
+            # can align them right up to this window's end. Do not demand a
+            # guessed end (or extra silence) before letting it look.
+            if start <= self._last_word + CONTROL:
                 continue
             event = onair._SessionRx._p1_cs(audio, start - origin)
             if event is not None:
+                # A complete word's start cannot be later than its captured
+                # end minus twelve bits, even if the energy onset quantizes
+                # late. Do not project that rounding past the next key.
+                start = min(start, self.sample - CONTROL)
                 self._last_word = start
                 grid.note_peer_codeword(start, CONTROL, onair._cs_name(event),
                                         arq.dxcall, protocol=event.protocol)

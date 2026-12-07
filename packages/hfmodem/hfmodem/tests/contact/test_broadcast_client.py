@@ -67,11 +67,10 @@ def test_explicit_selection_and_one_kiss_write_without_a_delivery_claim():
     observed(d)
     assert not d.session.broadcast.active
     assert d.session.broadcast.result == 'a host transmission matching this frame followed'
-    assert d.session.broadcast.possibly_outstanding == 1
+    assert d.session.broadcast.possibly_outstanding == 0
     assert not d.kinds('broadcast_tx')
     assert not any(command.startswith('BROADCAST') for command in d.sent)
     assert d.flow.dial == 14105750
-    d.do('/all clear')
     d.do('/all off')
     assert d.flow.dial == 14105000 and d.session.broadcast.selected is None
 
@@ -91,10 +90,40 @@ def test_explicit_calling_frequency_selection_sends_and_restores_monitoring():
     observed(d)
     assert not d.session.broadcast.active
     assert d.session.broadcast.result == 'a host transmission matching this frame followed'
-    d.do('/all clear')
+    assert d.session.broadcast.possibly_outstanding == 0
     d.do('/all off')
     assert d.session.broadcast.selected is None and d.flow.dial == 14105000
     assert (d.session._beacon_due, d.session._beacon_expires) == schedule
+
+
+def test_two_matched_calling_frequency_broadcasts_leave_no_retune_confirmation():
+    d = desk()
+    d.do('/all cf')
+    payload = b'https://hfmodem.ssj.lol'
+    for count in (1, 2):
+        d.session.command('/all ' + payload.decode())
+        d.tick()
+        assert len(wire(d)) == count
+        assert d.session.broadcast.possibly_outstanding == 1
+        observed(d)
+        assert not d.session.broadcast.active
+        assert d.session.broadcast.outcome == 'complete'
+        assert d.session.broadcast.possibly_outstanding == 0
+    assert d.host.kiss.sent == [kiss.encode(encode_ui('W9SSJ', 'ALL', payload), 1)] * 2
+    d.do('/all off')
+    assert d.session.broadcast.selected is None and d.flow.state is State.MONITORING
+    assert d.session.broadcast._retune_command is None
+    assert not any('Proceed?' in line for line in d.said)
+
+
+def test_matching_transmission_after_clear_keeps_outstanding_count_nonnegative():
+    d = desk()
+    start(d)
+    d.session.command('/all clear')
+    assert d.session.broadcast.possibly_outstanding == 0
+    observed(d)
+    assert d.session.broadcast.outcome == 'complete'
+    assert d.session.broadcast.possibly_outstanding == 0
 
 
 def test_quit_cancels_admitted_frame_before_finishing():
@@ -153,7 +182,7 @@ def test_p_console_bracket_releases_held_messages_without_retiring_the_link(dire
     d.hear('PTT OFF', 'CANCELPENDING', 'BUSY OFF')
     assert c.link_generation == generation and not c.pending and not c.connected
     assert not d.session.broadcast.active
-    assert d.session.broadcast.possibly_outstanding == 1
+    assert d.session.broadcast.possibly_outstanding == 0
     assert not d.kinds('attempt') and not d.kinds('pending_unknown')
 
 
@@ -265,7 +294,7 @@ def test_failed_named_call_does_not_classify_later_kiss_brackets(monkeypatch, di
         assert d.session.broadcast.active == (count != expected(d))
     assert len(d.kinds('attempt')) == 1 and not d.kinds('pending_unknown')
     assert not d.session.broadcast.active and len(wire(d)) == 1
-    assert d.session.broadcast.possibly_outstanding == 1
+    assert d.session.broadcast.possibly_outstanding == 0
 
 
 def test_p_console_bracket_other_clients_before_first_all_and_after_last():
@@ -299,7 +328,7 @@ def test_two_unrelated_brackets_are_counted_separately_while_ours_is_queued(dire
     assert d.session.broadcast.phase == 'written; no matching transmission observed yet'
     assert len(d.host.kiss.sent) == 1 and d.host.client.link_generation == generation
     bracket(d, n)
-    assert not d.session.broadcast.active and d.session.broadcast.possibly_outstanding == 1
+    assert not d.session.broadcast.active and d.session.broadcast.possibly_outstanding == 0
 
 
 @pytest.mark.parametrize('command', ['/all off', '/all slot 12', '/all cf', '/band 40',
@@ -430,6 +459,15 @@ def completed_broadcast_with_keyer(*, hopping=False, directed=False):
         d.do('/beacon hop 40 20')
         d.session.hopping.due = d.session._beacon_due = float('inf')
     start(d, directed=hopping or directed)
+    # Keep one genuinely unresolved submission to exercise retune warnings even
+    # after a later frame has completed its matching host transmission.
+    d.do('/stop')
+    if hopping or directed:
+        d.session.broadcast.directed('K1ABC')
+    else:
+        d.session.command('/all hello everyone')
+    d.tick()
+    assert len(wire(d)) == 2 and d.session.broadcast.possibly_outstanding == 2
     observed(d)
     # The frame named us; a transmission that does not owes the next ID.
     d.hear('PTT ON', 'PTT OFF')
@@ -1129,7 +1167,7 @@ def test_declined_retune_and_explicit_clear():
     assert d.flow.dial == 14105000
 
 
-def test_two_same_size_writes_and_first_bracket_do_not_clear_the_retune_warning():
+def test_matched_frame_leaves_earlier_stopped_write_outstanding():
     d = desk()
     start(d)
     d.do('/stop')
@@ -1137,22 +1175,25 @@ def test_two_same_size_writes_and_first_bracket_do_not_clear_the_retune_warning(
     d.tick()
     assert len(wire(d)) == 2 and d.session.broadcast.possibly_outstanding == 2
     bracket(d, expected(d))
-    assert not d.session.broadcast.active and d.session.broadcast.possibly_outstanding == 2
+    assert not d.session.broadcast.active and d.session.broadcast.possibly_outstanding == 1
     d.do('/all off')
-    assert any('2 frames written to the host may still key on the new frequency' in x for x in d.said)
+    assert any('1 frames written to the host may still key on the new frequency' in x for x in d.said)
     assert d.flow.dial == 14105750
 
 
-def test_another_clients_same_size_frame_does_not_remove_our_warning():
+def test_same_size_host_match_settles_wait_without_proving_remote_reception():
     d = desk()
     d.host.kiss.sendall(kiss.encode(encode_ui('K2ABC', 'ALL', b'hello everyone'), 1))
     select(d)
     d.session.command('/all hello everyone')
     d.tick()
     bracket(d, expected(d))
-    assert d.session.broadcast.possibly_outstanding == 1
+    assert d.session.broadcast.possibly_outstanding == 0
+    assert d.session.broadcast.outcome == 'complete'
+    assert any('remote reception is unconfirmed' in x for x in d.said)
     d.do('/all off')
-    assert any('1 frames written to the host may still key on the new frequency' in x for x in d.said)
+    assert not any('Proceed?' in x for x in d.said)
+    assert d.flow.dial == 14105000 and d.session.broadcast.selected is None
 
 
 def test_stop_preserves_beacon_schedule_and_does_not_wait_for_unkey():
@@ -1465,7 +1506,7 @@ def test_operator_command_crosses_actual_kiss_queue_without_rf(monkeypatch):
     modem.service_kiss_queue()
     assert len(sent) == 1 and not queue and len(d.host.kiss.sent) == 1
     observed(d)
-    assert not d.session.broadcast.active and d.session.broadcast.possibly_outstanding == 1
+    assert not d.session.broadcast.active and d.session.broadcast.possibly_outstanding == 0
     assert not d.texts
 
 
@@ -1487,7 +1528,7 @@ def test_packet_counts_do_not_accumulate_across_unrelated_brackets(directed):
         bracket(d, 1, 1)
         assert d.session.broadcast.active
     bracket(d, 2, 1)
-    assert not d.session.broadcast.active and d.session.broadcast.possibly_outstanding == 1
+    assert not d.session.broadcast.active and d.session.broadcast.possibly_outstanding == 0
 
 
 def test_two_writes_after_stop_still_warn_with_count_two():

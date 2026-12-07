@@ -69,7 +69,9 @@ class MailCollection:
             rows = [row for row in rows if (row['source'], row['destination']) !=
                     (source, destination)]
             rows.append(dict(source=source, destination=destination,
-                             utc=utc(), dial_hz=dial, received=0, urgent=message.info == b'<SMU>'))
+                             utc=utc(), dial_hz=dial, received=0, urgent=message.info == b'<SMU>',
+                             protocol=s.flow.channel_plan.protocol, profile=s.flow.channel_plan.profile,
+                             channel=s.flow.channel_plan.id, channel_revision=s.flow.channel_plan.revision))
             self._save(rows)
         except (OSError, ValueError) as error:
             s.say(f'Parked-mail notice could not be saved: {error}')
@@ -95,7 +97,8 @@ class MailCollection:
             s.say(f'VMail saved, but relay notice could not be updated: {error}')
 
     def command(self, words):
-        from .varac import CALLING_HZ, HostError, base_call, canonical_call, slot_frequency
+        from .varac import HostError, base_call, canonical_call
+        from .chat_services import route
         s = self.session
         try:
             owner = canonical_call(s.client.mycall)
@@ -130,18 +133,15 @@ class MailCollection:
         # Reuse normal connection, QSY readiness and cancellation. A notice is
         # an RF claim, never permission to tune or transmit on its own.
         target = notice['dial_hz'] if notice else s.calling_hz
-        channels = {s.calling_hz: None, **{slot_frequency(s.flow.band, slot, s.flow.codec): slot
-                                         for slot in s.flow.codec.slots}}
-        if target not in channels:
-            band = next((band for band, cf in CALLING_HZ.items()
-                         if abs(cf - target) <= 3750), None)
-            action = f'/band {band} first' if band is not None else 'use /call on a verified channel'
-            raise ValueError(f'{peer} notice is on {target / 1000:.3f} kHz; {action}')
+        try:
+            slot = route(s, notice or dict(dial_hz=target))
+        except ValueError as error:
+            raise ValueError(f'{peer} notice is on {target / 1000:.3f} kHz; {error}') from error
         if s.line_state() is not False:
             raise HostError('Mail collection requires a verified-unkeyed session')
-        slot = channels[target]
         known = next((entry for entry in reversed(s.heard)
-                      if entry.call == base_call(peer) and entry.band in (None, s.flow.band)), None)
+                      if (entry.observation is None or entry.observation.protocol == s.flow.channel_plan.protocol)
+                      and entry.call == base_call(peer) and entry.band in (None, s.flow.band)), None)
         if not s.broadcast.confirm_retune(f'/vmail collect {peer}'):
             return
         s._leave('call', slot, known.bw if known else s.bandwidth)

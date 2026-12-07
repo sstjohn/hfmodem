@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Device-free receive-only SCS Robust Unproto beacon acquisition.
+"""Device-free receive-only Robust Unproto beacon acquisition.
 
 Adjacent-chirp correlation acquires the fixed differential prefix without a
 carrier grid. A coherent shaped-chirp fit estimates the carrier, subject to

@@ -73,6 +73,11 @@ class Identity:
     bandwidth_hz: int|None
     band_fault: bool
     setup: tuple[tuple[str,str],...]
+    protocol: str = 'vara'
+    profile: str = 'varac'
+    channel_id: str = ''
+    channel_revision: int = 1
+    attachment_epoch: str = ''
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,6 +324,34 @@ class Application:
 
 
 @dataclass(frozen=True, slots=True)
+class Observation:
+    id: str
+    revision: int
+    protocol: str
+    channel: str
+    profile: str
+    dial_hz: int | None
+    frequency_convention: str
+    source: str
+    epoch: int
+    first: float
+    last: float
+    frame_kind: str
+    evidence: str
+    validation: str
+    actionable: bool
+    tentative_slot: int | None = None
+    coverage_complete: bool = True
+    snr_basis: str = ''
+    centre_hz: float|None = None
+    peer: str = ''
+    bandwidth_hz: int|None = None
+    channel_revision: int = 1
+    attachment_epoch: str = ''
+
+
+
+@dataclass(frozen=True, slots=True)
 class HeardRow:
     n: int
     call: str
@@ -331,7 +364,10 @@ class HeardRow:
     status: str
     via: str
     band: int|None
-    frequency_hz: int
+    frequency_hz: int|None
+    observation_id: str = ''
+    revision: int = 1
+    observation: Observation|None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -861,6 +897,12 @@ class PSKReporterStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class ChessCommand:
+    command: str
+    kind: Literal['chess.command'] = 'chess.command'
+
+
+@dataclass(frozen=True, slots=True)
 class ChatSend:
     text: str
     kind: Literal['chat.send'] = 'chat.send'
@@ -878,6 +920,8 @@ class ChatCall:
 class ChatAnswer:
     heard_number: int
     kind: Literal['chat.answer'] = 'chat.answer'
+    observation_id: str|None = None
+    observation_revision: int|None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1123,8 +1167,8 @@ class BBSReload:
     kind: Literal['bbs.reload'] = 'bbs.reload'
 
 
-OperationalAction = (ChatSend | ChatCall | ChatAnswer | ChatCQ | ChatQSY | ChatTag | ChatCancelWait | ChatClose | ChatExit | BufferClear | FollowSet | BandSet | BandReady | BroadcastSelect | BroadcastSend | BroadcastClear | BroadcastConfirm | BroadcastOff | BeaconConfigure | BeaconOnce | BeaconHop | AwaySet | AutoSet | AwayBack | VerboseSet | PSKReporterOff | InquireHeard | VMailCompose | EmailCompose | DraftAppend | DraftDrop | VMailSend | EmailSend | VMailCollect | VMailDismiss | BBSList | BBSGet | BBSRequest | BBSCapture | BBSEnter | BBSTerm | BBSInput | BBSReload)
-Action = (ChatSnapshot | ChatProjection | ChatCheck | ChatOutcome | ChatHelp | HeardList | SlotsList | FilesList | VMailList | VMailRead | VMailPending | BroadcastStatus | BeaconHopStatus | EmailStatus | PSKReporterStatus | ChatSend | ChatCall | ChatAnswer | ChatCQ | ChatQSY | ChatTag | ChatCancelWait | ChatClose | ChatExit | BufferClear | FollowSet | BandSet | BandReady | BroadcastSelect | BroadcastSend | BroadcastClear | BroadcastConfirm | BroadcastOff | BeaconConfigure | BeaconOnce | BeaconHop | AwaySet | AutoSet | AwayBack | VerboseSet | PSKReporterOff | InquireHeard | VMailCompose | EmailCompose | DraftAppend | DraftDrop | VMailSend | EmailSend | VMailCollect | VMailDismiss | BBSList | BBSGet | BBSRequest | BBSCapture | BBSEnter | BBSTerm | BBSInput | BBSReload)
+OperationalAction = (ChessCommand | ChatSend | ChatCall | ChatAnswer | ChatCQ | ChatQSY | ChatTag | ChatCancelWait | ChatClose | ChatExit | BufferClear | FollowSet | BandSet | BandReady | BroadcastSelect | BroadcastSend | BroadcastClear | BroadcastConfirm | BroadcastOff | BeaconConfigure | BeaconOnce | BeaconHop | AwaySet | AutoSet | AwayBack | VerboseSet | PSKReporterOff | InquireHeard | VMailCompose | EmailCompose | DraftAppend | DraftDrop | VMailSend | EmailSend | VMailCollect | VMailDismiss | BBSList | BBSGet | BBSRequest | BBSCapture | BBSEnter | BBSTerm | BBSInput | BBSReload)
+Action = (ChessCommand | ChatSnapshot | ChatProjection | ChatCheck | ChatOutcome | ChatHelp | HeardList | SlotsList | FilesList | VMailList | VMailRead | VMailPending | BroadcastStatus | BeaconHopStatus | EmailStatus | PSKReporterStatus | ChatSend | ChatCall | ChatAnswer | ChatCQ | ChatQSY | ChatTag | ChatCancelWait | ChatClose | ChatExit | BufferClear | FollowSet | BandSet | BandReady | BroadcastSelect | BroadcastSend | BroadcastClear | BroadcastConfirm | BroadcastOff | BeaconConfigure | BeaconOnce | BeaconHop | AwaySet | AutoSet | AwayBack | VerboseSet | PSKReporterOff | InquireHeard | VMailCompose | EmailCompose | DraftAppend | DraftDrop | VMailSend | EmailSend | VMailCollect | VMailDismiss | BBSList | BBSGet | BBSRequest | BBSCapture | BBSEnter | BBSTerm | BBSInput | BBSReload)
 ApplicationResult = (Applied | DraftAccepted | WriteAccepted | ConnectionResult | WaitStopped | LinkClosed | BeaconResult | BroadcastResult | DirectoryResult | FileResult | MailResult | TermResult | ReloadResult)
 ReadValue = (Snapshot | Projection | CapabilityCheck | RequestResult | NotFound | HelpText | HeardRows | SlotRows | FileEntries | MailHeaders | MailBody | MailNotices | Broadcast | Hop | EmailState | ReporterStatus)
 EventPayload = (StateChanged | RequestChanged | ReadResult | TextRecord | Notice | SlotRecord | TxTextOutcome | TxCredit | BBSPage | ApplicationOutcome | Gap | Lifecycle | DisplayChanged | ResultAvailable)
@@ -1145,6 +1189,7 @@ ACTIONS = {
     'beacon.hop.status': (BeaconHopStatus, Effect.R),
     'email.status': (EmailStatus, Effect.R),
     'pskreporter.status': (PSKReporterStatus, Effect.R),
+    'chess.command': (ChessCommand, Effect.L),
     'chat.send': (ChatSend, Effect.X),
     'chat.call': (ChatCall, Effect.X),
     'chat.answer': (ChatAnswer, Effect.X),
@@ -1319,7 +1364,7 @@ def initial_snapshot() -> Snapshot:
 
 def preserves_draft(action: Action) -> bool:
     return effect(action) is Effect.R or action.kind in (
-        'follow.set', 'auto.set', 'away.set', 'away.back', 'verbose.set',
+        'chess.command', 'follow.set', 'auto.set', 'away.set', 'away.back', 'verbose.set',
         'pskreporter.off', 'vmail.dismiss', 'bbs.enter', 'bbs.term', 'bbs.input',
         'bbs.reload', 'vmail.compose', 'email.compose', 'draft.append', 'draft.drop',
         'vmail.send', 'email.send')

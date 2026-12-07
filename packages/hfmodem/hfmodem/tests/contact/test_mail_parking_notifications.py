@@ -58,7 +58,7 @@ def test_beacon_callback_only_enqueues_then_tick_sends_exact_destination():
     assert notice(d, 'K1ABC-1')['last_sent'] is None
     observed(d)
     assert notice(d, 'K1ABC-1')['last_sent'] is None
-    assert d.session.broadcast.possibly_outstanding == 1
+    assert d.session.broadcast.possibly_outstanding == 0
     assert d.session.broadcast.result == 'a host transmission matching this frame followed'
     assert d.session.parking.store.records[0]['state'] == 'queued'
     assert not d.texts and d.tunes == before[2]
@@ -466,5 +466,5 @@ def test_p_console_bracket_keeps_notice_eligibility_until_classification(shape):
             observed(d)
     assert not d.session.broadcast.active
     assert notice(d) == reserved and reserved['last_sent'] is None
-    assert d.session.broadcast.possibly_outstanding == 1
+    assert d.session.broadcast.possibly_outstanding == int(shape in ('incoming', 'unknown'))
     assert not d.kinds('attempt') and 'ABORT' not in d.sent

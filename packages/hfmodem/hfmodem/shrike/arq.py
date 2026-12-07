@@ -1068,6 +1068,9 @@ class _ReceiveOpportunity:
     carrier: bool = False
     gear_error_counted: bool = False
     host_error_counted: bool = False
+    # Full current packet interval supplied by the driver, without local holes.
+    # This is input availability, not occupancy, CRC or peer-presence credit.
+    recovery_available: bool = False
 
 
 class PactorArq:
@@ -1123,6 +1126,9 @@ class PactorArq:
         self._p3_rx_sl: int | None = None
         self._p3_climb_from: int | None = None
         self._p3_climb_tried = False
+        self._p3_unread_windows = 0
+        self._p3_unread_started = 0
+        self._p3_unread_down_sent = False
         self._p3_cs4_backoff_sl: int | None = None
         self._p3_cs4_failures = 0
         # The ISS follows received CS6. The IRS separates the observed peer
@@ -1338,6 +1344,9 @@ class PactorArq:
         self._p3_rx_errors, self._p3_rx_sl = 0, None
         self._p3_climb_from = None
         self._p3_climb_tried = False
+        self._p3_unread_windows = 0
+        self._p3_unread_started = 0
+        self._p3_unread_down_sent = False
         self._p3_cs4_backoff_sl, self._p3_cs4_failures = None, 0
         if self._inflight is not None:
             self._inflight.trial_from = None
@@ -1934,7 +1943,15 @@ class PactorArq:
             self._p3_memory_epoch = getattr(self, '_p3_memory_epoch', 0) + 1
         self._p3_memory_cs = cs_index
         self._refused_cycles = 0            # the seam keyed: it is not stuck
-        if cs_index == CS_NAK and self.p3_maxdown:
+        if cs_index == CS_NAK and self.p3_maxdown and self._p3_climb_from is not None:
+            self._p3_unread_down_sent = True
+        if cs_index == CS_NAK and self._p3_unread_maxdown:
+            self.io.log(f"P3 post-CS4 MAXDown={self.cfg.p3_max_down}: "
+                        f"{self._p3_unread_windows} unread receive windows "
+                        "-> CS5 sent; request one level down")
+            if self.cfg.p3_maxdown_hold != "held":
+                self._p3_unread_windows = 0
+        if cs_index == CS_NAK and self._p3_rx_errors >= self.cfg.p3_max_down:
             self.io.log(f"P3 MAXDown={self.cfg.p3_max_down}: "
                         f"{self._p3_rx_errors} receive errors at SL{self._p3_rx_sl} "
                         "-> CS5 sent; request one level down")
@@ -1963,6 +1980,10 @@ class PactorArq:
                 and self._cycle_request is not None:
             self._cycle_command_emitted = True
         if cs_index == CS_SPEED_UP:
+            if self._p3_climb_from is None:
+                self._p3_unread_windows = 0
+                self._p3_unread_started = self._receive_opportunity_serial
+                self._p3_unread_down_sent = False
             self._p3_climb_from = self._p3_rx_sl
             self._p3_climb_tried = False
         # The radio reports physical CS1/CS2, whose index1 is also the ARQ's
@@ -2885,6 +2906,7 @@ class PactorArq:
                 self.on_cs_emitted(answer)
             return
         self._p3_rx_errors = 0
+        self._p3_unread_windows = 0
         if p3:
             if sl != self._p3_cs4_backoff_sl:
                 self._p3_cs4_backoff_sl, self._p3_cs4_failures = sl, 0
@@ -2940,9 +2962,10 @@ class PactorArq:
         # A new packet, another level, or a tried-and-fallen-back trial still
         # settles the request as before.
         if (not p3 or new_packet or sl != self._p3_climb_from
-                or self._p3_climb_tried):
+                or self._p3_climb_tried or self._p3_unread_down_sent):
             self._p3_climb_from = None
             self._p3_climb_tried = False
+            self._p3_unread_down_sent = False
         gap = (p3 and new_packet and self._rx_seen
                and seq == (self._expected_seq + 1) % SEQ_MOD)
         if gap and self.cfg.p3_counter_gap == "accept" and (
@@ -3559,11 +3582,13 @@ class PactorArq:
         return answer
 
     def _p3_error_reply(self, sl: int | None = None, *, count: bool = True) -> int:
-        """MAXDown counts received errors, not outgoing repeats or elapsed slots.
+        """Choose repeat/CS5 from receive errors or the emitted-CS4 recovery run.
 
         Failed CRC candidates in one driver window count once. An occupied
         window with no successful decode is counted after all readers finish.
         A valid packet (including a duplicate) clears the consecutive run.
+        Post-climb unread recovery is counted separately at window completion;
+        neither run spends outgoing repeats or elapsed/skipped slots.
         """
         held = self.cfg.p3_maxdown_hold == "held"
         if sl is not None and sl != self._p3_rx_sl:
@@ -3578,6 +3603,8 @@ class PactorArq:
             if self._p3_rx_sl is not None and (self._p3_rx_sl > 1
                     or held):
                 self._p3_rx_errors += 1
+        if self._p3_unread_maxdown:
+            return CS_NAK
         if (self._p3_rx_sl is None or (self._p3_rx_sl <= 1
                 and not held)):
             return CS_REQUEST
@@ -3586,7 +3613,17 @@ class PactorArq:
 
     @property
     def p3_maxdown(self) -> bool:
-        return self._p3_rx_errors >= self.cfg.p3_max_down
+        return (self._p3_rx_errors >= self.cfg.p3_max_down
+                or self._p3_unread_maxdown)
+
+    @property
+    def _p3_unread_maxdown(self) -> bool:
+        return (self.role == IRS
+                and getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3
+                and self._p3_climb_from is not None
+                and self._p3_climb_from < self._climb_top
+                and self._p3_climb_from + 1 > self.cfg.min_sl
+                and self._p3_unread_windows >= self.cfg.p3_max_down)
 
     @property
     def p3_acceptance(self) -> tuple:
@@ -3766,9 +3803,24 @@ class PactorArq:
         if (self.role == IRS and self.state in (State.CONNECTED, State.DISCONNECTING)
                 and not self._qrt_pending and not self._rx_close_pending
                 and getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3
-                and opportunity.occupied and not opportunity.crc
-                and not opportunity.gear_error_counted):
-            self._p3_error_reply()
+                and not opportunity.crc):
+            if (opportunity.qualified
+                    and opportunity.presence_source == 'tracked SL1 CRC'):
+                # The presence reader can recover a CRC without delivering a
+                # packet. It still breaks the consecutive unread run.
+                self._p3_unread_windows = 0
+            elif (opportunity.peer_window and opportunity.recovery_available
+                    and self._p3_climb_from is not None
+                    and opportunity.token > self._p3_unread_started):
+                # KB5LZK 12-05: the requested SL2-long trial was too poor even
+                # for occupancy. Spend one completed current window, never
+                # elapsed/skipped slots or invented presence/receive errors.
+                # CS5 is a NAK for repetition one level lower (M.1798 4.1.6),
+                # so neither its selection nor emission advances the counter.
+                self._p3_unread_windows = min(self.cfg.p3_max_down,
+                                             self._p3_unread_windows + 1)
+            if opportunity.occupied and not opportunity.gear_error_counted:
+                self._p3_error_reply()
         self._receive_opportunity = None
         self._burst_at_anchor = False
         if (self.role != IRS or self.state not in (State.CONNECTED, State.DISCONNECTING)
@@ -5969,6 +6021,9 @@ class PactorArq:
         self._p3_rx_errors, self._p3_rx_sl = 0, None
         self._p3_climb_from = None
         self._p3_climb_tried = False
+        self._p3_unread_windows = 0
+        self._p3_unread_started = 0
+        self._p3_unread_down_sent = False
         # An unread changeover resumes this peer stint; only a new one resets backoff.
         if not self._p3_cs4_failures:
             self._p3_cs4_backoff_sl = None
@@ -6031,6 +6086,9 @@ class PactorArq:
         self._p3_rx_errors, self._p3_rx_sl = 0, None
         self._p3_climb_from = None
         self._p3_climb_tried = False
+        self._p3_unread_windows = 0
+        self._p3_unread_started = 0
+        self._p3_unread_down_sent = False
         self._p3_cs4_backoff_sl, self._p3_cs4_failures = None, 0
         self._repeat_answer, self._repeat_run = None, 0
         self._repeat_pending = None
@@ -6259,6 +6317,9 @@ class PactorArq:
         self._p3_rx_errors, self._p3_rx_sl = 0, None
         self._p3_climb_from = None
         self._p3_climb_tried = False
+        self._p3_unread_windows = 0
+        self._p3_unread_started = 0
+        self._p3_unread_down_sent = False
         self._p3_cs4_backoff_sl, self._p3_cs4_failures = None, 0
         self._terminal_confirm_pending = self._terminal_confirm_emitted = False
         self._terminal_confirm_ticks = 0

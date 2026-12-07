@@ -23,9 +23,11 @@ DATA_KINDS = (Kind.BODY, Kind.NORMAL, Kind.CHIRP, Kind.LONG)
 
 CYCLE = {Kind.WORD: 1.25, Kind.NORMAL: 1.25, Kind.SHORT: 1.25, Kind.BODY: 1.25,
          Kind.LONG: 3.75, Kind.CHIRP: 3.75}
-# KY2D answered N9VC's normals, shorts and bodies 0.926 after their onsets
-# (k0003 1457.826-1460.926); VA3ZTF answered VE3KPG's at 0.930-0.931.
-ANSWER_S = 0.926
+# Station default from the 12-06 VE3KPG/WS8EOC flights: 0.910 keeps V27
+# an ACK rather than a break-in request; 0.900 loses local decode budget.
+# At 0.920-0.926 both gateways answered our V27 with a run of V27s mid-greeting;
+# this is a station timing choice, not an RF constant.
+ANSWER_S = 0.910
 # Stock answers a long 3.427 (KY2D, k0003 1480.876, 1533.326) to 3.431
 # (VA3ZTF, 10-02 22:15Z 99.280, 103.031) after its onset. We stay at 3.400:
 # at 3.43 a word and the grid's 100 ms turnaround no longer fit before the
@@ -260,7 +262,7 @@ class P4Turn:
         answer_offset=ANSWER_S,
         long_answer_offset=LONG_ANSWER_S,
         turnaround=TURNAROUND_S,
-        breakin="stock",
+        breakin="body",
         normal_ack="toggle",
         long_ack="toggle",
         chirp_ack="toggle",

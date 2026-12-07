@@ -252,17 +252,31 @@ def test_record_window_keeps_five_seconds_at_production_rate(sessions, stalled):
     assert lane.gaps == []
 
 
-def test_record_window_leaves_callback_capacity_bounded(sessions):
+def test_record_window_leaves_callback_capacity_bounded(sessions, monkeypatch):
     from hfmodem.core import recording
+    entered, release = threading.Event(), threading.Event()
+    drain = recording.RecordingSession._drain_blocks
+
+    def paused(rec):
+        entered.set()
+        assert release.wait(50)
+        drain(rec)
+
+    # _state_lock protects persistence, but the drainer returns callback
+    # capacity before taking it. Stop dequeueing to exercise a full queue.
+    monkeypatch.setattr(recording.RecordingSession, '_drain_blocks', paused)
     rec, _ = sessions('everything')
     lane = rec.stream('sense', rate=48000, clock='card')
-    with rec._state_lock:
+    try:
+        assert entered.wait(50)
         bounded(lambda: recording.record_window(lane, pcm(0, 5 * lane.rate)))
         bounded(lambda: lane.push(lane.position, pcm(5 * lane.rate, 7 * lane.rate)))
         assert lane.queued == 2 * lane.rate
         bounded(lambda: lane.push(lane.position, pcm(7 * lane.rate, 8 * lane.rate)))
         assert lane.queued == 2 * lane.rate
         assert lane.position == 8 * lane.rate
+    finally:
+        release.set()
     bounded(rec.close)
     np.testing.assert_array_equal(lane_audio(rec, lane),
                                  np.round(pcm(0, 7 * lane.rate) * 32768).astype('<i2'))

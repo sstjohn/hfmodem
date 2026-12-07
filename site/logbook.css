@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: CC-BY-4.0 */
+/* SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) */
+.ledger{padding-block:1rem 3rem}
+.ledger h1{font:700 1.6rem/1.2 var(--sans);letter-spacing:0;margin:.3rem 0}
+.ledger .eyebrow{letter-spacing:0;font-size:.875rem;margin:0}
+.masthead{padding-block:1rem;flex-wrap:wrap}.masthead nav{flex-wrap:wrap;gap:1rem}.masthead nav a{font-size:.875rem}
+.ledger-count{font:1rem/1.5 var(--sans);margin:.5rem 0;color:var(--muted)}
+.ledger-filters{display:flex;flex-wrap:wrap;gap:.75rem;align-items:start;border-block:1px solid var(--line);padding:.6rem 0;margin:.6rem 0}
+.ledger-filters details{position:relative;min-width:6rem}.ledger-filters summary{padding:.45rem .6rem;border:1px solid var(--line);font-size:1rem}
+.facet-options{position:absolute;z-index:2;background:var(--bg);border:1px solid var(--line);padding:.75rem;min-width:12rem;max-width:calc(100vw - 3rem)}
+.facet-options label{display:flex;gap:.5rem;align-items:center;min-height:44px;white-space:nowrap}
+.ledger-filters input,.ledger-filters select,.ledger-filters button{font:inherit;min-height:44px;color:var(--ink);background:var(--bg);border:1px solid var(--line);padding:.4rem .6rem}
+.ledger-filters label{font-size:.875rem}.peer-filter{display:grid;gap:.3rem}.ledger-filters input[type=search]{max-width:12rem}.base-peer input{min-height:auto}
+.filter-state{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;color:var(--muted);font-size:.875rem}.filter-state p{margin:.3rem 0}
+.ledger-scroll{overflow-x:auto;max-width:100%}.ledger-table{width:100%;border-collapse:collapse;font-size:.875rem;line-height:1.45}
+.ledger-table caption{text-align:left;font-weight:bold;padding:.5rem 0}.ledger-table th,.ledger-table td{padding:.5rem .6rem .5rem 0;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+.ledger-table thead th{font-weight:normal;color:var(--muted)}.ledger-table .numeric{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ledger-row{position:relative}.ledger-row th a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}.ledger-row th a::after{content:"";position:absolute;inset:0}.ledger-row:focus-within{outline:3px solid var(--ink);outline-offset:-3px}
+.ledger-row[hidden],.ledger-empty[hidden]{display:none}.ledger-pages,.static-facets{display:flex;gap:.8rem;flex-wrap:wrap;padding:.5rem 0;align-items:center;font-size:.875rem}.ledger-pages a{padding:.4rem}.ledger-pages a[aria-current]{font-weight:bold;text-decoration:none}
+.legacy-jumps{margin-top:2rem;font-size:.875rem}.legacy-jumps p{display:inline-block;margin:.4rem .6rem .4rem 0}
+/* UTC and frequency remain measured coordinates; the ledger is the equivalent table. */
+.contact-field{margin:1rem 0;min-width:0}.contact-field figcaption,.contact-field p,.contact-field output{font-size:.875rem}.contact-field p{margin:0}.contact-field output{display:block;min-height:1.5em}
+.field-scroll{overflow:auto}.contact-field svg{display:block;width:max(1100px,100%);min-width:1100px;height:auto}
+.field-axis{font:14px var(--mono);fill:var(--muted)}.field-axis line{stroke:var(--line);stroke-width:1}.contact-field a{color:var(--ink);font:700 15px var(--mono)}.contact-field .hit{fill:transparent;pointer-events:none}.contact-field .point{fill:var(--bg);stroke:currentColor;stroke-width:1.2}.contact-field .solid{fill:currentColor}.contact-field a.selected .hit{stroke:var(--ink);stroke-width:2}
+
+.contact-heading{padding:1rem 0;max-width:70rem}.contact-heading h1{font-size:1.8rem;margin:.3rem 0}.contact-heading p{font-size:1rem}
+.entry-actions{display:flex;gap:1rem;flex-wrap:wrap}.entry-actions a{min-width:44px}.render-gaps{margin:1rem 0}
+.application-content{margin:1.2rem 0}.application-content pre{overflow:auto;max-height:24rem;white-space:pre-wrap;overflow-wrap:anywhere}.application-content summary{padding:.6rem 0;font-size:1rem}.application-content .metadata{overflow-wrap:anywhere}
+/* The same evidence viewer on example and ledger routes. */
+body[data-contact]{color-scheme:light;--bg:#f5f4ef;--panel:#eeede7;--ink:#242522;--muted:#62635d;--line:#cdcec5;--accent:#b63827;font-size:16px;line-height:1.6}
+body[data-contact] p{font-size:1rem}body[data-contact] :is(label,select,button,dl,details,.caption,#clock,.eyebrow,.waterfall-legend,.linkgrid span,.packetheading,.packetfooter,.receiver .stats,#events time,#events small,.inspectiongroup,.modeguide table,.sourcebar,#selection){font-size:.875rem}
+body[data-contact] h2{font-size:1.125rem}body[data-contact] :is(.linkstate,.sourcebar,.receiver,button,select,.eventfilters input){background:var(--panel);color:var(--ink);border-color:var(--line)}
+body[data-contact] :is(#badge,#linkPhase,#linkActivity,#exchangeNote,#packetMode,#plotBasis,.inspectiongroup,.receiver h3,.receiver .stats,#notice,#selection){color:var(--ink)}
+body[data-contact] #badge{border-color:var(--line)}body[data-contact] .sender-tx{color:#6942a3}body[data-contact] .sender-rx{color:#006756}body[data-contact] .sender-selected{color:#805200}
+body[data-contact] #events button span{color:var(--ink)!important}body[data-contact] #play{background:var(--ink);color:var(--bg)}body[data-contact] .example-footer{font-size:.875rem}
+body[data-contact] :is(.stationrails,#ladder button .flight,#ladder button time,#ladder button small){color:var(--ink)!important}body[data-contact] #ladder button.future{opacity:1}
+body[data-contact] :is(header a,.sourcebar a,.panel p>a,#evidence-tables>a){display:inline-flex;align-items:center;min-height:44px;min-width:44px}
+body[data-contact] :is(button,select,summary){min-width:44px}body[data-contact] :is(.panel,.receiver,button,select,canvas,#badge){border-radius:0}
+body[data-contact] #anatomyParts{flex-wrap:wrap}body[data-contact] #anatomyParts button{flex-basis:100px!important;min-width:44px;height:auto;white-space:normal;background:var(--panel);color:var(--ink);border-color:var(--line)}body[data-contact] #anatomyParts button.current{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+body[data-contact] #evidence-tables table{border-collapse:collapse;width:100%;font-size:.875rem}body[data-contact] #evidence-tables :is(th,td){text-align:left;padding:.5rem;border-bottom:1px solid var(--line);vertical-align:top}
+body[data-contact] #evidence-tables td:last-child{font-family:monospace;overflow-wrap:anywhere;max-width:32rem}body[data-contact] #evidence-tables .table-wrap{overflow:auto;max-height:32rem}body[data-contact] :is(#signal-values,#waterfall-peaks){white-space:pre-wrap;overflow-wrap:anywhere}body[data-contact] [hidden]{display:none!important}
+.overview-intro{padding-top:1.5rem}.overview-intro>p:first-child{margin:0;font-size:1.125rem}.overview-intro h1{font-size:1.6rem;letter-spacing:0}.mode-list{padding-left:1.2rem}.mode-list li{margin:.4rem 0}.overview-intro~.section .guide-feature{display:block;border:0;padding:0;background:none;min-height:44px}.overview-intro~.section .section-head{display:block}.overview-intro~.section .section-head h2{font-size:1.4rem}.overview-intro~.section .modem{border-radius:0;background:none}.overview-intro~.section .index{display:none}
+@media(prefers-color-scheme:dark){body[data-contact]{color-scheme:dark;--bg:#20221f;--panel:#292c27;--ink:#f0f0e7;--muted:#b3b6aa;--line:#4e5348;--accent:#f18d74}body[data-contact] .sender-tx{color:#b8a2ef}body[data-contact] .sender-rx{color:#59d9c0}body[data-contact] .sender-selected{color:#ffce64}}
+@media(max-width:650px){.ledger-table{min-width:52rem}.masthead nav{margin-left:0}.ledger-filters{gap:.5rem}.ledger-filters input[type=search]{max-width:10rem}body[data-contact] header{flex-wrap:wrap}body[data-contact] .transport{gap:.7rem}}
+
+.filter-group{margin:.5rem 0}.filter-group>summary{min-width:44px;display:list-item}
+body[data-contact] a:not(.skip),.contact-field>a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}
+body[data-contact] #ladder button,body[data-contact] #events button:hover{background:var(--panel);color:var(--ink)}
+body[data-contact] #ladder :is(time,small){font-size:.875rem}
+.masthead>a,.ledger a:not([tabindex="-1"]),footer a,.overview-intro a,.overview-intro~section a:not(.guide-feature){display:inline-flex;align-items:center;min-height:44px;min-width:44px}
+body[data-contact] pre{font-size:.875rem}
+body[data-contact] .bytespanel pre{background:var(--bg);color:var(--ink);border-color:var(--line)}
+.masthead nav a,.legacy-jumps a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}
+.field-scroll{padding:8px}
+body[data-contact] .panels:has(>.panel[hidden]){grid-template-columns:1fr}
+
+body[data-contact] #transcript pre{max-height:32rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* Station overview: every figure is drawn from the catalogue. */
+:root{--tx:#6942a3;--heard:#006756;--control:#205a8c;--failed:#805200}
+@media(prefers-color-scheme:dark){:root{--tx:#b8a2ef;--heard:#59d9c0;--control:#79a9ee;--failed:#efb56f}}
+.ledger h1{font-size:clamp(1.6rem,3.4vw,2.5rem);letter-spacing:-.03em;margin:.6rem 0 0}
+.station{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,29rem);gap:1.5rem 4rem;align-items:center;padding-block:.5rem 1.5rem;border-bottom:1px solid var(--ink)}
+.readout,.station figcaption,.sheet figcaption,.contact-field figcaption,.trace-key,.ledger-table thead th,.ledger-table caption{font:.75rem/1.5 var(--mono);letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.readout{margin:.5rem 0 1.2rem}
+.sheet{margin:0 0 1.5rem}.sheet img{display:block;width:100%;height:auto;image-rendering:pixelated;background:#0a101a}.sheet figcaption{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 2rem;margin-top:.6rem;min-height:3em}.sheet output{color:var(--ink)}
+.strip{display:block;margin-top:.4rem;max-width:none;background:#0a101a}.strip+.trace{margin-top:2px}
+.station figure{margin:0;min-width:0}.station svg{display:block;width:100%;height:auto;color:var(--ink)}.station figcaption{margin-top:.6rem}
+.station line,.station .ring{stroke:var(--line);stroke-width:1;fill:none}.station text{font:11px var(--mono);fill:var(--muted)}
+.station .stem{stroke:var(--ink);stroke-width:1.5}.station text.band{fill:var(--ink);font-size:12px}.rulers text{font-size:13px}.rulers text.band{font-size:14px}
+.dial .point{fill:var(--bg);stroke:currentColor;stroke-width:1.6}.dial .solid{fill:currentColor}.dial text.band{paint-order:stroke;stroke:var(--bg);stroke-width:5px}
+.contact-field .field-axis line.day{stroke:var(--line)}.contact-field .field-axis line.month{stroke:var(--muted);stroke-dasharray:1 5}.contact-field .field-axis text.edge{font-size:12px}
+.trace-key{margin:1rem 0 .2rem;text-transform:none}.trace-key i{display:inline-block;width:.9rem;height:.6rem;margin:0 .35rem 0 .8rem;vertical-align:baseline}
+.trace-key .v{background:var(--heard)}.trace-key .c{background:var(--control);height:.3rem;vertical-align:.3rem}.trace-key .f{background:var(--failed);height:.3rem}.trace-key .s{background:var(--muted);height:.1rem}
+.trace{display:block;margin-top:.45rem;max-width:100%;shape-rendering:crispEdges}.trace .base{fill:var(--line)}.trace .t{fill:var(--tx)}.trace .v{fill:var(--heard)}.trace .c{fill:var(--control)}.trace .f{fill:var(--failed)}.trace .s{fill:var(--muted)}
+.ledger-table{font-variant-numeric:tabular-nums}.ledger-table .evidence{width:30rem;max-width:30rem;overflow:hidden;font-family:var(--mono);font-size:.8125rem;white-space:nowrap}
+.ledger-table .glyph{display:inline-block;width:1.3em;font-family:var(--mono)}.ledger-table th[scope=row]{font-family:var(--mono);font-size:.9375rem}
+.ledger-row:hover{background:var(--panel)}
+@media(max-width:900px){.station{grid-template-columns:1fr}.dial{max-width:29rem}}
+@media(max-width:1100px){.ledger-table{min-width:68rem}}
+
+.contact-heading{border-bottom:1px solid var(--ink);padding-bottom:.6rem}.contact-heading h1{font-size:clamp(1.8rem,4.4vw,2.8rem);letter-spacing:-.03em}
+body[data-contact]{--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.contact-heading{max-width:none}
+body[data-contact] .contact-heading p:first-of-type{font:.9375rem/1.6 var(--mono)}
+body[data-contact] .panel h2,body[data-contact] #evidence-tables h2{font:.8125rem/1.5 var(--mono);letter-spacing:.06em;text-transform:uppercase}
+.overview-intro h1{font-size:clamp(1.6rem,3.4vw,2.5rem);letter-spacing:-.03em;margin:.2rem 0 1rem}.overview-intro>p:first-child{font:.75rem/1.5 var(--mono);letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.overview-intro~.section{padding-block:2.5rem}.overview-intro~.section .guide-feature h3{font-size:1.125rem;letter-spacing:0;margin:0}.overview-intro~.section .section-head{margin-bottom:1rem}
+.mode-list{columns:2 24rem;column-gap:3rem;list-style:none;padding:0;border-top:1px solid var(--line)}.mode-list li{break-inside:avoid;margin:0;border-bottom:1px solid var(--line);font-size:.9375rem}.mode-list li+li{margin:0}
+.ledger-table :is(th,td){overflow-wrap:normal}.ledger-table th,.ledger-table td:nth-child(-n+4){white-space:nowrap}
+.sheet .plate{position:relative}.sheet .plate i{position:absolute;box-sizing:content-box;margin:-3px;border:1px solid #f0f0e7;padding:2px;pointer-events:none}
+.contact-band{margin:1rem 0 0}.contact-band img,.contact-band .trace{display:block;width:100%;image-rendering:pixelated}.contact-band img{height:4.5rem;background:#0a101a}.contact-band .trace{height:1.25rem;margin-top:3px}
+body[data-contact] .contact-band figcaption{font:.75rem/1.5 var(--mono);letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-top:.5rem}

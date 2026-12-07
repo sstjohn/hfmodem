@@ -1,25 +1,58 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-import {frequencyView,eventLabel,signalDescription,setWaveforms,waveformRows,linkState,radioMode,packetAt,packetProgress,symbolVisible,exchangeNote,evidenceClass,evidenceAvailable,directionLabel,playbackSummary,matchesEvent,byteRecords,hexDump,readableBytes,trafficBytes,exchangeRows,packetAnatomy,listenSources} from './link-state.js?v=signal-1031-1';
+import {frequencyView,eventLabel,signalDescription,setWaveforms,waveformRows,linkState,radioMode,packetAt,packetProgress,symbolVisible,exchangeNote,evidenceClass,evidenceAvailable,directionLabel,playbackSummary,matchesEvent,byteRecords,hexDump,readableBytes,trafficBytes,exchangeRows,packetAnatomy,listenSources} from './link-state.js?v=logbook-1202-3';
 import {installDeskEmbedding} from './desk-embed.mjs';
 const $ = id => document.getElementById(id);
 const state = {time:0, playing:false, selected:null, loop:null, events:[], cache:new Map(), tiles:new Map(), generation:0, eventPage:0};
 let manifest, base, artifacts, lastTick=0, lastDraw=0;
 let toneTiles=new WeakMap();
-function audioOffset(){return manifest?.sources?.find(s=>s.id===$('listenSource').value)?.offset_s||0;}
-function syncAudio(){const a=$('audio');const url=manifest&&listenSources(manifest).find(s=>s.id===$('listenSource').value)?.url;if(!url){a.removeAttribute('src');return;}if(a.getAttribute('src')!==url)a.src=url;a.currentTime=Math.max(0,state.time+audioOffset());a.playbackRate=+$('speed').value;a.preservesPitch=false;}
+function listenableAudio(){return !!manifest&&listenSources(manifest).length>0;}
+function audioOffset(){return manifest?.sources?.find(s=>s.id===$('listenSource')?.value)?.offset_s||0;}
+function syncAudio(){
+ const a=$('audio'),source=manifest&&listenSources(manifest).find(s=>s.id===$('listenSource')?.value)?.url;
+ if(!a)return;
+ if(!source){a.removeAttribute('src');return;}
+ if(state.audioBlob&&state.audioBlob.source!==source){URL.revokeObjectURL(state.audioBlob.url);state.audioBlob=null;}
+ const url=state.audioBlob?.url||source;
+ if(a.getAttribute('src')!==url)a.src=url;
+ if(a.readyState)a.currentTime=Math.max(0,state.time+audioOffset());
+ a.playbackRate=+$('speed').value;a.preservesPitch=false;
+}
+function audioEvent(a,name,trigger){return new Promise((resolve,reject)=>{
+ const done=()=>{a.removeEventListener(name,ready);a.removeEventListener('error',failed);clearTimeout(timer);};
+ const ready=()=>{done();resolve();},failed=()=>{done();reject(Error('Recording could not be loaded or positioned'));};
+ const timer=setTimeout(()=>{done();reject(Error('Recording preparation timed out'));},10000);
+ a.addEventListener(name,ready);a.addEventListener('error',failed);trigger();
+});}
+async function positionAudio(a,target){
+ if(a.readyState<1)await audioEvent(a,'loadedmetadata',()=>a.load());
+ a.currentTime=target;
+ if(a.seeking)await audioEvent(a,'seeked',()=>{});
+ return Math.abs(a.currentTime-target)<=.1;
+}
+async function prepareAudio(a,target,token){
+ if(await positionAudio(a,target))return;
+ // Some local static servers ignore Range. Buffer on demand, then verify the
+ // same source clock against a seekable Blob; never pretend a failed seek worked.
+ const source=listenSources(manifest).find(s=>s.id===$('listenSource')?.value)?.url;
+ const response=await fetch(source);if(!response.ok)throw Error('Recording download failed');
+ const blob=await response.blob();if(token!==state.playToken)return;
+ if(state.audioBlob)URL.revokeObjectURL(state.audioBlob.url);
+ state.audioBlob={source,url:URL.createObjectURL(blob)};a.src=state.audioBlob.url;
+ if(!await positionAudio(a,target))throw Error('The recording could not seek to the requested position');
+}
 
 function decodeRaster(value){return Uint8Array.from(atob(value),c=>c.charCodeAt(0));}
 const seconds = t => `${t.toFixed(2)} s`;
 const color = e => ({verified:'#59d9c0',failed:'#efb56f',partial:'#e6cc87',control:'#79a9ee',tx:'#b8a2ef',candidate:'#a8b9cd'})[evidenceClass(e)];
 const senderColor = e => e.direction==='tx'?'#b8a2ef':e.direction==='rx'?'#59d9c0':'#a8b9cd';
-async function json(url){const r=await fetch(url);if(!r.ok)throw Object.assign(Error(`Could not load ${url} (${r.status})`),{status:r.status});const data=await r.json();if(data.map_base64){data.map=decodeRaster(data.map_base64);delete data.map_base64;}return data;}
+async function json(url){const r=await fetch(url);if(!r.ok)throw Object.assign(Error(`Could not load ${url} (${r.status})`),{status:r.status});const bytes=new Uint8Array(await r.arrayBuffer());const text=bytes[0]===31&&bytes[1]===139?await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text():new TextDecoder().decode(bytes);const data=JSON.parse(text);if(data.map_base64){data.map=decodeRaster(data.map_base64);delete data.map_base64;}return data;}
 function memo(cache,key,loader,max){if(!cache.has(key)){const pending=loader().catch(error=>{if(cache.get(key)===pending)cache.delete(key);throw error;});cache.set(key,pending);while(cache.size>max)cache.delete(cache.keys().next().value);}return cache.get(key);}
 function symbols(e){return memo(state.cache,e.symbols,()=>json(base+e.symbols),24);}
 function context(id){const c=typeof id==='string'?$(id):id,r=c.getBoundingClientRect(),d=devicePixelRatio||1;const w=Math.round(r.width*d),h=Math.round(r.height*d);if(c.width!==w||c.height!==h){c.width=w;c.height=h;}const ctx=c.getContext('2d');ctx.setTransform(d,0,0,d,0,0);ctx.clearRect(0,0,r.width,r.height);return [ctx,r.width,r.height];}
 function view(){const span=+$('span').value;const start=Math.max(0,Math.min(state.time-span*.35,manifest.duration_s-span));return [start,Math.min(manifest.duration_s,start+span)];}
 function setTime(t){state.time=Math.max(0,Math.min(manifest.duration_s,t));$('seek').value=state.time;$('clock').textContent=seconds(state.time);$('seek').setAttribute('aria-valuetext',`${seconds(state.time)} of ${seconds(manifest.duration_s)}`);}
-function stop(){state.playToken=(state.playToken||0)+1;state.playing=false;state.preparing=false;$('play').setAttribute('aria-disabled','false');$('play').setAttribute('aria-busy','false');$('play').textContent='Play';$('audio').pause();}
+function stop(){state.playToken=(state.playToken||0)+1;state.playing=false;state.preparing=false;$('play').setAttribute('aria-disabled','false');$('play').setAttribute('aria-busy','false');$('play').textContent='Play';$('audio')?.pause();}
 function clearSelection(){state.selected=null;$('selection').textContent='Following playback';document.querySelectorAll('#events .selected').forEach(n=>n.classList.remove('selected'));}
 async function play(){
  if(state.preparing)return;
@@ -27,24 +60,10 @@ async function play(){
  const requested=state.time,token=state.playToken=(state.playToken||0)+1;
  state.playing=false;state.preparing=true;$('play').setAttribute('aria-disabled','true');$('play').setAttribute('aria-busy','true');
  try {
-  if($('listen').checked){
+  if($('listen')?.checked){
    const a=$('audio');syncAudio();
-   if(a.readyState<1)await new Promise((resolve,reject)=>{
-    const done=()=>{a.removeEventListener('loadedmetadata',ready);a.removeEventListener('error',failed);};
-    const ready=()=>{done();resolve();},failed=()=>{done();reject(Error('Recording could not be loaded'));};
-    a.addEventListener('loadedmetadata',ready);a.addEventListener('error',failed);a.load();
-   });
+   await prepareAudio(a,Math.max(0,requested+audioOffset()),token);
    if(token!==state.playToken)return;
-   const target=Math.max(0,requested+audioOffset());
-   a.currentTime=target;
-   if(a.seeking)await new Promise((resolve,reject)=>{
-    const done=()=>{a.removeEventListener('seeked',ready);a.removeEventListener('error',failed);clearTimeout(timer);};
-    const ready=()=>{done();resolve();},failed=()=>{done();reject(Error('Recording seek failed'));};
-    const timer=setTimeout(()=>{done();reject(Error('Recording seek timed out'));},10000);
-    a.addEventListener('seeked',ready);a.addEventListener('error',failed);
-   });
-   if(token!==state.playToken)return;
-   if(Math.abs(a.currentTime-target)>.1)throw Error('The server did not seek to the requested recording position');
    await a.play();
    if(token!==state.playToken){a.pause();return;}
    if($('notice').textContent.startsWith('Audio playback failed:'))$('notice').textContent='';
@@ -53,12 +72,12 @@ async function play(){
  } catch(e){if(token===state.playToken){stop();$('notice').textContent=`Audio playback failed: ${e.message}`;}}
  finally {if(token===state.playToken){state.preparing=false;$('play').setAttribute('aria-disabled','false');$('play').setAttribute('aria-busy','false');}}
 }
-function select(e){stop();state.loop=null;state.selected=e;setTime(e.t0);$('selection').textContent=`Inspecting ${e.id}`;document.querySelectorAll('#events button').forEach(n=>n.classList.toggle('selected',n.dataset.id===e.id));$('cloud').value='frame';draw();}
+function select(e){stop();state.loop=null;state.selected=e;setTime(e.t0);$('selection').textContent=`Inspecting ${e.id}`;document.querySelectorAll('#events button').forEach(n=>n.classList.toggle('selected',n.dataset.id===e.id));$('cloud').value='frame';if(document.body.dataset.contact)syncAudio();draw();}
 function fields(id,data){const key=JSON.stringify(data);if($(id).dataset.content===key)return;$(id).dataset.content=key;$(id).replaceChildren();for(const [k,v] of Object.entries(data)){if(v==null||v==='')continue;const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=String(v);$(id).append(dt,dd);}}
 function details(e){
  fields('details',e?{Event:eventLabel(e),Waveform:radioMode(e,manifest.protocol,manifest.bw_hz),Result:e.status,Time:`${seconds(e.t0)} – ${e.t1==null?'Open':seconds(e.t1)}`,Direction:directionLabel(e,manifest),Details:e.detail}:{Selection:'Choose a frame, or play the recording.'});
  fields('metrics',e?{'Symbol SNR':e.snr_db!=null?`${e.snr_db.toFixed(1)} dB · decoder estimate`:'Not measured','Carrier offset':e.offset_hz!=null?`${e.offset_hz.toFixed(2)} Hz`:'Not measured','Modem quality':e.quality!=null?`${e.quality} / 100 · decoder score, not SNR`:null,Combining:e.combined||/combining|CRC pass after/.test(e.status)?'Decoded using multiple transmissions; dots show this transmission.':null}:{});
- fields('evidence',e?{Attribution:e.attribution||'Attribution basis not stored in this replay',Source:e.origin,'Timing precision':e.timing_precision||'See recording alignment below','Result available':`${seconds(e.available_at_s??e.t1??e.t0)}${e.available_at_s==null?' · frame-end proxy; decoder latency not recorded':''}`,'Original receiver log':e.original_observations?.join(' → '),'Session log':e.transmit_label,'Supporting evidence':e.observations?.map(o=>`${eventLabel(o)} · ${o.status} · ${o.origin}`).join('\n')}:{});
+ fields('evidence',e?{Attribution:e.attribution||'Attribution basis not stored in this replay',Source:e.identity_provenance||e.origin,'Live record':e.live_evidence?`Line ${e.live_evidence.line} · SHA-256 ${e.live_evidence.sha256}`:null,'Replay result':e.replay_evidence?`${e.replay_evidence.kind} · ${e.replay_evidence.status}`:null,'Payload/symbol evidence':e.payload_provenance,'Not identified':e.not_identified_reason,'Timing precision':e.timing_precision||'See recording alignment below','Result available':`${seconds(e.available_at_s??e.t1??e.t0)}${e.available_at_s==null?' · frame-end proxy; decoder latency not recorded':''}`,'Original receiver log':e.original_observations?.join(' → '),'Session log':e.transmit_label,'Supporting evidence':e.observations?.map(o=>`${eventLabel(o)} · ${o.status} · ${o.origin}`).join('\n')}:{});
 }
 function filterEvents(reset=false){
  if(reset)state.eventPage=0;
@@ -70,6 +89,8 @@ function filterEvents(reset=false){
  const message=`${visible.length} of ${state.events.length} observations · page ${state.eventPage+1} of ${pages} · up to 25 per page`;
  if($('eventCount').textContent!==message)$('eventCount').textContent=message;
  $('eventsPrevious').setAttribute('aria-disabled',String(state.eventPage===0));$('eventsNext').setAttribute('aria-disabled',String(state.eventPage===pages-1));
+ // Skip unavailable page actions without removing focus from an action just used.
+ for(const id of ['eventsPrevious','eventsNext'])$(id).tabIndex=$(id).getAttribute('aria-disabled')==='true'?-1:0;
 }
 function replaceReading(host,nodes){
  const focused=host.contains(document.activeElement)?document.activeElement:null;
@@ -79,6 +100,7 @@ function replaceReading(host,nodes){
 }
 function signalText(e,data,file,frame=e){
  const description=$('signal-description'),link=$('signal-data'),values=$('signal-values');
+ if($('signal-download')){$('signal-download').hidden=!e||!data;$('signal-download').onclick=()=>downloadSignal(data);}
  if(!e||!data){delete values.dataset.key;description.textContent='No packet signal retained at this position; unidentified audio is unknown.';link.hidden=true;values.textContent='';return;}
  const key=base+file;if(values.dataset.key===key)return;values.dataset.key=key;
  description.textContent=signalDescription(e,frame,manifest);
@@ -86,23 +108,32 @@ function signalText(e,data,file,frame=e){
  if(data.spectrum){values.textContent=`Stored audio RMS: ${data.rms_dbfs} dBFS; strongest bin: ${data.peak_dbfs} dBFS.\nAverage power spectrum (frequency Hz: dBFS), 0–3000 Hz:\n`+data.spectrum.map((v,i)=>`${(i*3000/(data.bins-1)).toFixed(1)}: ${v.toFixed(2)}`).join('\n');}
  else {values.textContent=`${data.stage||'Decoded symbols'} · ${data.normalization||'stored decoder coordinates'}\nTime seconds | carrier Hz | in-phase | quadrature\n`+data.i.map((v,i)=>`${data.t[i]} | ${data.carrier[i]} | ${v} | ${data.q[i]}`).join('\n');}
 }
+function downloadSignal(data){
+ if(!data)return;
+ const lines=data.spectrum?['window_time_s,frequency_hz,audio_dbfs,envelope_dbfs\n']:['recording_time_s,carrier_hz,in_phase,quadrature\n'];
+ if(data.spectrum){
+  const samples=Math.round(data.duration_s*48000);
+  for(let row=0;row<data.rows;row++)for(let bin=0;bin<data.bins;bin++)lines.push(`${Math.floor(row*(samples-1)/(data.rows-1))/48000},${bin*data.hz_per_bin},${data.db_min+data.map[row*data.bins+bin]/255*(data.db_max-data.db_min)},${data.envelope[row]}\n`);
+ }else for(let i=0;i<data.i.length;i++)lines.push(`${data.t[i]},${data.carrier[i]},${data.i[i]},${data.q[i]}\n`);
+ const url=URL.createObjectURL(new Blob(lines,{type:'text/csv'})),a=document.createElement('a');a.href=url;a.download=`${manifest.arm}-signal.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 function sessionOverview(){
  $('waterfallLocal').textContent=`${manifest.caller||'Local station'} · TX`;
  $('waterfallPeer').textContent=`${manifest.called||manifest.call||'Peer'} · RX`;
  $('sessionOutcome').textContent=manifest.comparison?.original_summary||'Original session outcome not stored in this replay.';
  const session=manifest.session||{};
- $('sessionFacts').textContent=[`${manifest.caller||'Local station'} → ${manifest.called||manifest.call} · local station is the caller`,session.dial_hz!=null?`${(session.dial_hz/1e6).toFixed(4)} MHz dial`:null,session.tx_w!=null?`${session.tx_w} W configured`:null,manifest.bw_hz?`${manifest.bw_hz} Hz bandwidth`:null,`${manifest.sources?.length||1} recording sources`,`${seconds(manifest.duration_s)} primary recording`,manifest.outcome_note||'Mail delivery comes from the original session log; replay CRCs do not establish delivery.'].filter(Boolean).join(' · ');
+ $('sessionFacts').textContent=[manifest.protocol==='VOICE'?`${manifest.caller} ↔ ${manifest.called}`:`${manifest.caller||'Local station'} → ${manifest.called||manifest.call} · local station is the caller`,session.dial_hz!=null?`${(session.dial_hz/1e6).toFixed(4)} MHz dial`:null,session.tx_w!=null?`${session.tx_w} W configured`:null,manifest.bw_hz?`${manifest.bw_hz} Hz bandwidth`:null,`${manifest.sources?.length??1} recording sources`,manifest.waterfall||manifest.recording.url?`${seconds(manifest.duration_s)} primary recording`:'No retained recording',manifest.outcome_note||(manifest.protocol==='VOICE'?'Operator ADIF contact; this recording window can include other callers.':'Mail delivery comes from the original session log; replay CRCs do not establish delivery.')].filter(Boolean).join(' · ');
 }
 function timeline(){
 const [c,w,h]=context('timeline'),duration=manifest.duration_s||1,left=82,pw=w-left;
-const labels=['Local / TX','Peer / RX'];
+const labels=['Local / TX','Peer / RX','Observed'];
 for(let j=0;j<labels.length;j++){c.fillStyle='#172335';c.fillRect(left,12+j*25,pw,18);c.fillStyle='#a8b9cd';c.font='10px system-ui';c.fillText(labels[j],2,25+j*25);}
 for(const e of state.events){const lane=e.direction==='tx'?0:e.direction==='rx'?1:2;const x=left+e.t0/duration*pw,ww=Math.max(3,(e.t1-e.t0)/duration*pw);c.globalAlpha=(state.selected && state.selected !== e) ? .35 : .85;
 if((e.evidence_type==='ptt'||e.kind==='PTT / transmit')){c.strokeStyle='#9a88cb';c.lineWidth=1;c.strokeRect(x,11,ww,20);}else{c.fillStyle=color(e);c.fillRect(x,12+lane*25,ww,18);}
 if(state.selected===e){c.globalAlpha=1;c.strokeStyle='#ffce64';c.lineWidth=2;c.strokeRect(x-1,10+lane*25,ww+2,22);}}
 c.globalAlpha=1;c.lineWidth=1;const [lo,hi]=view();c.strokeStyle='#a9bed877';c.strokeRect(left+lo/duration*pw,3,(hi-lo)/duration*pw,88);c.fillStyle='#ffffff';c.fillRect(left+state.time/duration*pw,0,1,h);
 }
-async function waterfall(generation){const [lo,hi]=view(),wf=manifest.waterfall,frequency=frequencyView(manifest,$('frequencyRange').value);const tiles=wf.tiles.filter(t=>(t.first+t.rows)*wf.hop_s>=lo&&t.first*wf.hop_s<=hi);const results=await Promise.all(tiles.map(t=>memo(state.tiles,t.file,async()=>{const r=await fetch(base+t.file);if(!r.ok)throw Error('Waterfall tile unavailable');const bytes=decodeRaster((await r.json()).raster_base64);if(bytes.length!==t.rows*wf.bins)throw Error('Invalid waterfall tile');const img=new ImageData(t.rows,wf.bins);for(let row=0;row<t.rows;row++)for(let bin=0;bin<wf.bins;bin++){const v=bytes[row*wf.bins+bin]/255;const i=((wf.bins-1-bin)*t.rows+row)*4;const rgb=window.HFSignalPalette?.rgb(v)||[Math.min(255,Math.max(0,(v-.45)*400)),Math.min(255,v*v*360),Math.min(255,20+v*220)];[img.data[i],img.data[i+1],img.data[i+2]]=rgb;img.data[i+3]=255;}const tile=document.createElement('canvas');tile.width=t.rows;tile.height=wf.bins;tile.getContext('2d').putImageData(img,0,0);tile.values=bytes;return tile;},16)));
+async function waterfall(generation){if(!manifest.waterfall)return;const [lo,hi]=view(),wf=manifest.waterfall,frequency=frequencyView(manifest,$('frequencyRange').value);const tiles=wf.tiles.filter(t=>(t.first+t.rows)*wf.hop_s>=lo&&t.first*wf.hop_s<=hi);const results=await Promise.all(tiles.map(t=>memo(state.tiles,t.file,async()=>{const bytes=decodeRaster((await json(base+t.file)).raster_base64);if(bytes.length!==t.rows*wf.bins)throw Error('Invalid waterfall tile');const img=new ImageData(t.rows,wf.bins);for(let row=0;row<t.rows;row++)for(let bin=0;bin<wf.bins;bin++){const v=bytes[row*wf.bins+bin]/255;const i=((wf.bins-1-bin)*t.rows+row)*4;const rgb=window.HFSignalPalette?.rgb(v)||[Math.min(255,Math.max(0,(v-.45)*400)),Math.min(255,v*v*360),Math.min(255,20+v*220)];[img.data[i],img.data[i+1],img.data[i+2]]=rgb;img.data[i+3]=255;}const tile=document.createElement('canvas');tile.width=t.rows;tile.height=wf.bins;tile.getContext('2d').putImageData(img,0,0);tile.values=bytes;return tile;},16)));
 if(generation!==state.generation)return;
 $('waterfall').dataset.frequencyLow=frequency.low;$('waterfall').dataset.frequencyHigh=frequency.high;
 $('waterfall-text').textContent=`${frequency.low}–${frequency.high} Hz audio · fixed −100 to 0 dBFS scale · ${$('frequencyRange').value==='signal'?'nominal signal band, centered at '+(manifest.audio_center_hz??1500)+' Hz':'full retained spectrum; receiver filtering is visible in the recording'} · outlines identify the sender; brightness shows recorded power.`;
@@ -175,7 +206,9 @@ async function comparisons(e,generation){
  const key=base+e.id+$('signalMode').value;
  if(state.comparisonKey===key){for(const r of state.comparisonCards){if(r.points)plotConstellation(r.canvas,r.points);else plotSignal(r.canvas,r.data,$('signalMode').value,toneProgress(e,r.data,r.source.id));}return;}
  const cards=await Promise.all(sources.filter(s=>e.views[s.id]).map(async source=>{const view=e.views[source.id],data=await jsonCached(view.signal),frame=view.frames.find(f=>f.status==='CRC pass')||view.frames[0];const points=frame&&$('signalMode').value==='auto'?await symbols(frame):null;return {source,view,data,frame,points};}));if(generation!==state.generation)return;
- state.comparisonKey=key;state.comparisonCards=[];host.replaceChildren(...cards.map(({source,view,data,frame,points})=>{const card=document.createElement('article');card.className='receiver';const title=document.createElement('h3');title.textContent=sourceName(source.id)+(source.id===e.preferred_source?' · preferred':'');const link=document.createElement('a');link.href=source.url;link.target='_blank';link.rel='noopener';link.textContent=title.textContent;link.title=source.alignment;if(source.url)title.replaceChildren(link);const note=document.createElement('p');note.className='caption';note.textContent=frame?`${radioMode(frame,manifest.protocol,manifest.bw_hz)} · rehear result: ${frame.status}${view.frames.length>1?` · ${view.frames.length} symbol frames in this interval`:''}`:view.decoded?.length?view.decoded.map(d=>`${d.kind} · ${d.status}`).join(' / '):'Measured tone / frequency energy · no decoded constellation';const stats=document.createElement('span');stats.className='stats';stats.textContent=`${data.rms_dbfs} whole-packet recording dBFS RMS · peak bin ${data.peak_dbfs} dBFS`;const canvas=document.createElement('canvas');canvas.setAttribute('role','img');canvas.setAttribute('aria-label',sourceName(source.id)+' packet signal');card.append(title,stats,canvas,note);state.comparisonCards.push({canvas,points,data,source});requestAnimationFrame(()=>{if(card.isConnected){if(points)plotConstellation(canvas,points);else plotSignal(canvas,data,$('signalMode').value,toneProgress(e,data,source.id));}});return card;}));
+ state.comparisonKey=key;state.comparisonCards=[];host.replaceChildren(...cards.map(({source,view,data,frame,points})=>{const card=document.createElement('article');card.className='receiver';const title=document.createElement('h3');title.textContent=sourceName(source.id)+(source.id===e.preferred_source?' · preferred':'');const link=document.createElement('a');link.href=source.url;link.target='_blank';link.rel='noopener';link.textContent=title.textContent;link.title=source.alignment;if(source.url)title.replaceChildren(link);const note=document.createElement('p');note.className='caption';note.textContent=frame?`${radioMode(frame,manifest.protocol,manifest.bw_hz)} · rehear result: ${frame.status}${view.frames.length>1?` · ${view.frames.length} symbol frames in this interval`:''}`:view.decoded?.length?view.decoded.map(d=>`${d.kind} · ${d.status}`).join(' / '):'Measured tone / frequency energy · no decoded constellation';const stats=document.createElement('span');stats.className='stats';stats.textContent=`${data.rms_dbfs} whole-packet recording dBFS RMS · peak bin ${data.peak_dbfs} dBFS`;const canvas=document.createElement('canvas');canvas.setAttribute('role','img');canvas.setAttribute('aria-label',sourceName(source.id)+' packet signal');canvas.setAttribute('aria-details','signal-text');
+const text=document.createElement('button');text.textContent='Signal measurements in text';text.onclick=()=>{stop();$('signalSource').value=source.id;$('signal-text').open=true;$('signal-text').querySelector('summary').focus();draw();};
+card.append(title,stats,canvas,note,text);state.comparisonCards.push({canvas,points,data,source});requestAnimationFrame(()=>{if(card.isConnected){if(points)plotConstellation(canvas,points);else plotSignal(canvas,data,$('signalMode').value,toneProgress(e,data,source.id));}});return card;}));
 }
 async function cloud(e,generation){
 const chosen=$('signalSource').value==='auto'?e?.preferred_source:$('signalSource').value;
@@ -204,7 +237,7 @@ function packetCaption(e){
 const whole=!!state.selected,active=e&&e.t0<=state.time&&state.time<e.t1;
 $('packetName').textContent=e?eventLabel(e):'Waiting for the first observed packet';
 $('packetMode').textContent=e?radioMode(e,manifest.protocol,manifest.bw_hz):'';
-$('packetResult').textContent=e?`${whole||!active?'Rehear result':'Hindsight result'}${e.source_id?' · '+sourceName(e.source_id):''}: ${e.status}`:'';
+$('packetResult').textContent=e?`${e.identity_provenance==='live log'?'Live session result':whole||!active?'Rehear result':'Hindsight result'}${e.source_id?' · '+sourceName(e.source_id):''}: ${e.status}`:'';
 $('packetPosition').textContent=e?whole?'Whole frame':active?`${Math.max(0,state.time-e.t0).toFixed(2)} / ${(e.t1-e.t0).toFixed(2)} s`:`Ended ${Math.max(0,state.time-e.t1).toFixed(1)} s ago`:'';
 $('packetFill').style.width=`${whole?100:packetProgress(e,state.time)*100}%`;
 $('replayFrame').disabled=!e;$('replayFrame').textContent=state.loop?'Stop loop':'Loop this packet';
@@ -263,7 +296,7 @@ function showAnatomy(e){
  const a=packetAnatomy(e,state.time),duration=e?.t1!=null?e.t1-e.t0:null;
  $('anatomyName').textContent=e?`${eventLabel(e)} · ${directionLabel(e,manifest)}`:'Choose a packet or start playback.';
  const key=base+'|'+e?.id;
- if(key!==state.anatomyKey){state.anatomyKey=key;replaceReading($('anatomyParts'),a.parts.map((p,i)=>{const b=document.createElement('button');b.textContent=p.label;b.style.flex=`${p.end_s==null?1:Math.max(.001,p.end_s-p.start_s)} 1 0`;b.setAttribute('aria-label',p.label);b.title=`${p.label} · ${p.start_s.toFixed(3)}–${p.end_s==null?'open':p.end_s.toFixed(3)} s from packet start. ${p.basis}`;b.onclick=()=>{stop();clearSelection();setTime(e.t0+p.start_s);draw();};return b;}));}
+ if(key!==state.anatomyKey){state.anatomyKey=key;replaceReading($('anatomyParts'),a.parts.map((p,i)=>{const b=document.createElement('button');b.textContent=p.label;b.style.flex=`${p.end_s==null?1:Math.max(.001,p.end_s-p.start_s)} 1 0`;b.setAttribute('aria-label',`${p.label}, ${p.start_s.toFixed(3)} to ${p.end_s==null?'open':p.end_s.toFixed(3)} seconds. ${p.basis}`);b.title=`${p.label} · ${p.start_s.toFixed(3)}–${p.end_s==null?'open':p.end_s.toFixed(3)} s from packet start. ${p.basis}`;b.onclick=()=>{stop();clearSelection();setTime(e.t0+p.start_s);draw();};return b;}));}
  [...$('anatomyParts').children].forEach((b,i)=>b.classList.toggle('current',a.parts[i]===a.current));
  $('anatomyCursor').hidden=a.progress===null||!e||state.time<e.t0||state.time>e.t1;
  $('anatomyCursor').style.left=`${(a.progress||0)*100}%`;
@@ -271,26 +304,26 @@ function showAnatomy(e){
  $('anatomyNote').textContent=e?(a.current?`${a.current.label} · ${a.current.basis}`:a.parts.map(p=>`${p.label}: ${p.basis}`).join(' '))+' Recording inspection shows known section boundaries ahead of playback. Click a section to seek.':'';
 }
 function draw(){if(!manifest)return;const gen=++state.generation;showLinkState();timeline();const e=state.selected||packetAt(state.events,state.time);packetCaption(e);details(state.selected||e);showBytes(e);showExchange();showAnatomy(e);Promise.all([waterfall(gen),cloud(e,gen),comparisons(e,gen)]).then(()=>{if(gen===state.generation&&state.plotLoadError){state.plotLoadError=false;$('notice').textContent=(manifest.sources||[]).filter(s=>s.offset_s===null).map(s=>`${sourceName(s.id)} is unaligned. ${s.alignment}`).join('\n');}}).catch(error=>{if(gen!==state.generation)return;state.plotLoadError=true;$('notice').textContent=`${error.message}. The affected plot retains its last loaded view. Seek again to retry.`;});}
-async function load(index){stop();state.loop=null;state.generation++;const a=artifacts[index];manifest=a.manifest;base=a.base;state.cache.clear();state.tiles.clear();state.events=await json(manifest.events);clearSelection();setTime(0);$('seek').max=manifest.duration_s;$('title').textContent=`${manifest.call} · ${manifest.protocol}${manifest.protocol==='VARA'?' BW'+manifest.bw_hz:''}`;$('subtitle').textContent=`${manifest.started_utc} · ${manifest.recording.kind} · ${seconds(manifest.duration_s)}`;const listenable=listenSources(manifest);if(listenable.length)$('audio').src=listenable[0].url;else $('audio').removeAttribute('src');$('badge').textContent=manifest.protocol;
-const frequency=frequencyView(manifest);$('frequencyRange').replaceChildren(new Option(`Full recording · 0–${frequency.maximum} Hz`,'full'),...(frequency.expected?[new Option(`Expected signal · ${manifest.bw_hz} Hz`,'signal')]:[]));
+async function load(index){stop();state.loop=null;state.generation++;const a=artifacts[index];manifest=a.manifest;base=a.base;state.cache.clear();state.tiles.clear();state.events=await json(manifest.events);clearSelection();setTime(0);$('seek').max=manifest.duration_s;if($('title'))$('title').textContent=`${manifest.call} · ${manifest.protocol}${manifest.protocol==='VARA'?' BW'+manifest.bw_hz:''}`;if($('subtitle'))$('subtitle').textContent=`${manifest.started_utc} · ${manifest.recording.kind} · ${seconds(manifest.duration_s)}`;const listenable=listenSources(manifest);if(listenable.length)$('audio').src=listenable[0].url;else $('audio')?.removeAttribute('src');$('badge').textContent=manifest.protocol;
+const frequency=manifest.waterfall?frequencyView(manifest):{maximum:0,expected:false};$('frequencyRange').replaceChildren(new Option(`Full recording · 0–${frequency.maximum} Hz`,'full'),...(frequency.expected?[new Option(`Expected signal · ${manifest.bw_hz} Hz`,'signal')]:[]));
 const rows=waveformRows(manifest.protocol,manifest.bw_hz);$('modeGuide').closest('table').hidden=!rows.length;$('modeGuide').replaceChildren(...rows.map(r=>{const tr=document.createElement('tr');for(const value of [`${r.protocol} ${r.protocol==='VARA'?'L':'SL'}${r.level}`,`${r.family} · ${r.modulation}`,`${r.carrier_count}`]){const td=document.createElement('td');td.textContent=value;tr.append(td);}return tr;}));
-$('listenSource').replaceChildren(...listenable.map(s=>new Option(sourceName(s.id),s.id)));$('listenSource').hidden=!listenable.length;$('listen').disabled=!listenable.length;if(!listenable.length)$('listen').checked=false;$('listen').title=listenable.length?'':'This example has no recording audio.';
+$('listenSource')?.replaceChildren(...listenable.map(s=>new Option(sourceName(s.id),s.id)));if($('listenSource'))$('listenSource').hidden=!listenable.length;if($('listen')){$('listen').disabled=!listenable.length;if(!listenable.length)$('listen').checked=false;$('listen').title=listenable.length?'':'This example has no recording audio.';}
 $('sourcekind').textContent=({'rig rx':'Waterfall & RX: rig receiver input.','rig tap':'Source: rig monitor tap.','sdr witness':'Source: remote SDR witness.'})[manifest.recording.kind]||manifest.recording.kind;
 if(manifest.sources?.some(s=>s.kind==='rig tap'&&s.offset_s!==null))$('sourcekind').textContent+=' TX inspection: aligned monitor tap.';
 $('sourcefile').href=manifest.recording.url||'./manifest.json';$('sourcefile').textContent=manifest.recording.url?decodeURIComponent(manifest.recording.url.split('/').at(-1)):'Recording details';
 const comparison=manifest.comparison;
 $('comparison').textContent=comparison?.logged_rx_overs!=null?`Original session: ${comparison.logged_rx_overs} incoming data overs logged. This replay: ${comparison.replayed_rx_frames} CRC-valid received data frames. Replay may be incomplete; the logbook outcome comes from the original session.`:manifest.protocol==='PACTOR'?'PACTOR replay · packets, control words and signal candidates are distinguished. Combined decodes are labelled; replay does not replace the original session outcome.':'Replay findings are incomplete observations of the recording; they do not replace the original session outcome.';
-$('provenance').textContent=`${manifest.clock} ${manifest.timing||''} Decoder source ${manifest.decoder.source_sha256.slice(0,12)}. Recording SHA256 ${manifest.recording.sha256}.`;$('limits').replaceChildren(...manifest.limits.map(t=>{const li=document.createElement('li');li.textContent=t;return li;}));$('events').replaceChildren(...state.events.map(e=>{const b=document.createElement('button');b.dataset.id=e.id;const t=document.createElement('time');t.textContent=seconds(e.t0);const kind=document.createElement('span');kind.textContent=eventLabel(e);kind.style.color=color(e);const small=document.createElement('small');small.textContent=`${directionLabel(e,manifest)} · ${e.status}`;b.append(t,kind,small);b.onclick=()=>select(e);return b;}));$('signalSource').replaceChildren(new Option('Best available','auto'),...(manifest.sources||[]).map(s=>{const option=new Option(sourceName(s.id)+(s.offset_s===null?' · unaligned':''),s.id);option.disabled=s.offset_s===null;option.title=s.alignment;return option;}));sessionOverview();filterEvents();$('workspace').hidden=false;$('notice').textContent=[...(listenable.length?[]:['This example has no recording audio. Replay is visual only.']),...(manifest.sources||[]).filter(s=>s.offset_s===null).map(s=>`${sourceName(s.id)} is available but could not be aligned. ${s.alignment}`)].join('\n');draw();}
+$('provenance').textContent=`${manifest.clock} ${manifest.timing||''} Decoder source ${manifest.decoder.source_sha256.slice(0,12)}. Replay source SHA256 ${manifest.recording.sha256}.${manifest.recording.listening_sha256?` Listening file SHA256 ${manifest.recording.listening_sha256}.`:''}`;$('limits').replaceChildren(...manifest.limits.map(t=>{const li=document.createElement('li');li.textContent=t;return li;}));$('events').replaceChildren(...state.events.map(e=>{const b=document.createElement('button');b.dataset.id=e.id;const t=document.createElement('time');t.textContent=seconds(e.t0);const kind=document.createElement('span');kind.textContent=eventLabel(e);kind.style.color=color(e);const small=document.createElement('small');small.textContent=`${directionLabel(e,manifest)} · ${e.status}`;b.append(t,kind,small);b.onclick=()=>select(e);return b;}));$('signalSource').replaceChildren(new Option('Best available','auto'),...(manifest.sources||[]).map(s=>{const option=new Option(sourceName(s.id)+(s.offset_s===null?' · unaligned':''),s.id);option.disabled=s.offset_s===null;option.title=s.alignment;return option;}));sessionOverview();filterEvents();$('workspace').hidden=false;$('notice').textContent=[...(listenable.length||$('recording-publication')?[]:['No recording audio is retained. See the session transcript, measured evidence and rendering gaps.']),...(manifest.sources||[]).filter(s=>s.offset_s===null).map(s=>`${sourceName(s.id)} is available but could not be aligned. ${s.alignment}`)].join('\n');draw();}
 for(const id of ['eventDirection','eventResult','eventSearch'])$(id).oninput=()=>filterEvents(true);
 $('eventsPrevious').onclick=()=>{if($('eventsPrevious').getAttribute('aria-disabled')==='true')return;state.eventPage--;filterEvents();};$('eventsNext').onclick=()=>{if($('eventsNext').getAttribute('aria-disabled')==='true')return;state.eventPage++;filterEvents();};
 $('replayFrame').onclick=()=>{if(state.loop){state.loop=null;stop();draw();return;}const e=state.currentPacket;if(!e)return;state.loop=e;setTime(Math.max(0,e.t0-.15));play();};
 $('play').onclick=()=>state.playing?stop():play();$('follow').onclick=play;
-$('seek').oninput=()=>{stop();state.loop=null;clearSelection();setTime(+$('seek').value);$('audio').currentTime=Math.max(0,state.time+audioOffset());draw();};
+$('seek').oninput=()=>{stop();state.loop=null;clearSelection();setTime(+$('seek').value);if($('audio'))$('audio').currentTime=Math.max(0,state.time+audioOffset());draw();};
 for(const id of ['frequencyRange','span','cloud','carrier','window','signalMode','signalSource','compare','byteMode','exchangeScope'])$(id).onchange=draw;
-$('speed').onchange=()=>{$('audio').playbackRate=+$('speed').value;$('audio').preservesPitch=false;};
-$('listenSource').onchange=()=>{syncAudio();if(state.playing&&$('listen').checked)play();};
-$('listen').onchange=()=>{if(state.preparing)stop();else if(state.playing)play();else $('audio').pause();};
-$('audio').onerror=()=>{if($('listen').checked){stop();$('notice').textContent='The recording audio could not be loaded or decoded. Visual replay still works with Listen off.';}};
+$('speed').onchange=()=>{if(!$('audio'))return;$('audio').playbackRate=+$('speed').value;$('audio').preservesPitch=false;};
+if($('listenSource'))$('listenSource').onchange=()=>{syncAudio();if(state.playing&&$('listen')?.checked)play();};
+if($('listen'))$('listen').onchange=()=>{if(state.preparing)stop();else if(state.playing)play();else $('audio')?.pause();};
+if($('audio'))$('audio').onerror=()=>{if($('listen')?.checked){stop();$('notice').textContent='The recording audio could not be loaded or decoded. Visual replay still works with Listen off.';}};
 for(const [id,delta] of [['previous',-1],['next',1]])$(id).onclick=()=>{const idx=state.selected?state.events.indexOf(state.selected):state.events.findIndex(e=>e.t0>=state.time);const e=state.events[Math.max(0,Math.min(state.events.length-1,idx+delta))];if(e)select(e);};
 $('timeline').onclick=event=>{const r=$('timeline').getBoundingClientRect(),t=Math.max(0,(event.clientX-r.left-82)/(r.width-82))*manifest.duration_s;const lane=Math.max(0,Math.min(2,Math.floor((event.clientY-r.top-12)/25))),direction=['tx','rx','observed'][lane],candidates=state.events.filter(e=>e.direction===direction),inside=candidates.filter(e=>e.t0<=t&&e.t1>=t);inside.sort((a,b)=>Number(!!b.symbols)-Number(!!a.symbols)||Number(b.frame_type==='data')-Number(a.frame_type==='data'));const nearest=inside[0]||candidates.reduce((a,b)=>!a||Math.abs(b.t0-t)<Math.abs(a.t0-t)?b:a,null);if(nearest)select(nearest);};
 $('waterfall').onclick=event=>{state.loop=null;const r=$('waterfall').getBoundingClientRect(),[lo,hi]=view();stop();clearSelection();setTime(lo+Math.max(0,Math.min(1,(event.clientX-r.left-48)/(r.width-56)))*(hi-lo));draw();};
@@ -311,13 +344,29 @@ $('waterfall-download').onclick=async()=>{
  }catch(error){$('notice').textContent=`Waterfall download failed: ${error.message}`;}
 };
 window.addEventListener('resize',draw);
-function tick(now){if(state.playing&&manifest){const elapsed=lastTick?(now-lastTick)/1000:0;const t=$('listen').checked?$('audio').currentTime-audioOffset():state.time+elapsed*(+$('speed').value);setTime(t);if(state.loop&&state.time>state.loop.t1+.15){setTime(Math.max(0,state.loop.t0-.15));$('audio').currentTime=Math.max(0,state.time+audioOffset());}if(state.time>=manifest.duration_s||($('listen').checked&&$('audio').ended))stop();if(now-lastDraw>33){draw();lastDraw=now;}}lastTick=now;requestAnimationFrame(tick);}requestAnimationFrame(tick);
+function tick(now){if(state.playing&&manifest){const elapsed=lastTick?(now-lastTick)/1000:0;const t=$('listen')?.checked?$('audio').currentTime-audioOffset():state.time+elapsed*(+$('speed').value);setTime(t);if(state.loop&&state.time>state.loop.t1+.15){setTime(Math.max(0,state.loop.t0-.15));if($('audio'))$('audio').currentTime=Math.max(0,state.time+audioOffset());}if(state.time>=manifest.duration_s||($('listen')?.checked&&$('audio').ended))stop();if(now-lastDraw>33){draw();lastDraw=now;}}lastTick=now;requestAnimationFrame(tick);}requestAnimationFrame(tick);
 try {
- setWaveforms(await json('../waveforms.json'));
- artifacts=[{manifest:await json('./manifest.json'),base:'./data/'}];
+ const replayBase=new URL(document.body.dataset.replayBase||'./',location.href);
+ setWaveforms(await json(new URL('/examples/waveforms.json',location.origin)));
+ const contactManifest=await json(new URL('manifest.json',replayBase));
+ contactManifest.events=new URL(contactManifest.events,replayBase).href;
+ for(const source of [contactManifest.recording,...(contactManifest.sources||[])])if(source?.url)source.url=new URL(source.url,replayBase).href;
+ artifacts=[{manifest:contactManifest,base:new URL('data/',replayBase).href}];
  await load(0);
+ for(const [id,show] of [['waterfall',!!manifest.waterfall],['timeline',state.events.length>0],['constellation',state.events.length>0],['ladder',state.events.length>0],['anatomyParts',state.events.length>0],['packetBytes',state.events.some(e=>e.payloads?.length)],['comparisons',(manifest.sources||[]).filter(s=>s.offset_s!==null).length>1]]){const panel=$(id)?.closest('.panel');if(panel)panel.hidden=!show;}
+ const hasEvents=state.events.length>0;
+ if(!manifest.waterfall&&!listenableAudio()&&!hasEvents)document.querySelector('.sourcebar').hidden=true;
+ for(const id of ['linkPhase','details','frames']){if(!hasEvents)$(id).closest('.panel').hidden=true;}
+ $('transport').hidden=!listenableAudio()&&!hasEvents&&!manifest.waterfall;
+ if(!listenableAudio())document.querySelectorAll('.entry-actions a[href="#transport"]').forEach(link=>{link.textContent='Playback';});
+ for(const link of document.querySelectorAll('a[href^="#"]')){const target=document.getElementById(link.hash.slice(1));if(target?.closest('[hidden]'))link.hidden=true;}
  const start=Number(new URLSearchParams(location.search).get('t'));
  if(Number.isFinite(start)&&start>0){setTime(start);draw();}
 } catch(e) { $('notice').textContent=e.message; }
 
 installDeskEmbedding(stop,()=>{state.tiles.clear();toneTiles=new WeakMap();draw()});
+
+if(document.body.dataset.contact&&$('listen'))$('listen').checked=listenableAudio();
+window.addEventListener('pagehide',()=>{stop();if(state.audioBlob)URL.revokeObjectURL(state.audioBlob.url);state.audioBlob=null;});
+
+for(const id of ['signal-text','waterfall-values','transcript'])document.querySelectorAll(`a[href="#${id}"]`).forEach(link=>link.addEventListener('click',event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();if(location.hash!==link.hash)history.pushState(null,'',link.hash);const target=$(id),summary=target.querySelector('summary');if(summary){target.open=true;summary.focus();}else{target.tabIndex=-1;target.focus();}}));

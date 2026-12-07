@@ -81,9 +81,9 @@ MILESTONES = (
 
 
 P4_ARMS = {
-    'replica': ('can the stock caller sequence upload mail?', {}),
+    'replica': ('baseline caller sequence; mail delivery unproven', {}),
     'chain-a': ('does the packet toggle advance at baseline timing?', {'--p4-data': 'body'}),
-    'chain-b': ('does keying 20 ms earlier advance more packets?', {'--p4-answer-offset': '0.900', '--p4-data': 'body'}),
+    'chain-b': ('does keying at 0.900 s (or adding 20 ms residual) advance more packets?', {'--p4-answer-offset': '0.900', '--p4-data': 'body'}),
     'chain-at': ('does T27 partner X27 on robust longs?', {'--p4-long-ack': 'toggle-t27', '--p4-data': 'body'}),
     'carry-turn': ('does the ack chain carry across peer turns?', {'--p4-chain-reset': 'form'}),
     'sl2': ('does the SL2/v49 pair admit data?', {'--p4-long-level': '2', '--p4-ladder-values': '49'}),
@@ -93,10 +93,10 @@ P4_ARMS = {
     'u27-ack': ('does U27 acknowledge counted data?', {'--p4-iss-u27': 'ack'}),
     'ack-x27': ('does X27 acknowledge every new normal packet at WS8EOC?', {'--p4-normal-ack': 'x27'}),
     'y27-c1': ('does K4MSU take the first body after a bare Y27 as c1?', {'--p4-y27-first-body': 'c1'}),
-    'turn-ladder': ('does the stock robust-short ladder after our hand-back body move the turn?',
+    'turn-ladder': ('robust-short ladder after the local hand-back body',
                     {'--p4-turn-entry': 'ladder'}),
-    'stock-turn': ('do the stock turn ladder after our first body and a partner word after two held '
-                   'repeats move WS8EOC and K4MSU?', {'--p4-turn-entry': 'ladder', '--p4-ack-flip': '2'}),
+    'stock-turn': ('turn ladder after the first local body and a partner word after two held '
+                   'repeats', {'--p4-turn-entry': 'ladder', '--p4-ack-flip': '2'}),
 }
 
 
@@ -106,16 +106,16 @@ def arguments(air):
     mail.add_argument('--mail-password-file', help='Winlink password file; otherwise prompt or use WINLINK_PASSWORD')
     mail.add_argument('--p4-mail', action='store_true',
                       help='experimental P4 mail preset: SL3 robust-long data, per-packet ACK toggle, '
-                           'QRM guard off, fetching mail client; --level p4-bench by default; '
+                           '0.910 s answers, body break-in, QRM guard off, fetching mail client; --level p4-bench by default; '
                            'explicit flags and --modem-arg override')
     mail.add_argument('--p3-mail', action='store_true',
                       help='experimental mail starting at SL1 with the +603.125 ms initial reply pulse, continued '
                            'through turn changes; fetch, optionally upload with --send')
     mail.add_argument('--p2-mail', action='store_true',
-                      help='experimental PTC-II-style mail: P1 setup/fallback, P2 maximum, 0x6A9 entry at SL1, '
+                      help='experimental P2 mail: P1 setup/fallback, P2 maximum, 0x6A9 entry at SL1, '
                            '+18.75 ms P2 phase; never enters P3')
     mail.add_argument('--p1-mail', action='store_true',
-                      help='the only configuration that has moved mail from this station: stay in P1, announce '
+                      help='P1 ceiling preset: stay in P1, announce '
                            'nothing, open on the call phase. Forgoes P3 entirely')
     mail.add_argument('--no-mail', action='store_true',
                       help='omit every generated --mail-* flag, for an arm with no mail client (e.g. a '
@@ -132,19 +132,19 @@ def arguments(air):
     connect = air.add_argument_group('connect and PACTOR-1')
     connect.add_argument('--call-hush', metavar='N,M',
                          help='go off the air for M cycles after every N unanswered calls (4,6 flew until '
-                              '2026-09-23); default: call every cycle, as an SCS PTC does')
+                              '2026-09-23); default: call every cycle')
     connect.add_argument('--link-retries', type=int, metavar='CYCLES',
                          help='live-link retry limit (modem default 8); separate from connect --retries and '
                               'the hold budget')
     connect.add_argument('--robust', action='store_true',
-                         help="key the SCS Robust Connect (the host's `C %%CALL`) rather than the ordinary call")
+                         help="use robust calling (host `C %%CALL`)")
     connect.add_argument('--connect-fallback-after', type=int, metavar='N',
                          help='with --robust, key the remaining retries as an ordinary connect after N '
-                              'unanswered robust calls')
+                              'unanswered robust calls from the total --retries budget; no extra retries')
     connect.add_argument('--after-connect', choices=('arq', 'listen', 'p1-robust'),
                          default='arq',
                          help="after the answered call: arq runs the link; listen keys nothing; p1-robust follows with the robust opening "
-                              "(implied by --p4-link, the only one that can carry mail)")
+                              "(implied by --p4-link, the P4 opening route)")
     connect.add_argument('--after-connect-cycles', type=int, default=6, metavar='N',
                          help='with --after-connect listen, peer cycles to read before teardown (default %(default)s)')
     connect.add_argument('--no-observe-after-link-down', dest='observe_after_link_down',
@@ -199,13 +199,12 @@ def arguments(air):
                               'payload; hold never asks (default %(default)s)')
     traffic.add_argument('--speed-up-after', type=int, choices=range(1, 10), default=3, metavar='N',
                          help='clean loaded cycles before our P3 IRS asks CS4 (1..9, default %(default)s)')
-    traffic.add_argument('--speed-policy', choices=('current', 'stock'), default='current',
-                         help="the ISS's speed and cycle policy (--p3-speed-policy): current is the flown ladder; "
-                              "stock follows the SCS manual's ISS and is unflown (default %(default)s)")
+    traffic.add_argument('--speed-policy', metavar='POLICY', choices=('current', 'stock'), default='current',
+                         help="sender speed and cycle policy; current is the default; the compatibility alternative is not yet flown")
     traffic.add_argument('--p3-max-try', type=int, choices=range(1, 10), default=2, metavar='N',
-                         help='SCS MAXTry: speed-up trial transmissions (1..9, default %(default)s)')
+                         help='MAXTry: speed-up trial transmissions (1..9, default %(default)s)')
     traffic.add_argument('--p3-max-down', type=int, choices=range(2, 31), default=6, metavar='N',
-                         help='SCS MAXDown: consecutive receive errors before asking for a lower speed '
+                         help='MAXDown: consecutive receive errors before asking for a lower speed '
                               '(2..30, default %(default)s)')
     traffic.add_argument('--p3-maxdown-hold', choices=('held', 'once'), default=ArqConfig.p3_maxdown_hold,
                          help='parity until MAXDown, then CS5 held for that counter; once resets '
@@ -221,8 +220,8 @@ def arguments(air):
                               'for the packet again, and the third CS4 on one counter acknowledges it '
                               '(the IRS in PIII_Complete_1; default on)')
     traffic.add_argument('--p3-repeat-bound', action=argparse.BooleanOptionalAction, default=True,
-                         help='end the link after 36 unacknowledged copies of one P3 counter, as stock '
-                              'ISSs do; --no-p3-repeat-bound repeats for as long as the gateway answers')
+                         help='compatibility option; both forms have no effect. Repeat recovery uses safe descent; '
+                              'silence and local refusal limits remain independent')
     traffic.add_argument('--p3-unread-after-gear', choices=('parity', 'repeat'), default=ArqConfig.p3_unread_after_gear,
                          help="IRS unread copies after CS4 below SL6 or CS6: answer the last accepted "
                               "counter's parity, or repeat the keyed command (default %(default)s)")
@@ -265,8 +264,8 @@ def arguments(air):
                     default=None,
                     help='ack policy for peer bodies and normal short frames; x27 acks every new packet X27 '
                          'and asks a repeat with V27 (default toggle)')
-    p4.add_argument('--p4-robust-parity', choices=('current', 'stock'), default=None,
-                    help='stock places the first robust opening v6/A in a normal-polarity slot from the answered call (default current)')
+    p4.add_argument('--p4-robust-parity', metavar='POLICY', choices=('current', 'stock'), default=None,
+                    help='compatibility alternative places opening v6/A in a normal-polarity slot; default current')
     p4.add_argument('--p4-long-ack', choices=('toggle', 'toggle-t27', 'counter-even-t27'),
                     default=None,
                     help='ack policy for peer long frames (default toggle)')
@@ -279,23 +278,24 @@ def arguments(air):
     p4.add_argument('--p4-chain-reset', type=chain_resets,
                     default=None,
                     help='boundaries restarting the toggle chain (default turn,form)')
-    p4.add_argument('--p4-word-render', choices=('off', 'stock'), default=None,
-                    help='control-word carrier placement: off (legacy zero offsets), stock (measured offsets from body); default off.')
+    p4.add_argument('--p4-word-render', metavar='POLICY', choices=('off', 'stock'), default=None,
+                    help='control-word carrier placement: off uses zero offsets; the compatibility alternative uses body offsets; default off.')
     p4.add_argument('--p4-link-timeout', type=float, default=None, metavar='SECONDS',
                     help='session ceiling in seconds (600; 480 with --p4-mail)')
     p4.add_argument('--p4-hold-cycles', type=int, default=None, metavar='N',
                     help='idle cycles before the hold gives up (default 6; 16 with --p4-mail)')
     p4.add_argument('--p4-answer-offset', type=float, default=None, metavar='SECONDS',
                     help=f'answer after a peer short, body or normal onset (default {ANSWER_S} seconds)')
-    p4.add_argument('--p4-breakin', choices=('stock', 'body', 'y27'), default='stock',
-                    help="how we ask a sending peer for the turn: stock asks with a Y27 + idle 0x40 body and "
-                         "takes only the gateway's own 0x40 body as the grant; body is the 11-25 entry (a bare "
-                         "Y27 to a long peer, and a V27 grants); y27 always asks bare (default %(default)s)")
+    p4.add_argument('--p4-turnaround', type=float, default=None, metavar='SECONDS',
+                    help='ISS turnaround after a peer word before our next packet (runtime default when unset)')
+    p4.add_argument('--p4-breakin', metavar='POLICY', choices=('stock', 'body', 'y27'), default='body',
+                    help="default body accepts V27 or Y27 + 0x40 body grants and asks bare Y27 to a long peer; "
+                         "the compatibility alternative requires the gateway's own 0x40 body grant; y27 always asks bare")
 
     p4.add_argument('--p4-opening', metavar='V[,V...]', help='opening robust shorts (default 7,38; 6,9,8 with --after-robust p4-robust)')
     p4.add_argument('--p4-entry-timeout', type=float, default=20.,
                     help='seconds to wait for the PACTOR-4 opening to be answered, at most 120 (default %(default)s)')
-    p4.add_argument('--p4-arm', choices=P4_ARMS, help='named mail-arm variant, only with --p4-mail (default replica)')
+    p4.add_argument('--p4-arm', metavar='POLICY', choices=P4_ARMS, help='named mail-arm variant, only with --p4-mail (default replica)')
     from hfmodem.shrike.onair import build_parser
     accepted = build_parser()._option_string_actions
     for flag in sorted({f for _, overrides in P4_ARMS.values() for f in overrides}):
@@ -339,14 +339,14 @@ def arguments(air):
                         help="where the control burst sits in its slot: audio-start is the modem's default "
                              "(3 of 3 against 0 of 43 for pulse-center on the roster, confounded with the hour)")
     keying.add_argument('--control-tail', choices=('off', 'repeat'), default='off',
-                        help='repeat adds the 22nd symbol every measured SCS control sends')
+                        help='repeat adds a 22nd control symbol')
     keying.add_argument('--control-stagger', choices=('off', 'lead-5', 'lead-12'),
                         default='off',
                         help='5 ms half-symbol carrier stagger, alternating from this foot. The wrong foot is '
                              'worse than off: fly one arm on each')
     keying.add_argument('--control-phase', choices=('axis', 'diagonal'), default='axis',
                         help='control codeword steps (--p3-control-phase): axis keys 0/180 degrees (flown); '
-                             'diagonal keys 315/135 as stock does and takes that convention off the follow. '
+                             'diagonal keys 315/135 and removes offset following from that convention. '
                              'Unflown')
     keying.add_argument('--crest-limit', default='off', metavar='off|DB',
                         help='hold every P3 data packet and control burst to this peak-to-average ratio in dB '
@@ -550,7 +550,7 @@ def flags(peer, level, args, directory, send):
     if p4_word_render is None and p4_mail_preset:
         p4_word_render = 'off'
     if p4_word_render == 'stock' and not p4_link:
-        raise ValueError('--p4-word-render stock requires --p4-link or --p4-mail')
+        raise ValueError('the selected --p4-word-render policy requires --p4-link or --p4-mail')
     p4_link_timeout = getattr(args, 'p4_link_timeout', None)
     if p4_link_timeout is None:
         p4_link_timeout = 480. if p4_mail_preset else 600.
@@ -561,10 +561,10 @@ def flags(peer, level, args, directory, send):
     if p4_answer_offset is None:
         p4_answer_offset = .900 if p4_mail_preset and arm_name == 'chain-b' and not getattr(
             getattr(args, 'selected_audio', None), 'p4_answer_residual_ms', 0) else ANSWER_S
-    p4_breakin = getattr(args, 'p4_breakin', 'stock')
+    p4_breakin = getattr(args, 'p4_breakin', 'body')
     if not p4_link and (p4_data != 'none'
                         or p4_link_timeout != 600. or p4_hold_cycles != 6
-                        or p4_answer_offset != ANSWER_S or p4_breakin != 'stock'
+                        or p4_answer_offset != ANSWER_S or p4_breakin != 'body'
                         or p4_train_policy != 'repeat'):
         raise ValueError('P4 policy (--p4-train-policy and other P4 knobs) requires --p4-link or --p4-mail')
     supervisor = _supervisor_channel(args, send)
@@ -713,10 +713,12 @@ def flags(peer, level, args, directory, send):
                 ('--p4-link-timeout', p4_link_timeout, 600.),
                 ('--p4-hold-cycles', p4_hold_cycles, 6),
                 ('--p4-answer-offset', p4_answer_offset, ANSWER_S),
-                ('--p4-breakin', p4_breakin, 'stock'),
+                ('--p4-breakin', p4_breakin, 'body'),
                 ('--p4-train-policy', p4_train_policy, 'repeat')):
             if p4_link and (p4_mail_preset or value != default):
                 words += [flag, str(value)]
+        if p4_link and getattr(args, 'p4_turnaround', None) is not None:
+            words += ['--p4-turnaround', str(args.p4_turnaround)]
         if p4_mail_preset:
             words += ['--p4-arm', arm_name]
             long_defaults = {'--p4-long-level': '3', '--p4-ladder-admit': 'u27,x27',

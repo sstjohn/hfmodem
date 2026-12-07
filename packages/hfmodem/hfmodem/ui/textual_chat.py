@@ -138,6 +138,8 @@ def parse_action(line):
     }
     if not args and command in fixed:
         return fixed[command]
+    if command == '/chess':
+        return s.ChessCommand(' '.join(args))
     if command == '/help':
         return s.ChatHelp(' '.join(args))
     if command == '/call' and 1 <= len(args) <= 2:
@@ -889,7 +891,7 @@ class ChatApp(App):
         live = self.view.live
         age = max(0, self.clock() - live.sampled_at)
         channel = '?' if live.identity.channel_hz is None else f'{live.identity.channel_hz / 1000:.3f} kHz'
-        text = (f'{live.identity.mycall} · {live.identity.band_m} m · {channel} · '
+        text = (f'{live.identity.mycall} · {live.identity.protocol.upper()} · {live.identity.band_m} m · {channel} · '
                 f'{live.link.peer or "no peer"} · {live.link.state} · {age:.1f}s old\n'
                 f'{live.operation.phase.value}: {live.operation.description}\n'
                 f'{live.tx.description}\n{live.operation.next_action}')
@@ -982,7 +984,13 @@ class ChatApp(App):
     def render_receive(self):
         query = self._widget('#filter', Input).value.casefold()
         receive = self.view.receive
-        rows = [f'{h.n} {h.call} {h.frequency_hz / 1000:.3f} kHz {h.sn if h.sn is not None else "?"} dB'
+        rows = [f'{h.n} {h.call} {h.frequency_hz / 1000 if h.frequency_hz is not None else "?"} kHz '
+                f'{h.sn if h.sn is not None else "?"} dB'
+                + (f' {h.observation.protocol} {h.observation.channel} {h.observation.source} '
+                   f'{h.observation.validation}'
+                   + (' receive-only' if not h.observation.actionable else '')
+                   + (' coverage incomplete' if not h.observation.coverage_complete else '')
+                   if h.observation else '')
                 for h in receive.heard]
         rows += [f'Slot {r.slot}: {r.state} {" ".join(r.calls) or "anonymous"} {r.audio_hz} Hz'
                  for r in receive.slots]
@@ -1044,6 +1052,10 @@ class ChatApp(App):
             not behind(self._applied[section], requests_stamp) for section in DEPENDENCIES)
 
     async def perform(self, action, *, generation=None):
+        if isinstance(action, s.ChatAnswer) and action.observation_id is None:
+            row = next((h for h in self.view.receive.heard if h.n == action.heard_number), None)
+            if row is not None:
+                action = replace(action, observation_id=row.observation_id, observation_revision=row.revision)
         if (s.effect(action) is not s.Effect.R and
                 action.kind not in ('chat.cancel_wait', 'chat.close', 'chat.exit') and
                 self._dependent_stale()):

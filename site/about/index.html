@@ -1,0 +1,70 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+<!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hfmodem: PACTOR-3 software modem</title>
+<meta name="description" content="A free, open-source HF data modem for PACTOR-1, -2 and -3. It also supports VARA, ARDOP, Robust Packet, ALE, selcall, voice and CW, and monitors text modes.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/release-notice.css"><link rel="stylesheet" href="/logbook.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<aside class="release-notice" aria-label="Experimental prerelease warning"><p><strong>hfmodem is an experimental prerelease for developers only. Do not rely on it for any purpose, especially emergency communications.</strong></p></aside>
+
+<header class="wrap masthead">
+<a class="brand" href="/" aria-label="hfmodem home">hf<span>modem</span></a>
+<nav aria-label="Main navigation"><a href="/">Logbook</a><a href="/about/">About hfmodem</a><a href="/start/">Start</a><a href="/pactor/">Guides</a></nav>
+</header>
+<main id="main">
+<section class="wrap overview-intro">
+<p>hfmodem is a software HF data modem.</p>
+<h1><span>PACTOR-3</span> software modem</h1>
+<p>It runs on a computer that you connect to your radio. It sends and receives Winlink mail with PACTOR-3, VARA and ARDOP, and receives it with PACTOR-1. It monitors many other HF modes and transmits in several at alpha or experimental status, among them Robust Packet, MIL-STD and STANAG data, ALE and selcall, RTTY, CW and synthesized voice.</p>
+<p><a href="/start/">Station setup</a> · <a href="https://github.com/sstjohn/hfmodem">Source</a> · <a href="/">Recorded contacts</a></p>
+</section>
+<section id="modes" class="wrap section">
+<div class="section-head"><p class="eyebrow">Modes</p><h2>Supported modes</h2><p>PACTOR-1, PACTOR-3, VARA and ARDOP are beta. Lanner’s RTTY/SITOR-B/NAVTEX modes, voice and CW are alpha. PACTOR-2, PACTOR-4 and all other modes are experimental. <a href="/pactor-4/">PACTOR-4 protocol and PRNG</a>.</p></div>
+<a class="guide-feature" href="/compared/"><div><h3>Mode comparison</h3><p>Carrier placement, timing and mode parameters</p></div></a>
+<ul class="mode-list">
+<li><a href="/pactor/">PACTOR-1</a> — narrow FSK links and Winlink mail; beta.</li>
+<li><a href="/pactor/">PACTOR-2</a> — PSK data links and P3 bridge openings; experimental.</li>
+<li><a href="/pactor/">PACTOR-3</a> — multicarrier Winlink mail; beta.</li>
+<li><a href="/pactor-4/">PACTOR-4</a> — partial receive, transmit and link support; experimental.</li>
+<li><a href="/vara/">VARA-compatible Kestrel</a> — 500, 2300 and 2750 Hz Winlink mail and VarAC chat; beta.</li>
+<li><a href="/ardop/">ARDOP</a> — Winlink mail and passive reception; beta.</li>
+<li><a href="/robust-packet/">Robust Packet / AX.25</a> — packet data with KISS, Tracker and AGWPE hosts; experimental.</li>
+<li><a href="/rtty/">RTTY</a> — ITA2 text contacts and monitoring; alpha.</li>
+<li><a href="/rtty/">SITOR-B</a> — FEC text reception; alpha.</li>
+<li><a href="/rtty/">NAVTEX</a> — maritime bulletin reception over SITOR-B; alpha.</li>
+<li><a href="/console/#voice-and-cw">CW</a> — Morse transmission, reception and supervised contacts; alpha.</li>
+<li><a href="/console/#voice-and-cw">Voice</a> — speech recognition, synthesized speech and supervised SSB contacts; alpha.</li>
+<li><a href="/stanag/">MIL-STD-188-110 serial</a> — HF data with rate and interleaver detected from the preamble; experimental.</li>
+<li><a href="/stanag/">STANAG 4285</a> — fixed-rate serial HF data; experimental.</li>
+<li><a href="/stanag/">STANAG 4529</a> — narrowband serial HF data; experimental.</li>
+<li><a href="/stanag/">STANAG 4539</a> — variable-rate serial HF data; experimental.</li>
+<li><a href="/stanag/">WBHF</a> — 188-110C appendix D waveforms at 3 kHz; experimental.</li>
+<li><a href="/stanag/">39-tone and 16-tone</a> — parallel HF data waveforms; experimental.</li>
+<li><a href="/stanag/">Binary FSK</a> — selectable-rate HF text and data; experimental.</li>
+<li><a href="/stanag/">188-110A MOD</a> — packed channel-bit monitoring; payload decoding unavailable; experimental.</li>
+<li><a href="/stanag/">ALE</a> — HF scanning, calls and messages; experimental.</li>
+<li><a href="/stanag/">Selcall</a> — selective calling and paging; experimental.</li>
+<li><a href="/sabir/">Sabir</a> — OFDM and narrow FSK beacons and control bursts; experimental.</li>
+</ul>
+</section>
+<section id="results" class="wrap section">
+<div class="section-head"><p class="eyebrow">Results</p><h2>Observed results</h2><p>Mail transfers and remotely received beacons. <a href="/examples/">Explore the recordings and evidence</a>.</p></div>
+<p class="pactor-status">As of December 5, 2026, current P3 entry, delayed-trial ACK, six-repeat safe descent, tail close and staged runtime changes are not yet flown. Earlier mail contacts establish the narrower recorded outcomes. <a href="/reference/docs/pactor3-operation.html">P3 operation</a> · <a href="/reference/docs/pactor-unproto.html">Receive-only unproto</a> · <a href="/reference/docs/pactor-robust.html">Robust connect</a></p>
+<div class="modem-list">
+<article class="modem"><div><span class="index">01</span><h3>PACTOR</h3><span class="protocol">shrike · beta</span></div><div><p class="status">Mail sent and received over PACTOR-3</p><p>Winlink mail sent and received through <a href="/examples/pactor3-long/">VE3KPG</a> and K4MSU, and received through WS8EOC, over hfmodem’s PACTOR-3. Four messages also received through KB5LZK over PACTOR-1, with a normal session close.</p></div><a href="/status/#pactor" aria-label="Read PACTOR evidence">Evidence</a></article>
+<article class="modem"><div><span class="index">02</span><h3>VARA</h3><span class="protocol">kestrel · beta</span></div><div><p class="status">Mail sent and received</p><p>Winlink mail <a href="/examples/vara-receive/">received through N5TW</a> and <a href="/examples/vara-send/">delivered through NS0A</a>.</p></div><a href="/examples/#vara" aria-label="Read VARA evidence">Evidence</a></article>
+<article class="modem"><div><span class="index">03</span><h3>ARDOP</h3><span class="protocol">besra · beta</span></div><div><p class="status">Mail sent and received</p><p>hfmodem received messages through WW2MI and W6IDS. An outbound message through WW2MI reached its destination. Codec checks against ardopcf cover all 59 frame types in both directions.</p></div><a href="/status/#ardop" aria-label="Read ARDOP evidence">Evidence</a></article>
+<article class="modem"><div><span class="index">04</span><h3>sabir</h3><span class="protocol">experimental</span></div><div><p class="status">Beacon decoded at remote receivers</p><p>The hfmodem decoder recovered 40 m beacons from recordings at public receivers 103 and 302 miles away. Two transmitted gears decoded at both receivers.</p></div><a href="/status/#sabir" aria-label="Read sabir evidence">Evidence</a></article>
+</div>
+</section>
+<section id="examples" class="wrap section"><p class="eyebrow">Recorded evidence</p><h2>Hear the contact. Inspect the packets.</h2><p>PACTOR-3 mail at SL6, VARA mail at L9 and ARDOP mail transfers. Each recording states what was received, what was confirmed, and what the replay cannot establish.</p><p><a class="action" href="/examples/">Browse the evidence →</a></p></section>
+<details class="wrap legacy-jumps"><summary>Earlier recording links</summary><p id="tab-pactor"><a href="/examples/logbook/pactor3-long/">VE3KPG · PACTOR-3</a></p><p id="evidence-pactor"><a href="/examples/logbook/pactor3-long/">VE3KPG · PACTOR-3</a></p><p id="pactor-exchange-title"><a href="/examples/logbook/pactor3-long/">VE3KPG · PACTOR-3</a></p><p id="pactor-exchange-desc"><a href="/examples/logbook/pactor3-long/">VE3KPG · PACTOR-3</a></p><p id="tab-vara"><a href="/examples/logbook/vara-send/">NS0A · VARA</a></p><p id="evidence-vara"><a href="/examples/logbook/vara-send/">NS0A · VARA</a></p><p id="vara-exchange-title"><a href="/examples/logbook/vara-send/">NS0A · VARA</a></p><p id="vara-exchange-desc"><a href="/examples/logbook/vara-send/">NS0A · VARA</a></p></details></main><footer class="wrap"><!--colophon--></footer></body></html>

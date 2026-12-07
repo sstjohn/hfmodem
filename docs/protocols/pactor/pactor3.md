@@ -346,8 +346,8 @@ plane the two variable-header columns are reached as channel 5 then channel 12,
 giving 16 dibits, the 32 header bits. The output grid is **symbol-major,
 channel-inner**: channel *t* of symbol *s* at output dibit *s*×18 + *t*, modulo the
 variable-header insertions; 8 symbols × 18 channels = 144 base dibits plus 6
-insertions at channels 5 and 12. Reconstructing each non-variable channel's 8 dibits
-as a 16-bit word (dibit bits LSB first) reproduces the published constant-header
+insertions at channels 5 and 12. Reading each non-variable channel's 8 dibits
+as a 16-bit word (dibit bits LSB first) gives the published constant-header
 codewords.
 
 This 8-symbol structure is a fixed reference pattern used for detection and
@@ -404,7 +404,7 @@ than the first audio sample, lands on the reply boundary.
 The nominal codeword duration used for cycle rotation remains 210 ms. Physical
 pulse extent, including the runout and shaping, is measured separately. Portable
 recorded-waveform comparisons and missing-stagger/runout negative controls are
-in `tests/shrike/test_cs6_waveform.py`; actual SCS acceptance remains a rig test.
+in `tests/shrike/test_cs6_waveform.py`; peer acceptance requires an on-air test.
 
 ### The acknowledgement is the alternation
 
@@ -751,8 +751,7 @@ down **big-endian** (high byte first), the position counter reset per frame. The
 table is the same 256 × uint16 reflected CRC table used for the CRC (polynomial
 0x8408). The transform is its own inverse.
 
-Measured rather than inferred: an all-zero 9-byte case-0 field is reconstructed by
-the receiver as `00 00 11 89 23 12 32 9b`, which is table entries 0x0000, 0x1189,
+For an all-zero 9-byte case-0 field, the receiver reads `00 00 11 89 23 12 32 9b`, which is table entries 0x0000, 0x1189,
 0x2312, 0x329B high byte first. The whitening is applied to the field before the CRC
 reads it, so a transmitter whitens first and the receiver's own pass restores the
 field.

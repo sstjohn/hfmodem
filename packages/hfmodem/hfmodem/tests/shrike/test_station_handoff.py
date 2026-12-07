@@ -227,7 +227,7 @@ def test_native_acquired_call_places_answer_grid_before_the_first_ack(monkeypatc
     rx = onair._SessionRx(host)
     tx.sessrx = rx
     args = onair.build_parser().parse_args(['--mycall', 'N0CALL', '--max-cycles', '1'])
-    delay = onair.ANSWER_D_S if csdelay is None else csdelay * .005
+    delay = onair._p1_answer_delay(tx.settle) if csdelay is None else csdelay * .005
     expected = onair._called_grid(*finding, tx.settle,
         offset_n=round(args.tx_offset*onair.FS), response_delay_s=delay)
     class FirstAnswerComplete(Exception):

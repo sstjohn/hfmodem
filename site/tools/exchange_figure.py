@@ -7,7 +7,7 @@ import json
 import re
 
 ROOT = Path(__file__).resolve().parents[2]
-PAGE = ROOT / 'site/index.html'
+PAGE = ROOT / 'site/about/index.html'
 
 FIGURES = {
     'pactor': dict(

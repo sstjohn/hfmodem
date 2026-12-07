@@ -57,6 +57,9 @@ class BBSServer:
 
     def advertise(self):
         s = self.session
+        if not s.service_ready('bbs', advertisement=True):
+            s.flow.services = None
+            return
         services = (s.flow.services or ('V' if self.catalog is not None else '')).replace('B', '')
         if self.catalog is not None and self.catalog.usable:
             services += 'B'
@@ -64,7 +67,7 @@ class BBSServer:
 
     def valid_link(self):
         s, c = self.session, self.session.client
-        return (c.connected and not c.closed and not s._closing
+        return (s.service_ready('files', generation=self.generation) and c.connected and not c.closed and not s._closing
                 and self.generation == c.link_generation and self.dial == s.flow.dial
                 and self.catalog is not None and self.catalog_generation == self.catalog.generation)
 
@@ -148,6 +151,8 @@ class BBSServer:
         return 'file', self.catalog.read_file(text[4:-1], peer)
 
     def message(self, text):
+        if not self.session.service_ready('files', reply=True):
+            return False
         s, c = self.session, self.session.client
         if text not in ('<BLR>', '<SFRD>', '<SFOK>', '<SFFA>', '<SFAB>') and not text.startswith('<BG:'):
             return False
@@ -171,11 +176,11 @@ class BBSServer:
                 s.emit('bbs_served', peer=s.peer, filename=self.name)
                 self.reset('complete')
             return True
-        from .varac import CALLING_HZ, State
+        from .varac import State
         refusal = '<BLJ>' if text == '<BLR>' else '<BGJ>'
         if (self.catalog is None or self.active or s.files.active or s.steps is not None
                 or s._opening or s.email.waiting or s.mail_ack.busy or s.parking.active
-                or s.flow.state is not State.CONNECTED or s.flow.dial in CALLING_HZ.values()):
+                or s.flow.state is not State.CONNECTED or s.on_calling_channel()):
             c.send_text(refusal)
             return True
         entrance = getattr(s, 'bbs', None)

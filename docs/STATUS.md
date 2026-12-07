@@ -18,7 +18,7 @@ Four messages also received through KB5LZK over PACTOR-1, with a normal session 
 | PACTOR-3 message received | W9SSJ via WS8EOC; complete message saved | Station log |
 | PACTOR-3 outbound mail delivered | W9SSJ via WS8EOC; receipt confirmed by the operator | Message `9WQNVWBDLVOY` |
 | Four messages fetched; session closed normally | KB5LZK; PACTOR-1 throughout the exchange. Message IDs: `JWKY65C2OZES`, `FP8L9JM4Q2L3`, `YQKB3UDBH1KG`, `J7VQ9ZYDX9L5` | Station log |
-| PACTOR-1 payload delivered byte-exact to the peer's host | Virtual audio with Sailer's (HB9JNX) hf-pactor software; frozen-counter and altered-payload negative controls | Bench record |
+| PACTOR-1 payload delivered byte-exact to the peer's host | Independent virtual-audio decode; frozen-counter and altered-payload negative controls | Bench record |
 | PACTOR-1 rate reduction in both directions | Bench tests cover local fallback and requests for the peer to halve its rate | Test suite |
 | PACTOR-2 SL1 entry frame decoded | Independent monitor on the bench | Station bench record |
 | PACTOR-3 payload prefixes decoded at all six speed levels | Reference decoder over virtual audio; idle/CR normalization, wider lock search at SL1/2 | Bench record |
@@ -39,6 +39,25 @@ Recorded PACTOR-3 sessions with [VE3KPG](../evidence/pactor3-ve3kpg-1116/README.
 [VE1YZ](../evidence/pactor3-ve1yz-0924/README.md)
 and [WS8EOC](../evidence/pactor3-ws8eoc-1003/README.md) are in the evidence index.
 
+### Current P3 and robust limits
+
+As of December 5, 2026, the 0.8.0 entry, delayed-trial ACK, six-repeat safe
+descent, tail FF/FQ close and staged runtime changes are **not yet flown**.
+Earlier contacts do not establish these changes. Closing unconfirmed granted
+entry permits one non-overlapping P1 goodbye opportunity, then closes locally.
+Peer shutdown and pending bytes remain unconfirmed. This close is **not yet flown**.
+November 26 robust P3 mail predates the December 3 admission changes and the
+December 5 P4 route correction; both newer paths are **not yet flown**.
+[P3 operation](pactor3-operation.md) · [Robust connect](pactor-robust.md).
+
+### Receive-only unproto
+
+P1 passive text/envelopes and CRC-valid RUP beacons are supported. P1 application
+checks remain unverified. General P2/P3/P4 unproto text and production unproto
+TX are unsupported. There is no reply, connect or automatic retune. Retained
+recordings and software tests cover reception. The integrated monitor is
+**not yet flown** as of December 5, 2026. [SafecomLink guide](pactor-unproto.md).
+
 ### PACTOR-4
 
 **Experimental, partial support. No successful on-air PACTOR-4 mail transfer
@@ -46,16 +65,29 @@ has been demonstrated.** The PACTOR-1 and PACTOR-3 mail results above do not
 establish PACTOR-4 interoperability.
 Recorded gateway greetings from
 [VE3KPG](../evidence/pactor4-ve3kpg-0929/README.md) and
-[K4SPB](../evidence/pactor4-k4spb-1027/README.md) show the current reach:
-PACTOR-4 receive through the Winlink prompt, then no completed data turn.
+[K4SPB](../evidence/pactor4-k4spb-1027/README.md) show earlier reception through the Winlink prompt. Later on-air attempts
+transmitted login/proposal traffic but did not complete uplink mail. By
+December 5, 2026, no accepted complete P4 message or delivery was demonstrated.
+A transmitted proposal does not establish acceptance or delivery.
 
 | Area | Present support | Limit |
 |---|---|---|
-| Reception | Chirp, changeover and selected normal-frame decoding; CRC-valid packets from recordings | Coverage depends on frame type and speed. Normal-long SL6–10 decoders are standalone offline diagnostics, outside live receiver dispatch |
-| Transmission | Robust-short entry and control waveforms, chirp, changeover and selected normal-frame renderers | Incomplete waveform and rate coverage; robust-long transmission is unimplemented |
+| Reception | Chirp, changeover and selected normal-frame decoding; CRC-valid packets from recordings | Coverage depends on frame type and speed. Live normal-long dispatch includes bounded SL5–10 decoding; synthetic audio and shared header assumptions do not establish on-air acceptance at each level |
+| Transmission | Robust-short entry and control waveforms, chirp, changeover and selected normal-frame renderers | Robust-long TX supports SL2/3 SF16 and SL4 SF8; local waveform tests do not establish peer acceptance or completed mail |
 | Link and host stream | Experimental entry, acknowledgments, retries, turn changes and transparent host data | Recorded replay and simulated-peer tests do not establish reliable gateway operation |
 | Winlink | Recorded offline replay reaches a CMS prompt and queues B2F login/proposal traffic | No demonstrated complete on-air message transfer or destination delivery |
 
+Current greeting recovery, repeated V27 eligibility, single-count late
+confirmation and revocable prepared turn requests are **not yet flown**.
+A roughly 400 ms fade at a packet head hidden by local TX can still cause an
+early reply. Crossing-turn changes do not eliminate this unresolved risk.
+Inspect late, missed and blocked decisions; avoid concurrent heavy work.
+A local timeout is not a confirmed peer close. Wait at least three minutes
+before recalling the same peer after an unclosed attempt. Host-load measurements
+are specific to the measured host.
+
+[Opening and robust defaults](pactor4-entry.md) ·
+[Mail operation and troubleshooting](pactor4-mail-experiment.md).
 `--p4-link` and `--p4-mail` select development experiments. They are not part
 of the guided Winlink quickstart. See [packet framing and coverage](protocols/pactor/pactor4-framing.md)
 for the supported frame families and remaining gaps. The [PACTOR-4 protocol guide](viz/pactor4-explained.html)

@@ -125,14 +125,17 @@ def _noise(rng, n, signal, snr_db):
 
 
 def test_track_follows_a_drifting_clock():
+    # Keep the full 600 s / 2.4-symbol drift, at eight times fewer samples.
+    # Both tones fit below Nyquist; this tests the symbol clock, not audio bandwidth.
+    fs = 6000
     rng = np.random.default_rng(21)
     units = rng.random(60000) > 0.5
-    audio = fsk.modulate(units, baud=100.0, f_hi=F_HI, f_lo=F_LO, fs=fsk.FS * (1 + 40e-6))
-    soft = fsk.discriminate(audio, f_hi=F_HI, f_lo=F_LO, baud=100.0)
-    got = (soft > 0)[np.rint(fsk.track(soft, baud=100.0)).astype(np.int64)]
+    audio = fsk.modulate(units, baud=100.0, f_hi=F_HI, f_lo=F_LO, fs=fs * (1 + 40e-6))
+    soft = fsk.discriminate(audio, f_hi=F_HI, f_lo=F_LO, baud=100.0, fs=fs)
+    got = (soft > 0)[np.rint(fsk.track(soft, baud=100.0, fs=fs)).astype(np.int64)]
     assert got.size == units.size
     assert np.array_equal(got, units)
-    solo = _sample(soft, baud=100.0, start=fsk.symbol_phase(soft, baud=100.0)) > 0
+    solo = _sample(soft, baud=100.0, start=fsk.symbol_phase(soft, baud=100.0, fs=fs), fs=fs) > 0
     assert not np.array_equal(solo[:units.size], units)
 
 

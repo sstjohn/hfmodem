@@ -317,7 +317,8 @@ def test_broadcast_matching_bracket_completes_without_reception_claim():
     observed(desk)
     pump(port, lambda: req.id in port._results)
     result = terminal(port, events, req)
-    assert result.state == 'done' and result.result == s.BroadcastResult(1, 'sent')
+    assert result.state == 'done' and result.result == s.BroadcastResult(0, 'sent')
+    assert port.project().broadcast.possibly_outstanding == 0
     assert len(desk.host.kiss.sent) == 1
 
 
@@ -761,7 +762,7 @@ def test_snapshot_every_session_field_uses_its_authoritative_source(monkeypatch)
     expected = {
         'schema': 1, 'controller_id': '', 'revision': 0, 'through_seq': 0, 'sampled_at': 0., 'utc': '',
         'identity': s.Identity('W9SSJ', 'W9SSJ-9', 40, 7106500, 7105000, 12, 2300, False,
-                               (('mode', 'USB'), ('filter', '500'))),
+                               (('mode', 'USB'), ('filter', '500')), 'vara', 'varac', f.channel_plan.id, 1, se.link.attachment),
         'link': s.Link(7, 'established', s.State.CONNECTED, 'N0XYZ', 'host-connected', 41, 'answer',
                         '2026-10-28T12:00:00Z', True, True, False, 50.),
         'operation': s.Operation(s.Phase.QSY, 'source phase', 'source description', 'source next',
@@ -784,7 +785,8 @@ def test_snapshot_every_session_field_uses_its_authoritative_source(monkeypatch)
             s.MailAckState(7, 'active', 'direct', None, None),
             s.ParkingState(True, None, True, True, 30, 100, 1000, True, 1, None, None, (), None, ())),
         'receive': s.Receive(True, -2., '1400 bps',
-            (s.HeardRow(9, 'K1ABC', 12, 500, -4., 30., True, 'AA00aa', 'VB', 'wide', 40, 7106500),),
+            (s.HeardRow(9, 'K1ABC', 12, 500, -4., 30., True, 'AA00aa', 'VB', 'wide', 40, 7106500,
+                        se.heard[0].observation_id),),
             (s.SlotRow(12, 1800, 'active', 32., ('K1ABC', 'K2ABC'), 4, ('B', 'V'), True,
                        'K1ABC', 'K2ABC', 'connected', 22., 77., -3., True),),
             (12,), (('voice', (300., 2700.)),), 125., 77., 50.,

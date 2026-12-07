@@ -2,23 +2,19 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """PACTOR-4 robust LONG transmitter: SL2/3 SF16, SL4 SF8.
 
-PUBLISHED: spreading, chip rate, pulse, RSC components and puncturing.
-DERIVED: field sizes, CRC/whitening and LSB-first packing from the readers.
-VERIFIED against stock: termination, C2 permutations, serialisation, symbol
-walk and Gray DQPSK labels. The reference anchors the body at phase zero.
+Fields use CRC/whitening and LSB-first packing, followed by component coding,
+C2 permutation, serialisation, symbol placement and Gray DQPSK labels.
+The body phase reference is zero.
 
-The four measured SF16 headers are circular means over the
-203 CRC-valid stock copies,
-admitting only copies whose every header symbol reaches 0.6 of the body's
-median amplitude. A first copy, and a recut (counter kept, level or data
-changed, 3 of 3 seen), carries its level's header; every repeat carries the
-one level-blind RQ header. Fitted with each station left out, the literals
-still put all 203 copies in their own class (margin >= 0.22 in whole-header
-correlation); the copies that miss the 0.6 correlation floor are faded or
-weak ones. No fifth class or second mode appeared. How the headers are
-generated is unknown.
+The four SF16 header arrays cover 203 CRC-valid recorded copies. A first copy,
+or a changed level or data field with the same counter, uses its level header.
+Repeats use the level-independent RQ header. Header classification checks keep
+each station out in turn. The minimum whole-header correlation margin is 0.22;
+weak or faded copies can miss the 0.6 correlation floor. Header generation
+and full header meanings remain unspecified.
 
-An empty payload is all IDLE.
+An empty payload is all IDLE. Local waveform tests do not establish peer
+acceptance or completed on-air PACTOR-4 mail.
 """
 from __future__ import annotations
 

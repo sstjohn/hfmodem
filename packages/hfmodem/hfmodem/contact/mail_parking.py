@@ -545,6 +545,8 @@ class MailParking:
                  'notices deferred: /band ready required each session'))
 
     def deposit(self, mail, *, reply=None):
+        if not self.session.service_ready('mail', reply=True):
+            return
         s, c = self.session, self.session.client
         reply = reply or c.send_tag
         try:
@@ -568,9 +570,9 @@ class MailParking:
         s.emit('vmail_parked', id=record['id'], duplicate=duplicate, recipient=record['to'])
 
     def start_delivery(self):
-        from .varac import CALLING_HZ, HostError
+        from .varac import HostError
         s, c = self.session, self.session.client
-        if not c.connected or s.flow.dial in CALLING_HZ.values():
+        if not s.service_ready('mail') or not c.connected or s.on_calling_channel():
             return
         if self.started != c.link_generation:
             self.started = c.link_generation
@@ -618,11 +620,10 @@ class MailParking:
             raise
 
     def _deliver(self, *, opening=False):
-        from .varac import CALLING_HZ
         s, c = self.session, self.session.client
-        if (self.started != c.link_generation or self.stopped == c.link_generation
+        if (not s.service_ready('mail') or self.started != c.link_generation or self.stopped == c.link_generation
                 or not c.connected or c.closed or s._closing or s._quitting
-                or s.flow.dial in CALLING_HZ.values() or s.mail_ack.busy
+                or s.on_calling_channel() or s.mail_ack.busy
                 or c._messages.pending
                 or s.bbs.owned or s.files.active or s.bbs_host.active or s._bbs_waiting
                 or s.email.draft is not None or s.compose is not None
@@ -633,11 +634,12 @@ class MailParking:
             self._send(pending[0])
 
     def check_direct(self, *, preflight=False):
-        from .varac import CALLING_HZ, HostError
+        self.session.require_service('mail')
+        from .varac import HostError
         s, c = self.session, self.session.client
         if (not c.connected or c.closed or s.mail_ack.busy or s.steps is not None
                 or s.bbs.owned or s.files.active or s.bbs_host.active
-                or s.email.draft is not None or s.flow.dial in CALLING_HZ.values()):
+                or s.email.draft is not None or s.on_calling_channel()):
             raise HostError('VMail requires an off-CF link with no other mail or service exchange')
         if preflight:
             s.mail_ack.check()

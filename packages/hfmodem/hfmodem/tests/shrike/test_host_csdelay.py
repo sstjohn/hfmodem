@@ -16,12 +16,36 @@ PTY = pytest.mark.posix_only(
     "the PTC serial endpoint is a pty; Windows has none and refuses a PTC station without a virtual COM bridge")
 
 
+@pytest.mark.parametrize('settle,guard,csdelay', [
+    (.04, .055, 13), (.04, .014, 10), (.035, 0, 9), (.036, 0, 10),
+    (.02, .02, 6), (0, 0, 2)])
+def test_default_csdelay_uses_switching_and_rounds_up_only_whole_samples(
+        tmp_path, settle, guard, csdelay):
+    tx = onair.RadioTx(transmit=False, outdir=tmp_path, settle=settle, tr_switch_s=guard)
+    assert tx.get_host_control('CSDELAY') == csdelay
+    assert tx.validate_host_answer() == csdelay * .005
+
+
+@pytest.mark.parametrize('settle,value,valid', [
+    (.015, 5, True), (.02, 5, False), (.02, 6, True), (.02, 10, True),
+    (0, 1, False), (0, 2, True), (0, 5, True)])
+def test_scs_csdelay_admission_uses_local_switching_not_acquisition_floor(
+        tmp_path, settle, value, valid):
+    tx = onair.RadioTx(transmit=False, outdir=tmp_path, settle=settle, tr_switch_s=0)
+    tx.set_host_control('CSDELAY', value)
+    if valid:
+        assert tx.validate_host_answer() == value * .005
+    else:
+        with pytest.raises(ValueError, match='CSDelay'):
+            tx.validate_host_answer()
+
+
 @pytest.mark.parametrize('value', [10, 18])
 def test_csdelay_places_actual_control_audio_after_the_call_frame(tmp_path, value):
     tx, _, _ = transmitter(tmp_path)
     host = PtcHost(tx)
     client = Client(host)
-    assert host.settings['CSDELAY'] == '18'  # Existing native 90 ms default.
+    assert host.settings['CSDELAY'] == '22'  # This seam starts with 100 ms settle.
     assert client.cmd('#TXD 4').code == ptc.OK
     assert client.cmd(f'#CSD {value}').code == ptc.OK
     assert client.cmd('JHOST0').code == ptc.OK

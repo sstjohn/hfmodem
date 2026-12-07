@@ -935,7 +935,7 @@ def test_completed_all_acknowledgement_does_not_block_periodic_id():
     assert d.session.broadcast.active and not d.ids
     observed(d)
     assert not d.session.broadcast.active
-    assert d.session.broadcast.possibly_outstanding == 1
+    assert d.session.broadcast.possibly_outstanding == 0
     assert not d.ids and not d.session.owed, 'the /all frame names us'
 
 

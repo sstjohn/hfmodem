@@ -5,6 +5,7 @@
 import {checkForwardingPage, forwardTarget} from './forwarding_pages.mjs';
 import {checkDesktop} from './test_desktop_accessibility.mjs';
 import {checkExperimentalGuides} from './test_experimental_browser.mjs';
+import {checkLogbook} from './test_logbook_browser.mjs';
 import {checkGuides} from './test_browser_accessibility.mjs';
 import {checkPactor4} from './test_pactor4_browser.mjs';
 import {checkInspectors,checkReflow} from './test_inspector_accessibility.mjs';
@@ -61,6 +62,7 @@ const page = await browser.newPage({viewport:{width:1280,height:900}});
 page.on('pageerror',error=>runtimeErrors.push({route:'functional checks',message:error.message}));
 await page.route('**/*',route=>new URL(route.request().url()).origin===new URL(origin).origin ? route.continue() : route.abort());
 try {
+ functional.logbook = await checkLogbook(page,origin+'/',axe.source);
  functional.guides = await checkGuides(page,origin+'/');
  functional.pactor4 = await checkPactor4(page,origin+'/');
  functional.experimentalGuides = await checkExperimentalGuides(page,origin+'/',axe.source);

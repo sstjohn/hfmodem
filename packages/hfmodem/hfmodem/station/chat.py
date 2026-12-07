@@ -586,6 +586,10 @@ class Attachment:
                 self.runtime.owner, self.client, lambda hz: self._tune_boundary(hz, received=True),
                 lambda: self.line_state() is False, completed=flow.received_tuned,
                 quitting=lambda: self._cleaning or not self.fence())
+            self.session.link.bind_owner(self.session,
+                execute=self.runtime.retune, tuner=self._tune_boundary, read_dial=self.station.rig.dial,
+                close_host=self._retire_owner, host_retired=lambda: self._closed,
+                modem_retired=lambda: self.host._modem._retired_attachment, valid=self.fence)
             adapter = AttachedSession(self, delivery_evidence=evidence,
                                       delivery_boundary=self.host.delivery_boundary)
             self._hold_power()
@@ -788,6 +792,11 @@ class Attachment:
                 raise HostError(f'chat identification failed: {errors[0]}') from errors[0]
             if not completed.is_set():
                 raise HostError('chat identification did not complete')
+
+    def _retire_owner(self, deadline):
+        self.deadline = deadline
+        self._quit_called = True
+        self.close()
 
     def close(self, *, unwinding=None):
         if self._closed:

@@ -29,8 +29,8 @@ CALIBRATION_SEEDS = tuple(range(210000, 210128))
 VALIDATION_SEEDS = tuple(range(230000, 230032))
 CALIBRATION_DATE = '2026-11-12'
 SORT = 'numpy-aquicksort-f64-small15-v1'
-# NumPy 2.5.2 Darwin arm64: default f64 argsort, generic aquicksort,
-# median-of-three partition and insertion cutoff 15. No stable tie substitution.
+# Frozen from NumPy 2.5.2 Darwin arm64's generic aquicksort. Both receive
+# implementations own this order; host NumPy SIMD dispatch is not the contract.
 SORT_DEPENDENCY = ('2.5.2', 'quicksort', 15)
 # Unit-amplitude, 480-sample tones: centered difference <= 960; ranking
 # gaps span twice the 16*480 score range; envelope comparisons span 4*480.
@@ -38,7 +38,7 @@ BOUNDARY_SCALES = dict(bit=960., rank=15360., origin=15360., split=12., eye=1.,
                        alias=1920., nearest=12., acceptance=12., eligibility=1., ordering=4097.)
 BOUNDARY_EPS = {k: 1e-6 * v for k, v in BOUNDARY_SCALES.items()}
 BOUNDARY_FUNCTIONS = dict(bit='d - median(d) > 0 (anchored); mark-space > 0 (head)',
-    rank='score[reference earlier] - score[reference later]; NumPy default argsort(-score)',
+    rank='score[reference earlier] - score[reference later]; frozen scalar aquicksort',
     origin='score[reference argmax] - max(other scores); first argmax',
     split='(sorted(d)[6]-sorted(d)[5])/max(mean(abs(d)),1e-12) - .70 >= 0',
     eye='median(abs(m-s)/max(m+s,1e-12)) - floor >= 0; floor .35 or .50',
@@ -110,7 +110,7 @@ def reference(x, t0, mode='session'):
                     row['scores'] = value.copy()
                     row['origin'] = row['starts'][int(np.argmax(value))]
                 else:
-                    row['ranked'] = loc['starts'][np.argsort(-value)].tolist()
+                    row['ranked'] = loc['starts'][p1rx._cs_rank(value)].tolist()
             elif frame.f_code in (p1rx._cs_anchored.__code__, p1rx.cs_head.__code__):
                 lo = int(loc['lo'])
                 hi = (min(x.size, int((loc['t0'] + .015) * FS) + 7680) if row['kind'] == 'head'
@@ -118,8 +118,8 @@ def reference(x, t0, mode='session'):
                 row.update(bounds=(lo, hi), padding=0 if row['kind'] == 'head' else 960)
                 if row['kind'] == 'head':
                     row['eligibility'] = [loc['pre'] - 960 + .5]
-                    if 'reach' in loc:
-                        row['eligibility'].append(hi - lo - (loc['reach'] - loc['br']) + .5)
+                    if 'captured' in loc:
+                        row['eligibility'].append(loc['captured'] - loc['base'] - 5760 + .5)
                 else:
                     row['eligibility'] = [hi - lo - loc['base'] - 5760 + .5]
                     if 'top' in loc:
@@ -129,7 +129,7 @@ def reference(x, t0, mode='session'):
                     row['padding'] = loc['T'].n + 479 - (hi - lo)
                 if row['kind'] != 'head' and 'score' in loc:
                     row.update(starts=loc['starts'].tolist(), scores=loc['score'].copy(),
-                               ranked=np.argsort(-loc['score']).tolist())
+                               ranked=p1rx._cs_rank(loc['score']).tolist())
                 candidates = [j for j, a in enumerate(row['attempts']) if a['role'] == 'candidate'
                               and a['reason'] == 'accepted']
                 if value is not None:
@@ -346,8 +346,8 @@ def audit_records(actual, expected, bounds=None):
             consumed = [v['start'] for v in p['attempts'] if v['role'] == 'candidate']
             if consumed != ranked[:len(consumed)]:
                 report['violations'].append(dict(kind='rank_consumption', pass_kind=p['kind']))
-            if p['kind'] != 'head' and p['ranked'] != np.argsort(-p['scores']).tolist():
-                report['violations'].append(dict(kind='numpy_tie_order', pass_kind=p['kind']))
+            if p['kind'] != 'head' and p['ranked'] != p1rx._cs_rank(p['scores']).tolist():
+                report['violations'].append(dict(kind='scalar_tie_order', pass_kind=p['kind']))
             if p['origin'] is not None and p['origin'] != p['starts'][int(np.argmax(p['scores']))]:
                 report['violations'].append(dict(kind='first_argmax'))
             for v in p['attempts']:
@@ -394,8 +394,15 @@ def audit_records(actual, expected, bounds=None):
             if kind == 'head':
                 samples += [int(k + j * 480) for k in starts for j in (-2, -1)]
                 bi = int(np.argmax(scores_b))
-                gn = float(scores_a[bi] - np.delete(scores_a, bi).max())
-                gr = float(scores_b[bi] - np.delete(scores_b, bi).max())
+                if len(starts) == 1:
+                    # A terminal window can hold exactly one alignment:
+                    # its origin is forced, with no floating ranking choice.
+                    if a['origin'] != starts[0] or b['origin'] != starts[0]:
+                        report['violations'].append(dict(kind='forced_origin'))
+                    gn = gr = 0.
+                else:
+                    gn = float(scores_a[bi] - np.delete(scores_a, bi).max())
+                    gr = float(scores_b[bi] - np.delete(scores_b, bi).max())
                 source = first_difference(a, b, samples) if gn != gr else None
                 node = compare('origin', gn, gr, a['origin'], b['origin'], kind, source=source,
                     gap_deviation=float(np.max(np.abs((scores_a[bi] - scores_a)
@@ -417,8 +424,8 @@ def audit_records(actual, expected, bounds=None):
                             - (float(t.mark[k-960]) + float(t.space[k-960])
                                + float(t.mark[k-480]) + float(t.space[k-480])) for k in trials])
                     scores_a, scores_b = head_scores(ta), head_scores(tb)
-                    if np.asarray(trials)[np.argsort(-scores_a)].tolist() != a['ranked']:
-                        report['violations'].append(dict(kind='head_numpy_tie_order'))
+                    if np.asarray(trials)[p1rx._cs_rank(scores_a)].tolist() != a['ranked']:
+                        report['violations'].append(dict(kind='head_scalar_tie_order'))
                     order_a = [trials.index(k) for k in a['ranked']]
                     order_b = [trials.index(k) for k in b['ranked']]
                 else:
@@ -575,9 +582,8 @@ def test_selector_and_invalid_geometry():
     assert not np.any(x)
 
 
-# The reference ranks with NumPy's default argsort, and the engine reproduces its
-# tie order; these orders were recorded under NumPy 2.5.2 (SORT_DEPENDENCY), and
-# any NumPy that ranks ties the same way keeps the reference and the engine equal.
+# Exact portable decision references, recorded under NumPy 2.5.2's generic
+# scalar aquicksort (SORT_DEPENDENCY). Never substitute host SIMD tie orders.
 FROZEN_TIE_ORDERS = {
     15: list(range(15)),
     16: list(range(16)),
@@ -591,14 +597,31 @@ FROZEN_MIXED = ([3.,1,3,2,1,3,2,1,3,1,2,3,1,2,3,1,2,1,3,2,3,1,2,1],
 
 def test_frozen_sort_and_calibration():
     for n, order in FROZEN_TIE_ORDERS.items():
-        assert np.argsort(np.zeros(n)).tolist() == order
+        assert p1rx._cs_rank(np.zeros(n)).tolist() == order
     scores, order = FROZEN_MIXED
-    assert np.argsort(-np.array(scores)).tolist() == order
+    assert p1rx._cs_rank(np.array(scores)).tolist() == order
     assert set(CALIBRATION_SEEDS).isdisjoint(VALIDATION_SEEDS)
     assert {s+1000 for s in CALIBRATION_SEEDS}.isdisjoint({s+1000 for s in VALIDATION_SEEDS})
     for k in BOUNDARY_EPS:
         assert frozen_bounds()[k] == 2 * CALIBRATION_MAX[k] + 1e-6 * BOUNDARY_SCALES[k]
         assert CALIBRATION_DECISIONS[k] > 0
+
+
+@pytest.mark.parametrize('size', [0, 1, 5, 15, 16, 17, 25, 41, 65])
+def test_scalar_rank_is_independent_of_numpy_dispatch(monkeypatch, size):
+    def dispatched_sort(*args, **kwargs):
+        pytest.fail('control ranking must not use host NumPy argsort')
+    monkeypatch.setattr(np, 'argsort', dispatched_sort)
+    scores = np.random.default_rng(8100 + size).permutation(size).astype(float)
+    before = scores.copy()
+    order = p1rx._cs_rank(scores)
+    assert order.dtype == np.intp
+    assert order.tolist() == sorted(range(size), key=lambda k: -scores[k])
+    np.testing.assert_array_equal(scores, before)
+    if size in FROZEN_TIE_ORDERS:
+        assert p1rx._cs_rank(np.zeros(size)).tolist() == FROZEN_TIE_ORDERS[size]
+    scores, expected = FROZEN_MIXED
+    assert p1rx._cs_rank(np.array(scores)).tolist() == expected
 
 
 @pytest.mark.parametrize('poison', ['bound', 'missing', 'selection'])
@@ -646,10 +669,18 @@ def test_cs3_corroboration_and_alias_rejection():
     assert spare['passes'][0]['attempts'][0]['unassigned']
 
 
+@pytest.mark.parametrize('late', [0, 1, 60, 120, 240])
+@pytest.mark.parametrize('cut', [0, 480])
+def test_complete_cs3_at_capture_end_with_late_anchor(late, cut):
+    audio = waveform(2, at=4800, length=10560 - cut)
+    got, _ = assert_records(audio, (4800 + late) / FS)
+    assert got['cs'] == ((2, 0, 0) if not cut else None)
+
+
 def test_ties_and_first_argmax():
     x = np.zeros(16000, np.float32)
     a, _ = assert_records(x, .1)
-    assert a['passes'][0]['ranked'] == np.argsort(np.zeros(25)).tolist()
+    assert a['passes'][0]['ranked'] == FROZEN_TIE_ORDERS[25]
     h = a['passes'][-1]
     assert h['origin'] == h['starts'][0]
     assert h['ranked'] == sorted(h['ranked'])
@@ -734,7 +765,7 @@ def test_neon_parity(mode):
         assert a['attempts'] == b['attempts']
 
 
-@pytest.mark.parametrize('mode,lengths', [('ordinary', (9839, 9840)), ('head', (10559, 10560))])
+@pytest.mark.parametrize('mode,lengths', [('ordinary', (9839, 9840)), ('head', (9839, 9840))])
 def test_integer_support_inequality_edges(mode, lengths):
     for n, margin in zip(lengths, (-.5, .5)):
         a, _ = assert_records(np.zeros(n, np.float32), .1, mode)

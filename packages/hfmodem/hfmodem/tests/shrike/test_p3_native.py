@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 import sys
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -135,10 +136,14 @@ def test_kernel_releases_gil(kernel):
     ready = threading.Event()
     stop = threading.Event()
     progress = [0]
+    checking = [False]
     def worker():
         ready.set()
         while not stop.is_set():
             progress[0] += 1
+            # Return the GIL promptly instead of occupying the 1 s timeslice.
+            if checking[0]:
+                return
     if kernel == 'p3_sampled':
         audio = np.ones(20000)
         idx = np.arange(10000, dtype=np.int64)
@@ -156,14 +161,23 @@ def test_kernel_releases_gil(kernel):
         call = lambda: native.p3_header_scores(values, combs, orders, p3frame.CONSTANT_TEMPLATES,
                                               p3frame.VARIABLE_TEMPLATES, False, out, discrete, uncertain)
     thread = threading.Thread(target=worker)
-    thread.start()
-    ready.wait()
     interval = sys.getswitchinterval()
     try:
+        # Set this before starting the waiter: an existing GIL wait may still
+        # time out at the old interval and falsely satisfy the progress check.
         sys.setswitchinterval(1.)
+        thread.start()
+        ready.wait()
+        started = time.perf_counter()
         before = progress[0]
-        call()
-        assert progress[0] > before
+        checking[0] = True
+        # Allow repeated scheduling opportunities for a short native call.
+        while progress[0] == before and time.perf_counter() - started < .25:
+            call()
+        elapsed = time.perf_counter() - started
+        assert progress[0] > before, 'worker made no progress during native calls'
+        # Progress after the interpreter's normal GIL switch cannot pass.
+        assert elapsed < .5, f'GIL-release proof took {elapsed:.3f} s'
     finally:
         sys.setswitchinterval(interval)
         stop.set()

@@ -38,11 +38,12 @@ class BBSClient:
         self.offer = None
 
     def guard(self):
-        from .varac import HostError, State, CALLING_HZ
+        self.session.require_service('files')
+        from .varac import HostError, State
         s, c = self.session, self.session.client
         if (c.closed or not c.connected or s._closing or s.flow.state is not State.CONNECTED):
             raise HostError('BBS file evidence requires an established link')
-        if s.flow.dial in CALLING_HZ.values():
+        if s.on_calling_channel():
             raise HostError('BBS file evidence requires QSY off the calling frequency')
         if (s.bbs_host.active or s.steps is not None or s._opening or s.email.waiting or s.mail_ack.busy or s.parking.active
                 or c.pending or c.ptt or s._data_status()[0]):
@@ -98,6 +99,8 @@ class BBSClient:
         s.say(f'File offer requested for {name}; no readiness sent. /stop ends this contact.')
 
     def message(self, text):
+        if not self.session.service_ready('files', reply=True):
+            return False
         c = self.session.client
         if (self.waiting or self.receiving) and (
                 not c.connected or c.link_generation != self.generation

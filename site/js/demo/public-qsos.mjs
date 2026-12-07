@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 // Read-only adapter for the curated public logbook. No station services or audio copies.
-const approved = Object.freeze([
-  ['pactor3-send', 'VE1YZ', 'PACTOR-3', 'PACTOR', 'send'],
-  ['pactor3-receive', 'WS8EOC', 'PACTOR-3', 'PACTOR', 'receive'],
-  ['vara-send', 'NS0A', 'VARA', 'VARA', 'send'],
-  ['vara-receive', 'N5TW', 'VARA', 'VARA', 'receive'],
-  ['ardop-send', 'WW2MI', 'ARDOP', 'ARDOP', 'send'],
-  ['ardop-receive', 'W6IDS', 'ARDOP', 'ARDOP', 'receive'],
-].map(Object.freeze));
+import {reviewedReplays as approved} from '../logbook/reviewed.mjs';
 
 export const PUBLIC_QSO_ROUTES = Object.freeze(approved.map(([route]) => route));
 
@@ -24,7 +17,7 @@ function publicText(value, field, optional = false) {
 }
 
 function roster(entries) {
-  check(Array.isArray(entries) && entries.length === approved.length, 'expected exactly six approved examples');
+  check(Array.isArray(entries) && entries.length === approved.length, 'expected the reviewed replay roster');
   const byRoute = new Map(entries.map(entry => [entry?.route, entry]));
   check(byRoute.size === approved.length, 'duplicate example route');
   return approved.map(([route, peer, protocol, manifestProtocol, role]) => {
@@ -93,3 +86,41 @@ export async function loadPublicQsos(fetcher = globalThis.fetch) {
     [route, await readJson(`../../examples/${route}/manifest.json`, fetcher)]));
   return publicQsoRows(entries, Object.fromEntries(pairs));
 }
+
+// Successful station contacts use a mode-independent schema. The old operating
+// desk above retains its published partial-results replay roster.
+export function publicContacts(entries){
+ check(Array.isArray(entries),'catalogue must be an array');
+ const ids=new Set();
+ return Object.freeze(entries.map(entry=>{
+  check(entry&&entry.local==='W9SSJ'&&/^[A-Z0-9/-]+$/.test(entry.peer),'unexpected station identity');
+  check(/^[a-z0-9][a-z0-9-]+$/.test(entry.id)&&!ids.has(entry.id),'duplicate or invalid contact ID');ids.add(entry.id);
+  for(const field of ['mode','activity','band','startedUtc','outcome','audioKind'])publicText(entry[field],field);
+  check(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(entry.startedUtc),'invalid UTC start');
+  check(Number.isFinite(entry.durationSeconds)&&entry.durationSeconds>=0,'invalid recording duration');
+  publicText(entry.feature||'Further recorded contact','feature');
+  check(Number.isInteger(entry.priority)&&entry.priority>0,'missing editorial order');
+  for(const field of ['dialHz','centreHz'])check(entry[field]==null||(Number.isInteger(entry[field])&&entry[field]>0),'invalid frequency');
+  const facts=entry.outcomeFacts;
+  check(facts?.complete===true&&['acknowledged','unconfirmed'].includes(facts.close),'session is incomplete or close is unconfirmed');
+  check(['mail','qso','text','file'].includes(facts.kind),'unknown outcome kind');
+  if(facts.kind==='mail'){
+   for(const key of ['sent','received','delivered'])check(Number.isInteger(facts[key])&&facts[key]>=0,`missing ${key} outcome`);
+   check((facts.sent+facts.received>0||facts.close==='acknowledged')&&facts.delivered<=facts.sent,'no completed mail outcome');
+  }
+  for(const field of ['inspectorHref','listenHref','previewHref']){
+   if(field==='previewHref'&&entry[field]==null)continue;
+   const href=publicText(entry[field],field);
+   check(href.startsWith('/examples/')&&!href.includes('..')&&!href.includes('\\')&&!href.startsWith('//'),'invalid public asset URL');
+  }
+  if(entry.audio!=null){const url=new URL(entry.audio,'https://hfmodem.ssj.lol');check(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password&&!entry.audio.includes('..'),'invalid audio URL');}
+  check(entry.inspectorHref===`/examples/logbook/${entry.id}/`,'contact URL does not match ID');
+  const renderGaps=entry.renderGaps||[];
+  check(Array.isArray(renderGaps),'invalid rendering gaps');
+  for(const gap of renderGaps){publicText(gap.panel,'panel');publicText(gap.why,'gap reason');}
+  check(/^[.t]+\|[.sfcv]+$/.test(entry.trace),'invalid exchange trace');
+  // Explicit projection prevents accidental serialization of provenance extras.
+  return Object.freeze({...Object.fromEntries(['id','local','peer','mode','feature','activity','startedUtc','band','dialHz','centreHz','durationSeconds','outcome','outcomeFacts','inspectorHref','listenHref','priority','audio','audioKind','previewHref','trace'].map(key=>[key,key==='outcomeFacts'?Object.freeze(Object.fromEntries(['kind','complete','close','sent','received','delivered'].filter(k=>k in facts).map(k=>[k,facts[k]]))):entry[key]])),renderState:entry.renderState||'unavailable',renderGaps:Object.freeze(renderGaps.map(gap=>Object.freeze({panel:gap.panel,why:gap.why})))});
+ }));
+}
+export async function loadContactCatalogue(fetcher=globalThis.fetch){return publicContacts(await readJson('../../logbook.json',fetcher));}
