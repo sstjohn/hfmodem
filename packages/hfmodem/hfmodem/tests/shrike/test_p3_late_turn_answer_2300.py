@@ -53,10 +53,12 @@ def test_recorded_late_cs1_settles_actual_pending_breakin(recording):
         s.rx.new_cycle()
         heard, _ = s.rx.control_signal_in(recording[lo:hi], lo, g)
         answers.append(heard)
-    assert arq.CS_ACK in answers
+    # The gateway repeats its CS1 each cycle; the first late window holds one,
+    # read behind the changeover where the gateway puts it.
+    assert answers[0] == arq.CS_ACK
     assert not s.host.arq.unconfirmed_breakin
     assert s.host.arq._inflight.seq == 1
-    assert abs(s.rx._p3_answer_at - 5417580) < 480
+    assert abs(s.rx._p3_answer_at - 5357666) < 480
 
 
 @pytest.mark.parametrize('reason', ['ordinary', 'unkeyed', 'old_buffer'])

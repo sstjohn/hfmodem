@@ -31,6 +31,35 @@ ROUTES = {'flock-compared.html': 'compared', 'pactor-explained.html': 'pactor',
           'stanag-explained.html': 'stanag', 'rtty-explained.html': 'rtty',
           'pactor4-explained.html': 'pactor-4'}
 
+PRIMARY_LINKS = (
+    ('Logbook', '/'), ('About', '/about/'), ('Start', '/start/'),
+    ('Guides', '/compared/'), ('Source', 'https://github.com/sstjohn/hfmodem'),
+)
+FORWARD = re.compile(r'http-equiv="refresh" content="0; url=([^"]+)"')
+
+
+def primary_header(route):
+    path = '/' + route.removesuffix('index.html')
+    section = path.split('/')[1]
+    current_section = None
+    if section in {'logbook', 'examples'}:
+        current_section = '/'
+    elif section in ROUTES.values():
+        current_section = '/compared/'
+
+    links = []
+    for label, href in PRIMARY_LINKS:
+        current = ''
+        if path == href:
+            current = ' aria-current="page"'
+        elif current_section == href:
+            current = ' aria-current="location"'
+        links.append(f'<a href="{href}"{current}>{label}</a>')
+    return ('<header class="masthead">'
+            '<a class="brand" href="/" aria-label="hfmodem home">hf<span>modem</span></a>'
+            '<nav aria-label="Main navigation">' + ''.join(links) + '</nav></header>')
+
+
 # The visible mode switcher is shared by every guide.
 # Source guides retain these same links for offline use.
 MODE_GUIDES = (
@@ -221,15 +250,16 @@ def describe(text, route):
                   f'<meta name="description" content="{description}">', text, count=1)
 
 
-def canonical(path, text, home):
+def canonical(route, text):
     # A forwarding page names its destination; every other page names itself.
-    url = page_url(page_route(path, home))
-    if forward := re.search(r'http-equiv="refresh" content="0; url=([^"]+)"', text):
+    url = page_url(route)
+    if forward := FORWARD.search(text):
         url = urljoin(url, html.unescape(forward[1]))
     return '<link rel="canonical" href="' + html.escape(url, quote=True) + '">'
 
 
 def write_page(path, text, home='./', *, homepage=False, secret_door=True, addressed=True):
+    route = page_route(path, home) if addressed else path.name
     # The warning also reaches guides opened directly rather than via the home page.
     # Replace any older notice with the current warning.
     text = re.sub(r'<aside class="release-notice"[^>]*>[\s\S]*?</aside>', '', text)
@@ -238,6 +268,9 @@ def write_page(path, text, home='./', *, homepage=False, secret_door=True, addre
     if homepage:
         notice = notice.replace('</strong>', ' Do not rely on it for any purpose, '
                                 'especially emergency communications.</strong>')
+    if not FORWARD.search(text):
+        notice += primary_header(route)
+        text = text.replace('</title>', '</title>\n<link rel="stylesheet" href="/navigation.css">', 1)
     if 'class="release-notice"' not in text:
         if re.search(r'<body\b[^>]*>', text):
             text = re.sub(r'(<body\b[^>]*>)', r'\1' + notice, text, count=1)
@@ -254,8 +287,8 @@ def write_page(path, text, home='./', *, homepage=False, secret_door=True, addre
     text = accessibility.enhance(text, home, shortcuts=secret_door)
     head = GOATCOUNTER
     if addressed:
-        text = describe(text, page_route(path, home))
-        head = canonical(path, text, home) + '\n' + head
+        text = describe(text, route)
+        head = canonical(route, text) + '\n' + head
     # Some guides omit the optional head/body tags; every page has a title.
     path.write_text(text.replace('</title>', '</title>\n' + head, 1))
 
@@ -283,10 +316,6 @@ MISSING = '''<!doctype html>
 <meta name="robots" content="noindex">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css"></head><body>
-<header class="wrap masthead">
-<a class="brand" href="/" aria-label="hfmodem home">hf<span>modem</span></a>
-<nav aria-label="Main navigation"><a href="/about/#modes">Modes</a><a href="/about/#results">Results</a><a href="/start/#winlink">Winlink mail</a><a href="/start/#console">Monitor &amp; call</a></nav>
-</header>
 <main class="wrap document">
 <h1>Not found</h1>
 <p>There’s nothing at this address. <a href="/">Back to hfmodem</a></p>
@@ -409,7 +438,7 @@ def markdown(text):
 
 def build(output):
     output.mkdir(parents=True, exist_ok=True)
-    for name in ('style.css', 'release-notice.css', 'favicon.svg', 'CNAME', 'accessibility.css'):
+    for name in ('style.css', 'navigation.css', 'release-notice.css', 'favicon.svg', 'CNAME', 'accessibility.css'):
         shutil.copyfile(ROOT / 'site' / name, output / name)
     shutil.copytree(ROOT / 'site/js', output / 'js', dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns('.*', '__pycache__'))
@@ -464,14 +493,14 @@ def build(output):
         text = (ROOT / 'docs/viz' / filename).read_text()
         text = text.replace('</title>', '</title>\n<link rel="icon" href="../favicon.svg" type="image/svg+xml">', 1)
         text = text.replace('href="guide.css"', 'href="../guide.css"')
+        # Keep the offline guide heading in its source and use the published
+        # masthead as the banner above the mode links and contents disclosure.
+        guide_start = '' if '</head>' in text else '</head>'
         text = re.sub(
-            r'<div class="site-heading">.*?</div>',
-            '<div class="site-heading"><a class="site-home" href="../" '
-            'aria-label="hfmodem home">hfmodem</a>'
-            '<nav class="site-global-nav" aria-label="Main navigation">'
-            '<a href="../about/#modes">Modes</a><a href="../about/#results">Results</a>'
-            '<a href="../start/#winlink">Winlink mail</a><a href="../start/#console">Monitor &amp; call</a></nav></div>', text, count=1)
-        text = text.replace('<a class="site-home" href="../README.md">Documentation</a>', '<a class="site-home" href="../">Logbook</a>')
+            r'<header class="site-header">\s*<div class="site-header-inner">\s*'
+            r'<div class="site-heading">.*?</div>(.*?)</header>',
+            guide_start + r'<div class="site-header"><div class="site-header-inner">\1</div>',
+            text, count=1, flags=re.S)
         text, nav_count = re.subn(r'<nav class="site-nav"[^>]*>.*?</nav>',
                                  lambda _: mode_navigation(filename), text, count=1, flags=re.S)
         if nav_count != 1:
@@ -508,10 +537,6 @@ def build(output):
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../style.css"></head><body>
 <a class="skip" href="#main">Skip to content</a>
-<header class="wrap masthead">
-<a class="brand" href="../" aria-label="hfmodem home">hf<span>modem</span></a>
-<nav aria-label="Main navigation"><a href="../about/#modes">Modes</a><a href="../about/#results">Results</a><a href="../start/#winlink">Winlink mail</a><a href="../start/#console">Monitor &amp; call</a></nav>
-</header>
 <main id="main" class="wrap document">{body}</main>
 <footer class="wrap">{deep}</footer></body></html>'''
         (output / route).mkdir(exist_ok=True)
@@ -595,8 +620,6 @@ def write_reference(output, page, title, body, head=''):
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>'+html.escape(title)+' · hfmodem</title>'+head+
             '<link rel="stylesheet" href="'+home+'style.css"></head><body>'
-            '<header class="wrap masthead"><a href="'+home+'">hfmodem</a>'
-            '<a href="'+home+'docs/">Documentation</a></header>'
             '<main class="wrap document">'+body+'</main><footer class="wrap">'+
             COLOPHON.format(home=home)+'</footer></body></html>')
     (output / page).parent.mkdir(parents=True, exist_ok=True)

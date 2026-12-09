@@ -13,6 +13,8 @@ The implementation is in `host/messages.py`, `host/hostlink.py` and
 `tests/sabir/test_hostapi.py` and `test_m4.py` cover the framing, telemetry and
 host-to-host simulated exchanges.
 
+For an in-process PCM transport, see the [streaming endpoint](STREAMING.md).
+
 ## 1. Framing and attachment
 
 Each frame is a four-byte big-endian body length followed by one CBOR map.

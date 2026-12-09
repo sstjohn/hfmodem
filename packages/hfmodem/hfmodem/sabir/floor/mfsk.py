@@ -11,8 +11,10 @@ Numerology: 1024-sample symbols at 48 kHz (21.33 ms, 46.875 baud) on the
 mapped, 2 bits/symbol. Sync is a 7x7 Costas array (Costas 1984, prior art)
 on the 46.875 Hz single-unit grid -- same band as the data tones -- one block
 every <=56 data symbols, supporting burst detection, timing and per-block CFO
-tracking. The seven grid positions span 281.25 Hz between outer tones;
-spectral skirts and receiver filtering must also be considered.
+tracking. A narrow session control is too short for that spacing to hold up
+under fading, so it carries a block every <=16. The seven grid positions span
+281.25 Hz between outer tones; spectral skirts and receiver filtering must also
+be considered.
 
 Coding: CA-TBCC (``fec.tbcc``) over CRC-terminated byte blocks, PN9-whitened
 and block-interleaved; a gear's ``repeat`` R > 1 tiles the coded stream R
@@ -46,6 +48,7 @@ DATA_UNITS = (0, 2, 4, 6)           # 4 tones, 93.75 Hz apart
 NOISE_UNITS = (1, 3, 5)             # between-tone bins: the noise reference
 GRAY = np.array([0, 1, 3, 2])       # 2-bit value -> tone index
 SEG = 56                            # max data symbols between Costas blocks
+NARROW_SEG = 16                     # ... in a 6-byte narrow session control
 
 HOP = 256                           # sync spectrogram hop
 FINE = 4                            # fine bins per grid unit (11.72 Hz)
@@ -95,15 +98,16 @@ def _plan(n_data: int, seg: int = SEG):
 
 class FloorModem:
     def __init__(self, gear: FloorGear = FLOOR_GEARS["floor"],
-                 threshold: float = 1.5):
+                 threshold: float = 1.5, seg: int = SEG):
         self.gear = gear
         self.tb = CATBCC()
         self.threshold = threshold
+        self.seg = seg
 
     # -- shape ------------------------------------------------------------
     def n_symbols(self, n_bytes: int) -> int:
         n_data = 8 * n_bytes * self.gear.repeat
-        cp, _, dp = _plan(n_data)
+        cp, _, dp = _plan(n_data, self.seg)
         return int(max(cp[-1], dp[-1])) + 1
 
     def duration_s(self, n_bytes: int) -> float:
@@ -127,7 +131,7 @@ class FloorModem:
         coded = (coded ^ pn9(n))[self._perm(n)]
         stream = np.tile(coded, self.gear.repeat)
         tones = GRAY[2 * stream[0::2] + stream[1::2]]
-        cp, cu, dp = _plan(tones.size)
+        cp, cu, dp = _plan(tones.size, self.seg)
         units = np.empty(self.n_symbols(n // 16), dtype=np.int64)
         units[cp] = cu
         units[dp] = 2 * tones
@@ -158,7 +162,7 @@ class FloorModem:
         """Unwhitened coded LLRs, suitable for Chase combining across overs."""
         x = np.asarray(samples, dtype=np.complex128)
         n_data = 8 * n_bytes * self.gear.repeat
-        cp, cu, dp = _plan(n_data)
+        cp, cu, dp = _plan(n_data, self.seg)
         n_sym = self.n_symbols(n_bytes)
         det = self._sync(x, cp, cu, n_sym)
         if det is None:

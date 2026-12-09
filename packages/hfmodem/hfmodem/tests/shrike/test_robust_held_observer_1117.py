@@ -195,9 +195,9 @@ def test_linked_replay_observes_d_without_changing_the_link(tmp_path, monkeypatc
 
             def update(self, *a, **kw):
                 result = original_update(self, *a, **kw)
-                # Bridge setup also updates the caller clock. Compare its
+                # Bridge setup also updates the peer clocks. Compare their
                 # state, as with the witnesses, rather than object addresses.
-                witnesses = ('evidence', 'caller_evidence', '_p1_tx_clock')
+                witnesses = ('evidence', 'caller_evidence', '_p1_tx_clock', '_p2_tx_clock')
                 grids.append({k: repr(v) for k, v in vars(self).items()
                               if k not in (*witnesses, 'sessrx')})
                 grids[-1].update((k, repr(vars(getattr(self, k)))) for k in witnesses)

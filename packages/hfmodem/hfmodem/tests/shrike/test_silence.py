@@ -98,7 +98,7 @@ def _peer_wav(path: Path, *, answers: int, slots: int,
     out = np.zeros((slots + 2) * SLOT_N, np.float32)
     for k in [*range(answers), *again]:
         cs = (pactor1.CS_SPEED if k == 0 else
-              pactor1.CS_ACK_A if not alternate or k % 2 else pactor1.CS_ACK_B)
+              pactor1.CS_ACK_B if alternate and k % 2 else pactor1.CS_ACK_A)
         rf = onair._trim_silence(
             np.asarray(pactor1.control_signal(cs, invert=k % 2), np.float32))
         at = k * SLOT_N + PACKET_N + round(D_MS / 1000 * FS)

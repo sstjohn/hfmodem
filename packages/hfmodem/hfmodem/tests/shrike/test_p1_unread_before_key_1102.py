@@ -130,21 +130,28 @@ def test_it_leaves_the_next_window_its_own_codeword(tmp_path, gap):
     assert abs(_words(seen)[1][2] - 17.37) <= .03, _words(seen)
 
 
-def test_a_span_keyed_by_the_read_is_read_before_the_next_window(tmp_path, gap):
-    """16.12 keys the next burst, whose drain holds 17.37: both go in order,
-    in this one call, before the hold window that would hold 18.61."""
+def test_a_word_read_from_a_span_keys_nothing(tmp_path, gap):
+    """16.12 answers the burst before TX[14]; the gap after TX[14] holds the
+    answer to TX[14] itself, so the packet waits for the hold window."""
     host, sessrx, seen = _sessrx()
     tx = _keyed(tmp_path, gap, host)
-    hold = recorded_pcm(HOLD)
-    def keyed(ev):
-        seen.append(ev)
-        if len(seen) == 1:
-            tx.unread_before_key.append(_span(host, hold, HOLD_02, HOLD_02, tx.live))
-    host.on_rx_event = keyed
+    host.peer, tx.raster = tx, SimpleNamespace(sending=True)
+    held = []
+    host.on_rx_event = lambda ev: (seen.append(ev), held.append(tx.behind_key))
     _read(sessrx, tx, host)
-    assert [(w[0], w[1]) for w in _words(seen)] == [(0, 1), (0, 0)], _words(seen)
-    assert [round(w[2], 1) for w in _words(seen)] == [16.1, 17.4], _words(seen)
+    assert [w[:2] for w in _words(seen)] == [(0, 1)], _words(seen)
+    assert held == [True] and tx.behind_key is False
     assert tx.unread_before_key == []
+
+
+def test_a_burst_answering_a_word_behind_our_carrier_is_refused(tmp_path, gap, capsys):
+    host, _, _ = _sessrx()
+    tx = _keyed(tmp_path, gap, host)
+    keyed = tx.n
+    tx.behind_key = True
+    tx._tx(np.ones(46080, np.float32), "P1 pkt#2 200Bd 7B")
+    assert tx.refused and tx.n == keyed
+    assert "ANSWER READ BEHIND OUR CARRIER" in capsys.readouterr().out
 
 
 def test_a_span_behind_a_newer_word_is_dropped(tmp_path, gap):

@@ -63,7 +63,7 @@ def _ordinary(path, field, swapped):
     waves = []
     tx = SimpleNamespace(
         _note_counter=lambda status: None,
-        _tx_p2=lambda wave, what: waves.append(wave),
+        _tx_p2=lambda wave, what, *, swapped: waves.append(wave),
         p4_probe=None, refused=False,
     )
     used = onair.RadioTx._p2_burst(tx, path, field[:-3], field[-3], swapped=swapped)

@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from . import protocol as P
+from ...core.rigs import RIGS
 from .modem_core import LoopbackModem
 from .server import HostServer
 from ...core import band, config, cwid, identification, levels, posix, rates
@@ -60,7 +61,7 @@ def parser() -> argparse.ArgumentParser:
                     help="the echo peer's callsign to ARQCALL (--modem besra)")
 
     rg = ap.add_argument_group("real radio (overrides --modem)")
-    rg.add_argument("--radio", choices=("ft891", "g90", "x6100"),
+    rg.add_argument("--radio", choices=tuple(RIGS),
                     help="drive this rig: audio over the sound card, PTT/CAT over hamlib")
     rg.add_argument("--serial", help="rig CAT serial device (e.g. /dev/ttyUSB0)")
     rg.add_argument("--rigctl", default="rigctl",

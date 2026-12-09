@@ -251,6 +251,7 @@ def hold_window(s, tx, live, g, slot):
                  slot=nxt, boundary=tx.boundary, key_at=tx.key_instant(g, nxt),
                  whole=live.audio[:0], prev_start=live.pos, settle_n=SETTLE_N,
                  flowing=False, quiet=False, listen=False, long_slot=None, long_crc=None,
+                 p2_prefix=live.audio[:0], p2_origin=live.pos,
                  args=SimpleNamespace(replay=False))
     exec(compile(code, onair.__file__, 'exec'), scope)
     return scope

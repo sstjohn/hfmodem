@@ -46,6 +46,7 @@ from functools import lru_cache
 from typing import Iterator, NamedTuple
 
 import numpy as np
+from scipy.ndimage import maximum_filter1d
 
 from . import p1rx, p2rx, p3frame, p3rx, pactor2, placement, rx, session, spec
 
@@ -725,6 +726,19 @@ CS_HOP_S = 0.001        # and how far it advances
 # would hold the GIL for its length. 128 keeps each numpy call near 0.2 ms on the
 # Mac, and every chunk enters Python, which is where `gil.breathing` naps.
 CS_CHUNK = 128
+CS_RANGE = 1e-3
+"""The quietest passband the profile believes near a burst: 60 dB under the
+loudest bin within `CS_RANGE_S`. Below it a median is not band noise but a
+filter's skirt. A linear-phase receive filter rings 60-70 dB down for tens of
+milliseconds either side of a burst; on a noise-free channel (hfinterop awgn/1
+without noise, against hf, e98419b5a) that ringing over a near-zero median read
+26x, merged with the burst, and put every control signal's onset 30 ms early --
+outside the anchored reader's search, so 413 of hf's 481 answers went unread,
+its CS4 speed-ups among them."""
+
+CS_RANGE_S = 0.050
+"""How far from a burst its own ringing reaches, and no further: a loud burst
+must not lift the floor under a weak one elsewhere in the window."""
 
 
 def _cs_profile(seg: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -757,13 +771,16 @@ def _cs_profile(seg: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         strides=(h * seg.strides[0], seg.strides[0]), writeable=False)
     win = _window(w)
     n = len(frames)
-    p1, wide = np.empty(n), np.empty(n)
+    p1, wide, g, peak = np.empty(n), np.empty(n), np.empty(n), np.empty(n)
     for k in range(0, n, CS_CHUNK):
         F = np.abs(np.fft.rfft(frames[k:k + CS_CHUNK] * win, axis=1))
-        g = np.median(F[:, band], axis=1) + 1e-12
-        p1[k:k + CS_CHUNK] = F[:, tone].mean(axis=1) / g
-        wide[k:k + CS_CHUNK] = F[:, wideband].mean(axis=1) / g
-    return p1, wide, (np.arange(n) * h + w / 2) / FS
+        g[k:k + CS_CHUNK] = np.median(F[:, band], axis=1)
+        p1[k:k + CS_CHUNK] = F[:, tone].mean(axis=1)
+        wide[k:k + CS_CHUNK] = F[:, wideband].mean(axis=1)
+        peak[k:k + CS_CHUNK] = F[:, band].max(axis=1)
+    reach = 2 * int(round(CS_RANGE_S / CS_HOP_S)) + 1
+    g = np.maximum(g, maximum_filter1d(peak, reach) * CS_RANGE) + 1e-12
+    return p1 / g, wide / g, (np.arange(n) * h + w / 2) / FS
 
 
 # WHETHER ANYTHING WAS THERE, decided on how long the FSK-tone energy LASTED and

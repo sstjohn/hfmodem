@@ -3,7 +3,6 @@
 .ledger{padding-block:1rem 3rem}
 .ledger h1{font:700 1.6rem/1.2 var(--sans);letter-spacing:0;margin:.3rem 0}
 .ledger .eyebrow{letter-spacing:0;font-size:.875rem;margin:0}
-.masthead{padding-block:1rem;flex-wrap:wrap}.masthead nav{flex-wrap:wrap;gap:1rem}.masthead nav a{font-size:.875rem}
 .ledger-count{font:1rem/1.5 var(--sans);margin:.5rem 0;color:var(--muted)}
 .ledger-filters{display:flex;flex-wrap:wrap;gap:.75rem;align-items:start;border-block:1px solid var(--line);padding:.6rem 0;margin:.6rem 0}
 .ledger-filters details{position:relative;min-width:6rem}.ledger-filters summary{padding:.45rem .6rem;border:1px solid var(--line);font-size:1rem}
@@ -30,29 +29,29 @@
 body[data-contact]{color-scheme:light;--bg:#f5f4ef;--panel:#eeede7;--ink:#242522;--muted:#62635d;--line:#cdcec5;--accent:#b63827;font-size:16px;line-height:1.6}
 body[data-contact] p{font-size:1rem}body[data-contact] :is(label,select,button,dl,details,.caption,#clock,.eyebrow,.waterfall-legend,.linkgrid span,.packetheading,.packetfooter,.receiver .stats,#events time,#events small,.inspectiongroup,.modeguide table,.sourcebar,#selection){font-size:.875rem}
 body[data-contact] h2{font-size:1.125rem}body[data-contact] :is(.linkstate,.sourcebar,.receiver,button,select,.eventfilters input){background:var(--panel);color:var(--ink);border-color:var(--line)}
-body[data-contact] :is(#badge,#linkPhase,#linkActivity,#exchangeNote,#packetMode,#plotBasis,.inspectiongroup,.receiver h3,.receiver .stats,#notice,#selection){color:var(--ink)}
-body[data-contact] #badge{border-color:var(--line)}body[data-contact] .sender-tx{color:#6942a3}body[data-contact] .sender-rx{color:#006756}body[data-contact] .sender-selected{color:#805200}
+body[data-contact] :is(#linkPhase,#linkActivity,#exchangeNote,#packetMode,#plotBasis,.inspectiongroup,.receiver h3,.receiver .stats,#notice,#selection){color:var(--ink)}
+body[data-contact] .sender-tx{color:#6942a3}body[data-contact] .sender-rx{color:#006756}body[data-contact] .sender-selected{color:#805200}
 body[data-contact] #events button span{color:var(--ink)!important}body[data-contact] #play{background:var(--ink);color:var(--bg)}body[data-contact] .example-footer{font-size:.875rem}
 body[data-contact] :is(.stationrails,#ladder button .flight,#ladder button time,#ladder button small){color:var(--ink)!important}body[data-contact] #ladder button.future{opacity:1}
-body[data-contact] :is(header a,.sourcebar a,.panel p>a,#evidence-tables>a){display:inline-flex;align-items:center;min-height:44px;min-width:44px}
-body[data-contact] :is(button,select,summary){min-width:44px}body[data-contact] :is(.panel,.receiver,button,select,canvas,#badge){border-radius:0}
+body[data-contact] :is(.sourcebar a,.panel p>a,#evidence-tables>a){display:inline-flex;align-items:center;min-height:44px;min-width:44px}
+body[data-contact] :is(button,select,summary){min-width:44px}body[data-contact] :is(.panel,.receiver,button,select,canvas){border-radius:0}
 body[data-contact] #anatomyParts{flex-wrap:wrap}body[data-contact] #anatomyParts button{flex-basis:100px!important;min-width:44px;height:auto;white-space:normal;background:var(--panel);color:var(--ink);border-color:var(--line)}body[data-contact] #anatomyParts button.current{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 body[data-contact] #evidence-tables table{border-collapse:collapse;width:100%;font-size:.875rem}body[data-contact] #evidence-tables :is(th,td){text-align:left;padding:.5rem;border-bottom:1px solid var(--line);vertical-align:top}
 body[data-contact] #evidence-tables td:last-child{font-family:monospace;overflow-wrap:anywhere;max-width:32rem}body[data-contact] #evidence-tables .table-wrap{overflow:auto;max-height:32rem}body[data-contact] :is(#signal-values,#waterfall-peaks){white-space:pre-wrap;overflow-wrap:anywhere}body[data-contact] [hidden]{display:none!important}
 .overview-intro{padding-top:1.5rem}.overview-intro>p:first-child{margin:0;font-size:1.125rem}.overview-intro h1{font-size:1.6rem;letter-spacing:0}.mode-list{padding-left:1.2rem}.mode-list li{margin:.4rem 0}.overview-intro~.section .guide-feature{display:block;border:0;padding:0;background:none;min-height:44px}.overview-intro~.section .section-head{display:block}.overview-intro~.section .section-head h2{font-size:1.4rem}.overview-intro~.section .modem{border-radius:0;background:none}.overview-intro~.section .index{display:none}
 @media(prefers-color-scheme:dark){body[data-contact]{color-scheme:dark;--bg:#20221f;--panel:#292c27;--ink:#f0f0e7;--muted:#b3b6aa;--line:#4e5348;--accent:#f18d74}body[data-contact] .sender-tx{color:#b8a2ef}body[data-contact] .sender-rx{color:#59d9c0}body[data-contact] .sender-selected{color:#ffce64}}
-@media(max-width:650px){.ledger-table{min-width:52rem}.masthead nav{margin-left:0}.ledger-filters{gap:.5rem}.ledger-filters input[type=search]{max-width:10rem}body[data-contact] header{flex-wrap:wrap}body[data-contact] .transport{gap:.7rem}}
+@media(max-width:650px){.ledger-table{min-width:52rem}.ledger-filters{gap:.5rem}.ledger-filters input[type=search]{max-width:10rem}body[data-contact] .transport{gap:.7rem}}
 
 .filter-group{margin:.5rem 0}.filter-group>summary{min-width:44px;display:list-item}
 body[data-contact] a:not(.skip),.contact-field>a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}
 body[data-contact] #ladder button,body[data-contact] #events button:hover{background:var(--panel);color:var(--ink)}
 body[data-contact] #ladder :is(time,small){font-size:.875rem}
-.masthead>a,.ledger a:not([tabindex="-1"]),footer a,.overview-intro a,.overview-intro~section a:not(.guide-feature){display:inline-flex;align-items:center;min-height:44px;min-width:44px}
+.ledger a:not([tabindex="-1"]),footer a,.overview-intro a,.overview-intro~section a:not(.guide-feature){display:inline-flex;align-items:center;min-height:44px;min-width:44px}
 /* A link inside a sentence keeps the line; inline text links are exempt from target size. */
 .overview-intro .firsts a{display:inline;min-height:0;min-width:0}
 body[data-contact] pre{font-size:.875rem}
 body[data-contact] .bytespanel pre{background:var(--bg);color:var(--ink);border-color:var(--line)}
-.masthead nav a,.legacy-jumps a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}
+.legacy-jumps a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}
 .field-scroll{padding:8px}
 body[data-contact] .panels:has(>.panel[hidden]){grid-template-columns:1fr}
 
@@ -90,7 +89,7 @@ body[data-contact] .panel h2,body[data-contact] #evidence-tables h2{font:.8125re
 .mode-list{columns:2 24rem;column-gap:3rem;list-style:none;padding:0;border-top:1px solid var(--line)}.mode-list li{break-inside:avoid;margin:0;border-bottom:1px solid var(--line);font-size:.9375rem}.mode-list li+li{margin:0}
 .ledger-table :is(th,td){overflow-wrap:normal}.ledger-table th,.ledger-table td:nth-child(-n+4){white-space:nowrap}
 .sheet .plate{position:relative}.sheet .plate i{position:absolute;box-sizing:content-box;margin:-3px;border:1px solid #f0f0e7;padding:2px;pointer-events:none}
-.contact-band{margin:1rem 0 0}.contact-band img,.contact-band .trace{display:block;width:100%;image-rendering:pixelated}.contact-band img{height:4.5rem;background:#0a101a}.contact-band .trace{height:1.25rem;margin-top:3px}
+.contact-band{margin:1rem 0 0}.contact-band img,.contact-band .trace{display:block;width:100%;image-rendering:pixelated}.contact-band img{height:4.5rem;background:#0a101a}.contact-band img.spectrum-detail{image-rendering:auto}.contact-band .trace{height:1.25rem;margin-top:3px}
 body[data-contact] .contact-band figcaption{font:.75rem/1.5 var(--mono);letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-top:.5rem}
 
 .field-touch{display:none}

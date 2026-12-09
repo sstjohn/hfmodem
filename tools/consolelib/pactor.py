@@ -57,7 +57,7 @@ LEVELS = {
 
 # The assessed profile, unchanged. Everything an arm may vary is a flag below.
 FLOWN = ('--retries', '20', '--max-cycles', '32', '--hold', '96',
-         '--p1-grant-only', '--p1-status-bits45', '3', '--p1-setup-phase', 'reply',
+         '--p1-grant-only', '--p1-status-bits45', '3', '--p1-setup-phase', 'call',
          '--p3-entry', 'template', '--announce-lower', '--p3-entry-stagger',
          '--p3-entry-rise', '--p3-speed-up', 'auto', '--over',
          '--p3-control-waveform', 'current',
@@ -160,9 +160,9 @@ def arguments(air):
     connect.add_argument('--unannounced', action='store_true',
                          help='advertise nothing and go up anyway (--p3-uninvited in place of the grant flag). '
                               'The uninvited entry opens at SL3; --entry-sl 1 removes that confound')
-    connect.add_argument('--setup-phase', choices=('reply', 'call'), default='reply',
-                         help='which phase opens the link; call moved four messages at KB5LZK on 09-11 '
-                              '(P1-only or P4-entry arms)')
+    connect.add_argument('--setup-phase', choices=('reply', 'call'), default='call',
+                         help="the PACTOR-1 sender's FSK phase: call keeps our call train's (default); "
+                              "reply adopts the peer's control-signal sense, as flown before 12-08")
     connect.add_argument('--p1-level-digit', type=int, choices=(1, 2, 3, 4), default=1,
                          help="the announcement's leading digit, the 1990 level declaration (default %(default)s)")
     connect.add_argument('--p1-supervisor', nargs='+', default=[], metavar='BLOCK',
@@ -176,10 +176,6 @@ def arguments(air):
     entry.add_argument('--entry-sl', type=int, choices=range(1, 7), default=3, metavar='1..6',
                        help='speed level an UNINVITED P3 entry opens at (default %(default)s); a granted one '
                             'always opens at 1. All 27 uninvited entries on record opened at 3, which voids them')
-    entry.add_argument('--cs4-turn-open', choices=('next', 'sl3'), default='next',
-                       help="level our turn opens at after the gateway's CS4 answers our changeover: next, "
-                            "or min(SL3, top) with a one-rung fallback where the speed policy climbs; at SL3 "
-                            "or above, next (default %(default)s)")
     entry.add_argument('--changeover-answer', choices=('cs1', 'cs4', 'cs5', 'cs5-every'),
                        default='cs1', help='P3 changeover answer; cs4/cs5 apply to up to three copies '
                        'of the same changeover, each read in its own slot (default %(default)s)')
@@ -596,9 +592,6 @@ def flags(peer, level, args, directory, send):
         words += ['--p3-maxdown-hold', maxdown_hold]
     if getattr(args, 'p3_tx_gear_hold', False):
         words += ['--p3-tx-gear-hold']
-    turn_open = getattr(args, 'cs4_turn_open', 'next')
-    if turn_open != 'next':
-        words += ['--p3-cs4-turn-open', turn_open]
     answer = getattr(args, 'changeover_answer', 'cs1')
     if answer != 'cs1':
         words += ['--p3-changeover-answer', answer]
@@ -654,7 +647,7 @@ def flags(peer, level, args, directory, send):
                 or p4_link or args.unannounced
                 or args.p1_mail or args.pactor1_only
                 or args.changeover_p1_cs or args.p3_fallback
-                or args.setup_phase != 'reply'
+                or args.setup_phase != 'call'
                 or args.control_placement != 'audio-start'):
             raise ValueError('--p3-mail requires the granted P3 profile '
                              'without timing trials or forced modes')
@@ -688,8 +681,6 @@ def flags(peer, level, args, directory, send):
         if (timing_trial or entry_trial or args.unannounced or args.p1_mail or args.pactor1_only
                 or after_connect == 'listen'):
             raise ValueError('P4 opening conflicts with forced modes or P3 timing trials')
-        if args.setup_phase == 'call' and after_robust == 'p4-robust':
-            raise ValueError('--setup-phase call requires a P1 payload ACK before --after-robust p4-robust')
         timeout = args.p4_entry_timeout
         if not 0 < timeout <= 120:
             raise ValueError('--p4-entry-timeout must be positive and at most 120 seconds')
@@ -810,7 +801,7 @@ def flags(peer, level, args, directory, send):
         words = _without(words, '--p1-grant-only', ('--p1-status-bits45', 1))
         words.append('--p3-uninvited')
     if args.p1_mail:
-        args.pactor1_only, args.setup_phase = True, 'call'
+        args.pactor1_only = True
     if args.pactor1_only:
         # The modem zeroes the announce bits itself for a PACTOR-1 mail arm, but only
         # where the flag was left unset. Hard-coding them here advertised an upgrade
@@ -823,7 +814,7 @@ def flags(peer, level, args, directory, send):
                              'drop --unannounced and --pactor1-only')
         words = _without(words, '--p1-grant-only', ('--p1-status-bits45', 1))
         words.append('--pactor2-only')
-    if args.setup_phase != 'reply':
+    if args.setup_phase != 'call':
         words = _without(words, ('--p1-setup-phase', 1)) + ['--p1-setup-phase', args.setup_phase]
     words += ['--tx-drive', f'{args.tx_drive:g}', '--p1-drive', f'{args.p1_drive:g}']
     for flag, watts in (('--p1-watts', level['p1_watts']), ('--p3-watts', level['p3_watts'])):
@@ -1074,7 +1065,7 @@ def _p2_mail_flags(level, args, directory, send):
                     'changeover_p1_cs')
     if (any(getattr(args, name, False) for name in incompatible)
             or getattr(args, 'timing_reply_delay', None) is not None
-            or args.setup_phase != 'reply'
+            or args.setup_phase != 'call'
             or args.control_placement != 'audio-start'
             or args.control_tail != 'off' or args.control_stagger != 'off'):
         raise ValueError('--p2-mail requires the P2 mail profile without P1/P3/P4 '
@@ -1102,7 +1093,7 @@ def _p2_mail_flags(level, args, directory, send):
         words += ['--mail-send', str(send)]
     return words, dict(p2_mail=True, max_pactor_level=2,
                        p1_status_bits45=1, p1_entry_response='0x6A9',
-                       entry_sl=1, max_speed_level=3, setup_phase='reply',
+                       entry_sl=1, max_speed_level=3, setup_phase='call',
                        speed_up=args.speed_up,
                        long_cycle=args.long_cycle, link_retries=retries,
                        tx_drive=args.tx_drive, p1_drive=args.p1_drive,

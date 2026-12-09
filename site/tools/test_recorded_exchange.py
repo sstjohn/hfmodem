@@ -279,7 +279,8 @@ def test_pactor_summary_counts_controls_as_frames_and_excludes_energy():
 def test_pactor_page_separates_mail_and_frame_counts():
     entry=dict(id='contact',local='W9SSJ',peer='W1ABC',mode='PACTOR-3',band='40 m',started_utc='2026-09-27T07:31:40Z',
                label='1 sent · 0 received',activity='Winlink mail',outcome=dict(sent=1),assets=[])
-    manifest=dict(session=dict(dial_hz=7089500),frame_counts=dict(transmitted=20,received=17))
+    manifest = dict(session=dict(dial_hz=7089500), waterfall={'tiles': []},
+                    frame_counts=dict(transmitted=20, received=17))
     with patch.object(exchange,'gaps',return_value=[]),patch.object(exchange,'staged',return_value=None):
         page=exchange.render(entry,manifest,replay_base='./')
     assert 'Frame evidence · independent of playhead state' in page
@@ -288,6 +289,7 @@ def test_pactor_page_separates_mail_and_frame_counts():
     assert '0 received' not in page
     assert '17 received frames (including controls)' in page
     manifest['frame_counts']['recording_aligned']=False
+    manifest.pop('waterfall')
     with patch.object(exchange,'gaps',return_value=[]),patch.object(exchange,'staged',return_value=None):
         page=exchange.render(entry,manifest,replay_base='./')
     assert 'Live receiver: 17 frames received' in page

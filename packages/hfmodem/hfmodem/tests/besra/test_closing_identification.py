@@ -4,11 +4,13 @@
 
 Frame-level handshakes here establish owner semantics, not stock RF timing.
 """
+import socket
+
 import numpy as np
 import pytest
 
 from hfmodem.besra.arq import session as S
-from hfmodem.besra.arq.modem import BesraModem
+from hfmodem.besra.arq.modem import ID_INTERVAL_S, BesraModem
 from hfmodem.besra.host.protocol import ArdopState
 from hfmodem.besra.phy import modulator
 from hfmodem.besra.phy.cwid import render_cwid
@@ -85,7 +87,7 @@ def test_periodic_id_uses_an_iss_turn_and_does_not_spend_payload_credit(monkeypa
     modem, _, _, received, _ = setup()
     _, sid = connect(modem)
     frames.clear()
-    modem._clock = 600
+    modem._clock = ID_INTERVAL_S
     modem.send(0xff, b'', sid)
     assert frames == [0xff] and not received
     modem.transmit(b'original')
@@ -94,12 +96,41 @@ def test_periodic_id_uses_an_iss_turn_and_does_not_spend_payload_credit(monkeypa
     assert modem._session.accepted_total == len(b'original')
     # The ID's duration counts toward the next data-repeat deadline, and a
     # further ISS turn before the next interval cannot insert another ID.
-    modem._clock = 601
+    modem._clock = ID_INTERVAL_S + 1
     assert modem.send(0x24, b'', sid) == pytest.approx(.1)
     assert frames.count(0x30) == 1
-    modem._clock = 1201
+    modem._clock = 2*ID_INTERVAL_S + 1
     assert modem.send(0x24, b'', sid) == pytest.approx(.2)
     assert frames.count(0x30) == 2
+
+
+def test_irs_through_a_long_upload_never_breaks_and_identifies_when_the_peer_idles(monkeypatch):
+    frames = []
+    def render(ft, *args, **kwargs):
+        frames.append(ft)
+        return np.ones(1200, dtype='<i2')
+    monkeypatch.setattr(modulator, 'render_frame', render)
+    modem, _, _, received, _ = setup()
+    session, sid = connect(modem)
+    session.on_receive(S.BREAK, b'', sid, True)
+    assert modem.state == ArdopState.IRS
+    data = 0x48
+    for second in range(0, int(ID_INTERVAL_S), 5):
+        modem.tick(second)
+        session.on_receive(data, b'upload', sid, True)
+        data ^= 1
+    assert 0x30 not in frames and S.BREAK not in frames
+    for second in range(int(ID_INTERVAL_S), int(ID_INTERVAL_S) + 120, 5):
+        modem.tick(second)
+        session.on_receive(data, b'upload', sid, True)
+        data ^= 1
+    assert S.BREAK not in frames and 0x30 not in frames and modem.state == ArdopState.IRS
+    session.on_receive(S.IDLE, b'', sid, True)
+    assert modem.state == ArdopState.IRStoISS
+    session.on_receive(S.DATAACK_MAX, b'', sid, True)
+    modem.tick(ID_INTERVAL_S + 123)
+    assert frames[-2:] == [0x30, S.IDLE]
+    assert received[-1] == ('IDF', b' W9SSJ-7:[NO-GS] ')
 
 
 def test_end_emits_id_before_terminal_and_never_credits_unconfirmed_originals():
@@ -144,16 +175,44 @@ def test_peer_disc_defers_id_and_blocks_replacement_until_completion():
     assert len(samples) == 2
 
 
-@pytest.mark.parametrize('cancel', ['abort', 'stop'])
-def test_cancelled_closing_id_cannot_transmit_on_later_contact(cancel):
+@pytest.mark.parametrize('cancel,ids', [('abort', 1), ('stop', 0)])
+def test_abort_keys_the_pending_closing_id_and_stop_cancels_it(cancel, ids):
     modem, _, _, received, samples = setup()
     session, sid = connect(modem)
     session.on_receive(S.DISC, b'', sid, True)
     before = len(samples)
     getattr(modem, cancel)()
     modem.tick(100)
-    assert len(samples) == before and not received
+    assert len(samples) == before + ids
+    assert received == [('IDF', b' W9SSJ-7:[NO-GS] ')] * ids
     assert not modem.identification_pending
+
+
+def test_host_gone_during_closing_wait_keys_the_closing_id():
+    modem, host, _, received, samples = setup()
+    session, sid = connect(modem)
+    session.on_receive(S.DISC, b'', sid, True)
+    before = len(samples)
+    host._cmd_sock, peer = socket.socketpair()
+    with peer:
+        host._host_link_lost(host._cmd_sock)
+    assert len(samples) == before + 1 and not modem.identification_pending
+    assert received == [('IDF', b' W9SSJ-7:[NO-GS] ')]
+    modem.tick(100)
+    assert len(samples) == before + 1
+
+
+def test_refused_closing_id_on_abort_reports_fault_and_still_aborts():
+    modem, host, events, received, _ = setup()
+    session, sid = connect(modem)
+    session.on_receive(S.DISC, b'', sid, True)
+    def refuse(samples):
+        raise OSError('ID refused')
+    modem.audio_out = refuse
+    modem.abort()
+    assert not modem.identification_pending and modem.state == ArdopState.DISC
+    assert any('closing identification failed' in event for event in events)
+    assert not received
 
 
 def test_refused_closing_id_retires_originals_and_reports_no_success():

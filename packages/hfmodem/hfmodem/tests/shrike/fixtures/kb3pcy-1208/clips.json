@@ -1,0 +1,19 @@
+{
+ "source": "onair-20261208T145015645768Z-fd4214c1 stream lane (rx), 48 kHz; grid anchor 2795, 60000 samples a slot",
+ "note": "KB3PCY's CS4 answers to our calls in slots 3-5, each window starting where that call's data ends; the calls went inverted, normal, inverted and every answer came back in the opposite sense",
+ "samples": 14400,
+ "clips": {
+  "3": {
+   "offset": 0,
+   "stream_first_sample": 228875
+  },
+  "4": {
+   "offset": 14400,
+   "stream_first_sample": 288875
+  },
+  "5": {
+   "offset": 28800,
+   "stream_first_sample": 348875
+  }
+ }
+}

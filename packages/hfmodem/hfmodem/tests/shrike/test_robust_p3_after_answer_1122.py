@@ -165,6 +165,7 @@ def test_a_genuine_grant_after_a_retreat_is_reported_as_a_grant():
     host.take_robust_answer()
     host.fall_back('a retreat that rules nothing out', rule_out=False)
     assert host.protocol is spec.Protocol.PACTOR1 and not host._grant_taken
+    host.tick()
     host._take_grant(SimpleNamespace(spare=pactor1.CS_59A, protocol=spec.Protocol.PACTOR1,
                                      cs=None, packet=None, t=12.443))
     assert host.protocol is spec.Protocol.PACTOR3

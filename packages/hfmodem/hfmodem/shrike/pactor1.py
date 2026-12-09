@@ -516,16 +516,23 @@ def qrt_field(callsign: str, baud: int = 100) -> bytes:
     return bytes(1) + doubled + bytes(3)
 
 
-def qrt_address(field: bytes) -> str | None:
+def qrt_address(field: bytes, *, strict_fill: bool = False) -> str | None:
     """The call a QRT field carries, or None if the field is not an address."""
     if len(field) == DATA_FIELD[200]:
         words = [int.from_bytes(field[i:i + 2], "little") for i in range(1, 17, 2)]
-        if field[0] or any(field[17:]) or any((w ^ w >> 1) & 0x5555 for w in words):
+        if strict_fill and (field[0] or any(field[17:])):
+            return None
+        if any((w ^ w >> 1) & 0x5555 for w in words):
             return None
         field = bytes(sum(((w >> 2 * k) & 1) << k for k in range(8)) for w in words)
     if len(field) != DATA_FIELD[100] or field[-1] != SYNC:
         return None
     return field[-2::-1].rstrip(bytes([PAD])).decode("latin-1")
+
+
+def packet_payload(field: bytes, status: int) -> bytes:
+    # The arbitrary fill in a QRT is positioned within the fixed-width body.
+    return field if status & spec.STATUS_QRT else field_bytes(field, (status >> 2) & 3)
 
 
 def field_bytes(field: bytes, data_type: int) -> bytes:

@@ -27,13 +27,29 @@ def test_return_can_use_an_intermediate_level_without_recutting():
     message = bytes(range(32, 55))
     host, seam = _sender(message, sl=3, seq=0, trial_from=2)
     a = host.arq
-    cycle(host, 4)
+    a.note_unreadable_answer(answer=True)
     a._sl = a._peer_sl = 1
     a._on_nak(speed_down=False)
     assert a.speed_level == 1
     assert seam.frames[-1] == (2, 0, message)
     assert a._inflight.payload == message and not a._outbuf
     _assert_identical_counters(seam.frames)
+
+
+def test_return_after_trial_cs4_recuts_to_the_requested_level():
+    message = bytes(range(32, 55))
+    host, seam = _sender(message, sl=3, seq=0, trial_from=2)
+    a = host.arq
+    cycle(host, 4)
+    assert seam.frames[-1] == (3, 0, message)
+    assert not a._inflight.delivery_uncertain
+    a._sl = a._peer_sl = 1
+    a._on_nak(speed_down=False)
+    # The CS4 showed the trial unread, so no copy of it can be held.
+    assert a.speed_level == 1
+    assert seam.frames[-1] == (1, 0, message[:5])
+    assert a._inflight.payload + bytes(a._outbuf) == message
+    assert a.tx_acked_bytes == host.sent_total == 0
 
 
 def test_refused_first_copy_can_be_cut_to_its_first_keyed_level():
@@ -60,7 +76,7 @@ def test_acknowledged_whole_field_starts_new_counter_at_requested_lower_level():
     a = host.arq
     field = seam.frames[-1][2]
     assert len(field) == 23
-    cycle(host, 4)
+    a.note_unreadable_answer(answer=True)
     cycle(host, 5)
     cycle(host, 5)
     assert seam.frames[-1] == (2, 2, field) and a.speed_level == 1
@@ -69,6 +85,26 @@ def test_acknowledged_whole_field_starts_new_counter_at_requested_lower_level():
     assert seam.frames[-1] == (1, 3, message[len(field):len(field) + 5])
     assert a._inflight.payload + bytes(a._outbuf) == message[len(field):]
     _assert_identical_counters(seam.frames)
+
+
+def test_trial_cs4_then_two_cs5s_recut_the_unread_field():
+    message = bytes(range(32, 127))
+    host, seam = _sender(message, sl=3, seq=2, trial_from=2)
+    a = host.arq
+    field = seam.frames[-1][2]
+    assert len(field) == 23
+    cycle(host, 4)
+    assert seam.frames[-1] == (3, 2, field)
+    cycle(host, 5)
+    assert seam.frames[-1] == (2, 2, field)
+    cycle(host, 5)
+    assert seam.frames[-1] == (1, 2, field[:5]) and a.speed_level == 1
+    assert a._inflight.payload + bytes(a._outbuf) == message
+    assert a.tx_acked_bytes == host.sent_total == 0
+    cycle(host, 1)
+    assert a.tx_acked_bytes == host.sent_total == 5
+    assert seam.frames[-1] == (1, 3, message[5:10])
+    assert a._inflight.payload + bytes(a._outbuf) == message[5:]
 
 
 def test_provisional_last_field_keys_an_idle_counter_for_validation():

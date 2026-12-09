@@ -130,4 +130,6 @@ class MailProgress:
     def link_down(self):
         self.phase = self.watermark = self.deadline = None
         if not self.client.session.done:
-            self.fail('P3 link ended; transfer unconfirmed')
+            mode = getattr(getattr(self.transport, 'io', None), 'protocol', None)
+            name = mode.replace('PACTOR-', 'P') if mode else 'PACTOR'
+            self.fail(f'{name} link ended; transfer unconfirmed')

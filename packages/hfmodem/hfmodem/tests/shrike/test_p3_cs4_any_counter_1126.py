@@ -125,14 +125,19 @@ def test_abort_after_even_trial_cs4_retains_trial_and_host_suffix():
     assert host.sent_total == host.wire_sent_total == len(HEAD)
 
 
-@pytest.mark.parametrize('answer', [2, 4], ids=['repeat-maxtry', 'cs4-maxtry'])
-def test_failed_even_sl2_trial_falls_back_with_byte_identical_field(answer):
+@pytest.mark.parametrize('cs4s', [0, 5], ids=['repeat-maxtry', 'cs4s-then-repeat'])
+def test_failed_even_sl2_trial_falls_back_with_byte_identical_field(cs4s):
     host, seam, message = unread_sl2_trial(long_cycle=False)
     a = host.arq
     trial = seam.frames[-1]
-    repeats = a.p3_max_try if answer == 2 else arq.P3_CS4_PARITY_REPEATS + 1
-    for _ in range(repeats):
-        control(host, answer)
+    # CS4s spend no MAXTry, however many; the copies they drew do count, so
+    # counter 3's CS2 behind them returns the trial at once.
+    for _ in range(cs4s):
+        control(host, 4)
+        assert seam.frames[-1] == trial
+        assert (a.speed_level, a._inflight.trial_from) == (2, 1)
+    for _ in range(1 if cs4s else a.p3_max_try):
+        control(host, 2)
     assert a.speed_level == 1 and a.tx_seq == 0
     assert a._inflight.trial_from is None
     assert seam.frames[-1] == (1, trial[1], trial[2])

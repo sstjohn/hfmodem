@@ -2,6 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Recorded WS8EOC 25 -> 23 byte tail, eight CS6s, then CS3 + FF.
 
+The gateway broke in with FF only after our first new counter; the tail is
+released to it after `arq.P3_CS6_TAIL_ECHOES` echoed CS6s.
+
 Only the final FQ acknowledgement below is synthetic. The fixture preserves
 the capture's bytes and integer positions; no RF or delivery claim is inferred.
 """
@@ -46,6 +49,10 @@ class DecodingPeer:
             chars = self.decoder.feed(data, (status >> 2) & 7, spec.Protocol.PACTOR3)
             self.delivered.extend(self.supervisor.feed(chars))
             self.last = seq
+
+    def changeover(self):
+        """Its own break-in restarts the counter, as ours does."""
+        self.last = None
 
 
 def scene(original=ORIGINAL):
@@ -92,25 +99,35 @@ def test_recorded_tail_waits_for_ff_and_sends_fq_without_tail_credit(
     assert session.feed(b'FS Y\r')  # synthetic body prepared; seed its final field above
     assert session.sent_mids == [message.mid]
     host.app = MailClient(session, a.on_host_data)
-    for event in TRACE['events']:
-        if event['kind'] == 'control' and event['cs'] == 6:
-            cycle(host, 6)
-            assert a.state == arq.State.CONNECTED and not a.terminal_pending
-            assert wire.frames[-1] == (False, 2, 3, field[:keep])
-            peer.receive(wire.frames[-1])
-            assert a._inflight.payload == field and not a._outbuf
-            assert a.tx_acked_bytes == host.sent_total == 0
-    assert len(wire.frames[3:]) == 8
-    # Synthetic qualified repeats exercise trunk's established-stall downshift
-    # while retaining the ambiguous tail and its stream-decoder boundary.
+    cs6 = [e for e in TRACE['events'] if e['kind'] == 'control' and e['cs'] == 6]
+    cycle(host, 6)
+    assert wire.frames[-1] == (False, 2, 3, field[:keep])
+    peer.receive(wire.frames[-1])
+    # Synthetic qualified repeats inside the tail exercise trunk's
+    # established-stall downshift and break the run of echoes.
     for _ in range(stall_requests):
         cycle(host, 1)
         peer.receive(wire.frames[-1])
         assert a._inflight.payload == field and not a._outbuf
         assert a.tx_acked_bytes == host.sent_total == 0
         assert not a.terminal_pending
-    if stall_requests:
-        assert wire.frames[-1] == (False, 1, 3, field[:5])
+    copy = (False, 1, 3, field[:5]) if stall_requests else (False, 2, 3, field[:keep])
+    assert wire.frames[-1] == copy
+    for n in range(1, len(cs6)):
+        cycle(host, 6)
+        assert a.state == arq.State.CONNECTED and not a.terminal_pending
+        if n < arq.P3_CS6_TAIL_ECHOES:
+            assert wire.frames[-1] == copy
+            assert a._inflight.payload == field
+        else:
+            # Echoed twice: the next counter goes out idle, the tail retained.
+            long, _, status, data = wire.frames[-1]
+            assert (long, status & 3, data) == (False, 0, b'')
+            assert a.transfer_unconfirmed['field'] == field
+        peer.receive(wire.frames[-1])
+        assert not a._outbuf
+        assert a.tx_acked_bytes == host.sent_total == 0
+    assert len(wire.frames[3:]) == 8 + stall_requests
     before_silence = len(wire.frames)
     for _ in range(silent_slots):
         host.tick()
@@ -118,6 +135,7 @@ def test_recorded_tail_waits_for_ff_and_sends_fq_without_tail_credit(
         assert a._host_air_errors == a._inflight.retries == silent_slots
         assert len(wire.frames) - before_silence == silent_slots
         assert a.state == arq.State.CONNECTED and not a.terminal_pending
+    peer.changeover()
     if separate_head:
         control(host, 3)
     host.on_rx_event(rxfront.Event(
@@ -306,8 +324,10 @@ def test_explicit_abort_keeps_unconfirmed_reply_behind_parked_tail(keyed):
 def test_recorded_short_sl2_confirmation_loop_is_not_cs6_tail_recovery():
     row = TRACE['short_sl2']
     field = bytes.fromhex(row['field_hex'])
-    # Recorded first field, with a synthetic queued suffix to preserve backlog.
-    host, wire = sender(False, payload=b';FW' + field + b'queued application bytes')
+    # Recorded first field, with a synthetic queued suffix to preserve backlog
+    # behind the SL3 field the turn now opens on.
+    backlog = b'queued application bytes' * 3
+    host, wire = sender(False, payload=b';FW' + field + backlog)
     host.p3_mail_active = True
     a = host.arq
     a.cfg.long_cycle = True
@@ -320,11 +340,11 @@ def test_recorded_short_sl2_confirmation_loop_is_not_cs6_tail_recovery():
         assert a.transfer_unconfirmed is None and not a.terminal_pending
         assert a.tx_acked_bytes == 3
         if i < 6:
-            assert a._inflight.sl == 2 and a._inflight.payload == field
+            assert a._inflight.sl == 3 and a._inflight.payload == (field + backlog)[:59]
             assert a._inflight.status == row['status']
         else:
-            assert a._inflight.sl == 1 and a._inflight.payload == field[:5]
-            assert wire.frames[-1][2] == field[:5]
-        assert a._inflight.payload + bytes(a._outbuf) == field + b'queued application bytes'
+            assert a._inflight.sl == 2 and a._inflight.payload == field
+            assert wire.frames[-1][2] == field
+        assert a._inflight.payload + bytes(a._outbuf) == field + backlog
     assert any('mail repeated CS4' in line for line in host.log_lines)
-    assert any('return to SL1' in line for line in host.log_lines)
+    assert any('return to SL2' in line for line in host.log_lines)

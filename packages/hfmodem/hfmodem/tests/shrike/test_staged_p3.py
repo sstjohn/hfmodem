@@ -58,6 +58,42 @@ def test_p3_refused_key_cannot_commit_render_bookkeeping(method, args):
     assert s.tx._p3_emitted_turn is None
 
 
+def test_short_reply_window_uses_actual_samples_of_clamped_p3_turn(monkeypatch):
+    from hfmodem.shrike import spec
+    from hfmodem.shrike.arq import ISS, State, _Packet
+
+    s = StagedPactorRuntime(mycall='W9SSJ', level=3, settle_samples=0)
+    s.complete(3000)
+    s.ptc.protocol = spec.Protocol.PACTOR3
+    a = s.ptc.arq
+    a.state, a.role, a.cycle_long = State.CONNECTED, ISS, True
+    packet = _Packet(0, b'turn', 1, breakin=True)
+    a._inflight = packet
+    grid = s.tx.raster = s._grid(2760)
+    grid.protocol = spec.Protocol.PACTOR3
+    grid.regear(True)
+    s.tx.aim(grid, 0)
+
+    def place():
+        s.tx.boundary = 2760 + lead
+        s.tx.placed = True
+        return ''
+
+    _, lead = s.tx._p3_breakin_audio(packet.payload, packet.status, s.tx._flip())
+    monkeypatch.setattr(s.tx, '_place_breakin', place)
+    s.tx.send_packet(packet.sl, packet.payload, packet.status, True)
+    emission = s._pending[0]
+    assert emission.key_sample == emission.start_sample == 3000
+    s.complete(emission.key_sample)
+    s.complete(emission.end_sample)
+    s.complete_tx(emission.token, emission.end_sample)
+
+    assert not s.tx.p3_short_answer(emission.end_sample - 1)
+    assert s.tx.p3_short_answer(emission.end_sample)
+    assert not a.cycle_long and not grid.cycle_long
+    assert grid._p3_keyed_reply[1:3] == (emission.start_sample, emission.end_sample)
+
+
 def p3_pair(**kwargs):
     from hfmodem.tests.shrike.test_staged_runtime import Pair
     # Keep the established P3 turnover scenes on their original zero-delay

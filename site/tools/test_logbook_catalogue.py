@@ -23,16 +23,45 @@ class CatalogueTests(unittest.TestCase):
         for e in self.data['entries']:
             self.assertEqual(e['audio_bytes'], sum(a['bytes'] for a in e['assets']))
 
-    def test_admission_needs_completed_mail_or_close_and_never_synthetic(self):
-        e = copy.deepcopy(self.data['entries'][0])
-        e['outcome'].update(close=False, sent=1, received=0, partial=True)
-        self.assertTrue(catalogue.admissible(e))
-        e['outcome'].update(sent=0, received=0)
-        self.assertFalse(catalogue.admissible(e))
-        e['outcome']['close']=True
-        self.assertTrue(catalogue.admissible(e))
-        e['outcome']['synthetic']=True
-        self.assertFalse(catalogue.admissible(e))
+    def test_admission_accepts_each_positive_mail_count_without_recording(self):
+        entry = copy.deepcopy(self.data['entries'][0])
+        entry.pop('source_recording', None)
+        entry['outcome'].update(close=False, sent=0, received=0, delivered=0, partial=True)
+        self.assertFalse(catalogue.admissible(entry))
+        entry['outcome']['close'] = True
+        self.assertFalse(catalogue.admissible(entry))
+        for field in ('sent', 'received', 'delivered'):
+            with self.subTest(field=field):
+                updated = copy.deepcopy(entry)
+                updated['outcome'][field] = 1
+                self.assertTrue(catalogue.admissible(updated))
+                updated['outcome']['synthetic'] = True
+                self.assertFalse(catalogue.admissible(updated))
+
+    def test_admission_requires_a_recorded_crc_pass_attributed_to_the_peer(self):
+        entry = copy.deepcopy(self.data['entries'][0])
+        entry['outcome'].update(close=False, sent=0, received=0, delivered=0)
+        entry['source_recording'] = {'sha256': 'a' * 64}
+        manifest = dict(recording=entry['source_recording'], call=entry['peer'],
+                        started_utc=entry['started_utc'])
+        verified = dict(direction='rx', crc_verdict='pass')
+        for events, allowed in [
+            ([], False),
+            ([dict(verified, direction='tx')], False),
+            ([dict(verified, direction='observed')], False),
+            ([dict(verified, crc_verdict='fail', status='CRC pass')], False),
+            ([dict(verified, crc_verdict=None, status='control pattern matched')], False),
+            ([dict(verified, recording_aligned=False)], False),
+            ([verified], True),
+        ]:
+            with self.subTest(events=events):
+                self.assertEqual(catalogue.admissible(entry, recording_evidence=(manifest, events)), allowed)
+        for changed in [dict(manifest, call='W1TEST'),
+                        dict(manifest, started_utc='2026-01-01T00:00:00Z'),
+                        dict(manifest, recording={'sha256': 'b' * 64})]:
+            self.assertFalse(catalogue.admissible(entry, recording_evidence=(changed, [verified])))
+        entry.pop('source_recording')
+        self.assertFalse(catalogue.admissible(entry, recording_evidence=(manifest, [verified])))
 
     def test_varac_needs_decoded_remote_text_and_peer_arq_or_acknowledged_close(self):
         entry = copy.deepcopy(next(e for e in self.data['entries'] if e['activity'] == 'VarAC chat'))
@@ -292,6 +321,39 @@ class CatalogueTests(unittest.TestCase):
         self.assertIn('end summary says transfer unconfirmed',
                       ' '.join(ws8eoc['publication_limits']))
 
+    def test_december_seven_admits_only_evidenced_mail_and_keeps_text_private(self):
+        entries = {e['id']: e for e in self.data['entries'] if e['started_utc'].startswith('2026-12-07')}
+        expected = {
+            '2026-12-07-050804-k4msu-pactor-3': 0,
+            '2026-12-07-051208-ws8eoc-pactor-3': 1,
+            '2026-12-07-052039-k4msu-pactor-3': 1,
+            '2026-12-07-053456-k4msu-pactor-3': 1,
+            '2026-12-07-053945-k4msu-pactor-3': 0,
+            '2026-12-07-181929-w6ids-ardop': 0,
+            '2026-12-07-183048-w6ids-ardop': 1,
+            '2026-12-07-190616-w6ids-ardop': 0,
+            '2026-12-07-210516-n5trs-pactor-3': 1,
+            '2026-12-07-234145-ws8eoc-pactor-3': 0,
+        }
+        self.assertEqual(entries.keys(), expected.keys())
+        for entry_id, received in expected.items():
+            with self.subTest(entry=entry_id):
+                entry = entries[entry_id]
+                self.assertTrue(catalogue.admissible(entry))
+                self.assertEqual(entry['outcome']['sent'], 1)
+                self.assertEqual(entry['outcome']['received'], received)
+                self.assertEqual(entry['outcome']['delivered'], 1)
+                self.assertEqual(entry['transcript_lines'], [])
+                self.assertNotIn('content', entry)
+                self.assertEqual([a['path'] for a in entry['assets']], [entry_id + '/listen.mp3'])
+
+    def test_december_eight_admits_the_k0si_exchange(self):
+        entry = next(e for e in self.data['entries'] if e['id'] == '2026-12-08-033246-k0si-ardop')
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual((entry['outcome']['sent'], entry['outcome']['received'], entry['outcome']['delivered']), (1, 1, 1))
+        self.assertEqual(entry['transcript_lines'], [])
+        self.assertNotIn('content', entry)
+
     def test_recent_public_transcripts_select_transactions_without_product_greetings(self):
         for entry in self.data['entries']:
             if entry['started_utc'] < '2026-12-03T00:00:00Z':
@@ -445,12 +507,10 @@ class CatalogueTests(unittest.TestCase):
                     catalogue.validate({'entries': [e]}, verify_assets=False)
         catalogue.validate({'entries': [self.voice_fixture()]}, verify_assets=False)
 
-    def test_voice_metadata_and_audio_do_not_require_a_transcript(self):
-        e=self.voice_fixture()
-        self.assertTrue(catalogue.admissible(e))
-        self.assertNotIn('transcript',e)
-        e['assets']=[]
-        self.assertFalse(catalogue.admissible(e))
+    def test_voice_metadata_and_audio_do_not_establish_mail_or_peer_crc(self):
+        entry = self.voice_fixture()
+        self.assertTrue(catalogue.reviewed(entry))
+        self.assertFalse(catalogue.admissible(entry))
 
     def test_spoken_drafts_are_bound_to_exact_recording_and_text(self):
         import recorded_exchange
@@ -596,7 +656,8 @@ class CatalogueTests(unittest.TestCase):
 
     def test_missing_pcm_retains_template_and_precise_panel_limit(self):
         import recorded_exchange as exchange
-        entry=next(e for e in self.data['entries'] if e['mode']=='ARDOP' and not e.get('replay'))
+        entry=next(e for e in self.data['entries'] if e['mode']=='ARDOP' and not e.get('replay')
+                   and not e.get('source_recording') and e.get('transcript_lines'))
         manifest=exchange.empty_manifest(entry)
         self.assertIsNone(manifest['waterfall'])
         self.assertIn('No attributable continuous recording',manifest['render_gaps'][0]['why'])
@@ -677,11 +738,35 @@ class CatalogueTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 catalogue.validate(data)
 
+    def test_mail_without_recording_shows_only_selected_session_facts(self):
+        import html
+        import logbook_pages
+        entries = [e for e in self.data['entries'] if catalogue.admissible(e)
+                   and catalogue.mail_moved(e) and not e.get('replay') and not e.get('source_recording')]
+        self.assertTrue(entries)
+        for entry in entries:
+            with self.subTest(entry=entry['id']):
+                manifest = logbook_pages.manifest_for(entry)
+                text = logbook_pages.shell(entry, manifest)
+                for fact in (entry['peer'], entry['mode'], entry['band'], entry['started_utc'],
+                             f"{entry['dial_hz']/1000:.3f} kHz", catalogue.public_outcome(entry)):
+                    self.assertIn(html.escape(fact), text)
+                self.assertIn('<section class="panel" id="transcript">', text)
+                for line in entry.get('session_summary', entry.get('transcript_lines', [])):
+                    self.assertIn(html.escape(line['text']), text)
+                for private_ref in entry['evidence']:
+                    self.assertNotIn(html.escape(private_ref), text)
+                for placeholder in ('id="workspace"', 'href="#transport"', '<audio', 'viewer.js',
+                                    'Whole contact', 'unavailable'):
+                    self.assertNotIn(placeholder, text)
+
     def test_external_audio_publication_modes_preserve_contact_routes_and_evidence(self):
         import logbook_pages
         import logbook_config as config
         from unittest.mock import patch
-        entry = next(e for e in self.data['entries'] if not e.get('replay') and catalogue.admissible(e))
+        entry = next(e for e in self.data['entries'] if not e.get('replay') and catalogue.admissible(e)
+                     and (e.get('transcript_lines') or e.get('session_summary'))
+                     and any(a.get('store') == 'audio' for a in e['assets']))
         expected_href = f"/examples/logbook/{entry['id']}/"
         for base in (None, '', config.DEFAULT_AUDIO_BASE, config.DEFAULT_AUDIO_BASE.rstrip('/'),
                      'https://audio.example.test/recordings/', '/audio/'):

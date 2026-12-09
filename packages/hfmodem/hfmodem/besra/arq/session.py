@@ -381,6 +381,7 @@ class ArqSession:
         self._stint_delivered = False        # ...and whether one reached the application
         self._last_acked_type = -1           # last data frame we ACKed
         self._break_requested = False       # host request awaiting an ISS response slot
+        self._break_on_idle = False         # modem's ID turn: taken only on the peer's IDLE
         self._heard_once = -1                # bare control awaiting its corroborating repeat
         # Decode quality of the last frame that had a body to grade — the reference's
         # `intLastRcvdFrameQuality`. Bare control frames carry no body, so the previous
@@ -500,6 +501,11 @@ class ArqSession:
         """Request turnover at the next eligible response, independent of AUTOBREAK."""
         if self._state == P.ArdopState.IRS and self._sub == _Sub.IRS_DATA:
             self._break_requested = True
+
+    def request_break_on_idle(self) -> None:
+        """Take a turn at the peer's next IDLE, never mid-transfer."""
+        if self._state == P.ArdopState.IRS and self._sub == _Sub.IRS_DATA:
+            self._break_on_idle = True
 
     def purge(self) -> None:
         """Empty the outbound queue, leaving the link alone (host PURGEBUFFER).
@@ -811,7 +817,7 @@ class ArqSession:
             if confirmed_idle:
                 self._last_rx_payload = None
             # This IDLE opens the response slot for automatic or manual turnover.
-            if (self._outbound and self.autobreak) or self._break_requested:
+            if (self._outbound and self.autobreak) or self._break_requested or self._break_on_idle:
                 self._begin_break()
             else:
                 # Answering the chirp is not progress: the peer has said its piece
@@ -1033,6 +1039,7 @@ class ArqSession:
         self._last_rx_type = -1
         self._last_acked_type = -1
         self._break_requested = False
+        self._break_on_idle = False
         self._heard_once = -1
         self._stint_delivered = False
         self._unrepaired = 0
@@ -1150,6 +1157,9 @@ class ArqSession:
         # bytes after turnover. Header-only guesses never reach this handler.
         if (self._break_requested and self._sub == _Sub.IRS_DATA
                 and ft != self._last_acked_type):
+            # A new type says our last ACK arrived: the peer's next frame after
+            # the reversal is this one's bytes, not a replay, even if they match.
+            self._last_rx_payload = None
             self._begin_break()
             return
         if not ok:
@@ -1181,6 +1191,7 @@ class ArqSession:
 
     def _begin_break(self) -> None:
         self._break_requested = False
+        self._break_on_idle = False
         self._set_state(P.ArdopState.IRStoISS)
         self._obs.status("QUEUE BREAK new Protocol State IRStoISS")
         self._progress()

@@ -144,7 +144,7 @@ class Transport(arq.VaraIO):
 
 
 class Peer:
-    def __init__(self, channel, call, bw, directory, catalog):
+    def __init__(self, channel, call, bw, directory, catalog, **session_options):
         self.call = call
         self.channel, self.index = channel, len(channel.peers)
         channel.active = self.index
@@ -178,7 +178,7 @@ class Peer:
         self.session = v.Session(self.client, self.flow, say=self.said.append,
                                  mailbox=self.mailbox, bandwidth=bw, bbs_catalog=catalog,
                                  emit=lambda kind, **detail: self.notices.append((kind, detail)),
-                                 line_state=lambda: False)
+                                 line_state=lambda: False, **session_options)
 
         def event(item):
             self.events.append(item)

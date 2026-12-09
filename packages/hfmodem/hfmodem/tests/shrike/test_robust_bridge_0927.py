@@ -303,7 +303,7 @@ def _bridge_keys(bridge, cycles, *, opening_cycles=0):
     tx.seq_sent, tx.breakin_at, tx.refused = [], set(), False
     tx.p4_probe = None
     seen = []
-    tx._tx_p2 = lambda audio, what: seen.append((audio, what))
+    tx._tx_p2 = lambda audio, what, *, swapped: seen.append((audio, what))
     for n in range(cycles):
         bridge.cycles = n
         onair._key_robust_bridge(tx, bridge, opening=n < opening_cycles)

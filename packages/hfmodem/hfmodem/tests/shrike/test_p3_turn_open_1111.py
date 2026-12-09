@@ -3,14 +3,13 @@
 
 import pytest
 
-from hfmodem.shrike import arq, onair, spec
+from hfmodem.shrike import arq, spec
 from hfmodem.tests.shrike.p3_arq_support import BODY, control, sender
 
 
-def opening(*, option='sl3', policy='current', top=6, queued=BODY, long_cycle=False):
+def opening(*, policy='current', top=6, queued=BODY, long_cycle=False):
     host, seam = sender(enabled=False, payload=b'abc' + queued)
     a = host.arq
-    a.cfg.p3_cs4_turn_open = option
     a.cfg.p3_speed_policy = policy
     a.cfg.max_sl = top
     a.cycle_long = long_cycle
@@ -85,26 +84,9 @@ def test_opening_maxtry_returns_one_rung_and_conserves_the_wire(policy, delayed,
     assert a.tx_acked_bytes == len(delivered)
 
 
-@pytest.mark.parametrize('policy', ['current', 'stock'])
-@pytest.mark.parametrize('delayed', [False, True])
-def test_next_preserves_the_existing_opening(policy, delayed):
-    host, seam = opening(option='next', policy=policy, queued=b'' if delayed else BODY)
-    a = host.arq
-    control(host, 4)
-    if delayed:
-        a.on_host_data(BODY)
-        host.tick()
-    target = 1 if delayed else 2
-    packet = a._inflight
-    assert packet.sl == seam.frames[-1][0] == target
-    assert packet.seq == 1 and packet.trial_from == (1 if target == 2 else None)
-    assert packet.payload == BODY[:a.ladder.payload(target, False)]
-
-
-@pytest.mark.parametrize('option', ['next', 'sl3'])
 @pytest.mark.parametrize('top', [1, 2, 6])
-def test_cs4_at_the_configured_top_repeats_without_credit(option, top):
-    host, seam = opening(option=option, top=top)
+def test_cs4_at_the_configured_top_repeats_without_credit(top):
+    host, seam = opening(top=top)
     a = host.arq
     a._sl = a._peer_sl = top
     a._inflight = arq._Packet(1, b'field', top)
@@ -114,9 +96,8 @@ def test_cs4_at_the_configured_top_repeats_without_credit(option, top):
     assert a.tx_seq == 1 and a.tx_acked_bytes == credit
 
 
-@pytest.mark.parametrize('option', ['next', 'sl3'])
-def test_second_cs4_keeps_the_mail_confirmation_candidate(option):
-    host, seam = opening(option=option)
+def test_second_cs4_keeps_the_mail_confirmation_candidate():
+    host, seam = opening()
     host.p3_mail_active = True
     control(host, 4)
     packet = host.arq._inflight
@@ -144,18 +125,7 @@ def test_delayed_fallback_cannot_escape_its_turn(clear):
     assert a._p3_open_fallback is None and a._p3_next_trial_from is None
 
 
-def test_turn_open_config_and_parser_defaults():
-    assert arq.ArqConfig().p3_cs4_turn_open == 'next'
-    assert arq.ArqConfig(p3_cs4_turn_open='sl3').p3_cs4_turn_open == 'sl3'
-    with pytest.raises(ValueError, match='p3_cs4_turn_open'):
-        arq.ArqConfig(p3_cs4_turn_open='sl6')
-    parser = onair.build_parser()
-    assert parser.parse_args([]).p3_cs4_turn_open == 'next'
-    assert parser.parse_args(['--p3-cs4-turn-open', 'sl3']).p3_cs4_turn_open == 'sl3'
-
-
-@pytest.mark.parametrize('option,target', [('next', 2), ('sl3', 3)])
-def test_turn_open_through_the_packet_renderer(tmp_path, option, target, capsys):
+def test_turn_open_through_the_packet_renderer(tmp_path, capsys):
     import json
     from hfmodem.tests.shrike.p3_reply_support import setup
 
@@ -163,7 +133,6 @@ def test_turn_open_through_the_packet_renderer(tmp_path, option, target, capsys)
     tx.timing_trial = None
     a = s.host.arq
     a.entry_pending = False
-    a.cfg.p3_cs4_turn_open = option
     a.on_host_data(b'abc' + BODY)
     a._inflight = arq._Packet(0, bytes(a._outbuf[:3]), 1, breakin=True)
     del a._outbuf[:3]
@@ -173,30 +142,28 @@ def test_turn_open_through_the_packet_renderer(tmp_path, option, target, capsys)
     a.on_rx_cs(arq.CS_SPEED_UP)
     assert not tx.refused
     packet = a._inflight
-    assert packet.sl == target and packet.seq == 1 and packet.trial_from == target - 1
-    assert packet.payload == BODY[:a.ladder.payload(target, False)]
+    assert packet.sl == 3 and packet.seq == 1 and packet.trial_from == 2
+    assert packet.payload == BODY[:a.ladder.payload(3, False)]
     assert tx.slots_used == [0, 1]
     assert tx.tx_audio_start == 540000
     events = [json.loads(line.split(' ', 1)[1]) for line in capsys.readouterr().out.splitlines()
               if line.startswith('tx_event ')]
     waveform = [event for event in events if event['event'] == 'waveform'][-1]
-    assert waveform['speed_level'] == target and waveform['status_byte'] & 3 == 1
+    assert waveform['speed_level'] == 3 and waveform['status_byte'] & 3 == 1
     assert waveform['payload_bytes'] == len(packet.payload) and not waveform['long_cycle']
 
 
 @pytest.mark.parametrize('protocol', [spec.Protocol.PACTOR1, spec.Protocol.PACTOR2])
-def test_turn_open_option_leaves_other_protocols_unchanged(protocol):
-    def run(option):
-        host, seam = opening(option=option)
-        host.protocol = protocol
-        host.arq.on_rx_cs(arq.CS_SPEED_UP)
-        packet = host.arq._inflight
-        return seam.frames, packet.sl, packet.status, packet.payload, packet.trial_from
-    assert run('sl3') == run('next')
+def test_turn_open_leaves_other_protocols_at_the_next_level(protocol):
+    host, seam = opening()
+    host.protocol = protocol
+    host.arq.on_rx_cs(arq.CS_SPEED_UP)
+    assert 'peer asked for the next level -> SL2' in host.log_lines
+    assert host.arq._inflight.trial_from is None and host.arq._p3_open_fallback is None
 
 
 @pytest.mark.parametrize('parity', [False, True])
-def test_turn_open_option_does_not_jump_on_a_midturn_cs4(parity):
+def test_turn_open_does_not_jump_on_a_midturn_cs4(parity):
     host, seam = opening()
     a = host.arq
     a.cfg.p3_cs4_parity = parity

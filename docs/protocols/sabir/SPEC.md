@@ -5,7 +5,7 @@
 **Status: experimental, unpublished.** This specification defines the waveform,
 FEC, framing and session behavior. [NEGOTIATION.md](NEGOTIATION.md) defines
 capability advertisements; [HOST-API.md](HOST-API.md) defines the host interface.
-Session controls use wire discriminator 2. The reference implementation and
+Session controls use wire discriminator 3. The reference implementation and
 known-answer tests are the executable companion to this specification.
 
 ## Conformance language
@@ -290,7 +290,10 @@ run and one trails the last** (`n_seg + 1` blocks). A 22-byte block on the
 `floor` gear is 176 data symbols → 4 runs of 44 → 5 Costas blocks at symbol
 indices 0, 51, 102, 153, 204 → **211 symbols**. A 44-byte session block is 352
 data symbols → 7 runs (two of 51, five of 50) → 8 Costas blocks → **408
-symbols**.
+symbols**. A 6-byte narrow control (§6.2.1) caps its runs at **16** instead:
+too short to span many fades, it needs the denser sync to decode as reliably
+as the codewords it announces. On `floor` that is 48 data symbols → 3 runs →
+4 Costas blocks → **76 symbols**; on `floor2` **145** and on `floor4` **283**.
 
 **Repeat gears** (×2, ×4) tile the whitened, interleaved bit stream and
 square-law combine the per-tone energies before the LLR — classical noncoherent
@@ -387,18 +390,19 @@ above; 16 and 17 promote the two off-ladder OFDM gears to selectable profiles;
 | max | 7 | 64-QAM | 56 | 37.5 Bd | 5/6 | 2625 Hz | 2750 | 157 | 60 |
 | doppler | 16 | QPSK | 24 | 57.692 Bd | 1/2 | 2250 Hz | 2750 | 61 | 8 |
 | sparse34 | 17 | QPSK | 24 | 37.5 Bd | 3/4 | 1125 Hz | 1500 | 93 | 16 |
-| narrow | 18 | 4-FSK | — | 46.875 Bd | CA-TBCC 1/2 | ~281 Hz | 500 | 19 | 1 |
-| narrow2 | 19 | 4-FSK, repeat 2 | — | 46.875 Bd | CA-TBCC 1/2 | ~281 Hz | 500 | 19 | 1 |
+| narrow | 18 | 4-FSK | — | 46.875 Bd | CA-TBCC 1/2 | ~281 Hz | 500 | 19 | 4 |
+| narrow2 | 19 | 4-FSK, repeat 2 | — | 46.875 Bd | CA-TBCC 1/2 | ~281 Hz | 500 | 19 | 2 |
 | narrow4 | 20 | 4-FSK, repeat 4 | — | 46.875 Bd | CA-TBCC 1/2 | ~281 Hz | 500 | 19 | 1 |
 | wide256 | 21 | 256-QAM | 56 | 41.667 Bd | 5/6 | 2625 Hz | 2750 | 157 | 64 |
 
 **Class** is the bandwidth budget a profile is admitted under: a station whose
 configured limit is narrower neither transmits nor advertises the profile.
 Codewords per frame is a transmitter default, not a receiver maximum — every
-DATA receiver accepts 1–64 codewords of any profile it advertised, so airtime
-policy changes without a new ID. Symbol rate is `48000 / (n_fft + cp)`;
-carrier allocation width is `n_carriers × 48000 / n_fft`; MFSK entries show
-the outer tone-center span, excluding skirts.
+DATA receiver accepts 1–64 codewords of any profile it advertised (1–4 under a
+narrow control, §6.2.1), so airtime policy changes without a new ID. Symbol
+rate is `48000 / (n_fft + cp)`; carrier allocation width is
+`n_carriers × 48000 / n_fft`; MFSK entries show the outer tone-center span,
+excluding skirts.
 
 `doppler` (ID 16) uses FFT 512, CP 320, a 32-sample window and 93.75 Hz
 spacing. Its 24 centers span 421.875–2578.125 Hz,
@@ -419,12 +423,30 @@ assignment.
 
 A narrow (18–20) codeword is a 22-byte information block —
 `[payload_length:1][payload and zero pad:19][crc16:2]` — through the floor's
-(352, 176) CA-TBCC, PN9 whitener and 16-row interleaver. Each present codeword
+(352, 176) CA-TBCC, PN9 whitener and 16-row interleaver. In a session, after
+the CRC is computed, the first 20 bytes are XORed with the first 20 bytes of
+SHA-256 over the 8-byte big-endian session identifier; a DATAGRAM codeword is
+not padded. The receiver removes the pad before checking the CRC, so a codeword
+from another session fails it even when that session's narrow controls pass
+(§6.2.1). Each present codeword
 is a complete floor burst with its own guards; the DATA header's `n_symbols` is
 the sum of the floor symbol counts, guards excluded, and codeword order is the
 ascending bitmap order. Retransmissions retain the coded LLRs, so Chase
 combining works exactly as it does on an OFDM body. No OFDM is required to move
 payload on these profiles.
+
+On the floor tier a narrow round's DATA header and ACK are narrow controls
+(§6.2.1) on the profile's own gear, so a whole over is that control plus its
+codewords: 1.64 + 4 × 4.52 = **19.71 s** on narrow, 3.11 + 2 × 8.72 = **20.55 s**
+on narrow2 and 6.05 + 17.13 = **23.18 s** on narrow4. Each default frame size is
+the most codewords that fit under the 23.97 s a station admits within its
+default 30 s key watchdog. A station that admits less, through a shorter key
+limit or a longer PTT settle, sends fewer codewords and skips a profile when
+not even one fits; when no narrow profile its peer accepts is left, the link
+fails naming its key limit.
+
+A transmitter that rebuilds a narrow frame steps to the next narrow profile its
+peer advertised: narrow → narrow2 → narrow4, from whichever one failed.
 
 Profiles 16–21 are validated in the simulator and in loopback only; none has
 been transmitted over a radio path.
@@ -433,14 +455,15 @@ been transmitted over a radio path.
 
 ## 6. Framing
 
-### 6.1 Two block widths
+### 6.1 Three block widths
 
 Session controls are **44 bytes**; connectionless blocks — the presence beacon
-and the DATAGRAM header — are **22 bytes**. Both end in a big-endian
-**CRC-16/CCITT-FALSE** over every preceding byte. This is a closed two-length
-grammar: the receive path tries each width's protected decode and checks type,
-version, structure and CRC before dispatch, so no length is ever inferred from
-undecoded audio.
+and the DATAGRAM header — are **22 bytes**; a narrow round's controls are
+**6-byte** narrow controls (§6.2.1). All end in a big-endian
+**CRC-16/CCITT-FALSE**, over every preceding byte for the first two. This is a
+closed three-length grammar: the receive path tries each width's protected
+decode and checks type, version, structure and CRC before dispatch, so no
+length is ever inferred from undecoded audio.
 
 | Type | Name | Type | Name |
 |---|---|---|---|
@@ -453,8 +476,10 @@ undecoded audio.
 Type 11 is DATAGRAM (§8), connectionless and 22 bytes. Type 48 is the presence
 beacon. Other unassigned types are ignored; the block-type registry is
 `NEGOTIATION.md`. Types 0x00 and 0xFF are invalid on receive, as
-is any session block whose byte 1 is not wire version 2 or whose 64-bit session
-identifier is zero.
+is any session block whose byte 1 is not wire version 3 or whose 64-bit session
+identifier is zero. The reference logs a CRC-clean CONNECT or CONNECT_ACK of
+another wire version instead of answering it, so the mismatch has a name on the
+listening side; the caller sees only an unanswered connect.
 
 CONNECT and CONNECT_ACK use bytes 0–9 for type, wire discriminator and session
 ID; byte 10 is reserved zero. Byte 11 contains the count of trailing CAPS
@@ -511,6 +536,79 @@ nonzero on receive.
 ID, DISC and DISC_ACK keep the identity view: four zero bytes then the first four
 station bytes in the bitmap field, the remaining eight in `aux`. Their `seq`,
 profile field and `offset` are zero on transmit.
+
+#### 6.2.1 Narrow controls
+
+On the floor tier, a round on a narrow profile (18–20) sends its DATA header,
+ACK, TURN and TURN_REQ as a **6-byte narrow control** on that profile's floor
+gear — `floor`, `floor2` or `floor4` — with the dense Costas plan of §4. The
+receiver of a narrow DATA header answers on the same gear. Every other control
+in a narrow session, and every control on the fast tier, keeps its 44-byte form.
+
+The block is a big-endian uint32 word then a CRC-16/CCITT-FALSE over the
+session identifier (8 bytes, big-endian), the profile ID (2 bytes, big-endian)
+and the word. Only the two stations of the session can validate it, and the
+first copy of a repeated block cannot pass for a block on a lesser gear.
+
+| Bits | DATA (kind 0) | ACK (kind 1) | TURN (2), TURN_REQ (3) |
+|---|---|---|---|
+| 31–30 | kind | kind | kind |
+| 29–26 | generation mod 16 | generation mod 16 | zero |
+| 25–24 | codeword count − 1 | ACK_TRAFFIC (bit 24), ACK_TOOK_ROLE (bit 25) | zero |
+| 23–20 | present bitmap, codeword *j* at bit 20 + *j* | decoded bitmap | zero |
+| 19–16 | zero | zero | zero |
+| 15–0 | stream offset mod 2¹⁶ | zero | zero |
+
+A DATA bitmap is nonzero and names no codeword at or past its count; a nonzero
+bit where this table has zero rejects the block. With only a 16-bit CRC, those
+zero bits are much of what keeps a list decoder from passing noise as a
+control. A narrow frame holds at most four codewords.
+
+The truncated fields are restored against the session: a DATA generation is
+the first at or after the highest generation already accepted from the peer,
+its offset the last at or before the committed receive offset, and an ACK
+generation the last at or before the frame in flight. A DATA whose offset
+would sit more than one frame behind the committed offset, 64 codewords of the
+largest profile the receiver advertises (1216 bytes for a narrow-only
+station), or before the stream began, is rejected. The restoration is exact
+under two assumptions the reference keeps: a frame never completes unheard,
+so a sender advances only past frames its peer accepted, and a link ends after
+at most 14 consecutive rebuilds (8 by default), so a sender never runs 16
+generations ahead. The header's profile is the gear it decoded on, its
+`n_syms` is the present-codeword count times that gear's 22-byte symbol count,
+HANDOVER is clear and loading is uniform. A narrow ACK carries no SNR.
+
+Measured decode rates, 300 trials per point (600 for `floor` on AWGN) with a
+random start offset, against the 22-byte codeword on the same gear (SNR in 3 kHz):
+
+| Gear | Channel | 22-byte codeword | Narrow control |
+|---|---|---:|---:|
+| floor | Watterson poor, −10 dB | 0.73 | 0.75 |
+| floor | AWGN, −12 dB | 0.97 | 0.95 |
+| floor | AWGN, −13 dB | 0.56 | 0.66 |
+| floor2 | Watterson poor, −13 dB | 0.83 | 0.81 |
+| floor2 | AWGN, −15 dB | 0.62 | 0.74 |
+| floor4 | Watterson poor, −16 dB | 0.73 | 0.71 |
+| floor4 | AWGN, −17 dB | 0.51 | 0.64 |
+
+The narrow control's curve is the shallower of the two, so it leads at each
+profile's lower SNR edge and trails slightly near the codeword's clean region.
+
+Limitations of the 6-byte form:
+
+- The CRC binds the session linearly, so about one session pair in 65 536
+  validates each other's narrow controls. The session pad keeps such a
+  neighbour's codewords from decoding; its controls can still cost a round.
+- A noise burst that passes as a narrow DATA header (the reserved bits and the
+  offset bound make this rare) can stall a round, and a stalled round's rebuild
+  steps the sender down a narrow profile it does not step back up from within
+  the session.
+- A passive monitor holds no session, so it shows narrow overs as bare
+  detections.
+- CONNECT stays a 44-byte block on `floor`: in the reference bench a link
+  connects on Watterson poor at −10 dB and fails to by −12 dB, so the lower
+  reach of narrow2 and narrow4 serves only a link that degrades after
+  connecting.
 
 ### 6.3 The payload path — records, codewords, whitening, interleaving, layout
 
@@ -841,14 +939,16 @@ code**: rate-1/2, constraint length K = 12 (2048 states), generators
 convention: the MSB of each generator taps the current input bit. Output bits
 interleave `c₀[0], c₁[0], c₀[1], …`; the shift register starts loaded with the
 block's own last K−1 bits, so the trellis path is circular. A 22-byte block
-gives 352 coded bits, a 44-byte session block 704.
+gives 352 coded bits, a 44-byte session block 704, a 6-byte narrow control 96.
 
 Decoding is receiver-local: the reference uses CRC-list wrap-around Viterbi,
 `wraps` = 3 (two boundary-converging passes then one list pass), list 24,
 survivors per state **4** on the floor and the beacon and **1** on the fast
 control tier.
-The screening predicate is the block CRC-16 the frame already carries, and for
-a multi-block burst it requires **every** block CRC-clean. The short-block code is shared by floor, beacon and fast-control waveforms.
+The screening predicate is the block CRC-16 the frame already carries (keyed by
+session and profile on a narrow control), and for a multi-block burst it
+requires **every** block CRC-clean. The short-block code is shared by floor,
+beacon and fast-control waveforms.
 
 ### 7.3 HARQ
 
@@ -1072,7 +1172,8 @@ selection reads the actual advertisement, not the beacon profile byte.
 ## KAT — normative known-answer vectors
 
 The reference vectors. `tests/sabir/test_kat.py` pins the six session and beacon
-images below, the FEC and record vectors, and the floor waveform;
+images and four narrow controls below, the FEC and record vectors, and the
+floor waveform;
 `tests/sabir/test_release_profiles.py` pins the DATAGRAM image, and only its
 first 20 bytes — the CRC is checked by round trip rather than by literal. The
 payload-path vector is pinned by `test_kat_payload_codeword`. The
@@ -1085,15 +1186,19 @@ bytes 2–5. All current DATA profiles plus those four features give
 
 | Block | Image (hex) |
 |---|---|
-| CONNECT | `0102000000000000008100000f0000f85731415720202020202020204b3658595a202020202020200000b908` |
-| CONNECT_ACK | `0202000000000000008100000f0000f84b3658595a202020202020205731415720202020202020200000cc2d` |
-| CAPS (GEARSET profiles 256, 65535) | `0a0200000000000000811001040100ffff00000000000000000000000000000000000000000000000000b9fa` |
-| DATA (gen 7, workhorse, cw 0–2) | `0302000000000000008100000007000004070000000000000000780300000000000000000000000000007fdf` |
-| ACK (gen 7, cw 0–2, no SNR) | `04020000000000000081000000070000000700000000000000ffffffffffffffff000000000000000000f0d8` |
+| CONNECT | `0103000000000000008100000f0000f85731415720202020202020204b3658595a20202020202020000001e8` |
+| CONNECT_ACK | `0203000000000000008100000f0000f84b3658595a20202020202020573141572020202020202020000074cd` |
+| CAPS (GEARSET profiles 256, 65535) | `0a0300000000000000811001040100ffff00000000000000000000000000000000000000000000000000011a` |
+| DATA (gen 7, workhorse, cw 0–2) | `030300000000000000810000000700000407000000000000000078030000000000000000000000000000c73f` |
+| ACK (gen 7, cw 0–2, no SNR) | `04030000000000000081000000070000000700000000000000ffffffffffffffff0000000000000000004838` |
 | BEACON (all-call, profile 1) | `30000f0000f85731415720202020202020200100f1cc` |
+| Narrow DATA (narrow, gen ≡ 7, 3 cw, offset ≡ `0x2345`) | `1e702345d00a` |
+| Narrow ACK (narrow, gen ≡ 7, cw 0–1, ACK_TRAFFIC) | `5d3000007333` |
+| Narrow TURN (narrow2) | `800000008d42` |
+| Narrow TURN_REQ (narrow4) | `c0000000840a` |
 | DATAGRAM (profile 21, 250 symbols, 64 cw, 10048 bytes, token `0102030405060708`) | `0b01001500fa40002740010203040506070800009ea1` |
 
-The DATA image reads `03` type, `02` wire version, session `…0081`, generation
+The DATA image reads `03` type, `03` wire version, session `…0081`, generation
 `00000007`, profile field `000004`, bitmap `07` in byte 17, `n_syms` 120 and
 `n_cw` 3 in the aux at bytes 25–27, offset zero. Setting HANDOVER on profile 21
 gives the profile field `010015`.
@@ -1137,8 +1242,9 @@ deliver its body; the reference errors and drops the session.
 **Waveform conformance.** A 44-byte session block on the **`floor` gear (×1)** is
 418 560 samples (512 lead + 408 × 1024 + 256 tail) and demodulates byte-exact in
 loopback; `floor2` is 822 016 samples and `floor4` 1 636 096. A 22-byte
-connectionless block on `floor` is 216 832 samples (211 symbols). Each OFDM
-profile has byte-exact loopback coverage. Current placement and channel
+connectionless block on `floor` is 216 832 samples (211 symbols). A narrow
+control is 78 592, 149 248 and 290 560 samples on `floor`, `floor2` and
+`floor4`. Each OFDM profile has byte-exact loopback coverage. Current placement and channel
 measurements are generated by `python -m hfmodem.sabir.sim.design`.
 
 ---

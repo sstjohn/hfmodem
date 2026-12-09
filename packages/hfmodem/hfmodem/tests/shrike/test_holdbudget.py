@@ -140,7 +140,7 @@ def acking(cycles: int) -> tuple[int, ...]:
     in flight once and nothing after it. The two alternating are what a healthy
     link sounds like, and what `_on_ack` runs on.
     """
-    return tuple(CS1 if h % 2 else CS2 for h in range(cycles))
+    return tuple(CS2 if h % 2 else CS1 for h in range(cycles))
 
 
 def acknowledged(*args, **kwargs) -> tuple[dict, list[int]]:

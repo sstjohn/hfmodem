@@ -196,3 +196,19 @@ def test_only_the_emitted_boundary_is_reported_as_already_keyed(capsys):
     output = capsys.readouterr().out
     assert f'SLOT 3 {onair.SLOT_GONE}' in output
     assert 'SLOT 6 ALREADY KEYED' in output
+
+
+def test_a_run_keyed_inside_one_tick_is_reported_keyed_not_gone(capsys):
+    # W6IDS 12-07 18:48: five P1 bursts keyed slots 20-24 while the hold cursor
+    # still named slot 20; four of them came back as multi-second lost slots.
+    g = onair._MasterGrid(0, 60000, 1920, packet_n=46080,
+                          cs_n=5760, d_max_n=6240)
+    for slot in range(20, 25):
+        g.keyed_slot = slot
+    live = _CallbackBench(seconds=40)
+    live.now = live.pos = g.boundary(24) + 20000
+    assert onair._keyable_slot(live, g, 20, 1920) == 25
+    output = capsys.readouterr().out
+    assert onair.SLOT_GONE not in output
+    for slot in range(20, 25):
+        assert f'SLOT {slot} ALREADY KEYED' in output

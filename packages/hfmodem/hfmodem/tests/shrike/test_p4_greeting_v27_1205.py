@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hfmodem.shrike.p4observation import Kind, Observation, Registered
+from hfmodem.shrike.p4observation import Kind, Observation
 from hfmodem.shrike.p4receiver import P4Receiver
 from hfmodem.shrike.p4turn import State
 from hfmodem.tests.shrike.test_p4turn import FS, machine, word

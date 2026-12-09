@@ -132,6 +132,8 @@ def test_commands_preserve_native_text_and_refuse_injection():
     assert hflink.command('msg JOE hello there', {'ale'}) == ('ale', 'AMD JOE hello there')
     assert hflink.command('page 5678 hello there', {'selcall'}) == ('selcall', 'PAGE 5678 hello there')
     assert hflink.command('call 5678', {'selcall'}) == ('selcall', 'CALL 5678')
+    assert hflink.command('broadcast GPR GPR*W9SSJ*43N104000*087W875000*#*20261208Z023000*AUTOMATED AI STN', {'ale'}) == (
+        'ale', 'BROADCAST GPR GPR*W9SSJ*43N104000*087W875000*#*20261208Z023000*AUTOMATED AI STN')
     for text in ('msg JOE hello\nSOUND', 'msg JOE café', 'page 5678 \x1b[0m'):
         with pytest.raises(ValueError, match='printable ASCII'):
             hflink.command(text, {'ale', 'selcall'})

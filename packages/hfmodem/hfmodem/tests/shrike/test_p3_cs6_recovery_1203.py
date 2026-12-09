@@ -97,22 +97,38 @@ def waiting(host, field, suffix=b''):
 
 @pytest.mark.parametrize('accepted', [False, True], ids=['tail-missed', 'tail-accepted'])
 @pytest.mark.parametrize('requests', [4, 5], ids=['recorded-four-requests', 'five-requests'])
-def test_tail_cs6_train_repeats_retained_prefix_at_negotiated_length(accepted, requests):
+def test_tail_cs6_echoes_release_to_an_idle_without_credit(accepted, requests):
     host, wire = sender()
+    a = host.arq
     repeats(host, requests)
     # The final long retry may have arrived before the first CS6, even though
-    # the earlier copies drew explicit requests. Local PCM cannot decide it.
+    # the earlier copies drew explicit requests. Local PCM cannot decide it,
+    # and the echoes release the counter either way.
     peer = Peer(TAIL if accepted else b'')
-    for _ in range(arq.P3_CS6_UNSETTLED_REPEATS):
+    for _ in range(arq.P3_CS6_TAIL_ECHOES):
         cycle(host, 6)
         long, sl, status, data = wire.frames[-1]
         assert (long, sl, status & 3, data) == (False, 3, 3, TAIL[:59])
-        peer.receive(wire.frames[-1])  # its ACK may be lost; CS6 never credits it
-        assert host.arq.tx_acked_bytes == host.sent_total == 0
-        assert not host.arq.terminal_pending
+        peer.receive(wire.frames[-1])
+        assert a.tx_acked_bytes == host.sent_total == 0
     cycle(host, 6)
-    waiting(host, TAIL)
+    long, sl, status, data = wire.frames[-1]
+    assert (long, status & 3, data) == (False, 0, b'')
+    assert a.state == arq.State.CONNECTED and not a.terminal_pending
+    assert a.transfer_unconfirmed['field'] == TAIL
+    # Still outstanding to the host: nothing has confirmed it.
+    assert host._txbuf == a._buffer_raw == len(TAIL)
+    # Later writes wait for the peer's turn, never spliced after a hole.
+    a.on_host_data(b'next write')
+    for _ in range(3):
+        cycle(host, peer.receive(wire.frames[-1]))
+        assert wire.frames[-1][3] == b''
+        assert a.tx_acked_bytes == host.sent_total == 0
     assert bytes(peer.delivered) == (TAIL if accepted else TAIL[:59])
+    assert host._txbuf > len(TAIL)
+    control(host, 3)
+    waiting(host, TAIL, b'next write')
+    assert host._txbuf == 0
 
 
 @pytest.mark.parametrize('accepted', [False, True], ids=['tail-missed', 'tail-accepted'])
@@ -183,7 +199,7 @@ def test_ack_breakin_or_speedup_after_short_copy_preserves_original(answer):
 
 
 @pytest.mark.parametrize('restore', [False, True])
-@pytest.mark.parametrize('answers', [(6,) * 6, (1, 5, 6, 1, 5, 6)])
+@pytest.mark.parametrize('answers', [(6, 1, 6, 1, 6, 1), (1, 5, 6, 1, 5, 6)])
 def test_mixed_requests_and_host_policy_do_not_close_unconfirmed_tail(restore, answers):
     host, wire = sender(restore=restore)
     a = host.arq

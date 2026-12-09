@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from hfmodem.shrike.p1arq import SpeedExchange
 from hfmodem.shrike import onair, pactor1, ptc, rxfront
 from hfmodem.shrike.arq import IRS, ISS, State
 from hfmodem.tests.shrike.recorded_pcm import recorded_pcm
@@ -122,24 +123,16 @@ def test_new_contact_resets_header_phase():
     host, peer = after_breakin()
     answer(host, pactor1.CS_ACK_A)
     answer(host, pactor1.CS_SPEED)
-    assert host._p1_header_inverted and host._p1_speedup_pending
+    assert host._p1_header_inverted and host._p1_tx.speed is SpeedExchange.TRIAL_200
     host.arq.on_host_abort()
-    assert not host._p1_header_inverted and not host._p1_speedup_pending
+    assert not host._p1_header_inverted and host._p1_tx.speed is not SpeedExchange.TRIAL_200
     host.arq.on_host_connect("W9SSJ", "KB5LZK")
     answer(host, pactor1.CS_SPEED)  # a fresh CS4 connect answer, not speed-up
     assert peer.frames[-1][:3] == (1, 100, 0xAA)
 
 
 def test_a_cs4_on_a_torn_down_link_keys_nothing_and_claims_nothing():
-    """`_end_link` leaves exactly the state that reads the next codeword as an
-    offer: `p1_baud` 100, `_prev_rx_cs` None, `_p1_speedup_armed` True. This seam
-    runs on every decoded control signal, and an arm goes on observing after
-    teardown, so a stray CS4 off the channel used to write
-    `link rises to 200 Bd` under a `** LINK DOWN **` -- ve1yz-observe2 line 352,
-    kb5lzk-observe line 216, and the 2026-09-16 sense arm at line 280. Nothing is
-    keyed either way; what it costs is a transcript that asserts a speed change
-    the session never made.
-    """
+    """A stray CS4 during the observe period cannot report a speed change."""
     host, _ = after_breakin()
     host.arq.on_host_disconnect()
     for _ in range(40):
@@ -147,7 +140,7 @@ def test_a_cs4_on_a_torn_down_link_keys_nothing_and_claims_nothing():
             break
         host.arq.on_cycle()
     assert host.arq.state is not State.CONNECTED and host.p1_baud == 100
-    assert host._p1_speedup_armed and host._prev_rx_cs is None
+    assert host._p1_tx.speed is SpeedExchange.READY and host._p1_tx.previous_word is None
     said = []
     host.log = said.append
     answer(host, pactor1.CS_SPEED)
@@ -159,9 +152,9 @@ def test_changeover_ends_the_speed_trial():
     host, _ = after_breakin()
     answer(host, pactor1.CS_ACK_A)
     answer(host, pactor1.CS_SPEED)
-    assert host._p1_speedup_pending
+    assert host._p1_tx.speed is SpeedExchange.TRIAL_200
     answer(host, pactor1.CS_CHANGEOVER)
-    assert not host._p1_speedup_pending and host._hispeed_tries == 0
+    assert host._p1_tx.speed is not SpeedExchange.TRIAL_200 and host._hispeed_tries == 0
     assert host.p1_baud == 200
 
 
@@ -174,7 +167,7 @@ def test_changeover_packet_ends_trial_only_if_accepted(crc_ok):
                                   breakin=True,
                                   packet=(0, 0, b"new peer turn", crc_ok)))
     assert host.arq.role == (IRS if crc_ok else ISS)
-    assert host._p1_speedup_pending is not crc_ok
+    assert (host._p1_tx.speed is SpeedExchange.TRIAL_200) is not crc_ok
     assert host.p1_baud == 200
 
 
@@ -184,7 +177,7 @@ def test_leaving_pactor1_ends_speed_trial_without_resetting_header(protocol):
     answer(host, pactor1.CS_ACK_A)
     answer(host, pactor1.CS_SPEED)
     host.protocol = protocol
-    assert not host._p1_speedup_pending and host._hispeed_tries == 0
+    assert host._p1_tx.speed is not SpeedExchange.TRIAL_200 and host._hispeed_tries == 0
     host.protocol = ptc.Protocol.PACTOR1
     assert host._p1_header_inverted  # this is still the same sending turn
 

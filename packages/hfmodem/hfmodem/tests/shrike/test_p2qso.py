@@ -40,7 +40,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from hfmodem.shrike import onair, p2rx, pactor2, placement, rxfront, spec
+from hfmodem.shrike import onair, p2rx, pactor2, rxfront, spec
+from hfmodem.shrike.arq import CS_BREAKIN
 from hfmodem.shrike.arq import IRS, ISS, LONG_TICKS, P2_LADDER, State
 from hfmodem.shrike.spec import Protocol
 from hfmodem.tests.shrike.test_grid import _Bench
@@ -72,6 +73,11 @@ class P2Side(AudioSide):
         self._tx(f"P2 CS{index + 1}",
                  pactor2.control_signal(index, swapped=self.invert))
 
+    def send_p2_breakin(self, payload: bytes, status: int) -> int:
+        self._tx("P2 BREAK-IN", pactor2.changeover_burst(
+            pactor2.changeover_field(payload, status), swapped=self.invert))
+        return pactor2.CHANGEOVER.crc_bytes - 3
+
     def send_p2_packet(self, sl: int, payload: bytes, status: int) -> int:
         self.invert = not self.invert
         return self._p2_burst(pactor2.PATHS[sl - 1], payload, status)
@@ -84,8 +90,7 @@ class P2Side(AudioSide):
         n = path.crc_bytes - 3
         self._tx(f"P2 {path.name} pkt {len(payload)}B",
                  pactor2.data_burst(
-                     pactor2.build_field(
-                         placement.field_info(payload, n, status), path),
+                     pactor2.packet_field(payload, status, path),
                      path, swapped=self.invert))
         return n
 
@@ -122,7 +127,16 @@ class P2AudioLink(AudioLink):
         # puts at a known sample -- the grid's `rx_due` on the air.
         at = int(self.QUIET_S * FS) + pactor2.pulse_lead()
         ev = rx._p2_cs(heard, at)
-        return [ev] if ev is not None else []
+        if ev is None:
+            return []
+        if ev.cs == CS_BREAKIN:
+            field = p2rx.changeover_body(heard, round(ev.t * FS), bin_pair=rx.p2_bin_pair,
+                                         swapped=dst.peer.invert, sense=rx.p2_sense)
+            if field is not None:
+                return [rxfront.Event(ev.t, "packet", "P2 BREAK-IN",
+                                      protocol=Protocol.PACTOR2, breakin=True,
+                                      packet=(1, field[-3], spec.field_payload(field[:-3]), True))]
+        return [ev]
 
     def _receive(self, heard: np.ndarray, dst) -> list:
         evs = self._p2(heard, dst)
@@ -224,10 +238,6 @@ def test_a_pactor2_qso_from_the_connect_to_the_goodbye() -> None:
     carried = [int(w.split()[-1][:-1]) for w in long_at_speed]
     assert max(carried) == P2_LADDER.payload(3, True), long_at_speed
 
-    # -- the changeover, which in PACTOR-2 is the bare CS3 -------------------
-    # `ptc.PtcHost.breakin_rides_a_packet` is False here: PACTOR-2 has no
-    # 51-pulse frame to hang a codeword head on, so the codeword IS the
-    # break-in and the new sender's first packet goes out a cycle later.
     from_a = b"W9SSJ RR ALL COPY, THE LINK TURNED AROUND"
     before = len(link.a_io.sent)
     link.a.arq.on_host_data(from_a)
@@ -236,8 +246,7 @@ def test_a_pactor2_qso_from_the_connect_to_the_goodbye() -> None:
     assert (link.a.arq.role, link.b.arq.role) == (ISS, IRS)
     assert rx_of(link.b).endswith(from_a), rx_of(link.b)
     took = link.a_io.sent[before:]
-    assert "P2 CS3" in took, took
-    assert not [w for w in took if "BREAK-IN" in w], took
+    assert "P2 BREAK-IN" in took, took
 
     # -- and the goodbye is protocol rather than silence ---------------------
     link.a.arq.on_host_disconnect()
@@ -341,9 +350,8 @@ def test_p2_phase_reference_survives_production_transmit_trim(
         tx.send_p2_cs(0)
     else:
         path = (pactor2.PATHS_LONG if kind == "long" else pactor2.PATHS)[0]
-        raw = pactor2.data_burst(pactor2.build_field(
-            placement.field_info(b"", path.crc_bytes - 3, status), path),
-            path, swapped=swapped)
+        raw = pactor2.data_burst(pactor2.packet_field(b"", status, path),
+                                 path, swapped=swapped)
         send = tx.send_p2_long_packet if kind == "long" else tx.send_p2_packet
         send(1, b"", status)
     raw = onair.levels.at_drive(raw, tx.drive)

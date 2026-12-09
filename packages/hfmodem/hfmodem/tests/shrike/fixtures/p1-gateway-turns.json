@@ -1,0 +1,28 @@
+{
+  "caller": [
+    {"id":"ve3kpg-0930-0103", "record":"onair-0930-0103/stream.flac", "gateway":"VE3KPG", "setup":[6.11,1], "turn":[[7.36,1,1,200], [8.61,4,1,200], [9.86,4,1,100], [11.11,1,1,100]], "result":"accepted"},
+    {"id":"kb5lzk-0917-0007", "record":"onair-0917-0007/stream.wav", "gateway":"KB5LZK", "setup":[33.59,1], "turn":[[34.84,4,1,200], [36.09,3,1,100], [37.34,3]], "result":"changeover", "packet":[37.3341875,100,0, ""]},
+    {"id":"ws8eoc-0920-2259", "record":"onair-0920-2259/stream.wav", "gateway":"WS8EOC", "setup":[18.61,4], "turn":[[19.86,4,1,100], [21.11,4,1,100], [22.36,4,1,100], [24.86,4,1,100], [27.36,4,1,100], [28.61,1434,1,100]], "result":"grant"},
+    {"id":"ws8eoc-0920-1942", "record":"onair-0920-1942/stream.wav", "gateway":"WS8EOC", "setup":[32.38,4], "turn":[[33.61,1,1,100], [36.11,1,2,100], [37.36,4,2,100], [38.61,4,3,200], [39.86,4,3,200], [41.11,4,3,200], [42.36,4,3,200]], "result":"speedup-held"},
+    {"id":"ws8eoc-0917-0933", "record":"onair-0917-0933/stream.wav", "gateway":"WS8EOC", "setup":[11.11,4], "turn":[[26.1,2,2,100]], "result":"timeout-qrt"},
+    {"id":"kb5lzk-e08-opening", "record":"onair-0910-2300/stream.wav", "gateway":"KB5LZK", "setup":[6.09,1], "turn":[[7.34,1,1,200], [9.84,2,1,200], [11.09,1,2,200], [12.34,3,3,200]], "result":"changeover"},
+    {"id":"ws8eoc-1106-2324", "record":"hfmodem-flight-control/captures/onair-1106-2324/stream.flac", "gateway":"WS8EOC", "setup":[13.62,4], "turn":[[14.87,1434,1,100]], "result":"grant"},
+    {"id":"k4msu-1106-2326", "record":"hfmodem-flight-control/captures/onair-1106-2326/stream.flac", "gateway":"K4MSU", "setup":[4.87,1], "turn":[[6.12,1,1,200], [7.37,1,1,200], [8.62,4,1,200], [9.87,4,1,100], [11.12,4,1,100], [12.37,4,1,100], [13.62,1434,1,100]], "result":"grant"},
+    {"id":"ve3kpg-1106-2327", "record":"hfmodem-flight-control/captures/onair-1106-2327/stream.flac", "gateway":"VE3KPG", "setup":[28.63,4], "turn":[[29.87,4,1,100], [32.37,1434,1,100]], "result":"grant"},
+    {"id":"ws8eoc-1106-2328", "record":"hfmodem-flight-control/captures/onair-1106-2328/stream.flac", "gateway":"WS8EOC", "setup":[6.12,1], "turn":[[7.37,1434,1,200]], "result":"grant"},
+    {"id":"k4msu-1106-2330", "record":"hfmodem-flight-control/captures/onair-1106-2330/stream.flac", "gateway":"K4MSU", "setup":[6.12,1], "turn":[[7.37,1,1,200], [8.62,4,1,200], [9.87,4,1,100], [11.13,1434,1,100]], "result":"grant"},
+    {"id":"ve3kpg-1106-2331", "record":"hfmodem-flight-control/captures/onair-1106-2331/stream.flac", "gateway":"VE3KPG", "setup":[28.63,4], "turn":[[29.87,4,1,100], [32.37,1434,1,100]], "result":"grant"}
+,
+    {"id":"k0nts-midnight-04","gateway":"K0NTS","transcript":"onair-0909-2353/midnight-04-k0nts-p1-20260910T045312Z.log","setup":[19.86,1],"turn":[[21.12,4,1,200],[22.37,1,1,100],[23.61,3,2,100]],"result":"changeover"},
+    {"id":"kb5lzk-midnight-05","gateway":"KB5LZK","transcript":"onair-0909-2355/midnight-05-kb5lzk-p1-call-20260910T045536Z.log","setup":[18.59,4],"turn":[[19.84,4,1,100],[21.09,1,1,100],[22.34,2,2,100],[23.59,2,3,100],[24.84,3,3,100]],"result":"changeover"},
+    {"id":"wd1o-r02","gateway":"WD1O","transcript":"onair-0910-2251/evening-R02-wd1o-p1-20260911T035111Z.log","setup":[22.35,4],"turn":[[26.11,4,1,100]],"result":"unanswered-qrt"},
+    {"id":"ws8eoc-e22","gateway":"WS8EOC","transcript":"onair-0912-0937/evening-E22-ws8eoc-40m-p1drive023.log","setup":[43.61,4],"turn":[[44.86,4,1,100]],"result":"first-block-held"},
+    {"id":"ws8eoc-0914-0117","gateway":"WS8EOC","transcript":"onair-0914-0117/control-profile-v19p15-A-80m-ws8eoc.log","setup":[7.36,4],"turn":[[8.61,4,1,100]],"result":"first-block-held"}
+  ],
+  "receiver": [
+    {"id":"kb5lzk-0923-1340", "record":"onair-0923-1340/stream.flac", "reject":true, "packets":[[51.926791667,100,65, "",1], [53.174125,100,65, "",1], [54.4236875,100,2, "524d53205472696d",2]], "data":"524d53205472696d"},
+    {"id":"ve3kpg-0917-0900", "record":"onair-0917-0900/stream.wav", "packets":[[30.289395833,200,0, "76656c732061626f76652032202d20446973636f",1], [31.5389375,200,1, "6e6e656374696e670d",2], [32.789395833,200,2, "",1], [34.039291667,200,131, "00ff003f300033cf300f0f33303c333333000000",2]], "data":"76656c732061626f76652032202d20446973636f6e6e656374696e670d", "closed":true},
+    {"id":"ve3kpg-0918-1411", "record":"onair-0918-1411/stream.wav", "packets":[[57.792354167,100,2, "",1], [59.043229167,100,131, "0f47504b33455655",2]], "data":"", "closed":true},
+    {"id":"ws8eoc-0917-0845", "record":"onair-0917-0845/stream.wav", "packets":[[70.285125,200,1, "6e6e656374696e670d",2], [71.535875,200,2, "",1], [75.286208333,200,131, "00ff000f30ff303330c00f0f333f333333000000",2]], "data":"6e6e656374696e670d", "closed":true}
+  ]
+}

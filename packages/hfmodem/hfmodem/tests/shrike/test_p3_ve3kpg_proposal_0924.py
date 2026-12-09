@@ -84,17 +84,17 @@ def test_the_arm_answers_deliver_the_proposal_once_with_a_whole_sid():
 def test_a_trial_falls_back_re_cut_under_its_counter():
     host, seam = stock(PROPOSAL, inflight=arq._Packet(0, b';FW', 1, breakin=True))
     a = host.arq
-    control(host, 4)                            # climb: SL2 trial on c1
+    control(host, 4)                            # the opening: SL3 trial on c1
     trial = seam.frames[-1]
-    assert (trial[0], trial[1] & 3, a._inflight.trial_from) == (2, 1, 1)
+    assert (trial[0], trial[1] & 3, a._inflight.trial_from) == (3, 1, 2)
     control(host, 1)                            # CS1 on the odd counter: a request
     again = seam.frames[-1]
-    assert a.speed_level == 1
-    assert again == (1, trial[1], PROPOSAL[:5])
+    assert a.speed_level == 2
+    assert again == (2, trial[1], PROPOSAL[:23])
     assert a._inflight.payload + bytes(a._outbuf) == PROPOSAL
     ack(host)                                   # c1 acknowledged
     nxt = seam.frames[-1]
-    assert (nxt[0], nxt[1] & 3, nxt[2]) == (1, 2, PROPOSAL[5:10])
+    assert (nxt[0], nxt[1] & 3, nxt[2]) == (2, 2, PROPOSAL[23:46])
 
 
 def test_a_fitting_payload_returns_at_the_lower_level_with_the_same_bytes():
@@ -103,7 +103,7 @@ def test_a_fitting_payload_returns_at_the_lower_level_with_the_same_bytes():
     control(host, 4)
     a._inflight.payload, a._outbuf = PROPOSAL[:4], bytearray(PROPOSAL[4:])
     control(host, 1)
-    assert seam.frames[-1][0] == 1 and seam.frames[-1][2] == PROPOSAL[:4]
+    assert seam.frames[-1][0] == 2 and seam.frames[-1][2] == PROPOSAL[:4]
     assert a._inflight.seq == 1
 
 
@@ -112,8 +112,8 @@ def test_a_cs5_still_re_cuts_because_the_peer_holds_nothing_under_the_counter():
     a = host.arq
     control(host, 4)
     control(host, 5)
-    assert a.speed_level == 1 and seam.frames[-1][0] == 1
-    assert seam.frames[-1][2] == PROPOSAL[:5] and a._inflight.seq == 1
+    assert a.speed_level == 2 and seam.frames[-1][0] == 2
+    assert seam.frames[-1][2] == PROPOSAL[:23] and a._inflight.seq == 1
 
 
 # -- idle behaviour ---------------------------------------------------------

@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urljoin
 import logbook_catalogue as catalogue
 import logbook_config as config
+import logbook_spectra as spectra
 import recorded_exchange as exchange
 
 ROOT = catalogue.ROOT
@@ -29,8 +30,13 @@ def shell(entry, manifest):
 
 def banner(entry, manifest):
     """The whole contact at a glance, on the time axis the inspector below shares."""
-    strip=('<img src="spectrum.png" alt="" width="{0}" height="{1}">'.format(-int(-manifest['duration_s']//exchange.TRACE_CELL_S),exchange.SPECTRUM_ROWS)
-           if (manifest.get('waterfall') or manifest.get('spectrum_strip')) and exchange.staged(entry) else '')
+    strip = ''
+    if (manifest.get('waterfall') or manifest.get('spectrum_strip')) and exchange.staged(entry):
+        width = math.ceil(manifest['duration_s'] / exchange.TRACE_CELL_S)
+        url = spectra.spectrum_url(entry, manifest)
+        detail = f' data-spectrum-url="{escape(url)}"' if url else ''
+        strip = (f'<img src="spectrum.png" alt="Signal across the contact" '
+                 f'width="{width}" height="{exchange.SPECTRUM_ROWS}"{detail}>')
     return ('<figure class="contact-band">'+strip+exchange.trace_svg(exchange.trace(entry,manifest))+
             '<figcaption>Whole contact'+(' · spectrum 0–3 kHz' if strip else '')+' · upper rail: W9SSJ keyed · lower rail: heard</figcaption></figure>')
 
@@ -361,7 +367,10 @@ def metadata():
     }
     for row in rows:
         started = row['startedUtc'].replace('T', ' ').removesuffix('Z')
-        result[f"examples/logbook/{row['id']}/index.html"] = (f"W9SSJ ↔ {row['peer']} · {row['mode']} · {started} UTC", f"Recorded {row['mode']} contact with {row['peer']}: listen, inspect the true bytes and follow the exchange.")
+        detail = (f"Recorded {row['mode']} contact with {row['peer']}: listen, inspect the true bytes and follow the exchange."
+                  if row['audio'] or row['previewHref'] or row['frames'] else
+                  f"{row['mode']} contact with {row['peer']} on {row['band']}. View the W9SSJ station logbook's session facts and mail outcome.")
+        result[f"examples/logbook/{row['id']}/index.html"] = (f"W9SSJ ↔ {row['peer']} · {row['mode']} · {started} UTC", detail)
     variants=[('',rows,'logbook/')]
     for key in ('mode','band'):
         for value in sorted({r[key] for r in rows}):
@@ -431,7 +440,7 @@ def inventory(output):
     if any(p.is_symlink() for p in output.rglob('*')):
         raise ValueError('Site output must contain regular files, without symlinks')
     total=sum(p.stat().st_size for p in files)
-    startup=['index.html','style.css','logbook.css','release-notice.css','accessibility.css','js/accessibility.mjs','favicon.svg','logbook.json','js/logbook/home.mjs','js/logbook/sheet.mjs','js/logbook/filters.mjs','js/demo/public-qsos.mjs','js/logbook/reviewed.mjs','js/secret-desk.mjs']
+    startup=['index.html','style.css','navigation.css','logbook.css','release-notice.css','accessibility.css','js/accessibility.mjs','favicon.svg','logbook.json','js/logbook/home.mjs','js/logbook/sheet.mjs','js/logbook/filters.mjs','js/demo/public-qsos.mjs','js/logbook/reviewed.mjs','js/secret-desk.mjs']
     startup_bytes=sum(len(gzip.compress((output/p).read_bytes(),mtime=0)) for p in startup)
     audio = {a['path']: a['bytes'] for e in catalogue.chronological(data['entries']) if catalogue.admissible(e) for a in e['assets'] if a.get('store')=='audio'}
     report=dict(files=len(files)+1,bytes=total,home_compressed_bytes=startup_bytes,
@@ -443,7 +452,7 @@ def inventory(output):
         entries=[dict(id=e['id'],mode=e['mode'],audio_bytes=e['audio_bytes'],reused_replay_bytes=sum(p.stat().st_size for p in (output/'examples'/e['replay']).rglob('*') if p.is_file()) if e.get('replay') else 0,
                       **diagnostics[e['id']],
                       added_bytes=sum(p.stat().st_size for p in (output/'examples/logbook'/e['id']).rglob('*') if p.is_file())) for e in catalogue.chronological(data['entries']) if catalogue.admissible(e)],
-        held=[dict(peer=e['peer'],mode=e['mode'],reason=e['reason']) for e in data['entries'] if not catalogue.admissible(e)])
+        held=[dict(peer=e['peer'],mode=e['mode'],reason=e['reason']) for e in data['entries'] if e['decision']=='hold'])
     target=output/'logbook-build.json'
     for _ in range(5):
         size=total+len((json.dumps(report,indent=2)+'\n').encode())

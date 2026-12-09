@@ -97,13 +97,6 @@ button:hover {
 .skip:focus {
   top:10px;
 }
-.masthead {
-  display:flex;
-  align-items:center;
-  gap:28px;
-  padding-block:26px;
-  border-bottom:1px solid var(--ink);
-}
 .brand {
   font:bold 27px/1 var(--sans);
   letter-spacing:-1.5px;
@@ -116,15 +109,6 @@ button:hover {
   font-style:normal;
   color:var(--accent);
   margin-left:8px;
-}
-.masthead nav {
-  margin-left:auto;
-  display:flex;
-  gap:26px;
-}
-.masthead nav a {
-  font:12px var(--mono);
-  text-decoration:none;
 }
 .hero {
   padding-top:46px;
@@ -556,16 +540,6 @@ footer nav {
 @media(max-width:700px) {
   .wrap {
     width:calc(100% - 36px);
-  }
-  .masthead {
-    flex-wrap:wrap;
-    gap:18px;
-    padding-block:20px;
-  }
-  .masthead nav {
-    order:3;
-    width:100%;
-    justify-content:space-between;
   }
   .hero {
     padding-top:32px;

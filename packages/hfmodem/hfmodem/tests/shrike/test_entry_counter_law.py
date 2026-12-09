@@ -225,6 +225,7 @@ def test_the_counter_account_records_the_pactor3_train(capsys, tmp_path):
     never advanced over a train that was numbered 1, 2, 3, 0.
     """
     tx = onair.RadioTx(rig=None, transmit=False, outdir=tmp_path)
+    tx.p1_status_bits45 = 3
     host = PtcHost(peer=tx, mycall="W9SSJ")
     host.arq.cfg.traffic_sl = 3
     host.p1_grant_only = True

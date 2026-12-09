@@ -37,5 +37,6 @@ def test_rx_cs4_reports_the_actual_arq_decision(decision):
         assert 'is no acknowledgement -> repeat' in lines
         assert fsm.speed_level == 1 and fsm._inflight is packet
     else:
-        assert 'peer asked for the next level -> SL2' in lines
-        assert fsm.speed_level == 2
+        # The CS4 answers our changeover, so the turn opens at SL3.
+        assert 'peer asked for the next level -> SL3' in lines
+        assert fsm.speed_level == 3 and fsm._inflight.trial_from == 2

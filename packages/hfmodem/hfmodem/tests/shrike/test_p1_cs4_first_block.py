@@ -12,16 +12,18 @@ read at 100 at twice the rate.
 """
 import pytest
 
+from hfmodem.shrike.p1arq import SpeedExchange
 from hfmodem.shrike import pactor1, ptc, rxfront
 from hfmodem.shrike.arq import State
 
 
 class Peer:
     def __init__(self):
-        self.frames = []
+        self.frames, self.headers = [], []
 
     def send_p1_packet(self, payload, baud, count, **kwargs):
         self.frames.append((count, baud, payload))
+        self.headers.append(kwargs.get("header"))
 
     def __getattr__(self, name):
         return lambda *a, **kw: None
@@ -54,7 +56,7 @@ def _held_cs4(cycles):
 @pytest.mark.parametrize("cycles", [7, 28])
 def test_a_held_cs4_repeats_the_first_block_at_100(cycles):
     host, peer, first = _held_cs4(cycles)
-    assert host.p1_baud == 100 and not host._p1_speedup_pending
+    assert host.p1_baud == 100 and host._p1_tx.speed is not SpeedExchange.TRIAL_200
     assert set(peer.frames) == {first}
     assert not host._grant_taken
 
@@ -73,3 +75,42 @@ def test_cs1_behind_the_train_acknowledges_the_first_block():
     host.arq.on_cycle()
     assert host.p1_baud == 100
     assert peer.frames[-1] == (2, 100, b"x")
+
+
+def test_cs2_does_not_accept_initial_cs4_block():
+    host, peer, first = _held_cs4(7)
+    host.stay_in_pactor1 = True
+    host.arq.on_host_data(b"user payload")
+    host.on_rx_event(_cs(pactor1.CS_ACK_B))
+    host.arq.on_cycle()
+    assert host.arq.tx_acked_bytes == 0
+    assert peer.frames[-1] == first
+    assert set(peer.headers) == {0xAA}
+    host.on_rx_event(_cs(pactor1.CS_ACK_A))
+    host.arq.on_cycle()
+    assert peer.frames[-1][:2] == (2, 100)
+
+
+@pytest.mark.parametrize("word", [pactor1.CS_ACK_A, pactor1.CS_ACK_B])
+def test_initial_cs4_grant_uses_first_block_ack_phase_after_fallback(word):
+    host, peer, first = _held_cs4(7)
+    host.arq.on_host_data(b"user payload continues")
+    host.on_rx_event(_grant())
+    host.arq.on_cycle()
+    assert host.arq.entry_pending
+    assert host.arq.tx_acked_bytes == len(first[2])
+    for _ in range(4):
+        host.on_rx_event(_cs(pactor1.CS_ACK_A))
+        host.arq.on_cycle()
+    assert host.p1_baud == 100 and not host.arq.entry_pending
+    frame = peer.frames[-1]
+    assert frame == (2, 100, b"user pay")
+
+    host.on_rx_event(_cs(word))
+    host.arq.on_cycle()
+    if word == pactor1.CS_ACK_A:
+        assert peer.frames[-1] == frame
+        assert host.arq.tx_acked_bytes == len(first[2])
+    else:
+        assert peer.frames[-1][:2] == (3, 100)
+        assert host.arq.tx_acked_bytes == len(first[2]) + len(frame[2])

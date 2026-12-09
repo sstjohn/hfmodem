@@ -55,8 +55,9 @@ def recorded(arm, lo, hi):
     return words, [tuple(f) for f in fields]
 
 
-def scene(dxcall, *, sl, seq, sent, queued, long_cycle=True, breakin=False, **cfg):
-    seam = Wire()
+def scene(dxcall, *, sl, seq, sent, queued, long_cycle=True, breakin=False,
+          seam=None, **cfg):
+    seam = seam or Wire()
     host = PtcHost(peer=seam, mycall='W9SSJ')
     a = host.arq
     a.role, a.dxcall = arq.ISS, dxcall
@@ -133,10 +134,15 @@ def test_ws8eoc_154425_break_in_turn_stays_at_sl1_on_idle_fields():
     cycle(host, 4)
     host.arq.on_host_over()
     cycle(host, 4)
-    assert keyed(seam) == [(1, 1, 0), (1, 2, 0)]
-    assert seam.frames[-1][1] & spec.STATUS_CHANGEOVER
+    assert keyed(seam) == [(1, 1, 0), (1, 1, 0)]
+    assert seam.frames[0] == seam.frames[1]
     assert host.arq.speed_level == 1
     assert not any('MAXTry' in line or 'next level' in line for line in host.log_lines)
+    # Past the recorded words: the offer waits for the idle field's own word.
+    cycle(host, 2)
+    assert keyed(seam, 2) == [(1, 2, 0)]
+    assert seam.frames[-1][1] & spec.STATUS_CHANGEOVER
+    assert host.arq.speed_level == 1
 
 
 def test_a_data_field_climbs_as_before():

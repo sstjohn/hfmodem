@@ -92,7 +92,7 @@ def test_our_breakin_is_acked_by_cs1_regardless_of_the_previous_turn(previous,
                                                                   request_first):
     host, _ = _called_by_a_gateway()
     host.stay_in_pactor1 = True
-    host._last_rx_cs = previous
+    host._p1_tx.settle(3, previous)
     host.arq.on_host_data(b"login bytes")
     host.arq.on_host_breakin()
     host.arq._breakin_armed = True

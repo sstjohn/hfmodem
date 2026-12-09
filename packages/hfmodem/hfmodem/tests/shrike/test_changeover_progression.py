@@ -11,7 +11,7 @@ then sends seq1,2,3,0. The recording cannot establish that continuation.
 
 import pytest
 
-from hfmodem.shrike import arq, spec
+from hfmodem.shrike import arq, pactor1, spec
 
 
 class _Air(arq.ArqIO):
@@ -132,8 +132,10 @@ def test_peer_qrt_during_local_teardown_is_received_and_answered(sl):
     link, air = _linked()
     link.on_host_disconnect()
     link.on_cycle()
-    link.on_rx_packet(sl, b"bye", spec.STATUS_QRT, True, breakin=True)
-    assert air.data == b"bye"
+    p1 = sl == arq.P1_SPEED_LEVEL
+    field = pactor1.qrt_field("W9SSJ", 100) if p1 else b"bye"
+    link.on_rx_packet(sl, field, spec.STATUS_QRT, True, breakin=True)
+    assert air.data == (b"" if p1 else field)
     assert air.controls == [arq.CS_ACK]
     assert link.state == arq.State.DISCONNECTED
 

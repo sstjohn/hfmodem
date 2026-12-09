@@ -103,11 +103,31 @@ def test_the_words_stay_apart():
                 assert abs(got[2] - at) <= p2rx.CS_SLACK_FRAMES * FS // p2rx.ACQ_RATE
 
 
-def test_noise_over_the_cold_reach_is_refused():
+@pytest.mark.parametrize("swapped", [False, True])
+def test_entry_reader_decodes_all_words_at_the_prekey_support_limit(swapped):
+    nominal = FS // 2
+    reach = onair.P2_ENTRY_REACH_N
+    at = nominal + reach[1]
+    end = at + round(p2rx.CS_ENTRY_READ_AFTER_S * FS)
+    for index in range(len(spec.CONTROL_SIGNALS)):
+        sig = pactor2.control_signal(index, swapped=swapped)
+        audio = np.zeros(at + sig.size)
+        start = at - pactor2.pulse_lead()
+        audio[start:start + sig.size] = sig
+        got = p2rx.control_signal_at(audio[:end], nominal, swapped=swapped, reach=reach,
+                                     entry_tail=True)
+        assert got == (index, 0, at)
+
+
+@pytest.mark.parametrize("entry", [False, True], ids=["established", "entry"])
+def test_noise_over_the_cold_reach_is_refused(entry):
     rng = np.random.default_rng(5)
-    reach = onair.P2_COLD_REACH_N
-    false = sum(p2rx.control_signal_at(rng.normal(0, 0.2, FS), FS // 4 + reach[0],
-                                       reach=reach, swapped=bool(k & 1)) is not None
+    reach = onair.P2_ENTRY_REACH_N if entry else onair.P2_COLD_REACH_N
+    centre = FS // 4 + reach[0]
+    count = centre + reach[1] + round(p2rx.CS_ENTRY_READ_AFTER_S * FS) if entry else FS
+    false = sum(p2rx.control_signal_at(rng.normal(0, 0.2, count), centre,
+                                       reach=reach, swapped=bool(k & 1),
+                                       entry_tail=entry) is not None
                 for k in range(400))
     assert false == 0
 
@@ -172,7 +192,8 @@ def _read(rx, audio, phase, slot=1, cycle_n=SLOT_N, end=None):
     Our packet's audio ends 818 ms past its reference (3.298 s long), and the
     receiver hears nothing for the seam's `tr_switch_s` after that."""
     emitted = phase + round((3.298 if cycle_n > 2 * FS else .818) * FS)
-    raster = SimpleNamespace(_p2_keyed_reply=(slot, phase, emitted, cycle_n),
+    raster = SimpleNamespace(_p2_keyed_reply=onair._P2KeyedReply(slot, phase, emitted, cycle_n,
+                                                               bool(rx.host.peer.invert)),
                              _p3_keyed_reply=None, keyed_slot=slot, sending=True,
                              rx_due_in=lambda *a: None)
     rx.cs_seen = False
@@ -202,6 +223,25 @@ def test_the_iss_holds_the_answer_instant_it_measured_until_it_misses():
     assert _read(rx, _delayed(audio, phase, 45), phase, slot=3) == CYCLE["word"]
     assert _read(rx, _delayed(audio, phase, 45), phase, slot=4) == CYCLE["word"]
     assert _read(rx, _delayed(audio, phase, 45), phase, slot=5) == CYCLE["word"]
+
+
+def test_warm_answers_track_past_the_cold_boundary():
+    audio = recorded_pcm(CYCLE)
+    phase = _frame_phase(audio)
+    rx = _iss()
+    for slot, ms in enumerate(range(40, 89, 8), 1):
+        assert _read(rx, _delayed(audio, phase, ms), phase, slot=slot) == CYCLE["word"], ms
+        assert rx._p2_answer_excess[1] / FS * 1000 == pytest.approx(ms, abs=3)
+
+
+@pytest.mark.parametrize("delay, expected", [(65, CYCLE["word"]), (85, None)])
+def test_an_established_short_link_reacquires_within_the_entry_reach(delay, expected):
+    audio = recorded_pcm(CYCLE)
+    phase = _frame_phase(audio)
+    rx = _iss()
+    assert _read(rx, _delayed(audio, phase, 40), phase) == CYCLE["word"]
+    assert _read(rx, _delayed(audio, phase, delay), phase, slot=2) == expected
+    assert _read(rx, _delayed(audio, phase, delay), phase, slot=3) == expected
 
 
 def _nominal(phase: int) -> int:
@@ -273,7 +313,7 @@ def test_a_learned_answer_outside_the_collected_window_cannot_deafen_the_iss(lon
         live.audio, live.limit = audio, audio.size
         live.pos, live.now = emitted, emitted + live.lat_in
         raster = SimpleNamespace(
-            _p2_keyed_reply=(slot, phase, emitted, cycle_n),
+            _p2_keyed_reply=onair._P2KeyedReply(slot, phase, emitted, cycle_n, False),
             _p3_keyed_reply=None, keyed_slot=slot, sending=True,
             rx_due_in=lambda *a: None,
             boundary=lambda _: phase + cycle_n - onair.P2_PHASE_DELAY_N)
@@ -414,11 +454,7 @@ def test_a_moved_answer_is_read_again_behind_the_mute():
 
 
 def test_behind_the_x6100_mute_a_moved_answer_is_followed_or_let_go():
-    """Behind 110 ms the cold read spans 928-942 ms (`P2_COLD_REACH_N` past 892,
-    round trips of 36-50 ms) and the warm one, with its plateau, covers about as
-    much: a move inside that span is followed warm, and one beyond it (the
-    review's 937 -> 962) is out of every reach -- its turnaround is let go, not
-    held, and nothing is read until the path comes back."""
+    """The mute limits the early edge and the cold reach ends at 962 ms."""
     phase = FS // 2
     rx = _iss()
     rx.host.peer.tr_switch_s, rx.host.peer.invert = .110, False
@@ -426,7 +462,7 @@ def test_behind_the_x6100_mute_a_moved_answer_is_followed_or_let_go():
     assert _read(rx, _answer_at(first, phase + SLOT_N, 0, False), phase) == 0
     inside = _answer_at(first + round(.011 * FS), phase + SLOT_N, 0, False)
     assert _read(rx, inside, phase, slot=2) == 0
-    beyond = _answer_at(phase + round(.962 * FS), phase + SLOT_N, 0, False)
+    beyond = _answer_at(phase + round(.970 * FS), phase + SLOT_N, 0, False)
     assert _read(rx, beyond, phase, slot=3) is None
     assert rx._p2_answer_excess is None
     assert _read(rx, inside, phase, slot=4) == 0
@@ -687,7 +723,7 @@ def test_a_partly_captured_warm_miss_reacquires_in_the_same_callback_window():
         live.audio, live.limit = audio, audio.size
         live.pos, live.now = emitted, emitted + live.lat_in
         raster = SimpleNamespace(
-            _p2_keyed_reply=(slot, phase, emitted, SLOT_N),
+            _p2_keyed_reply=onair._P2KeyedReply(slot, phase, emitted, SLOT_N, False),
             _p3_keyed_reply=None, keyed_slot=slot, sending=True,
             rx_due_in=lambda *a: None,
             boundary=lambda _: phase + SLOT_N - onair.P2_PHASE_DELAY_N)
@@ -760,7 +796,7 @@ def test_a_warm_read_requires_an_unread_current_keyed_reply(condition):
     learned, count = rx._p2_answer_excess, len(rx.cs_log)
     emitted = phase + round(.818 * FS)
     raster = SimpleNamespace(
-        _p2_keyed_reply=(1, phase, emitted, SLOT_N), _p3_keyed_reply=None,
+        _p2_keyed_reply=onair._P2KeyedReply(1, phase, emitted, SLOT_N, False), _p3_keyed_reply=None,
         keyed_slot=2 if condition == "stale-slot" else 1,
         sending=condition != "skipped", rx_due_in=lambda *a: None)
     rx.cs_seen = condition == "already-seen"

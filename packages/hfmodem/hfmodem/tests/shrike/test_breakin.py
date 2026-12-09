@@ -1082,8 +1082,8 @@ def _asking_peer_wav(path: Path, slots: int) -> None:
     """A station that answers every cycle and never takes the channel.
 
     CS4 answers the call and brings the link up at 100 Bd. CS1 answers the packet
-    that carries the callsign, which is one CHANGE and the only acknowledgement
-    this station ever gives; from there it is ONE codeword, CS2, repeated for the
+    that carries the callsign, which is the only acknowledgement
+    this station ever gives; from there it is CS1 repeated for the
     rest of the session, which PACTOR-1 spells REQUEST (`ptc._logical_cs`) --
     "send that again". No packet, ever, and no CS3: this station is the IRS and
     means to stay it.
@@ -1104,8 +1104,7 @@ def _asking_peer_wav(path: Path, slots: int) -> None:
     """
     out = np.zeros((slots + 2) * SLOT_N, np.float32)
     for k in range(slots):
-        word = (pactor1.CS_SPEED if k == 0 else
-                pactor1.CS_ACK_A if k == 1 else pactor1.CS_ACK_B)
+        word = pactor1.CS_SPEED if k < 2 else pactor1.CS_ACK_A
         burst = pactor1.control_signal(word, invert=k % 2)
         rf = onair._trim_silence(np.asarray(burst, np.float32))
         at = k * SLOT_N + PACKET_N + round(D_MS / 1000 * FS)
@@ -1263,10 +1262,12 @@ def the_head_of_a_packet_we_could_not_read() -> None:
           "no decodable traffic from the peer" not in log
           and "LINK DOWN" not in log,
           f"state {host.arq.state}, role {host.arq.role}")
+    breakins = [i for i, w in enumerate(keyed) if "BREAK-IN" in w]
     check("...and it stays the RECEIVING one for all of them: it answers, it "
-          "does not take the channel back. The only break-in it keys is the "
-          "goodbye the hold's end owes, which an IRS can only send as a packet",
-          not any("BREAK-IN" in w and "QRT" not in w for w in keyed), str(keyed))
+          "does not take the channel back. The only break-ins it keys open the "
+          "goodbye the hold's end owes, which an IRS has to take the link to send",
+          not breakins or all("BREAK-IN" in w for w in keyed[breakins[0]:]),
+          str(keyed))
     acks = [w for w in keyed if w.startswith("P1 CS")]
     check("...and it owes the peer one control signal a cycle, and pays it",
           len(acks) >= unread, f"{len(acks)} against {unread} cycles")

@@ -35,6 +35,137 @@ def test_narrow_ceiling_has_real_data_and_rejects_wide():
         modem.send_datagram(b"no", "wide256")
 
 
+def _narrow_limit():
+    from hfmodem.core.config import Ptt, Rig
+    from hfmodem.station.arbiter import longest_burst_s
+    return longest_burst_s(Rig().max_key_s, Ptt().settle_s)
+
+
+@pytest.mark.parametrize("name", ["narrow", "narrow2", "narrow4"])
+def test_narrow_frame_fills_one_over_under_the_default_key_watchdog(name):
+    modem = LinkModem(ArqConfig(advertise_gears=EXTENDED, bandwidth_hz=500))
+    profile = PROFILES[name]
+    codec = modem.fsm.profile_codec(name)
+    one, _ = modem.encode_body(profile, np.stack([codec.encode_cw(b"")]))
+    header = modem.narrow[profile.floor].transmit(bytes(wire.NARROW_BYTES))
+    over_s = (header.size + profile.frame_cws * one.size) / FS
+    assert 1 <= profile.frame_cws <= wire.NARROW_CWS
+    assert over_s <= _narrow_limit() < over_s + one.size / FS
+
+
+def test_narrow_control_is_bound_to_its_session_and_profile():
+    n = wire.NarrowControl(wire.DATA, seq=3, n_cw=4, mask=0b1010, offset=wire.NARROW_OFFSET - 1)
+    buf = n.pack(0x5A, 19)
+    assert len(buf) == wire.NARROW_BYTES
+    assert wire.NarrowControl.unpack(buf, 0x5A, 19) == n
+    assert wire.NarrowControl.unpack(buf, 0x5B, 19) is None
+    assert wire.NarrowControl.unpack(buf, 0x5A, 18) is None
+    assert wire.Control.unpack(buf) is None
+    word = int.from_bytes(buf[:4], "big") | 1 << 16             # a reserved bit
+    body = word.to_bytes(4, "big")
+    forged = body + wire._narrow_crc(0x5A, 19, body)
+    assert wire.NarrowControl.unpack(forged, 0x5A, 19) is None
+    for bad in (wire.NarrowControl(wire.DATA, n_cw=2, mask=0b100),
+                wire.NarrowControl(wire.DATA, n_cw=5, mask=1),
+                wire.NarrowControl(wire.ACK, flags=4),
+                wire.NarrowControl(wire.TURN, seq=16)):
+        with pytest.raises(ValueError):
+            bad.pack(0x5A, 19)
+
+
+def _narrow_session():
+    fsm = LinkModem(ArqConfig(bandwidth_hz=500, advertise_gears=("narrow", "narrow2", "narrow4"))).fsm
+    assert fsm.widen(wire.NarrowControl(wire.TURN)) is None      # not in a session
+    fsm.session, fsm.peer = 0x5A, "BOB"
+    fsm._enter_connected(iss=False)
+    return fsm
+
+
+def test_narrow_control_widens_against_the_session():
+    fsm = _narrow_session()
+    fsm._peer_generation, fsm._rx_offset = 30, (5 << 16) + 40
+    behind = (5 << 16) - 10                     # a resent frame across the wrap
+    data = fsm.widen(wire.NarrowControl(wire.DATA, seq=1, n_cw=2, mask=0b11,
+                                        offset=behind % wire.NARROW_OFFSET), 19, 816)
+    assert (data.seq, data.offset, data.gear) == (33, behind, 19)
+    assert wire.parse_data_aux(data.aux) == (816, 2, (0,) * 8)
+    data = fsm.widen(wire.NarrowControl(wire.DATA, seq=14, n_cw=1, mask=1, offset=40), 18)
+    assert (data.seq, data.offset) == (30, (5 << 16) + 40)
+    fsm._rx_offset = 40
+    assert fsm.widen(wire.NarrowControl(wire.DATA, n_cw=1, mask=1, offset=41)) is None
+    fsm._frame = type("Frame", (), {"seq": 33})()
+    ack = fsm.widen(wire.NarrowControl(wire.ACK, seq=1, mask=0b01, flags=wire.ACK_TRAFFIC))
+    assert (ack.seq, ack.gear, wire.mask_indices(ack.mask, 2)) == (33, wire.ACK_TRAFFIC, [0])
+    assert fsm.widen(wire.NarrowControl(wire.ACK, seq=2)).seq != 33
+
+
+@pytest.mark.parametrize("behind, accepted", [(0, True), (64 * 19, True), (64 * 19 + 1, False),
+                                               (-76, False)])
+def test_narrow_offset_is_restored_only_within_one_frame(behind, accepted):
+    # -76: a sender a frame ahead of the receiver, whose low bits would
+    # otherwise restore 65460 bytes behind and be skipped as delivered
+    fsm = _narrow_session()
+    fsm._rx_offset = 70000
+    n = wire.NarrowControl(wire.DATA, seq=1, n_cw=1, mask=1,
+                           offset=(70000 - behind) % wire.NARROW_OFFSET)
+    data = fsm.widen(n, 18)
+    assert (data.offset if data else None) == (70000 - behind if accepted else None)
+
+
+def test_colliding_sessions_cannot_deliver_each_others_narrow_codewords():
+    from hfmodem.sabir.arq.profiles import codec_for
+    ours = 0x0123456789ABCDEF
+    theirs = ours ^ 0x11021            # the CRC polynomial: every keyed CRC agrees
+    block = wire.NarrowControl(wire.DATA, seq=2, n_cw=1, mask=1, offset=19).pack(theirs, 18)
+    assert wire.NarrowControl.unpack(block, ours, 18) is not None
+    coded = codec_for("narrow", theirs).encode_cw(b"not this session")
+    llr = 4.0 * (1 - 2 * coded.astype(float))
+    assert codec_for("narrow", theirs).decode_cws(llr)[0] == [b"not this session"]
+    assert codec_for("narrow", ours).decode_cws(llr)[0] == [None]
+    assert codec_for("narrow").decode_cws(llr)[0] == [None]
+
+
+def test_narrow_frames_fit_the_station_key_limit():
+    modem = LinkModem(ArqConfig(bandwidth_hz=500, max_over_s=20.0))
+    assert [modem.fsm.frame_cws(PROFILES[n]) for n in ("narrow", "narrow2", "narrow4")] == [4, 1, 0]
+    payload = np.random.default_rng(4).bytes(40)
+    narrow = ("narrow", "narrow2", "narrow4")
+    held = run_pair(payload, None, 40, cfg_kw={
+        "advertise_gears": narrow, "bandwidth_hz": 500, "data_profile": "narrow4", "max_over_s": 23.0})
+    assert held.ok and set(held.gears) == {"narrow"}
+    refused = run_pair(payload, None, 40, cfg_kw={
+        "advertise_gears": narrow, "bandwidth_hz": 500, "max_over_s": 5.0})
+    assert not refused.byte_exact
+    assert any("key limit" in line for line in refused.log_a)
+    with pytest.raises(ValueError):
+        LinkModem(ArqConfig(max_rebuilds=15))
+
+
+def test_a_handshake_from_another_wire_version_is_named():
+    from hfmodem.sabir.floor.mfsk import FloorModem
+    listener = LinkModem(ArqConfig(callsign="K6XYZ"))
+    listener.fsm.on_host_listen(True)
+    version2 = "0102000000000000008100000f0000f85731415720202020202020204b3658595a202020202020200000b908"
+    listener.on_air(FloorModem().transmit(bytes.fromhex(version2)))
+    assert listener.fsm.state == "LISTENING"
+    assert any("wire version 2" in line for line in listener.events)
+
+
+def test_narrow_fallback_reaches_narrow4_and_completes():
+    # The forward path loses narrow's and narrow2's DATA overs: two ACK
+    # timeouts rebuild each frame one profile down, and narrow4 finishes.
+    payload = np.random.default_rng(3).bytes(40)
+    drops = frozenset(("a", n) for n in (2, 3, 4, 5))
+    result = run_pair(payload, None, 40, cfg_kw={
+        "advertise_gears": ("narrow", "narrow2", "narrow4"), "bandwidth_hz": 500},
+        drop_bursts=drops)
+    sends = result.stats_a["sends"]
+    assert result.ok
+    assert [s["rung"] for s in sends[:5]] == ["narrow"] * 2 + ["narrow2"] * 2 + ["narrow4"]
+    assert set(result.gears) == {"narrow4"}
+    assert max(s["dur"] for s in sends) <= _narrow_limit()
+
+
 def test_unadvertised_preference_falls_back_to_legacy():
     result = run_pair(b"legacy", None, 20, cfg_kw={"data_profile": "wide256"})
     assert result.ok and "wide256" not in result.gears

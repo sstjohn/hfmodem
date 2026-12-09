@@ -284,10 +284,11 @@ def _tones(burst: np.ndarray, hz: float) -> tuple[float, float]:
 
 def _fly(monkeypatch, tmp_path, *, variant: str, hz: float, noise: float = 0.05,
          seed: int = 1, ppm: float = 0.0, argv: tuple = (), offer: bool = False,
-         scan_s: float = 0.0, path_delay: int = 0):
-    """`scan_s` charges each P4 word scan that much of the bench clock."""
+         scan_s: float = 0.0, path_delay: int = 0, log=None, made=None):
+    """`scan_s` charges each P4 word scan that much of the bench clock. `log`
+    takes the session's console and `made` the bench and host as they are built."""
     rng = np.random.default_rng(seed)
-    made: dict = {}
+    made = {} if made is None else made
 
     def live(*a, **kw):
         air = _Air(seconds=120.0)
@@ -325,7 +326,7 @@ def _fly(monkeypatch, tmp_path, *, variant: str, hz: float, noise: float = 0.05,
         "shrike.onair", "--transmit", "--answer", "20", "--mycall", MYCALL,
         "--dial", "7100000", "--serial", os.devnull, "--outdir", str(tmp_path / "capture"),
         "--hold", "8", "--message", SAID, *argv])
-    log = io.StringIO()
+    log = io.StringIO() if log is None else log
     with contextlib.redirect_stdout(log):
         onair.main()
     made["air"].delivered = received
@@ -347,8 +348,16 @@ def test_an_answered_call_carries_data_both_ways(monkeypatch, tmp_path,
                           noise=noise, ppm=ppm)
     caller = air.caller
     assert "CALLED:" in log, log[-3000:]
-    assert "NOT KEYING" not in log, [l for l in log.splitlines()
-                                     if "NOT KEYING" in l][:3]
+    # No slot given away. A burst held because the answer it would be keyed
+    # on was read behind our own carrier is not one: the slot it would have
+    # taken goes to the packet decided on the newer answer (longpath, at the
+    # fall back from an unanswered PACTOR-3 entry, keyed pkt#1 twice without it).
+    assert not [l for l in log.splitlines() if "NOT KEYING" in l
+                and "ANSWER READ BEHIND OUR CARRIER" not in l]
+    starts = [first for first, burst in air.ours if burst.size < 2 * FS]
+    assert len({b - a for a, b in zip(starts, starts[1:])}) == 1, starts
+    packets = re.findall(r"TX\[\d+\] P1 pkt#(\d)", log)
+    assert all(a != b for a, b in zip(packets, packets[1:])), packets
 
     # The answer uses the switching budget past the caller's packet; the caller's
     # own search finds it there.

@@ -237,6 +237,8 @@ def test_a_grant_with_nothing_to_carry_keys_an_idle_packet_and_waits():
     host.p1_grant_only = True
     acknowledge(host)                       # the announcement is delivered
     assert not host.arq._outbuf and host.arq._inflight is None
+    host.tick()
+    assert host.arq._inflight is not None and not host.arq._inflight.payload
     host.on_rx_event(grant())
     assert host.protocol is Protocol.PACTOR3 and keyed.p3 == [b""]
     host.on_rx_event(cs_event(arq.CS_ACK, Protocol.PACTOR3))

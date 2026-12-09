@@ -800,7 +800,6 @@ def main() -> int:
     from hfmodem.shrike import spec  # noqa: E402
     from hfmodem.shrike.arq import CS_ACK, CS_NAK, CS_SPEED_UP  # noqa: E402
     from hfmodem.shrike.arq import CS_BREAKIN, CS_CYCLE_TOG, CS_REQUEST  # noqa: E402
-    from hfmodem.shrike.arq import SEQ_MOD  # noqa: E402
     from hfmodem.shrike.arq import _Packet  # noqa: E402
 
     class _Wire:
@@ -828,13 +827,13 @@ def main() -> int:
     check("the first acknowledgement is CS1, a legal connect answer",
           w.sent == [pactor1.CS_ACK_A], f"sent {w.sent}")
     w.sent.clear()
-    def accepted(host):
-        """One more packet taken from the peer, which is what the codeword reads."""
-        host.arq._expected_seq = (host.arq._expected_seq + 1) % SEQ_MOD
+    def accepted(seq):
+        packet = rxfront.Event(0.0, "packet", "", protocol=Protocol.PACTOR1,
+                               baud=100, packet=(0, seq, b"", True))
+        h1.on_rx_event(packet)
 
-    for _ in range(3):
-        accepted(h1)
-        h1.send_cs(CS_ACK)
+    for seq in (1, 2, 3):
+        accepted(seq)
     check("an acknowledgement per packet accepted alternates",
           len(set(w.sent)) == 2 and w.sent[0] != w.sent[1] != w.sent[2],
           f"sent {w.sent}")
@@ -861,76 +860,58 @@ def main() -> int:
     check("speed change has its own codeword (CS4)",
           w.sent == [pactor1.CS_SPEED], f"sent {w.sent}")
     w.sent.clear()
-    for _ in range(2):
-        accepted(h1)
-        h1.send_cs(CS_ACK)
+    for seq in (0, 1):
+        accepted(seq)
     check("the alternation survives a changeover and a speed change",
           w.sent[0] != w.sent[1] and set(w.sent) <= {pactor1.CS_ACK_A, pactor1.CS_ACK_B},
           f"sent {w.sent}")
 
-    # -- and the receive side, which is where a misread codeword costs a link ---
-    # CS4 is the one a free-running gateway repeats at us, once per cycle, for as
-    # long as it is calling. Read as a break-in it made shrike hand the channel to
-    # a station that was asking it to retransmit, and both ends then waited for
-    # each other. What it means is settled by the speed the link is already
-    # running at -- pactor1-control-signals.md sec 4.3 -- so the sender never has
-    # to guess: at 200 it is the REJECT, at 100 it acknowledges and forces 200.
     from hfmodem.shrike.rxfront import Event  # noqa: E402
 
-    def logical(host, index):
-        return host._logical_cs(Event(0.0, "cs", "", protocol="PACTOR-1", cs=index))
+    def wire_answer(host, index):
+        host.on_rx_event(_CsEv(index))
+        host.tick()
 
-    h3 = PtcHost(_Wire(), mycall="W9SSJ")
-    # ON A LINK, because "forces 200" is a statement about one. The same seam
-    # runs on every decoded codeword, including the ones an arm hears while it
-    # observes after teardown, and there a CS4 rises nothing.
-    h3.arq.state = State.CONNECTED
-    check("a received CS1 acknowledges", logical(h3, pactor1.CS_ACK_A) == CS_ACK)
-    check("a received CS2 acknowledges too -- the ACK is the alternation",
-          logical(h3, pactor1.CS_ACK_B) == CS_ACK)
-    check("a repeat of the same codeword is a Request, not a NAK",
-          logical(h3, pactor1.CS_ACK_B) == CS_REQUEST)
-    check("a received CS3 is the break-in",
-          logical(h3, pactor1.CS_CHANGEOVER) == CS_BREAKIN)
-    # CS3 is not in the alternation. The CS2 above is
-    # still the last acknowledgement, so the CS2 below is still its repeat; read
-    # the other way, a peer whose acknowledgement is interrupted by a changeover
-    # head has that acknowledgement counted twice and the sequence walks over a
-    # packet the peer never received.
-    check("a codeword either side of a CS3 is still a repeat of itself",
-          logical(h3, pactor1.CS_ACK_B) == CS_REQUEST)
-    got = logical(h3, pactor1.CS_SPEED)
-    check("a received CS4 at 100 Bd acknowledges and takes the link to 200",
-          got == CS_ACK and h3.p1_baud == 200
-          and h3.arq.payload_bytes_override == pactor1.DATA_FIELD[200],
-          f"mapped to {got}, {h3.p1_baud} Bd, "
-          f"{h3.arq.payload_bytes_override}-byte field")
-    check("consecutive CS4s stay a plain Request",
-          logical(h3, pactor1.CS_SPEED) == CS_REQUEST and h3.p1_baud == 200)
-    # CS4 consumed the ACK position of the 100 Bd block. The first 200 Bd ACK
-    # is therefore the same wire word as BEFORE CS4 (hf-pactor
-    # tx_100_200_cs1); the opposite word declines the trial without ACKing it.
-    check("...and the speed-up consumes an acknowledgement position",
-          logical(h3, pactor1.CS_ACK_B) == CS_ACK and h3.p1_baud == 200)
-    # The speed-up is bounded, because nothing else bounds it: the retry budget
-    # counts silence and a held CS4 is a codeword at zero errors, once a cycle,
-    # asking for a packet at a rate the peer has stopped reading. Four of them
-    # after the speed-up and the link puts itself back where it can be heard --
-    # pactor1-timing.md sec 4. On its own host, because the count wants an
-    # unbroken run and any other codeword between is the peer talking.
-    h4 = PtcHost(_Wire(), mycall="W9SSJ")
-    h4.arq.state = State.CONNECTED
-    logical(h4, pactor1.CS_ACK_A)                     # an acknowledgement at 100
-    logical(h4, pactor1.CS_SPEED)                     # ...then the speed offer
-    for n in range(1, P1_HISPEED_RETRIES + 1):
-        logical(h4, pactor1.CS_SPEED)                 # held: a repeat request
-        if n < P1_HISPEED_RETRIES:
-            check(f"the link holds 200 Bd through repeat {n}", h4.p1_baud == 200,
-                  f"{h4.p1_baud} Bd after {n}")
-    check("a speed-up nothing acknowledges falls back to 100 Bd",
-          h4.p1_baud == 100
-          and h4.arq.payload_bytes_override == pactor1.DATA_FIELD[100],
-          f"{h4.p1_baud} Bd, {h4.arq.payload_bytes_override}-byte field")
+    def at_100():
+        host = PtcHost(_Speed(), mycall="W9SSJ")
+        host.stay_in_pactor1 = True
+        host.arq.on_host_connect("W9SSJ", "WS8EOC")
+        wire_answer(host, pactor1.CS_SPEED)
+        host.arq.on_host_data(b"ordinary data awaiting acknowledgement " * 5)
+        return host
+
+    h3 = at_100()
+    wire_answer(h3, pactor1.CS_ACK_A)
+    check("CS1 acknowledges the keyed first block", h3.arq.tx_seq == 2)
+    wire_answer(h3, pactor1.CS_ACK_B)
+    check("CS2 acknowledges its successor", h3.arq.tx_seq == 3)
+    wire_answer(h3, pactor1.CS_ACK_B)
+    check("a repeated acknowledgement requests the same block", h3.arq.tx_seq == 3)
+    check("CS3 is a break-in", h3._logical_cs(_CsEv(pactor1.CS_CHANGEOVER)) == CS_BREAKIN)
+    wire_answer(h3, pactor1.CS_ACK_B)
+    check("the same word after a CS3 head still requests the block", h3.arq.tx_seq == 3)
+    wire_answer(h3, pactor1.CS_SPEED)
+    check("CS4 at 100 Bd acknowledges and takes the link to 200",
+          h3.arq.tx_seq == 0 and h3.p1_baud == 200)
+    wire_answer(h3, pactor1.CS_SPEED)
+    check("consecutive CS4s stay a plain request",
+          h3.arq.tx_seq == 0 and h3.p1_baud == 200)
+    wire_answer(h3, pactor1.CS_ACK_B)
+    check("the speed-up consumes an acknowledgement position",
+          h3.arq.tx_seq == 1 and h3.p1_baud == 200)
+
+    h4 = at_100()
+    wire_answer(h4, pactor1.CS_ACK_A)
+    wire_answer(h4, pactor1.CS_SPEED)
+    for n in range(1, 2 * P1_HISPEED_RETRIES + 1):
+        wire_answer(h4, pactor1.CS_SPEED)
+    check("a held CS4 keeps the speed-up at 200 Bd until the receiver ends it",
+          h4.p1_baud == 200 and h4.arq.tx_seq == 3,
+          f"{h4.p1_baud} Bd, counter {h4.arq.tx_seq}")
+    wire_answer(h4, pactor1.CS_ACK_B)
+    check("the other word returns the block to 100 Bd",
+          h4.p1_baud == 100 and h4.arq.tx_seq == 3,
+          f"{h4.p1_baud} Bd, counter {h4.arq.tx_seq}")
 
     # The spec's own two internal checks, which the codewords must satisfy.
     cs = pactor1.CONTROL_SIGNALS
@@ -1085,7 +1066,7 @@ def main() -> int:
     check("...at 100 Bd, because this call has had no answer yet",
           r.p1_baud == 100, f"{r.p1_baud} Bd")
     check("...and with no memory of the last station's reverse channel",
-          r._last_rx_cs is None and r._prev_rx_cs is None)
+          r._p1_tx.phase is None and r._p1_tx.previous_word is None)
     # The sharp consequence, and it is silent: `_answer_link_setup` queues the
     # spec's mandatory first data packet only on a PACTOR-1 link, so a stale
     # upgrade meant a call that WAS answered then transmitted nothing at all and

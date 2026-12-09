@@ -477,6 +477,16 @@ def test_fec_data_is_delivered_and_uncorrected_data_is_not(tnc, lk, tr):
     assert any(r.fields.get("text") == "uncorrected data" for r in notes)
 
 
+def test_an_id_frame_is_recorded_and_keeps_the_attachment(tnc, lk, tr):
+    lk.attach()
+    tnc.send_data(b"IDF", b" N0BBS-1:[EN63] ")
+    tnc.send_data(b"ARQ", b"ok")
+    assert lk.recv(2, timeout=2.0) == b"ok" and lk.attached
+    notes = [r for r in read_transcript(tr.path)[0] if r.kind == "note"]
+    assert any(r.fields.get("text") == "id frame"
+               and r.fields.get("station") == " N0BBS-1:[EN63] " for r in notes)
+
+
 def test_an_unknown_tag_is_a_conformance_finding(tnc, lk, tr):
     lk.attach()
     tnc.send_data(b"ZZZ", b"whatever")

@@ -2,7 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Publication omits unknown outcomes while retaining builder diagnostics."""
 import copy
+import gzip
 import json
+import re
 from unittest.mock import patch
 
 import build
@@ -32,6 +34,15 @@ def test_published_logbook_omits_diagnostics_and_report_keeps_every_gap(tmp_path
         build.build(tmp_path)
         rows = json.loads((tmp_path/'logbook.json').read_text())
         report = json.loads((tmp_path/'logbook-build.json').read_text())
+        stylesheets = re.findall(r'<link rel="stylesheet" href="([^"]+)"',
+                                 (tmp_path/'index.html').read_text())
+        assert '/navigation.css' in stylesheets
+        startup = ['index.html', 'favicon.svg', 'logbook.json', 'js/accessibility.mjs',
+                   'js/logbook/home.mjs', 'js/logbook/sheet.mjs', 'js/logbook/filters.mjs',
+                   'js/demo/public-qsos.mjs', 'js/logbook/reviewed.mjs', 'js/secret-desk.mjs',
+                   *(href.lstrip('/') for href in stylesheets)]
+        assert report['home_compressed_bytes'] == sum(
+            len(gzip.compress((tmp_path/path).read_bytes(), mtime=0)) for path in startup)
         diagnostics = {e['id']: e for e in report['entries']}
         entries = {e['id']: e for e in catalogue.load()['entries'] if catalogue.admissible(e)}
         routes = {tmp_path/'index.html', *(tmp_path/'logbook').rglob('*.html'),

@@ -269,6 +269,7 @@ def test_toolchain_profile_keys_the_installation(tmp_path):
 @pytest.mark.parametrize("system,machine,compiler,accepted", [
     ("Darwin", "arm64", "Apple clang version 21.0.0 (clang-2100.1.1.101)", True),
     ("Darwin", "arm64", "Apple clang version 21.0.0 (clang-2100.4.1.1)", True),
+    ("Darwin", "arm64", "Apple clang version 12.0.0 (clang-1200.0.32.29)", True),
     ("Darwin", "arm64", "Apple clang version 21.0.0 (clang-2100.9.9.9)", False),
     ("Linux", "aarch64", "Apple clang version 21.0.0 (clang-2100.4.1.1)", False),
 ])

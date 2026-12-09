@@ -212,9 +212,16 @@ def _build_one(name: str, p, station=None) -> Served:
                     "sabir needs a station: its session runs on the air rather "
                     "than being fed frames, so there is nothing to mount without "
                     "a lane and an arbiter.")
+            from hfmodem.sabir.arq import ArqConfig
+            from hfmodem.sabir.arq.profiles import EXTENDED
             from hfmodem.sabir.host import SabirModem
             from hfmodem.core.recording import inherit_boundaries
-            modem = inherit_boundaries(SabirModem(air), station)
+            from hfmodem.station.arbiter import longest_burst_s
+            rig = station.cfg.rig
+            # a narrow over the arbiter would refuse is never composed
+            cfg = ArqConfig(advertise_gears=EXTENDED,
+                            max_over_s=longest_burst_s(rig.max_key_s, rig.ptt.settle_s))
+            modem = inherit_boundaries(SabirModem(air, cfg), station)
             inherit_boundaries(modem.link, modem)
             inherit_boundaries(modem.fsm, modem)
             return modem

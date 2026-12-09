@@ -5,6 +5,7 @@
 The sample-clock bench uses no devices. Stall tests retain trunk's receive
 work and cadence; only the reported discarded-air totals change.
 """
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -92,7 +93,8 @@ def _stalled(monkeypatch, stall_ms):
         return result
 
     monkeypatch.setattr(onair._CycleEvidence, 'record', charged)
-    result = _session(charge=0, peer=True, cycles=8, hold=12)
+    result = _session(charge=0, peer=True, cycles=8, hold=12,
+                      answer=partial(bench._answer, first_data_emission=5))
     assert stalled
     return result
 

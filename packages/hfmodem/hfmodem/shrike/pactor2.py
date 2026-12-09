@@ -203,6 +203,8 @@ def _paths(long_frame: bool) -> tuple[Path, ...]:
 
 PATHS = _paths(False)
 PATHS_LONG = _paths(True)
+CHANGEOVER = Path("changeover", 0, 112, 56, INTERLEAVER_DEPTHS[0], 1, PUNCTURES[0])
+CHANGEOVER_BODY_SYMBOL = spec.CS_BITS_PER_TONE + 4
 
 
 def interleave_pointer(n_buf: int, depth: int) -> np.ndarray:
@@ -610,15 +612,30 @@ def data_burst(field: bytes, path: Path, *, swapped: bool = False,
     `k` overrides the default status-parity marker, measured on HB9AK's SL3
     traffic but contradicted by K4MCK's SL2 entry.
     """
-    channel = np.zeros(path.n_buf, np.uint8)
-    channel[channel_of_code(path)] = encode_frame(field, path)
-    lanes = [channel.reshape(path.n_symbols, TONES_PER_FRAME,
-                             path.bits_per_cell)[:, r, ::-1].ravel()
-             for r in range(TONES_PER_FRAME)]
+    lanes = _data_lanes(field, path)
     if k is None:
         k = marker_index(path.level, path.n_symbols == 320, field[-3] & 1)
     return frame(lanes[1], lanes[0], k, path.bits_per_cell,
                  tones[::-1] if swapped else tones, fs)
+
+
+def _data_lanes(field: bytes, path: Path) -> list[np.ndarray]:
+    channel = np.zeros(path.n_buf, np.uint8)
+    channel[channel_of_code(path)] = encode_frame(field, path)
+    return [channel.reshape(path.n_symbols, TONES_PER_FRAME,
+                            path.bits_per_cell)[:, rank, ::-1].ravel()
+            for rank in range(TONES_PER_FRAME)]
+
+
+def changeover_burst(field: bytes, *, swapped: bool = False,
+                     tones: tuple[float, float] = NOMINAL_TONES_HZ,
+                     fs: int = FS_DEFAULT) -> np.ndarray:
+    steps = cell_steps(1)
+    head = steps[1 - cs_table(True)[2]]
+    bridge = np.full(CHANGEOVER_BODY_SYMBOL - head.size, steps[1])
+    walks = [np.concatenate((head, bridge, steps[lane], [TRAILER_STEPS[1][0]]))
+             for lane in reversed(_data_lanes(field, CHANGEOVER))]
+    return _render(walks, tones[::-1] if swapped else tones, fs, _stagger(fs))
 
 
 TURNAROUND_S = 0.082
@@ -670,6 +687,22 @@ def build_field(info: bytes, path: Path) -> bytes:
     if len(info) != path.crc_bytes - 2:
         raise ValueError(f"{path.name} carries {path.crc_bytes - 2} info bytes")
     return bytes(info) + coding.crc16(info).to_bytes(2, "little")
+
+
+def packet_field(payload: bytes, status: int, path: Path) -> bytes:
+    """Payload, IDLE behind it, status, CRC: a PACTOR-2 field as stock keys it.
+
+    IDLE and never PACTOR-3's template, empty or not. Empty fields on file
+    from 2026-12-07/08: VE3KPG and KC0TPS SL1 `1e`x5 at 0x41, W6IDS SL3 `1e`x32
+    at 0x00, and the changeover bodies of KC0TPS and VE3KPG `1e 1e 1e` at 0x00;
+    W6IDS's last SL3 greeting field is `S >\r` with IDLE behind it."""
+    n = path.crc_bytes - 3
+    return build_field(payload[:n].ljust(n, bytes([spec.IDLE])) + bytes([status & 0xFF]), path)
+
+
+def changeover_field(payload: bytes, status: int) -> bytes:
+    """The changeover body: W6IDS keys `52 4d 53 20 2a 31` (`RMS`)."""
+    return packet_field(payload, status, CHANGEOVER)
 
 
 def encode_frame(field: bytes, path: Path) -> np.ndarray:

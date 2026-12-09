@@ -21,6 +21,16 @@ def _pair(**kw):
     return eth, sam, joe
 
 
+def test_a_broadcast_on_a_busy_channel_is_refused_not_sent():
+    eth, sam, joe = _pair()
+    sam.ctl._busy = lambda: True
+    sam.ctl.broadcast("GPR", "GPR*W9SSJ*##*###*#M*", eth.now, channels=[0, 1])
+    eth.run(30, until=lambda: sam.ctl.state == "available")
+    kinds = [e.kind for e in sam.ctl.events]
+    assert "SENT" not in kinds and "CALL_FAILED" in kinds
+    assert not joe.ctl.amd_log
+
+
 def test_the_published_gpr_example_reads():
     r = gpr.parse("GPR*KQ6XA*37N654321*122W987654*000003M*20050821Z135235*EVERYTHING FINE")
     assert r.object == "KQ6XA" and r.comment == "EVERYTHING FINE" and not r.manual

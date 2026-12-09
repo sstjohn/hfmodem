@@ -49,7 +49,7 @@ def test_iss_reads_recorded_hb9ak_cs2_with_ftdx10_callback_deadline():
     # The stored phase is the emitted reference. The next grid boundary is
     # 18.75 ms before its next reference after the one-epoch TX change.
     grid = SimpleNamespace(
-        _p2_keyed_reply=(1, phase, emitted_end, SLOT_N),
+        _p2_keyed_reply=onair._P2KeyedReply(1, phase, emitted_end, SLOT_N, CYCLE["swapped"]),
         _p3_keyed_reply=None, keyed_slot=1, sending=True,
         rx_due_in=lambda *args: None,
         boundary=lambda slot: phase + SLOT_N - onair.P2_PHASE_DELAY_N,

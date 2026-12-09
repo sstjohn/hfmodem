@@ -20,6 +20,7 @@ import pytest
 
 from hfmodem.shrike import onair, p2rx, pactor1, pactor2, placement, rxfront, spec
 from hfmodem.shrike.arq import IRS, State
+from hfmodem.shrike.completion import Completion
 from hfmodem.shrike.ptc import GRANT_BUDGET, PtcHost
 from hfmodem.shrike.spec import Protocol
 from hfmodem.tests.shrike.test_qso import AudioLink, AudioSide, rx_of
@@ -283,6 +284,64 @@ def _answering(mylevel=None, grant_pactor2=False):
 def _announce(host, status):
     host.on_rx_event(rxfront.Event(0.0, "packet", "", protocol="PACTOR-1",
                                    packet=(0, status, b"1k7abc\r", True)))
+
+
+@pytest.mark.parametrize("counter,owed", [(1, pactor1.CS_ACK_B), (2, pactor1.CS_ACK_A)])
+@pytest.mark.parametrize("deferred", [False, True], ids=["immediate", "deferred"])
+def test_peer_qrt_ack_takes_precedence_over_pending_grant(monkeypatch, counter, owed, deferred):
+    host, keys = _answering()
+    delivered = bytearray()
+    host.deliver = delivered.extend
+    _announce(host, 0x31)
+    host.arq.on_cycle()
+    grant = [pactor1.CS_ACK_A, pactor1.CS_59A]
+    assert keys.p1 == grant and host.awaiting_granted_entry()
+    delivered.clear()
+
+    queued = []
+    if deferred:
+        completion = Completion()
+
+        def queue_control(index):
+            queued.append(index)
+            return completion
+
+        monkeypatch.setattr(keys, "send_p1_cs", queue_control)
+
+    host.on_rx_event(rxfront.Event(
+        0, "packet", "", protocol=Protocol.PACTOR1, baud=100,
+        packet=(0, spec.STATUS_QRT | counter, pactor1.qrt_field("W9SSJ", 100), True),
+    ))
+
+    if deferred:
+        assert keys.p1 == grant and queued == [owed]
+        assert host.arq.state is State.CONNECTED
+        keys.p1.extend(queued)
+        completion.resolve()
+        completion.check()
+    assert keys.p1 == grant + [owed]
+    assert host.arq.state is State.LISTENING and not delivered
+
+
+def test_first_recut_announcement_can_grant_p3_after_reject():
+    host, keys = _answering()
+    host.p1_baud = 200
+    host._p1_field(200)
+    host.on_rx_event(rxfront.Event(
+        0, "packet", "", protocol=Protocol.PACTOR1, baud=200, packet=(0, 1, b"", False),
+    ))
+    host.arq.on_cycle()
+    assert keys.p1 == [pactor1.CS_ACK_A, pactor1.CS_SPEED]
+
+    announcement = rxfront.Event(
+        0, "packet", "", protocol=Protocol.PACTOR1, baud=100,
+        packet=(0, 0x31, b"1w9ssj\r", True),
+    )
+    for _ in range(2):
+        host.on_rx_event(announcement)
+        host.arq.on_cycle()
+        assert host.awaiting_granted_entry()
+    assert keys.p1 == [pactor1.CS_ACK_A, pactor1.CS_SPEED] + [pactor1.CS_59A] * 2
 
 
 # The table in `PtcHost._read_announcement`: what the caller asks, capped by

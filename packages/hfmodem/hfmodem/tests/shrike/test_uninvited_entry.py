@@ -86,8 +86,9 @@ class _Link:
         """The peer acknowledges what is in flight; its codeword follows our seq."""
         seq = self.host.arq.tx_seq
         assert seq is not None
+        odd_ack = pactor1.CS_ACK_A if protocol is spec.Protocol.PACTOR1 else arq.CS_REQUEST
         self.host.on_rx_event(
-            _cs(arq.CS_REQUEST if seq & 1 else arq.CS_ACK, protocol))
+            _cs(odd_ack if seq & 1 else odd_ack ^ 1, protocol))
         self.host.tick()
 
     def grant(self) -> None:

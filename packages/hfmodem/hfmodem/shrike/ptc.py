@@ -56,8 +56,10 @@ from . import compress, host_cwid, p1rx, pactor1, placement, spec
 from hfmodem.core import hostmode
 from .arq import (CS_ACK, CS_BREAKIN, CS_NAK, CS_REQUEST, CS_SPEED_UP, ENTRY_GRANT_CYCLES,
                   IRS, ISS, LADDERS, P1_SPEED_LEVEL, P3_CS6_HOLD_REPEATS,
-                  P3_CS6_REFUSED_PACKETS, REFUSED,
+                  P3_CS6_REFUSED_PACKETS, REFUSED, UNKEYED,
                   SEQ_MOD, ArqIO, PactorArq, State)
+from .completion import Completion, then
+from .p1arq import AckPhase, KeyedBlock, RejectedBlock, SendTurn, SpeedExchange
 from .p4host import P4LateFrame
 from .spec import Protocol
 
@@ -371,27 +373,8 @@ class PtcHost(ArqIO):
         # not per station: a peer that cannot follow says so by answering in
         # PACTOR-1, and that says nothing about the next station we call.
         self._ruled_out: set[Protocol] = set()
-        # Two different memories of the reverse channel, because the protocol
-        # asks two different questions of it. `_last_rx_cs` is the alternation --
-        # the last acknowledgement in the alternation. A CS4 speed-up consumes
-        # its next position even though that CS1/CS2 was replaced by CS4.
-        # `_prev_rx_cs` is the codeword immediately before this one, for the
-        # rule that needs it: "CS4 in Folge (ohne zwischenzeitliches richtiges CS)
-        # werden als 'Request' interpretiert".
-        self._last_rx_cs = None
-        self._prev_rx_cs = None
-        self._p1_speedup_pending = False
-        # Header phase is per sending turn: setup #1/headAA, post-BK #1/head55.
+        self._p1_tx = SendTurn()
         self._p1_header_inverted = False
-        # A block whose acknowledgement is CS1 outright rather than by the
-        # alternation: the one a CS4 REJECT re-chunks down to 100 Bd, which the
-        # description gives its own rule -- "Bestaetigung erfolgt mittels CS1
-        # oder CS3". Armed in `_logical_cs`, spent on the codeword that takes it.
-        self._p1_first_block = False
-        # Whether a CS4 read at 100 Bd is the speed offer at all. It answers "jedem
-        # richtig empfangenen 100-Bd-Paket", so a link that has just geared down to
-        # 100 with nothing acknowledged since is asking for that block again.
-        self._p1_speedup_armed = True
         self._hispeed_tries = 0
         self.robust_bridge_active = False
         self.robust_entry_from_bridge = False
@@ -563,6 +546,7 @@ class PtcHost(ArqIO):
         # a link has one reader, and a station speaking its own mail has no
         # hostmode client polling the channel.
         self.app = None
+        self.app_breakin_allowed = True  # app_turns' greeting gate, for the ARQ
         self.p3_mail_active = False
         # Hostmode bytes are opaque: an external mail client has no attached
         # application/session for ARQ to inspect. Keep the byte-retention policy
@@ -692,7 +676,7 @@ class PtcHost(ArqIO):
         if p is Protocol.PACTOR1:
             self._p1_field(self.p1_baud)
         else:
-            self._p1_speedup_pending = False
+            self._p1_tx.speed = SpeedExchange.READY
             self._hispeed_tries = 0
             # A ladder's field size is the speed level's, so the override comes
             # off rather than being set to something.
@@ -1304,6 +1288,12 @@ class PtcHost(ArqIO):
             self.log(f"{trigger} REFUSED: termination already pending; "
                      "no new entry and the goodbye deadline is unchanged")
             return
+        packet = self.arq._inflight
+        offered = 1 if experimental else 3
+        if (packet is None or packet.p1_keyed is None
+                or packet.p1_keyed.baud != self.p1_baud
+                or packet.p1_keyed.announcement & offered != offered):
+            return
         self._grant_taken, self._grant_pending = True, "on the peer's grant"
         self._announcement_answered = True
         if p2_grant:
@@ -1333,16 +1323,7 @@ class PtcHost(ArqIO):
         # is for.
         self._phase_power(Protocol.PACTOR2 if self.pactor2_only else Protocol.PACTOR3,
                           f"the peer's {trigger}")
-        # The grant settles the packet in flight, so PACTOR-1's alternation
-        # moves as an acknowledgement would have moved it: to the codeword the
-        # called station keys for that counter (`_p1_cs_for`). Left on the one
-        # before, the called station's next acknowledgement after a failed entry
-        # -- CS1 for counter 2, behind a granted counter 1 -- read as a repeat
-        # request, and the PACTOR-1 link never advanced again.
-        packet = self.arq._inflight
-        if packet is not None:
-            self._last_rx_cs = self._prev_rx_cs = (
-                pactor1.CS_ACK_B if packet.seq & 1 else pactor1.CS_ACK_A)
+        self._settle_p1_ack_phase(packet, self._p1_tx.expected(packet.seq))
         self.arq.on_rx_grant()
 
     def _read_announcement(self, status: int) -> None:
@@ -1396,8 +1377,10 @@ class PtcHost(ArqIO):
                 word = pactor1.CS_6A9
         if word is not None and self._grants_keyed >= GRANT_BUDGET:
             word = self._grant_spent()
-        self._grant_word = word
-        self._grant_counter = status & spec.STATUS_SEQ
+        counter = status & spec.STATUS_SEQ
+        if (word, counter) != (self._grant_word, self._grant_counter):
+            self._grant_keyed = False
+        self._grant_word, self._grant_counter = word, counter
 
     def _grantable(self, protocol: Protocol) -> bool:
         """Allowed, and not already contradicted on this link: a caller that
@@ -1411,29 +1394,30 @@ class PtcHost(ArqIO):
         self._grant_word = None
 
     def _grant_for(self, index: int) -> int:
-        """The PACTOR-1 codeword to key: the grant where an acknowledgement or a
-        repeat request would go, while one is owed.
-
-        The request is the held acknowledgement, and the held grant is what a
-        stock called station keys every cycle it waits for the entry packet
-        (pactor3.md sec 17.1, "A station waiting for an entry packet repeats the
-        word once a cycle") -- so a cycle in which the entry did not decode keys
-        the grant again, which is the repeat request in this phase."""
-        self._grant_keyed = False
+        block = self.arq.p1_receive.accepted
         if (self._grant_word is None or index not in (pactor1.CS_ACK_A, pactor1.CS_ACK_B)
                 or not self.arq.answering or self.arq.role != IRS
-                or self.arq.state != State.CONNECTED
-                or self.protocol is not Protocol.PACTOR1):
+                or self.arq.state != State.CONNECTED or (block is not None and block.final)):
             return index
         if self._grants_keyed >= GRANT_BUDGET:
             self._grant_spent()
             return index
-        self._grants_keyed += 1
-        self._grant_keyed = True
-        name = "0x59A" if self._grant_word == pactor1.CS_59A else "0x6A9"
-        self.log(f"{name} grant keyed ({self._grants_keyed} this phase) -> "
-                 f"entry packet due in the caller's next slot")
         return self._grant_word
+
+    def _p1_control_emitted(self, sent, index: int, counter: int, reject: bool):
+        if sent is None and getattr(self.peer, "refused", False) is True:
+            sent = REFUSED
+        if sent in (REFUSED, UNKEYED):
+            return sent
+        self._grant_keyed = index == self._grant_word and counter == self._grant_counter
+        if self._grant_keyed:
+            self._grants_keyed += 1
+            word = "0x59A" if index == pactor1.CS_59A else "0x6A9"
+            self.log(f"{word} grant keyed ({self._grants_keyed} this phase) -> "
+                     "entry packet due in the caller's next slot")
+        if reject:
+            self._p1_reject_sent()
+        return sent
 
     def awaiting_granted_entry(self) -> bool:
         """Whether the codeword just keyed was a grant: a cycle behind it that
@@ -1450,7 +1434,7 @@ class PtcHost(ArqIO):
         the link. The slot is not checked: this layer has no clock."""
         granted = {pactor1.CS_59A: Protocol.PACTOR3,
                    pactor1.CS_6A9: Protocol.PACTOR2}.get(self._grant_word)
-        return (granted is not None and self._grants_keyed > 0
+        return (granted is not None and self._grant_keyed
                 and ev.protocol == granted
                 and ev.packet[1] & spec.STATUS_SEQ
                 == (self._grant_counter + 1) % SEQ_MOD)
@@ -1865,7 +1849,6 @@ class PtcHost(ArqIO):
                 # answer followed by another CS4 is that request, not a speed
                 # offer, and the speed-up branch is unreachable until CS1 or CS3
                 # has acknowledged the first block.
-                self._last_rx_cs = self._prev_rx_cs = ev.cs
                 self._answer_link_setup(ev.cs)
             else:
                 # A 20-bit codeword at mutual distance 12, read at radius 1 or
@@ -1901,6 +1884,15 @@ class PtcHost(ArqIO):
                 self.arq.on_rx_cs(cs)
         elif ev.kind == "packet":
             sl, status, payload, ok = ev.packet
+            rejected = self.arq.p1_receive.rejected
+            recut = (rejected is not None and self.arq.role == IRS
+                     and ev.protocol == self.protocol == Protocol.PACTOR1)
+            if recut and ok:
+                held = rejected.held_counter
+                counter = status & spec.STATUS_SEQ
+                if ev.baud != 100 or (held is not None and held != counter):
+                    return self.arq.on_rx_packet(sl, payload, status, ok,
+                                                 protocol=ev.protocol, hold=True)
             if ev.protocol == Protocol.PACTOR3:
                 # This frame owns the next answer. It can replace an older
                 # queued ACK with a CS3 packet, which may itself be refused;
@@ -1933,8 +1925,6 @@ class PtcHost(ArqIO):
             # AND NOT THE ENTRY PACKET WE GRANTED. A blind scan did not find
             # that one: we commanded it in the previous slot, and level 1 is
             # what the caller keys there.
-            if ok and ev.protocol == Protocol.PACTOR1 and not ev.breakin:
-                self._read_announcement(status)
             granted = ok and ev.protocol != Protocol.PACTOR1 and self._granted_entry(ev)
             if ok and (self.arq.state == State.CONNECTED
                        or (ev.breakin and self.arq.state == State.DISCONNECTING)) \
@@ -1965,13 +1955,16 @@ class PtcHost(ArqIO):
                                           and ev.protocol == Protocol.PACTOR3)
             self._p3_reply_phase = ev.t
             self._p3_reply_long = False if ev.breakin else ev.cycle_long
+            rate_down = (ev.protocol == self.protocol == Protocol.PACTOR1
+                         and ev.baud == 100 and (recut or self.p1_baud == 200))
             if ok and ev.baud:
                 self._follow_peer_rate(ev.baud, breakin=ev.breakin)
             try:
                 self.arq.on_rx_packet(sl, payload, status, ok,
                                       breakin=ev.breakin, protocol=ev.protocol,
                                       cycle_long=ev.cycle_long,
-                                      repeated_stint=repeated_stint, packet_phase=ev.t)
+                                      repeated_stint=repeated_stint, packet_phase=ev.t,
+                                      p1_rate_down=rate_down)
             finally:
                 self._p3_answering_changeover = False
                 self._p3_reply_phase = self._p3_reply_long = None
@@ -1979,7 +1972,7 @@ class PtcHost(ArqIO):
                 # A whole changeover packet can arrive without its head ever
                 # passing _logical_cs. Its accepted role change ends our trial
                 # just as a separately decoded CS3 does.
-                self._p1_speedup_pending = False
+                self._p1_tx.speed = SpeedExchange.READY
                 self._hispeed_tries = 0
             if ok and entry and self.protocol is not Protocol.PACTOR1:
                 self._entry_answered()
@@ -2863,31 +2856,15 @@ class PtcHost(ArqIO):
         packet is not keyed at one -- it is two carriers and 56 rows however fast
         the traffic behind it runs.
 
-        PACTOR-2 HAS NO SUCH PACKET, so there is no size to override: the
-        break-in there is the bare CS3 and the field that follows it, a cycle
-        later, is an ordinary one. See `breakin_rides_a_packet`.
         """
-        if self.protocol in (Protocol.PACTOR1, Protocol.PACTOR2):
+        if self.protocol is Protocol.PACTOR1:
+            return
+        if self.protocol is Protocol.PACTOR2:
+            from . import pactor2
+
+            self.arq.breakin_bytes_override = pactor2.CHANGEOVER.crc_bytes - 3
             return
         self.arq.breakin_bytes_override = placement.CHANGEOVER.crc_bytes - 3
-
-    @property
-    def breakin_rides_a_packet(self) -> bool:
-        """Whether taking the link keys a packet or a bare codeword. [arq.ArqIO]
-
-        A changeover packet is a CS3 head and a SHORT field behind it --
-        `placement.CHANGEOVER` is 56 rows where an ordinary packet is 72, and
-        PACTOR-1's is 7 bytes where an ordinary one is 8 -- because the head has
-        to fit in the same 1.25 s cycle as the data.
-
-        PACTOR-2 cannot be given one. Its frame is 72 pulses behind a nine-pulse
-        marker and that marker's codeword index carries a speed level and a frame
-        length and nothing else, so a 51-pulse frame is neither constructible nor
-        announceable, and no recording holds one to read the geometry off. There
-        the codeword IS the break-in, which is all "CS3 forces a break-in" ever
-        said; the new sender's first packet goes out on the next boundary, one
-        cycle later than PACTOR-1 or PACTOR-3 would key it."""
-        return self.protocol is not Protocol.PACTOR2
 
     @property
     def asking_for_a_grant(self) -> bool:
@@ -3027,9 +3004,8 @@ class PtcHost(ArqIO):
             payload, status = self._idle_id(status)
         if self.protocol is Protocol.PACTOR2 \
                 and hasattr(self.peer, "send_p2_packet"):
-            # NO BREAK-IN ARM. PACTOR-2's changeover is the bare CS3 of the
-            # cycle before (`breakin_rides_a_packet`), so what reaches here on
-            # the cycle after it is an ordinary packet with an ordinary field.
+            if breakin and hasattr(self.peer, "send_p2_breakin"):
+                return self.peer.send_p2_breakin(payload, status)
             if self.arq.cycle_long and hasattr(self.peer, "send_p2_long_packet"):
                 return self.peer.send_p2_long_packet(sl, payload, status)
             return self.peer.send_p2_packet(sl, payload, status)
@@ -3045,15 +3021,15 @@ class PtcHost(ArqIO):
                     sl, payload, status,
                     acquire=self.arq.entry_variant == "burst")
         if breakin and p1 and hasattr(self.peer, "send_p1_breakin"):
-            self._p1_header_inverted = True
             # On trial like any 200 Bd packet: the peer's CS2 is the only
             # answer an unread changeover draws (`_request_at_speed`).
             if self.p1_baud == 200 and not self._hispeed_tries:
                 self._hispeed_tries = 1
-            return self.peer.send_p1_breakin(
+            sent = self.peer.send_p1_breakin(
                 payload, self.p1_baud, status & spec.STATUS_SEQ,
                 qrt=bool(status & spec.STATUS_QRT),
                 **({'data_type': (status >> 2) & 7} if (status >> 2) & 7 in (1, 2) else {}))
+            return self._p1_data_emitted(sent)
         if p1 and hasattr(self.peer, "send_p1_packet"):
             # The first packet after BK is #1/head55. That reverses the header
             # phase for the WHOLE sending turn, including repeats: #2 must then
@@ -3061,11 +3037,12 @@ class PtcHost(ArqIO):
             header = (pactor1.DATA_HEADER if status & 1 else pactor1.SYNC_HEADER)
             if self._p1_header_inverted:
                 header ^= 0xFF
-            return self.peer.send_p1_packet(
+            sent = self.peer.send_p1_packet(
                 payload, self.p1_baud, status & spec.STATUS_SEQ, header=header,
                 changeover_request=bool(status & spec.STATUS_CHANGEOVER),
                 qrt=bool(status & spec.STATUS_QRT),
                 **({'data_type': (status >> 2) & 7} if (status >> 2) & 7 in (1, 2) else {}))
+            return self._p1_data_emitted(sent)
         # The cycle length is link state the FSM holds, not a flag in the status
         # byte -- bit 5 is the REQUEST, and a long packet can carry it clear
         # (DL6MAA at 47.87 s) while a short one carries it set (16.61 s). The
@@ -3100,6 +3077,25 @@ class PtcHost(ArqIO):
             return REFUSED
         return send(header_bit)
 
+    def _p1_data_emitted(self, sent):
+        def finish(result):
+            if result in (REFUSED, UNKEYED) or getattr(self.peer, "refused", False) is True:
+                return REFUSED
+            return result
+
+        return then(sent, finish) if isinstance(sent, Completion) else finish(sent)
+
+    def p1_packet_keyed(self, packet) -> KeyedBlock:
+        bits = 0
+        if packet.breakin:
+            self._p1_header_inverted = True
+            self._p1_tx.phase = AckPhase(packet.seq, pactor1.CS_ACK_A)
+        elif not packet.status & spec.STATUS_QRT:
+            bits = getattr(self.peer, "p1_announcement_sent", None)
+            if not isinstance(bits, int):
+                bits = self.p1_announcement_bits(3)
+        return KeyedBlock(self.p1_baud, bits)
+
     def send_cs(self, cs_index: int) -> None:
         """Send a control signal in whatever protocol the link is actually in.
 
@@ -3131,7 +3127,14 @@ class PtcHost(ArqIO):
         if not hasattr(self.peer, "send_p1_cs"):
             return self.peer.send_cs(cs_index)
         elif self.protocol is Protocol.PACTOR1:
-            return self.peer.send_p1_cs(self._grant_for(self._p1_cs_for(cs_index)))
+            index = self._grant_for(self._p1_cs_for(cs_index))
+            reject = (index == pactor1.CS_SPEED and self.p1_baud == 200
+                      and cs_index in (CS_NAK, CS_REQUEST) and not self.p1_reject_pending)
+            counter = self._grant_counter
+            sent = self.peer.send_p1_cs(index)
+            if isinstance(sent, Completion):
+                return then(sent, lambda sent: self._p1_control_emitted(sent, index, counter, reject))
+            return self._p1_control_emitted(sent, index, counter, reject)
         elif self.protocol is Protocol.PACTOR2 \
                 and hasattr(self.peer, "send_p2_cs"):
             return self.peer.send_p2_cs(self._counter_cs_for(cs_index))
@@ -3187,6 +3190,7 @@ class PtcHost(ArqIO):
         self.arq.on_rx_cs(CS_ACK)          # link up, we remain the sending station
         if self.protocol is Protocol.PACTOR1 \
                 and self.arq.state == State.CONNECTED:
+            self._p1_tx.setup(cs_index)
             # Queued rather than transmitted directly, so the FSM owns it: an
             # unacknowledged packet is retransmitted on every cycle that does not
             # acknowledge it, which IS the fixed time raster PACTOR runs on. Sent
@@ -3234,168 +3238,58 @@ class PtcHost(ArqIO):
             return self._counter_logical_cs(ev)
         if proto != "PACTOR-1":
             return ev.cs
-        held, self._prev_rx_cs = ev.cs == self._prev_rx_cs, ev.cs
-        # CS3 IS NOT IN THE ALTERNATION, so the repeat rule below does not reach
-        # it: the alternation is how an acknowledgement says WHICH packet it
-        # answers, and CS3 answers none -- it is the first 120 ms of the peer's
-        # own changeover packet. A second one is therefore a repeated PACKET,
-        # which is what a station whose acknowledgement went missing sends
-        # ("a repeat of the BK packet is requested with CS2" -- the request
-        # travels the other way, and the head stays CS3).
-        #
-        # MEASURED, WS8EOC 2026-08-09: after this end had already yielded, three
-        # more changeover packets arrived with their heads at zero bit errors and
-        # every one of them reached the FSM as a repeat request. See
-        # `arq.on_rx_cs`, which is where the IRS acts on the head.
+        tx = self._p1_tx
         if ev.cs == pactor1.CS_CHANGEOVER:
-            self._p1_speedup_pending = False
+            tx.speed = SpeedExchange.READY
             self._hispeed_tries = 0
             return CS_BREAKIN
+        if (self.protocol is not Protocol.PACTOR1 or self.arq.role != ISS
+                or self.arq.state not in (State.CONNECTED, State.DISCONNECTING)):
+            return CS_REQUEST
+
+        packet = self.arq._inflight or self.arq._goodbye_over
+        if packet is None or packet.p1_keyed is None or packet.p1_keyed.baud != self.p1_baud:
+            return self._request_at_speed()
+
+        held = tx.observe(ev.cs)
+        expected = tx.expected(packet.seq, breakin=packet.breakin)
         if ev.cs == pactor1.CS_SPEED:
-            # CS4 IS RESOLVED BY THE SPEED THE LINK IS ALREADY RUNNING AT, which
-            # is context the sender has, and so there is no state in which it has
-            # to guess -- pactor1-control-signals.md sec 4.3. The receiving
-            # station "kann immer nach einem fehlerhaften Paket ein CS4 senden,
-            # was auf der TX-Seite immer als 'REJECT' interpretiert wird", and it
-            # "kann nach jedem richtig empfangenen 100-Bd-Paket ... mit CS4
-            # bestaetigen, was den TX zur Umschaltung auf 200 Baud zwingt". At 200
-            # the packet is rejected and not acknowledged; at 100 it is
-            # acknowledged and the next one goes out at 200.
-            #
-            # Consecutive CS4s are neither: "CS4 in Folge (ohne zwischenzeitliches
-            # richtiges CS) werden als 'Request' interpretiert, also ignoriert."
-            # This is also what holds the first-block exception -- the connect
-            # answer seeds `_prev_rx_cs`, so a CS4 train behind a CS4 answer asks
-            # for the block again rather than offering a speed the link has not
-            # earned yet.
+            # A SPEED-UP IS THE RECEIVER'S TO END. A held CS4 is the trial still
+            # running; the word that differs from the one before the CS4 returns
+            # the block to 100 and the same word acknowledges it at 200
+            # (hf-pactor `tx_100_200_cs1/2`). W6IDS ends its own: 2026-12-08
+            # 07:32Z one held CS4 then the other word, 14:38Z one held CS4 then
+            # the same word at 200. At 2026-12-09 03:50Z we left on the fifth by
+            # ourselves, and it read none of the thirty 100 Bd blocks behind that.
+            if held and tx.speed is SpeedExchange.TRIAL_200:
+                return CS_REQUEST
             if held:
                 return self._request_at_speed()
-            if self.p1_baud != 100:
-                # "Send it again at 100 Bd" is a speed-down on a link that came up
-                # at 200 -- which is every link a gateway answers CS1 -- and
-                # ignoring the speed half of it is what `captures/witness.wav`
-                # recorded: WS8EOC answered our call CS1 (4 cycles, zero errors),
-                # then sent CS4 and repeated it for 25 further cycles at 1.25 s,
-                # 30 s of them after our transmitter had stopped, and then
-                # identified in CW. It was asking for the same information at half
-                # the rate and shrike kept sending it at 200.
-                #
-                # The re-chunked block that follows is the link's FIRST 100 Bd
-                # block, and this CS4 is the REQUEST for it -- so the codeword
-                # that takes it is named absolutely rather than by the
-                # alternation. See `_p1_first_block`.
-                self._fall_back_to_100("REJECT", reset_header=True)
-                self._p1_first_block = True
+            if self.p1_baud == 200:
+                self._fall_back_to_100("REJECT", rejected=packet)
                 return CS_REQUEST
-            if not self._p1_speedup_armed:
-                # "Danach kann bereits wieder ein CS4 als 'speedup'-Signal
-                # gesendet werden" -- AFTER a 100 Bd block has been taken, and a
-                # link that geared itself down has had none. `held` carries that
-                # alone only where the link reached 100 Bd behind a CS4; one that
-                # fell back on its own has a CS1 as the codeword before, so the
-                # next CS4 read as an offer and the link bounced straight back to
-                # the rate it had just left, every fifth cycle, for as long as
-                # the station held CS4.
+            if tx.speed is SpeedExchange.FIRST_100:
                 return CS_REQUEST
-            # The speed offer is addressed to the sending station -- it forces
-            # "den TX" to switch -- and a station that reads one while it is
-            # itself the IRS is in the strand where both ends believe they are
-            # receiving. Falling back is safe from either role and rising is not:
-            # it would put our own changeover packet on the air at a rate the peer
-            # has no reason to be listening for.
-            #
-            # NOR ON A LINK THAT IS NOT UP. `_end_link` resets `p1_baud` to 100,
-            # `_prev_rx_cs` to None and `_p1_speedup_armed` to True -- the exact
-            # state that reads the next codeword off the channel as an offer --
-            # and this seam runs on every decoded control signal, including while
-            # an arm observes after teardown. Three sessions rose a dead link to
-            # 200 Bd in their transcripts with `** LINK DOWN **` above the line
-            # and nothing keyed under it, and an audit nearly scored all three as
-            # speed-ups the peer had commanded.
-            #
-            # DISCONNECTING IS UP. A goodbye is acknowledged by whatever codeword
-            # answers it, CS4 included, and a link that cannot read its own
-            # acknowledgement cannot close (`test_qrtack`).
-            if self.arq.role == IRS or self.arq.state not in (
-                    State.CONNECTED, State.DISCONNECTING):
-                return CS_REQUEST
+            # CS4 replaces the ACK for the 100 Bd block.
+            self._settle_p1_ack_phase(packet, expected)
             self.p1_baud = 200
             self._p1_field(200)
             self._hispeed_tries = 1
-            self._p1_speedup_pending = True
-            # CS4 acknowledges the 100 Bd block in place of its alternating
-            # CS1/CS2. hf-pactor's tx_100_cs1 -> tx_100_200_cs2 takes CS1 as
-            # the first 200 Bd ACK, and CS2 as the speed-up refusal. Leaving
-            # CS1 standing here stalled K0NTS and KB5LZK after login BK on
-            # 2026-09-10: both answered the first 200 Bd packet CS1.
-            if self._last_rx_cs in (pactor1.CS_ACK_A, pactor1.CS_ACK_B):
-                self._last_rx_cs ^= 1
-            # CS_ACK AND NOT A REQUEST, because the packet the peer answered is
-            # delivered: on a link that came up at 100 -- which is every link a
-            # station answers CS4 -- a repeat request here is a sequence that
-            # cannot advance past any packet the peer acknowledges, and the link
-            # stalls on the one it just carried.
-            self.log("peer sent CS4 (speed-up) -> link rises to 200 Bd, "
-                     "20-byte field")
+            tx.speed = SpeedExchange.TRIAL_200
+            self.log("peer sent CS4 (speed-up) -> link rises to 200 Bd, 20-byte field")
             return CS_ACK
-        # "Wiederholung des gleichen CS bedeutet 'REQUEST'" -- a repeat of the
-        # SAME codeword asks for the block again. Only a CHANGE carries the
-        # codeword's own meaning. This is the receive-side mirror of the
-        # alternation on transmit, and without it a station that repeats itself is
-        # misread every time: a gateway sends the same codeword over and over,
-        # shrike read each one as a fresh break-in, handed over a link that had
-        # barely been established, and then sat chirping control signals at a
-        # station that was asking it to retransmit.
-        #
-        # A repeat is a Request and NOT a NAK: PACTOR-1 has no NAK codeword and
-        # nothing here asks for a speed drop, so the retransmission holds the
-        # level it was sent at.
-        #
-        # The comparison follows acknowledged blocks, including the 100 Bd block
-        # that CS4 acknowledged. During the first 200 Bd trial, the same logical
-        # ACK instead declines the speed-up: "verschieden vom letzten CS vor dem
-        # CS4" (Level-1, Geschwindigkeitserhoehung). It settles no 200 Bd data.
-        if self._p1_speedup_pending and ev.cs == self._last_rx_cs:
-            self._fall_back_to_100("peer declined the speed-up")
-            return CS_REQUEST
-        #
-        # ONE POSITION IS OUTSIDE THE ALTERNATION, and it is the position a
-        # REJECT creates: "CS4 dient als 'REQUEST'-CS fuer den ersten
-        # 100-Bd-Block, Bestaetigung erfolgt mittels CS1 oder CS3, danach kann
-        # bereits wieder ein CS4 als 'speedup'-Signal gesendet werden." The
-        # acknowledgement of that one block is CS1, whatever went before it, so
-        # the reference standing from a CS1 connect answer must not veto it.
-        # K4MSU on 3595 kHz, `captures/onair-0819-2048`: CS1 answer, three CS4,
-        # then eleven CS1 at zero bit errors and `#1 x16` on the air. Held the
-        # other way, `captures/onair-0819-2207` is the same gateway answering
-        # CS4, where the reference is a CS4 and the first CS1 advances the
-        # counter on the cycle it arrives.
-        # A counter-zero BK has an absolute answer: CS1 accepts it, CS2 asks
-        # for it again (Level-1 Senderichtungswechsel). The previous sending
-        # turn's alternation cannot veto that CS1. KB5LZK 2026-09-07 answered
-        # our login BK with CS1 repeatedly while we classified every one as
-        # REQUEST and never advanced beyond the first seven bytes.
-        # Host D may have displaced an empty BK before this answer arrived.
-        packet = self.arq._inflight or self.arq._goodbye_over
-        if packet is not None and packet.breakin:
-            if ev.cs == pactor1.CS_ACK_B:
-                # Keep the REQUEST in the alternation history too: D may
-                # replace this BK with QRT #0, whose CS1 must then be a
-                # change and whose repeated CS2 must remain a REQUEST.
-                self._last_rx_cs = ev.cs
-                return self._request_at_speed()
-            if ev.cs == pactor1.CS_ACK_A:
-                self._last_rx_cs = None
-        repeat = ev.cs == self._last_rx_cs
-        self._last_rx_cs = ev.cs
-        if self._p1_first_block and ev.cs == pactor1.CS_ACK_A:
-            self._p1_first_block = False
-        elif repeat:
+        if ev.cs != expected:
+            if tx.speed is SpeedExchange.TRIAL_200:
+                self._fall_back_to_100("peer declined the speed-up")
+                return CS_REQUEST
             return self._request_at_speed()
+
+        self._settle_p1_ack_phase(packet, ev.cs)
         self._hispeed_tries = 0
-        self._p1_speedup_pending = False
-        self._p1_speedup_armed = True
         return CS_ACK
+
+    def _settle_p1_ack_phase(self, packet, index: int) -> None:
+        self._p1_tx.settle(packet.seq, index)
 
     def _counter_logical_cs(self, ev) -> int:
         """A twenty-bit codeword as the FSM's event, read by the packet counter.
@@ -3496,29 +3390,18 @@ class PtcHost(ArqIO):
                 self._fall_back_to_100("no 200 Bd packet acknowledged")
         return CS_REQUEST
 
-    def _fall_back_to_100(self, why: str, *, reset_header: bool = False) -> None:
+    def _fall_back_to_100(self, why: str, *, rejected=None) -> None:
         self.p1_baud = 100
         self._p1_field(100)
         self._hispeed_tries = 0
-        self._p1_speedup_pending = False
-        # Level-1, Geschwindigkeitsverminderung: both ends reset the header to
-        # 55 after speed-down. Keep that phase for this counter and its repeats.
-        seq = self.arq.tx_seq
-        if reset_header and seq is not None:
-            self._p1_header_inverted = bool(seq & 1)
-        # AND THE SPEED-UP IS SPENT WITH IT: "kann nach jedem richtig empfangenen
-        # 100-Bd-Paket ... mit CS4 bestaetigen" -- the offer answers a packet
-        # that arrived, and a link that has just geared down has had none since.
-        # A CS4 at 100 Bd here is the REQUEST for the re-chunked block.
-        self._p1_speedup_armed = False
-        # The 20 bytes in flight become three 8-byte packets carrying the same
-        # information -- "das gerade gesendete, nicht bestaetigte Paket wird
-        # verworfen und die in ihm enthaltene Information erneut im
-        # 100-Baud-Modus ausgesendet". Requeueing rather than retransmitting is
-        # the only way to get the re-chunk; the sequence number is reused, so a
-        # peer that did decode the 200 Bd packet throws the repeat away as a
-        # duplicate.
-        self.arq.rechunk_inflight()
+        packet = self.arq._inflight or self.arq._goodbye_over
+        counter = packet.seq if packet is not None else self.arq._next_seq % SEQ_MOD
+        self._p1_tx.restart_at_100(counter, reject=rejected is not None)
+        if rejected is not None:
+            self._p1_header_inverted = bool(counter & 1)
+        if packet is not None:
+            packet.p1_keyed = packet.sent_sl = None
+        self.arq.rechunk_inflight(drop_breakin_head=rejected is not None)
         self.log(f"link falls back to 100 Bd ({why})")
 
     def _follow_peer_rate(self, baud: int, *, breakin: bool) -> None:
@@ -3565,51 +3448,17 @@ class PtcHost(ArqIO):
         return pactor1.CS_SPEED
 
     def _p1_cs_for(self, cs_index: int) -> int:
-        """The FSM's logical control signal as a PACTOR-1 codeword index.
+        """Map an ACK or repeat to the last accepted counter's ACK phase.
 
-        THE SAME RULE :meth:`_counter_cs_for` KEYS FOR EVERY LATER LEVEL, because
-        it is the same rule: the acknowledgement is the alternation, the
-        alternation is the peer's packet counter, and PACTOR-1 carries that
-        counter in bits 0-1 of the status byte exactly as PACTOR-3 does. Even
-        counter -> CS1, odd -> CS2, held on the air while no new counter arrives,
-        which is what "Wiederholung des gleichen CS bedeutet 'REQUEST'" asks for.
-
-        A FREE-RUNNING TOGGLE CANNOT SURVIVE A CHANGEOVER, and that is what this
-        was. `arq.rx_seq` restarts with the numbering it reads; a count of
-        acceptances does not, so which codeword answered the peer's counter-0
-        packet was a coin flip. Both faces are on file, against the same seven
-        bytes: KB5LZK's `RMS Tri` break-in drew CS1 on 2026-08-22 and the whole
-        banner crossed, and drew CS2 from VE1YZ on 2026-09-02, which is the
-        repeat request -- "eine Wiederholung des BK-Paketes wird mittels CS2
-        angefordert" -- and the peer sent those seven bytes 45 more times.
-
-        THE SEEDS BOTH FALL OUT OF THE COUNTER, and they are different seeds.
-        `arq._enter_connected` counts from one, so a called station that has
-        accepted nothing reads counter 0 and keys CS1 -- the connect answer, and
-        §5 holds it every cycle until the caller's first packet decodes.
-        `arq._reset_rx_seq` counts from zero, so an IRS that has accepted nothing
-        SINCE A CHANGEOVER reads counter 3 and keys CS2, which is hf-pactor's
-        `tx_rx_100` verbatim: CS2 in every cycle it waits for the changeover
-        packet, CS1 on the cycle it decodes. EVERY LEVEL WAITS ON CS2 for the
-        same reason: the packet it is waiting for carries counter 0, CS1 is that
-        packet's acknowledgement, and keying it before one decodes confirms a
-        field that never arrived.
-
-        CS3 and CS4 have codewords of their own and answer no packet, so they
-        pass through and leave the alternation where it stands.
-
-        CS5 HAS A CODEWORD AT 200 Bd AND NONE AT 100. A NAK is the one event
-        meaning a packet reached the decoder and would not come out of it, and
-        sec 4.3 gives the receiving station exactly one thing to say about that:
-        CS4, which a sender at 200 Bd reads as REJECT and answers by re-chunking
-        the information at 100 (`_command_100`). At 100 Bd the same codeword is
-        the speed-UP offer -- the rate is what disambiguates it -- and there is
-        nothing below to ask for, so the request is the held codeword as before.
+        A new receiving turn starts in raw parity, so an unread counter-zero
+        changeover draws CS2. REJECT can reseed that phase at any counter.
         """
-        from .arq import CS_BREAKIN, CS_CYCLE_TOG, CS_REQUEST, CS_SPEED_UP
+        from .arq import CS_BREAKIN, CS_CYCLE_TOG, CS_SPEED_UP
         if cs_index == CS_BREAKIN:
             return pactor1.CS_CHANGEOVER
         if cs_index in (CS_SPEED_UP, CS_CYCLE_TOG):
+            return pactor1.CS_SPEED
+        if self.p1_reject_pending:
             return pactor1.CS_SPEED
         if cs_index == CS_NAK:
             if self.p1_baud == 200:
@@ -3653,7 +3502,26 @@ class PtcHost(ArqIO):
             return self._command_100(
                 f"{self.arq._silent_cycles} cycles decoded nothing at 200 Bd, "
                 f"{self.arq.peer_reads} frames read on this link")
-        return self._counter_cs_for(cs_index)
+        return self.arq.p1_receive.owed
+
+    def _p1_reject_sent(self) -> None:
+        self.arq.p1_receive.rejected = RejectedBlock()
+        self._grant_spent()
+
+    @property
+    def p1_reject_pending(self) -> bool:
+        return (self.protocol is Protocol.PACTOR1
+                and self.arq.p1_receive.rejected is not None)
+
+    def reset_p1_send_turn(self) -> None:
+        self._p1_tx = SendTurn()
+
+    def p1_packet_accepted(self, status: int, *, breakin: bool, first_recut: bool) -> None:
+        block = self.arq.p1_receive.accepted
+        if breakin:
+            self._grant_spent()
+        elif first_recut or not block.recut:
+            self._read_announcement(status)
 
     def connected(self, mycall: str, dxcall: str) -> None:
         if not self.hostmode and self.app is None:
@@ -3696,6 +3564,7 @@ class PtcHost(ArqIO):
         # B2F can queue its final FQ and become done in the same callback.
         # An IRS must still take the turn to send it. _txbuf includes bytes
         # already in flight and falls only as the peer acknowledges them.
+        self.app_breakin_allowed = allow_breakin
         if (self.app is None or self.arq.state != State.CONNECTED
                 or (self.app.done and self._txbuf == 0)):
             return
@@ -3872,12 +3741,9 @@ class PtcHost(ArqIO):
         self._uninvited_entry = False
         self._hispeed_tries = 0
         self._p1_header_inverted = False
-        self._p1_speedup_pending = False
-        self._p1_first_block = False
-        self._p1_speedup_armed = True
+        self.reset_p1_send_turn()
         self._setup_bytes = b""
         self._idle_packets, self._idle_field = 0, None
-        self._last_rx_cs = self._prev_rx_cs = None
         self._p1_last_sense, self._p1_phase_jump = None, False
         self._link_up = False
         self._caller_line = None
@@ -3908,7 +3774,7 @@ class PtcHost(ArqIO):
         slot hid WS8EOC's acceptance, which the next read, two cycles on, still
         showed. Past `P1_JUMP_MAX_GAP` cycles, or off the cycle grid, the count
         of inversions is not trusted. Read off the peer's own codewords, not our
-        grid, which a setup-phase experiment may hold apart from them.
+        grid, which the call phase may hold apart from them.
         """
         if ev.protocol != Protocol.PACTOR1 or ev.sense is None:
             return False

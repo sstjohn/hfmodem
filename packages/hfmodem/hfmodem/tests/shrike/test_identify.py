@@ -105,6 +105,19 @@ def test_ident_advances_past_the_last_used_slot_before_rendering(tmp_path, monke
     assert aims == [tx.tx_audio_start] and tx.slot > 1
 
 
+@pytest.mark.parametrize("past_s,slot", [
+    (.14, 2),     # the final call listen read through slot 1 (12-07, ~180 ms late)
+    (20.0, 18),   # an observation tail after link down (WS8EOC 12-07: 90 cycles)
+])
+def test_ident_after_a_listen_through_its_slots_reports_no_lost_slot(
+        tmp_path, capsys, past_s, slot):
+    tx, _, _ = transmitter(tmp_path)
+    tx.live.now = tx.boundary + round(past_s * onair.FS)
+    tx.identify(CALL)
+    assert tx.slots_used == [slot]
+    assert onair.SLOT_GONE not in capsys.readouterr().out
+
+
 def test_ident_waits_out_our_peers_projected_frame_and_then_keys(tmp_path, capsys):
     """A codeword read in the link's last cycle is projected forward on the
     peer's raster; the ID moves past it, aged on the sample clock, and keys

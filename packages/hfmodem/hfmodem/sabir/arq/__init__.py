@@ -4,6 +4,7 @@
 from .fastctl import FastControl
 from .fsm import DATA_LADDER, ArqConfig, ArqFsm, SessionState
 from .modem import HEADER_SAMPLES, LinkModem
+from .stream import ControlFrameEvent, KeyedBurst, StreamLinkModem, StreamObservation
 
-__all__ = ["ArqConfig", "ArqFsm", "SessionState", "DATA_LADDER", "LinkModem",
-           "HEADER_SAMPLES", "FastControl"]
+__all__ = ["ArqConfig", "ArqFsm", "SessionState", "DATA_LADDER", "LinkModem", "StreamLinkModem",
+           "ControlFrameEvent", "KeyedBurst", "StreamObservation", "HEADER_SAMPLES", "FastControl"]

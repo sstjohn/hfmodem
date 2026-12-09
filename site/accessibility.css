@@ -24,7 +24,7 @@ header,nav,footer { flex-wrap:wrap; }
 a { text-underline-offset:.2em; }
 p a,li a,td a,.sourcebar a,.example-footer a { text-decoration:underline; }
 @media(max-width:600px) {
-  .masthead nav,.site-global-nav,.site-nav { flex-wrap:wrap; gap:.5rem 1rem; }
+  .site-nav { flex-wrap:wrap; gap:.5rem 1rem; }
   .transport,.panelhead,.buildbar,.packetheading,.packetfooter { flex-wrap:wrap; }
   .transport > *,select,input { max-width:100%; }
   #events button { flex-wrap:wrap; gap:.5rem; }

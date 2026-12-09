@@ -28,7 +28,7 @@ The reversion is the reason this was measured before it was widened. A codeword
 arriving during DISCONNECTING can pull the state back to CONNECTED, and the
 failure mode to rule out is a link that will not close. The table below is run
 rather than argued: only CS3 reverts, it is the peer breaking in, and the same
-cycle's tick takes the link back and puts the goodbye on the air again. The
+cycle's tick takes the link back to put the goodbye on the air again. The
 FSM caps the whole teardown at `arq.GOODBYE_CYCLES`, and the `--hold` loop at
 its own `onair.QRT_CYCLES`.
 
@@ -259,7 +259,7 @@ def the_reversion_cannot_lose_the_goodbye() -> None:
 
     def spy(sl, payload, status, breakin=False):
         nonlocal keyed
-        keyed += bool(status & spec.STATUS_QRT)
+        keyed += bool(breakin or status & spec.STATUS_QRT)
         return real_send(sl, payload, status, breakin=breakin)
 
     host.send_packet = spy
@@ -267,12 +267,14 @@ def the_reversion_cannot_lose_the_goodbye() -> None:
         host.on_rx_event(cs_event(CS3))
         host.tick()
         ends.append(host.arq.state)
-    print(f"    ends: {' '.join(dict.fromkeys(ends))}; QRT packets keyed {keyed}")
+    print(f"    ends: {' '.join(dict.fromkeys(ends))}; goodbye keyings {keyed}")
 
     check("every cycle of the teardown ends back in DISCONNECTING -- the yield "
           "never strands this station as the receiving one",
           set(ends[:GOODBYE_CYCLES]) == {State.DISCONNECTING}, str(ends))
-    check("...and the goodbye is re-sent on each of them rather than dropped",
+    check("...and the goodbye is pursued on each of them rather than dropped: "
+          "the break-in that takes the link back for it, which carries no QRT "
+          "of its own (`test_p1qrt.test_a_receiving_station_breaks_in_and_then_signs_off`)",
           keyed == GOODBYE_CYCLES, str(keyed))
     check("...and the teardown is the state machine's OWN to end. A peer that "
           f"goes on breaking in is answered {GOODBYE_CYCLES} times and then "

@@ -49,8 +49,9 @@ def test_established_speed_repeat_requests_do_not_depend_on_entry_route():
         control(host, arq.CS_ACK)  # Entry counter 2.
         host.arq.on_host_data(bytes(range(256)) * 4)
         host.tick()
-        control(host, host.arq.tx_seq & 1)  # Put the climb on counters 0/1.
+        control(host, host.arq.tx_seq & 1)  # Put the trials on counters 1/3.
         control(host, arq.CS_SPEED_UP)
+        control(host, host.arq.tx_seq & 1)  # The SL2 trial's own word.
         control(host, arq.CS_SPEED_UP)
         # A plain matching ACK establishes SL3 before the repeat train.
         control(host, host.arq.tx_seq & 1)

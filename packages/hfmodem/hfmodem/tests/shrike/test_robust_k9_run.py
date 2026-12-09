@@ -47,9 +47,9 @@ def opening_run(request, tmp_path_factory):
         waves, reads, events = [], [], []
         key, read = onair.RadioTx._tx_p2, robust.Bridge.read
 
-        def capture(tx, audio, what):
+        def capture(tx, audio, what, *, swapped):
             events.append(('key', tx.slot))
-            key(tx, audio, what)
+            key(tx, audio, what, swapped=swapped)
             assert not tx.refused
             leveled = levels.at_drive(audio, tx._psk_drive)
             trim = int(np.flatnonzero(abs(leveled) > .02 * max(abs(leveled)))[0])
@@ -189,7 +189,7 @@ def test_refused_first_opening_still_logs_zero_cycles(tmp_path, monkeypatch):
     keyed = _keyed(monkeypatch)
     attempts = []
 
-    def refuse(tx, audio, what):
+    def refuse(tx, audio, what, *, swapped):
         attempts.append((tx.slot, what))
         tx.refused = True
 
@@ -208,9 +208,9 @@ def test_observation_keeps_keying_the_current_callsign_packet(tmp_path, monkeypa
     waves = []
     key = onair.RadioTx._tx_p2
 
-    def capture(tx, audio, what):
+    def capture(tx, audio, what, *, swapped):
         waves.append(audio.copy())
-        return key(tx, audio, what)
+        return key(tx, audio, what, swapped=swapped)
 
     monkeypatch.setattr(onair.RadioTx, '_tx_p2', capture)
     log = _air(tmp_path, '--after-robust', 'p2', '--robust-p2-opening', 'none',

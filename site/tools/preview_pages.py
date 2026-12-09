@@ -14,7 +14,8 @@ parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('contacts', nargs='*')
 args = parser.parse_args()
 site = build.ROOT / 'site'
-for name in ('style.css', 'logbook.css', 'release-notice.css', 'accessibility.css', 'examples/viewer.css'):
+for name in ('style.css', 'navigation.css', 'logbook.css', 'release-notice.css',
+             'accessibility.css', 'examples/viewer.css'):
     shutil.copyfile(site / name, args.output / name)
 shutil.copytree(site / 'js', args.output / 'js', dirs_exist_ok=True, ignore=shutil.ignore_patterns('.*'))
 rows = logbook_pages.public_rows()

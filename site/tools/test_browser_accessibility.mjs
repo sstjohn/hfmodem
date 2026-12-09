@@ -108,6 +108,17 @@ export async function checkGuides(page, baseURL) {
   assert.equal(await page.locator('#waterfall-data tbody tr').count(), 192);
 
   await go('compared');
+  const masthead = page.locator('header.masthead');
+  assert.equal(await masthead.isVisible(),true);
+  await page.emulateMedia({media:'print'});
+  try {
+    assert.equal(await masthead.count(),1);
+    assert.equal(await masthead.isVisible(),false,'primary navigation is hidden when printing');
+    assert.equal(await page.locator('.site-header').isVisible(),false,'mode navigation is hidden when printing');
+    assert.equal(await page.locator('main h1').isVisible(),true,'guide title is printed');
+  } finally {
+    await page.emulateMedia({media:null});
+  }
   assert.equal(await page.locator('#wf-data tbody tr').count(), 8, 'Recorded waterfall has a concise time/peak summary');
   await page.locator('#wf-data summary').click();
   assert.equal(await page.locator('#wf-data button').count(), 0, 'No numerical dump download replaces the plot explanation');

@@ -465,7 +465,8 @@ def trial_in_wait(established=1):
     control(host, 4)
     packet = a._inflight
     assert a._mail_cs4_wait == 0 and a._mail_cs4_candidate is packet
-    assert (packet.seq, packet.sl, packet.trial_from) == (1, established + 1, established)
+    opened = max(3, established + 1)
+    assert (packet.seq, packet.sl, packet.trial_from) == (1, opened, opened - 1)
     assert a.p3_max_try == 2 and packet.sent_at_level == a.p3_max_try
     return host, packet
 
@@ -501,17 +502,17 @@ def test_ws8eoc_1108_repeat_request_returns_the_failed_trial_then_cs5_steps_down
     assert a.tx_acked_bytes == acked and a.state == arq.State.CONNECTED
 
 
-def test_ws8eoc_1108_sequence_returns_sl2_trial_to_sl1():
+def test_ws8eoc_1108_sequence_returns_the_opening_sl3_trial_to_sl2():
     host, packet = trial_in_wait()
     a, seam = host.arq, host.peer
     for cs in (4, 4, 4, 4):
         control(host, cs)
         host.tick()
-    assert a._mail_cs4_wait is not None and seam.frames[-1][0] == 2
+    assert a._mail_cs4_wait is not None and seam.frames[-1][0] == 3
     pending, n = outstanding(a), len(seam.frames)
     control(host, 1)
     host.tick()
-    assert a._sl == 1 and seam.frames[-1][:2] == (1, packet.status)
+    assert a._sl == 2 and seam.frames[-1][:2] == (2, packet.status)
     assert outstanding(a) == pending
     for _ in range(28):
         control(host, 5)

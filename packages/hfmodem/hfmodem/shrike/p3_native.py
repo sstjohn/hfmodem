@@ -3,6 +3,7 @@
 """Private-buffer P3 arithmetic; packet and receiver decisions stay in Python."""
 from functools import lru_cache
 import os
+import sys
 
 import numpy as np
 
@@ -46,6 +47,15 @@ def mix_correction(audio, quadrature, hz, *, backend='auto'):
     return out
 
 
+# The widest bank `sampled` sends native unless asked. The native sampler reads
+# the history once for a tone pair but once per tone beyond that, while on macOS
+# the numpy FIR is one Accelerate product whose cost barely grows with the bank:
+# native wins there at two tones (81 samples: 0.06 ms against 0.18) and loses
+# from six up (18 tones: 0.62 ms against 0.23). Linux keeps native at every
+# width; the 2-core flight box is where it earned its place.
+_NATIVE_SAMPLED_TONES = 2 if sys.platform == 'darwin' else float('inf')
+
+
 @lru_cache(maxsize=32)
 def _carriers(tones, fs):
     from . import rx
@@ -73,7 +83,8 @@ def sampled(audio, tones, indices, *, origin=0, backend='auto'):
     from . import rx, rxfront, spec
     tones = tuple(tones)
     indices = np.unique(np.asarray(indices, dtype=np.int64))
-    use_native = available('p3_sampled', backend)
+    use_native = available('p3_sampled', backend) and (
+        backend == 'native' or len(tones) <= _NATIVE_SAMPLED_TONES)
     period = rxfront.FS / spec.TONE_SPACING_HZ
     supported = (audio.dtype in (np.dtype('float32'), np.dtype('float64'))
                  and audio.ndim == 1 and audio.flags.c_contiguous and audio.flags.aligned

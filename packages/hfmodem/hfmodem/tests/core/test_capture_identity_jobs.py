@@ -273,7 +273,7 @@ def test_native_shutdown_exception_stays_partial_after_late_worker_finish(tmp_pa
     module=ast.parse(__import__('inspect').getsource(onair))
     run=next(n for n in module.body if isinstance(n,ast.FunctionDef) and n.name=='run')
     helper=next(n for n in module.body if isinstance(n,ast.FunctionDef) and n.name=='_capture_output_lifetime')
-    assert [ast.unparse(n) for n in run.decorator_list]==['progress_to_stdout()','_capture_output_lifetime']
+    assert [ast.unparse(n) for n in run.decorator_list]==['_console_off_loop','progress_to_stdout()','_capture_output_lifetime']
     assert not helper.decorator_list
 
 

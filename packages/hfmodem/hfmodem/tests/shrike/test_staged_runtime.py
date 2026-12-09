@@ -4,7 +4,7 @@
 import numpy as np
 import pytest
 
-from hfmodem.shrike.staged_runtime import StagedPactorRuntime
+from hfmodem.shrike.staged_runtime import CONTROL, CYCLE, StagedPactorRuntime
 
 
 def test_connect_submission_does_not_advance_clock_or_complete():
@@ -38,6 +38,7 @@ class Pair:
     def __init__(self, *, block=480, reverse=False, delay=720, **runtime):
         self.stations = [StagedPactorRuntime(mycall=call, **runtime) for call in ('W9SSJ', 'W1AW')]
         self.delay = delay
+        self.path_offsets = [0, 0]
         self.block, self.reverse, self.sample = block, reverse, 0
         self.transmissions = [[], []]
         self.received = [bytearray(), bytearray()]
@@ -64,7 +65,8 @@ class Pair:
             if 1 - dst in self.muted:
                 continue
             for tx in self.transmissions[1 - dst]:
-                start, end = tx.start_sample + self.delay, tx.end_sample + self.delay
+                delay = self.delay + self.path_offsets[1 - dst]
+                start, end = tx.start_sample + delay, tx.end_sample + delay
                 lo, hi = max(self.sample, start), min(stop, end)
                 if lo < hi:
                     pcm[dst][lo-self.sample:hi-self.sample] += tx.pcm[lo-start:hi-start]
@@ -386,13 +388,23 @@ def test_refused_deferred_goodbye_ack_does_not_report_orderly_close():
     receiver = pair.stations[1].ptc.arq
     pending = Completion()
     receiver.io.send_cs = lambda answer: pending
-    receiver.on_rx_packet(1, b'', spec.STATUS_QRT | receiver._expected_seq, True,
-                          protocol=spec.Protocol.PACTOR1)
+    payload = b'not data'
+    status = spec.STATUS_QRT | receiver._expected_seq
+    delivered = receiver.io.rcvd_total
+    receiver.on_rx_packet(0, payload, status, True, protocol=spec.Protocol.PACTOR1)
     assert receiver.state == State.CONNECTED
     pending.resolve(REFUSED)
     pending.check()
     assert receiver.state == State.DISCONNECTING
     assert receiver._rx_close_pending
+    assert receiver.io.rcvd_total == delivered
+
+    pending = Completion()
+    receiver.on_rx_packet(0, payload, status, True, protocol=spec.Protocol.PACTOR1)
+    pending.resolve()
+    pending.check()
+    assert receiver.state in (State.DISCONNECTED, State.LISTENING)
+    assert receiver.io.rcvd_total == delivered
 
 
 def test_p1_session_does_not_consult_wall_time(monkeypatch):
@@ -532,3 +544,239 @@ def test_old_control_outside_current_window_is_not_replayed(monkeypatch):
     monkeypatch.setattr(s.ptc, 'on_rx_event', seen.append)
     s._decode()
     assert not seen
+
+
+@pytest.mark.parametrize('settle', [0, 1920])
+@pytest.mark.parametrize('late', [0, 59, 240, 241])
+def test_placed_admission_keeps_full_pcm_and_settle(settle, late):
+    from hfmodem.shrike import onair
+    from hfmodem.shrike.arq import REFUSED
+    s = StagedPactorRuntime(mycall='W9SSJ', settle_samples=settle, ptt_tail_samples=35)
+    sample = 3000
+    s.complete(sample)
+    nominal = s.tx.boundary = sample + settle - late
+    pcm = np.arange(128, dtype=np.float64)
+    result = s._submit(pcm, 'placed packet', 0, placed=True)
+    if late > 240:
+        assert result == REFUSED
+        assert s._sequence == 0 and s._pending is None and not s.tx.keyings
+        assert s.tx.refused and s.tx.refusal_cause == 'late'
+        assert s.tx.tx_end is None
+        ack = s.complete(sample)
+        assert not ack.transmissions and ('key', True) not in ack.observations
+        return
+
+    tx = s._pending[0]
+    assert s.tx.boundary == nominal
+    assert (tx.key_sample, tx.start_sample, tx.end_sample, tx.unkey_sample) == (
+        sample, sample + settle, sample + settle + len(pcm),
+        sample + settle + len(pcm) + 35)
+    np.testing.assert_array_equal(tx.pcm, pcm)
+    ack = s.complete(sample)
+    assert ('key', True) in ack.observations
+    assert any(e[:2] == ('tx-detail', onair.KEYED_LATE)
+               for e in ack.observations) == bool(late)
+    s.complete(tx.start_sample)
+    s.complete(tx.end_sample)
+    s.complete_tx(tx.token, tx.end_sample)
+    assert result.result() is None
+    assert s.tx.tx_audio_start == tx.start_sample and s.tx.tx_end == tx.end_sample
+
+
+def test_guard_checks_the_shifted_placed_emission(monkeypatch):
+    from types import SimpleNamespace
+    from hfmodem.shrike import onair
+    from hfmodem.shrike.arq import REFUSED
+    s = StagedPactorRuntime(mycall='W9SSJ', settle_samples=1920)
+    sample, late = 3000, 59
+    s.complete(sample)
+    s.tx.boundary = sample + s.settle - late
+    s.tx.raster = s._grid(0)
+    pcm = np.ones(128)
+    peer_start = sample + s.settle + len(pcm) - 1
+
+    def guard(key, width, *, changeover, audio_at):
+        assert changeover and audio_at is None
+        assert key == sample and width == s.settle + len(pcm)
+        return SimpleNamespace(kind='observed') if key + width > peer_start else None
+
+    monkeypatch.setattr(s.tx.raster, 'key_refusal', guard)
+    result = s._submit(pcm, 'placed packet', 0, placed=True)
+    tx = s._pending[0]
+    ack = s.complete(sample)
+    assert ('key', True) not in ack.observations
+    assert not any(e[:2] == ('tx-detail', onair.KEYED_LATE) for e in ack.observations)
+    s.complete_tx(tx.token, sample, 'refused')
+    assert result.result() == REFUSED and not s.tx.keyings
+
+
+@pytest.mark.parametrize('block,reverse,caller', [(480, False, 0), (137, True, 0),
+                                                 (137, True, 1)])
+def test_nonholding_close_acknowledged_with_off_comb_peer(block, reverse, caller):
+    from hfmodem.shrike import onair
+    from hfmodem.shrike.arq import IRS, State
+    pair = Pair(block=block, reverse=reverse, settle_samples=0)
+    closing, peer = pair.stations[caller], pair.stations[1 - caller]
+    pair.command(caller, 'connect', peer.ptc.mycall)
+    pair.until(lambda: all(s.ptc.arq.state == State.CONNECTED for s in pair.stations))
+    pair.command(1 - caller, 'data', b'peer has the turn')
+    pair.command(caller, 'over')
+    pair.until(lambda: bytes(pair.received[caller]) == b'peer has the turn')
+    assert closing.ptc.arq.role == IRS
+    pair.path_offsets[1 - caller] = -59
+    pair.command(caller, 'close')
+    pair.until(lambda: all(s.ptc.arq.state in (State.DISCONNECTED, State.LISTENING)
+                           for s in pair.stations))
+    assert closing.ptc.arq.goodbye_acked
+    assert bytes(pair.received[caller]) == b'peer has the turn'
+    assert not pair.received[1 - caller]
+    late_breakin = [dict(e[3]) for i, _, e in pair.trace
+                    if i == caller and e[:2] == ('tx-detail', onair.KEYED_LATE)
+                    and 'P1 BREAK-IN' in dict(e[3])['label']]
+    assert late_breakin and all(0 < e['late_samples'] <= 240 for e in late_breakin)
+    assert not any(' QRT' in e['label'] for e in late_breakin)
+
+
+@pytest.mark.parametrize('last_data', [b'', b'LAST'], ids=['qrt', 'data'])
+def test_nonholding_close_retries_on_the_next_peer_packet_after_late_refusal(monkeypatch,
+                                                                            last_data):
+    from hfmodem.shrike.arq import IRS, State
+    pair = Pair(settle_samples=0)
+    closing, peer = pair.stations
+    pair.command(0, 'connect', peer.ptc.mycall)
+    pair.until(lambda: all(s.ptc.arq.state == State.CONNECTED for s in pair.stations))
+    pair.command(1, 'data', b'peer has the turn')
+    pair.command(0, 'over')
+    pair.until(lambda: bytes(pair.received[0]) == b'peer has the turn')
+    a = closing.ptc.arq
+    assert a.role == IRS
+    old_packet, next_seq = a._inflight, a._next_seq
+    place = closing.tx._place_breakin
+
+    def miss_once():
+        label = place()
+        closing.tx.boundary = closing.sample - 241
+        monkeypatch.setattr(closing.tx, '_place_breakin', place)
+        return label
+
+    monkeypatch.setattr(closing.tx, '_place_breakin', miss_once)
+    if last_data:
+        pair.command(0, 'data', last_data)
+    pair.command(0, 'close')
+
+    def refused_breakin():
+        return next((fields['label'] for i, _, e in pair.trace
+                     if i == 0 and e[:2] == ('tx-detail', 'completed')
+                     and (fields := dict(e[3]))['reason'] == 'late'
+                     and 'P1 BREAK-IN' in fields['label']), None)
+
+    pair.until(refused_breakin)
+    label = refused_breakin()
+    assert ' QRT' not in label
+    if last_data:
+        assert f' {len(last_data)}B' in label
+    assert a.role == IRS and a._qrt_pending and not a.said_goodbye
+    assert a._inflight is old_packet and a._next_seq == next_seq
+    reads = a.peer_reads
+    pair.muted.add(1)
+    count = len(pair.transmissions[0])
+    until = pair.sample + round(2.4 * 48000)
+    pair.until(lambda: pair.sample >= until, seconds=3)
+    assert a.peer_reads == reads
+    assert a.role == IRS and a._qrt_pending and not a.said_goodbye
+    replies = pair.transmissions[0][count:]
+    assert replies and all(len(tx.pcm) == CONTROL for tx in replies)
+    assert not any(i == 0 and e[0] == 'tx' and 'P1 BREAK-IN' in e[1]
+                   for i, _, e in pair.trace)
+    pair.muted.remove(1)
+    pair.until(lambda: all(s.ptc.arq.state in (State.DISCONNECTED, State.LISTENING)
+                           for s in pair.stations))
+    assert a.goodbye_acked
+    assert bytes(pair.received[0]) == b'peer has the turn'
+    assert bytes(pair.received[1]) == last_data
+
+
+
+@pytest.mark.parametrize("refuse_fallback", [False, True])
+def test_shifted_close_breakin_refusal_leaves_slot_to_fallback_cs(monkeypatch, refuse_fallback):
+    from hfmodem.shrike.arq import IRS, State
+
+    pair = Pair(settle_samples=0)
+    closing, peer = pair.stations
+    pair.command(0, 'connect', peer.ptc.mycall)
+    pair.until(lambda: all(s.ptc.arq.state == State.CONNECTED for s in pair.stations))
+    pair.command(1, 'data', b'peer has the turn')
+    pair.command(0, 'over')
+    pair.until(lambda: bytes(pair.received[0]) == b'peer has the turn')
+    assert closing.ptc.arq.role == IRS
+    pair.path_offsets[1] = -59
+    complete = closing.complete
+    refused = []
+
+    def refuse_shifted_key(sample):
+        pending = closing._pending
+        if pending is not None and not refused:
+            emission, _, label, keyed, _, placed, late = pending
+            if sample == emission.key_sample and keyed is False and 'P1 BREAK-IN' in label:
+                assert placed and 0 < late <= 240
+                refused.append(emission)
+                return complete(sample, key_outcome='refused')
+        if refuse_fallback and refused and pending is not None:
+            emission, _, label, keyed, *_ = pending
+            if (sample == emission.key_sample == refused[0].key_sample
+                    and keyed is False and label.startswith('P1 CS')):
+                assert closing.ptc.arq._qrt_pending
+                return complete(sample, key_outcome='refused')
+        return complete(sample)
+
+    monkeypatch.setattr(closing, 'complete', refuse_shifted_key)
+    pair.command(0, 'close')
+    pair.until(lambda: all(s.ptc.arq.state in (State.DISCONNECTED, State.LISTENING)
+                           for s in pair.stations))
+    emission, = refused
+    replies = [(sample, event) for i, sample, event in pair.trace
+               if i == 0 and event[0] == 'tx' and sample >= emission.key_sample]
+    sample, (_, label, outcome) = replies[0]
+    assert sample == emission.key_sample and 'P1 BREAK-IN' in label and outcome == 'refused'
+    fallback_at, (_, fallback, result) = replies[1]
+    assert fallback.startswith('P1 CS2 ')
+    assert result == ('refused' if refuse_fallback else 'sent')
+    if refuse_fallback:
+        assert fallback_at == sample
+        assert [at for at, _ in replies if at == sample] == [sample, sample]
+    finished_at = next(at for at, (_, packet, outcome) in replies[2:]
+                       if ' QRT' in packet and outcome == 'sent')
+    assert finished_at >= sample + CYCLE
+    assert closing.sample >= finished_at
+    assert closing.ptc.arq.goodbye_acked
+    assert bytes(pair.received[0]) == b'peer has the turn'
+    assert not pair.received[1]
+
+
+def test_overlate_changeover_keeps_sent_packet_history_empty():
+    from hfmodem.shrike.arq import REFUSED
+
+    runtime = StagedPactorRuntime(mycall="W9SSJ", settle_samples=0)
+    runtime.sample = 3000
+    runtime.tx.boundary = 2759
+    runtime.tx.placed = True
+    runtime.tx._place_breakin = lambda: ""
+    tx = runtime.tx
+    assert tx.send_p1_breakin(b"", 100, 0, qrt=True) == REFUSED
+    assert runtime._pending is None
+    assert tx.n == 1 and tx.p1_packets == 0
+    assert not (tx.keyings or tx.p1_seq or tx.seq_sent or tx.breakin_at or tx.p1_breakin_at)
+
+
+def test_every_control_signal_read_is_traced_with_its_counter():
+    """Whether a peer's word went unread or was read and ignored is answered from
+    the trace: each window the sending station reads is a `rx-cs` event naming
+    the word (None when nothing decoded), its onset, the slot, our role and the
+    counter in flight before and after it."""
+    pair = session_trace()
+    words = [e for i, _, e in pair.trace if i == 0 and e[0] == 'rx-cs']
+    read = [e for e in words if e[1] is not None]
+    assert read and all(len(e) == 7 for e in words)
+    assert all(e[4] == 'iss' for e in words if e[1] is None)
+    assert any(e[1].endswith('/ack') and e[5] is not None and e[6] == (e[5] + 1) % 4
+               for e in read), read

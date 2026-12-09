@@ -43,6 +43,11 @@ from .session import ArqSession, peer_quality
 
 log = logging.getLogger(__name__)
 
+# Counted from the first transmission after the last ID, as ardopcf counts it.
+# The ID still waits for a turn of ours, so it falls due a minute early to land
+# inside the ten-minute identification rule.
+ID_INTERVAL_S = 540.0
+
 
 from hfmodem.core.recording import contact_established, contact_ended
 from hfhost.waits import join
@@ -117,7 +122,7 @@ class BesraModem(ModemCore):
         self._cwid = 'FALSE'
         self._closing_id = None
         self._tx_bandwidth = None
-        self._last_id_at = 0.0
+        self._unidentified_since = None
 
         self._observer: ModemObserver | None = None
         self.retired = deque(maxlen=16)
@@ -320,7 +325,7 @@ class BesraModem(ModemCore):
                                           (' + CWID' if cwid != 'FALSE' else ''))
         finally:
             self._tx_bandwidth = None
-        self._last_id_at = self._clock + duration
+        self._unidentified_since = None
         if self._observer is not None:
             self._observer.modem_data_received('IDF', f' {call}:[{grid}] '.encode('ascii'))
         return duration
@@ -403,7 +408,15 @@ class BesraModem(ModemCore):
 
     def abort(self) -> None:
         with self._lock:
-            self._closing_id = None
+            closing, self._closing_id = self._closing_id, None
+            if closing is not None:
+                # The contact already ended; abort cuts short only the wait
+                # before its closing ID, never the ID itself.
+                try:
+                    self._send_identification(*closing[1])
+                except Exception as exc:
+                    if self._observer is not None:
+                        self._observer.modem_fault(f'closing identification failed: {exc}')
             if self._session is None:
                 return
             self._session.abort()
@@ -413,7 +426,7 @@ class BesraModem(ModemCore):
     def send(self, frame_type: int, payload: bytes, session_id: int) -> float:
         identification_duration = 0.0
         if (self.connected and (frame_type == 0x24 or F.FRAMES[frame_type].k >= 16)
-                and self._clock - self._last_id_at >= 600):
+                and self._id_due()):
             # Insert periodic identification only on an ISS-owned transmit
             # turn, never between a received data frame and its timely ACK.
             identification_duration = self._send_identification(
@@ -427,6 +440,10 @@ class BesraModem(ModemCore):
                                          trailer_ms=self._trailer_ms)
         return identification_duration + self._emit_samples(samples, label=F.FRAMES[frame_type].name)
 
+    def _id_due(self) -> bool:
+        return (self._unidentified_since is not None
+                and self._clock - self._unidentified_since >= ID_INTERVAL_S)
+
     def _emit_samples(self, samples, *, label=''):
         if self._drivelevel != 100:
             samples = np.rint(samples.astype(float) * self._drivelevel / 100).astype("<i2")
@@ -435,6 +452,8 @@ class BesraModem(ModemCore):
         log.info("TX %s %.2fs", label, len(samples) / SAMPLE_RATE)
         obs = self._observer
         generation = self._generation
+        if self._unidentified_since is None:
+            self._unidentified_since = self._clock
         try:
             if obs is not None:
                 obs.modem_ptt(True)
@@ -526,6 +545,8 @@ class BesraModem(ModemCore):
                     finally:
                         self._closing_id = None
                     return
+                if self._id_due():
+                    self._session.request_break_on_idle()
                 self._session.tick(now)
 
     def _run(self) -> None:

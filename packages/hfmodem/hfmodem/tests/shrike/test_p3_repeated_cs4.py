@@ -16,8 +16,8 @@ RECORDINGS = json.loads(require_input(Path(__file__).with_name('fixtures') / 'p3
 
 
 def pending(*args, **kwargs):
-    """The top-level CS4 rule alone: recorded below the top, every CS4 here
-    acknowledged, which is the reading --no-p3-cs4-parity keeps."""
+    """The top-level CS4 rule and the repeated CS4 below it, without the
+    opt-in hold on a first CS4."""
     host, seam = p3_arq_support.pending(*args, **kwargs)
     host.arq.cfg.p3_cs4_parity = False
     return host, seam
@@ -59,17 +59,24 @@ def test_recorded_sl6_tail_is_resent_and_delivered_without_loss():
     assert a.tx_acked_bytes == len(received)
 
 
-def test_recorded_long_sl2_cs4_keeps_the_lower_level_acknowledgement():
+def test_recorded_long_sl2_cs4_repeats_the_trial_and_cs1_returns_it():
     host, seam, packets, payloads = from_recording(RECORDINGS[1])
+    a = host.arq
     words = [e['cs'] for e in RECORDINGS[1]['events'] if e['kind'] == 'control']
     assert words == [4, 4] + [1] * 10
     assert [len(p) for p in payloads[:3]] == [36, 116, 94]
     control(host, words[0])
-    assert seam.frames[-1] == (2, 3, payloads[1])
+    trial = seam.frames[-1]
+    assert trial == (2, 3, payloads[1])
     control(host, words[1])
-    assert seam.frames[-1] == (3, 0, payloads[2])
-    assert host.arq.tx_acked_bytes == 36 + 116
-    assert remaining(host.arq) == payloads[2]
+    assert seam.frames[-1] == trial
+    assert a.tx_acked_bytes == 36
+    # Every CS1 that followed names counter 2, the packet the gateway held.
+    for word in words[2:]:
+        control(host, word)
+        assert seam.frames[-1] == (1, 3, payloads[1])
+        assert a.speed_level == 1 and a.tx_acked_bytes == 36
+        assert remaining(a) == payloads[1] + payloads[2]
 
 
 @pytest.mark.parametrize('seq', range(4))
@@ -90,25 +97,41 @@ def test_sl6_repeated_cs4_preserves_counter_and_bytes(seq, policy):
     assert a.speed_level == (5 if policy == 'stock' else 6)
 
 
-def test_ack_mode_restores_the_historical_sl6_advance():
+def test_ack_mode_restores_the_sl6_advance_for_a_first_cs4_only():
     host, seam, packets, payloads = from_recording(RECORDINGS[0])
     a = host.arq
     a.cfg.p3_repeated_cs4 = 'ack'
     control(host, 4)
+    tail = seam.frames[-1]
+    control(host, 4)
+    assert seam.frames[-1] == tail
+    assert a.tx_acked_bytes == len(payloads[0])
+    assert remaining(a) == payloads[1]
+
+    host, seam = pending(6, packets[1]['seq'], payloads[1], b'')
+    a = host.arq
+    a.cfg.p3_repeated_cs4 = 'ack'
     control(host, 4)
     assert a._inflight is None
     assert not remaining(a)
-    assert a.tx_acked_bytes == len(payloads[0]) + 124
+    assert a.tx_acked_bytes == 124
 
 
 @pytest.mark.parametrize('sl', range(1, 5))
-def test_consecutive_cs4_below_sl6_can_acknowledge_and_climb(sl):
+def test_consecutive_cs4_below_sl6_repeats_the_trial_until_its_parity_word(sl):
     host, seam = pending(sl, 0, b'accepted', bytes(range(256)) * 4)
     control(host, 4)
     second = seam.frames[-1]
     control(host, 4)
-    assert seam.frames[-1][:2] == (sl + 2, 2)
+    assert seam.frames[-1] == second
+    assert host.arq.tx_acked_bytes == len(b'accepted')
+    control(host, 2)
+    third = seam.frames[-1]
+    assert third[:2] == (sl + 1, 2)
     assert host.arq.tx_acked_bytes == len(b'accepted') + len(second[2])
+    control(host, 4)
+    assert seam.frames[-1][:2] == (sl + 2, 3)
+    assert host.arq.tx_acked_bytes == len(b'accepted') + len(second[2]) + len(third[2])
 
 
 @pytest.mark.parametrize('protocol', [spec.Protocol.PACTOR1, spec.Protocol.PACTOR2])

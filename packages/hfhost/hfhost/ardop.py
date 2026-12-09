@@ -733,7 +733,7 @@ class ArdopClient:
                                  length=len(payload))
         elif tag == TAG_IDF:
             self.transcript.note(self.name, "id frame",
-                                 text=payload.decode("ascii", "replace"))
+                                 station=payload.decode("ascii", "replace"))
         else:
             self.transcript.conf(self.name, "data_tag", "EXTRA", tag=label)
 
@@ -779,6 +779,15 @@ class ArdopLink:
 
     def abort(self) -> None:
         self.client.abort()
+
+    def query_state(self) -> str:
+        """The protocol state, answered in order behind every notification the
+        modem sent before it."""
+        return self.client.command("STATE").fields["value"]
+
+    def send_id(self) -> None:
+        """Key an ID frame now. ABORT skips the closing ID a DISCONNECT sends."""
+        self.client.command("SENDID")
 
     # -- data --------------------------------------------------------------
 

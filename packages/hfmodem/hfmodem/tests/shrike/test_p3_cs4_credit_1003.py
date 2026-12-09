@@ -130,11 +130,11 @@ def test_recorded_seam_keeps_parent_acceptance_without_a_discriminator(arm):
     a = host.arq
     control(host, 4)
     assert a._buffer_raw == len(wire) - 3
-    assert a._inflight.payload == wire[3:26] and a.tx_seq == 1
+    assert a._inflight.payload == wire[3:62] and a.tx_seq == 1
     control(host, 4)
-    assert a._buffer_raw == len(wire) - 26 and a.tx_seq == 2
-    assert a._inflight.payload + bytes(a._outbuf) == wire[26:]
-    assert seam.frames[:2] == [(2, 1, wire[3:26]), (3, 2, wire[26:85])]
+    assert a._buffer_raw == len(wire) - 62 and a.tx_seq == 2
+    assert a._inflight.payload + bytes(a._outbuf) == wire[62:]
+    assert seam.frames[:2] == [(3, 1, wire[3:62]), (4, 2, wire[62:184])]
 
 
 def test_matching_ack_model_delivers_complete_b2f_once(arm):
@@ -148,7 +148,7 @@ def test_matching_ack_model_delivers_complete_b2f_once(arm):
         control(host, 1 if packet.seq % 2 == 0 else 2)
     assert delivered == wire
     assert compress.Supervisor().feed(delivered) == arm['_expected']
-    assert delivered.count(wire[3:26]) == 1
+    assert delivered.count(wire[3:62]) == 1
 
 
 def test_cs4_unanswered_tick_then_cs5_resends_counter_byte_identical_until_ack(arm):
@@ -159,7 +159,7 @@ def test_cs4_unanswered_tick_then_cs5_resends_counter_byte_identical_until_ack(a
     packet = a._inflight
     original = seam.frames[-1]
     credited = a.tx_acked_bytes
-    assert original == (2, 1, wire[3:26]) and credited == 3
+    assert original == (3, 1, wire[3:62]) and credited == 3
     a._rx_this_cycle = False
     for cs in (None, 5):
         if cs is None:
@@ -175,13 +175,14 @@ def test_cs4_unanswered_tick_then_cs5_resends_counter_byte_identical_until_ack(a
         assert a._buffer_raw == len(outstanding)
         assert a.tx_acked_bytes == a.payload_ledger.confirmed == credited
         assert host.sent_total == host.wire_sent_total == credited
-    assert a.speed_level == 1 and seam.frames == [original] * 3
+    assert a.speed_level == 2 and seam.frames == [original] * 3
     control(host, 2)
-    assert a.tx_acked_bytes == a.payload_ledger.confirmed == 26
-    assert host.sent_total == host.wire_sent_total == 26
-    assert a._buffer_raw == len(wire) - 26
-    assert seam.frames[-1] == (1, 2, wire[26:31])
-    assert a._inflight.payload + bytes(a._outbuf) == wire[26:]
+    assert a.tx_acked_bytes == host.wire_sent_total == 62
+    # One of the 59 wire bytes is a transparency escape.
+    assert a.payload_ledger.confirmed == host.sent_total == 61
+    assert a._buffer_raw == len(wire) - 62
+    assert seam.frames[-1] == (2, 2, wire[62:85])
+    assert a._inflight.payload + bytes(a._outbuf) == wire[62:]
 
 
 @pytest.mark.xfail(strict=True, reason='Operator decision 2026-10-03 never lose bytes: CS4 alone no longer credits a field')
@@ -240,7 +241,7 @@ def test_first_normal_refusal_spends_no_retry(arm, bearing):
         a._buffer_raw -= 3
     seam.refuse = True
     control(host, 4)
-    assert a.tx_seq == 1 and a._inflight.payload == wire[3:26]
+    assert a.tx_seq == 1 and a._inflight.payload == wire[3:62]
     assert a._inflight.retries == a._inflight.sent_at_level == 0
     seam.refuse = False
     host.tick()
@@ -339,18 +340,18 @@ def test_operator_1003_synthetic_matching_ack_closure_of_recorded_bytes(arm):
     for n, cs in enumerate((4, 4, 5, 5, 6), 1):
         control(host, cs)
         assert a._inflight is pending and a.tx_seq == 1
-        assert pending.payload == wire[3:26] and bytes(a._outbuf) == suffix
+        assert pending.payload == wire[3:62] and bytes(a._outbuf) == suffix
         assert a._buffer_raw == len(wire) - 3
         assert tuple(seam.frames) == frames + (frames[-1],) * n
     control(host, 2)
     assert a._mail_cs4_wait is None and a.tx_seq == 2
-    assert a._buffer_raw == len(wire) - 26
-    delivered = wire[:26]
+    assert a._buffer_raw == len(wire) - 62
+    delivered = wire[:62]
     while a._buffer_raw:
         packet = a._inflight
         delivered += packet.payload
         control(host, 1 if packet.seq % 2 == 0 else 2)
-    assert delivered == wire and delivered.count(wire[3:26]) == 1
+    assert delivered == wire and delivered.count(wire[3:62]) == 1
     expected = compress.Supervisor().feed(delivered)
     assert expected == arm['_expected']
     _, blob = blocks(expected)
@@ -370,7 +371,7 @@ def test_operator_1003_bounded_wait_model_rekeys_only_the_recorded_field_then_re
     a = host.arq
     control(host, 4)
     packet = a._inflight
-    delivered = wire[:26] if accepted else wire[:3]
+    delivered = wire[:62] if accepted else wire[:3]
     control(host, 4)
     frames = tuple(seam.frames)
     # The wait keys the field once per reply slot; a repeat carries the same
@@ -385,12 +386,12 @@ def test_operator_1003_bounded_wait_model_rekeys_only_the_recorded_field_then_re
     host.tick()
     assert a.state == arq.State.DISCONNECTED
     retained = a.transfer_unconfirmed
-    assert (retained['counter'], retained['status'], retained['sl']) == (1, packet.status, 2)
-    assert retained['field'] == wire[3:26]
+    assert (retained['counter'], retained['status'], retained['sl']) == (1, packet.status, 3)
+    assert retained['field'] == wire[3:62]
     assert retained['field'] + retained['suffix'] == wire[3:]
     assert any('transfer unconfirmed' in line for line in host.log_lines)
     assert tuple(seam.frames) == frames
-    assert delivered.count(wire[3:26]) == int(accepted)
+    assert delivered.count(wire[3:62]) == int(accepted)
     for cs in (1, 2, 3, 4, 5, 6):
         control(host, cs)
         host.tick()
@@ -407,7 +408,7 @@ def test_operator_1003_ve3kpg_peer_model_three_cs4_credits_only_validating_cs2_c
         peer.answer(host, cs, takes=takes)
     assert [status & 3 for _, status, _ in seam.frames[1:]] == [1, 1, 1]
     assert seam.frames[-1] == seam.frames[-2] == seam.frames[-3]
-    assert peer.got == PROPOSAL[:23]
+    assert peer.got == PROPOSAL[:59]
     assert host.arq._inflight.payload + bytes(host.arq._outbuf) == PROPOSAL
     peer.answer(host, 2)
     assert host.arq.tx_seq == 2
@@ -445,7 +446,7 @@ def test_operator_1003_unconfirmed_report_retains_bytes_create_only(arm, tmp_pat
     assert path.read_bytes() == wire[3:]
     report = json.loads((tmp_path / 'p3-transfer-unconfirmed.json').read_text())
     assert report['result'] == 'transfer unconfirmed' and report['counter'] == 1
-    assert report['field']['bytes'] == 23 and report['suffix']['offset'] == 23
+    assert report['field']['bytes'] == 59 and report['suffix']['offset'] == 59
     assert report['sha256'] == hashlib.sha256(wire[3:]).hexdigest()
     with pytest.raises(FileExistsError):
         _write_unconfirmed_transfer(tmp_path, host.arq)
@@ -522,7 +523,7 @@ def test_operator_1003_host_ignores_lower_mode_ack_and_crc_valid_changeover(arm)
     a = host.arq
     assert a.role == arq.IRS and a._mail_cs4_wait is None
     assert a.tx_acked_bytes == credited + len(packet.payload)
-    assert bytes(a._outbuf) == wire[26:] and a.transfer_unconfirmed is None
+    assert bytes(a._outbuf) == wire[62:] and a.transfer_unconfirmed is None
     assert tuple(seam.frames) == frames
 
 
@@ -578,7 +579,7 @@ def test_operator_1003_ve3kpg_arm_validates_c1_before_c2_cs4_and_c3_repeat():
     c3 = seam.frames[-1]
     suffix = bytes(host.arq._outbuf)
     peer.answer(host, 1, takes=False)
-    assert host.arq.tx_seq == 3 and host.arq.speed_level == 2
+    assert host.arq.tx_seq == 3 and host.arq.speed_level == 3
     assert host.arq._inflight.payload + bytes(host.arq._outbuf) == c3[2] + suffix
     peer.answer(host, 6)
     for _ in range(12):
@@ -611,14 +612,17 @@ def test_operator_1003_refused_field_cannot_be_validated_or_reissued():
 
 @pytest.mark.parametrize('mail, policy', [(False, True), (True, False)])
 def test_operator_1003_guard_scope_preserves_explicit_optout_and_nonmail(mail, policy):
-    """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
+    """Outside the guard a second CS4 over the trial is its repeat request: it
+    arms no mail wait, and the trial's own word credits the field."""
     host, seam = sender(enabled=False)
     host.p3_mail_active = mail
     host.arq.cfg.p3_mail_cs4_confirm = policy
     control(host, 4)
     control(host, 4)
+    assert host.arq.tx_seq == 1 and host.arq._mail_cs4_wait is None
+    control(host, 2)
     assert host.arq.tx_seq == 2 and host.arq._mail_cs4_wait is None
-    assert [status & 3 for _, status, _ in seam.frames] == [1, 2]
+    assert [status & 3 for _, status, _ in seam.frames] == [1, 1, 2]
 
 
 def exchange(host, frame):
@@ -687,6 +691,8 @@ def test_operator_1003_external_hostmode_explicit_optout():
     host.arq.cfg.p3_mail_cs4_confirm = False
     control(host, 4)
     control(host, 4)
+    assert host.arq.tx_seq == 1 and host.arq._mail_cs4_wait is None
+    control(host, 2)
     assert host.arq.tx_seq == 2 and host.arq._mail_cs4_wait is None
 
 
@@ -701,7 +707,7 @@ def test_operator_1003_recorded_two_cs4_answers_leave_first_normal_field_unconfi
         host.on_rx_event(event)
         assert host.arq.tx_seq == 1
         assert host.arq._buffer_raw == len(wire) - 3
-        assert host.arq._inflight.payload == wire[3:26]
+        assert host.arq._inflight.payload == wire[3:62]
         assert host.arq._inflight.payload + bytes(host.arq._outbuf) == wire[3:]
         assert len(seam.frames) == index+1
         assert all(frame == seam.frames[0] for frame in seam.frames)

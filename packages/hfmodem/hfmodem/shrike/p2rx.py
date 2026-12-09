@@ -254,7 +254,8 @@ The lead belongs to the carrier and not to the tone, which is what `lane_tones`
 is about."""
 
 
-def bin_phasors(audio: np.ndarray, fs: int = FS_DEFAULT) -> np.ndarray:
+def bin_phasors(audio: np.ndarray, fs: int = FS_DEFAULT, *,
+                tail_frames: int = 0) -> np.ndarray:
     """Audio -> `(frames, 32)` complex phasor per 25 Hz bin, at 800 Hz.
 
     Mix to baseband at 1500 Hz, a 96-tap lowpass, decimate to 800 Hz, then a
@@ -294,6 +295,8 @@ def bin_phasors(audio: np.ndarray, fs: int = FS_DEFAULT) -> np.ndarray:
     n = np.arange(len(x))
     bb = x * np.exp(-2j * np.pi * ACQ_LO_HZ * n / fs_i)
     dec = np.convolve(bb, tablegen.acq_lowpass())[:len(x)][decim - 1::decim]
+    if tail_frames:
+        dec = np.pad(dec, (0, tail_frames))
     if len(dec) < nfft:
         return np.zeros((0, nfft), dtype=complex)
     blocks = np.lib.stride_tricks.sliding_window_view(dec, nfft)[:, ::-1]
@@ -416,17 +419,30 @@ def markers_from_phasors(z: np.ndarray, threshold: float = 0.80):
     idx = np.arange(span, len(u))
     ceiling = 2 * n_chips * np.sqrt(2.0)
 
-    def taps(shift: int, b: int) -> np.ndarray:
-        """The eight chip differentials of bin `b`, `(positions, chips)`."""
-        return np.stack([u[span - shift - 8 * t: len(u) - shift - 8 * t, b]
-                         for t in range(n_chips)], axis=1)
+    # Each bin's chip differentials once per clock, `(bin, positions, chips)`.
+    taps = {shift: np.ascontiguousarray(np.stack(
+                [u[span - shift - 8 * t: len(u) - shift - 8 * t]
+                 for t in range(n_chips)], axis=1).transpose(2, 0, 1))
+            for shift in (lead, 0)}
+    # Both senses in one product: the conjugate taps against a codebook score
+    # what the taps score against its conjugate. That is the SCREEN, on squared
+    # magnitudes and a hair below the threshold, which rounding cannot cross;
+    # an arrangement it passes is scored as it always was, so every hit and
+    # every score comes out bit for bit as before. On PACTOR-1 audio few pass,
+    # and the search takes half the time it did: 11 ms against 21 on a 2 s
+    # window of W6IDS-80, where it vetoes PACTOR-1 shape reads every hop.
+    screen = [np.concatenate([c.T, np.conj(c).T], axis=1) for c in codes]
+    floor = (threshold * ceiling) ** 2 * (1 - 1e-9)
 
     hits: list[tuple[float, int, int, int, float, bool]] = []
     for b in range(24):
         for swapped in (False, True):
             # codebook 0 is the leading carrier's, which is rank 1
             late_bin, lead_bin = lane_tones(b, swapped)
-            lead_taps, late_taps = taps(lead, lead_bin), taps(0, late_bin)
+            lead_taps, late_taps = taps[lead][lead_bin], taps[0][late_bin]
+            x = lead_taps @ screen[0] + late_taps @ screen[1]
+            if not (x.real * x.real + x.imag * x.imag > floor).any():
+                continue
             for sense in (1, -1):
                 a_lead = lead_taps if sense > 0 else np.conj(lead_taps)
                 a_late = late_taps if sense > 0 else np.conj(late_taps)
@@ -759,9 +775,23 @@ MARKER_PHASE_LAG_S = 0.06625
 analysis frames `CS_FRAME_LAG` reads ahead by, measured on our own renderer."""
 
 
+def expected_marker(audio: np.ndarray, phase_reach: tuple[int, int],
+                    fs: int = FS_DEFAULT) -> tuple | None:
+    """The strongest armed marker whose phase reference lies inside `phase_reach`.
+
+    Reads only the audio a marker there can occupy, so a receiver can place a
+    packet from its first 110 ms and wait for exactly the rest of it."""
+    marks = [m for m in find_markers(audio[:phase_reach[1] + round(.110 * fs)], fs, 0.90)
+             if m[4] >= MARKER_ARM
+             and phase_reach[0] <= round((m[0] - MARKER_PHASE_LAG_S) * fs) <= phase_reach[1]]
+    return max(marks, key=lambda m: m[4]) if marks else None
+
+
 def decode_expected_burst(audio: np.ndarray, fs: int = FS_DEFAULT,
                           memory: BurstMemory | None = None, *,
-                          include_sense: bool = False) -> tuple | None:
+                          include_sense: bool = False,
+                          include_arrangement: bool = False,
+                          phase_reach: tuple[int, int] | None = None) -> tuple | None:
     """The burst a single ARQ cycle carries: `(seconds, path, field, bin_pair)`.
 
     `path` is the `pactor2.Path` the marker named, unannotated here only because
@@ -799,19 +829,34 @@ def decode_expected_burst(audio: np.ndarray, fs: int = FS_DEFAULT,
     ARQ KNOWS the peer repeats an unacked field, so the copies it failed to
     read singly are exactly what the memory sums. A miss with a memory costs a
     second rotation scan on the combined softs -- the same 334 ms ceiling
-    again -- which still fits the 1.25 s cycle beside acquisition."""
+    again -- which still fits the 1.25 s cycle beside acquisition.
+
+    `phase_reach` confines the marker to the span of `audio` where the cycle
+    puts the packet, and the read may then end at its last symbol.
+    `include_arrangement` appends the carrier arrangement the marker named."""
     from . import pactor2
 
-    marks = [m for m in find_markers(audio, fs, 0.90) if m[4] >= MARKER_ARM]
-    if not marks:
+    if phase_reach is None:
+        marks = [m for m in find_markers(audio, fs, 0.90) if m[4] >= MARKER_ARM]
+        mark = max(marks, key=lambda m: m[4]) if marks else None
+    else:
+        mark = expected_marker(audio, phase_reach, fs)
+    if mark is None:
         return None
-    t, bin_pair, k, sense, _score, swapped = max(marks, key=lambda m: m[4])
+    t, bin_pair, k, sense, _score, swapped = mark
     paths = pactor2.PATHS_LONG if (k >> 3) & 1 else pactor2.PATHS
     path = paths[(k >> 1) & 3]
     # slack 1: the marker rides the audio, so anchor error reaches the comb only
     # as frame quantisation. More freedom is worse, not safer -- at 2 the faded
     # lane's concentration walks off the clock again and 33.15 s is lost.
-    phasors = bin_phasors(audio, fs)
+    tail_frames = 0
+    if phase_reach is not None:
+        end = round((t - MARKER_PHASE_LAG_S
+                     + (pactor2.MARKER_SYMBOLS + path.n_symbols - 1) / SYMBOL_RATE) * fs)
+        if audio.size < end:
+            return None
+        tail_frames = CS_FRAME_LAG + 33
+    phasors = bin_phasors(audio, fs, tail_frames=tail_frames)
     if sense < 0:
         phasors = np.conj(phasors)
     wins = burst_window(phasors, bin_pair, t, path.n_symbols,
@@ -827,7 +872,11 @@ def decode_expected_burst(audio: np.ndarray, fs: int = FS_DEFAULT,
     if field is None:
         return None
     result = (t, path, field, bin_pair)
-    return (*result, sense) if include_sense else result
+    if include_sense:
+        result = (*result, sense)
+    if include_arrangement:
+        result = (*result, swapped)
+    return result
 
 
 @lru_cache
@@ -983,10 +1032,33 @@ transform behind it (`bin_phasors`), plus a frame of rounding. A window that
 ends sooner holds no alignment of the word at all."""
 
 
+CS_ENTRY_TAIL_FRAMES = 18
+CS_ENTRY_READ_AFTER_S = CS_READ_AFTER_S - CS_ENTRY_TAIL_FRAMES / ACQ_RATE
+"""203.75 ms past the reference covers all twenty differentials on both lanes.
+The last pulse is at 200 ms. The entry read can omit the uncollected part of
+the transform's trailing skirt."""
+
+
+def changeover_body(audio: np.ndarray, head: int, *, bin_pair: int,
+                    swapped: bool, sense: int = 1) -> bytes | None:
+    from . import pactor2
+
+    path = pactor2.CHANGEOVER
+    body = (head / FS_DEFAULT + pactor2.CHANGEOVER_BODY_SYMBOL / SYMBOL_RATE
+            + CS_FRAME_LAG / ACQ_RATE)
+    phasors = bin_phasors(audio, FS_DEFAULT, tail_frames=CS_FRAME_LAG + 33)
+    if sense < 0:
+        phasors = np.conj(phasors)
+    wins = burst_window(phasors, bin_pair, body, path.n_symbols, 2,
+                        swapped=swapped ^ (sense < 0), slack=1)
+    return None if wins is None else decode_burst(wins, path)
+
+
 def control_signal_at(audio: np.ndarray, at: int, fs: int = FS_DEFAULT, *,
                       bin_pair: int = CENTRE_BIN_PAIR, swapped: bool = False,
                       entries: tuple[int, ...] = tuple(range(6)),
-                      reach: tuple[int, int] | None = None, sense: int = 1
+                      reach: tuple[int, int] | None = None, sense: int = 1,
+                      entry_tail: bool = False
                       ) -> tuple[int, int, int] | None:
     """The codeword whose reference pulse the caller predicts at sample `at`.
 
@@ -1006,8 +1078,10 @@ def control_signal_at(audio: np.ndarray, at: int, fs: int = FS_DEFAULT, *,
     available. A standalone CS has no marker to measure it.
     `hunt_control_signals` slides the codewords over a whole bitstream and is an
     analysis tool; a read takes the span the cycle can put an answer in.
+    With `entry_tail`, the caller limits references to those supported by
+    `CS_ENTRY_READ_AFTER_S`.
     """
-    phasors = bin_phasors(audio, fs)
+    phasors = bin_phasors(audio, fs, tail_frames=CS_ENTRY_TAIL_FRAMES if entry_tail else 0)
     frame = int(round(at / fs * ACQ_RATE)) + CS_FRAME_LAG
     early, late = ((CS_SLACK_FRAMES, CS_SLACK_FRAMES) if reach is None else
                    (round(n / fs * ACQ_RATE) for n in reach))

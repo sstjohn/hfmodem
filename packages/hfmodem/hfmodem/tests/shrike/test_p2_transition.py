@@ -18,7 +18,7 @@ def receiver():
     grid.d_ref_n = 46080
     grid.keyed_slot = 0
     grid.keying(spec.Protocol.PACTOR2, extent_n=39994)
-    grid._p2_keyed_reply = (0, 0, 39994, 60000)
+    grid._p2_keyed_reply = onair._P2KeyedReply(0, 0, 39994, 60000, False)
     return host, rx, grid
 
 
@@ -27,8 +27,8 @@ def receiver():
 @pytest.mark.parametrize('swap', [False, True])
 def test_transition_reads_p2_at_its_own_epoch(index, swap, phase_delay):
     host, rx, grid = receiver()
-    host.peer.invert = swap
-    grid._p2_keyed_reply = (0, phase_delay, 39994 + phase_delay, 60000)
+    host.peer.invert = not swap
+    grid._p2_keyed_reply = onair._P2KeyedReply(0, phase_delay, 39994 + phase_delay, 60000, swap)
     audio = np.zeros(60000, np.float32)
     at = round(.880 * onair.FS) + phase_delay
     wave = pactor2.control_signal(index, swapped=swap)
@@ -114,13 +114,14 @@ def test_real_transmit_path_records_p2_phase_and_reply(tmp_path, monkeypatch, lo
     phase = grid.boundary(4)
     send = tx.send_p2_long_packet if long else tx.send_p2_packet
     send(1, b'', 0x1a)
-    slot, recorded_phase, end, cycle = grid._p2_keyed_reply
+    slot, recorded_phase, end, cycle, swapped = grid._p2_keyed_reply
+    assert swapped == tx.invert
     assert slot == 4 and recorded_phase == phase + onair.P2_PHASE_DELAY_N
     assert phase < end < phase + cycle
     assert cycle == round((3.75 if long else 1.25) * onair.FS)
 
 
-@pytest.mark.parametrize('keyed', [None, (1, 0, 39994, 60000)])
+@pytest.mark.parametrize('keyed', [None, onair._P2KeyedReply(1, 0, 39994, 60000, False)])
 def test_valid_control_without_matching_keying_cannot_ack(keyed):
     _, rx, grid = receiver()
     grid._p2_keyed_reply = keyed

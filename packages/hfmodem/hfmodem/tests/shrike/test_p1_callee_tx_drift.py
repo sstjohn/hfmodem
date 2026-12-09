@@ -404,3 +404,21 @@ def test_packet_clock_references_first_bit_with_different_crops_and_keying(baud,
         ev = rxfront.decode_expected_p1_packet(audio)
         assert ev is not None and ev.packet[3] and ev.baud == baud
         assert abs(p1rx.packet_clock_start(audio, ev.start, baud) - pad) <= 1
+
+
+def test_the_ack_guard_holds_a_decoded_packet_not_its_late_onset():
+    """hfinterop speed-down-odd-hf (e98419b5a): hf's 100 Bd packets ended 13.4 ms
+    before the answer the follower placed behind them, and the energy onset put
+    each packet 17 ms later than its own bit clock. Held clear of the onset, the
+    answer was refused three times in every four cycles, hf's retries ran out
+    and the link was lost. A CRC-valid packet places its own air."""
+    grid = _grid()
+    ev, audio = _decoded()
+    origin = 7 * grid.slot_n
+    start = origin + round(p1rx.packet_clock_start(audio, ev.start, ev.baud))
+    carrier = start + round(spec.P1_PACKET_S * FS) + 642
+    grid.peer_onset = start + 834
+    assert grid.key_refusal(carrier, round(spec.P1_CS_S * FS)) is not None
+    grid.note_p1_packet(ev, audio, origin, slot=7, linked=True)
+    assert grid.key_refusal(carrier, round(spec.P1_CS_S * FS)) is None
+    assert grid.key_refusal(start + 10, round(spec.P1_CS_S * FS)) is not None

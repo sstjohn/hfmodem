@@ -59,8 +59,48 @@ budget so a progressing SL1 transfer can drain; repeat requests do not.
 
 MAXTry includes the original transmission: the default is one initial attempt
 and one retransmission. After CS4 acknowledges the preceding packet and requests
-a higher speed, the next packet is a trial. Any acknowledgment, CS4 and CS6
-included, establishes the level of the packet it answers. If the trial remains
+a higher speed, the next packet is a trial.
+
+The receiver says CS4 once per acknowledgment. CS4 takes the place of one
+CS1/CS2 and moves its receiver to the next level, where it listens for the next
+counter. It acknowledges that trial with the counter's own CS1 or CS2. A trial
+it cannot read draws CS4 again, and a second failure draws the word of the
+packet it holds, with its receiver back on the lower level. So a CS4 that
+follows a CS4 is a repeat request on either counter, as a repeated CS1 or CS2
+is, and so is any CS4 over a trial. We send the trial again at its level for as
+long as the receiver says CS4; those copies spend no MAXTry. The held packet's
+word returns the trial to the level it climbed from, where a CS4 that follows
+it acknowledges again. A packet that did not climb is repeated the same way:
+the receiver moves up on its own CS4 and does not read the lower level until
+it has returned.
+
+Of 128 trials recorded between September 20 and December 8, 2026, 91 were
+acknowledged by their parity word and 34 drew CS4. Repeated at the trial level,
+14 of 20 were then acknowledged and 6 drew the held packet's word, after which
+5 were read at once at the lower level. The 14 we credited on the second CS4
+all drew the held packet's word next and never an acknowledgment of the trial,
+among them WS8EOC on December 8, whose trial carried the last 174 bytes of a
+message. Three more trials went out one
+cycle late and drew the held packet's word directly.
+
+A CS4 answering a changeover packet opens the turn at SL3. Stock senders open
+there with counter 1 (five recorded turns, and SL5 behind CS5), and the
+receiver listens there: of 50 turns we opened at SL1 or SL2 behind that CS4,
+none had its first packet acknowledged, against 274 of 430 opened at SL1
+behind CS1. It says CS4 up to five more times and then the changeover's CS1,
+with its receiver at SL2, so the opening trial returns one level. Our turn now
+opens at SL3, or the configured top if lower, stays there through those CS4s
+and returns one level on that CS1. Every recorded changeover packet carries
+counter 0, so the turn opens on counter 1; an opening on any other counter is
+unobserved.
+
+The packet behind a granted entry is a separate, open case: none of 207 was
+acknowledged, whether the entry drew CS1 or CS4. The gateway broke in on its
+own in 72 of the 132 answered CS1 and otherwise kept asking for it. No stock
+recording shows a readable packet behind an entry.
+
+Any other acknowledgment, CS6 included, establishes the level of the packet it
+answers. If the trial remains
 unacknowledged after N actual transmissions, its next attempt returns to the
 preceding speed with the same packet counter: three CS4s from SL1 and a failed
 SL4 trial return to SL3. The lower-capacity renderer puts the unused payload
@@ -174,9 +214,16 @@ This is a terminal packet, not an idle recovery probe. Its reply still passes
 the unsettled-field integrity guard; a CS2 that could answer the preceding
 odd counter cannot confirm the unread even trial.
 
-Tail recovery keeps retrying the same counter under ordinary silence and
-local refusal limits. Six attempts no longer terminate it. CS5 can lower the
-speed; repeated CS6 retains the negotiated length and credits no bytes.
+Tail recovery retries the same counter under ordinary silence and local
+refusal limits until the peer answers two short copies in consecutive cycles
+with CS6; a copy left unanswered or answered otherwise starts the count again.
+That is the peer echoing a duplicate: it took the field, and breaks in only on
+a new counter (WS8EOC 2026-12-05 sent FF right after ours; KB2PCN-8 2026-12-08
+echoed until the link died, holding a message it had forwarded). The next
+counter then goes out idle and the field stays unconfirmed and outstanding
+to the host. Later writes wait for the peer's turn, so nothing follows a field
+the peer may lack; its changeover retains both, as it does an unresolved tail. CS5
+can lower the speed; no CS6 credits bytes.
 A distinct positive answer can settle the original only when every emitted
 recovery copy carried its entire field. An unmeasured emission cannot do so.
 

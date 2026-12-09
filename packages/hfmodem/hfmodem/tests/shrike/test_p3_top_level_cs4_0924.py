@@ -11,9 +11,13 @@ carrying the EOT and its checksum never went out again. The gateway asked for
 that counter (CS1 on the odd counter, then CS5 eight times), broke in, and the
 CMS never received the message.
 
-With --p3-cs4-parity the loss is caught where it began. `PIII_Complete_1`'s IRS
-answers every even counter CS1 and puts CS4 only on odd ones. Read that way,
-the CS4 on counter 2 at SL3 asked for that field again.
+The loss began four packets earlier. An SCS IRS says CS4 once per
+acknowledgement, so the CS4 over the SL2 trial asked for that field again, and
+so did every CS4 behind it: the gateway held the break-in alone.
+
+--p3-cs4-parity goes further and holds a first CS4 on an even counter.
+`PIII_Complete_1`'s IRS answers every even counter CS1 and puts CS4 only on
+odd ones.
 """
 from itertools import groupby
 
@@ -45,41 +49,53 @@ def the_climb():
     seam.frames.append((1, 0, body[:3]))
     peer = Peer(seam)
     peer.answer(host, 4)                        # the break-in's CS4
-    for _ in range(4):                          # SL2 .. SL5, each CS4
-        peer.answer(host, 4)
+    for _ in range(4):                          # the next four CS4s: nothing read
+        peer.answer(host, 4, takes=False)
     return body, host, seam, peer
 
 
-def test_the_arm_holds_the_even_sl3_trial_and_returns_to_sl2_on_cs4():
+def test_the_arm_repeats_the_opening_sl3_trial_through_every_cs4():
     body, host, seam, peer = the_climb()
-    assert [f[0] for f in seam.frames] == [1, 2, 3, 3, 3, 2]
-    assert [f[1] & 3 for f in seam.frames] == [0, 1, 2, 2, 2, 2]
-    assert all(f[1:] == seam.frames[2][1:] for f in seam.frames[3:])
-    assert len(seam.frames[2][2]) == 23
-    assert host.arq.tx_acked_bytes == 26 and host.arq._buffer_raw == len(body) - 26
-    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == body[26:]
-    assert 'CS4 on trial counter 2 after 2 parity repeats -> MAXTry' in host.log_lines
-    assert body.startswith(peer.got)
+    assert [f[0] for f in seam.frames] == [1, 3, 3, 3, 3, 3]
+    assert [f[1] & 3 for f in seam.frames] == [0, 1, 1, 1, 1, 1]
+    assert len(set(seam.frames[1:])) == 1
+    assert len(seam.frames[1][2]) == 59
+    assert host.arq.tx_acked_bytes == 3 and host.arq._buffer_raw == len(body) - 3
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == body[3:]
+    assert ('CS4 again on counter 1 at SL3 is no acknowledgement -> repeat, '
+            '59B unacknowledged') in host.log_lines
+    assert not any('return to SL' in line for line in host.log_lines)
+    assert host.arq.speed_level == 3 and host.arq._inflight.trial_from == 2
+    assert peer.got == body[:3]
 
 
-def test_a_cs4_after_trial_fallback_advances_the_returned_packet():
+def test_the_trial_repeats_through_the_cs4s_and_returns_on_the_held_packets_word():
     body, host, seam, peer = the_climb()
     returned = seam.frames[-1]
-    assert [(f[0], f[1] & 3) for f in seam.frames[-4:]] == [(3, 2)] * 3 + [(2, 2)]
-    assert all(f[1:] == returned[1:] for f in seam.frames[-4:])
-    assert len(returned[2]) == 23 and host.arq.tx_acked_bytes == 26
-    peer.answer(host, 4, takes=False)
+    assert [(f[0], f[1] & 3) for f in seam.frames[-5:]] == [(3, 1)] * 5
+    assert len(returned[2]) == 59 and host.arq.tx_acked_bytes == 3
+    for cs in [4, 1] + [5] * 7:                 # the sixth CS4 and what followed, as flown
+        peer.answer(host, cs, takes=False)
+        if cs == 1:                             # the break-in's word returns it to SL2
+            returned = (2, returned[1], returned[2][:23])
+        elif cs == 5:                           # the first CS5 steps down to SL1
+            returned = (1, returned[1], returned[2][:5])
+        assert seam.frames[-1] == returned and host.arq.tx_acked_bytes == 3
+    assert ('P3 MAXTry=2: seq=1 unacknowledged after 6 transmissions at SL3 '
+            '-> return to SL2') in host.log_lines
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == body[3:]
+    peer.answer(host, 4)                        # had the gateway read it there
     again = seam.frames[-1]
-    assert (again[0], again[1] & 3, len(again[2])) == (3, 3, 59)
-    assert host.arq.tx_acked_bytes == 49 and host.arq._buffer_raw == len(body) - 49
-    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == body[49:]
+    assert (again[0], again[1] & 3) == (2, 2)
+    assert host.arq.tx_acked_bytes == 8 and host.arq._buffer_raw == len(body) - 8
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == body[8:]
     assert any("is no acknowledgement" in line for line in host.log_lines)
 
 
 def test_the_body_arrives_whole_once_the_tail_is_read():
     body, host, seam, peer = the_climb()
     peer.answer(host, 4, takes=False)
-    for _ in range(12):
+    for _ in range(120):                        # five bytes a cycle at SL1
         if not host.arq._outbuf and not seam.frames[-1][2]:
             break
         seq = seam.frames[-1][1] & 3
@@ -87,7 +103,7 @@ def test_the_body_arrives_whole_once_the_tail_is_read():
     assert peer.got == body
 
 
-# --p3-cs4-parity: the same climb, with a CS4 on an even counter held as a repeat.
+# --p3-cs4-parity: a first CS4 on an even counter held as a repeat.
 
 def after_the_break_in(parity=True):
     body = wire()
@@ -97,36 +113,46 @@ def after_the_break_in(parity=True):
     seam.frames.append((1, 0, body[:3]))
     peer = Peer(seam)
     peer.answer(host, 4)                        # the break-in's CS4: exempt
-    peer.answer(host, 4)                        # counter 1 at SL2: the odd slot
+    peer.answer(host, 2)                        # the SL3 trial on counter 1: its own word
+    return body, host, seam, peer
+
+
+def on_the_even_trial(parity=True):
+    body, host, seam, peer = after_the_break_in(parity)
+    peer.answer(host, 1)
+    peer.answer(host, 4)                        # counter 3 at SL3: the odd slot
     return body, host, seam, peer
 
 
 def test_parity_an_odd_counters_cs4_acknowledges_and_climbs():
-    body, host, seam, peer = after_the_break_in()
-    assert [(f[0], f[1] & 3) for f in seam.frames] == [(1, 0), (2, 1), (3, 2)]
-    assert len(peer.got) == 3 + 23
+    body, host, seam, peer = on_the_even_trial()
+    assert [(f[0], f[1] & 3) for f in seam.frames] == [(1, 0), (3, 1), (3, 2), (3, 3), (4, 0)]
+    assert len(peer.got) == 3 + 59 * 3
 
 
 def test_parity_an_even_counters_cs4_repeats_its_field():
     body, host, seam, peer = after_the_break_in()
     sl3 = seam.frames[-1]
-    peer.answer(host, 4, takes=False)           # counter 2 at SL3, as flown
+    peer.answer(host, 4, takes=False)           # counter 2 at SL3
     assert seam.frames[-1][1] & 3 == 2 and seam.frames[-1][2] == sl3[2]
+    assert host.arq._inflight.delivery_uncertain
 
 
 def test_without_parity_the_even_trials_cs4_still_repeats():
-    body, host, seam, peer = after_the_break_in(parity=False)
+    body, host, seam, peer = on_the_even_trial(parity=False)
     trial = seam.frames[-1]
     peer.answer(host, 4, takes=False)
-    assert seam.frames[-1] == trial and (trial[0], trial[1] & 3, len(trial[2])) == (3, 2, 23)
-    assert host.arq._inflight.trial_from == 2 and host.arq._inflight.cs4_repeats == 1
-    assert host.arq.tx_acked_bytes == 26 and host.arq._buffer_raw == len(body) - 26
-    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == body[26:]
+    assert seam.frames[-1] == trial and (trial[0], trial[1] & 3, len(trial[2])) == (4, 0, 59)
+    assert host.arq._inflight.trial_from == 3 and host.arq._inflight.cs4_repeats == 1
+    # The repeated CS4 proves the trial unread.
+    assert not host.arq._inflight.delivery_uncertain
+    assert host.arq.tx_acked_bytes == 180 and host.arq._buffer_raw == len(body) - 180
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == body[180:]
 
 
 def test_parity_the_body_arrives_whole_when_the_gateway_answers_as_the_reference():
     body, host, seam, peer = after_the_break_in()
-    peer.answer(host, 4, takes=False)           # the SL3 trial missed, as flown
+    peer.answer(host, 4, takes=False)           # counter 2 at SL3 missed
     for _ in range(40):
         if not host.arq._outbuf and not seam.frames[-1][2]:
             break
@@ -144,34 +170,43 @@ def test_parity_is_off_by_default_and_the_flag_turns_it_on():
     assert parser.parse_args(['--p3-cs4-parity']).p3_cs4_parity is True
 
 
-# The cap. Had WS8EOC answered every copy of counter 2 with CS4, as it answered
-# counters 0-3 that night, the repeat would hold the counter until the hold ran
-# out: a repeat request spends no retry.
+# The cap counts first CS4s, the ones that follow another word. A CS4 after a
+# CS4 asks again and is never credited, with the flag or without it.
 
-def test_parity_takes_the_third_cs4_on_a_counter_as_its_acknowledgement():
+def test_parity_takes_the_third_first_cs4_on_a_counter_as_its_acknowledgement():
     body, host, seam, peer = after_the_break_in()
-    peer.answer(host, 4, takes=False)           # counter 2 at SL3: the trial missed
-    peer.answer(host, 4, takes=False)
-    peer.answer(host, 4, takes=False)           # back at SL2 on the same counter
-    peer.answer(host, 4)                        # read, and two held repeats follow
-    peer.answer(host, 4)
+    for _ in range(2):
+        peer.answer(host, 4, takes=False)       # counter 2 at SL3: held
+        peer.answer(host, 2, takes=False)       # counter 1's word asks for it again
     peer.answer(host, 4)
     counters = [f[1] & 3 for f in seam.frames]
-    assert counters == [0, 1, 2, 2, 2, 2, 2, 2, 3], counters
-    # A held CS4 is no failed read: MAXTry does not re-cut a field the peer may hold.
-    assert len({f[:1] + f[2:] for f in seam.frames[2:5]}) == 1, seam.frames[2:5]
-    assert len({f[:1] + f[2:] for f in seam.frames[5:8]}) == 1, seam.frames[5:8]
+    assert counters == [0, 1, 2, 2, 2, 2, 2, 3], counters
+    # A held CS4 is no failed read: the field goes out again as keyed.
+    assert len({f[:1] + f[2:] for f in seam.frames[2:7]}) == 1, seam.frames[2:7]
     assert any("parity repeats -> taken as its acknowledgement" in line
                for line in host.log_lines)
-    assert body.startswith(peer.got)
+    assert body.startswith(peer.got) and len(peer.got) == 3 + 59 + 59
 
 
-def test_parity_a_trial_answered_cs4_three_times_returns_and_keeps_its_bytes():
-    # A peer that cannot read the SL3 trial answers every copy of it CS4.
+def test_parity_never_takes_a_cs4_after_a_cs4_as_its_acknowledgement():
     body, host, seam, peer = after_the_break_in()
+    for _ in range(6):
+        peer.answer(host, 4)
+    counters = [f[1] & 3 for f in seam.frames]
+    assert counters == [0, 1] + [2] * 7, counters
+    assert len({f[:1] + f[2:] for f in seam.frames[2:]}) == 1, seam.frames[2:]
+    assert host.arq.tx_acked_bytes == 3 + 59
+    assert not any("taken as its acknowledgement" in line for line in host.log_lines)
+
+
+def test_parity_a_trial_answered_cs4_then_the_held_word_returns_and_keeps_its_bytes():
+    # A peer that cannot read the SL4 trial answers three copies of it CS4,
+    # then says counter 3's word.
+    body, host, seam, peer = on_the_even_trial()
     for _ in range(3):
         peer.answer(host, 4, takes=False)
-    assert [(f[0], f[1] & 3) for f in seam.frames[-4:]] == [(3, 2)] * 3 + [(2, 2)]
+    peer.answer(host, 2, takes=False)
+    assert [(f[0], f[1] & 3) for f in seam.frames[-5:]] == [(4, 0)] * 4 + [(3, 0)]
     for _ in range(60):
         if not host.arq._outbuf and not seam.frames[-1][2]:
             break
@@ -181,12 +216,14 @@ def test_parity_a_trial_answered_cs4_three_times_returns_and_keeps_its_bytes():
     assert host.arq.tx_acked_bytes == len(body)
 
 
-def test_parity_a_trial_read_and_answered_cs4_three_times_delivers_once():
-    # The peer read the SL3 trial and answers every copy CS4: the return to
-    # SL2 keys the same field, so nothing behind it goes out twice.
-    body, host, seam, peer = after_the_break_in()
+def test_parity_a_trial_read_and_answered_cs4_then_the_held_word_delivers_once():
+    # The peer read the SL4 trial, answers three copies CS4 and then says
+    # counter 3's word: the return to SL3 keys the same field, so nothing
+    # behind it goes out twice.
+    body, host, seam, peer = on_the_even_trial()
     for _ in range(3):
         peer.answer(host, 4)
+    peer.answer(host, 2)
     trial, returned = seam.frames[-2:]
     for _ in range(60):
         if not host.arq._outbuf and not seam.frames[-1][2]:
@@ -194,33 +231,37 @@ def test_parity_a_trial_read_and_answered_cs4_three_times_delivers_once():
         seq = seam.frames[-1][1] & 3
         peer.answer(host, 1 if seq % 2 == 0 else 2)
     assert peer.got == body
-    assert (trial[0], returned[0]) == (3, 2) and returned[2] == trial[2]
+    assert (trial[0], returned[0]) == (4, 3) and returned[2] == trial[2]
 
 
-def test_parity_cap_counts_afresh_on_a_new_level():
-    body, host, seam, peer = after_the_break_in()
+def test_repeated_cs4s_count_afresh_on_a_new_level():
+    body, host, seam, peer = on_the_even_trial()
     peer.answer(host, 4, takes=False)
     peer.answer(host, 4, takes=False)
-    peer.answer(host, 4, takes=False)           # MAXTry: SL3 -> SL2
-    assert seam.frames[-1][0] == 2
+    peer.answer(host, 4, takes=False)
+    assert seam.frames[-1][0] == 4 and host.arq._inflight.cs4_repeats == 3
+    peer.answer(host, 2, takes=False)           # counter 3's word: SL4 -> SL3
+    assert seam.frames[-1][0] == 3
     assert host.arq._inflight.cs4_repeats == 0
-    peer.answer(host, 4, takes=False)           # held again on the new level
-    assert seam.frames[-1][1] & 3 == 2 and host.arq._inflight.cs4_repeats == 1
+    peer.answer(host, 4, takes=False)           # asked again on the new level
+    assert seam.frames[-1][1] & 3 == 0 and host.arq._inflight.cs4_repeats == 1
 
 
 def test_parity_cap_counts_each_counter_afresh():
     body, host, seam, peer = after_the_break_in()
-    for _ in range(40):                         # every copy of an even counter: CS4
+    last = copies = None
+    for _ in range(40):
         if not host.arq._outbuf and not seam.frames[-1][2]:
             break
         seq = seam.frames[-1][1] & 3
-        peer.answer(host, 4 if seq % 2 == 0 else 2)
+        copies = copies + 1 if seq == last else 0
+        last = seq
+        # Every even counter draws CS4, counter 1's word, CS4, that word, CS4.
+        peer.answer(host, 2 if seq % 2 or copies % 2 else 4)
     assert peer.got == body
     data = [f[1] & 3 for f in seam.frames[2:] if f[2]]
     runs = [len(list(g)) for seq, g in groupby(data) if seq % 2 == 0]
-    # Counter 2 is the SL3 trial: three copies there, the MAXTry return, and
-    # the cap counted afresh at SL2.
-    assert runs[0] == 6 and set(runs[1:]) == {3}, data
+    assert set(runs) == {5}, data
 
 
 def test_parity_two_cs4s_then_cs1_acknowledges_the_field_as_keyed():
@@ -231,4 +272,4 @@ def test_parity_two_cs4s_then_cs1_acknowledges_the_field_as_keyed():
     peer.answer(host, 1)
     assert [f[1] & 3 for f in seam.frames] == [0, 1, 2, 2, 2, 3]
     assert len({f[:1] + f[2:] for f in seam.frames[2:5]}) == 1
-    assert body.startswith(peer.got) and len(peer.got) == 3 + 23 + 23
+    assert body.startswith(peer.got) and len(peer.got) == 3 + 59 + 59

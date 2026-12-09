@@ -4,13 +4,22 @@ import assert from 'node:assert/strict';
 const routes=['vara-send','vara-receive','pactor3-send','pactor3-receive','ardop-send','ardop-receive'];
 export async function checkDesktop(page,baseURL,axeSource){
  const checks=[],violations=[];
+ const masthead='body > header.masthead';
+ const backButton={name:'Back to logbook',exact:true};
  const audit=async(scope,name)=>{
   await scope.addScriptTag({content:axeSource});
   const r=await scope.evaluate(async()=>await axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}}));
   if(r.violations.length)violations.push({name,violations:r.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))}))});
   checks.push(name);
  };
+ await page.goto(new URL('examples/pactor3-send/#badge',baseURL).href);
+ await page.locator('#workspace').waitFor({state:'visible'});
+ assert.equal(await page.locator('.contact-heading #badge:target').textContent(),'PACTOR-3');
+ assert.equal(await page.getByRole('button',backButton).count(),0,'standalone replay has no desk action');
+ const replayHeader=await page.locator(masthead).evaluate(header=>header.outerHTML);
  await page.goto(new URL('demo/',baseURL).href);
+ assert.equal(await page.locator(masthead).isVisible(),true,'demo exposes primary navigation');
+ assert.equal(await page.getByRole('navigation',{name:'Operating desk'}).isVisible(),true);
  await page.locator('#open-logbook-replay').waitFor({state:'visible'});
  await page.waitForFunction(()=>!document.getElementById('open-logbook-replay').disabled);
  for(const theme of ['light','dark']){
@@ -44,6 +53,8 @@ export async function checkDesktop(page,baseURL,axeSource){
   assert.match(await page.locator('#book-frame').getAttribute('title'),/Public logbook/,'Logbook iframe keeps an accessible name');
   assert.equal(await book().locator('#rows .row').count(),6,'only six records');
   assert.equal(await book().locator('.release-notice').isVisible(),false,'parent warning replaces duplicate iframe warning');
+  assert.equal(await book().locator(masthead).count(),1,'logbook has the same static masthead in the iframe');
+  assert.equal(await book().locator(masthead).isVisible(),false,'outer desk supplies primary navigation');
   assert.equal(await page.locator('.release-notice').isVisible(),true,'parent warning remains visible');
   await book().locator('#protocol').selectOption('ARDOP');await book().locator('#role').selectOption('Send');
   assert.equal(await book().locator('#rows .row:visible').count(),1);
@@ -63,6 +74,10 @@ export async function checkDesktop(page,baseURL,axeSource){
    await page.frameLocator('#inspect-frame').locator('#workspace').waitFor({state:'visible'});
    const view=page.frames().find(f=>f.url().includes(`/examples/${route}/`));
    await view.waitForFunction(theme=>document.documentElement.dataset.theme===theme,theme);
+   const back=view.getByRole('navigation',{name:'Entry actions'}).getByRole('button',backButton);
+   await back.waitFor({state:'visible'});
+   assert.equal(await view.locator(masthead).evaluate(header=>header.outerHTML),replayHeader,
+    'mounted replay keeps the shared masthead markup');
    assert.equal(await view.locator('.release-notice').isVisible(),false,'embedded inspector does not repeat warning');
    await audit(view,`${theme} ${route} embedded`);
    if(route==='vara-send'){
@@ -74,7 +89,7 @@ export async function checkDesktop(page,baseURL,axeSource){
     await view.locator('#play').press('Escape');
     await view.waitForFunction(()=>document.getElementById('audio').paused&&document.getElementById('play').textContent==='Play');
    }
-   await view.getByRole('button',{name:'Back to logbook',exact:true}).click();
+   await back.click();
    await page.waitForFunction(()=>document.activeElement.id==='book-frame'&&document.getElementById('inspect-frame').hidden);
    assert.equal(await page.locator('#sessionbar').isVisible(),false,'Returning to the logbook restores its single header');
   }
@@ -92,6 +107,7 @@ export async function checkDesktop(page,baseURL,axeSource){
  await page.evaluate(()=>window.postMessage({kind:'inspect-arm',arm:'unapproved-route'},location.origin));
  assert.equal(await page.locator('#inspect-frame').isVisible(),false);
  await page.goto(new URL('demo/console-tools.html',baseURL).href);
+ assert.equal(await page.locator(masthead).isVisible(),true,'console tools exposes primary navigation');
  await page.locator('#commands [data-command]').first().waitFor({state:'visible'});
  for(const theme of ['light','dark']){
   if(await page.locator('html').getAttribute('data-theme')!==theme)await page.locator('#tools-theme').click();
@@ -103,6 +119,7 @@ export async function checkDesktop(page,baseURL,axeSource){
  }
  await page.route('**/examples/logbook/entries.json',route=>route.fulfill({json:[]}));
  await page.goto(new URL('demo/logbook.html',baseURL).href);
+ assert.equal(await page.locator(masthead).isVisible(),true,'standalone demo logbook exposes primary navigation');
  await page.locator('#retry').waitFor({state:'visible'});
  assert.equal(await page.locator('#rows .row').count(),0,'missing public roster never fabricates rows');
  assert.match(await page.locator('#loadStatus').innerText(),/could not be loaded/);

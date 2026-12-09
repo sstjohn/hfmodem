@@ -796,6 +796,7 @@ def _granted_station() -> tuple[PtcHost, list]:
     transmitter would have put on the air rather than a description of one."""
     keyed: list[tuple[Protocol, np.ndarray]] = []
     tx = onair.RadioTx(None, transmit=False, outdir=Path("."))
+    tx.p1_status_bits45 = 3
     host = ptc.PtcHost(peer=tx, mycall="W9SSJ")
     def record(audio, what, **kw):
         keyed.append((host.protocol, onair._trim_silence(np.asarray(audio, np.float32))))

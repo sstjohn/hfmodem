@@ -227,6 +227,7 @@ class Controller:
         self._sound_due = [config.sound_s * (i + 1) / n if i in sounded else float("inf")
                            for i in range(n)] if config.sound_s and n else []
         self._broadcast = False                     # the call being made wants no answer
+        self._keyed = False                         # a broadcast has gone out on some channel
         self._tuned = bool(self._tune(self.channel))
 
     # -- helpers ---------------------------------------------------------------
@@ -618,7 +619,7 @@ class Controller:
         self.peer = W.check_address(to)
         self._call_message = W.amd_words(text)
         self._reply_words = 0
-        self._broadcast = True
+        self._broadcast, self._keyed = True, False
         self._call_plan = list(channels) if channels is not None else [self.channel]
         self._next_channel(now)
 
@@ -679,7 +680,10 @@ class Controller:
     def _next_channel(self, now: float) -> None:
         if not self._call_plan and self._broadcast:
             self._broadcast = False
-            self._emit("SENT", peer=self.peer, channel=self.channel)
+            if self._keyed:
+                self._emit("SENT", peer=self.peer, channel=self.channel)
+            else:
+                self._emit("CALL_FAILED", peer=self.peer, text="channel busy")
             self.peer = ""
             self._set_state(self.LINKED if self.linked else self.AVAILABLE)
             return
@@ -710,6 +714,7 @@ class Controller:
                     terminator=W.TWAS if self._broadcast else W.TIS)
         end = self._transmit(ws, now, scan=scan)
         if end is not None and self._broadcast:
+            self._keyed = True
             self._set_state(self.SENDING)       # the next channel once this is sent
             self._deadline = end
             return

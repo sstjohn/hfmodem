@@ -386,8 +386,8 @@ def test_mode1_partial_physical_field_does_not_request_long_cycles():
     assert not status & spec.STATUS_LONG_CYCLE
 
 
-@pytest.mark.parametrize('queued', [b'12345', b'123456'])
-def test_p2_final_full_sl1_field_keeps_parent_bit5(queued):
+@pytest.mark.parametrize('queued', [b'12345', b'123456', b'12345' + b'x' * 36, b'12345' + b'x' * 37])
+def test_p2_full_sl1_field_sets_bit5_only_past_one_long_field(queued):
     a, io = receiving()
     io.protocol = spec.Protocol.PACTOR2
     a.ladder = arq.P2_LADDER
@@ -395,4 +395,4 @@ def test_p2_final_full_sl1_field_keeps_parent_bit5(queued):
     a.on_host_data(queued)
     a.on_cycle()
     assert io.frames[-1][:2] == (1, b'12345')
-    assert bool(io.frames[-1][2] & spec.STATUS_LONG_CYCLE) == (len(queued) > 5)
+    assert bool(io.frames[-1][2] & spec.STATUS_LONG_CYCLE) == (len(queued) - 5 > 36)

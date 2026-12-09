@@ -9,7 +9,7 @@ import pytest
 from hfmodem.bbs.config import BBSConfig, Limits
 from hfmodem.bbs.core import BBSCore
 from hfmodem.bbs.games.base import GameEvent
-from hfmodem.bbs.model import BusyError
+from hfmodem.bbs.model import BusyError, Presentation
 from hfmodem.bbs.policy import ConnectionLease
 from hfmodem.bbs.store import Store
 from hfmodem.contact.bbs import HostCatalog
@@ -219,6 +219,40 @@ def test_failed_checkpoint_offers_cancel_without_success(board):
     assert 'Save failed' in text and 'secret local path' not in text
     core.input(sid, 'cancel', 'BBS CANCEL')
     assert core.session.state == 'playing' and not game.closed
+
+
+def test_a_leave_its_save_commits_lets_the_notice_on_the_air_finish(board):
+    core, _, _, games = board
+    sid = enter(board)
+    launch(board, sid)
+    game = games[0]
+    game.capabilities |= {'checkpoint'}
+    game.checkpoint = lambda: True
+    core.input(sid, 'menu', 'BBS MENU')
+    [notice] = core.poll(sid)
+    assert notice.text == 'Saving before leaving...'
+    game.events.append(GameEvent('saved'))
+    settle(core)
+    assert game.closed and core.session.outstanding == notice
+    assert core.output_done(sid, notice.output_id)
+    assert 'Doors' in drain(core, sid)
+
+
+def test_a_leave_confirmed_mid_notice_brings_the_menu_without_the_pager(board):
+    core, *_ = board
+    sid = core.open('K1ABC-1', Presentation(width=60, height=8, page_bytes=79))
+    assert 'Test Board' in drain(core, sid)
+    launch(board, sid)
+    core.input(sid, 'menu', 'BBS MENU')
+    [page] = core.poll(sid)
+    assert page.text.startswith('Progress since') and page.more
+    assert core.input(sid, 'confirm', 'BBS CONFIRM')
+    settle(core)
+    assert core.session.state == 'lobby' and core.session.pending
+    assert core.output_done(sid, page.output_id)
+    assert not core.session.paused
+    [menu] = core.poll(sid)
+    assert 'Doors' in menu.text
 
 
 def test_forced_close_late_game_output_fenced_and_busy_until_reaped(board):

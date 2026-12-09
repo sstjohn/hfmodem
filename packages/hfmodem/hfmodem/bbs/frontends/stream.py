@@ -3,6 +3,8 @@
 """Bounded line assembly and one-page handoff for connected byte streams."""
 from collections import deque
 from dataclasses import dataclass
+import queue
+import threading
 import time
 
 from ..model import BusyError, Presentation
@@ -41,8 +43,9 @@ class Drain:
 
 
 class StreamPump:
-    def __init__(self, core, transport):
-        self.core, self.transport = core, transport
+    def __init__(self, core, transport, *, floor=256):
+        """``floor`` is the smallest wire page this transport may negotiate."""
+        self.core, self.transport, self.floor = core, transport, floor
         self.token = None
         self.event = None
         self.pending = b''
@@ -65,8 +68,8 @@ class StreamPump:
         self.input_encoding = 'utf-8'
         self.encoding = 'utf-8' if capabilities.get('utf8') else 'ascii'
         self.page_bytes = min(1024, capabilities.get('page_bytes', 512))
-        if self.page_bytes < 256:
-            raise ValueError('stream page ceiling must be at least 256 bytes')
+        if self.page_bytes < self.floor:
+            raise ValueError(f'stream page ceiling must be at least {self.floor} bytes')
         # Every LF can expand to CRLF, including pages affected by saved preferences.
         presentation = Presentation(width=capabilities.get('width', 72),
             height=capabilities.get('height', 12), page_bytes=(self.page_bytes - 2) // 2,
@@ -280,3 +283,131 @@ class StreamPump:
         self.core.close(token.session_id, reason)
         self.transport.abort(token, reason)
         return True
+
+
+class Entrance:
+    """Lend the board to one modem host's callers, idle periods included.
+
+    Board work runs on the station BBS owner thread; all modem I/O runs on the
+    subclass's `_run`, on its own thread. The I/O side reports contacts through
+    `_emit` and takes at most one page at a time from `commands`.
+    """
+    name = 'stream'
+    # A hangup may wait out the peer's turn and the modem's own repeats.
+    disconnect_s = 30
+
+    def __init__(self, owner, *, observe=None, capabilities=None):
+        self.owner = owner
+        self.observe = observe or (lambda event: None)
+        self.capabilities = capabilities
+        self.pump = None
+        self.events = queue.Queue(16)
+        self.commands = queue.Queue(1)
+        self.stop = threading.Event()
+        self.deadline = float('inf')
+        self.ready = threading.Event()
+        self.failure = None
+        self._abort_epoch = None
+        self._drain = None
+        self.driver = owner.submit(self._drive, self._stop)
+
+    def _stop(self, deadline):
+        self.deadline = min(self.deadline, deadline)
+        self.stop.set()
+
+    def _drive(self):
+        try:
+            self.pump = StreamPump(self.owner.borrow().core, self)
+        except BaseException as error:
+            self.failure = error
+            self.ready.set()
+            raise
+        worker = threading.Thread(target=self._run, name=f'bbs-{self.name}-io', daemon=True)
+        worker.start()
+        try:
+            while worker.is_alive():
+                self.tick()
+                time.sleep(.005)
+            self.tick()
+        finally:
+            # Hang up and retire the I/O thread before the lease returns; its
+            # disconnect deadline and the modem's command timeouts bound the join.
+            self.stop.set()
+            worker.join()
+        self.pump.down(self.pump.token, str(self.failure or 'operator stop'))
+        if self.failure is not None:
+            raise self.failure
+
+    def _run(self):
+        raise NotImplementedError
+
+    def begin(self, token, output_id, size):
+        # A page begins only after the previous one drained or its epoch ended.
+        try:
+            self.commands.get_nowait()
+        except queue.Empty:
+            pass
+
+    def write(self, token, output_id, data):
+        try:
+            self.commands.put_nowait((token, output_id, bytes(data)))
+        except queue.Full:
+            return 0
+        return len(data)
+
+    def drain(self, token, output_id):
+        evidence = self._drain
+        if evidence is not None and evidence.token == token and evidence.output_id == output_id:
+            self._drain = None
+            return evidence
+
+    def abort(self, token, reason):
+        self._abort_epoch = token.epoch
+        self._drain = None
+
+    def tick(self):
+        for _ in range(16):
+            try:
+                kind, epoch, value = self.events.get_nowait()
+            except queue.Empty:
+                break
+            token = self.pump.token
+            if kind == 'up':
+                try:
+                    self.pump.up(self.name, epoch, value, self.capabilities)
+                except (BusyError, ValueError):
+                    self._abort_epoch = epoch
+            elif token is not None and token.epoch == epoch:
+                if kind == 'data':
+                    self.pump.receive(token, value)
+                elif kind == 'down':
+                    self.pump.down(token, value)
+                elif kind == 'drain':
+                    self._drain = value
+        if self.failure is not None or self.stop.is_set():
+            self.pump.down(self.pump.token, str(self.failure or 'operator stop'))
+        self.pump.tick()
+
+    def _emit(self, kind, epoch, value):
+        self.observe(dict(kind=kind, epoch=epoch, t=time.monotonic(),
+            value=value.hex() if isinstance(value, bytes) else
+            dict(output_id=value.output_id, session_id=value.token.session_id,
+                 written=value.written, confirmed=value.confirmed, sequence=value.sequence)
+            if isinstance(value, Drain) else value))
+        # The I/O loop stops taking modem events while this queue is nearly full.
+        while not self.stop.is_set():
+            try:
+                self.events.put((kind, epoch, value), timeout=.1)
+                return
+            except queue.Full:
+                pass
+
+    def close(self, *, deadline=None):
+        """Stop admission, hang up within the deadline and return the lease."""
+        self._stop(deadline if deadline is not None else time.monotonic() + self.disconnect_s + 5)
+        try:
+            error = self.driver.exception(max(0, self.deadline - time.monotonic()) + 5)
+        except TimeoutError:
+            raise RuntimeError(f'{self.name} entrance did not retire') from None
+        if error is not None:
+            raise RuntimeError(f'{self.name} entrance retirement failed') from error

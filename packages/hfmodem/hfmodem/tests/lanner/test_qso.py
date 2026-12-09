@@ -384,6 +384,16 @@ def test_the_receiver_acquires_an_off_frequency_station_from_a_recording(tmp_pat
     assert 'K1ABC K1ABC K\n' in text(session, 'rx')
 
 
+def test_afc_holds_the_receive_pair_through_digital_silence(bench):
+    loop, keyer, session, _ = bench(20)
+    loop.place(0.5, 'THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG ')
+    run(loop, session, 11)
+    assert 'LAZY DOG' in text(session, 'rx')
+    held = session.rx_centre
+    run(loop, session, 8)
+    assert session.rx_centre == held
+
+
 def test_reverse_and_nudge_move_the_receive_pair_only(bench):
     loop, keyer, session, _ = bench()
     session.toggle_reverse()

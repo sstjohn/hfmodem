@@ -13,6 +13,7 @@ import pytest
 
 from hfmodem.shrike import pactor1, rxfront, spec
 from hfmodem.shrike.arq import ISS, State
+from hfmodem.shrike.p1arq import AckPhase
 from hfmodem.shrike.ptc import PtcHost
 from hfmodem.tests.shrike.test_p1qrt import _Wire, _deliver
 
@@ -31,6 +32,8 @@ def _idle_pair(counter, baud):
     caller.on_rx_event(rxfront.Event(0, "cs", "", protocol="PACTOR-1", cs=answer))
     called.p1_baud = baud
     called._p1_field(baud)
+    if answer == pactor1.CS_SPEED:
+        called.arq.p1_receive.opening = AckPhase(1, pactor1.CS_ACK_A)
     for _ in range(8):
         caller.arq.on_cycle()
         packet = caller.arq._inflight
@@ -71,11 +74,12 @@ def test_idle_ack_after_disconnect_cannot_consume_the_qrt_ack(counter, baud):
 @pytest.mark.parametrize("baud", [100, 200])
 def test_an_unacknowledged_idle_can_still_be_replaced_by_qrt(counter, baud):
     caller, called, tx, rx, idle = _idle_pair(counter, baud)
+    idle_ack = rx.out[0].cs
     rx.out.clear()  # Lost idle ACK. Its counter has not been retired locally.
     caller.arq.on_host_disconnect()
     # The previous block's CS is a REQUEST, not an ACK for the displaced idle.
     caller.on_rx_event(rxfront.Event(
-        0, "cs", "", protocol="PACTOR-1", cs=caller._last_rx_cs))
+        0, "cs", "", protocol="PACTOR-1", cs=idle_ack ^ 1))
     caller.arq.on_cycle()
     assert tx.packets[-1] == (counter, True)
     assert not caller.arq.goodbye_acked and caller.arq.role == ISS
@@ -92,7 +96,7 @@ def test_displaced_empty_breakin_keeps_its_absolute_cs1_answer(previous):
     host, _ = _called_by_a_gateway()
     host.stay_in_pactor1 = True
     host.arq.clear_unsent()
-    host._last_rx_cs = previous
+    host._p1_tx.settle(3, previous)
     host.arq.on_host_breakin()
     host.arq._breakin_armed = True
     host.arq.on_cycle()
@@ -131,7 +135,7 @@ def test_displaced_breakin_request_seeds_the_replacement_qrt_answer(
     host.p1_baud = baud
     host._p1_field(baud)
     host.arq.clear_unsent()
-    host._last_rx_cs = previous
+    host._p1_tx.settle(3, previous)
     host.arq.on_host_breakin()
     host.arq._breakin_armed = True
     host.arq.on_cycle()
@@ -157,3 +161,20 @@ def test_displaced_breakin_request_seeds_the_replacement_qrt_answer(
             0, "cs", "", protocol="PACTOR-1", cs=pactor1.CS_ACK_A))
     assert host.arq.goodbye_acked
     assert host.arq.state == (State.LISTENING if answering else State.DISCONNECTED)
+
+
+
+@pytest.mark.parametrize("counter", range(4))
+def test_rejected_displaced_idle_resets_100_bd_qrt_wire_header(counter):
+    caller, _, tx, rx, idle = _idle_pair(counter, 200)
+    rx.out.clear()
+    caller.arq.on_host_disconnect()
+    assert caller.arq._goodbye_over is idle and caller.arq.tx_seq is None
+    caller.on_rx_event(rxfront.Event(
+        0, "cs", "", protocol="PACTOR-1", cs=pactor1.CS_SPEED))
+    caller.arq.on_cycle()
+
+    packet = tx.wire_packets[-1]
+    assert len(packet) == 12
+    assert packet[-3] & (spec.STATUS_QRT | spec.STATUS_SEQ) == spec.STATUS_QRT | counter
+    assert packet[0] == pactor1.SYNC_HEADER

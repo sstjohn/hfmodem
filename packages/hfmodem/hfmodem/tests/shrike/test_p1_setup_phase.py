@@ -1,29 +1,36 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Bounded KI0BK polarity experiment, not proof of the gateway's RX phase.
+"""A PACTOR-1 sender keeps the phase its call train fixed.
 
-KI0BK 0909-0855: coherent CONNECT slots 11..14 were inverted/normal/
-inverted/normal; its CS4 replies used the opposite senses. The existing
-alignment made first DATA slot 15 normal. Successful direct-CS4 KB5LZK
-0908-1856 preserved call phase with the same lowercase announcement bytes.
+KI0BK 0909-0855 and KB3PCY 1208-1450 answered every call with a CS4 in the
+opposite sense. Adopting that sense put the first block on the other phase,
+and neither gateway ever read it; KB3PCY 1207-2111 answered in the call's own
+sense and granted after the fourth copy. `--p1-setup-phase reply`
+keeps the adopting policy for comparison.
 
 Exercise real event delivery, grid aiming and TX rendering. The fixed-sense
 peer reader uses an independent bitwise CRC residue, with the opposite-sense
 read as a negative control. No devices, realtime waits or full-frame scans.
 """
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+from scipy.io import wavfile
 
-from hfmodem.shrike import onair, pactor1, ptc, rxfront, spec
+from hfmodem.shrike import onair, p1rx, pactor1, ptc, rxfront, spec
 from hfmodem.shrike.arq import IRS, ISS, State
 from hfmodem.shrike.p4probe import EntryProbe
 from hfmodem.tests.shrike.test_armdefaults import _armed, _parsed
 from hfmodem.tests.shrike.test_p1peer import grid, peer_read
 
+KB3PCY = Path(__file__).parent / "fixtures" / "kb3pcy-1208"
 
-def setup(tmp_path, phase="reply", *, p1_only=True, p4=False):
+
+def setup(tmp_path, phase="call", *, p1_only=True, p4=False):
     tx = onair.RadioTx(transmit=False, outdir=tmp_path)
     tx.p1_setup_phase = phase
     if p4:
@@ -44,15 +51,18 @@ def setup(tmp_path, phase="reply", *, p1_only=True, p4=False):
 
 
 def answer(s, slot, cs=pactor1.CS_SPEED, *, opposite=True):
+    # The observed phase is measured against the original coherent call train,
+    # not recomputed from whichever phase the current implementation adopted.
+    hear(s, slot, int(bool(slot & 1) ^ opposite), cs)
+
+
+def hear(s, slot, sense, cs=pactor1.CS_SPEED):
     at = s.raster.rx_due(slot)
     # Like the live loop, aim the upcoming key before delivering RX events:
     # a request may render its retry immediately, before the following tick.
     s.tx.aim(s.raster, slot + 1)
-    # The observed phase is measured against the original coherent call train,
-    # not recomputed from whichever phase the current implementation adopted.
-    sense = bool(slot & 1) ^ opposite
     ev = rxfront.Event(at / onair.FS, "cs", "fixture codeword",
-                       protocol="PACTOR-1", cs=cs, sense=int(sense))
+                       protocol="PACTOR-1", cs=cs, sense=sense)
     s.rx._on(ev, anchored=True)
     onair._align_shift(s.raster, s.rx, s.tx, slot + 1, at)
 
@@ -71,9 +81,9 @@ def send(s, slot):
     ("reply", True, False), ("call", True, True),
     ("reply", False, True), ("call", False, True),
 ])
-@pytest.mark.parametrize("p4", [False, True])
-def test_first_emission_phase_and_bytes(tmp_path, phase, opposite, expected, p4):
-    s = setup(tmp_path, phase, p1_only=not p4, p4=p4)
+@pytest.mark.parametrize("arm", ["p1", "p4", "upgrade"])
+def test_first_emission_phase_and_bytes(tmp_path, phase, opposite, expected, arm):
+    s = setup(tmp_path, phase, p1_only=arm == "p1", p4=arm == "p4")
     answer(s, 14, opposite=opposite)
     audio = send(s, 15)
     good = peer_read(audio, shift=int(expected))
@@ -84,113 +94,126 @@ def test_first_emission_phase_and_bytes(tmp_path, phase, opposite, expected, p4)
     assert s.tx.boundary == 15 * 60000
 
 
-@pytest.mark.parametrize("p4", [False, True])
-def test_cs4_train_and_skipped_slot_keep_call_phase(tmp_path, p4):
-    s = setup(tmp_path, "call", p1_only=not p4, p4=p4)
+def kb3pcy_answers():
+    meta = json.loads((KB3PCY / "clips.json").read_text())
+    fs, pcm = wavfile.read(KB3PCY / "cs4-answers.wav")
+    audio = pcm.astype(np.float32) / 32768
+    for slot, clip in meta["clips"].items():
+        cs = p1rx.cs_anchored(audio[clip["offset"]:clip["offset"] + meta["samples"]], .09, fs)
+        yield int(slot), cs
+
+
+def test_kb3pcy_opposite_answers_leave_the_first_block_on_the_call_phase(tmp_path, capsys):
+    s = setup(tmp_path, p1_only=False)
+    heard = []
+    for slot, cs in kb3pcy_answers():
+        assert cs is not None and cs.index == pactor1.CS_SPEED and cs.errors == 0
+        # The recording's slots are the harness grid's: odd calls went inverted.
+        assert cs.sense != slot & 1
+        hear(s, slot, cs.sense)
+        heard.append(slot)
+    assert heard == [3, 4, 5]
+    # Live, slot 6 went inverted to match the answers; KB3PCY never read it.
+    audio = send(s, 6)
+    assert peer_read(audio, shift=0)["ok"]
+    assert not peer_read(audio, shift=1)["ok"]
+    assert capsys.readouterr().out.count("we keep the call phase") == 1
+
+
+def test_cs4_train_and_skipped_slot_keep_call_phase(tmp_path):
+    s = setup(tmp_path, p1_only=False)
     for answered, keyed in [(14, 15), (15, 16), (17, 18), (18, 19)]:
         answer(s, answered)
         good = peer_read(send(s, keyed), shift=keyed & 1)
         assert good["ok"] and good["counter"] == 1, good
-        assert not s.rx.p1_setup_finished
     assert s.tx.p1_packets == 1
     assert s.tx.p1_seq == [1] * 4
 
 
-def test_real_first_ack_retires_override(tmp_path):
-    s = setup(tmp_path, "call")
+def test_the_first_ack_does_not_hand_the_phase_to_the_peer(tmp_path):
+    s = setup(tmp_path)
     answer(s, 14)
     send(s, 15)
     before = s.host.arq._buffer_raw
     answer(s, 15, pactor1.CS_ACK_A)
     assert s.host.arq._buffer_raw < before
-    assert s.rx.p1_setup_finished
-    # The ACK itself resumes the normal reply-derived alignment policy.
-    assert s.raster.shift(15) is False
-    assert s.tx.invert is True  # pending slot 16 was re-aimed
-    # A later first-block-like state/counter cannot re-arm the experiment.
-    s.host._p1_first_block = True
-    answer(s, 16)
-    assert s.rx.p1_setup_finished
-    assert s.raster.shift(16) is True
-
-
-def test_p4_arm_keeps_call_phase_until_the_ack_that_requests_the_probe(tmp_path):
-    s = setup(tmp_path, "call", p1_only=False, p4=True)
-    answer(s, 14)
-    send(s, 15)
-    assert not s.tx.p4_probe.requested
     assert s.raster.shift(15) is True
-    answer(s, 15, pactor1.CS_ACK_A)
-    assert s.tx.p4_probe.requested
-    assert s.rx.p1_setup_finished
-    assert s.raster.shift(15) is False
-    assert s.tx.invert is True
+    assert s.tx.invert is False
 
 
-def test_p4_stall_request_releases_call_phase_without_an_ack(tmp_path):
-    s = setup(tmp_path, "call", p1_only=False, p4=True)
+def test_reply_phase_follows_every_answer(tmp_path):
+    s = setup(tmp_path, "reply")
     answer(s, 14)
-    send(s, 15)
-    s.tx.p4_probe.request(0, b"", 0)
-    answer(s, 15)
-    assert not s.rx.p1_setup_finished
-    assert s.raster.shift(15) is False
-
-
-def test_changeover_retires_override_permanently(tmp_path):
-    s = setup(tmp_path, "call")
-    answer(s, 14)
-    send(s, 15)
-    answer(s, 15, pactor1.CS_CHANGEOVER)
-    assert s.host.arq.role == IRS
-    assert s.rx.p1_setup_finished
-    s.host.arq.role = ISS
-    answer(s, 16)
-    assert s.rx.p1_setup_finished
-    assert s.raster.shift(16) is True
-
-
-def test_200_baud_repeated_answer_is_not_an_ack(tmp_path):
-    s = setup(tmp_path, "call")
-    for slot in (14, 15, 16):
-        answer(s, slot, pactor1.CS_ACK_A)
-        send(s, slot + 1)
-        assert not s.rx.p1_setup_finished
-    assert s.tx.p1_packets == 1
-
-
-@pytest.mark.parametrize("protocol,p1_only", [
-    (spec.Protocol.PACTOR3, True), (spec.Protocol.PACTOR1, False),
-])
-def test_p3_and_unrestricted_arms_cannot_use_override(tmp_path, protocol, p1_only):
-    s = setup(tmp_path, "call", p1_only=p1_only)
-    s.host.protocol = protocol
-    s.host.arq.state = State.CONNECTED
-    s.rx.cs_log.append(SimpleNamespace(sense=1, protocol=protocol))
-    onair._align_shift(s.raster, s.rx, s.tx, 15, s.raster.rx_due(14))
     assert s.raster.shift(14) is True
     assert s.tx.invert is False
 
 
-@pytest.mark.parametrize("flags", [(), ("--mail-fetch",), ("--p1-grant-only",)])
-def test_cli_default_remains_reply(flags):
-    assert _armed(*flags).p1_setup_phase == "reply"
+def test_p4_arm_keeps_call_phase_through_the_ack_that_requests_the_probe(tmp_path):
+    s = setup(tmp_path, p1_only=False, p4=True)
+    answer(s, 14)
+    send(s, 15)
+    answer(s, 15, pactor1.CS_ACK_A)
+    assert s.tx.p4_probe.requested
+    assert s.raster.shift(15) is True
+    assert s.tx.invert is False
 
 
-@pytest.mark.parametrize("flags", [("--pactor1-only",), ("--mail-fetch",)])
-def test_cli_explicit_experiment_in_p1_arm(flags):
-    assert _armed(*flags, "--p1-setup-phase", "call").pactor1_only
+def test_a_changeover_keeps_the_call_phase(tmp_path):
+    s = setup(tmp_path)
+    answer(s, 14)
+    send(s, 15)
+    answer(s, 15, pactor1.CS_CHANGEOVER)
+    assert s.host.arq.role == IRS
+    assert s.raster.shift(15) is True
 
 
-@pytest.mark.parametrize("flags,fix", [
-    ((), "add --pactor1-only"),
-    (("--p1-grant-only",), "replace --p1-grant-only with --pactor1-only"),
-    (("--pactor3-only",), "replace --pactor3-only with --pactor1-only"),
-    (("--p3-uninvited", "--mail-fetch"), "replace --p3-uninvited with --pactor1-only"),
-])
-def test_cli_refuses_experiment_in_upgrade_arm(flags, fix):
-    with pytest.raises(SystemExit, match=f"P4-entry arms: {fix}, or enter P4 with --p4-link"):
-        _armed(*flags, "--p1-setup-phase", "call")
+def test_our_stint_after_a_changeover_keys_on_the_call_phase(tmp_path):
+    s = setup(tmp_path)
+    answer(s, 14)
+    send(s, 15)
+    answer(s, 15, pactor1.CS_CHANGEOVER)
+    # The gateway hands the link back after its turn, still in its own sense.
+    s.host.arq.role = ISS
+    for slot in (16, 17):
+        answer(s, slot)
+    audio = send(s, 18)
+    assert s.emitted[-1][1].startswith("P1 pkt#3 200Bd")
+    assert peer_read(audio, shift=0, baud=200)["ok"]
+    assert not peer_read(audio, shift=1, baud=200)["ok"]
+
+
+def test_200_baud_repeated_answer_is_not_an_ack(tmp_path):
+    s = setup(tmp_path)
+    for slot in (14, 15, 16):
+        answer(s, slot, pactor1.CS_ACK_A)
+        send(s, slot + 1)
+    assert s.tx.p1_packets == 1
+
+
+def test_a_grant_during_entry_keeps_the_call_phase(tmp_path):
+    s = setup(tmp_path, p1_only=False)
+    s.host.protocol = spec.Protocol.PACTOR3
+    s.host.arq.entry_pending = True
+    s.host.arq.state = State.CONNECTED
+    s.rx.cs_log.append(SimpleNamespace(sense=1, protocol=spec.Protocol.PACTOR1))
+    onair._align_shift(s.raster, s.rx, s.tx, 15, s.raster.rx_due(14))
+    assert s.raster.shift(14) is False
+
+
+def test_reply_on_a_mail_arm_names_the_version_skew():
+    with pytest.raises(SystemExit, match="console and modem versions differ"):
+        onair._p3_mail_defaults(_parsed("--p3-mail", "--p1-setup-phase", "reply"))
+
+
+@pytest.mark.parametrize("flags", [(), ("--mail-fetch",), ("--p1-grant-only",), ("--pactor1-only",)])
+def test_cli_default_is_call(flags):
+    assert _armed(*flags).p1_setup_phase == "call"
+
+
+@pytest.mark.parametrize("flags", [("--p1-grant-only",), ("--pactor3-only",),
+                                   ("--p3-uninvited", "--mail-fetch")])
+def test_cli_reply_runs_on_any_arm(flags):
+    assert _armed(*flags, "--p1-setup-phase", "reply").p1_setup_phase == "reply"
 
 
 def _resolved(*argv):
@@ -201,27 +224,14 @@ def _resolved(*argv):
     return args
 
 
-P4_MAIL = ('--p4-link', '--p1-status-bits45', '2', '--p4-opening', '7,38',
-           '--p4-data', 'body', '--after-connect', 'p1-robust')
-
-
-@pytest.mark.parametrize("flags", [P4_MAIL, ('--p4-link',)])
-def test_cli_accepts_experiment_on_p4_entry_arm(flags):
-    args = _resolved(*flags, "--p1-setup-phase", "call")
-    assert args.p1_setup_phase == "call" and args.p4_entry and not args.pactor1_only
-
-
-@pytest.mark.parametrize("flags,early", [
-    (("--connect", "robust", "--after-robust", "p3"), "--after-robust p3"),
-    (("--connect", "robust", "--after-robust", "p4-robust"), "--after-robust p4-robust"),
-])
-def test_cli_refuses_experiment_that_leaves_p1_before_the_ack(flags, early):
-    with pytest.raises(SystemExit, match=f"{early} leaves PACTOR-1 before one: drop {early}"):
-        _resolved(*flags, "--p1-setup-phase", "call")
+@pytest.mark.parametrize("flags", [("--connect", "robust", "--after-robust", "p3"),
+                                   ("--connect", "robust", "--after-robust", "p4-robust")])
+def test_cli_call_phase_on_an_arm_that_leaves_p1_early(flags):
+    assert _resolved(*flags).p1_setup_phase == "call"
 
 
 def test_unmeasured_sense_does_not_move_grid(tmp_path):
-    s = setup(tmp_path, "call")
+    s = setup(tmp_path)
     s.rx.cs_log.append(SimpleNamespace(sense=None))
     onair._align_shift(s.raster, s.rx, s.tx, 15, s.raster.rx_due(14))
     assert s.raster.shift(15) is True

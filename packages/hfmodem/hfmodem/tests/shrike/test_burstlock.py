@@ -33,6 +33,7 @@ import re
 import numpy as np
 import pytest
 
+from hfmodem.shrike.p1arq import SpeedExchange
 from hfmodem.shrike import (coding, onair, p1rx, pactor1, placement, rxfront,
                             session, spec)
 from hfmodem.shrike.arq import IRS, State
@@ -299,7 +300,7 @@ def packet_reaches_the_arq_layer() -> None:
     again.on_rx_event(_cs(pactor1.CS_ACK_A))
     again.protocol = Protocol.PACTOR3                    # the link upgraded
     again._ruled_out.add(Protocol.PACTOR2)
-    again._p1_first_block = True
+    again._p1_tx.restart_at_100(1)
     again.arq.on_host_abort()                            # ...and then it ended
     again.arq.on_host_connect("W9SSJ", "KB5LZK")         # a different station
     check("a call placed after an upgraded link opens in PACTOR-1",
@@ -308,9 +309,9 @@ def packet_reaches_the_arq_layer() -> None:
     check("...with the field size, the first-block exception and the ruled-out "
           "upgrades to match",
           (again.arq.payload_bytes_override == pactor1.DATA_FIELD[100]
-           and not again._p1_first_block and not again._ruled_out),
+           and again._p1_tx.speed is SpeedExchange.READY and not again._ruled_out),
           f"{again.arq.payload_bytes_override} B, first block "
-          f"{again._p1_first_block}, ruled out {again._ruled_out}")
+          f"{again._p1_tx.speed}, ruled out {again._ruled_out}")
 
     # A CONNECT BURST NAMES THE CALLED PARTY AND NOBODY ELSE, which is why the
     # receiver has no caller to pass on. That is enough to answer while

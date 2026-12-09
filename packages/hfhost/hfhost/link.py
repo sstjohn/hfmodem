@@ -316,7 +316,8 @@ class HostApiLink:
         self.client.set_identity(mycall)
         self.client.set_profile(_profile(self.cfg))
         self.client.subscribe_events(
-            [hostapi.LINK_STATS, hostapi.CAPABILITIES, hostapi.PHYSICAL_STATE],
+            [hostapi.LINK_STATS, hostapi.CAPABILITIES, hostapi.PHYSICAL_STATE,
+             hostapi.ID_SENT],
             stats_period=1.0)
 
     def attach(self) -> None:
@@ -342,8 +343,10 @@ class HostApiLink:
 
     # -- data --------------------------------------------------------------
 
-    def send(self, data: bytes, label: str = "") -> None:
-        self.client.send_data(data, label=label)
+    def send(self, data: bytes, label: str = "", msg_id: int | None = None) -> None:
+        """With msg_id, the modem answers with SendProgress for that id: once
+        accepted, and again once the peer has acknowledged every byte."""
+        self.client.send_data(data, label=label, msg_id=msg_id)
 
     def recv(self, n: int | None = None, timeout: float = 30.0,
              epoch: int | None = None, cancel=None) -> bytes:

@@ -65,10 +65,20 @@ if(field){
  });
 }
 if(form&&host){try{
+ const initialPath=location.pathname,logbookLink=document.querySelector('.masthead nav a[href="/"]');
  const records=await loadContactCatalogue();
- function read(){const params=new URLSearchParams(location.search);if(!location.search&&main.dataset.facet)params.set(main.dataset.facet,main.dataset.value);if(!params.has('page')&&main.dataset.page!=='1')params.set('page',main.dataset.page);return params;}
+ function read(){
+  const params=new URLSearchParams(location.search);
+  if(location.pathname===initialPath){
+   if(!location.search&&main.dataset.facet)params.set(main.dataset.facet,main.dataset.value);
+   if(!params.has('page')&&main.dataset.page!=='1')params.set('page',main.dataset.page);
+  }
+  return params;
+ }
  function render(){
   const params=read();
+  const atHome=location.pathname==='/'||location.pathname==='/index.html';
+  logbookLink?.setAttribute('aria-current',atHome?'page':'location');
   for(const field of form.elements){if(field.type==='checkbox')field.checked=field.name==='base'?params.get('base')==='1':params.getAll(field.name).includes(field.value);else if(field.name){const value=params.get(field.name)||(field.name==='sort'?'newest':'');if(field.value!==value)field.value=value;}}
   const filtered=selectContacts(records,params),page=contactPage(filtered,params.get('page'));host.replaceChildren(...page.rows.map(row));
   document.getElementById('filter-count').textContent=`${filtered.length} contacts · ${new Set(filtered.map(r=>r.peer)).size} stations · page ${page.page} of ${page.pages}`;
@@ -76,7 +86,7 @@ if(form&&host){try{
   document.getElementById('ledger-empty').hidden=filtered.length>0;
   const pager=document.querySelector('.ledger-pages');pager.replaceChildren();for(let i=1;i<=page.pages;i++){const a=make('a',String(i)),next=new URLSearchParams(params);next.set('page',String(i));a.href='/?'+next;a.dataset.page=String(i);if(i===page.page)a.setAttribute('aria-current','page');pager.append(a);}
  }
- function navigate(params,replace=false){main.dataset.facet='';main.dataset.page='1';history[replace?'replaceState':'pushState'](null,'','/'+(params.size?'?'+params:''));render();}
+ function navigate(params,replace=false){history[replace?'replaceState':'pushState'](null,'','/'+(params.size?'?'+params:''));render();}
  form.hidden=false;if(location.search)form.closest('details.filter-group').open=true;
  form.addEventListener('submit',event=>event.preventDefault());
  let searchEditing=false;form.elements.peer.addEventListener('blur',()=>{searchEditing=false;});

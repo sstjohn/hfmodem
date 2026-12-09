@@ -113,6 +113,19 @@ SPECTRUM_ROWS = 24
 SPECTRUM_RAMP = ((0, (10, 16, 26)), (90, (18, 46, 92)), (170, (40, 130, 150)), (225, (89, 217, 192)), (255, (240, 240, 231)))
 
 
+def waterfall_raster(source, waterfall):
+    import numpy
+
+    def tile(name):
+        path = next(p for p in (source/'data'/name, source/'data'/name.removesuffix('.gz'), source/name) if p.is_file())
+        raw = path.read_bytes()
+        value = json.loads(gzip.decompress(raw) if raw[:2] == b'\x1f\x8b' else raw)
+        raster = raster_codec.unpack(value['raster_u8']) if 'raster_u8' in value else base64.b64decode(value['raster_base64'])
+        return numpy.frombuffer(raster, numpy.uint8).reshape(-1, waterfall['bins'])
+
+    return numpy.concatenate([tile(item['file']) for item in waterfall['tiles']])
+
+
 def spectrum(entry, manifest, *, source=None):
     """The retained waterfall below 3 kHz, one column per trace cell, each strip scaled to its own range."""
     import numpy
@@ -126,13 +139,7 @@ def spectrum(entry, manifest, *, source=None):
         return numpy.frombuffer(raster, numpy.uint8).reshape(SPECTRUM_ROWS, -1)
     if not waterfall:
         return None
-    def tile(name):
-        path = next(p for p in (source/'data'/name, source/'data'/name.removesuffix('.gz'), source/name) if p.is_file())
-        raw = path.read_bytes()
-        value = json.loads(gzip.decompress(raw) if raw[:2] == b'\x1f\x8b' else raw)
-        raster = raster_codec.unpack(value['raster_u8']) if 'raster_u8' in value else base64.b64decode(value['raster_base64'])
-        return numpy.frombuffer(raster, numpy.uint8).reshape(-1, waterfall['bins'])
-    power = numpy.concatenate([tile(item['file']) for item in waterfall['tiles']])
+    power = waterfall_raster(source, waterfall)
     step = max(1, round(TRACE_CELL_S / waterfall['hop_s']))
     cells = max(1, -int(-manifest['duration_s'] // TRACE_CELL_S))
     bins = int(SPECTRUM_HZ / waterfall['hz_per_bin']) // SPECTRUM_ROWS * SPECTRUM_ROWS
@@ -143,19 +150,24 @@ def spectrum(entry, manifest, *, source=None):
     return (numpy.clip((image - low) / max(1, high - low), 0, 1) ** 1.3 * 31).astype(numpy.uint8) * 8  # 32 levels keep the files small
 
 
-def png(image):
-    """An 8-bit palette PNG of spectrum indices."""
-    import numpy
+def spectrum_palette():
     palette = bytearray()
     for index in range(256):
         (a, low), (b, high) = next(pair for pair in zip(SPECTRUM_RAMP, SPECTRUM_RAMP[1:]) if index <= pair[1][0])
         palette += bytes(round(low[c] + (high[c] - low[c]) * (index - a) / (b - a)) for c in range(3))
+    return bytes(palette)
+
+
+def png(image):
+    """An 8-bit palette PNG of spectrum indices."""
+    import numpy
+
     def chunk(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
     height, width = image.shape
     rows = numpy.concatenate([numpy.zeros((height, 1), numpy.uint8), image], axis=1).tobytes()
     return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 3, 0, 0, 0))
-            + chunk(b'PLTE', bytes(palette)) + chunk(b'IDAT', zlib.compress(rows, 9)) + chunk(b'IEND', b''))
+            + chunk(b'PLTE', spectrum_palette()) + chunk(b'IDAT', zlib.compress(rows, 9)) + chunk(b'IEND', b''))
 
 
 def trace_svg(value, *, cls='trace'):
@@ -199,7 +211,8 @@ def gaps(entry, manifest=None):
                     'why': 'These waveforms expose measured tone maps, spectra and envelopes, not PSK/QAM decision symbols.'}]
     if manifest:
         timing = manifest.get('timing','')
-        if any(term in timing.lower() for term in ('unassigned','does not identify','does not uniquely','requires the session stream')):
+        if ('sender_attribution' not in manifest and any(term in timing.lower() for term in
+                ('unassigned','does not identify','does not uniquely','requires the session stream'))):
             result.append(dict(panel='TX/RX attribution', why=timing))
         for source in manifest.get('sources', []):
             if source.get('offset_s') is None:
@@ -270,9 +283,16 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
     esc = lambda v: html.escape(str(v), quote=True)
     outcome = catalogue.public_outcome(entry)
     summary=('Mail: ' if outcome and entry.get('activity')=='Winlink mail' else '')+outcome
+    dial_hz = manifest['session'].get('dial_hz')
+    dial = f' · {dial_hz / 1000:.3f} kHz' if dial_hz else ''
+    source = staged(entry)
+    events = json.loads((source/'events.json').read_text()) if source else []
+    has_audio = bool(manifest.get('recording', {}).get('url') or any(s.get('url') for s in manifest.get('sources', [])))
+    facts_only = (catalogue.mail_moved(entry) and not has_audio and not events
+                  and not manifest.get('waterfall') and not manifest.get('spectrum_strip'))
     heading = f'''<section class="contact-heading"><h1>W9SSJ ↔ {esc(entry['peer'])}</h1>
-<p>{esc(entry['mode'])} · {esc(entry['band'])} · <time>{esc(entry['started_utc'])}</time> · {(manifest['session'].get('dial_hz') or 0)/1000:.3f} kHz</p>
-<p>{esc(summary)}</p>{banner}</section>'''
+<p><span id="badge">{esc(entry['mode'])}</span> · {esc(entry['band'])} · <time datetime="{esc(entry['started_utc'])}">{esc(entry['started_utc'])}</time>{dial}</p>
+<p>{esc(summary)}</p>{'' if facts_only else banner}</section>'''
     if entry['mode'].startswith('PACTOR') and manifest.get('frame_counts'):
         counts=manifest['frame_counts']
         if counts.get('recording_aligned') is False:
@@ -287,11 +307,13 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
         transcript = '<details id="transcript"><summary>Spoken transcript</summary><p>'+clock+' · '+timing+'</p><pre tabindex="0">'+esc(entry['spoken_transcript']['text'])+'</pre></details>'
     elif transcript:
         title = 'Session evidence · derived summary' if entry.get('session_summary') else 'Session transcript · logged application evidence'
-        transcript = '<details id="transcript"><summary>'+title+'</summary><pre tabindex="0">'+esc(transcript)+'</pre></details>'
+        evidence = '<pre tabindex="0">'+esc(transcript)+'</pre>'
+        if facts_only:
+            transcript = '<section class="panel" id="transcript"><h2>'+title+'</h2>'+evidence+'</section>'
+        else:
+            transcript = '<details id="transcript"><summary>'+title+'</summary>'+evidence+'</details>'
     else:
         transcript = ''
-    source = staged(entry)
-    events = json.loads((source/'events.json').read_text()) if source else []
     columns = ['Start s','End s','Direction','Frame','Result','Evidence','Payload bytes']
     table = '<section id="evidence-tables" tabindex="-1"><h2>Frame data table</h2><a href="/">Return to ledger</a><div class="table-wrap" tabindex="0" role="region" aria-label="All frame timing and decoded evidence"><table role="table"><caption>All retained observations · recording seconds</caption><thead role="rowgroup"><tr role="row">'+''.join(f'<th role="columnheader" scope="col">{v}</th>' for v in columns)+'</tr></thead><tbody role="rowgroup">'
     for event in events:
@@ -310,13 +332,17 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
             table+=f'<li>Peer → us · {esc(record["kind"])} · CRC {esc(record.get("crc_verdict","not reported"))} · log line {record["line"]}: {esc(record["reason"])}</li>'
         table+='</ul></section>'
     values = {'page-title':f"W9SSJ ↔ {entry['peer']} · {entry['mode']}", 'contact-id':entry['id'],
-              'replay-base':replay_base, 'public-outcome':outcome, 'entry-heading':heading,
-              'entry-transcript':transcript, 'entry-supplement':table+supplement,
+              'replay-base':replay_base, 'public-outcome':outcome,
+              'live-received':entry.get('outcome', {}).get('received', 0), 'entry-heading':heading,
+              'entry-transcript':transcript, 'entry-supplement':(transcript if facts_only else '')+table+supplement,
               'audio-description':('Speech and radio noise.' if entry['mode']=='Voice' else 'Modem tones and radio noise; timed events identify activity, sender and decode results.')}
-    has_audio = bool(manifest.get('recording', {}).get('url') or any(s.get('url') for s in manifest.get('sources', [])))
-    values['audio-action'] = 'Play audio' if has_audio else 'Playback'
-    text = TEMPLATE.read_text()
-    if not has_audio:
+    action = 'Play audio' if has_audio else 'Playback'
+    jumps = f'<a href="#transport">{action}</a><a href="#evidence-tables">Data tables</a>'
+    text = TEMPLATE.read_text().replace('<!--inspector-links-->', '' if facts_only else jumps)
+    if facts_only:
+        text = re.sub(r'<!--inspector-start-->.*?<!--inspector-end-->', '', text, flags=re.S)
+        text = text.replace('<script type="module" src="/js/examples/viewer.js?v=contact-spectrum"></script>', '')
+    elif not has_audio:
         for section in ('listening-controls', 'audio-player'):
             text = re.sub(r'<!--'+section+r'-start-->.*?<!--'+section+r'-end-->', '', text, flags=re.S)
     for name, value in values.items():
@@ -327,6 +353,85 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
         text = text.replace('<a href="#evidence-tables">Data tables</a>', '')
         text = text.replace('<a href="#evidence-tables">Timeline data table</a>', '')
     return text
+
+
+def vara_logs(entry, source_root, recording):
+    for path in (ROOT/'tools/logbook_view', ROOT/'tools', ROOT/'packages/hfmodem'):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
+    from vara_live import source_logs
+
+    logs = source_logs(entry, source_root, recording)
+    selected = max(logs, key=lambda log: log['text'].count('timing event='), default=None)
+    return logs, selected
+
+
+def vara_witness(entry, manifest, events):
+    role = manifest.get('local_role')
+    peer = {'caller': 'called', 'called': 'caller'}.get(role)
+    local = entry.get('local')
+    return (entry['mode'] == 'VARA' and peer is not None and local and local != entry['peer']
+            and manifest.get(role) == local and manifest.get(peer) == entry['peer']
+            and manifest.get('recording', {}).get('kind') == 'sdr witness'
+            and not manifest.get('sender_attribution') and bool(events)
+            and all(e.get('direction') == 'observed' for e in events))
+
+
+def apply_vara_senders(events, manifest, entry, text):
+    if not vara_witness(entry, manifest, events):
+        return
+    sys.path.insert(0, str(ROOT/'tools/logbook_view'))
+    from vara_senders import attribute
+
+    summary = attribute(events, text, manifest['bw_hz'], manifest['local_role'], manifest['caller'])
+    manifest['sender_attribution'] = summary
+    manifest['comparison']['replayed_rx_frames'] = sum(
+        e.get('frame_count', 1) for e in events if e.get('frame_type') == 'data'
+        and e.get('status') == 'CRC pass' and e['direction'] == 'rx')
+    manifest['render_gaps'] = [gap for gap in manifest['render_gaps'] if gap['panel'] != 'TX/RX attribution']
+    if all(e['direction'] == 'observed' for e in events):
+        manifest['render_gaps'].append(dict(panel='TX/RX attribution', why=summary['alignment']))
+    manifest['limits'].append(
+        'Witness sender evidence uses VARA controls and the original session log. ' + summary['alignment'])
+
+
+def apply_capture_senders(events, manifest, entry, source_root):
+    """Attribute rig-receive frames from the capture's submitted-transmit lane."""
+    if (entry['mode'] not in ('ARDOP', 'PACTOR-1', 'PACTOR-3') or manifest.get('sender_attribution')
+            or manifest.get('recording', {}).get('kind') != 'rig rx'
+            or not any(e.get('direction') == 'observed' for e in events)):
+        return None
+    sys.path.insert(0, str(ROOT/'tools/logbook_view'))
+    import capture_senders
+
+    transcript = source_root/entry['evidence'][0]
+    if not transcript.is_file():
+        return None
+    text = re.sub(r'\x1b\[[0-9;]*m', '', transcript.read_text(errors='replace'))
+    directory = capture_senders.capture_directory(text, source_root)
+    if directory is None:
+        return None
+    rec_path = directory/'recording.json'
+    rec = json.loads(rec_path.read_text())
+    summary = capture_senders.attribute(events, manifest, rec_path, rec, directory,
+                                        entry.get('source_recording', {}).get('path'), text)
+    if not summary or not summary['aligned']:
+        return summary
+    manifest['sender_attribution'] = summary
+    if manifest['protocol'] == 'ARDOP':
+        manifest['comparison']['replayed_rx_frames'] = sum(
+            e.get('frame_type') == 'data' and e.get('status', '').startswith('CRC pass') and e['direction'] == 'rx'
+            for e in events)
+    else:
+        manifest['frame_counts'] = pactor_frame_counts(events)
+    manifest['render_counts']['events'] = len(events)
+    manifest['timing'] = ('Frame senders come from the capture\'s own submitted transmit audio on the receive '
+                          'clock; frames the two records do not settle stay observed.')
+    remaining = summary['unresolved']
+    manifest['render_gaps'] = [g for g in manifest['render_gaps'] if g['panel'] != 'TX/RX attribution']
+    if remaining == len(events):
+        manifest['render_gaps'].append(dict(panel='TX/RX attribution', why=manifest['timing']))
+    return summary
 
 
 def apply_live_evidence(events, manifest, entry, live):
@@ -397,12 +502,14 @@ def bundle(raw, target, entry, *, clock_binding=None, live=None):
     manifest['render_gaps'] = []
     events = json.loads((raw/'events.json').read_text())
     apply_live_evidence(events,manifest,entry,live)
+    if live is not None:
+        apply_vara_senders(events, manifest, entry, live['text'])
     if entry['mode'].startswith('PACTOR'):
         manifest['frame_counts'] = pactor_frame_counts(events)
     manifest['render_counts'] = dict(events=len(events), constellations=sum(bool(e.get('symbols')) for e in events),
                                      decoded_bytes=sum(bool(e.get('payloads')) for e in events))
     if entry['mode']!='Voice':
-        if events and all(e.get('direction')=='observed' for e in events):
+        if events and 'sender_attribution' not in manifest and all(e.get('direction')=='observed' for e in events):
             manifest['render_gaps'].append(dict(panel='TX/RX attribution', why=manifest['timing']))
         if not events:
             manifest['render_gaps'].append(dict(panel='Per-frame breakdown and timing', why='The replay decoder acquired no frames from this recording. The measured waterfall remains available.'))
@@ -645,10 +752,7 @@ def build_one(entry, source_root, output):
     raw = vara_view.build(Book(), item, output/('.raw-clock' if decode_path!=path else '.raw'),recording=item['audio'][0]['url'])
     live = None
     if protocol=='vara':
-        from vara_live import source_logs
-        logs = source_logs(entry, source_root, path)
-        # Each transcript owns its capture clock; never concatenate logs.
-        selected_log = max(logs, key=lambda log: log['text'].count('timing event='), default=None)
+        logs, selected_log = vara_logs(entry, source_root, path)
         live = dict(text=selected_log['text'] if selected_log else '', recording=decode_path, kind=kind,
                     sources=[{k:log[k] for k in ('sha256','bytes')} for log in logs])
         if entry.get('replay'):
@@ -678,7 +782,7 @@ def main():
         parser.error('--catalogue exports require a separate site build against the same snapshot; omit --site-output')
     if args.catalogue:
         catalogue.CATALOGUE=args.catalogue.resolve()
-    entries = [e for e in catalogue.load()['entries'] if catalogue.admissible(e) and (not e.get('replay') or e['mode']=='VARA')
+    entries = [e for e in catalogue.load()['entries'] if catalogue.reviewed(e) and (not e.get('replay') or e['mode']=='VARA')
                and (not args.mode or e['mode']==args.mode) and (not args.entry or e['id'] in args.entry)]
     if args.refresh_pactor_live:
         if not args.overwrite:

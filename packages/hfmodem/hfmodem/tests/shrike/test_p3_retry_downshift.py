@@ -14,8 +14,9 @@ FIXTURE = Path(__file__).with_name('fixtures') / 'ws8eoc-speed-0920'
 
 
 def at_sl3(plain=True):
-    """An SL3 trial, counter 2, from SL2 acknowledged by CS4: SL2 reached
-    plainly, or by a first CS4 from SL1."""
+    """A trial one level up acknowledged by CS4: SL3 from an SL2 reached plainly
+    (counter 2), or SL4 from the SL3 the turn opens on behind the break-in's
+    CS4, that opening acknowledged by its own CS2 (counter 3)."""
     host, seam = sender(enabled=False)
     if plain:
         host.arq.speed_level = 2
@@ -23,18 +24,19 @@ def at_sl3(plain=True):
         control(host, 1)
     else:
         control(host, 4)
-    control(host, 4)  # SL2 accepted; next packet at SL3, counter 2.
+        control(host, 2)
+    control(host, 4)  # The level accepted; next packet one level up.
     return host, seam
 
 
-def assert_pending(host):
+def assert_pending(host, seq=2, credited=23):
     a = host.arq
-    assert a.tx_seq == 2
-    assert a._buffer_raw == len(BODY) - 23
-    assert a._inflight.payload + bytes(a._outbuf) == BODY[23:]
+    assert a.tx_seq == seq
+    assert a._buffer_raw == len(BODY) - credited
+    assert a._inflight.payload + bytes(a._outbuf) == BODY[credited:]
 
 
-def test_recorded_ws8eoc_controls_bound_trial_before_established_budget():
+def test_recorded_ws8eoc_controls_repeat_the_opening_trial_until_cs2_credits_it():
     if not (FIXTURE / 'controls.json').is_file():
         pytest.skip(f'optional recording metadata is not included: {FIXTURE}')
     meta = json.loads((FIXTURE / 'controls.json').read_text())
@@ -48,12 +50,15 @@ def test_recorded_ws8eoc_controls_bound_trial_before_established_budget():
         ev = rxfront.SyncedRx().control_signal_at(cut, meta['local_phase'])
         assert ev is not None and ev.cs + 1 == row['cs']
         host.on_rx_event(ev)
-        if i >= 1:
-            assert_pending(host)
-    assert [sl for sl, _, _ in seam.frames] == [2, 3, 3, 2, 2, 2, 2, 2]
-    assert [status & 3 for _, status, _ in seam.frames] == [1] + [2]*7
-    # The SL3 trial is on an even counter, so it carries only the SL2 field.
-    assert [len(data) for _, _, data in seam.frames] == [23] * 8
+        if i < 2:
+            # The second CS4 asks for the opening trial again and credits nothing.
+            assert_pending(host, seq=1, credited=0)
+        else:
+            assert_pending(host, credited=59)
+    assert [sl for sl, _, _ in seam.frames] == [3] * 8
+    assert [status & 3 for _, status, _ in seam.frames] == [1]*2 + [2]*6
+    assert seam.frames[0] == seam.frames[1]
+    assert [len(data) for _, _, data in seam.frames] == [59] * 8
     assert host.arq.state == arq.State.CONNECTED
 
 
@@ -134,7 +139,7 @@ def test_real_renderer_downshift_preserves_clock_counter_and_queued_suffix(long_
 @pytest.mark.parametrize('minimum', [1, 2])
 def test_repeated_requests_respect_configured_minimum(minimum):
     host, seam = sender(enabled=False)
-    control(host, 4)  # the break-in accepted; an SL2 trial from SL1, counter 1.
+    control(host, 4)  # the break-in accepted; the opening SL3 trial, counter 1.
     host.arq.cfg.min_sl = minimum
     for _ in range(26):
         control(host, 1)
@@ -162,15 +167,19 @@ def test_policy_only_changes_ordinary_p3_trials(excluded):
 def test_maxtry_counts_total_keyed_attempts(attempts, plain):
     host, seam = at_sl3(plain)
     host.arq.cfg.p3_max_try = attempts
+    seq = host.arq.tx_seq
+    request = 2 - (seq & 1)
+    top = 3 if plain else 4
+    lower = [top - 1] * (seq - 1)
     for _ in range(attempts - 1):
-        control(host, 2)
-    assert [sl for sl, _, _ in seam.frames] == [2] + [3]*attempts
-    control(host, 2)
-    assert host.arq.speed_level == 2
+        control(host, request)
+    assert [sl for sl, _, _ in seam.frames] == lower + [top]*attempts
+    control(host, request)
+    assert host.arq.speed_level == top - 1
     for _ in range(10):
-        control(host, 2)
-    assert host.arq.speed_level == 1 and host.arq._inflight.trial_from is None
-    assert_pending(host)
+        control(host, request)
+    assert host.arq.speed_level == top - 2 and host.arq._inflight.trial_from is None
+    assert_pending(host, seq, (23 if plain else 59) * len(lower))
 
 
 def test_acknowledged_trial_establishes_speed_and_next_cs4_starts_new_trial():
@@ -189,7 +198,9 @@ def test_acknowledged_trial_establishes_speed_and_next_cs4_starts_new_trial():
 
 def test_refused_first_trial_packet_has_not_spent_an_attempt():
     host, seam = sender(enabled=False)
-    control(host, 4)
+    host.arq.speed_level = 2
+    host.arq._inflight.sl = 2
+    control(host, 1)
     seam.refuse = True
     control(host, 4)
     for _ in range(6):

@@ -9,8 +9,6 @@
 :root[data-theme=light] .stationrails,:root[data-theme=light] #ladder small,:root[data-theme=light] #ladder time,:root[data-theme=light] .sender-tx,:root[data-theme=light] .sender-rx,:root[data-theme=light] .sender-selected{color:#36482c}
 :root[data-theme=light] #play{background:#d9e6c8;color:var(--ink)}
 :root[data-theme=light] button:hover,:root[data-theme=light] button.selected{background:#d9e6c8}
-header{gap:16px;flex-wrap:wrap}
-
 :root[data-theme=light] #events button>span,:root[data-theme=light] #ladder .flight{color:#325828!important}
 
 /* The enclosing desk keeps the warning visible above this embedded review. */

@@ -20,7 +20,7 @@ LAYERS = {
         "macagua", "merlin"},
     2: {"station", "monitor"},
     3: {"contact", "winlink"},
-    4: {"bbs", "operator", "ui", "cli", "__main__"},
+    4: {"bbs", "postoffice", "operator", "ui", "cli", "__main__"},
 }
 
 CREANCE_MODEM_CARVE_OUT = "creance/monitor/runners"

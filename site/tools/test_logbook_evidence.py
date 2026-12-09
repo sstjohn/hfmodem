@@ -54,7 +54,10 @@ class PublicEvidence(unittest.TestCase):
         except ImportError:
             self.skipTest('Private regeneration command is not exported')
         entry=dict(id='test-freeze',session_id='one',mode='VARA',peer='W1ABC',started_utc='2026-12-06T00:00:00Z')
+        entry.update(decision='admit', evidence=['test'], outcome=dict(complete=True, synthetic=False),
+                     source_recording={'sha256': 'a'*64})
         events=[dict(t0=1.25,t1=2.5,status='CRC pass',kind='L2',snr_db=.123456789,
+                     direction='rx',crc_verdict='pass',
                      symbols='symbols-one.json.gz',payloads=[dict(hex='00ff',bits='001101')],
                      views=dict(rx=dict(signal='symbols-view-one.json.gz',
                                         frames=[dict(status='CRC pass',symbols='symbols-one.json.gz',level=2)])))]
@@ -62,10 +65,14 @@ class PublicEvidence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);source=root/'source';source.mkdir()
             (source/'manifest.json').write_text(json.dumps(dict(duration_s=3,waterfall={'bins':513},
-                recording={'url':None},render_counts={'events':1,'constellations':1})))
-            (source/'events.json').write_text(json.dumps(events))
+                call=entry['peer'], started_utc=entry['started_utc'],
+                recording={'url':None, **entry['source_recording']},render_counts={'events':1,'constellations':1})))
             (source/'spectrum-strip.json').write_text(json.dumps(dict(rows=24,columns=3,
                 raster_base64=base64.b64encode(pixels).decode())))
+            (source/'events.json').write_text(json.dumps([dict(events[0], direction='tx')]))
+            self.assertIsNone(freeze(entry, source, root/'rejected.zip', lambda value, label: None))
+            self.assertFalse((root/'rejected.zip').exists())
+            (source/'events.json').write_text(json.dumps(events))
             first=freeze(entry,source,root/'first.zip',lambda value,label:None)
             second=freeze(entry,source,root/'second.zip',lambda value,label:None)
             self.assertEqual(first['sha256'],second['sha256'])
@@ -106,6 +113,8 @@ class PublicEvidence(unittest.TestCase):
 
     def test_archive_restores_exact_integers_bits_and_tolerant_float_measurements(self):
         entry=dict(id='test-public',session_id='capture-one',mode='VARA',peer='W1ABC',started_utc='2026-12-06T00:00:00Z')
+        entry.update(decision='admit', evidence=['test'], outcome=dict(complete=True, synthetic=False),
+                     source_recording={'sha256': 'a'*64})
         events=[dict(t0=1.25,t1=2.5,status='CRC pass',kind='L2',direction='rx',symbols='symbols-one.json.gz',payloads=[dict(hex='00ff')])]
         measurement=dict(i=[.123456789],q=[-.25],t=[1.25],map_base64=base64.b64encode(bytes([0,127,255])).decode())
         with tempfile.TemporaryDirectory() as tmp:
@@ -143,8 +152,9 @@ class PublicEvidence(unittest.TestCase):
         self.assertEqual(set(frozen),{e['id'] for e in entries})
         for entry in entries:
             self.assertEqual(frozen[entry['id']]['binding'],evidence.binding(entry))
-        self.assertEqual(sum(e['events'] for e in frozen.values()),23576)
-        self.assertEqual(sum(e['verified'] for e in frozen.values()),8182)
+        self.assertEqual({archive.stem for archive in evidence.ROOT.glob('*.zip')}, set(frozen))
+        self.assertEqual(sum(e['events'] for e in frozen.values()),23953)
+        self.assertEqual(sum(e['verified'] for e in frozen.values()),8635)
         sizes=[p.stat().st_size for p in evidence.ROOT.iterdir() if p.is_file()]
         self.assertLessEqual(sum(sizes),40_000_000)
         self.assertLessEqual(max(sizes),5_000_000)
@@ -159,6 +169,38 @@ class PublicEvidence(unittest.TestCase):
             self.assertFalse((source/'data').exists())
             if manifest['spectrum_strip']:
                 self.assertEqual(exchange.spectrum(entry,manifest,source=source).shape,(24,math.ceil(manifest['duration_s'])))
+
+    def test_n5tw_witness_retains_observations_and_attributes_supported_senders(self):
+        contact = '2026-09-20-180516-n5tw-vara'
+        entry = next(e for e in catalogue.load()['entries'] if e['id'] == contact)
+        source = evidence.staged(entry)
+        manifest = json.loads((source/'manifest.json').read_text())
+        events = json.loads((source/'events.json').read_text())
+        attributed = [e for e in events if e['direction'] != 'observed']
+        self.assertEqual((len(events), len(attributed)), (40, 15))
+        self.assertTrue(all(e['role'] == 'called' and e['direction'] == 'rx' for e in attributed))
+        self.assertTrue(all(e['sender_evidence']['log_sha256'] == manifest['live_evidence']['sha256']
+                            and e['sender_evidence']['log_lines'] for e in attributed))
+        self.assertAlmostEqual(manifest['sender_attribution']['clock_offset_range_s'][0], 1.19, places=2)
+        self.assertEqual(manifest['comparison']['replayed_rx_frames'], 5)
+        self.assertEqual([e['id'] for e in attributed if e['status'] == 'CRC pass'],
+                         ['base-00012', 'base-00013', 'base-00014', 'base-00017', 'base-00036'])
+        remaining = [e for e in events if e['direction'] == 'observed']
+        self.assertTrue(all(e['role'] == 'unknown' and 'Sender unresolved' in e['attribution'] for e in remaining))
+        self.assertNotIn('TX/RX attribution', [g['panel'] for g in manifest['render_gaps']])
+
+    def test_k0si_ardop_frames_are_attributed_from_the_submitted_transmit_lane(self):
+        entry = next(e for e in catalogue.load()['entries'] if e['id'] == '2026-12-08-033246-k0si-ardop')
+        source = evidence.staged(entry)
+        manifest = json.loads((source/'manifest.json').read_text())
+        events = json.loads((source/'events.json').read_text())
+        heard = [e for e in events if e['direction'] == 'rx']
+        sent = [e for e in events if e['direction'] == 'tx']
+        self.assertEqual((len(heard), len(sent), len(events)), (51, 65, 116))
+        self.assertTrue(all(e['role'] == 'called' and e['sender_evidence']['recording_json_sha256'] for e in heard))
+        self.assertTrue(all(h['t1'] <= s['t0'] or h['t0'] >= s['t1'] for h in heard for s in sent))
+        self.assertEqual(manifest['sender_attribution']['unresolved'], 0)
+        self.assertNotIn('TX/RX attribution', [g['panel'] for g in manifest['render_gaps']])
 
     def test_curated_examples_keep_their_full_committed_replay(self):
         curated=[e for e in catalogue.load()['entries'] if catalogue.admissible(e) and e.get('replay')]

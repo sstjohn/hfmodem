@@ -13,7 +13,7 @@ import math
 import numpy as np
 
 from . import onair, p1rx, rxfront, spec
-from .arq import PactorArq, State, REFUSED, parse_connect_arg
+from .arq import ISS, PactorArq, State, REFUSED, parse_connect_arg
 from .completion import Completion, then
 from .ptc import PtcHost
 
@@ -81,21 +81,20 @@ class _Arq(PactorArq):
     those hooks until its pending I/O completes; the on-air owner has no
     completion checks, callback closures, or context copies.
     """
-    def _packet_reply_sent(self, emitted, answer, status):
+    def _packet_reply_sent(self, emitted, answer, status, *, keep_on_refusal):
         finish = super()._packet_reply_sent
-        deferred = isinstance(emitted, Completion)
+        keep_on_refusal |= isinstance(emitted, Completion)
+        return then(emitted, lambda value: finish(
+            value, answer, status, keep_on_refusal=keep_on_refusal))
 
-        def replied(value):
-            if deferred and value == REFUSED and status & spec.STATUS_QRT:
-                # A refused deferred final ACK must not report orderly close.
-                self._turn_ack_pending = False
-                self._repeat_pending = None
-                self._rx_close_pending = True
-                self._to(State.DISCONNECTING)
-                return
-            return finish(value, answer, status)
-
-        return then(emitted, replied)
+    def _qrt_placement_ready(self):
+        owner = self.io.peer.owner
+        spent = owner._p1_close_refused_at
+        if spent is None or self.io.protocol != spec.Protocol.PACTOR1:
+            return True
+        packet, onset = spent
+        at = getattr(owner.tx.raster, 'peer_at', None)
+        return owner._last_packet > packet and at is not None and at > onset
 
     def _changeover_sent(self, rendered, *state):
         finish = super()._changeover_sent
@@ -133,6 +132,7 @@ class _Tx(onair.RadioTx):
         self.owner = owner
         self.p1_status_bits45 = 0
         self._pending_pulse_offsets = None
+        self._breakin_reply_boundary = None
 
     def _log_tx_event(self, event, **fields):
         # The acknowledgement already supplies the sample coordinate and the
@@ -211,6 +211,10 @@ class _Tx(onair.RadioTx):
             return f'P3 reply pulse at {pulse}, audio at {target}, packet phase {phase}'
         return None
 
+    def _place_breakin(self):
+        self._breakin_reply_boundary = self.boundary
+        return super()._place_breakin()
+
     def _tx(self, audio, what, drive=None, lead_n=0, *, tail_n=0, **kwargs):
         placed, self.placed = self.placed, False
         self.unplaceable = None
@@ -220,15 +224,33 @@ class _Tx(onair.RadioTx):
         self._pending_pulse_offsets = kwargs.get('pulse_offsets')
         if self._pending_pulse_offsets is None and 'pulse_offsets' in kwargs:
             self._pending_pulse_offsets = (onair.placement.pulse_lead(audio),)
-        return self.owner._submit(pcm, what, lead_n, placed=placed)
+        reply, self._breakin_reply_boundary = self._breakin_reply_boundary, None
+        observation = None
+        if (placed and reply is not None and self.host.protocol == spec.Protocol.PACTOR1
+                and self.host.arq._qrt_pending
+                and (at := getattr(self.raster, 'peer_at', None)) is not None):
+            observation = self.owner._last_packet, at
+        sent = self.owner._submit(pcm, what, lead_n, placed=placed)
+        if not placed or reply is None:
+            return sent
 
-    def _p1_packet_emitted(self, emission, payload, bits45):
+        def finish(value):
+            if value == REFUSED:
+                # The control signal displaced by CS3 is still owed on the comb.
+                self.boundary = reply
+                if observation is not None:
+                    self.owner._p1_close_refused_at = observation
+            return value
+
+        return then(sent, finish)
+
+    def _p1_packet_emitted(self, emission, *block):
         finish = super()._p1_packet_emitted
-        return then(emission, lambda value: finish(value, payload, bits45))
+        return then(emission, lambda value: finish(value, *block))
 
-    def _p1_breakin_emitted(self, emission, payload):
+    def _p1_breakin_emitted(self, emission, *block):
         finish = super()._p1_breakin_emitted
-        return then(emission, lambda value: finish(value, payload))
+        return then(emission, lambda value: finish(value, *block))
 
     def _p3_entry_emitted(self, emission, *state):
         finish = super()._p3_entry_emitted
@@ -357,6 +379,7 @@ class StagedPactorRuntime:
         self.tx.sessrx = self.rx
         self._last_packet = self._last_word = -CYCLE
         self._last_p3_data_pulse = None
+        self._p1_close_refused_at = None
         self._drain()
         self._observations.clear()
         self._delivery.clear()
@@ -434,6 +457,7 @@ class StagedPactorRuntime:
         self.tx.slot = self._slot = 0
         self.rx.p1_memory.clear()
         self._last_p3_data_pulse = None
+        self._p1_close_refused_at = None
 
     def _cancel_held(self):
         held, self._held = self._held, None
@@ -469,8 +493,18 @@ class StagedPactorRuntime:
         if (self._unkey is not None and (self.ptc.protocol != spec.Protocol.PACTOR3
                 or start - self.settle < self._unkey)):
             raise RuntimeError('emission overlaps the preceding carrier tail')
-        if start - self.settle < self.sample:
-            raise ValueError('emission missed its key deadline')
+        late = max(0, self.sample - (start - self.settle))
+        if late:
+            if not placed:
+                raise ValueError('emission missed its key deadline')
+            tol = (0 if getattr(self.tx.live, "p4_answer_residual_n", 0)
+                   else round(onair.BREAKIN_CLAMP_TOL_S * FS))
+            if late > tol:
+                self.tx.n += 1
+                self.tx._late_unkeyed(what, late)
+                return REFUSED
+            # A later slot would no longer answer the packet we placed against.
+            start += late
         self._cancel_held()
         # Immutable backing storage, not just a writable flag on an owned array.
         pcm = np.frombuffer(np.asarray(pcm, np.float64).tobytes(), dtype=np.float64)
@@ -481,8 +515,9 @@ class StagedPactorRuntime:
         done = Completion()
         self.tx.n += 1
         self.tx.refused = False
+        self.tx.refusal_cause = None
         self.tx._sent_invert = None
-        self._pending = (emission, done, what, False, False, placed)
+        self._pending = (emission, done, what, False, False, placed, late)
         self._transmissions.append(emission)
         return done
 
@@ -502,7 +537,7 @@ class StagedPactorRuntime:
             self._unkey = None
         self._commit_held()
         if self._pending is not None:
-            emission, done, what, keyed, started, placed = self._pending
+            emission, done, what, keyed, started, placed, late = self._pending
             if keyed is False and sample == emission.key_sample:
                 refused = (key_outcome == 'refused' or self.tx.listening
                            or self.tx.answered_refusal() is not None)
@@ -510,13 +545,18 @@ class StagedPactorRuntime:
                     refused = self.tx._refused(sample, self.settle + len(emission.pcm),
                         what, changeover=placed, audio_at=emission.start_sample)
                 keyed = None if refused else True
-                self._pending = (emission, done, what, keyed, started, placed)
+                self._pending = (emission, done, what, keyed, started, placed, late)
                 if keyed:
                     self._observations.append(('key', True))
+                    if late:
+                        self.tx._log_tx_event(
+                            onair.KEYED_LATE, label=what, late_samples=late,
+                            key_sample=sample, start_sample=emission.start_sample,
+                            end_sample=emission.end_sample, unkey_sample=emission.unkey_sample)
                     self.tx.tx_key_up = sample
                     self._deaf.append((sample, emission.unkey_sample + self.guard))
             if keyed and not started and sample == emission.start_sample:
-                self._pending = (emission, done, what, keyed, True, placed)
+                self._pending = (emission, done, what, keyed, True, placed, late)
                 self._observations.append(('start', emission.token.sequence))
         return self._ack('COMPLETE')
 
@@ -524,7 +564,7 @@ class StagedPactorRuntime:
         self._admit(sample, 'TX-COMPLETE')
         if self._pending is None or token is not self._pending[0].token:
             raise ValueError('unknown or consumed transmission token')
-        emission, done, what, keyed, started, _ = self._pending
+        emission, done, what, keyed, started, _, _ = self._pending
         error = outcome if isinstance(outcome, BaseException) else None
         if error is None and outcome not in ('sent', 'refused', 'cancelled'):
             raise ValueError('unknown completion outcome')
@@ -537,6 +577,7 @@ class StagedPactorRuntime:
         if outcome == 'sent' and not (keyed and started):
             raise ValueError('emission start has not been admitted')
         self._pending = None
+        slot = self.tx.slot
         self.tx.refused = outcome != 'sent'
         if keyed:
             if self.tail and outcome == 'sent':
@@ -563,8 +604,8 @@ class StagedPactorRuntime:
                 if grid.sending and self.tx.tx_pulse_offsets:
                     self._last_p3_data_pulse = (emission.start_sample
                                                + min(self.tx.tx_pulse_offsets))
-                grid._p3_keyed_reply = (self.tx.slot, self.tx.boundary,
-                    self.tx.boundary + len(emission.pcm), grid.cycle_n)
+                grid._p3_keyed_reply = (self.tx.slot, emission.start_sample,
+                                        emission.end_sample, grid.cycle_n)
             grid.keying(self.ptc.protocol, extent_n=len(emission.pcm),
                 entry_pending=self.ptc.arq.entry_pending,
                 entry_variant=self.ptc.arq.entry_variant)
@@ -580,7 +621,13 @@ class StagedPactorRuntime:
             raise
         if outcome != 'sent' and self._tick_after_tx:
             self._tick_due = sample
-        if not self._tick_after_tx:
+        if not self._tick_after_tx and self._pending is None:
+            # Once a tick and its replacement control have used this slot,
+            # refusal cannot put its book-keeping back on the same sample.
+            if (outcome != 'sent' and self._tick_due is None
+                    and self.ptc.protocol == spec.Protocol.PACTOR1
+                    and self.tx.raster is not None):
+                self._slot = self.tx.raster.next_slot(slot)
             self._sync_role()
             self._aim()
             self._schedule()
@@ -724,11 +771,23 @@ class StagedPactorRuntime:
                 # late. Do not project that rounding past the next key.
                 start = min(start, self.sample - CONTROL)
                 self._last_word = start
-                grid.note_peer_codeword(start, CONTROL, onair._cs_name(event),
+                name = onair._cs_name(event)
+                grid.note_peer_codeword(start, CONTROL, name,
                                         arq.dxcall, protocol=event.protocol)
+                before = self._word_context()
                 self.ptc.on_rx_event(replace(event, t=start / FS))
+                self._observations.append(('rx-cs', name, start, self.tx.slot,
+                                           *before, self._word_context()[1]))
                 self._sync_role()
                 return
+        if arq.role == ISS and arq.state in onair.LINKED:
+            self._observations.append(('rx-cs', None, None, self.tx.slot,
+                                       *self._word_context(), None))
+
+    def _word_context(self):
+        """Role, and the counter in flight, either side of a received word."""
+        arq = self.ptc.arq
+        return arq.role, arq.tx_seq
 
     def host(self, sample, sequence, command, argument=None):
         self._admit(sample, 'HOST')
@@ -810,7 +869,7 @@ class StagedPactorRuntime:
         if self._held is not None:
             out.append(Event(self._held.key_sample, 'p3:held-key', 'COMPLETE'))
         if self._pending is not None:
-            emission, _, _, keyed, started, _ = self._pending
+            emission, _, _, keyed, started, _, _ = self._pending
             if keyed is None:
                 out.append(Event(emission.key_sample, 'tx:refused', 'TX-COMPLETE'))
             else:

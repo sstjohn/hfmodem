@@ -9,7 +9,7 @@ a{color:var(--accent);text-underline-offset:.2em;overflow-wrap:anywhere}
 button,input,select{font:inherit;background:var(--panel);color:var(--ink);border:1px solid var(--control-line);border-radius:4px;min-height:32px;padding:5px 8px}
 button{cursor:pointer}button:hover{background:var(--hover)}button:disabled{cursor:default}
 :focus-visible{outline:3px solid var(--accent);outline-offset:3px}
-header{padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px 24px;align-items:baseline}
+.book-header{padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px 24px;align-items:baseline}
 h1{font-size:15px;margin:0}h1 span{font:12px var(--mono);color:var(--muted);font-weight:normal;margin-left:8px}
 .snapshot-note{color:var(--muted);font-size:11px;margin-left:auto}.counts{display:flex;flex-wrap:wrap;gap:6px 16px;font:12px var(--mono);color:var(--muted)}
 .controls,.extra-filters{padding:10px 16px;display:flex;flex-wrap:wrap;gap:9px 12px;align-items:center;background:var(--panel);border-bottom:1px solid var(--line);font-size:12px}
@@ -30,9 +30,9 @@ th[aria-sort=ascending] .sort-column::after{content:' ↑'}th[aria-sort=descendi
 .report-note{max-width:70rem;color:var(--muted);font-size:12px}.report-cards{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}.report-card{background:var(--panel);border:1px solid var(--line);border-radius:6px;min-width:135px;padding:12px 14px}.report-card b{display:block;font:650 24px var(--mono)}.report-card span{font-size:11px;color:var(--muted)}
 .book-count-note{margin:0;padding:9px 16px;font-size:12px;background:var(--panel);color:var(--muted);border-block:1px solid var(--line)}.book-count-note p{margin:0 0 5px}.empty{padding:20px;color:var(--muted)}.retry{align-self:start;margin:10px 16px}
 .skip-link{position:fixed;top:8px;left:8px;z-index:1000;padding:10px 16px;background:var(--panel);border:2px solid var(--accent);transform:translateY(-180%)}.skip-link:focus{transform:none}
-@media(max-width:750px){.book table{min-width:700px}.snapshot-note{margin-left:0}header,.controls,.extra-filters{padding-inline:10px}.details-list{padding-inline:10px}.record-detail dl{grid-template-columns:minmax(0,1fr)}.record-detail dt{margin-top:6px}.report-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.report-card{min-width:0}#summary{padding:12px}.report-table table{min-width:480px}}
+@media(max-width:750px){.book table{min-width:700px}.snapshot-note{margin-left:0}.book-header,.controls,.extra-filters{padding-inline:10px}.details-list{padding-inline:10px}.record-detail dl{grid-template-columns:minmax(0,1fr)}.record-detail dt{margin-top:6px}.report-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.report-card{min-width:0}#summary{padding:12px}.report-table table{min-width:480px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 @media(forced-colors:active){button[aria-pressed=true],button[aria-expanded=true]{border:2px solid Highlight}.record-detail{border:1px solid CanvasText}}
 
 /* The enclosing desk already displays the same warning above the iframe. */
-:root[data-desk-embed=true] .release-notice{display:none}
+:root[data-desk-embed=true] :is(.release-notice,.masthead){display:none}

@@ -1,0 +1,54 @@
+/* SPDX-License-Identifier: CC-BY-4.0 */
+/* SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) */
+.masthead {
+  box-sizing:border-box;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:0 28px;
+  width:min(1180px,100% - 80px);
+  margin-inline:auto;
+  padding:16px 0;
+  border-bottom:1px solid var(--ink);
+}
+.masthead nav {
+  display:flex;
+  flex-wrap:wrap;
+  gap:0 26px;
+}
+.masthead a {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:44px;
+  min-height:44px;
+  color:var(--ink);
+  text-decoration:none;
+  white-space:nowrap;
+}
+.masthead .brand {
+  font:bold 27px/1 Arial,Helvetica,sans-serif;
+  letter-spacing:-1.5px;
+}
+.masthead .brand span {
+  font-weight:400;
+}
+.masthead nav a {
+  font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+.masthead a:hover,.masthead a[aria-current] {
+  text-decoration:underline;
+  text-underline-offset:.35em;
+}
+@media(max-width:700px) {
+  .masthead {
+    width:calc(100% - 36px);
+    padding-block:8px;
+  }
+  .masthead nav {
+    width:100%;
+    justify-content:space-between;
+    gap:0 4px;
+  }
+}

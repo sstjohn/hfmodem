@@ -437,3 +437,11 @@ def test_direct_cat_uses_the_entry_descriptor(monkeypatch):
             communicate=lambda **kw: (b'7100000\n', b''), returncode=0))
     monkeypatch.setattr(native, 'spawn_native', spawn)
     assert rig._once('f').stdout == '7100000\n'
+
+
+def test_server_accepts_every_registered_rig():
+    from hfmodem.besra.host import run_server
+    from hfmodem.core.rigs import RIGS
+
+    for name in RIGS:
+        assert run_server.parser().parse_args(["--radio", name]).radio == name

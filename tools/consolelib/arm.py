@@ -437,11 +437,19 @@ def faults(directory, code):
     return list(dict.fromkeys(found[-3:]))
 
 
+# A modem from before 2026-12-08 refuses the call phase this console sends on
+# every PACTOR arm, with advice about the arm that does not apply.
+_PREDATES_CALL_PHASE = '--p1-setup-phase call runs on PACTOR-1-only and P4-entry arms'
+
+
 def refusal(text):
     """The last warning the modem printed after the argv it was launched with, which
     is where an argument it would not take is said."""
     _, _, after = text.rpartition('\n  argv: ')
     warned = [line[2:].strip() for line in after.splitlines()[1:] if line.startswith('!! ')]
+    if warned and warned[-1].startswith(_PREDATES_CALL_PHASE):
+        return ('the console and modem versions differ: this modem predates the '
+                'call phase the console sends; update the modem with the console')
     return warned[-1] if warned else None
 
 

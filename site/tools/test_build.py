@@ -10,6 +10,8 @@ import hashlib
 import json
 import re
 import importlib.util
+import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
 import xml.etree.ElementTree as ET
@@ -65,17 +67,68 @@ class SiteBuild(unittest.TestCase):
             self.assertTrue({'modes', 'results', 'examples', 'run', 'operate', 'chat',
                              'tab-pactor', 'tab-vara', 'evidence-pactor', 'evidence-vara'}
                             <= Links(home).ids)
-            # New navigation goes straight to the content, bypassing legacy jumps.
-            for route in ('404.html', 'pactor/index.html', 'pactor-4/index.html',
-                          'docs/index.html', 'console/index.html', 'status/index.html'):
-                text = (root / route).read_text()
-                nav = re.search(r'<nav[^>]*aria-label="Main navigation"[^>]*>(.*?)</nav>',
-                                text, re.S)[1]
-                prefix = '/' if route == '404.html' else '../'
-                for target in ('about/#modes', 'about/#results',
-                               'start/#winlink', 'start/#console'):
-                    self.assertIn(f'href="{prefix}{target}"', nav, route)
-                self.assertNotRegex(nav, r'href="(?:/|\.\./)#')
+
+    def test_every_human_facing_page_has_the_same_primary_header(self):
+        expected = (
+            '<header class="masthead">'
+            '<a class="brand" href="/" aria-label="hfmodem home">hf<span>modem</span></a>'
+            '<nav aria-label="Main navigation">'
+            '<a href="/">Logbook</a><a href="/about/">About</a><a href="/start/">Start</a>'
+            '<a href="/compared/">Guides</a><a href="https://github.com/sstjohn/hfmodem">Source</a>'
+            '</nav></header>'
+        )
+        exact = {'index.html': '/', 'about/index.html': '/about/',
+                 'start/index.html': '/start/', 'compared/index.html': '/compared/'}
+        guide_routes = {f'{route}/index.html' for route in build.ROUTES.values()}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build.build(root)
+            for page in sorted(root.rglob('*.html')):
+                route = page.relative_to(root).as_posix()
+                text = page.read_text()
+                with self.subTest(route=route):
+                    headers = re.findall(r'<header class="masthead">.*?</header>', text, re.S)
+                    if 'http-equiv="refresh"' in text:
+                        self.assertEqual(headers, [])
+                        continue
+                    self.assertEqual(len(headers), 1)
+                    header = headers[0]
+                    self.assertEqual(text.count('aria-label="Main navigation"'), 1)
+                    self.assertEqual(re.sub(r' aria-current="[^"]+"', '', header), expected)
+                    self.assertIn('<link rel="stylesheet" href="/navigation.css">', text)
+                    self.assertLess(text.index(header), text.index('<main'))
+                    current = re.findall(r'<a href="([^"]+)" aria-current="([^"]+)">', header)
+                    if route in exact:
+                        self.assertEqual(current, [(exact[route], 'page')])
+                    elif route in guide_routes:
+                        self.assertEqual(current, [('/compared/', 'location')])
+                    elif route.startswith(('examples/', 'logbook/')):
+                        self.assertEqual(current, [('/', 'location')])
+                    else:
+                        self.assertEqual(current, [])
+                    if route in guide_routes:
+                        self.assertRegex(text, r'</nav></header>\s*<div class="site-header">'
+                                               r'<div class="site-header-inner">\s*'
+                                               r'<nav class="site-nav" aria-label="Modes">'
+                                               r'<a href="../compared/"')
+                    if 'class="contact-heading"' in text:
+                        self.assertRegex(text, r'<span id="badge">[^<]+</span>')
+
+    def test_preview_copies_and_refreshes_navigation_stylesheet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build.build(root)
+            stylesheet = root / 'navigation.css'
+            expected = stylesheet.read_bytes()
+            stylesheet.unlink()
+            refresh = [sys.executable, str(build.ROOT / 'site/tools/preview_pages.py'),
+                       '--output', str(root)]
+            subprocess.run(refresh, check=True)
+            self.assertEqual(stylesheet.read_bytes(), expected)
+            self.assertIn('/navigation.css', Links((root / 'index.html').read_text()).assets)
+            stylesheet.write_text('/* stale preview */')
+            subprocess.run(refresh, check=True)
+            self.assertEqual(stylesheet.read_bytes(), expected)
 
     def test_pactor_operator_guides_are_reachable_and_legacy_anchor_survives(self):
         guides = ('pactor3-operation', 'pactor-robust', 'pactor-unproto',
@@ -282,7 +335,7 @@ class SiteBuild(unittest.TestCase):
             local = [href for href in parsed.hrefs + parsed.assets
                      if not urlsplit(href).scheme and not urlsplit(href).netloc]
             self.assertIn('/style.css', local)
-            self.assertIn('/about/#modes', local)
+            self.assertIn('/compared/', local)
             self.assertEqual([href for href in local if not href.startswith(('/', '#'))], [])
 
     def test_recordings_the_comparison_figures_link_are_published(self):

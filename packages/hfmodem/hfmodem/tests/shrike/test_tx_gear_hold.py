@@ -39,32 +39,35 @@ def recorded_controls():
 
 
 @pytest.mark.parametrize('enabled', [False,True])
-def test_recorded_climb_does_not_spend_two_extra_fields_in_hold_trial(enabled):
+def test_recorded_climb_credits_only_the_break_in_with_or_without_the_hold(enabled):
     host,seam = sender(enabled)
     host.arq.cfg.p3_cs4_parity = False          # VE3KPG 0924-0033 as flown
     for ev in recorded_controls():
         host.on_rx_event(ev)
-    # The even trial holds CS4, so the later CS5s start their walk from SL3.
-    if enabled:
-        assert [sl for sl,_,_ in seam.frames] == [2,3,3,3,2,2,2,2]
-        assert [status for _,status,_ in seam.frames] == [1,2,2,3,3,3,3,3]
-        assert host.arq._buffer_raw == len(BODY)-23-23
-    else:
-        assert [sl for sl,_,_ in seam.frames] == [2,3,3,3,2,1,1,1]
-        assert [status for _,status,_ in seam.frames] == [1,2,2,3,3,3,3,3]
-        assert host.arq._buffer_raw == len(BODY)-23-23
-        assert host.arq._inflight.payload + bytes(host.arq._outbuf) == BODY[23+23:]
-    assert seam.frames[1] == seam.frames[2] and len(seam.frames[1][2]) == 23
-    assert host.arq.tx_acked_bytes == 3+23+23
-    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == BODY[23+23:]
+    # The opening SL3 trial drew CS4 twice and then the break-in's CS1, which
+    # returns it to SL2; the first CS5 steps down to SL1 and the hold has no
+    # level left to keep.
+    assert [sl for sl,_,_ in seam.frames] == [3,3,3,2,1,1,1,1]
+    assert [status for _,status,_ in seam.frames] == [1]*8
+    assert seam.frames[0] == seam.frames[1] == seam.frames[2] and len(seam.frames[0][2]) == 59
+    assert seam.frames[3][2] == seam.frames[0][2][:23]
+    assert all(frame[2] == seam.frames[0][2][:5] for frame in seam.frames[4:])
+    assert host.arq._p3_tx_gear_command == (arq.CS_NAK if enabled else None)
+    assert host.arq.tx_acked_bytes == 3
+    assert host.arq._buffer_raw == len(BODY)
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == BODY
 
 
-def test_a_repeated_cs4_acknowledges_under_the_trial():
+def test_a_repeated_cs4_asks_for_the_trial_again_under_the_hold():
     host,seam = sender()
     control(host,4)
     assert host.arq.tx_seq == 1 and host.arq._p3_tx_gear_command is None
+    trial = seam.frames[-1]
     control(host,4)
-    assert host.arq.tx_seq == 2 and host.arq._buffer_raw == len(BODY)-23
+    assert host.arq.tx_seq == 1 and host.arq._p3_tx_gear_command is None
+    assert seam.frames[-1] == trial and host.arq._buffer_raw == len(BODY)
+    control(host,2)
+    assert host.arq.tx_seq == 2 and host.arq._buffer_raw == len(BODY)-59
 
 
 def test_ack_releases_a_held_cs5():
@@ -74,7 +77,7 @@ def test_ack_releases_a_held_cs5():
     lines = traffic.TrafficLog().control('RX',4,host.arq)
     assert 'HELD NAK / REPEAT seq=1 (trial)' in lines[0]
     control(host,5)
-    assert host.arq.speed_level == 1 and host.arq.tx_seq == 1
+    assert host.arq.speed_level == 2 and host.arq.tx_seq == 1
     control(host,2)  # Actual matching ACK for counter 1.
     assert host.arq.tx_seq == 2 and host.arq._p3_tx_gear_command is None
 

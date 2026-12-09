@@ -1916,7 +1916,7 @@ def search_calls(audio: np.ndarray, mycall: str, fs: int = FS,
 
 @dataclass
 class Packet:
-    payload: bytes        # the data field, less IDLE (`pactor1.field_bytes`)
+    payload: bytes        # the data field, including fixed-width QRT fill
     status: int
     header: int
     baud: int             # 100 or 200
@@ -2335,7 +2335,7 @@ def _packets_from_reads(prepared, breakin, *, occurrences=False):
                     elif key in seen:
                         continue
                     seen.add(key)
-                    args = (pactor1.field_bytes(field, (status >> 2) & 3), status,
+                    args = (pactor1.packet_payload(field, status), status,
                             header, baud, invert, breakin, int(starts[i]))
                     out.append(_WirePacket(*args, pkt) if occurrences else Packet(*args))
     return out
@@ -2628,7 +2628,7 @@ class PacketMemory:
                 if not _crc_pass(row[None, :])[0]:
                     continue
                 pkt = row.tobytes()
-                return Packet(pactor1.field_bytes(pkt[1:-3], (pkt[-3] >> 2) & 3),
+                return Packet(pactor1.packet_payload(pkt[1:-3], pkt[-3]),
                               pkt[-3], pkt[0], baud, invert ^ flipped)
         return None
 

@@ -4,8 +4,9 @@
 """Sample-level link endpoint: the ARQ FSM bound to the two waveform families.
 
 One transmission ("over") is a control burst -- the 8.72 s noncoherent
-floor burst or the 0.711 s fast coherent OFDM burst, per the FSM's tier --
-optionally followed by the OFDM data body the header describes. A fast
+floor burst or the 0.711 s fast coherent OFDM burst, per the FSM's tier, or
+on a narrow profile's floor round a 6-byte narrow control on that profile's
+floor gear -- optionally followed by the data body the header describes. A fast
 header may carry two blocks: an ACK piggybacked ahead of the DATA header.
 All segments are normalised to unit RMS over their active region for consistent
 simulation power accounting; a radio must budget peak drive for each waveform's
@@ -15,10 +16,11 @@ as one analytic sample stream.
 ``on_air`` is the receive front-end: try the fast header (one block, then
 two -- each length is a protocol constant, and every block self-CRCs, so a
 wrong guess just fails), fall back to the floor decode, then demodulate the
-body with the gear/loading/codeword-set the header names. The burst need
-not begin at sample 0: both tiers report the sample they synced at, so the
-same front-end reads a transmitter's own array and a bracket an energy
-segmenter cut out of a stream.
+body with the gear/loading/codeword-set the header names. A connected
+endpoint tries its session's narrow controls before the 44-byte floor block.
+The burst need not begin at sample 0: both tiers report the sample they synced
+at, so the same front-end reads a transmitter's own array and a bracket an
+energy segmenter cut out of a stream.
 """
 
 from __future__ import annotations
@@ -28,14 +30,16 @@ from dataclasses import replace
 from hashlib import sha256
 
 from hfmodem.sabir.fec import QCLDPC
-from hfmodem.sabir.floor.mfsk import SYM, FLOOR_GEARS, FloorModem
+from hfmodem.sabir.floor.mfsk import NARROW_SEG, SYM, FLOOR_GEARS, FloorModem
 from hfmodem.sabir.phy.modem import (FS, GEARS, GUARD_HEAD, GUARD_TAIL, N_GROUPS,
                                      Phy, carrier_groups)
 
 from . import layout, wire
 from .fastctl import FastControl
 from .fsm import ArqConfig, ArqFsm
-from .profiles import BY_ID
+from .profiles import BY_ID, PROFILES
+
+NARROW_PROFILE = {p.floor: p for p in PROFILES.values() if p.floor}
 
 HEADER_SAMPLES = (GUARD_HEAD + GUARD_TAIL
                   + FloorModem().n_symbols(wire.BLOCK_BYTES) * SYM)
@@ -56,24 +60,27 @@ def _unit_rms(wav: np.ndarray) -> np.ndarray:
     return wav / np.sqrt(np.mean(np.abs(body) ** 2))
 
 
-class LinkModem:
+class _LinkModem:
+    _fsm_class = ArqFsm
+
     def __init__(self, cfg: ArqConfig, clock=None, dd: int = 1, session_id_factory=None):
         cfg.control_s = HEADER_SAMPLES / FS
-        self.fsm = ArqFsm(self, cfg, clock, session_id_factory=session_id_factory)
+        self.fsm = self._fsm_class(self, cfg, clock, session_id_factory=session_id_factory)
         self.dd = dd
         self.floor = FloorModem()
         self._connect_parts = []
         self._connect_remaining = 0
-        self.outbox: list[np.ndarray] = []
+        self._outbox: list[np.ndarray] = []
         self.airtime_s = 0.0
         self.delivered = bytearray()
         self.datagrams: list[bytes] = []
-        self.events: list[str] = []
+        self._events: list[str] = []
         self._phys: dict[str, Phy] = {}
         self._cw_n = {name: QCLDPC(GEARS[name].code).n for name in GEARS}
         self.fast = FastControl(self._phy("workhorse"))
         self.short_fast = FastControl(self._phy("workhorse"), wire.CONNECTIONLESS_BYTES)
-        self.ctrl_sends = {"fast": 0, "floor": 0}
+        self.narrow = {g: FloorModem(FLOOR_GEARS[g], seg=NARROW_SEG) for g in NARROW_PROFILE}
+        self._ctrl_sends = {"fast": 0, "floor": 0}
 
     def _phy(self, name: str) -> Phy:
         if name not in self._phys:
@@ -81,15 +88,26 @@ class LinkModem:
         return self._phys[name]
 
     def _push(self, wav: np.ndarray) -> float:
-        self.outbox.append(wav)
+        self._outbox.append(wav)
         self.airtime_s += wav.size / FS
         return wav.size / FS
 
+    def _enqueue(self, wav: np.ndarray, kinds: tuple[int, ...]) -> float:
+        return self._push(wav)
+
+    def _transmit(self, wav, frames, fast, profile=None, loaded=False):
+        return self._enqueue(wav, tuple(frame.type for frame in frames))
+
     def _header_wave(self, payload: bytes, fast: bool) -> np.ndarray:
-        self.ctrl_sends["fast" if fast else "floor"] += 1
+        self._ctrl_sends["fast" if fast else "floor"] += 1
         carrier = self.short_fast if len(payload) == wire.CONNECTIONLESS_BYTES else self.fast
         return _unit_rms(carrier.transmit(payload) if fast
                          else self.floor.transmit(payload))
+
+    def _narrow_wave(self, ctrl: wire.Control, gear: str) -> np.ndarray:
+        self._ctrl_sends["floor"] += 1
+        block = wire.NarrowControl.of(ctrl).pack(self.fsm.session, NARROW_PROFILE[gear].id)
+        return _unit_rms(self.narrow[gear].transmit(block))
 
     # -- ArqIO --------------------------------------------------------------
     def send_control(self, ctrl: wire.Control) -> float:
@@ -97,22 +115,25 @@ class LinkModem:
             self._connect_remaining = ctrl.n_ext
             self._connect_parts = []
             if ctrl.n_ext:
-                self._connect_parts = [self._header_wave(ctrl.pack(), False)]
+                self._connect_parts = [(ctrl, self._header_wave(ctrl.pack(), False))]
                 return (1 + ctrl.n_ext) * HEADER_SAMPLES / FS
         elif ctrl.type == wire.CAPS and self._connect_remaining:
-            self._connect_parts.append(self._header_wave(ctrl.pack(), False))
+            self._connect_parts.append((ctrl, self._header_wave(ctrl.pack(), False)))
             self._connect_remaining -= 1
             if not self._connect_remaining:
-                self._push(np.concatenate(self._connect_parts))
+                frames, waves = zip(*self._connect_parts)
+                self._transmit(np.concatenate(waves), frames, False)
                 self._connect_parts = []
             return 0.0
+        if self.fsm.narrow_gear and ctrl.type in wire.NARROW_TYPES:
+            return self._transmit(self._narrow_wave(ctrl, self.fsm.narrow_gear), (ctrl,), False)
         fast = (self.fsm.bootstrap_fast if ctrl.type in (wire.CONNECT, wire.CONNECT_ACK)
                 else self.fsm.ctrl_fast)
-        return self._push(self._header_wave(ctrl.pack(), fast))
+        return self._transmit(self._header_wave(ctrl.pack(), fast), (ctrl,), fast)
 
     def send_beacon(self, beacon: wire.Beacon) -> float:
         """Emit a connectionless presence beacon on the robust floor waveform."""
-        return self._push(self._header_wave(beacon.pack(), fast=False))
+        return self._transmit(self._header_wave(beacon.pack(), fast=False), (beacon,), False)
 
     def send_datagram(self, data: bytes, profile_name="workhorse", *, fast_header=False):
         """One independently decodable packet. No session and no ACK.
@@ -133,17 +154,22 @@ class LinkModem:
         coded = np.stack([codec.encode_cw(ch) for ch in chunks])
         body, ns = self.encode_body(profile, coded)
         hdr = wire.DatagramHeader(profile.id, ns, len(chunks), len(data), sha256(data).digest()[:8])
-        return self._push(np.concatenate([self._header_wave(hdr.pack(), fast_header), body]))
+        return self._transmit(np.concatenate([self._header_wave(hdr.pack(), fast_header), body]),
+                              (hdr,), fast_header, profile.name)
 
-    def _datagram(self, hdr, body):
+    def _datagram_profile(self, hdr):
         profile = BY_ID.get(hdr.gear)
         if profile is None or profile.bandwidth > self.fsm.cfg.bandwidth_hz:
-            return
+            raise ValueError("unsupported datagram profile")
         profile = replace(profile, frame_cws=64)
         codec = self.fsm.profile_codec(profile.name)
         if hdr.n_cw != (hdr.size + codec.data_bytes - 1) // codec.data_bytes:
-            return
+            raise ValueError("datagram size does not match codeword count")
+        return profile, codec
+
+    def _datagram(self, hdr, body):
         try:
+            profile, codec = self._datagram_profile(hdr)
             llr, _ = self.decode_body(profile, body, hdr.n_symbols, hdr.n_cw)
             chunks, _ = codec.decode_cws(llr)
             if any(ch is None for ch in chunks):
@@ -164,12 +190,15 @@ class LinkModem:
         ctrl = wire.Control(wire.DATA, self.fsm.session, seq=seq, gear=gear,
                             mask=wire.cw_mask(present),
                             aux=wire.data_aux(n_syms, n_cw, nibbles), offset=offset)
+        if self.fsm.narrow_gear:
+            return self._transmit(np.concatenate([self._narrow_wave(ctrl, self.fsm.narrow_gear), body]),
+                                  (ctrl,), False, profile.name)
         fast = self.fsm.ctrl_fast
         pb = self.fsm.pb_ack if fast else None
         hdr = ctrl.pack() if pb is None else pb.pack() + ctrl.pack()
-        return self._push(np.concatenate([
-            self._header_wave(hdr, fast),
-            body]))
+        frames = (ctrl,) if pb is None else (pb, ctrl)
+        return self._transmit(np.concatenate([self._header_wave(hdr, fast), body]),
+                              frames, fast, profile.name, any(nibbles))
 
     def encode_body(self, profile, coded, nibbles=(0,) * 8):
         if profile.floor:
@@ -256,10 +285,10 @@ class LinkModem:
         return extract(llr), self._group_snr(phy, loading, res)
 
     def connected(self, session, peer):
-        self.events.append(f"CONNECTED {peer} session={session}")
+        self._events.append(f"CONNECTED {peer} session={session}")
 
     def disconnected(self):
-        self.events.append("DISCONNECTED")
+        self._events.append("DISCONNECTED")
 
     def state_changed(self, state: str):
         pass
@@ -268,17 +297,16 @@ class LinkModem:
         self.delivered += blob
 
     def log(self, msg: str):
-        self.events.append(msg)
+        self._events.append(msg)
 
     # -- receive front-end ---------------------------------------------------
-    def on_air(self, samples: np.ndarray) -> None:
-        blocks, body_at, hdr_fast = self._header(samples)
+    def _dispatch(self, blocks, body: np.ndarray, hdr_fast: bool) -> None:
         self.fsm.begin_burst()
         for ctrl in sorted(blocks, key=lambda b: b.type != wire.CAPS):
             if ctrl.type == wire.DATAGRAM:
-                self._datagram(ctrl, samples[body_at:])
+                self._datagram(ctrl, body)
             elif ctrl.type == wire.DATA:
-                self._data(ctrl, samples[body_at:], hdr_fast)
+                self._data(ctrl, body, hdr_fast)
             elif wire.BEACON_LO <= ctrl.type <= wire.BEACON_HI:
                 self.on_beacon(ctrl)
             else:
@@ -287,7 +315,7 @@ class LinkModem:
     def on_beacon(self, beacon: wire.Beacon) -> None:
         """A connectionless presence beacon arrived. The bare LinkModem logs
         it; a host-bound modem surfaces it as PeerObserved."""
-        self.events.append(f"BEACON {beacon.call}")
+        self._events.append(f"BEACON {beacon.call}")
 
     def _header(self, samples: np.ndarray):
         """Decode the header region: ([control blocks], body offset, fast?).
@@ -311,6 +339,14 @@ class LinkModem:
             blocks = [wire.Control.unpack(raw[i:i + width]) for i in range(0, len(raw), width)]
             if all(b is not None for b in blocks):
                 return blocks, at + need, True
+        for gear in self._narrow_gears():
+            fm = self.narrow[gear]
+            need = GUARD_HEAD + GUARD_TAIL + fm.n_symbols(wire.NARROW_BYTES) * SYM
+            raw, st = fm.receive(samples[:need + PREROLL], wire.NARROW_BYTES,
+                                 self._narrow_check(gear))
+            ctrl = self._narrow_control(raw, gear)
+            if ctrl is not None:
+                return [ctrl], max(0, int(st["start"]) - GUARD_HEAD) + need, False
         ctrl, at = self._floor_block(samples, 0, PREROLL)
         if ctrl is None:
             raw, st = self.floor.receive(samples[:HEADER_SAMPLES + PREROLL], wire.CONNECTIONLESS_BYTES)
@@ -328,6 +364,29 @@ class LinkModem:
                     blocks.append(extension)
         return blocks, at + HEADER_SAMPLES, False
 
+    def _narrow_gears(self) -> list[str]:
+        """Floor gears a narrow control may arrive on, the session's own first.
+
+        Every gear, not only advertised receive profiles: an ACK comes back
+        on the gear of the DATA it answers, which only the peer had to accept.
+        """
+        if self.fsm.state != "CONNECTED":
+            return []
+        return sorted(self.narrow, key=lambda g: g != self.fsm.narrow_gear)
+
+    def _narrow_check(self, gear: str):
+        session, profile = self.fsm.session, NARROW_PROFILE[gear].id
+        return lambda block: wire.NarrowControl.unpack(block, session, profile) is not None
+
+    def _narrow_control(self, raw: bytes | None, gear: str) -> wire.Control | None:
+        """A narrow block decoded on ``gear`` -> the full control it stands for."""
+        profile = NARROW_PROFILE[gear]
+        n = None if raw is None else wire.NarrowControl.unpack(raw, self.fsm.session, profile.id)
+        if n is None:
+            return None
+        n_syms = n.mask.bit_count() * FloorModem(FLOOR_GEARS[gear]).n_symbols(22)
+        return self.fsm.widen(n, profile.id, n_syms)
+
     def _floor_block(self, samples: np.ndarray, at: int, slack: int = 1024):
         """One floor block near ``at`` -> (it or None, where it really was).
 
@@ -339,7 +398,26 @@ class LinkModem:
         if raw is None:
             return None, at
         # the floor syncs on the tone stream; the burst opens a guard earlier
-        return wire.Control.unpack(raw), max(0, at + int(st["start"]) - GUARD_HEAD)
+        return self._unpack(raw), max(0, at + int(st["start"]) - GUARD_HEAD)
+
+    def _unpack(self, raw: bytes):
+        """A CRC-clean floor block -> its control, naming a handshake that only
+        another wire version would accept."""
+        ctrl = wire.Control.unpack(raw)
+        if (ctrl is None and len(raw) == wire.BLOCK_BYTES
+                and raw[0] in (wire.CONNECT, wire.CONNECT_ACK) and raw[1] != wire.WIRE_VERSION):
+            name = "CONNECT" if raw[0] == wire.CONNECT else "CONNECT_ACK"
+            self.log(f"ignored a {name} for wire version {raw[1]}; this station speaks "
+                     f"{wire.WIRE_VERSION}")
+        return ctrl
+
+    @staticmethod
+    def _data_shape(ctrl: wire.Control):
+        n_syms, n_cw, nibbles = wire.parse_data_aux(ctrl.aux)
+        mask = int.from_bytes(ctrl.mask, "little")
+        if not 0 < n_cw <= 64 or mask >> n_cw:
+            raise ValueError("invalid DATA codeword mask")
+        return n_syms, mask.bit_count(), nibbles
 
     def _data(self, ctrl: wire.Control, body: np.ndarray,
               hdr_fast: bool) -> None:
@@ -348,18 +426,15 @@ class LinkModem:
         profile = self.fsm.rx_profile(ctrl.gear)
         if profile is None:
             return
-        n_syms, n_cw, nibbles = wire.parse_data_aux(ctrl.aux)
-        if not 0 < n_cw <= 64 or int.from_bytes(ctrl.mask, "little") >> n_cw:
-            return
-        present = wire.mask_indices(ctrl.mask, n_cw)
         try:
-            duration = self.body_duration(profile, n_syms, len(present), nibbles)
+            n_syms, n_present, nibbles = self._data_shape(ctrl)
+            duration = self.body_duration(profile, n_syms, n_present, nibbles)
         except ValueError:
             return
         if not self.fsm.on_data_header(ctrl, duration):
             return
         try:
-            cw_llrs, group_snr = self.decode_body(profile, body, n_syms, len(present), nibbles)
+            cw_llrs, group_snr = self.decode_body(profile, body, n_syms, n_present, nibbles)
         except ValueError:
             cw_llrs = group_snr = None
         self.fsm.on_data(ctrl, cw_llrs, group_snr, hdr_fast)
@@ -381,3 +456,33 @@ class LinkModem:
                 med = max(float(np.median(snr[sel])), 1e-6)
                 out.append(10 * np.log10(med))
         return out
+
+
+class LinkModem(_LinkModem):
+    @property
+    def events(self) -> list[str]:
+        return self._events
+
+    @events.setter
+    def events(self, value: list[str]) -> None:
+        self._events = value
+
+    @property
+    def ctrl_sends(self) -> dict[str, int]:
+        return self._ctrl_sends
+
+    @ctrl_sends.setter
+    def ctrl_sends(self, value: dict[str, int]) -> None:
+        self._ctrl_sends = value
+
+    def on_air(self, samples: np.ndarray) -> None:
+        blocks, body_at, hdr_fast = self._header(samples)
+        self._dispatch(blocks, samples[body_at:], hdr_fast)
+
+    @property
+    def outbox(self) -> list[np.ndarray]:
+        return self._outbox
+
+    @outbox.setter
+    def outbox(self, value: list[np.ndarray]) -> None:
+        self._outbox = value

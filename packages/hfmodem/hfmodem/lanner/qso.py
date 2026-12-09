@@ -282,6 +282,9 @@ class Session:
         self._afc_due = 0
         self._frames: deque[bool] = deque(maxlen=SQUELCH_FRAMES)
         self._heard = ''
+        #: Called on the session thread with every frame the squelch passes, rejected
+        #: ones included; for a station with no screen.
+        self.hear = None
         self._sent_tail = ''
         self.id_at = None
         self._lines = {'RX': '', 'TX': ''}
@@ -438,6 +441,16 @@ class Session:
         with self._lock:
             if self.typeahead:
                 self.typeahead.pop()
+
+    def clear(self):
+        """Drop the typeahead; what has already been handed to the transmitter still goes."""
+        with self._lock:
+            self.typeahead.clear()
+
+    def interject(self, text: str):
+        """Put text ahead of the typeahead, next after what the transmitter already holds."""
+        with self._lock:
+            self.typeahead[:0] = text.upper()
 
     def macro(self, index: int):
         with self._lock:
@@ -845,10 +858,12 @@ class Session:
     def _decoded(self, events):
         for event in events:
             self._frames.append(event.accepted)
-            if not (event.accepted and event.text):
-                continue
             read = sum(self._frames) / len(self._frames)
             if read < self.squelch - (SQUELCH_OPEN - SQUELCH_DROP):
+                continue
+            if self.hear is not None:
+                self.hear(event)
+            if not (event.accepted and event.text):
                 continue
             self._heard = (self._heard + event.text)[-2000:]
             if self._candidate is not None and self.mycall:
@@ -882,10 +897,13 @@ class Session:
             self._retune(centre, 'AFC')
 
     def _fit(self, audio):
-        """The centre within ±20 Hz that puts the most energy in a unit-wide band at each tone."""
+        """The centre within ±20 Hz that puts the most energy in a unit-wide band at each tone,
+        or the current one over digital silence, where every candidate ties at zero."""
         power = np.abs(np.fft.rfft(audio * np.hanning(len(audio)))) ** 2
         freqs = np.fft.rfftfreq(len(audio), 1 / FS)
         total = np.concatenate(([0.0], np.cumsum(power)))
+        if not total[-1]:
+            return self.rx_centre
 
         def band(hz):
             lo, hi = np.searchsorted(freqs, [hz - self.rate.baud / 2, hz + self.rate.baud / 2])

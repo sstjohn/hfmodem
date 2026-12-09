@@ -260,6 +260,8 @@ def test_run_receive_first_ack_handoff(tmp_path, monkeypatch, loop_trace, word):
         result = read(live, raster, tx, rx, *args, **kwargs)
         assert trace.active is not None and not gc.isenabled()
         interrupted.append(trace.active)
+        # A P4 hand-off is never armed PACTOR-1-only, so the session decodes more.
+        rx.host.decode_pactor1_only = False
         rx.host.p4_after_first_ack = True
         rx.host.p1_stalled = False
         tx.p4_link_options = SimpleNamespace()

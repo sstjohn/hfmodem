@@ -6,8 +6,8 @@
 The loop it replaced ran one 960-point transform and one median per millisecond
 of audio, in Python, and on the P3 arms of 2026-11-06 held the interpreter long
 enough to make the FTDX10's audio callback 5-11 ms late. `_reference` is that
-loop verbatim; every segment here is real audio, with P1 control bursts in it and
-without.
+loop with `CS_RANGE`'s floor added; every segment here is real audio, with P1
+control bursts in it and without.
 """
 from __future__ import annotations
 
@@ -46,14 +46,19 @@ def _reference(seg):
     band = (f > 300) & (f < 2600)
     tone = ((f > 1360) & (f < 1440)) | ((f > 1560) & (f < 1640))
     wideband = (f > 1900) & (f < 2500)
-    p1, wide, ts = [], [], []
+    p1, wide, g, peak, ts = [], [], [], [], []
     for i in range(0, seg.size - w, h):
         F = rxfront._Spectrum(seg[i:i + w]).mag
-        g = np.median(F[band]) + 1e-12
-        p1.append(F[tone].mean() / g)
-        wide.append(F[wideband].mean() / g)
+        g.append(np.median(F[band]))
+        peak.append(F[band].max())
+        p1.append(F[tone].mean())
+        wide.append(F[wideband].mean())
         ts.append((i + w / 2) / FS)
-    return np.array(p1), np.array(wide), np.array(ts)
+    reach = int(round(rxfront.CS_RANGE_S / rxfront.CS_HOP_S))
+    floor = [max(peak[max(0, k - reach):k + reach + 1]) * rxfront.CS_RANGE
+             for k in range(len(peak))]
+    g = np.maximum(g, floor) + 1e-12
+    return np.array(p1) / g, np.array(wide) / g, np.array(ts)
 
 
 def _same(seg):

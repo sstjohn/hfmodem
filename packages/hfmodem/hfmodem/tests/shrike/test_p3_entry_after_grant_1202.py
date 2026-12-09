@@ -321,7 +321,7 @@ def gateway_wav(path, slots):
     out = np.zeros((slots + 2) * SLOT_N, np.float32)
     for k in range(GRANT_FROM + GRANTS):
         word = (pactor1.CS_SPEED if k == 0 else pactor1.CS_59A if k >= GRANT_FROM
-                else pactor1.CS_ACK_A if k % 2 else pactor1.CS_ACK_B)
+                else pactor1.CS_ACK_B if k % 2 else pactor1.CS_ACK_A)
         rf = onair._trim_silence(np.asarray(pactor1.control_signal(word, invert=k % 2),
                                             np.float32))
         at = k * SLOT_N + round((spec.P1_PACKET_S + .090) * FS)

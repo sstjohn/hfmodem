@@ -30,6 +30,8 @@ INPUTS = (
 TOOLCHAINS = frozenset({
     ("macOS arm64", "Apple clang version 21.0.0 (clang-2100.1.1.101)"),
     ("macOS arm64", "Apple clang version 21.0.0 (clang-2100.4.1.1)"),
+    # The station M4 Air's Command Line Tools.
+    ("macOS arm64", "Apple clang version 12.0.0 (clang-1200.0.32.29)"),
     # shackbook: replace None with the recorded cc --version first line in a
     # reviewed commit. None cannot match an observation; recording never adds it.
     ("Linux x86_64", None),

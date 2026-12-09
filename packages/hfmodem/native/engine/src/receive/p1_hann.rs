@@ -15,6 +15,9 @@ pub const STAGE: &str = "RX_STAGE:p1.front_end:v1";
 pub const BINS: usize = 45;
 pub const HOP: usize = 48;
 pub const WINDOW: usize = 960;
+/// `rxfront.CS_RANGE` and `CS_RANGE_S` in frames of `HOP`.
+const RANGE: f64 = 1e-3;
+const RANGE_FRAMES: usize = 50;
 pub const MAX_SAMPLES: usize = 16 * 48000;
 pub(crate) const BLOCKS: usize = WINDOW / HOP;
 const BLOCK_PAIRS: usize = BLOCKS / 2;
@@ -190,6 +193,8 @@ pub(crate) async fn profile_work<B: Blocks>(
     if count == 0 {
         return Ok(profile);
     }
+    let mut medians: Lease<f64> = super::work::prepared_capacity(count).await;
+    let mut peaks: Lease<f64> = super::work::prepared_capacity(count).await;
     let mut blocks = arrayvec::ArrayVec::<B::Held, BLOCKS>::new();
     for frame in 0..count {
         while blocks.len() < BLOCKS {
@@ -226,13 +231,12 @@ pub(crate) async fn profile_work<B: Blocks>(
         });
         let mut sorted = magnitudes;
         let (_, median, _) = sorted.select_nth_unstable_by(BINS / 2, f64::total_cmp);
-        let floor = *median + 1e-12;
-        profile
-            .p1
-            .push(((magnitudes[21] + magnitudes[25]) / 2.0) / floor);
+        medians.push(*median);
+        peaks.push(magnitudes.iter().copied().fold(0.0, f64::max));
+        profile.p1.push((magnitudes[21] + magnitudes[25]) / 2.0);
         profile
             .wide
-            .push((magnitudes[32..43].iter().sum::<f64>() / 11.0) / floor);
+            .push(magnitudes[32..43].iter().sum::<f64>() / 11.0);
         profile
             .centres
             .push((frame * HOP + WINDOW / 2) as f64 / 48000.0);
@@ -247,6 +251,20 @@ pub(crate) async fn profile_work<B: Blocks>(
             source.release(blocks.pop().unwrap());
         }
         super::work::checkpoint().await;
+    }
+    // `rxfront.CS_RANGE`: no median is believed more than 60 dB under the
+    // loudest bin within `CS_RANGE_S` (50 frames) of it.
+    for frame in 0..count {
+        let near = peaks[frame.saturating_sub(RANGE_FRAMES)..(frame + RANGE_FRAMES + 1).min(count)]
+            .iter()
+            .copied()
+            .fold(0.0, f64::max);
+        let floor = medians[frame].max(near * RANGE) + 1e-12;
+        profile.p1[frame] /= floor;
+        profile.wide[frame] /= floor;
+        if frame % 256 == 255 {
+            super::work::checkpoint().await;
+        }
     }
     Ok(profile)
 }

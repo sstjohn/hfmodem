@@ -7,7 +7,9 @@ Session controls are 44 bytes: type, version, fresh uint64 session identifier,
 32 type-specific bytes, CRC16. DATA carries a uint32 transmission generation,
 absolute uint16 profile plus handover flag, bitmap, geometry and uint64 stream
 offset. CONNECT explicitly names both peers. Connectionless types remain compact
-22-byte blocks. The robust decoder's bounded length hypotheses are CRC screened.
+22-byte blocks. A narrow-profile round's DATA, ACK, TURN and TURN_REQ shrink to
+6-byte narrow controls. The robust decoder's bounded length hypotheses are CRC
+screened.
 
 """
 
@@ -22,7 +24,7 @@ from hfmodem.sabir.phy.modem import CONST_BPC, Gear, carrier_groups
 
 BLOCK_BYTES = 44
 CONNECTIONLESS_BYTES = 22
-WIRE_VERSION = 2
+WIRE_VERSION = 3
 CAPS_BYTES = 31
 MAX_CAPS = 3
 CAPS = 10
@@ -188,6 +190,76 @@ class Control:
             if t == DATA and (c.gear & ~(GEAR_MASK | HANDOVER) or not 1 <= c.aux[2] <= 64 or c.aux[7]):
                 return None
         return c
+
+
+# -- narrow controls (§6.2.1) --------------------------------------------------
+NARROW_BYTES = 6
+NARROW_TYPES = (DATA, ACK, TURN, TURN_REQ)
+NARROW_SEQ, NARROW_CWS, NARROW_OFFSET = 16, 4, 1 << 16
+
+
+def _narrow_crc(session: int, profile: int, body: bytes) -> bytes:
+    return crc16(session.to_bytes(8, "big") + profile.to_bytes(2, "big") + body).to_bytes(2, "big")
+
+
+@dataclass(frozen=True)
+class NarrowControl:
+    """A narrow-profile round's control: 32 bits under a keyed CRC16.
+
+    It rides the round's own floor gear. Fields are truncated to what a
+    stop-and-wait round can confuse: generation mod 16, stream offset mod
+    2**16, at most four codewords; ``ArqFsm.widen`` restores them against the
+    session. The CRC is seeded with the session identifier and the profile ID,
+    so the block means nothing outside its session, and the first copy of a
+    repeated block never passes for a block on a lesser gear. Every unused bit
+    must be zero: with a 16-bit CRC they are most of what stops a list decoder
+    from passing noise.
+    """
+    type: int
+    seq: int = 0
+    n_cw: int = 0
+    mask: int = 0
+    flags: int = 0
+    offset: int = 0
+
+    @classmethod
+    def of(cls, c: Control) -> "NarrowControl":
+        mask = int.from_bytes(c.mask, "little")
+        n_cw = parse_data_aux(c.aux)[1] if c.type == DATA else 0
+        return cls(c.type, c.seq % NARROW_SEQ, n_cw, mask,
+                   c.gear if c.type == ACK else 0, c.offset % NARROW_OFFSET)
+
+    def pack(self, session: int, profile: int) -> bytes:
+        kind = NARROW_TYPES.index(self.type)
+        if self.seq >= NARROW_SEQ or self.offset >= NARROW_OFFSET:
+            raise ValueError("narrow control fields are truncated before packing")
+        if self.type == DATA:
+            if not 1 <= self.n_cw <= NARROW_CWS or self.mask >> self.n_cw or not self.mask:
+                raise ValueError("narrow DATA carries one to four codewords")
+            word = self.seq << 26 | (self.n_cw - 1) << 24 | self.mask << 20 | self.offset
+        elif self.type == ACK:
+            if self.mask >> NARROW_CWS or self.flags & ~(ACK_TRAFFIC | ACK_TOOK_ROLE):
+                raise ValueError("invalid narrow ACK")
+            word = self.seq << 26 | self.flags << 24 | self.mask << 20
+        else:
+            word = 0
+        body = (kind << 30 | word).to_bytes(4, "big")
+        return body + _narrow_crc(session, profile, body)
+
+    @classmethod
+    def unpack(cls, buf: bytes, session: int, profile: int) -> "NarrowControl | None":
+        if (len(buf) != NARROW_BYTES or not session
+                or _narrow_crc(session, profile, buf[:4]) != buf[4:]):
+            return None
+        word = int.from_bytes(buf[:4], "big")
+        t = NARROW_TYPES[word >> 30]
+        seq, top, mask, low = word >> 26 & 15, word >> 24 & 3, word >> 20 & 15, word & 0xFFFFF
+        if t == DATA:
+            valid = mask and not mask >> top + 1 and low < NARROW_OFFSET
+            return cls(t, seq, top + 1, mask, offset=low) if valid else None
+        if t == ACK:
+            return None if low else cls(t, seq, mask=mask, flags=top)
+        return None if word & 0x3FFFFFFF else cls(t)
 
 
 @dataclass(frozen=True)

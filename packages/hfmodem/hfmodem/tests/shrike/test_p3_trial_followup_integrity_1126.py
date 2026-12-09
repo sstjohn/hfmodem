@@ -11,7 +11,7 @@ from hfmodem.tests.shrike.test_p3_trial_integrity_1126 import (
 
 
 @pytest.mark.parametrize('qrt,answer', [(False, 4), (True, 2)])
-def test_even_trial_followup_cs4_or_qrt_cs2_cannot_confirm_unread_mail(qrt, answer):
+def test_even_trial_followup_cs4_or_qrt_cs2_confirms_the_repeated_trial(qrt, answer):
     message = (bytes(range(32, 127)) * 3)[:72 if qrt else 236]
     host, seam = _sender(message, sl=1, seq=3, long_cycle=True)
     a = host.arq
@@ -20,22 +20,25 @@ def test_even_trial_followup_cs4_or_qrt_cs2_cannot_confirm_unread_mail(qrt, answ
     trial = seam.frames[-1]
     assert (trial[0], trial[1] & 3, len(trial[2])) == (2, 0, 36)
     cycle(host, 4)
+    # The CS4 over the trial asked for it again and credited nothing.
+    assert seam.frames[-1] == trial
+    assert a.tx_acked_bytes == host.sent_total == len(head)
     if qrt:
         a.on_host_disconnect()
     cycle(host, 6)
     # Pending QRT supplies a new packet, not an idle recovery probe. It takes
-    # c1 while the ambiguous c0 trial remains retained without byte credit.
+    # c1 while the CS6 over c0's second copy waits for the following answer.
     assert (a._inflight.seq, a._inflight.sent_sl) == (1, 2)
     assert bool(a._inflight.status & spec.STATUS_QRT) == qrt
     assert a._p3_unsettled.seq == 0 and a._p3_unsettled.payload == trial[2]
     assert a.tx_acked_bytes == host.sent_total == len(head)
+    follow = seam.frames[-1][2]
     cycle(host, answer)
     a.on_host_abort()
 
-    # The following counter's reply cannot distinguish an unread trial from
-    # a peer repeating its last answer to c3, even after a keyed goodbye.
-    _assert_retained(host, message, peer_read=head)
+    # A CS4 that follows the CS6 is c1's acknowledgement, as its CS2 is, and
+    # either settles the trial the CS6 answered.
+    credited = len(head) + len(trial[2]) + len(follow)
+    assert a.tx_acked_bytes == credited
+    _assert_retained(host, message, peer_read=message[:credited])
     _assert_identical_counters(seam.frames)
-    retained = a.transfer_unconfirmed
-    assert retained['counter'] == 0 and retained['field'] == trial[2]
-    assert retained['suffix'] == message[len(head) + len(trial[2]):]

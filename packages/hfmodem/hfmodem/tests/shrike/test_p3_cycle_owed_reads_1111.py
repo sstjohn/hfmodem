@@ -38,6 +38,7 @@ def hold_receive(s, tx, g, live, *, flowing=True, whole=None, prev_start=None):
                  whole=live.audio[:0] if whole is None else whole,
                  prev_start=live.pos if prev_start is None else prev_start,
                  settle_n=1920, flowing=flowing, quiet=False, listen=False,
+                 p2_prefix=live.audio[:0], p2_origin=live.pos,
                  args=SimpleNamespace(replay=True))
     exec(compile(code, onair.__file__, 'exec'), scope)
     return scope

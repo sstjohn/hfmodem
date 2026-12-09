@@ -38,8 +38,9 @@ retry from colliding with a legal extension reply. It increases the wait when no
 peer answers, without delaying a successfully decoded response. Five unanswered
 floor attempts take 228 seconds; the default fast probe adds 3.421 seconds.
 
-Every session block is 44 bytes. Bytes 0–9 contain packet type, wire discriminator
-2 and a nonzero 64-bit session identifier. The caller chooses a fresh random
+Every session block except a narrow round's 6-byte narrow control (SPEC.md
+§6.2.1) is 44 bytes. Bytes 0–9 contain packet type, wire discriminator
+3 and a nonzero 64-bit session identifier. The caller chooses a fresh random
 identifier for each new connection attempt; retries retain it. Integer fields are
 big-endian unless explicitly stated otherwise. Every block ends in CRC-16/CCITT-
 FALSE, big-endian, over all preceding bytes.

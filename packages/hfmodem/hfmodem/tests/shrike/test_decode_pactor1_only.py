@@ -26,12 +26,19 @@ def _parsed(monkeypatch, *flags):
 
 
 @pytest.mark.parametrize('flags,restricted,p1_only', [
-    ([], False, False), (['--pactor1-only'], False, True),
+    ([], False, False), (['--pactor1-only'], True, True),
+    (['--pactor1-only', '--connect', 'robust'], True, True),
+    (['--pactor1-only', '--connect', 'robust', '--after-robust', 'p2'], False, False),
     (['--decode-pactor1-only'], True, True),
     (['--decode-pactor1-only', '--pactor1-only'], True, True),
+    # A mail arm is made PACTOR-1-only by `_arm_defaults`, after the flags.
+    (['--mail-fetch'], True, True),
+    (['--mail-fetch', '--pactor3-only'], False, False),
 ])
 def test_flag_defaults_and_implication(monkeypatch, flags, restricted, p1_only):
     args = _parsed(monkeypatch, *flags)
+    onair._timing_trial_defaults(args)
+    onair._arm_defaults(args)
     assert args.decode_pactor1_only is restricted
     assert args.pactor1_only is p1_only
 

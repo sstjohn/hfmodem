@@ -52,6 +52,8 @@ def test_dense_sl2_gate_takes_python_receive_branch(side, monkeypatch):
         out *= 1 - side * 1e-10
 
     monkeypatch.setattr(native, 'p3_sampled', across_gate)
+    # Linux samples SL2 natively; macOS routes six tones to numpy.
+    monkeypatch.setattr(api, '_NATIVE_SAMPLED_TONES', float('inf'))
     bank = rxfront._sampled_baseband(audio, path.tones, idx)
     assert all(isinstance(z, np.ndarray) for z in bank.values())
     native_header = api.header_of(dict(bank), starts, path, backend='native')

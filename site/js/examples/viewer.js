@@ -3,6 +3,17 @@
 import {frequencyView,eventLabel,signalDescription,setWaveforms,waveformRows,linkState,radioMode,packetAt,packetProgress,symbolVisible,exchangeNote,evidenceClass,evidenceAvailable,directionLabel,playbackSummary,matchesEvent,byteRecords,hexDump,readableBytes,trafficBytes,exchangeRows,packetAnatomy,listenSources} from './link-state.js?v=logbook-1202-3';
 import {installDeskEmbedding} from './desk-embed.mjs';
 import {unpackRaster} from './raster-codec.mjs';
+const compactSpectrum = document.querySelector('.contact-band [data-spectrum-url]');
+if (compactSpectrum) {
+ const detail = new Image();
+ detail.src = compactSpectrum.dataset.spectrumUrl;
+ detail.decode().then(() => {
+  detail.className = 'spectrum-detail';
+  detail.alt = compactSpectrum.alt;
+  compactSpectrum.replaceWith(detail);
+ }, () => {});
+}
+
 const $ = id => document.getElementById(id);
 const state = {time:0, playing:false, selected:null, loop:null, events:[], cache:new Map(), tiles:new Map(), generation:0, eventPage:0};
 let manifest, base, artifacts, lastTick=0, lastDraw=0;
@@ -76,9 +87,11 @@ async function play(){
 function select(e){stop();state.loop=null;state.selected=e;setTime(e.t0);$('selection').textContent=`Inspecting ${e.id}`;document.querySelectorAll('#events button').forEach(n=>n.classList.toggle('selected',n.dataset.id===e.id));$('cloud').value='frame';if(document.body.dataset.contact)syncAudio();draw();}
 function fields(id,data){const key=JSON.stringify(data);if($(id).dataset.content===key)return;$(id).dataset.content=key;$(id).replaceChildren();for(const [k,v] of Object.entries(data)){if(v==null||v==='')continue;const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=String(v);$(id).append(dt,dd);}}
 function details(e){
- fields('details',e?{Event:eventLabel(e),Waveform:radioMode(e,manifest.protocol,manifest.bw_hz),Result:e.status,Time:`${seconds(e.t0)} – ${e.t1==null?'Open':seconds(e.t1)}`,Direction:directionLabel(e,manifest),Details:e.detail}:{Selection:'Choose a frame, or play the recording.'});
+ const sender=e?.sender_evidence;
+ const detail=sender?e.detail?.replace(/ Waveform identity; sender not established\.$/,''):e?.detail;
+ fields('details',e?{Event:eventLabel(e),Waveform:radioMode(e,manifest.protocol,manifest.bw_hz),Result:e.status,Time:`${seconds(e.t0)} – ${e.t1==null?'Open':seconds(e.t1)}`,Direction:directionLabel(e,manifest),Details:detail}:{Selection:'Choose a frame, or play the recording.'});
  fields('metrics',e?{'Symbol SNR':e.snr_db!=null?`${e.snr_db.toFixed(1)} dB · decoder estimate`:'Not measured','Carrier offset':e.offset_hz!=null?`${e.offset_hz.toFixed(2)} Hz`:'Not measured','Modem quality':e.quality!=null?`${e.quality} / 100 · decoder score, not SNR`:null,Combining:e.combined||/combining|CRC pass after/.test(e.status)?'Decoded using multiple transmissions; dots show this transmission.':null}:{});
- fields('evidence',e?{Attribution:e.attribution||'Attribution basis not stored in this replay',Source:e.identity_provenance||e.origin,'Live record':e.live_evidence?`Line ${e.live_evidence.line} · SHA-256 ${e.live_evidence.sha256}`:null,'Replay result':e.replay_evidence?`${e.replay_evidence.kind} · ${e.replay_evidence.status}`:null,'Payload/symbol evidence':e.payload_provenance,'Not identified':e.not_identified_reason,'Timing precision':e.timing_precision||'See recording alignment below','Result available':`${seconds(e.available_at_s??e.t1??e.t0)}${e.available_at_s==null?' · frame-end proxy; decoder latency not recorded':''}`,'Original receiver log':e.original_observations?.join(' → '),'Session log':e.transmit_label,'Supporting evidence':e.observations?.map(o=>`${eventLabel(o)} · ${o.status} · ${o.origin}`).join('\n')}:{});
+ fields('evidence',e?{Attribution:e.attribution||'Attribution basis not stored in this replay','Sender log lines':sender?.log_lines?.join(', '),'Turn evidence':sender?.turn_events?.join(', '),Source:e.identity_provenance||e.origin,'Live record':e.live_evidence?`Line ${e.live_evidence.line} · SHA-256 ${e.live_evidence.sha256}`:null,'Replay result':e.replay_evidence?`${e.replay_evidence.kind} · ${e.replay_evidence.status}`:null,'Payload/symbol evidence':e.payload_provenance,'Not identified':e.not_identified_reason,'Timing precision':e.timing_precision||'See recording alignment below','Result available':`${seconds(e.available_at_s??e.t1??e.t0)}${e.available_at_s==null?' · frame-end proxy; decoder latency not recorded':''}`,'Original receiver log':e.original_observations?.join(' → '),'Session log':e.transmit_label,'Supporting evidence':e.observations?.map(o=>`${eventLabel(o)} · ${o.status} · ${o.origin}`).join('\n')}:{});
 }
 function filterEvents(reset=false){
  if(reset)state.eventPage=0;
@@ -305,7 +318,8 @@ function showAnatomy(e){
  $('anatomyNote').textContent=e?(a.current?`${a.current.label} · ${a.current.basis}`:a.parts.map(p=>`${p.label}: ${p.basis}`).join(' '))+' Recording inspection shows known section boundaries ahead of playback. Click a section to seek.':'';
 }
 function draw(){if(!manifest)return;const gen=++state.generation;showLinkState();timeline();const e=state.selected||packetAt(state.events,state.time);packetCaption(e);details(state.selected||e);showBytes(e);showExchange();showAnatomy(e);Promise.all([waterfall(gen),cloud(e,gen),comparisons(e,gen)]).then(()=>{if(gen===state.generation&&state.plotLoadError){state.plotLoadError=false;$('notice').textContent=(manifest.sources||[]).filter(s=>s.offset_s===null).map(s=>`${sourceName(s.id)} is unaligned. ${s.alignment}`).join('\n');}}).catch(error=>{if(gen!==state.generation)return;state.plotLoadError=true;$('notice').textContent=`${error.message}. The affected plot retains its last loaded view. Seek again to retry.`;});}
-async function load(index){stop();state.loop=null;state.generation++;const a=artifacts[index];manifest=a.manifest;base=a.base;state.cache.clear();state.tiles.clear();state.events=await json(manifest.events);clearSelection();setTime(0);$('seek').max=manifest.duration_s;if($('title'))$('title').textContent=`${manifest.call} · ${manifest.protocol}${manifest.protocol==='VARA'?' BW'+manifest.bw_hz:''}`;if($('subtitle'))$('subtitle').textContent=`${manifest.started_utc} · ${manifest.recording.kind} · ${seconds(manifest.duration_s)}`;const listenable=listenSources(manifest);if(listenable.length)$('audio').src=listenable[0].url;else $('audio')?.removeAttribute('src');$('badge').textContent=manifest.protocol;
+async function load(index){stop();state.loop=null;state.generation++;const a=artifacts[index];manifest=a.manifest;base=a.base;state.cache.clear();state.tiles.clear();state.events=await json(manifest.events);clearSelection();setTime(0);$('seek').max=manifest.duration_s;if($('title'))$('title').textContent=`${manifest.call} · ${manifest.protocol}${manifest.protocol==='VARA'?' BW'+manifest.bw_hz:''}`;if($('subtitle'))$('subtitle').textContent=`${manifest.started_utc} · ${manifest.recording.kind} · ${seconds(manifest.duration_s)}`;const listenable=listenSources(manifest);if(listenable.length)$('audio').src=listenable[0].url;else $('audio')?.removeAttribute('src');
+ const legacyBadge=document.querySelector('header #badge');if(legacyBadge)legacyBadge.textContent=manifest.protocol;
 const frequency=manifest.waterfall?frequencyView(manifest):{maximum:0,expected:false};$('frequencyRange').replaceChildren(new Option(`Full recording · 0–${frequency.maximum} Hz`,'full'),...(frequency.expected?[new Option(`Expected signal · ${manifest.bw_hz} Hz`,'signal')]:[]));
 const rows=waveformRows(manifest.protocol,manifest.bw_hz);$('modeGuide').closest('table').hidden=!rows.length;$('modeGuide').replaceChildren(...rows.map(r=>{const tr=document.createElement('tr');for(const value of [`${r.protocol} ${r.protocol==='VARA'?'L':'SL'}${r.level}`,`${r.family} · ${r.modulation}`,`${r.carrier_count}`]){const td=document.createElement('td');td.textContent=value;tr.append(td);}return tr;}));
 $('listenSource')?.replaceChildren(...listenable.map(s=>new Option(sourceName(s.id),s.id)));if($('listenSource'))$('listenSource').hidden=!listenable.length;if($('listen')){$('listen').disabled=!listenable.length;if(!listenable.length)$('listen').checked=false;$('listen').title=listenable.length?'':'This example has no recording audio.';}
@@ -313,7 +327,15 @@ $('sourcekind').textContent=({'rig rx':'Waterfall & RX: rig receiver input.','ri
 if(manifest.sources?.some(s=>s.kind==='rig tap'&&s.offset_s!==null))$('sourcekind').textContent+=' TX inspection: aligned monitor tap.';
 $('sourcefile').href=manifest.recording.url||'./manifest.json';$('sourcefile').textContent=manifest.recording.url?decodeURIComponent(manifest.recording.url.split('/').at(-1)):'Recording details';
 const comparison=manifest.comparison;
-$('comparison').textContent=comparison?.logged_rx_overs!=null?`Original session: ${comparison.logged_rx_overs} incoming data overs logged. This replay: ${comparison.replayed_rx_frames} CRC-valid received data frames. Replay may be incomplete; the logbook outcome comes from the original session.`:manifest.protocol==='PACTOR'?'PACTOR replay · packets, control words and signal candidates are distinguished. Combined decodes are labelled; replay does not replace the original session outcome.':'Replay findings are incomplete observations of the recording; they do not replace the original session outcome.';
+if(document.body.dataset.contact){
+ const count=comparison?.replayed_rx_frames;
+ const live=Math.max(Number(document.body.dataset.liveReceived),comparison?.logged_rx_overs??0);
+ const show=count>0&&count>=live;
+ $('comparison').hidden=!show;
+ $('comparison').textContent=show?`${count} CRC-valid received data frames`:'';
+}else{
+ $('comparison').textContent=comparison?.logged_rx_overs!=null?`Original session: ${comparison.logged_rx_overs} incoming data overs logged. This replay: ${comparison.replayed_rx_frames} CRC-valid received data frames. Replay may be incomplete; the logbook outcome comes from the original session.`:manifest.protocol==='PACTOR'?'PACTOR replay · packets, control words and signal candidates are distinguished. Combined decodes are labelled; replay does not replace the original session outcome.':'Replay findings are incomplete observations of the recording; they do not replace the original session outcome.';
+}
 $('provenance').textContent=`${manifest.clock} ${manifest.timing||''} Decoder source ${manifest.decoder.source_sha256.slice(0,12)}. Replay source SHA256 ${manifest.recording.sha256}.${manifest.recording.listening_sha256?` Listening file SHA256 ${manifest.recording.listening_sha256}.`:''}`;$('limits').replaceChildren(...manifest.limits.map(t=>{const li=document.createElement('li');li.textContent=t;return li;}));$('events').replaceChildren(...state.events.map(e=>{const b=document.createElement('button');b.dataset.id=e.id;const t=document.createElement('time');t.textContent=seconds(e.t0);const kind=document.createElement('span');kind.textContent=eventLabel(e);kind.style.color=color(e);const small=document.createElement('small');small.textContent=`${directionLabel(e,manifest)} · ${e.status}`;b.append(t,kind,small);b.onclick=()=>select(e);return b;}));$('signalSource').replaceChildren(new Option('Best available','auto'),...(manifest.sources||[]).map(s=>{const option=new Option(sourceName(s.id)+(s.offset_s===null?' · unaligned':''),s.id);option.disabled=s.offset_s===null;option.title=s.alignment;return option;}));sessionOverview();filterEvents();$('workspace').hidden=false;$('notice').textContent='';draw();}
 for(const id of ['eventDirection','eventResult','eventSearch'])$(id).oninput=()=>filterEvents(true);
 $('eventsPrevious').onclick=()=>{if($('eventsPrevious').getAttribute('aria-disabled')==='true')return;state.eventPage--;filterEvents();};$('eventsNext').onclick=()=>{if($('eventsNext').getAttribute('aria-disabled')==='true')return;state.eventPage++;filterEvents();};
@@ -358,7 +380,6 @@ try {
   const hashes=[['Decoder source',manifest.decoder?.source_sha256],['Replay source SHA256',manifest.recording.sha256],['Listening file SHA256',manifest.recording.listening_sha256]];
   $('provenance').textContent=hashes.filter(([,hash])=>/^[a-f0-9]{64}$/i.test(hash||'')).map(([label,hash])=>`${label} ${hash}`).join(' · ');
   $('limits').replaceChildren();$('provenance').closest('details').hidden=!$('provenance').textContent;
-  $('comparison').textContent=manifest.comparison?.replayed_rx_frames!=null?`${manifest.comparison.replayed_rx_frames} CRC-valid received data frames`:'';
  }
 
  for(const [id,show] of [['waterfall',!!manifest.waterfall],['timeline',state.events.length>0],['constellation',state.events.length>0&&manifest.detailed_signal_views!==false],['ladder',state.events.length>0],['anatomyParts',state.events.length>0],['packetBytes',state.events.some(e=>e.payloads?.length)],['comparisons',manifest.detailed_signal_views!==false&&(manifest.sources||[]).filter(s=>s.offset_s!==null).length>1]]){const panel=$(id)?.closest('.panel');if(panel)panel.hidden=!show;}

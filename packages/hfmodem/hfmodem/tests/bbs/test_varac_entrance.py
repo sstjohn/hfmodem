@@ -666,3 +666,23 @@ def test_classic_varac_exit_returns_client_to_chat(board, tmp_path):
         assert not host.session._closing and not client.session._closing
     finally:
         client.host.client.close()
+
+
+def test_board_farewell_with_disc_reaches_the_caller_view(board):
+    d, core, *_ = board
+    d.session.command('/bbs enter')
+    drive_writer(d)
+    assert d.session.bbs.remote_view
+    d.receive('Goodbye, K1ABC.\r\nSession: 2 min.<DISC>')
+    assert not d.session.bbs.remote_view
+    assert any('Goodbye, K1ABC.' in line for line in d.said)
+
+
+def test_caller_farewell_with_disc_leaves_the_board(board):
+    d, core, *_ = board
+    d.receive('BBS')
+    drive(d, core)
+    assert d.session.bbs.active
+    d.receive('73<DISC>')
+    assert not d.session.bbs.active
+    assert not d.kinds('bbs_control_refused')

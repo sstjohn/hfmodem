@@ -102,8 +102,10 @@ class BBSCore:
         self._uncertain_cleanup = False
         self._revoked = {}
         self._shutdown = False
+        from .mail import MailUI
         from .message_ui import MessageUI
         self.message_ui = MessageUI(self, utcnow=utcnow)
+        self.mail = MailUI(self)
 
     def _job(self, kind, func, *args, run=True, **kwargs):
         if len(self._jobs) >= 32 and kind != 'release':
@@ -128,6 +130,7 @@ class BBSCore:
         s.output_utf8 = mode == 'local'
         s.opened = self.clock()
         self.message_ui.attach()
+        self.mail.attach()
         if not self._job('player', self.store.player, peer, mode=mode, aliases=self.config.aliases, run=False):
             self.close(s.id, 'work queue busy')
             raise BusyError('BBS work queue busy')
@@ -141,7 +144,8 @@ class BBSCore:
         s = self.session
         if s and s.state != 'closed':
             busy = bool(s.outstanding or s.state in ('loading', 'probing', 'admitting', 'starting', 'stopping', 'transfer')
-                        or s.waiting_save or s.adapter and not s.ready and not s.door_pause or self.message_ui.busy)
+                        or s.waiting_save or s.adapter and not s.ready and not s.door_pause or self.message_ui.busy
+                        or self.mail.busy)
             s.connection.set_busy(busy, self.clock())
 
     def _display(self, text, *, kind='page', payload=None, hold=False, budget=512):
@@ -264,8 +268,9 @@ class BBSCore:
             return False
         pager_control = (explicit and word in ('MORE', 'REPEAT', 'SKIP')
                          or s.paused and upper in ('', 'R', 'Q', '?'))
-        if s.state == 'lobby' and self.message_ui.drafting and not pager_control and not (explicit and word == 'STATUS'):
-            accepted = self.message_ui.draft_input(action)
+        drafting = self.mail if self.mail.drafting else self.message_ui if self.message_ui.drafting else None
+        if s.state == 'lobby' and drafting and not pager_control and not (explicit and word == 'STATUS'):
+            accepted = drafting.draft_input(action)
             if accepted:
                 s.connection.accept(self.clock())
             self._busy()
@@ -335,7 +340,9 @@ class BBSCore:
 
     def _lobby_input(self, command):
         s = self.session
-        message_action = self.message_ui.command(command)
+        message_action = self.mail.command(command)
+        if message_action is None:
+            message_action = self.message_ui.command(command)
         if message_action is not None:
             return message_action
         word, _, arg = command.strip().partition(' ')
@@ -606,7 +613,7 @@ class BBSCore:
 
     def _leave(self, target):
         s = self.session
-        if self.message_ui.drafting:
+        if self.message_ui.drafting or self.mail.drafting:
             self._notice('Draft pending. .cancel before leaving.')
             return False
         if s.state in ('probing', 'choosing') or s.resume_phase is not None:
@@ -651,8 +658,12 @@ class BBSCore:
     def _commit_leave(self):
         s = self.session
         target = s.leave_target
+        # A page already handed to the transport finishes; on a slow link the leave's
+        # own notice can still be on the air when its save confirms. Nothing follows
+        # it here, so the menu does not wait behind its pager prompt.
+        if s.outstanding:
+            s.outstanding = replace(s.outstanding, more=False)
         s.pending.clear()
-        s.outstanding = None
         s.paused, s.last_page, s.leave_saved, s.waiting_save = False, None, None, False
         self._stop_adapter('menu')
         if self._cleanup:
@@ -674,7 +685,7 @@ class BBSCore:
         self.tick()
         s = self._current(session_id)
         if (not s or s.state != 'lobby' or s.pending or s.outstanding or s.paused
-                or self._jobs or self.message_ui.drafting):
+                or self._jobs or self.message_ui.drafting or self.mail.drafting):
             return None
         event = OutputEvent('transfer', _token(), '', s.id, policy_revision=self.quota.revision)
         s.state, s.outstanding = 'transfer', event
@@ -731,6 +742,7 @@ class BBSCore:
             return
         self._stop_adapter(reason)
         self.message_ui.invalidate(drop_draft=True)
+        self.mail.invalidate()
         s.state = 'closed'
         s.pending.clear()
         s.outstanding, s.last_page, s.paused = None, None, False
@@ -831,6 +843,7 @@ class BBSCore:
                     self._selection_cancel('Door policy changed; select again.')
                 continue
             self._complete(kind, result, error)
+        self.mail.tick()
         s = self.session
         if not s or s.state == 'closed':
             return
@@ -1205,5 +1218,6 @@ class BBSCore:
         if self.session:
             self.close(self.session.id, 'service shutdown')
         self._shutdown = True
+        self.mail.shutdown()
         if self.quiescent:
             self._executor.shutdown(wait=False)

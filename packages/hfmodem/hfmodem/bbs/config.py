@@ -68,6 +68,7 @@ class BBSConfig:
     news: str = ""
     message_areas: dict = field(default_factory=lambda: {"general": "General"})
     message_posts_per_day: int = 20
+    mail_socket: Path | None = None
 
     def __post_init__(self):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.id):
@@ -79,8 +80,9 @@ class BBSConfig:
         if type(self.message_posts_per_day) is not int or not 0 <= self.message_posts_per_day <= 1000:
             raise ValueError("message_posts_per_day must be an integer in 0..1000")
         object.__setattr__(self, "state_root", Path(self.state_root).expanduser().resolve())
-        if self.export_root is not None:
-            object.__setattr__(self, "export_root", Path(self.export_root).expanduser().resolve())
+        for name in ("export_root", "mail_socket"):
+            if getattr(self, name) is not None:
+                object.__setattr__(self, name, Path(getattr(self, name)).expanduser().resolve())
         aliases = {}
         for source, target in self.aliases.items():
             source, target = normalize_address(source), normalize_address(target)
@@ -143,7 +145,7 @@ def load(path: str | Path) -> BBSConfig:
     limits = Limits(**{key: board.pop(key) for key in tuple(board) if key in Limits.__dataclass_fields__})
     board_id = board.get("id", "bbs")
     board.setdefault("state_root", Path.home() / ".local/share/hfmodem/bbs" / board_id)
-    for key in ("state_root", "export_root"):
+    for key in ("state_root", "export_root", "mail_socket"):
         if board.get(key) is not None:
             value = Path(board[key]).expanduser()
             board[key] = value if value.is_absolute() else path.parent / value

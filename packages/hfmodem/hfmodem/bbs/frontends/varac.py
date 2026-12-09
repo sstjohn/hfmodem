@@ -137,7 +137,8 @@ class VarACEntrance:
 
     @staticmethod
     def _link_control(text):
-        return bool(re.fullmatch(r'<(?:Q:-?[0-9]+|QF:[0-9]+)>|<QSYF>[0-9]{12}</QSYF>|<DISC>', text))
+        # A farewell travels as its text with <DISC> appended, in one message.
+        return bool(re.fullmatch(r'<(?:Q:-?[0-9]+|QF:[0-9]+)>|<QSYF>[0-9]{12}</QSYF>|(?s:.*)<DISC>', text))
 
     def message(self, raw):
         """Called once, from complete messages, before service side effects."""

@@ -64,3 +64,21 @@ def staged(entry):
     if item['binding'] != binding(entry):
         raise ValueError('Published evidence input binding changed: ' + entry['id'])
     return unpack(entry['id'], item['sha256'])
+
+
+def peer_answered(entry, recording_evidence=None):
+    recording = binding(entry)['recording_sha256'] if entry.get('source_recording') else None
+    if not recording:
+        return False
+    if recording_evidence is None:
+        source = staged(entry)
+        if source is None:
+            return False
+        recording_evidence = (json.loads((source / 'manifest.json').read_text()),
+                              json.loads((source / 'events.json').read_text()))
+    manifest, events = recording_evidence
+    if (manifest.get('recording', {}).get('sha256') != recording
+            or manifest.get('call') != entry['peer'] or manifest.get('started_utc') != entry['started_utc']):
+        return False
+    return any(event.get('direction') == 'rx' and event.get('crc_verdict') == 'pass'
+               and event.get('recording_aligned') is not False for event in events)

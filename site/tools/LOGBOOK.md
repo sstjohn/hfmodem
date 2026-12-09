@@ -17,27 +17,22 @@ additional successful contacts need no feature line. Software attribution, if
 shown in a detail view, must come from that contact’s own logs and use
 `software: <version or short commit>`. Never infer it from the site’s version.
 
-Completed mail or an acknowledged radio close qualifies a data contact.
-Unfinished subsequent mail and unconfirmed close stay in the internal record.
-A proposal, FS acceptance, prepared body, greeting or locally printed upgrade
-does not establish a completed transfer. Voice admission also requires proof
-that **all of W9SSJ's transmitted audio was synthesized**, with no microphone use. Record `tx_audio.entirely_synthesized: true`
-and nonempty `tx_audio.evidence` references to original synthesis/submission and
-transmit records covering the entire contact. ADIF, a recording, a machine
-transcript, or missing microphone events alone are not proof. Operator ADIF
-completion and a matching pinned recording window may establish completion
-without a checked spoken transcript; retained windows can include other callers.
-`outcome.synthetic` describes a fabricated contact, not synthesized speech.
+Publication requires a reviewed, original contact with at least one mail
+message sent, received or delivered, or a recorded CRC pass attributed to the
+peer. The recording must match the catalogue's session and recording pin.
+Local transmissions, unattributed frames, log-only decodes, checked controls
+without CRC and an acknowledged close alone do not qualify. A proposal, FS
+acceptance, prepared body, greeting or locally printed upgrade does not
+establish a completed transfer.
 
-A VarAC contact qualifies when the remote station's chat text was received
-(decoded by our Kestrel session), together with either peer ARQ acknowledgment
-of our transmissions or an acknowledged radio close in that same session. Our own
-transmitted text is known from our records; decoding it again is not required.
-Remote station greeting/identification text, including a callsign and signal
-report sent as application text, and received message bodies count as remote
-text. Bare protocol tags, heard lists and file offers alone do not. Keep local
-and test links, unattributed stations, sessions without remote text, and voice
-excluded.
+Curation keeps the original verdicts and provenance. A chat review selects
+decoded remote application text with peer ARQ acknowledgment or an
+acknowledged close. Bare protocol tags, heard lists and file offers do not
+establish received text. Keep local, test and unattributed chat links held.
+Voice review requires proof that all W9SSJ transmissions were synthesized.
+Record `tx_audio.entirely_synthesized: true` with evidence references covering
+the full contact. A logbook entry, recording or machine transcript alone
+does not provide that proof. The publication rule applies after these checks.
 
 Record the waveform as `VARA`, the activity as `VarAC chat`, and bind
 `chat_exchange` to the original UTC contact interval and line references for
@@ -56,7 +51,7 @@ session events, host receipts, modem logs and exact native-arm provenance;
 `chat_review` records each decision's references and hashes. VarAC's own logbook
 (ADIF on the Windows station) **has not been cross-checked yet because that
 machine is unreachable**. No missing Windows record is inferred from this review.
-The review admits 15 contacts (previously 4), from October 24 through November 8,
+The review selected 15 candidates (previously 4), from October 24 through November 8,
 2026: 12 on 20 m and 3 on 40 m. The 70 holds comprise 21 local/unattributed
 links, 19 without received text, 28 with only controls/lists/offers, and 2 with
 remote text but no peer receipt or acknowledged close. Station report text is
@@ -102,10 +97,11 @@ Retired logbook HTML routes are listed in `retired-logbook-paths.json` and use
 the site's meta-refresh and `location.replace` forwarding mechanism to the
 logbook index (`/`), with the destination as canonical. The six microphone
 contacts from October 10, 2026 are retired, including their voice browse route
-and the former eighth index page. Builds remove their generated evidence and
-manifest directories before writing forwards. The static host has no redirect
-mechanism for retired JSON, measurement or external audio URLs; these are not
-retained as contact evidence. External object removal requires a separate audio
+and the former eighth index page. Routes retired by the mail or peer CRC
+rule include browse pages made redundant by the smaller ledger. Builds remove
+their generated evidence and manifest directories before writing forwards.
+The static host has no redirect mechanism for retired JSON, measurement or
+external audio URLs. External object removal requires a separate audio
 publication operation.
 New unfiltered index pages from the eighth onward use
 `/logbook/continued/page/N/`, preserving the retired eighth-page forward.
@@ -147,6 +143,15 @@ nice -n 19 python3 site/tools/import_logbook.py \
   --source-root /path/to/original/hfmodem \
   --audio-directory /path/outside/hfmodem/logbook-audio
 ```
+
+Use `--mail-date YYYY-MM-DD` to append completed mail from one UTC date
+without re-curating earlier contacts. The importer follows transcript references
+from native arms and resolves synced station paths under `--source-root`.
+`--deliveries` accepts a private JSON object mapping contact IDs to reviewed
+destination MIDs. The MID must match the original transcript. The scoped import
+keeps transcript text private and uses only the finalized receive lane for
+indexed recordings. When that lane has multiple segments, a private staged WAV
+preserves the sample clock by filling only indexed gaps with silence.
 
 Existing derivatives are reused; regeneration requires `--overwrite`. Keep the
 already pinned P1 listening derivatives at their catalogue paths in the audio
@@ -211,6 +216,48 @@ P4 greetings and probes do not establish a completed payload contact. WC9P's
 later audit correction and the original transcript both leave its transfer
 unconfirmed; it remains held.
 
+## Whole-contact spectrum images
+
+Contact pages can load a detailed spectrum from the same base as listening
+audio. The image covers 0–3 kHz in 250 rows with at least ten columns per
+second and a minimum width of 1440 pixels. It uses the recording clock and
+fills the same time extent as the keying and receive rails. The compact
+spectrum stays visible until the detail image has decoded and also supplies
+the ledger thumbnails.
+
+Render offline with the local Python environment, with Pillow for lossless
+WebP or the built-in palette PNG fallback. The renderer checks the original
+recording pins and uses the exact reviewed windows. It can also use a pinned
+listening copy or a retained full-resolution waterfall if the original is
+unavailable. Image files and their staging index belong outside Git.
+
+```sh
+LOGBOOK_AUDIO_DIR=/Users/saul/radio/logbook-audio \
+nice -n 19 python3 site/tools/render_logbook_spectra.py render \
+  --source-root /path/to/original/hfmodem --output /path/to/staged-spectra
+```
+
+Existing images on the same recording clock are verified and reused.
+Use `--overwrite` to regenerate them. Copy the generated
+`logbook-spectra.json` to `site/tools/logbook-spectra.json` to build and
+preview the selected images. The preview's configured audio base must serve
+the staged image keys as well as any listening audio used for review.
+
+`render` and `publish` accept repeated `--entry ID` to touch only those contacts;
+the other indexed images are kept as they are. Seed the staging directory with
+the committed `logbook-spectra.json` first.
+
+After reviewing the local build, upload the staged, content-addressed images
+using the same verified R2 object path as the audio publisher.
+
+```sh
+nice -n 19 python3 site/tools/render_logbook_spectra.py publish \
+  --output /path/to/staged-spectra --workers 4
+```
+
+Commit the index once the uploaded objects verify. The index binds image
+keys to the recording clock. It contains no image payloads or recording paths.
+
 ## Full recorded-exchange pages
 
 ### Reproducible public evidence
@@ -233,6 +280,10 @@ nice -n 19 python3 site/tools/freeze_logbook_evidence.py \
   --replays /absolute/private-replays --overwrite
 nice -n 19 python3 site/tools/build.py --output /absolute/public-site
 ```
+
+`freeze_logbook_evidence.py --replays` keeps any contact whose staged replay is
+absent but whose existing archive still matches its binding, so a few new
+contacts can be staged and frozen alone.
 
 Use the station's heavy-job wrapper and numerical thread caps for generation.
 `recorded_exchange.py --refresh-pactor-live --overwrite` can refresh original
@@ -266,6 +317,8 @@ nice -n 19 python3 site/tools/freeze_logbook_evidence.py \
 Freezing rejects private paths and nonpublic prose using the publication
 denylist. It never traverses or copies raw replay diagnostics, source recordings,
 session transcripts, private correspondence notes or original mail-object files.
+Mail contacts without recordings or frame events show their session facts and
+the existing public summary or selected transcript lines directly on the page.
 Original received-object panels appear only when their bytes are retained;
 pinned sizes/hashes stay in the curation source. Audio publication uses the
 configured base; no new audio is included in the built site.
@@ -339,6 +392,34 @@ not imply a peer CRC verdict. Mail completion does not classify pre-contact
 signals, ambiguous windows, or unaligned recordings. Those remain **not
 identified**, with the reason. Missing logs, missing clock anchors, and missing
 recordings are separate conditions in each manifest's `live_evidence`.
+
+For an otherwise unattributed SDR witness, frame identity remains on the
+witness clock. Caller and called control forms establish their own roles. A
+confirmed handover constrains neighbouring data and answers only across short,
+unbroken gaps. Named host TX waveforms and bounded RX decisions constrain the
+witness offset independently. A clock match needs at least three distinct
+frames, multiple frame families, a ten-second baseline and a separated lead
+over competing offsets. Where the evidence conflicts or remains ambiguous, the
+event stays observed. Event attribution includes the basis and available log
+line references. CRC verdicts, timing, and payload evidence stay on the replay.
+
+Refresh sender evidence from the pinned original logs without decoding audio:
+
+```sh
+nice -n 19 python3 site/tools/freeze_logbook_evidence.py \
+  --snapshot site/logbook-evidence --vara-source-root /absolute/original-hfmodem --overwrite
+```
+
+ARDOP and PACTOR contacts recorded from the rig receiver take their frame senders
+from the capture's submitted-transmit lane, the audio the modem handed to the
+sound card on the receive clock. A decoded frame inside that audio is ours; a
+verified decode wholly outside it is the peer's; partial overlaps, unverified
+decodes and other sessions stay observed. A contact whose frames straddle the
+transmit audio is left untouched. ARDOP contacts also gain a transmit interval
+per submitted burst, named from the transcript's TX lines where the times agree.
+Refresh a snapshot with `freeze_logbook_evidence.py --snapshot site/logbook-evidence
+--capture-source-root /absolute/original-hfmodem --overwrite`. Contacts without a
+retained transmit lane keep their current attribution.
 
 Regenerate all VARA contacts (including the two canonical examples) with
 `recorded_exchange.py --mode VARA`, a fresh scratch `LOGBOOK_REPLAY_DIR`, and

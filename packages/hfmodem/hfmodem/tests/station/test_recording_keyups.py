@@ -161,8 +161,11 @@ def run(root, *, policy='everything', sync_delay=0.0, write_delay=0.0, full_sync
         t += CYCLE
     keyup_set = set(keyups)
     pcm = (np.arange(BLOCK) * 127 % 32768 / 32768).astype(np.float32)
-    begins, ends, barriers, errors, reports, synced, passes = [], [], [], [], [], [], [0]
-    cpu_begins, cpu_ends, callback_policy = [], [], [None]
+    barriers, errors, reports, synced, passes, callback_policy = [], [], [], [], [0], [None]
+    # Stamped in place: on macOS an append that grows its list past 32 or 64 KB
+    # goes to the kernel, inside the very push window it was timing.
+    begins, cpu_begins, cpu_ends, ends = ([0] * blocks for _ in range(4))
+    pushed = [0]
     collections = []
 
     def collecting(phase, info):
@@ -199,14 +202,15 @@ def run(root, *, policy='everything', sync_delay=0.0, write_delay=0.0, full_sync
                     for i in range(blocks):
                         deadline = start + round(i * PERIOD_NS)
                         _sleep_until(deadline)
-                        begins.append(NS())
-                        cpu_begins.append(time.thread_time_ns())
+                        begins[i] = NS()
+                        cpu_begins[i] = time.thread_time_ns()
                         rx.push(i * BLOCK, pcm)
                         if keyed[i]:
                             tx.push(position, pcm)
                             position += BLOCK
-                        cpu_ends.append(time.thread_time_ns())
-                        ends.append(NS())
+                        cpu_ends[i] = time.thread_time_ns()
+                        ends[i] = NS()
+                        pushed[0] = i + 1
                 except BaseException as exc:
                     errors.append(f'callback: {type(exc).__name__}: {exc}')
 
@@ -250,6 +254,8 @@ def run(root, *, policy='everything', sync_delay=0.0, write_delay=0.0, full_sync
             gc.callbacks.remove(collecting)
         gc.unfreeze()
         wav.SEGMENT_SAMPLES = segment_samples
+    for stamps in (begins, cpu_begins, cpu_ends, ends):
+        del stamps[pushed[0]:]
     ms = lambda ns: round(ns / 1e6, 3)
     finished = [b[0] for b in barriers if b]
     deadlines = [start + round(i * PERIOD_NS) for i in range(len(ends))]

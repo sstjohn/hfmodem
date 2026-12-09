@@ -139,6 +139,7 @@ def test_a_grant_only_arm_that_has_spent_its_grant_hands_over_again():
     """
     host, air = _linked(grant_only=True, bits45=3)
     host.arq.on_host_data(QUEUED)
+    host.tick()
     host.on_rx_event(_grant())
     host.tick()
     assert host.protocol is Protocol.PACTOR3 and host._grant_taken

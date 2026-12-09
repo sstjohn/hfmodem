@@ -35,18 +35,18 @@ def test_kat_control_block_images():
     """The 44-byte session and 22-byte connectionless block images (SPEC.md §KAT)."""
     vec = {
         wire.Control.connect(_TAG, _FULL, _CALLER, destination=_CALLEE):
-            "0102000000000000008100000f0000f85731415720202020202020204b3658595a202020202020200000b908",
+            "0103000000000000008100000f0000f85731415720202020202020204b3658595a20202020202020000001e8",
         wire.Control.connect(_TAG, _FULL, _CALLEE, ack=True, destination=_CALLER):
-            "0202000000000000008100000f0000f84b3658595a202020202020205731415720202020202020200000cc2d",
+            "0203000000000000008100000f0000f84b3658595a20202020202020573141572020202020202020000074cd",
         wire.Caps.build(_TAG, wire.pack_tlvs([(wire.GEARSET, b"\x01\x00\xff\xff")]), 1, 0):
-            "0a0200000000000000811001040100ffff00000000000000000000000000000000000000000000000000b9fa",
+            "0a0300000000000000811001040100ffff00000000000000000000000000000000000000000000000000011a",
         wire.Control(wire.DATA, _TAG, seq=7, gear=4,
                      mask=wire.cw_mask([0, 1, 2]),
                      aux=wire.data_aux(120, 3, (0,) * 8)):
-            "0302000000000000008100000007000004070000000000000000780300000000000000000000000000007fdf",
+            "030300000000000000810000000700000407000000000000000078030000000000000000000000000000c73f",
         wire.Control(wire.ACK, _TAG, seq=7, mask=wire.cw_mask([0, 1, 2]),
                      aux=wire.ack_aux(None)):
-            "04020000000000000081000000070000000700000000000000ffffffffffffffff000000000000000000f0d8",
+            "04030000000000000081000000070000000700000000000000ffffffffffffffff0000000000000000004838",
         wire.Beacon.build(_FULL, _CALLER, profile=1):
             "30000f0000f85731415720202020202020200100f1cc",
     }
@@ -58,12 +58,28 @@ def test_kat_control_block_images():
         assert crc16(buf[:-2]) == int.from_bytes(buf[-2:], "big")
 
 
+def test_kat_narrow_control_images():
+    """6-byte narrow controls, CRC keyed by session and profile (SPEC.md §KAT)."""
+    n = wire.NarrowControl
+    vec = {
+        (n(wire.DATA, seq=7, n_cw=3, mask=0b111, offset=0x2345), 18): "1e702345d00a",
+        (n(wire.ACK, seq=7, mask=0b011, flags=wire.ACK_TRAFFIC), 18): "5d3000007333",
+        (n(wire.TURN), 19): "800000008d42",
+        (n(wire.TURN_REQ), 20): "c0000000840a",
+    }
+    for (block, profile), expected in vec.items():
+        assert block.pack(_TAG, profile).hex() == expected
+        assert n.unpack(bytes.fromhex(expected), _TAG, profile) == block
+
+
 def test_kat_vectors_decode_back():
     """Each control image round-trips through unpack to the same view."""
     c = wire.Control.unpack(wire.Control.connect(_TAG, _FULL, _CALLER, destination=_CALLEE).pack())
     assert c.type == wire.CONNECT and wire.supported_profiles(c.capability_word) == list(range(3, 8)) and c.call == _CALLER
     b = wire.Control.unpack(wire.Beacon.build(_FULL, _CALLER, profile=1).pack())
     assert type(b) is wire.Beacon and b.call == _CALLER and b.profile == 1
+    version2 = "0102000000000000008100000f0000f85731415720202020202020204b3658595a202020202020200000b908"
+    assert wire.Control.unpack(bytes.fromhex(version2)) is None     # refused, never misread
 
 
 # SPEC.md §KAT FEC vectors: SHA-256 of each §7.1.5 base matrix, serialized
@@ -132,6 +148,17 @@ def test_kat_floor_waveform_conformance():
     assert wav.size == 418560                           # normative sample count
     raw, _ = fm.receive(wav, wire.BLOCK_BYTES)
     assert raw == block                                 # exact, no channel
+
+
+@pytest.mark.parametrize("gear, samples", [("floor", 78592), ("floor2", 149248), ("floor4", 290560)])
+def test_kat_narrow_control_waveform(gear, samples):
+    from hfmodem.sabir.floor.mfsk import FLOOR_GEARS, NARROW_SEG
+    fm = FloorModem(FLOOR_GEARS[gear], seg=NARROW_SEG)
+    block = wire.NarrowControl(wire.TURN).pack(_TAG, 18)
+    wav = fm.transmit(block)
+    assert wav.size == samples
+    keyed = lambda b: wire.NarrowControl.unpack(b, _TAG, 18) is not None
+    assert fm.receive(wav, wire.NARROW_BYTES, keyed)[0] == block
 
 
 def test_kat_ofdm_gear_roundtrip():

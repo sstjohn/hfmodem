@@ -403,7 +403,7 @@ def test_run_local_tr_reaches_p2_control_receive_window(tr, cycle_s, path):
     rx.cs_seen, rx._p2_answer_excess = False, None
     rx.host = SimpleNamespace(protocol=spec.Protocol.PACTOR2,
         peer=SimpleNamespace(tr_switch_s=tr), arq=SimpleNamespace(
-            state=arq.State.CONNECTED, _link_generation=1))
+            state=arq.State.CONNECTED, _link_generation=1, p2_entry_pending=False))
     rx._entry_p1_reply_extent = lambda raster: None
     rx._entry_repeat_eligible = lambda raster, start: False
     rx._p3_reply_bracket = lambda *a: None
@@ -412,7 +412,7 @@ def test_run_local_tr_reaches_p2_control_receive_window(tr, cycle_s, path):
     # An early synthetic emission end isolates the receive floor from onset evidence.
     phase, emitted = 0, round(.1 * onair.FS)
     cycle_n = round(cycle_s * onair.FS)
-    raster = SimpleNamespace(_p2_keyed_reply=(1, phase, emitted, cycle_n),
+    raster = SimpleNamespace(_p2_keyed_reply=onair._P2KeyedReply(1, phase, emitted, cycle_n, False),
         keyed_slot=1, sending=True, rx_due_in=lambda *a: None)
     at = round(onair.pactor2.cs_slot(path) * onair.FS)
     assert rx.control_signal_in(np.zeros(cycle_n), 0, raster) == ('read', at)

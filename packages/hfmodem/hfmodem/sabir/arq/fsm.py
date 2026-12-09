@@ -40,7 +40,10 @@ The discipline:
   replies faster than the header it just heard, so one lost fast ACK costs
   exactly one conservative floor round before the tier re-earns itself.
   The receive side always tries both tiers, so tier choice can never
-  break a decode, only its speed.
+  break a decode, only its speed. On the floor tier a narrow-profile
+  round's DATA header, ACK, TURN and TURN_REQ are 6-byte narrow controls
+  on that profile's own floor gear, so they are as robust as the round's
+  data and leave most of each over to it.
 - **Turn exchange.** One end holds the send role (ISS) at a time; the
   connect initiator starts with it. The role holder hands over (TURN)
   when its queue drains and the peer has flagged traffic -- in every ACK's
@@ -128,7 +131,7 @@ class ArqConfig:
     connect_timeout_s: float = 15.0
     max_connect_retries: int = 4
     max_rounds: int = 4              # transmissions per frame before rebuild
-    max_rebuilds: int = 8            # consecutive rebuilds before abort
+    max_rebuilds: int = 8            # consecutive rebuilds before abort (<= 14)
     up_after: int = 2                # clean frames before an up-shift
     probe_margin_db: float = 5.0     # SNR slack for the success-driven probe
     down_hysteresis_db: float = 2.0
@@ -152,14 +155,16 @@ class ArqConfig:
     bandwidth_hz: int = 2750         # actual waveform limit, including extensions
     feedback_iters: int = 0          # receiver-local decoder-aided refinement
     impulse_blank: float = 0.0       # receiver-local threshold; 0 disables
+    max_over_s: float = math.inf     # longest burst the station admits under its key limit
 
 
 class ArqIO:
     """Sink the FSM drives; both senders return the transmission duration.
 
-    The FSM publishes the control tier as ``fsm.ctrl_fast`` and a
-    piggybacked ACK (to ride ahead of the next DATA header) as
-    ``fsm.pb_ack``; a waveform-rendering IO reads both at send time."""
+    The FSM publishes the control tier as ``fsm.ctrl_fast``, the floor gear
+    of a narrow round's controls as ``fsm.narrow_gear`` and a piggybacked ACK
+    (to ride ahead of the next DATA header) as ``fsm.pb_ack``; a
+    waveform-rendering IO reads them at send time."""
 
     def send_control(self, ctrl: wire.Control) -> float: ...
     def send_data(self, ctrl_seq: int, gear: int, present: list[int],
@@ -214,7 +219,10 @@ class ArqFsm:
                 or not 0 <= self.cfg.feedback_iters <= 3
                 or not 0 <= self.cfg.impulse_blank <= 20
                 or not math.isfinite(self.cfg.inactivity_timeout_s)
-                or self.cfg.inactivity_timeout_s <= 0):
+                or self.cfg.inactivity_timeout_s <= 0
+                # a narrow control restores generations from four bits
+                or not 0 <= self.cfg.max_rebuilds < wire.NARROW_SEQ - 1
+                or not self.cfg.max_over_s > 0):
             raise ValueError("invalid DATA/receiver configuration")
         from .profiles import EXTENDED, PROFILES
         if (len(set(self.cfg.advertise_gears)) != len(self.cfg.advertise_gears)
@@ -231,6 +239,7 @@ class ArqFsm:
         self.peer = ""
         self.rung = min(self.cfg.start_rung, self.cfg.max_rung)
         self.ctrl_fast = False           # current control tier (IO reads it)
+        self.narrow_gear: str | None = None  # narrow controls' floor gear (IO reads it)
         self.bootstrap_fast = False      # CONNECT transport, independent of data-tier policy
         self._fast_probe_done = False
         self.pb_ack = None               # ACK to piggyback on the next DATA
@@ -289,21 +298,53 @@ class ArqFsm:
             self.state = state
             self.io.state_changed(state)
 
+    def _after(self, duration: float, *, since_tx: bool = False) -> float:
+        return self._clock() + duration
+
     def _arm(self, kind: str, dt: float) -> None:
-        self._deadline = self._clock() + dt
+        self._deadline = self._after(dt, since_tx=True)
         self._kind = kind
 
     def next_deadline(self) -> float | None:
-        deadlines = [self._deadline]
-        if self._idle_deadline is not None:
-            deadlines.append(max(self._idle_deadline, self._tx_busy_until))
+        deadlines = [self._deadline, self._inactivity_deadline()]
         return min((d for d in deadlines if d is not None), default=None)
+
+    def _inactivity_deadline(self) -> float | None:
+        if self._idle_deadline is not None:
+            return max(self._idle_deadline, self._tx_busy_until)
+        return None
 
     def _heard_peer(self, body_duration_s: float = 0.0) -> None:
         """Refresh only after accepting session traffic; protect an announced body."""
-        self._idle_deadline = self._clock() + max(
+        self._idle_deadline = self._after(max(
             self.cfg.inactivity_timeout_s,
-            body_duration_s + self.cfg.control_s + 2 * self.cfg.turnaround_s + self.cfg.ack_margin_s)
+            body_duration_s + self.cfg.control_s + 2 * self.cfg.turnaround_s + self.cfg.ack_margin_s))
+
+    def widen(self, n: wire.NarrowControl, profile_id: int = 0,
+              n_syms: int = 0) -> wire.Control | None:
+        """Restore a narrow control's truncated fields against this session.
+
+        A DATA generation never goes backwards and its offset never passes
+        what was delivered; an ACK answers the frame in flight or an older one.
+        A DATA offset more than one frame behind that, or before the stream
+        began, is no DATA.
+        """
+        if self.state != SessionState.CONNECTED:
+            return None
+        mask = n.mask.to_bytes(8, "little")
+        if n.type == wire.DATA:
+            g, at = self._peer_generation, self._rx_offset
+            offset = at - (at - n.offset) % wire.NARROW_OFFSET
+            if offset < max(0, at - self._frame_reach):
+                return None
+            return wire.Control(
+                wire.DATA, self.session, g + (n.seq - g) % wire.NARROW_SEQ, profile_id,
+                mask, wire.data_aux(n_syms, n.n_cw, (0,) * 8), offset)
+        if n.type == wire.ACK:
+            ref = self._frame.seq if self._frame else 0
+            return wire.Control(wire.ACK, self.session, ref - (ref - n.seq) % wire.NARROW_SEQ,
+                                n.flags, mask, wire.ack_aux(None))
+        return wire.Control(n.type, self.session)
 
     def on_data_header(self, c: wire.Control, body_duration_s: float) -> bool:
         """Lease for a structurally validated DATA header, including long legal bodies.
@@ -326,11 +367,26 @@ class ArqFsm:
         name = DATA_LADDER[rung_idx].name
         return self.profile_codec(name)
 
-    def profile_codec(self, name):
-        from .profiles import codec_for
-        if name not in self._codecs:
-            self._codecs[name] = codec_for(name)
-        return self._codecs[name]
+    def profile_codec(self, name, session=0):
+        """The codec for ``name``; a narrow codeword in a session is keyed by it."""
+        from .profiles import PROFILES, codec_for
+        key = (name, session if PROFILES[name].floor else 0)
+        if key not in self._codecs:
+            self._codecs[key] = codec_for(*key)
+        return self._codecs[key]
+
+    def frame_cws(self, p) -> int:
+        """Codewords per frame on ``p``: its default, less any that would carry a
+        narrow over past the burst the station admits (0: not even one fits)."""
+        if not p.floor:
+            return p.frame_cws
+        from .profiles import narrow_over_s
+        return next((n for n in range(p.frame_cws, 0, -1)
+                     if narrow_over_s(p, n) <= self.cfg.max_over_s), 0)
+
+    def _sendable(self, p) -> bool:
+        return (p.id in self.peer_profiles and p.bandwidth <= self.cfg.bandwidth_hz
+                and self.frame_cws(p) > 0)
 
     def local_profiles(self):
         from .profiles import PROFILES
@@ -360,14 +416,14 @@ class ArqFsm:
             desired = "wide256"  # measured clean top-gear streak earns one probe
         if desired:
             p = PROFILES[desired]
-            if p.id in self.peer_profiles and p.bandwidth <= self.cfg.bandwidth_hz:
+            if self._sendable(p):
                 return p
         if self._eff_max_rung is None or self.cfg.bandwidth_hz < 1500:
             # No baseline profile is usable: choose an implemented explicitly
             # permitted profile. Prefer narrow modes before wider alternatives.
             for name in ("narrow", "narrow2", "narrow4", "sparse34", "doppler", "wide256"):
                 p = PROFILES[name]
-                if p.id in self.peer_profiles and p.bandwidth <= self.cfg.bandwidth_hz:
+                if self._sendable(p):
                     return p
             return None
         return PROFILES[DATA_LADDER[self.rung].name]
@@ -445,6 +501,8 @@ class ArqFsm:
             self._set_rung(self.rung)
 
     def _set_ctrl(self, fast: bool) -> None:
+        if fast:
+            self.narrow_gear = None
         if fast != self.ctrl_fast:
             self.ctrl_fast = fast
             self.stats["ctrl"].append(
@@ -652,6 +710,10 @@ class ArqFsm:
         self._done_identity = None
         self._tx_offset = 0
         self._rx_offset = 0
+        from .profiles import BY_ID
+        # the furthest a resent frame can sit behind what was delivered
+        self._frame_reach = 64 * max((self.profile_codec(BY_ID[i].name).data_bytes
+                                      for i in self.local_profiles()), default=0)
         self._peer_generation = 0
         self._tx_busy_until = 0.0
         self._heard_peer()
@@ -659,6 +721,7 @@ class ArqFsm:
         self._rebuilds = 0
         self._profile_failed = False
         self._floor_fallback = None
+        self.narrow_gear = None
         self._set_ctrl(False)               # SNR unknown until measured
         self._iss = iss
         self._peer_pending = False
@@ -705,8 +768,14 @@ class ArqFsm:
         (SPEC.md §5): nothing conformant can carry it -- R1 forbids
         transmitting outside the advertised set -- so fail the link loud
         rather than stall on a queue that can never drain."""
+        from .profiles import PROFILES
         self._queue.clear()
-        self.io.log("link failed: no data gear within the peer's supported profiles")
+        if any(p.floor and p.id in self.peer_profiles and not self.frame_cws(p)
+               for p in PROFILES.values()):
+            self.io.log(f"link failed: no narrow DATA over fits the {self.cfg.max_over_s:.2f} s"
+                        " the station admits under its key limit")
+        else:
+            self.io.log("link failed: no data gear within the peer's supported profiles")
         self.io.send_control(wire.Control.ident(
             wire.DISC, self.session, self.cfg.callsign))
         self._finish_disconnected(DISC_LINK_FAILED)
@@ -728,8 +797,8 @@ class ArqFsm:
             self._finish_disconnected(DISC_LINK_FAILED)
             return
         rc = self.tx_profile()
-        codec = self.profile_codec(rc.name)
-        take = min(len(self._queue), rc.frame_cws * codec.data_bytes)
+        codec = self.profile_codec(rc.name, self.session)
+        take = min(len(self._queue), self.frame_cws(rc) * codec.data_bytes)
         payload = bytes(self._queue[:take])
         del self._queue[:take]
         chunks = codec.chunk(payload)
@@ -752,6 +821,8 @@ class ArqFsm:
         nibbles = (tuple(self._nibbles) if self.use_loading and wire.GEAR_ID[name] < 15
                    else (0,) * 8)
         gear = self.tx_gear(name)
+        from .profiles import PROFILES
+        self.narrow_gear = None if self.ctrl_fast else PROFILES[name].floor
         if self._peer_pending and not self._queue and self.use_pback:
             gear |= wire.HANDOVER
         dur = self.io.send_data(f.seq, gear,
@@ -759,7 +830,9 @@ class ArqFsm:
         self.pb_ack = None
         # A long legal local transmission precludes any peer response. Do not
         # expire mid-burst; allow its floor ACK/turnaround window to finish.
-        self._tx_busy_until = self._clock() + dur + 2 * self.cfg.turnaround_s + self.cfg.control_s + self.cfg.ack_margin_s
+        self._tx_busy_until = self._after(
+            dur + 2 * self.cfg.turnaround_s + self.cfg.control_s + self.cfg.ack_margin_s,
+            since_tx=True)
         if f.tx_count:
             f.retx_cws += len(present)
         f.tx_count += 1
@@ -844,11 +917,13 @@ class ArqFsm:
         if f.profile and (wire.GEAR_ID[f.profile] >= 16 or f.profile == self.cfg.data_profile):
             self._profile_failed = True
         if f.rung == 0 or self._floor_fallback or self.cfg.bandwidth_hz < 1500:
+            from .profiles import PROFILES
+            # step past the profile that just failed, not the last fallback:
+            # a 500 Hz session starts on narrow without having fallen to it
             candidates = ("narrow", "narrow2", "narrow4")
-            start = (candidates.index(self._floor_fallback) + 1
-                     if self._floor_fallback in candidates else 0)
+            start = candidates.index(f.profile) + 1 if f.profile in candidates else 0
             for name in candidates[start:]:
-                if wire.GEAR_ID[name] in self.peer_profiles:
+                if self._sendable(PROFILES[name]):
                     self._floor_fallback = name
                     break
         self._tx_offset = f.offset
@@ -931,11 +1006,12 @@ class ArqFsm:
             # never answer faster than the sender spoke: a floor header means
             # the ISS thinks the link is marginal (or just lost our fast ACK)
             self._set_ctrl(False)
+        self.narrow_gear = None if hdr_fast else profile.floor
         identity = (c.seq, c.offset, n_cw, c.gear & wire.GEAR_MASK)
         if identity == self._done_identity:
             self._send_ack(c.seq, range(n_cw), group_snr)
             return
-        codec = self.profile_codec(profile.name)
+        codec = self.profile_codec(profile.name, self.session)
         rx = self._rx
         # The store is keyed by frame identity: seq, gear (HANDOVER may toggle
         # between rounds of one frame), and n_cw. A colliding identity restarts
@@ -1013,6 +1089,7 @@ class ArqFsm:
         self._queue.clear()
         self._disc_pending = False
         self.ctrl_fast = False          # silent: teardown, not a fallback
+        self.narrow_gear = None
         self.pb_ack = None
         self._iss = False
         self._peer_pending = False
@@ -1028,8 +1105,8 @@ class ArqFsm:
     # ==================================================================== #
     def on_timer(self, now: float | None = None) -> None:
         now = self._clock() if now is None else now
-        if (self.state == SessionState.CONNECTED and self._idle_deadline is not None
-                and now >= max(self._idle_deadline, self._tx_busy_until)):
+        inactivity = self._inactivity_deadline()
+        if self.state == SessionState.CONNECTED and inactivity is not None and now >= inactivity:
             self.io.log("link failed: peer inactivity")
             self.io.send_control(wire.Control.ident(wire.DISC, self.session, self.cfg.callsign))
             self._finish_disconnected(DISC_LINK_FAILED)

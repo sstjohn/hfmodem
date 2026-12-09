@@ -11,7 +11,7 @@ export function installDeskEmbedding(stop,redraw){
  window.HFSignalPalette={rgb(v){const stops=palettes[palette],x=Math.max(0,Math.min(1,v))*(stops.length-1),lo=Math.min(stops.length-2,Math.floor(x)),f=x-lo;return stops[lo].map((a,i)=>Math.round(a+(stops[lo+1][i]-a)*f))}};
  function theme(value){document.documentElement.dataset.theme=value==='light'?'light':'dark';redraw()}
  theme(new URLSearchParams(location.search).get('theme'));
- const back=document.createElement('button');back.textContent='Back to logbook';back.addEventListener('click',()=>{stop();parent.postMessage({kind:'back-book'},location.origin)});document.querySelector('header').prepend(back);
+ const back=document.createElement('button');back.textContent='Back to logbook';back.addEventListener('click',()=>{stop();parent.postMessage({kind:'back-book'},location.origin)});document.querySelector('.entry-actions').prepend(back);
  window.addEventListener('message',event=>{if(event.origin!==location.origin||event.source!==parent)return;if(event.data?.kind==='desk-theme')theme(event.data.theme);if(event.data?.kind==='desk-pause-review')stop()});
  window.addEventListener('storage',event=>{if(event.key==='hfmodem-signal-palette'){readPalette();redraw()}});
  document.addEventListener('keydown',event=>{if(event.key==='Escape'){stop();parent.postMessage({kind:'stop-radio'},location.origin)}});

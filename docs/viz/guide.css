@@ -8,12 +8,10 @@ body{font:16px/1.6 var(--sans)}
 /* Page-specific links and headings must not restyle the shared site chrome. */
 .site-header{position:static;background:var(--bg);color:var(--ink);border-bottom:1px solid var(--line)}
 .site-header .site-header-inner{width:min(1180px,calc(100% - 80px));margin-inline:auto;padding:18px 0}
+.masthead+.site-header .site-header-inner{padding-top:0}
 .site-header .site-heading{display:flex;align-items:center;flex-wrap:nowrap;gap:16px;min-height:44px;padding:8px 0 20px;border-bottom:1px solid var(--ink);font:12px/1.5 var(--mono)}
 .site-header .site-home{font:bold 27px/1 var(--sans);letter-spacing:-1.5px;color:var(--ink);text-decoration:none;margin-right:auto;white-space:nowrap;flex-shrink:0}
 .site-header .site-title{margin-right:auto;color:var(--ink)}
-.site-header .site-global-nav{display:flex;gap:24px;align-items:center;font:inherit}
-.site-header .site-global-nav a{color:var(--ink);text-decoration:none;min-height:44px;display:inline-flex;align-items:center}
-.site-header .site-global-nav a:hover{color:var(--signal)}
 .site-header .site-nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px 24px;padding-top:6px;font:12px/1.5 var(--mono)}
 .site-header .site-nav a{display:inline-flex;align-items:center;min-height:44px;color:var(--ink);text-decoration:none;border-bottom:2px solid transparent}
 .site-header .site-nav a[aria-current=page]{border-bottom-color:currentColor;font-weight:bold;color:var(--ink);text-decoration:none}
@@ -30,9 +28,9 @@ button,.btn,.seg button,.seg-ctl button,.controls select,input.call{font:12px/1.
 figcaption,.figsrc{font:12px/1.6 var(--mono);color:var(--ink-dim)}.diagram-key{font:12px/1.6 var(--mono);color:var(--ink-dim)}
 .exchange{display:grid;grid-template-columns:1fr 1fr;gap:8px 20px;max-width:760px;margin:22px 0;font:12px/1.6 var(--mono)}.exchange .station{border-bottom:1px solid var(--line);padding:8px 0;color:var(--ink)}.exchange .station:nth-child(2){text-align:right}.exchange .transmit,.exchange .reply{grid-column:1/-1;padding:10px 14px;border:1px solid var(--line)}.exchange .transmit{color:var(--signal);border-left:3px solid var(--signal)}.exchange .reply{color:var(--secondary);text-align:right;border-right:3px solid var(--secondary)}
 table{font-size:13px}td,th{padding:12px 14px}footer{font:12px/1.7 var(--mono);color:var(--ink-dim);padding-block:32px}.site-theme{display:none}
-@media(max-width:700px){.wrap,.site-header .site-header-inner{width:calc(100% - 36px)}.hero,.hero.wrap,header.hero,section{padding-block:32px}.grid,.split{grid-template-columns:minmax(0,1fr)}.flow,.pkt{flex-wrap:wrap}.flow .stg,.pkt .seg{min-width:100px}.frequency-chart{min-width:500px}.frequency-scroll{overflow-x:auto}.site-header .site-nav{gap:2px 16px}.site-header .site-global-nav{flex-wrap:wrap;gap:8px 16px}}
+@media(max-width:700px){.wrap,.site-header .site-header-inner{width:calc(100% - 36px)}.hero,.hero.wrap,header.hero,section{padding-block:32px}.grid,.split{grid-template-columns:minmax(0,1fr)}.flow,.pkt{flex-wrap:wrap}.flow .stg,.pkt .seg{min-width:100px}.frequency-chart{min-width:500px}.frequency-scroll{overflow-x:auto}.site-header .site-nav{gap:2px 16px}}
 @media(max-width:600px){.site-header .site-heading{gap:12px}.site-header .site-title{font-size:11px}}
-@media print{.site-header{display:none}}
+@media print{.masthead,.site-header{display:none}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 
 /* Keyboard, switch and voice users use the same native controls as pointer users. */

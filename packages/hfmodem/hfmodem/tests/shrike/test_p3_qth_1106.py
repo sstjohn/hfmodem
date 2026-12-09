@@ -239,21 +239,21 @@ def test_ws8eoc_1107_a_long_cycle_grant_validates_the_waiting_field():
     """WS8EOC 40 m 11-07: CS4 on our changeover, three more CS4s on SL2 seq=1
     (status 0x21, bit 5 up), then CS6 on every long cycle while the wait
     re-keyed the field short. The CS1 it sent between them now ends the wait
-    itself (test_p3_cs4_wait_1004, WS8EOC 11-08)."""
+    itself (test_p3_cs4_wait_1004, WS8EOC 11-08), and seq=1 now opens at SL3."""
     host, seam = sender(enabled=False)
     host.p3_mail_active = True
     a = host.arq
     a.cfg.long_cycle = True
     control(host, 4)
     field = seam.frames[-1]
-    assert field[:2] == (2, 0x21) and len(field[2]) == 23
+    assert field[:2] == (3, 0x21) and len(field[2]) == 59
     for cs in (4, 4, 4):
         control(host, cs)
     assert a._mail_cs4_wait is not None and seam.frames[-1] == field
     credit, longs = a.tx_acked_bytes, []
     seam.send_long_packet = lambda *packet: longs.append(packet) or len(packet[1])
     control(host, 6)
-    assert a._mail_cs4_wait is None and a.tx_acked_bytes == credit + 23
+    assert a._mail_cs4_wait is None and a.tx_acked_bytes == credit + 59
     assert a.cycle_long and seam.frames[-1] == field
     (sl, payload, status), = longs
-    assert (sl, status & 3) == (2, 2) and len(payload) > 23
+    assert (sl, status & 3) == (3, 2) and len(payload) > 59

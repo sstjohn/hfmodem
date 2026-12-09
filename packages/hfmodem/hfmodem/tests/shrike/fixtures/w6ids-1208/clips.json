@@ -1,0 +1,11 @@
+{
+ "source": "onair-20261208T073831432349Z-f851e3d5 stream lane (rx), 48 kHz",
+ "clips": {
+  "fs-y-breakin": {
+   "frame_start": 6727,
+   "rx_end": 52800,
+   "note": "W6IDS's CS3 changeover carrying FS Y, 07:43:29Z; the live read ended 7 samples short of its last bit",
+   "stream_first_sample": 13207553
+  }
+ }
+}

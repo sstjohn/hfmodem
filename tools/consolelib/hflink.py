@@ -31,6 +31,7 @@ HELP = """Commands (text after the address needs no quotation marks):
   msg CALL text                  native ALE AMD text (up to 90 characters)
   dtm CALL text | dbm CALL text   native ALE data text with ARQ
   net HFN | net HFL               call the amateur net
+  broadcast NET text              one-way AMD to a net, ended TWAS (e.g. GPR position report)
   scan on | scan off              resume scanning / hold this channel
   channel INDEX|KHZ               hold a configured channel
   sound | hangup                 manual sound / end ALE links
@@ -218,7 +219,7 @@ def command(line, available):
         else:
             raise ValueError(f'{protocol} is not enabled in this station')
     allowed = {'STATUS', 'HEARD', 'CHANNELS', 'CALL', 'AMD', 'DTM', 'DBM',
-               'NET', 'SCAN', 'CHANNEL', 'SOUND', 'HANGUP', 'PAGE', 'ACK', 'BEACON'}
+               'NET', 'BROADCAST', 'SCAN', 'CHANNEL', 'SOUND', 'HANGUP', 'PAGE', 'ACK', 'BEACON'}
     if native not in allowed:
         raise ValueError('unknown command; type help')
     return protocol, f'{native} {rest}'.rstrip()

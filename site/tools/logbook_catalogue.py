@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import logbook_config as config
+import logbook_evidence
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOGUE = Path(__file__).with_name('logbook-catalogue.json')
@@ -29,7 +30,8 @@ def received_chat_text(text):
     return text.strip()
 
 
-def admissible(entry):
+def reviewed(entry):
+    """Check the curation record before looking for publishable outcomes."""
     chat = entry.get('activity') == 'VarAC chat'
     if chat:
         exchange = entry.get('chat_exchange', {})
@@ -72,12 +74,18 @@ def admissible(entry):
                 or not all(isinstance(item, str) and item.strip() for item in evidence)):
             return False
     outcome = entry.get('outcome', {})
-    success = (outcome.get('sent', 0) + outcome.get('received', 0) > 0
-               or chat
-               or outcome.get('close') is True
-               or (entry.get('mode') == 'Voice' and entry.get('metadata_only') and entry.get('assets')))
     return (entry.get('decision') == 'admit' and outcome.get('complete') is True
-            and success and outcome.get('synthetic') is False and bool(entry.get('evidence')))
+            and outcome.get('synthetic') is False and bool(entry.get('evidence')))
+
+
+def mail_moved(entry):
+    return any(entry.get('outcome', {}).get(key, 0) > 0
+               for key in ('sent', 'received', 'delivered'))
+
+
+def admissible(entry, *, recording_evidence=None):
+    return reviewed(entry) and (mail_moved(entry)
+                                or logbook_evidence.peer_answered(entry, recording_evidence))
 
 
 def asset_path(asset):
@@ -117,7 +125,7 @@ def validate(data, *, verify_assets=True):
             raise ValueError('Invalid station identity')
         if e['decision'] not in ('review', 'hold', 'admit'):
             raise ValueError('Unknown verdict')
-        if e['decision'] == 'admit' and not admissible(e):
+        if e['decision'] == 'admit' and not reviewed(e):
             raise ValueError(f"Incomplete admission evidence: {e['id']}")
         spoken = e.get('spoken_transcript')
         if spoken and (e['mode'] != 'Voice' or spoken['status'] != 'unreviewed machine draft'
@@ -155,7 +163,8 @@ def public_outcome(entry):
     else:
         facts += [f'{outcome[key]} {key}' for key in ('sent', 'received') if outcome.get(key, 0) > 0]
         if outcome.get('delivered', 0) > 0:
-            facts.append('destination receipt confirmed')
+            facts.append(f'{outcome["delivered"]} delivered' if outcome['delivered'] > 1
+                         else 'destination receipt confirmed')
         if entry.get('mode') == 'Voice' and outcome.get('complete') is True:
             facts.append('QSO logged')
     if outcome.get('close') is True:

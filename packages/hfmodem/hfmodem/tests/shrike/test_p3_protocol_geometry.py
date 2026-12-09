@@ -74,7 +74,8 @@ def test_unconfirmed_entry_retains_p1_grant_shift_and_timing_evidence(tmp_path):
     s.rx.cs_log.append(ev)
     onair._align_shift(g, s.rx, tx, 44, at)
     onair._forecast_next_key(s.rx, tx, g, at-10)
-    assert g.shift(g.rx_slot(at)) == bool(sense)
+    # The call phase holds through the grant; its timing is still taken.
+    assert g.shift(g.rx_slot(at)) != bool(sense)
     assert g.peer_cs.at == at and g.peer_cs.width == g.p1_cs_n
     assert g.peer_cs.protocol == spec.Protocol.PACTOR1
     assert g.d == 4413 and g.rx_ref_n == 17280

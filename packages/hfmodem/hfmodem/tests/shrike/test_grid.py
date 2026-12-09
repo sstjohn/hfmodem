@@ -157,7 +157,7 @@ def check(label: str, passed: bool, detail: str = "") -> None:
 
 
 def _answer(shift, cs=pactor1.CS_ACK_A, quiet_after: int | None = None,
-            takeover: int | None = None):
+            takeover: int | None = None, *, first_data_emission: int | None = None):
     """A station that replies `d` after our carrier drops, in our own shift.
 
     `quiet_after` is a gateway that answers the call, takes the link, and then
@@ -201,8 +201,12 @@ def _answer(shift, cs=pactor1.CS_ACK_A, quiet_after: int | None = None,
                 b"BK DE K7ABC", 100, invert=bool(shift()),
                 lead_s=0, tail_s=0), np.float32))
         else:
-            word = (pactor1.CS_SPEED if n == 1 else
-                    (cs if n % 2 else pactor1.CS_ACK_B))
+            if first_data_emission is not None and n >= first_data_emission:
+                word = (pactor1.CS_ACK_A if (n - first_data_emission) % 2
+                        else pactor1.CS_ACK_B)
+            else:
+                word = (pactor1.CS_SPEED if n == 1 else
+                        (cs if n % 2 else pactor1.CS_ACK_B))
             burst = onair._trim_silence(np.asarray(
                 pactor1.control_signal(word, invert=bool(shift())), np.float32))
         at = rf_end + bench.d_n
