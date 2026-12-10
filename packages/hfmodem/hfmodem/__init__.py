@@ -9,7 +9,7 @@ radio rather than the waveform, and `host` for the dialects an application
 speaks to a modem.
 """
 
-__version__ = "0.8.3"
+__version__ = "0.8.4"
 
 
 from .bateleur.config import (validate as _validate_bateleur_config,

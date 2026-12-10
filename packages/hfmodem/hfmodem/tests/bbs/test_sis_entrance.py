@@ -121,7 +121,8 @@ def test_open_admits_the_canonical_caller_and_pages_drain_only_on_their_own_conf
     node.report(request, u_pdu=envelope(PAGE, NONCE + 1, 1))
     node.report(request, u_pdu=envelope(PAGE, NONCE, 2))
     node.indicate(envelope(LINE, NONCE, 1, b'?\r'))
-    time.sleep(.3)
+    # The input arrives behind both foreign reports, so seeing it means they were read.
+    until(lambda: kinds(board.events, 'data'))
     assert not kinds(board.events, 'drain') and len(node.envelopes(PAGE)) == 1
     node.report(request)
     until(lambda: len(node.envelopes(PAGE)) == 2)
@@ -135,8 +136,7 @@ def test_broadcast_non_arq_and_foreign_traffic_never_open_a_caller(board):
     node.indicate(b'OPEN K1ABC')
     node.indicate(envelope(LINE, NONCE, 1, b'D\r'))
     node.indicate(envelope(OPEN, NONCE, 0, b'not a call'))
-    until(lambda: node.requests)
-    time.sleep(.3)
+    until(lambda: kinds(board.events, 'refused') and node.requests)
     assert not kinds(board.events, 'up')
     assert len(kinds(board.events, 'ignored')) == 3 and kinds(board.events, 'stale')
     (refusal, (kind, _, _, why)), = node.envelopes()
@@ -151,7 +151,7 @@ def test_repeats_are_dropped_a_gap_hangs_up_and_a_second_caller_is_busy(board):
     node.indicate(envelope(OPEN, 77, 0, b'K2XYZ'), src=OTHER)
     node.indicate(envelope(LINE, NONCE, 1, b'?'))
     node.indicate(envelope(LINE, NONCE, 1, b'?'))
-    until(lambda: node.envelopes(CLOSE))
+    until(lambda: len(kinds(board.events, 'repeat')) == 2 and node.envelopes(CLOSE))
     busy, (_, nonce, _, why) = node.envelopes(CLOSE)[0]
     assert (busy['dest'], nonce, why) == (OTHER, 77, b'busy')
     assert len(kinds(board.events, 'up')) == 1 and len(kinds(board.events, 'repeat')) == 2
@@ -185,9 +185,10 @@ def test_page_refused_as_not_responding_is_resent_unchanged_a_bounded_number_of_
     node.indicate(envelope(LINE, NONCE, 1, b'?\r'))
     until(lambda: len(node.envelopes(PAGE)) == 3)
     second = node.envelopes(PAGE)[2][0]
-    for _ in range(3):
+    for resends in (2, 3):
         node.report(second, ok=False, reason=P.REJECT_NOT_RESPONDING)
-        time.sleep(.1)
+        until(lambda: len(kinds(board.events, 'resent')) == resends)
+    node.report(second, ok=False, reason=P.REJECT_NOT_RESPONDING)
     until(lambda: node.envelopes(CLOSE))
     assert [e['value'] for e in kinds(board.events, 'resent')] == [1, 2, 2]
     assert kinds(board.events, 'settled')[-1]['value'] == 'failed'

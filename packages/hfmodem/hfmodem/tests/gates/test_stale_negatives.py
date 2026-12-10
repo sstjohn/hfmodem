@@ -1064,11 +1064,6 @@ KNOWN_PHANTOM = {
     # The 0828 and 0829 slot reports, reached for the first time by the commit that
     # kept their logs. Every one of these is an arrangement of lines that were
     # printed rather than a line that was, so the repair is in the report.
-    # A range over three arms, set as one reading. The three logs of the slot read
-    # "receiver -17.3 dBFS in band, rms 0.134 -> LIVE" at
-    # `ardop-day-01-w6ids-check.log:14`, -17.7/0.200 at `-03-w6ids-forced.log:14` and
-    # -17.8/0.134 at `-03-w6ids-pounce.log:19`.
-    "−17.3 to −17.7 dBFS, rms 0.134–0.200 -> LIVE",
     # Two log lines joined by an arrow the log never printed.
     # `ardop-day-01-w6ids-check.log` holds the RX at 67 and the TX at 68, 71 and 72,
     # 75 and 78 — verbatim, one per line, each with the `sess=0x0d` the report drops.
@@ -1086,9 +1081,6 @@ KNOWN_PHANTOM = {
     # (cycle 2 at d = 95 ms, cycle 4 at d = 94 ms, cycle 5 at d = 96 ms) --
     # corroborated in cycle 5".
     "3 of 5 cycles searched (d = 95, 94, 96 ms) -- corroborated in cycle 5",
-    # The report's own summary row, set inside the tap's burst table. The rows either
-    # side of it are the table's and are exempt as columns; this one is prose.
-    "... thirteen bursts on the 1.25 s raster, unbroken ...",
     # Two lines of `pactor-day-02-ws8eoc-bits2.log` joined at an ellipsis: the verdict
     # at 215 and the LINK DOWN clause at 192.
     "the peer never alternated its acknowledgement (7 CS1/CS2, 0 other) ... "
@@ -1108,9 +1100,6 @@ KNOWN_PHANTOM = {
     # gets. `_printable` reports it as source read as record, which is the right
     # reading of the span and the wrong one of the sentence.
     '_give_up("no decodable traffic from the peer")',
-    # The same elision as the first entry, on one arm.
-    # `pactor-day-01-kb5lzk.log:15` reads "receiver -9.8 dBFS in band, rms 0.276 -> LIVE".
-    "-9.8 dBFS, rms 0.276 -> LIVE",
     # The 0826 ARDOP reports, reached by the same commit.
     # `LeaderDetects` abbreviated. `ardop-day-06-k5vp.log:54` reads "RX funnel over
     # 25.8 s: LeaderDetects=165 (+75 Hz off tune) Good Frame Type Decodes=0 ...".
@@ -1191,7 +1180,6 @@ KNOWN_PHANTOM = {
     "responder DATA over, rec3, 395 columns, 4.376 s",
     "+0.155-0.169 s CALLER keys the 11-symbol two-tone control burst",
     "+0.089-0.098 s RESPONDER keys SESSION_TURN_RELEASE_RESPONDER, 17/17 tones",
-    "+0.075-0.126 s CALLER keys its next WIDEBAND rec3 DATA OVER",
     # A B2F continuation composed at the bench to drive `B2FSession._turn_line`,
     # showing that `;PM:` alone leaves the session at `their turn` while an
     # `FC`/`F>` over moves it to `FS +`. The article off the air reads

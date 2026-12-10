@@ -12,6 +12,7 @@ import pytest
 from hfmodem.ax25.connected import Connection, State, callsign
 from hfmodem.ax25.frame import parse
 from hfmodem.bbs.frontends.agwpe import AgwpeEntrance
+from hfmodem.brubru.host.agwpe import Decoder
 from hfmodem.brubru.host.connected_server import AgwServer
 from hfmodem.brubru.host.runtime import PacketRuntime
 from hfmodem.station.arbiter import RequestState
@@ -128,6 +129,41 @@ def test_addressed_caller_reaches_the_menu_as_its_canonical_player(board):
     assert counts[0] > 0 and counts[-1] == 0 and settled['value'] == 'drained'
     board.wire.do(lambda: caller.write(b'?\r'))
     until(lambda: len(kinds(board.events, 'drain')) >= 2)
+
+
+def test_the_host_reads_each_page_with_its_outstanding_query(board):
+    feed, reads = board.runtime.feed, []
+
+    def record(attachment, data):
+        reads.append([packet.kind for packet in Decoder().feed(data)])
+        return feed(attachment, data)
+
+    # Read apart, the caller could acknowledge the page before the query is answered.
+    board.runtime.feed = record
+    board.wire.do(lambda: board.wire.caller.connect(BOARD))
+    until(lambda: kinds(board.events, 'drain'))
+    pages = [read for read in reads if 'D' in read]
+    assert pages and all(read[-2:] == ['D', 'y'] for read in pages)
+    assert [e['value'] for e in kinds(board.events, 'settled')] == ['drained']
+
+
+def test_a_query_read_apart_from_its_page_still_drains(board):
+    runtime, feed, decoder = board.runtime, board.runtime.feed, Decoder()
+
+    def apart(attachment, data):
+        # A page larger than one host read can leave its query for the next, answered after the acknowledgement.
+        for packet in decoder.feed(data):
+            if packet.kind == 'y':
+                until(lambda: not runtime.engine.outstanding_frames, 5)
+            feed(attachment, packet.encode())
+
+    runtime.feed = apart
+    board.wire.do(lambda: board.wire.caller.connect(BOARD))
+    until(lambda: kinds(board.events, 'drain'))
+    settled = kinds(board.events, 'settled')[0]
+    counts = [e['value'] for e in kinds(board.events, 'outstanding') if e['output_id'] == settled['output_id']]
+    assert counts == [0] and settled['value'] == 'drained'
+    assert not kinds(board.events, 'disconnect')
 
 
 def test_unacknowledged_page_never_drains_and_a_disconnect_discards_it(board):

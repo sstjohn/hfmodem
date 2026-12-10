@@ -10,7 +10,7 @@ are identified separately.
 ## PACTOR
 
 Winlink mail sent and received through WS8EOC over hfmodem’s PACTOR-3.
-Four messages also received through KB5LZK over PACTOR-1, with a normal session close.
+Over PACTOR-1, four messages received through KB5LZK with a normal session close, and a message sent through KB5LZK and delivered.
 
 | Result | Evidence and conditions | Record |
 |---|---|---|
@@ -18,6 +18,7 @@ Four messages also received through KB5LZK over PACTOR-1, with a normal session 
 | PACTOR-3 message received | W9SSJ via WS8EOC; complete message saved | Station log |
 | PACTOR-3 outbound mail delivered | W9SSJ via WS8EOC; receipt confirmed by the operator | Message `9WQNVWBDLVOY` |
 | Four messages fetched; session closed normally | KB5LZK; PACTOR-1 throughout the exchange. Message IDs: `JWKY65C2OZES`, `FP8L9JM4Q2L3`, `YQKB3UDBH1KG`, `J7VQ9ZYDX9L5` | Station log |
+| PACTOR-1 outbound mail delivered | W9SSJ via KB5LZK on 80 m, December 9, 2026; gateway returned `FF`; receipt confirmed by the operator | Message `EG6XFENGB71X` |
 | PACTOR-1 payload delivered byte-exact to the peer's host | Independent virtual-audio decode; frozen-counter and altered-payload negative controls | Bench record |
 | PACTOR-1 rate reduction in both directions | Bench tests cover local fallback and requests for the peer to halve its rate | Test suite |
 | PACTOR-2 SL1 entry frame decoded | Independent monitor on the bench | Station bench record |

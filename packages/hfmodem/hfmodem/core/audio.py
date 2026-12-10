@@ -1874,7 +1874,10 @@ class ReplayAudio:
             for _ in range(blocks):
                 if self.exhausted():
                     break
-                self._advance(self.samples + min(self.blocksize, len(self.samples_in) - self._i))
+                # Past the tape's end the clock still runs for the burst in flight;
+                # a zero-length step there spins and starves its sender.
+                left = len(self.samples_in) - self._i
+                self._advance(self.samples + (min(self.blocksize, left) if left else self.blocksize))
                 sent += 1
         return sent
 

@@ -108,6 +108,15 @@ def asset_path(asset):
     return path
 
 
+BANDS = [(160, 1800000, 2000000), (80, 3500000, 4000000), (60, 5250000, 5450000), (40, 7000000, 7300000),
+         (30, 10100000, 10150000), (20, 14000000, 14350000), (17, 18068000, 18168000),
+         (15, 21000000, 21450000), (12, 24890000, 24990000), (10, 28000000, 29700000)]
+
+
+def band_of(dial_hz):
+    return next((f'{m} m' for m, lo, hi in BANDS if lo <= dial_hz <= hi), None)
+
+
 def chronological(entries):
     return sorted(sorted(entries, key=lambda e: e['id']),
                   key=lambda e: e['started_utc'], reverse=True)
@@ -123,6 +132,8 @@ def validate(data, *, verify_assets=True):
             raise ValueError('Invalid stable contact ID')
         if e['local'] != 'W9SSJ' or not re.fullmatch(r'[A-Z0-9/-]+', e['peer']):
             raise ValueError('Invalid station identity')
+        if e.get('dial_hz') and e['band'] != band_of(e['dial_hz']):
+            raise ValueError(f"Band does not match dial frequency: {e['id']}")
         if e['decision'] not in ('review', 'hold', 'admit'):
             raise ValueError('Unknown verdict')
         if e['decision'] == 'admit' and not reviewed(e):

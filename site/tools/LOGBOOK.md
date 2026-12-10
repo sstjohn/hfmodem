@@ -17,18 +17,20 @@ additional successful contacts need no feature line. Software attribution, if
 shown in a detail view, must come from that contact’s own logs and use
 `software: <version or short commit>`. Never infer it from the site’s version.
 
-Publication requires a reviewed, original contact with at least one mail
-message sent, received or delivered, or a recorded CRC pass attributed to the
-peer. The recording must match the catalogue's session and recording pin.
-Local transmissions, unattributed frames, log-only decodes, checked controls
-without CRC and an acknowledged close alone do not qualify. A proposal, FS
-acceptance, prepared body, greeting or locally printed upgrade does not
-establish a completed transfer.
+Publication requires a reviewed, original contact that moved mail: a Winlink
+message sent with the far end's `FF` or a destination receipt, or received. A
+VarAC contact must move a file: a VarAC file or VMail completed in either
+direction and confirmed in the session record. Peer frames, controls, a
+greeting and an acknowledged close alone do not qualify. A proposal, FS
+acceptance, prepared body or locally printed upgrade does not establish a
+completed transfer. `import_logbook.py` and `recover_logbook.py` apply this
+rule. Contacts published under the former peer-frame rule are retired and
+forward to the logbook.
 
-Curation keeps the original verdicts and provenance. A chat review selects
-decoded remote application text with peer ARQ acknowledgment or an
-acknowledged close. Bare protocol tags, heard lists and file offers do not
-establish received text. Keep local, test and unattributed chat links held.
+Curation keeps the original verdicts and provenance. A chat review also
+selects decoded remote application text with peer ARQ acknowledgment. Bare
+protocol tags, heard lists and file offers do not establish received text.
+Keep local, test and unattributed chat links held.
 Voice review requires proof that all W9SSJ transmissions were synthesized.
 Record `tx_audio.entirely_synthesized: true` with evidence references covering
 the full contact. A logbook entry, recording or machine transcript alone

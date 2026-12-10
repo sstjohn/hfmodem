@@ -55,8 +55,7 @@ class SiteBuild(unittest.TestCase):
             self.assertIn('<title>hfmodem: multimode software modem featuring PACTOR-3</title>', about)
             self.assertIn('<h1>Multimode software modem featuring <span>PACTOR-3</span></h1>', about)
             self.assertIn('The first PACTOR-3 to run beyond its original hardware.', about)
-            self.assertIn('It sends and receives Winlink mail with PACTOR-3, VARA and ARDOP, '
-                          'and receives it with PACTOR-1.', about)
+            self.assertIn('It sends and receives Winlink mail with PACTOR-1, PACTOR-3, VARA and ARDOP.', about)
             self.assertIn('current P3 entry, delayed-trial ACK, six-repeat safe descent, '
                           'tail close and staged runtime changes are not yet flown.', about)
             self.assertIn('Earlier mail contacts establish the narrower recorded outcomes.', about)

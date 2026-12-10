@@ -467,7 +467,6 @@ else:
 
 @pytest.mark.parametrize('mode', ['close', 'context', 'exit', 'abandoned-exit', 'shared-exit', 'refused-exit', 'lost-exit', 'superseded'])
 def test_rigctld_orderly_shutdown_confirms_off(mode):
-    import socket
     import socketserver
     import threading
     streams, acknowledgements = [], []

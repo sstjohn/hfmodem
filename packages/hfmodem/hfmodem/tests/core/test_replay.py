@@ -162,12 +162,16 @@ def test_replay_tape_end_waits_for_pending_transmission(arm):
     if arm == 'burst':
         audio.arm_burst(np.ones(20), 0)
     else:
-        audio.arm_stream(0, 20)
-    audio.pump(4)
-    assert audio.samples == 8 and not audio.exhausted()
-    audio.wait_until(20)
+        stream = audio.arm_stream(0, 20)
+        stream.write(np.ones(20))
+        stream.close()
+    assert audio.pump(4) == 4
+    assert audio.samples == 16 and not audio.burst_done() and not audio.exhausted()
+    assert audio.pump() == 1
+    assert audio.samples == 20 and audio.burst_done() and not audio.exhausted()
     audio.finish_burst()
-    assert audio.exhausted()
+    assert audio.exhausted() and audio.pump() == 0
+    assert len(np.concatenate([buf for _, buf in audio.transmitted])) == 20
 
 
 def test_replay_reserved_burst_cannot_report_early_completion():

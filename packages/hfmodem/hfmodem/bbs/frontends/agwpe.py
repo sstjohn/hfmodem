@@ -6,9 +6,10 @@ The AX.25 engine behind the host answers only SABMs addressed to the registered
 callsign and never hands UI frames to the host, so only a connected caller
 reaches the board, and its retransmitted copies never reach the host twice.
 
-A page drains on fresh outstanding-frame reports: each `y` query is answered
-in stream order behind any disconnect, so a reply counts only for the page
-written before it. The page must be seen queued, then empty, within its contact.
+A page drains on the first empty outstanding-frame report after its write:
+each `y` query is answered in stream order behind the write and any disconnect,
+so the page was queued and, if the contact still stands, acknowledged. The
+query is sent in the write's segment, so the report normally sees it queued.
 """
 from collections import deque
 import queue
@@ -43,9 +44,15 @@ class AgwClient:
         if reply.data != b'\x01':
             raise ConnectionRefusedError(f'AGWPE host refused callsign {mycall}')
 
-    def send(self, kind, destination='', data=b'', pid=0):
+    def send(self, kind, destination='', data=b'', pid=0, *, query=False):
+        frame = Packet(0, kind, pid, self.mycall, destination, data).encode()
+        if query:
+            # One segment, so the host reads the query together with the write.
+            # Sent alone, Nagle holds it behind the write's delayed ACK (40 ms on
+            # Linux), long enough for a fast link to acknowledge the page first.
+            frame += Packet(0, 'y', 0, self.mycall).encode()
         self.sock.settimeout(5.0)
-        self.sock.sendall(Packet(0, kind, pid, self.mycall, destination, data).encode())
+        self.sock.sendall(frame)
 
     def read(self, timeout=.02):
         if self.backlog:
@@ -102,13 +109,11 @@ class AgwpeEntrance(Entrance):
 
         def settle(outcome, detail=''):
             nonlocal page
-            token, output_id, size, ref, _ = page
+            token, output_id, size, ref = page
             page = None
             note('settled', output_id=output_id, value=outcome, detail=detail)
             if outcome == 'drained':
                 self._emit('drain', epoch, Drain(token, output_id, size, size, ref))
-            elif outcome == 'failed' and closing is None:
-                hangup()
 
         def retire(reason):
             nonlocal remote
@@ -168,11 +173,8 @@ class AgwpeEntrance(Entrance):
                     count, = struct.unpack('<I', packet.data)
                     if page is not None and page[3] == ref:
                         note('outstanding', output_id=page[1], value=count)
-                        if count:
-                            page[4] = True
-                        else:
-                            settle('drained' if page[4] else 'failed',
-                                   '' if page[4] else 'nothing outstanding right after the write')
+                        if not count:
+                            settle('drained')
             if page is not None and not queries and time.monotonic() >= next_query:
                 client.send('y')
                 queries.append(page[3])
@@ -185,10 +187,9 @@ class AgwpeEntrance(Entrance):
                 if token.epoch != epoch:
                     continue
                 refs += 1
-                page = [token, output_id, len(data), refs, False]
+                page = token, output_id, len(data), refs
                 # The query rides behind the write, so its reply counts what this page queued.
-                client.send('D', remote, data, pid=0xF0)
-                client.send('y')
+                client.send('D', remote, data, pid=0xF0, query=True)
                 queries.append(refs)
                 next_query = time.monotonic() + QUERY_S
                 note('sent', output_id=output_id, session_id=token.session_id, value=data.hex())

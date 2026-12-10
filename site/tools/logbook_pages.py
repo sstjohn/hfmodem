@@ -107,12 +107,19 @@ def facet(name, title, rows):
         f'<label><input type="checkbox" name="{name}" value="{escape(v)}">{escape(v)}</label>' for v in options)+'</div></details>'
 
 
-GLYPHS = {'PACTOR-1':'○','PACTOR-3':'●','VARA':'■','ARDOP':'▲','Voice':'×'}
+GLYPHS = {'PACTOR-1':'○','PACTOR-3':'●','VARA':'■','ARDOP':'▲','Sabir':'◆','Voice':'×'}
+MODEMS = ('PACTOR', 'VARA', 'ARDOP', 'Sabir')
 SHAPES = {'PACTOR-1':'<circle class="point" r="3"/>',
           'PACTOR-3':'<circle class="point solid" r="3"/>',
           'VARA':'<rect class="point solid" x="-3" y="-3" width="6" height="6"/>',
           'ARDOP':'<path class="point solid" d="M0 -3 L3 3 H-3 Z"/>',
+          'Sabir':'<path class="point solid" d="M0 -4 L4 0 L0 4 L-4 0 Z"/>',
           'Voice':'<path class="point" d="M-3 -3 L3 3 M-3 3 L3 -3"/>'}
+
+
+def overview(rows):
+    """The overview figures show only the four modem families."""
+    return [row for row in rows if row['mode'].startswith(MODEMS)]
 
 
 def epoch(row):
@@ -149,6 +156,7 @@ def row_html(row):
 
 def contact_field(rows):
     """Exact UTC positions; pack marks within categorical bands without hiding contacts."""
+    rows=overview(rows)
     if not rows:
         return ''
     start,end=min(map(epoch,rows)),max(map(epoch,rows))
@@ -181,7 +189,7 @@ def contact_field(rows):
     for moment,anchor in ((start,'end'),(end,'start')):
         x=80+970*(moment-start)/max(1,end-start)+(-6 if anchor=='end' else 6)
         axis.append(f'<text class="edge" x="{x:.2f}" y="12" text-anchor="{anchor}">{datetime.fromtimestamp(moment,timezone.utc).strftime("%b %d")}</text>')
-    return '<figure class="contact-field"><figcaption id="field-caption">UTC × band · ○ PACTOR-1 · ● PACTOR-3 · ■ VARA · ▲ ARDOP · × Voice</figcaption><a href="/#ledger">All contact data</a><div class="field-scroll"><svg id="contact-field" viewBox="0 0 1100 '+str(height+34)+'" role="group" tabindex="0" aria-label="Every recorded contact, UTC by band" aria-describedby="field-caption field-keys field-selected" aria-details="ledger"><g class="field-axis">'+''.join(axis)+'</g>'+''.join(marks)+'</svg></div><p class="field-touch">Swipe chart for later contacts</p><p id="field-keys">Arrow keys: contact · Enter: open</p><output id="field-selected" role="status" aria-live="polite" aria-atomic="true"></output></figure>'
+    return '<figure class="contact-field"><figcaption id="field-caption">UTC × band · '+' · '.join(f'{GLYPHS[m]} {m}' for m in GLYPHS if m.startswith(MODEMS) and any(r['mode']==m for r in rows))+'</figcaption><a href="/#ledger">All contact data</a><div class="field-scroll"><svg id="contact-field" viewBox="0 0 1100 '+str(height+34)+'" role="group" tabindex="0" aria-label="Every recorded contact, UTC by band" aria-describedby="field-caption field-keys field-selected" aria-details="ledger"><g class="field-axis">'+''.join(axis)+'</g>'+''.join(marks)+'</svg></div><p class="field-touch">Swipe chart for later contacts</p><p id="field-keys">Arrow keys: contact · Enter: open</p><output id="field-selected" role="status" aria-live="polite" aria-atomic="true"></output></figure>'
 
 
 SHEET_WIDTH, SHEET_NARROW_WIDTH, SHEET_PITCH, SHEET_GAP = 1104, 336, 27, 4
@@ -258,6 +266,7 @@ def readout(rows):
 
 def hour_dial(rows):
     """Time of day against band: quarter-hour sectors, one mark per contact, stacked outward."""
+    rows=overview(rows)
     bands=sorted({row['band'] for row in rows},key=wavelength,reverse=True)
     stacks={band:[[] for _ in range(96)] for band in bands}
     for row in sorted(rows,key=lambda row:(row['startedUtc'],row['id'])):
@@ -294,7 +303,7 @@ def hour_dial(rows):
 
 def dial_rulers(rows):
     """Where on each band the station worked: one stem per dial frequency."""
-    rows=[row for row in rows if row.get('dialHz')]
+    rows=[row for row in overview(rows) if row.get('dialHz')]
     bands=sorted({row['band'] for row in rows},key=wavelength,reverse=True)
     counts={}
     for row in rows:

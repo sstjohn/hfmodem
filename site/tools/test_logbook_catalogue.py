@@ -24,7 +24,7 @@ class CatalogueTests(unittest.TestCase):
             self.assertEqual(e['audio_bytes'], sum(a['bytes'] for a in e['assets']))
 
     def test_admission_accepts_each_positive_mail_count_without_recording(self):
-        entry = copy.deepcopy(self.data['entries'][0])
+        entry = copy.deepcopy(next(e for e in self.data['entries'] if e['decision'] == 'admit'))
         entry.pop('source_recording', None)
         entry['outcome'].update(close=False, sent=0, received=0, delivered=0, partial=True)
         self.assertFalse(catalogue.admissible(entry))
@@ -39,7 +39,7 @@ class CatalogueTests(unittest.TestCase):
                 self.assertFalse(catalogue.admissible(updated))
 
     def test_admission_requires_a_recorded_crc_pass_attributed_to_the_peer(self):
-        entry = copy.deepcopy(self.data['entries'][0])
+        entry = copy.deepcopy(next(e for e in self.data['entries'] if e['decision'] == 'admit'))
         entry['outcome'].update(close=False, sent=0, received=0, delivered=0)
         entry['source_recording'] = {'sha256': 'a' * 64}
         manifest = dict(recording=entry['source_recording'], call=entry['peer'],
@@ -93,10 +93,10 @@ class CatalogueTests(unittest.TestCase):
         from collections import Counter
         candidates = [c for c in self.data['candidates'] if c.get('activity') == 'VarAC chat']
         self.assertEqual(len(candidates), 85)
-        self.assertEqual(Counter(c['decision'] for c in candidates), {'admit': 15, 'hold': 70})
+        self.assertEqual(Counter(c['decision'] for c in candidates), {'admit': 5, 'hold': 80})
         for candidate in candidates:
             review = candidate['chat_review']
-            self.assertEqual(review['rule'], 'remote-text-peer-arq-or-close-2026-12-05')
+            self.assertEqual(review['rule'], 'moved-file-remote-text-peer-arq-2026-12-09')
             self.assertRegex(review['contact'], r'/events\.jsonl:[1-9][0-9]*$')
             self.assertTrue(any(p['path'].endswith('/host.jsonl') for p in review['evidence_pins']))
             for pin in review['evidence_pins']:
@@ -104,23 +104,23 @@ class CatalogueTests(unittest.TestCase):
             if candidate['decision'] == 'admit':
                 self.assertTrue(review['received_text'])
                 self.assertTrue(review['acknowledged_tx'])
+                self.assertTrue(review['moved_files'])
         entries = [e for e in self.data['entries'] if e['activity'] == 'VarAC chat']
-        self.assertEqual(Counter(e['band'] for e in entries), {'20 m': 12, '40 m': 3})
+        self.assertEqual(Counter(e['band'] for e in entries), {'20 m': 4, '40 m': 1})
         self.assertEqual(Counter(e['peer'] for e in entries),
-                         {'KQ4QWH': 5, 'KF0RKC': 1, 'VA7RMM': 1, 'N1ZZZ/M': 1, 'VO1CBL': 1,
-                          'N5YYF': 1, 'KL7QR': 1, 'KG9B': 1, 'N0MEB': 1, 'VE2IMS': 1, 'VA2OPS': 1})
+                         {'KQ4QWH': 2, 'N5YYF': 1, 'KL7QR': 1, 'VE2IMS': 1})
         portable = next(c for c in candidates if c['peer'] == 'N1ZZZ/M')
         self.assertEqual(portable['connected_peer'], 'N1ZZZ')
         self.assertEqual(portable['started_utc'], '2026-10-25T19:20:33Z')
         self.assertTrue(all('two-way text decoded' not in e['label'] for e in entries))
         self.assertIn('unreachable', self.data['inventory']['varac_rule_review']['windows_adif'])
-        self.assertEqual(min(e['started_utc'] for e in entries), '2026-10-24T14:42:50Z')
-        self.assertEqual(max(e['started_utc'] for e in entries), '2026-11-08T21:22:13Z')
+        self.assertEqual(min(e['started_utc'] for e in entries), '2026-10-25T20:22:45Z')
+        self.assertEqual(max(e['started_utc'] for e in entries), '2026-11-08T21:17:43Z')
 
     def test_recovered_varac_audio_uses_pinned_contact_windows(self):
         entries = [e for e in self.data['entries'] if e['activity'] == 'VarAC chat']
         recorded = [e for e in entries if e['assets']]
-        self.assertEqual(len(recorded), 14)
+        self.assertEqual(len(recorded), 5)
         for entry in recorded:
             with self.subTest(entry=entry['id']):
                 self.assertEqual(len(entry['assets']), 1)
@@ -137,13 +137,10 @@ class CatalogueTests(unittest.TestCase):
                 self.assertAlmostEqual(entry['duration_s'], seconds, delta=.05)
                 self.assertNotIn('no listening derivative', ' '.join(entry.get('publication_limits', [])))
                 self.assertNotIn('audio_note', entry)
-        missing = [e for e in entries if not e['assets']]
-        self.assertEqual([e['peer'] for e in missing], ['KG9B'])
-        self.assertIn('before this contact', missing[0]['audio_note'])
+        self.assertEqual([e for e in entries if not e['assets']], [])
 
     def test_selected_pcm_clips_retain_original_window_provenance(self):
-        for identity in ('2026-11-08-212213-va2ops-vara-chat',
-                         '2026-11-08-211743-ve2ims-vara-chat'):
+        for identity in ('2026-11-08-211743-ve2ims-vara-chat',):
             source = next(e['source_recording'] for e in self.data['entries'] if e['id'] == identity)
             self.assertNotIn('path', source, 'Disposable PCM locations are not catalogue evidence')
             self.assertRegex(source['sha256'], r'^[0-9a-f]{64}$')
@@ -322,7 +319,8 @@ class CatalogueTests(unittest.TestCase):
                       ' '.join(ws8eoc['publication_limits']))
 
     def test_december_seven_admits_only_evidenced_mail_and_keeps_text_private(self):
-        entries = {e['id']: e for e in self.data['entries'] if e['started_utc'].startswith('2026-12-07')}
+        entries = {e['id']: e for e in self.data['entries']
+                   if e['started_utc'].startswith('2026-12-07') and e['activity'] == 'Winlink mail'}
         expected = {
             '2026-12-07-050804-k4msu-pactor-3': 0,
             '2026-12-07-051208-ws8eoc-pactor-3': 1,
@@ -353,6 +351,29 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual((entry['outcome']['sent'], entry['outcome']['received'], entry['outcome']['delivered']), (1, 1, 1))
         self.assertEqual(entry['transcript_lines'], [])
         self.assertNotIn('content', entry)
+
+    def test_pactor_1_mail_is_published_and_frame_only_links_are_held(self):
+        import logbook_pages as pages
+        entries = {e['id']: e for e in self.data['entries']}
+        mail = entries['2026-12-09-033014-kb5lzk-pactor-1']
+        self.assertEqual((mail['mode'], mail['activity'], mail['band']), ('PACTOR-1', 'Winlink mail', '80 m'))
+        self.assertEqual((mail['outcome']['sent'], mail['outcome']['received'], mail['outcome']['delivered']), (1, 0, 1))
+        self.assertEqual(mail['completion_evidence']['message_ids'], ['EG6XFENGB71X'])
+        self.assertTrue(catalogue.admissible(mail))
+        self.assertEqual(catalogue.public_outcome(mail), '1 sent · destination receipt confirmed · link closed')
+        rows = {row['id']: row for row in pages.public_rows()}
+        html = pages.row_html(rows[mail['id']])
+        self.assertIn('<span class="glyph" aria-hidden="true">○</span>PACTOR-1</td>', html)
+        self.assertIn('data-label="Outcome">1 sent · destination receipt confirmed · link closed</td>', html)
+        page = pages.shell(mail, pages.manifest_for(mail))
+        self.assertIn('<span id="badge">PACTOR-1</span> · 80 m', page)
+        self.assertIn('Mail: 1 sent · destination receipt confirmed · link closed', page)
+        # W6IDS reached greeting and login over PACTOR-1 with verified frames but moved no mail.
+        link = [c for c in self.data['candidates'] if 'd8912b51-d4a9-4d65-aa8a-fde5d112dd69' in c['source']]
+        self.assertTrue(link)
+        self.assertTrue(all((c['decision'], c['reason']) == ('hold', 'No mail moved in the retained record.')
+                            or c['decision'] == 'duplicate' for c in link))
+        self.assertFalse(any('2026-12-08-143858' in e['id'] for e in entries.values()))
 
     def test_recent_public_transcripts_select_transactions_without_product_greetings(self):
         for entry in self.data['entries']:
@@ -475,7 +496,7 @@ class CatalogueTests(unittest.TestCase):
                 logbook_pages.content_html(entry, target)
 
     def test_missing_shipped_payload_and_store_escape_remain_errors(self):
-        entry = copy.deepcopy(self.data['entries'][0])
+        entry = copy.deepcopy(next(e for e in self.data['entries'] if e['decision'] == 'admit'))
         entry['assets'] = []
         entry['content'] = [dict(path='site/missing-object.bin', bytes=1, sha256='0'*64)]
         with self.assertRaisesRegex(ValueError, 'Missing selected asset'):
@@ -623,6 +644,36 @@ class CatalogueTests(unittest.TestCase):
             self.assertIn('class="ledger-coordinates" aria-hidden="true"', html)
             self.assertIn('class="ledger-tuning" aria-hidden="true"', html)
             self.assertIn(f'<span>{row["startedUtc"][:10]} {row["startedUtc"][11:19]}</span>', html)
+
+    def test_every_contact_sits_in_the_band_of_its_dial_frequency(self):
+        for e in self.data['entries']:
+            if e.get('dial_hz'):
+                self.assertEqual(e['band'],catalogue.band_of(e['dial_hz']),e['id'])
+        self.assertEqual(catalogue.band_of(21_091_500),'15 m')
+        with self.assertRaises(ValueError):
+            catalogue.validate(dict(entries=[dict(self.data['entries'][0],band='20 m',dial_hz=21_100_000)]),verify_assets=False)
+
+    def test_overview_figures_put_21_mhz_in_15_m_and_show_only_the_four_modems(self):
+        import re
+        import logbook_pages
+        rows=logbook_pages.public_rows()
+        self.assertIn('15 m',{r['band'] for r in rows})
+        rows=rows+[dict(rows[0],id='x-voice',mode='Voice',band='17 m',dialHz=18_100_000)]
+        rulers=logbook_pages.dial_rulers(rows)
+        self.assertIn('>15 m</text>',rulers)
+        self.assertNotIn('>17 m</text>',rulers)
+        self.assertRegex(rulers,r'>15 m</text>.*?21\.0\d\d</text>')
+        field=logbook_pages.contact_field(rows)
+        self.assertIn('>15 m</text>',field)
+        self.assertNotIn('x-voice',field)
+        self.assertNotIn('Voice',field)
+        self.assertNotIn(' × Voice',field)
+        self.assertEqual(logbook_pages.hour_dial(rows).count('<g transform'),len(logbook_pages.overview(rows)))
+        shown={r['mode'] for r in logbook_pages.overview(rows)}
+        self.assertNotIn('Voice',shown)
+        self.assertTrue(all(m.startswith(('PACTOR','VARA','ARDOP','Sabir')) for m in shown))
+        extra=[dict(rows[0],id=f'x-{m}',mode=m) for m in ('PACTOR-2','PACTOR-4','Sabir','ALE','RTTY')]
+        self.assertEqual({r['mode'] for r in logbook_pages.overview(extra)},{'PACTOR-2','PACTOR-4','Sabir'})
 
     def test_station_figures_and_traces_follow_the_catalogue(self):
         import math, re

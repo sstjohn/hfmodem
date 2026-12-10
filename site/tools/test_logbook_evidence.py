@@ -153,8 +153,8 @@ class PublicEvidence(unittest.TestCase):
         for entry in entries:
             self.assertEqual(frozen[entry['id']]['binding'],evidence.binding(entry))
         self.assertEqual({archive.stem for archive in evidence.ROOT.glob('*.zip')}, set(frozen))
-        self.assertEqual(sum(e['events'] for e in frozen.values()),23953)
-        self.assertEqual(sum(e['verified'] for e in frozen.values()),8635)
+        self.assertEqual(sum(e['events'] for e in frozen.values()),23699)
+        self.assertEqual(sum(e['verified'] for e in frozen.values()),8344)
         sizes=[p.stat().st_size for p in evidence.ROOT.iterdir() if p.is_file()]
         self.assertLessEqual(sum(sizes),40_000_000)
         self.assertLessEqual(max(sizes),5_000_000)
