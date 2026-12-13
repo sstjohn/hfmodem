@@ -3,7 +3,7 @@
 
 """A granted station keys EVERY slot of its entry campaign.
 
-WS8EOC, 2026-09-13 14:42 CDT, 40 m (`working/pactor3-header-0913/
+WS8EOC, 2026-09-13 14:42 CDT, 40 m (`data/evidence/fe05f8fef4df42f8c17beb10e14eff3d92ac4e3b9db1936e140db7eb9756dcb5/
 arm-v9-A-40-ws8eoc-b.launch.log`). The gateway granted PACTOR-3 and then held
 `0x59A` for the rest of the arm, so this station keyed the same entry packet
 every cycle -- and the grid gave away nineteen of the fifty slots it had to key

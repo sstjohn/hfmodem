@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Connected QSY invitation contract, as a VarAC peer accepts it.
+"""Connected QSY invitation contract, as a VARA chat peer accepts it.
 
 This peer models only the acceptance guard, not a real UI/rig.
 """
 import re
 import pytest
-from hfmodem.contact import varac as v
-from hfmodem.tests.contact.test_varac_cf_qsy import caller
+from hfmodem.contact import vchat as v
+from hfmodem.tests.contact.test_vchat_cf_qsy import caller
 from hfmodem.tests.contact.test_received_qsy import linked
 
 

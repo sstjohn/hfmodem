@@ -6,12 +6,12 @@
     "start": 0,
     "end": 768000,
     "fs": 48000,
-    "note": "E08 KB5LZK 40 m PACTOR-1 mail, 2026-09-10 evening; itself a crop of captures/onair-0910-2300/stream.wav",
+    "note": "E08 KB5LZK 40 m PACTOR-1 mail, 2026-09-10 evening; itself a crop of data/evidence/207404a8f0b84493251310297dacb47e9d11847365cdd7048dc78d98ead8873d/stream.wav",
     "sha256": "876b727f5a03d093d14de8f8cd617c6263a928e5a3c600320c9366984655f68a"
   },
   {
     "file": "r02-wd1o.wav",
-    "source": "working/pactor-evening-en63bc-0910/evening-R02-wd1o-p1-20260911T035111Z-after-close.wav",
+    "source": "data/evidence/ad25cfaf64da2983ed3eb2085c7bb8fc7120e94179e76dcac4a06f34ff2a677c/evening-R02-wd1o-p1-20260911T035111Z-after-close.wav",
     "source_sha256": "072b6f5d281bf419799abaaa2eb6c94ceecd8da232337b968413d2408310a194",
     "start": 0,
     "end": 240000,
@@ -21,7 +21,7 @@
   },
   {
     "file": "tap-wd1o.wav",
-    "source": "working/rig-session-20260909-morning/tap-pactor1-wd1o/rx-000.wav",
+    "source": "data/evidence/b3e6d3706deb97f24fd0609cbd30270f4e6bc1e4975c1f80752f24f4f0d32851/rx-000.wav",
     "source_sha256": "cc8029d956e8792638d1fc82cee8242a7e295a2300ddbec8eec74b6f7d0f510e",
     "start": 0,
     "end": 768000,

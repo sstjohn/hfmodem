@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Explicit QSYF destinations avoid assuming the peer's CAT frequency is known."""
 import pytest
-from hfmodem.contact import varac as v
-from hfmodem.tests.contact.test_varac_cf_qsy import caller
+from hfmodem.contact import vchat as v
+from hfmodem.tests.contact.test_vchat_cf_qsy import caller
 from hfmodem.tests.contact.test_received_qsy import linked
 
 

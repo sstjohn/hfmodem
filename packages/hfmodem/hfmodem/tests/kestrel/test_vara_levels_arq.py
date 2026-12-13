@@ -1588,7 +1588,10 @@ def _released_greeting(bw='2300', hs=None, io=None):
     ask = MK.synth_burst(hs.caller, VF.for_bw(VF.SESSION_TURN_REQUEST_RESPONDER, bw))
     hs.on_rx_audio(np.concatenate([np.zeros(2 * MK.HOP), ask, np.zeros(3 * MK.HOP)]))
     hs._release_turn()
-    assert hs._expect_level == 6 and hs._lv_armed
+    # A high speed setup asks 6 only from level 4; below it, 4 (KQ4RGB,
+    # 2026-12-08), which the base receiver reads without a level search.
+    asked = 6 if hs._setup_level == 4 else 4
+    assert hs._expect_level == asked and hs._lv_armed == (asked > 4)
     return hs, io
 
 

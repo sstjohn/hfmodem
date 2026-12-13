@@ -56,7 +56,7 @@ independent PACTOR-III decoder, and exactly one combination passes that decoder'
 CRC and reads the chosen 26-byte field back byte-exact, against thirteen matched
 negatives including a random codeword. This is that combination, and it is what a
 real station's packets need: the 26 PACTOR-III packets of
-`rf-corpus/PIII_Complete_1.wav`, speed levels 3 to 6, decode CRC-valid under this
+`PIII_Complete_1.wav`, speed levels 3 to 6, decode CRC-valid under this
 pair in this order and under no other candidate in either order.
 
 The frame the accepted pair produces is banked as a constant in
@@ -111,7 +111,7 @@ default until an arm says otherwise; `--p3-data-flush entry` and
 REFERENCE_FLUSH = (0, 0, 0, 0, 1, 0)
 """The six bits DL6MAA's speed-level-3 data packets end their trellis on.
 
-MEASURED off `rf-corpus/PIII_Complete_1.wav` through the production decode path
+MEASURED off `PIII_Complete_1.wav` through the production decode path
 -- the packet's own header block for the swap and the angle, `p3rx._cells`,
 `deinterleave` -- and scored against every candidate over the twelve positions a
 flush can move. All six clean
@@ -123,7 +123,7 @@ exactly on that recording's entry packet, 0 of 144 code bits wrong.
 IT IS NOT UNIVERSAL, and that is why it is a switch rather than a constant on the
 render path. The reference's own level-4, level-5 and level-6 packets each fit a
 different tail, its long-cycle level-3 packets fit another, and WS8EOC -- an SCS
-modem on our own path, `captures/onair-0912-2321` -- ends its ordinary
+modem on our own path, the cited session capture -- ends its ordinary
 speed-level-1 data packets on plain ZEROS, 0 of 16 wrong, on the two packets that
 carry a clean CRC. So what a data packet ends on is field- or geometry-dependent
 the way `ENTRY_FLUSH`'s docstring says, one repeatable tail per burst rather than
@@ -136,7 +136,7 @@ ENTRY_DELAY_S = 0.0324
 """How far past its own PACTOR-1 raster DL6MAA keys that same entry packet.
 
 MEASURED on the one third-party station this package holds a COMPLETE handshake
-from -- `rf-corpus/PIII_Complete_1.wav`, the session that goes on to carry 955-
+from -- `PIII_Complete_1.wav`, the session that goes on to carry 955-
 and 965-byte payloads -- and measured twice, two ways that share no arithmetic:
 envelope foot to foot puts the entry +32.4 ms past the cycle boundary its own
 PACTOR-1 leg lands on, and the phase references the spec names put it +36.2 ms.
@@ -329,7 +329,7 @@ between, the one taken when its cycle-length argument is non-zero -- so the long
 cycle is not a different mechanism, only a different row of the same one.
 
 Levels 3-6 are VALIDATED against a third-party transmission: the ten long-cycle
-fields of `rf-corpus/PIII_Complete_1` -- 276-byte SL3 x2, 556-byte SL4 x2,
+fields of `PIII_Complete_1` -- 276-byte SL3 x2, 556-byte SL4 x2,
 956-byte SL5 x4, 1276-byte SL6 x2 -- decode CRC-valid through these paths, with
 the mod-4 counter running unbroken across the short/long changes and the payload
 decompressing to continuous prose. Long SL1 is independently decoded by the SCS
@@ -362,7 +362,7 @@ and a changeover packet spends symbols 1-24 on the codeword and its run-in
 is 112 cells, and `n_buf / 16 - 1` gives 6 field bytes -- three of payload, the
 status byte and the CRC -- which is the rule every unpunctured case obeys.
 
-MEASURED, on both directions of `rf-corpus/PIII_Complete_1.wav`. The IRS takes
+MEASURED, on both directions of `PIII_Complete_1.wav`. The IRS takes
 the link at 5.5637 s and the ISS takes it back at 7.7681 s; each is ONE keying,
 82 symbols, on channels 5 and 12 alone, opening on a phase reference and the CS3
 codeword and carrying no packet header block anywhere (no variable header in
@@ -626,7 +626,7 @@ def assemble(steps: dict[int, np.ndarray], path: Path, *,
 ENTRY_TRAILER = -np.pi / 4
 """The 82nd symbol: a -45 degree step on every carrier, after the last data row.
 
-MEASURED, off the entry packet of `rf-corpus/PIII_Complete_1.wav` and its
+MEASURED, off the entry packet of `PIII_Complete_1.wav` and its
 independently encoded copy, by the same one-symbol DFT that reads the packet's
 extent. The real station's power holds through symbol 81 (within 0.6 dB of the
 body) and collapses at 82, and the step from symbol 80 to 81 reads -43 and -46
@@ -878,7 +878,7 @@ def link_packet(sl: int, payload: bytes, status: int, *,
     the receiver drops what it wrote.
 
     AN EMPTY FIELD IS THE TEMPLATE INSTEAD, and that one is measured rather than
-    inferred: fourteen fields of `rf-corpus/PIII_Complete_1` carry
+    inferred: fourteen fields of `PIII_Complete_1` carry
     `spec.TEMPLATE` and nothing else, at speed levels 1, 3 and 6, and the entry
     packet §17.1 turns on is one of them. A station keying five bytes of user
     text where the reference keys the template is not sending a degraded entry
@@ -1098,7 +1098,7 @@ def changeover_packet(payload: bytes, status: int, *,
     against the PACTOR-1 renderer, and this is the same packet a level up.
 
     BOTH CARRIERS ARE NOT KEYED TOGETHER, and that is measured here rather than
-    carried over: on `rf-corpus/PIII_Complete_1` the IRS's changeover splits
+    carried over: on `PIII_Complete_1` the IRS's changeover splits
     channel 5 ahead of channel 12 by 0.512 symbol and the ISS's by 0.505, on the
     same instrument that reads our own one-clock render at 0.001. Nine of ours
     were keyed on one clock and none was ever acknowledged. `CASE0_STAGGER` is

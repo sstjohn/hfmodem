@@ -3,6 +3,7 @@
 """stations: a queried final 1078/63 acknowledges the over,
 then draws 60/1241, not the DATA retry the KE8PLM postmortem supposed.
 """
+from hfmodem.tests.evidence import optional_path
 import numpy as np
 import pytest
 
@@ -122,8 +123,7 @@ def _ke8plm_clip(utc, seconds):
     import shutil
     import subprocess
 
-    source = (evidence.RECORD / 'operator-data/working/vara-chat/'
-                  'sessions/20261024T022751257601Z/receive.flac')
+    source = (optional_path(evidence.RECORD / 'data/evidence/7b7113abecfb293fedc4b44eebb75b373363d232ec107c13179bb17678659519/receive.flac'))
     ffmpeg = shutil.which('ffmpeg')
     if not source.exists() or not ffmpeg:
         pytest.skip('KE8PLM native recording and ffmpeg required')

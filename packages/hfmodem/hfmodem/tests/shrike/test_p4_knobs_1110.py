@@ -7,17 +7,16 @@ from hfmodem.tests.shrike.test_p4turn import machine
 RETIRED = ('p4-mail p4-entry p4-entry-attempts p4-probe-packet p4-probe-statuses '
            'p4-probe-payload p4-probe-values p4-probe-headers p4-probe-cadence p4-probe-reply '
            'p4-probe-listen p4-ack-53 p4-ack-53-b p4-ack-53-rotate p4-v59-answer '
-           'p4-ladder p4-irs-silent-cycles p4-text p1-6a9 p1-robust-stall-then').split()
+           'p4-ladder p4-irs-silent-cycles p4-text p1-6a9 p1-robust-stall-then '
+           'p4-normal-ack p4-long-ack p4-chirp-ack p4-first-ack p4-chain-reset '
+           'p4-ack-flip p4-peer-ack p4-ladder-admit').split()
 
 @pytest.mark.parametrize('flag', RETIRED)
 def test_retired_flags_rejected(flag):
     with pytest.raises(SystemExit):
         onair.build_parser().parse_args(['--'+flag])
 
-@pytest.mark.parametrize('flag,values', [('--p4-normal-ack', ['v27','x27-u27']),
-    ('--p4-long-ack', ['fixed-x27','counter-odd-t27','alternate-packet','toggle-v27']),
-    ('--p4-chirp-ack', ['x27','alternate']), ('--after-connect', ['chirp']),
-    ('--p4-spug', ['first']), ('--p4-chain-reset', ['none', '', 'turn,none'])])
+@pytest.mark.parametrize('flag,values', [('--after-connect', ['chirp']), ('--p4-spug', ['first'])])
 def test_retired_values_rejected(flag, values):
     for value in values:
         with pytest.raises(SystemExit):
@@ -27,14 +26,6 @@ def test_retired_values_rejected(flag, values):
 def test_invalid_opening(opening):
     with pytest.raises(SystemExit):
         onair.build_parser().parse_args(['--p4-opening',opening])
-
-def test_peer_ack_fold_and_empty_defaults():
-    p = onair.build_parser()
-    args = p.parse_args(['--p4-peer-ack','53=X27,53/B=V27,59=W27'])
-    assert args.p4_peer_ack == {53:'X27','53/B':'V27',59:'W27'}
-    assert p.parse_args(['--p4-peer-ack','']).p4_peer_ack == {}
-    assert machine(peer_ack={})[0].peer_ack == machine()[0].peer_ack
-    assert machine(peer_ack={53:'X27','53/B':'V27',59:'W27'})[0].peer_ack[59] == 'W27'
 
 @pytest.mark.parametrize('entry,opening', [(['--p4-link'],(7,38)),
     (['--connect','robust','--after-robust','p4-robust'],(6,9,8))])
@@ -70,11 +61,10 @@ def test_p1_hold_and_p3_profile_do_not_shape_p4_driver(monkeypatch):
             0,60000,0,packet_n=36000,cs_n=12000,d_max_n=4800))
     assert captured[0] == captured[1]
 
-@pytest.mark.parametrize('options', [dict(spug='first'), dict(long_ack='toggle-v27'),
-    dict(chain_reset='none'), dict(long_level=1)])
-def test_turn_rejects_cut_policies(options):
+@pytest.mark.parametrize('name,value', [('spug', 'first'), ('long_level', 1)])
+def test_turn_rejects_cut_policies(name, value):
     with pytest.raises(ValueError):
-        machine(**options)
+        machine(**{name: value})
 
 @pytest.mark.parametrize('level', [2, 3, 4])
 def test_long_level_is_fixed_integer(level):

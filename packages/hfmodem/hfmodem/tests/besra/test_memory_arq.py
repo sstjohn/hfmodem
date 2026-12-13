@@ -14,7 +14,7 @@ Everything memory ARQ produces still passes RS and the frame-type-bound CRC, so
 these tests are as much about what it must *not* do — hold carriers across a rate
 shift, a turnover, or another station's session — as about the frames it lifts.
 The one measurement of what it is worth in decibels lives in
-`working/besra-audit/memory_arq_gain.py`; the off-air demonstration is the
+`data/evidence/3b6af9bc44d1bb32b25da1ed4b3a340d1512d7da5f872545c02b476f40347bf9/memory_arq_gain.py`; the off-air demonstration is the
 KE8LVA greeting in `test_offair_ke8lva_greeting.py`, unreadable on the
 whole-capture pass under the old acquisition walk and read whole under this one.
 

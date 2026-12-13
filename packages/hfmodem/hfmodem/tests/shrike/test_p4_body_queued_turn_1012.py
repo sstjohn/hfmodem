@@ -64,7 +64,8 @@ def test_ordinary_hold_keyed_ack_then_queue_acks_the_repeat_again(explicit, mana
     assert not m._long_peer_open()
     assert m.pending[r.observation.stream_sample]['accepted']
     p = m.decide(now)
-    assert (p.kind,p.word,p.state) == (Kind.WORD,ack.word,State.IRS_ANSWER)
+    # A decoded repeat draws the other plain word: mon 4064.474 X27, 4068.219 V27.
+    assert (ack.word,p.kind,p.word,p.state) == ('X27',Kind.WORD,'V27',State.IRS_ANSWER)
     assert p.ack_identity == (r.observation.frame.status.byte,r.observation.frame.data)
     assert bytes(a._outbuf) == b'ready' and not m.outbox.inflight and a.tx_acked_bytes == 0
     assert m._receive_epoch == epoch and delivered == [b'hello']

@@ -1369,6 +1369,16 @@
     "sha256": "e28aa40d2e79dc273b92a9af2c8fb5b903eaa0b7c8daa9099279d7a11d33f081",
     "width": 5240
   },
+  "2026-12-13-002111-ws8eoc-pactor-4": {
+    "bytes": 474112,
+    "clock": {
+      "duration_s": 327.368,
+      "recording_sha256": "815fededb8db53556eab2decf3bef1efa4b5c041532ef9d201a7486ec4671475"
+    },
+    "format": "webp",
+    "sha256": "e271ebe4e62640e004703dda6b72abceb2231c973d291bbdf71e5e563a0b2c99",
+    "width": 3280
+  },
   "ardop-receive": {
     "bytes": 600394,
     "clock": {

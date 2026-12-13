@@ -10,7 +10,7 @@ across (pactor1-timing.md §5) -- so the goodbye is the whole of what resolves a
 channel, and a station that simply stops keying leaves the peer owing its side
 of a cycle to somebody who left.
 
-MEASURED, 2026-08-22, four sessions in one evening (~/act-01, -04, -06, -07).
+MEASURED, 2026-08-22, four sessions in one evening (sessions 01, 04, 06 and 07).
 Each connected in PACTOR-1, upgraded on the peer's grant, and read nothing back:
 
     [host] nothing decoded in 4 cycles since the upgrade -> the peer did not follow
@@ -151,7 +151,7 @@ def test_an_answered_goodbye_closes_on_the_spot():
 
 # --------------------------------------------------------------------------- #
 # The strand the sign-off was standing in for -- KB5LZK, 2026-08-28,
-# captures/onair-0828-1838. That arm is void for timing (27 x SLOT IS GONE, and
+# data/evidence/5c2bc4f8bfecc88cf8588fcee6e4d7170c0480b87cb0e8a1f8f8713b44e9f9a0 That arm is void for timing (27 x SLOT IS GONE, and
 # the run's own SESSION INVALID at cycle 6); its ROLE sequence is not, and it is
 # what these pin. This station read the peer's CS3, changed over to IRS, and
 # then spent sixteen consecutive cycles from TX[19] sending nothing but 120 ms

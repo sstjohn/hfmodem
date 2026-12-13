@@ -28,7 +28,7 @@ The real reception is the NARROWEST of the three. Width grades nothing, which
 header and every control signal, and are the acquisition burst's own two bands,
 so a window either stands both of them over the channel comb or it has no
 PACTOR-III in it at any speed level. The control pair needs no second capture and
-no rendered signal: `captures/onair-0911-2332` alternates our own keyed entry
+no rendered signal: `data/evidence/f4e40582e0392b0c72b9e75b713d946b64b6cd300a97888f5034db5d946ab35c` alternates our own keyed entry
 packet with the listen window that followed it, every 1.25 s, eight times over,
 on one tape and one sample clock.
 
@@ -47,10 +47,10 @@ from hfmodem.shrike import rxfront
 from hfmodem.tests.evidence import CAPTURES
 
 
-#: The evening arm. Named rather than globbed: `captures/` is ignored and holds
+#: The evening arm. Named rather than globbed: `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` is ignored and holds
 #: whatever the last run wrote, so a glob measures the machine and this measures
 #: the checkout. Log:
-#: `working/onair-0911-2332/evening-E08-ws8eoc-80m-p3-cs6.log`.
+#: `data/evidence/015bd3034deb515bdb9bc6537a84f13c8fa1e4d6f72d93f42cb22bfbf01566ef/evening-E08-ws8eoc-80m-p3-cs6.log`.
 EVENING = CAPTURES / "onair-0911-2332"
 
 #: The morning arm at the SAME gateway, where the receiver decoded PACTOR-III

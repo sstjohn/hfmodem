@@ -40,6 +40,7 @@ class BreakinHold:
         self._normal_deferred = set()
         self._normal_refined = False
         self.members = []
+        self.passed = None
         self.frame = self.codeword = self.work = None
         self.offset = 0
         self.last = None
@@ -60,6 +61,8 @@ class BreakinHold:
         status = frame.status
         c = self.acked_counter
         counters = {0, 1} if c is None else {0, c, (c + 1) % 4}
+        if self.passed is not None:
+            counters.add((self.passed + 1) % 4)
         valid = status.counter in counters
         if combined:
             valid &= ((not status.extended or p4host.observed_extension(frame))
@@ -170,8 +173,18 @@ class BreakinHold:
         return (float(np.percentile(self.quick_decode_times, 95))
                 if self.quick_decode_times else .012)
 
-    def normal(self, at, offset, cfo, coherence, scores, work, *, deadline=None):
+    def normal(self, at, offset, cfo, coherence, scores, work, *, deadline=None, first=False):
         self._select('normal')
+        if first and self.members and self.last != at:
+            # A sender marks every first copy A and every repeat B (117 of 117
+            # decoded pairs on the 12-12 flights), so it has moved on from
+            # whatever we hold, decoded or not. WS8EOC 12-09 15.9975 s: c2 on
+            # A was taken for the held c1's repeat and never decoded. K4MSU-40
+            # 12-12 19:35Z 21.012: c2 summed with undecoded c1 repeats failed
+            # CRC where 19.762 + 21.012 alone decode.
+            passed = self.passed if self.frame is None else self.frame.status.counter
+            self.reset('first copy')
+            self.passed = passed
         if self.last != at:
             if self.last is not None:
                 cycles = round((at-self.last)/(1.25*self.fs))
@@ -196,7 +209,13 @@ class BreakinHold:
     def _normal_decode(self, deadline=None):
         if self.frame is not None or not self.members:
             return self.frame
-        for single in (False, True) if len(self.members) > 1 else (False,):
+        stages = (False, True) if len(self.members) > 1 else (False,)
+        if (deadline is not None and len(self.members) > 1
+                and deadline-self.now() < 2*self.decode_budget):
+            # A header misread as B, or a CRC-failed copy of another packet,
+            # poisons the sum; a copy that decodes alone keeps the allowance.
+            stages = (True, False)
+        for single in stages:
             members = self.members[-1:] if single else self.members
             order = (1, 8)
             if deadline is not None:
@@ -264,7 +283,9 @@ class BreakinHold:
             return None
         start = self.now()
         allowance = deadline-start
-        iterations = min(7, int(allowance // (self.decode_budget/8)))
+        budget = self.decode_budget
+        iterations = (min(7, int(allowance // (budget/8))) if budget > 0 else
+                      7 if allowance > 0 else 0)
         if iterations < 2 or any(key[1] == identity and key[0] >= iterations
                                  for key in self._normal_results):
             return None
@@ -287,6 +308,16 @@ class BreakinHold:
         return accepted
 
     def refine(self, *, deadline=None):
+        # A refine runs behind our key, sharing the host with it; its cost
+        # would overstate what an in-time decode needs (WS8EOC-40 12-12
+        # 14:28Z: 8-12 ms there against 3.4-4.2 ms in time).
+        timed = self.quick_decode_times[:], self.decode_times[:]
+        try:
+            return self._refine(deadline)
+        finally:
+            self.quick_decode_times[:], self.decode_times[:] = timed
+
+    def _refine(self, deadline):
         if self.kind == 'normal':
             deadline = self.now()+.250 if deadline is None else deadline
             frame = self._normal_decode(deadline)

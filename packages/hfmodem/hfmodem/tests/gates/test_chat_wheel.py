@@ -134,9 +134,9 @@ from hfmodem.station.service import Service
 for member in (SessionAdapter, Client, Service):
     assert Path(sys.modules[member.__module__].__file__).is_relative_to(Path(sys.argv[1]))
 sys.path.insert(0, str(Path(sys.argv[1]) / 'hfmodem/_operator/tools'))
-import varac_chat
-assert Path(varac_chat.__file__).is_relative_to(Path(sys.argv[1]))
-assert varac_chat.parser() is not None
+import chat_terminal
+assert Path(chat_terminal.__file__).is_relative_to(Path(sys.argv[1]))
+assert chat_terminal.parser() is not None
 assert importlib.resources.files('hfmodem.ui').joinpath('assets/station_chat.mjs').read_bytes()
 assert not any(name == 'textual' or name.startswith('textual.') for name in sys.modules)
 '''

@@ -8,6 +8,7 @@ envelope with 0.5 Hz Doppler bandwidth, unit RMS, held no deeper than 15 dB
 below that.
 """
 from __future__ import annotations
+from hfmodem.tests.evidence import optional_path as evidence_path
 
 import wave
 from pathlib import Path
@@ -22,7 +23,7 @@ from hfmodem.monitor.cw import CwReader
 
 FS = 48000
 REPO = Path(__file__).resolve().parents[5]
-WS8EOC_TAPE = (REPO / "working/pactor-level-air-0916/arms"
+WS8EOC_TAPE = (evidence_path('data/evidence/4bff3558fd76ddebb4ff2d7caf56a3e9056944d783567e7dfb03c7459103604d')
                / "pactor-current-ws8eoc-80-force-20260917T143320Z/tap.wav")
 
 

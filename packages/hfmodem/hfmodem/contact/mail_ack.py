@@ -27,7 +27,7 @@ class MailAckOwner:
         return self.generation == self.session.client.link_generation and self.state != 'idle'
 
     def check(self):
-        from .varac import HostError
+        from .vchat import HostError
         if self.busy:
             raise HostError('Another VMail acknowledgement owns this link; resolve it or reconnect')
         if self.session.client._messages.pending:

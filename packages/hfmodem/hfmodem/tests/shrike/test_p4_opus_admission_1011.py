@@ -78,8 +78,10 @@ def test_f1_captured_span_refusal_keeps_answer_or_close_owner(boundary, kind):
         def span(p, length, allowance):
             if boundary == 'initial' and selected and not refused:
                 phase = m.peer_phase
-                # A real guard sees a synthetic protected phase displacement.
-                if kind != 'acquisition': m.peer_phase = replace(phase, onset=phase.onset-960)
+                # A real guard sees a synthetic protected phase displacement:
+                # 50 ms, past the 75 ms a stock word leaves before the next
+                # long (S2 85.882) from the 106 ms this one leaves.
+                if kind != 'acquisition': m.peer_phase = replace(phase, onset=phase.onset-2400)
                 result = fits(p, length, allowance)
                 m.peer_phase = phase
                 assert not result
@@ -94,7 +96,7 @@ def test_f1_captured_span_refusal_keeps_answer_or_close_owner(boundary, kind):
         p = m._next
         if boundary == 'final' and not refused:
             phase = m.peer_phase
-            m.peer_phase = replace(phase, onset=phase.onset-960)
+            m.peer_phase = replace(phase, onset=phase.onset-2400)
             refused.append(p)
             try:
                 tx.p4_tx_admit()

@@ -85,12 +85,16 @@ def test_one_ordinary_slot_and_key_order_no_backlog(harness):
     h.scheduler.request(dict(op='command', id=2, line='m'))
     assert h.events[-1]['state'] == 'transport_error'
     key(h, True)
+    assert h.events[-1] == dict(op='result', id=1, state='transport_error',
+                                detail='ordinary CAT preempted by a key; reply discarded', raw='')
     key(h, False)
     key(h, True, 2)
     h.write()
     assert h.writes == [b'+f\n']
     assert outcome(h)['state'] == 'unknown'
-    h.scheduler.feed(b'get_freq:\nFrequency: 7100000\nRPRT 0\n')
+    # The transport closes the read's socket; its reply never reaches this stream.
+    assert h.scheduler.discard
+    h.scheduler.discard = False
     h.write()
     assert h.writes[-1] == b'+T 0\n'
     reply(h, False)

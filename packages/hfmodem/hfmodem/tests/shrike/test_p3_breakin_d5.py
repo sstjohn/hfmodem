@@ -237,7 +237,7 @@ def test_an_answered_changeover_is_not_handed_back():
 
 
 def test_a_peer_asking_us_to_send_is_not_handed_the_turn_back():
-    """WS8EOC 0919 22:27 (captures/onair-0919-2227) sent 0x40 behind our third
+    """WS8EOC 0919 22:27 (data/evidence/262efcf8774e58948bc0b4ca6274167a688709adac06c5b9a70383009c5e5777) sent 0x40 behind our third
     changeover and ACKed the fourth."""
     a, io = taken()
     a.on_cycle()

@@ -60,8 +60,11 @@ termios = posix.module("termios")
 #: is a change to the keying path: review it, then record the new digest.
 #: Round 8 records ptt.py with shared deadline leases, retained through failed
 #: OFF/unknown readback and released only after accepted OFF with low readback.
+#: Then ptt.py naming a port another process holds (PortHeld: Windows access
+#: denied, POSIX EBUSY) apart from other open failures, so cleanup refuses on a
+#: holder instead of leaving the verdict to CAT (ft891-cat safety review).
 REVIEWED = {
-    'ptt': 'b9f43feaad93f31f9508cf307daf04360029dbf84482cba420a5c6a3b1aa34d2',
+    'ptt': 'e7e958eab998cbeb06ff5fe7a1f1aed411381097aa4c10ac4856ee91593849b7',
     'rig': '8b706e3cf5acdc3fd1097a88a82dd2f2b2bc576f91cdc710e763d2cf2ac2ff35',
 }
 GUARD = '''

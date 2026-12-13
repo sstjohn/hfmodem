@@ -166,7 +166,7 @@ def test_owner_completion_does_not_wait_for_command_operation_lock(endpoint):
 def test_bye_confirms_queued_operator_text_and_farewell_before_listen_off(endpoint, monkeypatch):
     import numpy as np
 
-    from hfmodem.tests.contact.test_varac import Desk
+    from hfmodem.tests.contact.test_vchat import Desk
 
     host, modem, lines = endpoint
     desk = Desk()

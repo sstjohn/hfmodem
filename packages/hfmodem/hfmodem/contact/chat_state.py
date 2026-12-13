@@ -74,7 +74,7 @@ class Identity:
     band_fault: bool
     setup: tuple[tuple[str,str],...]
     protocol: str = 'vara'
-    profile: str = 'varac'
+    profile: str = 'vchat'
     channel_id: str = ''
     channel_revision: int = 1
     attachment_epoch: str = ''
@@ -161,7 +161,6 @@ class Hop:
     due: float|None
     pending_band: int|None
     paused: str|None
-    readiness: tuple[tuple[int,str],...]
     last_tx: tuple[tuple[int,float],...]
 
 
@@ -978,12 +977,6 @@ class BandSet:
 
 
 @dataclass(frozen=True, slots=True)
-class BandReady:
-    ready: bool
-    kind: Literal['band.ready'] = 'band.ready'
-
-
-@dataclass(frozen=True, slots=True)
 class BroadcastSelect:
     slot: int|None
     kind: Literal['broadcast.select'] = 'broadcast.select'
@@ -1167,8 +1160,8 @@ class BBSReload:
     kind: Literal['bbs.reload'] = 'bbs.reload'
 
 
-OperationalAction = (ChessCommand | ChatSend | ChatCall | ChatAnswer | ChatCQ | ChatQSY | ChatTag | ChatCancelWait | ChatClose | ChatExit | BufferClear | FollowSet | BandSet | BandReady | BroadcastSelect | BroadcastSend | BroadcastClear | BroadcastConfirm | BroadcastOff | BeaconConfigure | BeaconOnce | BeaconHop | AwaySet | AutoSet | AwayBack | VerboseSet | PSKReporterOff | InquireHeard | VMailCompose | EmailCompose | DraftAppend | DraftDrop | VMailSend | EmailSend | VMailCollect | VMailDismiss | BBSList | BBSGet | BBSRequest | BBSCapture | BBSEnter | BBSTerm | BBSInput | BBSReload)
-Action = (ChessCommand | ChatSnapshot | ChatProjection | ChatCheck | ChatOutcome | ChatHelp | HeardList | SlotsList | FilesList | VMailList | VMailRead | VMailPending | BroadcastStatus | BeaconHopStatus | EmailStatus | PSKReporterStatus | ChatSend | ChatCall | ChatAnswer | ChatCQ | ChatQSY | ChatTag | ChatCancelWait | ChatClose | ChatExit | BufferClear | FollowSet | BandSet | BandReady | BroadcastSelect | BroadcastSend | BroadcastClear | BroadcastConfirm | BroadcastOff | BeaconConfigure | BeaconOnce | BeaconHop | AwaySet | AutoSet | AwayBack | VerboseSet | PSKReporterOff | InquireHeard | VMailCompose | EmailCompose | DraftAppend | DraftDrop | VMailSend | EmailSend | VMailCollect | VMailDismiss | BBSList | BBSGet | BBSRequest | BBSCapture | BBSEnter | BBSTerm | BBSInput | BBSReload)
+OperationalAction = (ChessCommand | ChatSend | ChatCall | ChatAnswer | ChatCQ | ChatQSY | ChatTag | ChatCancelWait | ChatClose | ChatExit | BufferClear | FollowSet | BandSet | BroadcastSelect | BroadcastSend | BroadcastClear | BroadcastConfirm | BroadcastOff | BeaconConfigure | BeaconOnce | BeaconHop | AwaySet | AutoSet | AwayBack | VerboseSet | PSKReporterOff | InquireHeard | VMailCompose | EmailCompose | DraftAppend | DraftDrop | VMailSend | EmailSend | VMailCollect | VMailDismiss | BBSList | BBSGet | BBSRequest | BBSCapture | BBSEnter | BBSTerm | BBSInput | BBSReload)
+Action = (ChessCommand | ChatSnapshot | ChatProjection | ChatCheck | ChatOutcome | ChatHelp | HeardList | SlotsList | FilesList | VMailList | VMailRead | VMailPending | BroadcastStatus | BeaconHopStatus | EmailStatus | PSKReporterStatus | ChatSend | ChatCall | ChatAnswer | ChatCQ | ChatQSY | ChatTag | ChatCancelWait | ChatClose | ChatExit | BufferClear | FollowSet | BandSet | BroadcastSelect | BroadcastSend | BroadcastClear | BroadcastConfirm | BroadcastOff | BeaconConfigure | BeaconOnce | BeaconHop | AwaySet | AutoSet | AwayBack | VerboseSet | PSKReporterOff | InquireHeard | VMailCompose | EmailCompose | DraftAppend | DraftDrop | VMailSend | EmailSend | VMailCollect | VMailDismiss | BBSList | BBSGet | BBSRequest | BBSCapture | BBSEnter | BBSTerm | BBSInput | BBSReload)
 ApplicationResult = (Applied | DraftAccepted | WriteAccepted | ConnectionResult | WaitStopped | LinkClosed | BeaconResult | BroadcastResult | DirectoryResult | FileResult | MailResult | TermResult | ReloadResult)
 ReadValue = (Snapshot | Projection | CapabilityCheck | RequestResult | NotFound | HelpText | HeardRows | SlotRows | FileEntries | MailHeaders | MailBody | MailNotices | Broadcast | Hop | EmailState | ReporterStatus)
 EventPayload = (StateChanged | RequestChanged | ReadResult | TextRecord | Notice | SlotRecord | TxTextOutcome | TxCredit | BBSPage | ApplicationOutcome | Gap | Lifecycle | DisplayChanged | ResultAvailable)
@@ -1202,7 +1195,6 @@ ACTIONS = {
     'buffer.clear': (BufferClear, Effect.X),
     'follow.set': (FollowSet, Effect.X),
     'band.set': (BandSet, Effect.X),
-    'band.ready': (BandReady, Effect.X),
     'broadcast.select': (BroadcastSelect, Effect.X),
     'broadcast.send': (BroadcastSend, Effect.X),
     'broadcast.off': (BroadcastOff, Effect.X),
@@ -1351,7 +1343,7 @@ def initial_snapshot() -> Snapshot:
         Policy(False, False, 'off', None, None, None, 0, None, False, False,
                (('enabled', 'false'),)),
         Beacon(None, None, None, None, None, None, False, 0, None,
-               Hop(False, False, (), None, None, None, None, (), ())),
+               Hop(False, False, (), None, None, None, None, ())),
         Broadcast(None, False, None, False, 0, None),
         Application(None, False, None, False, EmailState(False, None, None),
                     BBSState(False, False, False, None, None, False, (80, 24), None, False, None),

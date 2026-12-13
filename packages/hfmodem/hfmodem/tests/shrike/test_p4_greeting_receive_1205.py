@@ -84,7 +84,8 @@ def test_local_missed_sl8_matches_independent_witness_and_delivers_full_source(m
     assert answer.word == 'V27'
     retry = read(reader(648446, 19.06830676697227), audio('26d85339'), 648446)
     assert retry.frame.data == FULL[:40]
-    assert receive(m, Kind.NORMAL, retry.stream_sample/FS, 1, retry.frame.data).word == 'V27'
+    # A repeat of a packet answered V27 draws X27 (mon 4064.474 X27, 4068.219 V27).
+    assert receive(m, Kind.NORMAL, retry.stream_sample/FS, 1, retry.frame.data).word == 'X27'
     assert stream(events) == b'RMS Trimode 1.4.4.0\r\nW9SSJ has '+FULL.rstrip(b'\x1e')
 
 

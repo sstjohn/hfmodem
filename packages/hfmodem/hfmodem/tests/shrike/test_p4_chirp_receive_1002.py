@@ -32,10 +32,8 @@ def setup_link(data='chirp'):
     args = tx.p4_link_options
     args.p4_data = data
     args.p4_hold_cycles = 16
-    args.p4_normal_ack = 'parity'
     args.p4_breakin = 'body'
     args.p4_answer_offset = .92
-    args.p4_chirp_ack = 'toggle'
     args.mail_wait_greeting = True
     return stream, tx, rx
 
@@ -85,11 +83,13 @@ def test_x27_v5_path_receives_and_answers_all_five_chirps(monkeypatch):
                for row in complete)
     assert rx.clock.cycle_s == 3.75
     request, *emissions = tx.p4_probe.emissions[2:]
-    # R2 §4 revokes the opening response lease on BODY takeover, so the
-    # greeting's unread first copy draws U27 under parity (AT: Unread slots);
-    # the greeting repeat and the subsequent short controls get their answers.
-    assert request['word'] == 'U27' and abs(request['audio_start'] - 812590) <= 5
-    assert len(emissions) == 8 and [row['word'] for row in emissions] == ['X27'] * 8
+    # R2 §4 revokes the opening response lease on BODY takeover, so the greeting's unread
+    # first copy keys the V27 register; the flight keyed X27 there, so the tape after it
+    # answers other words and each later slot need only be keyed, every read copy drawing
+    # the word other than the one before it (mon 4068.219).
+    assert request['word'] == 'V27' and abs(request['audio_start'] - 812590) <= 5
+    words = [request['word']] + [row['word'] for row in emissions]
+    assert all(a != b for a, b in zip(words, words[1:]))
     # B: the greeting repeat matches the deferred answer, which keys on the
     # first copy's raster (768430+.920 s+1.25 s), not the repeat's 5 samples earlier.
     assert [row['audio_start'] for row in emissions[:3]] == [872590, 932585, 992585]

@@ -32,6 +32,8 @@ import re
 
 from hfhost.audio import FS, AudioError, AudioSource, WavReplaySource, Window
 from hfmodem.core import wav
+from hfmodem.core.rigs import tx_witness
+from hfmodem.station import capture
 import numpy as np
 
 from . import modes, rigsource, station
@@ -114,7 +116,7 @@ def find(name, roots=None):
 
 _KEY = re.compile(r'key_request mono_s=([0-9.]+)\b.*\bon=([01])\b')
 _PTT = re.compile(r'PTT keyed ([0-9.]+) s')
-_ANCHOR = re.compile(r'master grid: anchor @ sample (\d+), cycle ([0-9.]+) s')
+_ANCHOR = re.compile(r'(?:caller|master) grid: anchor @ sample (\d+), cycle ([0-9.]+) s')
 _SLOT = re.compile(r'\[grid\] (?:hold \d+ )?slot (\d+)(?: boundary @ sample (\d+))?')
 _RF = re.compile(r'RF started (?:([-+][0-9.]+) ms from the slot boundary|with no slot)')
 
@@ -420,8 +422,26 @@ def _measure_windows(path, keyed, lo, hi, selection=None):
     return out
 
 
+def witness_slices(a, rate, tx):
+    """The receive lane over each keyed interval (PTT on to off) the TX records give.
+
+    Outside those intervals the lane is ordinary receive and is not witness.
+    """
+    return [a[round(t['t0'] * rate):round(t['t1'] * rate)] for t in tx]
+
+
+def receive_witness(provenance, directory):
+    """`(rx lane source, TX records)` for an arm whose rig witnesses its own TX on the
+    receive lane, found among the station captures on this machine, else None."""
+    if tx_witness(provenance.get('env')) != 'receive':
+        return None
+    log = Path(directory) / 'arm.log'
+    return capture.receive_witness(log.read_text(errors='replace', encoding='utf-8') if log.is_file() else '',
+                                   [station.ROOT / 'captures', Path.home() / 'radio' / 'captures'])
+
+
 class ArmSource(AudioSource):
-    """The arm's tap, untouched. `spans` and `records()` say where we were keyed."""
+    """The arm's tap, untouched (a receive-witness rig's receive lane). `spans` and `records()` say where we were keyed."""
 
     def __init__(self, name, *, roots=None, realtime=False, station_path=None):
         self.directory = find(name, roots)
@@ -429,8 +449,13 @@ class ArmSource(AudioSource):
         self.tap = wav.stored(self.directory / 'tap.wav')
         self.provenance = json.loads((self.directory / 'provenance.json').read_text(encoding='utf-8'))
         rec = self.provenance.get('recording')
+        witness = receive_witness(self.provenance, self.directory)
+        if witness:
+            self.tap, rec = witness[0], None
         from hfhost.recordings import available, open_segment
         try:
+            if witness:
+                raise OSError('the receive lane is the witness')
             side = json.loads((self.directory / 'tap.json').read_text(encoding='utf-8'))
             index_path = (self.directory / side['recording_index']).resolve()
             if not index_path.is_relative_to(self.directory.resolve()):
@@ -450,7 +475,7 @@ class ArmSource(AudioSource):
             pass
         if not available(self.tap):
             raise AudioError(
-                f'{self.name} has no tap.wav, and nothing else will do: the session '
+                f'{self.name} has no {"receive lane" if witness else "tap.wav"}, and nothing else will do: the session '
                 'capture is sliced into listen windows and blanked across our keyings, '
                 'and the witness is another receiver. Rehear this arm from its captures '
                 'with --wav if that is what is wanted.')
@@ -494,6 +519,13 @@ class ArmSource(AudioSource):
             return
         log = self.directory / 'arm.log'
         self.logged = logged_keyings(log.read_text(errors='replace', encoding='utf-8') if log.is_file() else '')
+        if witness:
+            self.keyed = [Keyed(t['t0'], t['t1'], i, ()) for i, t in enumerate(witness[1])]
+            self.logged = [(t['t0'], t['t1'] - t['t0']) for t in witness[1]]
+            self.check = CrossCheck(0, len(self.logged), 0, 0., (), ())
+            self.spans = [(k.t0, k.t1) for k in self.keyed]
+            self.measured = _measure_windows(self.tap, self.keyed, lo, hi)
+            return
         detected, duration = _detections(self.tap)
         self.check, pairs = cross_check(detected, self.logged)
         self.keyed = keyed_spans(detected, self.logged, self.check, pairs, duration)

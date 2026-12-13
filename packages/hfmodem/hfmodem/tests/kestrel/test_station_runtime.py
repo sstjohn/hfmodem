@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """station owner with synthetic input and a recording arbiter."""
+import sys
 import threading
 import socket
 import time
@@ -23,6 +24,7 @@ class Notices(Observer):
         self.pending = 0
         self.cancels = 0
     def modem_ptt(self, on): self.ptt.append(on)
+    def modem_bitrate(self, *args): pass
     def modem_pending(self, cancel=False):
         if cancel:
             self.cancels += 1
@@ -196,6 +198,114 @@ def test_station_flush_retires_old_brackets_without_failing_contact():
     assert len(received) == 1 and np.allclose(received[0], .002)
     assert not transport.fault.is_set()
     link.stop()
+
+
+def _overflow(link, at):
+    """What the card does to every lane on an input overflow at `at`."""
+    from hfmodem.core.audio import Block
+    link.lane.resync(at)
+    link.lane.push(Block(0., at, np.zeros(128, np.float32)))
+    link.poll()
+
+
+def test_capture_overflow_before_attach_is_baselined_at_attach():
+    st, _ = station()
+    link = KestrelLink(st)
+    transport = link.runtime.transport
+    received = []
+    try:
+        _overflow(link, 399232)
+        st.audio.samples = 412160
+        # The owner steps unattached while the burst drains: no fault is owed.
+        assert transport.next_rx_burst(.01, hs=None) is None
+        _overflow(link, 412032)
+        st.audio.samples = 471168
+        hs = SimpleNamespace(on_rx_stream=received.append, _reset_stream=lambda: None,
+                             state=A.VaraState.DISCONNECTED)
+        transport.hs = hs
+        assert transport.next_rx_burst(.01, hs=hs) is None
+        transport.feed(471168, np.full(4800, .001, np.float32))
+        transport.next_rx_burst(.01, hs=hs)
+        assert len(received) == 1 and np.allclose(received[0], .001)
+        assert not transport.fault.is_set()
+    finally:
+        link.stop()
+
+
+def test_idle_capture_fault_after_attach_resyncs_and_keeps_listening():
+    st, _ = station()
+    link = KestrelLink(st)
+    transport = link.runtime.transport
+    modem, observer = open_modem(link)
+    try:
+        wait_for(lambda: transport.hs is not None)
+        st.audio.samples = 480128
+        _overflow(link, 480000)
+        wait_for(lambda: [m for m in transport.messages if 'idle capture fault' in m])
+        transport.feed(480128, np.full(4800, .001, np.float32))
+        wait_for(lambda: transport._rx_end == 484928)
+        idle = [m for m in transport.messages if 'idle capture fault' in m]
+        assert idle == ['warning: VARA idle capture fault (station capture '
+                        'discontinuity/overflow); listening again']
+        assert link.runtime.failure is None and not observer.warnings
+        assert not transport.fault.is_set() and not modem._stopping
+    finally:
+        link.stop()
+
+
+def test_capture_fault_while_linked_ends_the_link_and_vara_listens_on():
+    st, sent = station()
+    link = KestrelLink(st)
+    transport = link.runtime.transport
+    modem, observer = open_modem(link)
+    try:
+        modem.connect('W9SSJ', 'K7ABC')
+        wait_for(lambda: sent)
+        _overflow(link, st.audio.samples)
+        wait_for(lambda: observer.closes)
+        assert observer.warnings == ['VARA link ended by a capture fault '
+                                     '(VARA station capture discontinuity/overflow)']
+        assert link.runtime.failure is None and not link.active
+        assert not [m for m in transport.messages if 'idle capture fault' in m]
+        calls = len(sent)
+        modem.connect('W9SSJ', 'K7ABC')
+        wait_for(lambda: len(sent) > calls)
+        assert link.runtime.failure is None
+    finally:
+        link.stop()
+
+
+def test_capture_fault_under_a_pending_beacon_costs_the_beacon_only():
+    st, sent = station()
+    link = KestrelLink(st)
+    transport = link.runtime.transport
+    modem, observer = open_modem(link)
+    step, armed = transport.before_step, threading.Event()
+
+    def fault_behind_the_beacon():
+        # On the owner, inside next_rx_burst: the beacon is admitted as the
+        # card reports an overflow, before the owner polls the modem again.
+        step()
+        if armed.is_set() and sys._getframe(1).f_code.co_name == 'next_rx_burst':
+            armed.clear()
+            modem.send_beacon('20LEN52xsW9SSJ')
+            transport.discontinuity(int(st.audio.samples))
+    transport.before_step = fault_behind_the_beacon
+    try:
+        wait_for(lambda: transport.hs is not None)
+        st.audio.samples = 480128
+        armed.set()
+        wait_for(lambda: observer.cancels)
+        assert observer.pending == 1 and observer.ptt == [] and sent == []
+        assert link.runtime.failure is None and not observer.warnings and not modem._stopping
+        assert [m for m in transport.messages if 'capture fault' in m] == [
+            'warning: VARA idle capture fault (station capture discontinuity/overflow); '
+            'the pending CQ or beacon is not sent; listening again']
+        modem.send_beacon('20LEN52xsW9SSJ')
+        wait_for(lambda: sent)
+        assert observer.cancels == 2 and link.runtime.failure is None
+    finally:
+        link.stop()
 
 
 def test_synthetic_incoming_call_is_decoded_and_answered_by_same_owner():

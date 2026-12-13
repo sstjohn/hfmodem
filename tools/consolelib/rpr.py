@@ -25,12 +25,12 @@ def band_m(hz):
 
 
 HERE = operator.mode_root('rpr')
-# Band order and General RTTY/data segments by band (§97.301(d), §97.305(c)).
+# Band order and configured General data segments by band.
 SEGMENTS = {band_m(s.lo): (s.lo, s.hi) for s in DATA_SEGMENTS[Licence.GENERAL]}
-# §97.303(h): discrete 60 m data channels require these exact centres.
+# Configured discrete 60 m channel centres.
 # The 2K80J2D carrier is 1.5 kHz below the centre, matching the USB dial offset.
 SIXTY_METRE_CHANNELS = (5_332_000, 5_348_000, 5_373_000, 5_405_000)
-# §97.305(c): these rows list phone and image only; the three 10 m rows are merged.
+# Frequency ranges excluded by the configured data-segment table.
 PHONE_IMAGE = ((3_600_000, 4_000_000), (7_125_000, 7_300_000),
                (14_150_000, 14_350_000), (18_110_000, 18_168_000),
                (21_200_000, 21_450_000), (24_930_000, 24_990_000),
@@ -128,25 +128,21 @@ def warning(centre, licence):
     outside = next((s.hi + 1 for s in segments if s.lo <= lo <= s.hi), lo)
     band = band_m(outside)
     name = licence.value.title()
-    # §97.301(b)–(e) gives privileges for Extra, Advanced, General and Technician/Novice.
-    paragraph = {Licence.EXTRA: 'b', Licence.ADVANCED: 'c',
-                 Licence.GENERAL: 'd', Licence.TECHNICIAN: 'e'}[licence]
     phone = next(((a, b) for a, b in PHONE_IMAGE if a <= outside <= b), None)
     if phone:
         a, b = phone
-        reason = f'{mhz(a)}–{mhz(b)} MHz lists phone and image only (§97.305(c))'
+        reason = f'{mhz(a)}–{mhz(b)} MHz is outside the configured data segments'
     elif band is None:
-        reason = f'{mhz(outside)} MHz is not in a US amateur band (§97.301)'
+        reason = f'{mhz(outside)} MHz is outside the configured band ranges'
     elif licence is Licence.TECHNICIAN:
-        citation = '§97.301(e), §97.307(f)(9)' if band in (80, 40, 15) else '§97.301(e)'
-        reason = f'{band} m has no {name} data privileges ({citation})'
+        reason = f'{band} m has no configured {name} data segment'
     elif band == 60:
-        reason = ('60 m data is 5.3515–5.3665 MHz or centred on '
-                  '5.332, 5.348, 5.373 or 5.405 MHz (§97.303(h))')
+        reason = ('configured 60 m data is 5.3515–5.3665 MHz or centred on '
+                  '5.332, 5.348, 5.373 or 5.405 MHz')
     else:
         start = next(s.lo for s in DATA_SEGMENTS[licence] if band_m(s.lo) == band)
-        reason = f'{band} m {name} data starts at {mhz(start)} MHz (§97.301({paragraph}))'
-    return f'outside the US {name} data privileges: {reason}'
+        reason = f'{band} m configured {name} data starts at {mhz(start)} MHz'
+    return f'outside the configured {name} data segments: {reason}'
 
 
 def listed(text, home=None, *, licence=Licence.GENERAL):

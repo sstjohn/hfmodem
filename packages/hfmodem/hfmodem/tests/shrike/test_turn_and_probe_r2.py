@@ -10,7 +10,7 @@ import json
 import numpy as np
 import pytest
 
-from hfmodem.shrike import onair, p4breakintx, p4frame, p4robusttx
+from hfmodem.shrike import onair, p4breakintx, p4frame, p4robusttx, p4words
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Emission, Expect, P4Receiver, Role
 from hfmodem.shrike.p4turn import Proposal, State
@@ -277,9 +277,8 @@ def test_r2_default_driver_trace():
         assert emission.pop('output_enqueue_sample') is None
         assert emission.pop('nominal_due') == emission['audio_start']
         assert emission.pop('local_due') == emission['audio_start']
-        # Keep word-render noise reduction off to preserve the pinned samples.
-        assert emission.pop('word_render') == 'off'
-        assert emission.pop('word_offset_hz') == 0
+        assert emission.pop('word_render') == 'stock'
+        assert emission.pop('word_offset_hz') == p4words.CARRIER_HZ.get(emission['word'], 0.)
     assert_references(actual, expected)
     assert expected['delivered'] == [{'hex': b'hello'.hex()}, {'hex': b'next'.hex()}]
 
@@ -327,7 +326,7 @@ def test_r2_1042_w27_advances_first_data_body():
     tape = Tape('1001-1042')
     rows = [e for e in tape.contract['emissions'] if e['audio_start'] >= 900780]
     original = bytes.fromhex(rows[0]['payload']) + bytes.fromhex(rows[-1]['payload'])
-    turn, arq = machine(data='chirp', chirp_ack='toggle',
+    turn, arq = machine(data='chirp',
                         prekey_lead=2131/FS)
     turn._wall_clock = lambda: 0.
     arq.on_host_data(original)
@@ -375,9 +374,10 @@ def test_r2_1042_w27_advances_first_data_body():
     ledger.check()
 
 
+# A normal short has forms below it and does not end here: VE3KPG's went again
+# as an SF8 long (S1 93.350-95.849); test_p4_step_down_1208 holds that path.
 @pytest.mark.parametrize('kind,state,path', [
     (Kind.BODY, State.ISS_DATA, 'repeat'),
-    (Kind.NORMAL, State.ISS_DATA, 'repeat'),
     (Kind.CHIRP, State.ISS_DATA, 'repeat'),
     (Kind.BODY, State.ISS_DATA_ACK, 'repeat'),
     (Kind.BODY, State.ISS_DATA_ACK, 'retry'),
@@ -546,7 +546,15 @@ def test_r2_data_exhaustion_preserves_other_budgets(state, ladder):
         turn._repeat()
         turn.keyed()
     turn._repeat()
-    if state in (State.ISS_DATA_ACK, State.ISS_GRANT) and ladder != 'none':
+    if state == State.ISS_DATA_ACK:
+        # No stock sender closes on a form nobody answers: N9VC went down a
+        # form at a time to chirps, no short between (camp seg-0029
+        # 921.869-944.400).
+        assert (turn._next.kind, turn._next.level) == (Kind.LONG, 2) and turn.close_context is None
+        assert turn.outbox.inflight == b'pending'
+    elif state == State.ISS_LADDER:
+        assert turn._next.kind == Kind.CHIRP and turn.close_context is None
+    elif state == State.ISS_GRANT and ladder != 'none':
         assert turn._next.value == 13 and turn.close_context is None
         assert turn.outbox.inflight == b''
     elif state == State.ISS_GRANT:
@@ -561,8 +569,6 @@ def test_r2_data_exhaustion_preserves_other_budgets(state, ladder):
         assert turn._next is selected and turn.close_context is context
         assert (context.end, context.wall_started) == (end, wall_started)
         assert turn.outbox.inflight == b'' and arq.tx_acked_bytes == 0
-    elif state == State.ISS_LADDER:
-        assert turn._next.state == State.ISS_CLOSE and turn.close_context is not None
     else:
         assert turn.state == State.DOWN and turn.reason == 'retry budget exhausted'
         assert turn.close_context is None
@@ -665,7 +671,7 @@ def _key_close_grant(*, end=75):
 
 @pytest.mark.parametrize('status,payload,word,state', [
     (0x40, b'peer', 'X27', State.IRS_ANSWER),
-    (0x20, b'', 'V27', State.IRS_CLOSE),
+    (0x20, b'', 'X27', State.IRS_CLOSE),
 ])
 def test_r2_reserved_close_head_enriched_to_non_grant_body(status, payload, word, state):
     turn, _, rx, _ = _close_prefix()
@@ -762,7 +768,7 @@ def test_r2_close_grant_terminal_branches():
     body = next(r for r in records if r.observation.kind == Kind.BODY)
     due = body.observation.stream_sample+round(.912*FS)
     ack = turn.decide(due-turn.lead)
-    assert ack.word == 'V27' and ack.state == State.IRS_CLOSE
+    assert ack.word == 'X27' and ack.state == State.IRS_CLOSE
     ack = turn.keyed()
     rx.note_emission(Emission(Kind.WORD, Role.IRS, ack.stream_sample, .244))
     peer_at = body.observation.stream_sample+round(1.25*FS)
@@ -916,7 +922,9 @@ def _breakin_prefix():
     actual_ack = next(e for e in tape.contract['emissions']
                       if 75*FS < e['audio_start'] < 76*FS)
     ack = turn.decide(actual_ack['audio_start'] - turn.lead)
-    assert ack.word == 'X27'
+    # The long read behind our X27 draws V27 where the tape keyed X27; from here
+    # the tape answers that day's word, and only its peer raster is followed.
+    assert ack.word == 'V27'
     assert abs(ack.stream_sample - actual_ack['audio_start']) <= 1
     turn.keyed(actual_ack['audio_start'])
     tape.register_recorded(receiver, Emission(Kind.WORD, Role.IRS,
@@ -1024,7 +1032,8 @@ def test_r2_breakin_phase_transitions():
     for _ in range(3):
         answer = bounded.decide(due - bounded.lead)
         assert answer.stream_sample == due
-        assert answer.kind == Kind.WORD and answer.word == 'X27'
+        # Nothing read keys the register again (k0078b 1605.36).
+        assert answer.kind == Kind.WORD and answer.word == 'V27'
         assert answer.state == State.IRS_ANSWER
         assert answer.current_slot_accepted is False
         assert answer.peer_watch_generation is None
@@ -1211,7 +1220,7 @@ def _word_request_prefix(ladder='none'):
     receiver = P4Receiver(FS, admitted=True, breakin=True)
     receiver.enable_hold()
     turn, arq = machine(data='body' if ladder == 'none' else ladder, role='irs',
-                        breakin='y27', prekey_lead=.047, normal_ack='parity')
+                        breakin='y27', prekey_lead=.047)
     ack = next(e for e in tape.contract['emissions'] if 24*FS < e['audio_start'] < 25*FS)
     turn._next = Proposal(Kind.WORD, ack['audio_start'], word=ack['word'],
                           state=State.IRS_ANSWER)
@@ -1337,7 +1346,7 @@ def test_r2_request_head_resolution(case):
             turn.keyed()
             assert turn.breakins == count
         turn.silence(turn.next_raster(turn.last.stream_sample)-turn.lead)
-        assert turn.state == State.DOWN and turn.reason == 'break-in unanswered'
+        assert turn.state == State.IRS_BREAKIN and turn.reason is None
     ledger.check()
 
 
@@ -1374,7 +1383,7 @@ def test_r2_request_head_resolution_driver(monkeypatch, branch):
         return
     assert keyed
     if branch == 'body':
-        assert keyed[0]['kind'] == Kind.WORD and keyed[0]['word'] == 'V27'
+        assert keyed[0]['kind'] == Kind.WORD and keyed[0]['word'] == 'X27'
         assert deliveries == [b'peer mail']
         assert sum(r['kind'] == Kind.BODY for r in tx.p4_probe.heard) == 1
         assert not any(e['word'] == 'Y27' for e in keyed)
@@ -1423,11 +1432,11 @@ def _r2_opening(value=38, *, policy='repeat'):
     return turn, arq, rx
 
 
-def _r2_word(rx, turn, name, at, *, provisional=False, weak=False, extent=.24):
+def _r2_word(rx, turn, name, at, *, provisional=False, weak=False, extent=.24, read=.28):
     obs = Observation(Kind.WORD, FS, 0, at, at, .24, 0, .9, word=name,
                       score=.99, provisional=provisional, weak=weak, extent_s=extent)
     reg = rx.register(obs)
-    turn.observe(reg, now=at + round(.28*FS))
+    turn.observe(reg, now=at + round(read*FS))
     return reg
 
 
@@ -1443,12 +1452,13 @@ def test_r2_v38_opening_wait():
     assert turn.state == State.ISS_LADDER
     assert (turn._next.kind, turn._next.value, turn._next.header) == (Kind.SHORT, 38, 'B')
     turn.keyed()
-    for _ in range(2):
+    # Copies of a robust short alternate A and B (K4MSU-80 12-11 11.308, 12.558).
+    for header in 'AB':
         due = turn.last.stream_sample + round(1.25*FS)
         proposal = turn.decide(due-turn.lead)
-        assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, 'B')
+        assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, header)
         turn.keyed()
-    turn.decide(round(12.5*FS))
+    turn.decide(round(13.75*FS))
     assert turn.state == State.DOWN and 'opening' in turn.reason
     assert arq._buffer_raw == len(arq._outbuf)
     other, _, other_rx = _r2_opening()
@@ -1505,7 +1515,7 @@ def test_r2_v38_recorded_x27(arm, at_s):
     assert turn._opening_wait and turn.state == State.ISS_LADDER
     assert turn._next is None
     due = following['audio_start']
-    assert turn._first_slot(round(1.25*FS)) == due
+    assert turn._own_slot() == due
     assert due-row['audio_start'] == round(1.25*FS)
     obs = ack.observation
     assert obs.stream_sample + round(max(obs.duration_s, obs.extent_s or 0.)*FS) <= due
@@ -1522,7 +1532,9 @@ def test_r2_payload_ladder_completion_is_not_opening_wait():
     second = turn.keyed()
     assert second.value == 60
     rx.note_emission(Emission(Kind.SHORT, Role.ISS, second.stream_sample, .75))
-    _r2_word(rx, turn, 'U27', second.stream_sample+round(.935*FS))
+    # A whole U27 read at .935 s cannot meet the long's slot 0.315 s behind
+    # it; the early read does (k0003 1463.437 v60, long at 1464.688).
+    _r2_word(rx, turn, 'U27', second.stream_sample+round(.935*FS), provisional=True, read=.21)
     assert turn._next is not None and turn._next.kind == Kind.LONG
     assert not turn._opening_wait
 
@@ -1545,40 +1557,30 @@ def test_r2_train_receiver_lease():
     assert off.responds_to is None
 
 
-@pytest.mark.parametrize('arm,start_s', [('1001-1022', 20.054667),
-                                       ('1001-1036', 18.756563)])
-def test_r2_recorded_train_conditional_first_key(arm, start_s):
-    tape = Tape(arm)
+def test_r2_recorded_v7_train_holds_until_x27():
+    """1001-1022: the peer answered our first v7 W27 six times, then X27, and
+    we held the train; v7 goes again until X27 (K4MSU-80 12-10 17:28Z, 12-11
+    06:37Z)."""
+    tape = Tape('1001-1022')
     rows = tape.contract['emissions']
-    index = min(range(len(rows)), key=lambda i: abs(rows[i]['audio_start']/FS-start_s))
+    index = min(range(len(rows)), key=lambda i: abs(rows[i]['audio_start']/FS-20.054667))
     rows = rows[index:index+8]
     first = rows[0]
-    body_train = arm == '1001-1036'
-    if body_train:
-        turn, arq = machine(data='body', train_policy='passive')
-        arq.on_host_data(bytes.fromhex(first['payload']))
-        turn._begin_data_turn(first['audio_start'])
-        assert turn.keyed().payload == bytes.fromhex(first['payload'])
-    else:
-        turn, _ = machine(data='none', train_policy='passive')
-        turn.seed_opening([first], [], values=(7, 38))
+    turn, _ = machine(data='none', train_policy='passive')
+    turn.seed_opening([first], [], values=(7, 38))
     rx = P4Receiver(FS, admitted=True, breakin=True)
     rx.enable_hold()
     rx.expected_words = turn.expected_words()
-    tape.register_recorded(rx, Emission(Kind.BODY if body_train else Kind.SHORT,
-                           Role.ISS, first['audio_start'],
-                           (first['audio_end']-first['audio_start'])/FS, train=True),
+    tape.register_recorded(rx, Emission(Kind.SHORT, Role.ISS, first['audio_start'],
+                                        (first['audio_end']-first['audio_start'])/FS, train=True),
                            available_at=first['audio_end'])
     seen = []
     for slot in range(7):
         row = rows[slot]
         end = rows[slot+1]['audio_start']
         regs = tape.read(rx, row['audio_end'], end)
-        named = [r for r in regs if r.observation.word in ('W27', 'X27')]
-        assert len(named) == 1
-        reg = named[0]
-        assert reg.responds_to == first['audio_start']
-        assert reg.response_slot == slot
+        reg, = [r for r in regs if r.observation.word in ('W27', 'X27')]
+        assert reg.responds_to == first['audio_start'] and reg.response_slot == slot
         seen.append(reg.observation.word)
         turn.observe(reg, now=reg.observation.stream_sample)
         if slot < 6:
@@ -1586,17 +1588,42 @@ def test_r2_recorded_train_conditional_first_key(arm, start_s):
             rx.note_gap(end, rows[slot+1]['audio_end']+tape.contract['settle_samples'])
             rx.new_cycle()
     assert seen == ['W27']*6 + ['X27']
-    assert turn._next is not None
-    assert turn._next.kind == (Kind.NORMAL if body_train else Kind.SHORT)
-    assert turn._next.status == (1 if body_train else 0)
-    assert turn._next.value == (None if body_train else 38)
+    assert (turn._next.kind, turn._next.value) == (Kind.SHORT, 38)
+    assert not turn._train_active
+
+
+def test_r2_recorded_body_train_first_w27_takes_the_body():
+    """1001-1036: a word unlike the last heard takes the packet, so the first
+    W27 to the opening body does."""
+    tape = Tape('1001-1036')
+    rows = tape.contract['emissions']
+    index = min(range(len(rows)), key=lambda i: abs(rows[i]['audio_start']/FS-18.756563))
+    first, after = rows[index], rows[index+1]
+    turn, arq = machine(data='body', train_policy='passive')
+    arq.on_host_data(bytes.fromhex(first['payload']))
+    turn._begin_data_turn(first['audio_start'])
+    assert turn.keyed().payload == bytes.fromhex(first['payload'])
+    rx = P4Receiver(FS, admitted=True, breakin=True)
+    rx.enable_hold()
+    rx.expected_words = turn.expected_words()
+    tape.register_recorded(rx, Emission(Kind.BODY, Role.ISS, first['audio_start'],
+                                        (first['audio_end']-first['audio_start'])/FS, train=True),
+                           available_at=first['audio_end'])
+    regs = tape.read(rx, first['audio_end'], after['audio_start'])
+    reg, = [r for r in regs if r.observation.word in ('W27', 'X27')]
+    assert reg.observation.word == 'W27'
+    assert reg.responds_to == first['audio_start'] and reg.response_slot == 0
+    turn.observe(reg, now=reg.observation.stream_sample)
+    assert (turn._next.kind, turn._next.status, turn._next.value) == (Kind.NORMAL, 1, None)
     assert not turn._train_active
 
 
 def test_r2_passive_elapsed_budget():
     turn, _, rx = _r2_opening(7, policy='passive')
     first = round(.935*FS)
-    _r2_word(rx, turn, 'W27', first)
+    # Z27 refuses the packet and opens the passive train; any other word
+    # takes it (w0913 491.286).
+    _r2_word(rx, turn, 'Z27', first)
     for slot in range(1, 8):
         now = slot*round(1.25*FS)-turn.lead
         turn.silence(now)
@@ -1655,7 +1682,7 @@ def test_r2_revoked_registrations_cannot_advance_ladder_or_commit_mail():
     data_rx = P4Receiver(FS, admitted=True)
     data_rx.note_emission(Emission(Kind.BODY, Role.ISS, 0, .8, train=True))
     first = round(.935*FS)
-    _r2_word(data_rx, data, 'W27', first)
+    _r2_word(data_rx, data, 'Z27', first)
     ack_at = first+round(1.25*FS)
     ack = data_rx.register(Observation(Kind.WORD, FS, 0, ack_at, ack_at, .24,
                                        0, .9, word='X27', score=.99, extent_s=.24))
@@ -1786,7 +1813,7 @@ def test_r2_passive_wall_jump_exhausts_without_credit():
     turn.keyed()
     rx = P4Receiver(FS, admitted=True)
     rx.note_emission(Emission(Kind.BODY, Role.ISS, 0, .8, train=True))
-    _r2_word(rx, turn, 'W27', round(.935*FS))
+    _r2_word(rx, turn, 'Z27', round(.935*FS))
     assert turn._train_active
     wall[0] = 12.
     turn.decide(2*FS)
@@ -1805,7 +1832,7 @@ def test_r2_retained_x27_after_passive_expiry_cannot_commit(expiry):
     rx = P4Receiver(FS, admitted=True)
     rx.note_emission(Emission(Kind.BODY, Role.ISS, 0, .8, train=True))
     first = round(.935*FS)
-    _r2_word(rx, turn, 'W27', first)
+    _r2_word(rx, turn, 'Z27', first)
     slot = 8 if expiry == 'k9' else 1
     ack_at = first+slot*round(1.25*FS)
     ack = rx.register(Observation(Kind.WORD, FS, 0, ack_at, ack_at, .24, 0,
@@ -1830,7 +1857,7 @@ def test_r2_complete_r8_x27_before_k9_still_commits():
     rx = P4Receiver(FS, admitted=True)
     rx.note_emission(Emission(Kind.BODY, Role.ISS, 0, .8, train=True))
     first = round(.935*FS)
-    _r2_word(rx, turn, 'W27', first)
+    _r2_word(rx, turn, 'Z27', first)
     ack_at = first+8*round(1.25*FS)
     ack = rx.register(Observation(Kind.WORD, FS, 0, ack_at, ack_at, .24, 0,
                                   .9, word='X27', score=.99, extent_s=.24))
@@ -1842,10 +1869,10 @@ def test_r2_complete_r8_x27_before_k9_still_commits():
 @pytest.mark.parametrize('case', ['missed-k8', 'refused-k8', 'silent-k9', 'live-head'])
 def test_r2_passive_fallback_is_one_elapsed_opportunity(case):
     turn, _, rx = _r2_opening(7, policy='passive')
-    _r2_word(rx, turn, 'W27', round(.935*FS))
+    _r2_word(rx, turn, 'Z27', round(.935*FS))
     cycle = round(1.25*FS)
     if case == 'live-head':
-        _r2_word(rx, turn, 'W27', round(.935*FS)+7*cycle, provisional=True)
+        _r2_word(rx, turn, 'Z27', round(.935*FS)+7*cycle, provisional=True)
         turn.silence(8*cycle-turn.lead)
         assert turn._next is None
     elif case == 'missed-k8':
@@ -1879,7 +1906,7 @@ def test_r2_passive_scope_excludes_word_yield_and_later_data(word_yield, later):
     rx = P4Receiver(FS, admitted=True)
     rx.note_emission(Emission(Kind.BODY if not later else Kind.NORMAL,
                               Role.ISS, 0, .8))
-    _r2_word(rx, turn, 'W27', round(.935*FS))
+    _r2_word(rx, turn, 'Z27', round(.935*FS))
     assert not turn._train_active
 
 

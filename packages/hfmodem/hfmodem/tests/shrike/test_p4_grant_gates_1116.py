@@ -4,6 +4,7 @@
 a K4MSU turn taken on the gateway's V27 train, the WS8EOC answer chain,
 unkeyed slots and a VE3KPG close keyed over the peer's turn."""
 
+from hfmodem.tests.evidence import optional_path
 import json
 
 import numpy as np
@@ -109,8 +110,6 @@ def test_k4msu_weak_head_slot_repeats_the_held_answer():
 def test_ws8eoc_chain_answers_each_packet_with_the_word_the_gateway_took():
     # On the tape V27 at 28.18 drew c2 (header A at 28.51), V27 at 29.43 drew a
     # c2 repeat and X27 at 30.68 drew c3 (31.01): c1 went on V27, c2 on X27.
-    # The c0 word (our deferred X27 after the 14.43 repeat request, where the
-    # gateway took that V27) stays an on-air question for --p4-first-ack.
     probe = slots.replay('ws8eoc-1116')
     words = [(round(e['at'] / FS, 2), e['word'], e['ack_identity'][0] & 3 if e['ack_identity'] else None)
              for e in keyed(probe, 14.4, 32.) if e['kind'] == 'word']
@@ -137,7 +136,7 @@ def test_ve3kpg_word_grant_close_asks_for_the_turn_back_in_word_slots():
 
 
 def test_ve3kpg_robust_probe_hands_the_link_its_first_slot(tmp_path, monkeypatch):
-    capture = RECORD / 'operator-data/captures' / ROBUST
+    capture = optional_path(RECORD / 'data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688') / ROBUST
     recorded = json.loads(require_input(capture / 'p4-probe.json').read_text())
     audio = slots.tape(capture)
     for start, end in slots.own_transmissions(capture, recorded):

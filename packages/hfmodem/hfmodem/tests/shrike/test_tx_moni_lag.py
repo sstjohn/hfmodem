@@ -259,7 +259,7 @@ def test_recorded_p4_arm_emission_and_ptt_pin(monkeypatch):
     trace = emission_trace(monkeypatch, bursts)
     assert_fingerprint_values(trace[1], json.loads(Path(__file__).with_name('tx_moni_references.json').read_text())['p4'])
     assert hashlib.sha256(json.dumps(trace[0]).encode()).hexdigest() == (
-        '9587799f9c95038e1a1e98fe323abac2ace42ec6911a0a47df4077ca022da6c1')
+        '5fe89138575caf4038f3fa14df76fc6caf97d84f5b1c8f1a4a5f99dc01801775')
 
 
 def test_enqueued_arm_log_to_synthetic_capture(tmp_path, monkeypatch, capsys):

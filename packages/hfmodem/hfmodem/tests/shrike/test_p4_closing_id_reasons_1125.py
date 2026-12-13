@@ -29,7 +29,7 @@ REASONS = sorted({m[1] for path in ('p4turn.py', 'onair.py')
 
 
 def test_reasons_are_found():
-    assert {'close deadline', 'close silence', 'peer silent', 'break-in unanswered',
+    assert {'close deadline', 'close silence', 'peer silent',
             'session ceiling', 'identification close timeout'} <= set(REASONS)
 
 

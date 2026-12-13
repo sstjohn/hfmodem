@@ -4,7 +4,7 @@
 
 The station includes optional classic bulletin-board functionality: boards,
 messages and a few text games, reachable over the radio entrances.
-The BBS is not radio-qualified; the current radio entrance uses VarAC chat.
+The BBS is not radio-qualified; the current radio entrance uses VARA chat.
 
 To enable an existing board configuration, add this to `station.toml`:
 

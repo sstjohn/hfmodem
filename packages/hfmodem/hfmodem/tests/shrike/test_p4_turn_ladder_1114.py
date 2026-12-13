@@ -38,7 +38,8 @@ def test_the_ladder_follows_the_hand_back_body_in_every_slot(name, monkeypatch):
     after = turn(name, monkeypatch, p4_turn_entry='ladder')
     ladder = after[:8]
     assert [(e['kind'], e['value'], e['state']) for e in ladder] == [('short', 13, 'ISS_LADDER')] * 8
-    assert [e['header'] for e in ladder] == ['A'] + ['B'] * 7
+    # Each repeat takes the other header (12-11 K4MSU 04:26Z v38 at 11.308, 12.558).
+    assert [e['header'] for e in ladder] == ['A', 'B'] * 4
     # The unanswered ladder returns to the hold, never closing the link.
     assert after[8]['kind'] == 'normal' and after[8]['state'] == 'ISS_HOLD'
     assert not any(e['state'] == 'ISS_CLOSE' for e in after)

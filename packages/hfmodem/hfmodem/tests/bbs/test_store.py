@@ -48,7 +48,7 @@ def test_owner_lock_contention_and_close_allow_reacquisition(tmp_path):
 
 def test_player_preferences_across_modes_and_restart(tmp_path):
     with Store(tmp_path) as store:
-        player = store.player("k1abc-1", "varac")
+        player = store.player("k1abc-1", "vchat")
         assert store.player("K1ABC-2", "local").id == player.id
         store.set_preferences(player.id, expert=True, color="ansi16", pause=False, page_length=12)
         with pytest.raises(OwnershipError):

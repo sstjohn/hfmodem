@@ -117,7 +117,8 @@ def test_recorded_long_repeats_reach_their_own_driver_deadlines(monkeypatch, cos
     assert received == [b'RMS Trimode 1.4.4.0\r\nW9SSJ has 109 daily minutes remaining with VE3KP']
     assert len(full) >= 2
     assert len(tx.p4_probe.emissions) == 2
-    for obs, emitted in zip(full[:2], tx.p4_probe.emissions):
-        assert emitted['word'] == 'X27'
+    # The repeat of a long answered X27 draws V27 (mon 4068.219).
+    for obs, emitted, word in zip(full[:2], tx.p4_probe.emissions, ('X27', 'V27')):
+        assert emitted['word'] == word
         assert emitted['audio_start'] == obs['onset_sample']+round(3.4*FS)
     assert not [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']

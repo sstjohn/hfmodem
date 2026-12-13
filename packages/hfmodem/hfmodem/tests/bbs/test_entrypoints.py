@@ -40,7 +40,7 @@ def test_generic_catalog_refuses_second_mode_specific_root(tmp_path):
     assert catalog_root(config, tmp_path / 'shared') == config.export_root
     assert catalog_root(config) == config.export_root
     with pytest.raises(ValueError, match='conflicts'):
-        catalog_root(config, tmp_path / 'varac-only')
+        catalog_root(config, tmp_path / 'vchat-only')
     with pytest.raises(ValueError, match='conflicts'):
         catalog_root(BBSConfig(state_root=tmp_path / 'empty'), tmp_path / 'legacy')
 
@@ -80,19 +80,19 @@ def test_live_reload_changes_limits_without_replacing_identity_or_world(tmp_path
 def test_console_forwards_interactive_flags_independently(tools, tmp_path, monkeypatch):
     from datetime import datetime, timezone
     from types import SimpleNamespace
-    from consolelib import varac
+    from consolelib import chat
     from hfmodem.contact import bbs_server
     path = tmp_path / 'board.toml'
     path.write_text('[bbs]\nstate_root = "state"\n')
     monkeypatch.setattr(bbs_server, 'configured_directory', lambda _: None)
-    monkeypatch.setattr(varac.station, 'resolve_selection', lambda: SimpleNamespace(
+    monkeypatch.setattr(chat.station, 'resolve_selection', lambda: SimpleNamespace(
         CAT_PORT='unused', PTT_PORT='unused', RIG_NAME='ft891', _STATION_CONFIG=None))
-    monkeypatch.setattr(varac.station, 'warn_receive_only', lambda _: None)
-    monkeypatch.setattr(varac.arm, 'git_head', lambda: 'test-head')
-    args = varac.parser().parse_args(['--loc', 'EN50', '--bbs-config', str(path), '--no-bbs'])
-    command = varac.plan(args, datetime.now(timezone.utc))['command']
+    monkeypatch.setattr(chat.station, 'warn_receive_only', lambda _: None)
+    monkeypatch.setattr(chat.arm, 'git_head', lambda: 'test-head')
+    args = chat.parser().parse_args(['--loc', 'EN50', '--bbs-config', str(path), '--no-bbs'])
+    command = chat.plan(args, datetime.now(timezone.utc))['command']
     assert '--no-bbs' in command
     assert command[command.index('--bbs-config') + 1] == str(path)
-    args = varac.parser().parse_args(['--loc', 'EN50', '--bbs-config', 'ignored', '--no-bbs-service'])
-    command = varac.plan(args, datetime.now(timezone.utc))['command']
+    args = chat.parser().parse_args(['--loc', 'EN50', '--bbs-config', 'ignored', '--no-bbs-service'])
+    command = chat.plan(args, datetime.now(timezone.utc))['command']
     assert '--no-bbs-service' in command and '--bbs-config' not in command

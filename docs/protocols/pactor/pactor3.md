@@ -938,7 +938,7 @@ station commands the change**, and the caller keys a speed-level-1 entry packet 
 its next transmit slot. The station that ends up receiving PACTOR-3 is not surprised
 by it — it ordered it.
 
-Measured off `rf-corpus/PIII_Complete_1`, the whole 79 s of one DL6MAA session
+Measured off `PACTOR-3 full-session recording`, the whole 79 s of one DL6MAA session
 (`ref_occ15` is its first fifteen seconds and holds the transition). Times are
 phase references rather than envelope onsets:
 
@@ -956,7 +956,7 @@ The greeting carries a changeover request (§14, status bit 6); the caller answe
 CS3 in its turn and takes the link back, so the entry is bracketed by two
 changeovers.
 
-### The announcement  [T: inference from 2 stations and our own record]
+### The announcement  [two-station and local-session comparison]
 
 The transmission a grant answers is an ordinary PACTOR-1 data packet, and what
 distinguishes it is **bits 4 and 5 of the PACTOR-1 status byte** — the two the 1990
@@ -966,10 +966,10 @@ station's own record says the same by its absence — every session of its 269 t
 drew a grant is dated to the period when it set both bits, and none has arrived in
 any session since it stopped.
 
-That the bits *are* the capability field is inference from a correlation, not a
-reading of a specification. The competing account of bit 4 is that it is the top of
-a three-bit data type, which is how a modern monitor reads it — so a station that
-sets both misdeclares its payload type, and is decoded correctly regardless.
+These bits are treated as the capability field based on their correlation; this
+interpretation remains provisional. One alternative is that bit 4 is the top of a
+three-bit data type, as a modern monitor reads it. Under that interpretation, a
+station that sets both misdeclares its payload type, and is decoded correctly regardless.
 
 ### The grant
 
@@ -980,7 +980,7 @@ that packet, and the granted station's very next burst is PACTOR-3 — **one
 turnaround later, not one cycle**. Neither station moves its slot timing to do it.
 
 A second exchange says the same thing away from this session:
-`rf-corpus/pos_pactor1_local`, recorded at a different gateway on a different day,
+`the local PACTOR-1 comparison session`, recorded at a different gateway on a different day,
 carries `0x59A` at 12.443 s and PACTOR-3 carrier energy about 0.16 s behind it.
 
 A station waiting for an entry packet repeats the word once a cycle for as long as

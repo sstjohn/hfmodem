@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hfmodem.contact import varac as v
+from hfmodem.contact import vchat as v
 from hfmodem.contact.bbs import HostCatalog
 from hfmodem.kestrel.vara import vara_arq as A
 from hfmodem.tests.contact.test_kestrel_pair import Channel, Peer

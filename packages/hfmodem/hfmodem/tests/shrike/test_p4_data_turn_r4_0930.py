@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Round-4 pins: unaccepted opening lifetime and the 0210 word-yield turn."""
+from hfmodem.tests.evidence import optional_path as evidence_path
 from dataclasses import replace
 import json
-from pathlib import Path
 import runpy
 import sys
 
@@ -19,8 +19,10 @@ from hfmodem.tests.shrike.test_p4turn import FS, machine, word
 CYCLE, T = 60000, 44160
 
 
-@pytest.mark.parametrize('retry', ['silence', 'deferred'])
+@pytest.mark.parametrize('retry', ['deferred'])
 def test_unaccepted_c0_stays_identical_after_long_ladder_restart(retry):
+    # Silence after the first body gives way to v13 at once (o0802
+    # 1716.160-1717.410), test_p4turn_long_1110.
     m, a = machine(data='long')
     a.on_host_data(b';FW: W9SSJ\r[Pat-1.0.0-B2FHM$]\r;' + b'proposal'*10)
     m._begin_data_turn(0, State.ISS_DATA_ACK)
@@ -40,13 +42,17 @@ def test_unaccepted_c0_stays_identical_after_long_ladder_restart(retry):
         m.observe(word(ack, p.stream_sample+T, responds_to=p.stream_sample))
         p = m.keyed()
     assert (p.kind, p.status, p.payload) == (Kind.BODY, 0, original.payload)
-    m.observe(word('X27', p.stream_sample+T, responds_to=p.stream_sample))
+    m.observe(word('V27', p.stream_sample+T, responds_to=p.stream_sample))
     p = m.keyed()
     assert p.value == 13
+    # The V27 that opened the ladder heard again would leave v13 unread (S2 3.112).
     for ack in ('X27', 'U27'):
         m.observe(word(ack, p.stream_sample+T, responds_to=p.stream_sample))
         p = m.keyed()
-    assert (p.kind, p.status, len(p.payload)) == (Kind.LONG, 0x61, 69)
+    # The long carries v60's counter and the turn from its first byte
+    # (k0003 1473.710, 1476.211, 1477.460).
+    assert (p.kind, p.status, p.payload[:31]) == (Kind.LONG, 0x62, original.payload)
+    assert len(p.payload) == 69
 
 
 def test_late_weak_counter_zero_ack_retries_on_future_raster():
@@ -89,7 +95,7 @@ def test_word_yield_sends_changeover_data_then_parity_accepted_normal():
     assert a._buffer_raw == original-len(p.payload)
 
 
-@pytest.mark.parametrize('name', ['V27', 'T27', 'U27', 'Z27'])
+@pytest.mark.parametrize('name', ['V27', 'U27', 'Z27'])
 def test_word_yield_uses_refusal_or_ordinary_retry_budget(name):
     m, a, p = word_yield()
     original = a._buffer_raw
@@ -127,12 +133,11 @@ def test_word_yield_refusal_budget_excludes_unconfirmed_answers(invalid):
 # The live link bounds receive work by the wall clock, so a loaded host changes what it decides.
 @pytest.mark.realtime
 def test_0210_full_stream_driver_stops_at_word_yield_retry_divergence(monkeypatch):
-    root = Path(__file__).resolve().parents[5]
     capture = CAPTURES/'onair-0930-0210'
     # Required evidence: missing audio must fail this pin, never silently skip it.
     require_input(capture/'stream.flac')
     require_input(capture/'p4-probe.json')
-    require_input(root/'working/p4-plan-0930/stall-bisect/drive.py')
+    require_input(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
     probe = json.loads((capture/'p4-probe.json').read_text())
     opening = probe['emissions'][0]
     request = next(e for e in probe['emissions'] if e.get('status') == 0x40)
@@ -146,13 +151,12 @@ def test_0210_full_stream_driver_stops_at_word_yield_retry_divergence(monkeypatc
         p = keyed(turn, at)
         sent.append(p)
         if p.payload:
-            np.testing.assert_array_equal(waves[-1], p4breakintx.changeover_packet(p.payload, p.status))
+            np.testing.assert_array_equal(waves[-1], p4breakintx.changeover_packet(p.payload, p.status, word_render='stock'))
         if p.stream_sample >= request['audio_start'] + 3*CYCLE:
             raise FirstDivergentKey
         return p
     monkeypatch.setattr(P4Turn, 'keyed', track)
     def drive(tx, stream, raster):
-        tx.p4_link_options.p4_normal_ack = 'parity'
         take = stream.take_until
         queued = False
         def feed(end):
@@ -174,7 +178,7 @@ def test_0210_full_stream_driver_stops_at_word_yield_retry_divergence(monkeypatc
     monkeypatch.setattr(sys, 'argv', ['drive.py', str(capture/'stream.flac'),
         str(opening['audio_start'] % CYCLE), str(opening['audio_start']), '1',
         str(opening['audio_end']/FS), '60'])
-    runpy.run_path(str(root/'working/p4-plan-0930/stall-bisect/drive.py'), run_name='__main__')
+    runpy.run_path(str(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py')), run_name='__main__')
     tx, = results
     print('REPLAY SUMMARY '+json.dumps(dict(
         statuses=[p.status for p in sent if p.payload],
@@ -185,8 +189,13 @@ def test_0210_full_stream_driver_stops_at_word_yield_retry_divergence(monkeypatc
     recorded = [e for e in probe['emissions'][1:] if e['audio_start'] < request['audio_start']]
     expected = sorted([(e['word'], e['audio_start']) for e in recorded]
                       + [('X27', 751861), ('V27', 1111868)], key=lambda e: e[1])
-    assert [p.word for p in before] == [word for word, _ in expected]
+    # The decoded repeat at 14.414 draws X27 where that day we keyed V27 (mon
+    # 4064.474 X27, 4068.219 V27); past it the tape answers our old words, so
+    # only the words before it and an unbroken key raster are pinned.
+    assert [p.word for p in before[:2]] == [word for word, _ in expected[:2]]
     assert [p.stream_sample for p in before] == [at for _, at in expected]
+    starts = [p.stream_sample for p in sent]
+    assert all(abs(b-a-CYCLE) <= round(.002*FS) for a, b in zip(starts, starts[1:]))
     bodies = [p for p in sent if p.payload]
     assert len(bodies) == 3
     assert all((p.kind, p.status, p.payload) == (Kind.BODY, 0x40, proposal[:31]) for p in bodies)

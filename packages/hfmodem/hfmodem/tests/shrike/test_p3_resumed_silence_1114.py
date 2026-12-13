@@ -65,7 +65,7 @@ def test_the_resumed_silence_flag():
 def test_a_changeover_never_answered_keeps_the_lifetime():
     # The peer never took the receiving role, so it may still be the ISS
     # keying packets we cannot read: WS8EOC 2026-09-13 21:43 CDT
-    # (captures/onair-0913-2143) went on keying packets for twelve cycles.
+    # (data/evidence/31240fc39767eff8479956fc8b70bba1ed14a42fb95ac8b66f65dd138b7dc6a0) went on keying packets for twelve cycles.
     # The old bound; `test_p3_both_irs_1116` pins what replaced it.
     a, io = taken()
     a.cfg.p3_handback_silence = "lifetime"

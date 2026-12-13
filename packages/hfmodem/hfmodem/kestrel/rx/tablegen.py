@@ -290,7 +290,7 @@ _REF_POS = np.array([(279 * k + 263) // 17 for k in range(24)])
 def _base_stream_gap() -> int:
     """LCG state at the record-3 -> record-4 gap: after record 3's two permutations.
 
-    Continuing the master interleaver stream to here, the base tables that follow
+    Continuing the root-seed interleaver stream to here, the base tables that follow
     are the next 419 draws, and they close exactly on record 4's own seed."""
     _generator_state("_base_stream_gap")
     return _base_gap_state()

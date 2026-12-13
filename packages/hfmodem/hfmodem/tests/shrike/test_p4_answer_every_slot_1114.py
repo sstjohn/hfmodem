@@ -42,16 +42,20 @@ def test_breakin_normal_packets_answer_on_every_peer_slot():
     assert any(e['state'] == State.IRS_ANSWER and e['ack_identity'][0] == 1 for e in keys)
 
 
-def test_breakin_normal_packets_answer_on_every_peer_slot_under_ack_x27():
-    probe = replay('ws8eoc-1114-breakin', p4_normal_ack='x27')
+def test_breakin_normal_packets_change_the_word_and_unread_slots_hold_it():
+    # Each decoded copy draws the word we did not key last (mon 4064.474 X27,
+    # 4068.219 V27); an unread slot keys the last word again (k0078b V27 x30).
+    probe = replay('ws8eoc-1114-breakin')
     decisions = every_slot(probe, 19.7, 40.)
     assert len(decisions) == 17
     keys = {e['at']: e for e in probe.link_events if e['event'] == 'Keyed'}
-    unread = [keys[d['proposed_at']] for d in decisions
-              if d['reason'] == 'body unread at decision']
-    assert unread and all(k['word'] == 'V27' for k in unread)
-    acks = [e for e in keys.values() if e.get('ack_identity') and e['ack_identity'][0] == 1]
-    assert acks and all(k['word'] == 'X27' for k in acks)
+    keyed = [keys[d['proposed_at']] for d in decisions]
+    pairs = list(zip(keyed, keyed[1:]))
+    unread = [k['word'] == last['word'] for last, k in pairs if not k.get('ack_identity')]
+    acks = [k['word'] != last['word'] for last, k in pairs
+            if k.get('ack_identity') and k['ack_identity'][0] == 1]
+    assert unread and all(unread) and acks and all(acks)
+    assert keyed[1]['word'] == 'X27'
 
 
 def test_irs_answer_tape_keys_both_live_unread_slots():
@@ -122,7 +126,7 @@ def test_irs_answer_recorded_head_only_slots_repeat_the_held_answer():
 
 
 @pytest.mark.parametrize('breakin', ['body', 'y27'])
-def test_v53_hold_close_is_bounded_when_breakin_is_unanswered(breakin):
+def test_v53_hold_close_keeps_asking_when_breakin_is_unanswered(breakin):
     m, _ = irs(v53_hold=2, breakin=breakin)
     words(m, 1)
     proposal = copy(m, 1)
@@ -132,7 +136,9 @@ def test_v53_hold_close_is_bounded_when_breakin_is_unanswered(breakin):
         assert m._next.state == State.IRS_BREAKIN
         sent = m.keyed()
         m.silence(sent.stream_sample + 60000 - m.lead)
-    assert m.state == State.DOWN and m.reason == 'break-in unanswered'
+    # No reference requester gives up on unanswered requests: every close
+    # follows a grant (k0003 1533.338, 1535.188, 1537.038; mon 4128.498, 4129.747).
+    assert m.state == State.IRS_BREAKIN
 
 
 @pytest.mark.parametrize('data', ['none', 'body', 'long'])

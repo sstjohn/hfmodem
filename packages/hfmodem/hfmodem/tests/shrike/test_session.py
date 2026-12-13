@@ -137,7 +137,7 @@ def grid_holds() -> bool:
       * `wait_until(boundary)` lands the read position exactly ON the boundary
         however short the read before it was cut -- `wait_until` doing nothing
         is precisely how the walk began (-1.1 s at the first early break on
-        captures/witness.wav, per its own docstring);
+        data/evidence/a2303bc6fa5e7fbbfc3ab0991328b41c65403573bf0303989fc67c30ec08ed36/witness.wav, per its own docstring);
       * the samples the wait skips over come back through `read_ready`, held
         rather than dropped -- they are most of the cycle, and the part a
         link-setup answer arrives in;

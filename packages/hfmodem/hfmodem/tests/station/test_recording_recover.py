@@ -302,6 +302,44 @@ def test_recover_keeps_an_exit_already_present(tmp_path):
     assert index(root)['exit']['signal'] == 'SIGTERM' and 'recovered' in index(root)['exit']
 
 
+def test_recover_publishes_storing_segments_in_an_arm_capture_root(tmp_path):
+    root = tmp_path / 'arm'
+    (root / 'witness').mkdir(parents=True)
+    facts = {'lanes': {}, 'contacts': {}, 'segments': [],
+             'exit': {'why': 'interpreter exit'}}
+    for name, samples in (('rx', 300), ('submitted-tx', 200)):
+        stem = 'stream-l' + name.encode().hex()
+        source = root / (stem + '.wav')
+        writer = wav.SegmentedWriter(source, rate=1000, sample_clock=True,
+                                     started=1797106800, closed=lambda path: None)
+        writer.set_position(0)
+        writer.writeframes(bytes(2 * samples))
+        writer.close()
+        [segment] = writer.paths
+        assert wav.journal_path(segment).is_file()
+        lane = {'source': source.name, 'rate': 1000, 'closed': True}
+        facts['lanes'][name] = lane
+        (root / f'{stem}-o{0:020d}.lane').write_text(json.dumps(lane))
+        facts['segments'].append({'source': segment.name, 'lane': name, 'state': 'storing',
+                                  'rate': 1000, 'samples': samples, 'actual': [0, samples],
+                                  'spans': [{'absolute': [0, samples], 'offset': 0}]})
+    (root / 'recording.json').write_text(json.dumps(facts))
+
+    recovered = module().recover(root, report=lambda message: None)
+
+    assert index(root) == recovered
+    assert recovered['exit']['why'] == 'interpreter exit'
+    assert len(recovered['segments']) == 2
+    for descriptor in recovered['segments']:
+        samples = {'rx': 300, 'submitted-tx': 200}[descriptor['lane']]
+        assert descriptor['state'] == 'pending'
+        assert 'candidate_state' not in descriptor
+        assert descriptor['samples'] == samples
+        assert descriptor['actual'] == [0, samples]
+        assert descriptor['spans'] == [{'absolute': descriptor['actual'], 'offset': 0}]
+        assert wav.sealed(root / descriptor['source'])
+
+
 UNSEALED = '''
 import sys
 from hfmodem.core import wav

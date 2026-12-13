@@ -3,7 +3,7 @@
 # Documentation
 
 Operator guides, protocol references and recorded results. hfmodem is the
-first open-source PACTOR-3 modem. VarAC-compatible chat and supervised
+first open-source PACTOR-3 modem. VARA chat and supervised
 voice/CW contacts are included in 0.4.0.
 
 Project contact: [hfmodem@ssj.lol](mailto:hfmodem@ssj.lol).
@@ -36,7 +36,7 @@ for an FTDX10 or FT-891 on macOS or Linux.
 | PACTOR-3 mail and campaigns | [P3 operation](pactor3-operation.md) |
 | Experimental PACTOR-4 | [Opening](pactor4-entry.md), [mail experiments](pactor4-mail-experiment.md) |
 | Robust PACTOR connect | [Setup and limits](pactor-robust.md) |
-| Receive-only PACTOR unproto | [SafecomLink](pactor-unproto.md), [RUP](rup-rx.md) |
+| Receive-only PACTOR unproto | [PACTOR chat monitor](pactor-unproto.md), [RUP](rup-rx.md) |
 | Console setup, operator data and logbook | [Operator guide](CONSOLE.md) |
 | Station setup and operation | [Station setup](STATION.md), [service and ownership](README-station.md) |
 | Separate CW and digital callsigns | [Identification options](IDENTIFICATION.md) |
@@ -62,7 +62,7 @@ for an FTDX10 or FT-891 on macOS or Linux.
 
 The comparison, PACTOR, VARA and ARDOP figures are checked against their source
 data by `docs/viz/tools/build.py --check`. Sabir illustrations and recorded simulation
-results are maintained separately. Robust Packet, STANAG and text-mode guides use implementation-derived schematic data checked by the site tests. The PACTOR-4 guide includes offline waveform renders and recovered permutation recipes. All nine illustrated guides can be opened offline.
+results are maintained separately. Robust Packet, STANAG and text-mode guides use implementation-derived schematic data checked by the site tests. The PACTOR-4 guide includes offline waveform renders and permutation construction recipes. All nine illustrated guides can be opened offline.
 
 Regenerating the comparison's recorded figures also requires the `flac`
 command-line decoder and the retained recordings under `site/examples/` and

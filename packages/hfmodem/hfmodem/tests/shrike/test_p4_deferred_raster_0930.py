@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """0210: a late post-key observation must not schedule the next turn in the past."""
+from hfmodem.tests.evidence import optional_path as evidence_path
 import json
-from pathlib import Path
 import runpy
 import sys
 
@@ -16,11 +16,10 @@ from hfmodem.tests.shrike import test_p4_link_0927 as support
 
 @pytest.mark.parametrize('body_ms', [50, 70])
 def test_0210_deferred_opening_does_not_poison_following_deadlines(monkeypatch, body_ms):
-    root = Path(__file__).resolve().parents[5]
     capture = CAPTURES/'onair-0930-0210'
     require_input(capture/'stream.flac')
     require_input(capture/'p4-probe.json')
-    require_input(root/'working/p4-plan-0930/stall-bisect/drive.py')
+    require_input(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
     probe = json.loads((capture/'p4-probe.json').read_text())
     opening = probe['emissions'][0]
     fs = support.FS
@@ -82,7 +81,7 @@ def test_0210_deferred_opening_does_not_poison_following_deadlines(monkeypatch, 
     monkeypatch.setattr(sys, 'argv', ['drive.py', str(capture/'stream.flac'),
         str(opening['audio_start'] % 60000), str(opening['audio_start']), '1',
         str(opening['audio_end']/fs), '24'])
-    runpy.run_path(str(root/'working/p4-plan-0930/stall-bisect/drive.py'), run_name='__main__')
+    runpy.run_path(str(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py')), run_name='__main__')
     result, = results
     deferred = [e for e in result.link_events if e['event'] == 'answer-deferred']
     if body_ms == 50:
@@ -102,5 +101,8 @@ def test_0210_deferred_opening_does_not_poison_following_deadlines(monkeypatch, 
                  and e['expected'] == 'packet' and 13*fs < e['at'] < 24*fs]
     assert decisions
     assert all(e['scheduled_at'] >= e['at'] + round(.90*fs) for e in decisions)
-    assert any(e.get('word') == 'V27' and 14.40*fs < e['audio_start'] < 14.43*fs
+    # The 13.494 c1 draws the word other than our 13.16 key: X27 behind the V27 a read 12.245
+    # copy drew, V27 behind the deferred opening's X27 (mon 4068.219).
+    word = 'X27' if body_ms == 50 else 'V27'
+    assert any(e.get('word') == word and 14.40*fs < e['audio_start'] < 14.43*fs
                for e in result.emissions)

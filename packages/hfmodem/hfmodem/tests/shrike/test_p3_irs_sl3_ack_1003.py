@@ -659,7 +659,7 @@ def test_clean_carrier_fingerprint_rejects_a_changed_receive():
 
 
 @pytest.mark.xfail(strict=True, reason='expects the CRC-qualified P3 transmit carrier lock, '
-                   'held back on p3-regression-1028 (working/P3-CARRIER-LOCK-REVIEW-1028.md)')
+                   'held back on p3-regression-1028 (P3-CARRIER-LOCK-REVIEW-1028.md)')
 @pytest.mark.parametrize('seq,copies', [(0, 30), (1, 35)])
 def test_correct_ack_trains_deliver_once(seq, copies):
     rows = PINS['trains'][str(seq)]

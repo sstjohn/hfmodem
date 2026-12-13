@@ -252,9 +252,9 @@ def test_evicted_epoch_is_an_explicit_unknown_and_cannot_be_recovered_as_ack():
 def test_verified_settlement_updates_controller_history_and_terminal_journal(tmp_path):
     from hfmodem.contact.chat_controller import Controller
     from hfmodem.contact.chat_session import SessionAdapter
-    from hfmodem.contact.varac import frame_message
+    from hfmodem.contact.vchat import frame_message
     from hfmodem.tests.contact.test_chat_controller import completed, request, sync
-    from hfmodem.tests.contact.test_varac import Desk
+    from hfmodem.tests.contact.test_vchat import Desk
     ledger = PayloadLedger()
     captured = {'value': (ledger.evidence(),)}
     def factory():

@@ -37,6 +37,8 @@ import os
 import re
 import signal
 import time
+import urllib.parse
+import urllib.request
 import wave
 from pathlib import Path
 from typing import NamedTuple
@@ -68,8 +70,21 @@ NEAR_MI, FAR_MI = 50.0, 500.0
 # HOW MANY GET TRIED. The walk stops at the first receiver that answers, so this
 # is not a cost, it is how many full or unreachable Kiwis a night may hold before
 # an arm goes unwitnessed. The attempt that ended in `all 2 client slots taken`
-# is the reason it is not one.
+# is the reason it is not one. A receiver passed over because its front refused
+# is not tried and does not count.
 TRIES = 8
+
+# A REFUSED CONNECTION IS AN ANSWER. Nothing listens at that address, and the
+# kiwisdr.com proxy is one address for every numbered receiver behind it: from
+# 12-08 it refused this station outright, and each arm spent its whole budget
+# asking three of its receivers three times each before reaching a direct one.
+PROXY = ".proxy.kiwisdr.com"
+
+
+def front(host: str) -> str:
+    """What a connection to `host` actually reaches."""
+    return PROXY[1:] if host.lower().endswith(PROXY) else host.lower()
+
 
 # HOW OFTEN ONE IS ASKED BEFORE THE WALK MOVES ON. A Kiwi that drops the socket
 # or sends no audio has said nothing about the next minute: on 09-14 Empire
@@ -92,15 +107,98 @@ PAIR_MI = 300.0
 # it had been listening.
 FLUSH_S = 30.0
 
-# Where a gateway callsign becomes a grid. All three are live downloads and none
-# of them is in the repository, so a callsign that is not in them is said out
-# loud rather than guessed at -- a witness placed at an invented peer is worse
-# than one placed at us and known to be.
-ROSTERS = ("winlink-pactor-gateways.csv", "winlink-channels-from-pat.csv",
-           "winlink-vara-gateways.csv")
-from consolelib.operator import data_root
-REPO = data_root()
+# Where a callsign becomes a grid. None of these is in the repository, so a
+# callsign that is not in them is said out loud rather than guessed at -- a
+# witness placed at an invented peer is worse than one placed at us and known to
+# be. Until 12-10 the lookup read the gateway listings from the data root itself,
+# where nothing has ever put them, and every arm was placed for us.
+from consolelib.operator import data_root, mode_root
 _GRID = re.compile(r"[A-R]{2}[0-9]{2}([A-X]{2})?$", re.I)
+MODES = ("pactor", "vara", "ardop", "rpr")
+
+
+def roster_paths() -> list[Path]:
+    """The rosters the arms fly from, then the listings `console data refresh` caches."""
+    return [*(mode_root(mode) / "peers.json" for mode in MODES),
+            *(data_root() / "cache" / f"winlink-{mode}-gateways.csv" for mode in ("pactor", "vara", "ardop"))]
+
+
+def _listed(path: Path) -> list[tuple[str, str]]:
+    """`(callsign, grid)` for every station a roster or a listing names."""
+    if path.suffix == ".json":
+        return [(p.get("call") or "", p.get("grid") or "")
+                for p in json.loads(path.read_text(encoding="utf-8")).get("peers", [])]
+    out = []
+    for row in csv.DictReader(path.open(encoding="utf-8-sig")):
+        r = {(k or "").strip().lower(): (v or "") for k, v in row.items()}
+        out.append((r.get("basecallsign") or r.get("callsign") or "",
+                    r.get("gridsquare") or r.get("grid") or ""))
+    return out
+
+
+def banner_grid(call: str, recent: int = 20) -> str | None:
+    """The grid a gateway gave for itself in its banner on one of our recent arms.
+
+    `W9SSJ has 111 daily minutes remaining with K4MSU (EM56UO)` is the station
+    naming its own square, and it reaches a gateway no listing carries."""
+    said = re.compile(rf"mail: banner: .*\bwith {re.escape(call)}(?:-\d+)? \(([A-R]{{2}}\d\d(?:[A-X]{{2}})?)\)", re.I)
+    logs = sorted((log for mode in MODES for log in mode_root(mode).glob(f"arms/*-{call.lower()}-*/arm.log")),
+                  key=lambda p: p.stat().st_mtime, reverse=True)
+    for log in logs[:recent]:
+        with log.open(encoding="utf-8", errors="replace") as lines:
+            for line in lines:
+                if "banner:" in line and (m := said.search(line)):
+                    return m[1].upper()
+    return None
+
+
+# THE INVENTORY IS THE PUBLIC DIRECTORY, AS IT STANDS TONIGHT. The one the arms
+# flew from on 12-10 was six weeks old, its free slots a reading from October,
+# and its only direct receiver inside 500 mi was one that admits no API client
+# (`ext_api` 0) and answers `too_busy=0` however empty it is. A slot is free to
+# this tool only when it is free to an API client.
+DIRECTORY = "http://rx.linkfanel.net/kiwisdr_com.js"
+INVENTORY = ("hostname", "port", "name_location", "grid", "lat_lon", "free_channels",
+             "users_max", "antenna", "sw_version", "hf_bands_hz")
+
+
+def inventory(text: str) -> list[dict]:
+    """The directory's receivers as inventory rows, free slots counted for an API client."""
+    body = text[text.index("["):text.rindex("]") + 1]
+    out = []
+    for r in json.loads(re.sub(r",\s*([\]}])", r"\1", body)):
+        url = urllib.parse.urlsplit(r.get("url", ""))
+        gps = re.match(r"\(?\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)", r.get("gps", ""))
+        if r.get("status") != "active" or r.get("offline") != "no" or not url.hostname or not gps:
+            continue
+        try:
+            free = min(int(r["users_max"]) - int(r["users"]), int(r.get("ext_api", 0)))
+        except (KeyError, ValueError):
+            continue
+        out.append(dict(hostname=url.hostname, port=url.port or 80, name_location=r.get("name", ""),
+                        grid=r.get("grid", ""), lat_lon=f"{gps[1]},{gps[2]}", free_channels=free,
+                        users_max=r["users_max"], antenna=r.get("antenna", ""),
+                        sw_version=r.get("sw_version", ""), hf_bands_hz=r.get("bands", "")))
+    return out
+
+
+def refresh(path: Path, fetch=None) -> int:
+    """Rewrite the inventory from the directory; returns how many receivers it holds."""
+    if fetch is None:
+        def fetch():
+            with urllib.request.urlopen(DIRECTORY, timeout=30) as reply:
+                return reply.read().decode("utf-8")
+    rows = inventory(fetch())
+    if not rows:
+        raise ValueError(f"{DIRECTORY} listed no receiver; {path} is left as it was")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staged = path.with_name(f".{path.name}.new")
+    with staged.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, INVENTORY)
+        writer.writeheader()
+        writer.writerows(rows)
+    os.replace(staged, path)
+    return len(rows)
 
 
 class Cand(NamedTuple):
@@ -152,7 +250,24 @@ DEAF_PEAK, SIGNAL_DB = 5e-3, 6.0
 # to set, so the budget arrives as SIGALRM rather than only as a check between
 # tries. One deaf candidate can spend the whole of it; that is the trade, and the
 # alternative is arriving too late to be read.
+#
+# A WALK THAT BEGINS WITH THE GATE IS NOT PAID OUT OF THE ARM. The PACTOR
+# launchers start the witness before the sense and hold the first key for its
+# answer, so they pass `--place-seconds 60`: the record's 90th-percentile
+# handshake of 27 s twice over, spent during the sense and the pounce wait.
 PLACE_S = 20.0
+
+# WHAT THE RECORDER MUST HOLD AT ONCE. The probe's audio, up to `DEAF_S`, is
+# handed over in one go when the receiver is kept; the recorder's 2 s default cut
+# every witness of 12-11 and 12-12 off at sample 25088 and dropped the rest of
+# its probe. After a stall the Kiwi's own queue (64 messages, 2.7 s) and this
+# host's socket buffer (128 KiB, 5.5 s) arrive together too, so the bound is the
+# probe plus that burst.
+QUEUE_S = DEAF_S + 10.0
+
+# The modem keys on the same machine; a recorder that only has to keep a socket
+# drained gives way to it. The queue and the socket buffer cover its waits.
+NICE = 10
 
 
 class Late(Exception):
@@ -179,10 +294,10 @@ def latlon(lat_lon: str) -> tuple[float, float]:
 def peer_latlon(spec: str, rosters=None) -> tuple[tuple[float, float], str]:
     """Where `--peer` is, from a callsign, a grid, or a bare `lat,lon`.
 
-    A callsign is what an arm actually holds -- `onair.sh` knows which gateway it
-    is calling and nothing else about it -- so the rosters it is already calling
-    from are where the grid comes from. Matched on the base call, because a
-    station is listed as `K5DAT` and called as `K5DAT-13`.
+    A callsign is what an arm actually holds, so the rosters it is calling from
+    are where the grid comes from, and a gateway's own banner after them. Matched
+    on the base call, because a station is listed as `K5DAT` and called as
+    `K5DAT-13`.
     """
     spec = spec.strip()
     if "," in spec:
@@ -190,18 +305,18 @@ def peer_latlon(spec: str, rosters=None) -> tuple[tuple[float, float], str]:
     if _GRID.fullmatch(spec):
         return grid_to_latlon(spec), spec.upper()
     call = spec.upper().split("-")[0]
-    for path in (Path(p) for p in (rosters or [REPO / r for r in ROSTERS])):
-        if not path.exists():
+    paths = [Path(p) for p in rosters] if rosters else roster_paths()
+    for path in paths:
+        if not path.is_file():
             continue
-        for row in csv.DictReader(path.open()):
-            r = {(k or "").strip().lower(): (v or "") for k, v in row.items()}
-            listed = (r.get("basecallsign") or r.get("callsign") or "").strip().upper()
-            if listed.split("-")[0] != call:
-                continue
-            grid = (r.get("gridsquare") or r.get("grid") or "").strip()
-            if _GRID.fullmatch(grid):
+        for listed, grid in _listed(path):
+            grid = grid.strip()
+            if listed.strip().upper().split("-")[0] == call and _GRID.fullmatch(grid):
                 return grid_to_latlon(grid), f"{call} {grid.upper()}"
-    raise LookupError(f"{spec}: no grid for it in " + ", ".join(ROSTERS))
+    if not rosters and (grid := banner_grid(call)):
+        return grid_to_latlon(grid), f"{call} {grid}"
+    raise LookupError(f"{spec}: no grid for it in " + ", ".join(f"{p.parent.name}/{p.name}" for p in paths)
+                      + ("" if rosters else ", or in its banner on our recent arms"))
 
 
 def midpoint(a: tuple[float, float], b: tuple[float, float]) -> tuple[float, float]:
@@ -225,7 +340,7 @@ def preferred(c: Cand, prefer: str | None) -> bool:
     return prefer.strip().split(":")[0].lower() in (host, host.split(".")[0])
 
 
-def candidates(path: Path, want: int, near: float = NEAR_MI, far: float = FAR_MI,
+def candidates(path: Path, want: int | None, near: float = NEAR_MI, far: float = FAR_MI,
                peer: tuple[float, float] | None = None,
                prefer: str | None = None,
                station: tuple[float, float] | None = None) -> list[Cand]:
@@ -353,14 +468,18 @@ def listen(session, blocks, stopping: list, deadline: float) -> tuple[list, floa
     throwing away a receiver that had already proved itself."""
     heard, t0 = [], time.time()
     for blk in blocks:
-        heard.append(np.asarray(blk.samples, dtype=np.float32))
+        heard.append(blk)
         waited = time.time() - t0
         if stopping or waited >= DEAF_S or time.time() >= deadline:
             break
         if waited >= PROBE_S and len(heard) % 16 == 0 and over_noise(
-                np.concatenate(heard), session.sample_rate) >= SIGNAL_DB:
+                audio(heard), session.sample_rate) >= SIGNAL_DB:
             break
     return heard, t0
+
+
+def audio(blocks) -> np.ndarray:
+    return np.concatenate([np.asarray(b.samples, dtype=np.float32) for b in blocks])
 
 
 def acquire(client, cands: list[Cand], dial_hz: float, stopping: list,
@@ -393,9 +512,7 @@ def acquire(client, cands: list[Cand], dial_hz: float, stopping: list,
     except Late:
         shut(current)
         print(f"WITNESS LATE: nothing was recording {PLACE_S:.0f}s after the walk "
-              "began, so no receiver is placed. One this far into the arm cannot "
-              "be registered against our own keying, and an absent witness is a "
-              "cleaner answer than an unreadable one.", flush=True)
+              "began, so no receiver is placed.", flush=True)
         return None
     finally:
         if timer:
@@ -405,8 +522,14 @@ def acquire(client, cands: list[Cand], dial_hz: float, stopping: list,
 def walk(client, cands: list[Cand], dial_hz: float, stopping: list, current: dict,
          busy, deadline: float, receiver_options: dict | None = None) -> Take | None:
     """The candidate list itself, under `acquire`'s budget."""
+    refused, tried = set(), 0
     for c in cands:
         url = f"{c.host}:{c.port}"
+        if front(c.host) in refused:
+            continue
+        if tried == TRIES:
+            break
+        tried += 1
         for attempt in range(1, ATTEMPTS + 1):
             if stopping:
                 return None
@@ -427,6 +550,14 @@ def walk(client, cands: list[Cand], dial_hz: float, stopping: list, current: dic
                       "candidate rather than polling it", flush=True)
                 shut(current)
                 break
+            except ConnectionRefusedError:
+                refused.add(front(c.host))
+                print(f"  {url:38s} refused the connection -- "
+                      + (f"passing over every receiver behind {front(c.host)}"
+                         if front(c.host) != c.host.lower() else "taking the next candidate"),
+                      flush=True)
+                shut(current)
+                break
             except Exception as e:
                 print(f"  {url:38s} failed on try {attempt} of {ATTEMPTS} "
                       f"({type(e).__name__}: {e})", flush=True)
@@ -445,7 +576,7 @@ def walk(client, cands: list[Cand], dial_hz: float, stopping: list, current: dic
                 if attempt < ATTEMPTS:
                     time.sleep(min(BACKOFF_S * attempt, max(0, deadline - time.time())))
                 continue
-            x = np.concatenate(heard)
+            x = audio(heard)
             if stopping or usable(x, session.sample_rate):
                 if getattr(client, 'DEADLINES', False):
                     session.placed()
@@ -457,6 +588,15 @@ def walk(client, cands: list[Cand], dial_hz: float, stopping: list, current: dic
             shut(current)
             break
     return None
+
+
+def skipped(block, rate: float, t0: float) -> int:
+    """The samples the Kiwi dropped ahead of `block`, said once per drop."""
+    count = getattr(block, 'skipped', 0)
+    if count:
+        print(f'WITNESS GAP: the receiver dropped {count / rate:.2f} s of audio '
+              f'{time.time() - t0:.0f} s in; the recording keeps the gap where it fell.', flush=True)
+    return count
 
 
 def shut(current: dict) -> None:
@@ -488,7 +628,8 @@ def operating_capture(args, out, ownership, receiver, got, probe, t0, blocks,
     directory = out.parent / out.stem
     rec = RecordingSession(resolved.policy, directory, source=resolved.source, attached_children=False)
     rate = receiver.sample_rate
-    lane = rec.stream('witness', rate=round(rate), clock='kiwi-1', ownership=ownership)
+    lane = rec.stream('witness', rate=round(rate), clock='kiwi-1', ownership=ownership,
+                      queue_s=QUEUE_S)
     lane.row.update(measured_rate=rate, header_rate=round(rate), scale=1.,
                     monotonic_origin=time.monotonic() + t0 - time.time(), clock_uncertainty_s=None,
                     utc_start=t0, receiver=f'{got.host}:{got.port}', dial_khz=args.dial,
@@ -498,18 +639,19 @@ def operating_capture(args, out, ownership, receiver, got, probe, t0, blocks,
     controls = ChildControlReceiver(rec, control_fd())
     levels = _Level()
     failed = False
-    def feed(audio):
+    def feed(block):
         controls.drain()
-        levels.add(np.asarray(audio))
-        lane.push(lane.position, audio)
+        samples = np.asarray(block.samples, dtype=np.float32)
+        levels.add(samples)
+        lane.push(lane.position + skipped(block, rate, t0), samples)
     try:
         controls.drain()
         print(placement(got, label, apart), flush=True)
-        for audio in probe:
-            feed(audio)
+        for block in probe:
+            feed(block)
         try:
             for block in blocks:
-                feed(np.asarray(block.samples, dtype=np.float32))
+                feed(block)
                 if stopping or time.time() - t0 >= args.seconds or controls._closed:
                     break
         except Exception as exc:
@@ -620,7 +762,7 @@ def main(argv: list[str] | None = None, client=None) -> int:
 
         grid = args.grid if args.grid is not None else config.grid()
         station = grid_to_latlon(grid) if grid else None
-        cands = candidates(Path(args.candidates), TRIES, args.near, args.far, peer,
+        cands = candidates(Path(args.candidates), None, args.near, args.far, peer,
                            args.prefer, station)
         if not cands:
             print("no receiver with a free slot", flush=True)
@@ -638,7 +780,7 @@ def main(argv: list[str] | None = None, client=None) -> int:
                   f"nearest the {apart:.0f} mi path to {label} first:" if peer else
                   f"{len(cands)} candidates, {args.near:.0f}-{args.far:.0f} mi from us "
                   "first, nearest inside that:", flush=True)
-        for c in cands:
+        for c in cands[:TRIES]:
             near_peer = "" if c.mi_peer is None else f"{c.mi_peer:5.0f} mi peer  "
             if c.mi_peer is not None and station is not None:
                 near_peer += f"{off_path(c, apart):5.0f} mi off  "
@@ -711,7 +853,7 @@ def main(argv: list[str] | None = None, client=None) -> int:
                           "sha256": hashlib.sha256(client_path.read_bytes()).hexdigest()}
                          if client_path and client_path.is_file() else None)
 
-        # The dial belongs WITH the audio. `rf-corpus/offair/kc9ghz_answer_20260806/` is a
+        # The dial belongs WITH the audio. the kc9ghz_answer_20260806 recording is a
         # witness that reads 41 of 41 tones of our own connect request and no longer has a
         # frequency attached to it, because the dial was printed and nothing kept the
         # print. A witness that cannot say what it was tuned to corroborates a waveform
@@ -755,11 +897,18 @@ def main(argv: list[str] | None = None, client=None) -> int:
         # receivers that refused still records the full `--seconds` from the one that
         # answered, rather than a remainder of it.
         stream_error = False
-        acc, flushed = list(probe), t0
+        # A whole-file witness has no gap to record, so a dropped span is held as silence.
+        acc, flushed = [], t0
+        def keep(blk):
+            if missing := skipped(blk, fs, t0):
+                acc.append(np.zeros(missing, np.float32))
+            acc.append(np.asarray(blk.samples, dtype=np.float32))
+        for blk in probe:
+            keep(blk)
         save(np.concatenate(acc), complete=False)
         try:
             for blk in blocks:
-                acc.append(np.asarray(blk.samples, dtype=np.float32))
+                keep(blk)
                 now = time.time()
                 if stopping or now - t0 >= args.seconds:
                     break
@@ -844,4 +993,6 @@ def main(argv: list[str] | None = None, client=None) -> int:
 
 
 if __name__ == "__main__":
+    if hasattr(os, "nice"):
+        os.nice(NICE)
     raise SystemExit(main())

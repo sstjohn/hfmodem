@@ -7,7 +7,7 @@ One file because they are one question asked five times -- what carries between
 cycles, and for how long -- and because four of the five answers are "bounded,
 and here is the bound". The fifth, the rotation the comb owes a turnaround, was
 a real defect twice over: the critic found a latch that could not tell one
-protocol's rotation from another's, and `captures/onair-0916-2253` then found
+protocol's rotation from another's, and `data/evidence/2e81953c7ca61798efc4505020e70630e8b88aad009b5feb47f5e83dd88d2312` then found
 that the latch had no business counting rotations at all. See
 `_MasterGrid.reverse`.
 """
@@ -63,7 +63,7 @@ def test_a_pactor1_comb_rotates_on_every_turnaround_the_peer_accepts():
     two ends move alternately and the PEER's comb moves across our ISS stint. A
     comb that stays put comes back a whole rotation behind.
 
-    `captures/onair-0916-2253`, WS8EOC, PACTOR-1: the peer's comb moved +848 ms
+    `data/evidence/2e81953c7ca61798efc4505020e70630e8b88aad009b5feb47f5e83dd88d2312`, WS8EOC, PACTOR-1: the peer's comb moved +848 ms
     between the rasters either side of our stint and ours moved 0 ms, so for
     the last 50 s every acknowledgement keyed 147 ms into the 960 ms packet it
     was answering -- 30 codewords at zero bit errors and not one packet.

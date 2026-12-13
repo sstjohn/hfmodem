@@ -16,7 +16,7 @@ from hfmodem.tests.contact.parent_console import source
 @pytest.mark.parametrize('available', (False, True))
 def test_terminal_matches_parent_with_redirected_input_and_missing_tty(
         tools, monkeypatch, stdin_tty, available):
-    import varac_chat as launch
+    import chat_terminal as launch
     parent = source()
     parent = parent[parent.index('class Terminal:'):parent.index('\n\nclass Diagnostics:')]
 

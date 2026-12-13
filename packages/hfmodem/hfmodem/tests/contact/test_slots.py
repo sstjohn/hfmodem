@@ -10,9 +10,9 @@ import pytest
 from scipy.io import wavfile
 from scipy.signal import butter, sosfilt
 
-from hfmodem.contact import slots as S, varac as v
+from hfmodem.contact import slots as S, vchat as v
 from hfmodem.core.wav import source
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.tests.contact.test_vchat import Desk
 from hfmodem.tests.evidence import CORPUS, require_input
 
 FIXTURES = Path(__file__).parent / 'fixtures'
@@ -419,17 +419,17 @@ def test_a_watched_cq_names_its_keyed_channel_and_only_the_shown_link(
 
 def test_monitoring_lines_are_flushed_to_the_console_log(tools, tmp_path, monkeypatch):
     import io
-    import varac_chat
+    import chat_terminal
     from hfmodem.kestrel.rx.beacon import BeaconResult
     from hfmodem.kestrel.rx.cq import parse_frame
     stamp = '2026-10-30T22:01:36.000+00:00'
-    monkeypatch.setattr(varac_chat, 'utc', lambda: stamp)
+    monkeypatch.setattr(chat_terminal, 'utc', lambda: stamp)
     desk, watch = watched()
     screen = io.StringIO()
     path = tmp_path / 'console.log'
     path.write_text('earlier session line\n')
     with path.open('a', encoding='utf-8') as log:
-        desk.session.say = varac_chat.logging_say(screen, log)
+        desk.session.say = chat_terminal.logging_say(screen, log)
         measured = S.Measured(S.Passband({3: (117, 2531), 6: (94, 3023), 10: (82, 3562)}),
                               (1, None, 11), 0, 300)
         watch.found = [('state', 1, S.Activity(1, 750, 'busy', 99., ('W5EI', 'VA6LJC'), 4)),

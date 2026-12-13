@@ -3,6 +3,7 @@
 
 import json
 import os
+import signal
 import time
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -174,6 +175,12 @@ def cleanup(tmp_path, monkeypatch, capsys):
             assert line == "rts"
             assert port == os.environ['PTT_PORT']
         def open(self):
+            if scenario.get('ptt_signal'):
+                os.kill(os.getpid(), signal.SIGTERM)
+            if 'ptt_open' in scenario:
+                raise ptt.PttError(scenario['ptt_open'])
+            if 'ptt_held' in scenario:
+                raise ptt.PortHeld(scenario['ptt_held'])
             log('proof open')
         def assert_(self, state):
             assert state is False
@@ -194,7 +201,8 @@ def cleanup(tmp_path, monkeypatch, capsys):
                 raise claim.ClaimError('CAT readback failed')
             return 7100000
         def ptt_state(self):
-            return False
+            log('CAT PTT read')
+            return scenario.get('cat_ptt', False)
         def close(self):
             log('CAT serial close')
 
@@ -205,6 +213,7 @@ def cleanup(tmp_path, monkeypatch, capsys):
             pass
         def sendall(self, payload):
             assert payload in (b'f\n', b'\\set_cache 0\n', b't\n')
+            scenario.setdefault('sent', []).append(payload)
             self.command = payload
             log('CAT TCP readback')
         def settimeout(self, timeout):
@@ -212,7 +221,7 @@ def cleanup(tmp_path, monkeypatch, capsys):
         def recv(self, size):
             if self.command == b'\\set_cache 0\n':
                 return b'RPRT 0\n'
-            return b'7100000\n' if self.command == b'f\n' else b'0\n'
+            return b'7100000\n' if self.command == b'f\n' else scenario.get('t_reply', b'0\n')
 
     monkeypatch.setattr(ptt, 'RtsPtt', Ptt)
     monkeypatch.setattr(cat, 'YaesuCat', Cat)
@@ -285,6 +294,7 @@ def cleanup(tmp_path, monkeypatch, capsys):
             return NS(returncode=result, stdout=output.out, stderr=output.err)
 
     cleanup.state, cleanup.journal, cleanup.queried = state, journal, queried
+    cleanup.scenario = scenario
     cleanup.clock = clock
     return cleanup
 
@@ -426,7 +436,7 @@ def test_a_publisher_that_exits_before_it_is_identified_is_looked_up_again(clean
 
 
 @pytest.mark.parametrize('body, evidence', [({'line': 'high'}, 'PTT LINE high'),
-                                           ({'line': 'unreadable'}, 'PTT LINE unreadable'),
+                                           ({'line': 'unreadable', 'cat_ptt': None}, 'PTT LINE unreadable'),
                                            ({'evidence_fail': True}, 'CAT ok')])
 def test_partial_cleanup_never_publishes_completion(cleanup, body, evidence):
     result = cleanup(body, backend='yaesu')
@@ -434,6 +444,51 @@ def test_partial_cleanup_never_publishes_completion(cleanup, body, evidence):
     assert evidence in result.stdout, result.stdout + result.stderr
     assert 'NOT CONFIRMED' in result.stdout
     assert 'CLEANUP COMPLETE' not in result.stdout
+
+
+@pytest.mark.parametrize('body, cause', [
+    ({'ptt_open': 'cannot open PTT port /dev/ptt: [Errno 5] Input/output error'},
+     'cannot open PTT port /dev/ptt: [Errno 5] Input/output error'),
+    ({'line': 'unreadable'}, 'the driver reported no line state')])
+@pytest.mark.parametrize('keyed', [False, True, None])
+def test_an_unreadable_line_leaves_the_verdict_to_cat_tx(cleanup, body, cause, keyed):
+    result = cleanup({**body, 'cat_ptt': keyed}, backend='yaesu')
+    assert f'PTT LINE unreadable: {cause}\n' in result.stdout, result.stdout + result.stderr
+    assert 'CAT PTT read' in cleanup.journal.read_text()
+    assert result.returncode == (0 if keyed is False else 1)
+    assert ('CLEANUP COMPLETE' in result.stdout) == (keyed is False)
+    if keyed is False:
+        record = json.loads((cleanup.state / 'cleanup.json').read_text())
+        assert (record['line'], record['cat']) == ('unreadable', 'ok')
+    else:
+        assert 'NOT CONFIRMED' in result.stdout
+        assert not (cleanup.state / 'cleanup.json').exists()
+
+
+def test_a_held_ptt_port_refuses_whatever_cat_reads(cleanup):
+    held = 'cannot open PTT port COM9: COM9 is open in pid 42 (python onair)'
+    result = cleanup({'ptt_held': held}, backend='yaesu')
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f'PTT LINE held: {held}\nNOT CONFIRMED: PTT LINE held: {held}\n' in result.stdout
+    assert 'CAT' not in cleanup.journal.read_text() and 'CLEANUP COMPLETE' not in result.stdout
+    assert not (cleanup.state / 'cleanup.json').exists()
+
+
+def test_a_signal_during_the_line_proof_keeps_its_interrupt(cleanup):
+    result = cleanup({'ptt_signal': True}, backend='yaesu')
+    assert result.returncode == 128 + signal.SIGTERM, result.stdout + result.stderr
+    assert 'cleanup interrupted by signal 15' in result.stdout
+    assert 'CAT' not in cleanup.journal.read_text() and 'CLEANUP COMPLETE' not in result.stdout
+    assert not (cleanup.state / 'cleanup.json').exists()
+
+
+@pytest.mark.parametrize('reply, confirmed', [(b'0\n', True), (b'1\n', False), (b'RPRT -11\n', False)])
+def test_rigctld_reads_ptt_after_an_unreadable_line(cleanup, reply, confirmed):
+    result = cleanup({'line': 'unreadable', 't_reply': reply}, backend='rigctld')
+    assert 'PTT LINE unreadable: the driver reported no line state\n' in result.stdout
+    assert cleanup.scenario['sent'] == [b'f\n', b'\\set_cache 0\n', b't\n']
+    assert result.returncode == (0 if confirmed else 1), result.stdout + result.stderr
+    assert ('CLEANUP COMPLETE' in result.stdout) == confirmed
 
 
 @pytest.mark.parametrize('line_present', [False, True])
@@ -671,20 +726,20 @@ def test_cleanup_holder_tree_never_receives_sigkill(cleanup):
     assert cleanup.journal.read_text() == 'TERM 202\n'
 
 
-ORIGINAL_REPO = '/home/op/src/hfmodem'
+ORIGINAL_REPO = str(Path(__file__).resolve().parents[5])
 
 
 RECORDER_COMMANDS = [
     ORIGINAL_REPO + '/.venv/bin/python ' + ORIGINAL_REPO
-    + '/operator-data/working/safecomlink/survey-continued-20261024T202433Z-provenance/capture.py '
-    + '--config ' + ORIGINAL_REPO + '/operator-data/working/safecomlink/'
-    + 'survey-continued-20261024T202433Z-provenance/config.json --out '
-    + ORIGINAL_REPO + '/operator-data/working/safecomlink/survey-continued-20261024T202433Z '
+    + '/data/recordings/first-source/capture.py '
+    + '--config ' + ORIGINAL_REPO + '/data/recordings/'
+    + 'first-source/config.json --out '
+    + ORIGINAL_REPO + '/data/recordings/first '
     + '--hours 4 --segment-seconds 600',
     ORIGINAL_REPO + '/.venv/bin/python ' + ORIGINAL_REPO
-    + '/operator-data/working/safecomlink/survey-recontinued-20261024T211519Z-provenance/'
+    + '/data/recordings/second-source/'
     + 'detached_recorder.py 2026-10-25T00:24:33.119404+00:00 '
-    + ORIGINAL_REPO + '/operator-data/working/safecomlink/survey-recontinued-20261024T211519Z',
+    + ORIGINAL_REPO + '/data/recordings/second',
     ORIGINAL_REPO + '/.venv/bin/python ' + ORIGINAL_REPO + '/working/analyze.py',
 ]
 

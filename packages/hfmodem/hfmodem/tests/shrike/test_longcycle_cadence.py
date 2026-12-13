@@ -3,7 +3,7 @@
 
 """The IRS reply cadence follows the peer's packets, never our own CS6.
 
-WS8EOC, 2026-09-13 12:57 CDT on 40 m (`working/pactor3-header-0913/
+WS8EOC, 2026-09-13 12:57 CDT on 40 m (`data/evidence/fe05f8fef4df42f8c17beb10e14eff3d92ac4e3b9db1936e140db7eb9756dcb5/
 arm-v8-A-40-ws8eoc.launch.log`). The greeting had arrived, the peer was at SL2
 with status bit 5 up, and `--long-cycle` let the IRS grant it. From TX[75] on we
 keyed CS6 nineteen times and read nineteen CRC-valid frames, every one of them

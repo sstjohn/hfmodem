@@ -137,24 +137,24 @@ def test_first_recorded_long_opens_capture_and_retains_long_raster(monkeypatch, 
         assert tx.p4_probe.emissions and all(e['word'] == 'V27' for e in tx.p4_probe.emissions)
         assert all(not e.get('current_slot_accepted', True) for e in keys)
         return
-    # Exact C1/C2 recovery admits actual CRC identities;
-    # Toggle starts each chain at X27 and a held repeat retains it; the
-    # partner word belongs only to the next distinct packet.
+    # Exact C1/C2 recovery admits actual CRC identities. A decoded repeat
+    # draws the other word (mon 4068.219 V27 after X27); an unread copy
+    # keys the register again.
     expected = {
         '1917': ([2568147, 2748212], 0x61, '2', 40,
-                 '9e2a9dd79c7502836cef42e45055a08c889b610c161afc407271d7e038904ef2', 'X27', 1),
+                 '9e2a9dd79c7502836cef42e45055a08c889b610c161afc407271d7e038904ef2', ('X27', 'V27'), 1),
         '1303': ([2147856], 0x02, 'SL4-long', 141,
-                 '6f39372a173091db2a8efa13dccb21c2aa9192ae82cb95d8b6365430b18289bb', 'X27', 2),
+                 '6f39372a173091db2a8efa13dccb21c2aa9192ae82cb95d8b6365430b18289bb', ('X27', 'X27'), 2),
     }
-    onsets, status, form, length, digest, ack, tier = expected[arm]
+    onsets, status, form, length, digest, words, tier = expected[arm]
     assert [row['onset_sample'] for row in frames] == pytest.approx(onsets, abs=48)
-    for row in frames:
+    for row, word in zip(frames, words):
         data = bytes.fromhex(row['data'])
         assert row['status'] == status and row['speedlevel'] == form
         assert row['placed'] and len(data) == length and hashlib.sha256(data).hexdigest() == digest
         assert any(key['at'] == row['onset_sample']+163200
                    and key['accepted_target'] == row['onset_sample']
-                   and key['current_slot_accepted'] and key['word'] == ack
+                   and key['current_slot_accepted'] and key['word'] == word
                    and key['state'] == p4turn.State.IRS_ANSWER for key in keys)
     assert delivered == [bytes.fromhex(frames[0]['data']).rstrip(b'\x1e')]
     engines = [event for event in tx.p4_probe.link_events if event['event'] == 'long-engine'
@@ -162,7 +162,7 @@ def test_first_recorded_long_opens_capture_and_retains_long_raster(monkeypatch, 
     assert any(event['state'] == 'unique' and event['tier'] == tier
                and event['crc_valid'] and event['timely'] and not event['relaxed'] for event in engines)
     assert len(keys) == len(tx.p4_probe.emissions) == 2
-    assert all(key['word'] == ack for key in keys)
+    assert [key['word'] for key in keys] == list(words)
     if arm == '1303':
         # The second physical copy remains unread. Its held answer stays
         # associated with the first validated identity, not current acceptance.
@@ -266,7 +266,8 @@ def test_0124_driver_next_short_scores_as_on_base(monkeypatch):
                          packet_n=36000, cs_n=12000, d_max_n=4800))
     next_short = next(c for c in cycles if abs(c[0] - 41.001) < .004)
     assert next_short[1:] == (0, 1.25), cycles
-    assert any(e['word'] == 'X27' and abs(e['audio_start']/FS - 41.921) < .004
+    # A robust short v48 and up draws U27 (S3 4.350 U27 to v48).
+    assert any(e['word'] == 'U27' and abs(e['audio_start']/FS - 41.921) < .004
                for e in tx.p4_probe.emissions)
 
 
@@ -331,6 +332,8 @@ def test_2253_driver_does_not_declare_silence_during_the_v27_stream(monkeypatch)
     tx = Tx(live)
     tx.p4_probe.emissions.clear()
     tx.p4_link_options.p4_link_timeout = 40.
+    # The 24-copy V27 run bound would close at 30 s; the silence counter is watched to the ceiling.
+    tx.p4_link_options.p4_v27_run_hold = 0
     rx = tx.sessrx.p4
     rx.cfo_hz = 1.
     rx.clock = Clock(Expect.PACKET, at, .330, 1.25, 1.)

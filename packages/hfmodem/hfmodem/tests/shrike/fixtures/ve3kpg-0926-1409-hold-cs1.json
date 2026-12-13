@@ -1,6 +1,6 @@
 {
   "file": "ve3kpg-0926-1409-hold-cs1.wav",
-  "source": "captures/onair-0926-1409/stream.flac",
+  "source": "data/evidence/338755cf0fbebfa28fefdc521ded23f0d6dc017c18015f8e98a6e43f78a77fb0/stream.flac",
   "rate": 12000,
   "samples": 21600,
   "sha256": "168c93872435fabccf49ac48dab2d6f252b36bfc529db2baa4559550718b4df6",

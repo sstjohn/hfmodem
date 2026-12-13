@@ -258,6 +258,8 @@ def test_capture_preserves_recordings_across_release_and_reown(station, tmp_path
             self.lane.push(Block(0., 0, np.ones(10, np.float32)*.1))
         def breathe(self):
             pass
+        def freeze(self):
+            pass
         def close(self):
             pass
     monkeypatch.setattr(process, 'StationAudio', Audio)

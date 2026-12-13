@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 
-# Receive-only SafecomLink RUP beacons
+# Receive-only PACTOR chat RUP beacons
 
-The SafecomLink console view and the existing `--unproto` / `--unproto-only`
+The PACTOR chat console view and the existing `--unproto` / `--unproto-only`
 monitor subscriptions include Robust Unproto receptions.
-Use `hfmodem console safecomlink monitor` on the current dial, or append
+Use `hfmodem console pchat monitor` on the current dial, or append
 `--wav capture.wav` for a recording. See the [unproto operator guide](pactor-unproto.md)
 for runner flags, message continuity and verification labels. The integrated
 monitor path is **not yet flown** as of December 5, 2026. Recordings and
@@ -13,7 +13,7 @@ software tests support reception; a CRC does not prove advertised reachability. 
 its latest P1 and RUP beacons together. RUP records show the raw 12 bytes, raw
 tag, rank digit, services, locator and uninterpreted three-bit X. P1 retains
 its raw metadata and unverified application check while also displaying its
-advertised services. SafecomLink's service mask starts at A; the existing
+advertised services. The PACTOR chat service mask starts at A; the existing
 service helper starts at @, so the adapter explicitly translates that
 origin and reuses the service names.
 

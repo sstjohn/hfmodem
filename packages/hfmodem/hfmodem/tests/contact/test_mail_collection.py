@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 from hfmodem.ax25 import kiss
-from hfmodem.contact import varac as v
+from hfmodem.contact import vchat as v
 from hfmodem.kestrel.broadcast import Broadcast, encode_ui
-from hfmodem.tests.contact.test_varac import Desk, answered, vmail_arrives
+from hfmodem.tests.contact.test_vchat import Desk, answered, vmail_arrives
 
 
 CAPTURE = json.loads((Path(__file__).parent / 'fixtures' / 'forwarded-vmail-1024.json').read_text(encoding='utf-8'))

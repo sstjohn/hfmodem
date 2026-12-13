@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from hfmodem.contact import varac as v
-from hfmodem.tests.contact.test_varac import Desk, answered
+from hfmodem.contact import vchat as v
+from hfmodem.tests.contact.test_vchat import Desk, answered
 from hfmodem.tests.contact.storage_fakes import instrument_syncs
 
 

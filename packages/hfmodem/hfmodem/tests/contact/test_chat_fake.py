@@ -120,7 +120,7 @@ def test_idle_monitoring_heard_anonymous_slots_age_and_observed_coverage():
     advance(fake, 1)
     assert fake.state.policy.auto_state == 'off'
     advance(fake, 1)
-    assert fake.state.policy.auto_state == 'suspended'
+    assert fake.state.policy.auto_state == 'on'
     advance(fake, 59)
     assert fake.state.receive.coverage == () and fake.state.receive.observed_at == observed
     assert fake.trace == fake.effects == []
@@ -354,7 +354,7 @@ def test_fake_controller_never_opens_network_factories(monkeypatch):
         controller.ready.result(2)
         fake.advance(2).result(2)
         controller.check(s.VerboseSet(True)).result(2)
-        assert controller.projection().live.policy.auto_state == 'suspended'
+        assert controller.projection().live.policy.auto_state == 'on'
         assert fake.trace == []
     finally:
         controller.shutdown().result(2)
@@ -389,7 +389,6 @@ OUTCOME_CASES = (
     (s.BufferClear(), s.Applied),
     (s.FollowSet('all'), s.Applied),
     (s.BandSet(40), s.Applied),
-    (s.BandReady(True), s.Applied),
     (s.BroadcastSelect(12), s.Applied),
     (s.BroadcastSend('everyone'), s.BroadcastResult),
     (s.BroadcastOff(), s.Applied),

@@ -142,16 +142,19 @@ def test_a_listening_host_answers_a_longpath_call_off_its_pair() -> None:
     assert host._df() == int(host.called_by.offset_hz) & 0xFF
 
 
-def test_a_listening_host_answers_a_robust_call() -> None:
+def test_a_listening_host_hears_a_robust_call_and_keys_no_pactor1_answer() -> None:
+    """A stock PTC answers with the 20-bit CS-burst word and a PACTOR-2 bridge,
+    which only an on-air driver runs; a bare host hears the call and keys no
+    12-bit CS1 at it."""
     host = _listening()
     host.feed_audio(_shifted(_robust(flips=10), -200.0), fs=FS)
-    assert host.arq.state is State.CONNECTED
-    assert host.arq.connect_variant == "robust"
+    assert host.arq.state is State.LISTENING
+    assert f"Robust Call to {CALL} not answered (no robust bridge on this receiver)" in host.log_lines
 
 
 def test_conintegrity_tightens_the_robust_search() -> None:
     host = _listening(conintegrity=1)
     host.feed_audio(_robust(flips=10), fs=FS)
-    assert host.arq.state is State.LISTENING
+    assert not any("Robust Call" in line for line in host.log_lines)
     host.feed_audio(_robust(flips=6), fs=FS)
-    assert host.arq.state is State.CONNECTED
+    assert f"Robust Call to {CALL} not answered (no robust bridge on this receiver)" in host.log_lines

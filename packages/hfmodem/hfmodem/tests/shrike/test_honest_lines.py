@@ -38,7 +38,7 @@ from hfmodem.tests.kestrel import corpora
 FS = rxfront.FS
 #: HB9AK on 7.051 MHz, 12.1 s of a speed-level-3 keyboard QSO: nine data bursts
 #: on the 1.25 s cycle, every one of them byte-exact through `p2rx` against an
-#: independent decoder's fields (`rf-corpus/regress` grades that separately).
+#: independent decoder's fields (`the corpus regression set` grades that separately).
 OFFAIR_P2 = corpora.REGRESS_FIXTURES / "pos_p2_sl3_hb9ak_055156.wav"
 
 
@@ -136,7 +136,7 @@ def main() -> int:
     # same rendered packet comes back a pair at concurrency 0.48-0.50 against the
     # 0.35 gate. That is not a corner case -- it is a working Winlink gateway's
     # data phase. WS8EOC keyed one every cycle on 2026-08-18 and the live line
-    # read 0.43, 0.47 and 0.50 (working/pactor-ws8eoc-40m-clamped-force.log),
+    # read 0.43, 0.47 and 0.50 (data/evidence/b62a1af672e87a76e63cede7e4170998932440b810d6c67321028fbb8ea45a5c/pactor-ws8eoc-40m-clamped-force.log),
     # while the captures behind those three readings decode CRC-valid as PACTOR-1
     # off disk. Nothing above the decode can separate the two, so the gate keeps
     # its threshold and the LINE gives up the protocol name, below.

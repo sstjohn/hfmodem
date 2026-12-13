@@ -91,7 +91,7 @@ def test_normal_reply_to_last_body_commits_before_delivery():
     assert p.kind == Kind.WORD and received == [b'FS Y\r'] and m.counter == 1
 
 
-def test_normal_idle_ack_is_counted_once_and_partial_ack_waits():
+def idle_with_an_unconfirmed_ack():
     m, _ = sending()
     m.observe(word('X27', T, responds_to=0), now=T+12000)
     idle = m.keyed()
@@ -99,13 +99,34 @@ def test_normal_idle_ack_is_counted_once_and_partial_ack_waits():
     at = idle.stream_sample+T
     early = word('V27', at, partial=True, responds_to=idle.stream_sample)
     m.observe(early)
-    assert m.decide(idle.stream_sample+CYCLE-m.lead) is None
+    held = m.decide(idle.stream_sample+CYCLE-m.lead)
+    assert (held.kind, held.status, held.header) == (Kind.NORMAL, 1, 'B')
+    assert held.stream_sample == idle.stream_sample+CYCLE
+    return m, idle, at, early
+
+
+def test_normal_idle_ack_is_counted_once_and_an_unconfirmed_ack_holds_the_idle_for_its_slot():
+    m, idle, at, early = idle_with_an_unconfirmed_ack()
     full = word('V27', at, outcome=Registered.CONFIRMED, replaced=early.observation,
                 responds_to=idle.stream_sample)
     m.observe(full, now=at+12000)
     m.observe(replace(full, outcome=Registered.DUPLICATE), now=at+12001)
     p = m.decide(idle.stream_sample+CYCLE-m.lead)
     assert p.status == 2 and m.counter == 2 and p.stream_sample == idle.stream_sample+CYCLE
+
+
+def test_idle_ack_confirmed_behind_the_repeat_takes_the_idle_from_the_next_slot():
+    # WS8EOC 80 m 12-10 22:22Z: X27 at 51.612 could not be confirmed before
+    # 51.936, and that slot waited on it empty.
+    m, idle, at, early = idle_with_an_unconfirmed_ack()
+    again = m.keyed()
+    assert (again.status, again.stream_sample) == (1, idle.stream_sample+CYCLE)
+    full = word('V27', at, outcome=Registered.CONFIRMED, replaced=early.observation,
+                answered=again.stream_sample, responds_to=idle.stream_sample)
+    m.observe(full, now=again.stream_sample+12000)
+    m.observe(replace(full, outcome=Registered.DUPLICATE), now=again.stream_sample+12001)
+    p = m.decide(idle.stream_sample+2*CYCLE-m.lead)
+    assert p.status == 2 and m.counter == 2 and p.stream_sample == idle.stream_sample+2*CYCLE
 
 
 @pytest.mark.parametrize('reply', ['normal', 'breakin-normal', 'idle-ack-normal', 'last-body-normal'])

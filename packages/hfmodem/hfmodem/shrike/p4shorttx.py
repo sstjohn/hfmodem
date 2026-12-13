@@ -34,23 +34,17 @@ wrong reading of the same chain lands at chance, 352/2: the second component
 without its input permutation 176, the two components swapped 176, initial state
 (1,0,0) 205, the symbol interleaver omitted 170.
 
-THE HEADER -- MEASURED, NOT PUBLISHED. `_HEADER_IQ` is the first recorded
-frame's header, lifted chip by chip through the channel estimate its own
-trainings support, quantised to int16 re/im over 32767. The 140 chips and their
-77.8 ms are measured on that recording: the impulse grid runs full amplitude
-from 140 chips before training #1 and ramps in over the two before it. The two
-frames send the SAME header -- 0.961 correlation raw, 0.941 chip by chip after
-equalisation, against 0.14 for their bodies and 0.09 for the noise ahead of them
--- and their status counters differ, 1 and 2, where the header does not, so the
-header does not carry the counter. Nothing else about it is resolved: SF16
-despreading scores 0.04 and SF8 0.16, no spreading factor from 2 to 20 leaves a
-rank-one block structure, and the sequence's cyclic autocorrelation is not
-impulsive. `p4sig.header_score` cannot reach it at all -- its Chu19 x SF16
-template is 304 chips, longer than the whole header.
-
-A cloned header is therefore a claim this station cannot read. What it asserts
-to a Dragon -- packet type, speed level, ARQ role -- is unknown, and rendering
-it is not evidence that a Dragon accepts it.
+THE HEADER -- MEASURED, NOT PUBLISHED. Twenty symbols, each spread over the
+eight chips of `HEADER_SPREAD`: 160 chips that end where the first training
+begins. The symbols carry the robust short's own header, `p4robusttx.HEADER_STEPS`
+A on a packet's first copy and B on every repeat, and the last of them stands
+on the body's phase. 158 recorded normal shorts from five gateways agree chip
+for chip: the code holds 0.99 of the header's energy, the nineteen steps sit
+within 6 degrees (A) and 11 (B) of the robust short's, and the twenty chips
+ahead of the header are empty. Their status counters differ where the header
+does not, so the header does not carry the counter. What it asserts beyond
+first copy or repeat is unknown. The two Dragon frames carry A over the 140
+chips that recording holds of it.
 
 THE FILL is IDLE, 0x1E, behind a short payload and through an empty one, not
 PACTOR-3's walking template: N9VC's empty 0x40 normal in k0003 (seg-0003 at
@@ -71,7 +65,7 @@ from math import gcd
 import numpy as np
 from scipy.signal import resample_poly
 
-from . import p4coding, p4frame, p4normal, p4rx, p4short, spec, tablegen
+from . import p4coding, p4frame, p4normal, p4robusttx, p4rx, p4short, spec, tablegen
 
 LAYOUT = p4normal.layout("short", terminal_training=True)
 """6.4's ordinary short: six blocks of 176 data symbols, each behind its own
@@ -91,102 +85,29 @@ PAD_BITS = SYSTEMATIC_BITS - 8 * NET_BYTES - 3
 
 INITIAL_STATE = (0, 0, 0)
 
-HEADER_CHIPS = 140
-"""Measured, not published: 77.8 ms of header ahead of the first training."""
+HEADER_SPREAD = np.array([1, -1, 1, 1j, -1, -1, -1, 1j])
+"""Measured, not published: the eight chips of one header symbol."""
+
+HEADER_CHIPS = 20 * HEADER_SPREAD.size
+
+HEADER_SAMPLES = p4short.GEOM
+"""Packet start to the first training, at 28800 Hz: the stock packet reference,
+twelve samples inside the first header pulse, as `p4longtx` keeps it."""
 
 PULSE_S = (p4rx.RRC_TAPS.size - 1) / p4rx.SAMPLE_RATE
 
-EMISSION_S = (HEADER_CHIPS + LAYOUT.total_symbols - 1) / p4rx.CHIP_RATE + PULSE_S
-"""792.8 ms: 1419 chip periods from the first pulse to the last, and the 4.44 ms
-the section 10 pulse spans. The packet sits on the published 1.25 s short
-raster."""
+EMISSION_S = (HEADER_SAMPLES / p4rx.SAMPLE_RATE
+              + (LAYOUT.total_symbols - 1) / p4rx.CHIP_RATE + PULSE_S)
+"""803.5 ms. The packet sits on the published 1.25 s short raster."""
 
-_HEADER_IQ = np.array([
-    6506, -3165, 6835, -13774, 2417, -17244, -18962, 6575,
-    16254, 4874, -9810, 2309, 23313, 10461, -241, 12009,
-    11874, -12289, -14039, -8611, -8060, -18628, 2651, 14901,
-    -11995, -7325, 9364, 9709, -2117, -20883, 23272, -7103,
-    -7981, -6615, -208, 14159, 1278, 16943, 426, -21866,
-    948, 10916, -9043, -11644, -18439, 27087, -18837, 6025,
-    856, 11703, 4372, -8622, 7983, -9112, -24530, 4435,
-    6938, 13925, -2461, -7901, 14334, 11777, 2989, -2578,
-    18872, -7814, 2284, -26942, 7865, -22047, 39, -4757,
-    -4513, -12073, 10836, 13674, 17153, -15833, 10554, -911,
-    -3028, -13829, -16712, 2982, -8911, 18987, 9796, -2952,
-    10321, -4758, -21158, -8521, -4054, 15234, -19110, 8229,
-    -5479, 7396, -15179, 3255, -11621, -9098, -11310, 22805,
-    -10365, 1258, 14321, 5114, -3818, -14133, 24470, -3506,
-    -3086, -3279, 25714, 11977, 15398, 3237, 6850, -30145,
-    -9574, 11719, 9963, -9151, -17604, 10320, -7290, -11142,
-    1524, 8723, 1436, -1361, 12220, 7196, -15355, -5332,
-    -4639, -14787, -20021, 12846, 19671, 7149, 9611, 16640,
-    8980, -1556, 3978, -4545, -15954, 2645, 21964, 12027,
-    14485, 2319, 4768, -24529, -18703, 2652, -16574, -12225,
-    -3728, 2071, -5220, -15937, 3287, -20659, -24849, -2090,
-    -2578, -12515, -5277, 10860, 16306, -9787, 12503, 14414,
-    431, 1098, -7534, 25705, 1265, 21533, 26602, 665,
-    -8793, -9188, 1326, 12182, -4245, -17942, 5492, -10954,
-    -11890, -1441, -3838, 15759, -13446, 14843, 5415, -9419,
-    -3236, 7761, 3733, -12320, -23517, 10204, -10621, -4643,
-    -1549, 12244, 23157, -4933, 15449, -7103, -18015, 7081,
-    10267, -3076, 1198, 1607, 27686, 86, 10119, 9078,
-    11668, -1819, -12294, 3427, -10684, 3038, 18625, 8306,
-    -2650, -14978, 5554, 3046, -808, -31883, 17, -11571,
-    -17072, -41, -14896, 12796, -16240, 18325, 4865, -5633,
-    6661, -10770, -13813, -351, 4990, 9345, -8395, 10984,
-    -5744, 7373, -816, 17307, -10557, -4680, -615, 31961,
-    14295, -5200, -3558, 2834, 18178, -4142, 5664, -6803,
-    -9525, -1078, -16526, 1913, -17543, -15717, -5472, 13374,
-], np.float64)
 
-HEADER = _HEADER_IQ[0::2] + 1j * _HEADER_IQ[1::2]
-HEADER /= np.sqrt(np.mean(abs(HEADER) ** 2))
-"""The cloned header, unit RMS on the body's own amplitude."""
+def header_chips(header: str) -> np.ndarray:
+    """The 160 header chips of a first copy ("A") or a repeat ("B")."""
+    phase = np.cumsum((0,) + p4robusttx.HEADER_STEPS[header])
+    return (np.exp(1j * np.radians(phase - phase[-1]))[:, None] * HEADER_SPREAD).ravel()
 
-_HEADER_B_IQ = np.array([
-    22383, -233, 12906, -7290, 7825, -21117, -8185, -24655,
-    7230, -3357, -17854, 15877, 13535, -15003, 13295, 21620,
-    -22231, 11414, -6883, 13942, 4710, 20724, 22463, 15225,
-    6244, -26773, -11644, 19751, 9381, -14845, 7551, 4987,
-    11836, 25785, 4490, 23389, 11366, 25029, 16376, -83,
-    -27541, 4170, 20818, 8860, -15798, -6113, -3280, -19670,
-    28457, -7243, 23529, -9370, 14864, -17175, -10227, -25528,
-    -22742, -8646, 16320, 17508, -15179, -20018, 10859, -15266,
-    26568, 9463, 22291, 12303, 26238, 3304, 7691, -24589,
-    -22259, -5012, 21740, 10070, -16210, -12637, 3171, -17401,
-    29418, 1677, 25076, 1969, 20782, -8522, -5101, -27063,
-    -2944, -13544, -8553, 24550, 13229, -19265, 21670, 5914,
-    -7643, 28475, -598, 28649, 9229, 19073, 25456, -4805,
-    9315, -24409, -22147, 15533, 20528, -13797, 15834, 15055,
-    -11725, 24331, -15271, 23470, 2220, 25899, 25421, 15469,
-    11971, 14165, -10585, -21230, 10239, 23270, -22253, 9654,
-    -16309, -21091, -13629, -24163, -24527, -10362, -18534, 19620,
-    4605, 24807, 2964, -23974, -6065, 24080, -16552, 2249,
-    -12626, -25436, -7610, -23508, -13187, -21308, -26334, 11628,
-    -11924, 2139, 23337, -5465, -23953, -3366, -1938, -19090,
-    27881, -9134, 23729, -9357, 18350, -14191, -11771, -19600,
-    -22033, 16589, 26403, 250, -21562, 281, -7912, -19823,
-    23276, -16510, 21650, -16932, 8985, -23059, -18967, -20113,
-    -24838, -1446, 22536, 12238, -22115, -13338, 6592, -18645,
-    27239, -1478, 25592, 4991, 26154, -6545, 7283, -21964,
-    -4957, 21444, 9776, -16737, -8541, 14168, -19453, -1834,
-    480, -30000, -1491, -25425, -10405, -20552, -24358, 6176,
-    15871, 25409, -5930, -18615, 7686, 18905, -10912, 12914,
-    -27038, -12060, -23189, -12810, -26093, -6546, -21903, 18672,
-    -17685, -9390, 17095, 3595, -20564, -9095, 5113, -18933,
-    29870, -684, 26807, 1624, 24143, -6102, 9471, -26401,
-    21276, 3252, -16884, -3160, 18666, 3824, -1928, 22531,
-    -28194, 5476, -26552, 2532, -23537, 13349, 4404, 25558,
-    24695, 863, -23677, -8843, 20007, 12511, -841, 16785,
-    -29302, 4685, -26661, 2480, -20760, 9365, 11416, 22481,
-], np.float64)
 
-HEADER_B = _HEADER_B_IQ[0::2] + 1j * _HEADER_B_IQ[1::2]
-HEADER_B /= np.sqrt(np.mean(abs(HEADER_B) ** 2))
-"""Measured, not published: the header of every retransmitted normal short.
-The first copy of a packet carries HEADER; each repeat carries this one, the
-mean of 62 CRC-valid repeat copies from WS8EOC on 2026-09-29 11:51, equalised
-chip by chip and quantised as above. It correlates 0.055 with HEADER."""
+HEADER, HEADER_B = header_chips("A"), header_chips("B")
 
 
 def read_header(z, first_training_start, cfo_hz):
@@ -237,7 +158,7 @@ def body_symbols(coded: np.ndarray) -> np.ndarray:
 
 def short_packet(payload: bytes, status: int,
                  fs: int = spec.SAMPLE_RATE, *, header: str = "A") -> np.ndarray:
-    """One normal-short packet as audio: cloned header, then our own body.
+    """One normal-short packet as audio.
 
     `header` "B" keys HEADER_B, which stock puts on every copy after the first."""
     data = payload[:NET_BYTES - 3].ljust(NET_BYTES - 3, bytes([spec.IDLE]))
@@ -248,6 +169,8 @@ def short_packet(payload: bytes, status: int,
     impulses[::p4rx.SAMPLES_PER_CHIP] = symbols
     up, down = int(fs), p4rx.SAMPLE_RATE
     g = gcd(up, down)
-    bb = resample_poly(np.convolve(impulses, p4rx.RRC_TAPS), up // g, down // g)
+    shaped = np.convolve(impulses, p4rx.RRC_TAPS)
+    shaped = shaped[HEADER_CHIPS * p4rx.SAMPLES_PER_CHIP - HEADER_SAMPLES:]
+    bb = resample_poly(shaped, up // g, down // g)
     out = (bb * np.exp(2j * np.pi * p4rx.CENTRE_HZ * np.arange(bb.size) / fs)).real
     return out / np.max(np.abs(out))

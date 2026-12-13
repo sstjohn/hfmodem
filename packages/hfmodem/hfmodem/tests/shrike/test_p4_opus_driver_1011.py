@@ -232,7 +232,7 @@ def test_f3_driver_never_keys_captured_canceled_request(boundary, managed):
         p = m._next
         if boundary == 'final' and not captured and p.word == 'Y27': cancel(m, p)
         if tx.p4_tx_admit: tx.p4_tx_admit()
-        assert np.array_equal(audio, p4robusttx.robust_word(p.word)), 'waveform/current proposal mismatch'
+        assert np.array_equal(audio, p4robusttx.robust_word(p.word, word_render='stock')), 'waveform/current proposal mismatch'
         emit(audio, what)
         keyed.append(p)
     tx._tx = key

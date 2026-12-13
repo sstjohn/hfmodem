@@ -4,8 +4,8 @@
 """The published gateway lists have one copy each, and every reader names it.
 
 **What happened.** Three copies of Winlink's VARA gateway export lived in this
-tree at once — `winlink-vara-gateways.csv`, `working/winlink-vara-gateways.csv`
-and `working/vara/winlink-vara-gateways.csv` — fetched on 30 July, 4 August and
+tree at once — `winlink-vara-gateways.csv`, `data/evidence/6c006c4bb211c2cccd6ccb0913d095f3eb9e6d504e8432fa514630d92976c1bd/winlink-vara-gateways.csv`
+and `data/evidence/a9eb5a145b1e1b7641c71ce6f71a8fe95d96fce62e5055659c862183b9498687/winlink-vara-gateways.csv` — fetched on 30 July, 4 August and
 29 July. Same URL, same automated export, three dates. None had been edited by
 hand; there was no correction in any of them to lose. They existed because
 `--cache` defaulted to a bare relative name in `hfcapture.py` and `vara_monitor.py`,
@@ -54,7 +54,7 @@ six weeks old, and the operator's briefing planned from the session copy. What a
 arm read is fixed by the rows it worked, and those are in its own `queue.csv`;
 what the export said on the day is in git. Neither needs a second roster on disk.
 
-`working/winlink-channels-from-pat.csv` is deliberately not covered. It is a
+`data/evidence/9a3729f6b4a0ad244cba80c8185ca768796d50ac1af4fec62af955b8b6ed4f4f/winlink-channels-from-pat.csv` is deliberately not covered. It is a
 different instrument from a different source — `pat rmslist`, carrying distance
 and hours-since-status for all three protocols — and not a copy of this export.
 Where the two disagree they are two opinions, which is the honest state; it is
@@ -171,7 +171,7 @@ def test_a_fetch_lands_only_at_the_one_path(tmp_path, monkeypatch):
     The three copies were not written by hand. `load_gateways` used to fetch into
     whatever `--cache` named when that file was missing, so a caller with a
     relative path and a working directory of its own left a fourth copy behind
-    every time it ran — one appeared in `working/vara` twice while this
+    every time it ran — one appeared in `data/evidence/c153cc823658816d94f46779f8bea1971da7a2f7399c29e07bcb42ed429f8bd1` twice while this
     consolidation was being written, minutes apart, from a caller that has not
     been identified. Locating that caller is not the fix; a fetch having one
     destination is. Reading from another path stays allowed, which is what an

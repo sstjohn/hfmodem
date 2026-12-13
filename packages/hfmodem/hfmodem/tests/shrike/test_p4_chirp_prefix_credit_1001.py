@@ -326,7 +326,7 @@ def test_legacy_context_free_repeat_reports_zero_new_credit():
 
 
 def turn_open(prefix=PREFIX, *, negotiate=True):
-    turn, _ = machine(role='irs', chirp_ack='toggle', data='body')
+    turn, _ = machine(role='irs', data='body')
     sink = Sink()
     turn.adapter.host = sink
     body = packet(Kind.BODY, FS, prefix)
@@ -345,9 +345,9 @@ def controls(turn, *, start=3*FS, key=True, values=(49, 53)):
 
 
 @pytest.mark.parametrize('name', ROWS)
-def test_turn_recorded_stream_and_unchanged_alternate_words(name):
+def test_turn_recorded_stream_draws_a_changed_word_per_copy(name):
     row = ROWS[name]
-    turn, _ = machine(role='irs', chirp_ack='toggle', prekey_lead=2132/FS)
+    turn, _ = machine(role='irs', prekey_lead=2132/FS)
     sink = Sink()
     turn.adapter.host = sink
     receive(turn, packet(Kind.BODY, row['body']['onset'], bytes.fromhex(row['body']['data'])))
@@ -364,7 +364,11 @@ def test_turn_recorded_stream_and_unchanged_alternate_words(name):
             chirp=SimpleNamespace(marker=copy['marker'], rank0_upper=copy['lane'] == 'upper')))
         proposal = receive(turn, incoming)
         words.append(proposal.word)
-    assert words == row['words']
+    # That day we keyed X27 to the second copy as well; a copy already answered
+    # draws the other word (mon 4064.474 X27, 4068.219 V27), and from there the
+    # recorded copies answer the words of that day.
+    assert words[0] == row['words'][0] == 'X27'
+    assert words == ['X27', 'V27'] * (len(words) // 2) + ['X27'] * (len(words) % 2)
     assert sink.payload == bytes.fromhex(row['expected'])
     assert sink.blocks == []
 
@@ -501,15 +505,16 @@ def test_turn_accepted_root_and_older_unseen_source_cannot_deliver_again():
 
 def test_turn_new_epoch_accepts_same_identity_and_rejects_closed_emission():
     turn, sink, body = turn_open()
-    ack_word = turn._ack_chain
-    assert ack_word is not None
+    # v49 drew U27 and v53 behind it X27 (WS8EOC-80 12-11 06:02Z).
+    assert turn._register == 'X27'
     old_answer = next(p.stream_sample for p in turn._emissions.values() if p.ack_identity)
     turn._next = Proposal(Kind.BODY, 6*FS, status=0x40, state=State.ISS_HANDBACK)
     grant = turn.keyed()
     assert turn.adapter.last is None
     for name in ('_last_ack', '_last_body_ack', 'acked_counter'):
         assert getattr(turn, name) is None
-    assert turn._ack_chain == ack_word
+    # k0003 1474.961: having sent, we answer the next turn from V27.
+    assert turn._register == 'V27'
     new = packet(Kind.BODY, 8*FS, PREFIX)
     receive(turn, replace(new, responds_to=grant.stream_sample))
     assert sink.payload == PREFIX*2
@@ -624,7 +629,7 @@ def test_unknown_receipt_cannot_arm_and_new_candidate_requires_retirement():
 
 @pytest.mark.parametrize('mode', ['unkeyed-body', 'refused-body'])
 def test_turn_positive_control_sequence_without_keyed_body_cannot_arm(mode):
-    turn, _ = machine(role='irs', chirp_ack='toggle', data='body')
+    turn, _ = machine(role='irs', data='body')
     sink = Sink()
     turn.adapter.host = sink
     receive(turn, packet(Kind.BODY, FS, PREFIX), key=False)
@@ -655,7 +660,7 @@ def test_frozen_recorded_oracles():
 
 @pytest.mark.parametrize('rejection', ['provisional', 'weak', 'unexpected', 'crc'])
 def test_turn_rejected_body_cannot_deliver_or_create_candidate(rejection):
-    turn, _ = machine(role='irs', chirp_ack='toggle', data='body')
+    turn, _ = machine(role='irs', data='body')
     sink = Sink()
     turn.adapter.host = sink
     first = packet(Kind.BODY, FS, PREFIX)

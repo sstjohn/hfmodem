@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """K4MSU 80 m 2026-11-21 044429Z: the first long packet after a CS6 keyed late.
 
-`operator-data/working/onair-20261121T044431002547Z-032e9331-…`, log:794-798:
+`data/evidence/e7c75c335aeb3ba5b21a5fd14fd4723bdab3606609f98a7e89640b7a957c8665`, log:794-798:
 TX[43] repeated SL1 5 B counter 1 (status 0x21) on the short cycle, and K4MSU's
 CS6 decoded at sample 3498054. Nothing had rendered the long field that word
 starts, so SL1 LONG 36 B counter 2 was rendered after the word, missed slot 58

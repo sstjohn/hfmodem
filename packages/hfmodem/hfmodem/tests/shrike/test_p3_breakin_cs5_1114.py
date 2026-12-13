@@ -11,10 +11,11 @@ every changeover packet CS5 and its new ISS goes straight on
 import pytest
 
 from hfmodem.shrike import arq, onair, spec
+from hfmodem.tests.shrike.p3_arq_support import control
 from hfmodem.tests.shrike.test_p3_cs6_alternation_0924 import feed, irs
 
 P3 = spec.Protocol.PACTOR3
-WS8EOC_1553 = [arq.CS_NAK] * 6 + [arq.CS_ACK] + [arq.CS_NAK] * 3
+WS8EOC_1553 = [5] * 6 + [1] + [5] * 3              # the words as keyed on air
 
 
 def keyed(mode):
@@ -22,7 +23,7 @@ def keyed(mode):
     a.cfg.p3_breakin_cs5 = mode
     packets = []
     host.peer.send_packet = lambda sl, payload, status, breakin=False: packets.append(
-        (payload, status & spec.STATUS_SEQ, breakin))
+        (sl, payload, status & spec.STATUS_SEQ, breakin))
     return host, a, packets
 
 
@@ -35,27 +36,30 @@ def broken_in(mode):
     a.on_cycle()
     a.on_cycle()                     # its first answer unread: the changeover again
     assert a.role == arq.ISS and a.unconfirmed_breakin
-    assert packets == [(b";FW", 0, True)] * 2
+    assert packets == [CHANGEOVER] * 2
     packets.clear()
-    return a, packets
+    return host, a, packets
 
 
 def replay(mode):
-    a, packets = broken_in(mode)
+    host, a, packets = broken_in(mode)
     answered = []
     for cs in WS8EOC_1553:
-        a.on_rx_cs(cs)
+        control(host, cs)
         answered.append(packets[-1])
     return answered
 
 
-CHANGEOVER = (b";FW", 0, True)
-DATA1 = (b": W9S", 1, False)
-DATA2 = (b"SJ\r", 2, False)
+CHANGEOVER = (1, b";FW", 0, True)
+DATA1 = (1, b": W9S", 1, False)
+DATA2 = (1, b"SJ\r", 2, False)
 
 
-def test_accept_sends_counter_1_after_the_first_cs5():
-    assert replay("accept") == [DATA1] * 6 + [DATA2] * 4
+def test_accept_opens_at_sl5_and_holds_it_on_the_repeated_cs5s():
+    # The CS1 after six CS5s asks for counter 1 again: MAXTry returns it to
+    # SL4, and the CS5s behind it step down from there.
+    opening = [(level, b": W9SSJ\r", 1, False) for level in (5, 4, 3)]
+    assert replay("accept") == [opening[0]] * 6 + [opening[1]] + [opening[2]] * 3
 
 
 def test_repeat_keys_the_changeover_until_the_cs1():
@@ -64,7 +68,7 @@ def test_repeat_keys_the_changeover_until_the_cs1():
 
 @pytest.mark.parametrize("mode", ["accept", "repeat"])
 def test_a_cs5_to_a_data_packet_repeats_it_under_either_value(mode):
-    a, packets = broken_in(mode)
+    _, a, packets = broken_in(mode)
     a.on_rx_cs(arq.CS_ACK)
     assert packets == [DATA1]
     for _ in range(3):
@@ -75,9 +79,9 @@ def test_a_cs5_to_a_data_packet_repeats_it_under_either_value(mode):
 
 
 def test_the_breakin_cs5_flag():
-    assert arq.ArqConfig().p3_breakin_cs5 == "repeat"
-    assert onair.build_parser().parse_args([]).p3_breakin_cs5 == "repeat"
+    assert arq.ArqConfig().p3_breakin_cs5 == "accept"
+    assert onair.build_parser().parse_args([]).p3_breakin_cs5 == "accept"
     assert onair.build_parser().parse_args(
-        ["--p3-breakin-cs5", "accept"]).p3_breakin_cs5 == "accept"
+        ["--p3-breakin-cs5", "repeat"]).p3_breakin_cs5 == "repeat"
     with pytest.raises(ValueError, match="p3_breakin_cs5"):
         arq.ArqConfig(p3_breakin_cs5="ack")

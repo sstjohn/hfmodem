@@ -23,12 +23,12 @@ def test_real_two_short_receive_prefix_then_normal_no_output_grant(queued,return
     audio=np.zeros(40*FS,np.float32)
     for at,wave in ((first,p4robusttx.robust_short(13,'A')),
                     (first+60000,p4robusttx.robust_short(13,'A')),
-                    (first+120000+round(308*FS/28800),p4shorttx.short_packet(b'',0x40))):
+                    (first+120000,p4shorttx.short_packet(b'',0x40))):
         audio[at:at+len(wave)]=wave
     tail=first+7*60000
     if return_tail:
         wave=p4shorttx.short_packet(b'',0)
-        at=tail+round(308*FS/28800)
+        at=tail
         audio[at:at+len(wave)]=wave
     if prior_data:
         wave=p4robusttx.robust_word('V27')
@@ -40,7 +40,7 @@ def test_real_two_short_receive_prefix_then_normal_no_output_grant(queued,return
     tx.p4_probe.emissions=[];tx.p4_probe.peer_breakin=True
     opts=tx.p4_link_options
     opts.p4_data='body';opts.p4_hold_cycles=16
-    opts.p4_normal_ack='parity';opts.p4_link_timeout=35
+    opts.p4_link_timeout=35
     rx=tx.sessrx.p4
     rx.note_emission(Emission(Kind.WORD,Role.IRS,first-round(.330*FS),.242))
     machines=[];before=[];physical=[];registered=[];delivered=[];side_reads=[];revocations=[]
@@ -483,7 +483,7 @@ def test_registered_long_policy_and_real_constructor_eligibility(kind,width,mode
     hold=mode=='hold'
     m,a=machine(role='irs',data='none' if hold else 'body',
         prekey_lead=.025,
-        breakin='y27' if mode=='eligible-y27' else 'body',chirp_ack='parity', long_ack='counter-even-t27')
+        breakin='y27' if mode=='eligible-y27' else 'body')
     if mode!='empty':a.on_host_data(b'queued application\r')
     m.allow_breakin=mode!='greeting-gated'
     delivered=[]
@@ -504,8 +504,8 @@ def test_registered_long_policy_and_real_constructor_eligibility(kind,width,mode
         m.keyed()
         assert m.breakins==1 and not m.outbox.inflight and a.tx_acked_bytes==0
     else:
-        policy_word='V27' if kind==Kind.CHIRP else 'T27'
-        assert (p.kind,p.word,p.state,p.status,p.payload)==(Kind.WORD,policy_word,p4turn.State.IRS_ANSWER,0,b'')
+        # A read packet draws the plain word the link-up V27 is not (w0913 494.706).
+        assert (p.kind,p.word,p.state,p.status,p.payload)==(Kind.WORD,'X27',p4turn.State.IRS_ANSWER,0,b'')
         assert p.accepted_target==FS and p.current_slot==FS and p.current_slot_accepted
         m.refused('deadline')
         assert m._deferred[0]==FS and m._deferred[1]['body'] is reg.observation

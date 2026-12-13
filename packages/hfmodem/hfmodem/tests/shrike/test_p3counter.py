@@ -17,9 +17,9 @@ So every case here walks a peer's counter and reads the physical words back thro
 `PtcHost`, where the mapping is in the loop.
 
 The record it is cut from, all three at KB5LZK and WS8EOC on 40 and 80 m: 25 CS1 and
-58 CS2 against counters 0,1,2,3 in `working/night-17-kb5lzk-pactor-40m-2026-08-22.log`,
-15 and 10 in `working/night-01b-ws8eoc-pactor-40m-2026-08-22.log`, and 28 CS1 with no
-CS2 at all in `working/pactor-level-air-0916/arms/pactor-p3-100-kb5lzk-80-sense-
+58 CS2 against counters 0,1,2,3 in `data/evidence/291ca595a75f6668872986b512c3e746f64fb247d0f8f6021ea0e5da76ad46db/night-17-kb5lzk-pactor-40m-2026-08-22.log`,
+15 and 10 in `data/evidence/35e7afba8be9f8184d1e1a42664c04aa73366827c581fb70e5185b83c45d151a/night-01b-ws8eoc-pactor-40m-2026-08-22.log`, and 28 CS1 with no
+CS2 at all in `data/evidence/25404ea4f8b246494d3c821bbec0dba63acdf82e56321a24d7debc3763d667f6
 20260918T011351Z/arm.log`, where all sixteen of the peer's decoded packets carry
 `seq=0`. A held codeword against a held counter is the rule working, not failing --
 which is why the count of each word proves nothing on its own and the walk does.

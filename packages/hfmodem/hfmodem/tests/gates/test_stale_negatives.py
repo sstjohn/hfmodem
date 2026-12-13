@@ -64,8 +64,8 @@ claim spares any sentence qualified by *three consecutive*, *run of three* or
 unqualified floor is refused.
 
 The evidence is kept out of the distribution rather than out of a clone, and those
-are different absences. `publish/manifest.toml` denies `working/**` and `captures/**`
-both, so a wheel has neither; `.gitignore` denies `captures/` alone, and `working/`
+are different absences. `publish/manifest.toml` denies `data/evidence/fc1406f252234a6f34b457c3d52c4cad2d2af96655986d29f736ab8bdc4aaa4b` and `data/evidence/171de6d5735fd244867612f2b7d0ac944a793a3bdefd6ce89d948c075b686c7e`
+both, so a wheel has neither; `.gitignore` denies `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` alone, and `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/`
 is in the index — 4335 files, the nine verdicts reading ACKNOWLEDGED among them. So a
 clone and a worktree read this for real and an installed package cannot. Where the
 material is missing anyway this follows `test_corpus_present.py`: only this station
@@ -93,6 +93,7 @@ wheel's long description while seven byte-exact deliveries sat in the tree.
 from __future__ import annotations
 
 import re
+import json
 import tomllib
 import warnings
 from dataclasses import dataclass
@@ -111,10 +112,11 @@ PLACEMENT = REPO / "packages" / "hfmodem" / "hfmodem" / "shrike" / "placement.py
 #: Where shrike's own tooling leaves its adjudication of a session. Written by the
 #: run, one line, machine phrasing unchanged across all 344 records these reach
 #: (123 verdict lines, 14 of them ACKNOWLEDGED, on 2026-08-19). The
-#: globs are shallow on purpose: `captures/` is 5 GB of recordings and rglob over it
+#: globs are shallow on purpose: `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` is 5 GB of recordings and rglob over it
 #: costs more than reading every log under it.
-VERDICTS = ("working/rig-session-*/verdict.txt", "captures/*.log", "captures/*.sum",
-            "captures/*/*.log", "captures/*/*.sum")
+VERDICTS = (('data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88', "rig-session-*/verdict.txt"),
+            *(('captures', pattern)
+              for pattern in ("*.log", "*.sum", "*/*.log", "*/*.sum")))
 
 _ACKNOWLEDGED = re.compile(r"^verdict: ACKNOWLEDGED\b.*", re.M)
 _SPEED_PATHS = re.compile(r"^SPEED_PATHS\b.*", re.M)
@@ -333,9 +335,15 @@ def _read(paths, pattern: re.Pattern[str]) -> list[Fact]:
     return facts
 
 
+def _input_directory(directory: str) -> Path:
+    return (evidence.optional_path(directory) if directory.startswith('data/evidence/')
+            else evidence.RECORD / directory)
+
+
 @pytest.fixture(scope="module")
 def record() -> dict[str, list[Fact]]:
-    sessions = sorted({p for g in VERDICTS for p in evidence.RECORD.glob(g)})
+    sessions = sorted({p for directory, pattern in VERDICTS
+                       for p in _input_directory(directory).glob(pattern)})
     return {FROM_THE_AIR: _read(sessions, _ACKNOWLEDGED),
             IN_THE_SOURCE: _read([PLACEMENT], _SPEED_PATHS)}
 
@@ -584,12 +592,11 @@ def test_the_claim_rules_fire_on_what_actually_shipped(sentence, expected):
 #: `test_a_report_that_quotes_output_names_a_log_the_tree_holds` below.
 REPORTS = "*-REPORT*.md"
 
-#: Every log in the tree, not just the ones at the top of `working/`. A shallow glob
+#: Every log in the tree, not just the ones at the top of `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/`. A shallow glob
 #: stood here and missed 34 quotations that a session directory or a capture holds
-#: verbatim -- `captures/onair-0825-2101/` alone answers ten. It also reaches the
+#: verbatim -- `data/evidence/42e2cf8a7eb86db6ff5a9bd27e3451b833e685ddca87761b6523893db722ab9f/` alone answers ten. It also reaches the
 #: record's run-output trees, so it is large: `_holds` reads a log's joined text first.
-LOG_TREES = ("working/**/*.log", "working/**/*.narr", "logs/**/*.log",
-             "logs/**/*.narr", "captures/**/*.log", "captures/**/*.narr")
+LOG_TREES = ('data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88', "logs", "captures")
 
 #: Where a phantom is looked for once no log holds it. A string the program CAN
 #: print and never has is a different mistake from an invented one: somebody read
@@ -598,7 +605,7 @@ LOG_TREES = ("working/**/*.log", "working/**/*.narr", "logs/**/*.log",
 SOURCE = (REPO / "packages" / "hfmodem" / "hfmodem", REPO / "tools")
 
 #: Below this a span in backticks is a flag, a filename or an identifier rather than
-#: a line of output. `--ack-aim closed` and `working/…-REPORT.md` are the shapes
+#: a line of output. `--ack-aim closed` and `data/evidence/f7dd334b5990adc42fcae1305eb4c008078c850ae8762f92d16024e64248ba1f/…-REPORT.md` are the shapes
 #: this keeps out; `#1, #2, #3, #0 x22` is the shortest real quotation on file.
 _QUOTE_WORDS = 5
 #: Fences holding something other than output. A language tag says so outright, and
@@ -832,7 +839,9 @@ def logs() -> dict[str, _Log]:
     log on the operator's desktop and turned seven unchecked quotations green.
     """
     found = {}
-    for path in sorted({p for g in LOG_TREES for p in evidence.RECORD.glob(g)}):
+    for path in sorted({p for directory in LOG_TREES
+                         for pattern in ("**/*.log", "**/*.narr")
+                         for p in _input_directory(directory).glob(pattern)}):
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
         # Session transcripts echo source and pytest failures, including this
         # gate's own known misquotations. They are not independent run output.
@@ -859,6 +868,12 @@ def test_a_transcript_echoing_the_gate_is_not_evidence(tmp_path, monkeypatch, bo
     monkeypatch.setattr(evidence, "RECORD", tmp_path)
     working = tmp_path / "working"
     working.mkdir()
+    private_map = tmp_path / 'operator-data'
+    private_map.mkdir()
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(private_map))
+    (private_map / 'evidence-map.json').write_text(json.dumps(dict(schema=1, entries={
+        'dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88': dict(location=str(working), leaf=''),
+        '2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688': dict(location=str(tmp_path / 'captures'), leaf='')})))
     quote = "receiver rms 0.09346 -> LIVE, not transmitting"
     (working / "renamed.log").write_text(
         "Reading additional input from stdin...\n"
@@ -920,8 +935,8 @@ def _kept(report: Path, logs: dict[str, list[str]]) -> set[str]:
 
     A citation carrying a directory is answered only from that directory. A bare
     name is still answered from anywhere, because that is how a log gets named at
-    the shell -- but `~/pactor-day-02-ws8eoc.log` says the operator's desktop, and
-    a same-named arm under `working/` three days later is not that file.
+    the shell -- but the operator's saved PACTOR transcript says the operator's desktop, and
+    a same-named arm under `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` three days later is not that file.
     """
     found = set()
     for m in _A_LOG_NAMED.finditer(report.read_text(encoding="utf-8",
@@ -963,8 +978,8 @@ def test_reports_are_read_from_the_checkout_under_test(tmp_path, monkeypatch):
 #: operator's file layout and reporting it as the report's honesty.
 KNOWN_UNKEPT = {
     # Sixteen logs, every one of them written to the home directory: the report
-    # names them `~/day-00-listen-14108-1411z.log` and so on, and the run that
-    # produced them left nothing under `working/`.
+    # names them private receive-session logs and so on, and the run that
+    # produced them left nothing under `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/`.
     "DAYTIME-REPORT-2026-08-22.md",
     "P3POWER-REPORT-2026-08-22.md",
     "PACTOR-REPORT-2026-08-26.md",
@@ -978,7 +993,7 @@ KNOWN_UNKEPT = {
     # absence on top of the logs': a clone has neither the report nor its record.
     # The two ARDOP ones came off the list when their logs were kept, and the
     # PACTOR one when its keyed arm was found already in the tree under the dated
-    # name `working/pactor-day-02-ws8eoc-2026-08-26.log`.
+    # name `data/evidence/e3032aeb410138a817207b7fa6266ecbd097da68cfae6928f493ed70ab5b981e/pactor-day-02-ws8eoc-2026-08-26.log`.
     "VARA-DAY-REPORT-0826.md",
 }
 
@@ -992,7 +1007,7 @@ def test_a_report_that_quotes_output_names_a_log_the_tree_holds(reports, logs):
     -- it reports both as a phantom. So the premise is checked first and by name.
 
     The repair is the one `tools/rigtest.sh` already makes: keep the log beside the
-    recording, under `working/`, and name it in the report. Then the quotations get
+    recording, under `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/`, and name it in the report. Then the quotations get
     read, which is the whole point of writing them down.
     """
     if not (reports and logs):
@@ -1008,8 +1023,8 @@ def test_a_report_that_quotes_output_names_a_log_the_tree_holds(reports, logs):
           "is on the operator's desktop is a figure the next reader has to take on "
           "trust, which is the thing this file exists to stop.\n\n"
           "Run the arm with `./tools/onair.sh --log NAME`, which writes "
-          "`working/onair-<mmdd>-<hhmm>/NAME.log` itself, and name that FILE in the "
-          "report -- `working/onair-0829-1254/vara-day-01-ke8lva.log`, not the "
+          "the session transcript itself, and name that FILE in the "
+          "report -- the recorded KE8LVA session log, not the "
           "directory it sits in and not the bare name. This matches on paths: a "
           "directory names no log, and `--log` reuses a name every slot, so a bare "
           "one answers with whichever run keyed last.")
@@ -1030,11 +1045,11 @@ def test_a_report_that_quotes_output_names_a_log_the_tree_holds(reports, logs):
 #: beside it. Repairing one fails this file too, which is the point: the line comes
 #: out of the list in the commit that fixes the report.
 KNOWN_PHANTOM = {
-    # An elided traceback. `working/onair-0828-2057/ardop-night-03-kn4lqn.log`
+    # An elided traceback. `data/evidence/33b8255d5e93df31ab9d2ea1d5e1bab455858399db0fd0d751e0ace9d5fcc213/ardop-night-03-kn4lqn.log`
     # carries the real one; the report cut the argv middle to `[...]` to fit a line.
     "subprocess.TimeoutExpired: Command '[... rigctl -m 2 -r 127.0.0.1:4532 "
     "\\dump_caps]' timed out after 8 seconds",
-    # The line is real in `working/onair-0828-2058/ardop-night-04-kn4lqn.log`; the
+    # The line is real in `data/evidence/927e85205c55c642a602d908265ba4f657e3fcc125580b840a6ecf15aafa54c4/ardop-night-04-kn4lqn.log`; the
     # report stripped the leading date, so the timestamp no longer matches a record.
     "21:03:33,363 INFO TX BREAK 0.47s",
     # In-slot analysis, not program output: burst arrivals differenced against the
@@ -1136,11 +1151,11 @@ KNOWN_PHANTOM = {
     # `tools/rehear` against arm 05's own session log, at the terminal. The first
     # is `rehear/__init__.py:179` verbatim; the second joins that run's
     # "live 3, ungated 3" to a `discarded` figure only the `totals` line carries.
-    # Re-running it with the output kept under `working/` is the repair.
+    # Re-running it with the output kept under `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` is the repair.
     "reproduces 5 of the 6 frames this session logged",
     "live 3, ungated 3, discarded 0",
     # Arm 1 of the 0826 PACTOR slot -- the refused arm, 18 lines, no transmission.
-    # Its log is `~/pactor-day-01-ws8eoc.log` and never reached the tree, so this
+    # Its log is the operator's saved PACTOR transcript and never reached the tree, so this
     # is real output of a run this repository cannot show. Arm 2's log is here and
     # the report's quotations off it all read back. It drops the line's trailing
     # " of live audio".
@@ -1163,7 +1178,7 @@ KNOWN_PHANTOM = {
     "adc step median 128.0 max 128.1",
     # A row of the runbook's codec-gain table, not a line anything printed. The
     # report is arguing that the row is unsafe to carry across an evening, and
-    # `working/PACTOR-DAY.md:179` has since been rewritten to say so.
+    # `data/evidence/39935ed97b45263ed82669867cd177275a6c6d3c5d480736838913ef34eee714/PACTOR-DAY.md:179` has since been rewritten to say so.
     "0.209 | daylight, 30 m",
     # `kiwi_witness` choosing a receiver, at the terminal. The exception is real
     # -- `tools/kiwi_witness.py:65` records the same attempt -- and the selection
@@ -1313,7 +1328,7 @@ def test_every_line_a_report_attributes_to_a_log_is_in_that_log(reports, logs):
 # count. Two riders. A date is not a command -- "verified 2026-08-11" says
 # somebody looked, not what to type. And a command has to be one a reader can
 # afford: `grep -rn hashlib` from the repository root does not finish inside
-# 20 s on this station, because `captures/` is 5 GB of recordings, so a command
+# 20 s on this station, because `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` is 5 GB of recordings, so a command
 # that means the tree says the tree.
 #
 # WHAT IS ENFORCED IS ONE CLAUSE OF THAT, AND DELIBERATELY THE THIN ONE. Absence

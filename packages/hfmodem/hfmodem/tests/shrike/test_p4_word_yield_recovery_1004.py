@@ -84,7 +84,9 @@ def test_early_seed_survives_silent_retries_refused_close_and_close_keys():
     assert a._buffer_raw == len(DATA)
 
 
-@pytest.mark.parametrize('name', ['V27', 'T27', 'U27'])
+# The grant's V27 again, or U27 to our data, takes nothing; T27 is a new word
+# and takes it (S2 3.112).
+@pytest.mark.parametrize('name', ['V27', 'U27'])
 def test_unaccepted_answers_keep_budget_and_late_real_ack_commits_once(name):
     m, a, first = opening()
     p = first
@@ -170,8 +172,8 @@ def test_changed_qualified_word_retires_seed_before_close():
     m, a, p = opening()
     answer(m, p, 'V27')
     p = m.keyed()
-    answer(m, p, 'T27')
-    assert m._held_word_yield is None
+    answer(m, p, 'U27')
+    assert m._held_word_yield is None and m.counter == 0
     while m.data_repeats < 7:
         p = m.keyed()
         if m.data_repeats < 7:
@@ -185,7 +187,9 @@ def test_changed_qualified_word_retires_seed_before_close():
 
 def test_mixed_words_only_count_z27_as_accelerated_refusal():
     m, a, p = opening()
-    for name, refusals in [('Z27', 1), ('V27', 1), ('T27', 1), ('U27', 1)]:
+    # After Z27 any other plain word is new and takes the packet, so only U27
+    # can follow it here without taking anything.
+    for name, refusals in [('Z27', 1), ('U27', 1), ('U27', 1)]:
         answer(m, p, name)
         assert len(m._data_refusals) == refusals
         p = m.keyed()

@@ -5,8 +5,8 @@ from hfmodem.ax25 import kiss
 from hfmodem.kestrel.broadcast import decode_ui, encode_ui
 from hfmodem.kestrel.ui import UIFrame
 from hfmodem.kestrel.tx.ui import packetize
-from hfmodem.contact.varac import Identification, State, VMail, frame_message
-from hfmodem.tests.contact.test_varac import CQ_DONE, FRAME, Desk, Socket
+from hfmodem.contact.vchat import Identification, State, VMail, frame_message
+from hfmodem.tests.contact.test_vchat import CQ_DONE, FRAME, Desk, Socket
 
 
 def desk():
@@ -73,6 +73,83 @@ def test_explicit_selection_and_one_kiss_write_without_a_delivery_claim():
     assert d.flow.dial == 14105750
     d.do('/all off')
     assert d.flow.dial == 14105000 and d.session.broadcast.selected is None
+
+
+def wait(d, seconds):
+    # The fake KISS port never brackets our frame, so the broadcast wait stays
+    # active; tick the clock forward rather than drive it to an end.
+    end = d.host.now + seconds
+    while d.host.now < end:
+        d.tick()
+
+
+def busy_pending(d, text='hey check out the site'):
+    select(d)
+    d.hear('BUSY ON')
+    d.session.command('/all ' + text)
+    d.tick()
+    assert not wire(d) and not d.session.broadcast.active
+
+
+def test_a_busy_channel_queues_the_broadcast_and_sends_it_once_clear():
+    from hfmodem.contact.vchat import BEACON_CLEAR_S
+    d = desk()
+    busy_pending(d)
+    assert d.said[-1] == (f'broadcast pending; waiting for {BEACON_CLEAR_S} s clear; '
+                          '/all force sends now, /stop cancels')
+    assert not any(line.startswith('error:') for line in d.said)
+    wait(d, 30)
+    assert not wire(d)
+    d.hear('BUSY OFF')
+    wait(d, BEACON_CLEAR_S - 1)
+    assert not wire(d)
+    wait(d, 2)
+    assert [decode_ui(frame, command=1).info for frame in wire(d)] == [b'hey check out the site']
+    observed(d)
+    wait(d, 30)
+    assert len(wire(d)) == 1 and d.session.broadcast.waiting is None
+    assert sum('broadcast pending' in line for line in d.said) == 1
+
+
+@pytest.mark.parametrize('command', ['/all force', '/all force right now'])
+def test_force_sends_at_once_on_a_busy_channel(command):
+    d = desk()
+    busy_pending(d)
+    d.session.command(command)
+    d.tick()
+    text = command[len('/all force '):] or 'hey check out the site'
+    assert [decode_ui(frame, command=1).info for frame in wire(d)] == [text.encode()]
+    assert d.session.broadcast.active and d.session.broadcast.waiting is None
+
+
+def test_force_with_nothing_pending_says_so():
+    d = desk()
+    select(d)
+    d.session.command('/all force')
+    assert d.said[-1] == 'No broadcast pending; /all force TEXT sends now'
+    assert not wire(d)
+
+
+def test_a_second_broadcast_while_one_is_pending_replaces_it():
+    from hfmodem.contact.vchat import BEACON_CLEAR_S
+    d = desk()
+    busy_pending(d, 'first')
+    d.session.command('/all second')
+    assert d.said[-1].startswith('pending broadcast replaced; waiting for')
+    d.hear('BUSY OFF')
+    wait(d, BEACON_CLEAR_S + 1)
+    assert [decode_ui(frame, command=1).info for frame in wire(d)] == [b'second']
+
+
+def test_stop_cancels_a_pending_broadcast():
+    from hfmodem.contact.vchat import BEACON_CLEAR_S
+    d = desk()
+    busy_pending(d)
+    d.session.command('/stop')
+    assert d.said[-1] == 'Pending broadcast cancelled; nothing sent'
+    d.hear('BUSY OFF')
+    wait(d, BEACON_CLEAR_S + 5)
+    assert not wire(d) and d.session.broadcast.waiting is None
 
 
 def test_explicit_calling_frequency_selection_sends_and_restores_monitoring():
@@ -436,7 +513,6 @@ def test_automatic_band_hop_warns_and_preserves_outstanding_notice_count():
     d = desk()
     start(d, directed=True)
     d.do('/stop')
-    d.session.hopping.readiness.update({40: 'ready', 20: 'ready'})
     d.do('/beacon hop 40 20')
     d.tick()
     assert d.flow.band == 40 and d.flow.dial == 7105000
@@ -455,7 +531,6 @@ def test_automatic_band_hop_warns_and_preserves_outstanding_notice_count():
 def completed_broadcast_with_keyer(*, hopping=False, directed=False):
     d = desk()
     if hopping:
-        d.session.hopping.readiness.update({40: 'ready', 20: 'ready'})
         d.do('/beacon hop 40 20')
         d.session.hopping.due = d.session._beacon_due = float('inf')
     start(d, directed=hopping or directed)
@@ -1209,7 +1284,7 @@ def test_stop_preserves_beacon_schedule_and_does_not_wait_for_unkey():
 
 
 def test_reconnect_keeps_and_repeats_possibly_outstanding_count():
-    from hfmodem.contact.varac import HostError
+    from hfmodem.contact.vchat import HostError
     d = desk()
     start(d)
     d.host.command.incoming.append(b'')
@@ -1463,7 +1538,7 @@ def test_directed_notice_does_not_disarm_new_contact(change):
 
 
 def test_directed_notice_preflight_failure_restores_auto_off_arm():
-    from hfmodem.contact.varac import HostError
+    from hfmodem.contact.vchat import HostError
     d = desk()
     d.do('/auto off')
     rig_line(d)

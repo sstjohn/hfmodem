@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import signal
 from contextlib import nullcontext
+import functools
 import hashlib
 import os
 import logging
@@ -124,6 +125,77 @@ def cat_driver(cfg: StationConfig):
     return None
 
 
+def chat_config(cfg: StationConfig, dial: int, rigctld: str | None = None, *, protocols=('vara', 'pactor'),
+                ptt_device=None, tx_device=None, rx_device=None, expect_model=None) -> StationConfig:
+    """The station file as a console chat owns it: the chat's protocols alone, on `dial`.
+
+    The PTC is private to the console, and VARA serves no host: the console
+    attaches to its lane in process. The launcher's rigctld stays the one CAT
+    owner unless the rig keys over CAT, and the devices and model it named are
+    the ones this station opens and checks.
+    """
+    from dataclasses import replace
+    from hfmodem.core.band import DIAL_OFFSET_HZ
+    from hfmodem.core.config import ProtocolConfig
+    hosts = {'vara': dict(host=''), 'pactor': dict(host='ptc', pty='')}
+    chosen = {name: replace(cfg.protocols.get(name, ProtocolConfig()), enabled=True, **hosts[name])
+              for name in protocols}
+    protocols = {name: replace(protocol, enabled=False) for name, protocol in cfg.protocols.items()} | chosen
+    rig = replace(cfg.rig, centre_hz=dial + DIAL_OFFSET_HZ)
+    if rigctld:
+        host, _, port = rigctld.rpartition(':')
+        rig = replace(rig, host=host or rig.host, port=int(port))
+        if rig.ptt.backend != 'cat':
+            rig = replace(rig, cat='rigctld')
+    if ptt_device and rig.ptt.backend != 'cat':
+        rig = replace(rig, ptt=replace(rig.ptt, port=ptt_device))
+    if expect_model and not rig.identity:
+        rig = replace(rig, identity=expect_model)
+    audio = replace(cfg.audio, input=rx_device or cfg.audio.input, output=tx_device or cfg.audio.output)
+    return replace(cfg, rig=rig, audio=audio, protocols=protocols)
+
+
+def pactor_chat_config(cfg: StationConfig, dial: int, rigctld: str | None = None, **devices) -> StationConfig:
+    """The station file as the console's PACTOR chat owns it: PACTOR alone."""
+    return chat_config(cfg, dial, rigctld, protocols=('pactor',), **devices)
+
+
+#: A station tick longer than this leaves PACTOR within a second of its capture stall.
+HELD_LANES_S = 1.0
+#: While a PACTOR contact is up, tick work this long is said: the contact owner
+#: shares the interpreter and the lane lock with it, against a 20-30 ms key budget.
+CONTACT_HELD_S = .02
+
+
+class _Held:
+    """Where one station tick spent its time, said when it held the lanes too long."""
+
+    def __init__(self, start):
+        self.start = self.last = start
+        self.spent = []
+
+    def mark(self, what):
+        now = time.monotonic()
+        self.spent.append((what, now - self.last))
+        self.last = now
+
+    def report(self, trace, limit=None, *, quiet_until=0.):
+        """Say a tick that held the lanes past `limit`; True when it was said."""
+        limit = HELD_LANES_S if limit is None else limit
+        # The tick's own wait is idle; everything else is the lanes held.
+        held = sum(seconds for what, seconds in self.spent if what != "wait")
+        if held < limit:
+            return False
+        if trace is not None:
+            trace.hold(self.start, self.last, self.spent)
+        if self.last < quiet_until:
+            return False
+        parts = ", ".join(f"{what} {seconds * 1e3:.0f} ms" for what, seconds in self.spent
+                          if what != "wait" and seconds >= limit / 20)
+        print(f"station lanes held {held * 1e3:.0f} ms: {parts}", flush=True)
+        return True
+
+
 class Station:
     """Everything, wired together, in the order above."""
 
@@ -156,6 +228,7 @@ class Station:
         self._lifecycle = threading.Lock()
         self._poll_stop = threading.Event()
         self._poll_thread = None
+        self._contact_held_said = float("-inf")
         self._last_inode_check = time.monotonic()
         from hfmodem.core import identification
         st = getattr(cfg, "station", None)
@@ -171,6 +244,10 @@ class Station:
         self.arbiter: TxArbiter | None = None
         from hfmodem.station.diagnostics import Diagnostics
         self.diagnostics = Diagnostics()
+        from collections import deque
+        #: Completed transmissions and received PACTOR packets for an attended
+        #: console: appended by the keying and link threads, drained by the console's own.
+        self.transmissions = deque(maxlen=256)
         self.lanes: dict[str, object] = {}
         self.hosts: dict = {}
         self._stop = threading.Event()
@@ -247,6 +324,14 @@ class Station:
                 self.recording_boundaries = self.capture.boundaries
                 self.recording_positions = self.capture.positions
             self.audio.subscribe(self.capture)
+            print(f'station capture: {self.capture.directory.name}', flush=True)
+        if self.replay is None and self.recording_policy.policy != 'off' and hasattr(self.audio, 'trace'):
+            from hfmodem.core.cbtrace import CallbackTrace
+            # What made a callback late is named nowhere else: the card's flag says only that it was.
+            self.audio.trace = CallbackTrace(blocksize=self.audio.blocksize)
+            self.audio.trace.watch_gc()
+            if os.environ.get("HFMODEM_STALL_WATCH") == "1":
+                self.audio.trace.watch_stalls()
         self.audio.open()
         return self.audio
 
@@ -337,12 +422,13 @@ class Station:
         from hfmodem.core.audio import StreamLane
         from hfmodem.station.preflight import DWELL_S
         check = self._preflight
+        start = self.audio.underruns, self.audio.overflows
         check.tap = self.audio.subscribe(StreamLane(CARD_RATE_HZ))
         try:
             if wait_until(self._stop.wait, time.monotonic() + DWELL_S):
                 raise RigError("shutdown requested")
             check._duplex(check._read()[0], reference)
-            check._xruns(self.audio)
+            check._xruns(self.audio, start)
             check._offset(self.audio)
             check._keying(self.audio, self.rig)
             self._check_own_cancelled()
@@ -513,6 +599,8 @@ class Station:
                 from hfmodem.station import hosts
                 self.hosts = hosts.build(self.cfg, station=self, failed=self.failed,
                                          retain=self.hosts)
+                if self.replay is None:
+                    self.audio.freeze()
                 self._check_own_cancelled()
                 self._poll_stop.clear()
                 self._poll_thread = threading.Thread(target=self._poll, name="station-lanes", daemon=True)
@@ -628,6 +716,10 @@ class Station:
                 close(name, lane.stop)
             if hasattr(lane, "release_dial_pin"):
                 close(f"{name} dial pin", lane.release_dial_pin)
+        errand = getattr(self.arbiter, "_errand", None)
+        if identify and errand is not None and not join(
+                errand, time.monotonic() + self.cfg.rig.max_key_s + self.cfg.rig.ptt.settle_s + 5):
+            failures.append("ID errand")
         if identify and not failures:
             close("closing CW ID", self.identify)
         if self.arbiter is not None:
@@ -653,6 +745,12 @@ class Station:
                 close("CAT", driver.close)
         if self.audio is not None:
             close("audio", self.audio.close)
+            trace = getattr(self.audio, "trace", None)
+            if trace is not None and self.capture is not None:
+                trace.unwatch_gc()
+                trace.unwatch_stalls()
+                close("callback trace", lambda: trace.save(self.capture.directory / "callback-trace.npz"),
+                      thread_report=False)
         if self.capture is not None:
             close("capture", self.capture.close)
             self.capture = None
@@ -703,13 +801,15 @@ class Station:
                 pass
 
     def _poll(self):
+        done, dial = threading.Event(), None
         try:
             self.audio.breathe()
+            if getattr(self.rig, "asynchronous", False):
+                dial = threading.Thread(target=self._refresh_idle_dial, args=(done,),
+                                        name="station-dial", daemon=True)
+                dial.start()
             while not self._poll_stop.is_set():
                 self._tick()
-                if (getattr(self.rig, "asynchronous", False)
-                        and not any(lane.active for lane in self.lanes.values())):
-                    self.rig.refresh_idle_dial()
                 if (self.rig is not None and self.rig.retired
                         and getattr(self.rig, "_panic_confirmed", None) is False
                         and self.state != "failed"):
@@ -719,12 +819,34 @@ class Station:
                     self._stop.set()
                     return
         except BaseException as exc:
-            self._state("failed", str(exc))
-            self.stop_transmit()
-            for lane in self.lanes.values():
-                if hasattr(lane, "release_dial_pin"):
-                    lane.release_dial_pin()
-            self._stop.set()
+            self._poll_failed(exc)
+        finally:
+            done.set()
+            if dial is not None:
+                dial.join()
+
+    def _refresh_idle_dial(self, done):
+        # Its own thread because rigctld can take a CAT deadline to answer, and
+        # the lanes it would stall back up into the receivers. The key path never
+        # waits on this read: the rig keys through a CAT hold it only tries.
+        try:
+            while not done.wait(.1):
+                arbiter = self.arbiter
+                if (not self._stop.is_set() and not self._poll_stop.is_set()
+                        and not any(lane.active for lane in self.lanes.values())
+                        and (arbiter is None or arbiter.idle)):
+                    self.rig.refresh_idle_dial()
+        except BaseException as exc:
+            self._poll_failed(exc)
+
+    def _poll_failed(self, exc):
+        print(f"station failed: {exc}", file=sys.stderr, flush=True)
+        self._state("failed", str(exc))
+        self.stop_transmit()
+        for lane in self.lanes.values():
+            if hasattr(lane, "release_dial_pin"):
+                lane.release_dial_pin()
+        self._stop.set()
 
     def _main_work(self, fn):
         result, errors = [], []
@@ -822,40 +944,66 @@ class Station:
                     # Before the submit margin: a CAT round trip inside it
                     # would make the placed ID late to its slot.
                     self._held_dial = (hold, self.rig.dial())
-                # Submitting takes the transmitter at once and blocks this tick
-                # until the key, so a placed ID is submitted only just before it.
+                # Submitting takes the transmitter at once and holds it until
+                # the key, so a placed ID is submitted only just before it.
                 submit_from, at = hold.place()
                 if self.audio.samples < submit_from:
                     return
-            self.identify(at=at, dial=None if at is None else self._held_dial[1])
-        except MissedIndex as exc:
-            hold.missed(exc)
-            print(f"identification missed its slot: {exc}", file=sys.stderr)
+                emission = self._ident_emission(self._held_dial[1])
+            else:
+                # A refused attempt must cost the lanes no CAT round trip, so the
+                # dial is read on the errand, once the ID is admitted.
+                emission = functools.partial(self._ident_emission, None)
         except Exception as exc:            # noqa: BLE001
             print(f"identification failed: {exc}", file=sys.stderr)
+            return
 
-    def identify(self, *, at=None, dial=None):
+        def done(failure):
+            if failure is None:
+                self._ident_sent()
+                return
+            if isinstance(failure, MissedIndex) and hold is not None:
+                hold.missed(failure)
+                print(f"identification missed its slot: {failure}", file=sys.stderr)
+            else:
+                print(f"identification failed: {failure}", file=sys.stderr)
+            self.transmissions.append(dict(label=f'ID {arb.identity.mycall}', outcome='error', reason=str(failure)))
+        # The arbiter's errand holds its own thread through the keyed ID, so the
+        # lanes go on feeding every receiver, and it takes one ID at a time.
+        arb.identify_if_free(emission, at=at, done=done)
+
+    def _ident_emission(self, dial):
         from hfmodem.core import cwid
         from hfmodem.core.regulatory import centred
+        return centred(self.rig.dial() if dial is None else dial, cwid.BANDWIDTH_HZ,
+                       centre_hz=self.arbiter.identity.tone_hz, power_w=self.cfg.declared_power_w)
+
+    def identify(self, *, at=None, dial=None):
         if self.arbiter is not None and self.arbiter.identity is not None:
-            self.arbiter.identify(centred(self.rig.dial() if dial is None else dial,
-                                         cwid.BANDWIDTH_HZ,
-                                         centre_hz=self.arbiter.identity.tone_hz,
-                                         power_w=self.cfg.declared_power_w), at=at)
-            self._ident_seq += 1
-            # identify() raises unless containment read the line back low.
-            self._ident_events.record('completed', self._ident_seq, outcome='sent',
-                                      call=self.arbiter.identity.mycall,
-                                      unkey_confirmed=None if getattr(self.rig, "asynchronous", False) else True)
-            self._report_advisories()   # its PTT ON and OFF ahead of its record
-            for line in self._ident_events.lines():
-                print(line, flush=True)
+            self.arbiter.identify(self._ident_emission(dial), at=at)
+            self._ident_sent()
+
+    def _ident_sent(self):
+        self._ident_seq += 1
+        # A sent ID means containment read the line back low; a CAT rig's unkey is not read back.
+        confirmed = None if getattr(self.rig, "asynchronous", False) else True
+        self._ident_events.record('completed', self._ident_seq, outcome='sent',
+                                  call=self.arbiter.identity.mycall, unkey_confirmed=confirmed)
+        self.transmissions.append(dict(label=f'ID {self.arbiter.identity.mycall}',
+                                       outcome='sent' if confirmed else 'unconfirmed'))
+        self._report_advisories()   # its PTT ON and OFF ahead of its record
+        for line in self._ident_events.lines():
+            print(line, flush=True)
 
     def _report_advisories(self) -> None:
-        advisories = getattr(self.rig, "advisories", None)
         try:
-            while advisories:
-                print(advisories.popleft(), flush=True)
+            for advisories in (getattr(self.rig, "advisories", None), getattr(self.audio, "notices", None)):
+                while advisories:
+                    try:
+                        line = advisories.popleft()
+                    except IndexError:
+                        break       # the lanes and the ID errand both report
+                    print(line, flush=True)
         except OSError:
             pass    # an advisory line the transcript cannot take never stops the station
 
@@ -863,20 +1011,26 @@ class Station:
         if self._stop.is_set():
             self._poll_stop.wait(0.05)
             return
+        held = _Held(time.monotonic())
         self._identify_if_due()
+        held.mark("identification")
         self._report_advisories()
         events = getattr(getattr(self, 'service', None), 'events', None)
         self.diagnostics.drain(arbiter=self.arbiter, rig=self.rig,
                                publish=events.publish if events is not None else None)
+        held.mark("diagnostics")
         if self._stop.is_set():
             return
         if self.replay is not None:
             self.audio.pump(32)
+            held.mark("replay pump")
         else:
             self._poll_stop.wait(0.05)
+            held.mark("wait")
         if self.capture is not None:
             self.capture.drain()
-        for lane in self.lanes.values():
+            held.mark("capture drain")
+        for name, lane in self.lanes.items():
             if self._stop.is_set():
                 break
             poll = getattr(lane, "poll", None)
@@ -887,6 +1041,15 @@ class Station:
                 poll()
                 if sync_pin is not None:
                     sync_pin()
+                held.mark(f"{name} lane")
+        contact = getattr(self.lanes.get("pactor"), "active", False)
+        if contact:
+            # One line a second at most: a contact can hold every tick.
+            if held.report(getattr(self.audio, "trace", None), CONTACT_HELD_S,
+                           quiet_until=self._contact_held_said + 1):
+                self._contact_held_said = held.last
+        else:
+            held.report(getattr(self.audio, "trace", None))
 
     def _signal(self, signum, frame):
         # The arm's explicit stop request may duplicate a terminal interrupt.

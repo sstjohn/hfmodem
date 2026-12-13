@@ -44,7 +44,7 @@ def build_parser():
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ['--chat']:
-        from varac_chat import main as chat
+        from chat_terminal import main as chat
         return chat(argv[1:])
     ap = build_parser()
     args = ap.parse_args(argv)

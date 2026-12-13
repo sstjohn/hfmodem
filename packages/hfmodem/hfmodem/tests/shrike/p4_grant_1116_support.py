@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Authenticated post-first-grant replay; no fabricated peer replies."""
+from hfmodem.tests.evidence import optional_path as evidence_path
 import contextlib
 import hashlib
 import io
@@ -74,8 +75,7 @@ def replay(*, queued=False, breakin=True, legacy=False, silent=False, stall_ms=0
     tx.p4_probe.values = (7, 38)
     tx.p4_probe.peer_breakin = True
     args = tx.p4_link_options
-    for name, value in dict(data='body',  normal_ack='parity',
-                            hold_cycles=16, breakin='body', chirp_ack='toggle',
+    for name, value in dict(data='body', hold_cycles=16, breakin='body',
                             train_policy='repeat', irs_silent_cycles=0,
                             rx_scan='legacy', rx_timing_trace=True).items():
         setattr(args, 'p4_' + name, value)
@@ -227,8 +227,7 @@ def replay(*, queued=False, breakin=True, legacy=False, silent=False, stall_ms=0
 
     with contextlib.ExitStack() as stack:
         if clock == 'declared':
-            from hfmodem.tests.shrike.r2_replay import ROOT
-            helper = ROOT / 'working/p4-plan-0930/designs-1001/receive_forms_replay.py'
+            helper = evidence_path('data/evidence/fde2041ccb2375244f9a86637297c9c9108c33a7702813d15d4e88f49916c9eb/receive_forms_replay.py')
             spec = importlib.util.spec_from_file_location('grant_declared_clock', helper)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)

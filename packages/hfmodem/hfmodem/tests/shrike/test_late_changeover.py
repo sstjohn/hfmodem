@@ -3,7 +3,7 @@
 
 """A CS3 the post-key flush delivers must rotate the next cycle's grid.
 
-KB5LZK 2026-09-07 21:57 CDT (`working/onair-0907-2057`): CS3 at 223.65 s changed
+KB5LZK 2026-09-07 21:57 CDT (`data/evidence/fac59339a592fea2c18e4dc1675073f802c219870a90f090c353958e16cb44c3`): CS3 at 223.65 s changed
 the role to IRS after the cycle had snapshotted it, and the next cycle compared
 against the snapshot, read "role unchanged", and kept transmitting on a grid still
 phased for sending. Every reply after it fell ~0.5 s outside the window.

@@ -2,9 +2,10 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Chat-owned recording and monitor fanout from a borrowed station capture.
 
-Only the capture callback queues copies. The controller owner calls ``drain``
-to schedule fanout on the sole recording worker. Disk drains, contact cutouts
-and final storage must retire before chat admission can be released.
+Only the capture callback queues copies. A pump thread, and the controller owner
+through ``drain``, schedule fanout on the sole recording worker: the owner can be
+away tuning for longer than any queue holds. Disk drains, contact cutouts and
+final storage must retire before chat admission can be released.
 """
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -14,8 +15,15 @@ import time
 
 import numpy as np
 
+from hfmodem.core import gil
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfhost.waits import join, result
+
+OVERFLOW = 'chat capture queue overflow'
+#: How often the pump hands the worker what the callback queued.
+PUMP_S = 0.05
+#: Gaps kept as evidence; past this they are only counted.
+GAP_EVIDENCE = 1024
 
 
 @dataclass(frozen=True)
@@ -74,7 +82,7 @@ class ChatCapture:
     """
 
     def __init__(self, audio, recorder, monitor=None, *, keyed=lambda: False,
-                 capacity_samples=10 * CARD_RATE_HZ, max_chunks=256,
+                 capacity_samples=10 * CARD_RATE_HZ, max_chunks=4096,
                  contact_log=None):
         if capacity_samples <= 0 or max_chunks <= 0:
             raise ValueError('capture queue bounds must be positive')
@@ -92,16 +100,27 @@ class ChatCapture:
         self._closing = self._detached = self._closed = False
         self._failure = None
         self.gaps = []
+        self.gaps_dropped = 0
+        self._heard = []
+        self._after_overflow = False
+        #: Backlogs dropped on overflow. Recording is best effort: the chat goes on.
+        self.overflows = 0
+        self._overflow_said = False
         self._saves = []
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='chat-capture')
         self._finalizer = None
         self._drain_future = None
+        self._schedule_lock = threading.Lock()
+        self._pump_stop = threading.Event()
+        self._pump_error = None
         self.recorder.facts.update(station_origin_sample=self.origin)
         try:
             audio.subscribe(self, removable=True)
         except BaseException:
             self._worker.shutdown(wait=False, cancel_futures=True)
             raise
+        self._pump_thread = threading.Thread(target=self._pump, name='chat-capture-pump', daemon=True)
+        self._pump_thread.start()
 
     @property
     def position(self):
@@ -117,6 +136,26 @@ class ChatCapture:
         if self._failure is None:
             self._failure = RuntimeError(message)
 
+    def _overflow(self, at):
+        """Under the lock: drop our own queued backlog, never the session. The
+        recording pads the hole with silence, so later offsets stay true."""
+        old = self._queue
+        dropped = [item for item in old if isinstance(item, _Chunk)]
+        kept = deque(item for item in old if isinstance(item, CaptureGap))
+        if not (kept and kept[-1].cause == OVERFLOW):
+            self.overflows += 1
+            kept.append(CaptureGap(dropped[0].at if dropped else int(at), None, OVERFLOW))
+        self._queue = kept
+        self._queued_samples -= sum(len(chunk.samples) for chunk in dropped)
+        self._buffered_chunks += len(kept) - len(old)
+
+    def overflow_notice(self):
+        """Once per capture: what the operator is told when recording first fell behind."""
+        if self.overflows and not self._overflow_said:
+            self._overflow_said = True
+            return 'chat recording fell behind and dropped audio; the recording is incomplete, the chat continues'
+        return None
+
     def push(self, block):
         """Audio callback: bounded copied samples, no file writes or consumers."""
         with self._lock:
@@ -128,7 +167,7 @@ class ChatCapture:
                 return
             if (self._queued_samples + len(samples) > self._capacity
                     or self._buffered_chunks >= self._max_chunks):
-                self._fail('chat capture queue overflow; recording is incomplete')
+                self._overflow(block.n0 + skip)
                 return
             try:
                 chunk = _Chunk(block.n0 + skip,
@@ -146,7 +185,7 @@ class ChatCapture:
             if self._detached or self._failure is not None:
                 return
             if self._buffered_chunks >= self._max_chunks:
-                self._fail('chat capture gap queue overflow; recording is incomplete')
+                self._overflow(card_index)
                 return
             self._queue.append(CaptureGap(int(card_index), None, str(cause)))
             self._buffered_chunks += 1
@@ -158,60 +197,104 @@ class ChatCapture:
         # Audio's receive-lane flush must never cut our keyed recording samples.
         pass
 
+    def _hear(self):
+        # One frame per batch: each put wakes the queue's feeder thread, and at one
+        # per callback block those switches crowded the audio callback.
+        if self._heard:
+            self.monitor.put(np.concatenate(self._heard))
+            self._heard = []
+
     def _gap(self, gap):
-        if len(self.gaps) >= 1024:
-            raise RuntimeError('chat capture gap evidence overflow')
-        self.gaps.append(gap)
+        if len(self.gaps) >= GAP_EVIDENCE:
+            self.gaps_dropped += 1
+        else:
+            self.gaps.append(gap)
         if self.monitor is not None:
+            self._hear()
             # SlotWatch's existing queued gap protocol resets decoder continuity.
             self.monitor.put(('gap', 0 if gap.end is None else gap.end - gap.at))
 
-    def drain(self):
-        """Owner-only nonblocking scheduling, bounded across queued/active audio."""
-        if self._finalizer is not None:
-            raise RuntimeError('chat capture finalization already started')
-        self._check_saves()
+    def _schedule(self):
+        """Under `_schedule_lock`: at most one batch in flight, then all that queued.
+        True when a batch was submitted."""
         if self._drain_future is not None:
             if not self._drain_future.done():
-                return self._drain_future
+                return False
             self._drain_future.result()
         with self._lock:
             queued, self._queue = self._queue, deque()
         if queued:
             self._drain_future = self._worker.submit(self._process_chunks, queued)
-        elif self._failure is not None:
+        return bool(queued)
+
+    def _pump(self):
+        try:
+            while not self._pump_stop.wait(PUMP_S):
+                with self._schedule_lock:
+                    if self._pump_stop.is_set():
+                        return
+                    self._schedule()
+        except BaseException as error:
+            self._pump_error = error    # the owner's next drain reports it
+
+    def _stop_pump(self):
+        """Past the lock the pump submits nothing more; it is joined with the worker."""
+        self._pump_stop.set()
+        with self._schedule_lock:
+            pass
+
+    def drain(self):
+        """Owner nonblocking scheduling, bounded across queued/active audio; the
+        owner's call is where a recording failure surfaces."""
+        if self._finalizer is not None:
+            raise RuntimeError('chat capture finalization already started')
+        self._check_saves()
+        if self._pump_error is not None:
+            raise self._pump_error
+        with self._schedule_lock:
+            submitted = self._schedule()
+        if (not submitted and self._failure is not None
+                and (self._drain_future is None or self._drain_future.done())):
             raise self._failure
         return self._drain_future
 
+    @gil.joined()
     def _process_chunks(self, queued):
+        through = self.flushed_through
         try:
             for item in queued:
                 if isinstance(item, CaptureGap):
                     self._gap(item)
+                    self._after_overflow = item.cause == OVERFLOW or self._after_overflow
                     continue
-                if item.at < self.flushed_through:
+                if item.at < through:
                     raise RuntimeError('chat capture indices overlap or regress')
-                if item.at > self.flushed_through:
-                    gap = CaptureGap(self.flushed_through, item.at, 'capture index gap')
+                if item.at > through:
+                    gap = CaptureGap(through, item.at, 'capture index gap')
                     self._gap(gap)
                     # Preserve card-to-file offsets. Pad in bounded pieces and
                     # identify every inserted interval in recording provenance.
                     remaining = gap.end - gap.at
-                    if remaining > self._capacity:
+                    if remaining > self._capacity and not self._after_overflow:
                         raise RuntimeError('capture index gap exceeds padding bound')
                     while remaining:
                         n = min(remaining, CARD_RATE_HZ)
                         self.recorder.push(np.zeros(n, np.float32))
-                        self.recorder.drain()
                         remaining -= n
+                self._after_overflow = False
                 self.recorder.push(item.samples)
-                self.recorder.drain()
-                self.flushed_through = item.at + len(item.samples)
+                through = item.at + len(item.samples)
                 if self.monitor is not None:
-                    self.monitor.put(np.zeros_like(item.samples) if item.keyed else item.samples.copy())
+                    self._heard.append(np.zeros_like(item.samples) if item.keyed else item.samples)
+            if self.monitor is not None:
+                self._hear()
+            # One write, and one header patch, per batch rather than per block.
+            self.recorder.drain()
+            self.flushed_through = through
         except Exception as error:
             self._fail(f'chat capture drain failed: {error}')
         finally:
+            self._heard = []
             with self._lock:
                 self._queued_samples -= sum(len(item.samples) for item in queued if isinstance(item, _Chunk))
                 self._buffered_chunks -= len(queued)
@@ -272,12 +355,14 @@ class ChatCapture:
                 pending.append(future)
         self._saves = pending
 
+    @gil.joined()
     def _finalize(self):
         self.recorder.facts.update(
             station_origin_sample=self.origin,
             station_end_sample=self.flushed_through,
             capture_gaps=[dict(at=gap.at, end=gap.end, cause=gap.cause) for gap in self.gaps],
-            chat_capture_incomplete=self._failure is not None)
+            capture_gaps_dropped=self.gaps_dropped, chat_capture_overflows=self.overflows,
+            chat_capture_incomplete=self._failure is not None or self.overflows > 0)
         try:
             if self.monitor is not None:
                 self.monitor.close()
@@ -297,6 +382,7 @@ class ChatCapture:
         if not self._detached:
             self.audio.unsubscribe(self, timeout=max(0, end - time.monotonic()))
             self._detached = True
+        self._stop_pump()
         if self._finalizer is None:
             try:
                 self.flush_through(self.received_through, deadline=end)
@@ -310,7 +396,7 @@ class ChatCapture:
                     raise
             self._finalizer = self._worker.submit(self._finalize)
             self._worker.shutdown(wait=False)
-        for worker in tuple(self._worker._threads):
+        for worker in (self._pump_thread, *self._worker._threads):
             if not join(worker, end):
                 raise RuntimeError('chat capture worker retirement still pending')
         try:

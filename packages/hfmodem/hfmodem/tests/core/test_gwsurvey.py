@@ -66,7 +66,7 @@ LINK_SETUP = "[   13.48] link-setup       from N9CALL  (CRC ok)"
 CR_OFF_FREQUENCY = ("[    1.98] CR               calling WM4RB, -47 Hz off frequency"
                     "  (31/31 payload, 8/10 preamble)")
 
-# Real off-air lines, `working/gwsurvey/run-20260804-2347Z/K5DAT-13_7104.7k.vara.txt`:
+# Real off-air lines, `data/evidence/923f41c695ead97c689d76c1a5efa17dd7bb70c3061e9c775fdfa4b2dde8c0f8/K5DAT-13_7104.7k.vara.txt`:
 # an answer the scanner could not put a callsign to, and the shapes around it.
 ANSWER_UNNAMED = ("[   35.13] connect-response to a station not on the candidate "
                   "list  (3/15 payload, 7/8 preamble)")
@@ -94,7 +94,7 @@ ID_W8MW = "    5.73  0x30 IDFrame          sess 0xFF  W8MW  EN72"
 KE8LVA_GREETING = ("    1.85  0x51 4PSK.500.100.O   sess 0x51  128 B  "
                    "524d53205472696d6f646520312e342e…")
 
-# Real off-air, `working/gwsurvey/run-20260804-2347Z/KB8AY_3586.5k.kestrel500.txt`
+# Real off-air, `data/evidence/27838c36e4b755105187fdaee759766a0f506547b42664d7e64f07ff9ea5244b/KB8AY_3586.5k.kestrel500.txt`
 # and `.besra.txt`.
 BW500_SHAPE = "   42.49  BW500 data    CRC FAIL  self-consistency 0.793"
 BESRA_SHAPE = "   90.43  0x55 16QAM.500.100.O  sess 0x00  !CRC/RS FAIL"

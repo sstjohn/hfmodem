@@ -21,9 +21,6 @@ def executable_path(name, environ=None, *, required=False):
         if found is None:
             managed = windows_hamlib.installed_directories(env) if tool in ('rigctl', 'rigctld') else ()
             found = windows_tools.executable_path(name, env, directories=managed)
-        if found is None and tool in ('rigctl', 'rigctld'):
-            local = os.path.expanduser('~/src/radio/hamlib/_install/bin')
-            found = windows_tools.executable_path(name, {**env, 'PATH': local})
     else:
         found = (shutil.which(name) if environ is None
                  else shutil.which(name, path=environ.get('PATH', '')))

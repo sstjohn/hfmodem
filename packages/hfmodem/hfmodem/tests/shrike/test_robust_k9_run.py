@@ -161,7 +161,7 @@ def test_terminal_during_opening_read_stops_before_next_key(tmp_path, monkeypatc
             if terminal == 'pending':
                 host.arq._qrt_pending = True
                 assert host.arq.terminal_pending
-                assert host.arq.state in onair.LINKED
+                assert host.arq.robust_setup
             else:
                 host.arq.on_host_abort()
                 assert host.arq.state not in onair.LINKED

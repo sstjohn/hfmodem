@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from . import chat_state as s
 from .chat_controller import Disposition, TERMINAL
-from . import varac as v
+from . import vchat as v
 
 SERVICE_FAMILIES = {
     'bbs.list': 'directory', 'bbs.get': 'file', 'bbs.request': 'file',
@@ -641,8 +641,7 @@ class SessionAdapter:
                   pending, data_text, c._stream_poisoned,
                   (self._credits,) if self._credits.acknowledged_bytes or self._credits.discarded_bytes else ())
         reason = ('closing' if se._closing or se._quitting else 'passive-follow' if se._follow_tuned else
-                  'broadcast' if se.broadcast.selected is not None else
-                  'unready-band' if se.auto and not se._auto_answer else None)
+                  'broadcast' if se.broadcast.selected is not None else None)
         reporter = tuple((str(k), str(val)) for k, val in se.reporter.status().items()) if se.reporter else (('enabled', 'false'),)
         policy = s.Policy(se.auto, se._auto_answer and reason is None,
                           'off' if not se.auto else 'suspended' if reason else 'on', reason,
@@ -650,7 +649,7 @@ class SessionAdapter:
                           se.verbose, reporter)
         h = se.hopping
         hop = s.Hop(h.active, h.auto, tuple(h.bands), getattr(h, 'minutes', None), h.due,
-                    h.pending, h.paused, tuple(h.readiness.items()), tuple(h.last_tx.items()))
+                    h.pending, h.paused, tuple(h.last_tx.items()))
         beacon = s.Beacon(se.beacon, se._beacon_due, se._beacon_expires, se._beacon_last,
                          se._beacon_now or None, self._beacon_id, c.advanced_beacon_available,
                          se._beacon_generation, se.beacon_pause_reason(line_state=lambda: self._line), hop)
@@ -815,7 +814,7 @@ class SessionAdapter:
                 if self._line is True:
                     raise ValueError('keying line HIGH')
                 if isinstance(action, s.BroadcastSend):
-                    if self._line is not False or c.busy or se.broadcast.selected != se.flow.dial or se.broadcast.selected is None:
+                    if self._line is not False or se.broadcast.selected != se.flow.dial or se.broadcast.selected is None:
                         raise ValueError('broadcast channel or unkey not ready')
                     from ..kestrel.broadcast import Broadcast
                     from ..kestrel.rx.broadcast import packetize
@@ -1030,8 +1029,6 @@ class SessionAdapter:
             se.follow(a.target)
         elif isinstance(a, s.BandSet):
             se.change_band(a.band_m)
-        elif isinstance(a, s.BandReady):
-            se.band_ready(a.ready)
         elif isinstance(a, s.BroadcastSelect):
             se.broadcast.command('cf' if a.slot is None else f'slot {a.slot}')
         elif isinstance(a, s.BroadcastOff):

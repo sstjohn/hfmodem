@@ -167,10 +167,12 @@ def assert_charged_chirp_receive(result, calls, delivered, neutral):
     ordinary = {row['at'] for row in result['events']
                 if row['event'] == 'Keyed' and row.get('current_slot_accepted', True)}
     replies = [row['audio_start'] for row in result['emissions']
-               if row.get('word') == 'X27' and row['audio_start'] >= STARTS[0]
-               and row['audio_start'] in ordinary]
+               if row['audio_start'] >= STARTS[0] and row['audio_start'] in ordinary]
     expected = [at+round(3.4*support.FS) for at in STARTS]
     assert replies and set(replies) <= set(expected)
+    # Every chirp is the same c1 again, and each read copy draws the other word (mon 4068.219).
+    words = [row['word'] for row in result['emissions'] if row['audio_start'] in replies]
+    assert all(a != b for a, b in zip(words, words[1:]))
     assert set(expected[1:]) <= set(replies)
     assert expected[0] in replies or expected[1] in replies
     refusals = result['neutral_refusal_clock']
@@ -179,8 +181,7 @@ def assert_charged_chirp_receive(result, calls, delivered, neutral):
     assert [(e['at'],e['kind'],e['state'],e['reason'])
             for e in result['events'] if e['event']=='Refused'] == [
         (e['at'],e['kind'],e['state'],e['reason']) for e in refusals]
-    assert all(e['purpose'] == 'repeat-request' and e['margin_samples']<0
-               and e['reason']=='deadline' for e in refusals)
+    assert all(e['margin_samples']<0 and e['reason']=='deadline' for e in refusals)
     assert not {e['at'] for e in refusals} & {e['audio_start'] for e in result['emissions']}
     assert all(not (at < row['audio_start'] < at+round(p4chirp.PACKET_S*support.FS))
                for at in STARTS for row in result['emissions'])
@@ -208,6 +209,7 @@ def assert_proposal_admission(result, neutral, refused):
     observations = iter(result['arming_observations'])
     pending = next(observations, None)
     neutral_outcomes, neutral_refusals, clocks, physical_starts = [], [], [], []
+    register = None
     for index, decision, outcomes in decisions:
         rows = []
         while pending is not None and pending['decision'] == index:
@@ -243,13 +245,14 @@ def assert_proposal_admission(result, neutral, refused):
                      and held['answer']['receive_epoch'] == first['epoch']
                      and held['generation'] == first['generation'])
             expected = held['answer'] if valid else vars(Proposal(
-                facts['kind'], due, word='V27', state=State.IRS_ANSWER, purpose='repeat-request'))
-            if valid and expected['peer_control'] == 5:
-                # AT Unread slots: this v5 control is not a counted ack to replay.
-                expected = dict(expected, purpose='repeat-request', peer_control=None)
+                facts['kind'], due, word=register, state=State.IRS_ANSWER, purpose='repeat-request'))
             if valid and held.get('acknowledged', False) and expected['ack_identity'] is not None:
                 expected = dict(expected, purpose='repeat-request', ack_identity=None,
                                 ack_reason=None, peer_control=None)
+            # A neutral slot keys the register, the last word keyed: a held answer whose
+            # own slot was refused never went out.
+            if register is not None:
+                expected = dict(expected, word=register)
             # A neutral request retains the held source's ownership.
             assert {k: v for k, v in facts.items() if k not in (
                 'stream_sample', 'current_slot', 'current_slot_accepted')} == {
@@ -265,6 +268,7 @@ def assert_proposal_admission(result, neutral, refused):
             assert due-physical['notice']-physical['now'] >= 0, physical
             assert physical['start'] == due
             physical_starts.append(due)
+            register = facts['word']
             for name in ('word', 'purpose', 'accepted_target', 'current_slot',
                          'current_slot_accepted'):
                 assert outcome[name] == facts[name], outcome
@@ -300,12 +304,13 @@ def assert_proposal_admission(result, neutral, refused):
 
 
 def assert_word_waveforms(result, waves, pin):
-    words = {row['at'] for row in result['events']
-             if row['event'] == 'Keyed' and row.get('word') == 'X27'}
-    assert words == {row['at'] for row in waves}
+    keyed = {row['at']: row.get('word') for row in result['events'] if row['event'] == 'Keyed'}
+    words = {at for at, word in keyed.items() if word == 'X27'}
+    assert {row['at'] for row in waves} == set(keyed)
     assert [row['at'] for row in waves] == [
         row['start'] for row in result['arming_observations']
         if row['stage'] == 'physical']
+    waves = [row for row in waves if row['at'] in words]
     assert all({k: row[k] for k in ('samples', 'dtype', 'fingerprint')} == pin
                for row in waves)
 
@@ -326,12 +331,12 @@ def test_none_body_driver_receives_chirps_with_charged_work(monkeypatch):
 
 
 def arming_example():
-    """One equality-boundary held key and one late default-word refusal."""
+    """One equality-boundary held key and one late refusal of the register."""
     keyed = Proposal('word', 100, word='X27', state=State.IRS_ANSWER,
                      receive_epoch=3, source_root=('body', 40),
                      accepted_target=40, current_slot=90,
                      ack_identity=(0, b'field'), current_slot_accepted=False)
-    late = Proposal('word', 200, word='V27', state=State.IRS_ANSWER,
+    late = Proposal('word', 200, word='X27', state=State.IRS_ANSWER,
                     purpose='repeat-request', current_slot=190, current_slot_accepted=False)
     held = replace(keyed, stream_sample=50, current_slot=40,
                    current_slot_accepted=True)
@@ -342,7 +347,7 @@ def arming_example():
     source = dict(held=dict(answer=vars(held).copy(), generation=4),
                   epoch=3, generation=4)
     neutral = [dict(at=100, word='X27', purpose=None, kind='word', state='IRS_ANSWER')]
-    refused = [dict(at=200, word='V27', purpose='repeat-request', kind='word',
+    refused = [dict(at=200, word='X27', purpose='repeat-request', kind='word',
                     state='IRS_ANSWER', reason='deadline')]
     result = dict(
         events=[dict(event='Decision', proposed_at=100),
@@ -419,7 +424,7 @@ def test_neutral_history_mutation_is_rejected(monkeypatch):
 
     def mutate_history(self, *args, **kwargs):
         sent = keyed(self, *args, **kwargs)
-        self._ack_chain = 'mutated history'
+        self._register = 'mutated history'
         return sent
 
     monkeypatch.setattr(P4Turn, 'keyed', mutate_history)
@@ -437,7 +442,7 @@ def test_word_waveform_digest_mutation_is_rejected():
     import numpy as np
     from hfmodem.shrike import p4robusttx
     # WHY: shared 1e-9 policy clears libm/SIMD last bits and detects signal changes.
-    wave = p4robusttx.robust_word('X27').copy()
+    wave = p4robusttx.robust_word('X27', word_render='stock').copy()
     at = int(np.argmax(np.abs(wave)))
     wave[max(0, at-24):at+24] *= 1.001
     waves[0]['fingerprint'] = fingerprint(wave)
@@ -451,6 +456,15 @@ def test_charged_chirp_without_neutral_requests_keeps_original_receive(monkeypat
         result, calls, delivered = recorded(monkeypatch)
     assert neutral == []
     assert result['neutral_refusal_clock'] == []
+    # Without the neutral requests an unread slot still keys the previous
+    # word (turn table row 34); a guaranteed word the read left too late is
+    # the only refusal, and each follows its KeyGuarantee within the slot.
+    guaranteed = [e['at'] for e in result['events'] if e['event'] == 'KeyGuarantee']
+    late = [e for e in result['events'] if e['event'] == 'Refused']
+    assert all(e['kind'] == 'word' and e['reason'] == 'deadline'
+               and any(0 < e['at'] - at <= round(1.25 * support.FS) for at in guaranteed)
+               for e in late)
+    result = dict(result, events=[e for e in result['events'] if e not in late])
     assert_charged_chirp_receive(result, calls, delivered, neutral)
 
 

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 from hfmodem.core import capture_identity as ci
@@ -110,7 +111,7 @@ class Evidence:
                     stream.close()
 
     @contextmanager
-    def witness(self, launcher, dial, peer, *, enabled):
+    def witness(self, launcher, dial, peer, *, enabled, place_s=None):
         if not enabled:
             yield
             return
@@ -125,10 +126,13 @@ class Evidence:
         data = Path(os.environ.get('HFMODEM_DATA_DIR', ROOT / 'operator-data'))
         argv = [sys.executable, str(ROOT / 'tools/kiwi_witness.py'), '--dial', f'{dial / 1000:.3f}',
                 '--seconds', os.environ.get('WITNESS_MAX_S', '3600'), '--out', str(wav),
+                *(['--place-seconds', f'{place_s:g}'] if place_s else []),
                 '--candidates', os.environ.get('HFMODEM_WITNESS_CANDIDATES', str(data / 'kiwi-candidates.csv')),
                 *self.binding, *(['--capture-role', 'launcher-witness'] if self.binding else [])]
         if peer:
             argv += ['--peer', peer]
+        if os.environ.get('WITNESS_PREFER'):
+            argv += ['--prefer', os.environ['WITNESS_PREFER']]
         # The bash FIFO's two ends: the witness reads one, and each modem this
         # launcher starts is handed the other through HFMODEM_RECORDING_CONTROL_OUT_FDS.
         reader, writer = os.pipe()
@@ -148,11 +152,13 @@ class Evidence:
             yield
             return
         print(f'  witness: kiwi_witness pid {child.pid} -> {wav} (log {log})', flush=True)
+        self.witness_child, self.witness_started, self.witness_budget = child, time.monotonic(), place_s
         previous = os.environ.get(CONTROL_OUT)
         os.environ[CONTROL_OUT] = ','.join(filter(None, (previous, str(writer))))
         try:
             yield
         finally:
+            self.witness_child = None
             if previous is None:
                 os.environ.pop(CONTROL_OUT, None)
             else:
@@ -161,7 +167,35 @@ class Evidence:
             report(launcher, child, self.session, wav, log,
                    getattr(self, 'witness_stream', self.session / 'stream.wav'))
 
+    def ready(self):
+        """The first key waits for the walk's answer, never longer than the walk may take."""
+        child = getattr(self, 'witness_child', None)
+        if child is None or not self.witness_budget:
+            return
+        by = self.witness_started + self.witness_budget + 5
+        while (child.poll() is None and time.monotonic() < by
+               and not re.search(r'^WITNESS (PLACED|NONE|LATE)', said(self.witness_path), re.M)):
+            time.sleep(.2)
+        if re.search(r'^WITNESS PLACED', said(self.witness_path), re.M):
+            print(f'  witness recording, {time.monotonic() - self.witness_started:.0f}s '
+                  'after its walk began', flush=True)
+        elif child.poll() is not None:
+            print(f'  !! witness recorder exited before placing a receiver; the arm goes on without one '
+                  f'({self.witness_path} says why)', flush=True)
+        else:
+            print(f'  witness not placed before the first key; the arm goes on '
+                  f'({self.witness_path} says why)', flush=True)
 
+
+def said(log):
+    try:
+        return log.read_text(encoding=ENCODING, errors=ERRORS)
+    except OSError:
+        return ''
+
+
+# A walk that begins with the gate may take this long; see kiwi_witness.PLACE_S.
+WITNESS_PLACE_S = float(os.environ.get('WITNESS_PLACE_S', '60'))
 INTENTIONAL_ABSENCE = '  witness: recording off; intentional absence'
 CONTROL_OUT = 'HFMODEM_RECORDING_CONTROL_OUT_FDS'
 
@@ -240,7 +274,7 @@ class LegacyEvidence:
         self.binding = []
 
     @contextmanager
-    def witness(self, launcher, dial, peer, *, enabled):
+    def witness(self, launcher, dial, peer, *, enabled, place_s=None):
         if not enabled or policy() == 'off':
             with Evidence.witness(self, launcher, dial, peer, enabled=enabled):
                 yield
@@ -248,5 +282,7 @@ class LegacyEvidence:
         self.session.mkdir(parents=True, exist_ok=True)
         self.witness_path = self.session / 'witness.log'
         with self.witness_path.open('wb') as self.witness_log:
-            with Evidence.witness(self, launcher, dial, peer, enabled=True):
+            with Evidence.witness(self, launcher, dial, peer, enabled=True, place_s=place_s):
                 yield
+
+    ready = Evidence.ready

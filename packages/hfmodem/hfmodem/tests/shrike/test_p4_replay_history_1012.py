@@ -30,7 +30,7 @@ def row(at=AT, **changes):
 
 
 def turn():
-    m, _ = machine(role='iss', data='body', chirp_ack='toggle')
+    m, _ = machine(role='iss', data='body')
     delivered = []
     m.adapter.host = SimpleNamespace(deliver=lambda b: delivered.append(b.hex()), supervisor=lambda *a: None)
     return m, delivered

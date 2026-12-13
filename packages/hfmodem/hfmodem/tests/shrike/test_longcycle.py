@@ -5,7 +5,7 @@
 
 The sustained phase of the one complete third-party PACTOR-3 session on record
 runs mostly on the 3.75 s cycle, and the choreography is measured off it
-(`rf-corpus/PIII_Complete_1`, DL6MAA -> PTC-II):
+(`PIII_Complete_1`, DL6MAA -> PTC-II):
 
     16.61 s   SL3 SHORT packet, 59 B, status 0x33 -- first loaded field, and
               the first with STATUS bit 5 (the long-cycle request) raised

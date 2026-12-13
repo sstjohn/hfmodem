@@ -44,8 +44,7 @@ def test_recorded_chirp_v27_first_body_uses_y27_short_raster(recording):
             and r.get('responds_to') == REQUEST and r['outcome'] == 'confirmed']
     assert row['onset_sample'] == 4637205
     assert row['extent_s'] >= .240 and not row['weak'] and not row['unexpected']
-    m, a = machine(role='irs', data='body', prekey_lead=.04,
-                   normal_ack='parity', chirp_ack='parity')
+    m, a = machine(role='irs', data='body', prekey_lead=.04, long_answer_offset=3.4)
     m.first_body = False
     a.on_host_data(PAYLOAD)
     rx = P4Receiver(FS, admitted=True, breakin=True, cfo_hz=row['cfo_hz'])
@@ -92,7 +91,7 @@ def test_long_peer_v27_first_body_uses_short_raster(state, delay, refused, slots
     a.on_host_data(PAYLOAD)
     at = FS
     m.observe(idle_long(at), now=at + round(3.3 * FS))
-    request = m.decide(at + round(3.4 * FS) - m.lead)
+    request = m.decide(at + round(m.t[Kind.LONG] * FS) - m.lead)
     assert request.kind == Kind.WORD and request.word == 'Y27'
     if state == State.ISS_GRANT:
         m._body(request.stream_sample, 0x40, state)

@@ -168,7 +168,7 @@ def test_expired_work_cutoff_skips_prepared_sf8_dispatch_finalization():
     at, origin = 3528586, 3528586-24000
     rx = receiver(at, .69)
     sample = [at+round(3.300*FS)]
-    limits = LongDeadline(FS, at, lambda: sample[0], lead_s=.049, sf8=True)
+    limits = LongDeadline(FS, at, lambda: sample[0], lead_s=.049, answer_s=3.4, sf8=True)
     rx.long_deadline = lambda *a, **kw: limits
     sample[0] += FS
     assert rx.prepare_sf8(audio[origin:at+round(3.230*FS)], origin) is not None

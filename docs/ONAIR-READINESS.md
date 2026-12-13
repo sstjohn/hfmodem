@@ -11,9 +11,9 @@ Current entry, delayed-trial ACK, safe descent, tail close and staged runtime
 changes are **not yet flown**. Reliability across gateways remains open.
 
 
-The demonstrated PACTOR mail transfers use PACTOR-1 and PACTOR-3.
-PACTOR-4 has partial experimental support; no successful on-air mail transfer
-has been demonstrated. See [PACTOR-4 limits](STATUS.md#pactor-4).
+The demonstrated PACTOR mail transfers use PACTOR-1 and PACTOR-3, with one
+PACTOR-4 send. PACTOR-4 is alpha: its first Winlink message has been delivered
+through an SCS gateway. See [PACTOR-4 limits](STATUS.md#pactor-4).
 
 Select the radio with `HFMODEM_RIG=ftdx10` or `--rig ftdx10` where offered;
 use `ft891` for the FT-891. `HFMODEM_STATION` selects the station TOML. Explicit

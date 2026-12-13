@@ -123,6 +123,11 @@ def _station(monkeypatch) -> tuple[StationAudio, _Device]:
 
 def _arm(monkeypatch, *, breathe: bool) -> tuple[int, int, float]:
     """(blocks the device overwrote, `StationAudio.lost`, worst stall)."""
+    if not breathe:
+        # A stream now claims the window as it opens; the control is a station
+        # whose window nobody holds.
+        from contextlib import nullcontext
+        monkeypatch.setattr(gil, "breathing", nullcontext)
     sa, device = _station(monkeypatch)
     lane = sa.subscribe(StreamLane(audio.CARD_RATE_HZ))
     session = _Session(breathe=False)

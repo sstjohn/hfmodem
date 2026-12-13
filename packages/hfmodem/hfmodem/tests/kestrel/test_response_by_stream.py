@@ -38,6 +38,7 @@ from hfmodem.kestrel.vara.vara_arq import (
     _I_LINKSETUP_SENT,
     _RESP_MIN_HEARD,
     _RESP_MIN_TONES,
+    _RESP_HALF,
     _RESP_OFF,
     _RESP_SHIFTS,
     _RESP_SPAN,
@@ -74,6 +75,8 @@ _PANEL = ("KB9MMT", "NS0A", "KC9GHZ", "KO2F", "W9SSJ", "K7ABC", "W1AW", "N0CALL"
 # Measured over the whole corpus below: 16,122,114 alignments of 1443 s of real
 # off-air HF, of which the best non-response reaches 5 of 15.
 _MEASURED_WORST = 5
+# ...and 6 of 15 read half a carrier up, where nothing reached 6 on our own grid.
+_MEASURED_WORST_HALF = 6
 
 
 def band_limit(x: np.ndarray) -> np.ndarray:
@@ -422,30 +425,40 @@ def test_no_real_off_air_audio_comes_near_the_acceptance_bar():
     (survival 1.9e-1, 1.7e-2, 9.6e-4, 3.6e-5, 1.3e-6 at 1..5, taken over this corpus
     and the two 2026-08-14 controls together: 11-27x per extra confirmed tone).
     Extrapolating the eight tones from there to the cut at 13 puts a false accept
-    far below 1e-15 per alignment against the ~450,000 alignment-shifts a 60 s
-    connect attempt searches. The genuine answers in the same audio — KB9MMT at
+    far below 1e-15 per alignment against the ~2,000,000 alignment-shifts a 60 s
+    connect attempt searches at 22 hypotheses.
+
+    Since 2026-12-10 the search reads eleven shifts on our grid and eleven more
+    half a carrier up: 391,433,196 alignment-shifts over this corpus. On our grid
+    the best is still 5 of 15; half a carrier up one alignment reaches 6, and the
+    tail stays geometric (survival 1.8e-1, 1.7e-2, 9.2e-4, 3.4e-5, 8.7e-7, 7.7e-9
+    at 1..6), seven tones under the cut and with no clean sweep anywhere. The genuine answers in the same audio — KB9MMT at
     56.01 s, NS0A at 9.78 s — reach 15 of 15.
 
     The bar is placed against that measurement. If this fails, the population has
     changed and the cut has to be re-measured, not nudged.
     """
-    hist = np.zeros(RESP.n_payload + 1, dtype=np.int64)
+    hist = {grid: np.zeros(RESP.n_payload + 1, dtype=np.int64) for grid in (0.0, _RESP_HALF)}
     worst, swept = {}, 0
     for label, path, own in _corpus():
-        bins, clear, _resid = _top3_track(_load_48k(path), _ACK_GRID)
-        for call in (c for c in _PANEL if c not in own):
-            h, sw = _score_histogram(bins[:, 0], clear[:, 0], call)
-            hist += h
-            swept += sw
-            worst[label] = max(worst.get(label, 0), int(np.flatnonzero(h)[-1]))
-        del bins, clear
-        gc.collect()
-    top = int(np.flatnonzero(hist)[-1])
-    assert top <= _MEASURED_WORST, (
-        f"an alignment confirms {top}/{RESP.n_payload} response tones over "
-        f"{hist.sum():,} tried, above the {_MEASURED_WORST} the corpus was measured "
-        f"at; worst per recording: {worst}")
-    assert top < _RESP_MIN_TONES
+        x = _load_48k(path)
+        for grid in hist:
+            bins, clear, _resid = _top3_track(x, _ACK_GRID, bin_offset=grid)
+            for call in (c for c in _PANEL if c not in own):
+                h, sw = _score_histogram(bins[:, 0], clear[:, 0], call)
+                hist[grid] += h
+                swept += sw
+                worst[label, grid] = max(worst.get((label, grid), 0), int(np.flatnonzero(h)[-1]))
+            del bins, clear
+            gc.collect()
+    for grid, measured in ((0.0, _MEASURED_WORST), (_RESP_HALF, _MEASURED_WORST_HALF)):
+        top = int(np.flatnonzero(hist[grid])[-1])
+        assert top <= measured, (
+            f"an alignment confirms {top}/{RESP.n_payload} response tones {grid} of a "
+            f"carrier up over {hist[grid].sum():,} tried, above the {measured} the corpus "
+            f"was measured at; worst per recording: {worst}")
+        assert top < _RESP_MIN_TONES
+    hist = sum(hist.values())
     assert hist.sum() > 50_000_000, f"only {hist.sum():,} alignments — corpus shrank"
     assert swept == 0, (
         f"{swept} alignments answer a callsign that is not on the recording once "
@@ -622,9 +635,9 @@ def test_no_wrong_callsign_sweeps_a_comparable_tone_set_clean():
                       (corpora.ONAIR_SILENT_CALLS[0], "KD9USW"),
                       (corpora.ONAIR_SILENT_CALLS[1], "W8MW")):
         x = corpora.wav_mono(path) / 32768.0
-        track = _tone_track(x, _ACK_GRID)
+        tracks = [_top3_track(x, _ACK_GRID, bin_offset=grid)[0][:, 0] for grid in (0.0, _RESP_HALF)]
         live = _live_track(x, _ACK_GRID)
-        n = len(track) - _RESP_SPAN
+        n = len(tracks[0]) - _RESP_SPAN
         for call in panel:
             if call.split("-")[0] in (own, MYCALL):
                 continue
@@ -632,13 +645,15 @@ def test_no_wrong_callsign_sweeps_a_comparable_tone_set_clean():
             for i in range(0, n, 40000):
                 idx = np.arange(i, min(i + 40000, n))[:, None] + off
                 comparable = live[idx]
-                heard, c = track[idx], comparable.sum(1)
-                for shift in _RESP_SHIFTS:
-                    m = ((heard == tones + shift) & comparable).sum(1)
-                    total += len(idx)
-                    best = max(best, int(m.max()))
-                    swept = max(swept, int(c[m == c].max(initial=0)))
-        del track, live, x
+                c = comparable.sum(1)
+                for track in tracks:
+                    heard = track[idx]
+                    for shift in _RESP_SHIFTS:
+                        m = ((heard == tones + shift) & comparable).sum(1)
+                        total += len(idx)
+                        best = max(best, int(m.max()))
+                        swept = max(swept, int(c[m == c].max(initial=0)))
+        del tracks, live, x
         gc.collect()
 
     assert total > 100_000_000, f"only {total:,} alignments — the audio has changed"

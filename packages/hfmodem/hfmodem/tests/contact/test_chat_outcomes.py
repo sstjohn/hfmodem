@@ -3,12 +3,12 @@
 import pytest
 
 from hfmodem.contact import chat_state as s
-from hfmodem.contact import varac as v
+from hfmodem.contact import vchat as v
 from hfmodem.contact.chat_controller import Disposition, TERMINAL
 from hfmodem.contact.chat_session import SessionAdapter
 from hfmodem.tests.contact.test_bbs_download import MESSAGE, NAME, OFFER
 from hfmodem.tests.contact.test_chat_controller import adapter, execute
-from hfmodem.tests.contact.test_varac import CQ_DONE, Desk
+from hfmodem.tests.contact.test_vchat import CQ_DONE, Desk
 
 
 def terminal(port, events, req):
@@ -366,7 +366,7 @@ def test_typed_broadcast_retunes_require_outstanding_acknowledgement(action):
 
 @pytest.mark.parametrize('action', (
     s.VerboseSet(True), s.AutoSet(False), s.AwaySet('Back later'), s.AwayBack(),
-    s.PSKReporterOff(), s.BeaconConfigure(10), s.BeaconConfigure(None), s.FollowSet(None),
+    s.PSKReporterOff(), s.BeaconConfigure(15), s.BeaconConfigure(None), s.FollowSet(None),
 ))
 def test_routine_settings_finish_with_applied_result_without_delivery_claim(action):
     _, port, events = adapter()
@@ -565,7 +565,7 @@ def test_real_term_timeout_is_unknown_and_late_reply_cannot_settle_reissue():
 def test_real_hop_configuration_cancels_one_shot_exactly_once():
     desk, port, events = adapter()
     req, _ = execute(port, s.BeaconOnce(False))
-    _, configured = execute(port, s.BeaconHop((20, 40), False, 10))
+    _, configured = execute(port, s.BeaconHop((20, 40), False, 15))
     assert configured.state == 'done' and desk.session.hopping.active
     result = terminal(port, events, req)
     assert result.state == 'cancelled'
@@ -578,9 +578,9 @@ def test_real_hop_configuration_cancels_one_shot_exactly_once():
 
 def test_real_expiry_failure_before_restore_fails_one_shot_once(monkeypatch):
     desk, port, events = adapter()
-    execute(port, s.BeaconConfigure(10))
+    execute(port, s.BeaconConfigure(15))
     req, _ = execute(port, s.BeaconOnce(False))
-    desk.session.hopping.configure(['20', '40', 'every', '10'])
+    desk.session.hopping.configure(['20', '40', 'every', '15'])
     desk.session._beacon_expires = desk.host.now - 1
 
     def fail_monitor():
@@ -718,8 +718,8 @@ def test_snapshot_every_session_field_uses_its_authoritative_source(monkeypatch)
     se.reporter = SimpleNamespace(status=lambda: {'enabled': True, 'queued': 3})
     h = se.hopping
     h.bands, h.auto, h.minutes, h.due, h.pending = (20, 40), True, 17, 201., 40
-    h.paused = 'operator readiness'
-    h.readiness, h.last_tx = {20: 'unknown', 40: 'ready'}, {20: 10., 40: 20.}
+    h.paused = 'band transition failed'
+    h.last_tx = {20: 10., 40: 20.}
     se.beacon, se._beacon_due, se._beacon_expires, se._beacon_last = 13, 101., 10000., 22.
     se._beacon_now, se._beacon_generation, port._beacon_id = 'force', 9, 'once-request'
     c.kiss_socket = object()
@@ -762,7 +762,7 @@ def test_snapshot_every_session_field_uses_its_authoritative_source(monkeypatch)
     expected = {
         'schema': 1, 'controller_id': '', 'revision': 0, 'through_seq': 0, 'sampled_at': 0., 'utc': '',
         'identity': s.Identity('W9SSJ', 'W9SSJ-9', 40, 7106500, 7105000, 12, 2300, False,
-                               (('mode', 'USB'), ('filter', '500')), 'vara', 'varac', f.channel_plan.id, 1, se.link.attachment),
+                               (('mode', 'USB'), ('filter', '500')), 'vara', 'vchat', f.channel_plan.id, 1, se.link.attachment),
         'link': s.Link(7, 'established', s.State.CONNECTED, 'N0XYZ', 'host-connected', 41, 'answer',
                         '2026-10-28T12:00:00Z', True, True, False, 50.),
         'operation': s.Operation(s.Phase.QSY, 'source phase', 'source description', 'source next',
@@ -773,8 +773,7 @@ def test_snapshot_every_session_field_uses_its_authoritative_source(monkeypatch)
         'policy': s.Policy(True, False, 'suspended', 'broadcast', 'away text', 7, 4, 'all', False, True,
                             (('enabled', 'True'), ('queued', '3'))),
         'beacon': s.Beacon(13, 101., 10000., 22., 'force', 'once-request', True, 9, 'broadcast-selection',
-            s.Hop(True, True, (20, 40), 17, 201., 40, 'operator readiness',
-                  ((20, 'unknown'), (40, 'ready')), ((20, 10.), (40, 20.)))),
+            s.Hop(True, True, (20, 40), 17, 201., 40, 'band transition failed', ((20, 10.), (40, 20.)))),
         'broadcast': s.Broadcast(7105750, True, 'admission', True, 17, 'queued'),
         'application': s.Application(draft, True, 7, True, s.EmailState(True, 'email phase', 6),
             s.BBSState(True, True, True, 'local-bbs', 7, True, (100, 30), ('plain', 80, 24), True, 'outgoing.txt'),

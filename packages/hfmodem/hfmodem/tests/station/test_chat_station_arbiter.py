@@ -33,6 +33,7 @@ def station(*, ownership_preflight):
     item.sessions.admit()
     item.build_arbiter()
     assert item.arbiter.defer_identification is (not ownership_preflight)
+    item.arbiter.identity.note_transmitted()
     item.arbiter.identity._last -= 11
     return item
 
@@ -53,6 +54,7 @@ def test_station_built_arbiter_admits_due_id_attended_chat_incoming_and_outgoing
         if idle:
             item.arbiter.identity.note_sent()
             assert not item.arbiter.identity.due
+            item.arbiter.identity.note_transmitted()
             item.arbiter.identity._last -= item.cfg.station.id_interval_s + 1
         assert item.arbiter.identity.due
         assert item.arbiter.claim_contact('vara') is None

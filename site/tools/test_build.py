@@ -55,7 +55,8 @@ class SiteBuild(unittest.TestCase):
             self.assertIn('<title>hfmodem: multimode software modem featuring PACTOR-3</title>', about)
             self.assertIn('<h1>Multimode software modem featuring <span>PACTOR-3</span></h1>', about)
             self.assertIn('The first PACTOR-3 to run beyond its original hardware.', about)
-            self.assertIn('It sends and receives Winlink mail with PACTOR-1, PACTOR-3, VARA and ARDOP.', about)
+            self.assertIn('It sends and receives Winlink mail with PACTOR-1, PACTOR-3, VARA and ARDOP, '
+                          'and has delivered mail over PACTOR-4 through an SCS gateway.', about)
             self.assertIn('current P3 entry, delayed-trial ACK, six-repeat safe descent, '
                           'tail close and staged runtime changes are not yet flown.', about)
             self.assertIn('Earlier mail contacts establish the narrower recorded outcomes.', about)
@@ -544,11 +545,11 @@ class SiteBuild(unittest.TestCase):
         text = (build.ROOT / 'site/about/index.html').read_text()
         modes = text.split('<section id="modes"', 1)[1].split('</section>', 1)[0]
         results = text.split('<section id="results"', 1)[1].split('</section>', 1)[0]
-        self.assertIn('PACTOR-1, PACTOR-3, VARA and ARDOP are beta. Lanner’s RTTY/SITOR-B/NAVTEX modes, voice and CW are alpha. PACTOR-2, PACTOR-4 and all other modes are experimental.', modes)
+        self.assertIn('PACTOR-1, PACTOR-3, VARA and ARDOP are beta. PACTOR-4, Lanner’s RTTY/SITOR-B/NAVTEX modes, voice and CW are alpha. PACTOR-2 and all other modes are experimental.', modes)
         for mode in ('PACTOR-1','PACTOR-2','PACTOR-3','PACTOR-4','Kestrel','ARDOP','Robust Packet','RTTY','CW','Voice'):
             self.assertIn(mode, modes)
         comparison = (build.ROOT / 'docs/viz/flock-compared.html').read_text()
-        self.assertIn('shrike · beta · P2 and P4 experimental', comparison)
+        self.assertIn('shrike · beta · P4 alpha · P2 experimental', comparison)
         self.assertIn('kestrel · beta', comparison)
         self.assertIn('besra · beta', comparison)
         for name in ('Robust Packet', 'STANAG', 'RTTY', 'SITOR', 'NAVTEX'):
@@ -570,7 +571,8 @@ class SiteBuild(unittest.TestCase):
                 self.assertIn('PACTOR-4', text, route)
             for route in ('status/index.html', 'pactor/index.html'):
                 text = (root / route).read_text()
-                self.assertIn('No successful on-air PACTOR-4 mail transfer', text, route)
+                self.assertIn('One PACTOR-4 message has been delivered', text, route)
+                self.assertNotIn('No successful on-air PACTOR-4 mail transfer', text, route)
                 self.assertIn('SL5–10', text, route)
                 self.assertIn('SL2/3 SF16 and SL4 SF8', text, route)
                 self.assertNotIn('outside the live receiver', text, route)
@@ -637,7 +639,7 @@ class SiteBuild(unittest.TestCase):
                                  source['file_sha256'])
             for path in (page / 'index.html', page / 'manifest.json', page / 'events.json'):
                 text = path.read_text()
-                for private in ('/Users/', '/file/', '/api/inspect', 'working/', 'captures/'):
+                for private in ('/' + 'Users/', '/file/', '/api/inspect', 'working/', 'captures/'):
                     self.assertNotIn(private, text, (path, private))
 
     def test_every_built_example_source_resolves_or_declares_no_audio(self):

@@ -62,19 +62,19 @@ def test_forced_textual_falls_back_with_one_line_when_it_cannot_run(changes, exp
 
 @pytest.fixture
 def sensing(tools, monkeypatch):
-    import varac_chat
+    import chat_terminal
 
     calls = []
     monkeypatch.setenv('TERM', 'xterm-256color')
     monkeypatch.delenv('INSIDE_EMACS', raising=False)
-    monkeypatch.setattr(varac_chat, 'find_spec', lambda name: calls.append(('spec', name)) or object())
-    monkeypatch.setattr(varac_chat, 'os', SimpleNamespace(
-        environ=varac_chat.os.environ, O_RDWR=varac_chat.os.O_RDWR,
+    monkeypatch.setattr(chat_terminal, 'find_spec', lambda name: calls.append(('spec', name)) or object())
+    monkeypatch.setattr(chat_terminal, 'os', SimpleNamespace(
+        environ=chat_terminal.os.environ, O_RDWR=chat_terminal.os.O_RDWR,
         isatty=lambda fd: calls.append(('isatty', fd)) or fd == 0,
         get_terminal_size=lambda fd: calls.append(('size', fd)) or (80, 24),
         open=lambda path, flags: calls.append(('open', path, flags)) or 43,
         close=lambda fd: calls.append(('close', fd))))
-    return varac_chat, calls
+    return chat_terminal, calls
 
 
 def test_real_sensing_checks_stdin_and_controlling_tty_not_the_stdout_pipe(sensing, monkeypatch):
@@ -151,11 +151,11 @@ def test_real_sensing_missing_extra_returns_the_install_message(sensing, monkeyp
 
 @pytest.mark.parametrize('requested', ['auto', 'textual', 'line'])
 def test_real_chat_parser_accepts_the_single_ui_flag(tools, tmp_path, requested):
-    import varac_chat
-    from hfmodem.tests.contact.test_varac_launcher import arguments
+    import chat_terminal
+    from hfmodem.tests.contact.test_vchat_launcher import arguments
 
-    assert arguments(varac_chat, tmp_path).ui == 'auto'
-    assert arguments(varac_chat, tmp_path, '--ui', requested).ui == requested
+    assert arguments(chat_terminal, tmp_path).ui == 'auto'
+    assert arguments(chat_terminal, tmp_path, '--ui', requested).ui == requested
 
 
 @pytest.mark.parametrize('changes', [
@@ -168,7 +168,7 @@ def test_missing_textual_is_silent_for_nonrich_terminals(changes):
 
 def test_launcher_ui_hint_uses_stderr(tools, monkeypatch, capsys):
     from contextlib import contextmanager
-    import varac_chat as launch
+    import chat_terminal as launch
     @contextmanager
     def opened(*args):
         yield SimpleNamespace(monitor=lambda: None), object()

@@ -76,7 +76,7 @@ def test_d2_exact_versions_complete_retained_candidate_marking(refuse):
            old_binding=old_binding, current_candidate=new.stream_sample,
            delivered=[b.hex() for b in delivered])
     import os
-    frozen = os.environ.get('CONDUCTOR_TEST_TREE') == '/private/tmp/hfmodem-chirp-second-frozen-1011'
+    frozen = os.environ.get('HFMODEM_TEST_READER_POLICY') == 'frozen'
     target = AT if frozen else n
     assert p.accepted_target == target and p.current_slot == target and p.current_slot_accepted
     assert m._accepted_proposal is None if frozen else m._accepted_proposal[0] is p

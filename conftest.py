@@ -201,6 +201,11 @@ def _contention(item) -> str:
            "explain this failure."))
 
 
+# Bound at import: a suite that forbids its tests subprocesses must not take
+# this report of a failure away with them.
+_Popen = subprocess.Popen
+
+
 def _pytest_runs() -> int:
-    found = subprocess.run(["pgrep", "-f", "pytest"], capture_output=True, text=True)
-    return len(found.stdout.split())
+    with _Popen(["pgrep", "-f", "pytest"], stdout=subprocess.PIPE, text=True) as found:
+        return len(found.communicate()[0].split())

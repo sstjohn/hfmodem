@@ -6,7 +6,7 @@
 VE3KPG 2026-09-20 09:36, our ISS stint: each peer control starts 938-943 ms
 after the audio start of the packet it answers. Paired that way, 127 of 130
 readable controls (SL1-SL6) lead on the SAME carrier as the packet; the
-"opposite" count in `working/p3-cs-stagger-ab-0922` pairs each control with
+"opposite" count in `data/evidence/4850ce0d3c9f7dedbdee91e564c84fa25600162f491564b98b18cf506c4eff7b` pairs each control with
 the packet keyed after it, and our packets alternate every cycle.
 """
 import json

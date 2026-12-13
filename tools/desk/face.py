@@ -46,6 +46,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "packages" / package)
                for package in ("hfmodem", "hfhost")]
 from hfmodem.core.band import AMATEUR_HF_BANDS as BANDS
+from hfmodem.core.rigs import tx_witness
+from hfmodem.station import capture
 from hfmodem.station.qsolog import read_adif
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'logbook_view'))
@@ -584,8 +586,11 @@ class Logbook:
             got = ({'bw_hz': said.get('bw_hz')} | (verdict_levels(verdict.get('levels'))
                                                      or link.vara_levels(verdict.get('line'))) if protocol == 'vara'
                    else dict(read, bw_hz=read.get('bw_hz') or said.get('bw_hz')))
-            tap = self.served_path(path.parent / 'tap.wav')
-            found = [('rig tap', tap)] * bool(tap) + read.get('named', [])
+            lane = tx_witness(p.get('env')) == 'receive' and capture.receive_witness(
+                log.read_text(errors='replace', encoding='utf-8') if log.is_file() else '',
+                [r / 'captures' for r in self.roots])
+            tap = self.served_path(lane[0] if lane else path.parent / 'tap.wav')
+            found = [('rig receive lane' if lane else 'rig tap', tap)] * bool(tap) + read.get('named', [])
             # The live verdicts miss what their anchored patterns cannot see, and PACTOR's starts at
             # connect; the transcript is read the way a converted arm's was, adding and never removing.
             rederived = [m for m in read.get('reached', []) if m not in reached]

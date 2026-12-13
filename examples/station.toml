@@ -14,9 +14,8 @@ mycall     = "N0CALL"          # yours. Nothing arms and nothing keys without it
 # idcall   = "N0CALL"          # e.g. mycall="TACTIC", idcall="N0CALL"
 grid       = "AA00"
 
-# Whether an operator is at the control point. Required, no default.
-#   local      an operator is at the control point (local or remote control)
-#   automatic  the station answers on its own — which is what listen = true means
+# Select the local or automatic profile limit set. Required, no default.
+# `listen = true` delegates replies; the operator remains in control.
 control    = "local"
 
 # Emission limits the operator chooses to apply. Required, no default.
@@ -33,8 +32,8 @@ licence    = "technician"       # part97 only: technician | general | advanced |
 transmit   = false
 
 id_interval_s = 540             # configured identification interval
-id_mode       = "cw"            # cw | none; VarAC chat ignores it
-closing_cwid  = true            # VarAC chat closing CW; distinct CW identity keeps it on
+id_mode       = "cw"            # cw | none; VARA chat ignores it
+closing_cwid  = true            # VARA chat closing CW; distinct CW identity keeps it on
 
 # What this station announces itself as to a Winlink gateway — the name and
 # version half of the B2F SID, which goes on the air as [HFM-0.2-B2FHM$]. The

@@ -91,8 +91,9 @@ def test_unanswered_word_request_recovers_after_four_actual_keys():
         m.keyed()
     m.silence(at + 60000)
     proposal = m.decide(at + 180000 - m.lead)
+    # Nothing read: the register again, which Y27 left V27 (k0078b 1605.36).
     assert (proposal.kind, proposal.word, proposal.state) == (
-        Kind.WORD, 'X27', State.IRS_ANSWER)
+        Kind.WORD, 'V27', State.IRS_ANSWER)
     assert m.state == State.IRS_ANSWER and m.breakins == 4
     assert m.peer_watch is None and m.next_offer_at == at+960000
     assert m._held_answer.answer.word == 'X27'
@@ -197,7 +198,7 @@ def test_body_then_normals_through_counter_wrap_with_a_lost_ack():
     from hfmodem.shrike import p4shorttx
     for i, (e, wave) in enumerate(zip(sent, waves)):
         if i == 0:
-            expected = p4breakintx.changeover_packet(bytes.fromhex(e["payload"]), e["status"])
+            expected = p4breakintx.changeover_packet(bytes.fromhex(e["payload"]), e["status"], word_render="stock")
         else:
             # Stock keys header B on every copy after the first (k0003 N9VC).
             header = "B" if i > 1 and sent[i - 1]["status"] == e["status"] else "A"
@@ -207,7 +208,9 @@ def test_body_then_normals_through_counter_wrap_with_a_lost_ack():
     gaps = np.diff([e["audio_start"] for e in sent]).tolist()
     assert gaps[2] == 60000 and all(g % 60000 == 0 for g in gaps)
     shorts = [e["value"] for e in tx.p4_probe.emissions[1:] if e.get("value") is not None]
-    assert shorts == []
+    # No ladder in body mode; only the close's v37 (k0003 1540.461), which the
+    # exchange reaches now that X27 draws c1 in the slot behind the body.
+    assert set(shorts) <= {37}
     assert not [e for e in tx.p4_probe.link_events if e["event"] == "Refused"]
     keyed = [e for e in tx.p4_probe.link_events if e["event"] == "Keyed" and e["kind"] in (Kind.BODY, Kind.NORMAL)]
     assert [(e["status"], e["payload"]) for e in keyed][:6] == [(e["status"], e["payload"]) for e in sent]

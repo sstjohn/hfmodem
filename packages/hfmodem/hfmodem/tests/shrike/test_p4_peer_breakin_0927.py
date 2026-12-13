@@ -86,7 +86,7 @@ def run_arm(tmp_path, monkeypatch, route, kind, link=True, recording=None):
         '--p1-status-bits45', '2', '--p1-robust-stall', '12' if route == 'hold' else '4',
         '--p4-entry-timeout', '25',
         *(['--p4-link', '--p4-data', 'none', '--p4-link-timeout', '3', '--p4-breakin', 'body',
-           '--p4-answer-offset', '0.920', '--p4-turnaround', '0'] if link else [])])
+           '--p4-answer-offset', '0.920'] if link else [])])
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         onair.main()
@@ -120,8 +120,9 @@ def test_peer_breakin_reaches_link_before_a_p1_key(tmp_path, monkeypatch, route,
             assert machine.grants >= 1
             assert machine.last.kind.value == "body" and machine.last.status == 0x40
         else:
+            # The greeting's repeat draws V27 behind its X27 (mon 4064.474 X27, 4068.219 V27).
             assert 'word X27' in p4[0][1] and machine.grants == 0
-            assert machine.last.kind.value == 'word' and machine.last.word == 'X27'
+            assert machine.last.kind.value == 'word' and machine.last.word == 'V27'
         if kind == 'good':
             assert any(e.observation.frame is not None for e in machine.events)
 

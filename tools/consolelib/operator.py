@@ -62,8 +62,9 @@ def build_parser():
     imp.add_argument('mode', choices=('pactor', 'vara', 'ardop', 'rpr'))
     imp.add_argument('path', type=Path)
     imp.add_argument('--replace', action='store_true', help='replace an existing nonempty roster')
-    refresh = sub.add_parser('refresh', help='load current public Winlink gateway channels')
-    refresh.add_argument('mode', choices=('pactor', 'vara', 'ardop', 'rpr'))
+    refresh = sub.add_parser('refresh', help='load current public Winlink gateway channels, '
+                             'or with kiwi the public KiwiSDR witness inventory')
+    refresh.add_argument('mode', choices=('pactor', 'vara', 'ardop', 'rpr', 'kiwi'))
     refresh.add_argument('--csv', type=Path, help='use a downloaded Winlink channel CSV instead')
     field = sub.add_parser('field', help=argparse.SUPPRESS)
     field.add_argument('name', choices=('mycall', 'grid', 'data-root', 'witness-inventory'))
@@ -73,6 +74,10 @@ def build_parser():
 def run(argv):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.action == 'refresh' and args.mode == 'kiwi':
+        import kiwi_witness
+        print(f'{kiwi_witness.refresh(witness_inventory())} receivers in {witness_inventory()}')
+        return 0
     if args.action == 'refresh':
         from . import gateways
         gateways.refresh(args.mode, csv_path=args.csv)

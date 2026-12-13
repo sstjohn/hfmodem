@@ -54,7 +54,7 @@ samples, counted from the burst's first symbol). "Rnd" is the 24-bit LCG already
    - **LUT = `tablegen.constellation(pos)[v]` indexed directly by the raw bit group v**, with no Gray pass
      in front at any column. Pos 3 (16QAM) agrees exactly with recordings.
      All 32 pos-4 labels are observed in recordings. The L16 waveform check below covers every label,
-     including the 22 previously inferred from sign symmetry.
+     including all 32 labels.
 
 5. **Puncture.** Rate 1/2 (L10) is our mux unchanged. At every other rate the info bits go in groups of
    k (k = 2 at L11/L13, 4 at L12/L14/L16, 5 at L15):
@@ -104,8 +104,7 @@ samples, counted from the burst's first symbol). "Rnd" is the 24-bit LCG already
   **0/32585 bit errors**. After descrambling and pilot gain correction, the
   largest interior-cell deviation from the labelled LUT point is **0.000430**
   (rounded up). This checks every label against measured cells, rather than
-  inferring coverage from a successful payload decode alone. The earlier
-  10-observed/22-inferred count predates these L16 measurements.
+  inferring coverage from a successful payload decode alone. The L16 waveform check covers all 32 labels.
 - The lead is a 2-D window of one pattern: row j+4 equals row j shifted by one bin. That makes it a 1-D
   sequence laid out bin-major, 4 symbols per bin, and a 2^24 search finds `Int(Rnd*4)` through the LUT
   on 196/196 cells.

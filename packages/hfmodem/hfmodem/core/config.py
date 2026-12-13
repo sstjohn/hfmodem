@@ -73,10 +73,9 @@ class Station:
     qth: str = ""
     antenna: str = ""
     weather: str = ""
-    #: `local` covers local and remote control — a human is at the control point.
-    #: `automatic` is the station answering on its own, which is what any
-    #: `listen = true` amounts to. No default: the operator selects which
-    #: control setting the profile's checks use.
+    #: `local` and `automatic` select different configured profile limits.
+    #: `listen = true` delegates replies; the operator remains in control.
+    #: No default: the operator selects the setting.
     control: str = ""
     #: Which emission limits to apply. No default — see core.regulatory.
     regulatory: str = ""
@@ -161,6 +160,29 @@ class Audio:
     capture_dir: str = ""
 
 
+def chain_drive(audio: "Audio | ChainAudio | None", preset: str = "") -> float | None:
+    """A station audio section's output level for `preset` ("p3", "p4"): the
+    preset's own figure, else its tx_drive; None when the section sets neither."""
+    value = getattr(audio, f"{preset}_drive", None) if preset else None
+    return getattr(audio, "tx_drive", None) if value is None else value
+
+
+#: PACTOR-1's share of the drive where the chain names none: the share every
+#: acquired flight keyed, under an entry at tx_drive 0.6.
+P1_SHARE = 0.6
+
+
+def chain_p1_share(audio: "Audio | ChainAudio | None") -> float:
+    """PACTOR-1's share of the drive, a ratio to the entry and not an output
+    level: the chain's p1_drive, else P1_SHARE."""
+    value = getattr(audio, "p1_drive", None)
+    if value is None:
+        return P1_SHARE
+    if not 0 < value <= 1:
+        raise ValueError(f"p1_drive {value} is not in (0, 1]: PACTOR-1 would key over silence")
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class ChainAudio:
     """Selected non-mobile chain. None means unmeasured or unconfigured."""
@@ -193,9 +215,7 @@ class ChainAudio:
     p4_answer_residual_evidence: str = ""
 
     def drive_for(self, preset: str = "", override: float | None = None) -> float:
-        value = override if override is not None else getattr(self, f"{preset}_drive", None)
-        if value is None:
-            value = self.tx_drive
+        value = override if override is not None else chain_drive(self, preset)
         if value is None:
             warn_config("selected audio chain has no tx_drive; using provisional playback drive 0.6")
             value = levels.TX_DRIVE
@@ -212,14 +232,14 @@ class ProtocolConfig:
     host: str = ""
     cmd_port: int = 0
     data_port: int = 0
-    # vara only: the KISS port, which VarAC's advanced beacons use; 0 leaves it closed.
+    # vara only: the KISS port, which VARA chat's advanced beacons use; 0 leaves it closed.
     kiss_port: int = 0
     # vara only: whether the link-setup marks this station high speed capable.
     high_speed: bool = True
     # vara only: the announced encryption modes this station answers: "none",
     # "obfuscated" (mode 1) or "all".
     answer_cipher_modes: str = "none"
-    # VarAC opt-in export root; relative to station.toml. Empty disables hosting.
+    # VARA chat opt-in export root; relative to station.toml. Empty disables hosting.
     bbs_directory: str = ""
     # vara only: a table bank directory, relative to station.toml. Empty keeps the built-in tables.
     table_bank: str = ""
@@ -353,6 +373,17 @@ class BBSReference:
 
 
 @dataclass(frozen=True, slots=True)
+class Beacon:
+    #: The least time, in minutes, between automatic beacons on a band, hopping too.
+    min_interval_min: int = 15
+
+    def __post_init__(self):
+        if (isinstance(self.min_interval_min, bool) or not isinstance(self.min_interval_min, int)
+                or self.min_interval_min < 5):
+            raise ConfigError('[beacon] min_interval_min must be a whole number of minutes, 5 or more')
+
+
+@dataclass(frozen=True, slots=True)
 class Recording:
     policy: str = "everything"
 
@@ -377,6 +408,7 @@ class StationConfig:
     desk: Desk = field(default_factory=Desk)
     bbs: BBSReference = field(default_factory=BBSReference)
     recording: Recording = field(default_factory=Recording)
+    beacon: Beacon = field(default_factory=Beacon)
 
     def require_audio(self, operation: str, *, input=False, output=False,
                       drive=False, floor=False, preset="", drive_override=None) -> None:
@@ -847,7 +879,7 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
     if raw.get("schema") != SCHEMA:
         raise ConfigError(f"schema must be {SCHEMA} (got {raw.get('schema')!r})")
     body = {k: v for k, v in raw.items() if k != "schema"}
-    unknown = sorted(set(body) - {"station", "rig", "audio", "protocols", "logging", "voice", "models", "desk", "bbs", "recording"})
+    unknown = sorted(set(body) - {"station", "rig", "audio", "protocols", "logging", "voice", "models", "desk", "bbs", "recording", "beacon"})
     if unknown:
         raise ConfigError(f"unknown top-level table(s) {', '.join(unknown)}")
 
@@ -954,6 +986,8 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                 f"[protocols.{name}]: unknown protocol. "
                 f"Known: {', '.join(sorted(_PROTOCOL_HOSTS))}")
         p = build_section(ProtocolConfig, dict(table), f"[protocols.{name}]")
+        if isinstance(p.pty, str) and p.pty:
+            p = replace(p, pty=os.path.expanduser(p.pty))
         if not isinstance(p.bbs_directory, str) or '\x00' in p.bbs_directory:
             raise ConfigError(f'[protocols.{name}]: bbs_directory must be a path string without NUL')
         if p.bbs_directory and name != 'vara':
@@ -1002,7 +1036,8 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                         selected, sources, calibration, voice, models,
                         build_section(Desk, dict(body.get("desk", {})), "[desk]"),
                         build_section(BBSReference, dict(body.get("bbs", {})), "[bbs]"),
-                        build_section(Recording, dict(body.get("recording", {})), "[recording]"))
+                        build_section(Recording, dict(body.get("recording", {})), "[recording]"),
+                        build_section(Beacon, dict(body.get("beacon", {})), "[beacon]"))
     _validate(cfg)
     cfg = clamp_key_limits(cfg)
     floor = selected.get("min_watts")

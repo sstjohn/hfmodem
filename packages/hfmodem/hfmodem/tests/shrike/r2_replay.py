@@ -54,6 +54,8 @@ def canonical(value):
             row.pop('purpose', None)
         if row.get('train') is False:
             row.pop('train', None)
+        if row.get('offers_turn') is False:
+            row.pop('offers_turn', None)
         if row.get('train_root') is None:
             row.pop('train_root', None)
         if row.get('train_words') is None:

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Export one reviewed source to ignored staging, never to the Git asset tree.
 
-python site/tools/curate_recording.py --source-root ~/src/radio/hfmodem
+python site/tools/curate_recording.py --source-root "$PWD"
 Regeneration of existing outputs requires --overwrite.
 """
 import argparse

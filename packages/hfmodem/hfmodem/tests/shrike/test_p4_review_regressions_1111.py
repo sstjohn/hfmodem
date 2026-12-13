@@ -26,7 +26,7 @@ def test_python_fallback_preserves_repeat_request_slot(monkeypatch, sl, cost, ba
     received = at + round(3.280*FS)
     now = [0.]
     sample_now = lambda: received + round(now[0]*FS)
-    budget = LongDeadline(FS, at, sample_now, lead_s=turn.lead/FS,
+    budget = LongDeadline(FS, at, sample_now, lead_s=turn.lead/FS, answer_s=3.4,
                           wall_now=lambda: now[0])
     rx = P4Receiver(FS, admitted=True)
     rx.long_deadline = lambda *a, **kw: budget
@@ -60,7 +60,8 @@ def test_python_fallback_preserves_repeat_request_slot(monkeypatch, sl, cost, ba
     turn.observe(p4receiver.RegisteredObservation(obs, p4receiver.Registered.NEW), now=sample_now())
     due = at + round(3.400*FS)
     answer = turn.decide(due-turn.lead)
-    assert answer.word == 'T27' and answer.purpose == 'repeat-request'
+    # An unread long keys the register again (k0055 16.72 V27 to nothing read).
+    assert answer.word == 'V27' and answer.purpose == 'repeat-request'
     assert answer.stream_sample == due and not answer.current_slot_accepted
     assert turn.can_key(answer)
     assert turn.keyed().stream_sample == due

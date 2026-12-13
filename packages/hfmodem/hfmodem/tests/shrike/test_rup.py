@@ -179,3 +179,30 @@ def test_reserved_field_ranges_are_not_assigned(change, blank_locator):
     fields = rup.decode_fields(raw)
     assert fields.call is fields.tag is fields.locator is None
     assert fields.reason == 'field range'
+
+
+@pytest.mark.parametrize('fields, on_air', [(('KJ5XF', '0A', 'EM00WA', 1), '7c47e6f7cbfc62f7b1095618'),
+                                            (('NC3Z', '1K', 'FM15QD', 3), '8c7c7376bec407addb099620'),
+                                            (('4Z1AC', '0A', None, 2), '2276a44192280da48209e090')])
+def test_our_frames_are_the_frames_heard_on_the_air(fields, on_air):
+    assert rup.frame(*fields).hex() == on_air
+
+
+@pytest.mark.parametrize('grid', ['EN52WX', ''])
+def test_our_beacon_decodes_to_our_call_tag_grid_and_x(grid):
+    from hfmodem.shrike import pchat_unproto as sc
+    raw = rup.beacon_frame(sc.envelope(1, 'W9SSJ', '1K', grid))
+    audio = rup.waveform(raw)
+    assert len(audio) == round(rup.SECONDS * 48000)
+    obs, = rup.observe(np.r_[np.zeros(4800), audio, np.zeros(9600)], 48000)
+    assert (obs.call, obs.tag.raw, obs.locator, obs.x) == ('W9SSJ', '1K', grid or None, rup.X)
+    assert obs.raw == raw
+    if grid:
+        assert raw == frame('W9SSJ', '1K', grid, rup.X)
+    assert obs.first_sample == pytest.approx(4800, abs=24) and abs(obs.frequency_offset) < 1
+
+
+@pytest.mark.parametrize('data', [b'<2|W9SSJ|||)>', b'<1|W9SSJ|0A|EN52WX|N>', b'<1|W9SSJ|0A|EN52|M>',
+                                  b'<1|W9SSJ|0A|EN52WX|Z> ', b'QST de W9SSJ'])
+def test_only_a_checked_beacon_envelope_carries_a_rup_beacon(data):
+    assert rup.beacon_frame(data) is None

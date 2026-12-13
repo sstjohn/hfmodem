@@ -30,14 +30,15 @@ def assert_grant_body(result):
     assert result['buffered'] == len(source)
     assert not refusals
     # The receiver actually decoded the recorded turn-grant BODY before keying.
-    assert any(e['kind'] == Kind.BODY and e.get('status') == 0x40
-               and e['onset_sample'] == 3616530 and not e['provisional']
-               for e in result['heard'])
-    # A 31-byte BODY must be rendered ahead of admission, even though the
-    # selected data form has a 22-byte chirp field.
+    grant, = [e for e in result['heard'] if e['kind'] == Kind.BODY and e.get('status') == 0x40
+              and e['onset_sample'] == 3616530 and not e['provisional']]
+    # A 31-byte BODY must be rendered while the grant is still to come, even
+    # though the selected data form has a 22-byte chirp field. One rendered
+    # only once the grant is heard is built between decision and key.
     renders = [m for m in result['misses'] if m['builder'] == 'changeover_packet'
                and m['payload'] == source[:31].hex()]
-    assert renders and all(m['at'] < GRANT_KEY-result['lead'] for m in renders)
+    assert renders and all(m['at'] < grant['received_at_sample'] for m in renders), (
+        '1045 grant BODY rendered after its grant was heard', renders, grant)
 
 
 def test_1045_chirp_data_prepares_body_for_recorded_grant():
@@ -64,9 +65,13 @@ def test_1045_pin_detects_omitted_anticipatory_body_renders(monkeypatch):
     with monkeypatch.context() as mutation:
         mutation.setattr(p4waveforms, 'reachable_keys', without_anticipatory_body)
         result = replay('onair-1001-1045', stop=77*FS)
-        with pytest.raises(AssertionError, match='1045 grant BODY did not key'):
+        with pytest.raises(AssertionError, match='1045 grant BODY rendered after its grant was heard'):
             assert_grant_body(result)
-        assert any(e['event'] == 'Refused' and e.get('kind') == Kind.BODY
-                   and e['at'] == GRANT_KEY and e['reason'] == 'waveform not prepared'
-                   for e in result['events'])
+        # The decision renders the selected BODY alone rather than refuse it,
+        # so the omission shows as a render inside the decision-to-key window.
+        heard = next(e['received_at_sample'] for e in result['heard']
+                     if e['kind'] == Kind.BODY and e['onset_sample'] == 3616530)
+        late = [m['at'] for m in result['misses'] if m['builder'] == 'changeover_packet'
+                and heard <= m['at'] < GRANT_KEY-result['lead']]
+        assert late
     assert p4waveforms.reachable_keys is reachable

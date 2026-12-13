@@ -255,7 +255,7 @@ def recorded_sl5_domains(backend, monkeypatch):
     return results, list(searches.items())
 
 
-SL5_TAPE = 'operator-data/captures/onair-20261027T063407663476Z-3435ae7d-f8b1-4b34-b8ea-b1b8e916e6f1/stream.flac'
+SL5_TAPE = 'data/evidence/205c17ee0c575a27803031b3fd69354a5ca6765c621e464e4335a85ed6619b1d/stream.flac'
 
 
 def test_recorded_sl5_level_stop_is_traced(backend, monkeypatch):

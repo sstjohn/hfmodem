@@ -8,7 +8,7 @@ import pytest
 
 from hfmodem.contact.chat_session import OwnedSessionAdapter
 from hfmodem.contact.chat_controller import Controller
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.tests.contact.test_vchat import Desk
 
 
 def adapter(events, *, line=False, quit_error=None):

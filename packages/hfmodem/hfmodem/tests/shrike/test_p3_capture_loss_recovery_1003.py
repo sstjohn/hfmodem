@@ -275,8 +275,7 @@ def test_known_loss_above_twenty_ms_recovers_from_matching_packets(case):
 
 def publish_losses(tx, case):
     tx.live.lost = sum(n for n, _ in case['losses'])
-    # A real hole of n samples is n samples of silence past the block.
-    tx.live.lost_at = [(at, n, (n + 128)/FS) for n, at in case['losses']]
+    tx.live.air_at = [(at, n) for n, at in case['losses']]
 
 
 @pytest.mark.parametrize('ordering', ['during_collect', 'decode_before_notice'])
@@ -357,7 +356,7 @@ def test_review_ack_retry_keys_on_the_moved_grid_after_a_loss(tmp_path, monkeypa
 
     def splice(*args, **kwargs):
         tx.live.lost = lost
-        tx.live.lost_at = [(tx.live.pos, lost, (lost + 128)/FS)]
+        tx.live.air_at = [(tx.live.pos, lost)]
         return take(*args, **kwargs)
 
     monkeypatch.setattr(tx, '_p3_offset', late)

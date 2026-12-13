@@ -36,7 +36,7 @@ class DataWriter:
         self._queue, self._done = deque(), deque()
         self._bytes = self._frames = self._serial = 0
         self._closed = self._poisoned = False
-        self._thread = threading.Thread(target=self._work, name='varac-data-writer', daemon=True)
+        self._thread = threading.Thread(target=self._work, name='vchat-data-writer', daemon=True)
         self._thread.start()
 
     @property

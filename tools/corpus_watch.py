@@ -88,7 +88,7 @@ def collection_home():
 
 
 def latest_run():
-    """Locate recorded runs, including custom output and older captures/ runs."""
+    """Locate recorded runs, including custom output and older data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/ runs."""
     home = collection_home()
     manifests = set(home.glob('runs/*/collector.json'))
     manifests.update((collection_home().parent / 'captures').glob('*/collector.json'))

@@ -17,7 +17,7 @@ import pytest
 from hfmodem.tests.timing import within
 
 from hfmodem.contact import chat_state as s
-from hfmodem.tests.contact.test_varac import Host as WireHost
+from hfmodem.tests.contact.test_vchat import Host as WireHost
 
 pytestmark = pytest.mark.skipif(find_spec('textual') is None, reason='requires hfmodem[tui]')
 
@@ -90,9 +90,11 @@ def test_terminal_ctrl_c_panics_repeatedly_while_the_owner_is_stalled(exit_path)
         rig = SimpleNamespace(panic=lambda why: print('PANIC ' + why, flush=True),
                               shutdown=lambda: None)
         if HARD_EXIT:
+            rig.cat = None
             rig._panicked = False
             rig._no_tx = threading.Event()
             rig._arm_deadman = lambda: Rig._arm_deadman(rig)
+            rig._panic_exit_status = lambda: Rig._panic_exit_status(rig)
             rig.unkey_hard = lambda why: print('UNKEY ' + why, flush=True)
             def panic(why):
                 print('PANIC ' + why, flush=True)
@@ -391,7 +393,7 @@ def test_vintr_preserves_queues_and_stale_readiness_cannot_hold_teardown(stage):
 
 @pytest.fixture
 def runtime(tools, monkeypatch, tmp_path):
-    import varac_chat as launch
+    import chat_terminal as launch
     import kestrel_connect
     from hfmodem.contact import slots
     from hfmodem.core import config
@@ -442,7 +444,8 @@ def runtime(tools, monkeypatch, tmp_path):
         def __init__(self, audio):
             note('host-create')
             self.server = SimpleNamespace(cmd_port=1, data_port=2)
-            self.runtime = SimpleNamespace(modem=None)
+            self.runtime = SimpleNamespace(modem=SimpleNamespace(_retired_attachment=False))
+            self.attachment_retired = False
 
         def __enter__(self):
             note('host-open')
@@ -458,6 +461,16 @@ def runtime(tools, monkeypatch, tmp_path):
             if state.failure == 'host':
                 state.failure = None
                 raise launch.HostError('fake Host failure')
+
+        def retune(self, callback, valid):
+            self.check()
+            if not valid():
+                raise launch.HostError('retune ownership revoked')
+            return callback()
+
+        def retire_attachment(self, deadline):
+            self.runtime.modem._retired_attachment = True
+            self.attachment_retired = True
 
     class Reporter:
         def __init__(self, config):
@@ -702,7 +715,7 @@ def test_real_textual_runtime_failure_reports_unsent_and_restores_every_resource
 
 @pytest.mark.parametrize('error', [None, KeyboardInterrupt(), RuntimeError('driver failed')])
 def test_textual_tty_restores_modes_after_success_interrupt_or_failure(tools, monkeypatch, error):
-    import varac_chat as launch
+    import chat_terminal as launch
     calls = []
 
     class Stream(io.StringIO):
@@ -1169,8 +1182,8 @@ def test_panic_signal_before_app_start_is_delivered_to_the_exit_protocol(signal_
 
 def test_textual_session_say_keeps_console_log_without_duplicate_notices():
     from hfmodem.contact.chat_session import SessionAdapter
-    from hfmodem.tests.contact.test_varac import Desk
-    from varac_chat import TextualOutput, logging_say
+    from hfmodem.tests.contact.test_vchat import Desk
+    from chat_terminal import TextualOutput, logging_say
     desk = Desk()
     output, console = TextualOutput(), io.StringIO()
     desk.session.say = logging_say(output, console)

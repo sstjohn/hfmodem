@@ -11,9 +11,10 @@ from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, machine, propose_ack
 
 @pytest.mark.parametrize('entry', ['stock', 'body', 'y27'])
 def test_ready_mail_uses_stock_gateway_request_or_legacy_breakin(entry):
-    m, a = machine(role='irs', data='chirp', normal_ack='parity', breakin=entry)
+    m, a = machine(role='irs', data='chirp', breakin=entry)
     ack = propose_ack(m, ack_frame(FS, b'greeting', 1))
-    assert m.keyed().word == 'V27'
+    # The first packet draws X27 off the link-up V27 (k0003 1456.911).
+    assert m.keyed().word == 'X27'
     a.on_host_data(b'complete mail reply')
     onset = ack.stream_sample + round(.924 * FS)
     m.observe(word('V27', onset, extent=.245, responds_to=ack.stream_sample),
@@ -35,7 +36,7 @@ def test_ready_mail_uses_stock_gateway_request_or_legacy_breakin(entry):
                                        ('stock', Kind.BODY)])
 @pytest.mark.parametrize('control', [None, 53])
 def test_single_non_ack_word_requests_only_for_legacy_entries(entry, kind, control):
-    m, a = machine(role='irs', data='chirp', normal_ack='parity', breakin=entry)
+    m, a = machine(role='irs', data='chirp', breakin=entry)
     a.on_host_data(b'waiting')
     m._next = Proposal(Kind.WORD, 2 * FS, word='U27' if control else 'X27',
                        state=State.IRS_ANSWER, peer_control=control)

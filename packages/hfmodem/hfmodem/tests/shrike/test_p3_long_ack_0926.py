@@ -3,7 +3,7 @@
 
 """Every long cycle is answered once a decoded window is judged for free.
 
-0926-2353 WS8EOC-80 (`working/onair-0926-1854`, PACTOR-3 mail, `--long-cycle`):
+0926-2353 WS8EOC-80 (`data/evidence/7e0a666b2915f647df84a6a07b2559aff1fc1c80813b2a799cdca83f085d61ef`, PACTOR-3 mail, `--long-cycle`):
 from the switch to the 3.75 s cycle our CS2 keyed on every SECOND long slot --
 30, 36, 42, 48 -- and WS8EOC repeated seq=3 seven times. Every lost slot reads
 the same in the log: `SLOT 33 IS GONE -- ... +6.0 ms (+0.0 ms on the bare

@@ -96,7 +96,6 @@ def replay(monkeypatch, row, *, early_ms=0., completion='recorded', key_stall=Fa
     tx.p4_probe.handoff_audio = (live.pos, np.empty(0, np.float32))
     tx.p4_link_options.p4_link_timeout = 4.
     tx.p4_link_options.p4_data = 'body'
-    tx.p4_link_options.p4_long_ack = 'toggle'
     rx = tx.sessrx.p4
     rx.clock = Clock(Expect.PACKET, row.at, .33, 3.75, 4.06)
     machines = []

@@ -2,22 +2,19 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # PACTOR-1 link timing
 
-This document specifies PACTOR-1 link timing from the master's point of view: the
+This document specifies PACTOR-1 link timing from the caller and responder points of view: the
 1.25 s ARQ grid, what each station's transmit and receive instants are referenced
 to, how the grid is acquired at link setup, and the tolerances a receiver has.
 
-Two descriptions of the protocol are cited.
+The external descriptions and open implementations named below are comparison
+targets. They do not establish protocol facts. Capture measurements identify the
+observed timing relationships; an expectation supported only by a comparison
+remains provisional.
 
-The **1990 Level-1 description** by Helfert DL6MAA and Strate DF4KV (5 November
-1990), shipped as `doc/pactor.txt` in the GPL `hf`/hfterm package, is the protocol
-authors' own and is normative here.
-
-**hf-pactor** — `hfkernel/fsk/pactor.c` (Sailer HB9JNX, 1997, GPL-2), with its
-layer-1 scheduler `fskl1.c` and `fskutil.c` — is a complete PACTOR-1 ARQ
-implementation that interoperated with SCS stations. It is cited for behaviour the
-1990 description leaves unstated. Where the two disagree, the difference is called
-out: the implementation shows what real stations interoperated with, the document
-shows what was meant.
+The 1990 Level-1 description by Helfert DL6MAA and Strate DF4KV is quoted below.
+The hf-pactor implementation (`hfkernel/fsk/pactor.c`, Sailer HB9JNX, 1997,
+GPL-2), with `fskl1.c` and `fskutil.c`, supplies a separate timing comparison.
+Differences between those comparison targets are recorded explicitly.
 
 ITU-R M.1798 restates the 1.25 s ARQ cycle as common to every PACTOR mode
 [M.1798 §3].
@@ -138,7 +135,7 @@ Three figures, none of them the same:
   * hf-pactor's responder answers at `packet end + txdelay + 10 ms`, which with its
     shipped `txdelay = 30 ms` (`hfterm/src/params.c`) is **`d = 40 ms`** — from an
     implementation that interoperated with real hardware;
-  * the 1990 description mandates no offset at all. It gives the master a 290 ms
+  * the 1990 description mandates no offset at all. It gives the caller a 290 ms
     window and has it SEARCH — see §3, which is what the protocol does instead of
     agreeing a turnaround;
   * WS8EOC, a live SCS gateway, answered at **172-219 ms, median 181**, taken off
@@ -148,13 +145,13 @@ Three figures, none of them the same:
 
 The observed range is therefore 40-180 ms, two full control-signal lengths wide.
 
-**A master measures `d` per peer and holds it.** hf-pactor's master does — see §2.
+**A caller measures `d` per peer and holds it.** hf-pactor's caller does — see §2.
 An implementation that needs a starting value opens the whole 290 ms window rather
 than guessing a point inside it.
 
-## 1. What the master's transmit timing references: its own free-running clock
+## 1. What the caller's transmit timing references: its own free-running clock
 
-**The master's transmit instants are a free-running local 1.25 s grid, anchored
+**The caller's transmit instants are a free-running local 1.25 s grid, anchored
 once at connect from the local clock and never referenced to anything the far end
 does.**
 
@@ -163,17 +160,17 @@ The 1990 description says so directly, in the systemclock section:
 > Der SLAVE-Takt wird auf den MASTER-Takt synchronisiert (Auswertung der
 > Flankenwechsel).
 
-The answering station's clock is synchronised to the master's, by evaluating edge
-transitions. Nothing synchronises the master.
+The answering station's clock is synchronised to the caller's, by evaluating edge
+transitions. Nothing synchronises the caller.
 
 hf-pactor's timing-recovery function measures a sub-bit deviation from the received
 signal's edge transitions, low-pass filters it, and applies the correction to the
 **receive** anchor unconditionally and to the **transmit** anchor **only when the
-station is not the master**. The identical asymmetry appears in frequency tracking:
-the master corrects only its receive frequency offset, the responder corrects its
-transmit frequency too and therefore comes to the master's frequency.
+station is not the caller**. The identical asymmetry appears in frequency tracking:
+the caller corrects only its receive frequency offset, the responder corrects its
+transmit frequency too and therefore comes to the caller's frequency.
 
-The master's grid origin is the local clock plus a 200 ms lead-in, and thereafter
+The caller's grid origin is the local clock plus a 200 ms lead-in, and thereafter
 every advance is exactly one nominal cycle constant added to the transmit anchor —
 during link setup, and for the whole established link by the per-cycle epilogue,
 which adds the cycle constant to receive and transmit anchors together and inverts
@@ -189,7 +186,7 @@ transition (`fskutil.c`, where `spacing` is the oversampling factor, one bit), s
 single measurement can never report more than about ±10 ms at 100 Bd.
 
 The consequence is the one that matters: **a responder can trim a static offset of up
-to about one bit, slowly. It cannot chase a moving grid.** A master whose cycle is
+to about one bit, slowly. It cannot chase a moving grid.** A caller whose cycle is
 wrong by more than a millisecond or two per cycle walks out of the responder's
 reader, and the responder has no mechanism to follow.
 
@@ -197,28 +194,28 @@ This is the behaviour a capture shows from the outside: a far end that re-anchor
 once and then held 1249.97 ms with 2.7 ms rms for 41 s while the transmissions it
 was answering drifted ~16 ms/cycle past it.
 
-## 2. When the master keys relative to the received CS: never directly
+## 2. When the caller keys relative to the received CS: never directly
 
-**There is no delay from the control signal to the master's transmission. The
-master's transmission is one cycle constant after its own previous transmission,
-full stop.** The received control signal moves only the master's *receive* window,
+**There is no delay from the control signal to the caller's transmission. The
+caller's transmission is one cycle constant after its own previous transmission,
+full stop.** The received control signal moves only the caller's *receive* window,
 and only by sub-bit amounts.
 
 What the control signal is used for, once, is to learn `d`:
 
-  * during link setup the master opens a receive window at **its own transmission
+  * during link setup the caller opens a receive window at **its own transmission
     start + 960 ms**, i.e. the instant its own data ends, and **searches** that
     window for a control signal;
   * when it finds one, the receive anchor is set to the **measured start of that
     control signal**, refined by the sub-bit edge estimate, plus one cycle. The
     transmit anchor is advanced by one whole cycle and by nothing else;
-  * from then on the offset `d` between the master's own transmission and its
+  * from then on the offset `d` between the caller's own transmission and its
     receive window is whatever the search found, and it is held.
 
 So the reference point is the control signal's **START**; nothing in the protocol
 is referenced to its end. It is consumed once, at acquisition, not every cycle.
 
-Restated as the rule a master implements:
+Restated as the rule a caller implements:
 
     tx_next   = tx_prev + 1250 ms                       (exactly, always)
     rx_window = tx_this + 960 ms + d                    (d learned at connect)
@@ -226,10 +223,10 @@ Restated as the rule a master implements:
 
 ## 3. Acquisition during link setup
 
-**The master creates the grid; it does not acquire one.** Setup and the established
+**The caller creates the grid; it does not acquire one.** Setup and the established
 link run the same 1.25 s raster from the first cycle.
 
-Per cycle, the master:
+Per cycle, the caller:
 
   1. transmits the sync/call packet, which is **exactly 960 ms** and occupies the
      information-packet slot: 9 bytes at 100 Bd (header 0x55 followed by the
@@ -269,25 +266,25 @@ the rest of the link.
 positions at the 1.25 ms step, so it offers starts from 0 to `119 x 1.25` =
 148.75 ms; the last eight of those read past the end of the sample buffer, leaving
 112 fully-sampled positions. A responder that turns around later than 138.75 ms past
-the end of the master's own transmission is never heard. (The loop bound subtracts
+the end of the caller's own transmission is never heard. (The loop bound subtracts
 11 bit-times where it needs 12; the eight unusable positions are that off-by-one
 and are not to be reproduced.)
 
 **Separately, and to within one correlator step of the same answer, 140 ms is the
-collision limit.** The master keys its next lead-in at `cycle - txdelay`, so a
+collision limit.** The caller keys its next lead-in at `cycle - txdelay`, so a
 control signal beginning at `960 + d` has to be finished by then:
 
     d  <=  1250 - txdelay - 960 - 120  =  140 ms   (txdelay = 30)
 
 and the buffer is exactly `(1250 - 960 - txdelay) / 10 * 8` = 208 samples long
 (`PACTOR_CYCLE_SP` 1250000, `PACTOR_CYCLE_STREAM_FEC` 960000, `RXOVERSAMPLING` 8),
-of which the last 96 are the correlator's own length. So the master searches
+of which the last 96 are the correlator's own length. So the caller searches
 precisely as late as it can still hear a control signal out before its own carrier
 comes up, and not one sample later. **An implementation derives the span from its
 own settle rather than copying 140 ms**: with shrike's 40 ms the same arithmetic
 gives 130 ms.
 
-The 1990 description has the master transmit data immediately on the first valid
+The 1990 description has the caller transmit data immediately on the first valid
 control signal:
 
 > Sobald das erste gueltige CS empfangen und synchronisiert ist, wird das erste
@@ -311,7 +308,7 @@ behaviour interoperates; the single-CS rule is the normative one.
 
 Two framing facts fall out of the same path:
 
-  * **the master's first data packet carries packet counter 1**, which both sources
+  * **the caller's first data packet carries packet counter 1**, which both sources
     agree on;
   * the 1990 description specifies header **0xAA** for it; hf-pactor sends header
     **0x55**. The header is not part of the CRC, and hf-pactor's receiver reduces it
@@ -326,7 +323,7 @@ unconditional: one routine adds the cycle constant to both anchors and inverts b
 polarities at the end of every cycle, before the receive is even attempted, and it
 is called on every arm of every state.
 
-On a failed receive the master re-sends **the same packet** in the next cycle and
+On a failed receive the caller re-sends **the same packet** in the next cycle and
 decrements a retry counter. Retry exhaustion never resynchronises, and what it
 does instead **splits by role, not by rate** — an earlier revision of this
 paragraph had it splitting by rate, which is wrong in the direction that matters
@@ -384,7 +381,7 @@ description's, and the difference matters.** hf-pactor reads the control signal 
 exactly 12 bits starting at the predicted instant, with no scan (`receive_cs`,
 `hfkernel/fsk/pactor.c:745`). The 1990 description says nothing about how the
 established-link read is performed; what it does say is that the receive window is
-0.29 s wide for a 0.12 s signal, and it has the master *search* it during setup
+0.29 s wide for a 0.12 s signal, and it has the caller *search* it during setup
 (§3). Treat the point read as what one station is known to do, not as a
 requirement, and note that no recording we hold has ever placed a codeword outside
 a reader's anchor, so the narrow reading has never been tested against a peer.
@@ -402,8 +399,8 @@ reader searches ±15 ms rather than reading at a point
 
 **Timing tolerance, acquisition.** Turnaround from 0 to 138.75 ms, at 1.25 ms
 resolution, as in §3 — one correlator step short of the 140 ms collision limit,
-which is as late as a control signal can be heard out before the master keys. That
-is the whole of the master's flexibility about `d`, and it is spent once.
+which is as late as a control signal can be heard out before the caller keys. That
+is the whole of the caller's flexibility about `d`, and it is spent once.
 
 **Nothing anywhere drops a link on a timing criterion.** There is no "CS too far
 from expected" test. A control signal outside the reader is simply not decoded, and
@@ -420,7 +417,7 @@ of them is a period:
   2. the control signal is found by a **search** over the receive window rather
      than read at a fixed offset — the description states the search only for
      setup, and states no method at all for the established link (§5);
-  3. hf-pactor's master requires the acknowledgement **twice** before it starts
+  3. hf-pactor's caller requires the acknowledgement **twice** before it starts
      data (implementation only — see §3).
 
 The receive window differs only because it is being searched: 260 ms wide during
@@ -433,17 +430,17 @@ it, and no split is forced: the 84-bit changeover constant maps `d` to
 `170 - d + 2p` for any `d` (§0). A station measures its peer's turnaround.
 
 **Which end owns the clock, and what that means for frequency too.** The responder
-follows the master in *both* time and frequency — its transmit frequency offset
-tracks the master's. A master that drifts in frequency drags the responder with it; a
-master that expects the responder to come to a nominal frequency is wrong.
+follows the caller in *both* time and frequency — its transmit frequency offset
+tracks the caller's. A caller that drifts in frequency drags the responder with it; a
+caller that expects the responder to come to a nominal frequency is wrong.
 
 **Speed after a CS1 connect answer.** A CS1 answer means the responder decoded the
-200 Bd redundancy section, and **the link starts at 200 Bd**: the master's first
+200 Bd redundancy section, and **the link starts at 200 Bd**: the caller's first
 data packet in that case is 24 bytes at 200 Bd. A CS4 answer starts the link at
 100 Bd with a 12-byte packet. Both packets are 960 ms; only the bit rate differs.
 `pactor1-control-signals.md` §5 states the same rate selection.
 
-The corollary: **a master that answers CS1 with a 100 Bd
+The corollary: **a caller that answers CS1 with a 100 Bd
 packet is transmitting into a receiver listening at 200 Bd, and the link is deaf
 with nothing on the air to break it.** hf-pactor's own responder never provokes
 this, because its 200 Bd check is compiled out and it always answers CS4 — which
@@ -464,8 +461,8 @@ the receiver correspondingly skips 120 ms at 200 Bd and 160 ms at 100 Bd before 
 data. The description's `4 Bit unbenutzt` belongs to the 100 Bd case, where 12 bits
 sit in 2 bytes; at 200 Bd 12 doubled bits fill 3 bytes exactly.
 
-**Packet counters at connect.** Master starts its transmit counter at 1, responder
-starts its expected-receive counter at 0, so the master's first packet reads as new.
+**Packet counters at connect.** Caller starts its transmit counter at 1, responder
+starts its expected-receive counter at 0, so the caller's first packet reads as new.
 
 **Retry exhaustion at 200 Bd is a speed fallback, not a disconnect** (§4).
 
@@ -477,12 +474,12 @@ behaviour is ill-defined.
 
 ## 8. Caller conformance
 
-Requirements on a station in the caller/MASTER role, against §§1-7, with shrike's
+Requirements on a station in the caller role, against §§1-7, with shrike's
 current state noted.
 
 **1. One transmission every 1.25 s during setup, from the first cycle.** There is
 no slow setup regime. The call packet goes out in every cycle, with the shift
-polarity inverted between them, and the master listens in the 260 ms gap. A skipped
+polarity inverted between them, and the caller listens in the 260 ms gap. A skipped
 cycle presents the responder with an empty packet slot; its reader is at a fixed
 offset and does not look elsewhere for it. The document, hf-pactor and the on-air
 captures in `pactor1-control-signals.md` all agree.
@@ -493,8 +490,8 @@ once at connect by searching that window, and correct only `d` — never the tra
 anchor — from sub-bit edge statistics. Closing the transmit loop around the peer's
 bursts imports the peer's jitter into the local grid and feeds it back, a positive
 feedback path the protocol deliberately does not have. Referencing the peer is how
-a station acquires; holding its own clock is how a master runs. (For a
-*responder* the opposite is correct: it locks to the master's bursts.)
+a station acquires; holding its own clock is how a caller runs. (For a
+*responder* the opposite is correct: it locks to the caller's bursts.)
 
 Referencing the next packet's data bits to the control signal's start, the correct
 offset is `1250 - 960 - d = 290 - d`:
@@ -511,7 +508,7 @@ sound perfectly healthy. Any fixed number here is wrong against some peer;
 `TX_OFFSET_S = 0.205` and `D_NOMINAL_S = 0.085` in `onair.py` are not protocol
 values.
 
-Both halves are implemented in `shrike/onair.py` (`_MasterGrid`): one slot always,
+Both halves are implemented in `shrike/onair.py` (`_CallerGrid`): one slot always,
 an anchor advanced by exactly one cycle and moved by nothing once a control signal
 has been heard, `d` searched over 0-130 ms and thereafter corrected at gain 1/8 from
 `p1rx.cs_time_dev`. `tests/shrike/test_burstlock.py` fails if the transmit anchor ever
@@ -548,10 +545,10 @@ constant, the per-cycle shift inversion, and the LSB-first codeword order.
 
 ## 9. Clock ownership on an established link, and what a capture can show
 
-**The master is the clock.** The timing correction is applied to the receive anchor
-always and to the transmit anchor only when the station is not the master; the same
-rule governs the frequency correction. The master's transmit instant is moved by
-nothing the far end does; the responder's is dragged onto the master's.
+**The caller is the clock.** The timing correction is applied to the receive anchor
+always and to the transmit anchor only when the station is not the caller; the same
+rule governs the frequency correction. The caller's transmit instant is moved by
+nothing the far end does; the responder's is dragged onto the caller's.
 
 The responder acquires that clock **once**, in the call-packet detector: its receive
 anchor becomes the call frame's own start refined to sub-bit by the edge statistic,

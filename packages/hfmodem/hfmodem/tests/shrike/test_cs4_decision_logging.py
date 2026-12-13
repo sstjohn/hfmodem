@@ -14,6 +14,7 @@ def test_rx_cs4_reports_the_actual_arq_decision(decision):
     fsm.cfg.p3_cs4_parity = decision == 'repeat'
     if decision == 'empty':
         fsm._outbuf.clear()
+        fsm._inflight.breakin = False
     elif decision.startswith('qrt'):
         fsm._inflight.status |= spec.STATUS_QRT
         if decision == 'qrt-keyed':

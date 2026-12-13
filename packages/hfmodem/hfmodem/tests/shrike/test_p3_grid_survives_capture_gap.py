@@ -46,8 +46,9 @@ def reply_slot(g):
     return slot
 
 
-def evidence(raster, step, silence):
-    live = SimpleNamespace(lost=step, xruns=0, fs=FS, lost_at=[(HOLE, step, silence)])
+def evidence(raster, step, air):
+    live = SimpleNamespace(lost=step, xruns=0, fs=FS, lost_at=[(HOLE, step, .0028)],
+                           air_lost=step if air else 0, air_at=[(HOLE, step)] if air else [])
     return onair._CycleEvidence(live, SimpleNamespace(host=None), raster, None)
 
 
@@ -55,8 +56,8 @@ def test_a_clock_step_moves_nothing():
     g = irs_grid()
     slot = reply_slot(g)
     anchor, boundary = g.anchor, g.boundary(slot)
-    # 288 samples stamped between two callbacks 2.8 ms apart: no air is missing.
-    evidence(g, 288, 0.0028).input_loss('frame-scan')
+    # 288 samples stamped with no flag under running callbacks: no air is missing.
+    evidence(g, 288, False).input_loss('frame-scan')
     assert g.anchor == anchor and g.boundary(slot) == boundary
     assert g.p3_control_refusal(slot) is None
 
@@ -65,12 +66,12 @@ def test_air_missing_moves_our_grid_and_the_peers_and_keeps_keying():
     g = irs_grid()
     slot = reply_slot(g)
     boundary = g.boundary(slot)
-    # The driver went 8 ms without calling: the 240 stamped samples are air.
-    evidence(g, 240, 0.008).input_loss('frame-scan')
-    assert g.boundary(slot) == boundary - 240
+    # Two whole blocks stamped with no flag: the 256 samples are air.
+    evidence(g, 256, True).input_loss('frame-scan')
+    assert g.boundary(slot) == boundary - 256
     assert g.p3_control_refusal(slot) is None
     # The next CRC frame lands where the air put the peer: on the moved raster.
     g.cycles += 1
-    g.note_p3_packet(PEER + 3 * CYCLE - 240, WIDTH, CYCLE, identity=IDENTITY, swapped=False)
-    assert g._peer_raster_position(PEER + 3 * CYCLE - 240, CYCLE) == PEER + 3 * CYCLE - 240
+    g.note_p3_packet(PEER + 3 * CYCLE - 256, WIDTH, CYCLE, identity=IDENTITY, swapped=False)
+    assert g._peer_raster_position(PEER + 3 * CYCLE - 256, CYCLE) == PEER + 3 * CYCLE - 256
     assert g.p3_control_refusal(slot + 3) is None

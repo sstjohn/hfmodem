@@ -50,7 +50,7 @@ ONSET_500 = 3000
 
 # 403 columns is what a station keys, and what is asked for here — but only 394
 # of them come out. ``grid480`` reads 0 at the nine indices the lead-in columns
-# address, so kestrel cannot render them and the recovered table has never held a
+# address, so kestrel cannot render them and the measured table has never held a
 # value there. Those nine are pure reference cells ahead of the frame: a
 # station completed the connect on a burst without them three times out of
 # three (2026-08-15). What the gap does cost is that an energy detector puts OUR

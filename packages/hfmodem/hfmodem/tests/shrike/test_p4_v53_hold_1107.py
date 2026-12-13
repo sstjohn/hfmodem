@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The v53 answer word is the operator's experiment, and a hold that changes nothing ends.
+"""Every v53 copy is answered on grid, and a hold that changes nothing ends.
 
 WS8EOC 40 m, 2026-11-07: the gateway sent v53 41 times, we answered U27 on
 grid every time, it never released into chirps, and the operator's interrupt
-cost the closing ID.
+cost the closing ID. WS8EOC-80 12-11 06:02Z: v53/B drew U27 24 times running
+and came again every time; the answers now alternate U27 and X27, so no word
+answers a decoded packet twice running.
 """
 import pytest
 
@@ -33,6 +35,10 @@ def copy(m, k, header=None):
     return p
 
 
+def alternating(n, first='U27'):
+    return [('U27', 'X27')[(k + (first == 'X27')) % 2] for k in range(n)]
+
+
 def words(m, n):
     out = []
     for k in range(n):
@@ -44,18 +50,13 @@ def words(m, n):
 
 def test_default_answers_u27_until_the_hold_bound():
     m, _ = irs()
-    assert words(m, 23) == ['U27']*23
+    assert words(m, 23) == alternating(23)
     assert m.state == State.IRS_ANSWER
-
-
-def test_header_b_copies_take_their_own_word():
-    m, _ = irs(peer_ack={'53/B': 'V27'})
-    assert words(m, 4) == ['U27', 'V27', 'V27', 'V27']
 
 
 def test_unchanged_hold_ends_the_link_at_its_bound():
     m, _ = irs(v53_hold=6)
-    assert words(m, 5) == ['U27']*5
+    assert words(m, 5) == alternating(5)
     p = copy(m, 5)
     assert m.state == State.IRS_CLOSE
     assert p.state == State.IRS_BREAKIN
@@ -89,15 +90,15 @@ def test_progress_restarts_the_count():
     words(m, 3)
     m.observe(body(FS+3*CYCLE), now=FS+3*CYCLE+round(.81*FS))
     assert not m._unsupported_copies
-    for k in range(4, 7):
-        assert copy(m, k).word == 'U27'
+    for k, expected in zip(range(4, 7), alternating(3, first='X27')):
+        assert copy(m, k).word == expected
         m.keyed()
     assert m.state == State.IRS_ANSWER
 
 
 def test_zero_holds_to_the_link_timeout():
     m, _ = irs(v53_hold=0)
-    assert words(m, 60) == ['U27']*60
+    assert words(m, 60) == alternating(60)
 
 
 @pytest.mark.parametrize('bad', [dict(v53_hold=-1)])

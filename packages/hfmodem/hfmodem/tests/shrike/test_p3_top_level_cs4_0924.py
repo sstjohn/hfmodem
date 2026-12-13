@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """WS8EOC-80 0924-0344: the body's last field, answered CS4 at SL6.
 
-`working/onair-0923-2244/pactor-current-ws8eoc-80-pounce-20260924T034419Z.log`,
+`data/evidence/9be54398ceea4c36fed1bbc9d0ec25944ada33b8d9506614c51e55a365da046b/pactor-current-ws8eoc-80-pounce-20260924T034419Z.log`,
 TX[48]-[53]: the break-in carrying `\\x01 0 W`, then 23, 59, 122, 212 and 124
 bytes at SL2 to SL6, every one answered CS4. The sixth CS4 answers a packet
 already at the top level, where there is no next level to demand; the ISS took

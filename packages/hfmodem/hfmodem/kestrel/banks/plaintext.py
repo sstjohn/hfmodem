@@ -123,7 +123,7 @@ def _bits(value, width):
 
 
 def _beacon_template():
-    """Frame bits every VarAC advanced beacon fixes: type 0x21, '2', the
+    """Frame bits every VARA chat advanced beacon fixes: type 0x21, '2', the
     version digit's top six bits, the status letter's top three, the locator
     letters' and digits' top bits, four trailing spaces and their pad, the
     trailer 0x14, the zero byte and the marker's low six bits."""

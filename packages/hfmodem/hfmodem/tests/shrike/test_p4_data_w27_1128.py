@@ -5,6 +5,7 @@
 
 import json
 from dataclasses import replace
+
 import pytest
 
 from hfmodem.shrike.p4observation import Kind, Registered
@@ -58,11 +59,15 @@ def test_ws8eoc_w27_keys_the_next_normal_short_on_our_raster():
                                         'p4-probe.json').read_text())
     def prefix(rows):
         return [(e.get('kind'), e.get('word'), e.get('status'), e.get('payload'))
-                for e in rows if at(19) <= e['audio_start'] <= at(28.8)]
+                for e in rows if at(19) <= e['audio_start'] <= at(24)]
     assert prefix(probe.emissions) == prefix(recorded['emissions'])
-    v27, = [e for e in probe.emissions if e.get('word') == 'V27'
-            and at(25.5) < e['audio_start'] < at(25.8)]
-    assert abs(v27['audio_start'] / FS - 25.661) < .015
+    # The decoded repeat of c3 at 23.51 draws X27 where that day we keyed V27
+    # (mon 4064.474 X27, 4068.219 V27); the unread normal at 24.760 keys it again.
+    held = [e for e in probe.emissions if at(24) < e['audio_start'] < at(26)]
+    assert [e['word'] for e in held] == ['X27', 'X27']
+    assert abs(held[-1]['audio_start'] / FS - 25.661) < .015
+    assert [e['kind'] for e in probe.emissions if at(26) < e['audio_start'] < at(28.8)] == [
+        Kind.BODY, Kind.BODY]
     data, = [e for e in tapes.keyed(probe, 28.7, 29.0)
              if e['kind'] == Kind.BODY and e['state'] == State.ISS_DATA_ACK]
     assert abs(data['at'] / FS - 28.747) < .015
@@ -93,10 +98,11 @@ def test_body_ack_advances_and_keeps_the_word_raster(ack_word):
     hear(m, rx, word(ack_word, onset, responds_to=None).observation)
     proposal = m.decide(onset + at(.30))
     assert [e for e in m.link_events if e['event'] == 'IssAck'][-1]['verdict'] == 'ack'
-    assert a.tx_acked_bytes == len(first.payload)
+    # k0003 1473.710, 1477.460: a body the ladder follows goes again in the
+    # long; only the normal short's body is spent.
+    assert a.tx_acked_bytes == (len(first.payload) if ack_word == 'W27' else 0)
     assert proposal is not None and proposal.stream_sample >= onset + at(.30)
-    assert proposal.stream_sample == max(first.stream_sample + at(1.25),
-                                         onset + m.turnaround)
+    assert proposal.stream_sample == first.stream_sample + at(1.25)
     if ack_word == 'W27':
         assert (proposal.kind, proposal.state) == (Kind.NORMAL, State.ISS_DATA)
     else:
@@ -116,9 +122,7 @@ def test_late_data_decision_rolls_a_pending_key_forward():
     proposal = m.decide(late_decision)
     assert proposal is not None
     assert proposal.stream_sample >= late_decision + m.lead
-    first_due = max(first.stream_sample + at(1.25),
-                    first.stream_sample + at(.924) + m.turnaround)
-    assert (proposal.stream_sample - first_due) % at(1.25) == 0
+    assert (proposal.stream_sample - first.stream_sample) % at(1.25) == 0
 
 
 def test_weak_w27_does_not_commit_the_first_body():
@@ -172,7 +176,12 @@ def test_provisional_w27_waits_for_confirmation_then_selects_normal_data():
     provisional = rx.register(word('W27', onset, partial=True,
                                    responds_to=None).observation)
     m.observe(provisional, now=onset + at(.20))
-    assert m._next is None
+    # WS8EOC 11-28 17:00Z 29.697 W27 -> normal at body +1.250:
+    # 20fdd356e prepares that slot on the partial word, committing only
+    # its confirmation, as for X27 to a first body (row 13).
+    assert m._next.kind == Kind.NORMAL and m._next.state == State.ISS_DATA
+    assert m._next.stream_sample == first.stream_sample + at(1.25)
+    assert a.tx_acked_bytes == 0
     confirmed = rx.register(word('W27', onset, responds_to=None).observation)
     m.observe(confirmed, now=onset + at(.30))
     proposal = m.decide(onset + at(.30))

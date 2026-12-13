@@ -51,10 +51,10 @@ For an explicit nonnegative seed, initialize `x = y = max(seed, 1)`.
 Advance the first recurrence 40 times, with loop index 39 down to 0; store
 its last 32 outputs at `shuffle[31]` through `shuffle[0]`. Set
 `previous = shuffle[0]`, then execute and discard one complete draw.
-The recovered seeds are listed in the [recipe table](pactor4-c2-derivation.md#recovered-recipes).
+The constructor seeds are listed in the [recipe table](pactor4-c2-derivation.md#recovered-recipes).
 
 CML's time seed is the sum of zero-based month, day of month, hour, minute
-and second. A recovered sum does not identify a unique capture date or time.
+and second. This sum does not specify a unique timestamp.
 The offline tool supplies that sum directly.
 
 Initialize once per session. Each constructor call resets its permutation
@@ -80,7 +80,7 @@ in that interval has `abs(v−a) < S`. The old entries at the proposed positions
 are included. A symmetric endpoint convention or testing an already-swapped
 array produces a different constructor.
 
-Rejected proposals still consume two draws. The recovered recipes stop after
+Rejected proposals still consume two draws. The listed recipes stop after
 20N **accepted swaps**, while upstream CML defaults to 10N. A proposal-count
 limit is an execution limit, not an alternative recipe.
 
@@ -113,7 +113,7 @@ Using the inverse permutation changes the turbo code.
 [Reproduction commands](pactor4-c2-derivation.md#reproduce-a-proof) distinguish
 complete entry-by-entry comparison, unresolved recipes and interrupted runs.
 The small self-test checks algorithm agreement; it does not rerun all twelve
-recovered recipes or demonstrate radio interoperability.
+listed recipes or demonstrate radio interoperability.
 
 ## Small reproducibility control
 
@@ -129,6 +129,6 @@ the upstream implementation when given one.
 ## Source definitions
 
 - [Standalone constructor](../../../packages/hfmodem/hfmodem/shrike/c2proof/cml/cml_generate.c)
-- [Recovered recipes and verification](../../../packages/hfmodem/hfmodem/shrike/c2proof/__main__.py)
+- [Recipe verification](../../../packages/hfmodem/hfmodem/shrike/c2proof/__main__.py)
 - [Runtime reconstruction](../../../packages/hfmodem/hfmodem/shrike/p4c2.py)
 - [CML attribution and license](../../../packages/hfmodem/hfmodem/shrike/c2proof/NOTICE.md)

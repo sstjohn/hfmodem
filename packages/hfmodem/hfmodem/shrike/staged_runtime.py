@@ -342,9 +342,12 @@ class StagedPactorRuntime:
     native_capacity = 65536
 
     def __init__(self, *, mycall, level=1, settle_samples=1920,
-                 ptt_tail_samples=0, receive_guard_samples=2640):
+                 ptt_tail_samples=0, receive_guard_samples=2640, tx_residual_samples=0):
         if level not in (1, 3):
             raise ValueError('only normal P1/P3 core sessions are admitted')
+        if type(tx_residual_samples) is not int:
+            raise ValueError('the transmit residual is an integer sample count')
+        self.tx_residual = tx_residual_samples
         self.sample = 0
         self.settle = self._integer(settle_samples)
         self.tail = self._integer(ptt_tail_samples)
@@ -374,6 +377,10 @@ class StagedPactorRuntime:
         self.ptc._command(f'MYLEVEL {level}')
         self.ptc._command('MODE 0')
         self.ptc.decode_pactor1_only = level == 1
+        self.ptc.robust_callee = True
+        # The frame start of a Robust Call being bridged (`onair._robust_callee_slot`),
+        # and the last slot the bridge keys before giving the call up.
+        self._robust_start = self._robust_until = None
         self.ptc.arq.on_host_listen(True)
         self.rx = _Rx(self.ptc, tag='STAGED')
         self.tx.sessrx = self.rx
@@ -427,7 +434,7 @@ class StagedPactorRuntime:
         if grid is None:
             return
         available = max(self.sample, self._unkey or 0)
-        slot = max(self._slot, math.ceil((available + self.settle - grid.anchor) / CYCLE))
+        slot = max(self._slot, math.ceil((available + self.settle - grid.anchor) / grid.slot_n))
         if self.tx.slots_used and self._slot <= self.tx.slots_used[-1]:
             slot = max(slot, grid.next_slot(self.tx.slots_used[-1]))
         slot = grid.p3_reply_slot(slot)
@@ -449,6 +456,7 @@ class StagedPactorRuntime:
 
     def _reset_grid(self):
         self._cancel_held()
+        self._robust_start = None
         self.tx.raster = None
         self.tx.boundary = None
         self.tx.invert = None
@@ -640,11 +648,18 @@ class StagedPactorRuntime:
             self._reset_grid()
             self._rx_due = self.sample + 4800
             return
-        if self.tx.raster is not None:
+        if self.tx.raster is not None and self._robust_start is not None:
+            self._aim()
+            self._rx_due = onair._robust_callee_read_until(
+                self.tx.raster, self._robust_start, self.tx.slot, self.settle)
+            self._tick_due = self._upgrade_due = None
+        elif self.tx.raster is not None:
             self.tx.raster.regear(self.ptc.arq.cycle_long)
             self._aim()
             self._rx_due = self.tx.boundary - self.settle
-            if self.ptc.protocol == spec.Protocol.PACTOR3:
+            # A robust grant's entry is answered in PACTOR-3 in its own slot,
+            # as AI4Y answered K4MCK's, ahead of the P2 word the grid is aimed at.
+            if self.ptc.protocol == spec.Protocol.PACTOR3 or self.ptc.robust_entry_due():
                 self._rx_due -= round(.020 * FS)
             self._tick_due = self._rx_due
             self._tick_ticks = self.tx.raster.ticks
@@ -693,7 +708,7 @@ class StagedPactorRuntime:
             audio, origin = audio[trim:], origin + trim
             for end, call in p1rx.search_calls(audio, self.ptc.mycall,
                     strict=arq.cfg.conintegrity == 1):
-                if call.variant != 'Normal':
+                if self.ptc.refuses_call(call.variant):
                     continue
                 end = origin + round(end * FS)
                 if end > self.sample:
@@ -705,16 +720,31 @@ class StagedPactorRuntime:
                 if end < self.sample - 4800:
                     continue
                 self._reset_grid()
-                self.tx.raster = onair._called_grid(end - PACKET, call,
+                start = end - (p1rx.CALL_B_N if call.variant == 'Robust' else PACKET)
+                self.tx.raster = onair._called_grid(start, call,
                     self.settle / FS, offset_n=0,
                     response_delay_s=onair._p1_answer_delay(
-                        self.settle / FS, (self.tail + self.guard) / FS))
+                        self.settle / FS, (self.tail + self.guard) / FS),
+                    tx_residual_n=self.tx_residual)
                 self._slot = 0
                 self._aim()
                 self.ptc.on_rx_event(rxfront.Event(end / FS, 'connect', call.report(), connect=call))
+                if self.ptc.robust_answering:
+                    self._robust_start = start
+                    self._robust_until = self.tx.slot + onair.ROBUST_CALLEE_CYCLES
                 return
             return
         grid = self.tx.raster
+        if self._robust_start is not None:
+            lo = max(0, len(audio) - 2 * CYCLE)
+            if self.tx.slot > self._robust_until:
+                arq.on_host_abort()
+                self._robust_start = None
+            elif (arq.state != State.CONNECTED or onair._robust_callee_slot(
+                    grid, self.tx, self.ptc, self._robust_start, self.tx.slot,
+                    audio[lo:], origin + lo)):
+                self._robust_start = None
+            return
         if not self.ptc.decode_pactor1_only:
             self.rx.new_cycle()
             if self.ptc.protocol == spec.Protocol.PACTOR3:

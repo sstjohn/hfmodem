@@ -312,6 +312,16 @@ class Scheduler:
                 position = next((i for i, queued in enumerate(self.keys)
                                  if queued.message['generation'] > generation), len(self.keys))
                 self.keys.insert(position, tx)
+            if self.active is not None and not self.active.key:
+                # A key never queues behind a read: a slow daemon would spend
+                # the ON's whole envelope and lose its slot. The connection goes
+                # with the read, as at its deadline, so its reply cannot answer the key.
+                # This helps only when the delay is ours or on TCP: if the radio
+                # or rigctld's serial timeout is the slow party, the abandoned
+                # read still runs inside rigctld and the ON can wait out ON_S.
+                self._receipt(self.active, 'transport_error', 'ordinary CAT preempted by a key; reply discarded',
+                              self.buf.decode('ascii', 'replace'))
+                self.active, self.buf, self.discard = None, b'', True
         elif op == 'command':
             line = message['line']
             try:
@@ -1185,6 +1195,8 @@ class X6100PcCat(RigctldCat):
             if not pending['done'].wait(ON_S + .1) or pending['result'] is None:
                 raise RigError('X6100 ordinary CAT deadline or helper loss')
             result = pending['result']
+            # The daemon answered, so nothing of ours is still in flight there.
+            self.ordinary_uncertain = result['state'] not in ('accepted', 'negative')
             if result['state'] == 'negative':
                 raise _Refused(result['raw'])
             if result['state'] != 'accepted':

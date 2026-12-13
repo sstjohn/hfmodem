@@ -40,21 +40,23 @@ def test_recorded_x27_opening_keys_each_available_slot_until_timeout(monkeypatch
     monkeypatch.setitem(tapes.CAPTURES, flight, capture)
     config = recorded['config']
     options = {name: config[name] for name in (
-        'p4_data', 'p4_breakin', 'p4_answer_offset', 'p4_turnaround', 'p4_train_policy')}
+        'p4_data', 'p4_breakin', 'p4_answer_offset', 'p4_train_policy')}
     probe = tapes.replay(flight, **options)
     v7 = probe.emissions[0]['audio_start']
     assert probe.emissions[0]['value'] == 7
     opening = next(e for e in probe.emissions if e.get('value') == 38)
     root = opening['audio_start']
     assert abs(root - v7 - CYCLE) <= FS // 200
+    # The X27 that took v7 came again to every v38, so no v38 was taken and no
+    # opening wait began (mon 3942.599: the same word again repeats v38).
+    keys = [e for e in tapes.keyed(probe) if root <= e['at']]
     decisions = [e for e in probe.link_events if e['event'] == 'Decision'
-                 and root < e['nominal_due'] < root + 10 * CYCLE]
-    keys = [e for e in tapes.keyed(probe) if root <= e['at'] < root + 10 * CYCLE]
-    assert len(decisions) == 9 and len(keys) == 10
+                 and root < (e['proposed_at'] or 0) <= keys[-1]['at']]
+    assert len(decisions) == len(keys) - 1 and len(keys) > 10
     assert all(e['missed_slots'] == 0 for e in probe.link_events
-               if e['event'] == 'Decision' and v7 <= e['nominal_due'] < root + 10 * CYCLE)
+               if e['event'] == 'Decision' and v7 <= e['nominal_due'] <= keys[-1]['at'])
     assert all(e['proposed_at'] is not None for e in decisions)
-    assert [e['at'] for e in keys[1:]] == [e['nominal_due'] for e in decisions]
+    assert [e['at'] for e in keys[1:]] == [e['proposed_at'] for e in decisions]
     assert all(abs(e['at'] - root - i * CYCLE) <= FS // 200
                for i, e in enumerate(keys))
     assert all(abs(e['at'] - v7 - (i + 1) * CYCLE) <= FS // 200
@@ -66,7 +68,8 @@ def test_recorded_x27_opening_keys_each_available_slot_until_timeout(monkeypatch
                for a, b in zip(keys, keys[1:]))
     assert all((e['kind'], e['value'], e['status'], e.get('payload', '')) == (
         Kind.SHORT, 38, 0, '') for e in keys)
-    assert [e['header'] for e in keys] == ['A'] + ['B'] * (len(keys) - 1)
+    # Copies of a robust short alternate A and B (K4MSU-80 12-11 11.308, 12.558).
+    assert [e['header'] for e in keys] == ['AB'[i % 2] for i in range(len(keys))]
     if flight == 'ea105bc8':
         assert round(root / FS, 3) == 23.807
         assert round(keys[1]['at'] / FS, 3) == 25.057
@@ -76,10 +79,7 @@ def test_recorded_x27_opening_keys_each_available_slot_until_timeout(monkeypatch
                          and h['outcome'] == 'confirmed' and h['responds_to'] == root)
         assert (partial['received_at_sample'] <= decisions[0]['decision_at']
                 < confirmed['received_at_sample'])
-    assert abs(keys[-1]['at'] - root - 9 * CYCLE) <= FS // 200
-    assert not any(e['audio_start'] >= root + 10 * CYCLE
-                   for e in probe.emissions if e.get('value') == 38)
-    assert probe.reason == 'opening wait expired'
+    assert probe.reason == 'session ceiling'
 
 
 def test_a6dbde1e_opening_headers_match_live_v7_and_v38():
@@ -89,20 +89,22 @@ def test_a6dbde1e_opening_headers_match_live_v7_and_v38():
     recorded = json.loads(require_input(
         OPERATOR_DATA / 'captures' / capture / 'p4-probe.json').read_text())
     _, probe = k4msu_1125()
-    for value, count in ((7, 7), (38, 9)):
-        live = [e for e in recorded['emissions'] if e.get('value') == value]
-        replayed = [e for e in probe.emissions if e.get('value') == value]
-        assert [e['header'] for e in live] == ['A'] + ['B'] * (count - 1)
-        assert [(e['audio_start'], e['header']) for e in replayed] == [
-            (e['audio_start'], e['header']) for e in live]
+    live = [e for e in recorded['emissions'] if e.get('value') in (7, 38)]
+    assert [(e['value'], e['header']) for e in live] == (
+        [(7, 'A')] + [(7, 'B')] * 6 + [(38, 'A')] + [(38, 'B')] * 8)
+    # T27 to every v7 until the X27 at 38.507: v7 goes again until then, and
+    # copies alternate their header.
+    replayed = [e for e in probe.emissions if e.get('value') in (7, 38)]
+    assert [(e['audio_start'], e['value'], e['header']) for e in replayed] == [
+        (e['audio_start'], e['value'], 'AB'[sum(p['value'] == e['value'] for p in live[:i]) % 2])
+        for i, e in enumerate(live)]
 
 
 @pytest.mark.parametrize('policy', ['repeat', 'passive'])
 @pytest.mark.parametrize('onset_s', [.920, .924, .950, .959, .970])
 @pytest.mark.parametrize('partial', [False, True])
 def test_opening_shorts_keep_v7_raster_and_follow_x27_end(policy, onset_s, partial):
-    m, _ = machine(train_policy=policy, breakin='stock', answer_offset=.926,
-                   turnaround=.33, prekey_lead=.025, wall_clock=lambda: 0.)
+    m, _ = machine(train_policy=policy, breakin='stock', answer_offset=.926, prekey_lead=.025, wall_clock=lambda: 0.)
     m.seed_opening([dict(audio_start=0, value=7)], [], values=(7, 38))
     words, keys = [], []
     for slot in range(1, 11):
@@ -114,7 +116,7 @@ def test_opening_shorts_keep_v7_raster_and_follow_x27_end(policy, onset_s, parti
         proposal = m.decide(due - m.lead)
         assert proposal is not None and m.can_key(proposal)
         assert (proposal.stream_sample, proposal.kind, proposal.value, proposal.header) == (
-            due, Kind.SHORT, 38, 'A' if slot == 1 else 'B')
+            due, Kind.SHORT, 38, 'AB'[(slot - 1) % 2])
         keys.append(m.keyed().stream_sample)
     assert_x27_finished(keys, words)
 
@@ -125,8 +127,7 @@ def test_opening_shorts_keep_v7_raster_and_follow_x27_end(policy, onset_s, parti
 @pytest.mark.parametrize('partial', [False, True])
 def test_unassociated_x27_opening_keeps_raster_and_later_answer_advances(
         policy, value, onset_s, partial):
-    m, _ = machine(train_policy=policy, breakin='stock', answer_offset=.926,
-                   turnaround=.33, prekey_lead=.025, wall_clock=lambda: 0.)
+    m, _ = machine(train_policy=policy, breakin='stock', answer_offset=.926, prekey_lead=.025, wall_clock=lambda: 0.)
     m.seed_opening([dict(audio_start=0, value=value)], [], values=(7, 38))
     m.index = (7, 38).index(value)
     rx = P4Receiver(FS, admitted=True, breakin=True)
@@ -144,11 +145,12 @@ def test_unassociated_x27_opening_keeps_raster_and_later_answer_advances(
         assert proposal is not None and m.can_key(proposal)
         assert (proposal.stream_sample, proposal.kind, proposal.value, proposal.header) == (
             due, Kind.SHORT, value if slot < 4 else 38,
-            'A' if value == 7 and slot == 4 else 'B')
+            'AB'[(slot - (4 if value == 7 and slot >= 4 else 0)) % 2])
         sent = m.keyed()
         rx.note_emission(Emission(Kind.SHORT, Role.ISS, sent.stream_sample, .758))
         assert m.state == State.ISS_LADDER
-    assert m.index == 1 and m._opening_wait and m._opening_repeat
+    # The X27 that took v7 again to v38 repeats it (mon 3942.599).
+    assert m.index == 1 and m._opening_wait == m._opening_repeat == (value == 38)
 
 
 @pytest.mark.parametrize('policy', ['repeat', 'passive'])
@@ -179,8 +181,7 @@ def test_driver_opening_keeps_raster_and_later_associated_x27_advances(
     tx.settle = .037
     tx.p4_probe.emissions[0]['value'] = value
     tx.p4_probe.values = (7, 38) if value == 7 else (38,)
-    vars(tx.p4_link_options).update(p4_breakin='stock', p4_answer_offset=.926,
-        p4_turnaround=.33, p4_train_policy=policy, p4_link_timeout=18.)
+    vars(tx.p4_link_options).update(p4_breakin='stock', p4_answer_offset=.926, p4_train_policy=policy, p4_link_timeout=18.)
     rx = tx.sessrx.p4
     for name, cost in (('read_partial', .003), ('read_window', .004)):
         read = getattr(rx, name)
@@ -208,7 +209,7 @@ def test_driver_opening_keeps_raster_and_later_associated_x27_advances(
     assert [e['at'] for e in keys] == list(range(CYCLE, 7 * CYCLE, CYCLE))
     assert [(e['kind'], e['value'], e['header']) for e in keys] == [
         (Kind.SHORT, value if slot < 4 else 38,
-         'A' if value == 7 and slot == 4 else 'B') for slot in range(1, 7)]
+         'AB'[(slot - (4 if value == 7 and slot >= 4 else 0)) % 2]) for slot in range(1, 7)]
     decisions = [e for e in probe.link_events if e['event'] == 'Decision'
                  and e['nominal_due'] <= 6 * CYCLE]
     assert len(decisions) == 6 and all(e['missed_slots'] == 0 for e in decisions)
@@ -247,8 +248,7 @@ def test_driver_opening_repeat_keys_before_late_x27_confirmation(monkeypatch):
     tx.settle = .037
     tx.p4_probe.emissions[0]['value'] = 38
     tx.p4_probe.values = (38,)
-    vars(tx.p4_link_options).update(p4_breakin='stock', p4_answer_offset=.926,
-        p4_turnaround=.33, p4_train_policy='repeat', p4_link_timeout=13.)
+    vars(tx.p4_link_options).update(p4_breakin='stock', p4_answer_offset=.926, p4_train_policy='repeat', p4_link_timeout=13.)
     rx = tx.sessrx.p4
     register = rx.register
 
@@ -282,8 +282,8 @@ def test_driver_opening_repeat_keys_before_late_x27_confirmation(monkeypatch):
     probe = tx.p4_probe
     decisions = [e for e in probe.link_events if e['event'] == 'Decision'
                  and e['proposed_at'] is not None]
-    assert len(decisions) == 9 and all(e['missed_slots'] == 0 for e in decisions)
-    assert [e['at'] for e in tapes.keyed(probe)] == list(range(CYCLE, 10 * CYCLE, CYCLE))
+    assert len(decisions) == 10 and all(e['missed_slots'] == 0 for e in decisions)
+    assert [e['at'] for e in tapes.keyed(probe)] == list(range(CYCLE, 11 * CYCLE, CYCLE))
     assert any(e['event'] == 'armed-repeat' and e['at'] == 2 * CYCLE
                for e in probe.link_events)
     decision = next(e for e in decisions if e['nominal_due'] == 2 * CYCLE)
@@ -298,27 +298,23 @@ def test_driver_opening_repeat_keys_before_late_x27_confirmation(monkeypatch):
     assert probe.reason == 'opening wait expired'
 
 
-@pytest.mark.parametrize('state,kind,outside_due,opening_due', [
-    (State.ISS_LADDER, Kind.SHORT, 1.289, 1.250),
-    (State.ISS_LADDER, Kind.BODY, 1.289, 1.289),
-    (State.ISS_DATA, Kind.BODY, 1.289, 1.289),
-    (State.ISS_DATA_ACK, Kind.NORMAL, 1.289, 1.289),
-    (State.ISS_HOLD, Kind.NORMAL, 1.289, 1.289),
-    (State.ISS_HANDBACK, Kind.NORMAL, 1.289, 1.289),
-    (State.ISS_GRANT, Kind.BODY, 1.289, 1.289),
-    (State.ISS_CLOSE, Kind.BODY, 1.250, 1.250),
-    (State.IRS_BREAKIN, Kind.WORD, 1.289, 1.289),
+@pytest.mark.parametrize('state,kind', [
+    (State.ISS_LADDER, Kind.SHORT), (State.ISS_LADDER, Kind.BODY), (State.ISS_DATA, Kind.BODY),
+    (State.ISS_DATA_ACK, Kind.NORMAL), (State.ISS_HOLD, Kind.NORMAL),
+    (State.ISS_HANDBACK, Kind.NORMAL), (State.ISS_GRANT, Kind.BODY), (State.ISS_CLOSE, Kind.BODY),
+    (State.IRS_BREAKIN, Kind.WORD),
 ])
 @pytest.mark.parametrize('opening', [False, True])
-def test_turnaround_floor_stays_outside_opening_shorts(
-        state, kind, outside_due, opening_due, opening):
-    m, _ = machine(turnaround=.33)
+def test_a_late_word_never_moves_our_next_slot(state, kind, opening):
+    """k0003 and S2: a sender's packets are one cycle apart wherever the
+    other station's word fell."""
+    m, _ = machine()
     m._opening = opening
     m.state = state
     m.last = p4turn.Proposal(kind, 0, value=38 if kind == Kind.SHORT else None,
                             word='Y27' if kind == Kind.WORD else None, state=state)
-    m._turn_anchor = (0, round(.959 * FS))
-    assert m._first_slot(CYCLE) == round((opening_due if opening else outside_due) * FS)
+    m.observe(word('X27', round(.959 * FS), responds_to=0), now=round(1.21 * FS))
+    assert m.next_raster(round(1.21 * FS) - m.lead) == CYCLE
 
 
 def test_stock_ky2d_n9vc_opening_keeps_recorded_key_time():
@@ -328,7 +324,7 @@ def test_stock_ky2d_n9vc_opening_keeps_recorded_key_time():
     audio = k0003(base, 1456.)
     v7 = round((1454.736903 - base) * FS)
     v38 = round((1455.986861 - base) * FS)
-    m, _ = machine(breakin='stock', answer_offset=.926, turnaround=.33,
+    m, _ = machine(breakin='stock', answer_offset=.926,
                    prekey_lead=.025, wall_clock=lambda: 0.)
     m.seed_opening([dict(audio_start=v7, value=7)], [], values=(7, 38))
     rx = P4Receiver(FS, admitted=True, cfo_hz=3., breakin=True)
@@ -356,8 +352,7 @@ def test_stock_ky2d_n9vc_opening_keeps_recorded_key_time():
 @pytest.mark.parametrize('resolution', [Registered.CONFIRMED, Registered.CONTRADICTED,
                                      Registered.EXPIRED])
 def test_selected_opening_repeat_survives_receiver_x27_resolution(policy, resolution):
-    m, _ = machine(train_policy=policy, breakin='stock', answer_offset=.926,
-                   turnaround=.33, prekey_lead=.049, wall_clock=lambda: 0.,
+    m, _ = machine(train_policy=policy, breakin='stock', answer_offset=.926, prekey_lead=.049, wall_clock=lambda: 0.,
                    managed_application=True)
     m.seed_opening([dict(audio_start=0, value=38)], [], values=(38,))
     rx = P4Receiver(FS, admitted=True, breakin=True)
@@ -377,7 +372,7 @@ def test_selected_opening_repeat_survives_receiver_x27_resolution(policy, resolu
         proposal = m.decide(now)
         assert proposal is not None and m.can_key(proposal)
         assert (proposal.stream_sample, proposal.kind, proposal.value,
-                proposal.header, proposal.repeat) == (due, Kind.SHORT, 38, 'B', True)
+                proposal.header, proposal.repeat) == (due, Kind.SHORT, 38, 'AB'[slot % 2], True)
         if slot == 1:
             if resolution == Registered.EXPIRED:
                 rx.expire_hold_words({at})
@@ -407,15 +402,15 @@ def test_selected_opening_repeat_survives_receiver_x27_resolution(policy, resolu
 @pytest.mark.parametrize('resolve_after_key', [False, True])
 def test_provisional_x27_opening_repeats_keep_raster_after_resolution(
         policy, header, resolution, resolve_after_key):
-    m, arq = machine(train_policy=policy, breakin='stock', answer_offset=.926,
-                     turnaround=.33, prekey_lead=.049, wall_clock=lambda: 0.,
+    m, arq = machine(train_policy=policy, breakin='stock', answer_offset=.926, prekey_lead=.049, wall_clock=lambda: 0.,
                      managed_application=True)
     arq.on_host_data(b'queued mail')
     m.seed_opening([dict(audio_start=0, value=38, header=header)], [], values=(38,))
-    deadline = m._opening_end, m._opening_wall_end
     at = round(.920 * FS)
     partial = word('X27', at, partial=True, responds_to=0)
     m.observe(partial, now=at + round(.245 * FS))
+    # The first word to the seeded v38 takes it, and the wait runs from there.
+    deadline = m._opening_end, m._opening_wall_end
     resolved = word('Z27' if resolution == Registered.CONTRADICTED else 'X27', at + 2,
                     partial=resolution == Registered.EXPIRED, outcome=resolution,
                     replaced=partial.observation, answered=CYCLE if resolve_after_key else None,
@@ -428,7 +423,7 @@ def test_provisional_x27_opening_repeats_keep_raster_after_resolution(
         assert proposal is not None and m.can_key(proposal)
         assert (proposal.stream_sample, proposal.kind, proposal.value, proposal.repeat) == (
             due, Kind.SHORT, 38, True)
-        assert proposal.header == 'B'
+        assert proposal.header == (header if slot % 2 == 0 else 'AB'[header == 'A'])
         assert m.decide(now) is proposal
         if slot == 1 and not resolve_after_key:
             m.observe(resolved, now=now + 1)
@@ -450,7 +445,7 @@ def test_provisional_x27_opening_repeats_keep_raster_after_resolution(
 @pytest.mark.parametrize('header', ['A', 'B'])
 @pytest.mark.parametrize('ending', ['body', 'sample', 'wall', 'session'])
 @pytest.mark.parametrize('responses', [False, True])
-def test_x27_opening_repeats_keep_header_b_until_body_or_deadline(policy, header, ending, responses):
+def test_x27_opening_repeats_alternate_their_header_until_body_or_deadline(policy, header, ending, responses):
     wall = [0.]
     m, arq = machine(data='body', train_policy=policy, wall_clock=lambda: wall[0],
                      session_end=8 * CYCLE if ending == 'session' else None)
@@ -461,14 +456,19 @@ def test_x27_opening_repeats_keep_header_b_until_body_or_deadline(policy, header
                               train_words=frozenset(('X27', 'Z27', 'Y27'))))
     at = round(.935 * FS)
     m.observe(rx.register(word('X27', at).observation), now=at + round(.24 * FS))
-    deadline = m._opening_end
-    m._opening_wall_end = deadline / FS
+    deadline = first = m._opening_end
+    m._opening_wall_end = wall_end = deadline / FS
     keys = []
     for slot in range(1, 10 if ending == 'sample' else 5):
         due = slot * CYCLE
         now = due - m.lead
         if responses and slot > 1 and slot % 2:
             at = m.last.stream_sample + round(.935 * FS)
+            # An answered copy carries the wait ten slots past itself (K4MSU-80
+            # 12-11 06:37Z answered every v38).
+            if ending != 'session':
+                deadline = m.last.stream_sample + 11 * CYCLE
+            wall_end = max(wall_end, wall[0] + 10 * 1.25)
             m.observe(rx.register(word('X27', at).observation), now=now)
         if slot % 2:
             m.silence(now, answer_due=due)
@@ -476,12 +476,13 @@ def test_x27_opening_repeats_keep_header_b_until_body_or_deadline(policy, header
         assert proposal is not None and m.can_key(proposal)
         assert (proposal.stream_sample, proposal.kind, proposal.value, proposal.repeat) == (
             due, Kind.SHORT, 38, True)
-        assert proposal.header == 'B'
+        assert proposal.header == (header if slot % 2 == 0 else 'AB'[header == 'A'])
         keys.append(m.keyed())
         rx.note_emission(Emission(Kind.SHORT, Role.ISS, due, .758, train=True,
                                   train_root=0, train_words=frozenset(('X27', 'Z27', 'Y27'))))
-        assert m._opening_end == deadline and m._opening_wall_end == deadline / FS
+        assert m._opening_end == max(deadline, first) and m._opening_wall_end == wall_end
         assert m.outbox.inflight == b'' and arq._buffer_raw == len(b'queued mail')
+    deadline = max(deadline, first)
     if ending == 'body':
         due = keys[-1].stream_sample
         at = due + round(.935 * FS)
@@ -528,7 +529,8 @@ def test_passive_opening_z27_then_x27_starts_short_repeats():
     proposal = m.decide(2 * CYCLE - m.lead)
     assert proposal is not None
     assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, 'B')
-    assert m._opening_end == 10 * CYCLE
+    # The Z27 answered the v38, so the wait runs ten slots past it.
+    assert m._opening_end == 11 * CYCLE
 
 
 @pytest.mark.parametrize('incoming', ['y27', 'body'])

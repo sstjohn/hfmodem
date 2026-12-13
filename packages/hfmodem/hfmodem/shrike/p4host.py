@@ -434,6 +434,18 @@ class P4Host:
         return payload
 
 
+def prefix(source, size):
+    """The lender's escaped-byte boundary, without changing its ownership."""
+    end = min(size, len(source))
+    i = 0
+    while i < end:
+        width = 2 if source[i] == compress.SB else 1
+        if i+width > end:
+            return source[:i]
+        i += width
+    return source[:end]
+
+
 class P4Outbox:
     def __init__(self, arq):
         self.arq = arq
@@ -442,6 +454,11 @@ class P4Outbox:
     @property
     def queued(self):
         return bool(self.arq._outbuf)
+
+    def ahead(self, n):
+        """The field the next transfer would lend, and whether more lies behind it."""
+        field = prefix(bytes(self.arq._outbuf), n)
+        return field, len(self.arq._outbuf) > len(field)
 
     def transfer(self, n=31):
         if not self.inflight:

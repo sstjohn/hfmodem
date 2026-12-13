@@ -54,7 +54,9 @@ def test_greeting_answers_key_every_slot(monkeypatch, arm):
 def test_ve3kpg_answers_v60_b_with_its_ladder_word(monkeypatch):
     after = after_greeting(monkeypatch, 've3kpg-1121')
     answer, = [e for e in after if 33.516 <= e['at'] / FS < 33.516 + 1.25]
-    assert answer['word'] == p4turn.ACK[60]
+    # A robust v60 draws U27 (k0054a 149.213), and its copy behind our U27
+    # draws X27 (WS8EOC-80 12-11 06:02Z).
+    assert answer['word'] == 'X27'
     assert round(answer['at'] / FS, 3) == 34.436
 
 
@@ -62,10 +64,11 @@ def test_k4msu_answers_its_robust_long_once_in_the_long_slot(monkeypatch):
     # Shorts at 29.757 and 34.757 bracket a robust long from 31.007 that the
     # peer keys unbroken to 34.37: its one answer slot is 3.400 after the
     # instant, and nothing keys over it at the short-cycle slots between.
-    # The 10-10 data-chain rule repeats the greeting's X27 for the unread LONG.
+    # The greeting's second copy, answered X27 once, draws V27 (mon 4068.219),
+    # and the unread long keys that V27 again.
     after = after_greeting(monkeypatch, 'k4msu-1545')
     assert [(round(e['at'] / FS, 3), e['word']) for e in after if 30 <= e['at'] / FS < 36] == [
-        (30.677, 'X27'), (34.407, 'X27'), (35.677, 'X27')]
+        (30.677, 'V27'), (34.407, 'V27'), (35.677, 'V27')]
     rest = [e for e in after if e['at'] / FS >= 35.677]
     assert all(abs(b['at'] - a['at'] - CYCLE) <= FS // 200 for a, b in zip(rest, rest[1:]))
 

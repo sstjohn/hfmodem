@@ -703,6 +703,33 @@ def test_every_keying_brings_the_line_back_down(tmp_path, monkeypatch):
         rigctld.close()
 
 
+class Announced(FakeLine):
+    """A keying line that writes the keying log beside the preflight's own output."""
+
+    def assert_(self, on: bool) -> None:
+        if on:
+            print("PTT ON", flush=True)
+        super().assert_(on)
+
+
+def test_the_operator_is_told_before_each_preflight_keying(tmp_path, monkeypatch, capsys):
+    p, rig, rigctld = armed(tmp_path, monkeypatch, Announced())
+    try:
+        p._keying(QuietCard(), rig)
+        lines = [ln.strip() for ln in capsys.readouterr().out.splitlines()]
+        seconds = preflight.KEYINGS * (preflight.FLOOR_S + preflight.HOLD_S + preflight.RECOVER_S)
+        proof = lines.index("preflight: keying PTT once, unmodulated, for a fraction of a second, "
+                            "to prove the keying line")
+        timing = lines.index(f"preflight: keying PTT {preflight.KEYINGS} times, unmodulated, to time "
+                             f"the transmit/receive switch (about {seconds:.0f} s)")
+        keyed = [n for n, ln in enumerate(lines) if ln == "PTT ON"]
+        assert len(keyed) == 1 + preflight.KEYINGS
+        assert proof < keyed[0] < timing < keyed[1]
+    finally:
+        rig.close()
+        rigctld.close()
+
+
 class AfterUnkeys(FakeLine):
     """A line that misbehaves after its `good`th deassert: it reads back `reads`,
     or the driver refuses the deassert."""
@@ -1181,6 +1208,7 @@ def test_preflight_stream_uses_selected_policy(cfg, monkeypatch):
                                     wasapi_auto_convert=True, latency='high', blocksize=256))
     opened = []
     class Audio:
+        underruns = overflows = 0
         def __init__(self, **kw):
             opened.append(kw)
         def open(self):
@@ -1199,3 +1227,38 @@ def test_preflight_stream_uses_selected_policy(cfg, monkeypatch):
     assert opened[0]['wasapi_auto_convert'] is True
     assert opened[0]['latency'] == 'high'
     assert opened[0]['blocksize'] == 256
+
+
+class StartingCard:
+    """A stream that raises one overflow as it starts, as a USB codec on Core
+    Audio does on its first callback, and optionally more during the dwell."""
+
+    blocksize = 128
+    lat = 128
+    lat_provenance = "measured"
+
+    def __init__(self, **kw) -> None:
+        self.underruns = self.overflows = 0
+
+    def open(self) -> None:
+        self.overflows += 1
+
+    def subscribe(self, lane):
+        return NS(poll=lambda: [])
+
+
+@pytest.mark.parametrize("dwell_overflows,verdict", [(0, preflight.OK), (1, preflight.STOP)])
+def test_xruns_judge_the_dwell_not_the_stream_start(cfg, monkeypatch, dwell_overflows, verdict):
+    card = StartingCard()
+    monkeypatch.setattr(preflight, "StationAudio", lambda **kw: card)
+    monkeypatch.setattr(preflight, "_device", lambda name, kind: None)
+
+    def dwell(_):
+        card.overflows += dwell_overflows
+
+    monkeypatch.setattr(preflight.time, "sleep", dwell)
+    check = preflight.Preflight(cfg)
+    check._card(None)
+    line, = (ln for ln in check.lines if ln.name == "xruns")
+    assert line.verdict == verdict
+    assert "1 overflow(s) at stream start" in line.detail

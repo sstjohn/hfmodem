@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
-# Taper and window, settled by rendering tape overs from their bytes
+# Transmit taper and window parameters
 
 `render_vs_tape.py` prints every number below (about 4 min, nothing written). Each over is rendered
 from the delivered payload bytes (the control byte and the lead Rnd
@@ -31,8 +31,7 @@ each equal to its own 16-bit floor. The fitted delay is 0.0000 samples on all si
 **The 16-sample question: a ramp, not a CP position.** The CP is a plain 128-sample prefix in front of
 the origin. The raster's grid start (the CP-metric fold) sits at `o − 112`, the midpoint of the
 32-sample blend, 16 samples after the CP really starts. So "window 16 samples inside the CP's end"
-is half the blend. RASTER's per-bandwidth blends of ~10 / 16 / 29 samples and "99 of 128 CP samples
-ISI-free" were measurement-method estimates of this one 32-sample blend and its 96 clean samples.
+is half the blend. The configured blend is 32 samples, with 96 clean samples.
 The same rule explains why the table scripts saw only the burst's last symbol deviate: its fade-out sits inside
 its FFT window.
 

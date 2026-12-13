@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hfmodem.contact import slots as S, varac as v
+from hfmodem.contact import slots as S, vchat as v
 from hfmodem.kestrel.coding.crc import crc16_genibus
 from hfmodem.kestrel.rx.varahf500 import FrameResult
 

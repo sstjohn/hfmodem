@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 import pytest
-from hfmodem.contact import varac as v
+from hfmodem.contact import vchat as v
 from hfmodem.contact.email_gateway import Email
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.tests.contact.test_vchat import Desk
 
 
 def gateway(service='<S:VE>'):

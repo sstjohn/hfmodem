@@ -383,15 +383,15 @@ def test_local_pipeline_posts_and_eof_discards_unsent_draft(tmp_path):
 
 @pytest.fixture
 def radio_board(tmp_path):
-    from hfmodem.tests.bbs.test_varac_entrance import board as radio_fixture
+    from hfmodem.tests.bbs.test_vchat_entrance import board as radio_fixture
     yield from radio_fixture.__wrapped__(tmp_path)
 
 
-def test_actual_varac_message_parser_post_reply_unread_and_game_ownership(radio_board):
-    from hfmodem.tests.bbs.test_varac_entrance import drive, enter, sent
+def test_actual_vchat_message_parser_post_reply_unread_and_game_ownership(radio_board):
+    from hfmodem.tests.bbs.test_vchat_entrance import drive, enter, sent
     d, core, _, _ = radio_board
     enter(radio_board)
-    for line in ('M', 'AREA general', 'POST Radio', 'One complete VarAC message', '.send'):
+    for line in ('M', 'AREA general', 'POST Radio', 'One complete VARA chat message', '.send'):
         d.receive(line)
         drive(d, core)
     posts = core.message_ui.store.list_public(core.session.player.id, 'general').messages
@@ -413,8 +413,8 @@ def test_actual_varac_message_parser_post_reply_unread_and_game_ownership(radio_
     assert game.submissions[-1] == ('SYSOP is game text', 'default')
 
 
-def test_varac_partial_read_skip_full_receipt_and_explicit_draft_cancel(radio_board):
-    from hfmodem.tests.bbs.test_varac_entrance import drive, enter
+def test_vchat_partial_read_skip_full_receipt_and_explicit_draft_cancel(radio_board):
+    from hfmodem.tests.bbs.test_vchat_entrance import drive, enter
     d, core, _, _ = radio_board
     author = core.store.player('K2XYZ').id
     item = core.message_ui.store.post_public(author, 'general', 'Paged radio message',
@@ -442,8 +442,8 @@ def test_varac_partial_read_skip_full_receipt_and_explicit_draft_cancel(radio_bo
     assert len(core.message_ui.store.list_public(core.session.player.id, 'general').messages) == 1
 
 
-def test_varac_multiline_draft_submission_cannot_execute_send(radio_board):
-    from hfmodem.tests.bbs.test_varac_entrance import drive, enter
+def test_vchat_multiline_draft_submission_cannot_execute_send(radio_board):
+    from hfmodem.tests.bbs.test_vchat_entrance import drive, enter
     d, core, _, _ = radio_board
     enter(radio_board)
     for line in ('AREA general', 'POST One command'):

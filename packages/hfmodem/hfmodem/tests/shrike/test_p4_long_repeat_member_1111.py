@@ -99,7 +99,7 @@ def test_expired_frontend_retains_immutable_input_for_bounded_remembered_recover
     rx = P4Receiver(fs, admitted=True, breakin=True)
     rx.enable_hold()
     rx.clock = Clock(Expect.PACKET, at, .33, 3.75, 0.)
-    expired = LongDeadline(fs, at, lambda: at+round(3.5*fs), lead_s=.044)
+    expired = LongDeadline(fs, at, lambda: at+round(3.5*fs), lead_s=.044, answer_s=3.4)
     rx.long_deadline = lambda *a, **kw: expired
     monkeypatch.setattr(p4oracle, 'robust_at', lambda *a, **kw: dict(
         p4_walsh_peak=0, coherence=0., first_chip=None, p4_hdr='?', p4_value=None))

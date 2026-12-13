@@ -154,10 +154,12 @@ def link_setup_frame(caller: str, bw: str = "2300", level: int = 4,
     ``04 42``, ``03 42``, ``02 42`` and ``01 02``, and the greeting came at that
     level; ``04 82`` at 22 dB.
 
-    ``high_speed`` is a high speed capable caller's setup: body[7] bit 0 set and
-    an ask of 4 raised to 6, the highest level a session-confirm can start the
-    called station at; the confirm names the actual one  [see link_setup_marks].
-    A lower ask stands: a BBS gateway, high speed capable, asked 01 on the air.
+    ``high_speed`` is a high speed capable caller's setup: body[7] bit 0 set and,
+    at level 4, an ask of 4 raised to 6, the highest level a session-confirm can
+    start the called station at; the confirm names the actual one  [see
+    link_setup_marks]. Below level 4 the ask stands at 4: KQ4RGB's high speed
+    level-1 setup of 2026-12-08 closed 04 4b. A lower ask stands too: a BBS
+    gateway, high speed capable, asked 01 on the air.
     """
     if type(level) is not int or level not in (1, 2, 3, 4):
         raise ValueError("link-setup level must be a host speed level 1..4")
@@ -168,7 +170,7 @@ def link_setup_frame(caller: str, bw: str = "2300", level: int = 4,
     if level > 1:
         body[8] = 0x14
         body[9] = trailer_marker(caller)
-    body[-2] = 6 if high_speed and ask >= 4 else ask
+    body[-2] = 6 if high_speed and ask >= 4 and level == 4 else ask
     body[-1] = grade | (0x0b if level == 1 else 0x02)
     return bytes(body) + crc16_genibus(bytes(body)).to_bytes(2, "big")
 

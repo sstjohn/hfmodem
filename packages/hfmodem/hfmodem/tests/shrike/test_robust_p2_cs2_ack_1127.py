@@ -27,7 +27,7 @@ def test_ve3kpg_cs2_keys_counter2_in_p2(ve3kpg_tape, tmp_path, monkeypatch,  # n
     bridge.max_cycles = 5
     host = _robust_host()
     assert host.enter_robust_bridge()
-    host.arq.on_host_data(payload)
+    host._admit_terminal(payload)
     tx = onair.RadioTx(transmit=False, outdir=tmp_path, settle=.040)
     host.peer = tx
     tx.attach(host)
@@ -90,7 +90,7 @@ def test_ve3kpg_cs2_keys_counter2_in_p2(ve3kpg_tape, tmp_path, monkeypatch,  # n
 def test_bridge_ack_alternates_then_native_p2_repeats():
     host = _robust_host()
     assert host.enter_robust_bridge()
-    host.arq.on_host_data(b'HELLO')
+    host._admit_terminal(b'HELLO')
     assert not host.take_bridge_ack(0)
     assert host.robust_bridge_active and host.arq.tx_seq is None
     assert host.take_bridge_ack(1)
@@ -146,14 +146,24 @@ def test_other_bridge_words_do_not_take_p2_ack(entry):
 def test_terminal_intent_blocks_p2_ack():
     host = _robust_host()
     assert host.enter_robust_bridge()
-    host.arq.on_host_disconnect()
+    host.arq._qrt_pending = True
     assert not host.take_bridge_ack(1)
     assert host.arq.terminal_pending and host.robust_bridge_active
     assert not host.peer.packets
 
 
+def test_disconnect_during_setup_is_a_link_failure():
+    host = _robust_host()
+    assert host.enter_robust_bridge()
+    host.arq.on_host_disconnect()
+    assert not host.take_bridge_ack(1) and not host.robust_bridge_active
+    assert host.channel(host.ptchn).link[-1] == f'({host.ptchn}) LINK FAILURE with WS8EOC'
+    assert not host.peer.packets
+
+
 def test_resumed_bridge_ack_does_not_settle_displaced_payload():
     host = _robust_host()
+    host.arq.on_robust_callsign_taken()     # a P1 link, as the bridgeless arms take it
     host.arq.on_host_data(b'HELLO')
     host.tick()
     assert host.arq._inflight.payload == b'HELLO'

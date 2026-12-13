@@ -83,7 +83,7 @@ class PtcSerialEndpoint:
                 if self._alias is not None:
                     # Exclusive creation preserves every existing operator path,
                     # including a dangling symlink. Each attachment has a fresh
-                    # PTY; keeping a master open would retain old kernel bytes.
+                    # PTY; keeping the PTY controller endpoint open would retain old kernel bytes.
                     self._alias.symlink_to(self._slave_name)
                     info = self._alias.lstat()
                     if (not stat.S_ISLNK(info.st_mode)

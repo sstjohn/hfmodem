@@ -27,7 +27,7 @@ of the weakest occupant only ``burst`` catches, and 80 m band noise through the
 same receiver reaches 9.98 over 8 s — so ``burst`` decides nothing
 (``core.busy.DECIDING``) and the figures here are what a refusal is re-read by.
 
-The captures live outside the tree like every other recording (working/ is the
+The captures live outside the tree like every other recording (data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/ is the
 operator's bench, the corpus keeps the archive); these tests skip visibly when
 they are absent, the same bargain tests/kestrel/corpora.py strikes.
 """
@@ -47,7 +47,7 @@ REPO = Path(__file__).resolve().parents[5]
 _NAME = "detector-evidence-20260811"
 #: The archive first, the bench second. A threshold whose evidence lives only in
 #: one working directory is a threshold nobody else can re-derive, so these
-#: recordings are kept in the corpus alongside every other one; `working/` is
+#: recordings are kept in the corpus alongside every other one; `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` is
 #: still searched because that is where a capture lands the night it is made.
 _CORPUS = evidence.CORPUS
 EVIDENCE = next((d for d in (_CORPUS / _NAME, REPO / "working" / _NAME)

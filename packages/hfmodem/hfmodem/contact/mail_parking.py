@@ -56,7 +56,7 @@ def validate_content(subject, body, *, local=False):
     if (local and not subject) or any(c in subject for c in '<>\r\n') or any(c in body for c in '<>'):
         raise ValueError('A VMail needs a one-line subject; no evidenced escaping for < or >')
     normalized = body.replace('\r\n', '\n').replace('\r', '\n').replace('\n', '\r\n')
-    from .varac import VMAIL_MAX
+    from .vchat import VMAIL_MAX
     if len(subject) + len(normalized) > VMAIL_MAX:
         raise ValueError(f'VMail subject plus body exceeds the {VMAIL_MAX}-character admission limit')
 
@@ -164,7 +164,7 @@ class ParkedStore:
 
     @classmethod
     def _validate(cls, data):
-        from .varac import canonical_call
+        from .vchat import canonical_call
         if (not isinstance(data, dict) or type(data.get('version')) is not int
                 or data['version'] != 1):
             raise ValueError('unsupported parking snapshot schema')
@@ -280,7 +280,7 @@ class ParkedStore:
 
     def accept(self, *, owner, sender, recipient, via, subject, body, composed=None,
                origin='remote', contact=None):
-        from .varac import VMail, canonical_call
+        from .vchat import VMail, canonical_call
         self._require()
         address = canonical_call if origin == 'direct' else parking_address
         owner, sender, recipient, via = map(address, (owner, sender, recipient, via))
@@ -353,7 +353,7 @@ class ParkedStore:
         return self.peek_pending(owner, recipient, snapshot=snapshot)
 
     def peek_pending(self, owner, recipient=None, *, snapshot=True):
-        from .varac import canonical_call
+        from .vchat import canonical_call
         self._require()
         owner = canonical_call(owner)
         recipient = None if recipient is None else canonical_call(recipient)
@@ -493,7 +493,6 @@ class MailParking:
         self.clear_since = None
         self.clear_context = None
         self.busy_events = None
-        self._unready_notice = False
 
     @property
     def parking_enabled(self):
@@ -540,9 +539,7 @@ class MailParking:
         return (f'VMail parking {"on" if settings["parking"] else "off"}; '
               f'relay notices {"on" if settings["relay"] else "off"}; {count} pending; '
               f'expiry {settings["expiry_days"]} days; limits '
-              f'{settings["per_destination"]}/destination, {settings["total"]} total; '
-              + ('notice band ready' if s.hopping.ready(s.flow.band) else
-                 'notices deferred: /band ready required each session'))
+              f'{settings["per_destination"]}/destination, {settings["total"]} total')
 
     def deposit(self, mail, *, reply=None):
         if not self.session.service_ready('mail', reply=True):
@@ -570,7 +567,7 @@ class MailParking:
         s.emit('vmail_parked', id=record['id'], duplicate=duplicate, recipient=record['to'])
 
     def start_delivery(self):
-        from .varac import HostError
+        from .vchat import HostError
         s, c = self.session, self.session.client
         if not s.service_ready('mail') or not c.connected or s.on_calling_channel():
             return
@@ -596,7 +593,7 @@ class MailParking:
                 s.say(f'VMail {n}: {"delivered (SMR)" if ack == "SMR" else ack + "; custody retained"}')
 
     def _send(self, row, *, compact=False):
-        from .varac import HostError, VMail
+        from .vchat import HostError, VMail
         s, c = self.session, self.session.client
         s.mail_ack.reserve('direct' if compact else 'parking', row['id'],
                            lambda ack, reason: self._outcome(row['id'], ack, reason))
@@ -635,7 +632,7 @@ class MailParking:
 
     def check_direct(self, *, preflight=False):
         self.session.require_service('mail')
-        from .varac import HostError
+        from .vchat import HostError
         s, c = self.session, self.session.client
         if (not c.connected or c.closed or s.mail_ack.busy or s.steps is not None
                 or s.bbs.owned or s.files.active or s.bbs_host.active
@@ -740,9 +737,6 @@ class MailParking:
                     if self.store.eligible(owner, recipient):
                         self.candidates.setdefault(recipient, (s.client.clock() + 300, dial,
                                                                s.client.link_generation, owner))
-                        if not s.hopping.ready(s.flow.band) and not self._unready_notice:
-                            s.say('VMail notice deferred: /band ready required each session')
-                            self._unready_notice = True
         except (OSError, ValueError) as error:
             s.say(f'VMail notice deferred: {error}')
 
@@ -753,7 +747,7 @@ class MailParking:
             self.session.broadcast.cancel()
 
     def notify(self, call):
-        from .varac import HostError
+        from .vchat import HostError
         s = self.session
         call = parking_address(call)
         if not self.relay_enabled or not self.store.pending(s.client.mycall, call):
@@ -762,7 +756,7 @@ class MailParking:
             raise HostError('VMail notice cooldown has not elapsed')
         self.candidates[call] = (s.client.clock() + 300, s.flow.dial, s.client.link_generation,
                                  parking_address(s.client.mycall))
-        s.say('VMail notice candidate saved for five minutes; awaiting ready band, idle CF and five seconds known clear')
+        s.say('VMail notice candidate saved for five minutes; awaiting idle CF and five seconds known clear')
 
     def _notice_valid(self, owner, recipient, dial, generation):
         s, c = self.session, self.session.client
@@ -773,10 +767,10 @@ class MailParking:
                 and c.link_generation == generation and s.flow.dial == dial == s.calling_hz
                 and not (s._closing or s._quitting or s._band_fault or s.contact or s.following or s._follow_tuned
                          or s.files.active or s.bbs.active or s.bbs_host.active)
-                and s.hopping.ready(s.flow.band) and not s.hopping.cooldown(s.flow.band))
+                and not s.hopping.cooldown(s.flow.band))
 
     def _notice_tick(self):
-        from .varac import BEACON_CLEAR_S, HostError, State
+        from .vchat import BEACON_CLEAR_S, HostError, State
         s, c = self.session, self.session.client
         now = c.clock()
         context = (s.flow.dial, c.link_generation, c.mycall)
@@ -828,7 +822,7 @@ class MailParking:
             break
 
     def tick(self):
-        from .varac import HostError
+        from .vchat import HostError
         try:
             if self.store.available:
                 self.store.expire()

@@ -10,9 +10,10 @@ class Readiness:
     reason: str = ''
 
 
-def readiness(session, service, *, generation=None, advertisement=False, reply=False, settled=False):
+def readiness(session, service, *, generation=None, advertisement=False, reply=False, settled=False,
+              operator=False):
     c, link, channel = session.client, session.link, session.flow.channel_plan
-    if not link.profile.permits(channel, service):
+    if not link.profile.permits(channel, service, operator):
         return Readiness(False, 'application dialect is not verified for this channel/service')
     if generation is not None and generation != c.link_generation:
         return Readiness(False, 'service generation is stale')
@@ -24,7 +25,7 @@ def readiness(session, service, *, generation=None, advertisement=False, reply=F
         return Readiness(False, 'service requires an established link')
     if reply:
         return Readiness(True)
-    if channel.is_calling(session.flow.dial):
+    if channel.is_calling(session.flow.dial) and not (operator and service in link.profile.operator_services):
         return Readiness(False, 'service requires QSY off the calling frequency')
     if settled and (session._opening or session.steps is not None or c.pending or c.ptt
                     or session.mail_ack.busy or session.files.active or session.bbs_host.active
@@ -34,7 +35,7 @@ def readiness(session, service, *, generation=None, advertisement=False, reply=F
 
 
 def require(session, service, **policy):
-    from .varac import HostError
+    from .vchat import HostError
     state = readiness(session, service, **policy)
     if not state.allowed:
         raise HostError(state.reason)
@@ -42,10 +43,11 @@ def require(session, service, **policy):
 
 def route(session, notice):
     channel = session.flow.channel_plan
-    protocol, profile = notice.get('protocol', 'vara'), notice.get('profile', 'varac')
+    from .chat_names import current
+    protocol, profile = notice.get('protocol', 'vara'), current(notice.get('profile', 'vchat'))
     if (protocol, profile) != (channel.protocol, channel.profile):
         raise ValueError('mail route protocol/profile differs from active attachment')
-    if notice.get('channel', channel.id) != channel.id:
+    if current(notice.get('channel', channel.id)) != channel.id:
         raise ValueError('mail route requires explicit activation of its saved channel')
     if notice.get('channel_revision', channel.revision) != channel.revision:
         raise ValueError('mail route channel revision is stale')

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """W6IDS 80 m 2026-11-17 05:06Z: the CS2 behind our CS6 that the gateway took as an ACK.
 
-`operator-data/working/onair-20261117T050648301768Z-8b25e309-…`: short SL1
+`data/evidence/b0b5832888df03e7cef2b6ecd90bc23d498a8e15ae722eec0a7ea38450e0a0fd`: short SL1
 counter 1 read at log 204, TX[10] CS6 at 211; the gateway's first long packet
 was not read and TX[11] answered CS2, par(1), at 230. The next packet read was
 counter 3 (244) and log 281 records counter 2's bytes as gone. K4MSU 22:00,

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """D1: o0802, 2206, 2153 and 2213, plus bounded scripted continuations."""
+from hfmodem.tests.evidence import optional_path as evidence_path
 from dataclasses import replace
 from functools import lru_cache
 import json
@@ -48,54 +49,58 @@ def ladder():
 
 
 def admitted(m):
+    # k0003 1474.961 X27 to v13; S3 4.350 and o0802 1722.410 U27 to v48 and v53.
     assert answer(m, 'X27').value == 49
-    assert answer(m, 'X27').value == 53
+    assert answer(m, 'U27').value == 53
     return answer(m, 'U27')
 
 
-@pytest.mark.parametrize('name', [None, 'Z27', 'T27', 'W27'])
+@pytest.mark.parametrize('name', [None, 'Z27'])
 def test_o0802_unanswered_walk_has_one_b_then_steps(name):
     m, _ = ladder()
     sent = [m.last]
     for _ in range(4):
         sent.append(silence(m) if name is None else answer(m, name))
     assert [(p.value, p.header) for p in sent] == [(13, 'A'), (13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')]
-    for _ in range(3):
+    # Copies of a robust short alternate A and B (K4MSU-80 12-11 11.308,
+    # 12.558: v38/B twice running drew no greeting).
+    for header in 'BAB':
         p = silence(m)
-        assert (p.value, p.header) == (53, 'B')
+        assert (p.value, p.header) == (53, header)
     for p in sent:
         audio = p4robusttx.robust_short(p.value, p.header)
         r = p4oracle.robust_at(audio, FS, 0, 0)
         assert (r['p4_value'], r['p4_walsh_peak'], r['p4_hdr']) == (p.value, 64, p.header)
 
 
-@pytest.mark.parametrize('name', ['U27', 'X27', 'V27'])
-def test_only_final_value_admits_chirp_in_next_short_slot(name):
+@pytest.mark.parametrize('names', [('U27', 'U27'), ('V27', 'X27'), ('V27', 'U27')])
+def test_only_final_value_admits_chirp_in_next_short_slot(names):
     m, _ = ladder()
     assert answer(m, 'X27').value == 49
-    assert answer(m, name).value == 53
+    assert answer(m, names[0]).value == 53
     at = m.last.stream_sample
-    p = answer(m, name)
+    p = answer(m, names[1])
     assert (p.kind, p.status, p.payload, p.stream_sample) == (Kind.CHIRP, 0x61, MAIL[:22], at+SHORT)
     assert m.state == State.ISS_DATA
     assert m.next_raster(p.stream_sample+round(3.4*FS)) == p.stream_sample+LONG
 
 
-@pytest.mark.parametrize('name', ['T27', 'W27', 'Z27'])
-def test_final_value_rejects_other_words_and_keeps_header_b(name):
+# The word that took v49 heard again leaves v53 unread (mon 4005.717).
+@pytest.mark.parametrize('name', ['V27', 'Z27'])
+def test_final_value_rejects_other_words_and_alternates_its_header(name):
     m, _ = ladder()
     answer(m, 'X27')
-    answer(m, 'X27')
-    for _ in range(3):
+    answer(m, 'V27')
+    for header in 'BAB':
         p = answer(m, name)
-        assert (p.kind, p.value, p.header) == (Kind.SHORT, 53, 'B')
+        assert (p.kind, p.value, p.header) == (Kind.SHORT, 53, header)
 
 
 def test_chirp_counter_payload_repeat_and_slot_are_independent():
     m, a = ladder()
     first = admitted(m)
     original = a._buffer_raw
-    p = answer(m, 'T27')
+    p = answer(m, 'U27')
     assert (p.status, p.payload, p.repeat, p.chirp_slot) == (0x61, first.payload, True, 1)
     assert a._buffer_raw == original
     # An unkeyed slot still changes the physical lane parity.
@@ -139,13 +144,17 @@ def test_2213_scripted_continuation_uses_only_unacked_bytes():
     m._begin_data_turn(round(31.264*FS), State.ISS_DATA_ACK)
     c0 = m.keyed()
     m.observe(word(ack.word, ack.stream_sample, responds_to=c0.stream_sample))
-    assert m.keyed().value == 13
-    assert answer(m, 'X27').value == 49
-    assert answer(m, 'Z27').header == 'B'
-    assert silence(m).value == 53
-    chirp = answer(m, 'U27')
-    assert (chirp.kind, chirp.status, chirp.payload) == (Kind.CHIRP, 0x61, MAIL[31:53])
+    # X27 takes the first body, and the bytes after it go at c1 in a normal
+    # short 1.250 s behind it (S1 109.549 -> 110.800, k0003 1456.911 -> 1458.161).
+    c1 = m.keyed()
+    assert (c1.kind, c1.stream_sample, c1.status & 3) == (Kind.NORMAL, c0.stream_sample+SHORT, 1)
+    assert c1.payload.rstrip(b'\x1e') == MAIL[31:]
     assert a._buffer_raw == len(MAIL)-31
+    # The same X27 again leaves c1 unread: it goes again on B (S2 10.282).
+    again = answer(m, 'X27')
+    assert (again.kind, again.header, again.payload) == (Kind.NORMAL, 'B', c1.payload)
+    answer(m, 'V27')
+    assert a._buffer_raw == 0
 
 
 @pytest.mark.parametrize('word_yield', [False, True])
@@ -160,7 +169,7 @@ def test_chirp_z27_returns_to_ladder_once_for_both_turn_forms(word_yield):
     p = admitted(m)
     assert (p.status, p.payload) == (status, MAIL[:22])
     assert p.repeat  # Negotiating again does not make the unacked packet new.
-    assert answer(m, 'T27').kind == Kind.CHIRP
+    assert answer(m, 'U27').kind == Kind.CHIRP
     assert answer(m, 'Z27').kind == Kind.CHIRP
     assert answer(m, 'Z27').state == State.ISS_CLOSE
     assert a._buffer_raw == len(MAIL)
@@ -228,7 +237,7 @@ def replay(monkeypatch, arm, *, witness=False):
     capture = CAPTURES/f'onair-0930-{arm}'
     require_input(capture/'stream.flac')
     require_input(capture/'p4-probe.json')
-    require_input(ROOT/'working/p4-plan-0930/stall-bisect/drive.py')
+    require_input(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
     probe = json.loads((capture/'p4-probe.json').read_text())
     opening = probe['emissions'][0]
     request = next(e for e in probe['emissions'] if e.get('status') == 0x40)
@@ -286,7 +295,7 @@ def replay(monkeypatch, arm, *, witness=False):
     monkeypatch.setattr(sys, 'argv', ['drive.py', str(capture/'stream.flac'),
         str(opening['audio_start'] % SHORT), str(opening['audio_start']), '1',
         str(opening['audio_end']/FS), '65'])
-    runpy.run_path(str(ROOT/'working/p4-plan-0930/stall-bisect/drive.py'), run_name='__main__')
+    runpy.run_path(str(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py')), run_name='__main__')
     return sent, turns[0]
 
 
@@ -304,17 +313,26 @@ def test_2153_witness_u27_admits_crc_valid_data_in_driver(monkeypatch):
     events = tx.p4_probe.link_events
     assert not [e for e in events if e['event'] == 'Refused'
                 and e['kind'] == Kind.BODY and e['reason'] == 'waveform not prepared']
-    final = shorts[4]
+    # The unanswered c0 gives way to v13 a slot after it (o0802
+    # 1716.160-1717.410), so the gateway's T27, flown behind our next key,
+    # now answers the v53 repeat; any changed word admits the chirp.
+    final = sent[sent.index(first)-1]
+    assert (final.kind, final.value, final.header) == (Kind.SHORT, 53, 'B')
     full = next(h for h in tx.p4_probe.heard
                 if h['responds_to'] == final.stream_sample and not h['provisional']
-                and h['word'] in ('U27', 'X27', 'V27') and not h['weak'] and not h['unexpected'])
+                and h['word'] in ('T27', 'U27', 'X27', 'V27') and not h['weak'] and not h['unexpected'])
+    # The chirp keys 1.256 s behind its announcing short, as on tape.
+    slot = final.stream_sample+SHORT
     decision = next(e for e in events if e['event'] == 'Decision'
                     and e['at'] >= full['onset_sample']
-                    and e['proposed_at'] == first.stream_sample)
-    assert full['received_at_sample'] <= decision['now_sample']
-    assert first.stream_sample == decision['scheduled_at'] == final.stream_sample+SHORT
+                    and e['proposed_at'] == slot)
+    # The chirp keys on the early read of the word, as a long does: waiting
+    # for the whole read left its slot empty (WS8EOC-80 12-12 02:38Z).
+    assert decision['now_sample'] < full['received_at_sample']
+    assert decision['scheduled_at'] == slot
+    assert first.stream_sample == slot+onair.P4_CHIRP_DELAY_N
     emission = next(e for e in tx.p4_probe.emissions if e.get('status') == 0x61)
-    assert emission['proposed_at'] == emission['keyed_at'] == first.stream_sample
+    assert (emission['proposed_at'], emission['keyed_at']) == (slot, first.stream_sample)
     assert first.status == 0x61 and first.payload == MAIL[:22]
     assert first.state == State.ISS_DATA
     assert tx.p4_probe.reason != 'retry budget exhausted'
@@ -327,9 +345,9 @@ def test_2153_witness_u27_admits_crc_valid_data_in_driver(monkeypatch):
     a.on_host_data(MAIL)
     m.start(at-round(.930*FS)-2*SHORT)
     assert key(m).value == 13
-    for value in (49, 53):
+    for value, name in ((49, 'X27'), (53, 'U27')):
         onset = m.last.stream_sample+round(.920*FS)
-        m.observe(word('X27', onset, responds_to=m.last.stream_sample),
+        m.observe(word(name, onset, responds_to=m.last.stream_sample),
                   now=onset+round(.245*FS))
         final = key(m)
         assert final.value == value
@@ -339,8 +357,8 @@ def test_2153_witness_u27_admits_crc_valid_data_in_driver(monkeypatch):
         obs = replace(obs, stream_sample=at, unexpected=False)
         m.observe(RegisteredObservation(obs, outcome, responds_to=final.stream_sample),
                   now=at+round(span*FS))
-        if obs.provisional:
-            assert m._next is None  # A partial U27 must not admit data.
+        # The chirp is proposed on the partial read and stands on the full one.
+        assert m._next is not None and m._next.kind == Kind.CHIRP
     proposal = m._next
     assert proposal is not None and proposal.kind == Kind.CHIRP
     assert proposal.stream_sample == original_pending_key
@@ -349,8 +367,14 @@ def test_2153_witness_u27_admits_crc_valid_data_in_driver(monkeypatch):
     assert first.status == 0x61 and first.payload == MAIL[:22]
 
 
-def test_2213_granted_c0_ack_runs_all_three_values_in_driver(monkeypatch):
+def test_2213_granted_c0_x27_draws_a_c1_normal_short_in_driver(monkeypatch):
+    """The gateway's X27 at 32.194 takes c0: the bytes after it go at c1 in a
+    normal short (S1 110.800, k0003 1458.161); its X27 again leaves c1 unread
+    (S2 10.282), and Z27 to the normal short draws v8 (S1 93.350)."""
     sent, _ = replay(monkeypatch, '2213')
-    shorts = [p for p in sent if p.kind == Kind.SHORT and p.value in (13, 49, 53)]
-    assert abs(shorts[0].stream_sample/FS-32.514) < .010
-    assert [(p.value, p.header) for p in shorts[:4]] == [(13, 'A'), (49, 'A'), (49, 'B'), (53, 'A')]
+    c0 = next(p for p in sent if p.kind == Kind.BODY and p.status == 0 and p.payload)
+    c1, again, v8 = sent[sent.index(c0)+1:sent.index(c0)+4]
+    assert abs(c1.stream_sample/FS-32.514) < .010
+    assert [(p.kind, p.header, p.status, p.value) for p in (c1, again, v8)] == [
+        (Kind.NORMAL, 'A', 1, None), (Kind.NORMAL, 'B', 1, None), (Kind.SHORT, 'A', 0, 8)]
+    assert c1.payload == again.payload

@@ -26,7 +26,7 @@ Run: python -m pytest hfmodem/tests/shrike/test_reclaim.py
 """
 from __future__ import annotations
 
-from hfmodem.shrike.arq import (CS_ACK, CS_BREAKIN, IRS, ISS, P1_SPEED_LEVEL,
+from hfmodem.shrike.arq import (CS_ACK, CS_BREAKIN, CS_SPEED_UP, IRS, ISS, P1_SPEED_LEVEL,
                                 RECLAIM_CODEWORDS, ArqConfig, ArqIO, PactorArq)
 
 CFG = ArqConfig(max_retries=8)
@@ -119,3 +119,23 @@ def test_a_packet_between_them_is_what_breaks_the_run():
         a.on_cycle()
     assert a.role == IRS
     assert bytes(air.data) == MESSAGE[0]
+
+
+def test_a_callee_that_has_read_no_packet_takes_nothing_back():
+    """2026-12-12 16:45Z: the caller never took our CS1; codewords then are not its."""
+    air = _Air()
+    a = PactorArq(air, CFG)
+    a.on_host_listen(True)
+    a.on_rx_connect("", "W9SSJ")
+    assert a.role == IRS and a.answering
+    for _ in range(RECLAIM_CODEWORDS + 1):
+        a.on_rx_cs(CS_SPEED_UP)
+        a.on_cycle()
+    assert a.role == IRS
+    assert not any(brk for _, brk in air.packets), air.packets
+    a.on_rx_packet(P1_SPEED_LEVEL, b"1NC3Z\r", 1, True)
+    a.on_cycle()
+    for _ in range(RECLAIM_CODEWORDS):
+        a.on_rx_cs(CS_ACK)
+        a.on_cycle()
+    assert a.role == ISS, "a callee that has read its caller can still end a strand"

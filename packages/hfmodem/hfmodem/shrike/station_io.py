@@ -24,6 +24,11 @@ from hfmodem.station.arbiter import LIVE, MissedIndex, TxRequest
 
 FS = 48000
 CHUNK = 4800
+_HOP_S = .0005
+"""The owner's wait on the delivered count: a fraction of one 128-frame callback."""
+SERVICE_S = .005
+"""How often a capture read services the host: arrivals come per callback, and
+servicing the endpoint on each holds the interpreter against the card."""
 
 
 class _CaptureFrames(queue.Queue):
@@ -62,12 +67,13 @@ class StationInput:
     fs = FS
 
     def __init__(self, link, *, depth=512, stall_timeout=2.0, responding=lambda: False,
-                 owner_poll=None, scannable=lambda: False):
+                 owner_poll=None, scannable=lambda: False, pull=None):
         if (not isinstance(depth, int) or isinstance(depth, bool) or depth <= 0
                 or not math.isfinite(stall_timeout) or stall_timeout <= 0
                 or not callable(responding)
                 or not callable(scannable)
-                or owner_poll is not None and not callable(owner_poll)):
+                or owner_poll is not None and not callable(owner_poll)
+                or pull is not None and not callable(pull)):
             raise ValueError('positive capture depth and finite stall timeout required')
         if link.waveform.rate != FS:
             raise ValueError('PACTOR station input requires native 48000 Hz')
@@ -105,6 +111,9 @@ class StationInput:
         #: continue the contact's raster.
         self.capture_broken = False
         self.owner_poll = owner_poll
+        #: Feeds this port from the station lane on the owner's own thread, so
+        #: a read is never a station tick behind the card.
+        self.pull = pull
         self._polling = False
         self._identifying = None
         self.keyed_at = None
@@ -124,6 +133,11 @@ class StationInput:
     @property
     def samples(self):
         return int(self.audio.samples)
+
+    @property
+    def backlog_n(self):
+        """Capture the card has published that this owner has not read yet."""
+        return max(0, self.samples - self.pos)
 
     @property
     def holdback(self):
@@ -190,6 +204,10 @@ class StationInput:
             pin, self._dial_pin = self._dial_pin, None
             if pin is not None:
                 pin.__exit__(None, None, None)
+
+    @property
+    def scan_token(self):
+        return self._scan_token
 
     def begin_scan_hold(self):
         # This can run inside serial owner polling. It neither consumes capture
@@ -279,7 +297,7 @@ class StationInput:
             # port's epoch, including faults strictly before its birth floor.
             # Current-boundary faults remain fatal; no old waveform or decoder
             # evidence is spliced into the new contact.
-            faults = tuple(f for f in chunk.faults if f.index >= self._epoch_floor
+            faults = tuple(f for f in chunk.faults if f.index >= self._epoch_floor and not f.at_stream_start
                 and not (f.cause == 'flush' and self._birth_tx is not None
                          and self._birth_tx.sequence > 0
                          and f.index == self._birth_tx.end == self._epoch_floor
@@ -298,7 +316,7 @@ class StationInput:
                     return
 
     def _capture(self, timeout):
-        self._check()
+        self._check(service=False)
         try:
             chunk = self._frames.get(timeout=timeout)
         except queue.Empty:
@@ -321,19 +339,45 @@ class StationInput:
         self._next = end
         return True
 
+    def _arrive(self, timeout):
+        """One more chunk: queued, pulled off the lane, or waited for on the card.
+
+        Pulling, the owner sleeps on the card's delivered count and wakes on
+        the next callback, not on the station's next tick.
+        """
+        if self.pull is None:
+            return self._capture(min(timeout, .05))
+        if self._capture(0):
+            return True
+        self.pull()
+        if self._capture(0):
+            return True
+        until = time.monotonic() + min(timeout, .05)
+        while not self._stop.is_set():
+            time.sleep(_HOP_S)
+            if self.audio.samples > self._next or time.monotonic() >= until:
+                break
+        self.pull()
+        return self._capture(0)
+
     def read(self, count):
         """Read consecutive samples without filling a missing interval with zeros."""
         self._check()
         count = max(0, int(count))
         parts = []
-        deadline = time.monotonic() + self.stall_timeout
+        deadline = serviced = time.monotonic()
+        deadline += self.stall_timeout
         while count:
-            self._check()
+            now = time.monotonic()
+            service = now - serviced >= SERVICE_S
+            if service:
+                serviced = now
+            self._check(service=service)
             if not self._rest.size:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     self._fail('station capture stopped')
-                if self._capture(min(left, .05)):
+                if self._arrive(left):
                     deadline = time.monotonic() + self.stall_timeout
                 continue
             take = min(count, len(self._rest))
@@ -349,8 +393,28 @@ class StationInput:
     def take_until(self, index):
         return self.read(max(0, int(index) - self.pos))
 
+    def take_ready(self, index):
+        """What the card has already delivered, up to `index`, without waiting.
+
+        The pre-key drain: anything still in flight is the post-key flush's.
+        """
+        self._check()
+        if self.pull is not None:
+            self.pull()
+        count = max(0, int(index) - self.pos)
+        parts = []
+        while count and (self._rest.size or self._capture(0)):
+            take = min(count, len(self._rest))
+            parts.append(self._rest[:take])
+            self._rest = self._rest[take:]
+            self.pos += take
+            count -= take
+        return np.concatenate(parts) if parts else np.zeros(0, np.float32)
+
     def read_ready(self):
         self._check()
+        if self.pull is not None:
+            self.pull()
         parts = []
         queued = self._frames.qsize()
         for _ in range(queued + 1):
@@ -515,5 +579,21 @@ class StationInput:
     def clock_report(self):
         return f'PACTOR station clock: sample {self.samples}; shared station capture'
 
+    # A contact on the station path is recorded by the station's own capture,
+    # which already holds the session's rx and submitted-tx lanes under its
+    # policy. The contact names that recording rather than writing a second one.
+    @property
+    def _rec(self):
+        capture = getattr(self.link.station, 'capture', None)
+        return None if capture is None else capture.session
+
+    @property
+    def _rx_lane(self):
+        return self.link.station.capture.rx
+
     def stream_report(self):
-        return f'PACTOR station input: {"closed" if self.closed else "open"}; {self._fault or "no capture fault"}'
+        rec = self._rec
+        where = ('no station capture' if rec is None else 'station recording off' if rec.policy == 'off'
+                 else f'recorded by the station capture {rec.directory} ({rec.policy})')
+        return (f'PACTOR station input: {"closed" if self.closed else "open"}; '
+                f'{self._fault or "no capture fault"}; {where}')

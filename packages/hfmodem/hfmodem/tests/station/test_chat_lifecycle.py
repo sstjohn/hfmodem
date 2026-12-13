@@ -337,7 +337,7 @@ def test_capture_constructor_failure_preserves_failed_resource_cleanup(tmp_path,
 
 
 def test_operator_close_keeps_live_armed_authority_for_disconnect_and_owed_id(tmp_path, monkeypatch):
-    from hfmodem.tests.contact.test_varac import Desk
+    from hfmodem.tests.contact.test_vchat import Desk
     a, events = attachment(tmp_path, monkeypatch)
     desk = Desk()
     desk.hear('CONNECTED W9SSJ N0XYZ 500')
@@ -365,7 +365,7 @@ def test_attached_operator_exit_closes_link_and_id_before_monitor_cleanup(tmp_pa
     from hfmodem.contact import chat_state as s
     from hfmodem.contact.chat_controller import Controller
     from hfmodem.station.chat import AttachedSession
-    from hfmodem.tests.contact.test_varac import Desk
+    from hfmodem.tests.contact.test_vchat import Desk
     a, events = attachment(tmp_path, monkeypatch)
     a.fence.expires_utc = None
     class Watch:

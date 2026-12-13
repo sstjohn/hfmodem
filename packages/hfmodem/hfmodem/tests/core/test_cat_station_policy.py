@@ -4,11 +4,13 @@
 from contextlib import nullcontext
 from types import SimpleNamespace as NS
 import threading
+import time
 
 import numpy as np
 import pytest
 
 from hfmodem.core.audio import ReplayAudio
+from hfmodem.core.x6100_pc import Scheduler, X6100PcCat
 from hfmodem.core.regulatory import centred
 from hfmodem.core.rig import RigError
 from hfmodem.shrike.station_io import StationInput
@@ -16,6 +18,7 @@ from hfmodem.station.arbiter import TxArbiter
 from hfmodem.station.chat import Attachment
 from hfmodem.station.link import ProtocolLink, RprLink, AleLink, Waveform
 from hfmodem.station.process import Station
+from hfhost.waits import sleep_until
 from hfmodem.tests.core.test_cat_keying_policy import Clock, radio, key  # noqa: F401 -- fixtures
 from hfmodem.tests.shrike.test_station_io import Capture
 from hfmodem.tests.station.test_chat_tune_ident import attachment
@@ -57,6 +60,222 @@ def test_protocol_exchange_keeps_pin_and_quiet_across_long_exchange_and_gap(radi
     cat.frequency = 14285000
     rig.refresh_idle_dial()
     assert rig.dial() == 14285000
+
+
+class Passes(threading.Event):
+    """The dial worker's stop event, counting the worker's passes."""
+    count = 0
+
+    def wait(self, timeout=None):
+        self.count += 1
+        return super().wait(timeout)
+
+    def after(self, count=3):
+        seen = self.count
+        assert sleep_until(lambda: self.count >= seen + count, time.monotonic() + 10)
+
+
+def dial_worker(rig, arbiter, *, lane_active=False, stopped=None):
+    st = Station.__new__(Station)
+    st.rig, st.arbiter = rig, arbiter
+    st.lanes = {'vara': NS(active=lane_active)}
+    st._stop, st._poll_stop = threading.Event(), threading.Event()
+    if stopped is not None:
+        getattr(st, stopped).set()
+    done = Passes()
+    worker = threading.Thread(target=st._refresh_idle_dial, args=(done,), daemon=True)
+    worker.start()
+    return done, worker
+
+
+class Rigctld:
+    """One fake daemon connection: keying replies at once, a dial read only when answered."""
+    def __init__(self, wire, answer):
+        self.wire, self.answer, self.sent, self.lines = wire, answer, b'', []
+
+    def send(self, data):
+        self.sent += data
+        while b'\n' in self.sent:
+            line, _, self.sent = self.sent.partition(b'\n')
+            self.wire.append((self, line.decode(), time.monotonic()))
+            self.lines.append(line.decode())
+        return len(data)
+
+    def reply(self):
+        if not self.lines:
+            return None
+        line = self.lines[0]
+        if line.startswith('+T '):
+            self.lines.pop(0)
+            return f'set_ptt: {line[3:]}\nRPRT 0\n'.encode()
+        if line == '+f' and self.answer.is_set():
+            self.lines.pop(0)
+            return b'get_freq:\nFrequency: 14285000\nRPRT 0\n'
+        return None
+
+
+class HelperCat(X6100PcCat):
+    """The X6100 driver and its helper's Scheduler in one process, over a fake rigctld."""
+    def __init__(self):
+        super().__init__('fake', profile='x6100')
+        self.wire, self.answer = [], threading.Event()
+        self.engine = Scheduler(self._messages.put)
+        self._engine_lock = threading.Lock()
+        self._pumping = threading.Event()
+        self._connection = None
+
+    def _post(self, message):
+        with self._engine_lock:
+            self.engine.request(message)
+        return True
+
+    def _pump(self):
+        while not self._pumping.wait(.001):
+            with self._engine_lock:
+                engine = self.engine
+                engine.tick()
+                if engine.discard:
+                    self._connection, engine.discard = None, False
+                if self._connection is None and (engine.keys or engine.ordinary):
+                    self._connection = Rigctld(self.wire, self.answer)
+                if self._connection is not None:
+                    engine.write(self._connection.send)
+                    answer = self._connection.reply()
+                    if answer:
+                        engine.feed(answer)
+
+    def open(self):
+        self._ready.set()
+        for target, args in ((self._dispatch_messages, (self._messages,)), (self._pump, ())):
+            threading.Thread(target=target, args=args, daemon=True).start()
+
+    def close(self):
+        self._line.release()
+        self._pumping.set()
+        self._messages.put(None)
+
+    def identify(self):
+        return 'X6100'
+
+    def sole_ptt_owner(self, notes):
+        return True
+
+
+class PacedAudio(ReplayAudio):
+    """A replay whose card clock keeps wall time, so a burst lasts as long as on air."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.started = time.monotonic()
+
+    def wait_until(self, card_index, **kwargs):
+        sleep_until(kwargs.get('cancelled') or (lambda: False), self.started + card_index / 48000)
+        super().wait_until(card_index, **kwargs)
+
+
+@pytest.mark.wall_clock
+def test_idle_dial_read_in_flight_never_holds_back_an_arbiter_key(monkeypatch):
+    from hfmodem.core import rig as module
+    from hfmodem.core.regulatory import Control, Unregulated
+    from hfmodem.core.rig import Rig
+    from hfmodem.station.arbiter import LIVE, TxRequest
+    from hfmodem.tests.core.test_cat_keying_policy import Timer
+    monkeypatch.setattr(module, 'Timer', Timer)
+    cat = HelperCat()
+    rig = Rig(model='generic', identity='', cat=cat, ptt=cat.keying_line(),
+              profile=Unregulated(because='offline test'), control=Control.LOCAL,
+              transmit=True, configured_dial_hz=7100000)
+    cat.answer.set()
+    rig.arm()
+    cat.answer.clear()
+    assert rig._dial_hz == 14285000
+    rig._idle_refresh_at = 0
+    arbiter = TxArbiter(PacedAudio(np.zeros(48000 * 4, np.int16)), rig)
+    done, worker = dial_worker(rig, arbiter)
+    reads = lambda: [entry for entry in cat.wire if entry[1] == '+f']  # noqa: E731
+    try:
+        assert sleep_until(lambda: len(reads()) == 2, time.monotonic() + 10)
+        read, _, asked = reads()[1]
+        request = TxRequest(LIVE, 1, 'test', np.zeros(4800), emission=centred(7100000, 500),
+                            at=12000, settle_s=.145)
+        sent = threading.Thread(target=arbiter.submit, args=(request,), daemon=True)
+        sent.start()
+        assert sleep_until(lambda: (1, True, 0) in cat.keying_line().receipts, time.monotonic() + 10)
+        on = cat.keying_line().receipts[1, True, 0]
+        # rigctld still owes the dial read; the ON went out at once on a fresh
+        # connection, not after the read's 1.25 s envelope ran out.
+        assert on.wait(5) and on.state == 'accepted' and not cat.answer.is_set()
+        keyed, _, written = next(entry for entry in cat.wire if entry[1] == '+T 1')
+        assert keyed is not read and asked < on.submitted
+        assert written - on.submitted < .25
+        sent.join(10)
+        assert not sent.is_alive()
+        assert sleep_until(lambda: arbiter.sent == 1, time.monotonic() + 10)
+        assert len(reads()) == 2 and rig.dial_provenance != 'read'
+    finally:
+        cat.answer.set()
+        done.set()
+        worker.join(10)
+        arbiter.close()
+        rig.close()
+
+
+def test_lanes_drain_while_the_idle_dial_waits_on_rigctld(radio):  # noqa: F811
+    rig, cat, line, clock = radio
+    clock.now += 11
+    asked, answer = threading.Event(), threading.Event()
+
+    def slow_freq():
+        asked.set()
+        answer.wait(30)
+        return cat.frequency
+
+    cat.freq = slow_freq
+    st = Station.__new__(Station)
+    st.rig, st.arbiter, st.lanes = rig, TxArbiter(NS(samples=0), rig), {}
+    st._stop, st._poll_stop = threading.Event(), threading.Event()
+    st.audio, st.replay, st.state = NS(breathe=lambda: None), None, 'owning'
+    ticks = []
+    st._tick = lambda: ticks.append(None) or st._poll_stop.wait(.01)
+    poll = threading.Thread(target=st._poll, daemon=True)
+    poll.start()
+    try:
+        assert asked.wait(10)
+        seen = len(ticks)
+        assert sleep_until(lambda: len(ticks) >= seen + 5, time.monotonic() + 10)
+        assert not answer.is_set()
+    finally:
+        answer.set()
+        st._poll_stop.set()
+        poll.join(10)
+        st.arbiter.close()
+    assert not poll.is_alive()
+    assert not any(thread.name == 'station-dial' for thread in threading.enumerate())
+
+
+@pytest.mark.parametrize('busy', ['lane', 'arbiter retune', 'rig retune', 'stop', 'teardown'])
+def test_idle_dial_gives_way(radio, busy):  # noqa: F811
+    rig, cat, line, clock = radio
+    clock.now += 11
+    cat.frequency, queries = 14285000, cat.queries
+    arbiter = TxArbiter(NS(samples=0), rig)
+    holds = {'arbiter retune': arbiter.try_hold, 'rig retune': cat.hold}
+    try:
+        with holds.get(busy, nullcontext)() as held:
+            assert held is not False and arbiter.idle is (busy != 'arbiter retune')
+            done, worker = dial_worker(rig, arbiter, lane_active=busy == 'lane',
+                                       stopped={'stop': '_stop', 'teardown': '_poll_stop'}.get(busy))
+            done.after()
+            done.set()
+            worker.join(10)
+        assert cat.queries == queries and rig._dial_hz == 7100000
+        clock.now += 11
+        done, worker = dial_worker(rig, arbiter)
+        assert sleep_until(lambda: rig._dial_hz == 14285000, time.monotonic() + 10)
+        assert rig.dial_provenance == 'read'
+    finally:
+        done.set()
+        worker.join(10)
+        arbiter.close()
 
 
 def test_packet_pin_unwinds_on_failed_emission(radio):  # noqa: F811
@@ -282,3 +501,44 @@ def test_pactor_contact_on_a_line_keyed_rig_reads_the_dial_once_and_keys_on_the_
     assert rig._dial_pins == 0
     port.close()
     st.arbiter.close()
+
+
+def reads(cat):
+    return [entry for entry in cat.wire if entry[1] == '+f']
+
+
+def test_a_preempted_read_leaves_quietness_unverified_only_until_the_next_answered_read():
+    from hfmodem.core.regulatory import Control, Unregulated
+    from hfmodem.core.rig import Rig
+    cat = HelperCat()
+    rig = Rig(model='generic', identity='', cat=cat, ptt=cat.keying_line(),
+              profile=Unregulated(because='offline test'), control=Control.LOCAL,
+              transmit=True, configured_dial_hz=7100000)
+    cat.answer.set()
+    rig.arm()
+    cat.answer.clear()
+    unverified = 'CAT quietness unverified'
+
+    def key_once():
+        rig.advisories.clear()
+        token = rig.key(centred(7100000, 500), why='test', duration_s=.1)
+        rig.unkey(token)
+        assert sleep_until(lambda: not rig.keyed and not cat._intervals, time.monotonic() + 10)
+        return any(unverified in line for line in rig.advisories)
+
+    try:
+        failed, asked = [], len(reads(cat))
+        read = threading.Thread(target=lambda: failed.extend(
+            pytest.raises(RigError, cat.freq).value.args), daemon=True)
+        read.start()
+        assert sleep_until(lambda: len(reads(cat)) > asked, time.monotonic() + 10)
+        assert key_once() is False
+        read.join(10)
+        assert 'preempted' in failed[0] and cat.ordinary_uncertain
+        assert key_once() is True
+        cat.answer.set()
+        assert sleep_until(lambda: cat.freq() == 14285000, time.monotonic() + 10)
+        assert not cat.ordinary_uncertain and key_once() is False
+    finally:
+        cat.answer.set()
+        rig.close()

@@ -5,6 +5,7 @@
 Old SHA labels only join an immutable historical trace to its decimal reference;
 tests never hash a signal or compare numeric output to those labels.
 """
+from hfmodem.tests.evidence import optional_path as evidence_path
 import argparse
 import json
 from pathlib import Path
@@ -25,8 +26,7 @@ def main():
     if any(p.exists() for p in targets) and not args.overwrite:
         parser.error('references exist; pass --overwrite explicitly')
     from hfmodem.shrike import p4robusttx, p4shorttx, p4breakintx
-    from hfmodem.tests.evidence import RECORD
-    archive = RECORD / 'working/p4-plan-0930/designs-1001'
+    archive = evidence_path('data/evidence/b3d662e2f99a99e30f7e9290a3a7b91d5b38c3b2502761b5639f964d010d415c')
     references = {}
     # These three fieldless emission IDs are labeled by value in the capture
     # metadata: first opening 7, second opening 38, QRT 37 (all header A).
@@ -68,7 +68,7 @@ def main():
     for row in trace['emissions']:
         if 'waveform_sha256' in row:
             assert row.get('word'), 'default trace contains only control-word waveforms'
-            row['waveform_sha256'] = fingerprint(p4robusttx.robust_word(row['word']))
+            row['waveform_sha256'] = fingerprint(p4robusttx.robust_word(row['word'], word_render='stock'))
     targets[1].write_text(json.dumps(trace, indent=2) + '\n')
     print('\n'.join(map(str, targets)))
 

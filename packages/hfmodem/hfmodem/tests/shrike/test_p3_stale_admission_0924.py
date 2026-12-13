@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """A cycle the grid admitted and that keyed nothing charges nothing to the next.
 
-WS8EOC-80 0924-0344 (`working/pactor-level-air-0916/arms/
-pactor-current-ws8eoc-80-pounce-20260924T034419Z`, `captures/onair-0923-2244`).
+WS8EOC-80 0924-0344 (`data/evidence/4bff3558fd76ddebb4ff2d7caf56a3e9056944d783567e7dfb03c7459103604d/
+pactor-current-ws8eoc-80-pounce-20260924T034419Z`, `data/evidence/f99bd9e899f2eee360093ed507b045a987bbfe5cf40d2c97612f87db4c65d403`).
 Hold 12, long ISS behind our unconfirmed changeover: the grid admitted slot 40
 and the ISS held its packet. Hold 13: the peer's CS1 decoded mid-window and the
 SL1 packet keyed at slot 43, before that cycle's own admission, so it closed

@@ -8,8 +8,8 @@ from hfmodem.contact.bbs import HostCatalog
 from hfmodem.contact.bbs_server import BBSServer, configured_directory
 from hfmodem.contact.bbs_download import decode_file
 from hfmodem.contact.filetransfer import parse_offer
-from hfmodem.contact import varac as v
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.contact import vchat as v
+from hfmodem.tests.contact.test_vchat import Desk
 
 
 @pytest.fixture

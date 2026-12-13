@@ -52,7 +52,7 @@ set `[desk] adif_dir = "imported-logs"` in the station file (relative to that fi
 Its `.adi` files appear in the live logbook and `/api/log.adi`, the LoTW export.
 
 Attended contacts use the same `working/*/arms/*/provenance.json` format as
-mail links. VarAC saves one arm per QSO at link-up and closes it at disconnect,
+mail links. VARA chat saves one arm per QSO at link-up and closes it at disconnect,
 with its own `receive.wav` cutout and `arm.log`. Cutouts retain the session's PCM
 without resampling; transmit sample positions are rebased to the cutout clock.
 Saving runs behind pending PCM on the recorder thread, away from modem and audio
@@ -62,10 +62,10 @@ Both console and station logbooks read these arms, export VARA HF ADIF, and use
 the ordinary PACTOR/VARA/ARDOP rehear and inspector paths. Incoming contacts carry
 the local protocol role so TX/RX labels remain correct.
 
-Backfill older VarAC sessions once with:
+Backfill older VARA chat sessions once with:
 
 ```sh
-python -m hfmodem.station.contactlog --sessions /path/to/varac-session-journals
+python -m hfmodem.station.contactlog --sessions /path/to/vchat-session-journals
 ```
 
 Backfill preserves source files and skips finished cutouts. Older journals lack
@@ -228,7 +228,7 @@ establish a connection or speed level. Between observed transmissions the last
 phase carries its evidence time and age, rather than claiming the link is still
 alive. Level and baud describe the waveform, not delivered payload throughput.
 
-PACTOR TX timing comes from the session's exact stream, master grid, slot numbers
+PACTOR TX timing comes from the session's exact stream, caller timing reference, slot numbers
 and logged RF-start offsets. Hold slots logged after RF belong to that keying;
 missing entry slots are interpolated only between adjacent unambiguous slots.
 These remain software timing estimates. RX/tap/SDR clocks use the shared audio,

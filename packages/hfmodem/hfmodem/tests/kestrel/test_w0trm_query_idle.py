@@ -8,7 +8,7 @@ import pytest
 from scipy.io import wavfile
 
 from hfmodem.contact.slots import Mixer
-from hfmodem.contact.varac import frame_message
+from hfmodem.contact.vchat import frame_message
 from hfmodem.kestrel.tx import varahf2300_tx as TX
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
 from hfmodem.tests.kestrel.test_bw500_query_recovery import _IO, clock as clock  # noqa: F401

@@ -2,13 +2,13 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """The caller must not prompt the callee's modal outgoing-QSY selector.
 
-Observed VarAC behaviour (2026-10-25) blocks on that selector;
+Observed VARA chat behaviour (2026-10-25) blocks on that selector;
 this peer reproduces that application boundary rather than replying to every TL.
 """
 import re
 import pytest
-from hfmodem.contact import varac as v
-from hfmodem.tests.contact.test_varac_cf_qsy import caller
+from hfmodem.contact import vchat as v
+from hfmodem.tests.contact.test_vchat_cf_qsy import caller
 
 
 @pytest.mark.parametrize('manual', [False, True])
@@ -24,7 +24,7 @@ def test_inviting_caller_does_not_block_peer_receive_thread(manual, readiness):
         if blocked:
             return
         if message in ('<Q>', '<AWQ>'):
-            blocked = True  # Actual VarAC opens a modal outgoing invitation UI.
+            blocked = True  # A real VARA chat station opens a modal outgoing invitation UI.
         match = re.fullmatch(r'<QSYF>([0-9]{12})</QSYF>', message)
         if match:
             peer_dial = int(match[1])

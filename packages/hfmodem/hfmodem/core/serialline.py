@@ -9,6 +9,7 @@ is unmeasured until the rig-attached open test.
 """
 from __future__ import annotations
 
+import errno
 import os
 import re
 import select
@@ -97,6 +98,15 @@ def open_port(factory, port, *, baudrate, rts, dtr, write_timeout, stopbits=1):
                           write_timeout=write_timeout, stopbits=stopbits)
 
 
+def held(exc):
+    """Whether an open was refused because another process holds the port:
+    access denied on Windows, whose serial ports are exclusive, and EBUSY
+    from a POSIX port under TIOCEXCL."""
+    if os.name == 'nt':
+        return getattr(exc, 'winerror', None) == 5 or 'PermissionError(13,' in str(exc)
+    return getattr(exc, 'errno', None) == errno.EBUSY
+
+
 def _open_port(factory, port, *, baudrate, rts, dtr, write_timeout, stopbits):
     options = dict(rtscts=False, dsrdtr=False) if os.name == 'nt' else {}
     ser = factory(port=None, baudrate=baudrate, bytesize=8, parity='N',
@@ -107,8 +117,7 @@ def _open_port(factory, port, *, baudrate, rts, dtr, write_timeout, stopbits):
         try:
             ser.open()
         except OSError as exc:
-            if os.name == 'nt' and (getattr(exc, 'winerror', None) == 5
-                    or 'PermissionError(13,' in str(exc)):
+            if os.name == 'nt' and held(exc):
                 deadline = time.monotonic() + 1
                 from . import winproc
                 raise type(exc)(winproc.port_refusal(port, deadline=deadline)) from exc

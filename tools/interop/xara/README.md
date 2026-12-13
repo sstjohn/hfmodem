@@ -249,7 +249,7 @@ QRN uses 20 Poisson arrivals/s and log-uniform 0.05–0.3 ms Gaussian slabs, wit
 receive filter. Slabs overlap additively and retain boundary tails. JSON records
 the event count and realized energy. Seed 20261025 is the default. A versioned
 SHA-256 encoding derives separate fade, AWGN, arrival, duration and amplitude
-streams from master seed, bandwidth, caller, condition, replicate and direction.
+streams from root seed, bandwidth, caller, condition, replicate and direction.
 Implementation identity is excluded, so paired controls use the same environment.
 Neither idle time nor packet boundaries restart it. Different ARQ timing samples
 different portions of that environment.

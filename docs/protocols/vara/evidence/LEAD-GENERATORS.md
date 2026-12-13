@@ -25,10 +25,8 @@ pulse blind). The tapes are read for measurement only.
 4. **Sub-band lead (BW2300 L5-9): `Int(Rnd*4)` from the same stream, 9 per band.** The draws are
    time-major, 9 rows of `nb`, Gray-mapped to quarter turns. Row 0 is the reference's phase (t = 8), and
    rows 1..8 are lead t = 0..7. Each cell is multiplied by `conj(grid[b][t])`. The lead uses grid indices
-   0..7, the same cells the data at t = 8..15 uses, so no new table is needed. Hypothesis (b) holds. (a),
-   a fixed pattern per level, is excluded: the same level at different states differs, and at the same
-   state it is identical across sessions. (c) and (d) were not needed. 52 of 55 overs match, and the 3
-   unreadable ones have lock 0.10-0.13.
+   0..7, the same cells the data at t = 8..15 uses, so no new table is needed. The implemented per-session stream rule matches 52 of 55 overs; the remaining 3
+   unreadable overs have lock 0.10-0.13.
 5. **Two-frame OFDM overs draw two lead blocks and send the second.** This holds at all three bandwidths
    (490 at BW2300 L16, 110 at BW500 L13, 590 at BW2750 L17).
 

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """KC0TPS 30 m 2026-11-16 23:04Z: the candidate answer to the ninth entry, and QRT.
 
-`operator-data/working/onair-20261116T230455857737Z-bd3e9552-…`: the ninth entry (attempt 9,
+`data/evidence/8e58eeaacdc494e81984c31237318225d9a7c314b5ef7ade8a01d467a137244f`: the ninth entry (attempt 9,
 retry 8, log 281) drew the arm's only P3 answer, `[p3] candidate ACK at 22.285 s`
 (287), held for a corroborating cycle; the next tick spent the retry budget and
 sent QRT (292). WM4RB 40 m 22:47Z did the same after a candidate BREAK-IN to its

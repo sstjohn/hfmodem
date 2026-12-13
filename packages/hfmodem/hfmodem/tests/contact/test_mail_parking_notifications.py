@@ -8,9 +8,9 @@ import pytest
 from hfmodem.ax25 import kiss
 from hfmodem.kestrel.broadcast import decode_ui
 from hfmodem.contact.mail_parking import MailParking
-from hfmodem.contact.varac import BEACON_CLEAR_S, BEACON_KISS, State
+from hfmodem.contact.vchat import BEACON_CLEAR_S, BEACON_KISS, State
 from hfmodem.tests.contact.test_broadcast_client import bracket, expected, observed, wire
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.tests.contact.test_vchat import Desk
 
 
 def ready(tmp_path=None, *, wall=None, defer=False):
@@ -20,7 +20,6 @@ def ready(tmp_path=None, *, wall=None, defer=False):
     d.wall = [time.time() if wall is None else wall]
     d.session.parking.store.close()
     d.session.parking = MailParking(d.session, wall_clock=lambda: d.wall[0] + d.host.now)
-    d.session.band_ready(True)
     d.hear('BUSY OFF')
     return d
 
@@ -66,7 +65,7 @@ def test_beacon_callback_only_enqueues_then_tick_sends_exact_destination():
 
 @pytest.mark.parametrize('blocked', ['busy', 'unknown-busy', 'high', 'unknown-line', 'linked',
                                      'pending', 'ptt', 'contact', 'steps', 'closing', 'quitting',
-                                     'band-fault', 'unready', 'hopping-cooldown', 'follow',
+                                     'band-fault', 'hopping-cooldown', 'follow',
                                      'broadcast-hold', 'buffer', 'writer', 'not-monitoring'])
 def test_notice_scheduling_defers_every_unsafe_state_without_reserving(blocked):
     d = ready()
@@ -84,8 +83,6 @@ def test_notice_scheduling_defers_every_unsafe_state_without_reserving(blocked):
         s.steps = iter([None] * 100)
     elif blocked in ('closing', 'quitting', 'band-fault'):
         setattr(s, '_' + blocked.replace('-', '_'), True)
-    elif blocked == 'unready':
-        s.hopping.readiness.clear()
     elif blocked == 'hopping-cooldown':
         s.hopping.last_tx[d.flow.band] = d.host.now
     elif blocked == 'follow':
@@ -182,15 +179,12 @@ def test_relay_off_blocks_manual_and_automatic_without_deleting_queue():
     assert len(d.session.parking.store.pending('W9SSJ', 'K1ABC')) == 1
 
 
-def test_manual_notify_obeys_cooldown_and_band_guard():
+def test_manual_notify_obeys_cooldown():
     d = ready()
     deposit(d)
-    d.session.hopping.readiness.clear()
     d.session.command('/vmail notify K1ABC')
     d.tick()
     assert not wire(d)
-    d.session.band_ready(True)
-    d.session.command('/vmail notify K1ABC')
     d.host.now += BEACON_CLEAR_S + 1
     d.tick()
     d.tick()
@@ -209,7 +203,6 @@ def test_notice_cooldown_survives_band_change_restart_and_clock_rollback(tmp_pat
     first = notice(d)
     d.do('/all clear')
     d.session.change_band(40)
-    d.session.band_ready(True)
     d.hear('BUSY OFF')
     beacon(d)
     assert len(wire(d)) == 1 and notice(d) == first
@@ -366,7 +359,6 @@ def test_deferred_notice_transition_requires_new_beacon(transition):
         d.hear('DISCONNECTED')
     elif transition == 'band':
         d.session.change_band(40)
-        d.session.band_ready(True)
         d.tick()
         d.session.change_band(20)
     else:
@@ -390,7 +382,6 @@ def test_clear_channel_proof_restarts_on_new_band_even_if_busy_off_arrives_befor
     d.tick()
     assert d.session.parking.clear_since is not None
     d.session.change_band(40)
-    d.session.band_ready(True)
     d.hear('BUSY OFF')
     d.session.parking.heard('K1ABC', d.flow.dial)
     d.tick()

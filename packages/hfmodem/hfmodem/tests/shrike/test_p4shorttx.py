@@ -30,7 +30,7 @@ def recordings():
 def read_back(audio, *, offset=0):
     padded = np.concatenate([np.zeros(SILENCE), audio, np.zeros(SILENCE)])
     baseband = p4rx.audio_to_baseband(padded, 48000)
-    start = SILENCE * p4rx.SAMPLE_RATE // 48000 + p4shorttx.HEADER_CHIPS * p4rx.SAMPLES_PER_CHIP
+    start = SILENCE * p4rx.SAMPLE_RATE // 48000 + p4shorttx.HEADER_SAMPLES
     return p4short.decode_body(baseband, first_training_start=start + offset)
 
 
@@ -104,8 +104,13 @@ def test_both_recorded_frames_close_with_a_seventh_training(recordings, index):
     assert np.array_equal(rendered[-32:], p4normal.training_sequence(7))
 
 
-def test_header_is_the_waveform_the_other_recorded_frame_sent(recordings):
-    assert coherence(p4shorttx.HEADER, header_estimate(recordings[1])) >= 0.9
+@pytest.mark.parametrize('index', [0, 1])
+def test_both_recorded_frames_carry_the_first_copy_header(recordings, index):
+    """This recording holds the header's last 140 chips and nothing of its
+    first twenty; test_p4_normal_header_1208 holds the whole of it."""
+    heard = header_estimate(recordings[index])[20:]
+    assert coherence(p4shorttx.HEADER[20:], heard) >= 0.6
+    assert coherence(p4shorttx.HEADER_B[20:], heard) <= 0.2
 
 
 def test_occupied_bandwidth():
@@ -123,5 +128,5 @@ def test_occupied_bandwidth():
 
 @pytest.mark.parametrize('fs', [48000, 12000])
 def test_emission_length(fs):
-    assert p4shorttx.EMISSION_S == pytest.approx(0.7928, abs=1e-4)
-    assert p4shorttx.short_packet(b'', 0x61, fs).size / fs == pytest.approx(0.7928, abs=1e-3)
+    assert p4shorttx.EMISSION_S == pytest.approx(0.8035, abs=1e-4)
+    assert p4shorttx.short_packet(b'', 0x61, fs).size / fs == pytest.approx(0.8035, abs=1e-3)

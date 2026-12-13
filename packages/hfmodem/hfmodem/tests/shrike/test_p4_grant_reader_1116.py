@@ -197,10 +197,12 @@ def test_1116_queued_proposal_reads_then_requests_without_payload_permission(que
     assert [h['onset_sample'] for h in tails(queued)] == list(CLEAR[:2])
     requests = [e for e in queued['events'] if e['event'] == 'Keyed'
                 and e.get('state') == State.IRS_BREAKIN]
-    assert len(requests) == queued['breakins'] == 4
+    # The request goes out until the capture ends (k0003 1533.338, 1535.188,
+    # 1537.038; mon 4128.498, 4129.747).
+    assert len(requests) == queued['breakins'] == 14
     assert requests[0]['at'] == CLEAR[1] + round(.920 * FS)
     assert queued['buffered'] == 35 and queued['queued'] and not queued['inflight']
-    assert queued['reason'] == 'break-in unanswered'
+    assert queued['reason'] == 'session ceiling'
     # Later modeled requests cover historical clear heads. They remain unavailable.
     assert any(e['audio_start'] <= CLEAR[2] < e['audio_end'] for e in queued['emissions'])
 

@@ -61,7 +61,7 @@ def test_entry_point_starts(argv):
 # Products named in the tree must be named in NOTICE. Trademark hygiene rots
 # quietly: a new comparative mention lands, and the non-affiliation statement
 # silently stops covering it.
-MARKS = ("VARA", "PACTOR", "ARDOP", "Winlink", "VarAC")
+MARKS = ("VARA", "PACTOR", "ARDOP", "Winlink")
 
 
 def test_notice_covers_every_product_named():

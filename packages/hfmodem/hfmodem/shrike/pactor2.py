@@ -641,7 +641,7 @@ def changeover_burst(field: bytes, *, swapped: bool = False,
 TURNAROUND_S = 0.082
 """Seconds between a packet's last pulse and the answering codeword's first.
 
-MEASURED on HB9AK's SL3 keyboard QSO (`rf-corpus/p2hunt/hb9ak_055246_c1500.wav`),
+MEASURED on HB9AK's SL3 keyboard QSO (`hb9ak_055246_c1500.wav`),
 heard by a third station: every answer's phase reference stands 892.15 ms
 behind the packet's (n=26, IQR 0.3 ms), so 82 ms past the 0.810 s this keys.
 That bounds the stock IRS's turnaround, and stock PACTOR-3 answers at 889-892.

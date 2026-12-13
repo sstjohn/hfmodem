@@ -39,8 +39,8 @@ def test_2142_repeated_chirp_prompt_is_acked_again(monkeypatch):
     tx.settle = .0435
     tx.p4_probe.emissions.clear()
     options = tx.p4_link_options
-    options.p4_data, options.p4_normal_ack = 'body', 'parity'
-    options.p4_hold_cycles, options.p4_breakin, options.p4_chirp_ack = 16, 'body', 'toggle'
+    options.p4_data = 'body'
+    options.p4_hold_cycles, options.p4_breakin = 16, 'body'
     options.p4_link_timeout = len(audio) / FS
     tx.p4_link_host.arq.on_host_data(proposal)
     receiver = tx.sessrx.p4
@@ -69,10 +69,14 @@ def test_2142_repeated_chirp_prompt_is_acked_again(monkeypatch):
                for f in frames), 'all decoded fields must be the identical recorded c3 prompt'
     # A break-in on a repeat we had acked went unanswered (WS8EOC 02:06Z,
     # 04:48Z). On this arm the gateway gave the turn itself after the prompt
-    # repeats, with an 0x40 long at 151.012 (log :610).
+    # repeats, with an 0x40 long at 151.012 (log :610). That day we keyed V27
+    # to every copy (log :303-335), the same word each time; each copy read
+    # draws the word not keyed last (mon 4064.474 X27, 4068.219 V27), so the
+    # recorded copies answer the words of that day.
     sent = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed']
-    assert sent and all((e['kind'], e.get('state'), e.get('word')) == (Kind.WORD, p4turn.State.IRS_ANSWER, 'X27')
-                        for e in sent), sent
+    assert len(sent) == len(heard)
+    assert all((e['kind'], e.get('state')) == (Kind.WORD, p4turn.State.IRS_ANSWER) for e in sent), sent
+    assert [e['word'] for e in sent] == ['X27', 'V27'] * (len(sent) // 2) + ['X27'] * (len(sent) % 2)
     assert sum(e['event'] == 'acked-repeat' for e in machines[0].link_events) == len(sent) - 1
 
 
@@ -96,7 +100,9 @@ def test_counter_repeat_is_acked_again_with_or_without_mail(queued, allowed):
     m.keyed()
     second = answer(m, FS+round(1.25*FS), 0, b'different bytes')
     # WS8EOC 02:06Z, 04:48Z: a break-in on a repeat we had acked went unanswered.
-    assert (second.kind, second.word, second.state) == (Kind.WORD, first.word, p4turn.State.IRS_ANSWER)
+    # The repeat draws the other word (mon 4068.219).
+    assert (second.kind, second.word, second.state) == (Kind.WORD, 'V27', p4turn.State.IRS_ANSWER)
+    assert first.word == 'X27'
 
 
 def test_advancing_counter_and_continuation_defer_request():
@@ -158,8 +164,8 @@ def test_unread_or_crc_bad_packet_cannot_start_repeat_request():
                                             p4frame.Status.from_byte(0)))
     wire[-1] ^= 1
     assert p4frame.decode_field(bytes(wire), data_bytes=40) is None
-    history_names=('_ack_chain','acked_counter','_last_ack','_last_body_ack',
-                   '_held_answer','_ack_chain')
+    history_names=('_register','acked_counter','_last_ack','_last_body_ack',
+                   '_held_answer')
     queued=(bytes(a._outbuf),a._buffer_raw,a._inflight,m.outbox.inflight,m.counter)
     def unread(at,held):
         history=tuple(getattr(m,n) for n in history_names)
@@ -194,8 +200,8 @@ def test_refused_unread_request_cannot_establish_ack_or_mail_turn(accepted_first
         assert ordinary.purpose is None and ordinary.ack_identity is not None
         m.keyed()
     last=m.last
-    names=('_ack_chain','acked_counter','_last_ack','_last_body_ack','_held_answer',
-           '_ack_chain','counter','breakins','grants','first_body')
+    names=('_register','acked_counter','_last_ack','_last_body_ack','_held_answer',
+           'counter','breakins','grants','first_body')
     history=tuple(getattr(m,n) for n in names)
     queued=(bytes(a._outbuf),a._buffer_raw,a._inflight,m.outbox.inflight)
     request=answer(m,FS+round(1.25*FS),0,valid=False)
@@ -212,7 +218,7 @@ def test_refused_unread_request_cannot_establish_ack_or_mail_turn(accepted_first
     assert (bytes(a._outbuf),a._buffer_raw,a._inflight,m.outbox.inflight)==queued
 
 
-def test_repeat_requests_are_idempotent_and_bounded():
+def test_repeat_requests_are_idempotent_and_keep_going():
     m, a = machine(role='irs', data='body')
     a.on_host_data(b'outbound')
     cycle = round(1.25*FS)
@@ -226,6 +232,8 @@ def test_repeat_requests_are_idempotent_and_bounded():
         assert p.kind == Kind.BODY and p.status == 0x40
         m.keyed()
         assert m.breakins == i
-    answer(m, FS+5*cycle, 1, b'\x1e'*40)
-    assert m.state == p4turn.State.DOWN
-    assert m.breakins == 4
+    # No count of unanswered requests ends the link (k0003 1533.338, 1535.188,
+    # 1537.038; mon 4128.498, 4129.747).
+    p = answer(m, FS+5*cycle, 1, b'\x1e'*40)
+    assert m.state != p4turn.State.DOWN
+    assert p.kind == Kind.BODY and p.status == 0x40

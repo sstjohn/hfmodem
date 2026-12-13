@@ -3,7 +3,7 @@
 
 """shrike decodes a REAL off-air PACTOR session -- not synthetic, not our own TX.
 
-`captures/offair_KE5YTA_p3.wav` is 16 s of a live off-air PACTOR-3 QSO (KE5YTA <-
+`data/evidence/8bd1e789c32a7d39e701edcc67c757f9d25a1e132bdaa0e9637557f0159f0e08/offair_KE5YTA_p3.wav` is 16 s of a live off-air PACTOR-3 QSO (KE5YTA <-
 W4DNA on 7101.5 kHz), the same capture an independent decoder reads end to end
 -- the first externally verified positive in the overnight corpus. This pins
 shrike's receiver

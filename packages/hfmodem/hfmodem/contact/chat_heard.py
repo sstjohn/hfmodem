@@ -7,11 +7,12 @@ import json
 from pathlib import Path
 
 
+from .chat_names import current
 from .chat_state import Observation
 
 
 def validate(entry, *, observation_id=None, revision=None, protocol='vara',
-             profile='varac', channel=None, band=None, now, max_age):
+             profile='vchat', channel=None, band=None, now, max_age):
     obs = entry.observation
     if observation_id is not None and (entry.observation_id, entry.revision) != (observation_id, revision):
         raise ValueError('heard observation changed; select it again')
@@ -26,20 +27,46 @@ def validate(entry, *, observation_id=None, revision=None, protocol='vara',
             raise ValueError('heard protocol/profile differs from the active attachment')
         if channel is not None and obs.channel != channel:
             raise ValueError('heard channel differs from the active attachment')
-        if not obs.actionable or obs.tentative_slot is not None:
-            raise ValueError('receive-only or tentative heard route')
+        if obs.tentative_slot is not None and obs.protocol != 'pactor':
+            raise ValueError(f'{entry.call} called CQ on slot {obs.tentative_slot}; '
+                             'its PACTOR dial is unverified, so it is not answered')
+        if not obs.actionable:
+            raise ValueError('receive-only heard route')
     return entry
 
 
+def mark(validation):
+    """A row's validation as the operator reads it; an invalid or missing check is shown, not dropped."""
+    return {'application check valid': 'check ✓', 'application check invalid': 'check ✗',
+            'application check missing': 'check missing'}.get(validation, validation)
+
+
+#: A P1 envelope off the dial's 1500 Hz centre by more than this is someone else's dial.
+CENTRE_TOLERANCE_HZ = 100
+
+
+def listening_dial(record, listening_dial_hz):
+    """The dial a monitor on `listening_dial_hz` heard this record on, or None when its RF centre is elsewhere."""
+    from ..shrike.spec import CENTER_FREQ_HZ
+    rf = record.get('rf_hz')
+    if listening_dial_hz is None or rf is not None and abs(rf - listening_dial_hz - CENTER_FREQ_HZ) > CENTRE_TOLERANCE_HZ:
+        return None
+    return listening_dial_hz
+
+
 class MonitorHeard:
-    """Consume normalized shrike monitor events without access to a transmitter."""
+    """Normalized shrike monitor events in the heard list.
+
+    A PACTOR session answers what it heard on its own calling dial; anything
+    else, and every row seen without one, is receive-only.
+    """
 
     def __init__(self):
         self.incomplete = set()
 
     def ingest(self, session, record, *, channel, band, dial_hz=None):
-        from .varac import Heard
-        from ..shrike import rup, safecomlink as sc
+        from .vchat import Heard
+        from ..shrike import rup, pchat_unproto as sc
         meta = record.get('monitor') or {}
         if not meta.get('unproto'):
             return None
@@ -60,13 +87,14 @@ class MonitorHeard:
         if event == 'envelope':
             messages = sc.Parser().feed(raw, meta['last_heard'], source=source, epoch=epoch)
             if len(messages) != 1 or not isinstance(messages[0], sc.Envelope):
-                raise ValueError('invalid SafecomLink envelope event')
+                raise ValueError('invalid PACTOR chat envelope event')
             message = messages[0]
             call, grid = sc.safe_text(message.sender), message.locator or ''
             kind = {b'1': 'beacon', b'2': 'cq', b'3': 'broadcast'}.get(message.type, 'envelope')
             first, last = meta['first_heard'], meta['last_heard']
             slot = message.cq_slot[1] if message.cq_slot else None
-            validation, sn, basis = 'application check unverified', None, ''
+            validation, sn, basis = f'application check {message.check_status}', None, ''
+            offered = message.tag.services.replace(' ', ', ') if message.tag and message.tag.services != 'none' else ''
         else:
             from ..shrike.coding import crc16
             if len(raw) != 12 or crc16(raw[:10], 'ccitt-false') != int.from_bytes(raw[10:], 'big'):
@@ -79,17 +107,25 @@ class MonitorHeard:
             call, grid, kind = obs.call, obs.locator or '', 'rup-beacon'
             first, last = obs.first_sample / meta['fs'], obs.end_sample / meta['fs']
             slot, validation, sn, basis = None, 'CRC valid; X opaque', obs.snr_db, 'RUP receiver estimate'
+            offered = ''
         evidence = json.dumps(dict(meta, rf_hz=record.get('rf_hz')), sort_keys=True, separators=(',', ':'))
         identity = hashlib.sha256(json.dumps((channel, source, epoch, event, first, last, raw.hex())).encode()).hexdigest()
         if any(e.observation_id == identity for e in session.heard):
             return None
-        observation = Observation(identity, 1, 'pactor', channel, 'safecomlink', dial_hz,
+        flow = getattr(session, 'flow', None)
+        plan = flow.channel_plan if flow is not None else None
+        here = (plan is not None and (plan.protocol, plan.profile) == ('pactor', 'pchat')
+                and dial_hz is not None and dial_hz == flow.calling_hz and band == plan.band)
+        observation = Observation(identity, 1, 'pactor', plan.id if here else channel, 'pchat', dial_hz,
                                   'USB dial' if dial_hz is not None else 'RF centre' if record.get('rf_hz') is not None else 'unknown', source, epoch,
-                                  first, last, kind, evidence, validation, False, slot,
-                                  scope not in self.incomplete, basis, record.get('rf_hz'), call)
-        entry = Heard(max((e.n for e in session.heard), default=0) + 1, call, None, 0, sn,
+                                  first, last, kind, evidence, validation, here and kind in ('beacon', 'rup-beacon', 'cq'), slot,
+                                  scope not in self.incomplete, basis, record.get('rf_hz'), call,
+                                  channel_revision=plan.revision if here else 1,
+                                  attachment_epoch=session.link.attachment if here else '')
+        entry = Heard(max((e.n for e in session.heard), default=0) + 1, call, None,
+                      session.bandwidth if here else 0, sn,
                       session.client.clock(), kind in ('beacon', 'rup-beacon'), grid,
-                      via=source, band=band, observation=observation, observation_id=identity)
+                      via=source, band=band, observation=observation, observation_id=identity, offers=offered)
         session.heard.append(entry)
         session.say(session.listing(entry))
         return entry
@@ -116,5 +152,5 @@ class MonitorLog:
                 self.offset = stream.tell()
                 record = json.loads(line)
                 meta = record.get('monitor') or {}
-                session.ingest_monitor(record, channel=record.get('channel', 'monitor:' + meta.get('source', 'unknown')),
+                session.ingest_monitor(record, channel=current(record.get('channel', 'monitor:' + meta.get('source', 'unknown'))),
                                        band=record.get('band_m'), dial_hz=record.get('dial_hz'))

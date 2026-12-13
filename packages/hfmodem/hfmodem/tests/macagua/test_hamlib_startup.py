@@ -74,12 +74,13 @@ class Ftdx10(PtyRig):
 @pytest.fixture
 def hamlib(tmp_path, monkeypatch, request):
     required = os.environ.get("HFMODEM_QUALIFICATION_REQUIRED_HAMLIB") == "1"
-    executable = (shutil.which('rigctld') or str(Path.home() / 'src/radio/hamlib/_install/bin/rigctld'))
+    from hfmodem.core.hamlib import executable_path
+    executable = executable_path('rigctld', required=False)
     if required and sys.platform == 'linux':
         executable = shutil.which('rigctld')
         if not executable:
             pytest.fail('required selected PATH Hamlib backend unavailable')
-    if not os.path.isfile(executable):
+    if not executable or not os.path.isfile(executable):
         if required:
             pytest.fail('required installed Hamlib backend unavailable')
         pytest.skip('installed Hamlib required for PTY integration')

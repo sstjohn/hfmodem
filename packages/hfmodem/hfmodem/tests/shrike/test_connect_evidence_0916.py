@@ -279,7 +279,7 @@ def test_the_search_floor_is_the_measured_mute_plus_what_the_corpus_charges():
     hear. Dropping the search to 20 ms buys 35 ms of audio the corpus prices at
     one phantom link: 1161 accepting windows of 32239 become 1766, and after
     `ANSWER_CODEWORD_X` 65 become 104 -- which is where the rule stops holding,
-    at `rf-corpus/offair/ws8eoc_witness_20260806/kiwi_witness.wav`.
+    at `kiwi_witness.wav`.
 
     So the constant exists, is documented, and has not moved. This asserts the
     band it gives, which is what the pricing was taken on.

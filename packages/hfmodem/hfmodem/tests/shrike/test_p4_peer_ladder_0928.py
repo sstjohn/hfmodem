@@ -80,7 +80,8 @@ def test_known_peer_control_still_gets_its_measured_answer(header, value):
     for reg in rx.read_window(audio, origin, whole=True):
         m.observe(reg, now=at+round(.81*FS))
     sent = m.decide(at+round(.920*FS)-m.lead)
-    assert sent.word == 'X27' and abs(sent.stream_sample-at-44160) <= 2
+    # k0003 1474.961 v13 drew X27; a short from 48 up draws U27 (S3 4.350 v48).
+    assert sent.word == ('U27' if value == 49 else 'X27') and abs(sent.stream_sample-at-44160) <= 2
 
 
 @pytest.mark.parametrize('arm,start,opening,expected', [
@@ -107,7 +108,11 @@ def test_recorded_driver_answers_measured_peer_controls(arm,start,opening,expect
     assert b'RMS Trimode 1.4.4.0 KB5LZK at t' in b''.join(delivered)
     replies = [e for e in tx.p4_probe.emissions if e['audio_start'] > start]
     assert len(replies) == len(expected)
-    assert [e['word'] for e in replies] == ['U27' if v == 53 else 'X27' for v in expected]
+    # v13 behind the X27 we keyed last draws V27 (S2 3.112) and its B copy
+    # X27 (k0054a 139.536); a short from 48 up draws U27 (S3 4.350 v48), or
+    # X27 behind our own U27 (WS8EOC-80 12-11 06:02Z).
+    assert [e['word'] for e in replies] == ['V27', 'X27'] + [
+        ('U27', 'X27')[k % 2] for k in range(len(expected) - 2)]
     assert abs(replies[0]['audio_start']-(start+44160)) <= 12
     assert all(abs(e['audio_start']-(start+k*60000+44160)) <= 12
                for k,e in enumerate(replies))
@@ -176,21 +181,27 @@ def test_unprogressed_53_counts_physical_copies_once_without_stopping():
         m.observe(RegisteredObservation(replace(obs,stream_sample=at+2),Registered.DUPLICATE))
         assert len(m._unsupported_copies) == k+1
         proposal = m.decide(at+44160-m.lead)
-        assert proposal.word == 'U27'
+        # WS8EOC-80 12-11 06:02Z: no word answers a decoded v53 twice running.
+        assert proposal.word == ('U27', 'X27')[k % 2]
         m.keyed()
     assert m.state == State.IRS_ANSWER
     assert m.reason is None
     assert [e['copies'] for e in m.link_events if e['event'] == 'peer-control-no-progress'] == list(range(1,9))
 
 
-def test_supported_packet_resets_unsupported_control_budget():
+@pytest.mark.parametrize('value', [49, 13])
+def test_another_short_ends_the_count_of_v53_copies(value):
+    """v49 announces a form as v53 does (S4: v49 on A and B, then v53) and
+    starts its own count; a short that announces nothing leaves none."""
     m, _ = machine()
     m.state = State.IRS_ANSWER
     obs = Observation(Kind.SHORT, FS, 0, FS, FS, .758,4.,.5,
                       header='B',value=53,walsh_peak=64,placed=True)
     m.observe(RegisteredObservation(obs,Registered.NEW))
-    m.observe(RegisteredObservation(replace(obs,stream_sample=FS+60000,value=49),Registered.NEW))
-    assert m._unsupported_copies == []
+    assert (m._unsupported_control, m._unsupported_copies) == (53, [FS])
+    m.observe(RegisteredObservation(replace(obs,stream_sample=FS+60000,value=value),Registered.NEW))
+    assert (m._unsupported_control, m._unsupported_copies) == (
+        (49, [FS+60000]) if value == 49 else (None, []))
 
 
 def test_recorded_49_answer_is_followed_by_53_on_the_word_turnaround():
@@ -227,7 +238,7 @@ def test_later_ve3kpg_controls_keep_their_actual_values(arm,at,cfo,value):
     assert rx.finish_cycle(at) == 0
 
 
-def test_2031_opening_ladder_answers_v61_with_x27_and_keeps_v53_u27():
+def test_2031_opening_ladder_answers_v61_v49_and_v53_with_u27_and_x27_in_turn():
     cap = CAPTURES/'onair-0930-2031'
     require_input(cap/'stream.flac')
     require_input(cap/'p4-probe.json')
@@ -236,8 +247,8 @@ def test_2031_opening_ladder_answers_v61_with_x27_and_keeps_v53_u27():
     controls = [h for h in probe['heard'] if h['kind'] == 'short'
                 and not h['provisional']]
     assert [h['value'] for h in controls] == [61]*5 + [49]*2 + [53]*3
-    m, _ = machine(role='irs', normal_ack='parity')
-    for h in controls:
+    m, _ = machine(role='irs')
+    for k, h in enumerate(controls):
         at = h['onset_sample']
         rx = receiver(at, h['cfo_hz'])
         records = rx.read_window(audio[at-2400:at+round(.846*FS)], at-2400, whole=True)
@@ -249,6 +260,9 @@ def test_2031_opening_ladder_answers_v61_with_x27_and_keeps_v53_u27():
         assert abs(reg.observation.stream_sample-at) <= 12
         m.observe(reg, now=at+round(.81*FS))
         p = m.decide(at+round(.846*FS))
-        assert p.word == ('U27' if h['value'] == 53 else 'X27')
+        # A short from 48 up draws U27, v49 among them: N9VC's long followed
+        # U27 to v61 (k0003 1490.237-1491.487), and S3 4.350 answers v48 U27.
+        # Behind our own U27 it draws X27 (WS8EOC-80 12-11 06:02Z).
+        assert p.word == ('U27', 'X27')[k % 2]
         assert abs(p.stream_sample-at-round(.920*FS)) <= 12
         m.keyed()

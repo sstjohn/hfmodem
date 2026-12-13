@@ -11,10 +11,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packages/hfmodem')
 from hfmodem.core.session_transcript import copy_stream
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('transcript', help='append timestamped input to this UTF-8 file')
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     # The launcher owns Ctrl-C and writes its teardown before closing this
     # pipe. Its transcript must survive the same foreground-group interrupt.
     previous = signal.signal(signal.SIGINT, signal.SIG_IGN)

@@ -117,14 +117,14 @@ def test_recorded_payloads_through_delivery_and_compression(mode, repeat_partial
     assert not io.warnings
 
 
-    from hfmodem.contact.varac import MessageParser
+    from hfmodem.contact.vchat import MessageParser
     meta, raw = _recorded_stream()
     assert hashlib.sha256(raw).hexdigest() == meta['received_sha256']
-    with pytest.raises(ValueError, match='Invalid VarAC message length'):
+    with pytest.raises(ValueError, match='Invalid VARA chat message length'):
         MessageParser().feed(raw)
     corrected = raw[:meta['original_chunk_offset']] + b''.join(io.data_received)
     parser = MessageParser()
-    with pytest.raises(ValueError, match='Invalid VarAC message length'):
+    with pytest.raises(ValueError, match='Invalid VARA chat message length'):
         parser.feed(corrected)
     assert len(corrected) == len(raw) + len(partial) * int(repeat_partial)
 
@@ -145,10 +145,10 @@ def test_recorded_payloads_after_each_qualifying_aired_nak(mode, repeat_partial)
         receive(h, chunk)
     assert b''.join(io.data_received) == b''.join(chunks)
     assert not io.warnings
-    from hfmodem.contact.varac import MessageParser
+    from hfmodem.contact.vchat import MessageParser
     meta, raw = _recorded_stream()
     assert hashlib.sha256(raw).hexdigest() == meta['received_sha256']
-    with pytest.raises(ValueError, match='Invalid VarAC message length'):
+    with pytest.raises(ValueError, match='Invalid VARA chat message length'):
         MessageParser().feed(raw)
     corrected = raw[:meta['original_chunk_offset']] + b''.join(io.data_received)
     parser = MessageParser()
@@ -168,8 +168,8 @@ def test_recorded_prefix_failure_is_rejected_whole_and_the_link_resyncs(split):
     """The 12709-byte length frames bytes the duplicate shifted; nothing in the
     broken feed is delivered, every byte is in the evidence, and the next
     delivery opening with a length header is read."""
-    from hfmodem.contact.varac import frame_message
-    from hfmodem.tests.contact.test_varac import Host
+    from hfmodem.contact.vchat import frame_message
+    from hfmodem.tests.contact.test_vchat import Host
     meta, raw = _recorded_stream()
     host = Host()
     cut = meta['original_chunk_offset'] if split else len(raw)

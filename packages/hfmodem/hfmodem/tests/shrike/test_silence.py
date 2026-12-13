@@ -441,7 +441,7 @@ def the_ending_says_what_the_peer_did() -> None:
     branch, and they were two entirely different evenings:
 
       * WS8EOC 20:20, KB5LZK 20:41 and K4MSU 20:48 heard a gateway the whole way
-        through. `captures/onair-0819-2048` reads CS1 unbroken across `hold_05`
+        through. `data/evidence/200fe671beb8ed2494c4d6a4c008a60014ab2c4ec426c6699f463215c1e0c2f8` reads CS1 unbroken across `hold_05`
         to `hold_16` -- twelve consecutive cycles of a strong, clean "send that
         again", the richest peer material of the night.
       * KO4HJO 20:53, W9OTR 21:08 and VE3WLR 21:16 heard nothing inside the link

@@ -17,7 +17,7 @@ from hfmodem.kestrel.tx.ui import packetize
 from hfmodem.kestrel.ui import UIAddress, UIFrame
 from hfmodem.station.arbiter import Refused
 from hfmodem.station.link import KestrelLink
-from hfmodem.tests.contact.test_varac import Host
+from hfmodem.tests.contact.test_vchat import Host
 from hfmodem.tests.core.test_arbiter import arb as arb, rig as rig
 from . import test_trace_timing
 from .test_cq import MockSocket

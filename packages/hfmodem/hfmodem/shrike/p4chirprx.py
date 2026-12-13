@@ -212,18 +212,24 @@ def acquire_sweep(audio, *, fs: int = 48000, nominal_sample: int,
         indices = locations[None, :]+shifts[:, None]
         axis = np.arange(len(matched))
         symbols = np.interp(indices, axis, matched.real)+1j*np.interp(indices, axis, matched.imag)
-        lane_power.append((abs(symbols)**2).mean(axis=1))
+        lane_power.append([(abs(half)**2).mean(axis=1)
+                           for half in (symbols, *np.array_split(symbols, 2, axis=1))])
         steps = symbols[:, 1:]*symbols[:, :-1].conjugate()
         scores.append(abs((steps**2).sum(axis=1))/np.maximum((abs(steps)**2).sum(axis=1), 1e-30))
     score = np.minimum(*scores)
     best = int(score.argmax())
     if score[best] < .70:
         return None
-    window = (t >= 18*p4chirp.SYMBOL_S) & (t < 46*p4chirp.SYMBOL_S)
-    reference = np.mean(x[window]**2)*p4chirp.QUASI_RRC.sum()**2/2
-    if reference == 0:
-        return None
-    share = (lane_power[0][best]+lane_power[1][best])/reference
-    if share < SWEEP_SHARE:
-        return None
+    # Each half of the span also carries a share on its own: a word late in
+    # the span lifts the whole (WS8EOC-80 12-10 09:17Z, V27 at 44.115 under
+    # the chirp predicted at 43.513: halves .046 against .135 for the
+    # weakest recorded chirp).
+    for span, ((start, stop), floor) in enumerate(zip(((18, 46), (18, 32), (32, 46)),
+                                                      (SWEEP_SHARE, SWEEP_SHARE/2, SWEEP_SHARE/2))):
+        window = (t >= start*p4chirp.SYMBOL_S) & (t < stop*p4chirp.SYMBOL_S)
+        reference = np.mean(x[window]**2)*p4chirp.QUASI_RRC.sum()**2/2
+        if reference == 0:
+            return None
+        if (lane_power[0][span][best]+lane_power[1][span][best])/reference < floor:
+            return None
     return Header(nominal_sample+round(shifts[best]/(1600/3)*fs), -1, float(score[best]))

@@ -51,7 +51,7 @@ REPO = Path(__file__).resolve().parents[5]
 
 #: Everything shipped that has ever had an opinion about this: the package, the
 #: launchers they run under, and the documents an operator reads before a slot.
-#: `working/` is deliberately out — a field note dated to the night it was written
+#: `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` is deliberately out — a field note dated to the night it was written
 #: is a record and not a claim, and a gate that fires on those is one people
 #: switch off.
 SEARCHED = [REPO / "packages", REPO / "tools", REPO / "docs",

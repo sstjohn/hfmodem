@@ -14,6 +14,7 @@ from hfmodem.shrike.p4receiver import Expect, Emission, Role
 from hfmodem.tests.shrike.test_p4_part_a_1011 import packet
 from hfmodem.shrike.p4observation import Kind
 from hfmodem.tests.shrike.test_p4_link_0927 import Tx, FS
+from hfmodem.tests.shrike.test_p4turn import ENTRY_1125
 from hfmodem.tests.shrike.test_p4_opus_driver_1011 import ChargedStream, GRID, test_f2_real_primary_retains_parent_budget as primary
 from hfmodem.tests.shrike.reader_owner_support_1011 import record
 from hfmodem.tests.timing import within
@@ -184,9 +185,9 @@ def test_r1_word_origin_real_packet_evidence_still_completes(kind):
         assert at_packet and min(d.granted for d in at_packet) > 0, \
             f'LONG wall grants at the packet: {[d.granted for d in at_packet]}'
         # A decoded LONG can still be published until the stream refuses a key
-        # for the turn's reply slot, T[LONG] after the packet: key_notice before
+        # for the turn's reply slot, 3.4 s after the packet here: key_notice before
         # it, less a few milliseconds of settling.
-        key = packet_at+round(p4turn.T[Kind.LONG]*FS)-live.key_notice
+        key = packet_at+round(ENTRY_1125['long_answer_offset']*FS)-live.key_notice
         published = [d.publication.sample_deadline for d in at_packet]
         assert all(key-round(.010*FS) <= at <= key for at in published), (key, published)
         here = [job for job in jobs if abs(job['obs'].stream_sample-packet_at) < FS//20]

@@ -213,8 +213,8 @@ def test_python_session_child_destination_is_neutral_and_transcript_is_retained(
 
 @pytest.mark.parametrize('policy', ('off', 'contacts', 'everything'))
 @pytest.mark.parametrize('explicit', (False, True))
-def test_varac_resolves_before_claim(tools, monkeypatch, tmp_path, policy, explicit):
-    launch = importlib.import_module('varac_chat')
+def test_vchat_resolves_before_claim(tools, monkeypatch, tmp_path, policy, explicit):
+    launch = importlib.import_module('chat_terminal')
     monkeypatch.delenv('HFMODEM_RECORDING', raising=False)
     monkeypatch.setenv('HFMODEM_STATION', str(station_file(tmp_path, 'everything' if explicit else policy)))
     seen = []
@@ -228,7 +228,7 @@ def test_varac_resolves_before_claim(tools, monkeypatch, tmp_path, policy, expli
         launch.main(argv)
     except SystemExit as exc:
         assert exc.code == 2
-    assert seen == [policy], 'VarAC must resolve before its operating claim'
+    assert seen == [policy], 'VARA chat must resolve before its operating claim'
 
 
 @pytest.mark.parametrize('module_name', ('kestrel_connect', 'hfmodem.shrike.onair',
@@ -392,6 +392,7 @@ witness_start() {
   [ "$CAPTURE_PREPARED" != 1 ] || witness_log_target="/dev/fd/$HFMODEM_CAPTURE_WITNESS_LOG_FD"
   "$HFMODEM_PYTHON" --probe witness "$SESSION" > "$witness_log_target" &
   WITNESS_PID=$!
+  WITNESS_STARTED=$SECONDS
 }
 if [ -n "${POLICY_CONTACTS:-}" ]; then
   timeout() { printf "WITNESS ALIGN"; printf " <%s>" "$@"; printf "\\n"; }
@@ -832,8 +833,12 @@ def test_contact_only_pounce_witness_aligns_its_own_attempts_contact(shell_launc
     assert (first / 'recording.json').is_file(), 'the busy attempt left no index to be mistaken for'
     assert all(event['inherited'] == 'contacts' for event in events), events
     aligned = [line.split(' <')[1:] for line in result.stdout.splitlines() if 'WITNESS ALIGN' in line]
-    assert aligned, result.stdout + result.stderr
-    for words in aligned:
-        words = [word.rstrip('>') for word in words]
-        assert words[3:6] == [str(second / 'working/run/stream.wav'), str(second / 'witness.wav'), '--selection']
-        assert json.loads(words[6])['local'] == [8016, STOP]
+    # The witness walks during the gate, so the busy attempt may align a witness of
+    # its own too, depending on whether its index is written yet; never another's.
+    aligned = [[word.rstrip('>') for word in words] for words in aligned]
+    assert all(Path(words[4]).parent in (first, second) and Path(words[3]).is_relative_to(Path(words[4]).parent)
+               for words in aligned), result.stdout
+    ours = [words for words in aligned if Path(words[4]).parent == second]
+    assert [words[3:6] for words in ours] == [
+        [str(second / 'working/run/stream.wav'), str(second / 'witness.wav'), '--selection']], result.stdout
+    assert all(json.loads(words[6])['local'] == [8016, STOP] for words in aligned)

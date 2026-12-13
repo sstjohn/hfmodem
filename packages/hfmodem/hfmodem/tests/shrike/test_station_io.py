@@ -131,6 +131,8 @@ def test_indexed_reads_preserve_partials_and_copy_capture():
     # Reads never advance the station's clock or tick an ARQ engine.
     assert st.audio.samples == 0 and not st.rig.edges
     assert live.key_notice == 1536 and live.holdback == 660
+    st.audio.samples = 100
+    assert live.backlog_n == 88
 
 
 def test_capture_handoff_may_cross_threads_but_consumer_state_cannot():
@@ -158,11 +160,17 @@ def test_capture_handoff_may_cross_threads_but_consumer_state_cannot():
 @pytest.mark.parametrize('cause', ['index gap', 'deque drop', 'resync', 'flush'])
 def test_capture_faults_retire_instead_of_creating_a_new_raster(cause):
     live, st = port()
-    live.feed(chunk(0, [1, 2], StreamFault(0, cause, 1)))
+    live.feed(chunk(0, [1, 2], StreamFault(1, cause, 1)))
     with pytest.raises(ConnectionAbortedError, match=cause):
-        live.read(1)
+        live.read(2)
     assert live.closed and live._frames.empty()
     assert not st.rig.edges and not st.audio.closed and not st.rig.closed
+
+
+def test_the_streams_start_up_overflow_is_no_capture_fault():
+    live, _ = port()
+    live.feed(chunk(0, [1, 2], StreamFault(0, 'resync', 1)))
+    assert live.read(2).tolist() == [1, 2] and not live.closed
 
 
 def test_unreported_index_gap_also_fails_and_preserves_shared_devices():
@@ -382,6 +390,42 @@ def test_existing_native_radio_producer_reaches_only_station_arbiter(tmp_path):
     assert not st.audio.closed and not st.rig.closed
     live.feed(chunk(live.pos, [0]))
     assert live._frames.empty()
+
+
+@pytest.mark.parametrize('policy', ['everything', 'contacts', 'off', None])
+def test_a_station_contact_names_the_station_capture_and_writes_none_of_its_own(tmp_path, capsys, policy):
+    """12-12: a station-path contact kept no audio of its own and named none; the
+    station capture already records the session, so its transmissions point there."""
+    import json
+    from hfmodem.core.recording_policy import ResolvedRecording
+    from hfmodem.station.capture import StationCapture
+    live, st = port()
+    st.capture = None if policy is None else StationCapture(
+        tmp_path / 'captures', 'fixture input', resolved=ResolvedRecording(policy, 'station'))
+    outdir = tmp_path / 'contact'
+    outdir.mkdir()
+    producer_rig = SimpleNamespace(ptt=lambda on: None, key_failure=lambda: None)
+    tx = onair.RadioTx(producer_rig, transmit=True, outdir=outdir, drive=.6, settle=.04,
+                       record_audio=False)
+    tx.live = live
+    try:
+        tx._tx(pactor1.control_signal(pactor1.CS_SPEED), 'P1 station fixture', tx._fsk_drive)
+        report = live.stream_report()
+    finally:
+        live.close()
+        if st.capture is not None:
+            st.capture.close()
+    event, = (json.loads(line[len('tx_event '):]) for line in capsys.readouterr().out.splitlines()
+              if line.startswith('tx_event {'))
+    assert not any(outdir.iterdir())
+    if policy is None:
+        assert event['recording'] is None and report.endswith('; no station capture')
+    elif policy == 'off':
+        assert 'source' not in st.capture.rx.row
+        assert event['recording'] is None and report.endswith('; station recording off')
+    else:
+        assert event['recording'] == str(st.capture.directory / st.capture.rx.row['source'])
+        assert report.endswith(f'; recorded by the station capture {st.capture.directory} ({policy})')
 
 
 def test_owner_io_is_serviced_on_the_same_thread_during_keyed_audio():

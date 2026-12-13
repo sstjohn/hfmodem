@@ -66,14 +66,14 @@ def test_a_burst_on_time_is_sent_to_its_planned_end(monkeypatch, tmp_path, capsy
     assert (event['audio_start_sample'], event['audio_end_sample']) == (tx.tx_audio_start, tx.tx_end)
 
 
-def test_a_burst_armed_after_its_first_sample_is_late(monkeypatch, tmp_path, capsys):
+def test_a_burst_the_card_passed_before_it_was_armed_is_refused_unplayed(monkeypatch, tmp_path, capsys):
     def stalled(live):
         for _ in range(200):
             live._stream.pump()
-    (event,), tx, _, _ = _completed(monkeypatch, tmp_path, capsys, arming=stalled)
-    assert event['outcome'] == 'late'
-    assert event['audio_start_sample'] > tx.tx_audio_start
-    assert event['audio_end_sample'] == tx.tx_end
+    (event,), tx, live, _ = _completed(monkeypatch, tmp_path, capsys, arming=stalled)
+    assert (event['outcome'], event['reason']) == ('refused', 'late')
+    assert tx.refusal_cause == 'late'
+    assert live.output_enqueue_sample is None
 
 
 def test_a_burst_the_watchdog_cut_is_logged_interrupted_where_it_stopped(monkeypatch, tmp_path, capsys):
@@ -109,3 +109,31 @@ def test_a_transport_without_emission_facts_reports_the_plan(monkeypatch, tmp_pa
     tx._log_completed('connect', [0.] * 10, None, duplex=True)
     event = json.loads(capsys.readouterr().out.splitlines()[-1][len('tx_event '):])
     assert (event['outcome'], event['audio_start_sample'], event['audio_end_sample']) == ('sent', 10, 20)
+
+
+def test_the_tx_listener_hears_each_completed_burst_with_its_receive_backlog(monkeypatch, tmp_path, capsys):
+    heard = []
+    monkeypatch.setattr(onair.RadioTx, 'tx_listener', staticmethod(heard.append))
+    def stalled(live):
+        live.backlog_n = 4800
+        for _ in range(200):
+            live._stream.pump()
+    (event,), _, _, _ = _completed(monkeypatch, tmp_path, capsys, arming=stalled)
+    (record,) = heard
+    assert (record['tx_id'], record['outcome'], record['late_ms']) == (event['tx_id'], 'refused', event['late_ms'])
+    assert (record['label'], record['backlog_n'], record['moved_from']) == ('connect->WS8EOC', 4800, None)
+
+
+def test_the_tx_listener_hears_a_re_aimed_burst_once_with_the_slot_it_missed(monkeypatch, tmp_path, capsys):
+    tx = onair.RadioTx(transmit=True, outdir=tmp_path, settle=.04,
+                       rig=SimpleNamespace(ptt=lambda state: None, key_failure=lambda: None))
+    heard = []
+    tx.tx_listener = heard.append
+    tx.live = SimpleNamespace(keyed_s=1.0)
+    tx.tx_audio_start, tx.tx_end, tx.tx_key_up, tx.slot = 10, 20, 5, 43
+    tx._moved_from = (41, 12.5)
+    tx._log_completed('connect', [0.] * 10, None, duplex=True)
+    tx._log_tx_event('waveform', outcome='sent', protocol='PACTOR-3')
+    tx._log_completed('connect', [0.] * 10, None, duplex=True)
+    assert [(r['outcome'], r['slot'], r['moved_from'], r['backlog_n']) for r in heard] == [
+        ('sent', 43, (41, 12.5), None), ('sent', 43, None, None)]

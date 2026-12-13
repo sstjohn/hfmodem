@@ -34,7 +34,7 @@ def test_cs4_opening_packet_uses_target_before_payload_is_cut(policy, long_cycle
 
 @pytest.mark.parametrize('policy', ['current', 'stock'])
 @pytest.mark.parametrize('queue', [b'', b'xy'])
-def test_delayed_or_small_opening_obeys_the_speed_policy(policy, queue):
+def test_delayed_or_small_opening_still_opens_at_sl3(policy, queue):
     host, seam = opening(policy=policy, queued=queue)
     a = host.arq
     control(host, 4)
@@ -42,9 +42,10 @@ def test_delayed_or_small_opening_obeys_the_speed_policy(policy, queue):
         assert a._inflight is None
         a.on_host_data(BODY)
         host.tick()
-    # SCS 15.4.2 under either policy: an opening answered with nothing queued
-    # stays at SL1, and bytes written after it do not climb retroactively.
-    target, fallback = (3, 2) if policy == 'current' and queue else (1, None)
+    # The answer sets the opening level whatever is queued: DL6MAA's idle
+    # changeover drew CS4 and its idle 9.023 s field went at SL3
+    # (PIII_Complete_1).
+    target, fallback = 3, 2
     packet = a._inflight
     assert packet.sl == seam.frames[-1][0] == target and packet.seq == 1
     assert packet.trial_from == fallback
@@ -62,11 +63,8 @@ def test_opening_maxtry_returns_one_rung_and_conserves_the_wire(policy, delayed,
     if delayed:
         a.on_host_data(BODY)
         host.tick()
-    target = 1 if delayed else min(3, top)
+    target = min(3, top)
     assert a._inflight.sl == target
-    if target == 1:
-        assert a._inflight.trial_from is None
-        return
     seq = a.tx_seq
     for _ in range(a.p3_max_try):
         control(host, 1)
@@ -114,8 +112,7 @@ def test_delayed_fallback_cannot_escape_its_turn(clear):
     host, seam = opening(queued=b'')
     a = host.arq
     control(host, 4)
-    assert a._p3_next_trial_from is None and a.speed_level == 1
-    a._p3_next_trial_from = a._p3_open_fallback = 2
+    assert a._p3_next_trial_from == a._p3_open_fallback == 2 and a.speed_level == 3
     if clear == 'take':
         a._take_link()
     elif clear == 'give':

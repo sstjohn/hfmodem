@@ -107,10 +107,11 @@ def facet(name, title, rows):
         f'<label><input type="checkbox" name="{name}" value="{escape(v)}">{escape(v)}</label>' for v in options)+'</div></details>'
 
 
-GLYPHS = {'PACTOR-1':'○','PACTOR-3':'●','VARA':'■','ARDOP':'▲','Sabir':'◆','Voice':'×'}
+GLYPHS = {'PACTOR-1':'○','PACTOR-3':'●','PACTOR-4':'◉','VARA':'■','ARDOP':'▲','Sabir':'◆','Voice':'×'}
 MODEMS = ('PACTOR', 'VARA', 'ARDOP', 'Sabir')
 SHAPES = {'PACTOR-1':'<circle class="point" r="3"/>',
           'PACTOR-3':'<circle class="point solid" r="3"/>',
+          'PACTOR-4':'<circle class="point" r="3.5"/><circle class="point solid" r="1.5"/>',
           'VARA':'<rect class="point solid" x="-3" y="-3" width="6" height="6"/>',
           'ARDOP':'<path class="point solid" d="M0 -3 L3 3 H-3 Z"/>',
           'Sabir':'<path class="point solid" d="M0 -4 L4 0 L0 4 L-4 0 Z"/>',
@@ -136,8 +137,8 @@ def compact_outcome(value):
     value = re.sub(r'(\d+) received', r'↓\1', value)
     for full, short in (
         ('destination receipt confirmed', 'receipt✓'),
-        ('link closed', 'closed'), ('No mail moved', 'no mail'),
-        ('VarAC chat', 'chat'), ('remote text received', 'rx✓'),
+        ('link closed', 'closed'), ('link dropped', 'dropped'), ('No mail moved', 'no mail'),
+        ('VARA chat', 'chat'), ('remote text received', 'rx✓'),
         ('peer ARQ receipt', 'arq✓'),
     ):
         value = value.replace(full, short)

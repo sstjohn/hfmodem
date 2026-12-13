@@ -19,7 +19,6 @@ from scipy.signal import resample
 from hfmodem.shrike import rup
 
 HERE = Path(__file__).resolve().parent
-DEFAULT = Path('/Users/saul/src/radio/hfmodem/operator-data/working/safecomlink/analysis/survey-1203')
 CUTS = [
     ('n1zzz', 'k9dxi', 1, 453, 469),
     ('nc3z', 'k9dxi', 2, 94, 110),
@@ -38,7 +37,7 @@ EXPECTED = [
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--evidence', type=Path, default=DEFAULT)
+    ap.add_argument('--evidence', type=Path, required=True, help='directory containing inventory.json and copies/')
     ap.add_argument('--overwrite', action='store_true', required=True)
     args = ap.parse_args()
     if os.getpriority(os.PRIO_PROCESS, 0) < 19:
@@ -47,6 +46,8 @@ def main():
         'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
         'VECLIB_MAXIMUM_THREADS', 'NUMEXPR_NUM_THREADS', 'RAYON_NUM_THREADS')):
         ap.error('all six numerical thread caps must be 1')
+    from hfmodem.evidence_locations import resolve
+    args.evidence = resolve(args.evidence)
     inventory = json.loads((args.evidence / 'inventory.json').read_text())
     rows = []
     for (name, receiver, segment, start, end), expected in zip(CUTS, EXPECTED):

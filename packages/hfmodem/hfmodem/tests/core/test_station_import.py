@@ -202,6 +202,7 @@ def test_long_gap_resets_receiver_before_new_audio(name):
 def test_errand_cannot_bypass_due_identification():
     from hfmodem.station.arbiter import ERRAND, Identity, Refused, TxArbiter, TxRequest
     identity = Identity("N0CALL", interval_s=0)
+    identity.note_transmitted()
     arb = TxArbiter(None, SimpleNamespace(max_key_s=30), identity=identity)
     arb._transmit = lambda *args: 0
     with pytest.raises(Refused, match="identification is due"):
@@ -213,6 +214,7 @@ def test_other_errand_does_not_reset_identity_timer():
     from hfmodem.core.audio import ReplayAudio
     from hfmodem.station.arbiter import ERRAND, Identity, TxArbiter, TxRequest
     identity = Identity("N0CALL")
+    identity.note_transmitted()
     before = identity._last
     rig = SimpleNamespace(max_key_s=30, key=lambda *a, **kw: 1, unkey=lambda t: None, retired=False,
                           line_state="low")

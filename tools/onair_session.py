@@ -837,7 +837,7 @@ def session() -> int:
         except OSError as e:
             print(f"\ncannot reach rigctld at {args.rigctld}: {e}")
             print("start it with:")
-            print(f"  {_ROOT.parent}/hamlib/_install/bin/rigctld -m 1036 "
+            print("  rigctld -m 1036 "
                   "-r /dev/cu.usbserial-XXXXB0 -s 38400 &")
             return 2
         try:

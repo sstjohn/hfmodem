@@ -10,7 +10,7 @@ the session summary's slot increment is computed from slot INDICES, so it reads
 1.25 s while the air is anything at all. Both are working as designed, and
 neither can see a burst that went out in the wrong slot.
 
-captures/onair-0801-2156 is what they missed. Four consecutive cycles of a live
+data/evidence/8b345b0b185f14d249c4767ed87ff379186dae17c56e336703078c2d45049058 is what they missed. Four consecutive cycles of a live
 session against a real gateway, hold offset against the next transmission's
 offset from the boundary:
 
@@ -106,7 +106,7 @@ UPGRADE_N = round(0.048 * FS)
 # makes a longer window dearer, and a loop that chooses its window from how far
 # behind it already is then feeds itself.
 #
-# MEASURED ON THE RUNAWAY'S OWN AUDIO -- captures/onair-0802-1609/hold_08.wav,
+# MEASURED ON THE RUNAWAY'S OWN AUDIO -- data/evidence/ef8e7226aaaf8134e506ff52bc933b85a71fee11b43fd8d32a41097748ef4e2f/hold_08.wav,
 # the 59.8 s window the session collected -- through `_SessionRx`'s own rolling
 # parameters, which are a 4 s window re-decoded every 0.25 s slide, so a second
 # of channel is looked at sixteen times. CPU seconds per second of audio:
@@ -1690,7 +1690,7 @@ def a_second_burst_in_a_cycle_belongs_to_the_next_one() -> None:
     polarity it was handed, so the answer lands a whole cycle after the one the
     peer is timing us against.
 
-    MEASURED, working/t6-pactor-ws8eoc-force.log, WS8EOC on 3596500,
+    MEASURED, data/evidence/6fa656927f85a520f2ee7a45b1c969612d32f67cf34628242f456b5d06cb2a1c/t6-pactor-ws8eoc-force.log, WS8EOC on 3596500,
     2026-08-19. Every answer keyed +1507.4 ms into a slot boundary and went out
     on slots 10, 14, 18, 22, 26, 30 against a gateway keying every slot -- one
     whole 1.25 s cycle behind, and never drifting off it, because slot parity
@@ -1717,7 +1717,7 @@ def a_second_burst_in_a_cycle_belongs_to_the_next_one() -> None:
 
 
 # KB5LZK on 30 m, 2026-09-03, off the arm's own log
-# (working/onair-0903-1051/pactor-day-05-kb5lzk-mail.log) and the session
+# (data/evidence/5ca0fccaf71ab04a431b5402fc316738f13661bf19b8ce42bae862c7730ca8e4/pactor-day-05-kb5lzk-mail.log) and the session
 # capture behind it. The anchor is solved from `hold 5 slot 19, CS due @
 # 1192113`; the peer's break-in head is the sample the QRM guard quoted, and its
 # 1.25 s raster carries every one of the 27 packets the gateway then sent.
@@ -1853,7 +1853,7 @@ def the_changeover_is_placed_on_the_peers_transmission() -> None:
 
 
 # KB5LZK's two mail arms of 2026-09-04, off their own logs
-# (working/onair-0904-1343 and -1354) and the session captures beside them.
+# (data/evidence/c6b042091b4eaad0dcffb1bb646f095290b69877efdb942bf7c411354dd95f3f and -1354) and the session captures beside them.
 # Each row is (anchor, tracked d, the CS3 head of the break-in packet the
 # gateway took the link with, the boundary M the arm's own `rot` line implies).
 MAIL0904 = (("arm 1", 2725, round(0.0716 * FS), round(39.84 * FS), 96.8),
@@ -1972,7 +1972,7 @@ def the_changeover_keys_where_the_peer_reads() -> None:
 
 
 # KB5LZK's three mail arms of the 2026-09-04 EVENING slot, off their own logs
-# (working/onair-0904-1657, -1706 and -1715). Each row is (arm, the tracked `d`
+# (data/evidence/d626dc4d909cafeee86b2f17a377780d5d132c723ff62b49c64355fd4faa27ca, -1706 and -1715). Each row is (arm, the tracked `d`
 # the log's last `[grid] d ...` line carried into the changeover run, the sample
 # that line named, and the `+M ms past the peer's packet end` the arm printed
 # for every placement made while that turnaround was still acquired).

@@ -23,24 +23,21 @@ def unread(kind, at=FS):
     return RegisteredObservation(replace(obs, frame=None), Registered.NEW)
 
 
-@pytest.mark.parametrize('options,word', [({}, 'X27'), ({'long_ack': 'counter-even-t27'}, 'T27'),
-                                          ({'long_ack': 'toggle-t27'}, 'X27')])
-def test_long_ack_becomes_the_request_word(options, word):
-    m, _ = machine(role='irs', normal_ack='parity', **options)
+def test_long_ack_becomes_the_request_word():
+    m, _ = machine(role='irs')
     m.require_long_crc = True
     m.observe(ack_frame(FS, b'long', 0, Kind.LONG))
     due = FS + round(m.t[Kind.LONG]*FS)
-    assert m.decide(due-m.lead).word == word
+    assert m.decide(due-m.lead).word == 'X27'
     m.keyed()
-    assert m._last_body_ack[1] == word and m._ack_chain == (0, word)
+    assert m._last_body_ack[1] == m._register == 'X27'
     m.observe(unread(Kind.LONG, FS+round(3.75*FS)))
     request = m.decide(FS+round(3.75*FS)+round(m.t[Kind.LONG]*FS)-m.lead)
-    assert (request.word, request.purpose) == (
-        word, None if options.get('long_ack') == 'counter-even-t27' else 'repeat-request')
+    assert (request.word, request.purpose) == ('X27', 'repeat-request')
 
 
 def test_body_ack_after_opening_updates_request_word():
-    m, _ = machine(role='irs', normal_ack='parity')
+    m, _ = machine(role='irs')
     m.observe(body(FS, b'first'))
     assert m.decide(FS+round(m.t[Kind.BODY]*FS)-m.lead).word == 'X27'
     m.keyed()
@@ -48,33 +45,31 @@ def test_body_ack_after_opening_updates_request_word():
     m.observe(body(second, b'second'))
     assert m.decide(second+round(m.t[Kind.BODY]*FS)-m.lead).word == 'V27'
     m.keyed()
-    assert m._last_body_ack[1] == 'V27' and m._ack_chain[1] == 'V27'
+    assert m._last_body_ack[1] == m._register == 'V27'
     third = second+round(1.25*FS)
     m.observe(unread(Kind.BODY, third))
     request = m.decide(third+round(m.t[Kind.BODY]*FS)-m.lead)
     assert (request.word, request.purpose) == ('V27', 'repeat-request')
 
 
-@pytest.mark.parametrize('normal_ack', ['parity', 'toggle'])
-def test_protocol3_body_request_repeats_keyed_word_without_changing_ack_history(normal_ack):
-    m, _ = machine(role='irs', normal_ack=normal_ack, chirp_ack='toggle', peer_ack={53: 'U27'})
-    expected = 'X27' if normal_ack == 'toggle' else 'U27'
+def test_protocol3_body_request_repeats_keyed_word_without_changing_ack_history():
+    m, _ = machine(role='irs')
+    expected = 'X27'
     m.observe(body(FS, b'gateway', 0x61), now=FS+round(.810*FS))
     assert m.decide(FS+round(.920*FS)-m.lead).word == expected
     m.keyed()
-    history = m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack
+    history = m._register, m.acked_counter, m._last_ack, m._last_body_ack
     assert m._last_body_ack[1] == expected
     at = FS+round(1.25*FS)
     m.observe(unread(Kind.BODY, at))
     request = m.decide(at+round(m.t[Kind.BODY]*FS)-m.lead)
     assert (request.word, request.purpose) == (expected, 'repeat-request')
     m.keyed()
-    assert (m._ack_chain, m.acked_counter, m._last_ack[0], m._last_body_ack) == (history[0], history[1], history[2][0], history[3])
+    assert (m._register, m.acked_counter, m._last_ack[0], m._last_body_ack) == (history[0], history[1], history[2][0], history[3])
 
 
-@pytest.mark.parametrize('normal_ack', ['parity', 'toggle'])
-def test_unread_body_after_v53_requests_packet_repeat_without_control_credit(normal_ack):
-    m, _ = machine(role='irs', normal_ack=normal_ack, peer_ack={53: 'U27'})
+def test_unread_body_after_v53_requests_packet_repeat_without_control_credit():
+    m, _ = machine(role='irs')
     m.observe(body(FS, b'prior'))
     assert m.decide(FS+round(.920*FS)-m.lead).word == 'X27'
     m.keyed()
@@ -84,16 +79,17 @@ def test_unread_body_after_v53_requests_packet_repeat_without_control_credit(nor
     answer = m.decide(at+round(m.t[Kind.SHORT]*FS)-m.lead)
     assert (answer.word, answer.peer_control) == ('U27', 53)
     m.keyed()
-    history = m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack
+    history = m._register, m.acked_counter, m._last_ack, m._last_body_ack
     assert m._last_body_ack[1] == 'X27'
 
+    # k0006 1598.68: U27 again over the packet its short announced, unheard.
     missed = at+round(1.25*FS)
     m.observe(unread(Kind.BODY, missed))
     request = m.decide(missed+round(m.t[Kind.BODY]*FS)-m.lead)
-    assert (request.word, request.purpose) == ('X27', 'repeat-request')
+    assert (request.word, request.purpose) == ('U27', 'repeat-request')
     assert request.peer_control is None
     m.keyed()
-    assert (m._ack_chain, m.acked_counter, m._last_ack[0], m._last_body_ack) == (history[0], history[1], history[2][0], history[3])
+    assert (m._register, m.acked_counter, m._last_ack[0], m._last_body_ack) == (history[0], history[1], history[2][0], history[3])
 
 
 def test_unread_normal_keeps_breakin_state_until_decode():
@@ -173,7 +169,7 @@ def test_contradicted_word_closed_long_replaces_earlier_empty_request():
 
 @pytest.mark.parametrize('prior_offset', [0, -round(.030*FS)])
 def test_decoded_late_long_replaces_queued_empty_request_and_defers_ack(prior_offset):
-    m, _ = machine(role='irs', normal_ack='parity', prekey_lead=.049)
+    m, _ = machine(role='irs', prekey_lead=.049)
     m.require_long_crc = True
     delivered = []
     m.adapter.host = SimpleNamespace(deliver=delivered.append,
@@ -195,8 +191,9 @@ def test_decoded_late_long_replaces_queued_empty_request_and_defers_ack(prior_of
     m.observe(ack_frame(onset, b'long', 1, Kind.LONG), now=now)
     assert delivered == [b'prior', b'long']
     request = m.decide(now)
+    # S2 29.960: a long read behind our X27 draws V27.
     assert (request.stream_sample, request.word, request.purpose) == (
-        due, 'X27', None)
+        due, 'V27', None)
     assert request.stream_sample != old.stream_sample
     assert m._deferred is None
     assert request.ack_identity is not None
@@ -212,7 +209,7 @@ def test_decoded_late_long_replaces_queued_empty_request_and_defers_ack(prior_of
 @pytest.mark.parametrize('decode_offset', ['early', 144, -1, 0, 1])
 def test_registration_owns_queued_request_slot_and_device_notice(kind, form, old_at,
                                                                   decode_offset):
-    m, _ = machine(role='irs', normal_ack='parity', prekey_lead=.049)
+    m, _ = machine(role='irs', prekey_lead=.049)
     m.require_long_crc = True
     m.observe(body(FS, b'prior'))
     m.decide(FS+round(.920*FS)-m.lead)
@@ -239,11 +236,7 @@ def test_registration_owns_queued_request_slot_and_device_notice(kind, form, old
     decision = max(now, due-m.lead)
     proposal = m.decide(decision)
     assert proposal is not None
-    if kind == Kind.LONG:
-        # The 10-10 data-chain rule: an unread toggle LONG re-keys X27.
-        expected_word = 'X27'
-    else:
-        expected_word = 'V27' if form == 'decoded' else 'X27'
+    expected_word = 'V27' if form == 'decoded' else 'X27'
     assert (proposal.stream_sample, proposal.word) == (due, expected_word)
     requests_repeat = form != 'decoded'
     assert proposal.purpose == ('repeat-request' if requests_repeat else None)
@@ -261,10 +254,10 @@ def test_registration_owns_queued_request_slot_and_device_notice(kind, form, old
         sent = m.keyed()
         assert (sent.stream_sample, sent.word) == (due, expected_word)
     else:
-        history = m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack
+        history = m._register, m.acked_counter, m._last_ack, m._last_body_ack
         m.refused('deadline')
         assert m.last.stream_sample != due
-        assert (m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack) == history
+        assert (m._register, m.acked_counter, m._last_ack, m._last_body_ack) == history
         if form == 'decoded':
             assert m._deferred[1]['due'] == due+round((3.75 if kind == Kind.LONG else 1.25)*FS)
         else:
@@ -285,7 +278,7 @@ def test_closed_decoded_long_answer_preempts_queued_empty_request():
     m.observe(ack_frame(onset, b'long', 1, Kind.LONG), now=now)
     due = onset+round(m.t[Kind.LONG]*FS)
     answer = m.decide(due-m.lead)
-    assert (answer.stream_sample, answer.word, answer.purpose) == (due, 'X27', None)
+    assert (answer.stream_sample, answer.word, answer.purpose) == (due, 'V27', None)
     assert answer.ack_identity is not None
     assert m.keyed() == answer
     assert m._next is None and m.last.stream_sample != old.stream_sample
@@ -325,7 +318,7 @@ def test_driver_empty_long_cycle_uses_its_due_not_a_later_raster():
 @pytest.mark.parametrize('kind', [Kind.NORMAL, Kind.BODY, Kind.LONG])
 @pytest.mark.parametrize('prior', [None, 'X27'])
 def test_unaccepted_packet_requests_last_keyed_word_without_ack(kind, prior):
-    m, _ = machine(role='irs', data='body', normal_ack='parity')
+    m, _ = machine(role='irs', data='body')
     if prior:
         m.observe(body(0, b'held'))
         m.decide(round(.920*FS)-m.lead)
@@ -333,10 +326,8 @@ def test_unaccepted_packet_requests_last_keyed_word_without_ack(kind, prior):
     m.observe(unread(kind))
     due = FS + round(m.t[kind]*FS)
     p = m.decide(due-m.lead)
-    # AT Unread slots: counter policies need U27 before any counted ack.
-    seed = 'V27' if kind == Kind.LONG else 'U27'
-    # The 10-10 data-chain rule uses the prior X27 for a toggle LONG too.
-    expected = prior or seed
+    # k0078b: V27 from link-up, keyed again while nothing decodes.
+    expected = prior or 'V27'
     assert p is not None and (p.kind, p.word, p.stream_sample) == (Kind.WORD, expected, due)
     assert p.state == State.IRS_ANSWER
     assert p.purpose == 'repeat-request'
@@ -345,9 +336,9 @@ def test_unaccepted_packet_requests_last_keyed_word_without_ack(kind, prior):
     assert not p.current_slot_accepted
     assert p.accepted_target == (0 if prior else None)
     assert m.unread == 1
-    old = m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack, m.first_body
+    old = m._register, m.acked_counter, m._last_ack, m._last_body_ack, m.first_body
     m.keyed()
-    assert (m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack, m.first_body) == old
+    assert (m._register, m.acked_counter, m._last_ack, m._last_body_ack, m.first_body) == old
 
 
 @pytest.mark.parametrize('state', [State.ISS_LADDER, State.IRS_BREAKIN, State.IRS_CLOSE,
@@ -406,33 +397,33 @@ def test_unread_y27_head_does_not_block_later_empty_cycles():
 
 
 def test_request_does_not_advance_parity_before_next_normal():
-    m, _ = machine(role='irs', normal_ack='parity')
+    m, _ = machine(role='irs')
     first = ack_frame(FS, b'first', 0)
     m.observe(first)
     m.decide(FS+round(.920*FS)-m.lead)
     m.keyed()
-    assert m._ack_chain[1] == 'X27'
+    assert m._register == 'X27'
     m.observe(unread(Kind.NORMAL, 2*FS))
     m.decide(2*FS+round(.920*FS)-m.lead)
     m.keyed()
-    assert m._ack_chain[1] == 'X27'
+    assert m._register == 'X27'
     second = ack_frame(3*FS, b'second', 1)
     m.observe(second)
     p = m.decide(3*FS+round(.920*FS)-m.lead)
-    assert (p.word, p.ack_reason) == ('V27', 'counter 1')
+    assert (p.word, p.ack_reason) == ('V27', None)
 
 
 def test_late_accepted_packet_answers_its_current_slot():
-    m, _ = machine(role='irs', normal_ack='parity')
+    m, _ = machine(role='irs')
     frame = ack_frame(FS, b'first', 0)
     m.observe(frame)
     due = FS+round(.920*FS)
     answer = m.decide(due-m.lead+1)
     assert (answer.word, answer.purpose, answer.ack_identity) == (
         'X27', None, (frame.observation.frame.status.byte, frame.observation.frame.data))
-    assert m._deferred is None and m._ack_chain is None
+    assert m._deferred is None and m._register == 'V27'
     m.keyed()
-    assert m._ack_chain[1] == 'X27'
+    assert m._register == 'X27'
     assert m.decide(due+round(1.25*FS)-m.lead) is None
 
 
@@ -442,7 +433,7 @@ def test_late_accepted_packet_answers_its_current_slot():
 @pytest.mark.parametrize('refuse', [False, True])
 def test_feasible_late_packet_answers_before_driver_refusal(
         kind, prior_unread, prior_ack, overrun, refuse):
-    m, _ = machine(role='irs', data='body', normal_ack='parity', prekey_lead=.049)
+    m, _ = machine(role='irs', data='body', prekey_lead=.049)
     m.require_long_crc = True
     delivered = []
     m.adapter.host = SimpleNamespace(deliver=delivered.append, supervisor=lambda *args: None)
@@ -463,27 +454,27 @@ def test_feasible_late_packet_answers_before_driver_refusal(
     m.observe(decoded, now=now)
     expected_delivery = [b'prior', b'late'] if prior_ack else [b'late']
     assert delivered == expected_delivery
-    history = m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack
+    history = m._register, m.acked_counter, m._last_ack, m._last_body_ack
     answer = m.decide(now)
-    expected_word = 'X27' if kind == Kind.LONG or kind == Kind.BODY and not prior_ack else 'V27'
+    expected_word = 'V27' if prior_ack else 'X27'
     identity = decoded.observation.frame.status.byte, decoded.observation.frame.data
     assert (answer.kind, answer.stream_sample, answer.word, answer.purpose, answer.ack_identity) == (
         Kind.WORD, due, expected_word, None, identity)
     assert m._deferred is None
-    assert (m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack) == history
+    assert (m._register, m.acked_counter, m._last_ack, m._last_body_ack) == history
     next_due = due+round((3.75 if kind == Kind.LONG else 1.25)*FS)
     if refuse:
         m.refused('deadline')
         assert m._deferred[0] == at and m._deferred[1]['due'] == next_due
-        assert (m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack) == history
+        assert (m._register, m.acked_counter, m._last_ack, m._last_body_ack) == history
         answer = m.decide(next_due-m.lead)
         assert (answer.stream_sample, answer.word, answer.ack_identity) == (
             next_due, expected_word, identity)
         assert answer.purpose is None
         assert not answer.current_slot_accepted
     assert m.keyed() == answer
-    assert (m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack) == (
-        (identity[0] & 3, expected_word), identity[0] & 3,
+    assert (m._register, m.acked_counter, m._last_ack, m._last_body_ack) == (
+        expected_word, identity[0] & 3,
         (identity, answer), (identity, expected_word))
     assert m.decide(next_due+round(1.25*FS)) is None
     assert delivered == expected_delivery
@@ -491,12 +482,17 @@ def test_feasible_late_packet_answers_before_driver_refusal(
 
 def test_k4msu_0411_keys_each_unread_header_b_copy():
     result = replay('onair-1001-0411', stop=75*FS)
+    # The greeting's second copy draws V27 where we keyed X27 that day (mon
+    # 4068.219), so every unread copy after it is answered V27.
+    repeat, = [e for e in result['events'] if e['event'] == 'Keyed' and e['kind'] == Kind.WORD
+               and 28.1*FS <= e['at'] <= 28.2*FS]
+    assert (repeat['word'], repeat['purpose']) == ('V27', None)
     keys = [e for e in result['events'] if e['event'] == 'Keyed' and e['kind'] == Kind.WORD
             and 28.49*FS <= e['at'] <= 73.17*FS]
     assert len(keys) == 36
     for i, keyed_word in enumerate(keys):
         assert abs(keyed_word['at']/FS-(29.413+1.25*i)) < .005
-        assert (keyed_word['word'], keyed_word['purpose']) == ('X27', 'repeat-request')
+        assert (keyed_word['word'], keyed_word['purpose']) == ('V27', 'repeat-request')
     unread = [e for e in result['events'] if e['event'] == 'BREAKIN_UNREAD'
               and 28.49*FS <= e['at'] <= 72.25*FS]
     assert len(unread) == 36 and unread[-1]['count']-unread[0]['count'] == 35

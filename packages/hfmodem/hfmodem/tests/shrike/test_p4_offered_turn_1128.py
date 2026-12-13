@@ -18,6 +18,7 @@ from hfmodem.shrike.p4receiver import Emission, Role
 from hfmodem.shrike.p4turn import State
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input, require_one_input
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as tapes
+from hfmodem.tests.shrike.test_p4_grant_flights_1212 import unasked
 from hfmodem.tests.shrike.test_p4_client_turn_1125 import (
     at, client, hear, long_offer, request_after_normal,
 )
@@ -77,12 +78,32 @@ def step(m, rx, name, last):
     hear(m, rx, word(name, onset, extent=.245, responds_to=None).observation)
     p = m.decide(onset + at(.30))
     assert p is not None and m.can_key(p)
-    assert p.stream_sample == max(last.stream_sample + at(1.25), onset + at(.33))
+    assert p.stream_sample == last.stream_sample + at(1.25)
     m.keyed(p.stream_sample)
     rx.note_emission(Emission(p.kind, Role.ISS, p.stream_sample,
                               3.28 if p.kind == Kind.LONG else .796,
                               packet_reply=p.kind == Kind.BODY))
     return p
+
+
+@pytest.mark.parametrize('resolved', ['V27', 'X27'])
+def test_a_provisional_v27_keys_v13_in_the_next_slot_and_withdraws_if_it_was_not_one(resolved):
+    """S2 112.733, 113.060: the grant's last symbol lands 60 ms before v13."""
+    m, a, rx, request = offered()
+    onset = request.stream_sample + at(.925)
+    heard = word('V27', onset, partial=True, responds_to=request.stream_sample)
+    m.observe(heard, now=onset + at(.15))
+    short = m.decide(onset + at(.15))
+    assert (short.kind, short.value, short.stream_sample) == (
+        Kind.SHORT, 13, request.stream_sample + at(1.25))
+    outcome = Registered.CONFIRMED if resolved == 'V27' else Registered.CONTRADICTED
+    m.observe(word(resolved, onset, outcome=outcome, replaced=heard.observation, extent=.245,
+                   responds_to=request.stream_sample), now=onset + at(.25))
+    if resolved == 'V27':
+        assert m._next == short and m.state == State.ISS_LADDER
+    else:
+        assert m._next is None or m._next.kind != Kind.SHORT
+        assert m.state != State.ISS_LADDER and a.tx_acked_bytes == 0
 
 
 @pytest.mark.parametrize('kind', [Kind.LONG, Kind.NORMAL])
@@ -116,7 +137,7 @@ def test_offered_turn_accepts_a_confirmed_27_symbol_word_without_extent(name):
     reg = replace(reg, observation=replace(reg.observation, symbols_read=27))
     m.observe(reg, now=onset + at(.245))
     p = m.decide(onset + at(.30))
-    assert p.stream_sample == onset + at(.33)
+    assert p.stream_sample == request.stream_sample + at(1.25)
     assert (p.kind, p.value) == ((Kind.SHORT, 13) if name == 'V27' else (Kind.NORMAL, None))
 
 
@@ -219,7 +240,8 @@ def test_w27_answers_the_offered_turn_body_with_a_normal_short(kind):
     assert (normal.kind, normal.status, normal.header) == (Kind.NORMAL, 1, 'A')
     assert normal.payload and a.tx_acked_bytes == 0
     assert not any(e['event'] == 'handback-offer' for e in m.link_events)
-    repeat = step(m, rx, 'V27', normal)
+    # The grant word again repeats the packet (k0003 1526.161).
+    repeat = step(m, rx, 'W27', normal)
     assert (repeat.kind, repeat.status, repeat.payload, repeat.header) == (
         Kind.NORMAL, normal.status, normal.payload, 'B')
     assert a.tx_acked_bytes == 0
@@ -229,12 +251,12 @@ def offered_driver(monkeypatch, name, *, holdback=0., lead=.025, read_cost=.004,
                    requester=offered, sequence=False, managed=False, tx_outdir=None):
     m, a, rx, request = requester(prekey_lead=lead, managed_application=managed)
     onset = request.stream_sample + at(.924)
-    due = max(request.stream_sample + at(1.25), onset + at(.33))
+    due = request.stream_sample + at(1.25)
     names = (name, 'X27', 'U27') if sequence else (name,)
-    audio = np.zeros(due + (len(names)-1)*at(1.254)
+    audio = np.zeros(due + (len(names)-1)*at(1.25)
                      + at(3.38 if sequence and tx_outdir is not None else .1), np.float32)
     for index, answer in enumerate(names):
-        start = onset + index*at(1.254)
+        start = onset + index*at(1.25)
         wave = stock.word(answer)
         audio[start:start+len(wave)] = wave
     stream = Stream(audio)
@@ -317,7 +339,7 @@ def offered_driver(monkeypatch, name, *, holdback=0., lead=.025, read_cost=.004,
     head = next(e for e in tx.p4_probe.heard if e.get('word') == name
                 and abs(e['onset_sample']-onset) < at(.02))
     onset = head['onset_sample']
-    due = max(request.stream_sample+at(1.25), onset+at(.33))
+    due = request.stream_sample+at(1.25)
     return tx, m, onset, due, reads
 
 
@@ -327,10 +349,8 @@ def test_offered_turn_driver_admits_the_prepared_continuation_in_its_slot(monkey
     keys = tapes.keyed(tx.p4_probe)
     assert len(keys) == 1
     keyed, = keys
-    answer = next(e for e in tx.p4_probe.heard if e.get('word') == name
-                  and not e['provisional'])
+    assert any(e.get('word') == name and not e['provisional'] for e in tx.p4_probe.heard)
     assert abs(keyed['at']-due) < at(.005)
-    assert abs(keyed['at']-answer['onset_sample']-at(.33)) <= 1
     if name == 'W27':
         assert (keyed['kind'], keyed['status'], keyed['state']) == (
             Kind.NORMAL, 1, State.ISS_DATA)
@@ -347,7 +367,7 @@ def test_offered_turn_driver_admits_the_prepared_continuation_in_its_slot(monkey
 
 @pytest.mark.parametrize('name,requester', [('V27', offered), ('W27', offered),
                                            ('V27', unoffered)])
-def test_25ms_read_deadline_never_keys_an_off_grid_request(
+def test_25ms_read_deadline_keys_v13_on_a_provisional_v27_and_no_off_grid_request(
         monkeypatch, name, requester):
     tx, m, onset, due, reads = offered_driver(
         monkeypatch, name, holdback=.0191, lead=.049, read_cost=.025,
@@ -363,6 +383,14 @@ def test_25ms_read_deadline_never_keys_an_off_grid_request(
     assert abs(decision['proposed_at']-due) <= 1
     assert reads and all(start >= deadline for start, end in reads)
     keys = tapes.keyed(tx.p4_probe)
+    if name == 'V27':
+        # S2 112.733, 113.060: the grant ends 60 ms before the first short,
+        # which keys in that slot on the provisional read.
+        keyed, = keys
+        assert (keyed['kind'], keyed['value']) == (Kind.SHORT, 13)
+        assert abs(keyed['at']-due) <= 1
+        assert m.outbox.arq.tx_acked_bytes == 0
+        return
     if requester is offered:
         # The unconfirmed word cannot move the long grid. This replay ends
         # before its next valid slot, so the prepared body is refused.
@@ -394,7 +422,7 @@ def test_offered_turn_driver_admits_the_complete_prepared_ladder(
     assert [(k['kind'], k['value']) for k in keys] == [
         (Kind.SHORT, 13), (Kind.SHORT, 60), (Kind.LONG, None)]
     for index, keyed in enumerate(keys):
-        assert abs(keyed['at']-due-index*at(1.254)) < at(.005)
+        assert abs(keyed['at']-due-index*at(1.25)) < at(.005)
         waveform = (p4robusttx.robust_short(keyed['value'], keyed['header'], fs=FS)
                     if keyed['kind'] == Kind.SHORT else
                     p4robustlongtx.robust_long(bytes.fromhex(keyed['payload']),
@@ -415,14 +443,21 @@ def test_offered_turn_driver_admits_the_complete_prepared_ladder(
 
 @pytest.mark.parametrize('name', ['V27', 'W27'])
 @pytest.mark.parametrize('requester', [offered, unoffered])
-def test_late_offered_turn_confirmation_cannot_roll_the_turnaround(name, requester):
+def test_late_offered_turn_confirmation_cannot_roll_a_cycle(name, requester):
     m, _, rx, request = requester(prekey_lead=.049)
     onset = request.stream_sample + at(.924)
-    due = max(request.stream_sample+at(1.25), onset+at(.33))
+    due = request.stream_sample+at(1.25)
     reg = rx.register(word(name, onset, extent=.245, responds_to=None).observation)
     m.observe(reg, now=due-m.lead+1)
-    assert not any(e['event'] == 'turn' for e in m.link_events)
-    assert m._next is None
+    if name == 'W27':
+        assert not any(e['event'] == 'turn' for e in m.link_events)
+        assert m._next is None
+        return
+    # A V27 grant read after its slot is the grant all the same: the gateway
+    # keeps V27 on its raster and the first packet goes a cycle later
+    # (K4MSU-80 12-12 02:35Z: V27 at 49.114 and 34 more at 1.25 s).
+    assert any(e['event'] == 'turn' for e in m.link_events)
+    assert m._next.state != State.IRS_BREAKIN and m._next.stream_sample == due+at(1.25)
 
 
 @pytest.mark.parametrize('name', ['V27', 'W27'])
@@ -480,6 +515,10 @@ def test_offered_turn_answer_requires_a_full_owned_bare_word(name, requester, ca
                   response_generation=7 if case == 'revoked' else None,
                   peer_watch_generation=7 if case == 'peer-watch' else None)
     m.observe(reg, now=obs.stream_sample + at(.245))
+    if case == 'partial' and name == 'V27':
+        # S2 112.733: the grant ends 60 ms before v13, which keys on this read.
+        assert m.grant_unconfirmed() and m._next.state == State.ISS_LADDER
+        return
     assert not any(e['event'] == 'turn' for e in m.link_events)
     assert m._next is None or m._next.state != State.ISS_LADDER
 
@@ -500,7 +539,7 @@ def test_stock_bare_v27_after_incomplete_greeting_keeps_answering(
     m.observe(word('V27', onset, extent=.245, responds_to=ack.stream_sample),
               now=onset + at(.245))
     assert m.state == State.IRS_ANSWER
-    due = max(ack.stream_sample + at(1.25), onset + m.turnaround)
+    due = ack.stream_sample + at(1.25)
     reply = m.decide(due-m.lead)
     assert reply is None or reply.kind == Kind.WORD
     assert m.state == State.IRS_ANSWER
@@ -521,7 +560,7 @@ def test_gateway_body_is_empty_and_leaves_inflight_bytes_alone():
     with patch.object(m.outbox, 'transfer', side_effect=AssertionError('double transfer')):
         m.observe(word('V27', onset, extent=.245, responds_to=ack.stream_sample),
                   now=onset + at(.245))
-    due = max(ack.stream_sample + at(1.25), onset + m.turnaround)
+    due = ack.stream_sample + at(1.25)
     reply = m.decide(due-m.lead)
     assert (reply.kind, reply.status, reply.state, reply.stream_sample,
             reply.payload) == (Kind.BODY, 0x40, State.IRS_BREAKIN, due, b'')
@@ -545,7 +584,6 @@ def replay(name, stop, queued=None, unread_normal_at=None):
         assert any(e['event'] == 'Decision' and e.get('decode_resolution') == 'never_decoded'
                    and abs(e['at'] - unread_normal_at) < at(.02)
                    for e in recorded['link_events'])
-    config['p4_peer_ack'] = {int(k): v for k, v in config['p4_peer_ack'].items()}
     tape = tapes.tape
     with (patch.dict(tapes.CAPTURES, {name: CAPTURES[name]}),
           patch.object(tapes, '_cache', NoCache()),
@@ -571,7 +609,7 @@ def test_k4msu_2987032f_replay_through_the_first_divergent_key():
     assert replies
     assert (short['kind'], short['value'], short['state']) == (
         Kind.SHORT, 13, State.ISS_LADDER)
-    assert abs(short['at'] - (replies[0]['onset_sample'] + at(.33))) <= 1
+    assert abs(short['at'] - request['at'] - at(1.25)) <= 1
     assert not any(e['event'] == 'data-ack' for e in probe.link_events)
 
 
@@ -600,8 +638,11 @@ def test_standing_v27_replays_stop_at_the_first_v13_after_our_request(
     lines = [line.split(': ', 1)[1] for line in require_input(log_path).read_text().splitlines()
              if line.startswith(('mail: we said: ', 'mail: we queued: '))]
     assert lines
-    probe = replay(name, answer_at + .34,
-                   queued=(34.6, ('\r'.join(lines) + '\r').encode('ascii')))
+    # WS8EOC's c3 copies at 36.012 and 38.512 are fill behind the extension
+    # prefix; the flight acknowledged them with the proposal queued.
+    with unasked(*{'ws8eoc-standing': (36.938, 39.438)}.get(name, ())):
+        probe = replay(name, answer_at + .34,
+                       queued=(34.6, ('\r'.join(lines) + '\r').encode('ascii')))
     request, short = tapes.keyed(probe, request_at - .05)
     assert (request['kind'], request['status'], request['payload'], request['state']) == (
         Kind.BODY, 0x40, '', State.IRS_BREAKIN)
@@ -611,15 +652,16 @@ def test_standing_v27_replays_stop_at_the_first_v13_after_our_request(
     turn, = [e for e in probe.link_events if e['event'] == 'turn']
     assert turn['responds_to'] == request['at']
     assert abs(turn['at'] / FS - answer_at) < .015
+    # The turn is taken on the word's first read; WS8EOC's replay ends before
+    # its last symbol is in.
     replies = [e for e in probe.heard if e.get('word') == 'V27'
-               and not e['provisional'] and e['onset_sample'] == turn['at']]
+               and e['onset_sample'] == turn['at']]
     assert replies
     reply = replies[0]
     assert abs((reply['onset_sample'] - request['at']) / FS - .924) < .015
     assert (short['kind'], short['value'], short['state']) == (
         Kind.SHORT, 13, State.ISS_LADDER)
-    due = max(request['at'] + at(1.25), reply['onset_sample'] + at(.33))
-    assert abs(short['at'] - due) <= 1
+    assert abs(short['at'] - request['at'] - at(1.25)) <= 1
 
 
 def test_turn_waveform_reference_rejects_changed_block():

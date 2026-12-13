@@ -86,3 +86,34 @@ def test_a_mail_reply_changeover_differs_from_w6ids_only_in_its_payload():
     stock, ours = _stock("w6ids"), _ours(b";FW: W9SSJ\r[Pat-1.0.0-B2FHM$]\r; W6IDS DE W9SSJ\r")
     assert ours[:3] == b";FW"
     assert {**_fields(ours), "payload": b"RMS"} == _fields(stock)
+
+
+def _keyed_ms(pcm, head):
+    """How long the burst holding sample `head` stays keyed, in 5 ms cells,
+    bridging the short dips between its pulses."""
+    spectrum = np.fft.rfft(pcm)
+    freq = np.fft.rfftfreq(pcm.size, 1 / FS)
+    pcm = np.fft.irfft(np.where((freq > 1330) & (freq < 1680), spectrum, 0), pcm.size)
+    hop = FS // 200
+    cells = np.sqrt((pcm[:pcm.size // hop * hop].reshape(-1, hop) ** 2).mean(1))
+    on = cells > max(4 * np.percentile(cells, 10), .3 * np.percentile(cells, 90))
+    at = head // hop
+    start = end = at
+    while start > 0 and on[start - 6:start].any():
+        start -= 1
+    while end < on.size - 1 and on[end + 1:end + 7].any():
+        end += 1
+    return (end - start + 1) * 5
+
+
+@pytest.mark.parametrize("station", ["w6ids", "ve3kpg"])
+def test_our_changeover_keys_as_long_as_a_gateway_changeover(station):
+    """12-11 2047Z: TX[40], our 0.84 s P2 break-in from the answer slot, ran
+    0.45 s into the slot KA3ZAI's next packet would have used. A changeover
+    takes the turn there: the gateways' bodies run as long from the same slot,
+    and KA3ZAI held its packet."""
+    name, head, _, _ = STOCK[station]
+    with wave.open(str(FIXTURES / name), "rb") as wav:
+        stock = np.frombuffer(wav.readframes(wav.getnframes()), "<i2").astype(np.float32) / 32768
+    ours = np.r_[np.zeros(FS // 10), pactor2.changeover_burst(_ours(b"")), np.zeros(FS // 10)]
+    assert abs(_keyed_ms(ours, FS // 10 + FS // 50) - _keyed_ms(stock, head)) <= 20

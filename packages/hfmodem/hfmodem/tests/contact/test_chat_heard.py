@@ -8,7 +8,7 @@ import pytest
 from hfmodem.contact import chat_state as s
 from hfmodem.contact.chat_heard import MonitorLog
 from hfmodem.tests.contact.test_chat_controller import adapter, execute
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.tests.contact.test_vchat import Desk
 
 
 def envelope(raw=b'<2|KJ5XF-12|||k>', at=1, epoch=0):
@@ -105,3 +105,11 @@ def test_monitor_log_partial_record_and_bounds(tmp_path):
     feed.offset = 0
     with pytest.raises(ValueError, match='64 KiB'):
         feed.poll(desk.session)
+
+
+def test_pchat_beacon_lists_the_services_it_offers():
+    desk = Desk()
+    row = ingest(desk.session, envelope(b'<1|NC3Z|1K|FM15QD|\'>'))
+    assert 'services: email, BBS' in desk.session.listing(row)
+    bare = ingest(desk.session, envelope(b'<1|N0CALL|0A|FM15QD|\'>', at=2))
+    assert 'services' not in desk.session.listing(bare)

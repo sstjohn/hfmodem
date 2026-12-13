@@ -27,7 +27,7 @@ to be is separable and reversible, which is a frame whose field and CRC are
 untouched and which our own receiver still reads to the same payload and status
 either way. `placement.REFERENCE_FLUSH` is the third choice and the only one that
 was read off data packets -- the six bits all six clean level-3 packets in
-`rf-corpus/PIII_Complete_1.wav` end on (`working/pactor3-header-0913/reference-
+`PIII_Complete_1.wav` end on (`data/evidence/6ca98304ef53c851deaf10f97d52d712a1918b5a39bf82db46eef577425bead3
 flush.py`) -- and it carries the same burden, plus one more: the fit that read it
 off the reference has to read it back off our own render.
 
@@ -297,7 +297,7 @@ def test_the_reference_switch_stops_at_speed_level_1(monkeypatch):
     """Six bits are six bits of the K=7 trellis and case 0's is K=9, so the tail
     has no meaning there and a short one would encode a frame two steps shy of
     `n_buf`. Nothing is lost by stopping: WS8EOC's own speed-level-1 data packets
-    in `captures/onair-0912-2321` fit ZEROS, 0 of 16 movable bits wrong."""
+    in `data/evidence/fd3f588e92db04b5b8976f4d9ebbadb81c839b84f69af8131153cabb56ac454f` fit ZEROS, 0 of 16 movable bits wrong."""
     keyed = [placement.link_packet(sl, b"", spec.status_byte(3))
              for sl in (1, 3)]
     monkeypatch.setattr(placement, "DATA_FLUSH", placement.REFERENCE_FLUSH)

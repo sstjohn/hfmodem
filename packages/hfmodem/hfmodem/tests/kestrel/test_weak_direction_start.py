@@ -110,7 +110,7 @@ def test_weak_direction_greeting_is_read_at_level_one(tmp_path, monkeypatch):
     the callee's connect-response at about 9 on the tone measure, the callee
     reads the request at about 19, and the callee's greeting must come at the
     level the caller can read."""
-    from hfmodem.contact import varac as v
+    from hfmodem.contact import vchat as v
     from hfmodem.contact.bbs import HostCatalog
     from hfmodem.tests.contact.test_kestrel_pair import Channel, Peer
 

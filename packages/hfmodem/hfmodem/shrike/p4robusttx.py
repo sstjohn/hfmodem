@@ -8,7 +8,7 @@ lays a 20-symbol header, one phase reference and a datablock behind it, all
 spread by `p4sig.SPREAD16` to 1800 chips/s, and section 10 shapes every chip
 with the same 129-tap pulse the normal mode uses. It gives no header sequence,
 no control-signal field and no bit labels. Everything below the geometry came
-off two recordings: `rf-corpus/sigidwiki/PACTORIVaudio1.mp3`, sigidwiki's
+off two recordings: `corpus fixture PACTORIVaudio1.mp3`, sigidwiki's
 PACTOR IV sample captioned "Initial SELCALL with beginning PACTOR IV data
 transmit", and signals.taunus.de's `PACTOR-IV_112-5_DQPSK.WAV`.
 

@@ -679,7 +679,9 @@ def prepare_radio(plan, *, descriptor=None):
     if warning:
         print(warning, flush=True)
     print(f'Preparing {selection.RIG_NAME.upper()} data audio and {watts:g} W power…', flush=True)
-    commands = ['V VFOA', 'w MD0C;',
+    # Hamlib has no set_vfo for a rig without the VS command, and answers V with an
+    # error; there MD0 and EX already address the main VFO.
+    commands = [*(['V VFOA'] if selection.RIG_PROFILE['answers_vs'] else []), 'w MD0C;',
                 *(f'w EX{item}{value};' for item, value in settings.items()),
                 f'L RFPOWER {watts / full_scale_w(selection):g}', 'q']
     try:
@@ -908,6 +910,17 @@ def winlink_password(named=None):
         os.environ.pop('WINLINK_PASSWORD', None)
 
 
+def launcher_clear(fd):
+    """`fd` moved to 64 or above. onair.sh keeps 6-9 and 14-16 for itself, so an end
+    the launcher passes on to its modem from there arrives closed or replaced."""
+    if os.name == 'nt':
+        return fd
+    import fcntl
+    high = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 64)
+    os.close(fd)
+    return high
+
+
 def attached_control(plan, sender=None, *, report=print):
     from hfmodem.core.recording import resolve_recording, ChildControlSender, ChildControlReceiver
     env = dict(os.environ, **plan.get('env', {}))
@@ -916,6 +929,7 @@ def attached_control(plan, sender=None, *, report=print):
     if sender is None:
         sender = ChildControlSender(writefd, report=report)
         source, destination = os.pipe()
+        destination = launcher_clear(destination)
         outgoing = (*control_fds(plan.get('env', {})), destination)
         plan.setdefault('env', {})['HFMODEM_RECORDING_CONTROL_OUT_FDS'] = ','.join(map(str, outgoing))
         receiver = ChildControlReceiver(sender, source)
@@ -953,7 +967,7 @@ def tap_device(plan):
     device = os.environ.get('HFMODEM_TAP_DEVICE')
     if not device and not (plan['adjustments'].get('prepare_radio') or os.environ.get('HFMODEM_OPERATOR_INSTALLED')):
         device = TAP_DEVICE
-    if selection.RIG_NAME != 'ft891':
+    if selection.RIG_PROFILE.get('tx_witness') != 'tap':
         return None, f'no tap converter is configured for the {selection.RIG_NAME}'
     if not device:
         return None, 'HFMODEM_TAP_DEVICE names no converter'
@@ -972,6 +986,9 @@ def start_tap(plan, directory, *, writer=None, say=None, spawned=None, stop=None
     from hfmodem.core.recording import resolve_recording
     if resolve_recording(environ=dict(os.environ, **plan.get('env', {}))).policy == 'off':
         say('  recording off: no attached recorder')
+        return None
+    if selection_for_plan(plan).RIG_PROFILE.get('tx_witness') == 'receive':
+        say('  TX witness: the receive lane (codec-internal monitor)')
         return None
     device, absent = tap_device(plan)
     if absent:

@@ -87,7 +87,8 @@ def test_k4spb_prepared_sf8_under_the_knee_is_read_and_accepted_in_its_grant(mon
     assert len(answer) == 1, answer
     keyed = answer[0]
     assert keyed['at'] == keyed['nominal_due'], keyed
-    assert (keyed['word'], keyed['answers_counter'], keyed['current_slot_accepted']) == ('X27', 1, True), keyed
+    # The X27 keyed at 111.914 stands, so the decoded long draws V27.
+    assert (keyed['word'], keyed['answers_counter'], keyed['current_slot_accepted']) == ('V27', 1, True), keyed
     assert not any(e['event'] == 'acked-repeat' and abs(e['at'] - ONSET) < FS // 10
                    for e in probe.link_events)
 
@@ -104,6 +105,8 @@ def test_k4spb_weak_sf16_copy_keeps_the_sf16_first_read(monkeypatch):
     assert live[0]['crc_valid'] and live[0]['timely'], live
     keys = [(e['at'], e['word'], e['purpose']) for e in arm.keyed(probe, 153., 161.)
             if e['at'] == e['nominal_due']]
+    # The 149.76 s frame draws V27: the 146.01 s frame drew X27 at 149.413,
+    # and a decoded packet takes the word the register is not.
     assert keys == [(7351888, 'V27', None), (7531825, 'Y27', 'close-request'),
                     (7711898, 'Y27', 'close-request')], keys
 

@@ -118,8 +118,6 @@ The names identify protocols, products and interoperability targets.
 
   KiwiSDR     A networked HF receiver. hfhost opens one as an audio source,
               speaking its stream protocol through code written here.
-              kiwiclient, the client its developers publish, carries no
-              licence, so none of it is copied into this project.
 
 The tests and the documents also name the software they were measured against or
 run beside -- ardopcf, M0LTE.Ardop, Hamlib, Winlink Express, RMS Trimode --

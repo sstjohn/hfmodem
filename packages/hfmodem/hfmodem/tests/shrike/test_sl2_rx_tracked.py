@@ -47,7 +47,7 @@ ARM = evidence.CAPTURES / "onair-0913-2135"
 STREAM = ARM / "stream.wav"
 FS = onair.FS
 
-# The arm's own geometry, off `working/pactor3-header-0913/ledger-80m`: the
+# The arm's own geometry, off `data/evidence/284fc6c3147e5c72e91720a07fdee044043e4b64c6f0abac909758bcf67a6227`: the
 # peer's burst opens at `PEER0 + 60000k` and its packet's grid row 0 sits where
 # the session decoded one. Cycles 3-19 carry speed level 1, 20-54 level 2.
 PEER0, CYCLE_N, BURST_N, PRE_N = 588766, 60000, 38880, 2400
@@ -185,7 +185,7 @@ def test_one_anchor_is_decoded_once_a_cycle(stream, monkeypatch):
 
     `deep_scan`'s tracked-changeover branch and `_p3_cs`'s anchored read are
     both aimed at the codeword the grid predicts, in the same cycle and over the
-    same audio. 111 calls in 93 cycles of `captures/onair-0913-2152`; the second
+    same audio. 111 calls in 93 cycles of `data/evidence/7b08f7ac6a7601459268cb3fbfedac16ef37711fb41031a2df4c4f7c68524b98`; the second
     cannot learn what the first did not.
     """
     calls = []

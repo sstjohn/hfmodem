@@ -37,6 +37,10 @@ class ClaimBusy(ClaimError):
     pass
 
 
+class LineUnreadable(ClaimError):
+    """The PTT line gave no reading, neither low nor high."""
+
+
 class DiscoveryChanged(ClaimError):
     pass
 
@@ -896,21 +900,31 @@ def line_proof(ptt_factory=None):
     if ptt_factory is None:
         print("PTT LINE none", flush=True)
         return "none"
+    from .ptt import PortHeld, PttError
     ptt = None
     verdict = "unreadable"
     try:
         coexist.checkpoint("during_line_proof")
-        ptt = ptt_factory()
-        ptt.assert_(False)
-        sensed = ptt.sense()
-        verdict = "low" if sensed is False else "high" if sensed is True else "unreadable"
-        coexist.event("line_readback", verdict=verdict)
+        try:
+            ptt = ptt_factory()
+            ptt.assert_(False)
+            sensed, cause = ptt.sense(), "the driver reported no line state"
+        except PortHeld as exc:
+            # A holder may be keying: no CAT reading of this instant outweighs it.
+            verdict = f"held: {exc}"
+            raise ClaimError(f"NOT CONFIRMED: PTT LINE {verdict}") from exc
+        except (PttError, OSError) as exc:
+            sensed, cause = None, str(exc)
+        verdict = {False: "low", True: "high"}.get(sensed, f"unreadable: {cause}")
+        coexist.event("line_readback", verdict=verdict.partition(":")[0])
     finally:
         try:
             if ptt is not None:
                 ptt.release()
         finally:
             print(f"PTT LINE {verdict}", flush=True)
+    if sensed is None:
+        raise LineUnreadable(f"NOT CONFIRMED: PTT LINE {verdict}")
     if verdict != "low" or getattr(ptt, "released_low", True) is not True:
         raise ClaimError(f"NOT CONFIRMED: PTT LINE {verdict}")
     return verdict

@@ -140,7 +140,7 @@ def test_parked_delivery_and_urgent_notice_are_projected_from_authoritative_stat
 
 def test_line_power_passes_through_and_preserves_draft_with_release_bytes():
     desk, port, _ = adapter(connected=True)
-    from hfmodem.tests.contact.test_varac_power import Radio
+    from hfmodem.tests.contact.test_vchat_power import Radio
     radio = desk.session.power = Radio(100)
     desk.session.power_clamp_w = 25
     _, result = execute(port, s.VMailCompose('subject'))
@@ -169,7 +169,7 @@ def test_email_smr_keeps_ack_owner_until_er_or_interrupt():
 @pytest.mark.parametrize('reply', ['<ER><SMR>', '<SMR><ER>', '<ER>'])
 @pytest.mark.parametrize('finish', ['complete', 'interrupt'])
 def test_terminal_email_confirmation_survives_smr_and_wait_cleanup(reply, finish):
-    from hfmodem.contact.varac import decode_application
+    from hfmodem.contact.vchat import decode_application
     desk, port, events, req = email_adapter()
     c, owner = desk.host.client, desk.session.mail_ack
     owner.message(decode_application(reply), c.message_sequence + 1, c.link_generation)

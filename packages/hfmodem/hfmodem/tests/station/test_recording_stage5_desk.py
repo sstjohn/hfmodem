@@ -166,12 +166,19 @@ def test_legacy_without_named_audio_keeps_current_time_discovery(tmp_path):
 
 
 @pytest.mark.parametrize('policy', ['off', 'contacts', 'everything'])
-def test_varac_published_rollover_contact_is_read_through_real_desk(sessions, tmp_path, monkeypatch, policy):
+def test_vchat_published_rollover_contact_is_read_through_real_desk(sessions, tmp_path, monkeypatch, policy):
     from hfmodem.core import wav
     from hfmodem.core.contactlog import ContactLog
     from hfmodem.tests.station.recording_support import RATE, push, bounded
     monkeypatch.setattr(wav, 'SEGMENT_SAMPLES', 4 * 48000)
-    root = tmp_path / 'working/vara-chat/sessions/run'
+    from hfmodem.evidence_locations import resolve
+    citation = 'data/evidence/2cf4d32144a690ee181084a03cdad3fffdbabf4901455698df436795ab0ee13d'
+    # The generated contact must still occupy the desk's runtime session layout.
+    storage = tmp_path.joinpath('working', 'vara-chat', 'sessions', 'run')
+    map_file = tmp_path / 'operator-data/evidence-map.json'
+    write_json(map_file, dict(schema=1, entries={
+        citation.split('/')[2]: dict(location=str(storage), leaf='')}))
+    root = resolve(citation, map_file=map_file)
     rec, _ = sessions(policy, directory=root)
     lane = rec.stream('rx', rate=RATE, clock='card')
     log = ContactLog(root, recording=rec)

@@ -32,7 +32,9 @@ def test_d1_empty_cooldown_slot_uses_physical_due():
     if p is None:
         m.silence(now, answer_due=actual)
         p = m.decide(now)
-    assert (p.word, p.state, p.stream_sample) == ('X27', State.IRS_ANSWER, due)
+    # The offers keyed Y27, which leaves the register at V27; it is keyed again
+    # while nothing decodes (k0078b V27 x30).
+    assert (p.word, p.state, p.stream_sample) == ('V27', State.IRS_ANSWER, due)
     assert m.can_key(p)
     m.keyed(due)
     for due in (9271870,9451870,9631870):
@@ -41,7 +43,7 @@ def test_d1_empty_cooldown_slot_uses_physical_due():
         if p is None:
             m.silence(due-m.lead, answer_due=due)
             p = m.decide(due-m.lead)
-        assert p.word == 'X27' and m.next_offer_at == 9691870 and m.peer_watch is None and m.breakins == 4
+        assert p.word == 'V27' and m.next_offer_at == 9691870 and m.peer_watch is None and m.breakins == 4
         m.keyed(due)
     m.reschedule_breakin(9811870-m.lead)
     p = m.decide(9811870-m.lead)
@@ -55,15 +57,15 @@ def emit(rx, p):
         accepted_target=p.accepted_target, current_slot=p.current_slot,
         current_slot_accepted=p.current_slot_accepted))
 
-@pytest.mark.parametrize('kind,status,weak,policy', [
-    (Kind.CHIRP,0x61,False,'toggle'),
-    (Kind.NORMAL,0x01,True,'toggle'),
-    (Kind.NORMAL,0x01,False,'toggle'),
-    (Kind.LONG,0x01,False,'toggle'),
-    (Kind.LONG,0x02,False,'counter-even-t27')])
+@pytest.mark.parametrize('kind,status,weak', [
+    (Kind.CHIRP,0x61,False),
+    (Kind.NORMAL,0x01,True),
+    (Kind.NORMAL,0x01,False),
+    (Kind.LONG,0x01,False),
+    (Kind.LONG,0x02,False)])
 @pytest.mark.parametrize('advance,refuse', [(False,False),(True,False),(False,True),(True,True)])
-def test_d2_selected_repeat_binds_current_context(kind,status,weak,policy,advance,refuse):
-    m, a = setup(long_ack=policy)
+def test_d2_selected_repeat_binds_current_context(kind,status,weak,advance,refuse):
+    m, a = setup()
     m.managed_application = False
     rx = P4Receiver(FS, admitted=True, chirp=True)
     width = {Kind.CHIRP:22,Kind.LONG:40,Kind.NORMAL:128}[kind]
@@ -100,10 +102,9 @@ def test_d2_selected_repeat_binds_current_context(kind,status,weak,policy,advanc
     record('d2_binding', kind=kind, weak_synthetic=weak, advance=advance, refuse=refuse,
            proposal=asdict(p), epoch=m._receive_epoch, pending_epoch=pending['receive_epoch'],
            pending_root=pending['source_root'], delivered=[b.hex() for b in delivered],
-           answer_kinds=str(m._answer_kinds), accepted_context=str(m._accepted_proposal))
+           accepted_context=str(m._accepted_proposal))
     assert p.receive_epoch == pending['receive_epoch'], 'selected repeat owns current receive epoch'
     assert p.source_root == pending['source_root']
-    assert due in m._answer_kinds
     assert p.ack_identity == (status,data)
     assert p.state == State.IRS_ANSWER and p.accepted_target == at, 'selected repeat owns new accepted target'
     assert p.current_slot == at and p.current_slot_accepted

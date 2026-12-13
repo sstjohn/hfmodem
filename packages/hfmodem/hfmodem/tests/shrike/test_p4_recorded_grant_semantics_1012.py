@@ -112,7 +112,7 @@ def test_strict_converter_stays_strict(audio):
 
 def test_genuine_repeat_renews_phase_without_watch_or_second_delivery():
     from hfmodem.tests.shrike.test_p4turn import machine
-    m, _ = machine(role='irs', data='body', chirp_ack='toggle')
+    m, _ = machine(role='irs', data='body')
     delivered = []
     m.adapter.host = SimpleNamespace(deliver=delivered.append, supervisor=lambda *a: None)
     records = []

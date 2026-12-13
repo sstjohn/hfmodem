@@ -669,10 +669,6 @@ class FakeSession:
                 return Disposition('refused', reason_code='band-invalid')
             self.state = patched(self.state, (('identity.band_m', a.band_m),
                 ('identity.calling_hz', frequencies[a.band_m]), ('identity.channel_hz', frequencies[a.band_m])))
-        elif kind == 'band.ready':
-            self.state = patched(self.state, (('policy.auto_effective', a.ready and self.state.policy.auto_requested),
-                ('policy.auto_state', 'on' if a.ready else 'suspended'),
-                ('policy.suspension_reason', None if a.ready else 'unready band')))
         elif kind == 'buffer.clear':
             self._retire_writes('discarded')
             self.state = patched(self.state, (('tx.buffer_bytes', 0),))
@@ -748,8 +744,7 @@ SCENARIOS = {
         ScenarioStep(1., 'poll', None, (('policy.auto_requested', False),
             ('policy.auto_effective', False), ('policy.auto_state', 'off')), ()),
         ScenarioStep(2., 'poll', None, (('policy.auto_requested', True),
-            ('policy.auto_effective', False), ('policy.auto_state', 'suspended'),
-            ('policy.suspension_reason', 'unready band')), ()),
+            ('policy.auto_effective', True), ('policy.auto_state', 'on')), ()),
         ScenarioStep(61., 'poll', None, (('receive.coverage', ()),), ()),
     ),
     'incoming-call': (

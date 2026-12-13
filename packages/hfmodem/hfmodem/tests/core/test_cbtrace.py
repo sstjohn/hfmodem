@@ -112,3 +112,49 @@ def test_wasapi_rig_trace_preserves_excursions_as_uncertain_estimates(monkeypatc
             np.testing.assert_array_equal(saved["adc"], trace.adc[:trace.n])
     finally:
         sa.close()
+
+
+def _hold_the_interpreter(release):
+    """Bytecode only, so nothing hands the interpreter over before the switch
+    interval runs out."""
+    while not release.is_set():
+        pass
+
+
+def test_a_late_callback_names_the_thread_that_held_the_interpreter(monkeypatch, tmp_path):
+    import sys
+    import threading
+    import time
+    trace = cbtrace.CallbackTrace(capacity=16)
+    trace.stamp(time.monotonic(), time.monotonic(), _T(0.), 128, 0, 0)
+    release = threading.Event()
+    holder = threading.Thread(target=_hold_the_interpreter, args=(release,), name='busy-holder')
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(0.05)
+    trace.watch_stalls()
+    try:
+        holder.start()
+        deadline = time.monotonic() + 10
+        while not trace.stalls and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        release.set()
+        holder.join()
+        sys.setswitchinterval(interval)
+        trace.unwatch_stalls()
+    assert trace.stalls, 'the overdue callback raised no stall sample'
+    when, overdue, counts, stacks = trace.stalls[0]
+    assert overdue >= cbtrace.STALL_S and len(counts) == 3
+    assert any(line.startswith('busy-holder:') and '_hold_the_interpreter' in line
+               for line in stacks.splitlines())
+    with np.load(trace.save(tmp_path / 'trace.npz')) as kept:
+        assert '_hold_the_interpreter' in kept['stall_stacks'][0]
+        assert kept['stall_overdue'][0] == overdue
+
+
+def test_stall_storage_is_bounded_and_counts_what_it_missed(monkeypatch):
+    trace = cbtrace.CallbackTrace(capacity=16)
+    monkeypatch.setattr(cbtrace, 'STALLS', 2)
+    for _ in range(3):
+        trace._stall(0., 1., 0)
+    assert len(trace.stalls) == 2 and trace.stalls_dropped == 1

@@ -1,6 +1,6 @@
 {
   "description": "Weakest marker-read CRC-valid chirp of the sweep corpus by lane power share.",
-  "source_capture": "captures/onair-0930-0012/stream.flac",
+  "source_capture": "data/evidence/10e03d690c78bca12b43d83b30de39e874df1ce21bb1ecbf791e38e127b1d5b0/stream.flac",
   "source_sha256": "17499c234ca026c4af189dc0d138d24e5cdcdeb47c98a744dabf7a04b5fd934c",
   "source_start_sample": 8076242,
   "onset_seconds": 168.50504166666667,

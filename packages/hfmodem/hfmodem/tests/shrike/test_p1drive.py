@@ -7,7 +7,7 @@
 constant-envelope PACTOR-1 about 6 dB ABOVE the speed-level-1 entry packet in
 average power. Both modems of the reference session run the ratio the other way:
 DL6MAA's SL1 entry carries +7.0 dB over its own PACTOR-1 average
-(`rf-corpus/PIII_Complete_1`, measured 2026-08-29 by squaring-law carrier
+(`PIII_Complete_1`, measured 2026-08-29 by squaring-law carrier
 estimation), and the PTC-II answering it keys its own
 PACTOR-1 control signals below its PACTOR-3 greeting by more. `p1_drive` is the
 knob that lets an arm fly that convention: it scales ONLY the PACTOR-1

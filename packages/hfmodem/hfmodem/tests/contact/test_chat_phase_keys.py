@@ -10,8 +10,9 @@ import pytest
 
 from hfmodem.contact.chat_state import Phase, State
 from hfmodem.contact.mail_ack import MailAckOwner
-from hfmodem.contact.varac import CALLING_HZ, Session
-from hfmodem.contact.varac import State as BackendState
+from hfmodem.contact.vchat import CALLING_HZ, Session
+from hfmodem.contact.wire_profile import VaraWireProfile
+from hfmodem.contact.vchat import State as BackendState
 
 
 CASES = (
@@ -59,6 +60,7 @@ def session(patch):
     s.bbs_host = SimpleNamespace(active=False, name='example.txt')
     s.files = SimpleNamespace(active=False, downloading=False)
     s.hopping = SimpleNamespace(active=False)
+    s.link = SimpleNamespace(profile=VaraWireProfile())
     s.compose = s.steps = s.intent = None
     s.auto = True
     s.line_state = lambda: False

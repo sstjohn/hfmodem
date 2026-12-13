@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Two held exchanges from the 11-16 and 11-17 mail arms, both off by default.
+"""Two held exchanges from the 11-16 and 11-17 mail arms.
 
 Our first body of a turn drew V27 in every slot (WS8EOC 22:08Z, VE3KPG 22:15Z,
 K4MSU 05:18Z), where KY2D's in k0003 drew V27 once and went on 13, 60 and its
@@ -9,9 +9,8 @@ granted the turn; after a V27 grant only the ladder entry for a long does
 (test_p4_ack_rule_1121).
 
 As IRS we answered a repeated packet with the same word until the link ended
-(WS8EOC c3 x41 under V27, K4MSU c0 x10 under X27), and the partner word moved
-the same gateways. `--p4-ack-flip N` switches to the partner after N such repeats; the chain follows
-the word keyed, so N more held repeats switch back."""
+(WS8EOC c3 x41 under V27, K4MSU c0 x10 under X27). A read repeat draws the word
+the register is not (mon 4064.474 X27, 4068.219 V27 to one chirp)."""
 
 from hfmodem.shrike.p4receiver import Kind
 from hfmodem.shrike.p4turn import State
@@ -39,8 +38,9 @@ def test_ladder_entry_takes_v27_to_the_first_body_and_keys_13_60_and_the_long():
     last = step(m, 'X27', last)
     assert last.value == 60
     last = step(m, 'U27', last)
-    # Straight on from the body, as KY2D's one decoded turn long (INFERRED).
-    assert last.kind == Kind.LONG and last.status & 3 == 1 and last.payload[:1] == b'B'
+    # k0003 1473.710, 1477.460: the long is c2, as v60 names it, and starts
+    # again at the body's first byte.
+    assert last.kind == Kind.LONG and last.status & 3 == 2 and last.payload[:31] == REPLY[:31]
 
 
 def test_by_default_v27_to_the_first_body_also_goes_on_to_13():
@@ -48,17 +48,18 @@ def test_by_default_v27_to_the_first_body_also_goes_on_to_13():
     assert (last.kind, last.value) == (Kind.SHORT, 13)
 
 
-def test_ladder_entry_leaves_v27_to_a_word_yield_body_a_repeat():
+def test_ladder_entry_takes_v27_to_a_word_yield_body():
+    # w0913 493.456: V27 to the opening body, and the sender goes on.
     m, a = machine(role='irs', data='body', managed_application=True, turn_entry='ladder')
     a.on_host_data(REPLY + b'B' * 200)
     m._begin_data_turn(10 * FS, word_yield=True)
     m.decide(10 * FS - m.lead)
     last = step(m, 'V27', m.keyed())
-    assert last.kind == Kind.BODY and last.payload == REPLY[:31]
+    assert (last.kind, last.status & 3, last.payload) == (Kind.NORMAL, 1, b'B' * 40)
 
 
-def answers(arm, **options):
-    m, _ = machine(role='irs', normal_ack='toggle', **options)
+def answers(arm):
+    m, _ = machine(role='irs')
     out = []
     for frame in ack_greeting(arm):
         p = propose_ack(m, frame)
@@ -67,57 +68,21 @@ def answers(arm, **options):
     return out
 
 
-def test_ack_flip_switches_to_the_partner_and_back_after_n_held_repeats():
-    got = answers('2200', ack_flip=2)
+def test_read_repeats_alternate_the_plain_words():
     # Five copies of c0, then c1 A, c1 B, c2 A, c2 B, c2 B.
-    assert got[:6] == [('X27', 'chain start'), ('X27', 'repeat keeps X27'),
-                       ('X27', 'repeat keeps X27'), ('V27', 'flip after 2 repeats under X27'),
-                       ('V27', 'repeat keeps V27'), ('X27', 'new packet after V27')]
-
-
-def test_ack_flip_follows_the_partner_and_switches_back_after_n_more_held_repeats():
-    got = answers('2200', ack_flip=1)
-    assert got[:5] == [('X27', 'chain start'), ('X27', 'repeat keeps X27'),
-                       ('V27', 'flip after 1 repeats under X27'), ('V27', 'repeat keeps V27'),
-                       ('X27', 'flip after 1 repeats under V27')]
-
-
-def test_ack_flip_off_by_default():
-    got = answers('2200')
-    assert [w for w, _ in got[:5]] == ['X27'] * 5
-    assert not any(reason.startswith('flip') for _, reason in got)
+    assert answers('2200') == [('X27', None), ('V27', None)] * 5
 
 
 TAPES = {
     'ws8eoc-2208': 'onair-20261116T220806820479Z-13ef68ca-eb46-468b-81c3-bd1c32d02229',
-    'k4msu-2211': 'onair-20261116T221102981815Z-7f4574c0-1e24-4f9b-bd51-7a09c45b7646',
     'k4msu-0518': 'onair-20261117T051845647451Z-926b324c-530b-4a5d-96ec-af4d5dc86288',
 }
-STOCK_TURN = dict(p4_turn_entry='ladder', p4_ack_flip=2)
+STOCK_TURN = dict(p4_turn_entry='ladder')
 
 
 def replay(name, monkeypatch, **options):
     monkeypatch.setitem(tapes.CAPTURES, name, TAPES[name])
     return tapes.replay(name, **options)
-
-
-def answers_between(probe, start, end):
-    return [(round(e['at'] / FS, 3), e['word'], e['ack_reason'])
-            for e in keyed(probe, start, end) if e['kind'] == 'word']
-
-
-def test_ws8eoc_2208_c3_run_flips_after_two_held_x27_repeats(monkeypatch):
-    # c1 now draws X27 after the early V27 (test_p4_ack_rule_1121), so the
-    # chain reaches c3 under X27 where it reached it under V27 on air.
-    held = answers_between(replay('ws8eoc-2208', monkeypatch), 31.9, 84.)
-    assert [w for _, w, _ in held] == ['X27'] * len(held) and len(held) == 42
-    run = answers_between(replay('ws8eoc-2208', monkeypatch, **STOCK_TURN),
-                          31.9, 84.)
-    assert run[:6] == [
-        (31.933, 'X27', 'new packet after V27'), (33.179, 'X27', 'repeat keeps X27'),
-        (34.429, 'X27', None), (35.68, 'X27', 'repeat keeps X27'), (36.93, 'X27', None),
-        (38.179, 'V27', 'flip after 2 repeats under X27')]
-    assert {w for _, w, _ in run} == {'V27', 'X27'}
 
 
 def test_ws8eoc_2208_first_body_of_the_turn_goes_on_to_13_under_the_ladder_entry(monkeypatch):
@@ -139,17 +104,12 @@ def test_ws8eoc_2208_first_body_of_the_turn_goes_on_to_13_under_the_ladder_entry
     assert round(default[0]['at'] / FS, 3) == 101.932
 
 
-def test_k4msu_2211_c0_run_flips_after_two_held_x27_repeats(monkeypatch):
-    # Eleven slots: the weak Y27 head at 41.006 now draws its answer at 41.929.
-    held = answers_between(replay('k4msu-2211', monkeypatch), 39., 53.)
-    assert [w for _, w, _ in held] == ['X27'] * 11
-    run = answers_between(replay('k4msu-2211', monkeypatch, **STOCK_TURN), 39., 53.)
-    assert [w for _, w, _ in run] == ['X27'] * 5 + ['V27'] * 4 + ['X27'] * 2
-    assert run[5] == (45.68, 'V27', 'flip after 2 repeats under X27')
-
-
 def test_k4msu_0518_first_body_after_the_v27_grant_goes_on_to_13(monkeypatch):
     default = keyed(replay('k4msu-0518', monkeypatch), 64., 72.5)
     assert [(e['kind'], e['state']) for e in default] == [('body', 'ISS_DATA')] * 7
     after = keyed(replay('k4msu-0518', monkeypatch, **STOCK_TURN), 64., 72.5)
-    assert [(e['kind'], e['value']) for e in after] == [('body', None)] + [('short', 13)] * 6
+    # The gateway's V27 again answers nothing: v13 A and B, v49 A and B, v53,
+    # then the chirp (mon 4000.717-4008.223).
+    assert [(e['kind'], e['value'], e['header']) for e in after] == [
+        ('body', None, 'A'), ('short', 13, 'A'), ('short', 13, 'B'), ('short', 49, 'A'),
+        ('short', 49, 'B'), ('short', 53, 'A'), ('chirp', None, 'A')]

@@ -52,7 +52,7 @@ def test_invalid_host_calls(call):
 def test_connected_names_the_caller_as_packed_and_the_called_as_dialled():
     """The caller's call comes off the link-setup in its packed spelling; the
     called station's is the MYCALL or the dialled one, as the open peer reports."""
-    from .test_varac_answer_1020 import host
+    from .test_vchat_answer_1020 import host
     session, modem, cmd, _ = host()
     modem.station.io.connected('KD9ABC-01', 'N1XYZ-01', '2300')
     assert b'CONNECTED KD9ABC-1 N1XYZ-01 2300\r' in cmd.data

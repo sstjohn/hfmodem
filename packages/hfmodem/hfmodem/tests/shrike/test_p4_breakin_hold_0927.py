@@ -151,7 +151,7 @@ def test_kb5lzk_0927_witness_agrees_with_the_combined_frame():
     assert any(e.get('reason') == 'different body' for e in holder.events)
 
 
-def test_ve3kpg_0927_z27_draws_v7_on_header_b():
+def test_ve3kpg_0927_z27_draws_v7_on_alternating_headers():
     audio = capture('onair-0927-1549')
     receiver = P4Receiver(FS, admitted=True, cfo_hz=2.3, breakin=True)
     receiver.enable_hold()
@@ -168,7 +168,9 @@ def test_ve3kpg_0927_z27_draws_v7_on_header_b():
         for record in records:
             turn.observe(record, now=now)
         proposal = turn.decide(now)
-        assert proposal and proposal.value == 7 and proposal.header == 'B'
+        # The v7 behind v38 goes again on B, then A: each repeat takes the
+        # other header (12-11 K4MSU 04:26Z v38 at 11.308, 12.558).
+        assert proposal and proposal.value == 7 and proposal.header == 'BA'[index]
         assert proposal.stream_sample == 1262631+(index+1)*60000
         assert proposal.stream_sample >= now+turn.lead
         sent = turn.keyed()
@@ -230,7 +232,8 @@ def test_p4turn_repeat_of_the_acked_body_is_acked_again_with_mail_queued():
     turn.observe(word('Y27', at, extent=.8))
     turn.observe(body(at))
     repeat = turn.decide(at+round(.846*FS))
-    assert (repeat.kind, repeat.word, repeat.state) == (Kind.WORD, first.word, p4turn.State.IRS_ANSWER)
+    # A copy already answered draws the other word (mon 4064.474 X27, 4068.219 V27).
+    assert (repeat.kind, repeat.word, repeat.state) == (Kind.WORD, 'V27', p4turn.State.IRS_ANSWER)
     assert bytes(queue._outbuf) == b'ready'
     turn.keyed()
     receiver, records = kb_receiver(capture('onair-0927-1544'), copies=4)

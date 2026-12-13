@@ -13,7 +13,7 @@ still cannot read one. `decode_expected_p1_packet` is the entry point for a call
 that knows a frame is due; what it must not become is a decoder that finds frames
 in noise, so the header gate is measured here rather than asserted.
 
-TRANSMIT. A caller is the MASTER, and a master's transmit instants are a local
+TRANSMIT. A caller sets the timing reference, and its transmit instants are a local
 1.25 s grid referenced to nothing the far end does -- the peer synchronises to
 it, not the other way round. This file used to assert the opposite and pass: it
 checked that the raster tracked the peer's bursts to within 5 ms over 24 cycles,
@@ -253,7 +253,7 @@ def packet_reaches_the_arq_layer() -> None:
     # AND NEITHER BOUGHT A RETRY. A refusal used to spend `note_peer_heard`, whose
     # premise is undecoded energy that might be the station we called; these frames
     # were decoded, and what they say is that somebody else has this frequency.
-    # Measured cost of the old reading: working/rig-session-20260813-235522, where a
+    # Measured cost of the old reading: data/evidence/805c1f426fa8e696f7ed5109a9fa2c26500ee2a8d6f705be15f5005d7fa65d20, where a
     # stranger's PACTOR-3 codeword at zero bit errors (line 96) was spent at line
     # 119 and held the call open seven grid cycles past its budget.
     walked_in.log_lines.clear()
@@ -361,7 +361,7 @@ def _grid(anchor: int = 0, cycle: float = 1.25,
 
 
 def the_master_holds_its_own_grid() -> None:
-    """THE regression. A master's transmit instants answer to nothing but itself.
+    """THE regression. A caller’s transmit instants answer to nothing but itself.
 
     This file used to assert the opposite -- that the raster tracks the peer's
     bursts to within 5 ms over 24 cycles -- and it passed, and the code was
@@ -373,7 +373,7 @@ def the_master_holds_its_own_grid() -> None:
     The peer here jitters AND drifts, which is exactly the input that would move
     a tracking anchor and must not move this one.
     """
-    print("\nthe master's transmit grid against a peer that wanders")
+    print("\nthe caller’s transmit grid against a peer that wanders")
     g = _grid()
     d_true = 0.085 * FS
     rng = np.random.default_rng(7)
@@ -422,8 +422,8 @@ def only_the_receive_window_is_steered() -> None:
 
     # A STEP: the peer's turnaround moves 8 ms and stays there. A first-order
     # loop of gain 1/8 answers with 1 ms, then 1.9, then 2.6 ... and the point of
-    # the test is that it is NOT 8, because a master that answers a step whole is
-    # a master steering on one measurement.
+    # the test is that it is NOT 8, because a caller that answers a step whole is
+    # a caller steering on one measurement.
     step = 0.008 * FS
     resp = []
     for k in range(2, 14):
@@ -498,7 +498,7 @@ def the_grid_is_placed_only_off_the_air() -> None:
     # our own carrier dropped, not a cycle later: `_acquisition_window` searches
     # it as the answer band and 7 of the 74 connect candidates on file were
     # accepted in one. So a burst in it is the peer answering our last call, and
-    # placing on it is the master retiming towards the peer -- 10 of the 25
+    # placing on it is the caller retiming towards the peer -- 10 of the 25
     # placements on record were made from a first hush cycle, six of them from a
     # burst 53-76 ms past our carrier.
     g = _grid()
@@ -537,7 +537,7 @@ def the_turnaround_search_stops_where_we_have_to_key() -> None:
 def an_impossible_turnaround_is_not_acquired() -> None:
     """The floor under the search, and the night the search had none.
 
-    2026-08-10, captures/onair-0810-2201: the grid latched d = 39.1 ms off one
+    2026-08-10, data/evidence/dd07d23209a31db8defe6ec029bfc15064e5586b9da6f60a0a91f80d9fd24932 the grid latched d = 39.1 ms off one
     fresh, corroborated onset, while the same session's real answers from WS8EOC
     measured 94-100 ms. The receive window then opened on an echo and
     `key_refusal` measured every boundary against it, so a live link went down
@@ -591,7 +591,7 @@ def the_anchored_read_is_aimed_at_a_slot_we_keyed() -> None:
     sessions that reached a peer changed over on a zero-error codeword read at
     the receive instant of a slot they had spent HUSHED -- an answer to a packet
     that never went out. rig-session-20260814-211608 read `rx_due(5)` 1.06 s
-    into the 2.045 s captures/onair-0814-2116/hold_01 and reversed on a CS3
+    into the 2.045 s data/evidence/42660831b5311362b2031b6de13ac028e0e192955ccd0ea31d69bc2a66aa5e48 and reversed on a CS3
     against a peer whose turnaround measured 81-88 ms; -212300 read `rx_due(7)`
     1.05 s into the 1.192 s onair-0814-2123/hold_01. Both figures were reported
     as turnarounds and neither was one: they are offsets into the segment, and
@@ -608,7 +608,7 @@ def the_anchored_read_is_aimed_at_a_slot_we_keyed() -> None:
     print("\nthe receive instant, against the slot our carrier came up in")
     g = _grid()
     g.d_n = round(0.09 * FS)
-    # The geometry of captures/onair-0814-2116/hold_01, scaled to this grid: a
+    # The geometry of data/evidence/42660831b5311362b2031b6de13ac028e0e192955ccd0ea31d69bc2a66aa5e48, scaled to this grid: a
     # window that opens before slot 5's receive instant and closes after it,
     # with slot 6's still ahead of its end.
     lo = g.boundary(5) - round(0.05 * FS)
@@ -960,7 +960,7 @@ def budget_arithmetic() -> None:
     check("the default offset closes the cycle at the FT-891's 0.04 settle",
           fits and "OUTSIDE" not in line, line)
     # 0.10 was once said to make the cycle "impossible", from a budget that had us
-    # waiting out the peer's burst before keying. A master keys on its own grid, so
+    # waiting out the peer's burst before keying. A caller keys on its own grid, so
     # what a longer settle really costs is keyed time and therefore the RANGE of
     # peer turnarounds that still fit -- retracted 2026-07-28.
     #

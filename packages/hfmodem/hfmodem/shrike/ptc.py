@@ -52,12 +52,12 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Callable, Optional
 
-from . import compress, host_cwid, p1rx, pactor1, placement, spec
+from . import compress, host_cwid, p1rx, pactor1, placement, spec, unproto
 from hfmodem.core import hostmode
 from .arq import (CS_ACK, CS_BREAKIN, CS_NAK, CS_REQUEST, CS_SPEED_UP, ENTRY_GRANT_CYCLES,
                   IRS, ISS, LADDERS, P1_SPEED_LEVEL, P3_CS6_HOLD_REPEATS,
                   P3_CS6_REFUSED_PACKETS, REFUSED, UNKEYED,
-                  SEQ_MOD, ArqIO, PactorArq, State)
+                  SEQ_MOD, ArqIO, PactorArq, State, answers_call)
 from .completion import Completion, then
 from .p1arq import AckPhase, KeyedBlock, RejectedBlock, SendTurn, SpeedExchange
 from .p4host import P4LateFrame
@@ -168,8 +168,8 @@ Not `ArqConfig.entry_sl`, and the difference is what the grant buys. Level 1 is
 the case-0 packet on tones 5 and 12 -- the two tones every speed level shares --
 so it is the one packet a receiver that has been tracking a PACTOR-1 raster can
 acquire, and that is what both references key: `p3rx.levels_present` scores the
-first PACTOR-3 segment of `rf-corpus/regress/fixtures/pos_pactor1_local.wav` and
-of `rf-corpus/PIII_Complete_1.wav` at level 1, channels 5 and 12 lit and the
+first PACTOR-3 segment of `pos_pactor1_local.wav` and
+of `PIII_Complete_1.wav` at level 1, channels 5 and 12 lit and the
 PACTOR-1 FSK pair dark. Traffic retains that acquired level unless the peer
 commands a change or `ArqConfig.traffic_sl` explicitly overrides it.
 
@@ -184,6 +184,16 @@ P1_STATUS_P3 = 0x20
 station reads them. Both set (0x35 DL6MAA, 0x31 W4DNA) draws `0x59A`; bit 4
 alone (0x11) draws `0x6A9`; neither draws an ordinary acknowledgement -- the
 2x2 in docs/protocols/pactor/pactor-capability.md sec 5."""
+
+ROBUST_GRANT = "P2 entry 6"
+"""The called side's grant on a Robust Connect: entry 6 of the CS-burst table
+in PACTOR-2 form, answering a callsign packet at counter 1. A PTC-IIIusb keys it
+there (AI4Y to K4MCK, Kiwi 0925) and the caller's PACTOR-3 entry follows at
+the callsign's counter plus one. It stands as `_grant_word` beside `0x59A`."""
+
+GRANTED = {pactor1.CS_59A: Protocol.PACTOR3, pactor1.CS_6A9: Protocol.PACTOR2,
+           ROBUST_GRANT: Protocol.PACTOR3}
+"""The protocol each called-side grant word admits."""
 
 GRANT_BUDGET = ENTRY_GRANT_CYCLES + 1
 """Grants one PACTOR-1 phase may key before the called station acknowledges
@@ -232,8 +242,8 @@ _CANONICAL = [
     "SERBaud", "TXdelay", "PDuplex", "PDTimer", "HCr", "ADdlf", "TERm", "BAud", "FSKAmpl",
     "PSKAmpl", "MYSelcall", "MYLevel", "MAXErr", "CHeck", "CMsg", "Quit",
     "RESTart", "VERsion", "JHOST", "PT", "PR", "PAC", "AES",
-    "ESCchr", "BKchr", "CHOchr", "QRTChr",
-    "LICENSE", "ARX", "BRightn", "LFignore", "TRX", "UMlauts", "CSDelay",
+    "ESCchr", "BKchr", "CHOchr", "QRTChr", "ENTRYType",
+    "LICENSE", "ARX", "BRightn", "LFignore", "TRX", "UMlauts", "CSDelay", "Unproto",
 ]
 _ABBREV = {c.upper(): "".join(ch for ch in c if ch.isupper()) for c in _CANONICAL}
 
@@ -262,8 +272,12 @@ class _Channel:
     link: list[str] = field(default_factory=list)      # code 3 events, oldest first
     rx: bytearray = field(default_factory=bytearray)   # code 7 payload
     echo: bytearray = field(default_factory=bytearray) # code 8 confirmed payload
+    heard: bytearray = field(default_factory=bytearray) # listen-mode text, idle only
 
     def pending(self) -> bool:
+        return bool(self.link or self.rx or self.echo or self.heard)
+
+    def contact_output(self) -> bool:
         return bool(self.link or self.rx or self.echo)
 
 
@@ -345,6 +359,10 @@ class PtcHost(ArqIO):
         self.hostmode = False
         self._attachment_started = False
         self.listening = False
+        self.unproto_mode, self.unproto_copies = '1', unproto.COPIES
+        self.unproto_job: Optional[unproto.Job] = None
+        self._unproto_input_at = 0.0
+        self._listener = unproto.Collector(source='ptc')
         self.autostatus = False
         self.arq = self._arq_type(self)
         self.settings["CONTYPE"] = str(self.arq.cfg.contype)
@@ -378,6 +396,7 @@ class PtcHost(ArqIO):
         self._hispeed_tries = 0
         self.robust_bridge_active = False
         self.robust_entry_from_bridge = False
+        self._robust_link_owed = False   # a forced entry's link, reported once answered
         self.robust_entry_exhausted = False
         self.pactor2_only = False
         self._p2_setup_acked = False
@@ -526,6 +545,14 @@ class PtcHost(ArqIO):
         self._grants_keyed = 0
         self._grant_counter = 0
         self._grant_keyed = False
+        # A Robust Call we answered and whose opening has not been read yet: our
+        # controls are the FSK answer word. The robust caller's first line carries
+        # no level digit (`kj5xf`, K4MCK's), so `_take_caller` keeps it whole.
+        self.robust_answering = False
+        self._caller_digit = True
+        # Set by a driver that runs the called side of the robust bridge
+        # (`onair._answer_robust_call`); without one a robust call is not answered.
+        self.robust_callee = False
         # An UNINVITED PACTOR-3 phase is open and nothing has come back from it.
         # The granted half of the same state is `arq.entry_pending`, which stays
         # off this door: that flag holds the buffer back and routes the render
@@ -587,6 +614,7 @@ class PtcHost(ArqIO):
         self.host_output_deadline = None
         self.host_output_failure = None
         self._host_output_abort_pending = False
+        self._field_truncated = False
         self._sent_base = 0
         self.rcvd_total = 0
         self._laststatus: Optional[bytes] = None
@@ -642,6 +670,12 @@ class PtcHost(ArqIO):
             self._owner.check()
 
     def _request_host(self, name, *args, **kwargs):
+        if self.unproto_job is not None:
+            if name == 'connect':
+                raise ValueError('UNPROTO TRANSMISSION ACTIVE')
+            if name in ('disconnect', 'abort'):
+                self._end_unproto(abort=name == 'abort')
+                return None
         if self._owner is not None:
             return self._owner.request(name, *args, **kwargs)
         return getattr(self.arq, 'on_host_' + name)(*args, **kwargs)
@@ -946,6 +980,10 @@ class PtcHost(ArqIO):
             self.arq.speed_level = self.arq.traffic_level
         suffix = " (peer speed command follows)" if keep_speed else ""
         self.log(f"the peer answered the entry packet -> SL{self.arq.speed_level}{suffix}")
+        if self._robust_link_owed:
+            self._robust_link_owed = False
+            self.arq.announce_link()
+            self._admit_typeahead()
 
     def fall_back(self, why: str, *, rule_out: bool = True) -> bool | None:
         """The upgrade window ran out: go back to what was carrying data.
@@ -1212,8 +1250,8 @@ class PtcHost(ArqIO):
         much as a command -- it arrives where the codeword answering our
         announcement packet would, and the granted station's very next burst is
         PACTOR-3. Measured twice: grant at 12.443 s and PACTOR-3 tone energy at
-        12.60 s in `rf-corpus/regress/fixtures/pos_pactor1_local.wav`, 4.412 s
-        and 4.610 s in `rf-corpus/PIII_Complete_1.wav`. One turnaround, not one
+        12.60 s in `pos_pactor1_local.wav`, 4.412 s
+        and 4.610 s in `PIII_Complete_1.wav`. One turnaround, not one
         cycle, and neither station changes its slot timing to do it.
 
         SO IT GOES IN IN THE CYCLE IT ARRIVED IN and nothing here computes a
@@ -1350,8 +1388,7 @@ class PtcHost(ArqIO):
         A CRC-valid packet re-decides it, so a caller that stops announcing is
         acknowledged at once, and so is one past `GRANT_BUDGET`.
         """
-        granted = {pactor1.CS_59A: Protocol.PACTOR3,
-                   pactor1.CS_6A9: Protocol.PACTOR2}.get(self._grant_word)
+        granted = GRANTED.get(self._grant_word)
         if (granted is not None and self._grants_keyed
                 and status & spec.STATUS_SEQ != self._grant_counter):
             # A NEW PACTOR-1 packet behind our grant: the caller took the grant
@@ -1390,7 +1427,7 @@ class PtcHost(ArqIO):
     def _grant_spent(self) -> None:
         if self._grant_word is not None:
             self.log(f"{self._grants_keyed} grants and no entry packet read "
-                     f"-> acknowledging in PACTOR-1")
+                     f"-> acknowledging in {self.protocol}")
         self._grant_word = None
 
     def _grant_for(self, index: int) -> int:
@@ -1432,12 +1469,67 @@ class PtcHost(ArqIO):
         announcement (counter 1) is followed by its entry at 0x1a (counter 2).
         Nothing else lifts the rule that a lone speed-level-1 frame may not move
         the link. The slot is not checked: this layer has no clock."""
-        granted = {pactor1.CS_59A: Protocol.PACTOR3,
-                   pactor1.CS_6A9: Protocol.PACTOR2}.get(self._grant_word)
+        granted = GRANTED.get(self._grant_word)
         return (granted is not None and self._grant_keyed
                 and ev.protocol == granted
                 and ev.packet[1] & spec.STATUS_SEQ
                 == (self._grant_counter + 1) % SEQ_MOD)
+
+    def refuses_call(self, variant: str) -> str:
+        """Why this station leaves a call of `variant` unanswered; empty if it answers.
+
+        A Robust Call is owed the whole called side of the bridge, so it needs a
+        driver that runs one, and PACTOR-3 to grant with entry 6."""
+        if not answers_call(self.arq.cfg.contype, variant):
+            return f"CONType {self.arq.cfg.contype}"
+        if variant.lower() != "robust":
+            return ""
+        if not self.robust_callee:
+            return "no robust bridge on this receiver"
+        if self.stay_in_pactor1 or self.pactor2_only or not self._grantable(Protocol.PACTOR3):
+            return "PACTOR-3 not allowed"
+        return ""
+
+    def take_robust_opening(self) -> None:
+        """The caller's k9 opening was read: our controls are PACTOR-2 words now."""
+        self.robust_answering = False
+
+    def take_robust_callsign(self, sl: int, status: int, payload: bytes) -> None:
+        """The caller's level-2 callsign packet: it names the caller, and the
+        link is a PACTOR-2 IRS from here.
+
+        Its counter says what the caller asks for. At counter 1 a PACTOR-3
+        station grants with `ROBUST_GRANT` until the caller's entry at the next
+        counter reads (K4MCK's drew AI4Y's CS4), and only that entry moves the
+        link to PACTOR-3 (`_granted_entry`). At counter 2 the caller asks entry
+        7, PACTOR-4: NC3Z keyed it to KJ5XF, and KA3ZAI ignored our entry 6
+        twenty-six times (2026-12-11). With no robust PACTOR-4 callee here, that
+        packet gets the ordinary PACTOR-2 acknowledgement and the link stays in
+        PACTOR-2, whose words KA3ZAI did take."""
+        self.robust_answering = False
+        counter = status & spec.STATUS_SEQ
+        self.protocol = Protocol.PACTOR2
+        self.arq.speed_level = sl
+        self._grants_keyed, self._grant_keyed = 0, False
+        if counter == 1:
+            self._grant_word, self._grant_counter = ROBUST_GRANT, counter
+            self.log("robust callsign packet read at counter 1 -> PACTOR-2 IRS "
+                     "granting PACTOR-3 with entry 6")
+        else:
+            self._grant_word = None
+            self.log(f"robust callsign packet read at counter {counter} -> PACTOR-2 IRS "
+                     "(the caller asks PACTOR-4 entry 7; no robust PACTOR-4 callee here)")
+        self.arq.on_rx_packet(sl, payload, status, True, protocol=Protocol.PACTOR2)
+        # The bridge owned this slot and keyed its answer; no tick will
+        # consume the packet's latch, so the next slot's silence would read
+        # as already answered and key nothing.
+        self.arq._rx_this_cycle = False
+
+    def robust_entry_due(self) -> bool:
+        """Whether our robust grant stands and the caller's PACTOR-3 entry has
+        not read. Host traffic waits for it: a break-in keyed now goes out in a
+        protocol the caller may never enter."""
+        return self._grant_word == ROBUST_GRANT
 
     def take_robust_answer(self) -> None:
         """Begin P2 setup; an FSK robust answer grants no P3 entry.
@@ -1454,6 +1546,7 @@ class PtcHost(ArqIO):
         """Own the P2 setup exchange without imposing a P2 protocol ceiling."""
         if (not self.allows_protocol(Protocol.PACTOR2)
                 or self.arq.terminal_pending or self.arq.robust_answer is None
+                or not (self.arq.state == State.CONNECTED or self.arq.robust_setup)
                 or (self.protocol is not Protocol.PACTOR1
                     and not (resume and self.protocol is Protocol.PACTOR3
                              and self.arq.entry_pending))):
@@ -1469,7 +1562,7 @@ class PtcHost(ArqIO):
         self._grant_pending = self._uninvited_entry = False
         self._grant_taken |= resume
         self.robust_bridge_active = True
-        self.log("robust answer -> PACTOR-2 bridge at counter 1")
+        self.log(f"robust answer entry {self.arq.robust_answer} -> PACTOR-2 bridge at counter 1")
         return True
 
     def take_bridge_ack(self, entry: int) -> bool:
@@ -1477,13 +1570,20 @@ class PtcHost(ArqIO):
         # The bridge owns counter 1; CS1 still answers the preceding opening.
         if (entry != 1 or not self.robust_bridge_active
                 or self.protocol is not Protocol.PACTOR2
-                or self.arq.state != State.CONNECTED or self.arq.role != ISS
-                or self.arq.terminal_pending):
+                or not (self.arq.state == State.CONNECTED or self.arq.robust_setup)
+                or self.arq.role != ISS or self.arq.terminal_pending):
             return False
         self.robust_bridge_active = False
+        self._robust_link_up()
         self.arq.take_entry(seq=2, upgraded=True, confirmed=True)
         self.log("bridge CS2 acknowledged counter 1 -> native PACTOR-2 ISS at counter 2")
         return True
+
+    def _robust_link_up(self) -> None:
+        """The callee took our callsign: report the link, and let what the host
+        typed during setup ride the packet that follows."""
+        self.arq.on_robust_callsign_taken()
+        self._admit_typeahead()
 
     def take_bridge_grant(self, *, forced: bool = False) -> bool:
         """Commit the confirmed P2 grant as a P3 SL1 entry, once."""
@@ -1502,9 +1602,14 @@ class PtcHost(ArqIO):
         why = "FORCED P3 ENTRY (no entry 6)" if forced else "the bridge's entry 6"
         self._phase_power(Protocol.PACTOR3, why)
         self.robust_entry_from_bridge = True
+        self.robust_bridge_active = False
+        if forced:
+            self.arq.on_robust_callsign_taken(announce=False)
+            self._robust_link_owed = True
+        else:
+            self._robust_link_up()
         self.arq.take_entry(seq=2, upgraded=True)
         self._grant_taken = True
-        self.robust_bridge_active = False
         self.log(f"{why}: PACTOR-2 -> PACTOR-3 entry packet at counter 2")
         return True
 
@@ -1539,6 +1644,93 @@ class PtcHost(ArqIO):
         self.settings["LISTEN"] = "1" if on else "0"
         if on:
             self.arq.on_host_listen(True)
+
+    UNPROTO_IDLE_S = 240
+    """"After approximately 4 minutes of idle transmissions, an automatic QRT is
+    carried out" [6.100]: a job the host leaves open that long is ended."""
+
+    def _unproto(self, arg: str) -> bool:
+        """`U [mode][*copies]` [6.100]; True when it started a job.
+
+        PACTOR-1 modes 1 (100 Bd) and 2 (200 Bd) start one; `*n` alone sets the
+        copies; a bare U starts the mode last used. The documented PACTOR-2/3/4
+        modes are refused rather than taken.
+        """
+        match = re.fullmatch(r'(\d*)\s*(?:\*\s*(\d+))?', arg.strip())
+        if match is None:
+            raise ValueError('UNPROTO TAKES A MODE AND *COPIES')
+        mode, copies = match[1], int(match[2]) if match[2] else self.unproto_copies
+        if not 1 <= copies <= unproto.MAX_COPIES:
+            raise ValueError(f'UNPROTO COPIES MUST BE 1..{unproto.MAX_COPIES}')
+        if mode and mode not in ('1', '2'):
+            raise ValueError(f'UNPROTO MODE {mode} IS NOT SUPPORTED; PACTOR-1 MODES 1 AND 2 ARE')
+        if match[2] and not mode:
+            self.unproto_copies = copies
+            return False
+        if (self.unproto_job is not None or self.arq.state not in (State.DISCONNECTED, State.LISTENING)
+                or not self.contact_ready()
+                or self._owner is not None and (self._owner.contact_active or self._owner.connect_pending)):
+            raise ValueError('CHANNEL BUSY')
+        if not callable(getattr(self.peer, 'send_unproto', None)):
+            raise ValueError('UNPROTO IS NOT SUPPORTED BY THIS TRANSMITTER')
+        validate = getattr(self.peer, 'validate_host_unproto', None)
+        if validate is not None:
+            validate()
+        self.unproto_mode, self.unproto_copies = mode or self.unproto_mode, copies
+        self.unproto_job = unproto.Job(100 if self.unproto_mode == '1' else 200, copies,
+                                       getattr(self.peer, 'unproto_max_s', None))
+        self._unproto_input_at = self._time.monotonic()
+        return True
+
+    def _admit_unproto(self, blob: bytes) -> None:
+        self.unproto_job.admit(blob)
+        self._unproto_input_at = self._time.monotonic()
+
+    def _end_unproto(self, *, abort: bool) -> None:
+        """D or the QRT character sends what the job holds, then ends it [6.37]; DD drops it."""
+        if abort:
+            self.unproto_job = None
+            self._terminal_converse = False
+        else:
+            self.unproto_job.closed = True
+
+    @property
+    def unproto_due(self) -> bool:
+        return self.unproto_job is not None and self.unproto_job.closed
+
+    def key_unproto(self) -> None:
+        """Key the ended job, whole; the channel is idle again once it is on the air."""
+        job = self.unproto_job
+        try:
+            self.peer.send_unproto(bytes(job.data), job.baud, job.copies)
+        except BaseException as exc:
+            self.unproto_failed(str(exc) or type(exc).__name__)
+            raise
+        self.payload_confirmed(bytes(job.data))
+        if self.unproto_job is job:
+            self.unproto_job = None
+        self._terminal_converse = False
+
+    def unproto_failed(self, reason: str) -> None:
+        """End the job unkeyed, posting why before the channel leaves PACTOR-FEC."""
+        self.log(f'unproto not sent: {reason}')
+        self.channel(self.ptchn).link.append(f'({self.ptchn}) UNPROTO NOT SENT: {reason}')
+        self.unproto_job = None
+        self._terminal_converse = False
+
+    def hear(self, samples, first_sample: int, epoch: int = 0) -> None:
+        """Listen mode [6.49]: P1 unproto text heard in standby, for the PACTOR channel."""
+        if (not self.listening or self.unproto_job is not None
+                or self.arq.state not in (State.DISCONNECTED, State.LISTENING)):
+            return
+        for event in self._listener.push(samples, first_sample, epoch):
+            if event.kind != 'text' or not event.data:
+                continue
+            heard = self.channel(self.ptchn).heard
+            if len(heard) + len(event.data) > self.host_output_limit:
+                self.log(f'listen output full: {len(event.data)} heard bytes dropped')
+            else:
+                heard += event.data
 
     def begin_scan_hold(self) -> bool:
         if self.peer is None:
@@ -1595,6 +1787,13 @@ class PtcHost(ArqIO):
         """
         self._check_owner()
         self.service_host_output()
+        if self.unproto_due and (self._owner is None or not self._owner.defer_connect):
+            try:
+                self.key_unproto()
+            except ConnectionAbortedError:
+                raise
+            except ConnectionError:
+                pass        # posted as UNPROTO NOT SENT
         if self.protocol == Protocol.PACTOR3 and self.arq.state in (State.CONNECTED, State.DISCONNECTING):
             if not self.arq.settle_peer_presence(elapsed_ticks=elapsed_ticks):
                 return
@@ -1676,6 +1875,14 @@ class PtcHost(ArqIO):
                     and ev.packet is not None and ev.packet[3]):
                 return
         if self.robust_bridge_active and not self.arq.terminal_pending:
+            return
+        if (self._grant_word == ROBUST_GRANT and ev.kind == "packet"
+                and ev.protocol == Protocol.PACTOR2):
+            # The callsign packet again: our entry 6 went unread, and the
+            # acknowledgement of the repeat is the grant once more.
+            if ev.packet is not None and ev.packet[3]:
+                sl, status, payload, _ = ev.packet
+                self.arq.on_rx_packet(sl, payload, status, True, protocol=Protocol.PACTOR2)
             return
         if getattr(ev, "p4", None) is not None:
             if self.arq._entry_p1_close:
@@ -1760,10 +1967,22 @@ class PtcHost(ArqIO):
         if ev.kind == "connect":
             called = ev.connect.callsign.upper()
             if called == self.mycall:                # the burst names the called party
+                why = self.refuses_call(ev.connect.variant)
+                if why:
+                    self.log(f"{ev.connect.variant} Call to {called} not answered ({why})")
+                    return
                 if self.arq.state == State.LISTENING:
                     self.called_by = ev.connect
                     self.called_at = ev.t
+                # Set across the answer, which `send_cs` renders, and kept only
+                # if the call took: a call the ARQ ignored (scan hold, host
+                # output still draining) leaves no robust state for the next.
+                robust = ev.connect.variant.lower() == "robust"
+                self.robust_answering, self._caller_digit = robust, not robust
                 self.arq.on_rx_connect("", called, ev.connect.variant)
+                if robust and not (self.arq.state == State.CONNECTED and self.arq.answering
+                                   and self.arq.connect_variant == "robust"):
+                    self.robust_answering, self._caller_digit = False, True
         elif ev.kind == "p1reply":
             # PRESENCE ONLY -- and presence does not bring a link up.
             #
@@ -2158,6 +2377,12 @@ class PtcHost(ArqIO):
         if name == "DD":
             self._request_host('abort')
             return b""
+        if name == "UNPROTO":
+            try:
+                self._terminal_converse = self._unproto(arg) or self._terminal_converse
+            except ValueError as exc:
+                return f"*** ERROR: {exc}\r\n".encode("latin-1")
+            return b""
         if name == "CLR":
             self._retire_typeahead('terminal CLR')
             self.arq.clear_unsent()
@@ -2303,13 +2528,14 @@ class PtcHost(ArqIO):
             if (self.arq.state not in (State.DISCONNECTED, State.LISTENING)
                     and arg != self.settings.get('MODE', '0')):
                 raise ValueError('MODE changes require an idle channel')
+        if name == 'ENTRYTYPE' and arg not in ('4', '6'):
+            raise ValueError('ENTRYType must be 4 or 6')
         if name == "MYLEVEL":
             if not 1 <= int(arg) <= 3:
                 raise ValueError("MYLevel must be 1..3")
             if (self.arq.state not in (State.DISCONNECTED, State.LISTENING)
                     and arg != self.settings.get("MYLEVEL")):
                 raise ValueError("MYLevel changes require an idle channel")
-            self.level_digit = int(arg)
         if name in ("CONTYPE", "CONINTEGRITY"):
             # Validated by the config's own rules, and before it is stored: a
             # value the ARQ refuses is one the host never gets told we took.
@@ -2386,7 +2612,11 @@ class PtcHost(ArqIO):
     def _status_bytes(self) -> bytes:
         """The four status bytes of manual 10.6, byte 1 built per 6.90."""
         connected = self.arq.state in (State.CONNECTED, State.DISCONNECTING)
-        if self.arq.state == State.CONNECTING:
+        if self.unproto_job is not None:
+            mode, status = 0b100, (0b010 if self.unproto_job.data else 0b011)  # PACTOR-FEC
+        elif (self.arq.state == State.CONNECTING
+              or not connected and self._owner is not None and self._owner.contact_active):
+            # A call being answered is ARQ setup before the ARQ links.
             mode, status = 0b010, 0b110                     # PACTOR-ARQ, SYNCH
         elif connected:
             mode, status = 0b010, (0b010 if self._txbuf else 0b011)   # TRAFFIC/IDLE
@@ -2399,7 +2629,7 @@ class PtcHost(ArqIO):
             mode, status = 0b111, 0b111                     # Channel-Busy
         else:
             mode, status = 0b000, 0b111                     # STANDBY / IGNORE
-        direction = 0b1000 if connected and self.arq.role == ISS else 0
+        direction = 0b1000 if connected and self.arq.role == ISS or self.unproto_job is not None else 0
         # Byte 2 is the PACTOR level the link is actually running at, which is 1
         # until it upgrades. Reporting 3 for a PACTOR-1 link told the host the one
         # thing about the session it could not see for itself, wrongly.
@@ -2451,6 +2681,12 @@ class PtcHost(ArqIO):
     # -- the PACTOR channel ----------------------------------------------
     def _pactor(self, pkt: hostmode.Packet) -> bytes:
         ch = pkt.channel
+        if not pkt.is_command and self.unproto_job is not None:
+            try:
+                self._admit_unproto(pkt.data)
+            except ValueError as exc:
+                return hostmode.reply_text(ch, hostmode.FAIL, str(exc))
+            return hostmode.reply(ch, hostmode.OK)
         if not pkt.is_command:
             if (self.arq.state != State.CONNECTED
                     or self.arq._qrt_pending and not self._disconnect_asked
@@ -2512,6 +2748,12 @@ class PtcHost(ArqIO):
             return response
         if verb == "I":
             return self._callsign(ch, arg)
+        if verb == "U":
+            try:
+                self._unproto(arg)
+            except ValueError as exc:
+                return hostmode.reply_text(ch, hostmode.FAIL, str(exc))
+            return hostmode.reply(ch, hostmode.OK)
         if verb == "V":
             return hostmode.reply_text(ch, hostmode.MSG, self._version())
         if verb == "@B":
@@ -2658,12 +2900,21 @@ class PtcHost(ArqIO):
             n = min(len(chan.echo), hostmode.MAX_DATA)
             blob, chan.echo[:] = bytes(chan.echo[:n]), chan.echo[n:]
             return hostmode.reply(ch, hostmode.SENT_ECHO, blob)
+        if chan.heard and self.arq.state not in (State.DISCONNECTED, State.LISTENING):
+            chan.heard.clear()          # never delivered as a contact's text
+        if chan.heard and arg != "1":
+            n = min(len(chan.heard), hostmode.MAX_DATA)
+            blob, chan.heard[:] = bytes(chan.heard[:n]), chan.heard[n:]
+            return hostmode.reply(ch, hostmode.DATA, blob)
         return hostmode.reply(ch, hostmode.OK)
 
     def contact_ready(self) -> bool:
-        return not self.channel(self.ptchn).pending() and not self.host_output_failure and not self._terminal_pending
+        return (not self.channel(self.ptchn).contact_output() and not self.host_output_failure
+                and not self._terminal_pending)
 
     def _admit_terminal(self, blob):
+        if self.unproto_job is not None:
+            return self._admit_unproto(blob)
         # QRTChr closes "at the end of the transmitted text" [6.77]; what is
         # typed after it is not part of that text.
         if (self.host_output_failure or self.arq._qrt_pending or self.arq._p3_app_failed
@@ -2724,7 +2975,9 @@ class PtcHost(ArqIO):
         chan = self.channel(self.ptchn)
         if chan.link and not isinstance(chan.link[0], _TerminalEvent):
             return ('\r\n'+chan.link.pop(0)+'\r\n').encode('latin-1')
-        for queue in (chan.rx, chan.echo):
+        if chan.heard and self.arq.state not in (State.DISCONNECTED, State.LISTENING):
+            chan.heard.clear()
+        for queue in (chan.rx, chan.echo, chan.heard):
             if queue:
                 data = bytes(queue[:4096])
                 del queue[:4096]
@@ -2739,19 +2992,26 @@ class PtcHost(ArqIO):
         self.host_output_deadline = None
         return b''
 
-    def service_host_output(self) -> None:
-        """Owner-clock servicing: a stopped poller never retains RF state."""
-        self._check_owner()
-        if self.wait_until is not None and self._time.monotonic() >= self.wait_until:
-            self.release_wait()
+    def _admit_typeahead(self) -> None:
+        """Hand text typed while the link was being set up to the link, once it is up."""
         if (self.arq.state == State.CONNECTED and self._terminal_pending
-                and not self.host_output_failure and not self.arq._qrt_pending
+                and not self._robust_link_owed and not self.host_output_failure and not self.arq._qrt_pending
                 and not self.arq._p3_app_failed
                 and (self._owner is None or self._owner.admitting_data)):
             pending = bytes(self._terminal_pending)
             if self.arq.on_host_data(pending):
                 self._terminal_pending.clear()
                 self.p3_host_data_active = True
+
+    def service_host_output(self) -> None:
+        """Owner-clock servicing: a stopped poller never retains RF state."""
+        self._check_owner()
+        if self.wait_until is not None and self._time.monotonic() >= self.wait_until:
+            self.release_wait()
+        if (self.unproto_job is not None and not self.unproto_job.closed
+                and self._time.monotonic() - self._unproto_input_at >= self.UNPROTO_IDLE_S):
+            self.unproto_job.closed = True
+        self._admit_typeahead()
         if self._host_output_abort_pending:
             self._host_output_abort_pending = False
             self._request_host('abort')
@@ -2809,6 +3069,8 @@ class PtcHost(ArqIO):
         packet = self.arq._inflight
         offered = (len(packet.payload) if packet is not None and packet.sent_at_level else 0)
         unsent = math.ceil(max(0, self._txbuf-offered) / hostmode.MAX_DATA)
+        if self.unproto_job is not None:
+            unsent = math.ceil(len(self.unproto_job.data) / hostmode.MAX_DATA)
         unacked = int(bool(offered))
         retries = packet.retries if unacked else 0
         return " ".join(str(v) for v in (
@@ -2909,7 +3171,8 @@ class PtcHost(ArqIO):
             from . import pactor2
             paths = (pactor2.PATHS_LONG if long
                      and hasattr(self.peer, 'send_p2_long_packet') else pactor2.PATHS)
-            capacity = paths[sl-1].crc_bytes - 3
+            capacity = (pactor2.CHANGEOVER if breakin and hasattr(self.peer, 'send_p2_breakin')
+                        else paths[sl-1]).crc_bytes - 3
         else:
             from . import placement
             paths = (placement.LONG_PATHS if long
@@ -2917,9 +3180,17 @@ class PtcHost(ArqIO):
             capacity = (placement.CHANGEOVER if breakin else paths[sl]).crc_bytes - 3
         return capacity if maximum is None else min(maximum, capacity)
 
+    def _carries_announcement(self, payload):
+        # The announcement goes out as plain ASCII whatever MODE says: the
+        # 0x31 packet our standalone flights were granted on. DL6MAA's tape
+        # sends it Huffman-coded at 0x35; gateways grant both.
+        setup = self._setup_bytes
+        return bool(setup) and payload[:len(setup)] == setup
+
     def payload_count(self, payload, capacity, *, breakin=False, long=None):
         mode = int(self.settings.get('MODE', '0'))
-        if not mode or self.arq.entry_pending or self.arq.p2_entry_pending or not payload:
+        if (not mode or self.arq.entry_pending or self.arq.p2_entry_pending or not payload
+                or self._carries_announcement(payload)):
             return min(len(payload), capacity)
         capacity = self._coding_capacity(self.arq._sl, breakin=breakin, maximum=capacity,
                                          long=long)
@@ -2929,10 +3200,17 @@ class PtcHost(ArqIO):
 
     def coded_packet(self, sl, payload, status, *, breakin=False, long=None):
         """Pure original-character-to-field conversion, also used by previews."""
+        entry_type = self.settings.get('ENTRYTYPE')
+        if entry_type and self.arq.entry_pending and not payload:
+            # EXPERIMENT KNOB for the NC3Z A/B, to be removed or adopted after
+            # it; not an SCS command. KJ5XF's stock entry, which NC3Z acquired,
+            # declares type 4 (PMC German, 0x12) over the same template where ours
+            # says 6 (PMC English).
+            return payload, (status & ~(7 << 2)) | int(entry_type) << 2, None
         mode = int(self.settings.get('MODE', '0'))
         if (not mode or not payload or self.arq.entry_pending or self.arq.p2_entry_pending
                 or (status >> 2) & 7 or self.protocol == Protocol.PACTOR1
-                and status & spec.STATUS_QRT):
+                and status & spec.STATUS_QRT or self._carries_announcement(payload)):
             return payload, status, None
         capacity = self._coding_capacity(sl, breakin=breakin, long=long)
         field = compress.encode_field(payload, capacity, mode=mode, protocol=self.protocol)
@@ -2952,9 +3230,10 @@ class PtcHost(ArqIO):
         if field is None or result == REFUSED:
             return result
         if result is not None and result < len(coded):
-            self.host_output_failure = 'ENCODED TRANSMIT FIELD TRUNCATED'
-            self._host_output_abort_pending = True
-            self.log(self.host_output_failure)
+            # The link fails, not the attachment: the application stays on
+            # the endpoint and hears this link end like any other.
+            self._field_truncated = self._host_output_abort_pending = True
+            self.log('ENCODED TRANSMIT FIELD TRUNCATED')
             return REFUSED
         return field.consumed
 
@@ -2991,7 +3270,7 @@ class PtcHost(ArqIO):
         report a truncation that never happened. `arq.PactorArq._sent` reads
         whatever the seam says, and a seam that says nothing is unmeasured.
         """
-        if self.robust_entry_exhausted or self.host_output_failure:
+        if self.robust_entry_exhausted or self._field_truncated or self.host_output_failure:
             return REFUSED
         if self.peer is None:
             return None
@@ -3031,9 +3310,9 @@ class PtcHost(ArqIO):
                 **({'data_type': (status >> 2) & 7} if (status >> 2) & 7 in (1, 2) else {}))
             return self._p1_data_emitted(sent)
         if p1 and hasattr(self.peer, "send_p1_packet"):
-            # The first packet after BK is #1/head55. That reverses the header
-            # phase for the WHOLE sending turn, including repeats: #2 must then
-            # carry AA. A one-packet override repeated head55 on new information.
+            # The header follows the counter (odd AA, even 55) unless a
+            # speed-down has reversed it, and the reversal holds for the rest
+            # of the sending turn, repeats included.
             header = (pactor1.DATA_HEADER if status & 1 else pactor1.SYNC_HEADER)
             if self._p1_header_inverted:
                 header ^= 0xFF
@@ -3088,7 +3367,9 @@ class PtcHost(ArqIO):
     def p1_packet_keyed(self, packet) -> KeyedBlock:
         bits = 0
         if packet.breakin:
-            self._p1_header_inverted = True
+            # A new sending turn restarts the header phase: every SCS gateway
+            # on file sends counter 1 under AA after its break-in (12-07..12-09).
+            self._p1_header_inverted = False
             self._p1_tx.phase = AckPhase(packet.seq, pactor1.CS_ACK_A)
         elif not packet.status & spec.STATUS_QRT:
             bits = getattr(self.peer, "p1_announcement_sent", None)
@@ -3124,8 +3405,28 @@ class PtcHost(ArqIO):
         """
         if self.peer is None:
             return
+        if (self._grant_word == ROBUST_GRANT and self.protocol is Protocol.PACTOR2
+                and hasattr(self.peer, "send_p2_cs")):
+            # Every answer until a PACTOR-3 packet reads is the grant again,
+            # `GRANT_BUDGET` of them, as `_grant_for` keys `0x59A`. Then the
+            # caller is still in PACTOR-2 and is answered there, with the
+            # counter's own word: VE3KPG answered our callsign packet with CS2
+            # and we went on as a native P2 ISS (`take_bridge_ack`).
+            if self._grants_keyed >= GRANT_BUDGET:
+                self._ruled_out.add(Protocol.PACTOR3)
+                self._grant_spent()
+            else:
+                sent = self.peer.send_p2_cs(6)
+                if sent not in (REFUSED, UNKEYED) and getattr(self.peer, "refused", False) is not True:
+                    self._grants_keyed += 1
+                    self._grant_keyed = True
+                    self.log(f"P2 entry 6 grant keyed ({self._grants_keyed} this phase) "
+                             "-> PACTOR-3 entry due in the caller's next slot")
+                return sent
         if not hasattr(self.peer, "send_p1_cs"):
             return self.peer.send_cs(cs_index)
+        elif self.protocol is Protocol.PACTOR1 and self.robust_answering:
+            return self.peer.send_robust_answer()
         elif self.protocol is Protocol.PACTOR1:
             index = self._grant_for(self._p1_cs_for(cs_index))
             reject = (index == pactor1.CS_SPEED and self.p1_baud == 200
@@ -3721,6 +4022,8 @@ class PtcHost(ArqIO):
         self.p3_host_data_active = False
         self.robust_bridge_active = False
         self.robust_entry_from_bridge = self.robust_entry_exhausted = False
+        self._robust_link_owed = False
+        self._field_truncated = False
         self._ruled_out.clear()
         self.p1_baud = 100
         self.protocol = Protocol.PACTOR1
@@ -3732,6 +4035,7 @@ class PtcHost(ArqIO):
         self._grant_at = None
         self._entry_grant = None
         self._grant_word, self._grants_keyed, self._grant_keyed = None, 0, False
+        self.robust_answering, self._caller_digit = False, True
         self._p2_setup_acked = False
         self.p2_announcement_end = None
         if self._p2_ceiling_from_grant:
@@ -3837,7 +4141,7 @@ class PtcHost(ArqIO):
             raise P4LateFrame
         self.rcvd_total += len(blob)
         if self._caller_line is not None:
-            if self.protocol is Protocol.PACTOR1:
+            if self.protocol is Protocol.PACTOR1 or not self._caller_digit:
                 blob = self._take_caller(blob)
                 if not blob:
                     return
@@ -3867,7 +4171,7 @@ class PtcHost(ArqIO):
         self._caller_line += line
         if not cr:
             return b""
-        call = self._caller_line[1:9].decode("latin-1").upper()
+        call = self._caller_line[int(self._caller_digit):][:8].decode("latin-1").upper()
         self._caller_line = None
         if len(call) < 3:
             self.log(f"first line names no caller ({call!r}) -> disconnect")
@@ -3910,6 +4214,7 @@ class SimPeer:
         self._to_far: list[tuple] = []
         self._to_near: list[tuple] = []
         self.controls: dict[str, int] = {}  # logical simulation, no audio output
+        self.unproto: list[tuple[bytes, int, int]] = []   # (data, baud, copies) per keyed job
 
     def attach(self, host: PtcHost) -> None:
         self.host = host
@@ -3963,6 +4268,9 @@ class SimPeer:
 
     def send_cs(self, cs_index):
         self._to_far.append(("cs", (cs_index,)))
+
+    def send_unproto(self, data, baud, copies):
+        self.unproto.append((data, baud, copies))
 
     def p3_slot_keyed(self) -> bool | None:
         return None

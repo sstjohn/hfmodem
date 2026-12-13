@@ -15,6 +15,7 @@ from hfmodem.shrike.p4receiver import Clock, Expect, Kind, Observation
 from hfmodem.tests.shrike.test_p4_link_0927 import Tx
 from hfmodem.tests.shrike.test_p4turn import ack_frame, machine, propose_ack
 from hfmodem.tests.shrike.test_tx_latency_correction import _Stream, _key, SETTLE_N
+from hfmodem.tests.shrike.tx_latency_support import LAT
 
 FS = onair.FS
 RESIDUAL = round(.0314 * FS)  # 1507 samples = 31.395833 ms; candidate only.
@@ -295,8 +296,8 @@ def test_real_radio_tx_refuses_calibrated_deadline_or_capture_loss(tmp_path, sta
     radio.aim(grid, 0)
     original = stream.transmit
     def inject():
-        # A single sample after notice is inside the legacy 5-ms forgiveness.
-        stream.samples = due-stream.key_notice+1
+        # One sample past the lateness a led answer may still key with.
+        stream.samples = due-stream.key_notice+round(onair.P4_LED_LATE_TOL_S*FS)+1
     if stage == 'after-drain':
         stream.wait_until = lambda _: inject()
     elif stage == 'enqueue':
@@ -315,6 +316,39 @@ def test_real_radio_tx_refuses_calibrated_deadline_or_capture_loss(tmp_path, sta
     assert radio.slots_used == []
     assert stream._tx is None and not stream.slept
     assert radio.slot == 0  # No silent move to the next raster.
+    assert stream.tx_latency_n == 336
+
+
+def test_k4msu_1211_late_stall_short_keys_on_the_next_slot_with_no_lead(tmp_path):
+    # K4MSU-80 12-11 23:20Z: after twelve P1 repeat requests the first opening
+    # short reached the key 72.458 ms past its calibrated deadline at residual
+    # 30 ms and tx latency 7 ms, was refused, and the flight ended there. The
+    # opening continues the P1 raster, so it now keys there without the lead
+    # (WS8EOC 23:22Z drew no answer with the probe led).
+    timing = plan(tmp_path, 30., evidence='12-11 K4MSU stall short')
+    residual = timing.p4_answer_residual_samples
+    stream = _Stream(tx_latency_n=336)
+    due = 100000
+    radio = onair.RadioTx(SimpleNamespace(ptt=lambda _: True, key_failure=lambda: None),
+                          transmit=True, outdir=tmp_path, settle=.04)
+    radio.live = stream
+    radio.p4_probe = SimpleNamespace(requested=True, emitting=True, listen_seconds=0.,
+                                     room=lambda *_: True, note_id=lambda *_: None)
+    grid = onair._MasterGrid(due, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800)
+    radio.aim(grid, 0)
+
+    def attempt():
+        assert stream.tx_latency_n == 336+residual
+        with onair._p4_keyed_lead(stream, 0):
+            stream.samples = stream.pos = due-stream.key_notice+round(.072458*FS)
+            radio._tx(np.ones(36367, np.float32), 'P4 PROBE ROBUST 1/2 v=7 hdr=A')
+            assert stream.tx_latency_n == 336
+        assert stream.tx_latency_n == 336+residual
+
+    scoped(stream, timing, attempt)
+    assert not radio.refused
+    assert radio.slots_used == [1]
+    assert stream._tx_at == grid.boundary(1)-LAT-336
     assert stream.tx_latency_n == 336
 
 

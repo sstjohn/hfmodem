@@ -48,9 +48,9 @@ def test_owned_chunks_deliver_messages_without_session_or_tx(monkeypatch, option
                for i in range(0, len(pcm), 7919)]
     records.append(Record('eof', epoch, base+len(pcm), 0))
     rows = replay(monkeypatch, records, options)
-    envelope, = [r for r in rows if r.get('kind') == 'SAFECOMLINK']
+    envelope, = [r for r in rows if r.get('kind') == 'PCHAT']
     assert bytes.fromhex(envelope['monitor']['raw']) == b'<1|N1ZZZ|0I|FN21BG|l>'
-    assert envelope['monitor']['check_status'] == 'unverified'
+    assert envelope['monitor']['check_status'] == 'valid'
     assert envelope['grade'] == 'tentative'
     assert envelope['monitor']['epoch'] == epoch
     obs = [r for r in rows if r.get('kind') == 'UNPROTO-OBSERVATION']
@@ -92,7 +92,7 @@ def test_final_short_window_flushes_and_retains_fragment(monkeypatch):
     fragment, = [r for r in rows if r.get('kind') == 'FRAGMENT']
     assert fragment['monitor']['reason'] == 'eof'
     assert bytes.fromhex(fragment['monitor']['raw']) == b'<1|N1ZZZ'
-    assert not [r for r in rows if r.get('kind') == 'SAFECOMLINK']
+    assert not [r for r in rows if r.get('kind') == 'PCHAT']
 
 
 def test_opt_in_tee_uses_the_existing_runner_chunks(monkeypatch):
@@ -102,7 +102,7 @@ def test_opt_in_tee_uses_the_existing_runner_chunks(monkeypatch):
                                Record('eof', 4, len(pcm), 0)],
                   ('--centre', '1500', '--shape', 'pair'), only=False)
     assert len([r for r in rows if r.get('kind') == 'UNPROTO-OBSERVATION']) == 1
-    assert not [r for r in rows if r.get('kind') == 'SAFECOMLINK']
+    assert not [r for r in rows if r.get('kind') == 'PCHAT']
 
 
 def test_application_expiry_advances_under_only_rf_repeats(monkeypatch):
@@ -114,7 +114,7 @@ def test_application_expiry_advances_under_only_rf_repeats(monkeypatch):
         delivery.deliver(delivery.collector.accept_observation(observation(b'<1|X', second=i)))
     fragments = [r for r in rows if r.get('kind') == 'FRAGMENT']
     assert len(fragments) == 1 and fragments[0]['monitor']['reason'] == 'expiry'
-    assert not [r for r in rows if r.get('kind') == 'SAFECOMLINK']
+    assert not [r for r in rows if r.get('kind') == 'PCHAT']
 
 
 @pytest.mark.parametrize('options,only', [((), True), (('--centre', '1500', '--shape', 'pair'), True),
@@ -138,7 +138,7 @@ def test_rup_and_p1_share_owned_path_with_zero_tx(monkeypatch, options, only):
     assert beacon['monitor']['epoch'] == epoch
     assert beacon['monitor']['end_sample'] - beacon['monitor']['first_sample'] == 657920
     assert beacon['monitor']['first_sample'] >= base
-    assert any(r.get('kind') == 'SAFECOMLINK' for r in rows)
+    assert any(r.get('kind') == 'PCHAT' for r in rows)
     assert next(r['rup_stats'] for r in rows if 'rup_stats' in r)['observations'] == 1
 
 

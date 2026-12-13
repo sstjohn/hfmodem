@@ -46,8 +46,28 @@ def _runnable(path):
     return os.path.isfile(path) and (os.name == 'nt' or os.access(path, os.X_OK))
 
 
+def local_bin(environ=None) -> str | None:
+    """Return the operator-selected local build, without guessing a location.
+
+    HAMLIB_LOCAL_BIN overrides [hamlib].local_bin in the private executable
+    configuration. HAMLIB_BIN remains the override for every lookup.
+    """
+    environ = os.environ if environ is None else environ
+    if directory := environ.get('HAMLIB_LOCAL_BIN'):
+        return directory
+    config = environ.get('HFMODEM_EXECUTABLES_CONFIG')
+    path = (Path(config).expanduser() if config else
+            Path(__file__).resolve().parents[4] / 'operator-data' / 'executables.toml')
+    if not path.is_file():
+        return None
+    directory = tomllib.loads(path.read_text(encoding='utf-8')).get('hamlib', {}).get('local_bin')
+    if directory is not None and not isinstance(directory, str):
+        raise ValueError('[hamlib] local_bin must be a directory string')
+    return directory or None
+
+
 def executable_path(name, environ=None, *, required=True, prefer_local=False) -> str | None:
-    """Find a native Hamlib tool, optionally preferring the POSIX local build."""
+    """Find a native Hamlib tool, optionally preferring a configured local build."""
     environ = os.environ if environ is None else environ
     if os.name == 'nt':
         from hfhost import executables
@@ -69,16 +89,16 @@ def executable_path(name, environ=None, *, required=True, prefer_local=False) ->
             return found
     else:
         looked.append('HAMLIB_BIN (unset)')
-    local = os.path.join('~', 'src', 'radio', 'hamlib', '_install', 'bin')
+    local = local_bin(environ)
     local_first = prefer_local and os.name != 'nt'
-    if local_first and not configured:
+    if local and local_first and not configured:
         if found := in_directory(local):
             return found
     path = environ.get('PATH', os.defpath)
     if found := shutil.which(name, path=path):
         return found
     looked.append(f'PATH ({name})')
-    if not local_first:
+    if local and not local_first:
         if found := in_directory(local):
             return found
     if not required:

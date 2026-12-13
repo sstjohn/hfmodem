@@ -159,13 +159,13 @@ def test_session_context_samples_total_allowance_after_admission(tmp_path):
     with Store(tmp_path) as store:
         core=BBSCore(config,store,games={'lord':Factory()},clock=clock,utcnow=clock.utc)
         try:
-            sid=core.open('K1ABC',mode='varac')
+            sid=core.open('K1ABC',mode='vchat')
             from .test_core import drain
             drain(core,sid)
             core.input(sid,'play','PLAY lord')
             settle(core)
             assert captured[0].deadline == 300
-            assert captured[0].entrance == 'varac'
+            assert captured[0].entrance == 'vchat'
             assert captured[0].player_id == core.session.player.id
             assert core.session.usage.deadline == 10
         finally:

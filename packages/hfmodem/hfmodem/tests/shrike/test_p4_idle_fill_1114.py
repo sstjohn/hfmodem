@@ -15,7 +15,7 @@ from hfmodem.tests.shrike.test_p4_normal_short_0928 import FS, FX, read_copy, re
 from hfmodem.tests.shrike.test_p4turn import word
 
 SILENCE = 4800
-TRAINING = SILENCE*p4rx.SAMPLE_RATE//48000 + p4shorttx.HEADER_CHIPS*p4rx.SAMPLES_PER_CHIP
+TRAINING = SILENCE*p4rx.SAMPLE_RATE//48000 + p4shorttx.HEADER_SAMPLES
 
 
 @pytest.fixture(scope='module')

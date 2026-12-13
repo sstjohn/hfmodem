@@ -10,7 +10,7 @@ call threw away. The production wiring went into the SETUP loop, under a guard
 that reads `State.CONNECTED`. The setup loop leaves for the hold loop in the same
 iteration the link comes up, so that guard is true for at most one cycle and the
 hold loop -- the only loop that runs while a link is held -- never asks at all.
-Across the 123 arm logs of `working/pactor-level-air-0916` the line the read
+Across the 123 arm logs of `data/evidence/ecd2a206345db95a26f59f7a54369075355f1777cc7a5279a086ee8d9b25272c` the line the read
 prints, `read at the grid from d =`, appears zero times.
 
 K0NTS, 40 m, 2026-09-17 (`pactor-current-k0nts-40-sense-20260917T140438Z`) is the

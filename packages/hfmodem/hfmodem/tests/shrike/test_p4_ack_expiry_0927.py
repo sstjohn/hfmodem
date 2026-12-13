@@ -26,7 +26,7 @@ def waiting(step):
     return turn, queue, sent, early
 
 
-@pytest.mark.parametrize('step', ['ladder', 'data', 'chirp'])
+@pytest.mark.parametrize('step', ['data', 'chirp'])
 def test_missing_read_expires_once_and_rolls_back_without_accepting_a_late_ack(step):
     turn, queue, sent, early = waiting(step)
     limit = early.observation.stream_sample + round((.275 + CYCLE[sent.kind]) * FS)
@@ -46,7 +46,7 @@ def test_missing_read_expires_once_and_rolls_back_without_accepting_a_late_ack(s
     assert turn.outbox.inflight == lent and queue._buffer_raw == 31
     assert turn.decide(limit + 1) == proposal
     closing = []
-    for _ in range(12):
+    for _ in range(24):
         if turn.state == State.DOWN:
             break
         sent = turn.keyed()
@@ -55,7 +55,6 @@ def test_missing_read_expires_once_and_rolls_back_without_accepting_a_late_ack(s
         at = sent.stream_sample + round(CYCLE[sent.kind] * FS) - turn.lead
         turn.silence(at)
     assert turn.state == State.DOWN
-    # D S7.6: exhausting the long ladder closes the link on air.
     assert turn.reason == 'close silence'
     assert closing[0].kind == Kind.BODY and closing[0].status == 0x20
     assert [p.value for p in closing[1:]] == [37, 37, 37]

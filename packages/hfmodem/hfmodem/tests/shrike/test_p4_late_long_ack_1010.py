@@ -498,7 +498,7 @@ def test_post_decision_sf16_recovery_registers_crc_valid_late_observation(
         key = (onset, sf8)
         if key not in frozen:
             frozen[key] = LongDeadline(FS, onset, lambda: clock['sample'],
-                lead_s=.049, sf8=sf8, wall_now=lambda: clock['wall'])
+                lead_s=.049, answer_s=3.4, sf8=sf8, wall_now=lambda: clock['wall'])
         return frozen[key]
     rx.long_deadline = deadline
     deadline(at)
@@ -579,7 +579,7 @@ def test_post_decision_sf16_recovery_registers_crc_valid_late_observation(
     assert len(calls) == 1 and len(advanced) == (2 if expiry == 'placement' else 1)
 
     turn, _ = machine(role='irs', data='body',
-                      prekey_lead=.049, long_ack='counter-even-t27')
+                      prekey_lead=.049)
     turn.require_long_crc = True
     delivered = []
     turn.adapter.host = SimpleNamespace(deliver=delivered.append, supervisor=lambda *a: None)
@@ -604,7 +604,8 @@ def test_post_decision_sf16_recovery_registers_crc_valid_late_observation(
     due = obs.stream_sample+round(turn.t[Kind.LONG]*FS)
     answer = turn.decide(due-turn.lead)
     assert answer is not None and answer.stream_sample == due
-    assert answer.stream_sample != expired_due and answer.word == 'T27'
+    # S1 112.050: a packet read under a standing V27 draws X27.
+    assert answer.stream_sample != expired_due and answer.word == 'X27'
     assert answer.ack_identity == (0x62, DATA_62) and turn.can_key(answer)
     turn.keyed(due)
     assert not rx.read_window(repeat_audio, repeat_origin, whole=True)
@@ -646,8 +647,7 @@ def accepted(at, data, status, kind=Kind.LONG):
 
 def held_machine():
     from hfmodem.tests.shrike.test_p4turn import machine
-    m, _ = machine(role='irs', data='body', normal_ack='parity',
-                   long_ack='toggle', prekey_lead=.049)
+    m, _ = machine(role='irs', data='body', prekey_lead=.049)
     m.require_long_crc = True
     delivered = []
     m.adapter.host = SimpleNamespace(deliver=delivered.append, supervisor=lambda *a: None)
@@ -678,7 +678,7 @@ def test_b1_recorded_long_latest_held_and_synthetic_refusal(key_at, refuse_first
     assert answer.accepted_target == 1428171 and answer.current_slot_accepted
     if refuse_first:
         m.refused('deadline')
-        assert m._last_ack is None and m._ack_chain is None
+        assert m._last_ack is None and m._register == 'U27'
         at = 1428171+180000
         m.observe(unread(Kind.LONG, at), now=at+158400)
         held = m.decide(at+163200-m.lead)
@@ -696,22 +696,24 @@ def test_b1_recorded_long_latest_held_and_synthetic_refusal(key_at, refuse_first
     live = SimpleNamespace(pos=1950320, clamp_late=lambda at: max(0, 1950320+1796-at))
     grid = onair._MasterGrid(1951366, 60000, 0, packet_n=11712, cs_n=11712, d_max_n=4800)
     assert onair._keyable_slot(live, grid, 0, 0, listen=False, shift=False) != 0
-    history = m._last_ack, m._ack_chain
+    history = m._last_ack, m._register
     m.refused('deadline')
-    assert m._next is None and (m._last_ack, m._ack_chain) == history
+    assert m._next is None and (m._last_ack, m._register) == history
     assert m._deferred[1]['due'] == 2131366
     fallback = m.decide(2131366-m.lead)
     assert (fallback.word, fallback.stream_sample, fallback.purpose) == (
         next_word, 2131366, None)
     assert fallback.ack_identity == (3, DATA_03) and not fallback.current_slot_accepted
     m.keyed()
-    assert (m._last_ack, m._ack_chain) == (((3, DATA_03), fallback), (3, next_word))
+    assert (m._last_ack, m._register) == (((3, DATA_03), fallback), next_word)
+    # mon 4068.219: a copy already answered draws the other word, which then
+    # stands over the empty slot after it.
     at = 1788166+360000
     m.observe(accepted(at, DATA_03, 3), now=at+158400)
-    assert m.decide(at+163200-m.lead).word == next_word
+    assert m.decide(at+163200-m.lead).word == 'X27'
     m.keyed()
     m.silence(at+343200-m.lead, answer_due=at+343200)
-    assert m.decide(at+343200-m.lead).word == next_word
+    assert m.decide(at+343200-m.lead).word == 'X27'
     assert delivered == [DATA_62, DATA_03[:39]]
 
 
@@ -730,6 +732,9 @@ def test_b1_recorded_normal_missed_slots_wrap_and_delivery():
              (1667665, 1711825, None, None), (1727668, 1771828, 0, fields[1]),
              (1787678, 1831838, 0, fields[1]), (1847675, 1891835, 1, fields[2])]
     recorded_keys = {e['at']: e['word'] for e in probe['link_events'] if e['event'] == 'Keyed'}
+    # That day we keyed V27 to the first packet; X27 is the word the register
+    # gives, and the rest of the recorded keys answer a link that has diverged.
+    assert recorded_keys[steps[0][1]] == 'V27'
     m, delivered = held_machine()
     words = []
     for at, due, status, data in steps:
@@ -745,9 +750,8 @@ def test_b1_recorded_normal_missed_slots_wrap_and_delivery():
         if status is None:
             assert answer.accepted_target == 1547665 and answer.ack_identity is None
             assert not m.pending[at]['accepted'] and delivered == before
-        assert recorded_keys[due] == answer.word
         words.append(m.keyed().word)
-    assert words == ['V27', 'V27', 'V27', 'X27', 'X27', 'V27']
+    assert words == ['X27', 'X27', 'X27', 'V27', 'X27', 'V27']
     assert delivered == [fields[0], fields[1], b'>\r']
 
 
@@ -816,7 +820,6 @@ def test_b1_chirp_h_unread_steps_repeat_held_v_and_x():
     fields = {r['onset_sample']: r for r in probe['heard']
               if r['kind'] == 'chirp' and r.get('status') is not None}
     m, _ = held_machine()
-    m.chirp_ack = 'alternate'
     steps = [(6948617, 7111817), (7128595, 7291795), (None, 7471795),
              (7488624, 7651824), (None, 7832000), (7848587, 8011787)]
     words = []
@@ -856,7 +859,7 @@ def test_b1_prior_unread_enrichment_keeps_cumulative_count_and_accepts_once():
     m.observe(RegisteredObservation(frame.observation, Registered.ENRICHED,
                                    old.observation), now=due-m.lead+1)
     answer = m.decide(due-m.lead+1)
-    assert answer.word == 'V27' and answer.purpose is None and answer.current_slot_accepted
+    assert answer.word == 'X27' and answer.purpose is None and answer.current_slot_accepted
     assert m.unread == 1 and m._deferred is None and delivered == [b'late data']
     m.keyed()
     assert m.unread == 1
@@ -917,20 +920,17 @@ def test_b1_unread_fallback_key_preserves_receiver_hold_and_slot():
     assert at not in rx._answered
     assert rx.last_emission.stream_sample == due and rx.clock.next_due == due+15840
     assert sent.word == 'X27' and sent.ack_identity == (0x62, DATA_62)
-    assert m._last_ack[0] == (0x62, DATA_62) and m._ack_chain == (2, 'X27')
+    assert m._last_ack[0] == (0x62, DATA_62) and m._register == 'X27'
     assert delivered == [DATA_62]
 
 
-@pytest.mark.parametrize('policy', [None, 'toggle', 'parity'])
-def test_b1_held_chirp_selects_its_own_counter_before_first_key(policy):
+def test_b1_held_chirp_keeps_its_word_before_first_key():
     from hfmodem.tests.shrike.test_p4_irs_nak_1002 import unread
     m, _ = held_machine()
-    if policy is not None:
-        m.chirp_ack = policy
     reg = accepted(FS, b'held counter zero'.ljust(22, b'\x1e'), 0, Kind.CHIRP)
     m.observe(reg)
     answer = m.decide(FS+163200-m.lead)
-    expected = 'V27' if policy == 'parity' else 'X27'
+    expected = 'X27'
     assert answer.word == expected
     m.refused('deadline')
     at = FS+180000

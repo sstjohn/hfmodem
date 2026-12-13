@@ -11,7 +11,7 @@ grant. Our own recording cannot show the overlap at all: the rig mutes the
 receiver while we key, so the collided bursts are the bursts missing from the
 file, and `[collide]` printed zero times over twenty real collisions.
 
-THE FIGURES BELOW ARE NOT OURS. `captures/onair-0826-1041/witness.wav` is a
+THE FIGURES BELOW ARE NOT OURS. `data/evidence/a652126badbe825bfb253c2ac303fbb4f78a6dff84cc089815c8bea8cec69428/witness.wav` is a
 KiwiSDR at Empire, Michigan, 103 mi away, with both stations on one clock. Our
 SL1 waveform sits at 1083/1916 Hz and WS8EOC's control signal at 1395/1595, so
 the two separate with no cross-recording alignment and no assumption about
@@ -190,7 +190,7 @@ def test_a_stale_codeword_stops_refusing():
     assert g.key_refusal(carrier, air_n) is None, tag
 
 
-#: `captures/onair-0819-2210`, K4MSU's changeover session, read off the replay:
+#: `data/evidence/2c9d5cd4f2781b3a6e8bafadc22d4cfb07dd932c0dc261b48e903961006602b0`, K4MSU's changeover session, read off the replay:
 #: the codeword the grid places 124 ms inside our own packet, and the interval
 #: that packet actually occupied.
 K4MSU_CS_AT = 2393040
@@ -226,7 +226,7 @@ def test_a_codeword_we_read_cannot_have_been_under_our_own_carrier():
     """The rig mutes this receiver while we key, so a word decoded at zero errors
     is proof the transmitter was off while it was on the air. Where the grid puts
     one inside a transmission we actually made, the grid is out of step with the
-    file and its projection is not evidence -- `captures/onair-0819-2210` is a
+    file and its projection is not evidence -- `data/evidence/2c9d5cd4f2781b3a6e8bafadc22d4cfb07dd932c0dc261b48e903961006602b0` is a
     whole session of exactly that, every codeword clean and every one of them
     placed 124 ms inside our own packet."""
     assert _forecast([K4MSU_KEYING]).peer_cs is None

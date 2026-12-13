@@ -98,6 +98,13 @@ class _ClockDone:
 class NativeCycleClock(_Bench):
     armed_at = onair._LiveInput.armed_at
     _propose = onair._LiveInput._propose
+    _frames = onair._LiveInput._frames
+    _alive = onair._LiveInput._alive
+    _fault = None
+    _arm_tx = onair._LiveInput._arm_tx
+    _drop_tx = onair._LiveInput._drop_tx
+    _io = onair._LiveInput._io
+    _tx_generation = onair._LiveInput._tx_generation
     disarm = onair._LiveInput.disarm
     abort = onair._LiveInput.abort
     transmit = onair._LiveInput.transmit

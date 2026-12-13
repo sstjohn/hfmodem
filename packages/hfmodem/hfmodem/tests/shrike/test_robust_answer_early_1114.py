@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Anchored repeats of onair-20261114 K4MSU and onair-0923-1636 VE3KPG."""
+from hfmodem.tests.evidence import optional_path
 import contextlib
 from functools import lru_cache
 import io
@@ -17,7 +18,7 @@ from hfmodem.shrike import pactor1
 from hfmodem.tests.evidence import CAPTURES, OPERATOR_DATA
 
 FS, SLOT, SPS = 48000, 60000, 480
-K4MSU = OPERATOR_DATA / 'captures/onair-20261114T020853404736Z-6622e5fd-8875-4776-85c4-2a5a6d1b650d'
+K4MSU = optional_path(OPERATOR_DATA / 'data/evidence/03f20d60e59c85c11b79d372742b11d1632e812192bd639dd312e7835cb5ce2e')
 VE3KPG = CAPTURES / 'onair-0923-1636'
 
 

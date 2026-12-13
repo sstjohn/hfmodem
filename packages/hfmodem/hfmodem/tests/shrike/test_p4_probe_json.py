@@ -10,7 +10,7 @@ import pytest
 from hfhost.testing.clock_steps import waits_keep_time
 from hfmodem.core.rigs import resolve_tx_timing
 from hfmodem.shrike import onair, p4breakintx, p4probe
-from hfmodem.shrike.p4turn import ANSWER_S
+from hfmodem.shrike.p4turn import ANSWER_S, LONG_ANSWER_S
 from hfmodem.tests import native as native_helpers
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 from hfmodem.tests.timing import within
@@ -43,11 +43,9 @@ def test_schema_and_resolved_config():
     assert config['p4_arm'] == 'chain-a' and config['p4_opening'] == [7, 38]
     assert config['hold'] == 12
     assert config['tx_latency_ms'] == 12. and config['p4_answer_residual_ms'] == 3.
-    assert config['p4_peer_ack']['13'] == 'X27'
-    assert config['p4_chain_reset'] == 'turn,form'
     timing = config['timing_plan']
     assert timing['scheduled_offset_s'] == pytest.approx(ANSWER_S - .015)
-    assert timing['long_scheduled_offset_s'] == pytest.approx(3.385)
+    assert timing['long_scheduled_offset_s'] == pytest.approx(LONG_ANSWER_S - .015)
     assert timing['p4_answer_residual_evidence'] == 'bench fixture'
     revision = config['revision']
     assert isinstance(revision['sha'], str) and isinstance(revision['dirty'], bool)
@@ -72,7 +70,6 @@ def test_existing_link_fixture_through_probe_writer():
     audio[onset:onset+len(wave)] = wave
     stream = Stream(audio)
     tx = Tx(stream)
-    tx.p4_link_options.p4_normal_ack = 'toggle'
     tx.p4_probe.config = p4probe.probe_config(options())
     stream.tx_latency_n = 480
     onair._run_p4_link(tx, stream, onair._MasterGrid(
@@ -83,20 +80,16 @@ def test_existing_link_fixture_through_probe_writer():
     assert packet['form'] == 'body' and packet['counter'] == 0
     assert packet['crc_ok'] is True and packet['copy_index'] == 1
     keyed = next(row for row in result['link_events'] if row['event'] == 'Keyed')
-    assert keyed['ack_policy'] == 'toggle'
-    assert keyed['chain_epoch'] == 1 and keyed['chain_reason'] == 'opening'
-    assert keyed['answers_counter'] == 0
+    assert keyed['register'] == 'V27' and keyed['answers_counter'] == 0
     assert keyed['nominal_s'] == pytest.approx(packet['onset_sample']/FS+.920)
     assert keyed['scheduled_s'] == pytest.approx(keyed['nominal_s']-.010)
-    assert {row['chain_epoch'] for row in result['link_events']
-            if row['event'] == 'Keyed'} == {1}
 
 
 def test_copy_index_enrichment_wrap_and_turn():
     probe = p4probe.EntryProbe()
     for epoch, onset, counter in [(1, 0, 0), (1, 0, 0), (1, 1, 0),
             (1, 2, 1), (1, 3, 0), (2, 4, 0)]:
-        probe.heard.append(dict(chain_epoch=epoch, onset_sample=onset, counter=counter))
+        probe.heard.append(dict(receive_epoch=epoch, onset_sample=onset, counter=counter))
     assert [row['copy_index'] for row in probe.result()['heard']] == [1, 1, 2, 1, 1, 1]
 
 
@@ -152,26 +145,6 @@ def test_p1_callsign_id_requires_completed_key(tmp_path, monkeypatch, refused):
         start_sample=100, end_sample=200)])
 
 
-@pytest.mark.parametrize('boundary', ['turn', 'form', 'ladder'])
-def test_ack_chain_provenance_at_boundaries(boundary):
-    from hfmodem.tests.shrike.test_p4_ack_toggle_1110 import key_packet, short
-    from hfmodem.tests.shrike.test_p4turn import machine, propose_ack
-    from hfmodem.shrike.p4receiver import Kind
-    turn, _ = machine(role='irs', chain_reset='turn,form,ladder')
-    key_packet(turn, FS, 0)
-    assert turn.keyed_ack['chain_reason'] == 'opening'
-    if boundary == 'turn':
-        turn._close_receive_epoch('peer turn')
-        turn._open_receive_epoch(300000)
-    elif boundary == 'ladder':
-        assert propose_ack(turn, short(200000)).word == 'X27'
-        turn.keyed()
-    key_packet(turn, 400000, 1, Kind.LONG if boundary == 'form' else Kind.NORMAL)
-    assert turn.keyed_ack['chain_epoch'] == 2
-    assert turn.keyed_ack['chain_reason'] == boundary
-    assert turn.keyed_ack['answers_counter'] == 1
-
-
 @pytest.mark.parametrize('protocol', ['p2', 'p3'])
 @pytest.mark.parametrize('refused', [False, True])
 def test_other_payload_ids_respect_admission(tmp_path, monkeypatch, protocol, refused):
@@ -188,14 +161,6 @@ def test_other_payload_ids_respect_admission(tmp_path, monkeypatch, protocol, re
         tx._log_p3_packet(1, b'W9SSJ', 0)
     assert tx.p4_probe.id == ([] if refused else [dict(kind=protocol, call=CALL,
         start_sample=100, end_sample=200)])
-
-
-def test_copy_index_resets_when_same_counter_starts_a_new_chain():
-    probe = p4probe.EntryProbe()
-    probe.heard = [dict(receive_epoch=1, onset_sample=at, counter=0) for at in (100, 200)]
-    probe.link_events = [dict(event='Keyed', answers_counter=0,
-        accepted_target=at, chain_epoch=epoch) for at, epoch in ((100, 1), (200, 2))]
-    assert [row['copy_index'] for row in probe.result()['heard']] == [1, 1]
 
 
 PACKET_AT = round(2.173*FS)
@@ -275,4 +240,4 @@ def test_config_schedule_matches_sample_quantized_scheduler(residual_ms, geometr
     timing = p4probe.probe_config(args)['timing_plan']
     correction = (336+round(residual_ms*48)-geometry)/FS
     assert timing['scheduled_offset_s'] == pytest.approx(ANSWER_S-correction)
-    assert timing['long_scheduled_offset_s'] == pytest.approx(3.400-correction)
+    assert timing['long_scheduled_offset_s'] == pytest.approx(LONG_ANSWER_S-correction)

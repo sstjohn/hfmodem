@@ -142,7 +142,7 @@ def test_menus_persist_across_core_sessions_and_entrances(tmp_path):
         with Store(tmp_path) as store:
             core = BBSCore(config, store)
             try:
-                sid = core.open('K1ABC-1', mode='varac')
+                sid = core.open('K1ABC-1', mode='vchat')
                 output = collect(core, sid)
                 if first:
                     assert output == ['BBS\nMain: D doors; ? help']

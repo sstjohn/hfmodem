@@ -269,8 +269,8 @@ def main() -> int:
     # Two gateways recorded with our own transmitter off, so every burst in them
     # is theirs and none of it is ours:
     #
-    #     WS8EOC   captures/provoke2/silent.wav        1 of 32 bursts ->  14
-    #     W6IDS    captures/w6ids_silent/silent.wav    0 of 37        ->  16
+    #     WS8EOC   data/evidence/a377d9f0e60e7e16dcba68eef9aa7f602e125a460b3e23f11c293f37aec85b5a/silent.wav        1 of 32 bursts ->  14
+    #     W6IDS    data/evidence/aa187238e75367a7a74e4e478442e601d627c08a4107c499a72d3b5f57fa991f/silent.wav    0 of 37        ->  16
     #
     # The count is the weaker half of this. The evidence is that a station's
     # bursts now AGREE: each recording decodes to one codeword and never to a
@@ -456,7 +456,7 @@ def main() -> int:
               f"{len(m['calls'])} calls, rec@{m['recording_starts_at_sample']} "
               f"silent@{m['samples_at_silent']}")
 
-    # `captures/witness.wav` is the one recording that holds an answer: a
+    # `data/evidence/a2303bc6fa5e7fbbfc3ab0991328b41c65403573bf0303989fc67c30ec08ed36/witness.wav` is the one recording that holds an answer: a
     # third-party KiwiSDR 52 km away heard both stations, with no transmit/receive
     # blanking of its own. WS8EOC answered our call **CS1** at zero errors and only
     # then went to CS4, which it held to timeout, 24 s of that after our last packet
@@ -914,7 +914,7 @@ def test_one_codeword_is_not_a_station() -> None:
 
     # -- and against the recordings, through the production search ----------
     #
-    # Every one of these is committed under `captures/`, so `want` is the cycle
+    # Every one of these is committed under `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/`, so `want` is the cycle
     # the rule closes in and not merely whether it does. Two of the six are real
     # WS8EOC sessions without an agreeing pair: the rule declines
     # them, which is the behaviour being asserted rather than a shortfall.

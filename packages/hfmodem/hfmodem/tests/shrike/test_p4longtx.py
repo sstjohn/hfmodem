@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """The long-packet transmitter, read back by the receiver and the recording."""
+from hfmodem.tests.evidence import optional_path
 import hashlib
 from pathlib import Path
 
@@ -164,11 +165,12 @@ def test_header_is_not_the_short_packets(recordings):
     whole +/-900 Hz scan and still falls short of what the two long frames
     reach against each other at zero.
     """
-    header = header_estimate(recordings[0])[-len(p4shorttx.HEADER):]
+    header = header_estimate(recordings[0])
+    short = p4shorttx.HEADER[-len(header):]
     turn = 2j * np.pi * np.arange(len(header)) / p4rx.CHIP_RATE
-    scanned = max(coherence(header * np.exp(turn * hz), p4shorttx.HEADER)
+    scanned = max(coherence(header * np.exp(turn * hz), short)
                   for hz in np.arange(-900, 900, 0.5))
-    assert coherence(header, p4shorttx.HEADER) < 0.3
+    assert coherence(header, short) < 0.3
     assert scanned < 0.5
     assert coherence(header_estimate(recordings[0]), header_estimate(recordings[1])) > 0.9
     for index in (0, 1):
@@ -180,8 +182,7 @@ def test_header_is_not_the_short_packets(recordings):
 
 
 def test_transmitted_header_and_body_match_stock_reference():
-    capture = OPERATOR_DATA / ('captures/'
-        'onair-20261027T063407663476Z-3435ae7d-f8b1-4b34-b8ea-b1b8e916e6f1/stream.flac')
+    capture = optional_path(OPERATOR_DATA / ('data/evidence/205c17ee0c575a27803031b3fd69354a5ca6765c621e464e4335a85ed6619b1d/stream.flac'))
     at, fs = 2628637, 48000
     audio = wav.read(str(require_input(capture)), fs,
                      start=at-4800, stop=at+round(3.35*fs))

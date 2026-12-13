@@ -101,6 +101,8 @@ def test_driver_keys_the_step_on_the_raster(monkeypatch, cost_ms, at):
     assert all(e.get('refused') is None for e in emitted)
 
 
+# 0943: the gateway answered v7 T27 from 16.001 and v7 went again until its
+# X27, as on air (K4MSU-80 12-10 17:28Z, 12-11 06:37Z).
 @pytest.mark.parametrize('arm,first_v38', [('1749', 1862733), ('1044', 2162733),
                                          ('0943', 1142738)])
 def test_recorded_ack_advances_on_the_original_raster(arm, first_v38):

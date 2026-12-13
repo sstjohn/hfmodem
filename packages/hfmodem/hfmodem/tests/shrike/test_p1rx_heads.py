@@ -41,7 +41,7 @@ FS = p1rx.FS
 CAPTURES = evidence.CAPTURES
 
 #: (capture, the packet reader's first bit, the instant that session called at).
-#: Named rather than globbed, for `test_csalias`' reason: `captures/` is ignored
+#: Named rather than globbed, for `test_csalias`' reason: `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` is ignored
 #: and holds whatever the last run wrote, so a glob measures the machine.
 FIXTURE = (
     # WS8EOC, 80 m, 2026-08-30, arm 12 -- 100 Bd, idle field

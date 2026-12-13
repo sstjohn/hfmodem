@@ -32,16 +32,16 @@ def setup(queued=b'', **kw):
 
 
 @pytest.mark.parametrize('gated', [False, True])
-@pytest.mark.parametrize('kind,status,policy,expected', [
-    (Kind.LONG, 0x42, 'counter-even-t27', 'T27'),
-    (Kind.LONG, 0x41, 'counter-even-t27', 'X27')])
-def test_no_eligible_long_invitation(gated, kind, status, policy, expected):
-    m, a = setup(b'TEST\r' if gated else b'', long_ack=policy)
+@pytest.mark.parametrize('status', [0x42, 0x41])
+def test_no_eligible_long_invitation(gated, status):
+    kind = Kind.LONG
+    m, a = setup(b'TEST\r' if gated else b'')
     m.allow_breakin = not gated
     # A historical cached empty grant must not win over this accepted answer.
     m._last_ack = ((status, b'\x1e'*(22 if kind == Kind.CHIRP else 40)),
                    Proposal(Kind.BODY, KEY, status=0x40, state=State.ISS_GRANT))
-    for at in (AT, AT+CYCLE):
+    # The read repeat draws the other plain word (mon 4064.474 X27, 4068.219 V27).
+    for at, expected in ((AT, 'X27'), (AT+CYCLE, 'V27')):
         m.observe(packet(at, kind, status), now=at+158400)
         p = m.decide(at+163200-m.lead)
         assert (p.kind, p.word, p.state, p.stream_sample) == (Kind.WORD, expected, State.IRS_ANSWER, at+163200)
@@ -111,14 +111,15 @@ def test_four_actual_keys_and_strict_cooldown():
         assert p.stream_sample == at and p.word == 'Y27'
         m.keyed(at)
         m.silence(at+60000)
+    # Nothing read: the register again (k0078b 1605.36); Y27 left it V27.
     p = m.decide(8911870-m.lead)
-    assert (p.state, p.word, p.stream_sample) == (State.IRS_ANSWER, 'X27', 8911870)
+    assert (p.state, p.word, p.stream_sample) == (State.IRS_ANSWER, 'V27', 8911870)
     assert m.next_offer_at == 9691870 and m.peer_watch is None
     m.keyed()
     for at in range(9091870, 9811871, CYCLE):
         m.silence(at-m.lead, answer_due=at)
         p = m.decide(at-m.lead)
-        assert p.word == ('Y27' if at == 9811870 else 'X27')
+        assert p.word == ('Y27' if at == 9811870 else 'V27')
         m.keyed()
     assert a.tx_acked_bytes == 0
 
@@ -268,7 +269,9 @@ def test_actual_keys_anchor_one_budget_and_cooldown(offset, legacy_attempt):
     for at in range(KEY+5*CYCLE, KEY+10*CYCLE, CYCLE):
         m.silence(at-m.lead, answer_due=at)
         p = m.decide(at-m.lead)
-        assert p.word == ('Y27' if at >= floor else 'X27')
+        # A granting body acknowledges nothing, so the chirp still draws X27;
+        # after Y27 requests nothing read keys the register, V27 (k0078b 1605.36).
+        assert p.word == ('Y27' if at >= floor else 'X27' if legacy_attempt else 'V27')
         if at >= floor:
             assert at-CYCLE < floor
             break
@@ -289,7 +292,7 @@ def test_continuations_do_not_renew_cooldown_or_application_deadline():
         m.observe(packet(at, Kind.LONG, 0x42, peer_watch_generation=m.peer_watch.generation if m.peer_watch else None), now=at+158400)
         assert m.next_offer_at == KEY+1+960000 and m.application_deadline == 20.
         p = m.decide(at+163200-m.lead)
-        assert p.word == 'X27'
+        assert p.word == ('X27' if i % 2 else 'V27')
         m.keyed()
     wall[0] = 20.
     m.reschedule_breakin(9811870-m.lead)
@@ -377,7 +380,7 @@ def test_managed_renewal_after_recovery_ack_and_live_invitation():
         at, due = AT+i*CYCLE, KEY+i*CYCLE
         m.observe(packet(at, Kind.LONG, 0x42, peer_watch_generation=m.peer_watch.generation if m.peer_watch else None), now=at+158400)
         p = m.decide(due-m.lead)
-        assert p.word == ('Y27' if due >= KEY+960000 else 'X27')
+        assert p.word == ('Y27' if due >= KEY+960000 else 'X27' if i % 2 else 'V27')
         m.keyed()
         if p.word == 'Y27':
             assert m.peer_watch.attempts == 1
@@ -553,7 +556,7 @@ def test_previous_call_generation_and_nonmail_groups_stay_finite():
     assert m.peer_watch is current and m.next_offer_at == KEY+3*CYCLE+960000
     m.keyed()
     m.silence(9811870-m.lead, answer_due=9811870)
-    assert m.decide(9811870-m.lead).word == 'X27' and m.peer_watch is None
+    assert m.decide(9811870-m.lead).word == 'V27' and m.peer_watch is None
     assert a.tx_acked_bytes == 0
 
 

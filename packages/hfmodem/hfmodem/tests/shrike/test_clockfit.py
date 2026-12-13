@@ -247,7 +247,7 @@ def test_rig_stamp_excursions_do_not_move_wasapi_grid(monkeypatch, tmp_path, hos
             assert "converter time" in live.clock_report()
             assert "SPLICED" not in live.clock_report()
             # Metadata for the first enqueued output uses the same nominal offset.
-            live._tx, live._tx_at = np.ones(128), live.samples
+            live._arm_tx(live.samples, np.ones(128, np.float32))
             live._stream.deliver(stamps[-1])
             assert live.driver_offset_samples == 1771
             assert "nominal" in capsys.readouterr().out

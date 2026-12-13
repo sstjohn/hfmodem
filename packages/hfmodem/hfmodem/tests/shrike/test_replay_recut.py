@@ -3,7 +3,7 @@
 
 """The repeat that re-cuts a field the host has already read.
 
-WS8EOC, 40 m, 2026-09-13 (`working/pactor3-header-0913`). Two arms an hour
+WS8EOC, 40 m, 2026-09-13 (`data/evidence/fe05f8fef4df42f8c17beb10e14eff3d92ac4e3b9db1936e140db7eb9756dcb5`). Two arms an hour
 apart delivered the gateway's greeting with a segment of it twice:
 
     W9SSJ has 82 daily mSSJ has 82 daily minutes remaining   (17:14)

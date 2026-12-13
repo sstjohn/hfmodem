@@ -9,7 +9,7 @@ import threading
 import numpy as np
 import pytest
 
-from hfmodem.contact.varac import HostError
+from hfmodem.contact.vchat import HostError
 from hfmodem.core import band, cwid
 from hfmodem.station.arbiter import Identity, TxArbiter, TxResult
 from hfmodem.station.chat import Attachment
@@ -101,7 +101,9 @@ def test_band_stack_restores_and_verifies_ftdx10_profile_with_fake_cat(monkeypat
     item, events = attachment()
     clock = SimpleNamespace(now=0.)
     def sleep(seconds): clock.now += seconds
-    monkeypatch.setattr(chat, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+    from hfmodem.station import tuning
+    for module in (chat, tuning):
+        monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
     rig = item.station.rig
     rig.model = 'ftdx10'
     rig.cat.write = lambda command: events.append(('raw', command))
@@ -215,7 +217,7 @@ def test_ident_runs_real_stateful_arbiter_api_with_synthetic_card_and_line():
 @pytest.mark.parametrize('clamp,initial', [(25, 100), (150, 200)])
 def test_station_power_callback_scales_reads_clamps_writes_and_checks_fence(backend, clamp, initial):
     from hfmodem.core.config import Rig, StationConfig
-    from hfmodem.tests.contact.test_varac import Desk
+    from hfmodem.tests.contact.test_vchat import Desk
     item, events = attachment()
     item.station.cfg = StationConfig(station=None, audio=None, protocols={}, rig=Rig(cat=backend, max_watts=200, power_clamp_w=clamp))
     watts = [float(initial)]
@@ -250,7 +252,7 @@ def test_station_power_start_without_cat_leaves_power_alone():
 
 def power_attachment(backend='yaesu'):
     from hfmodem.core.config import Rig, StationConfig
-    from hfmodem.tests.contact.test_varac import Desk
+    from hfmodem.tests.contact.test_vchat import Desk
     item, events = attachment()
     item.station.cfg = StationConfig(station=None, audio=None, protocols={},
         rig=Rig(cat=backend, max_watts=200, power_clamp_w=25))
@@ -354,7 +356,7 @@ def test_retune_queue_full_is_a_reportable_session_error():
     from hfmodem.contact.chat_session import SessionAdapter
     from hfmodem.contact import chat_state as s
     from hfmodem.tests.contact.test_chat_controller import execute
-    from hfmodem.tests.contact.test_varac import Desk
+    from hfmodem.tests.contact.test_vchat import Desk
     runtime = StationVaraRuntime.__new__(StationVaraRuntime)
     runtime.transport = SimpleNamespace(stop=threading.Event())
     runtime._thread = SimpleNamespace(is_alive=lambda: True)

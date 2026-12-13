@@ -8,7 +8,7 @@
 `PACTOR-IV_112-5_DQPSK.WAV`, SHA-256
 `c4e191d4888f0d15ebd2cfecdb5f6503c99a34b29c40fd8285c04eb58d0f47a7`, 11025 Hz mono,
 at 0.257 s, 1.507 s, 2.757 s and 4.007 s. The file is kept under the ignored
-`working/pactor4-decode-0916/normal-short/local-audio/` with the rest of that
+the local-audio recording with the rest of that
 page's provenance. The three packets of a second station are in
 `fixtures/sigidwiki/p4-robust`.
 

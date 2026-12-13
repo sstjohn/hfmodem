@@ -2,11 +2,10 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Sideband audio adapter for the shipped KiwiSDR stream."""
 from types import SimpleNamespace
-import time
 import socket
 import threading
 import numpy as np
-from hfhost.kiwi import KiwiStream, WebSocket
+from hfhost.kiwi import KiwiStream, WebSocket, sound_path
 
 
 class Busy(RuntimeError):
@@ -68,7 +67,7 @@ class KiwiSession:
         try:
             if self.stopping:
                 raise InterruptedError('witness stopped during placement')
-            ws = WebSocket.open(self.host, self.port, f'/{int(time.time())}/SND', deadline=self.deadline)
+            ws = WebSocket.open(self.host, self.port, sound_path(), deadline=self.deadline)
             with self._stop_lock:
                 self._close_sock = self._shutdown_sock = ws.sock
                 ws.sock = _SessionSocket(self, ws.sock)
@@ -99,10 +98,17 @@ class KiwiSession:
                 data = next(blocks, None)
                 if data is None:
                     break
-                yield SimpleNamespace(samples=np.frombuffer(data, dtype='>i2').astype(np.float32) / 32768)
+                samples = np.frombuffer(data, dtype='>i2').astype(np.float32) / 32768
+                # A sideband SND holds the same count every time, so this one sizes the ones dropped.
+                yield SimpleNamespace(samples=samples, skipped=getattr(self.stream, 'skipped', 0) * len(samples))
         except (OSError, EOFError):
             if not self.stopping:
                 raise
+        except RuntimeError as error:
+            # A Kiwi that admits no API client says so after its first audio.
+            if 'channels are taken' in str(error):
+                raise Busy(str(error)) from error
+            raise
 
     def stop(self):
         with self._io_done:

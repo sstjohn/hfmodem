@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 import json
@@ -12,11 +12,12 @@ import select
 import socket
 import threading
 import time
+from types import SimpleNamespace
 
 from hfmodem.contact import chat_state as s
 from hfmodem.contact.chat_controller import Controller
 from hfmodem.contact.chat_session import SessionAdapter
-from hfmodem.contact.varac import Client, Flow, HostError, Mailbox, Session, CALLING_HZ
+from hfmodem.contact.vchat import Client, Flow, HostError, Mailbox, Session, CALLING_HZ
 from hfhost.waits import join, result, wait_until
 from hfmodem.kestrel.host.server import ReportingSession
 from .sessions import Refused
@@ -465,6 +466,8 @@ class Attachment:
             raise HostError(f'chat host failed: {self.runtime.failure or self._host_error}')
         if self.capture is not None:
             self.capture.drain()
+            if note := self.capture.overflow_notice():
+                self._say(note)
         if self.client is not None:
             self.sink.drain(self.client)
         if self.session is not None:
@@ -528,7 +531,7 @@ class Attachment:
                 except OwnershipError as error:
                     raise Refused('bbs-owned', str(error)) from error
             root = Path(os.environ.get('HFMODEM_DATA_DIR', 'operator-data'))
-            directory = root / 'chat' / self.chat.service.incarnation / str(self.chat.generation)
+            directory, vmail = self._places(root)
             directory.mkdir(parents=True, exist_ok=False)
             self.chat.session = self.station.sessions.start(
                 kind='chat', lane='vara', attended=True, holds_rig=True,
@@ -539,7 +542,7 @@ class Attachment:
             dial = self.station.rig.dial()
             band = next((m for lo, hi, m in AMATEUR_HF_BANDS if lo * 1e6 <= dial <= hi * 1e6), None)
             if band not in CALLING_HZ:
-                raise Refused('chat-band', 'current station band has no VarAC calling frequency')
+                raise Refused('chat-band', 'current station band has no VARA chat calling frequency')
             slots = SlotWatch(dial, CALLING_HZ[band], mycall=config.station.mycall,
                               passband=config.rig.filter_hz)
             recorder = None
@@ -572,7 +575,7 @@ class Attachment:
                         profile={'NAME': config.station.name, 'QTH': config.station.qth, 'LOC': config.station.grid})
             flow.dial = dial
             self.session = Session(self.client, flow, say=self._say, emit=self._emit,
-                arm=self.arm, line_state=self.line_state, mailbox=Mailbox(root / 'vmail'),
+                arm=self.arm, line_state=self.line_state, mailbox=Mailbox(vmail),
                 slots=slots, band_tuner=self.tune, identify=self.identify,
                 idcall=config.station.idcall or config.station.mycall,
                 power=self.power if self.station.rig.cat is not None else None,
@@ -581,6 +584,10 @@ class Attachment:
                 bbs_catalog=self.bbs.catalog if self.bbs else None,
                 bbs_reload=self.bbs.reload if self.bbs else None)
             self._held.callback(self.session.parking.store.close)
+            if self.station.arbiter.identity is not None:
+                # The station counts every VARA burst as unidentified; the session knows
+                # which named us, and the station's PTC keys nothing while an ID is owed.
+                self.session.station_identified = self.station.arbiter.identity.note_sent
             from hfmodem.contact.chat_session import received_retune_adapter
             flow.received_retune_steps = received_retune_adapter(
                 self.runtime.owner, self.client, lambda hz: self._tune_boundary(hz, received=True),
@@ -590,8 +597,7 @@ class Attachment:
                 execute=self.runtime.retune, tuner=self._tune_boundary, read_dial=self.station.rig.dial,
                 close_host=self._retire_owner, host_retired=lambda: self._closed,
                 modem_retired=lambda: self.host._modem._retired_attachment, valid=self.fence)
-            adapter = AttachedSession(self, delivery_evidence=evidence,
-                                      delivery_boundary=self.host.delivery_boundary)
+            adapter = self._adapter(evidence)
             self._hold_power()
             self.session.monitor()
             self._initializing = False
@@ -603,6 +609,13 @@ class Attachment:
             except BaseException as cleanup:
                 raise error from cleanup
             raise
+
+    def _places(self, root):
+        """This attachment's record directory and the mailbox it shares."""
+        return root / 'chat' / self.chat.service.incarnation / str(self.chat.generation), root / 'vmail'
+
+    def _adapter(self, evidence):
+        return AttachedSession(self, delivery_evidence=evidence, delivery_boundary=self.host.delivery_boundary)
 
     def power(self, watts=None):
         from hfmodem.core.rig import RigError
@@ -659,84 +672,24 @@ class Attachment:
         return self.runtime.retune(lambda: self._tune_boundary(hz), valid=self.fence, timeout=timeout)
 
     def _tune_boundary(self, hz, *, received=False):
-        from hfmodem.core.band import centre_hz, QSY_TOLERANCE_HZ
-        from hfmodem.core.rig import RigError
-        from hfmodem.core.rigs import RIGS
+        from .tuning import tune
         self.fence.check()
-        arbiter, rig = self.station.arbiter, self.station.rig
+        arbiter = self.station.arbiter
         deadline = min(self.deadline or float('inf'), time.monotonic() + 10.)
         token = self.runtime.transport.contact.token
         hold = (arbiter.try_contact_hold('vara', token, authority=self._authority,
                 fence=self.host._modem.control_fence, paused=lambda: received or self.runtime.paused)
-                if token is not None else arbiter.try_hold())
+                if token is not None else arbiter.try_hold(protocol='vara'))
         with hold as acquired:
             if not acquired or self.line_state() is not False:
                 raise HostError('station retune admission refused')
             self.fence.check()
             if time.monotonic() >= deadline:
                 raise HostError('station retune deadline expired')
-            profile = RIGS.get(rig.model, {})
-            desired_width = profile.get('rx_width_hz', 3000)
-            attempted = False
-            lane = getattr(self.station, 'lanes', {}).get('vara')
-            if getattr(rig, "asynchronous", False) and lane is not None:
-                lane.release_dial_pin()
-            try:
-                # The rig and CAT leases keep shutdown from closing resources
-                # between dial movement, band-stack restoration and readback.
-                with rig.operations.lease(), rig.hold(
-                        rig.cat.clock() + max(0., deadline-time.monotonic()) * 48000) as cat_held:
-                    if not cat_held:
-                        raise HostError('station CAT lease refused')
-                    self.fence.check()
-                    attempted = True
-                    rig.tune(centre_hz(hz))
-                    if rig.cat.set_mode('PKTUSB', 0 if 'rx_width_hz' in profile else desired_width) is False:
-                        raise HostError('station CAT refused packet mode')
-                    if rig.model == 'ftdx10':
-                        from hfmodem.core.ftdx10 import filter_commands
-                        for command in filter_commands(profile):
-                            rig.cat.write(command)
-                        # The band's filter stack answers setters before it
-                        # settles. Recheck authority throughout that interval.
-                        settle = time.monotonic() + 1.
-                        while time.monotonic() < settle:
-                            self.fence.check()
-                            if time.monotonic() >= deadline:
-                                raise HostError('station band setup deadline expired')
-                            time.sleep(max(0., min(.05, settle-time.monotonic())))
-                    try:
-                        mode, roof = rig.cat.receiver_filters()
-                    except RigError as exc:
-                        if not getattr(rig, "asynchronous", False):
-                            raise
-                        self._say(f'warning: CAT mode/filter readback unavailable ({exc}); requested packet mode unverified')
-                        mode, roof = None, None
-                    dial = rig.dial() if getattr(rig, "asynchronous", False) else rig.cat.freq()
-                    assumed = getattr(rig, "asynchronous", False) and rig.dial_provenance != 'read'
-                    if (not assumed and abs(dial - hz) > QSY_TOLERANCE_HZ
-                            or mode is not None and (mode.mode != 'PKTUSB' or (mode.passband_hz or 0) < 500)):
-                        raise HostError('station tune/mode/filter readback failed')
-                    if rig.model == 'ftdx10':
-                        shift = rig.cat.read('IS0;', 'IS0')
-                        if (mode.passband_hz != desired_width or roof != profile['roofing_hz']
-                                or shift != f"0{profile['if_shift_hz']:+05d}"):
-                            raise HostError('station band filter/roofing/shift readback failed')
-                    self.fence.check()
-                    if time.monotonic() >= deadline:
-                        raise HostError('station tune readback deadline expired')
-                    bandwidth = self.client.bandwidth if self.client is not None else 500
-                    if mode is not None and mode.passband_hz < int(bandwidth):
-                        self._say(f'warning: rig passband {mode.passband_hz} Hz is narrower than '
-                                  f'the {bandwidth} Hz session')
-            finally:
-                if attempted:
-                    self.runtime.transport.retuned()
-                if getattr(rig, "asynchronous", False) and lane is not None:
-                    lane.sync_dial_pin()
-            return dict(verified=(mode is not None and
-                        (not getattr(rig, "asynchronous", False) or rig.dial_provenance == 'read')),
-                        atu_match_known=False)
+            bandwidth = self.client.bandwidth if self.client is not None else 500
+            return tune(self.station, hz, deadline=deadline, check=self.fence.check, say=self._say,
+                        bandwidth=bandwidth, lane=getattr(self.station, 'lanes', {}).get('vara'),
+                        retuned=self.runtime.transport.retuned, error=HostError)
 
     def identify(self, bandwidth, after_peer):
         from .arbiter import ERRAND, RequestState, TxRequest
@@ -926,3 +879,74 @@ class AttachedSession(SessionAdapter):
             finally:
                 self._observe_line()
                 self._flush()
+
+
+class OwnFence:
+    """The authority of the process that owns its Station outright: no control lease, live until revoked."""
+    expires_utc = None
+
+    def __init__(self, client):
+        self.identity = (client, None, 0)
+        self._live = True
+
+    def __call__(self):
+        return self._live
+
+    def revoke(self):
+        self._live = False
+
+    def check(self):
+        if not self._live:
+            raise Refused('authority-stale', f'{self.identity[0]} has left the station')
+
+
+class ConsoleAttachment(Attachment):
+    """VARA on the Station's own runtime for the console that owns that Station.
+
+    No station service, control lease or controller: the console drives the VARA chat
+    Session itself, sees what it says and emits, and keeps its records in
+    `directory` and its mail in `vmail`.
+    """
+
+    def __init__(self, station, directory, vmail, *, say, emit, client='console'):
+        super().__init__(SimpleNamespace(station=station, fence=OwnFence(client), session=None))
+        self.directory, self.vmail = Path(directory), Path(vmail)
+        self.console_say, self.console_emit = say, emit
+
+    def _places(self, root):
+        return self.directory, self.vmail
+
+    def _adapter(self, evidence):
+        return None
+
+    def line_state(self):
+        if self.station.rig is None:
+            # Torn down: the station observes again only once it released its keying line.
+            return False if self.station.state == 'observing' else None
+        return super().line_state()
+
+    def _say(self, text):
+        super()._say(text)
+        self.console_say(text)
+
+    def _emit(self, kind, **fields):
+        super()._emit(kind, **fields)
+        self.console_emit(kind, **fields)
+
+
+@contextmanager
+def console_vara(station, directory, vmail, *, say, emit, client='console'):
+    """The VARA chat Session on an owned Station's VARA lane, retired with proof of a low line on exit."""
+    attachment = ConsoleAttachment(station, directory, vmail, say=say, emit=emit, client=client)
+    try:
+        attachment.open()
+        yield attachment.session
+    finally:
+        try:
+            attachment.close()
+        except BaseException:
+            station.stop_transmit()
+            raise
+        finally:
+            attachment.fence.revoke()
+        attachment.release()

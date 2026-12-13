@@ -33,10 +33,9 @@ FX = Path(__file__).with_name('fixtures') / 'p4-simul-changeover-1203'
 
 def greeting_chain(m):
     # arm.log: the greeting's normal c3 was ACKed X27 at 41.936542 s.
-    # The fixture starts at c0; retain that already-keyed chain, not a new link.
+    # The fixture starts at c0; retain that register, not a new link.
     m._open_receive_epoch(33 * FS)
-    m._ack_chain, m._ack_epoch = (3, 'X27'), m._receive_epoch
-    m._ack_form, m._ack_boundary = 'normal short', False
+    m._register = 'X27'
     m.acked_counter = 3
 
 
@@ -130,13 +129,24 @@ def test_simultaneous_offer_yields_to_peer_packets_and_answers_every_slot():
             rx.sync_peer_watch(m.peer_watch, receiving=m.state == State.IRS_ANSWER)
         due = packet.stream_sample + at(.926)
         p = m.decide(due - m.lead)
-        assert p is not None and p.kind == Kind.WORD and p.state == State.IRS_ANSWER
-        assert p.stream_sample == due and p.word in ('X27', 'V27')
+        assert p is not None and p.stream_sample == due
+        if not keys:
+            # The 0x41 offer draws the request in its slot, never an ack word
+            # (k0003 1458.161, S2 108.380).
+            assert (p.kind, p.status, p.state) == (Kind.BODY, 0x40, State.IRS_BREAKIN)
+            keys.append(m.keyed())
+            rx.note_emission(Emission(Kind.BODY, Role.ISS, due, .8, packet_reply=True))
+            rx.sync_peer_watch(m.peer_watch, receiving=True)
+            continue
+        assert p.kind == Kind.WORD and p.state == State.IRS_ANSWER
+        assert p.word in ('X27', 'V27')
         assert p.stream_sample + at(.244 + .04) < packet.stream_sample + 60000
         keys.append(m.keyed())
         rx.note_emission(Emission(Kind.WORD, Role.IRS, due, .244))
         rx.sync_peer_watch(m.peer_watch, receiving=True)
-    assert [p.word for p in keys] == ['V27', 'X27'] + ['V27'] * 6
+    # Each read copy draws the word the register is not, c3's repeats too
+    # (mon 4064.474 X27, 4068.219 V27).
+    assert [p.word for p in keys[1:]] == ['V27', 'X27'] * 3 + ['V27']
     assert a._buffer_raw == queued and a.tx_acked_bytes == 0
     assert m.peer_phase.onset == recorded_packets()[-1].stream_sample
 
@@ -272,9 +282,16 @@ def test_driver_reads_witness_packets_through_breakin_and_keys_only_between_them
         # the trunk repeat-request answer in the same short slot.
         assert [k for k in keys if k['purpose'] == 'repeat-request']
     assert len(keys) == len(slots)
-    assert [k['word'] for k in keys[1:]] == ['V27', 'X27'] + ['V27'] * (len(slots) - 3)
+    # The 0x41 offer draws the request in its slot, never an ack word (k0003
+    # 1458.161, S2 108.380); every decoded copy after it draws the word the
+    # register is not, c3's repeats included (mon 4068.219 V27 to a repeat
+    # answered X27), and the unread copy keys the register again.
+    assert (keys[1]['kind'], keys[1]['status']) == (Kind.BODY, 0x40)
+    alternate = ['V27', 'X27'] * len(slots)
+    words = alternate[:2] + ['X27'] + alternate[:len(slots) - 5] if unread_repeat else alternate[:len(slots) - 2]
+    assert [k['word'] for k in keys[2:]] == words
     for n, key in zip(slots, keys):
         assert key['at'] == pytest.approx(meta['local_first_onset_sample'] + n * 60000 + at(.926), abs=at(.002))
-        if n:
+        if n > 1:
             assert key['kind'] == Kind.WORD
             assert key['at'] + at(.244 + .04) < meta['local_first_onset_sample'] + (n + 1) * 60000

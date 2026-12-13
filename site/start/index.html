@@ -31,7 +31,7 @@ hfmodem console stanag4285 monitor --mode 1200L
 hfmodem console monitor --list-modes</code></pre><p class="margin-note">Frequencies are USB dial kHz in these examples. Set the radio's sideband and receive filter before starting; a wide 4 kHz voice passband is supported.</p></div><aside><h3>Operator guides</h3><a href="/console/#voice-and-cw">Supervised voice and CW ↗</a><a href="/reference/docs/HOST-COMPATIBILITY.html">Application and modem hosts ↗</a><a href="/console/">Console setup and logbook ↗</a><a href="/monitor/">All passive monitors ↗</a><a href="/hflink/">HFLINK, ALE and selcall ↗</a><a href="/console/#kestrel-chat">Kestrel chat and passive QSO following ↗</a><a href="/console/#vara-transmit-calibration">VARA transmit calibration ↗</a><p>Use HFLINK for ALE scanning, sounding, calls and text, or selcall pages. Preview the channel plan with <code>--dry-run</code>; execution requires your configured station and transmit authorization.</p></aside></div>
 </section>
 <section id="chat" class="wrap section">
-<div class="section-head"><p class="eyebrow">VARA chat</p><h2>Chat with VarAC stations</h2><p>Use hfmodem's Kestrel modem to hear CQs, call a station and exchange text. Chat is included in 0.4.0.</p></div>
+<div class="section-head"><p class="eyebrow">VARA chat</p><h2>Chat with VARA chat stations</h2><p>Use hfmodem's Kestrel modem to hear CQs, call a station and exchange text. Chat is included in 0.4.0.</p></div>
 <div class="workbench"><div><div class="code-head"><span>Terminal / from the checkout root</span></div><pre><code>python3.13 -m venv ~/hfmodem-env
 . ~/hfmodem-env/bin/activate
 python3 -m pip install -e packages/hfhost -e packages/creance -e packages/hfmodem

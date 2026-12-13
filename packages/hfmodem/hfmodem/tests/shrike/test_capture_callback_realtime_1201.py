@@ -11,7 +11,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
-from hfmodem.core import recording, wav
+from hfmodem.core import audio_io, recording, wav
 from hfmodem.shrike import onair
 from hfmodem.tests.station.recording_support import flush
 
@@ -77,8 +77,7 @@ def test_callback_has_no_lane_calls_or_extra_numpy_functions(live_factory, monke
 
     ind = np.ones((BLOCK, 1), np.float32).view(InputBuffer)
     out = np.empty((BLOCK, 1), np.float32).view(OutputBuffer)
-    live._tx = np.ones(BLOCK + 32, np.float32)
-    live._tx_at = live.samples + 16
+    live._arm_tx(live.samples + 16, np.ones(BLOCK + 32, np.float32))
     active = set()
     calls = []
 
@@ -124,7 +123,8 @@ def test_callback_has_no_lane_calls_or_extra_numpy_functions(live_factory, monke
         assert not thread.is_alive()
     assert not errors, errors
     assert calls == []
-    assert copies == ['input'] * 3
+    # The one copy of each block is the IO core's, into its ring.
+    assert copies == []
     live.positions()
     assert live._rx_lane.delivered == 4 * BLOCK
     assert live._tx_lane.delivered == 4 * BLOCK
@@ -173,18 +173,13 @@ def test_first_tx_block_keeps_post_fill_time(live_factory, monkeypatch):
     clock.monotonic = lambda: now[0]
     monkeypatch.setattr(onair, 'time', clock)
 
-    class OutputBuffer(np.ndarray):
-        def fill(self, value):
-            super().fill(value)
-            now[0] += .025  # distinguish callback entry from output completion
+    fill = audio_io.feed
 
-    class TimedCard(_Card):
-        def start(self):
-            self.callback(np.zeros((BLOCK, 1), np.float32),
-                          np.empty((BLOCK, 1), np.float32).view(OutputBuffer),
-                          BLOCK, _stamp(), _status())
+    def slow_fill(*args):
+        fill(*args)
+        now[0] += .025  # distinguish callback entry from output completion
 
-    monkeypatch.setitem(sys.modules, 'sounddevice', NS(Stream=TimedCard))
+    monkeypatch.setattr(audio_io, 'feed', slow_fill)
     live = live_factory('delayed-start')
     # Independent legacy reference: Lane.push sampled time after output fill.
     rec = NS(policy='off', _closing=False, _input_lock=threading.Lock())

@@ -85,7 +85,7 @@ def test_witness_owned_waveform_matches_legacy_and_has_honest_versions(tmp_path,
  got=SimpleNamespace(host='synthetic',port=0,name='synthetic',mi_us=200,mi_peer=None,mi_mid=None)
  x=np.asarray([.01,-.02,.03,-.04],np.float32)
  closes=[]
- def acquire(*a):return (SimpleNamespace(sample_rate=48000,close=lambda:closes.append(1)),got,[x],time.time(),[])
+ def acquire(*a):return (SimpleNamespace(sample_rate=48000,close=lambda:closes.append(1)),got,[SimpleNamespace(samples=x)],time.time(),[])
  monkeypatch.setattr(module,'candidates',lambda *a:[got]);monkeypatch.setattr(module,'acquire',acquire);monkeypatch.setattr(module,'placement',lambda *a:'synthetic placement')
  client=SimpleNamespace()
  inventory=tmp_path/'candidates.csv';inventory.write_text('hostname,port,lat_lon,free_channels,name_location\n')

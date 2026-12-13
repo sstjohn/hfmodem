@@ -219,7 +219,7 @@ def test_heartbeat_reports_levels_and_clipping(tmp_path, capsys):
     assert len(beats) == 2, out
     assert "CLIPPING 100.00%" in beats[0] and "0.0 dBFS" in beats[0]
     assert "no clip" in beats[1] and "-40." in beats[1]      # 0.01 rms -> -40 dBFS
-    # A heartbeat must never read as a frame to rf-corpus/regress/run.py, whose
+    # A heartbeat must never read as a frame to the corpus regression set, whose
     # detection-line test is exactly this regex.
     assert not any(re.search(r"0x[0-9A-F]{2} ", ln) for ln in beats)
 

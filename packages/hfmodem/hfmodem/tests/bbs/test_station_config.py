@@ -36,25 +36,25 @@ def test_invalid_station_reference(tmp_path, value):
 
 
 def test_console_plan_uses_station_reference_and_disable(tmp_path, monkeypatch):
-    from tools.consolelib import varac
+    from tools.consolelib import chat
     from hfmodem.contact import bbs_server
     path = station_file(tmp_path)
     (tmp_path / 'board.toml').write_text('[bbs]\nstate_root = "state"\n')
     monkeypatch.setenv('HFMODEM_STATION', str(path))
     monkeypatch.setattr(bbs_server, 'configured_directory', lambda _: None)
-    monkeypatch.setattr(varac.station, 'resolve_selection', lambda: SimpleNamespace(
+    monkeypatch.setattr(chat.station, 'resolve_selection', lambda: SimpleNamespace(
         CAT_PORT='unused', PTT_PORT='unused', RIG_NAME='ft891', _STATION_CONFIG=None))
-    monkeypatch.setattr(varac.station, 'warn_receive_only', lambda _: None)
-    monkeypatch.setattr(varac.arm, 'git_head', lambda: 'test-head')
-    args = varac.parser().parse_args(['--loc', 'EN50'])
-    command = varac.plan(args, datetime.now(timezone.utc))['command']
+    monkeypatch.setattr(chat.station, 'warn_receive_only', lambda _: None)
+    monkeypatch.setattr(chat.arm, 'git_head', lambda: 'test-head')
+    args = chat.parser().parse_args(['--loc', 'EN50'])
+    command = chat.plan(args, datetime.now(timezone.utc))['command']
     assert command[command.index('--bbs-config') + 1] == str(tmp_path / 'board.toml')
     (tmp_path / 'board.toml').unlink()
-    args = varac.parser().parse_args(['--loc', 'EN50', '--no-bbs-service'])
-    command = varac.plan(args, datetime.now(timezone.utc))['command']
+    args = chat.parser().parse_args(['--loc', 'EN50', '--no-bbs-service'])
+    command = chat.plan(args, datetime.now(timezone.utc))['command']
     assert '--no-bbs-service' in command and '--bbs-config' not in command
     with pytest.raises(FileNotFoundError):
-        varac.plan(varac.parser().parse_args(['--loc', 'EN50']), datetime.now(timezone.utc))
+        chat.plan(chat.parser().parse_args(['--loc', 'EN50']), datetime.now(timezone.utc))
 
 
 def test_local_uses_station_reference_without_radio(tmp_path, monkeypatch):

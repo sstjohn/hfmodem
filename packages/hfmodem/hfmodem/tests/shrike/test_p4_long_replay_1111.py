@@ -27,7 +27,7 @@ from hfmodem.shrike import compress, onair, p4frame, p4host, p4turn
 from hfmodem.shrike.p4budget import LongDeadline
 from hfmodem.shrike.p4receiver import Clock, Expect, Kind, P4Receiver, Registered
 from hfmodem.tests import native as native_helpers
-from hfmodem.tests.evidence import RECORD, require_input
+from hfmodem.tests.evidence import RECORD, optional_path, require_input
 from hfmodem.tests.shrike.test_p4_arm_replay_1112 import own_transmissions
 from hfmodem.tests.shrike.test_p4_bare_y27_0929 import K0003
 from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
@@ -37,7 +37,7 @@ FRAMES = json.loads(require_input(MANIFEST, allow_module_level=True).read_text()
 TAPES = sorted({row['tape'] for row in FRAMES})
 # The census read this stock SL5 with free trellis boundaries and unclamped
 # LLRs; the terminated, clamped engine stalls nine bits short of it. See
-# working/p4-long-rx-1111/k0003-investigation.txt. It must stay unread until
+# data/evidence/eafdb765d61800c518454b48776de08fce2fd4189fcf339a06b7e388d8227579 It must stay unread until
 # a signal-based change reads it, and then leave this set.
 K0003_TAPE = K0003.relative_to(K0003.parents[5]).as_posix()
 KNOWN_UNREAD = {f'stock:{K0003_TAPE}|1510.255'}
@@ -45,6 +45,13 @@ KNOWN_UNREAD = {f'stock:{K0003_TAPE}|1510.255'}
 
 def _tape_path(relative):
     return require_input(RECORD / relative)
+
+
+def _tape_rows(tape):
+    """Match the original ledger by resolved location, retaining its input pins."""
+    target = _tape_path(tape).resolve()
+    return [row for row in FRAMES
+            if wav.stored(optional_path(RECORD / row['tape'])).resolve() == target]
 
 
 def _capture_audio(tape):
@@ -103,7 +110,7 @@ def replay_tape(tape, *, budgeted=False):
     resets after a gap of 1.5 slots. No offline decoder or fixture payload is fed
     to the receiver. Durations are diagnostics, not a key-margin qualification.
     """
-    rows = sorted((r for r in FRAMES if r['tape'] == tape), key=lambda r: r['onset_sample'])
+    rows = sorted((r for r in _tape_rows(tape)), key=lambda r: r['onset_sample'])
     _tape_path(tape)  # Missing recordings must fail, even outside pytest.
     audio = None if 'preprocess' in rows[0] else _capture_audio(tape)
     rx, previous = None, None
@@ -137,7 +144,7 @@ def replay_tape(tape, *, budgeted=False):
                     if key not in limits:
                         limits[key] = LongDeadline(fs, onset,
                             lambda: at + round(3.300 * fs) + round((monotonic() - final_started) * fs),
-                            lead_s=.044, sf8=sf8)
+                            lead_s=.044, answer_s=3.4, sf8=sf8)
                     return limits[key]
                 rx.long_deadline = deadline
                 for job in rx._long_jobs.values():
@@ -228,9 +235,9 @@ def test_warm_recorded_final_callback_publication_budget(tape):
 
 def test_normal_preparation_clears_our_answer_tail():
     # Our answer ended 88 ms before this SL5: inside SF8's 100 ms pre-roll,
-    # clear of the 50 ms the normal frontend reads before the onset.
+    # not a capture gap for SF8 or the normal frontend.
     tape = 'captures/onair-1003-0029/stream.flac'
-    row = next(r for r in FRAMES if r['tape'] == tape and r['onset_sample'] == 1788850)
+    row = next(r for r in _tape_rows(tape) if r['onset_sample'] == 1788850)
     fs, at, cfo = row['sample_rate'], row['onset_sample'], row['cfo_hz']
     audio, capture = _capture_audio(tape), _tape_path(tape).parent
     rx = _fresh(at, cfo, fs)
@@ -242,11 +249,12 @@ def test_normal_preparation_clears_our_answer_tail():
     rx.read_partial(audio[origin:at + round(.845 * fs)], origin, deadline=at + round(.845 * fs))
     rx.prepare_sf8(audio[origin:at + round(3.230 * fs)], origin)
     records = rx.read_window(audio[origin:at + round(3.300 * fs)], origin, whole=True)
-    assert [(e['event'], e['result'], e['reason']) for e in rx.live_events
-            if e['event'] in ('normal prepare', 'sf8 prepare')] == [
-        ('sf8 prepare', 'retryable', 'capture-gap'),
+    rows = [(e['event'], e['result'], e['reason']) for e in rx.live_events
+            if e['event'] in ('normal prepare', 'sf8 prepare')]
+    assert [r for r in rows if r[0] == 'normal prepare'] == [
         ('normal prepare', 'prepared', 'filter-windows'),
         ('normal prepare', 'finished', 'filter-windows')]
+    assert ('sf8 prepare', 'retryable', 'capture-gap') not in rows
     assert any(r.observation.kind == Kind.LONG and r.observation.frame is not None
                and r.observation.frame.status.byte == row['status']
                and hashlib.sha256(r.observation.frame.data).hexdigest() == row['data_sha256']
@@ -255,7 +263,7 @@ def test_normal_preparation_clears_our_answer_tail():
 
 DOWNLOAD_ARMS = (
     'captures/onair-0929-1024/stream.flac',
-    'captures/onair-20261010T233501182327Z-54a54140-3f95-46d2-856b-daed7e6f24f7/stream.flac',
+    'data/evidence/f8598da1a8935b89dc007aacfaca4e42611b83a9cae90ad3135c614f4ebab958/stream.flac',
     pytest.param(K0003_TAPE,
                  marks=pytest.mark.xfail(strict=True, reason='its only SL5 is KNOWN_UNREAD')),
 )
@@ -326,9 +334,9 @@ def run_driver(row, *, following=(), monkeypatch, stall_ms=0, key_notice=0, lead
 
 @pytest.mark.parametrize('tape', DOWNLOAD_ARMS)
 def test_recorded_downloads_reach_real_driver(monkeypatch, tape):
-    rows = sorted((r for r in FRAMES if r['tape'] == tape), key=lambda r: r['onset_sample'])[:2]
+    rows = sorted((r for r in _tape_rows(tape)), key=lambda r: r['onset_sample'])[:2]
     if 'kiwi/' in tape:
-        rows = [r for r in FRAMES if r['tape'] == tape and r['speedlevel'] == 5]
+        rows = [r for r in _tape_rows(tape) if r['speedlevel'] == 5]
         assert len(rows) == 1
     else:
         assert len(rows) == 2
@@ -338,7 +346,7 @@ def test_recorded_downloads_reach_real_driver(monkeypatch, tape):
              and not r['provisional'] and 'status' in r and 'data' in r]
     supervisor = compress.Supervisor()
     identities, expected_delivery = set(), []
-    for row in rows:
+    for row, word in zip(rows, ('X27', 'V27')):
         matches = [r for r in heard if abs(r['onset_sample'] - stream.census_onsets[row['id']]) < 4800]
         verified = [r for r in matches if r['status'] == row['status']
                     and hashlib.sha256(bytes.fromhex(r['data'])).hexdigest() == row['data_sha256']]
@@ -347,11 +355,9 @@ def test_recorded_downloads_reach_real_driver(monkeypatch, tape):
                    if any(abs(e['audio_start'] - r['onset_sample'] - round(3.4 * 48000)) <= 1
                           for r in verified)]
         assert len(replies) == 1, tx.p4_probe.link_events
-        # Each crop starts a fresh chain and contains two copies of one
-        # identity: toggle starts at X27 and a repeat keeps that same word.
-        # Its robust LONG partner would be V27 (normal LONG uses T27),
-        # independently of the starting counter's parity.
-        assert replies[0]['word'] == 'X27', ('ACK mismatch', row['id'], replies)
+        # Each crop starts at link-up and holds two copies of one identity:
+        # the first draws X27 and its repeat V27 (mon 4064.474 X27, 4068.219 V27).
+        assert replies[0]['word'] == word, ('ACK mismatch', row['id'], replies)
         identity = row['status'], row['data_sha256']
         if identity not in identities:
             identities.add(identity)
@@ -374,7 +380,8 @@ def test_recorded_download_contract_rejects_corruption(monkeypatch, damage):
         payload = b'RMS Trimode 1.4.4.0\r\nW9SSJ has 103 daily'
         heard = [dict(kind=Kind.LONG, provisional=False, status=r['status'],
                       data=payload.hex(), onset_sample=r['onset_sample']) for r in rows]
-        emissions = [dict(audio_start=r['onset_sample']+round(3.4*48000), word='X27') for r in rows]
+        emissions = [dict(audio_start=r['onset_sample']+round(3.4*48000), word=word)
+                     for r, word in zip(rows, ('X27', 'V27'))]
         tx = SimpleNamespace(p4_probe=SimpleNamespace(heard=heard, emissions=emissions, link_events=[]))
         stream = SimpleNamespace(census_onsets={r['id']: r['onset_sample'] for r in rows})
         received = [payload]
@@ -413,3 +420,18 @@ if __name__ == '__main__':
     args.output.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps({k: v for k, v in report.items() if k != 'results'}, indent=2))
     raise SystemExit(bool(report['failed']))
+
+
+@pytest.mark.parametrize('stored_suffix', ['.wav', '.flac'])
+def test_neutral_tape_selects_original_ledger_rows(tmp_path, monkeypatch, stored_suffix):
+    source = tmp_path / 'source.wav'
+    source.with_suffix(stored_suffix).write_text('original input')
+    ident = 'a' * 64
+    data = tmp_path / 'operator-data'
+    data.mkdir()
+    (data / 'evidence-map.json').write_text(json.dumps(dict(schema=1, entries={
+        ident: dict(location=str(source), leaf=source.name)})))
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(data))
+    row = dict(tape=str(source), data_sha256='unchanged')
+    monkeypatch.setattr(__import__(__name__, fromlist=['FRAMES']), 'FRAMES', [row])
+    assert _tape_rows('data/evidence/' + ident + '/source.wav') == [row]

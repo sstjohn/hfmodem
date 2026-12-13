@@ -185,6 +185,7 @@ def test_station_built_rig_keys_through_lane_and_identification(monkeypatch):
         station.arbiter.identity.end()
         assert station.arbiter.identity.due
         station._identify_if_due()
+        station.arbiter._errand.join(30)
         assert not station.arbiter.identity.due
         assert lane.transmit(np.ones(480)) is not None, lane.refusals
         assert station.arbiter.sent == 3

@@ -180,7 +180,7 @@ def the_packet(payload: bytes = b"DE K7ABC") -> None:
 def the_grid(d_ms: float = 90.0) -> None:
     """Two stations' instants across one reversal, as arithmetic.
 
-    A is the master and the ISS; B answers `d` after A's data ends. B breaks in on
+    A is the caller and the ISS; B answers `d` after A's data ends. B breaks in on
     cycle 1. Every instant below is derived from the protocol's own constants and
     then compared against what `_MasterGrid` produces, so the two are independent.
     """
@@ -527,7 +527,7 @@ def over_audio() -> None:
           and any(w.startswith("SL") for w in sent_after),
           f"{link.b.protocol}, sent {', '.join(sent_after) or 'nothing'}")
 
-    # ...and the 0x55 header rule is PACTOR-1's, so it is exercised on a link that
+    # ...and the header rule is PACTOR-1's, so it is exercised on a link that
     # stays there. Ruled out through the real mechanism rather than by patching a
     # module constant: a peer that answers a PACTOR-3 packet in PACTOR-1 has told
     # us it cannot follow, and this is a station that has already been told.
@@ -543,16 +543,17 @@ def over_audio() -> None:
     p1.exchange(1)
     check("a link with PACTOR-3 ruled out stays in PACTOR-1",
           p1.b.protocol is Protocol.PACTOR1, str(p1.b.protocol))
-    # The packet after a changeover packet carries header 0x55 -- the one place
-    # the header does not follow our own counter's parity.
+    # The packet after a changeover packet is counter 1 under header 0xAA, as
+    # every SCS gateway sends it. This pinned 0x55 while our own two ends agreed
+    # with each other, not with the air.
     p1.b.arq.on_host_data(b"AND MORE")
     b_log1 = len(p1.b_io.log)
     p1.exchange(1)
     after = [p1rx.decode_p1_packets(a) for w, a in p1.b_io.log[b_log1:]
              if w.startswith("P1 pkt")]
     heads = [p[0].header for p in after if p]
-    check("the packet after a break-in carries header 0x55",
-          heads[:1] == [pactor1.SYNC_HEADER],
+    check("the packet after a break-in carries header 0xAA",
+          heads[:1] == [pactor1.DATA_HEADER],
           ", ".join(f"{h:#04x}" for h in heads) or "no data packet followed")
 
 
@@ -903,7 +904,6 @@ def _new_iss_wav(path: Path, slots: int = 10) -> None:
                                            lead_s=0, tail_s=0)
         elif k == BREAKIN_SLOT + 2:
             burst = pactor1.packet_signal(QSL_PAYLOAD, 100, packet_count=1,
-                                          header=pactor1.SYNC_HEADER,
                                           invert=k % 2, lead_s=0, tail_s=0)
         else:
             burst = pactor1.packet_signal(b"", 100, packet_count=2,
@@ -917,7 +917,7 @@ def _new_iss_wav(path: Path, slots: int = 10) -> None:
 def the_receiving_station() -> None:
     """The half of the reversal the 2026-08-03 sessions never completed.
 
-    The witnessed failure (captures/onair-0803-225309-revwitness): WS8EOC took
+    The witnessed failure (data/evidence/b35dee869409d2130cde3bc8d6b113f5cc57da20cd02b42875dbadd510aa7e76): WS8EOC took
     the link, sent its changeover packet bit-perfect in three consecutive
     receive windows, and the live session decoded none of them -- while the
     SAVED windows decode CRC-valid. The involution keeps each side's own
@@ -1226,7 +1226,7 @@ def the_head_of_a_packet_we_could_not_read() -> None:
     the receiving station's link-dead budget has to know: the peer is transmitting
     a packet every cycle and we are failing to read it.
 
-    MEASURED, WS8EOC 2026-08-09 (captures/onair-0809-2111, -2118 and -2108). Each
+    MEASURED, WS8EOC 2026-08-09 (data/evidence/10c1135dd2e93862b849497e922c6db190a6a5ca5ad29f35f25bdcd532ad765d, -2118 and -2108). Each
     session yielded correctly, read one packet, and then died on "no decodable
     traffic from the peer -> abort" while the gateway's heads went on decoding at
     zero bit errors -- `_silent_cycles` spent on a station the operator could hear.

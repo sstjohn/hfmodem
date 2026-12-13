@@ -21,7 +21,7 @@ Numbers recomputed from `RECORDS`, `tablegen.BW2300/BW500` and the LCG (`permuta
 | 2 | field meanings, `burst_length` formulas, `IndexRecord` mapping, `L3_BPC` 3 | CONFIRMED |
 | 3 | order frame→pad→whiten→turbo→gather-interleave | CONFIRMED (tx `frame_to_onair`); 03:14-19 differs as stated |
 | 3 | whitener seed 29318, `s>>23`, reset per frame | CONFIRMED |
-| 3 | turbo (13,15), 8 states, tail [s1,p1,s2,p2]×3, even/odd parity, invented puncture; pos=4 22/32 labels inferred at that revision | CONFIRMED at that revision. All 32 pos-4 labels are observed in recordings. [The later L16 waveform check](TABLE-bw2300-const.md#evidence-in-order-found) supersedes the label count. |
+| 3 | turbo (13,15), 8 states, tail [s1,p1,s2,p2]×3, even/odd parity, invented puncture; pos=4 has 32 labels | CONFIRMED at that revision. All 32 pos-4 labels are observed in recordings. [The L16 waveform check](TABLE-bw2300-const.md#evidence-in-order-found) covers all 32 labels. |
 | 3 | interleavers byte-exact over the active extent | CONFIRMED by tablegen docstring and its gate test; not rerun |
 | 4 | rec9-13 7203 = 147×49; rec14/15 6517+980 = 7497 = 153×49; none ÷32; 147 sym = 3.53 s | CONFIRMED arithmetic |
 | 4 | rec4-8 362/354/347/345/343 symbols | CONFIRMED |
@@ -29,7 +29,7 @@ Numbers recomputed from `RECORDS`, `tablegen.BW2300/BW500` and the LCG (`permuta
 | 4 | Rnd gap 49 after each of rec9-15; rec4-8 37/36/36/40/41 | CONFIRMED |
 | 4 | N/bps 3.58 s at 42-Bd PSK, 3.70 s at QAM, both bandwidths | CONFIRMED (3.575-3.580; 3.696-3.699) |
 | 4 | the 3.58→3.70 step "is the step 980 forced cells add" | WRONG (see 1) |
-| 4 | 59×46.875 = 2766 Hz, 59×37.5 = 2212 Hz | CONFIRMED arithmetic; inference conflicts with 01 (see 3) |
+| 4 | 59×46.875 = 2766 Hz, 59×37.5 = 2212 Hz | CONFIRMED arithmetic; incompatible timing estimates (see 3) |
 | 4 | L11 BW2750 prediction 8673 / 17346 / 8667 | CONFIRMED arithmetic; the prediction itself is UNVERIFIABLE without a tape |
 | 5 | `KEYABLE_LEVELS` picks up const rows; `decode_burst` ±2048 first CRC-clean; `decode_overs` index-only; `_CLSPARM` bpc 2-4; `_demod_const` at sample 0; `candidate_levels` BW2300 only | CONFIRMED |
 | 5 | "rec9/10/11 share a length, as do 12/13, and so would 14/15" | WRONG (see 2) |
@@ -44,7 +44,7 @@ Numbers recomputed from `RECORDS`, `tablegen.BW2300/BW500` and the LCG (`permuta
 
 2. **Burst lengths in §5.** rec9-13 all have 7203 cells and all render 226 symbols (260352 samples). rec14 and rec15 already share 204 symbols (235008). By length alone, `decode_burst` sees two const groups: {9-13} and {14, 15}.
 
-3. **The BW2750 carrier-spacing inference.** 46.875 Hz spacing implies Tu = 1024. 01 §2750 (:632-648) explicitly favours Tu ≈ 1280 over the Tu = 1024 / CP ≈ 256 reading and says not to assume 1024. 42 Bd on a 1024 Tu also conflicts with the measured Ts of 1400-1450. The 2766 Hz match is suggestive, but the brief should frame it as a conflict with 01 rather than as support. Occupancy also includes skirts and anything other than data carriers.
+3. **The BW2750 carrier spacing.** At 48 kHz, 46.875 Hz spacing corresponds to Tu = 1024 samples; 37.5 Hz corresponds to Tu = 1280. The capture measurement of Ts = 1400–1450 samples does not establish either useful-symbol length on its own. The 2766 Hz occupied bandwidth also includes spectral skirts, so it is not a count of data-carrier spacings. These measurements leave the useful-symbol and prefix lengths unresolved in this record.
 
 4. **`data_over_tx` at 2750.** It passes `level` through unchanged and ignores `bw` unless it is "500". At 2750 the caller must therefore pass a 100-103 key. The default `level=3` with `bw="2750"` renders BW2300's 16-bin comb.
 

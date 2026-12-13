@@ -7,7 +7,7 @@ import pytest
 
 from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 from hfmodem.shrike import onair, p4robustlongtx, p4waveforms
-from hfmodem.shrike.p4turn import Kind
+from hfmodem.shrike.p4turn import Kind, LONG_BYTES, short_counter
 from hfmodem.tests.shrike.test_p4turn_long_1110 import caller, ladder
 from hfmodem.tests.shrike.test_p4robustlongtx import recover_audio_body
 
@@ -24,12 +24,17 @@ def test_reachable_long_keys_and_audio_loopback(level, size):
     cache = p4waveforms.Waveforms('off')
     p4waveforms.prepare(cache, m)
     assert key(p) in cache
-    assert all(k[-2] == level and len(k[4]) <= size for k in cache if k[0] == Kind.LONG)
+    # A refused long goes again in the form below in its next slot (S2 82.132,
+    # 85.882), so that long is rendered beside this one.
+    assert all(k[-2] in (level, level - 1) and len(k[4]) <= LONG_BYTES[k[-2]]
+               for k in cache if k[0] == Kind.LONG)
     for repeat in (False, True):
         q = replace(p, repeat=repeat)
         wave = cache[key(q)]
         r, _ = recover_audio_body(wave, level)
-        assert r.frame.status.byte == 0x61 and r.frame.status.counter == 1
+        # The long carries the counter its last short announced (k0003 1476.211,
+        # 1477.460).
+        assert r.frame.status.byte == p.status == 0x60 | short_counter(m.ladder[-1])
         assert r.frame.data == b'B'*size
         np.testing.assert_array_equal(wave, p4robustlongtx.robust_long(q.payload, q.status, level, repeat=repeat))
     assert not np.array_equal(cache[key(p)], cache[key(replace(p,repeat=True))])
@@ -50,7 +55,7 @@ def test_long_keys_distinguish_level_and_repeat_but_chirp_key_unchanged():
 
 def test_modem_long_flags_and_ladder_validation():
     args = onair.build_parser().parse_args(['--p4-data','long'])
-    assert (args.p4_long_level,args.p4_ladder_admit,args.p4_spug,args.p4_iss_u27) == (3,'u27,x27','queued','repeat')
+    assert (args.p4_long_level,args.p4_spug,args.p4_iss_u27) == (3,'queued','repeat')
     args = onair.build_parser().parse_args(['--p4-long-level','4','--p4-ladder-values','8,59',
                                       '--p4-spug','off','--p4-iss-u27','ack'])
     assert args.p4_ladder_values == (8,59)
@@ -67,7 +72,7 @@ def test_driver_keys_prepared_longs_on_long_grid_and_records_probe_fields(monkey
     from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 
     audio = np.zeros(13*FS, np.float32)
-    for at, name in [(0.93,'X27'), (2.18,'X27'), (3.43,'U27'),
+    for at, name in [(0.93,'V27'), (2.18,'X27'), (3.43,'U27'),
                      (7.15,'U27'), (10.90,'X27')]:
         wave = p4robusttx.robust_word(name)
         start = round(at*FS)
@@ -76,9 +81,11 @@ def test_driver_keys_prepared_longs_on_long_grid_and_records_probe_fields(monkey
     tx = Tx(stream)
     tx.settle = .037
     tx.p4_link_options.p4_data = 'long'
-    tx.p4_link_options.p4_normal_ack = 'toggle'
     tx.p4_link_options.p4_link_timeout = 12
-    tx.p4_link_host.arq.on_host_data(b'A'*31+b'B'*69)
+    # V27 to the body opens the ladder and commits nothing (k0003 1460.937,
+    # 1462.187, 1464.688), so the long carries all of this from its first
+    # byte; X27 would take the body (S1 110.800).
+    tx.p4_link_host.arq.on_host_data(b'A'*31+b'B'*38)
     machines = []
 
     def seed(m, *args, **kwargs):
@@ -103,16 +110,17 @@ def test_driver_keys_prepared_longs_on_long_grid_and_records_probe_fields(monkey
     assert [r['at'] for r in rows] == [round(3.75*FS),round(7.5*FS)]
     assert [r['header'] for r in rows] == ['new','rq']
     assert [r['repeat_index'] for r in rows] == [0,1]
-    assert {r['status'] for r in rows} == {0x41}
+    # v60 announces counter 2 (k0003 1476.211, 1477.460).
+    assert {r['status'] for r in rows} == {0x42}
     for r in rows:
-        assert r['level'] == 3 and r['counter'] == 1 and r['final']
-        assert r['recut_from'] is None and r['ladder_index'] == 1
+        assert r['level'] == 3 and r['counter'] == 2 and r['final']
+        assert r['recut_from'] is None and r['ladder_index'] == 0
         assert (r['at'],r['waveform_sha256']) in keyed
         assert next(g for g in grids if g.anchor==r['at']).slot_n == 180000
     assert not [r for r in tx.p4_probe.link_events if r['event']=='Refused' and r['kind']==Kind.LONG]
     decisions = [r for r in tx.p4_probe.link_events if r['event']=='IssAck']
-    assert [(r['word'],r['expected'],r['verdict']) for r in decisions][-2:] == [
-        ('U27','X27','repeat'), ('X27','X27','ack')]
+    assert [(r['word'],r['heard'],r['verdict']) for r in decisions][-2:] == [
+        ('U27','U27','repeat'), ('X27','U27','ack')]
     assert any(e['event'] == 'data-turn-ended' for e in machines[0].link_events)
     assert tx.p4_link_host.arq._buffer_raw == 0
 

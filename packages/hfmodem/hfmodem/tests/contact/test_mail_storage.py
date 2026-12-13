@@ -36,13 +36,13 @@ def test_directory_sync_failure_closes_the_descriptor(monkeypatch, tmp_path):
 
 
 def test_windows_mailbox_orphan_recovery_syncs_without_changing_record(tmp_path, monkeypatch):
-    from hfmodem.contact import varac
-    box = varac.Mailbox(tmp_path)
-    record = box.store('in', 'W9SSJ', 'K1ABC', varac.VMail('café', '73'))
+    from hfmodem.contact import vchat
+    box = vchat.Mailbox(tmp_path)
+    record = box.store('in', 'W9SSJ', 'K1ABC', vchat.VMail('café', '73'))
     path = tmp_path / (record['id'] + '.json')
     before = path.read_bytes()
     (tmp_path / 'index.jsonl').unlink()
-    original_open, fsync = Path.open, varac.os.fsync
+    original_open, fsync = Path.open, vchat.os.fsync
     sources, synced = [], []
 
     def opened(source, mode='r', *args, **kwargs):
@@ -59,8 +59,8 @@ def test_windows_mailbox_orphan_recovery_syncs_without_changing_record(tmp_path,
         fsync(fd)
 
     monkeypatch.setattr(Path, 'open', opened)
-    monkeypatch.setattr(varac, 'os', SimpleNamespace(name='nt', fsync=sync))
-    assert varac.Mailbox(tmp_path).read(1) == record
+    monkeypatch.setattr(vchat, 'os', SimpleNamespace(name='nt', fsync=sync))
+    assert vchat.Mailbox(tmp_path).read(1) == record
     assert len(synced) == 1 and all(stream.closed for stream in sources)
     assert path.read_bytes() == before
 
@@ -68,8 +68,8 @@ def test_windows_mailbox_orphan_recovery_syncs_without_changing_record(tmp_path,
 @pytest.mark.parametrize('store', ['mailbox', 'collection'])
 @pytest.mark.parametrize('failure', [None, 'fsync', 'replace'])
 def test_atomic_mail_writes_close_before_replace_and_failure_cleanup(tmp_path, monkeypatch, store, failure):
-    from hfmodem.contact import mail_collection, varac
-    module = varac if store == 'mailbox' else mail_collection
+    from hfmodem.contact import mail_collection, vchat
+    module = vchat if store == 'mailbox' else mail_collection
     opened = {}
     create, replace, unlink = module.tempfile.NamedTemporaryFile, module.os.replace, Path.unlink
     def temporary(*args, **kwargs):
@@ -98,7 +98,7 @@ def test_atomic_mail_writes_close_before_replace_and_failure_cleanup(tmp_path, m
         monkeypatch.setattr(module.os, 'fsync', fail_temporary)
     with pytest.raises(OSError, match=f'{failure} failed') if failure else nullcontext():
         if store == 'mailbox':
-            varac.Mailbox(tmp_path).store('in', 'W9SSJ', 'K1ABC', varac.VMail('café', '73'))
+            vchat.Mailbox(tmp_path).store('in', 'W9SSJ', 'K1ABC', vchat.VMail('café', '73'))
         else:
             mail_collection.MailCollection(SimpleNamespace(mailbox=SimpleNamespace(root=tmp_path)))._save([])
     assert opened and all(stream.closed and not path.exists() for path, stream in opened.items())
@@ -107,16 +107,16 @@ def test_atomic_mail_writes_close_before_replace_and_failure_cleanup(tmp_path, m
 
 def test_mail_stores_roundtrip_utf8_with_a_non_utf8_locale(tmp_path, monkeypatch):
     import json
-    from hfmodem.contact import mail_collection, mail_parking, varac
+    from hfmodem.contact import mail_collection, mail_parking, vchat
     original_open = Path.open
     def locale_open(path, mode='r', buffering=-1, encoding=None, *args, **kwargs):
         if 'b' not in mode and encoding in (None, 'locale'):
             encoding = 'cp1252'
         return original_open(path, mode, buffering, encoding, *args, **kwargs)
     monkeypatch.setattr(Path, 'open', locale_open)
-    box = varac.Mailbox(tmp_path)
-    row = box.store('in', 'W9SSJ', 'K1ABC', varac.VMail('café', 'café\r\n73'))
-    assert varac.Mailbox(tmp_path).read(1) == row
+    box = vchat.Mailbox(tmp_path)
+    row = box.store('in', 'W9SSJ', 'K1ABC', vchat.VMail('café', 'café\r\n73'))
+    assert vchat.Mailbox(tmp_path).read(1) == row
     parking = mail_parking.ParkedStore(tmp_path)
     try:
         row, duplicate = parking.accept(owner='W9SSJ', sender='K1ABC', recipient='W9SSJ-1',

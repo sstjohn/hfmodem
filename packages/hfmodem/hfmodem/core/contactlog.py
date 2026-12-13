@@ -189,7 +189,7 @@ def _audio_frames(path):
     return audio_info(path)
 
 
-def contact_record(session, contact, *, protocol='vara', application='VarAC'):
+def contact_record(session, contact, *, protocol='vara', application='VARA chat'):
     """The common arm schema, independent of the attended application's journal."""
     session = Path(session).resolve()
     name = f'{protocol}-chat-{session.name}-{int(contact["n"])}'
@@ -221,7 +221,7 @@ def _index(recording, directory):
 
 class ContactLog:
     """Publish contact metadata, selected audio and the full session transcript."""
-    def __init__(self, session, *, protocol='vara', application='VarAC', recording=None, mycall=None):
+    def __init__(self, session, *, protocol='vara', application='VARA chat', recording=None, mycall=None):
         self.session = Path(session).resolve()
         self.protocol, self.application = protocol, application
         self.starts = {}
@@ -426,7 +426,7 @@ class ContactLog:
             atomic_json(_absolute(directory / 'provenance.json'), record)
 
 
-def migrate_varac(sessions):
+def migrate_vchat(sessions):
     """Backfill standard arms once, without modifying any original session evidence.
 
     ``sessions`` is the explicit operator-selected session directory.
@@ -508,10 +508,10 @@ def migrate_varac(sessions):
 
 def main():
     import argparse
-    parser = argparse.ArgumentParser(description='Backfill VarAC per-contact arms and recording cutouts.')
-    parser.add_argument('--sessions', type=Path, required=True, help='directory containing the VarAC session journals')
+    parser = argparse.ArgumentParser(description='Backfill VARA chat per-contact arms and recording cutouts.')
+    parser.add_argument('--sessions', type=Path, required=True, help='directory containing the VARA chat session journals')
     args = parser.parse_args()
-    results = migrate_varac(args.sessions)
+    results = migrate_vchat(args.sessions)
     for record in results:
         print(record['arm'], record['recording']['state'], record['recording'].get('error', ''))
     return int(any(r['recording']['state'] == 'failed' for r in results))

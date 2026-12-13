@@ -3,13 +3,16 @@
 """Per-block recording cost stays bounded, and every boundary still reaches the disk."""
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
 
-from hfmodem.core import recording
-from hfmodem.tests.station.recording_support import TIMEOUT, bounded, flush, index, pcm, samples
+from hfmodem.core import capture_identity as ci, recording
+from hfmodem.tests.station.recording_support import (
+    TIMEOUT, bounded, flush, index, pcm, restore, samples, shown, snapshot,
+)
 
 FS, BLOCK = 48000, 128
 
@@ -104,18 +107,107 @@ def test_a_batch_that_cannot_be_joined_is_written_block_by_block(sessions, monke
     assert lane.queued == 0 and not lane.gaps
 
 
-def test_after_a_crash_the_disk_is_no_older_than_the_index_interval(sessions):
+def _assert_recoverable_checkpoint(root, expected, destination):
+    """The index is a cache; a pending WAV can hold its recoverable samples."""
+    source = root / expected['source']
+    pending = source.with_name('.' + source.stem + '.pending.wav')
+    assert source.is_file() or pending.is_file()
+    # Recover a disk image, without closing the live recorder and publishing its WAV.
+    restore(destination, snapshot(root))
+    recovered = recording.recover(destination, report=lambda message: None)
+    assert index(destination) == recovered
+    assert recovered['lanes']['rx']['expected'] == [
+        {key: expected[key] for key in ('source', 'actual', 'spans')}]
+    [segment] = recovered['segments']
+    assert segment['actual'] == expected['actual']
+    assert segment['spans'] == expected['spans']
+    assert segment['samples'] == expected['actual'][1] - expected['actual'][0]
+    physical = destination / segment.get('pending_source', segment['source'])
+    assert recording.wav.sealed(physical)
+    return segment
+
+
+def test_after_a_crash_the_disk_is_no_older_than_the_index_interval(sessions, tmp_path):
     rec, root = sessions('everything')
     lane = rec.stream('rx', rate=FS, clock='card')
     flush(rec)
     started = time.monotonic()
     _feed(lane, 0, 100 * BLOCK)
-    # `position` is the producer's; the drainer's own progress is the segment's coverage.
+    # `position` is the producer's; expected coverage can precede even the WAV open.
     facts = _on_disk(root, lambda f: f['lanes']['rx']['expected'][0]['actual'] == [0, 100 * BLOCK])
+    # _answer guarantees admitted PCM and its journal are flushed, without waiting for storage.
+    shown(rec)
     assert time.monotonic() - started < 4 * recording._INDEX_INTERVAL + 1
     expected = facts['lanes']['rx']['expected']
     assert len(expected) == 1 and facts['lanes']['rx']['position'] == 100 * BLOCK
-    assert (root / expected[0]['source']).exists()
+    _assert_recoverable_checkpoint(root, expected[0], tmp_path / 'recovered')
+
+
+def test_an_index_checkpoint_can_precede_the_first_wav_open(sessions, monkeypatch, tmp_path):
+    rec, root = sessions('everything')
+    lane = rec.stream('rx', rate=FS, clock='card')
+    held, release = threading.Event(), threading.Event()
+    open_file = Path.open
+
+    def held_open(path, mode='r', *args, **kwargs):
+        if mode == 'xb' and path.suffix == '.wav':
+            held.set()
+            assert release.wait(TIMEOUT), 'WAV open was not released'
+        return open_file(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', held_open)
+    try:
+        lane.push(0, pcm(0, 100 * BLOCK))
+        assert held.wait(TIMEOUT), 'drainer never reached WAV open'
+        # The disk open releases state, so publication can overtake it.
+        bounded(rec._flush_index)
+        facts = index(root)
+        [expected] = facts['lanes']['rx']['expected']
+        assert expected['actual'] == [0, 100 * BLOCK]
+        assert facts['lanes']['rx']['position'] == 100 * BLOCK
+        source = root / expected['source']
+        assert not source.exists()
+        assert not source.with_name('.' + source.stem + '.pending.wav').exists()
+    finally:
+        release.set()
+    shown(rec)
+    _assert_recoverable_checkpoint(root, expected, tmp_path / 'recovered')
+
+
+def test_an_index_checkpoint_is_recoverable_before_the_pending_wav_is_published(sessions, monkeypatch, tmp_path):
+    monkeypatch.setattr(recording.wav, 'SEGMENT_SAMPLES', 100 * BLOCK)
+    rec, root = sessions('everything')
+    capture = ci.allocate({'capture': root / 'owned'}, {'modem': 'capture'})
+    owner = ci.Recording.reserve(capture.claim('modem'), 'receive.wav', clock_id='card', continuous=True)
+    lane = rec.stream('rx', rate=FS, clock='card', ownership=owner)
+    held, release = threading.Event(), threading.Event()
+    publish_file = ci.Artifact.publish_file
+
+    def held_publication(artifact, temporary, **kwargs):
+        if temporary.name.endswith('.pending.wav'):
+            held.set()
+            assert release.wait(TIMEOUT), 'WAV publication was not released'
+        return publish_file(artifact, temporary, **kwargs)
+
+    monkeypatch.setattr(ci.Artifact, 'publish_file', held_publication)
+    try:
+        lane.push(0, pcm(0, 100 * BLOCK))
+        assert held.wait(TIMEOUT), 'storage never reached WAV publication'
+        # This barrier waits for PCM and the index, without waiting for storage.
+        shown(rec)
+        facts = index(root)
+        [expected] = facts['lanes']['rx']['expected']
+        assert expected['actual'] == [0, 100 * BLOCK]
+        assert facts['lanes']['rx']['position'] == 100 * BLOCK
+        source = root / expected['source']
+        pending = source.with_name('.' + source.stem + '.pending.wav')
+        assert not source.exists() and pending.is_file()
+        recovered = _assert_recoverable_checkpoint(root, expected, tmp_path / 'recovered')
+        assert recovered['pending_source'] == pending.relative_to(root).as_posix()
+    finally:
+        release.set()
+    flush(rec)
+    assert source.is_file() and not pending.exists()
 
 
 def test_a_new_segment_reaches_the_index_before_the_timer(sessions, monkeypatch, no_timer):

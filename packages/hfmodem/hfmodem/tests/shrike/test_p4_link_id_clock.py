@@ -237,7 +237,7 @@ def test_unlimited_receive_hold_finishes_its_reply_then_releases_for_cw(tmp_path
     first = origin+round(.923*FS)
     rx.clock = ReceiveClock(Expect.PACKET, first, .935, 1.25, 0.)
     for k, at in enumerate(range(first, 645*FS, 60000)):
-        wave = p4robusttx.robust_short(53, 'B' if k else 'A')
+        wave = p4robusttx.robust_short(53, 'AB'[k % 2])
         stream.audio[at:at+len(wave)] = wave
     seed_opening = P4Turn.seed_opening
     def seed(m, *args, **kwargs):
@@ -254,7 +254,8 @@ def test_unlimited_receive_hold_finishes_its_reply_then_releases_for_cw(tmp_path
     if refused:
         assert len(refusals) > 2 and all(e['audio_start'] < 540*FS for e in probe.emissions)
     replies = probe.emissions[1:]
-    assert replies and all(e['word'] == 'U27' for e in replies)
+    # Never the same word twice running to a decoded v53 (WS8EOC-80 12-11 06:02Z).
+    assert replies and all(e['word'] == ('U27', 'X27')[k % 2] for k, e in enumerate(replies))
     assert len(replies) == round((replies[-1]['audio_start']-replies[0]['audio_start'])/60000)+1
     assert all(abs(e['audio_start']-(first+k*60000+round(.920*FS))) < round(.035*FS)
                for k, e in enumerate(replies))
@@ -397,7 +398,7 @@ def test_close_expiry_drains_a_turn_back_reply(shape, expiry):
     reply = m.decide(due-m.lead)
     assert reply is not None
     if shape == 'peer-close':
-        assert (reply.kind, reply.word, reply.state) == (Kind.WORD, 'V27', State.IRS_CLOSE)
+        assert (reply.kind, reply.word, reply.state) == (Kind.WORD, 'X27', State.IRS_CLOSE)
     else:
         assert (reply.kind, reply.status, reply.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
     assert reply.stream_sample == due
@@ -482,7 +483,7 @@ def test_id_close_keys_turn_back_reply_and_finishes_cw_before_deadline(tmp_path,
     assert len(replies) == 1
     assert replies[0]['audio_start'] == due
     if shape == 'peer-close':
-        assert replies[0]['word'] == 'V27'
+        assert replies[0]['word'] == 'X27'
     else:
         assert replies[0]['status'] == 0x20
     ctx = turns[0].close_context

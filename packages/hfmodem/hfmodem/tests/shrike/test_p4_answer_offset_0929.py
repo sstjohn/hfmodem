@@ -29,7 +29,9 @@ def recorded_answers(arm):
 
 
 def answer(onset, decision_at, **kw):
-    m, _ = machine(role='irs', normal_ack='parity', prekey_lead=LEAD/FS, **kw)
+    # A fresh machine's register is V27, so the packet draws X27 in the slot
+    # the flight keyed V27 (S1 110.800).
+    m, _ = machine(role='irs', prekey_lead=LEAD/FS, **kw)
     m.first_body = False
     m.observe(RegisteredObservation(normal(onset), Registered.NEW), now=onset+round(.810*FS))
     return m.decide(decision_at)
@@ -41,7 +43,7 @@ def test_default_offset_replays_the_recorded_v27_keys(arm, count):
     assert len(answers) == count
     for onset, decision_at, keyed in answers:
         p = answer(onset, decision_at)
-        assert (p.word, p.stream_sample) == ('V27', keyed)
+        assert (p.word, p.stream_sample) == ('X27', keyed)
 
 
 @pytest.mark.parametrize('offset', [.900, .940])
@@ -51,7 +53,7 @@ def test_offset_moves_every_recorded_v27_key(offset):
         early = answer(onset, due-LEAD-1, answer_offset=offset)
         assert early is None
         p = answer(onset, due-LEAD, answer_offset=offset)
-        assert (p.word, p.stream_sample) == ('V27', due)
+        assert (p.word, p.stream_sample) == ('X27', due)
         assert p.stream_sample-keyed == round((offset-.920)*FS)
 
 
@@ -76,7 +78,7 @@ def test_offset_leaves_the_peers_answer_bracket_alone(offset):
                                           .24, 0, .9, word='V27')) == 96000
 
 
-@pytest.mark.parametrize('extra,offset', [((), .910), (('--p4-answer-offset', '0.9'), .900)])
+@pytest.mark.parametrize('extra,offset', [((), .925), (('--p4-answer-offset', '0.9'), .900)])
 def test_modem_flag_reaches_the_link_options(monkeypatch, extra, offset):
     assert options(monkeypatch, *extra).p4_answer_offset == offset
 

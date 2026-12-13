@@ -167,10 +167,12 @@ def admissible(row):
     return row['now_sample'] <= row['nominal_due']-NOTICE
 
 
-def test_k4spb_c2_is_answered_x27_on_its_own_slot():
+def test_k4spb_c2_is_answered_on_its_own_slot():
+    # The greeting's repeat at 26.015 draws V27 (as mon 4068.219), so c2
+    # behind our X27 to c1 draws V27.
     probe = replay('k4spb', 31.)
     (row, keyed), = decisions(probe, 28.4, 28.6)
-    assert keyed is not None and keyed['word'] == 'X27'
+    assert keyed is not None and keyed['word'] == 'V27'
     assert round(keyed['at']/FS, 3) == 29.436 and keyed['purpose'] != 'repeat-request'
     assert admissible(row) and 'read_window' not in row['work_ms']
     assert any(h['kind'] == 'normal' and h.get('status') == 0x02 and 28.4 < h['onset_sample']/FS < 28.6
@@ -181,11 +183,14 @@ def test_wm4rb_unreadable_normals_are_still_answered_in_their_slots():
     probe = replay('wm4rb', 37.)
     rows = decisions(probe, 28.4, 36.1)
     unread = [(row, keyed) for row, keyed in rows if row['reason'] == 'body unread at decision']
-    assert {round(row['at']/FS, 2) for row, _ in unread} >= {28.52, 29.77, 32.27, 34.77, 36.02}
+    # 0d2432aaf gives the newest copy the tight allowance first (K4MSU-40
+    # 12-12 19:35Z, 19.762 + 21.012). WM4RB's sums at 31.021 and 33.521
+    # now decode behind the key; their next copies carry the changed ACK.
+    assert {round(row['at']/FS, 2) for row, _ in unread} >= {28.52, 29.77, 31.02, 33.52, 36.02}
     for row, keyed in rows:
         assert admissible(row) and keyed is not None, row
     assert all(keyed['purpose'] == 'repeat-request' for _, keyed in unread)
-    assert {round(row['at']/FS, 2) for row, _ in rows if row['reason'] == 'proposal'} == {31.02, 33.52}
+    assert {round(row['at']/FS, 2) for row, _ in rows if row['reason'] == 'proposal'} == {32.27, 34.77}
 
 
 def test_a_placed_normal_is_read_before_the_robust_and_chirp_probes(monkeypatch):

@@ -37,7 +37,7 @@ not learn that the three skipped were the WW2MI tests.
 Each body, and what "repairable" means for it:
 
   ``rf-corpus`` beside this checkout holds the off-air recordings that are not this
-  repo's own captures, with their hashes in ``rf-corpus/CHECKSUMS``. Present means
+  repo's own captures, with their hashes in the corpus checksum manifest. Present means
   it should be whole.
 
   The session recordings used to measure the BW500 and BW2300 alphabets are 92 MB
@@ -47,23 +47,23 @@ Each body, and what "repairable" means for it:
   still go through their decoder assertions. Its home is ``tools/arbiters.env``,
   beside `PMON_ORACLE`.
 
-  ``working/ardop/reference/`` holds besra's ground-truth renders. Git-ignored per
+  ``data/evidence/ec867fa5da22611b2657285b4a463c297c99a6e1d454269a263c75b82f6bf96e/`` holds besra's ground-truth renders. Git-ignored per
   that tree's own reading discipline, but cloned from a public repository — so an
   incomplete clone is repairable, and the skip names the command.
 
-  ``working/pactor`` is committed and denied at the publication boundary by
+  ``data/evidence/dcd97901d22afc0449a1afa0fa5614fcbc8e2a5db6c13d34df03ac5c6081db1d`` is committed and denied at the publication boundary by
   ``publish/manifest.toml``, so it is in every clone and in no distribution. A file
   missing from it is a damaged checkout, not material nobody downloaded. The
   silent-gateway recordings under it are the exception and are held to the other
   rule: they were made here and are in no clone at all.
 
-  ``working/winlink`` holds both an arbiter produced outside this project, which is
+  ``data/evidence/fe963ca121d31a6ba70e165e40a327a157184993e83fb4fc7987cef4f3377975`` holds both an arbiter produced outside this project, which is
   committed, and WW2MI's own turn, which was cut out of a receive recording on this
   machine and is not. Same directory, opposite readings.
 
-  This station's own session records under ``working/`` and ``logs/`` are written by
+  This station's own session records under ``data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/`` and ``logs/`` are written by
   a run and ignored by git, so nobody else can produce them. So are the KiwiSDR
-  recordings of sabir's first transmission under ``captures/``, which are the only
+  recordings of sabir's first transmission under ``data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/``, which are the only
   fading channel any sabir result is measured on.
 """
 from __future__ import annotations
@@ -166,7 +166,7 @@ def test_the_working_record_shrike_is_measured_on_is_reachable():
                repairable=archive.ARCHIVE.is_dir(),
                at=archive.ARCHIVE,
                what="committed working-record files",
-               how="git holds them, so `git checkout -- working/pactor` restores "
+               how="restore the tracked PACTOR fixtures from version control to recover "
                    "them on a source tree; from a distribution they are gone by "
                    "design.")
 
@@ -307,7 +307,7 @@ def test_the_winlink_specimen_the_codec_is_measured_against_is_reachable():
                repairable=winlink.FIXTURES.is_dir(),
                at=winlink.FIXTURES,
                what="winlink specimen files",
-               how="git holds them, so `git checkout -- working/winlink` restores "
+               how="restore the tracked mail fixtures from version control to recover "
                    "them on a source tree; from a distribution they are gone by "
                    "design.")
 
@@ -318,7 +318,7 @@ def test_the_cms_turn_the_winlink_layer_is_measured_against_is_reachable():
                at=winlink.FIXTURES,
                what="WW2MI's recovered turn",
                how="It was cut out of a receive recording on the machine that made "
-                   "it -- see working/winlink/SOURCE.txt -- so a clone never has "
+                   "it -- see the mail fixture provenance -- so a clone never has "
                    "it and nobody else can restore it.")
 
 

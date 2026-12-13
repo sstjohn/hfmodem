@@ -6,8 +6,8 @@
 Both arms sent the first data body after the grant, drew X27, sent counter 1
 as a normal frame, drew X27 then Z27 twice, closed with 0x20 and short v37,
 drew Z27 to every copy, and ended "close silence" while the gateway was still
-keying Z27 on its raster (captures/onair-0930-1512/stream.flac 41.591-52.191 s,
-captures/onair-0930-1510/witness.wav 41.54-62.16 s).
+keying Z27 on its raster (data/evidence/c16d3282ca5dbdb9f16ba2cff00f35b014418678d41d7ec1869656074c328f12/stream.flac 41.591-52.191 s,
+data/evidence/aaf1c10a8481045867e1c6ac2138bf4b75ba293fa3c93b429dd7caeeb77fde13/witness.wav 41.54-62.16 s).
 """
 
 import json
@@ -26,7 +26,7 @@ BLOCK = b';FW: W9SSJ\r[Pat-1.0.0-B2FHM$]\r;PR: 16377127\r; K4MSU DE W9SSJ (EN63b
 
 
 def granted(ladder):
-    m, a = machine(role="irs", data="body" if ladder == "none" else ladder, normal_ack="parity")
+    m, a = machine(role="irs", data="body" if ladder == "none" else ladder)
     a.on_host_data(BLOCK)
     m._body(GRANT - round(.93 * FS), 0x40, State.IRS_BREAKIN)
     request = m.keyed()
@@ -48,13 +48,24 @@ def answered(m, name):
     return m.keyed()
 
 
+def refused_in_every_form(m):
+    """A refused normal short goes again in each form below it, as VE3KPG's
+    did (S1 93.350, stock at both ends), and only a refused chirp closes."""
+    assert answered(m, "Z27").value == 8
+    assert answered(m, "X27").value == 59
+    assert [answered(m, name).level for name in ("U27", "Z27", "Z27")] == [4, 3, 2]
+    assert answered(m, "Z27").value == 55
+    assert answered(m, "U27").kind == Kind.CHIRP
+    assert answered(m, "Z27").kind == Kind.CHIRP
+    return answered(m, "Z27")
+
+
 def test_k4msu_1512_refused_close_is_not_silence():
     m, c0 = granted("none")
     c1 = answered(m, "X27")
     assert c1.kind == Kind.NORMAL and c1.status == 1 and c1.payload.startswith(b'PR: 16377127')
     assert answered(m, "X27").payload == c1.payload
-    assert answered(m, "Z27").payload == c1.payload
-    close = answered(m, "Z27")
+    close = refused_in_every_form(m)
     assert close.kind == Kind.BODY and close.status == 0x20 and m.state == State.ISS_CLOSE
     shorts = 0
     while (p := answered(m, "Z27")) is not None:
@@ -78,8 +89,7 @@ def test_unanswered_close_is_still_silence_after_three_shorts():
 def test_v27_change_to_closing_body_allows_v27_to_v37():
     m, _ = granted('none')
     answered(m, 'X27')
-    answered(m, 'Z27')
-    close = answered(m, 'Z27')
+    close = refused_in_every_form(m)
     assert close.status == 0x20
     assert answered(m, 'V27').value == 37
     assert answered(m, 'V27') is None
@@ -93,7 +103,7 @@ def test_odd_counter_ack_does_not_hold_v27_through_close(body_answer):
     Precede that close with an acknowledged odd-counter packet; also cover
     a peer that answers 0x20 itself with V27.
     """
-    m, a = machine(data='body', app_done=True, normal_ack='parity')
+    m, a = machine(data='body', app_done=True)
     a.on_host_data(b'A'*32)
     m._begin_data_turn(round(1536.707*FS))
     m.keyed()
@@ -144,33 +154,38 @@ def test_changed_stream_can_confirm_the_previous_v37_after_a_repeat_keyed():
 
 def test_two_refusals_return_to_the_ladder_only_once_per_data_turn():
     m, c0 = granted("chirp")
-    first = answered(m, "X27")
+    # Row 14: V27 opens the ladder and re-sends the body's bytes (k0003
+    # 1461.861 -> 1462.187); X27 continues in a c1 normal short (row 13).
+    first = answered(m, "V27")
     assert first.kind == Kind.SHORT and first.value == 13
+    # k0003 1462.187, 1463.437: a changed word takes v13, U27 each announcing short.
     assert answered(m, "X27").value == 49
-    assert answered(m, "X27").value == 53
-    answered(m, "X27")
+    assert answered(m, "U27").value == 53
+    answered(m, "U27")
     chirp = m.last
     assert chirp.kind == Kind.CHIRP and chirp.status == 0x61 and len(chirp.payload) == 22
     assert answered(m, "Z27").kind == Kind.CHIRP
     again = answered(m, "Z27")
     assert again.kind == Kind.SHORT and again.value == 13 and m.state == State.ISS_LADDER
-    assert m.outbox.queued and bytes(m.outbox.arq._outbuf).startswith(b'PR: 16377127')
+    # The body's V27 opened the ladder and committed nothing (k0003 1473.710,
+    # 1477.460), so the queue holds the turn from its first byte.
+    assert m.outbox.queued and bytes(m.outbox.arq._outbuf).startswith(c0.payload + b'PR: 16377127')
     assert answered(m, "X27").value == 49
-    assert answered(m, "X27").value == 53
-    retry = answered(m, "X27")
+    assert answered(m, "U27").value == 53
+    retry = answered(m, "U27")
     assert (retry.kind, retry.status, retry.payload) == (Kind.CHIRP, 0x61, chirp.payload)
     assert answered(m, "Z27").kind == Kind.CHIRP
     close = answered(m, "Z27")
     assert (close.kind, close.status, m.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
     assert m.reason == "data refused twice by Z27"
     assert m.counter == 1 and not m.outbox.inflight
-    assert bytes(m.outbox.arq._outbuf) == BLOCK[len(c0.payload):]
+    assert bytes(m.outbox.arq._outbuf) == BLOCK
 
 
-@pytest.mark.parametrize("name", ["V27", "T27", "U27"])
+@pytest.mark.parametrize("name", ["V27", "U27"])
 def test_word_yield_exhaustion_closes_after_the_peer_changes_word(name):
     """Ordinary exhaustion retains the existing changed-word close proof."""
-    m, a = machine(role="irs", data="body", normal_ack="parity")
+    m, a = machine(role="irs", data="body")
     a.on_host_data(BLOCK)
     m._body(0, 0x40, State.IRS_BREAKIN)
     m.keyed()
@@ -209,7 +224,7 @@ def held_close_2028():
     """Keep the recorded body transcript under the no-ladder policy.
 
     The peer held V27 on every key. The tape's third V27 drew our close; under
-    word-yield DESIGN-V2 Unit A (working/p4-plan-0930/p4-word-yield-recovery-1004)
+    word-yield DESIGN-V2 Unit A (data/evidence/61bb2a7356b266521fabd8d7d93e38719f141e45a92b227b3841c4e86ec3d9ec)
     it draws a third data copy instead. From there the same held V27 is modeled
     at the recorded lag on each key, through ordinary exhaustion to close and v37.
     """
@@ -217,7 +232,7 @@ def held_close_2028():
     heard = [h for h in probe['heard'] if h['word'] == 'V27'
              and h['outcome'] == 'confirmed' and not h['provisional']]
     assert len(heard) == 5
-    m, a = machine(role='irs', data='body', normal_ack='parity')
+    m, a = machine(role='irs', data='body')
     payload = bytes.fromhex(next(e['payload'] for e in probe['emissions'] if e.get('payload')))
     a.on_host_data(payload)
     m._body(heard[0]['responds_to'], 0x40, State.IRS_BREAKIN)

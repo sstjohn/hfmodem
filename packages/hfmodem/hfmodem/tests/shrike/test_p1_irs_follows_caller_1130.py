@@ -8,7 +8,7 @@ ran out, it went quiet and re-placed its grid, and its data packets then
 arrived 54-63 ms later in the cycle than its call frames had. The called grid
 stayed where the call put it, so every hold window closed 18-27 ms before the
 packet ended and no packet's CRC was ever read. The responder locks to the
-master's bursts (pactor1-timing.md sec 8); these hold it to that.
+caller’s bursts (pactor1-timing.md sec 8); these hold it to that.
 """
 from __future__ import annotations
 

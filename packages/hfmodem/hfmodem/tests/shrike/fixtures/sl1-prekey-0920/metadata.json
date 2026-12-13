@@ -1,7 +1,7 @@
 [
   {
     "file": "ve3kpg-long-ch12-lead.wav",
-    "source": "captures/onair-0920-2224/hold_53.wav",
+    "source": "data/evidence/8de3a38322d771c0ee8416942ba644abf5e1274fd0f8457f63274610c77fcee8/hold_53.wav",
     "source_sha256": "f50fcfe9f28970d7abee6ae2f121d3a9f3a5f4903011267d4fd3432b6a6fe1da",
     "source_channel": 0,
     "start_sample": 8233590,
@@ -19,7 +19,7 @@
   },
   {
     "file": "ve3kpg-long-ch5-lead.wav",
-    "source": "captures/onair-0920-2224/hold_57.wav",
+    "source": "data/evidence/7226b94251684e2800dc39f5eaabb3f95ea6029f0872d8fe281f4b95291d4f93/hold_57.wav",
     "source_sha256": "97806c76489a7aafbc953c4c6a294620251085182f473fe9846a1f5897d4e6a3",
     "source_channel": 0,
     "start_sample": 9133590,

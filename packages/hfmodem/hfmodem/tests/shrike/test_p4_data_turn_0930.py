@@ -40,9 +40,10 @@ def test_k0003_fs_status_40_is_delivered_once_and_acked_even_during_a_request(ro
     if role == 'irs':
         m._body(0, 0x40, State.IRS_BREAKIN)
         m.keyed()
-    for at in (FS, FS+CYCLE):
+    # The repeat draws the other word: mon 4064.474 X27, 4068.219 V27.
+    for at, expected in ((FS, 'X27'), (FS+CYCLE, 'V27')):
         p = receive(m, at, b'FS YY\r')
-        assert p.kind == Kind.WORD and p.word == 'X27'
+        assert p.kind == Kind.WORD and p.word == expected
         m.keyed()
         assert m.state == State.IRS_ANSWER
     assert received == [b'FS YY\r']
@@ -63,7 +64,8 @@ def test_y27_data_reply_commits_last_field_before_delivering_fs(status):
     m.keyed()
     assert delivered == [b'FS Y\r'] and bytes(a._outbuf) == b'message bytes'
     repeat = receive(m, T+CYCLE, b'FS Y\r', status)
-    assert repeat.kind == Kind.WORD and repeat.word == p.word
+    # mon 4064.474 X27, 4068.219 V27: a decoded repeat draws the other word.
+    assert repeat.kind == Kind.WORD and repeat.word != p.word
     assert delivered == [b'FS Y\r']
 
 
@@ -171,6 +173,7 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
     from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
     from hfmodem.tests.shrike.test_p4_mail_0927 import options
     from hfmodem.tests.shrike.test_p4_breakin_v27_0929 import X27_2327, GRID
+    from hfmodem.tests.shrike.test_p4_grant_flights_1212 import unasked
     from hfmodem.winlink import B2FSession, MailClient, compose
 
     capture = CAPTURES/'onair-0929-2327'
@@ -207,18 +210,11 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
     tx.p4_link_host, tx.p4_link_mail = host, mail
     # 2327 read the first grant after its decision, then answered its repeat.
     # Preserve that recorded deadline independently of decoder CPU speed.
-    read_window = tx.sessrx.p4.read_window
-    late_until = 0
-    stream.sample_now = lambda: max(stream.pos, late_until)
-    def recorded_delay(*args, **kwargs):
-        nonlocal late_until
-        records = read_window(*args, **kwargs)
-        for reg in records:
-            obs = reg.observation
-            if obs.kind == Kind.BODY and abs(obs.stream_sample-5716972) < FS//100:
-                late_until = obs.stream_sample+T-round(.044*FS)+1
-        return records
-    monkeypatch.setattr(tx.sessrx.p4, 'read_window', recorded_delay)
+    # The clock is past that deadline before the read starts: a step inside
+    # the read would be measured as the read's own cost.
+    grant = 5716972
+    late_until = grant+T-round(.044*FS)+1
+    stream.sample_now = lambda: max(stream.pos, late_until if stream.pos >= grant+round(.800*FS) else 0)
     emitted, settled, received, waves = [], [], [], []
     original_settle, original_deliver = host.arq.settle_bytes, host.deliver
     def settle(data):
@@ -226,6 +222,10 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
         original_settle(data)
         assert host._txbuf == host.arq._buffer_raw == len(host.arq._outbuf)+len(host.arq._p4_lent)
     def deliver(data):
+        if data == b'FS Y\r' and fs_reply == 'last-body':
+            # Row 22: Y27 takes the offer before its body queues the message
+            # (k0003 1477.460 -> 1480.887).
+            assert host._txbuf == host.arq._buffer_raw == 0 and not host.arq._p4_lent
         received.append(data)
         original_deliver(data)
     monkeypatch.setattr(host.arq, 'settle_bytes', settle)
@@ -253,7 +253,8 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
             return p
         answer = p.stream_sample+T
         if p.kind in (Kind.BODY, Kind.NORMAL) and p.payload:
-            np.testing.assert_array_equal(waves[-1], (p4breakintx.changeover_packet if p.kind == Kind.BODY else p4shorttx.short_packet)(p.payload, p.status))
+            np.testing.assert_array_equal(waves[-1], p4breakintx.changeover_packet(p.payload, p.status, word_render='stock')
+                                          if p.kind == Kind.BODY else p4shorttx.short_packet(p.payload, p.status, header=p.header))
             last = not host.arq._outbuf
             if phase == 'proposal' and last and fs_reply == 'last-body':
                 phase = 'fs'
@@ -294,7 +295,11 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
             place(answer, stock.word('V27', cfo=peer_cfo))
         return p
     monkeypatch.setattr(P4Turn, 'keyed', peer)
-    onair._run_p4_link(tx, stream, GRID)
+    # WS8EOC's c3 at 114.753 ends "WS8EOC >" and padding; the flight keyed
+    # its word there and asked first to the fill at 117.253, which the tape
+    # granted. The replay follows that path.
+    with unasked(115.673):
+        onair._run_p4_link(tx, stream, GRID)
     assert session.done and not session.failure, (session.stage, session.failure, phase)
     assert phase == 'done' and tx.p4_probe.reason == 'close acknowledged'
     assert session.sent_mids == [message.mid]
@@ -318,7 +323,10 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
     if fs_reply == 'hold':
         assert idle_count == 3
     elif fs_reply == 'last-body':
-        assert any(e['event'] == 'data-reply-ack' for e in tx.p4_probe.link_events)
+        offer = next(p for p in emitted if p.payload and p.final)
+        assert any(e['event'] == 'IssAck' and e['word'] == 'Y27'
+                   and e['verdict'] == 'ack' and e['responds_to'] == offer.stream_sample
+                   for e in tx.p4_probe.link_events)
 
 
 def test_empty_grant_replies_do_not_extend_the_hold_backstop():

@@ -229,7 +229,9 @@ def test_final_admission_rechecks_current_rendered_peer_span():
         assert m.peer_span_fits(p, len(audio), 4800)
         # A newer protected phase can arrive between the two admission checks.
         # Isolate span from identity/generation; never shorten the rendered word.
-        m.peer_phase = replace(m.peer_phase, onset=m.peer_phase.onset-960)
+        # 50 ms takes its 106 ms before the next long under the 75 ms a stock
+        # word leaves (S2 85.882).
+        m.peer_phase = replace(m.peer_phase, onset=m.peer_phase.onset-2400)
         assert not m.peer_span_fits(p, len(audio), 4800)
         attempted.append((p.stream_sample, len(audio)))
         tx.p4_tx_admit()

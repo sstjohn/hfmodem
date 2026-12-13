@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[5]
 PACKAGES = REPO / "packages"
 
 LAYERS = {
-    0: {"core", "ax25"},
+    0: {"core", "ax25", "evidence_locations"},
     1: {"brubru", "shrike", "kestrel", "besra", "sabir", "lanner", "bateleur",
         "macagua", "merlin"},
     2: {"station", "monitor"},
@@ -36,7 +36,8 @@ hfmodem.besra.host.run_server -> hfmodem.winlink
 hfmodem.besra.host.run_server -> hfmodem.winlink.message
 hfmodem.besra.sim.echo -> hfmodem.besra.host.modem_core
 hfmodem.brubru.host.mail -> hfmodem.winlink.client
-hfmodem.contact.varac -> hfmodem.bbs.frontends.varac
+hfmodem.contact.pchat -> hfmodem.bbs.frontends.ptc
+hfmodem.contact.vchat -> hfmodem.bbs.frontends.vchat
 hfmodem.core.config -> hfmodem.winlink.session
 hfmodem.kestrel.arq.modem -> hfmodem.kestrel.host.modem_core
 hfmodem.kestrel.arq.run_pair -> hfmodem.kestrel.host.server
@@ -66,8 +67,9 @@ hfmodem.station.chat -> hfmodem.contact.chat_controller
 hfmodem.station.chat -> hfmodem.contact.chat_session
 hfmodem.station.chat -> hfmodem.contact.chat_state
 hfmodem.station.chat -> hfmodem.contact.slots
-hfmodem.station.chat -> hfmodem.contact.varac
-hfmodem.station.mail -> hfmodem.winlink""".splitlines())
+hfmodem.station.chat -> hfmodem.contact.vchat
+hfmodem.station.mail -> hfmodem.winlink
+hfmodem.station.pskreporter -> hfmodem""".splitlines())
 
 
 def _module(path, root):
@@ -357,7 +359,7 @@ def test_nothing_shipping_points_at_the_repositories_this_was_merged_from():
     resolves on the machine where the merge happened is the worst kind — it works
     here and nowhere else, and it silently reads code that is no longer the code.
 
-    `working/` is exempt: it *is* the record of those trees, and rewriting its
+    `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` is exempt: it *is* the record of those trees, and rewriting its
     references would falsify it.
     """
     roots = [PACKAGES / d / d for d in ("hfmodem", "hfhost", "creance")]

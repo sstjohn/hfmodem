@@ -3,11 +3,11 @@
 import pytest
 
 from hfmodem.contact import chat_state as s
-from hfmodem.contact import varac as v
+from hfmodem.contact import vchat as v
 from hfmodem.contact.chat_channels import Channel, vara_channel
 from hfmodem.contact.chat_link import LinkEvent
 from hfmodem.tests.contact.test_chat_controller import adapter, execute
-from hfmodem.tests.contact.test_varac import Desk, Host
+from hfmodem.tests.contact.test_vchat import CQ_DONE, Desk, Host
 
 
 @pytest.mark.parametrize('loss', ['connected-gap', 'unknown-write'])
@@ -41,7 +41,7 @@ def test_fenced_attachment_finishes_close_and_contact(loss, disconnects):
 
 def test_saved_channel_unsuffixed_cq_can_be_answered():
     desk = Desk(**{'CONNECT W9SSJ K7QB': ['OK']})
-    desk.flow._channel = Channel('explicit20', 'vara', 20, 14120000, 14120000, 'varac')
+    desk.flow._channel = Channel('explicit20', 'vara', 20, 14120000, 14120000, 'vchat')
     desk.flow.dial = 14120000
     desk.hear('CQFRAME K7QB 500')
     entry = desk.session.heard[-1]
@@ -56,7 +56,7 @@ def test_saved_channel_unsuffixed_cq_can_be_answered():
 
 def test_broadcast_slot_selection_respects_saved_channel_without_slots():
     desk = Desk(kiss=True)
-    desk.flow._channel = Channel('explicit20', 'vara', 20, 14120000, 14120000, 'varac')
+    desk.flow._channel = Channel('explicit20', 'vara', 20, 14120000, 14120000, 'vchat')
     desk.flow.dial = 14120000
     desk.do('/auto off')
     armed = desk.armed[:]
@@ -82,3 +82,25 @@ def test_six_metre_default_channel_supports_startup_and_band_transitions():
     desk.do('/band 20')
     assert desk.flow.band == 20 and desk.flow.dial == 14105000
     assert not desk.kinds('error')
+
+
+def test_saved_channel_without_slots_calls_an_unsuffixed_cq_on_its_dial():
+    desk = Desk(**{'CQFRAME W9SSJ 500': CQ_DONE})
+    desk.flow._channel = Channel('explicit20', 'vara', 20, 14120000, 14120000, 'vchat')
+    desk.flow.dial = 14120000
+    desk.do('/cq')
+    assert [line for line in desk.sent if line.startswith('CQFRAME')] == ['CQFRAME W9SSJ 500'] * 2
+    assert 'calling CQ 1/2 on 14120.000 kHz, no slot at 500 Hz' in desk.said
+    assert set(desk.tunes) == {14120000}
+
+
+def test_a_foreign_pending_between_frames_keeps_the_slot_cq():
+    frame = 'CQFRAME W9SSJ-1 500'
+    desk = Desk(**{frame: CQ_DONE})
+    desk.session.command('/cq 1')
+    desk.drive(until=lambda: desk.sent.count(frame) == 1 and not desk.host.client.ptt
+               and not desk.host.client.pending)
+    desk.hear('PENDING', 'CANCELPENDING')    # another station's frame on the calling frequency
+    desk.drive()
+    assert desk.sent.count(frame) == 2
+    assert 14_104_250 in desk.tunes[2:]

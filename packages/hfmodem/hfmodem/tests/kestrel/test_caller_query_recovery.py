@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from scipy.io import wavfile
 from hfmodem.contact.slots import Mixer
-from hfmodem.contact.varac import frame_message
+from hfmodem.contact.vchat import frame_message
 from hfmodem.tests.evidence import CORPUS,require_input
 from hfmodem.kestrel.vara import vara_arq as A,vara_frames as F,vara_mfsk as M
 from .test_responder_control_stream import station,feed

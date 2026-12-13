@@ -579,7 +579,6 @@ const paletteActions = [
   ['Back', 'AwayBack', 'away.back', []],
   ['Follow', 'FollowSet', 'follow.set', [['target', 'Slot, cf, all, kHz or off', 'target']]],
   ['Band', 'BandSet', 'band.set', [['band_m', 'Band (metres)', 'number']]],
-  ['Band ready', 'BandReady', 'band.ready', [['ready', 'Ready', 'boolean']]],
   ['Beacon schedule', 'BeaconConfigure', 'beacon.configure', [['minutes', 'Minutes (blank for off)', 'optional-number']]],
   ['Beacon once', 'BeaconOnce', 'beacon.once', [['force', 'Override detected occupancy', 'boolean']]],
   ['Select broadcast slot', 'BroadcastSelect', 'broadcast.select', [['slot', 'Slot (blank for CF)', 'optional-number']]],

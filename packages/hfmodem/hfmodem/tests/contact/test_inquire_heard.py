@@ -3,8 +3,8 @@
 """Documented LHR request through the operator command; fake host only."""
 import pytest
 
-from hfmodem.contact import varac as v
-from hfmodem.tests.contact.test_varac_bbs import linked
+from hfmodem.contact import vchat as v
+from hfmodem.tests.contact.test_vchat_bbs import linked
 
 
 @pytest.mark.parametrize('command', ['/inquire heard', '/tag LHR'])

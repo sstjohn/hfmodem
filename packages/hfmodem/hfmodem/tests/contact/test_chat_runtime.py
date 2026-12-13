@@ -5,14 +5,14 @@ import pytest
 from threading import Event, Thread, get_ident
 
 from hfmodem.contact import chat_state as s
-from hfmodem.contact import varac as v
+from hfmodem.contact import vchat as v
 from hfmodem.contact.chat_controller import Controller
 from hfmodem.contact.chat_session import SessionAdapter
 from hfmodem.contact.data_writer import DataWriter
 from hfmodem.kestrel.host.vara_modem import PayloadBoundary
 from hfmodem.kestrel.vara.ledger import PayloadLedger
 from hfmodem.station.chat import PrivateSession, ReceiveSink
-from hfmodem.tests.contact.test_varac import Desk, Socket
+from hfmodem.tests.contact.test_vchat import Desk, Socket
 
 
 class Fence:

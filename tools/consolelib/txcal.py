@@ -20,7 +20,7 @@ from pathlib import Path
 import re
 from types import SimpleNamespace
 
-from hfmodem.contact.varac import CALLING_HZ
+from hfmodem.contact.vchat import CALLING_HZ
 from . import arm, operator, rtty, station
 
 HOLDS = SimpleNamespace(name='vara', lock=operator.mode_root('vara-txcal') / 'arm.lock',

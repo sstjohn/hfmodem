@@ -161,8 +161,8 @@ def parse_action(line):
         return s.ChatClose(line[5:] or '73')
     if command == '/follow' and len(args) == 1:
         return s.FollowSet(None if args[0] == 'off' else int(args[0]) if args[0].isdigit() else args[0])
-    if command == '/band' and len(args) == 1:
-        return s.BandReady(args[0] == 'ready') if args[0] in ('ready', 'unready') else s.BandSet(int(args[0]))
+    if command == '/band' and len(args) == 1 and args[0].isdigit():
+        return s.BandSet(int(args[0]))
     if command == '/auto' and args in (['on'], ['off']):
         return s.AutoSet(args[0] == 'on')
     if command == '/verbose' and args in (['on'], ['off']):

@@ -20,12 +20,13 @@ import pytest
 
 from hfmodem.shrike.p4observation import Kind
 from hfmodem.shrike.p4receiver import Emission, P4Receiver, Role
-from hfmodem.shrike.p4turn import TURNAROUND_S, State, T as DEFAULT_TIMING
+from hfmodem.shrike.p4turn import State
 from hfmodem.tests.shrike.test_p4turn import FS, body, machine, word
 from hfmodem.tests.shrike.test_p4_part_a_1011 import packet
 
 SID = b'[BPQ-6.0.24.1-B2FIHJM$]\rFC EM TJKYEJMWHHJW 1234 567 0\r'
 MS = FS // 1000
+GREETING = b'[BPQ-6.0.25.1-B2FWIHJM$]\r\rde N9'
 
 
 def at(seconds):
@@ -33,8 +34,8 @@ def at(seconds):
 
 
 # Tape timing stays explicit when the station default changes.
-T = DEFAULT_TIMING | dict.fromkeys((Kind.SHORT, Kind.BODY, Kind.NORMAL), .926)
-STOCK = dict(answer_offset=.926, turnaround=TURNAROUND_S, breakin='stock')
+T = {Kind.SHORT: .926, Kind.BODY: .926, Kind.NORMAL: .926, Kind.LONG: 3.4, Kind.CHIRP: 3.4}
+STOCK = dict(answer_offset=.926, long_answer_offset=3.4, breakin='stock')
 STOCK_LINK = {f'p4_{name}': value for name, value in STOCK.items()}
 
 
@@ -95,12 +96,12 @@ def test_ky2d_data_follows_only_the_gateways_body_grant_and_its_v27_acks_it():
     hear(m, rx, word('V27', ack, responds_to=None).observation)
     after = m.decide(ack + round(.300 * FS))
     assert after.payload and after.payload == SID[31:31 + len(after.payload)]
-    assert after.stream_sample == ack + round(.33 * FS)
+    assert after.stream_sample == p.stream_sample + at(1.25)
     assert a.tx_acked_bytes == 31
 
 
-def test_old_turnaround_keys_on_our_own_raster():
-    m, _, rx = client(turnaround=.300)
+def test_our_turn_keys_on_our_own_raster():
+    m, _, rx = client()
     request_after_normal(m, rx)
     grant = at(1460.000)
     hear_body(m, rx, grant, b'', 0x40)
@@ -226,6 +227,8 @@ def test_another_slot_does_not_silence_an_unread_stock_grant(answer_state):
 @pytest.mark.parametrize('state', [State.IRS_BREAKIN, State.ISS_GRANT])
 @pytest.mark.parametrize('status', [0x40, 0x41, 0x42, 0x43])
 def test_only_a_c0_idle_body_grants_the_stock_turn(state, status):
+    # After our request, any fill body is the peer's counter (WS8EOC-40
+    # 12-12 14:33Z 37.859, status 0x00); after a grant body only c0 is.
     m, _, rx = client()
     request_after_normal(m, rx)
     if state == State.ISS_GRANT:
@@ -236,15 +239,17 @@ def test_only_a_c0_idle_body_grants_the_stock_turn(state, status):
     onset = m.last.stream_sample + at(.924)
     hear_body(m, rx, onset, b'', status)
     p = answer(m, rx, onset)
-    assert bool(p.payload) == (status == 0x40)
+    assert bool(p.payload) == (status == 0x40 or state == State.IRS_BREAKIN)
     if status == 0x40:
         assert (p.kind, p.status, p.payload) == (Kind.BODY, 0, SID[:31])
 
 
 @pytest.mark.parametrize('breakin', ['stock', 'body'])
-def test_a_held_v27_run_with_ladder_entry_requests_stock_turn_before_data(breakin):
+def test_a_held_v27_run_with_ladder_entry_hands_the_stock_turn_over(breakin):
     m, a, rx = client(breakin=breakin, turn_entry='ladder')
-    hear_body(m, rx, at(10), b'gateway greeting\r', 0)
+    # A full greeting body draws a word (k0003 1456.911 X27); a padded one
+    # draws the request while bytes wait.
+    hear_body(m, rx, at(10), GREETING, 0)
     held = answer(m, rx, at(10))
     assert held.kind == Kind.WORD and held.word != 'Y27'
     copies = 2 if breakin == 'stock' else 24
@@ -255,22 +260,14 @@ def test_a_held_v27_run_with_ladder_entry_requests_stock_turn_before_data(breaki
             assert not any(e['event'] == 'peer-v27-run-exit' for e in m.link_events)
     assert a.tx_acked_bytes == 0 and not m.app_done and m.close_context is None
     if breakin == 'stock':
-        assert not any(e['event'] in ('peer-v27-run-exit', 'turn') for e in m.link_events)
-        request = m.decide(m._next.stream_sample - m.lead)
-        assert request is not None and m.can_key(request)
-        assert request.control_run is not None
-        assert (request.kind, request.status, request.payload, request.state,
-                request.purpose) == (Kind.BODY, 0x40, b'', State.IRS_BREAKIN, 'gateway-irs')
-        # The run asks for a turn; only the peer's grant admits data. This
-        # client already completed its first-body ladder before the greeting.
-        from hfmodem.tests.shrike.test_p4_offered_turn_1128 import step
-        m.keyed(request.stream_sample)
-        rx.note_emission(Emission(Kind.BODY, Role.ISS, request.stream_sample, .796,
-                                  packet_reply=True))
-        data = step(m, rx, 'V27', request)
-        assert data.kind == Kind.NORMAL and data.payload
-        assert data.payload == SID[:len(data.payload)]
+        # Two V27s behind our words hand us the turn: no tape shows a request
+        # there (WS8EOC-80 12-12 04:48Z, 35 V27s unanswered; K4MSU-80 12-11
+        # 23:26Z), and the granted side keys 0.325 s after the V27.
         assert any(e['event'] == 'turn' for e in m.link_events)
+        data = m.decide(m._next.stream_sample - m.lead)
+        assert data is not None and m.can_key(data)
+        assert data.stream_sample == held.stream_sample + at(2.5)
+        assert data.kind == Kind.NORMAL and data.payload == SID[:len(data.payload)]
         assert a.tx_acked_bytes == 0
         return
     exit, = [e for e in m.link_events if e['event'] == 'peer-v27-run-exit']
@@ -292,9 +289,12 @@ def test_unqualified_v27_words_do_not_supply_standing_run_evidence(extent):
     assert not m.app_done and m.close_context is None and a.tx_acked_bytes == 0
 
 
-@pytest.mark.parametrize('breakin,granted', [('stock', False), ('body', True)])
+# Under the default entry this was pinned ungranted until K4MSU-80 12-11
+# 23:26Z stood V27 for 34 s behind our repeat words: two V27s behind words of
+# ours are a grant on tape (`P4Turn._standing_v27_turn`).
+@pytest.mark.parametrize('breakin,granted', [('stock', True), ('body', True)])
 @pytest.mark.parametrize('extent', [None, .796])
-def test_an_opening_recovery_v27_run_grants_only_under_the_old_entry(breakin, granted, extent):
+def test_an_opening_recovery_v27_run_grants_the_turn(breakin, granted, extent):
     m, a = machine(data='body', prekey_lead=.025, **{**STOCK, 'breakin': breakin})
     a.on_host_data(SID)
     m.seed_opening([dict(audio_start=at(8), value=7),
@@ -376,7 +376,7 @@ def test_a_long_offering_the_turn_is_answered_with_the_body_request(onset, statu
     m, _, rx = client()
     p = long_offer(m, rx, at(onset), status)
     assert (p.kind, p.status, p.state) == (Kind.BODY, 0x40, State.IRS_BREAKIN)
-    assert p.stream_sample == at(onset) + at(3.400)
+    assert p.stream_sample == at(onset) + at(T[Kind.LONG])
     assert m.peer_span_fits(p, at(.796), at(.1))
 
 
@@ -388,9 +388,8 @@ def test_stock_long_answer_offset_keys_where_va3ztf_and_ky2d_did(onset, status, 
     assert abs(p.stream_sample - at(stock)) <= 4 * MS
 
 
-@pytest.mark.parametrize('turnaround', [0., .33])
-def test_old_entry_asks_a_long_peer_with_a_bare_y27(turnaround):
-    m, _, rx = client(breakin='body', turnaround=turnaround)
+def test_old_entry_asks_a_long_peer_with_a_bare_y27():
+    m, _, rx = client(breakin='body')
     p = long_offer(m, rx, at(99.600), 0x40)
     assert (p.kind, p.word, p.state) == (Kind.WORD, 'Y27', State.IRS_BREAKIN)
     request = m.keyed()
@@ -403,7 +402,7 @@ def test_old_entry_asks_a_long_peer_with_a_bare_y27(turnaround):
 
 def test_a_long_that_does_not_offer_keeps_its_span_protected():
     m, _, rx = client()
-    hear(m, rx, packet(at(99.600), Kind.LONG, 0x02, b'data'.ljust(40, b'\x1e')).observation)
+    hear(m, rx, packet(at(99.600), Kind.LONG, 0x02, b'data' * 10).observation)
     p = m.decide(at(99.600) + round(T[Kind.LONG] * FS) - m.lead)
     assert p.kind == Kind.WORD and p.state == State.IRS_ANSWER
     m.keyed(p.stream_sample)
@@ -535,22 +534,23 @@ def test_stock_gateway_grants_our_body_request_and_takes_our_data(monkeypatch, g
     assert data[0]['at'] == grant['onset_sample'] + round(T[Kind.BODY] * FS)
     assert (data[0]['kind'], data[0]['status']) == ('body', 0)
     assert bytes.fromhex(data[0]['payload']) == SID[:31]
-    ack = next(h for h in heard if h['kind'] == 'word' and h['onset_sample'] > data[0]['at'])
-    assert data[1]['at'] == max(ack['onset_sample'] + round(.33 * FS), data[0]['at'] + round(1.25 * FS))
+    assert any(h['kind'] == 'word' and h['onset_sample'] > data[0]['at'] for h in heard)
+    assert data[1]['at'] == data[0]['at'] + round(1.25 * FS)
     assert tx.p4_link_host.arq.tx_acked_bytes >= 31 + len(bytes.fromhex(data[1]['payload']))
-    assert not any(e['event'] == 'turn' for e in tx.p4_probe.link_events)
+    # The counter-body grants the turn (k0003 1460.011, KY2D's data at
+    # 1460.937), and the mail result reads it from this event.
+    assert [e['at'] for e in tx.p4_probe.link_events if e['event'] == 'turn'] == [grant['onset_sample']]
 
 
 @pytest.mark.parametrize('extra,expected', [
-    ((), ('body', .910, 3.400, .33)),
-    (('--p4-breakin', 'body', '--p4-answer-offset', '0.920', '--p4-long-answer-offset', '3.43',
-      '--p4-turnaround', '0.300'), ('body', .920, 3.43, .300)),
+    ((), ('stock', .925, 3.425)),
+    (('--p4-breakin', 'body', '--p4-answer-offset', '0.920', '--p4-long-answer-offset', '3.43'),
+     ('body', .920, 3.43)),
 ])
 def test_entry_flags_reach_the_link_options(monkeypatch, extra, expected):
     from hfmodem.tests.shrike.test_p4_mail_0927 import options
     got = options(monkeypatch, *extra)
-    assert (got.p4_breakin, got.p4_answer_offset, got.p4_long_answer_offset,
-            got.p4_turnaround) == expected
+    assert (got.p4_breakin, got.p4_answer_offset, got.p4_long_answer_offset) == expected
 
 
 def k4msu_1125(**options):
@@ -560,9 +560,10 @@ def k4msu_1125(**options):
     went out eight times, each copy answered V27."""
     from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as slots
     slots.CAPTURES['k4msu-1125'] = 'onair-20261125T150545547960Z-a6dbde1e-617e-4937-aee5-935e52dafd73'
-    # a6dbde1e/p4-probe.json: live v7 30.057708..37.557708, X27 38.507083
-    # (+.949375), v38 38.807708 (+1.250000). This tape's opening receive
-    # clock is 1064 samples ahead; the IRS receive clock stays as declared.
+    # a6dbde1e/p4-probe.json: live v7 30.057708, T27 to each v7 until the X27
+    # at 38.507, so v7 goes again until then and v38 at 38.807708. This
+    # tape's opening receive clock is 1064 samples ahead; the IRS receive
+    # clock stays as declared.
     # The live mail client queued its proposal at 15:07:25Z, after the 58.50 normal.
     probe = slots.replay('k4msu-1125', opening_rx_offset=1064 / FS,
                          queued=(60.5, b';FW: W9SSJ\r[Pat-1.0.0-B2FHM$]\r;'),

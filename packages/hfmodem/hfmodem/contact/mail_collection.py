@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Parked-mail notices and operator-initiated VarAC collection.
+"""Parked-mail notices and operator-initiated VARA chat collection.
 
-VarAC manual v16.1.8 p112: the relay forwards mail when the destination
-connects; there is no separate download request. Preserve notices until the
+A VARA chat relay forwards mail when the destination connects; there is no
+separate download request. Preserve notices until the
 operator dismisses them: one received VMail does not prove the relay is empty.
 """
 import json
@@ -47,7 +47,7 @@ class MailCollection:
                 temporary.unlink(missing_ok=True)
 
     def notice(self, message, *, dial):
-        from .varac import canonical_call, utc
+        from .vchat import canonical_call, utc
         s = self.session
         if (not s.parking.store.settings['relay'] or message.command != 1
                 or message.info not in (b'<SMP>', b'<SMU>')
@@ -82,7 +82,7 @@ class MailCollection:
         s.emit('vmail_notice', **rows[-1])
 
     def received(self):
-        from .varac import canonical_call
+        from .vchat import canonical_call
         s = self.session
         try:
             owner, peer = map(canonical_call, (s.client.mycall, s.peer))
@@ -97,7 +97,7 @@ class MailCollection:
             s.say(f'VMail saved, but relay notice could not be updated: {error}')
 
     def command(self, words):
-        from .varac import HostError, base_call, canonical_call
+        from .vchat import HostError, base_call, canonical_call
         from .chat_services import route
         s = self.session
         try:

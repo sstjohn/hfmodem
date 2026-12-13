@@ -3,7 +3,7 @@
 
 """The working record shrike's off-air results are measured against.
 
-`working/pactor` is committed to the source tree and denied at the publication
+`data/evidence/dcd97901d22afc0449a1afa0fa5614fcbc8e2a5db6c13d34df03ac5c6081db1d` is committed to the source tree and denied at the publication
 boundary by `publish/manifest.toml`, so an absent file here has two readings that
 point opposite ways. From an installed distribution it is gone by design and
 permanently, and the only useful thing a test can do is name what it would have
@@ -20,13 +20,13 @@ and a reader on a checkout could not tell a run that decoded the off-air capture
 from one that never opened it.
 
 What is committed is demanded; what only this station holds is named. Failing a
-fresh checkout over `captures/occ15.wav` or the rf-corpus fixtures would fail it
+fresh checkout over `data/evidence/2a6d29ce5ed820e6488d43b7c1e7c94c31a081587aecd97fd0b4903cb11b4228/occ15.wav` or the rf-corpus fixtures would fail it
 over something the developer cannot repair, so those stay out. The silent-gateway
 recordings below are declared on the other footing the gate offers -- warned about
 by name rather than demanded -- because their absence is what a worktree of this
 very checkout looked like, and it read as three fewer tests and nothing else.
 
-The WS8EOC cuts sit inside the suite rather than under `working/` and read exactly
+The WS8EOC cuts sit inside the suite rather than under `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` and read exactly
 the same way: in every clone, in no distribution, and demanded here.
 """
 from __future__ import annotations
@@ -70,7 +70,7 @@ SILENT_GATEWAYS = (ARCHIVE / "captures" / "provoke2" / "silent.wav",
 #: that had read it as +760). Its own counter justified 295 ms, so the two agree
 #: and the tap adds no excess. It is the only recording in which a gateway ever took the
 #: channel from this station and sent a readable field behind the codeword. On
-#: the same footing as the silent gateways: written by a run, under `captures/`,
+#: the same footing as the silent gateways: written by a run, under `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/`,
 #: in no clone but this one.
 K4MSU_BREAKIN = evidence.CAPTURES / "onair-0819-2210" / "stream.wav"
 
@@ -78,7 +78,7 @@ K4MSU_BREAKIN = evidence.CAPTURES / "onair-0819-2210" / "stream.wav"
 #: WS8EOC on 30 m, 2026-09-08 and 09: the accepted entry the live receiver missed
 #: and the six packets of the session after it, cut to the production listen
 #: windows and indexed by the JSON beside them. Committed beside the suite rather
-#: than under `working/`, and held out of the distribution all the same: they are
+#: than under `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/`, and held out of the distribution all the same: they are
 #: 1.0 MB of WAV, where the whole `**/*.wav` deny exception in
 #: `publish/manifest.toml` is a megabyte and already spends half of it on besra.
 P3_FIXTURES = Path(__file__).with_name("fixtures")

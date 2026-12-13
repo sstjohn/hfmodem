@@ -3,8 +3,8 @@
 export function compactOutcome(value){
  return value.replace(/(\d+) sent/g,'↑$1').replace(/(\d+) received/g,'↓$1')
   .replaceAll('destination receipt confirmed','receipt✓')
-  .replaceAll('link closed','closed').replaceAll('No mail moved','no mail')
-  .replaceAll('VarAC chat','chat').replaceAll('remote text received','rx✓').replaceAll('peer ARQ receipt','arq✓')
+  .replaceAll('link closed','closed').replaceAll('link dropped','dropped').replaceAll('No mail moved','no mail')
+  .replaceAll('VARA chat','chat').replaceAll('remote text received','rx✓').replaceAll('peer ARQ receipt','arq✓')
   .replaceAll(' · ',' ');
 }
 

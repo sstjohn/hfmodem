@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from hfmodem.ax25 import kiss
-from hfmodem.contact import varac as v
+from hfmodem.contact import vchat as v
 from hfmodem.kestrel.broadcast import encode_ui
 from hfmodem.kestrel.ui import UIFrame
 from hfmodem.kestrel.host.vara_modem import _HostIO
@@ -19,7 +19,7 @@ from hfmodem.kestrel.rx.cq_stream import CQDetector
 from hfmodem.kestrel.tx.cq import synth_cq
 from hfmodem.kestrel.tx.varahf2300_tx import VB6Rnd
 from hfmodem.kestrel.vara import vara_arq as arq, vara_frames as frames
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.tests.contact.test_vchat import Desk
 from hfmodem.tests.kestrel.test_cq import session_mock
 
 
@@ -229,7 +229,6 @@ class Cable:
         self.idle()
 
     def beacon(self):
-        self.b.session.band_ready(True)
         self.b.server.modem_busy(False)
         self.b.desk.host.now += v.BEACON_CLEAR_S + 1
         detector = CQDetector()
@@ -387,7 +386,7 @@ def test_disabled_notices_keep_custody_and_allow_connected_collection(cable):
 def test_bbs_enabled_relay_delivers_before_optional_lobby_entry(cable, tmp_path):
     from hfmodem.bbs.config import BBSConfig
     from hfmodem.bbs.core import BBSCore
-    from hfmodem.bbs.frontends.varac import VarACEntrance
+    from hfmodem.bbs.frontends.vchat import VchatEntrance
     from hfmodem.bbs.store import Store
     from hfmodem.tests.bbs.test_core import settle
     config = BBSConfig(state_root=tmp_path / 'bbs', title='Mail relay BBS')
@@ -396,7 +395,7 @@ def test_bbs_enabled_relay_delivers_before_optional_lobby_entry(cable, tmp_path)
     core = BBSCore(config, store, games={}, clock=clock,
                    utcnow=lambda: datetime(2026, 10, 28, tzinfo=timezone.utc) +
                    timedelta(seconds=clock()))
-    cable.b.session.bbs = VarACEntrance(cable.b.session, core)
+    cable.b.session.bbs = VchatEntrance(cable.b.session, core)
     try:
         cable.deposit(DEPOSIT)
         cable.recipient()

@@ -36,7 +36,7 @@ from hfmodem.tests.kestrel import corpora
 T = corpora.harness("txwitness")
 
 #: This station's own witness recordings. They live beside the checkout rather than
-#: in it -- `working/` is written by a run and is in no clone -- so a run without
+#: in it -- `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` is written by a run and is in no clone -- so a run without
 #: them measures the detector against synthesis alone, which is exactly where a
 #: threshold change hides. Named here and warned about rather than skipped in
 #: silence: a skip reason is invisible without `-rs`.
@@ -401,7 +401,7 @@ if TOO_QUIET_TO_READ:
     warnings.warn("recorded too quiet to hold a mute, so no keying is asserted off "
                   "them: " + ", ".join(sorted(TOO_QUIET_TO_READ)), stacklevel=1)
 
-#: Sessions whose own transcript under `working/<name>/` says the tape holds no
+#: Sessions whose own transcript under `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/<name>/` says the tape holds no
 #: self-witness, named with that verdict for the reason :data:`TOO_QUIET_TO_READ`
 #: is: no statistic of the tape separates them from the taps that read. Six lost
 #: the PTT line to the USB serial adapter mid-arm, three flew a 40 m receiver under

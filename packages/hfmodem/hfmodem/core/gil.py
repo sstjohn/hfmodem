@@ -45,6 +45,16 @@ sleeps on to the end of its interval. At a transmit's end on the codec, with no
 thread running Python, a callback came in 5.0 ms past its due time -- one whole
 default interval -- and the session lost 256 samples and its grid.
 
+AND THE INTERVAL IS PAID WHOLE, EVERY TIME. It is a timed wait the waiter sits
+out before the drop is so much as asked for, so a callback that lands on
+bytecode -- a Viterbi pass, a packet search, a permutation -- waits all of it and
+not some fraction, and a timed wait runs half as long again as it was asked to:
+1.52 ms at the median against 1 ms, out of a 2.67 ms block, with whatever C call
+the request then lands behind still to come. Against 0.25 ms the same waiter is
+in after 0.39 ms and the callback keeps two milliseconds of its block. The
+interval acts only while somebody is waiting, so the decode gives up switches it
+was about to lose anyway: replayed sessions cost the same CPU either way.
+
 AND IT REACHES ONLY WHAT IT IS HELD OVER, which is the failure that actually
 happened. Wrapped around one decode this covers one decode, and a session runs
 more than its decoder: measured on a 1.25 s PACTOR listening cycle, the rolling
@@ -71,15 +81,17 @@ PERIOD = 0.002
 NAP = 5e-5
 """Long enough that the waiter is scheduled, short enough to be free."""
 
-SWITCH = 1e-3
+SWITCH = 2.5e-4
 """The switch interval while a window is open: the most a waiter sleeps unasked."""
 
 _TOOL_IDS = (3, 4)
 """The ids `sys.monitoring` leaves unclaimed; 0, 1, 2 and 5 are spoken for."""
 
 _lock = threading.Lock()
-_due: dict[int, float] = {}
-"""When each breathing thread next naps: the window's owner and every joiner."""
+_due: dict[int, tuple[threading.Thread, float]] = {}
+"""Each breathing thread and when it next naps: the window's owner and every
+joiner. Keyed by ident for the hook's cheap lookup, and holding the thread so a
+dead opener's ident, which the OS hands to the next thread, passes on no naps."""
 _tool: int | None = None
 _interval: float | None = None
 _THREADING = threading.__file__
@@ -92,12 +104,33 @@ def _on_call(_code, _offset) -> None:
     # PY_START is process-wide, and the audio callback is Python too. It has no
     # need to nap and every reason not to, so only the threads that breathe do.
     me = threading.get_ident()
-    due = _due.get(me)
-    if due is None or _code.co_filename == _THREADING:
+    entry = _due.get(me)
+    if entry is None or _code.co_filename == _THREADING:
         return
-    if time.monotonic() >= due:
-        time.sleep(NAP)
-        _due[me] = time.monotonic() + PERIOD
+    thread, due = entry
+    if time.monotonic() < due:
+        return
+    if threading._active.get(me) is not thread:
+        _release(me, thread)    # a reused ident: the entry was its dead owner's
+        return
+    time.sleep(NAP)
+    # Only over the entry this nap read: a window closed, or a joiner released,
+    # while this thread slept stays closed.
+    with _lock:
+        if _due.get(me) is entry:
+            _due[me] = (thread, time.monotonic() + PERIOD)
+
+
+def _enter() -> tuple[int, threading.Thread]:
+    me, thread = threading.get_ident(), threading.current_thread()
+    _due[me] = (thread, time.monotonic() + PERIOD)
+    return me, thread
+
+
+def _release(me: int, thread: threading.Thread) -> None:
+    with _lock:
+        if _due.get(me, (None,))[0] is thread:
+            del _due[me]
 
 
 @contextmanager
@@ -108,12 +141,11 @@ def joined():
     index is a thread running bytecode, which keeps the callback out for the
     whole switch interval, and 5 ms is two blocks.
     """
-    me = threading.get_ident()
-    _due[me] = time.monotonic() + PERIOD
+    me, thread = _enter()
     try:
         yield
     finally:
-        _due.pop(me, None)
+        _release(me, thread)
 
 
 def _claim() -> int | None:
@@ -124,7 +156,7 @@ def _claim() -> int | None:
         except ValueError:
             continue
         _tool = tool
-        _due[threading.get_ident()] = time.monotonic() + PERIOD
+        _enter()
         sys.monitoring.register_callback(
             tool, sys.monitoring.events.PY_START, _on_call)
         sys.monitoring.set_events(tool, sys.monitoring.events.PY_START)
@@ -143,15 +175,18 @@ def breathing():
     rather than fighting over the hook. The station has one live receiver.
     """
     global _tool
+    me, claimer = threading.get_ident(), threading.current_thread()
     with _lock:
         mine = _tool is None and _claim() is not None
     try:
         yield
     finally:
         if mine:
+            # The claimer's own entry: a stream's window is closed on whatever
+            # thread closes the stream.
             with _lock:
                 sys.setswitchinterval(_interval)
                 sys.monitoring.set_events(_tool, 0)
                 sys.monitoring.free_tool_id(_tool)
                 _tool = None
-                _due.pop(threading.get_ident(), None)
+            _release(me, claimer)

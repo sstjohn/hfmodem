@@ -153,7 +153,7 @@ def main() -> int:
     # is only bounded by the caller knowing an answer is due; a session gets it
     # from `PtcHost` being in CONNECTING. It is here because the recordings this
     # reads are exactly the ones the connect-answer path is measured on, and the
-    # difference is the whole finding: on captures/w6ids_silent/silent.wav, 0
+    # difference is the whole finding: on data/evidence/aa187238e75367a7a74e4e478442e601d627c08a4107c499a72d3b5f57fa991f/silent.wav, 0
     # control signals without it and 19 with, arriving on a 1.25 s grid.
     ap.add_argument("--acquire", action="store_true",
                     help="search for PACTOR-1 connect answers instead of reading "

@@ -624,24 +624,29 @@ def _word_tail(audio, fs: int = 48000, *, refine=False) -> list[dict]:
                  word=name, score=score, coherence=fraction, cfo_hz=cfo - residual if refine else cfo)]
 
 
-def training_origin(seg: np.ndarray, fs: int = 48000):
+def training_origin(seg: np.ndarray, fs: int = 48000, cfo_hz: float | None = None):
     """Coherent lock on the six published CAZAC trainings at their own lattice.
 
     `p4normal`'s short layout puts a 32-symbol training in front of each of six
     176-symbol data blocks. Correlating the interior of all six at once, over a
     start and carrier grid and then a refinement of it, asks whether this burst
     is built on that lattice -- which the Chu19 template cannot ask, its 304
-    chips being longer than a normal-mode header.
+    chips being longer than a normal-mode header. Trainings 3328 samples apart
+    repeat the lock every 8.65 Hz, so a known link carrier bounds the grid
+    inside half that: the open grid locked K4MSU's -2.4 Hz shorts at +15 Hz
+    (80 m 12-10 36.008).
     """
     z = p4rx.audio_to_baseband(np.asarray(seg, np.float64), fs)
     if z.size < _LATTICE_SPAN:
         return 0.0, 0, 0.0
     coarse = _lattice_grid(z, np.arange(0, z.size - _LATTICE_SPAN + 1,
                                         p4rx.SAMPLES_PER_CHIP),
-                           np.arange(-120.0, 121.0, 5.0))
+                           np.arange(-120.0, 121.0, 5.0) if cfo_hz is None
+                           else np.arange(cfo_hz - 4, cfo_hz + 4.01, 1.0))
     fine = _lattice_grid(z, np.arange(max(0, coarse[1] - p4rx.SAMPLES_PER_CHIP),
                                       coarse[1] + p4rx.SAMPLES_PER_CHIP + 1, 2),
-                         np.arange(coarse[2] - 6, coarse[2] + 6.01, 1.0))
+                         np.arange(coarse[2] - 6, coarse[2] + 6.01, 1.0) if cfo_hz is None
+                         else np.arange(coarse[2] - 1, coarse[2] + 1.01, .25))
     return max((coarse, fine), key=lambda fit: fit[0])
 
 
@@ -1153,6 +1158,42 @@ def finish_despread_long(audio, fs, prepared, *, diagnostics=None, count=373):
         diagnostics['overlap_correlation'] = float(correlation[usable][best])
     return (float(fraction[best]), np.concatenate((prepared['spread'][rows[best]], body[best])),
             lo+round(starts[usable][best]*fs/p4rx.SAMPLE_RATE), 'prepared')
+
+
+def robust_head_at(audio, fs, onset_s, cfo_hz, *, slack_s=0.035):
+    """A robust short's header near a placed onset: (name, coherence, first)
+    or None. The despread fraction is as high a few ms late, inside the
+    burst, so the header's steps place it at every start in the bracket."""
+    count = p4robusttx.HEADER_SYMBOLS
+    lo = max(0, round((onset_s - slack_s) * fs))
+    hi = min(len(audio), round((onset_s + count / p4words.SYMBOL_RATE + slack_s) * fs))
+    if hi - lo < count * fs / p4words.SYMBOL_RATE:
+        return None
+    spread, power, size = _despread_window(audio[lo:hi], fs, cfo_hz)
+    if size < count * _SYMBOL_N:
+        return None
+    starts = np.arange(min(size - count * _SYMBOL_N + 1, round(2 * slack_s * p4rx.SAMPLE_RATE) + 1))
+    indices = starts[:, None] + _SYMBOL_N * np.arange(count)
+    fraction = _sample_fractions(spread, power)[indices].mean(1)
+    symbols = spread[indices]
+    step = symbols[:, 1:] * symbols[:, :-1].conj()
+    step /= np.maximum(abs(step), 1e-30)
+    rotation = np.angle(np.mean(step ** 4, axis=1, keepdims=True)) / 4
+    steps = (np.round(np.angle(step * np.exp(-1j * rotation)) / (np.pi / 2)) % 4).astype(int)
+    word = steps[:, p4robusttx.HEADER_WORD]
+    best = 0, None, 0
+    for name, dibits in p4robusttx.HEADER_DIBITS.items():
+        target = np.array(dibits)[p4robusttx.HEADER_WORD]
+        for turn in range(4):
+            agreed = np.count_nonzero((word + turn) % 4 == target, axis=1)
+            agreed[fraction < ROBUST_FRACTION_KNEE] = 0
+            at = int(agreed.argmax())
+            if agreed[at] > best[0]:
+                best = int(agreed[at]), name, at
+    agreed, name, at = best
+    if agreed < HEADER_WORD_KNEE:
+        return None
+    return name, float(fraction[at]), lo + round(starts[at] * fs / p4rx.SAMPLE_RATE)
 
 
 def robust_at(audio, fs, onset_s, cfo_hz):

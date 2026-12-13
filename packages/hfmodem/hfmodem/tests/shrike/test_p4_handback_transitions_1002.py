@@ -5,7 +5,7 @@
 import pytest
 
 from hfmodem.shrike.p4observation import Kind, Registered
-from hfmodem.shrike.p4turn import Proposal, State, counter_ack
+from hfmodem.shrike.p4turn import Proposal, State
 from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, machine, word
 from hfmodem.tests.shrike.test_p4_data_turn_0930 import receive
 
@@ -20,7 +20,10 @@ def offer(entry, *, data='chirp', managed=False):
     if entry == 'irs-word':
         m._next = Proposal(Kind.WORD, 0, word='X27', state=State.IRS_ANSWER)
     else:
+        # A receiver standing on V27 has yielded and decodes nothing (k0078b
+        # 1605.36); the same word again draws the offer.
         m._idle(0)
+        m._heard = 'V27'
     m.keyed()
     m.observe(word('V27', T, responds_to=m.last.stream_sample), now=T+round(.3*FS))
     proposed = m.decide(T+round(.3*FS))
@@ -30,11 +33,11 @@ def offer(entry, *, data='chirp', managed=False):
     return m, arq, m._hold_until
 
 
-def reply(m, name, *, provisional=False):
+def reply(m, name, *, provisional=False, read=.3):
     at = m.last.stream_sample + T
     m.observe(word(name, at, partial=provisional,
-                   responds_to=m.last.stream_sample), now=at+round(.3*FS))
-    return m.decide(at+round(.3*FS))
+                   responds_to=m.last.stream_sample), now=at+round(read*FS))
+    return m.decide(at+round(read*FS))
 
 
 @pytest.mark.parametrize('entry', ['irs-word', 'iss-idle'])
@@ -195,9 +198,14 @@ def test_eligible_handback_mail_walks_entire_chirp_ladder(entry, exit):
         m.keyed()
         p = m.decide(m.last.stream_sample+CYCLE-m.lead)
     assert p.value == 13
-    for value, answer in ((49, 'X27'), (53, 'X27'), (None, 'U27')):
+    # k0003 1462.187, 1463.437: each answer differs from the word before it;
+    # the same word again answers nothing (mon 4004.449, 4005.717).
+    first = 'X27' if exit == 'v27' else 'V27'
+    for value, answer in ((49, first), (53, 'U27'), (None, 'V27')):
         m.keyed()
-        p = reply(m, answer)
+        # Read as the word ends: a read the lead puts past the next slot
+        # leaves the announced chirp unkeyed there (WS8EOC-80 12-12 02:38Z).
+        p = reply(m, answer, read=.25)
         assert p.value == value
         assert p.kind == (Kind.CHIRP if value is None else Kind.SHORT)
     assert p.status == 0x60 and p.payload == MAIL[:22]
@@ -250,7 +258,8 @@ def test_counted_idle_ack_obeys_handback_mail_policy(entry, seed, ack, eligible)
     m.allow_breakin = eligible
     at = m.last.stream_sample + T
     if ack == 'word':
-        m.observe(word(counter_ack(m.last.status), at,
+        # Any word other than the one last heard takes the idle (S1 112.050).
+        m.observe(word('X27' if seed == 'v27' else 'V27', at,
                        responds_to=m.last.stream_sample), now=at+round(.3*FS))
         p = m.decide(at+round(.3*FS))
     else:
@@ -259,9 +268,9 @@ def test_counted_idle_ack_obeys_handback_mail_policy(entry, seed, ack, eligible)
     assert arq._buffer_raw == len(MAIL)
     if eligible:
         assert (p.kind, p.value, p.state) == (Kind.SHORT, 13, State.ISS_LADDER)
-        for value, answer in ((49, 'X27'), (53, 'X27'), (None, 'U27')):
+        for value, answer in ((49, seed.upper()), (53, 'U27'), (None, seed.upper())):
             m.keyed()
-            p = reply(m, answer)
+            p = reply(m, answer, read=.25)
             assert p.value == value
         assert (p.kind, p.status, p.payload) == (Kind.CHIRP, 0x60, MAIL[:22])
     else:
@@ -327,7 +336,7 @@ def test_body_mode_retains_counted_continuation_and_mail_gate(entry, exit, eligi
         assert (p.kind, p.state) == (Kind.NORMAL, State.ISS_HOLD)
         m.keyed()
         at = m.last.stream_sample+T
-        m.observe(word(counter_ack(m.last.status), at,
+        m.observe(word('X27', at,
                        responds_to=m.last.stream_sample), now=at+round(.3*FS))
         p = m.decide(at+round(.3*FS))
     if eligible:

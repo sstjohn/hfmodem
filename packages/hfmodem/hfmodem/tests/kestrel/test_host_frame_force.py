@@ -110,8 +110,8 @@ def test_nonimplementing_modem_rejects_without_fallback(rig, command):
 @pytest.mark.parametrize('refused', [False, True])
 def test_real_client_crosses_host_queue_for_busy_forced_advanced_beacon(rig, refused):
     """Command/replies cross both production layers; only sockets/audio are fake."""
-    from hfmodem.contact.varac import Client, Unsupported
-    from hfmodem.tests.contact.test_varac import Socket
+    from hfmodem.contact.vchat import Client, Unsupported
+    from hfmodem.tests.contact.test_vchat import Socket
     session, replies, modem, sent = rig
     command = Socket(lambda raw: session._dispatch(raw.decode().rstrip('\r')))
     data = Socket()

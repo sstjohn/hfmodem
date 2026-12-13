@@ -22,7 +22,7 @@ class Capabilities:
     receive: bool = True
     connected_tx: bool = True
     unconnected_tx: bool = True
-    verified_profile: str = 'varac'
+    verified_profile: str = 'vchat'
     max_bytes: int = 262144
     max_records: int = 64
     unavailable_reason: str = ''
@@ -77,7 +77,7 @@ class ChatLink(Protocol):
     def consume_operation(self, operation_id: str): ...
 
 
-class VaraChatLink:
+class VChatLink:
     @property
     def capabilities(self):
         writer = self.client.data_writer
@@ -92,10 +92,10 @@ class VaraChatLink:
                             retire=self.owner_retire is not None)
 
     def __init__(self, client, channel, *, profile=None, valid=lambda: True):
-        if channel.protocol != 'vara' or channel.profile != 'varac':
-            raise ValueError('VARA adapter requires a verified VarAC channel')
-        self.client, self.channel = client, channel
         self.profile = profile or VaraWireProfile()
+        if (channel.protocol, channel.profile) != (self.profile.protocol, self.profile.name):
+            raise ValueError('channel and wire profile disagree')
+        self.client, self.channel = client, channel
         self.valid = valid
         self.attachment = str(uuid4())
         self.fenced = False
@@ -151,7 +151,7 @@ class VaraChatLink:
             raise WriterUnavailable('write queue full: unconsumed completions')
         if c.data_writer is None:
             c.enable_writer()
-        from .varac import HostError
+        from .vchat import HostError
         try:
             ident = c._send(bytes(payload), '')
         except HostError as error:

@@ -26,8 +26,7 @@ def probe_config(args):
     for key in ('after_connect', 'after_robust', 'p1_robust_stall', 'p1_status_bits45',
                 'hold', 'tx_latency_ms', 'qrm_guard', 'long_cycle', 'tx_drive', 'p1_drive'):
         knobs[key] = getattr(args, key, None)
-    from .p4turn import ANSWER_S, LONG_ANSWER_S, PEER_ACK
-    knobs['p4_peer_ack'] = dict(PEER_ACK) | dict(knobs.get('p4_peer_ack') or {})
+    from .p4turn import ANSWER_S, LONG_ANSWER_S
     plan = getattr(args, 'tx_timing_plan', None)
     timing = asdict(plan) if plan is not None else {}
     offset = knobs.get('p4_answer_offset', ANSWER_S)
@@ -116,21 +115,14 @@ class EntryProbe:
                 and time.monotonic() + seconds <= self.grant_wall + self.timeout)
 
     def result(self, fs: int = 48000) -> dict:
-        chains = {}
-        for event in self.link_events:
-            if (event.get('event') == 'Keyed' and event.get('answers_counter') is not None
-                    and event.get('accepted_target') is not None):
-                chains.setdefault(event['accepted_target'], event['chain_epoch'])
         copies = {}
         seen = {}
         previous = None
-        chain = None
         for row in self.heard:
             if 'counter' not in row:
                 continue
-            epoch = row.get('receive_epoch', row.get('chain_epoch'))
-            chain = chains.get(row.get('onset_sample'), chain)
-            identity = epoch, chain, row['counter']
+            epoch = row.get('receive_epoch')
+            identity = epoch, row['counter']
             onset = epoch, row.get('onset_sample'), row['counter']
             if onset not in seen:
                 copies[identity] = copies.get(identity, 0) + 1 if identity == previous else 1

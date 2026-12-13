@@ -11,12 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from hfmodem.contact import varac as v
+from hfmodem.contact import vchat as v
 from hfmodem.contact.chat_controller import LineAdapter
 from hfmodem.contact.chat_session import SessionAdapter
 from hfmodem.tests.contact.parent_console import symbols
-from hfmodem.tests.contact.test_varac import Desk
-from hfmodem.tests.contact.test_varac_bbs import LIST
+from hfmodem.tests.contact.test_vchat import Desk
+from hfmodem.tests.contact.test_vchat_bbs import LIST
 
 
 SCRIPTS = {
@@ -55,7 +55,7 @@ def replay(script, adapted, root):
     desk.host.client.enable_writer = lambda: None
     stdout, screen, bbs = io.StringIO(), io.StringIO(), io.StringIO()
     terminal = SimpleNamespace(write=screen.write)
-    import varac_chat as launch
+    import chat_terminal as launch
     reference = symbols(vars(launch))
     owner_threads = set()
     Terminal = launch.Terminal
@@ -103,9 +103,9 @@ def replay(script, adapted, root):
 @pytest.mark.parametrize('scenario', SCRIPTS)
 def test_paired_legacy_replay_exact_stdout_screen_bbs_and_host_writes(tools, monkeypatch, tmp_path,
                                                                      scenario):
-    # varac_chat binds utc by name when first imported; importing it under the fake
+    # chat_terminal binds utc by name when first imported; importing it under the fake
     # would keep the fake there for every later test in this process.
-    import varac_chat as launch
+    import chat_terminal as launch
     monkeypatch.setattr(v, 'utc', lambda: '2026-10-28T00:00:00Z')
     monkeypatch.setattr(launch, 'utc', v.utc)
     direct = replay(SCRIPTS[scenario], False, tmp_path / 'direct')
@@ -150,11 +150,11 @@ def test_paired_launcher_stdout_screen_and_canonical_logs(tools, monkeypatch, tm
     from contextlib import contextmanager, redirect_stdout
     import queue
     import kestrel_connect
-    import varac_chat as launch
+    import chat_terminal as launch
     from hfmodem.contact import slots
     from hfmodem.core import config
-    from hfmodem.tests.contact.test_varac import Host
-    from hfmodem.tests.contact.test_varac_launcher import arguments
+    from hfmodem.tests.contact.test_vchat import Host
+    from hfmodem.tests.contact.test_vchat_launcher import arguments
 
     monkeypatch.setattr(v, 'utc', lambda: '2026-10-28T00:00:00Z')
     monkeypatch.setattr(launch, 'utc', v.utc)
@@ -250,8 +250,8 @@ def test_sigint_unwinds_line_wait_on_main_thread(tools, panic, operation):
         import threading
         import time
         from types import SimpleNamespace
-        from hfmodem.tests.contact.test_varac import Desk
-        from varac_chat import terminal
+        from hfmodem.tests.contact.test_vchat import Desk
+        from chat_terminal import terminal
         from vara_rig_bridge import _install_unkey_handlers
 
         desk = Desk()
@@ -332,7 +332,7 @@ def test_typed_controller_still_requires_low_line_proof(typed_exit):
 
 @pytest.mark.parametrize('fault', (RuntimeError, KeyboardInterrupt))
 def test_paired_terminal_tick_fault_preserves_main_line_close(tools, monkeypatch, fault):
-    import varac_chat as launch
+    import chat_terminal as launch
     reference = symbols(vars(launch))['terminal']
     def run(terminal):
         desk = Desk()
@@ -354,7 +354,7 @@ def test_paired_terminal_tick_fault_preserves_main_line_close(tools, monkeypatch
 
 @pytest.mark.parametrize('fault', [OSError, KeyboardInterrupt])
 def test_paired_terminal_reader_fault_preserves_main_line_close(tools, fault):
-    import varac_chat as launch
+    import chat_terminal as launch
     reference = symbols(vars(launch))['terminal']
     def readline():
         raise fault('reader fault')
@@ -372,7 +372,7 @@ def test_paired_terminal_reader_fault_preserves_main_line_close(tools, fault):
     assert run(launch.terminal) == run(reference)
 
 def test_line_ctrl_c_during_projection_quits_quietly(tools, monkeypatch):
-    import varac_chat as launch
+    import chat_terminal as launch
     project = SessionAdapter.project
     count = 0
     def interrupted(port):
@@ -387,7 +387,7 @@ def test_line_ctrl_c_during_projection_quits_quietly(tools, monkeypatch):
 
 def test_paired_mail_collection_keeps_main_line_host_writes(tools, monkeypatch, tmp_path):
     from hfmodem.tests.contact.test_mail_collection import notice, WIRE
-    import varac_chat as launch
+    import chat_terminal as launch
     monkeypatch.setattr(v, 'utc', lambda: '2026-10-28T00:00:00Z')
     def run(adapted):
         desk = Desk(mailbox=tmp_path / str(adapted))

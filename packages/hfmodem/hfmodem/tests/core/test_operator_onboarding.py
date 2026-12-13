@@ -200,9 +200,15 @@ def test_data_preparation_is_verified_before_keying(onboarding, rig, monkeypatch
     from types import SimpleNamespace
     station(onboarding, rig=rig)
     calls = []
+    sets_vfo = {'1036': False, '1042': True}    # `rigctl -m N -u`: Can set VFO
     def execute(argv, **kwargs):
         calls.append((argv, kwargs['input']))
-        return SimpleNamespace(returncode=0, stdout='', stderr='')
+        model = argv[argv.index('-m') + 1]
+        # Hamlib 4.7 answers a capability the backend lacks on stdout, and exits 0.
+        lacking = not sets_vfo[model] and any(line.startswith('V ') for line in kwargs['input'].splitlines())
+        return SimpleNamespace(returncode=0, stderr='', stdout=(
+            'error = Backend version: 20241118.11, Status: Stable\n'
+            'rigctl_set_vfo: set_vfo(VFOA) failed, requested VFOA\nFeature not available\n') if lacking else '')
     monkeypatch.setattr(radio, 'native_command', execute)
     expected = radio._MAIL_DATA_SETTINGS[rig]
     monkeypatch.setattr(radio, 'rig_settings', lambda **kwargs: dict(menu=expected, levels={'RFPOWER': '.2'}, mode='PKTUSB 3000'))
@@ -210,6 +216,7 @@ def test_data_preparation_is_verified_before_keying(onboarding, rig, monkeypatch
     radio.prepare_radio(plan)
     assert len(calls) == 1
     assert 'w MD0C;' in calls[0][1] and 'L RFPOWER 0.2' in calls[0][1]
+    assert ('V VFOA' in calls[0][1].splitlines()) == (rig == 'ftdx10')
     assert not any(line.startswith('T ') for line in calls[0][1].splitlines())
     monkeypatch.setattr(radio, 'rig_settings', lambda **kwargs: dict(menu=expected, levels={'RFPOWER': '.5'}, mode='PKTUSB 3000'))
     with pytest.raises(ValueError, match='instead of'):

@@ -41,7 +41,7 @@ def emit_actual(m, rx, p):
 @pytest.mark.parametrize('context', ['common-p3-irs', 'actual-p2-seed'])
 @pytest.mark.parametrize('variant', VARIANTS)
 def test_c4_policy_source_and_actual_association(kind, context, variant):
-    parent = os.environ.get('CONDUCTOR_TEST_TREE') == '/private/tmp/hfmodem-chirp-second-eddd-1011'
+    parent = os.environ.get('HFMODEM_TEST_READER_POLICY') == 'parent'
     m, a = setup()
     rx = P4Receiver(FS, admitted=True, chirp=True)
     rx.enable_hold()
@@ -141,7 +141,8 @@ def test_c4_policy_source_and_actual_association(kind, context, variant):
                 assert (later.kind, later.state, later.status, later.payload) == (Kind.BODY, State.ISS_GRANT, 0x40, b'')
         else:
             assert later is not None and (later.kind, later.state) == (Kind.WORD, State.IRS_ANSWER)
-            assert later.word == ('X27')
+            # The seed drew X27, so the next packet read draws V27 (S2 29.960).
+            assert later.word == 'V27'
             assert later.accepted_target == current and later.current_slot == current
             assert later.ack_identity[1] == o.frame.data
     elif variant != 'weak_full':

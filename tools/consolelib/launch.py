@@ -43,7 +43,10 @@ ROOT = Path(__file__).resolve().parents[2]
 PORTED = frozenset({'check', 'power', 'listen', 'down'})
 CAT_PTT_FLIGHTS = frozenset({'vara', 'vara-mail'})
 MAIL_FLIGHTS = CAT_PTT_FLIGHTS | {'ardop', 'ardop-mail', 'rpr-mail'}
-LAST_FLIGHTS = frozenset({'sabir', 'vara-chat', 'vara-txcal', 'rtty', 'pounce'})
+LAST_FLIGHTS = frozenset({'sabir', 'vara-chat', 'pactor-chat', 'chat', 'vara-txcal', 'rtty', 'pounce'})
+#: The attended chats: the script each runs once the rig is on the dial, and its leading flag.
+CHATS = {'vara-chat': ('kestrel_host.py', ('--chat',)), 'pactor-chat': ('chat_terminal.py', ('--pactor',)),
+         'chat': ('chat_terminal.py', ('--all-protocols',))}
 AVAILABLE = PORTED | {'pactor', 'pactor-answer', 'preflight'} | MAIL_FLIGHTS | LAST_FLIGHTS
 RECORDING_VERBS = ('pactor', 'vara', 'ardop', 'rpr-mail', 'sabir', 'rtty', 'listen', 'pounce')
 
@@ -529,7 +532,7 @@ class Launcher:
                           '     brew install hamlib          # or your package manager\n\n'
                           '   For a build of your own, name its bin directory and the launchers will put\n'
                           '   it on PATH for everything they start:\n\n'
-                          f'     export HAMLIB_BIN={os.environ.get("HAMLIB_BIN", Path.home() / "src/radio/hamlib/_install/bin")}\n\n'
+                          f'     export HAMLIB_BIN={os.environ.get("HAMLIB_BIN", "<bin dir>")}\n\n'
                           '   Check with: command -v rigctl rigctld')
 
     @contextmanager
@@ -1499,31 +1502,35 @@ class Launcher:
             except (hardware.ClaimError, OSError, subprocess.SubprocessError) as exc:
                 print(f'NOT CONFIRMED: {exc}', file=sys.stderr, flush=True)
             self.power(dial)
-            if not answer:
-                os.environ['DXCALL'] = words[1]
-                os.environ.pop('HOST_FREE_IDENT', None)
-                os.environ.pop('HOST_FREE_AT', None)
-                bandwidth = '1' if any(group[0] in {'--pactor1-only', '--pactor2-only', '--p2-mail'}
-                                       for group in mail_words(extra)) else ''
-                extra = self.gate_channel(dial, bandwidth, extra)
-            self.cat_free()
-            command = [sys.executable, '-m', 'hfmodem.shrike.onair', '--transmit',
-                '--serial', self.cat_port, '--ptt-port', self.ptt_port,
-                '--audio-out', self.audio_out, '--audio-in', self.audio_in,
-                '--mycall', os.environ['MYCALL']]
-            if not answer:
-                command += ['--dxcall', words[1]]
-            command += ['--dial', str(dial)]
-            if answer:
-                command += ['--answer', seconds]
-            else:
-                hold = '0' if any(group[0] in {'--mail-fetch', '--mail-send'}
-                                  or group[0].startswith('--mail-send=')
-                                  for group in mail_words(extra)) else '12'
-                command += ['--retries', '20', '--max-cycles', '48', '--hold', hold]
-            command += ['--outdir', str(evidence.session), *evidence.modem_args, *extra]
+            # The walk runs while the sense listens, and the first key waits for its answer.
+            from .launch_capture import WITNESS_PLACE_S
             self.pending('witness')
-            with evidence.witness(self, dial, words[1] if not answer else None, enabled=witness):
+            with evidence.witness(self, dial, words[1] if not answer else None, enabled=witness,
+                                  place_s=WITNESS_PLACE_S):
+                if not answer:
+                    os.environ['DXCALL'] = words[1]
+                    os.environ.pop('HOST_FREE_IDENT', None)
+                    os.environ.pop('HOST_FREE_AT', None)
+                    bandwidth = '1' if any(group[0] in {'--pactor1-only', '--pactor2-only', '--p2-mail'}
+                                           for group in mail_words(extra)) else ''
+                    extra = self.gate_channel(dial, bandwidth, extra)
+                self.cat_free()
+                command = [sys.executable, '-m', 'hfmodem.shrike.onair', '--transmit',
+                    '--serial', self.cat_port, '--ptt-port', self.ptt_port,
+                    '--audio-out', self.audio_out, '--audio-in', self.audio_in,
+                    '--mycall', os.environ['MYCALL']]
+                if not answer:
+                    command += ['--dxcall', words[1]]
+                command += ['--dial', str(dial)]
+                if answer:
+                    command += ['--answer', seconds]
+                else:
+                    hold = '0' if any(group[0] in {'--mail-fetch', '--mail-send'}
+                                      or group[0].startswith('--mail-send=')
+                                      for group in mail_words(extra)) else '12'
+                    command += ['--retries', '20', '--max-cycles', '48', '--hold', hold]
+                command += ['--outdir', str(evidence.session), *evidence.modem_args, *extra]
+                evidence.ready()
                 try:
                     rc = self.worker('pactor', command=command)
                 finally:
@@ -1595,7 +1602,7 @@ class Launcher:
         require_supported_line_ptt(rig_name=self.name, error=Failure)
         verb = words[0]
         if len(words) < 2 or not words[1]:
-            raise Failure('the calling frequency in Hz' if verb == 'vara-chat'
+            raise Failure('the calling frequency in Hz' if verb in CHATS
                           else 'a dial in Hz, or - to leave the rig where it is')
         self.require_hardware(transmit=True)
         if os.name == 'nt' and not self.ptt_port:
@@ -1618,7 +1625,7 @@ class Launcher:
                           f'mark RF and the log assume {mode}', file=sys.stderr, flush=True)
                     warning = ['--warn', f'rig mode {got or "unread"}, not {mode}']
             dial = words[1]
-            if dial == '-' and verb != 'vara-chat':
+            if dial == '-' and verb not in CHATS:
                 dial = self.daemon_field('get_freq', 'Frequency')
                 if verb == 'rtty':
                     if not dial.isdigit():
@@ -1629,7 +1636,7 @@ class Launcher:
                 self.tune(dial)
             self.power(dial)
             handles = {}
-            if verb in {'rtty', 'vara-chat'}:
+            if verb in {'rtty', *CHATS}:
                 owner = (hardware.extra('owner', optional=True) if os.name == 'nt' else
                          int(os.environ['HFMODEM_OWNER_FD']) if os.environ.get('HFMODEM_OWNER_FD') else None)
                 if owner is not None:
@@ -1645,7 +1652,7 @@ class Launcher:
                 label = 'lanner qso'
             else:
                 expected = {'ft891': 'FT-891', 'ftdx10': 'FTDX-10', 'g90': 'G90', 'x6100': 'X6100'}[self.profile.get('identity', self.name)]
-                script = 'kestrel_host.py' if verb == 'vara-chat' else 'vara_txcal.py'
+                script = CHATS.get(verb, ('vara_txcal.py',))[0]
                 defaults, destination = [], []
                 if verb == 'vara-txcal':
                     from .launch_capture import LegacyEvidence
@@ -1655,7 +1662,7 @@ class Launcher:
                     defaults = ['--session', str(directory)]
                 elif self.destination:
                     destination = ['--session', str(self.destination)]
-                if verb == 'vara-chat':
+                if verb in CHATS:
                     if not destination and '--session' not in given:
                         directory = mode_root('vara-chat') / 'sessions' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
                         directory.mkdir(parents=True)
@@ -1664,12 +1671,12 @@ class Launcher:
                     if '--band' not in given and band is not None:
                         defaults += ['--band', str(band), '--dial', str(dial)]
                 command = [sys.executable, str(ROOT / 'tools' / script),
-                    *(['--chat'] if verb == 'vara-chat' else []),
+                    *CHATS.get(verb, ('', ()))[1],
                     '--mycall', os.environ['MYCALL'], '--expect-model', expected,
                     '--rigctld', f'127.0.0.1:{self.rigctld_port}',
                     '--ptt-device', self.ptt_port, '--tx-device', self.audio_out,
                     '--rx-device', self.audio_in, *defaults, *words[2:], *destination]
-                label = 'kestrel_host.py --chat' if verb == 'vara-chat' else script
+                label = ' '.join((script, *CHATS[verb][1])) if verb in CHATS else script
             self.after_down = dial
             rc = self.worker(verb, command=command, handles=handles)
             self.after_down = None
@@ -1888,7 +1895,7 @@ def onair(argv):
 
 def identity_exports(parsed):
     verb = parsed[0] if parsed else ''
-    if verb not in MAIL_FLIGHTS | {'sabir', 'vara-chat', 'vara-txcal', 'rtty', 'pactor', 'pactor-answer'}:
+    if verb not in MAIL_FLIGHTS | {'sabir', *CHATS, 'vara-txcal', 'rtty', 'pactor', 'pactor-answer'}:
         return {}
     from hfmodem.core import config, identification
     mycall = config.mycall(path=os.environ.get('HFMODEM_STATION'))
@@ -1976,7 +1983,7 @@ def run_main(argv, *, evidence=None, recording=None, destination=None):
                 return launcher.sabir(words, witness)
             if words[0] == 'pounce':
                 return launcher.pounce(words, evidence, witness)
-            if words[0] in {'rtty', 'vara-chat', 'vara-txcal'}:
+            if words[0] in {'rtty', *CHATS, 'vara-txcal'}:
                 return launcher.terminal_flight(words)
             if words[0] in MAIL_FLIGHTS:
                 return launcher.mail_flight(words, witness)

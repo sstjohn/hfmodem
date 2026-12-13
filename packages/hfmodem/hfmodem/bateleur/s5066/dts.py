@@ -270,7 +270,7 @@ class DataTransfer:
 
     def request_rate(self, remote: int, rate: int, interleave: str, *, equal: bool = False,
                      advisory: bool = False) -> None:
-        """Start a data rate change (C.6.4.2) as DRC master, or advise the
+        """Start a data rate change (C.6.4.2) as the initiating endpoint, or advise the
         far end (``advisory``) what it should send at."""
         link = self.links.get(remote)
         if link is None:
@@ -971,7 +971,7 @@ class DataTransfer:
         elif kind == D.EOW_DRC_RESPONSE and drc["role"] == "slave":
             resp = body >> 5
             if resp == D.RESP_ACCEPT:
-                # The master's DT_ACK: change, then confirm (C.6.4.2 (29)).
+                # The initiator's DT_ACK: change, then confirm (C.6.4.2 (29)).
                 self._apply_rate(link, drc)
                 link.mgmt.queue.append((D.eow_drc_response(D.RESP_CONFIRM), b"", 1))
                 drc["phase"] = "confirming"
@@ -980,7 +980,7 @@ class DataTransfer:
                 link.zero_due = True
 
     def _apply_rate(self, link: Link, drc: dict) -> None:
-        """Only the master's sending changes, unless both were asked to; the
+        """Only the initiator's sending changes, unless both were asked to; the
         receivers of the self-describing waveforms follow by themselves."""
         if drc["role"] == "master" or drc["equal"]:
             self.tx_rate[link.remote] = (drc["rate"], drc["interleave"])

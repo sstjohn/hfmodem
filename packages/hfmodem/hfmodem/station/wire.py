@@ -33,7 +33,6 @@ CHAT_COMMAND_KINDS = frozenset({
     'buffer.clear',
     'follow.set',
     'band.set',
-    'band.ready',
     'broadcast.select',
     'broadcast.send',
     'broadcast.off',

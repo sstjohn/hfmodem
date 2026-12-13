@@ -225,7 +225,7 @@ def test_probe_read_cost_and_handoff_keep_the_next_short_on_time(monkeypatch, an
 def test_weak_x27_confirms_before_decision_and_retry_keys_on_time(monkeypatch):
     from hfmodem.tests.shrike.p4_hold_helpers import check_driver_settlement
 
-    check_driver_settlement(monkeypatch, answer_offset=.920, retry_at=60000)
+    check_driver_settlement(monkeypatch, answer_offset=.920, late=False)
 
 
 def test_weak_ack_pair_follows_the_retry_even_when_the_key_is_late():

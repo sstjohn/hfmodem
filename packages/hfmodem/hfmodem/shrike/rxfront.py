@@ -138,6 +138,12 @@ def occupied_bw(seg: np.ndarray) -> float:
     return _occupied_bw(_Spectrum(np.asarray(seg, dtype=np.float64)))
 
 
+def fsk_present(seg: np.ndarray) -> bool:
+    """`_fsk_present` for a caller with audio: the gate `decode_connect` needs in
+    front of it, since its structural lock names callsigns out of noise."""
+    return _fsk_present(_Spectrum(np.asarray(seg, dtype=np.float64)))
+
+
 P3_ANCHOR_CHANNELS = (5, 12)
 """The two channels -- 1080 and 1920 Hz -- every PACTOR-III speed level lights.
 
@@ -183,7 +189,7 @@ peer, so the knee rested on the wrong channels. Repointed (`p3_comb_db`'s
     KB5LZK 40 m 2026-09-15, peer +74.6 Hz  (`fixtures/kb5lzk-answer-0915`)
       cycle 35, a full-strength answer the reader took    12.7 -> 17.5 dB
       cycle 23, the same answer with channel 5 faded       3.1 ->  8.1 dB
-    WS8EOC 80 m `captures/onair-0914-2252`, peer -85 Hz, the three SL3
+    WS8EOC 80 m the cited session capture, peer -85 Hz, the three SL3
     greeting packets at stream heads 1848762/2688762/2748762
       the registered witness copy, which CRC-decodes       0.6/0.0/2.7 ->
                                                            1.1/3.9/0.6 dB
@@ -211,7 +217,7 @@ def p3_comb_db(seg: np.ndarray, fs: int = FS, offset_hz: float = 0.0) -> float:
     """How far `P3_ANCHOR_CHANNELS` stand over the rest of the 120 Hz comb, in dB.
 
     Width is not a mode test. `occupied_bw` says so in its own docstring and the
-    channel says it louder: measured on `captures/onair-0911-2332`, a window the
+    channel says it louder: measured on `data/evidence/f4e40582e0392b0c72b9e75b713d946b64b6cd300a97888f5034db5d946ab35c`, a window the
     session flagged as occupied read 2381 Hz, a window with nothing in it at all
     read 2398 Hz, and the morning's CRC-valid PACTOR-III frame read 1253 Hz --
     the real reception NARROWEST of the three, because noise fills a passband and
@@ -515,7 +521,7 @@ def _carrier_concurrency(seg: np.ndarray, f_lo: float, f_hi: float) -> float:
 # happens to be (measured 605/405 Hz, centre 505), while an on-frequency P2 signal
 # measured 1400/1606, centre 1503. The window allows for receiver mistuning -- the
 # sigidwiki lab clips sit at centre 1694 -- but assumes the rig is roughly on
-# frequency, which is the operating case. captures/PACTOR-II.wav sits at centre
+# frequency, which is the operating case. data/evidence/b0a04463698ac02434088597976e560e6222099238f08759e5009e12491c515b/PACTOR-II.wav sits at centre
 # ~1019 Hz -- about 480 Hz low -- and is deliberately NOT matched: widening far
 # enough to catch an archive clip that mistuned would start admitting VARA again.
 P2_CENTRE_HZ = (1350.0, 1800.0)
@@ -611,7 +617,7 @@ def _p2_markers(audio: np.ndarray) -> list[_P2Frame]:
     index it recovers carries the speed level and the frame length, so the span
     the frame occupies is read rather than assumed.
 
-    Measured across the 31 fixtures of `rf-corpus/regress`, at 1% of real time:
+    Measured across the 31 fixtures of `regress`, at 1% of real time:
     41 arm on the two PACTOR-2 recordings that are graded against bytes, 8 on the
     archive clip captioned PACTOR-2, and ONE anywhere else -- in 68 s of VARA.
     Zero on all five PACTOR-1 positives, zero on all seven negatives, zero on
@@ -1032,7 +1038,7 @@ def p1_burst_onsets(seg: np.ndarray,
 # something 1.5-2.6 kHz wide trips the veto and, at the same time, raises the very
 # median the tone bins are divided by -- so the excess FALLS as the channel gets
 # louder. Measured over the fifteen consecutive listen windows WS8EOC filled in
-# captures/onair-0828-1844, the tone excess peaks at 1.8-2.9 against a threshold
+# data/evidence/2e2f8cf59d39dbf60ccc487dd8415be0d7574c6070adf111f79a8e083febb6fc, the tone excess peaks at 1.8-2.9 against a threshold
 # of 4.0, where the six cycles it answered PACTOR-1 in reach 8.0-26.7. The
 # session logged `nothing heard` on all fifteen and signed off.
 #
@@ -1055,7 +1061,7 @@ def quiet_level_db(seg: np.ndarray, t0: float = 0.0,
     """The QUIETEST TENTH of `seg[t0:t1]`, as mean passband power in dB.
 
     A TENTH RATHER THAN THE MEDIAN, because the median is the burst. Over the six
-    windows of `captures/onair-0828-1844` in which WS8EOC answered with a real
+    windows of `data/evidence/2e2f8cf59d39dbf60ccc487dd8415be0d7574c6070adf111f79a8e083febb6fc` in which WS8EOC answered with a real
     control signal, the codeword covers more than half the span an answer is
     searched across, so the median measures the codeword: -13.7 and -6.5 dB in
     the first and last of them, against -20.2 and -14.3 for the channel
@@ -1143,7 +1149,7 @@ def answer_onset(seg: np.ndarray, t0: float = 0.0,
     and the beginning is a property of this window alone, which is why nothing
     outside it is consulted.
 
-    MEASURED, `captures/onair-0904-1659`, 28 listen windows of one WS8EOC arm.
+    MEASURED, `data/evidence/9ae1d62ce1ce4d23d3e511ea16e46260ae943896b4241528ac3100dc6f83f52d`, 28 listen windows of one WS8EOC arm.
     The five cycles the peer answered in step +3.8, +3.8, +4.1, +5.7 and +6.1 dB;
     the two the arm called occupied and hung up on step +0.1 and +0.7, because
     both were up in the first bin the receiver could hear after unkey and flat to
@@ -1493,7 +1499,7 @@ def _cs_event(audio: np.ndarray, ci: int, be: int, at: int, t: float,
     `details` is what a caller with a key to make says when the body will not
     fit in front of it. The 0.84 s frame behind the head is demodulated on both
     carrier arrangements, 7.6 ms median and 14.4 at the ninetieth percentile
-    over the 55 linked cycles of `captures/onair-0913-2152`, against the 7.6 ms
+    over the 55 linked cycles of `data/evidence/7b08f7ac6a7601459268cb3fbfedac16ef37711fb41031a2df4c4f7c68524b98`, against the 7.6 ms
     a cycle holds between its last read and the admission check -- so the read
     that yields the channel was also the read that spent the slot. Declining it
     costs the three bytes a cycle: the codeword still yields the link, and the
@@ -1587,7 +1593,7 @@ def _p1_packet_event(p, start: int | None, *, t: float | None = None,
     hop grid happened to fall rather than on the audio. That is invisible to a
     caller reading a whole file at one origin and not to `live.RollingRx`, whose
     grid moves with every window: DL6MAA's 200 Bd announcement, a single burst at
-    3.4000 s in `rf-corpus/PIII_Complete_1`, came out as two packets at 2.5 and
+    3.4000 s in `PIII_Complete_1`, came out as two packets at 2.5 and
     3.0 s -- one frame, byte for byte the same, past a dedupe keyed on the time.
 
     `t` overrides it for a caller that has its own clock and a window that starts
@@ -2227,7 +2233,7 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
             # geometry" and the phrase was read back as an identification --
             # a 2026-08-18 session opened on a live link abandoned to it. What
             # was underneath it that night is measured: the captures of
-            # captures/onair-0818-2235 carry a burst of about a second apiece at
+            # data/evidence/3a865293db47ec97e597a0844ec32129167daee599fb6c812081bd6d055beb59 carry a burst of about a second apiece at
             # 1400/1600 Hz keyed 200 Bd on the idle byte, which alternates every
             # 20 ms and so passes the concurrency test on any window that
             # straddles a transition -- PACTOR-1, at the speed level we ourselves
@@ -2265,7 +2271,7 @@ def _packet_span(span: int) -> int:
     to the longer figure, a window ending a few hundred samples inside that
     margin excluded the packet's own alignment from `_candidates` and the read
     fell back a whole symbol -- 125 of the 181 IRS cycles of
-    `captures/onair-0913-2320`, on a packet that ended 16.8 ms inside every one.
+    `data/evidence/0133a18ab43277b0b36847e3113e6cc71f13621809df9b89493a86c00fdea8d6`, on a packet that ended 16.8 ms inside every one.
     """
     return span - 2 * SPS
 

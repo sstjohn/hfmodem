@@ -285,7 +285,7 @@ def plan(mode, args, now):
         command_path = ('p2-mail' if getattr(args, 'p2_mail', False) else
                         'p4-bench' if level_name == 'p4-bench' else 'flown')
         command += ['--tx-command-path', command_path]
-    if args.witness and not args.kiwi:
+    if args.witness:
         command += ['--witness']
     if args.force:
         command += ['--force']
@@ -296,6 +296,9 @@ def plan(mode, args, now):
     env = dict(CAT_PORT=selection.CAT_PORT, PTT_PORT=selection.PTT_PORT,
                POUNCE_WAIT=str(args.pounce), WITNESS_MAX_S=str(args.witness_seconds),
                HFMODEM_STATION=station_file)
+    if args.kiwi:
+        # The launcher's own witness, the one its session aligns and reports on, takes this receiver first.
+        env['WITNESS_PREFER'] = args.kiwi
     env['HFMODEM_RECORDING'] = recording.policy
     if identity is not None:
         env['MYCALL'] = identity.digital_call
@@ -507,7 +510,9 @@ def cleanup_result(text, code):
     lines = [line.strip() for line in text.splitlines()]
     line = next((line for line in reversed(lines) if line.startswith('PTT LINE ')), None)
     cat = next((line for line in reversed(lines) if line.startswith('CAT ')), None)
-    confirmed = line == 'PTT LINE low' or (line in (None, 'PTT LINE none') and cat == 'CAT ok')
+    # With no line, or one that gave no reading, `down` reads the radio's TX state over CAT.
+    confirmed = line == 'PTT LINE low' or (
+        (line in (None, 'PTT LINE none') or line.startswith('PTT LINE unreadable')) and cat == 'CAT ok')
     failed = any('NOT CONFIRMED' in line or line == 'CAT failed' for line in lines)
     return dict(complete=code == 0 and 'CLEANUP COMPLETE' in lines and confirmed and not failed,
                 line=line, returncode=code)
@@ -812,7 +817,7 @@ def _fly(mode, plan, qualify=None, *, capture=None, capture_state=None):
 
 def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenance, sink):
     with claim.lease(mode, env=plan.get('env')) as descriptor, ready(mode, plan):
-        tap = witness = launcher = admission = None
+        tap = launcher = admission = None
         code, interrupted = None, False
         screen = view.View()
         plan = dict(plan, started_utc=now.isoformat(), residency=resided)
@@ -841,10 +846,6 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
             tap = station.start_tap(plan, directory, descriptor=descriptor, writer=writer) if writer else station.start_tap(plan, directory, descriptor=descriptor)
             if tap is not None:
                 claim.remember(tap)
-            witness = ((station.place_kiwi(plan, directory, writer=writer) if writer
-                        else station.place_kiwi(plan, directory)) if plan['adjustments']['kiwi'] else None)
-            if witness is not None:
-                claim.remember(witness)
             print(spelled(plan), flush=True)
             admission = claim.hardware.inherited(descriptor, launch=True)
             with claim.defer_interrupts():
@@ -878,9 +879,6 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
                         admission.failed()
                 finalize(lambda: sys.stdout.writelines(screen.close()))
                 station.close_attached_controls(plan)
-                if witness and witness.poll() is None:
-                    finalize(witness.terminate)
-                    finalize(lambda: witness.wait(timeout=60))
                 tail = 0 if interrupted or sys.exc_info()[0] else plan['adjustments']['tap_tail_s']
                 if tap and tap.poll() is None and tail:
                     print(f'  listening to the tap for {tail:g}s. Interrupt to end it sooner.', flush=True)
@@ -898,8 +896,6 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
                 if tap and tap.poll() is None:
                     finalize(tap.terminate)
                     finalize(lambda: tap.wait(timeout=60))
-                if witness is not None:
-                    claim.end_child(witness)
                 if tap is not None:
                     claim.end_child(tap)
                 claim.end_children(allow_cleanup=True)

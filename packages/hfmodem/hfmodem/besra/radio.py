@@ -444,7 +444,7 @@ class RollingDecoder:
     frames) at the verified 0.040 codec working point — capture peak −7.0 dBFS, 0.00%
     railed, a properly levelled receiver and not a hot one. Twenty times the gate: it
     opened on the first block and never closed, and the modem got nothing (measured:
-    0 bursts across 44 s of `rf-corpus/7102k_065457.wav`). The other end of the gate
+    0 bursts across 44 s of `7102k_065457.wav`). The other end of the gate
     was as wrong — a frame still decodes at a 0.1 s RMS of 2.2 int16, −84 dBFS — so
     the demodulator is level-blind and the gate could only ever discard sensitivity.
     Windowing on the clock is level-blind too, and it makes the live path at least as
@@ -457,7 +457,7 @@ class RollingDecoder:
     our 1.745 s ConReq ends and the confirming ConAck must be keyed before the ConReq
     repeats (`ArqSession._connect_interval`, 2.0 s from the end of the last one), so
     the budget is ~0.6 s; the data ACKs run to the same 2.0 s repeat. A window costs
-    26 ms to decode on `rf-corpus/7102k_065457.wav` and 103 ms on the 2026-08-05
+    26 ms to decode on `7102k_065457.wav` and 103 ms on the 2026-08-05
     KE8LVA session (median per 6.25 s window; a busy channel offers the acquisition
     walk far more to try), so 0.25 s steps spend 10-41% of one core. The 3-4 ms and 2%
     this used to claim reproduce on nothing in the corpus. Live verdicts also wait

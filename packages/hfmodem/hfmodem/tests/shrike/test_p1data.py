@@ -83,7 +83,7 @@ OFFAIR = {
 
 DL6MAA_TEXT = b"1dl6maa\r"
 """What the announcement's field decompresses to -- the system level number and
-the master address, which is the whole reason the packet matters.
+the caller address, which is the whole reason the packet matters.
 
 Two things it pins. An independent decoder reads the same nine characters off the
 same audio, so this is a third-party payload rather than our own render coming

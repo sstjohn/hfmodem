@@ -3,7 +3,7 @@
 
 """Drive the PTC-IIIusb emulation end to end, as a host program would.
 
-The test *is* the master: it speaks CRC hostmode at shrike over a byte stream,
+The test *is* the host controller: it speaks CRC hostmode at shrike over a byte stream,
 exactly the way ptc-go/Pat, Airmail or Winlink Express do, and checks the
 answers. Sequence mirrors ptc-go's OpenModem: terminal-mode init, JHOST4, poll,
 connect, carry data both directions, turn the link around with %O/%I/%Q,
@@ -362,12 +362,12 @@ def main() -> int:
           f"still {c.state} after 23 quiet cycles")
 
     # ...but "undecodable" has to mean the channel and not the demodulator.
-    # MEASURED, WS8EOC 2026-08-18 (working/pactor-ws8eoc-40m-clamped-force.log):
+    # MEASURED, WS8EOC 2026-08-18 (data/evidence/b62a1af672e87a76e63cede7e4170998932440b810d6c67321028fbb8ea45a5c/pactor-ws8eoc-40m-clamped-force.log):
     # the gateway took the link, keyed a burst of about a second every cycle for
     # the rest of the session, and this budget ran out under it -- nine cycles,
     # eight of them carrying a shape line, the operator hearing the gateway call
     # on for minutes after we unkeyed. The captures decide what it was: hold_08,
-    # hold_12 and hold_17 of captures/onair-0818-2235 decode CRC-valid as
+    # hold_12 and hold_17 of data/evidence/3a865293db47ec97e597a0844ec32129167daee599fb6c812081bd6d055beb59 decode CRC-valid as
     # PACTOR-1 changeover packets, one read in six.
     io10 = _Counting()
     m = PactorArq(io10, ArqConfig(max_retries=4))
@@ -550,7 +550,7 @@ def main() -> int:
     # -- the ANSWER picks the link speed, and getting it wrong is silent ------
     # CS1 means the called station read our 200 Bd redundancy section cleanly and
     # the link starts at 200 Bd; CS4 means it did not and the link starts at 100.
-    # A master that answers CS1 with a 100 Bd packet transmits into a receiver
+    # A caller that answers CS1 with a 100 Bd packet transmits into a receiver
     # listening at 200: the link is deaf and there is nothing on the air to break
     # the deadlock, so no amount of on-air listening would ever diagnose it.
     class _Speed:
@@ -620,7 +620,7 @@ def main() -> int:
               f"state {hs.arq.state}, sent {sp.sent}")
 
     # -- CS4 on a 200 Bd link is a REJECT, and it names a speed ---------------
-    # Measured in captures/witness.wav: WS8EOC answered our call CS1 four times
+    # Measured in data/evidence/ecb44d8d855bdf10ee58bfa7992fe07cc1067471346e4f687d1f05fa44d9226b WS8EOC answered our call CS1 four times
     # at zero errors, then sent CS4 and repeated it for 25 further cycles on the
     # 1.25 s raster -- 30 s of them after our transmitter had stopped -- and then
     # identified in CW. "Das gerade gesendete, nicht bestaetigte Paket wird
@@ -923,7 +923,7 @@ def main() -> int:
           f"{rev(cs[0]):#05x} vs {cs[1]:#05x}, {rev(cs[2]):#05x} vs {cs[3]:#05x}")
 
     # -- PACTOR-3 alternates too, and it alternates on the COUNTER -------------
-    # MEASURED off `rf-corpus/PIII_Complete_1.wav`, thirty consecutive
+    # MEASURED from the PACTOR-3 reference capture, thirty consecutive
     # confirmations at zero bit errors: a packet whose status-byte counter is EVEN
     # is answered CS1 and an ODD one CS2, unbroken through the SL3-SL6 ladder,
     # both cycle lengths, and across every changeover, with CS4 and CS6

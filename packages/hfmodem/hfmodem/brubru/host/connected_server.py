@@ -165,8 +165,8 @@ class TrackerServer:
                 except BlockingIOError:
                     continue
                 except OSError:
-                    # Closing the slave retires that attachment. Keeping only
-                    # the master open lets POSIX report the next real reopen.
+                    # Closing the PTY terminal endpoint retires that attachment. Keeping only
+                    # the controller endpoint open lets POSIX report the next real reopen.
                     if attachment is not None:
                         self.runtime.detach(attachment)
                         attachment = None

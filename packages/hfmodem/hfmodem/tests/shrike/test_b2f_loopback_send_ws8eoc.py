@@ -6,7 +6,7 @@
 `test_b2f_loopback_ws8eoc` drives the whole exchange with the gateway's mailbox
 full and ours empty. Its harness is this file's too -- the same `PtcHost`, the
 same `PactorArq`, the same real `MailClient` around a real `B2FSession`, the
-same scripted far end keying the packet shapes `working/pactor3-header-0913`
+same scripted far end keying the packet shapes `data/evidence/fe05f8fef4df42f8c17beb10e14eff3d92ac4e3b9db1936e140db7eb9756dcb5`
 watched WS8EOC key. What changes here is whose mailbox is full: we open the
 turn with `FC EM`, the gateway answers `FS`, and the SOH/STX/EOT body goes out
 over a changeover this end asked for.

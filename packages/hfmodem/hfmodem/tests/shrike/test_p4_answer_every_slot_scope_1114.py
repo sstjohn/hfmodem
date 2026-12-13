@@ -13,10 +13,10 @@ from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, body, machine, word
 
 
 @pytest.mark.parametrize('extent', [None, .796])
-@pytest.mark.parametrize('normal_ack', ['toggle', 'parity'])
 @pytest.mark.parametrize('kind', [None, Kind.NORMAL, Kind.BODY])
-def test_opening_unread_form_keeps_gap_answers(extent, normal_ack, kind):
-    m, _ = machine(normal_ack=normal_ack)
+def test_opening_unread_form_keeps_gap_answers(extent, kind):
+    # Nothing read keys the link-up register again: k0078b V27 x30.
+    m, _ = machine()
     m.seed_opening([dict(audio_start=0, value=7)], [], values=(7, 38))
     at = round(.920 * FS)
     due = at + round(.920 * FS)
@@ -24,7 +24,7 @@ def test_opening_unread_form_keeps_gap_answers(extent, normal_ack, kind):
     assert m.decide(due - m.lead).purpose == 'repeat-request'
     m.keyed()
     unknown = extent is None
-    assert m._unread_opening_breakin() is (unknown and normal_ack == 'toggle')
+    assert m._unread_opening_breakin() is unknown
     assert m._repeating_opening_breakin() is unknown
     for _ in range(8):
         at += 60000
@@ -36,20 +36,15 @@ def test_opening_unread_form_keeps_gap_answers(extent, normal_ack, kind):
             m.observe(replace(incoming, observation=replace(
                 incoming.observation, kind=kind, frame=None)), now=at + round(.81 * FS))
         answer = m.decide(due - m.lead)
-        assert (answer.stream_sample, answer.word, answer.state) == (
-            due, 'V27' if normal_ack == 'toggle' else 'U27', None)
+        assert (answer.stream_sample, answer.word, answer.state) == (due, 'V27', None)
         assert answer.ack_identity is None and not answer.current_slot_accepted
         assert m.can_key(answer) and m.keyed() == answer
-        assert m.state == State.ISS_LADDER and m.first_body and m._ack_chain is None
+        assert m.state == State.ISS_LADDER and m.first_body and m._register == 'V27'
 
 
 @pytest.mark.parametrize('resolution', ['extent', 'body'])
-@pytest.mark.parametrize('normal_ack,first_ack,repeat_word', [
-    ('toggle', 'x27', 'V27'), ('toggle', 'v27', 'X27'), ('parity', 'x27', 'U27'),
-])
-def test_opening_extent_keeps_repeat_and_body_resolution_preserves_grant(
-        resolution, normal_ack, first_ack, repeat_word):
-    m, _ = machine(normal_ack=normal_ack, first_ack=first_ack)
+def test_opening_extent_keeps_repeat_and_body_resolution_preserves_grant(resolution):
+    m, _ = machine()
     m.seed_opening([dict(audio_start=0, value=7)], [], values=(7, 38))
     at = round(.920 * FS)
     due = at + round(.920 * FS)
@@ -68,7 +63,7 @@ def test_opening_extent_keeps_repeat_and_body_resolution_preserves_grant(
     m.silence(due - m.lead, answer_due=due)
     answer = m.decide(due - m.lead)
     if resolution == 'extent':
-        assert (answer.stream_sample, answer.word, answer.state) == (due, repeat_word, None)
+        assert (answer.stream_sample, answer.word, answer.state) == (due, 'V27', None)
         assert answer.ack_identity is None and not answer.current_slot_accepted
     else:
         assert (answer.stream_sample, answer.kind, answer.status, answer.state) == (
@@ -77,11 +72,10 @@ def test_opening_extent_keeps_repeat_and_body_resolution_preserves_grant(
 
 @pytest.mark.parametrize('values', [(7, 38), (7, 38, 7)])
 @pytest.mark.parametrize('extent', [None, .796])
-@pytest.mark.parametrize('normal_ack', ['toggle', 'parity'])
-def test_completed_opening_repeats_unread_answer(values, extent, normal_ack):
+def test_completed_opening_repeats_unread_answer(values, extent):
     # KO4HJO 1117 26.011: the greeting broke in after the v38 train; one V27
     # at 26.931 and sixteen silent slots ended the arm "peer silent".
-    m, _ = machine(normal_ack=normal_ack)
+    m, _ = machine()
     m.seed_opening([dict(audio_start=i * 60000, value=value)
                     for i, value in enumerate(values)], [], values=(7, 38))
     at = (len(values) - 1) * 60000 + round(.920 * FS)
@@ -94,8 +88,7 @@ def test_completed_opening_repeats_unread_answer(values, extent, normal_ack):
     due += 60000
     m.silence(due - m.lead, answer_due=due)
     answer = m.decide(due - m.lead)
-    assert (answer.stream_sample, answer.word, answer.purpose) == (
-        due, 'V27' if normal_ack == 'toggle' else 'U27', 'repeat-request')
+    assert (answer.stream_sample, answer.word, answer.purpose) == (due, 'V27', 'repeat-request')
     assert m.state == State.ISS_LADDER
 
 
@@ -152,11 +145,8 @@ def test_measured_bare_opening_grant_resolves_the_repeat_obligation():
 
 
 @pytest.mark.parametrize('kind', [Kind.LONG, Kind.CHIRP])
-@pytest.mark.parametrize('normal_ack,first_ack', [
-    ('toggle', 'x27'), ('toggle', 'v27'), ('parity', 'x27'),
-])
-def test_opening_repeat_obligation_respects_a_pending_long_span(kind, normal_ack, first_ack):
-    m, _ = machine(normal_ack=normal_ack, first_ack=first_ack)
+def test_opening_repeat_obligation_respects_a_pending_long_span(kind):
+    m, _ = machine()
     m.seed_opening([dict(audio_start=0, value=7), dict(audio_start=60000, value=38)],
                    [], values=(7, 38))
     at = 60000 + round(.920 * FS)
@@ -173,25 +163,22 @@ def test_opening_repeat_obligation_respects_a_pending_long_span(kind, normal_ack
     assert m.decide(due - m.lead) is None
 
 
-@pytest.mark.parametrize('normal_ack,first_ack,extent,repeat_word', [
-    ('parity', 'x27', None, 'U27'), ('parity', 'x27', .796, 'U27'),
-    ('toggle', 'v27', .796, 'X27'),
-])
+@pytest.mark.parametrize('extent', [None, .796])
 @pytest.mark.parametrize('kind', [None, Kind.NORMAL, Kind.BODY])
-def test_other_opening_ack_policies_keep_every_unread_answer_slot(
-        normal_ack, first_ack, extent, repeat_word, kind):
-    m, _ = machine(normal_ack=normal_ack, first_ack=first_ack)
+def test_opening_keeps_every_unread_answer_slot_until_the_body_reads(extent, kind):
+    # V27 holds while nothing reads; the body read draws X27 (k0003 1456.911).
+    m, _ = machine()
     m.seed_opening([dict(audio_start=0, value=7), dict(audio_start=60000, value=38)],
                    [], values=(7, 38))
     at = 60000 + round(.920 * FS)
     due = at + round(.920 * FS)
     m.observe(word('Y27', at, extent=extent), now=due - m.lead)
     answer = m.decide(due - m.lead)
-    assert (answer.word, answer.purpose) == (repeat_word, 'repeat-request')
+    assert (answer.word, answer.purpose) == ('V27', 'repeat-request')
     m.keyed()
     assert m._owes_opening_answer() is (extent is not None)
     assert m._repeating_opening_breakin() is (extent is None)
-    ack_state = (m._ack_chain, m._last_ack, m.acked_counter, m.counter,
+    ack_state = (m._register, m._last_ack, m.acked_counter, m.counter,
                  m.adapter._source_counter)
     for _ in range(8):
         at += 60000
@@ -205,12 +192,12 @@ def test_other_opening_ack_policies_keep_every_unread_answer_slot(
         answer = m.decide(due - m.lead)
         assert answer is not None
         assert (answer.stream_sample, answer.kind, answer.word, answer.purpose,
-                answer.state) == (due, Kind.WORD, repeat_word, 'repeat-request', None)
+                answer.state) == (due, Kind.WORD, 'V27', 'repeat-request', None)
         assert answer.ack_identity is None and not answer.current_slot_accepted
         assert answer.accepted_target is None and m.can_key(answer)
         assert m.keyed() == answer
         assert m.state == State.ISS_LADDER and m._opening and m.first_body
-        assert (m._ack_chain, m._last_ack, m.acked_counter, m.counter,
+        assert (m._register, m._last_ack, m.acked_counter, m.counter,
                 m.adapter._source_counter) == ack_state
         assert not m._accepted_roots
     at += 60000
@@ -219,7 +206,7 @@ def test_other_opening_ack_policies_keep_every_unread_answer_slot(
               now=at + round(.81 * FS))
     answer = m.decide(due - m.lead)
     assert (answer.stream_sample, answer.word, answer.state) == (
-        due, first_ack.upper(), State.IRS_ANSWER)
+        due, 'X27', State.IRS_ANSWER)
     assert answer.ack_identity is not None and answer.current_slot_accepted
     m.keyed()
     assert not m._opening and not m.first_body
@@ -227,7 +214,7 @@ def test_other_opening_ack_policies_keep_every_unread_answer_slot(
 
 
 def test_long_opening_head_does_not_create_a_short_answer_obligation():
-    m, _ = machine(normal_ack='toggle', first_ack='x27')
+    m, _ = machine()
     m.seed_opening([dict(audio_start=0, value=7), dict(audio_start=60000, value=38)],
                    [], values=(7, 38))
     at = 60000 + round(.920 * FS)
@@ -242,9 +229,8 @@ def test_long_opening_head_does_not_create_a_short_answer_obligation():
     assert m.decide(due - m.lead) is None
 
 
-@pytest.mark.parametrize('normal_ack', ['toggle', 'parity'])
-def test_measured_opening_keeps_unread_normal_answers_under_each_policy(normal_ack):
-    m, _ = machine(normal_ack=normal_ack)
+def test_measured_opening_keeps_unread_normal_answers():
+    m, _ = machine()
     m.seed_opening([dict(audio_start=0, value=7), dict(audio_start=60000, value=38)],
                    [], values=(7, 38))
     at = 60000 + round(.920 * FS)
@@ -260,19 +246,15 @@ def test_measured_opening_keeps_unread_normal_answers_under_each_policy(normal_a
     m.observe(replace(incoming, observation=replace(incoming.observation,
                       kind=Kind.NORMAL, frame=None)), now=at + round(.81 * FS))
     answer = m.decide(due - m.lead)
-    assert (answer.stream_sample, answer.word, answer.state) == (
-        due, 'V27' if normal_ack == 'toggle' else 'U27', None)
+    assert (answer.stream_sample, answer.word, answer.state) == (due, 'V27', None)
     assert answer.ack_identity is None and not answer.current_slot_accepted
 
 
-@pytest.mark.parametrize('normal_ack,first_ack', [
-    ('toggle', 'x27'), ('toggle', 'v27'), ('parity', 'x27'),
-])
 @pytest.mark.parametrize('initial_extent', [None, .796])
 @pytest.mark.parametrize('long_extents', [(3.355,), (1.500, 3.355), (2.500, 3.355)])
 def test_opening_measurement_extended_to_a_long_span_cancels_short_answers(
-        normal_ack, first_ack, initial_extent, long_extents):
-    m, _ = machine(normal_ack=normal_ack, first_ack=first_ack)
+        initial_extent, long_extents):
+    m, _ = machine()
     m.seed_opening([dict(audio_start=0, value=7), dict(audio_start=60000, value=38)],
                    [], values=(7, 38))
     at = 60000 + round(.920 * FS)
@@ -321,7 +303,7 @@ def test_opening_measurement_extended_to_a_long_span_cancels_short_answers(
               now=due - m.lead)
     assert m.decide(due - m.lead) is None
     assert not m.can_key(withdrawn)
-    assert m._ack_chain is None and m._last_ack is None and m.first_body
+    assert m._register == 'V27' and m._last_ack is None and m.first_body
     after = at + 3 * 60000
     after_due = after + round(.920 * FS)
     m.observe(receiver.register(word('Y27', after, extent=.796).observation),

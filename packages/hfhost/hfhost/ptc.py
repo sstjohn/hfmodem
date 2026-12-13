@@ -300,7 +300,7 @@ class PtcClient:
     the dialect, and a client that conflates them cannot recover a modem that
     was left in the wrong one.
 
-    In hostmode this is the MASTER of manual 10.9.3: every action it takes draws
+    In hostmode this is the controller described in manual 10.9.3: every action it takes draws
     exactly one reaction, which it waits for before taking another. The last
     packet stays buffered, the packet counter in bit 7 inverts on each new one,
     and bit 6 — which tells the modem to execute a packet whatever its counter —
@@ -354,7 +354,7 @@ class PtcClient:
     # -- hostmode ----------------------------------------------------------
 
     def send(self, packet: Packet) -> None:
-        """Stamp the master's flags, buffer the frame against a repeat, and put
+        """Stamp the host controller's flags, buffer the frame against a repeat, and put
         it on the wire (10.9.3)."""
         with self._lock:
             self._counter ^= 1
@@ -403,7 +403,7 @@ class PtcClient:
     def write_data(self, blob: bytes) -> None:
         """Bulk fill, unacknowledged: for a stream with nothing answering on it.
         Traffic against a live modem goes through `exchange`, which is what the
-        master protocol's one-action-one-reaction rule asks for."""
+        host protocol's one-action-one-reaction rule asks for."""
         for i in range(0, len(blob), MAX_DATA):
             self.send(Packet(self.channel, False, blob[i:i + MAX_DATA]))
 

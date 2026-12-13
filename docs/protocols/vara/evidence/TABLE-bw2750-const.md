@@ -27,10 +27,8 @@ interleaver seeds (one chain, no new generator) and the Rnd footprints that scal
 3. **Interleavers: one Rnd chain, continuous with BW2300's.** BW2750 shares `tablegen.BW2300` up to record
    9's seed 15908083. At BW2750 that seed opens L10 (the 13-tone level) with stage 1 over 8944 and stage 2
    over 4466, then a 39-draw gap. The state left is **11548315, L11's stage-1 seed**.
-   Against the recorded L11 and L12 first-carrier systematic bits, a check of all
-   2^24 stage-1 seeds admits one seed per level, independently agreeing with the
-   chain. L10's (8944, 4466, 39) is the only neighbouring combination that reaches
-   L11's seed: alternatives 4465, 4467, 8943 and 8946 fail.
+   The per-level constructor seeds are listed above. The sequence uses the listed
+   sizes and draw counts.
    From L11, each level runs stage 1 (`coded`), stage 2 (`N`), then **a 59-draw gap**
    (one per carrier), and the state left is the next level's seed. Every seed
    through L17 decodes the recorded frames. Changing N changes every later seed.

@@ -58,10 +58,11 @@ def test_recorded_weak_copy_answers_in_its_own_slot(recording, monkeypatch, at):
     events = [e for e in rx.hold.events if e['event'] == 'normal-decode']
     assert [(e['iterations'], e['reason']) for e in events] == [(1, 'CRC'), (8, 'accepted')]
     assert elapsed[0] <= .029
-    turn, _ = machine(role='irs', normal_ack='parity')
+    turn, _ = machine(role='irs')
     turn.observe(RegisteredObservation(obs, Registered.NEW), now=at+round(.837*FS))
     proposal = turn.decide(at+round(.846*FS))
-    assert proposal is not None and proposal.word == 'V27'
+    # A fresh receiver's register is V27, so the copy draws X27 (k0003 1456.911).
+    assert proposal is not None and proposal.word == 'X27'
     assert proposal.stream_sample == obs.stream_sample+round(.920*FS)
     assert not any(e['event'] == 'answer-deferred' for e in turn.link_events)
 

@@ -106,8 +106,10 @@ def test_c3_natural_zero_key_continuation_and_distinct_final_witness(managed, re
         return m
     build = onair._p4_link_waveforms
     class Cache(dict):
-        def get(self, key, default=None):
-            wave = super().get(key, default)
+        def __getitem__(self, key):
+            # 446531163 selects cached waves by subscription after moving
+            # renders into capture waits (WS8EOC-40 12-12 19:01Z).
+            wave = super().__getitem__(key)
             m = machines[0]
             p = m._next
             if wave is not None and p is not None:
@@ -136,7 +138,7 @@ def test_c3_natural_zero_key_continuation_and_distinct_final_witness(managed, re
         fn()
         current = m._next
         assert current is cells['proposal'] if managed else current == cells['proposal']
-        assert np.array_equal(wave, p4robusttx.robust_word(current.word))
+        assert np.array_equal(wave, p4robusttx.robust_word(current.word, word_render='stock'))
         assert live.sample_now()+live.key_notice <= current.stream_sample
         if current.word == 'Y27':
             final_guards.append((current, frozen, cells, wave))
@@ -251,7 +253,7 @@ def test_c3_natural_zero_key_continuation_and_distinct_final_witness(managed, re
         assert k.stream_sample == e['at'] == emission['audio_start']
         assert k.word == e['word'] == emission['word']
         assert k.accepted_target == e['accepted_target'] and k.current_slot == e['current_slot']
-        assert fingerprint(p4robusttx.robust_word(k.word)) == emission['waveform_sha256']
+        assert fingerprint(p4robusttx.robust_word(k.word, word_render='stock')) == emission['waveform_sha256']
 
 
 def test_reader_owner_fingerprint_rejects_a_changed_sample_block():

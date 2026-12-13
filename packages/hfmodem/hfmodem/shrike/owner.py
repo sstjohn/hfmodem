@@ -34,6 +34,8 @@ class PtcOwner:
         self._connect = None
         self._contact_active = False
         self._driver_active = False
+        #: The peer of the link the last driver's failure ended, or None.
+        self.failed_link = None
 
     @property
     def contact_active(self):
@@ -57,6 +59,7 @@ class PtcOwner:
         if self._driver_active or self.in_operation:
             raise RuntimeError('PTC contact driver is already active or inside an operation')
         self.check()
+        self.failed_link = None
         with nullcontext() if self.contact_active else self.contact():
             self._driver_active = True
             try:
@@ -71,6 +74,8 @@ class PtcOwner:
                     self._connect = None
                     if self.host.arq.state in (State.CONNECTING, State.CONNECTED,
                                                 State.DISCONNECTING):
+                        if failure is not None:
+                            self.failed_link = self.host.arq.dxcall or '?'
                         self.host.arq.on_host_abort()
                 except BaseException as exc:
                     self.cleanup_error = type(exc).__name__

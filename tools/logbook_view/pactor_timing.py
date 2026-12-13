@@ -18,7 +18,7 @@ def intervals(text, recording, kind, duration, fs=48000, p4_record=None, selecti
     if len(paths)!=1 or Path(paths[0]).with_suffix('')!=Path(recording).with_suffix(''):
         return structured, 'Explicit local transmit events on the recording clock.' if structured else 'The transcript does not uniquely name this session stream; audio correspondence remains unassigned.'
     text=re.sub(r'\x1b\[[0-9;]*m','',text)
-    anchors=list(re.finditer(r'master grid: anchor @ sample (\d+), cycle ([\d.]+) s',text))
+    anchors=list(re.finditer(r'(?:caller|master) grid: anchor @ sample (\d+), cycle ([\d.]+) s',text))
     slots=list(re.finditer(r'\[grid\] (?:hold \d+ )?slot (\d+)(?: boundary @ sample (\d+))?',text))
     keys=list(re.finditer(r'^\s*TX\[(\d+)\]\s+(.+?)\s+\([\d.]+s\)\s+-- keying',text,re.M))
     used=set();parsed=[];previous_rf=0

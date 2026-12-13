@@ -17,9 +17,7 @@ from hfmodem.winlink import B2FSession, MailClient
 
 BANNER = b'RMS Trimode 1.4.4.0\r\nW9SSJ has '
 REMAINDER = b'115 daily minutes remaining with WS8EOC '
-ONSETS = (737032, 797150, 857018, 917015, 977012, 1037012, 1097010,
-          1157013, 1217017, 1277038, 1337023, 1397022, 1457013,
-          1517245, 1577020, 1637023, 1697028, 1757005)
+FIRST_V27 = 737032
 
 
 def setup(control=False):
@@ -55,7 +53,7 @@ def setup(control=False):
 
 
 def first(m, rx):
-    reg = rx.register(word('V27', ONSETS[0], extent=.243, responds_to=None).observation)
+    reg = rx.register(word('V27', FIRST_V27, extent=.243, responds_to=None).observation)
     m.observe(reg, now=749730)
     m.silence(752894-m.lead)
     key(m, rx, 752894)
@@ -79,33 +77,22 @@ def confirm(m, rx, reg, now=824635, **changes):
 
 
 @pytest.mark.parametrize('control', [False, True])
-def test_eighteen_physical_words_confirm_after_repeat_once_without_mail_credit(control):
+def test_the_second_physical_word_draws_the_empty_request_without_mail_credit(control):
+    # Live, eighteen copies drew U27 while the greeting waited, then the link closed.
     m, a, rx, mail, delivered = setup(control)
-    origin = m.last
     first(m, rx)
-    for i, onset in enumerate(ONSETS[1:], 1):
-        reg = provisional(m, rx, onset, 808239+(i-1)*60000)
-        m.silence(812894+(i-1)*60000-m.lead)
-        repeated = key(m, rx, 812894+(i-1)*60000)
-        assert not repeated.current_slot_accepted
-        assert repeated.ack_identity is None
-        refined = confirm(m, rx, reg, 824635+(i-1)*60000)
-        assert len(m._held_v27_run) == i+1
-        m.observe(rx.register(refined.observation), now=824636+(i-1)*60000)
-        assert len(m._held_v27_run) == i+1
-    assert m._held_v27_run == list(ONSETS)
-    blocked = [e for e in m.link_events if e['event'] == 'standing-v27-blocked']
-    assert len(blocked) == 1
-    assert blocked[0] == dict(event='standing-v27-blocked', at=797150,
-        reason='standing V27; greeting incomplete; no eligible reply', copies=2,
-        answer_at=752894, answer_origin=origin.stream_sample,
-        accepted_target=origin.accepted_target, peer_control=origin.peer_control,
-        receive_epoch=m._receive_epoch, application_deadline=120.)
+    reg = provisional(m, rx)
+    m.silence(812894-m.lead)
+    key(m, rx, 812894)
+    confirm(m, rx, reg)
+    request = m.decide(872894-m.lead)
+    assert (request.kind, request.status, request.payload, request.purpose) == (
+        Kind.BODY, 0x40, b'', 'gateway-irs')
+    assert request.stream_sample == 872894 and m.can_key(request)
+    assert not any(e['event'] == 'standing-v27-blocked' for e in m.link_events)
     assert b''.join(delivered) == BANNER+(b'' if control else REMAINDER)
     assert mail.session.stage == 'awaiting greeting' and not mail.session.sent_text
-    assert not mail.session.proposals and a.tx_acked_bytes == 0
-    assert m.state == State.IRS_ANSWER and m.close_context is None and not m.app_done
-    assert not any(e['event'] == 'turn' for e in m.link_events)
+    assert a.tx_acked_bytes == 0
 
 
 @pytest.mark.parametrize('control', [False, True])
@@ -166,26 +153,26 @@ def test_recorded_source_fields_reach_application_without_counter_or_extension_l
     m.allow_breakin = False
     delivered = []
     m.adapter.host = SimpleNamespace(deliver=delivered.append, supervisor=lambda *args: None)
+    words = []
     for frame in row['frames']:
         onset = frame['onset_sample']
         reg = packet(Kind(frame['kind']), onset/FS, frame['status'], bytes.fromhex(frame['data']))
         m.observe(reg, now=onset+41000)
         answer = m.decide(onset+44448-m.lead)
         assert answer is not None and m.can_key(answer)
-        # A late read may retain the original accepted_target on its repeat.
-        # Compare the source identity to the actual keyed ACK, not a new target.
-        recorded = next(e for e in row['keys']
-                        if e['ack_identity'] == [frame['status'], frame['data']])
-        assert answer.word == recorded['word']
         assert answer.ack_identity == (frame['status'], bytes.fromhex(frame['data']))
+        words.append(answer.word)
         m.keyed()
+    # Each decoded copy, a repeat included, draws the word not keyed last:
+    # B2 28:36.567-28:39.067, and mon 4068.219 V27 to a repeat answered X27.
+    assert words == [('X27', 'V27')[i % 2] for i in range(len(words))]
     actual = b''.join(delivered)
     assert len(actual) == row['source_length']
     assert actual == bytes.fromhex(row['source_hex'])
     assert a.tx_acked_bytes == 0
 
 
-@pytest.mark.parametrize('change', ['drained', 'gated', 'epoch', 'crossing-long', 'short-refinement', 'authority'])
+@pytest.mark.parametrize('change', ['epoch', 'crossing-long', 'short-refinement', 'authority'])
 @pytest.mark.parametrize('control', [False, True])
 def test_late_prepared_request_remains_revocable_until_key(change, control):
     m, a, rx, _, _ = setup(control)
@@ -198,11 +185,7 @@ def test_late_prepared_request_remains_revocable_until_key(change, control):
     refined = confirm(m, rx, reg)
     request = m._next
     assert request is not None and m.can_key(request)
-    if change == 'drained':
-        a._outbuf.clear()
-    elif change == 'gated':
-        m.allow_breakin = False
-    elif change == 'epoch':
+    if change == 'epoch':
         m._close_receive_epoch('test turn')
         m._open_receive_epoch(828446)
     elif change == 'authority':

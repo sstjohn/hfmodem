@@ -19,7 +19,9 @@ def turn_state(m):
         if isinstance(v, CloseContext): return id(v), dict(vars(v))
         return v
     return {n: value(v) for n, v in vars(m).items()
-            if n not in ('adapter', 'outbox', '_watch_admitted', '_watch_recovery') and not callable(v)}
+            # A burst heard is heard whatever its admission does.
+            if n not in ('adapter', 'outbox', '_watch_admitted', '_watch_recovery', '_peer_heard')
+            and not callable(v)}
 
 
 def adapter_state(m):

@@ -5,7 +5,7 @@ import json
 import pytest
 
 from hfmodem.contact import mail_parking as p
-from hfmodem.contact.varac import VMail
+from hfmodem.contact.vchat import VMail
 from hfmodem.tests.contact.storage_fakes import instrument_syncs
 
 

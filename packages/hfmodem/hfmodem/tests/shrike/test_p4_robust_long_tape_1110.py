@@ -4,6 +4,7 @@
 Edge fitting replaces the design's -20 dB crossing because these tapes' noise
 floor sits only 8-15 dB under the burst.
 """
+from hfmodem.tests.evidence import optional_path
 from functools import lru_cache
 from hashlib import sha256
 import json
@@ -136,7 +137,7 @@ CASES = [{'path': 'captures/onair-0929-0121/stream.flac',
   'cfo': 0.69,
   'station': 'VE3KPG',
   'header_gate': True},
- {'path': OPERATOR_DATA/'captures/onair-20261027T064359603967Z-732431ae-9d5f-4908-b964-efb24ed92a98/stream.flac',
+ {'path': optional_path(OPERATOR_DATA/'data/evidence/f46c5a00383947b4f5e8f7165cf39c663e484c841ce62c1850d4529bfcbf2698/stream.flac'),
   'sha256': '7ae4edaacd229a4fa7a6759d6add3e0042d5bb0cd26f664c95e34bfd1a4332b0',
   'onset': 3948607,
   'level': 4,
@@ -147,7 +148,7 @@ CASES = [{'path': 'captures/onair-0929-0121/stream.flac',
   'cfo': 4.952527899547475,
   'station': 'K4SPB',
   'header_gate': True},
- {'path': OPERATOR_DATA/'captures/onair-20261102T052617935711Z-3ac21505-0157-4f8c-a9cf-53d23a48a95b/stream.flac',
+ {'path': optional_path(OPERATOR_DATA/'data/evidence/d06a4144f33b673cfb7b823cd5d7572d59f8ec2418c6e173c1ba7dd731e65aed/stream.flac'),
   'sha256': 'c3cca4848106dcf21650d337d66800d6929c37cdd28cf41d0d72c9ba1bc6ac34',
   'onset': 2868405,
   'level': 2,
@@ -158,7 +159,7 @@ CASES = [{'path': 'captures/onair-0929-0121/stream.flac',
   'cfo': -2.2648775395228293,
   'station': 'K9KDJ',
   'header_gate': True},
- {'path': OPERATOR_DATA/'captures/onair-20261102T052617935711Z-3ac21505-0157-4f8c-a9cf-53d23a48a95b/stream.flac',
+ {'path': optional_path(OPERATOR_DATA/'data/evidence/d06a4144f33b673cfb7b823cd5d7572d59f8ec2418c6e173c1ba7dd731e65aed/stream.flac'),
   'sha256': 'c3cca4848106dcf21650d337d66800d6929c37cdd28cf41d0d72c9ba1bc6ac34',
   'onset': 3048405,
   'level': 2,
@@ -169,7 +170,7 @@ CASES = [{'path': 'captures/onair-0929-0121/stream.flac',
   'cfo': -2.2648775395228293,
   'station': 'K9KDJ',
   'header_gate': True},
- {'path': OPERATOR_DATA/'captures/onair-20261102T052617935711Z-3ac21505-0157-4f8c-a9cf-53d23a48a95b/stream.flac',
+ {'path': optional_path(OPERATOR_DATA/'data/evidence/d06a4144f33b673cfb7b823cd5d7572d59f8ec2418c6e173c1ba7dd731e65aed/stream.flac'),
   'sha256': 'c3cca4848106dcf21650d337d66800d6929c37cdd28cf41d0d72c9ba1bc6ac34',
   'onset': 3588405,
   'level': 2,

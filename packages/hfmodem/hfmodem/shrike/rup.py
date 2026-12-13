@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Device-free receive-only Robust Unproto beacon acquisition.
+"""PACTOR chat Robust Unproto (RUP) beacon: its frame, its waveform, and device-free acquisition.
+
+A PACTOR chat beacon is a RUP beacon followed, `GAP_S` after it ends,
+by a P1 beacon envelope carrying the same call, tag and locator. The frame is
+the 72-bit `((call·256 + tag)·20250001 + locator)·8 + x`, the layout byte 9
+and a CRC-16/CCITT-FALSE. K=9 tail-biting coding and a 12x16 interleave give
+192 bits, sent after a reference chirp and 64 prefix bits as DBPSK over
+96-chip chirps at 18.75 Bd, centred on 1500 Hz.
 
 Adjacent-chirp correlation acquires the fixed differential prefix without a
 carrier grid. A coherent shaped-chirp fit estimates the carrier, subject to
@@ -21,7 +28,7 @@ from scipy import signal
 
 from .coding import CODE_K9, crc16, viterbi_decode
 from .p4rx import RRC_TAPS
-from .safecomlink import BeaconTag, beacon_tag
+from .pchat_unproto import BeaconTag, beacon_tag, check_char
 
 FS = 12000
 RATE = 6000
@@ -30,6 +37,62 @@ SYMBOLS = 257
 PREFIX = np.unpackbits(np.frombuffer(bytes.fromhex('121d12e2121ded1d'), np.uint8))
 SIGNS = 1.0 - 2 * PREFIX
 PHASES = np.r_[1., np.cumprod(SIGNS)]
+ALPHABET = ' 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+NO_LOCATOR = 20250000
+#: X is stable per station and its meaning is unknown; KJ5XF and KH7JF send 1,
+#: so we send what they do.
+X = 1
+#: RUP end to P1 beacon start: heard at 0.68-0.88 s, 0.79 s on average.
+GAP_S = .8
+SECONDS = SYMBOLS * L / RATE
+BEACON = re.compile(rb'<1\|([A-Z0-9]{3,7})\|([0-9][A-P])\|([A-R]{2}[0-9]{2}[A-X]{2})?\|(.)>')
+
+
+def frame(call: str, tag: str, locator: str | None = None, x: int = X) -> bytes:
+    """The 12-byte beacon frame for a P1 beacon's call, aux tag and six-character locator."""
+    if not re.fullmatch(r'[A-Z0-9]{3,7}', call) or beacon_tag(tag) is None or not 0 <= x < 8:
+        raise ValueError('a RUP beacon carries a 3-7 character call, a rank-letter tag and a 3-bit X')
+    value = 0
+    for ch in call.ljust(7):
+        value = value * 37 + ALPHABET.index(ch)
+    loc = NO_LOCATOR
+    if locator:
+        if not re.fullmatch(r'[A-R]{2}[0-9]{2}[A-X]{2}', locator):
+            raise ValueError('a RUP locator is six Maidenhead characters')
+        loc = 0
+        for ch, base, radix in zip(locator, 'AA00AA', (18, 18, 10, 10, 25, 25)):
+            loc = loc * radix + ord(ch) - ord(base)
+    value = ((value * 256 + ((ord(tag[1]) - 65) << 4 | int(tag[0]))) * 20250001 + loc) * 8 + x
+    data = value.to_bytes(9, 'big') + b'\x09'
+    return data + crc16(data, 'ccitt-false').to_bytes(2, 'big')
+
+
+def beacon_frame(data: bytes) -> bytes | None:
+    """The RUP frame that goes ahead of `data` when `data` is one checked PACTOR chat beacon envelope."""
+    match = BEACON.fullmatch(data)
+    if match is None or check_char(data[1:-3]) != match[4]:
+        return None
+    call, tag, locator = (g and g.decode('ascii') for g in match.groups()[:3])
+    return frame(call, tag, locator)
+
+
+def baseband(raw: bytes, fs: int) -> np.ndarray:
+    """`raw` as unit-RMS complex baseband at `fs`, from its reference chirp to its last."""
+    bits = np.unpackbits(np.frombuffer(raw, np.uint8))
+    coded = CODE_K9.encode(np.r_[bits[-8:], bits], terminate=False)[16:]
+    air = coded.reshape(12, 16).T.ravel()
+    phases = np.r_[1., np.cumprod(1. - 2 * np.r_[PREFIX, air])]
+    chips = (phases[:, None] * np.exp(-1j * np.pi * np.arange(96)**2 / 96)).ravel()
+    shaped = signal.upfirdn(RRC_TAPS, chips, up=16)
+    shaped = np.pad(shaped, (0, 64))[64:64 + len(chips) * 16]
+    z = signal.resample_poly(shaped, fs, 1800 * 16)
+    return z / np.sqrt(np.mean(abs(z)**2))
+
+
+def waveform(raw: bytes, fs: int = 48000) -> np.ndarray:
+    """`raw` as USB audio centred on 1500 Hz; the keying path sets its level."""
+    z = baseband(raw, fs)
+    return np.real(z * np.exp(2j * np.pi * 1500 * np.arange(len(z)) / fs))
 
 
 @dataclass(frozen=True)
@@ -53,11 +116,11 @@ def decode_fields(raw: bytes) -> Fields:
     chars = []
     for _ in range(7):
         call, digit = divmod(call, 37)
-        chars.append(' 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'[digit])
+        chars.append(ALPHABET[digit])
     name = ''.join(reversed(chars))
     metadata = beacon_tag(f'{tag & 15}{chr(65 + (tag >> 4))}')
     grid = None
-    if loc != 20250000:  # Spare mixed-radix value advertises no locator.
+    if loc != NO_LOCATOR:  # Spare mixed-radix value advertises no locator.
         digits = []
         for radix in (25, 25, 10, 10, 18, 18):
             loc, digit = divmod(loc, radix)

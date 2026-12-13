@@ -13,6 +13,7 @@ import html
 import json
 import os
 from pathlib import Path
+from hfmodem.evidence_locations import resolve as resolve_evidence
 import re
 import shutil
 import struct
@@ -397,14 +398,14 @@ def apply_vara_senders(events, manifest, entry, text):
 
 def apply_capture_senders(events, manifest, entry, source_root):
     """Attribute rig-receive frames from the capture's submitted-transmit lane."""
-    if (entry['mode'] not in ('ARDOP', 'PACTOR-1', 'PACTOR-3') or manifest.get('sender_attribution')
+    if (entry['mode'] not in ('ARDOP', 'PACTOR-1', 'PACTOR-3', 'PACTOR-4') or manifest.get('sender_attribution')
             or manifest.get('recording', {}).get('kind') != 'rig rx'
             or not any(e.get('direction') == 'observed' for e in events)):
         return None
     sys.path.insert(0, str(ROOT/'tools/logbook_view'))
     import capture_senders
 
-    transcript = source_root/entry['evidence'][0]
+    transcript = resolve_evidence(entry['evidence'][0], source_root)
     if not transcript.is_file():
         return None
     text = re.sub(r'\x1b\[[0-9;]*m', '', transcript.read_text(errors='replace'))
@@ -527,10 +528,10 @@ def source_path(entry, source_root):
     value = record.get('path')
     if not value:
         return None
-    path = Path(value)
+    path = resolve_evidence(value, source_root) if value.startswith("data/evidence/") else Path(value)
     if path.is_absolute():
         return path if path.is_file() else None
-    bases = [source_root, source_root/'captures', source_root/'operator-data/captures']
+    bases = [source_root, source_root/'captures', source_root/'operator-data'/'captures']
     if record.get('store')=='station-captures':
         bases.append(Path.home()/'radio/captures')
     for base in bases:
@@ -712,14 +713,14 @@ def build_one(entry, source_root, output):
     expected = record.get('sha256', record.get('source_sha256'))
     if expected and hashlib.sha256(path.read_bytes()).hexdigest()!=expected:
         raise ValueError('Selected original PCM changed: '+entry['id'])
-    transcript = next((source_root/p for p in entry.get('evidence', []) if p.endswith('.log') and (source_root/p).is_file()), None)
+    transcript = next((resolve_evidence(p, source_root) for p in entry.get('evidence', []) if p.endswith('.log') and (resolve_evidence(p, source_root)).is_file()), None)
     if transcript and entry.get('transcript_sha256') and hashlib.sha256(transcript.read_bytes()).hexdigest()!=entry['transcript_sha256']:
         raise ValueError('Selected original transcript changed: '+entry['id'])
     if transcript is None:
         # Older evidence references have line suffixes.
-        transcript = next((source_root/(p.split('.log')[0]+'.log')
+        transcript = next((resolve_evidence(p.split('.log')[0]+'.log', source_root)
                            for p in entry.get('evidence', []) if '.log' in p and
-                           (source_root/(p.split('.log')[0]+'.log')).is_file()), None)
+                           (resolve_evidence(p.split('.log')[0]+'.log', source_root)).is_file()), None)
     if entry['mode']=='Voice':
         measured_audio(entry,path,target)
         return
@@ -771,7 +772,7 @@ def main():
     parser.add_argument('--catalogue', type=Path, help='Read-only curation snapshot; never updates the catalogue')
     parser.add_argument('--output', type=Path, default=cache_root())
     parser.add_argument('--entry', action='append')
-    parser.add_argument('--mode', choices=('VARA','PACTOR-1','PACTOR-3','ARDOP','Voice'))
+    parser.add_argument('--mode', choices=('VARA','PACTOR-1','PACTOR-3','PACTOR-4','ARDOP','Voice'))
     parser.add_argument('--site-output', type=Path, help='Refresh the preview after representatives and each ten entries')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--overwrite', action='store_true')

@@ -10,8 +10,10 @@ final over retained behind the turn-request that read it.
 import numpy as np
 
 from hfmodem.kestrel.arq import phy
+from hfmodem.kestrel.tx import varahf2300_tx as TX
 from hfmodem.kestrel.vara import vara_arq as VA, vara_frames as VF, vara_mfsk as MK
 from hfmodem.tests.kestrel import corpora
+from hfmodem.tests.kestrel.test_idle_poll import _Clock, _feed, _station
 from hfmodem.tests.kestrel.test_vara_giveup import _connected, _CALLED, _MYCALL, _IO
 
 kc = corpora.harness("kestrel_connect")
@@ -381,3 +383,54 @@ def test_a_turn_request_behind_an_intermediate_over_still_retains_the_turn():
     assert hs._tx_pending is not None
     assert hs.turn == VA._TURN_OURS
     assert any("retaining the turn" in m for m in io.msgs)
+
+
+
+def _missed_hand_back(monkeypatch):
+    """AC0AE 2026-12-12 16:26: our frame 1 answered its over, our text queued
+    behind it, and its empty hand-back went unread. Its turn-requests every
+    5.6 s were each "retained" against a turn that was still its own, and the
+    finished over re-answered with NAKs until AC0AE closed."""
+    _Clock.t = 1000.0
+    monkeypatch.setattr(VA, "time", _Clock)
+    hs, io = _station("500")
+    hs.called = "AC0AE"
+    hs.chat = hs.high_speed = hs._link_high_speed = True
+    hs.turn, hs._released = VA._TURN_PEER, True
+    hs._expect_level, hs._lv_owed = 6, True
+    hs._key(False)
+    hs._lead = TX.VB6Rnd(VF.lead_state(hs.caller, True, "500"))
+    body = phy.vara_body(b"<QSYR>", hs.caller, body_len=phy.body_size("500", 6), level=6)
+    over = VA.OF.data_over_tx(body, level=phy.level_key("500", 6), bw="500",
+                              lead=TX.VB6Rnd(VF.lead_state(hs.caller, True, "500")))
+    _feed(hs, np.r_[np.zeros(MK.FS // 2), over, np.zeros(MK.FS // 2)])
+    assert io.host == [b"<QSYR>"] and len(io.sent) == 1, io.msgs
+    hs.send(b"de W9SSJ <R-17> <S:VB>")
+    assert hs.turn == VA._TURN_PEER and hs._txq
+    return hs, io
+
+
+def _peer_asks(hs):
+    ask = MK.synth_burst(hs.caller, VF.for_bw(VF.SESSION_TURN_REQUEST_RESPONDER, "500"))
+    _feed(hs, np.r_[np.zeros(int(4.5 * MK.FS)), ask, np.zeros(int(0.6 * MK.FS))])
+
+
+def test_a_turn_request_with_the_turn_still_the_peers_keys_our_queued_over(monkeypatch):
+    hs, io = _missed_hand_back(monkeypatch)
+    sent = len(io.sent)
+    _peer_asks(hs)
+    assert len(io.sent) > sent, io.msgs[-4:]
+    assert len(io.sent[sent]) >= VA._DATA_OVER_MIN, "the first keying was not our DATA over"
+    assert hs.turn == VA._TURN_OURS and hs._tx_pending is not None and not hs._txq
+    assert not any("answering again for over" in m for m in io.msgs), io.msgs
+
+
+def test_a_missed_hand_back_with_a_close_pending_closes_instead(monkeypatch):
+    hs, io = _missed_hand_back(monkeypatch)
+    hs._close_asked_at = _Clock.t
+    sent = len(io.sent)
+    _peer_asks(hs)
+    assert len(io.sent) > sent, io.msgs[-4:]
+    assert len(io.sent[sent]) < VA._DATA_OVER_MIN, "keyed the queued over across the close"
+    assert hs._tx_pending is None and hs._txq
+    assert any("tx session-disconnect-request" in m for m in io.msgs), io.msgs[-4:]

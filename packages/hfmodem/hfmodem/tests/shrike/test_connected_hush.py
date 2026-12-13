@@ -113,5 +113,5 @@ def test_session_loop_keeps_first_data_on_call_grid(tmp_path, monkeypatch, turna
                "--pactor1-only", "--call-hush", "4,6", hold=4)
     assert "HUSHED, not keying" in log
     assert "** CONNECTED to" in log
-    initial = int(re.search(r"master grid: anchor @ sample (\d+)", log)[1])
+    initial = int(re.search(r"caller grid: anchor @ sample (\d+)", log)[1])
     assert anchors and set(anchors) == {initial}

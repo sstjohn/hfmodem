@@ -1,6 +1,6 @@
 {
   "file": "kb5lzk-0926-1342-hold-y27.wav",
-  "source": "captures/onair-0926-1342/stream.flac",
+  "source": "data/evidence/2e8ffa8306a246cb4f62e9ea1b35e45d67d33b6b0f98226bc62153ea72267542/stream.flac",
   "rate": 12000,
   "samples": 16800,
   "sha256": "5f1bd7b681e4924e1c10cc1df618f86f05e88e03d94709dfdde312e4ba666376",

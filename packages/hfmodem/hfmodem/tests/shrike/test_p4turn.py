@@ -26,10 +26,10 @@ class IO(arq.ArqIO):
         self.counts.append(n)
 
 
-# The 11-25 entry these machine tests were written against: a 0.920 answer,
-# our own 1.25 s raster, a bare Y27 to a long peer and a V27 grant. The stock
-# entry is pinned in test_p4_client_turn_1125.
-ENTRY_1125 = dict(answer_offset=.920, turnaround=0., breakin='body')
+# The 11-25 entry these machine tests and their tapes were keyed with: local
+# answers at 0.920 and 3.400, our own 1.25 s raster, a bare Y27 to a long peer
+# and a V27 grant. The stock entry is pinned in test_p4_client_turn_1125.
+ENTRY_1125 = dict(answer_offset=.920, long_answer_offset=3.4, breakin='body')
 LINK_1125 = {f'p4_{name}': value for name, value in ENTRY_1125.items()}
 
 
@@ -147,20 +147,23 @@ def test_y27_decides_once(extent, accepted, grant):
 @pytest.mark.parametrize(
     "resolution", [Registered.CONFIRMED, Registered.CONTRADICTED, Registered.EXPIRED]
 )
-def test_data_ack_admits_short_but_only_full_ack_commits(resolution):
+def test_data_ack_admits_short_and_the_body_behind_a_ladder_commits_nothing(resolution):
+    """k0003 1473.710, 1477.460: a body's bytes go again, from the first, in
+    the packet its ladder announces, also when its ack is confirmed after the
+    ladder's first short has keyed."""
     m, a = machine(data="chirp")
     a.on_host_data(b"payload")
     m._data(0, State.ISS_DATA_ACK, Kind.BODY)
     m.keyed()
     w = round(0.92 * FS)
-    partial = word("X27", w, True)
+    partial = word("V27", w, True)
     m.observe(partial, now=w + round(0.18 * FS))
     p = m.decide(w + round(0.256 * FS))
     assert p.value == 13 and m.outbox.inflight == b"payload"
     short = m.keyed()
     m.observe(
         word(
-            "X27" if resolution == Registered.CONFIRMED else "Z27",
+            "V27" if resolution == Registered.CONFIRMED else "Z27",
             w,
             outcome=resolution,
             replaced=partial.observation,
@@ -169,7 +172,8 @@ def test_data_ack_admits_short_but_only_full_ack_commits(resolution):
         now=short.stream_sample + round(0.1 * FS),
     )
     if resolution == Registered.CONFIRMED:
-        assert m.outbox.inflight == b"" and a._buffer_raw == 0
+        assert m.outbox.inflight == b"" and a._buffer_raw == 7 and a.tx_acked_bytes == 0
+        assert m.state == State.ISS_LADDER and m.last == short
     else:
         assert m.outbox.inflight == b"payload"
         assert m.decide(
@@ -208,12 +212,12 @@ def test_refused_speculative_short_retains_body_until_resolution():
     m._data(0, State.ISS_DATA_ACK, Kind.BODY)
     m.keyed()
     w = round(0.92 * FS)
-    early = word("X27", w, True)
+    early = word("V27", w, True)
     m.observe(early)
     m.refused("late")
     assert m.state == State.ISS_DATA_ACK and m.outbox.inflight == b"payload"
     m.observe(
-        word("X27", w, outcome=Registered.CONFIRMED, replaced=early.observation),
+        word("V27", w, outcome=Registered.CONFIRMED, replaced=early.observation),
         now=round(1.4 * FS),
     )
     p = m.decide(round(1.4 * FS))
@@ -316,11 +320,11 @@ def test_take_turn_ladder_data_and_close_trace(data):
     sent = m.keyed()
     assert m.state == State.ISS_DATA_ACK
     if data == "chirp":
-        short = answer(m, "X27", sent.stream_sample + round(.92*FS))
+        short = answer(m, "V27", sent.stream_sample + round(.92*FS))
         assert short.value == 13
         short = answer(m, "X27", short.stream_sample + round(.92*FS))
         assert short.value == 49
-        short = answer(m, "X27", short.stream_sample + round(.92*FS))
+        short = answer(m, "U27", short.stream_sample + round(.92*FS))
         assert short.value == 53
         m.observe(word("U27", short.stream_sample + round(.92*FS)))
         p = m.decide(short.stream_sample + FS)
@@ -328,14 +332,23 @@ def test_take_turn_ladder_data_and_close_trace(data):
         m.observe(word("X27", sent.stream_sample + round(.92*FS)))
         p = m.decide(sent.stream_sample + FS)
     assert p.kind == (Kind.CHIRP if data == "chirp" else Kind.NORMAL)
-    assert p.payload == b"B" * 22
+    # k0003 1473.710, 1477.460: the packet after a ladder starts again at the
+    # body's first byte; the normal short straight after the body goes on.
+    assert p.payload == (b"A" * 22 if data == "chirp" else b"B" * 22)
     sent = m.keyed()
     w = sent.stream_sample + round((3.4 if data == "chirp" else 0.92) * FS)
-    expected = "X27" if data == "chirp" else "V27"
-    assert not m._data_ack(word("V27" if expected == "X27" else "X27", w).observation)
+    expected, heard = ("X27", "U27") if data == "chirp" else ("V27", "X27")
+    assert not m._data_ack(word(heard, w).observation)
     close = answer(m, expected, w)
+    chirps = sent.payload
+    while close.kind == Kind.CHIRP:
+        chirps += close.payload
+        expected = "V27" if expected == "X27" else "X27"
+        close = answer(m, expected, close.stream_sample + round(3.4 * FS))
+    if data == "chirp":
+        assert chirps.rstrip(b"\x1e") == b"A" * 31 + b"B" * 22
     assert close.status == 0x20 and close.payload == b""
-    assert m.counter == 2 and a._buffer_raw == 0
+    assert m.counter == (0 if data == "chirp" else 2) and a._buffer_raw == 0
     m.observe(word("X27", close.stream_sample + round(0.92 * FS)))
     assert m.decide(close.stream_sample + FS) is None
     m.silence(close.stream_sample + FS)
@@ -351,7 +364,7 @@ def test_data_rollback_ignores_the_valueless_short_answer():
     m._data(0, State.ISS_DATA_ACK, Kind.BODY)
     m.keyed()
     w = round(0.92 * FS)
-    early = word("X27", w, True)
+    early = word("V27", w, True)
     m.observe(early)
     short = m.keyed()
     m.observe(
@@ -363,7 +376,7 @@ def test_data_rollback_ignores_the_valueless_short_answer():
             answered=short.stream_sample,
         )
     )
-    m.observe(word("X27", short.stream_sample + round(0.92 * FS)))
+    m.observe(word("V27", short.stream_sample + round(0.92 * FS)))
     p = m.decide(short.stream_sample + FS)
     assert p.kind == Kind.BODY and p.payload == b"payload"
     assert p.stream_sample == short.stream_sample + round(1.25 * FS)
@@ -398,14 +411,19 @@ def test_body_and_chirp_retransmissions_preserve_the_waveform_key():
         assert m.outbox.inflight == b"payload"
 
 
-def test_close_retries_are_a37_and_irs_silence_requests_repeat():
+def test_close_retries_are_v37_and_irs_silence_requests_repeat():
+    # No tape repeats a v37; its copies alternate as any robust short's do
+    # (K4MSU-80 12-11 11.308, 12.558).
     m, a = machine(app_done=True)
     m._data(0)
     m.keyed()
+    headers = []
     for _ in range(3):
         m.silence(FS)
         p = m.keyed()
-        assert p.value == 37 and p.header == "A"
+        assert p.value == 37
+        headers.append(p.header)
+    assert headers == ['A', 'B', 'A']
     m.silence(FS)
     assert m.state == State.DOWN
     n, a = machine(role="irs")
@@ -449,9 +467,9 @@ def test_terminal_source_failure_never_delivers_a_later_supported_packet():
 @pytest.mark.parametrize(
     "name,outcome",
     [
-        ("X27", Registered.CONFIRMED),
+        ("V27", Registered.CONFIRMED),
         ("Z27", Registered.CONTRADICTED),
-        ("X27", Registered.EXPIRED),
+        ("V27", Registered.EXPIRED),
     ],
 )
 def test_refused_speculation_resolves_on_the_refused_raster(name, outcome):
@@ -460,7 +478,7 @@ def test_refused_speculation_resolves_on_the_refused_raster(name, outcome):
     m._data(0, State.ISS_DATA_ACK, Kind.BODY)
     m.keyed()
     w = round(0.92 * FS)
-    early = word("X27", w, True)
+    early = word("V27", w, True)
     m.observe(early)
     m.refused("deadline")
     m.observe(
@@ -496,12 +514,12 @@ def test_speculative_shorts_do_not_reset_the_data_retry_budget():
     m.keyed()
     for _ in range(7):
         w = m.last.stream_sample + round(0.92 * FS)
-        early = word("X27", w, True)
+        early = word("V27", w, True)
         m.observe(early)
         short = m.keyed()
         m.observe(
             word(
-                "T27",
+                None,
                 w,
                 outcome=Registered.CONTRADICTED,
                 replaced=early.observation,
@@ -516,7 +534,7 @@ def test_speculative_shorts_do_not_reset_the_data_retry_budget():
     assert not m.outbox.inflight and bytes(a._outbuf) == b"data"
 
 
-# First ten decoded frames in captures/onair-0929-{1151,2200}/p4-probe.json.
+# First ten decoded frames in data/evidence/f24ca09791be30df20855578c19db9e18c090b7845fc13e78462da20b18b9757{1151,2200}/p4-probe.json.
 # Header A/B labels are from the offline reads cited in plan §3.2 and REPORT.
 ACK_GREETINGS = {
     '1151': ((887736, 947733, 1007733, 1067737, 1127734, 1187753,
@@ -554,201 +572,161 @@ def propose_ack(m, frame):
     return m.decide(at + round(m.t[frame.observation.kind]*FS) - m.lead)
 
 
+def short(at, value):
+    obs = replace(body(at).observation, kind=Kind.SHORT, frame=None, value=value)
+    return RegisteredObservation(obs, Registered.NEW)
+
+
 @pytest.mark.parametrize('arm', ACK_GREETINGS)
-@pytest.mark.parametrize('policy,words,reasons', [
-    ('parity', ['V27']*2 + ['X27']*3, ['counter 1']*2 + ['counter 2']*3),
-    ('toggle', ['V27']*2 + ['X27']*3,
-     ['new packet after X27', 'repeat keeps V27', 'new packet after V27',
-      'repeat keeps X27', 'repeat keeps X27']),
-])
-def test_normal_ack_recorded_repeated_packet(arm, policy, words, reasons):
-    m, _ = machine(role='irs', normal_ack=policy)
-    expected_words = ['X27']*5 + words
-    expected_reasons = (['chain start'] + ['repeat keeps X27']*4 if policy == 'toggle'
-                        else ['opening body']*5) + reasons
-    for i, frame in enumerate(ack_greeting(arm)):
-        previous = m._ack_chain
+def test_every_decoded_packet_draws_a_word_we_did_not_key_last(arm):
+    # A copy already answered draws the other plain word, as a new packet
+    # does: mon 4064.474 X27, 4068.219 V27 to one chirp. The same word twice
+    # says nothing was decoded (k0003 1526.161 V27, 1527.411 X27 to v13).
+    m, _ = machine(role='irs')
+    words = []
+    for frame in ack_greeting(arm):
         p = propose_ack(m, frame)
-        assert p.word == expected_words[i]
-        assert p.ack_reason == expected_reasons[i]
-        assert m._ack_chain == previous
         row = [e for e in m.link_events if e['event'] == 'normal-answer'][-1]
-        assert row['ack_policy'] == policy and row['reason'] == p.ack_reason
-        assert row['word'] == p.word
+        assert row['word'] == p.word != row['register'] == m._register
         assert row['status'] == row['counter'] == frame.observation.frame.status.byte
-        assert row['repeat'] == (i not in (0, 5, 7))
-        if row['repeat']:
-            repeat = [e for e in m.link_events if e['event'] == 'acked-repeat'][-1]
-            assert repeat['word'] == p.word and repeat['reason'] == p.ack_reason
-            assert repeat['ack_policy'] == policy
-            assert p.word == m._last_ack[1].word
+        words.append(p.word)
         m.keyed()
-        assert m._ack_chain[1] == p.word
+        assert m._register == p.word and m.keyed_ack['register'] == row['register']
+    assert words == ['X27', 'V27'] * 5
 
 
+def test_a_refused_key_leaves_the_register_where_it_was():
+    m, _ = machine(role='irs')
+    frames = ack_greeting('2200')
+    assert propose_ack(m, frames[0]).word == 'X27'
+    m.refused('deadline')
+    assert m._register == 'V27' and m._last_ack is None
+    assert propose_ack(m, frames[1]).word == 'X27'
+    m.keyed()
+    assert m._register == 'X27'
+    assert propose_ack(m, frames[2]).word == 'V27'
 
 
-@pytest.mark.parametrize('arm', ACK_GREETINGS)
-def test_normal_ack_refused_key_keeps_history(arm):
-    m, _ = machine(role='irs', normal_ack='toggle')
-    frames = ack_greeting(arm)
-    for frame in frames[:7]:
+@pytest.mark.parametrize('keyed,value,expected', [
+    (0, 13, 'X27'),   # k0003 1462.187: v13 behind the grant's V27
+    (1, 13, 'V27'),   # S2 3.112: a rung behind X27 that asks for no change of form
+    (1, 5, 'V27'),
+    (0, 12, 'T27'),   # k0003 1484.310, S2 0.612, S5a 11.039
+    (1, 12, 'T27'),
+    (1, 10, 'T27'),   # k0003 1486.810
+    (1, 60, 'U27'),   # k0003 1463.437
+    (2, 61, 'U27'),   # k0003 1490.237 behind V27
+    (1, 48, 'U27'),   # S3 4.350
+    (1, 53, 'U27'),   # o0802 1722.410
+    (1, 37, 'V27'),   # k0003 1540.461
+])
+def test_a_robust_short_draws_its_word_from_the_register(keyed, value, expected):
+    m, _ = machine(role='irs')
+    for frame in ack_greeting('1151')[:keyed]:
         propose_ack(m, frame)
         m.keyed()
-    last = m._last_ack
-    p = propose_ack(m, frames[7])
-    assert p.word == 'X27' and p.ack_reason == 'new packet after V27'
-    assert m._ack_chain[1] == 'V27'
-    m.refused('deadline')
-    assert m._ack_chain[1] == 'V27' and m._last_ack == last
-    p = propose_ack(m, frames[8])
-    assert p.word == 'X27' and p.ack_reason == 'new packet after V27'
+    assert m._register == ('V27', 'X27', 'V27')[keyed]
+    p = propose_ack(m, short(1600000, value))
+    assert (p.word, p.peer_control) == (expected, value)
     m.keyed()
-    p = propose_ack(m, frames[9])
-    assert p.word == 'X27' and p.ack_reason == 'repeat keeps X27'
-    m.keyed()
+    assert m._register == expected
 
 
-def test_normal_ack_packet_change_ignores_unrelated_words_and_turn_change():
-    m, _ = machine(role='irs', normal_ack='toggle', chain_reset='ladder')
-    for frame in ack_greeting('2200'):
+def test_a_second_copy_of_a_short_draws_a_changed_word_even_after_u27():
+    # WS8EOC-80 12-11 06:02Z: U27 again to a decoded v53/B read as nothing
+    # decoded, twenty-four times running.
+    m, _ = machine(role='irs')
+    propose_ack(m, ack_greeting('1151')[0])
+    m.keyed()
+    words = []
+    for i, value in enumerate((13, 13, 60, 60)):
+        words.append(propose_ack(m, replace_header(short(1600000 + i*60000, value), 'AB'[i % 2])).word)
+        m.keyed()
+    assert words == ['V27', 'X27', 'U27', 'X27']
+
+
+def replace_header(registered, header):
+    return RegisteredObservation(replace(registered.observation, header=header), registered.outcome)
+
+
+def test_the_register_starts_again_at_v27_when_we_have_sent():
+    # k0003 1474.961, S2 9.032: X27 to the first v13 of a turn we granted.
+    m, _ = machine(role='irs')
+    for frame in ack_greeting('2200')[:1]:
         propose_ack(m, frame)
         m.keyed()
-    p = propose_ack(m, ack_frame(1600000, b'007\rCMS via WS8EOC >\r', 3))
-    assert (p.word, p.ack_reason) == ('V27', 'new packet after X27')
-    m.keyed()
-    m.observe(word('T27', 1700000), now=1712000)
-    assert m._ack_chain == (3, 'V27')
-    p = propose_ack(m, ack_frame(1800000, b'long', 0, Kind.LONG))
-    assert (p.word, p.ack_reason) == ('X27', 'new packet after V27')
-    m.keyed()
-    p = propose_ack(m, ack_frame(2000000, b'new packet', 3))
-    assert (p.word, p.ack_reason) == ('V27', 'new packet after X27')
-    m.refused('deadline')
-    p = propose_ack(m, ack_frame(2100000, b'\x01\x01\x01wrapped', 0x80))
-    assert (p.word, p.ack_reason) == ('X27', 'repeat keeps X27')
-    m.keyed()
+    assert m._register == 'X27'
     p = propose_ack(m, body(2200000, b'', 0x40))
     assert p.state == State.ISS_GRANT and p.ack_reason is None
     m.keyed()
+    assert m._register == 'V27'
     p = propose_ack(m, ack_frame(2300000, b'next turn', 1))
-    assert (p.word, p.ack_reason) == ('V27', 'new packet after X27')
+    assert p.word == 'X27'
     m.keyed()
     assert m.state == State.IRS_ANSWER
 
 
-@pytest.mark.parametrize('status', [0, 1, 2, 3, 0x80, 0x81, 0x82, 0x83])
-def test_normal_ack_parity_covers_idle_and_extended_statuses(status):
-    m, _ = machine(role='irs', normal_ack='parity')
-    data = b'\x01\x01\x01text' if status & 0x80 else b''
-    p = propose_ack(m, ack_frame(48000, data, status))
-    assert p.word == ('V27' if status & 1 else 'X27')
-    assert p.ack_reason == f'counter {status & 3}'
-
-
-def test_normal_ack_without_previous_key_and_validation():
-    m, _ = machine(role='irs', normal_ack='toggle')
-    p = propose_ack(m, ack_frame(48000, b'first normal', 2))
-    assert (p.word, p.ack_reason) == ('X27', 'chain start')
-    m.refused('deadline')
-    assert m._ack_chain is None
-    p = propose_ack(m, ack_frame(108000, b'first normal', 2, header='B'))
-    assert (p.word, p.ack_reason) == ('X27', 'chain start')
-    m.keyed()
-    assert machine()[0].normal_ack == 'toggle'
-    for policy in ('unknown', 'alternate-attempt'):
-        with pytest.raises(ValueError):
-            machine(normal_ack=policy)
-
-
-def test_normal_ack_refused_c3_then_extended_packet_reads_last_key():
-    m, _ = machine(role='irs', normal_ack='toggle')
-    for frame in ack_greeting('2200'):
-        propose_ack(m, frame)
-        m.keyed()
-    p = propose_ack(m, ack_frame(1600000, b'007\rCMS via WS8EOC >\r', 3))
-    assert (p.word, p.ack_reason) == ('V27', 'new packet after X27')
-    m.refused('deadline')
-    p = propose_ack(m, ack_frame(1660000, b'\x01\x01\x01wrapped', 0x80))
-    assert (p.word, p.ack_reason) == ('V27', 'new packet after X27')
-    m.keyed()
-    assert m._ack_chain[1] == 'V27'
-
-
-@pytest.mark.parametrize('kind,status,expected,seed', [
-    (Kind.NORMAL, 0x21, 'V27', 'X27'),
-    (Kind.LONG, 0x63, 'X27', 'V27'),
-    (Kind.BODY, 0, 'V27', 'X27'),
-    (Kind.CHIRP, 0x63, 'X27', 'V27'),
-    (Kind.SHORT, 13, 'X27', 'V27'),
-    (Kind.SHORT, 53, 'U27', 'V27'),
-])
-def test_normal_ack_unrelated_control_words_do_not_advance(kind, status, expected, seed):
-    m, _ = machine(role='irs', normal_ack='toggle', long_ack='toggle')
-    for frame in ack_greeting('1151')[:8 if seed == 'X27' else 7]:
-        propose_ack(m, frame)
-        m.keyed()
-    before = m._ack_chain
-    if kind == Kind.SHORT:
-        obs = replace(body(1600000).observation, kind=kind, frame=None, value=status)
-        incoming = RegisteredObservation(obs, Registered.NEW)
-    else:
-        incoming = ack_frame(1600000, b'unrelated', status, kind)
-    p = propose_ack(m, incoming)
-    assert p.word == expected
-    m.keyed()
-    if kind == Kind.SHORT:
-        assert m._ack_chain == before
-    elif status == 0x21:
-        assert m._ack_chain == before
-    else:
-        assert m._ack_chain == (status & 3, expected)
-
-
-@pytest.mark.parametrize('ack_53', ['U27', 'X27'])
-def test_the_word_answering_v53_is_chosen_by_the_operator(ack_53):
-    m, _ = machine(role='irs', peer_ack={53: ack_53})
-    for frame in ack_greeting('1151')[:7]:
-        propose_ack(m, frame)
-        m.keyed()
-    obs = replace(body(1600000).observation, kind=Kind.SHORT, frame=None, value=53)
-    p = propose_ack(m, RegisteredObservation(obs, Registered.NEW))
-    assert (p.word, p.peer_control) == (ack_53, 53)
-
-
-@pytest.mark.parametrize('policy,expected', [
-    ('toggle', ['X27', 'X27', 'V27', 'X27']),
-    ('parity', ['X27', 'X27', 'V27', 'X27']),
-])
-def test_chirp_acks_follow_the_operators_policy(policy, expected):
-    # K4MSU 2206: X27 moved 0x61 to 0x62, then 0x62 drew X27 on every copy and never moved.
-    m, _ = machine(role='irs', chirp_ack=policy)
+@pytest.mark.parametrize('status', (0x61, 0x62, 0x63))
+def test_chirps_and_longs_draw_the_plain_words(status):
+    m, _ = machine(role='irs')
     words = []
-    for i, status in enumerate((0x61, 0x61, 0x62, 0x63)):
-        p = propose_ack(m, ack_frame(1600000 + i*180000, b'RMS Trimode', status, Kind.CHIRP))
+    for i, (byte, kind) in enumerate(((status, Kind.CHIRP), (status, Kind.CHIRP),
+                                      (status + 1 & 0x63 | 0x60, Kind.CHIRP), (0x60, Kind.LONG))):
+        p = propose_ack(m, ack_frame(1600000 + i*180000, b'RMS Trimode', byte, kind))
         words.append(p.word)
         m.keyed()
-    assert words == expected
+    assert words == ['X27', 'V27', 'X27', 'V27']
 
 
-def test_the_operator_can_choose_the_word_for_any_ladder_value():
-    m, _ = machine(role='irs', peer_ack={51: 'U27'})
-    for frame in ack_greeting('1151')[:7]:
-        propose_ack(m, frame)
-        m.keyed()
-    obs = replace(body(1600000).observation, kind=Kind.SHORT, frame=None, value=51)
-    assert propose_ack(m, RegisteredObservation(obs, Registered.NEW)).word == 'U27'
+def test_the_acknowledgement_policies_are_gone():
+    for name in ('normal_ack', 'long_ack', 'chirp_ack', 'first_ack', 'chain_reset',
+                 'ack_flip', 'peer_ack', 'ladder_admit'):
+        with pytest.raises(TypeError):
+            machine(**{name: 'x27'})
 
 
-@pytest.mark.parametrize('name', ['T27', 'Z27'])
-@pytest.mark.parametrize('value', [7, 38])
-def test_opening_word_logs_heard_repeat_without_advancing(name, value):
+def test_x27_to_v7_takes_it():
+    # k0003 1454.737 X27: the caller goes on to v38.
     m, _ = machine()
-    m.seed_opening([dict(audio_start=0, value=value)], [], values=(value,))
+    m.seed_opening([dict(audio_start=0, value=7)], [], values=(7, 38))
+    m.observe(word('X27', round(.92 * FS), responds_to=0))
+    event = [e for e in m.link_events if e['event'] == 'IssAck'][-1]
+    assert (event['word'], event['heard'], event['verdict']) == ('X27', None, 'ack')
+    p = m.decide(round(1.25 * FS) - m.lead)
+    assert (p.kind, p.value, p.header, p.stream_sample) == (Kind.SHORT, 38, 'A', round(1.25 * FS))
+    v38 = m.keyed()
+    # The same word again says v38 was not decoded, and it goes again.
+    m.observe(word('X27', v38.stream_sample + round(.92 * FS), responds_to=v38.stream_sample))
+    event = [e for e in m.link_events if e['event'] == 'IssAck'][-1]
+    assert (event['heard'], event['verdict']) == ('X27', 'repeat')
+    m.silence(v38.stream_sample + round(1.25 * FS) - m.lead)
+    assert (m._next.value, m._next.header, m._next.repeat) == (38, 'B', True)
+
+
+@pytest.mark.parametrize('name', ['T27', 'V27', 'W27', 'U27'])
+def test_v7_goes_again_until_the_callee_keys_x27(name):
+    # K4MSU-80 12-10 17:28Z and 12-11 06:37Z: T27 to every v7 until X27 8.45 s
+    # after the first; v38 on the first T27 drew Z27 ten times and no greeting.
+    m, _ = machine()
+    m.seed_opening([dict(audio_start=0, value=7)], [], values=(7, 38))
     m.observe(word(name, round(.92 * FS), responds_to=0))
     event = [e for e in m.link_events if e['event'] == 'IssAck'][-1]
-    assert (event['word'], event['expected'], event['verdict']) == (
-        name, 'repeat-opening', 'heard-repeat-opening')
+    assert (event['word'], event['verdict']) == (name, 'repeat')
+    p = m.decide(round(1.25 * FS) - m.lead)
+    assert (p.kind, p.value, p.header, p.stream_sample) == (Kind.SHORT, 7, 'B', round(1.25 * FS))
+    v7 = m.keyed()
+    m.observe(word('X27', v7.stream_sample + round(.92 * FS), responds_to=v7.stream_sample))
+    p = m.decide(v7.stream_sample + round(1.25 * FS) - m.lead)
+    assert (p.kind, p.value, p.header) == (Kind.SHORT, 38, 'A')
+
+
+@pytest.mark.parametrize('value', [7, 38])
+def test_z27_to_an_opening_short_asks_for_it_again(value):
+    m, _ = machine()
+    m.seed_opening([dict(audio_start=0, value=value)], [], values=(value,))
+    m.observe(word('Z27', round(.92 * FS), responds_to=0))
+    event = [e for e in m.link_events if e['event'] == 'IssAck'][-1]
+    assert (event['word'], event['verdict']) == ('Z27', 'refused')
     assert m.state == State.ISS_LADDER and m.index == 0
     m.silence(round(1.25 * FS) - m.lead)
     assert m._next.kind == Kind.SHORT and m._next.value == value

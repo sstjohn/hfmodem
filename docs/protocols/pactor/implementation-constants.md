@@ -2,7 +2,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # PACTOR implementation constants
 
-PACTOR-1 and PACTOR-3 are **beta**. PACTOR-2 and PACTOR-4 are experimental.
+PACTOR-1 and PACTOR-3 are **beta**. PACTOR-4 is alpha and PACTOR-2 experimental.
 PACTOR-3 has successful mail exchanges. See [status](../../STATUS.md) for
 per-generation evidence and current changes that are not yet flown.
 A decoded waveform or CRC-clean frame does not, by itself,

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Opt-in VarAC BBS directory and single-file sender."""
+"""Opt-in VARA chat BBS directory and single-file sender."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -176,7 +176,7 @@ class BBSServer:
                 s.emit('bbs_served', peer=s.peer, filename=self.name)
                 self.reset('complete')
             return True
-        from .varac import State
+        from .vchat import State
         refusal = '<BLJ>' if text == '<BLR>' else '<BGJ>'
         if (self.catalog is None or self.active or s.files.active or s.steps is not None
                 or s._opening or s.email.waiting or s.mail_ack.busy or s.parking.active

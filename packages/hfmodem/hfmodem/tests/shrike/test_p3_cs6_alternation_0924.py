@@ -3,7 +3,7 @@
 """A CS6 in the acknowledgement slot leaves the CS1/CS2 alternation on the
 counter's parity, and a skipped counter is never delivered.
 
-WS8EOC-80 0924-0249 (`working/pactor-level-air-0916/arms/
+WS8EOC-80 0924-0249 (`data/evidence/4bff3558fd76ddebb4ff2d7caf56a3e9056944d783567e7dfb03c7459103604d/
 pactor-current-ws8eoc-80-pounce-20260924T024946Z`): our CS6 on counter 2 was not
 taken, the peer repeated 2, and a phase moved by that CS6 answered it CS2
 thirty-six times until the gateway hung up. Counter parity is every one of the

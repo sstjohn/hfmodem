@@ -79,7 +79,7 @@ def join(thread):
 def test_open_discards_queued_stale_replies():
     class QueuedSerial(PtySerial):
         def open(self):
-            # The fake's slave is already raw; tty.setraw would flush the queued input.
+            # The fake's terminal endpoint is already raw; tty.setraw would flush the queued input.
             self.fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
 
     fake = FakeYaesu()

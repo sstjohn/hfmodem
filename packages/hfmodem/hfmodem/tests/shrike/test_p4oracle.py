@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Every probe window reads back as the answer to the chirp before it."""
+from hfmodem.tests.evidence import optional_path as evidence_path
 import json
 from pathlib import Path
 
@@ -194,7 +195,7 @@ def test_a_locked_offset_scores_one_carrier_and_says_so():
 
 def test_the_reader_names_a_real_robust_recording():
     """Real PACTOR-4 off the air, where the recording is on this machine."""
-    wav = (Path(__file__).resolve().parents[5] / 'working/pactor4-decode-0916'
+    wav = (evidence_path('data/evidence/15c41a786c7fff3edafd714fdd46bee5b34817f449dba88be1bcf7a88c5ab725')
            / 'normal-short/local-audio/PACTOR-IV_112-5_DQPSK.WAV')
     if not wav.exists():
         pytest.skip(f'{wav} absent -- the local PACTOR-4 recordings are not here')

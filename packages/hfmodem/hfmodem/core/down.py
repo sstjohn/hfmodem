@@ -398,7 +398,12 @@ class Flow:
             with self.backend.proof():
                 # Cleanup does not load station configuration. RtsPtt.open clears
                 # both outputs; release verifies both low, including DTR.
-                line = claim.line_proof(claim.line_factory(self.settings.ptt_port, line="rts"))
+                settings = self.settings
+                try:
+                    line = claim.line_proof(claim.line_factory(settings.ptt_port, line="rts"))
+                except claim.LineUnreadable:
+                    # The line proved nothing, so CAT must read the radio's TX state itself.
+                    line, settings = 'unreadable', replace(settings, ptt_port=None)
                 # CAT PTT has no line endpoint; a "none" verdict cannot confirm unkeying.
                 if (inherited and self.settings.backend == 'rigctld'
                         and self.settings.ptt_port and line == 'low' and _daemon_stopped(descriptor)):
@@ -406,7 +411,7 @@ class Flow:
                     cat = 'skipped'
                 else:
                     try:
-                        cat = self.settings.cat_proof()
+                        cat = settings.cat_proof()
                     except Exception as exc:
                         if line != 'low':
                             print('CAT failed', flush=True)

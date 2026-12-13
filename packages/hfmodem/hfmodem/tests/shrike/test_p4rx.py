@@ -4,7 +4,7 @@
 
 These test DSP convention and bounded impairments, not Dragon interoperability.
 """
-from pathlib import Path
+from hfmodem.tests.evidence import optional_path as evidence_path
 import re
 
 import numpy as np
@@ -15,11 +15,10 @@ from hfmodem.shrike import p4rx
 
 
 def test_published_tables_and_impulse_delay():
-    root = next((p for p in Path(__file__).resolve().parents
-                 if (p / 'working/pactor/spec/refs/scs/PACTOR-4_Protocol.txt').exists()), None)
-    if root is None:
+    reference = evidence_path('data/evidence/8ddb6a8862d9677ea9034ca073fd5ef7a6623e15019ad8b1b247dcca927f3a8a/PACTOR-4_Protocol.txt')
+    if not reference.is_file():
         pytest.skip("local SCS reference text unavailable")
-    text = (root / 'working/pactor/spec/refs/scs/PACTOR-4_Protocol.txt').read_text()
+    text = reference.read_text()
     for name, expected in [('scsRrcf', p4rx.RRC_TAPS),
                            ('scsSpread8', p4rx.SPREAD8), ('scsSpread16', p4rx.SPREAD16)]:
         raw = re.search(r'short ' + name + r'\[\d+\]\s*=\s*\{([^}]+)', text).group(1)

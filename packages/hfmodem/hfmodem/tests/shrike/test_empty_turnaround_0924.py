@@ -4,8 +4,8 @@
 """After our body, a link with nothing to say in either direction.
 
 WS8EOC, 80 m, 2026-09-24 03:44Z
-(`working/pactor-level-air-0916/arms/pactor-current-ws8eoc-80-pounce-20260924T034419Z`,
-transcript `working/onair-0923-2244/`): greeting, `;PM` twice, `FS Y`, and our
+(`data/evidence/5f95a3d921f88b41025acb36c526676ad0fc35b751732739203ac247569692a4`,
+transcript `data/evidence/ba7498e35115821ffdfc3ddb949c34c7ec8652ed7690afb397f01ef9ec51d857/`): greeting, `;PM` twice, `FS Y`, and our
 477-byte block out behind the break-in. The CMS never answered it. From hold
 cycle 54 the link turned round with empty fields -- the gateway's bit 6 taken
 by our empty break-in, our bit 6 taken by its -- thirty-five times, and every

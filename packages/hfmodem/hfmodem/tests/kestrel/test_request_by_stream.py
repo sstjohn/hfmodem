@@ -11,8 +11,10 @@ from hfmodem.tests.kestrel import corpora
 from hfmodem.tests.kestrel.test_response_by_stream import _corpus, _load_48k, _N0LCR, _PANEL
 from hfmodem.tests.kestrel.test_peer_caller_connect import IO
 
-_MEASURED_WORST = {"500": 10, "2300": 7, "2750": 6}
-_LINK_MEASURED_WORST = {"500": 9, "2300": 6, "2750": 7}
+# Remeasured 2026-12-10 at eleven shifts: 331,206,898 and 321,932,600
+# alignment-shifts per bandwidth, no accept, the bars at 20 and 15.
+_MEASURED_WORST = {"500": 10, "2300": 7, "2750": 7}
+_LINK_MEASURED_WORST = {"500": 11, "2300": 6, "2750": 7}
 
 
 def _recordings():

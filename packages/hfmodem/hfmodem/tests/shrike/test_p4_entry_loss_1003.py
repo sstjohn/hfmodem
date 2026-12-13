@@ -30,7 +30,7 @@ def station(recorded, tmp_path, monkeypatch, mode):
     monkeypatch.setattr(onair, '_load', lambda _: recorded.copy())
     live = onair._ReplayInput('recorded-1103')
     live.pos = 10 * FS
-    live.xruns, live.lost, live.lost_at = 1, 0, []
+    live.xruns, live.lost, live.air_at = 1, 0, []
     seed = Tx(live)
     tx = onair.RadioTx(transmit=False, outdir=tmp_path, settle=.04)
     tx.live, tx.sessrx = live, seed.sessrx
@@ -52,10 +52,9 @@ def station(recorded, tmp_path, monkeypatch, mode):
 
     def loss():
         live.lost += CASE['lost_samples']
-        # Air: the hole's samples of silence past the block. The 4 ms the arm
-        # logged cannot hold 344 samples, and reads as a stamp step today.
-        live.lost_at.append((CASE['loss_sample'] if not live.lost_at else live.pos,
-                             CASE['lost_samples'], (CASE['lost_samples'] + 128) / FS))
+        # Air by its stamped size, as the arm took it.
+        live.air_at.append((CASE['loss_sample'] if not live.air_at else live.pos,
+                            CASE['lost_samples']))
         live.xruns += 2
 
     def drain(until):
@@ -160,7 +159,7 @@ def test_recorded_p1_phase_jump_recovers_at_production_final_drain(
     argv = shlex.split(next(s.strip()[6:] for s in log.splitlines()
                            if s.strip().startswith('argv: ')))
     omit = {'--serial', '--ptt-port', '--audio-out', '--audio-in', '--outdir',
-            '--mail-out', '--mail-send'}
+            '--mail-out', '--mail-send', '--p4-normal-ack', '--p4-chirp-ack'}
     filtered, i = [], 0
     folded = {'--p1-robust-stall-then': 'shorts', '--p4-entry-attempts': '2',
               '--p4-probe-packet': 'robust', '--p4-probe-headers': 'A,A',
@@ -182,10 +181,6 @@ def test_recorded_p1_phase_jump_recovers_at_production_final_drain(
         if argv[i] in omit:
             i += 2
             continue
-        if argv[i] == '--p4-chirp-ack' and argv[i+1] == 'alternate':
-            filtered.extend((argv[i], 'parity'))
-            i += 2
-            continue
         if argv[i] != '--transmit':
             filtered.append(argv[i])
         i += 1
@@ -205,7 +200,7 @@ def test_recorded_p1_phase_jump_recovers_at_production_final_drain(
             at = CASE['loss_sample']-CASE['anchor']
             assert live.pos >= at
             live.lost, live.xruns = 344, 3
-            live.lost_at = [(at, 344, (344 + 128) / FS)]
+            live.air_at = [(at, 344)]
             injections.append((at, live.pos, tx.boundary))
         return audio
 

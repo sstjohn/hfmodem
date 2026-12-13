@@ -299,8 +299,8 @@ def test_warning_for_data_on_no_connection():
 
 
 def test_a_data_rate_change_on_a_made_link():
-    """C.6.4: the master asks, the slave accepts, the master changes on the
-    slave's acknowledged accept, and the exchange ends in a confirm; data
+    """C.6.4: the requesting station asks, the responding station accepts, the requester changes on the
+    responder's acknowledged accept, and the exchange ends in a confirm; data
     goes on at the new rate."""
     a, b, ca, cb = _pair()
     ca.bind(6)

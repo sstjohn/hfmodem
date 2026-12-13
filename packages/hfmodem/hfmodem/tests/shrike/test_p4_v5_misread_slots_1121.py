@@ -5,7 +5,10 @@ coherence .25-.5 while we held X27. Weak copies registered as a provisional
 NORMAL (53.508) and provisional LONGs (59.758, 66.008); offline every one
 reads as v5. Each LONG moved our key 3.4 s past onset and the NORMAL's read
 made 54.428 late, so five answer slots went unkeyed while every decision
-logged missed_slots=0."""
+logged missed_slots=0.
+
+The words asserted here are the ones the changed-word rule keys in that
+flight's slots, not the X27 run we sent."""
 
 import pytest
 
@@ -32,7 +35,10 @@ def test_v5_copies_misread_as_packets_keep_every_answer_slot():
         assert decision['proposed_at'] in keys, decision
         assert abs(decision['proposed_at'] - decision['at'] - round(.920 * FS)) <= 48, decision
     assert keyed_at(probe, 53., 71.) == [round(53.178 + 1.25 * k, 3) for k in range(15)]
-    assert all(e['word'] == 'X27' for e in tapes.keyed(probe, 53., 71.))
+    # Each v5 read draws the plain word we did not key last (S2 3.112), and a
+    # slot with nothing read keys the last word again (mon 4001.97).
+    assert [e['word'] for e in tapes.keyed(probe, 53., 71.)] == (
+        ['X27'] * 7 + ['V27', 'X27'] + ['V27'] * 3 + ['X27', 'V27', 'X27'])
 
 
 def test_unmeasured_normal_read_does_not_cost_the_held_answer():
@@ -65,7 +71,7 @@ def test_real_chirp_after_held_v5_is_answered_at_its_span_end(monkeypatch):
     assert chirp['status'] == 0x61
     answer, = tapes.keyed(probe, 75.9, 79.6)
     assert abs(answer['at'] - chirp['onset_sample'] - round(3.400 * FS)) <= 48
-    assert answer['word'] == 'X27'
+    assert answer['word'] == 'V27'  # behind X27, as mon 4068.219
 
 
 def test_missed_slots_stays_zero_on_genuine_long_traffic():

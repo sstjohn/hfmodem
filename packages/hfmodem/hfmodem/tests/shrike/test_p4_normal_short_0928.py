@@ -93,7 +93,6 @@ def driver(audio):
     stream = Stream(audio)
     stream.pos = round(28*FS)
     tx = Tx(stream)
-    tx.p4_link_options.p4_normal_ack = 'parity'
     tx.p4_probe.emissions = [dict(audio_start=1382736, audio_end=1419103, value=7, header='A')]
     tx.p4_probe.values = (7, 38)
     stream.pos = 1419103
@@ -138,11 +137,9 @@ def test_ws8eoc_0928_v27_answers_the_short(monkeypatch):
     assert abs(emissions[0]['audio_start']-1651911) <= 96
     assert emissions[1]['word'] == 'V27'
     assert abs(emissions[1]['audio_start']-(RASTER+120000+44160)) <= 96
-    assert all(e['word'] == 'V27' for e in emissions[1:])
+    assert all(a['word'] != b['word'] for a, b in zip(emissions, emissions[1:]))
     assert b''.join(delivered).count(TEXT) == 1
     assert any(e.get('event') == 'acked-repeat' for e in tx.p4_probe.link_events)
-    assert any(e.get('ack_policy') == 'parity' and e.get('word') == 'V27'
-               for e in tx.p4_probe.link_events)
     normals = [row for row in tx.p4_probe.heard if row.get('kind') == Kind.NORMAL and row.get('placed')]
     assert normals
     assert all(abs((row['onset_sample']-RASTER+30000) % 60000-30000) <= 240 for row in normals)
@@ -189,13 +186,13 @@ def test_n9vc_k0003_changeover_short_decodes_and_draws_the_grant():
 
 
 @pytest.mark.parametrize('status,word,kind,state', [
-    (1, 'V27', Kind.WORD, State.IRS_ANSWER),
+    (1, 'X27', Kind.WORD, State.IRS_ANSWER),
     (0x41, None, Kind.BODY, State.ISS_GRANT),
-    (0x21, 'V27', Kind.WORD, State.IRS_CLOSE),
-    (0x61, 'V27', Kind.WORD, State.IRS_ANSWER),
+    (0x21, 'X27', Kind.WORD, State.IRS_CLOSE),
+    (0x61, 'X27', Kind.WORD, State.IRS_ANSWER),
 ])
 def test_p4turn_answers_normal_shorts_by_status(status, word, kind, state):
-    m, _ = machine(role='irs', normal_ack='parity')
+    m, _ = machine(role='irs')
     m.first_body = False
     obs = normal(status=status)
     p = decide(m, obs)
@@ -250,8 +247,7 @@ def test_single_copy_unsupported_source_still_ends_mail(status):
     at = 48000
     wave = p4shorttx.short_packet(TEXT, status)
     audio = np.zeros(3*FS)
-    start = at+round(308*FS/28800)
-    audio[start:start+len(wave)] = wave
+    audio[at:at+len(wave)] = wave
     r = receiver(at, 0.)
     frames = [x.observation for x in read_copy(r, audio, at) if x.observation.frame]
     assert len(frames) == 1 and frames[0].frame.status.byte == status
@@ -265,7 +261,7 @@ def test_short_score_polarity_is_fixed_by_training():
     fields = []
     for sign in (1, -1):
         z = p4rx.audio_to_baseband(sign*wave, FS)
-        result = p4short.short_scores(z, first_training_start=2240, frequency_offset=0.)
+        result = p4short.short_scores(z, first_training_start=p4shorttx.HEADER_SAMPLES, frequency_offset=0.)
         assert result is not None
         fields.append(result[2])
         frame, pol = p4short.decode_scores(result[2])
@@ -314,7 +310,7 @@ def test_p4_status_rule_per_kind():
 
 
 @pytest.mark.parametrize('cost', [.054, .010])
-def test_short_fallback_is_deferred_by_the_wall_clock(monkeypatch, cost):
+def test_short_fallback_follows_the_wall_clock(monkeypatch, cost):
     from hfmodem.shrike.p4hold import BreakinHold
     h = BreakinHold(FS)
     h._select('normal')
@@ -334,14 +330,13 @@ def test_short_fallback_is_deferred_by_the_wall_clock(monkeypatch, cost):
     assert h.normal(48000, 0, 0., .5, bad, None, deadline=.066) is None
     clock[0] = 1.252
     result = h.normal(108000, 0, 0., .5, good, None, deadline=1.316)
-    if cost == .054:
-        assert result is None and len(calls) == 2
-        clock[0] = 1.316
-        result = h.refine(deadline=1.566)
+    # At 54 ms two full decodes miss the 64 ms allowance: the copy goes alone
+    # first, ahead of the sum with the bad one.
     assert result.data == normal().frame.data
-    assert len(calls) == 3
+    decodes = 2 if cost == .054 else 3
+    assert len(calls) == decodes
     assert h.normal(108000, 0, 0., .5, good, None) == result
-    assert len(calls) == 3
+    assert len(calls) == decodes
     assert h.normal(168000, 0, 0., .5, good, None) == result
 
 
@@ -439,8 +434,7 @@ def test_driver_fallback_obeys_elapsed_time_after_flushed_keys(monkeypatch, cost
     wave = p4shorttx.short_packet(TEXT, 1)
     starts = [at+60000*k for k in range(1, 4)]
     for start in starts:
-        head = start+round(308*FS/28800)
-        audio[head:head+len(wave)] += wave
+        audio[start:start+len(wave)] += wave
     stream = Stream(audio)
     wall = [0]
     stream.sample_now = lambda: max(stream.pos, wall[0])
@@ -503,7 +497,9 @@ def test_driver_fallback_obeys_elapsed_time_after_flushed_keys(monkeypatch, cost
     words = [e for e in tx.p4_probe.emissions[1:] if e['audio_start'] not in requests]
     assert words[0]['word'] == 'X27'
     assert words[1]['word'] == 'V27'
-    answered = starts[2] if cost == .054 else starts[1]
+    # Acquired 34.5 ms early the copy places 6.1 ms ahead of itself and still
+    # reads in its slot; acquired late it reads only in the next.
+    answered = {0: starts[1], .0345: starts[1]-294, -.0345: starts[2]}[acquisition]
     assert abs(words[1]['audio_start']-(answered+44160)) <= 96
     assert len(scored) == 3
 

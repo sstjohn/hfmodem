@@ -346,6 +346,28 @@ def test_atexit_seals_a_session_left_open(tmp_path):
 
 # -- the emergency itself ------------------------------------------------------
 
+def test_interpreter_exit_leaves_new_segments_pending_for_recovery(sessions, monkeypatch):
+    recording = module()
+    rec, root = sessions('everything', report=lambda message: None)
+    lane = rec.stream('rx', rate=FS, clock='card')
+    feed(rec, lane, 0, 500)
+    release = held_storage(rec)
+    monkeypatch.setattr(recording, '_OPEN', _Ordered([rec]))
+    try:
+        recording.seal_open('interpreter exit', 2.0)
+        assert rec._seal_done.is_set()
+        [descriptor] = index(root)['segments']
+        assert descriptor['state'] == 'pending'
+        assert descriptor['actual'] == [0, 500]
+        sealed(root)
+    finally:
+        release.set()
+    bounded(rec.close)
+    recovered = recording.recover(root, report=lambda message: None)
+    [descriptor] = recovered['segments']
+    assert descriptor['state'] == 'pending' and descriptor['samples'] == 500
+
+
 def test_a_header_queued_behind_a_held_store_is_written_once(sessions, monkeypatch, headers):
     monkeypatch.setattr(wav, 'SEGMENT_SAMPLES', 48000)
     entered, release = threading.Event(), threading.Event()

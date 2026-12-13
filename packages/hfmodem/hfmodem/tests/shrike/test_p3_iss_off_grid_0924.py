@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """A cycle that keyed from its own decode is not reported off the grid.
 
-WS8EOC-80 0924-0344 (`captures/onair-0923-2244`), holds 40-44: each ISS packet
+WS8EOC-80 0924-0344 (`data/evidence/f99bd9e899f2eee360093ed507b045a987bbfe5cf40d2c97612f87db4c65d403`), holds 40-44: each ISS packet
 answered a CS4 decoded mid-window and keyed on its slot, RF -52..-60 ms from the
 boundary, and the peer climbed SL2 to SL6 on five consecutive CS4s. The hold
 line after each read `off-grid +869 ms`: measured once `transmit` had returned

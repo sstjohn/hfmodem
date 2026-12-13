@@ -5,26 +5,32 @@
 The worker owns the parser, ARQ and existing onair driver. The station thread
 only hands it indexed capture. Neither this module nor the native producer may
 open a card, set a dial, or operate PTT independently of the station arbiter.
-This runtime supports Normal calls with PACTOR-1/2/3 through POSIX PTYs or
-authenticated serial-supervisor streams serviced on the same native owner.
+This runtime answers Normal, Longpath and Robust calls with PACTOR-1/2/3
+through POSIX PTYs or authenticated serial-supervisor streams serviced on the
+same native owner.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import math
 import os
 import queue
+import re
 import tempfile
 import threading
 import time
 from types import SimpleNamespace
 
-from hfmodem.core import gil
+from hfmodem.core import config, gil
+from hfmodem.core.rigs import resolve_tx_timing
 from hfmodem.core.identification import CallIdentity
 from hfmodem.core.operations import LeaseTimeout
 from hfhost.waits import join, wait_until
+from hfmodem.station.arbiter import Refused, longest_burst_s
 
-from .arq import State, CONTYPE_ACCEPTS, parse_connect_arg
+from . import spec
+from .arq import State, parse_connect_arg
 from .station_io import FS, StationInput
 
 
@@ -49,6 +55,11 @@ from hfmodem.core.recording import contact_ended, inherit_boundaries
 ID_SUBMIT_MARGIN_S = .25
 """How far ahead of its key a placed ID is submitted: one station tick, its
 lane polls and the arbiter's admission, with room to spare."""
+
+
+def names_station(call, data):
+    return re.search(rb'(?<![A-Z0-9])' + re.escape(call.upper().encode()) + rb'(?![A-Z0-9])',
+                     data.upper()) is not None
 
 
 def _say(line):
@@ -142,6 +153,8 @@ class _IdHold:
 
 class StationPtcRuntime:
     """One owner, sequential fresh attachments, and fresh contact capture."""
+    #: The station's PACTOR owner places Robust Connects (`C %CALL`).
+    robust_calls = True
 
     def __init__(self, link, *, drive_reference_mv=3000):
         if (isinstance(drive_reference_mv, bool)
@@ -178,6 +191,7 @@ class StationPtcRuntime:
     def active(self):
         host = self.host
         return self._busy or (host is not None and (getattr(host._owner, 'connect_pending', False)
+                    or host.unproto_job is not None
                     or host.arq.state in (State.CONNECTING, State.CONNECTED, State.DISCONNECTING)))
 
     def start(self):
@@ -230,13 +244,19 @@ class StationPtcRuntime:
         if request.failure is not None:
             raise RuntimeError('PTC stream attachment failed retirement') from request.failure
 
-    def pump(self):
-        """Station thread: publication and lane draining share one boundary."""
+    def _drain_lane(self):
+        # Publication and lane draining share one boundary, from either thread,
+        # so the port sees each index once and in order.
         with self._port_lock:
             chunks = self.link.lane.poll()
             if self._port is not None:
                 for chunk in chunks:
                     self._port.feed(chunk)
+        return chunks
+
+    def pump(self):
+        """Station thread: keeps the lane drained while the owner is not reading."""
+        chunks = self._drain_lane()
         if self.failure is not None:
             raise RuntimeError(f'PTC station owner failed: {self.failure}') from self.failure
         return chunks
@@ -252,6 +272,13 @@ class StationPtcRuntime:
             if not join(thread, time.monotonic() + 5):
                 raise LeaseTimeout('PTC owner did not retire; station containment required')
 
+    def retune_hold(self):
+        """The arbiter's retune lease, through the scanner hold [%W0] when
+        this owner is in it: no call is answered while the rig moves."""
+        port = self._port
+        return self.link.station.arbiter.try_hold(
+            scan_token=port.scan_token if port is not None else None, protocol='pactor')
+
     def _other_active(self):
         owner = self.link.station.arbiter.contact_protocol
         return (owner is not None and owner != 'pactor') or any(name != 'pactor' and getattr(lane, 'active', False)
@@ -261,6 +288,7 @@ class StationPtcRuntime:
         host = self.host
         return (not self._stop.is_set() and not self._busy and not self._other_active()
                 and host is not None and not host._owner.contact_active
+                and host.unproto_job is None
                 and host.arq.state in (State.DISCONNECTED, State.LISTENING)
                 and host.contact_ready() and not self.link.station.arbiter.identity.due)
 
@@ -275,6 +303,12 @@ class StationPtcRuntime:
         # Idle service has the same prohibition on nested transmission as a
         # serial poll suspended inside native capture/keyed output.
         return self.link.station.arbiter.run_owner_poll(self._poll_host)
+
+    def _validate_unproto(self):
+        if self._other_active() or not self.contact.admit():
+            raise ValueError('STATION CHANNEL OWNER BUSY')
+        if self.link.station.arbiter.identity.due:
+            raise ValueError('STATION IDENTIFICATION PENDING')
 
     def _validate_connect(self, own, remote):
         if self._other_active():
@@ -291,8 +325,10 @@ class StationPtcRuntime:
             _, variant = self.host.arq.last_connect
         else:
             return                      # ARQ supplies its normal no-last-call error
-        if variant != 'normal':
-            raise ValueError('STATION PTC SUPPORTS NORMAL CALLS ONLY')
+        if variant == 'robust' and (self.host.stay_in_pactor1
+                                    or not self.host.allows_protocol('PACTOR-2')):
+            # The answer is owed the P2 bridge (`enter_robust_bridge`).
+            raise ValueError('ROBUST CONNECT NEEDS PACTOR-2')
         if self._retained >= 16:
             raise ValueError('PTC RECOVERY STORAGE FULL')
         if not self.contact.admit():
@@ -333,7 +369,7 @@ class StationPtcRuntime:
         with self._port_lock:
             port = StationInput(self.link, owner_poll=self._poll_host,
                 responding=lambda: bool(self.host and self.host.arq.answering),
-                scannable=self._scannable)
+                scannable=self._scannable, pull=self._drain_lane)
             self._port = port
         def independent_ptt(_on):
             raise RuntimeError('native PACTOR cannot operate station PTT')
@@ -343,12 +379,16 @@ class StationPtcRuntime:
         proxy = SimpleNamespace(ptt=independent_ptt, key_failure=key_failure)
         tx = onair.RadioTx(proxy, transmit=True, outdir=outdir,
             drive=station.arbiter.drive, settle=station.arbiter.settle_s,
+            p1_drive=config.chain_p1_share(station.cfg.audio),
             max_key=station.rig.max_key_s, drive_reference_mv=self.drive_reference_mv,
             record_audio=False,
             cat_profile=getattr(station.rig, "asynchronous", False),
             tr_switch_s=(station.cfg.resolved_profile["tr_switch_s"]
                          if getattr(station.rig, "asynchronous", False) else None))
         tx.live, tx.p4_probe, tx.defer_p3_cs = port, None, True
+        transmissions = getattr(station, 'transmissions', None)
+        tx.tx_listener = None if transmissions is None else transmissions.append
+        tx.unproto_burst_s = longest_burst_s(station.rig.max_key_s, station.arbiter.settle_s)
         if tx.cat_profile:
             port.cat_profile = True
         # Use the documented wire order and the native receiver's default.
@@ -356,6 +396,7 @@ class StationPtcRuntime:
         # not the station's control-word contract.
         tx.p1_ack_msb = False
         tx.validate_host_connect = self._validate_connect
+        tx.validate_host_unproto = self._validate_unproto
         tx.validate_host_setting = self._validate_setting
         if self.host is None:
             self.host = PtcHost(tx, mycall=station.cfg.station.mycall)
@@ -363,12 +404,14 @@ class StationPtcRuntime:
             self.host._store('MYLEVEL', '3')
             self.host._store('MAXERROR', '70')
             self.host._store('MODE', '2')
+            self.host.robust_callee = True
         else:
             self.host.peer = tx
             tx.attach(self.host)
             for name in ('FSKAMPL', 'PSKAMPL', 'TXDELAY', 'CWSPEED', 'CSDELAY'):
                 if name in self.host.settings:
                     tx.set_host_control(name, int(self.host.settings[name]))
+        self.host.arq.rx_listener = tx.tx_listener
         inherit_boundaries(self.host, self)
         inherit_boundaries(self.host.arq, self)
         self.tx = tx
@@ -383,6 +426,13 @@ class StationPtcRuntime:
         from . import telemetry
         telemetry.bind(tx, tx.sessrx)
         return port
+
+    def _timing_plan(self):
+        """The station's transmit timing, as the standalone arm resolves it: a
+        CAT-keyed rig's physical timing is its profile's, with no residual."""
+        plan = resolve_tx_timing(station_cfg=self.link.station.cfg)
+        return (replace(plan, p4_answer_residual_ms=0.0, p4_answer_residual_samples=0)
+                if self.tx.cat_profile else plan)
 
     def _contact(self, called=None):
         from . import onair
@@ -413,32 +463,31 @@ class StationPtcRuntime:
                     args = onair.build_parser().parse_args(['--transmit', '--mycall', host.arq.mycall
                         if called is None else host.mycall])
                     args.answer = 1 if called is not None else 0
+                    if called is None and host.arq.connect_variant == 'robust':
+                        # As the console flies `--robust`: the answer opens the P2 bridge.
+                        args.connect, args.after_robust = 'robust', 'p2'
+                    elif called is None and host.arq.connect_variant == 'longpath':
+                        args.cycle = spec.CYCLE_SHORT_LONGPATH_S
                     args.p1_status_bits45 = tx.p1_status_bits45
                     args.cwid_optional = False
+                    args.tx_timing_plan = self._timing_plan()
                     identity.begin()
                     onair._drive_session(args, tx=tx, host=host, sessrx=tx.sessrx,
                         live=port, rig=None, dx=host.arq.dxcall, reply=None, outdir=outdir,
                         identity=CallIdentity(args.mycall, identity.mycall, 'station configuration'),
                         called=called, start_admitted=(None if called is not None else
                             lambda: host._owner.start_connect(self._endpoint)), host_controlled=True)
+                except ConnectionAbortedError as exc:
+                    if self._stop.is_set() or not port.capture_broken:
+                        raise
+                    # A capture fault costs at most the link it lands in: the
+                    # driver has already aborted that link, and the host has
+                    # its DISCONNECTED. Once the link is down it is an idle fault.
+                    peer = host._owner.failed_link
+                    _say(f'PTC idle capture fault ({exc}); listening again' if peer is None else
+                         f'PTC link with {peer} ended by a capture fault ({exc}); listening again')
                 finally:
-                    if port is not None and port.ever_keyed:
-                        arbiter = self.link.station.arbiter
-                        history = arbiter.transmit_history()
-                        identified = arbiter.last_sent.get('ident') == history.end
-                        hold = None if identified else self._id_hold(port, history)
-                        identity.end(identified=identified, hold=hold)
-                        # On failed output, the station's existing ID producer
-                        # owns the owed identification. Keep this contact busy
-                        # while the main station discharges it; no new RF here.
-                        wait_s = (0 if hold is None else
-                                  max(0, hold.cap - self.link.station.audio.samples) / FS)
-                        deadline = time.monotonic() + wait_s + self.link.station.rig.max_key_s + 2
-                        while identity.due and not self._stop.is_set():
-                            self._service()
-                            if time.monotonic() >= deadline:
-                                raise TimeoutError('PTC contact identification not retired')
-                            self._stop.wait(.01)
+                    self._identified(port)
         finally:
             self._retire_port()
             self._busy = False
@@ -459,6 +508,59 @@ class StationPtcRuntime:
                 outdir.rmdir()          # only empty success directories are removed
             except OSError:
                 self._retained += 1    # preserve every file, including operator additions
+
+    def _identified(self, port, *, named=False):
+        """Discharge the ID our output owes before the channel is idle again.
+        Output that `named` the station in its own emission identified it."""
+        if port is None or not port.ever_keyed:
+            return
+        arbiter = self.link.station.arbiter
+        identity = arbiter.identity
+        history = arbiter.transmit_history()
+        identified = named or arbiter.last_sent.get('ident') == history.end
+        hold = None if identified else self._id_hold(port, history)
+        identity.end(identified=identified, hold=hold)
+        # On failed output, the station's existing ID producer
+        # owns the owed identification. Keep this contact busy
+        # while the main station discharges it; no new RF here.
+        wait_s = (0 if hold is None else
+                  max(0, hold.cap - self.link.station.audio.samples) / FS)
+        deadline = time.monotonic() + wait_s + self.link.station.rig.max_key_s + 2
+        while identity.due and not self._stop.is_set():
+            self._service()
+            if time.monotonic() >= deadline:
+                raise TimeoutError('PTC contact identification not retired')
+            self._stop.wait(.01)
+
+    def _unproto(self):
+        """Key the host's ended unproto job. A job sent whole that names the
+        station, as every PACTOR chat envelope names its sender, identifies it
+        in PACTOR; any other owes the CW ID a contact's output does."""
+        host, port = self.host, self._port
+        if not self.contact.admit():
+            host.unproto_failed('the station admitted no transmission')
+            return
+        self._busy = True
+        identity = self.link.station.arbiter.identity
+        named = names_station(identity.mycall, bytes(host.unproto_job.data))
+        sent = False
+        try:
+            with host._owner.contact():
+                port.pin_dial()
+                identity.begin()
+                try:
+                    host.key_unproto()
+                    sent = True
+                except ConnectionAbortedError:
+                    raise
+                except (Refused, ConnectionError):
+                    pass        # key_unproto has posted UNPROTO NOT SENT
+                finally:
+                    self._identified(port, named=sent and named)
+        finally:
+            self._retire_port()
+            self._busy = False
+            self.contact.release_if(lambda: not self.active)
 
     def _id_hold(self, port, history):
         # Runs while a failure unwinds: an error here must not cost the ID.
@@ -495,12 +597,20 @@ class StationPtcRuntime:
                 self._retire_port()
                 self._stop.wait(.01)
                 continue
-            if not host._owner.connect_pending and host.arq.state != State.LISTENING:
+            if host.unproto_job is not None and not host.unproto_due:
+                self._retire_port()         # the host is still writing the job
+                self._stop.wait(.01)
+                continue
+            if (not host._owner.connect_pending and not host.unproto_due
+                    and host.arq.state != State.LISTENING):
                 self._retire_port()
                 self._stop.wait(.01)
                 continue
             if self._port is None or self._port.closed or self._port.capture_retired:
                 self._new_transport(self.recovery_root)
+            if host.unproto_due:
+                self._unproto()
+                continue
             if host._owner.connect_pending:
                 if self._endpoint.pending_bytes:
                     self._stop.wait(.01)
@@ -512,21 +622,30 @@ class StationPtcRuntime:
             sequence = self.link.station.arbiter.transmit_history().sequence
             channel_epoch = port.channel_epoch
             def eligible():
+                # An ID due stands idle listening down before it keys, as the
+                # loop above does, so its end retires no acquisition as a fault.
                 return (not self._stop.is_set() and not self._other_active()
+                    and not self.link.station.arbiter.identity.due
                     and not host.arq.scan_held and host.arq.state == State.LISTENING
+                    and host.unproto_job is None
                     and host.contact_ready() and settings == host.settings
                     and channel_epoch == self.link.station.arbiter.receive_boundary[0]
                     and sequence == self.link.station.arbiter.transmit_history().sequence)
             try:
                 called = onair._await_call(port, host.mycall, None,
-                    strict=host.arq.cfg.conintegrity == 1, eligible=eligible)
-            except ConnectionAbortedError:
+                    strict=host.arq.cfg.conintegrity == 1, eligible=eligible,
+                    hear=lambda chunk, at: host.hear(chunk, at, channel_epoch))
+            except ConnectionAbortedError as exc:
                 if (sequence == self.link.station.arbiter.transmit_history().sequence
-                        and channel_epoch == self.link.station.arbiter.receive_boundary[0]):
+                        and channel_epoch == self.link.station.arbiter.receive_boundary[0]
+                        and not (port.capture_broken and not self._stop.is_set())):
                     raise
+                if port.capture_broken:
+                    # No contact is owed while idle: a capture fault costs this
+                    # acquisition, not the attachment, so listening starts again.
+                    _say(f'PTC idle capture fault ({exc}); listening again')
                 called = None           # another lane's output retired idle acquisition
-            if (called is not None and called[1].variant == 'Normal'
-                    and 'normal' in CONTYPE_ACCEPTS[host.arq.cfg.contype]):
+            if called is not None and not host.refuses_call(called[1].variant):
                 self._contact(called)
             elif not host.arq.scan_held:
                 self._retire_port()

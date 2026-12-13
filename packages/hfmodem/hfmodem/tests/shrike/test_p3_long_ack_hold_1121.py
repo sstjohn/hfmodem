@@ -34,9 +34,9 @@ HELD_MS = 1.5
 
 
 def arm_log(arm):
-    logs = sorted(evidence.OPERATOR_DATA.glob(f'working/onair-*/pactor-*-{arm}--*.log'))
+    logs = sorted(evidence.optional_path('data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88').glob(f'onair-*/pactor-*-{arm}--*.log'))
     if not logs:
-        evidence.require_input(evidence.OPERATOR_DATA / 'working' / f'pactor-*-{arm}--*.log')
+        evidence.require_input(evidence.optional_path('data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88') / f'pactor-*-{arm}--*.log')
     return logs[0]
 
 

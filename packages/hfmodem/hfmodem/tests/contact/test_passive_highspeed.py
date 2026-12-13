@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+from hfmodem.tests.evidence import optional_path as evidence_path
 import hashlib
 import json
 import queue
@@ -14,15 +15,14 @@ from scipy.io import wavfile
 
 from hfmodem.contact import passive as P, slots as S
 from hfmodem.core.wav import source
-from hfmodem.tests.evidence import TREE
 
 
 # The recording carries a third party's forwarded message, so it stays in the
 # development tree; the fixture holds only the CRC-pass frame hashes.
-VMAIL = TREE / 'working/withheld-examples/varac-receive/audio/receiver.flac'
+VMAIL = evidence_path('data/evidence/ae1b718a205355d09d80cab02997ea3d7a2be8d0a4780e62a6146567a4020b19/receiver.flac')
 
 
-@pytest.mark.skipif(not VMAIL.is_file(), reason='passive VarAC recording is not distributed')
+@pytest.mark.skipif(not VMAIL.is_file(), reason='passive VARA chat recording is not distributed')
 def test_native_missing_vmail_is_recovered_at_levels_5_6_7_without_active_protocol(monkeypatch):
     prov = json.loads((Path(__file__).parent / 'fixtures/varac-passive-highspeed-1024/provenance.json').read_text())
     assert hashlib.sha256(VMAIL.read_bytes()).hexdigest() == prov['flac_sha256']

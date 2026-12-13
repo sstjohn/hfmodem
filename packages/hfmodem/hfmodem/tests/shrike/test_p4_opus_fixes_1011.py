@@ -71,7 +71,9 @@ def test_f3_captured_request_is_canceled_by_recovery(managed, recovery):
         m.silence(KEY+60000)
     assert not m.can_key(captured)
     live = m.decide((8911870 if recovery == 'exhaustion' else KEY+CYCLE)-m.lead)
-    assert live is not captured and live.word == 'X27'
+    # A new long read draws X27; a slot with nothing read keys the register
+    # (k0078b 1605.36), V27, since Y27 left it as it was.
+    assert live is not captured and live.word == ('X27' if recovery == 'continuation' else 'V27')
     assert live.state == State.IRS_ANSWER
     assert m.can_key(live) and a.tx_acked_bytes == 0
     assert not m.can_key(captured)
@@ -229,7 +231,7 @@ def test_f3_refusals_inside_actual_attempt_group(after, reason):
         assert m.peer_watch.attempts == i+1 and m.peer_watch.last_attempt == due
         m.silence(due+60000)
         due += CYCLE
-    assert m._next.word == 'X27' and m._next.state == State.IRS_ANSWER
+    assert m._next.word == 'V27' and m._next.state == State.IRS_ANSWER
     assert m.next_offer_at == due-CYCLE+960000 and a.tx_acked_bytes == 0
 
 
@@ -314,8 +316,7 @@ def transaction(m):
              'peer_watch', 'peer_phase', '_peer_consumed', '_offer_at', 'next_offer_at',
              '_waiting_ack', '_waiting_until', '_waiting_observation', '_deferred_ack',
              '_deferred_slot', '_held_word_yield', '_data_episode', '_peer_word', '_peer_word_at',
-             '_train_heads', '_ack_chain', '_ack_form', '_ack_epoch', '_ack_boundary',
-             '_chain_epoch', '_chain_reason', 'keyed_ack',
+             '_train_heads', '_register', 'keyed_ack',
              '_unsupported_copies', '_close_held_v27')
     def value(v):
         if isinstance(v, dict): return {k: value(x) for k, x in v.items()}

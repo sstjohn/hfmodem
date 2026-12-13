@@ -616,6 +616,13 @@ class StreamFault:
     cause: str
     serial: int
 
+    @property
+    def at_stream_start(self) -> bool:
+        """The overflow flag a stream raises on its first callback, before any
+        sample is delivered: not a capture loss, as the flight's loss rule and the
+        preflight already judge it (a USB codec on Core Audio raises one)."""
+        return self.cause == "resync" and self.index == 0
+
 
 @dataclass(frozen=True)
 class StreamChunk:
@@ -995,6 +1002,10 @@ class StationAudio:
         #: `core.cbtrace.CallbackTrace`, or None. Two `time.monotonic()` calls
         #: and eight indexed stores when it is on, and a null test when it is not.
         self.trace = trace
+        #: Lines for the station's transcript, written by the callback and printed off it.
+        self.notices: deque[str] = deque(maxlen=64)
+        self._entered = None
+        self._gap = 0.0
 
         self.samples = 0
         self.holdback = 0
@@ -1098,8 +1109,7 @@ class StationAudio:
         # full pass over the unfrozen heap held the interpreter 7-18 ms against
         # 2.7 ms blocks [see tests/station/test_callback_collections].
         gc.collect()
-        gc.freeze()
-        self._frozen = True
+        self.freeze()
         if self._wasapi:
             try:
                 self._stream = make(self._requested["latency"])
@@ -1132,10 +1142,17 @@ class StationAudio:
                 "estimates until the station's tx_latency_ms is measured on "
                 "this host", self.lat, self.timestamp_limitation)
         self._entered_at = time.monotonic()
+        # The window opens with the stream, on the opener: everything between here
+        # and the station's poll thread -- hosts, PTC startup, the first listens --
+        # once ran unbreathed, and the Air's startup burst all fell inside it.
+        self._breathing.enter_context(gil.breathing())
+        if self.trace is not None:
+            self.trace.breathed = time.monotonic()
         try:
             self._stream.start()
         except Exception as exc:
             if not self._wasapi:
+                self._breathing.close()     # a stream that never ran holds no window
                 raise
             # An exclusive endpoint left open stays busy for every later attempt.
             self.close()
@@ -1171,25 +1188,39 @@ class StationAudio:
             # holdback, loss thresholds) takes the largest buffer the host may hand over.
             self.blocksize = max(n for n in native["host_buffer_frames"] if n)
 
-    def breathe(self) -> None:
-        """Hand the callback the interpreter on a clock, until `close()`.
+    def freeze(self) -> None:
+        """Freeze what exists now for the stream's life. Hosts built after `open()`
+        made each full collection on the Air 9-13 ms, held on the callback's time."""
+        gc.freeze()
+        self._frozen = True
 
-        Called from the thread that polls the lanes and not inside `open()`:
-        `gil.breathing` naps only the thread that claims it, and the stream may be
-        opened from any thread. Scoped to one decode it left the readers around it
-        uncovered and the capture lost about a thousand samples a listening cycle;
-        held for the life of the stream it loses none at any ring depth
-        [see core.gil, tests/core/test_capture_loss].
+    def breathe(self) -> None:
+        """Nap this thread under the stream's breathing window, until `close()`.
+
+        `open()` claims the window, and `gil.breathing` lets one thread claim it,
+        so the thread that runs the readers joins it here; a stream never opened
+        (a bench driving the callback itself) is claimed here instead. Scoped to
+        one decode it left the readers around it uncovered and the capture lost
+        about a thousand samples a listening cycle; held for the life of the
+        stream it loses none at any ring depth [see core.gil,
+        tests/core/test_capture_loss].
         """
         self._breathing.enter_context(gil.breathing())
+        self._breathing.enter_context(gil.joined())
+        if self.trace is not None and not self.trace.breathed:
+            self.trace.breathed = time.monotonic()
 
     def close(self) -> None:
         # A stream that had already stopped must not pass for one we stopped.
         self.fault()
         self._closing = True
         deadline = time.monotonic() + self.close_budget_s
-        self.operations.close(self.close_budget_s)
-        self._breathing.close()
+        try:
+            self.operations.close(self.close_budget_s)
+        finally:
+            # A lease that outlives the budget still gives the window back, or the
+            # hook, the short switch interval and every joiner's naps outlive the stream.
+            self._breathing.close()
         if getattr(self, "_frozen", False):
             # A process may open many stations; what the last one froze and has
             # since dropped would otherwise never be collected.
@@ -1411,7 +1442,9 @@ class StationAudio:
     def _body(self, indata, outdata, frames, t, status) -> None:
         if self._wasapi and not self._watch(outdata, frames, t, status):
             return
-        t_in = time.monotonic() if self.trace is not None else 0.0
+        t_in, entered = time.monotonic(), self._entered
+        self._entered = t_in
+        before, self._gap = self._gap, (t_in - entered if entered is not None else 0.0)
         shift = self._callback_stamp_shift(t.currentTime)
         adc_time = t.inputBufferAdcTime + shift
         dac_time = t.outputBufferDacTime + shift if outdata is not None else None
@@ -1423,6 +1456,13 @@ class StationAudio:
                 self.overflows += 1
                 for lane in self._lanes:
                     lane.resync(n0)
+                if n0 and entered is not None:
+                    # A flag on the stream's first callback is its start, not loss.
+                    # Over two devices PortAudio's ring fills while the callback
+                    # before is late, and the flag reaches the next one.
+                    self.notices.append(
+                        f"input overflow at sample {n0}: air lost; this callback and the one "
+                        f"before it entered {self._gap * 1e3:.2f} and {before * 1e3:.2f} ms after theirs")
             if getattr(status, "output_underflow", False):
                 self.underruns += 1
                 burst = self._burst
@@ -1860,6 +1900,9 @@ class ReplayAudio:
         _unsubscribe(self, lane, timeout)
 
     def open(self) -> None:
+        return None
+
+    def freeze(self) -> None:
         return None
 
     def breathe(self) -> None:

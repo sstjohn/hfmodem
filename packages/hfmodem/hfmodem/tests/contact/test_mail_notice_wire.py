@@ -7,7 +7,7 @@ import pytest
 from hfmodem.ax25 import kiss
 from hfmodem.kestrel.broadcast import decode_ui
 from hfmodem.tests.contact.test_broadcast_client import observed, desk, wire
-from hfmodem.tests.contact.test_varac import Desk, Host
+from hfmodem.tests.contact.test_vchat import Desk, Host
 
 
 # 20261028T051045679088Z/host.jsonl, C1 lines 293/440/1964 and

@@ -21,9 +21,9 @@ the rule above. Half of every run of acknowledgements was spent asking for a
 packet already in hand. `test_p1counter` carries what the same toggle then cost
 at a changeover, which is the counter's other half.
 
-Measured, WS8EOC on 2026-08-09 and 2026-08-15: `captures/onair-0809-2202` holds
+Measured, WS8EOC on 2026-08-09 and 2026-08-15: `data/evidence/9a274fd101f5e4ade7a338ac27d7e34c0828b616398983f0687ccc9ce54afc12` holds
 fifty consecutive cycles of packet #1 answered by that alternating train and a
-counter that never moved, and `captures/onair-0815-2123` holds thirteen. The
+counter that never moved, and `data/evidence/d94f84ac799416907b329c055dda12cb6ac3e762c90ca51fc0b9f55e1c091245` holds thirteen. The
 codeword train is not why those sessions stalled -- the gateway was reading
 almost none of them -- but it is what doubles the cost of every one it does read,
 and it is wrong under §4.1 whatever the channel is doing.

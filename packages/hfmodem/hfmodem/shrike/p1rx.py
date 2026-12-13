@@ -338,8 +338,8 @@ def cs_time_dev(audio: np.ndarray, t0: float, fs: int = FS) -> float | None:
     """How far a control signal's bit transitions sit from a grid starting at `t0`.
 
     Seconds, signed, positive meaning the burst is LATE against the prediction.
-    This is the error signal of the master's receive-window loop, and it is the
-    only thing in the link a master is allowed to steer on
+    This is the error signal of the caller’s receive-window loop, and it is the
+    only thing in the link the caller is allowed to steer on
     (docs/protocols/pactor/pactor1-timing.md §1). It is fed on every receive attempt,
     decoded or not, so the loop keeps trimming through a fade instead of
     freezing (§4).
@@ -364,7 +364,7 @@ def cs_time_dev(audio: np.ndarray, t0: float, fs: int = FS) -> float | None:
     # CLIPPED to the buffer rather than refused. Three bits of margin is what
     # keeps the whole burst inside the bracket whatever the prediction, but a
     # burst near the end of a per-cycle capture cannot have it -- and half the
-    # bursts in captures/eoc_fix and captures/eoc_even are that burst. Losing the
+    # bursts in data/evidence/091099a2bbe169d701cec5240994f809a7a120f6643db296894af195af455fd7 and data/evidence/54c49de0895fe4282173fd2480788937fe5488f44011f1ed132fb789d7b3f869 are that burst. Losing the
     # margin costs a transition or two off one end; refusing costs the cycle's
     # whole correction.
     lo, hi = max(0, int(t0 * fs - 3 * step)), min(audio.size,
@@ -388,7 +388,7 @@ def cs_time_dev(audio: np.ndarray, t0: float, fs: int = FS) -> float | None:
     # It does not come out exactly shift-invariant even so -- the bracket moves,
     # so the filter's edge effects and `env.max()` move with it, and a transition
     # sitting on the 0.4 threshold changes sides. Measured over five prediction
-    # shifts on captures/provoke2 and captures/w6ids_silent, the worst residual is
+    # shifts on data/evidence/a35a1f3f4bc2c90a3de547647e75f3ddba37cb57d58f0a662f53dfe2dbe6a507 and data/evidence/f13bfaaf2a6cde894b18b39a24d1ede4d5e367bd54673f1d1fb87f6eb5be3dcd, the worst residual is
     # 1.2 ms and it is the noisier recording that produces it. An eighth of that
     # per cycle is 0.15 ms against a +/-2.5 ms clean band, so it is left where it
     # is; a gate at 0.6, and trimming the first and last transition, were both
@@ -894,7 +894,7 @@ def _cs_anchored(audio: np.ndarray, t0: float, fs: int,
 
     A SEARCH AND NOT A WIDER BRACKET. Every alignment is decoded and the
     best-scoring one that IS a codeword wins, which is what the 1990 description
-    has its master do across the receive window (`pactor.txt:272-274`). Taking
+    has its caller do across the receive window (`pactor.txt:272-274`). Taking
     the best-scoring alignment and decoding it once -- what this did until
     2026-08-28 -- cannot be widened at all: over the 20 measured answers of
     2026-07-30 it holds 14 at half a bit, 13 at 7.5 ms and 3 at 10, because past
@@ -1123,7 +1123,7 @@ def cs_head(audio: np.ndarray, t0: float, fs: int = FS) -> CS | None:
     loudest thing in the read, no threshold anywhere, where what they are weighed
     against is the two slots behind the word OR the word's own median slot,
     whichever is louder. What it refuses is the CS4 read two bit periods late,
-    which is the 22.35 s cycle of `captures/onair-0828-1838` and the one thing
+    which is the 22.35 s cycle of `data/evidence/372c7131fda7e202db88f88e6d52e85876e8a079e3788d903286366b8e540139` and the one thing
     this reader could never tell from a break-in: those two slots are then the
     burst's own first bits, above both terms at every anchor of that cycle.
 
@@ -1146,7 +1146,7 @@ def cs_head(audio: np.ndarray, t0: float, fs: int = FS) -> CS | None:
     VALIDATED OFF THE AIR, and it no longer stands on the encoder. The corpus
     holds 23 real changeover packets from four gateways at both speeds
     (the 23 packets of 2026-09-01, plus VE1YZ's 51 repeats on
-    `captures/onair-0902-2342` and KB5LZK's on `captures/onair-0903-1051`), every
+    `data/evidence/1ea6e8bf0c4dbfa6ff2fd287005f33226828d8c4226fbe11294a016656e9c92c` and KB5LZK's on `data/evidence/dbfc1dcb1d28e1d67f109ea8cc1bffa6dcb0bc6a138aa88e4474343d6326ece2`), every
     one CRC-valid with a zero-error CS3 head. Read at the instant each session's
     own grid called for, this takes 22 of the 23 and positions the word within
     -2.4 to +2.7 ms of the first bit the whole-packet reader gives; the misses are

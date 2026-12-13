@@ -259,7 +259,7 @@ def main() -> int:
         return 1
     sent = tx_log[0]
     check("CS4 selects 100 Bd", sent["baud"] == 100, f"{sent['baud']} Bd")
-    check("the first packet carries the level and the master's call, CR-terminated",
+    check("the first packet carries the level and the caller’s call, CR-terminated",
           sent["payload"] == first, repr(sent["payload"]))
 
     audio = pactor1.packet_signal(sent["payload"], sent["baud"],
@@ -514,10 +514,10 @@ def main() -> int:
     # fuer den ersten 100-Bd-Block, Bestaetigung erfolgt mittels CS1 oder CS3".
     # Held against the CS1 that answered the connect, that acknowledgement reads
     # as a repeat and the link cannot advance past packet #1 for as long as it
-    # lasts. Measured against K4MSU on 3595 kHz, `captures/onair-0819-2048`: CS1
+    # lasts. Measured against K4MSU on 3595 kHz, `data/evidence/200fe671beb8ed2494c4d6a4c008a60014ab2c4ec426c6699f463215c1e0c2f8`: CS1
     # answer, three CS4, then eleven CS1 at zero bit errors, and `#1 x16` on the
     # air. The same gateway answering CS4 ninety minutes later
-    # (`captures/onair-0819-2207`) advanced on its first CS1.
+    # (`data/evidence/726154fc93698634c438c5a67e85ff598959736216ad1fcaac8354014a69b498`) advanced on its first CS1.
     print("\nThe counter, against the four things a peer can be doing")
     for label, train, want in (
             ("holding CS1 -- our packet has not decoded", [0] * 6, [1] * 6),

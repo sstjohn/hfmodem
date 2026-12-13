@@ -16,8 +16,8 @@ def chirp(frame, fs, at):
     return Observation(Kind.CHIRP, fs, 0, at, at, 3.28, 0., .8, frame=frame)
 
 
-def answer(frame, fs=48000, at=48000, *, policy='toggle'):
-    m, arq = machine(chirp_ack=policy)
+def answer(frame, fs=48000, at=48000):
+    m, arq = machine()
     m.state = State.IRS_ANSWER
     m.first_body = False
     m.observe(RegisteredObservation(chirp(frame, fs, at), Registered.NEW),
@@ -25,7 +25,7 @@ def answer(frame, fs=48000, at=48000, *, policy='toggle'):
     return m.decide(at+round(3.400*fs)-m.lead), arq
 
 
-def test_stock_n9vc_protocol3_chirp_draws_x27():
+def test_n9vc_protocol3_chirp_draws_x27():
     fs, pcm = n9vc_0802()
     base = 6.
     audio = pcm[round(base*fs):round(10.6*fs)]/32768
@@ -45,14 +45,14 @@ def test_stock_n9vc_protocol3_chirp_draws_x27():
     assert arq._buffer_raw == 0
 
 
-@pytest.mark.parametrize('status,kind,word', [(0x00, Kind.WORD, 'V27'), (0x21, Kind.WORD, 'V27'),
-                                              (0x41, Kind.WORD, 'X27')])
-def test_other_chirp_protocols_keep_their_answers(status, kind, word):
+@pytest.mark.parametrize('status', [0x00, 0x21, 0x41])
+def test_other_chirp_protocols_keep_their_answers(status):
+    # S1 112.050: a packet read under a standing V27 draws X27, whatever its protocol.
     data = b'[BPQ-6.0.25.1-B2FWIHJM'
     frame = p4frame.decode_field(p4frame.encode_field(data, p4frame.Status.from_byte(status)),
                                  data_bytes=len(data))
-    proposal, _ = answer(frame, policy='parity')
-    assert (proposal.kind, proposal.word) == (kind, word)
+    proposal, _ = answer(frame)
+    assert (proposal.kind, proposal.word) == (Kind.WORD, 'X27')
 
 
 @pytest.mark.parametrize('kind,delay,cycle', [(Kind.BODY, .920, 1.25), (Kind.CHIRP, 3.400, 3.75)])
@@ -60,14 +60,13 @@ def test_other_chirp_protocols_keep_their_answers(status, kind, word):
 def test_protocol3_exchange_answers_repeats_after_refused_keys(kind, delay, cycle, refused):
     from hfmodem.tests.shrike.test_p4turn import body
     from dataclasses import replace
-    m, _ = machine(role='irs', normal_ack='parity', chirp_ack='parity')
+    m, _ = machine(role='irs')
     first = body(48000, b'gateway', 0x61)
     first = replace(first, observation=replace(first.observation, kind=kind))
     due = 48000+round(delay*48000)
     m.observe(first, now=due-m.lead-1)
     p = m.decide(due-m.lead)
-    expected = 'X27' if kind == Kind.CHIRP else 'U27'
-    assert p and p.word == expected and p.stream_sample == due
+    assert p and p.word == 'X27' and p.stream_sample == due
     if refused:
         m.refused('deadline')
         assert m._last_ack is None
@@ -77,7 +76,8 @@ def test_protocol3_exchange_answers_repeats_after_refused_keys(kind, delay, cycl
     m.observe(replace(first, observation=replace(first.observation, stream_sample=repeat)),
               now=repeat+round(delay*48000)-m.lead-1)
     p = m.decide(repeat+round(delay*48000)-m.lead)
-    assert p.word == expected and p.stream_sample == repeat+round(delay*48000)
+    # mon 4068.219: a copy answered X27 draws V27; one never answered, X27 again.
+    assert p.word == ('X27' if refused else 'V27') and p.stream_sample == repeat+round(delay*48000)
     m.keyed()
     assert m.adapter.last == (0x61, first.observation.frame.data)
 

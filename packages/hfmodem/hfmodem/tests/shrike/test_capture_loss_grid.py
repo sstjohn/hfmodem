@@ -40,8 +40,7 @@ class _Lossy(cadence._Clock):
         got = super().read(count)
         if self.hole_after is not None and self.pos >= self.hole_after:
             self.lost, self.hole_after = LOST, None
-            # A real hole: its samples of silence past the block.
-            self.lost_at = [(self.pos, LOST, (LOST + 128) / FS)]
+            self.air_at = [(self.pos, LOST)]
         return got
 
 

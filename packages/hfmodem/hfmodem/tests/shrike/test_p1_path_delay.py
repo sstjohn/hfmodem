@@ -5,7 +5,7 @@
 The 170 ms remainder includes BOTH PTT leads and responder processing/recovery.
 At 40 ms settle / 55 ms recovery our answer starts at 65 ms, leaving 65 ms
 round trip (32.5 ms each way). A device-free zero-switch station has 160 ms
-round trip after its 10 ms response allowance. Neither stretches the master.
+round trip after its 10 ms response allowance. Neither stretches the caller.
 """
 import numpy as np
 import pytest

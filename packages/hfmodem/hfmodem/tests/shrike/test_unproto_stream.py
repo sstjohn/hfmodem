@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from hfmodem.shrike import p1rx, pactor1, safecomlink, unproto
+from hfmodem.shrike import p1rx, pactor1, pchat_unproto, unproto
 
 FS = p1rx.FS
 
@@ -108,10 +108,10 @@ def test_supervisor_overflow_suppresses_copies_of_discarded_beacon(copies):
     assert text(events) == b''
     assert c.stats.repeats == copies-1
     assert [e.copies for e in events if e.kind == 'observation'] == list(range(1, copies+1))
-    assert safecomlink.Parser().feed(text(events), 13+copies) == []
+    assert pchat_unproto.Parser().feed(text(events), 13+copies) == []
 
     recovered = c.accept_observation(observation(b'<1|Y|||?>', 2, 13+copies, baud=200))
-    message, = safecomlink.Parser().feed(text(recovered), 13+copies)
+    message, = pchat_unproto.Parser().feed(text(recovered), 13+copies)
     assert message.raw == b'<1|Y|||?>'
 
 

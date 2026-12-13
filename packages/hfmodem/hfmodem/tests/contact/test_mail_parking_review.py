@@ -4,13 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from hfmodem.contact import mail_parking as p, mail_storage, varac as v
+from hfmodem.contact import mail_parking as p, mail_storage, vchat as v
 from hfmodem.kestrel.broadcast import Broadcast
 from hfmodem.tests.contact.test_broadcast_client import observed, wire
 from hfmodem.tests.contact.test_email_gateway import gateway, compose
 from hfmodem.tests.contact.test_mail_parking_notifications import ready, deposit, beacon, notice
-from hfmodem.tests.contact.test_varac import Desk
-from hfmodem.tests.contact.test_varac_cf_qsy import parked, advance_mail
+from hfmodem.tests.contact.test_vchat import Desk
+from hfmodem.tests.contact.test_vchat_cf_qsy import parked, advance_mail
 
 
 def test_email_pending_frame_preserves_draft_and_does_not_reserve_generation():
@@ -207,19 +207,6 @@ def test_direct_mail_with_portable_calls_survives_restart(tmp_path):
         assert store.available and store.get(1)['state'] == 'delivered'
     finally:
         store.close()
-
-
-def test_unready_notice_explained_once_and_in_summary():
-    d = ready()
-    deposit(d)
-    d.session.hopping.readiness.clear()
-    assert '/band ready' in d.session.parking.summary()
-    d.session.command('/status')
-    before = len(d.said)
-    beacon(d)
-    beacon(d)
-    assert sum('/band ready' in text for text in d.said[before:]) == 1
-    assert not wire(d) and not notice(d)
 
 
 def test_directed_notice_disables_listen_and_restores_monitoring():

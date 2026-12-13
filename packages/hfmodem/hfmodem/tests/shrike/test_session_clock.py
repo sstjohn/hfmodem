@@ -11,7 +11,7 @@ the acquisition search stamped theirs on the SEGMENT they were handed, which is 
 turnaround: it never leaves the first fifth of a second, whatever minute of the
 session it belongs to.
 
-`working/force-pactor-kb5lzk-2.log`, one session, sixteen codewords, one column:
+`data/evidence/bf1ad3ca0eba6f28d20e21ea50d105d1c00654be94ae20e0f4ab55fb8c57a46a/force-pactor-kb5lzk-2.log`, one session, sixteen codewords, one column:
 
      0.08  CS4/100Bd        <- fourteen anchored reads, "where in the cycle"
       ...

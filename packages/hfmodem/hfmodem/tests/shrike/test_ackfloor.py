@@ -7,7 +7,7 @@ A reading opens the receive window; it does not by itself become the session's
 turnaround. `_TurnaroundEvidence` holds that to two candidates from different
 cycles inside `SPAN` agreeing to `TOL_N`, and to there being no SECOND gap in
 the window the same could be said of -- because two witnessed turnarounds is a
-thing a master cannot resolve from timing at all.
+thing a caller cannot resolve from timing at all.
 
 What it costs when that rule is missing is measured rather than argued.
 `_acquire` used to take the first onset of a cycle whose gap fell in the band,
@@ -193,12 +193,12 @@ def test_the_uncorroborated_reading_still_opens_the_receive_window():
 #: keyed as IRS across 57 sessions it refuses nine -- eight of them every IRS
 #: cycle of the WM4RB link, and one of the twenty-seven of `cal-pactor-ws8eoc`.
 RECORDED = (
-    ("KI0BK", 105.2, "working/rig-session-20260813-191422/session.log"),
-    ("W6IDS", 108.6, "working/rig-session-20260813-233917/session.log"),
-    ("WS8EOC", 114.0, "working/rig-session-20260814-212300/session.log"),
-    ("WS8EOC", 119.2, "working/cal-pactor-ws8eoc.log"),
-    ("WM4RB", 120.9, "working/rig-session-20260814-000029/session.log"),
-    ("WM4RB", 121.7, "working/rig-session-20260814-000029/session.log"),
+    ("KI0BK", 105.2, "session KI0BK-105.2"),
+    ("W6IDS", 108.6, "session W6IDS-108.6"),
+    ("WS8EOC", 114.0, "session WS8EOC-114.0"),
+    ("WS8EOC", 119.2, "session WS8EOC-119.2"),
+    ("WM4RB", 120.9, "session WM4RB"),
+    ("WM4RB", 121.7, "session WM4RB"),
 )
 
 

@@ -458,9 +458,10 @@ def _load_recording_index(root, report, live):
         if not base.parent.is_dir():
             continue
         candidate_dir = base.parent.parent
-        if name is not None and cid is None and not candidate_dir.name.startswith('contact-'):
+        in_contact = candidate_dir.name.startswith('contact-') and candidate_dir.is_relative_to(root)
+        if name is not None and cid is None and not in_contact:
             index['lanes'].setdefault(name, {'source': _relative(base.with_suffix('.wav'), root)})
-        candidate = read(local(_relative(candidate_dir / 'candidate.json', root)))
+        candidate = read(local(_relative(candidate_dir / 'candidate.json', root))) if in_contact else {}
         if candidate:
             identity = read(local(_relative(candidate_dir / 'candidate.identity', root)))
             lock = read(local(_relative(candidate_dir / 'candidate.lock', root)))
@@ -528,7 +529,7 @@ def _load_recording_index(root, report, live):
                 descriptor['contact_id'] = cid
             if candidate_state is not None:
                 descriptor['candidate_state'] = candidate_state
-            if candidate_dir.name.startswith('contact-'):
+            if in_contact:
                 descriptor['contact_directory'] = _relative(candidate_dir, root)
             if _journaled(descriptor, physical, path, report, live):
                 continue
@@ -549,7 +550,7 @@ def _load_recording_index(root, report, live):
                     descriptor.update(actual=[first, last], spans=[{'absolute': [first, last], 'offset': 0}],
                                       coverage='inferred')
                     report(f'Recording recovery {physical}: coverage inferred from its length')
-        if name is not None and cid is None and not candidate_dir.name.startswith('contact-'):
+        if name is not None and cid is None and not in_contact:
             lane = index['lanes'][name]
             coverage = sorted((d for d in descriptors.values() if d.get('lane') == name and
                                not d.get('contact_id') and d.get('actual') is not None),
@@ -1071,9 +1072,10 @@ def _runs(blocks):
 class Lane:
     """A bounded input queue and a monotonically advancing source clock."""
 
-    def __init__(self, session, name, rate, clock, ownership):
+    def __init__(self, session, name, rate, clock, ownership, queue_s=2):
         self.session, self.name, self.rate, self.clock = session, name, rate, clock
         self.ownership = ownership
+        self.queue_s = queue_s
         self.position = 0
         self.origin = None
         self.consumed = 0
@@ -1307,7 +1309,7 @@ class Lane:
                 self.consumed = last
                 return
             queued = self.window_queued if acquired else self.queued
-            capacity = max(5 * self.rate, count) if acquired else 2 * self.rate
+            capacity = max(5 * self.rate, count) if acquired else self.queue_s * self.rate
             if count + queued > capacity:
                 _gap(self.gaps, first, last)
                 self.dropped += count
@@ -1539,7 +1541,8 @@ class RecordingSession:
             self._storage_thread = threading.Thread(target=self._storage, name='recording-store', daemon=True)
             self._storage_thread.start()
 
-    def stream(self, name, *, rate, clock, ownership=None):
+    def stream(self, name, *, rate, clock, ownership=None, queue_s=2):
+        """A lane whose producer may run `queue_s` seconds ahead of the drainer before blocks drop."""
         if rate <= 0 or int(rate) != rate:
             raise ValueError('Recording rate must be a positive integer')
         with self._within():
@@ -1552,7 +1555,7 @@ class RecordingSession:
                     raise ValueError(f'Duplicate recording lane {name}')
                 self._reserved.add(name)
             try:
-                lane = self._new_lane(name, rate, clock, ownership)
+                lane = self._new_lane(name, rate, clock, ownership, queue_s)
             finally:
                 with self._state_lock:
                     self._reserved.discard(name)
@@ -1565,9 +1568,9 @@ class RecordingSession:
                 self._enqueue(lambda error=exc: self.report(f'Recording index: {error}'))
         return lane
 
-    def _new_lane(self, name, rate, clock, ownership):
+    def _new_lane(self, name, rate, clock, ownership, queue_s=2):
         """A reserved lane's files, made before any other thread sees it, then the lane listed."""
-        lane = Lane(self, name, rate, clock, ownership)
+        lane = Lane(self, name, rate, clock, ownership, queue_s)
         failed = marker = None
         if self.policy != 'off':
             path = ownership.base if ownership is not None else self._root / _id() / 'receive.wav'
@@ -2135,7 +2138,8 @@ class RecordingSession:
 
     def _queue_store(self, job):
         with self._storage_condition:
-            if self._queued_descriptors >= 8:
+            # Exit sealing cannot wait for daemon storage; recovery owns the remaining PCM.
+            if self._exiting or self._queued_descriptors >= 8:
                 return False
             self._queued_descriptors += 1
             job[0]['state'] = 'storing'

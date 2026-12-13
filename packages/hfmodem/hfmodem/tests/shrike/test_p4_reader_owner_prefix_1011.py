@@ -32,7 +32,8 @@ def _assert_prefix(result, row):
     assert not forbidden, 'associated WORD origin borrowed saved-phase LONG full completion'
     assert [(p.stream_sample, p.word) for p in keys[:4]] == [
         (8191870, 'Y27'), (8371870, 'Y27'), (8551870, 'Y27'), (8731870, 'Y27')]
-    assert [(p.stream_sample, p.word) for p in keys[4:6]] == [(8911870, 'X27'), (9091870, 'X27')]
+    # Nothing read after the requests keys the register, V27 (k0078b 1605.36).
+    assert [(p.stream_sample, p.word) for p in keys[4:6]] == [(8911870, 'V27'), (9091870, 'V27')]
     assert next(p.stream_sample for p in keys if p.word == 'Y27' and p.stream_sample > 8731870) == 9811870
     assert counts[:5] == [0, 1, 2, 3, 4]
 

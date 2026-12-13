@@ -12,7 +12,7 @@
 Project contact: [hfmodem@ssj.lol](mailto:hfmodem@ssj.lol).
 
 HF modems and shared station tools. The operator controls the station.
-PACTOR-1, PACTOR-3, VARA and ARDOP are beta; PACTOR-2, PACTOR-4 and all other modes are alpha or experimental.
+PACTOR-1, PACTOR-3, VARA and ARDOP are beta; PACTOR-4 is alpha; PACTOR-2 and all other modes are alpha or experimental.
 
 **Experimental prerelease for developers only.** This keys a transmitter. Every interop claim below is bounded by
 the dated bench and on-air observations, and most of them are narrower than
@@ -131,8 +131,7 @@ hfmodem winlink
 ```
 
 After setup, start directly with `hfmodem winlink pactor` or
-`hfmodem winlink vara`. Add `--band 40` to select 40 m where your licence permits
-it, or `--refresh` to update the gateway list. A saved-setup preview such as
+`hfmodem winlink vara`. Add `--band 40` to select 40 m or `--refresh` to update the gateway list. A saved-setup preview such as
 `hfmodem winlink vara --dry-run` opens no radio hardware. Ctrl-C stops the call;
 read the transfer and teardown results. Use `hfmodem console setup --replace`
 to change the saved station settings. Read received messages offline

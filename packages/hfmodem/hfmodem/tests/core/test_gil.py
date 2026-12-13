@@ -18,6 +18,7 @@ number would be measuring the scheduler's mood instead.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import threading
 import time
 
@@ -188,10 +189,106 @@ def test_a_joined_worker_breathes_while_another_thread_holds_the_window():
 def test_no_nap_inside_the_locks_own_python(monkeypatch):
     """A signal answered in that nap left Condition.wait's lock released under its `with`."""
     me = threading.get_ident()
-    monkeypatch.setitem(gil._due, me, 0.0)
+    monkeypatch.setitem(gil._due, me, (threading.current_thread(), 0.0))
     monkeypatch.setattr(gil.time, 'sleep', lambda s: pytest.fail('napped inside threading'))
     gil._on_call(threading.Condition._acquire_restore.__code__, 0)
     naps = []
     monkeypatch.setattr(gil.time, 'sleep', naps.append)
     gil._on_call(_release.__code__, 0)
     assert naps == [gil.NAP]
+
+
+def test_a_window_closed_on_another_thread_releases_its_claimer():
+    from contextlib import ExitStack
+    held = ExitStack()
+    held.enter_context(gil.breathing())
+    me = threading.get_ident()
+    assert me in gil._due
+    closer = threading.Thread(target=held.close)
+    closer.start()
+    closer.join(20)
+    assert gil._tool is None and me not in gil._due
+
+
+def test_a_reused_ident_inherits_no_naps(monkeypatch):
+    """The station's opener exits after `own`; the OS hands its ident on."""
+    me = threading.get_ident()
+    dead = threading.Thread(target=lambda: None)
+    monkeypatch.setitem(gil._due, me, (dead, 0.0))
+    monkeypatch.setattr(gil.time, 'sleep', lambda s: pytest.fail('napped on a dead thread\'s entry'))
+    gil._on_call(_release.__code__, 0)
+    assert me not in gil._due
+
+
+@pytest.mark.parametrize('closer', ['window', 'joiner'])
+def test_an_entry_released_during_its_nap_stays_released(monkeypatch, closer):
+    """Another thread closes the window, or the ExitStack holding a join, while
+    this thread sleeps its nap: the nap must not write the entry back."""
+    me = threading.get_ident()
+    monkeypatch.setitem(gil._due, me, (threading.current_thread(), 0.0))
+    entry = gil._due[me]
+
+    def released_meanwhile(seconds):
+        gil._release(me, entry[0])
+    monkeypatch.setattr(gil.time, 'sleep', released_meanwhile)
+    gil._on_call(_release.__code__, 0)
+    assert me not in gil._due
+
+
+def _decision() -> int:
+    """A control decision's size: a few hundred Python calls."""
+    return sum(_one(i) for i in range(300))
+
+
+def _one(i: int) -> int:
+    return i & 7
+
+
+def _decision_delays(window: bool, seconds: float = 3.0):
+    """(wake lateness, decision time) per 10 ms cycle of a joined decision thread,
+    with a joined decode-shaped load beside it when the window is open."""
+    stop = threading.Event()
+    late, spent = [], []
+
+    def decider():
+        with gil.joined():
+            due = time.monotonic() + 0.01
+            while not stop.is_set():
+                rest = due - time.monotonic()
+                if rest > 0:
+                    time.sleep(rest)
+                woke = time.monotonic()
+                _decision()
+                late.append(woke - due)
+                spent.append(time.monotonic() - woke)
+                due = max(woke, due) + 0.01
+
+    def decode():
+        with gil.joined():
+            _starve(seconds)
+
+    threads = [threading.Thread(target=decider)]
+    if window:
+        threads.append(threading.Thread(target=decode))
+    with gil.breathing() if window else nullcontext():
+        for th in threads:
+            th.start()
+        time.sleep(seconds)
+        stop.set()
+        for th in threads:
+            th.join(10 * seconds)
+    return np.array(late), np.array(spent)
+
+
+@pytest.mark.realtime
+def test_a_joined_decision_thread_is_delayed_little_under_the_window(capsys):
+    quiet = _decision_delays(window=False)
+    loaded = _decision_delays(window=True)
+    with capsys.disabled():
+        for name, (late, spent) in (('alone, no window', quiet), ('window + joined decode', loaded)):
+            print(f"\n  decision thread, {name}: wake late ms p50 {np.median(late) * 1e3:.2f} "
+                  f"p99 {np.percentile(late, 99) * 1e3:.2f} max {late.max() * 1e3:.2f}; "
+                  f"decision ms p50 {np.median(spent) * 1e3:.2f} p99 {np.percentile(spent, 99) * 1e3:.2f} "
+                  f"max {spent.max() * 1e3:.2f}")
+    late, spent = loaded
+    assert np.percentile(late + spent, 99) < 0.010, 'a joined decision waited past a 10 ms cycle'

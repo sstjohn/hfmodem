@@ -542,6 +542,47 @@ def test_p4_reads_the_chirp_offset(index):
         assert abs(got["offset_hz"] - (base[0]["offset_hz"] + hz)) <= 4.0, (hz, got)
 
 
+def _whole_band_chirps(pcm: bytes) -> list[dict]:
+    return [d for d in _run(P4, pcm) if d["kind"].startswith("P4-CHIRP")]
+
+
+@pytest.mark.skipif(not P4.available(), reason="p4 needs the corpus collector beside it")
+def test_p4_reads_a_bpq_gateway_905_hz_up():
+    """`pactor4 monitor` heard a BPQ gateway's entry chirps 905 Hz above the
+    nominal carriers on 12-12 and read none: the header search mixed at 550 and
+    1530 Hz and kept 600 Hz either side. Found in the passband first, both
+    chirps of the recording read whole."""
+    import numpy as np
+    from hfmodem import tests
+    from scipy.signal import resample_poly
+
+    with np.load(Path(tests.__file__).parent / "shrike/fixtures/bpq-chirps-1212/excerpt.npz") as z:
+        x = resample_poly(z["audio"].astype(float), 48000, int(z["fs"]))
+    got = _whole_band_chirps(np.clip(np.rint(x), -32767, 32767).astype("<i2").tobytes())
+    assert [(d["kind"], d["grade"]) for d in got] == [("P4-CHIRP-CRC", CONFIRMED)] * 2
+    assert [round(d["t"], 1) for d in got] == [0.2, 3.9]
+    assert all(abs(d["offset_hz"] - 905.0) <= 8.0 for d in got), got
+    assert all("status=0x62" in d["detail"] for d in got)
+
+
+@pytest.mark.skipif(not P4.available(), reason="p4 needs the corpus collector beside it")
+def test_p4_finds_a_chirp_anywhere_in_the_passband():
+    """A rendered chirp 640 Hz up, 6 dB over noise in 3 kHz, crossing a block
+    boundary: the whole-band runner places and reads it."""
+    import numpy as np
+    from hfmodem.shrike import p4chirp
+    from scipy.signal import hilbert
+
+    chirp = p4chirp.entry_packet(b"[BPQ-6.0.25.1-B2FWIHJM", 0x62)
+    chirp = (hilbert(chirp) * np.exp(2j * np.pi * 640.0 * np.arange(chirp.size) / 48000)).real
+    # White noise at twice the chirp's power holds a quarter of it in 3 kHz.
+    x = np.random.default_rng(1212).normal(0.0, np.sqrt(2 * np.mean(chirp**2)), 10 * 48000)
+    x[5 * 48000:5 * 48000 + chirp.size] += chirp
+    got = _whole_band_chirps((x / np.abs(x).max() * 0.5 * 32767).astype("<i2").tobytes())
+    assert [(d["kind"], round(d["t"], 2)) for d in got] == [("P4-CHIRP-CRC", 5.0)]
+    assert abs(got[0]["offset_hz"] - 640.0) <= 8.0
+
+
 PACTORIV_AUDIO1 = CORPUS / "sigidwiki" / "PACTORIVaudio1.mp3"
 
 

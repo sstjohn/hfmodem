@@ -115,14 +115,15 @@ def test_mail_exchange(monkeypatch, capsys, ending, lead):
                 assert not session.sent_text or not incoming
                 wave = incoming.pop(0)
             elif session.sent_text:
-                wave = peer_body(b'', 0)
+                # The gateway's turn ends with the offer bit (k0003 1468.437).
+                wave = peer_body(b'', 0x40)
             else:
                 wave = p4robusttx.robust_short(13)
             place(at + round(.330 * FS), wave)
         elif proposal.kind == 'normal' and not proposal.payload and not session.done:
-            place(at + round(.920 * FS), peer_body(reply, 0))
+            place(at + round(.920 * FS), peer_body(b'', 0x40))
         elif proposal.kind in ('body', 'normal'):
-            if proposal.status == 0x40:
+            if proposal.kind == 'body' and proposal.status == 0x40:
                 assert session.sent_text
                 place(at + round(.920 * FS), peer_body(
                     reply if proposal.state == 'ISS_GRANT' else b'',
@@ -131,10 +132,16 @@ def test_mail_exchange(monkeypatch, capsys, ending, lead):
             elif proposal.status == 0x20:
                 pass
             else:
-                np.testing.assert_array_equal(waves[-1], (p4breakintx.changeover_packet if proposal.kind == 'body' else p4shorttx.short_packet)(
-                    proposal.payload, proposal.status))
+                np.testing.assert_array_equal(waves[-1], (
+                    p4breakintx.changeover_packet(proposal.payload, proposal.status, word_render='stock')
+                    if proposal.kind == 'body' else
+                    p4shorttx.short_packet(proposal.payload, proposal.status)))
                 if ending == 'unsupported':
                     wave = peer_body(b'cannot decode source', 4)
+                elif proposal.status & 0x40:
+                    # Row 43: the last normal's offer draws a request, not
+                    # a plain ACK (k0003 1488.061 -> 1488.986).
+                    wave = peer_body(b'', 0x40)
                 else:
                     wave = peer_word('V27' if proposal.status & 1 else 'X27')
                 place(at + round(.920 * FS), wave)
@@ -206,7 +213,18 @@ def test_partial_ack_waits_for_confirmation_then_uses_the_deferred_slot(step, re
     early = word(name, round(.920 * FS), partial=True)
     turn.observe(early, now=round(1.13 * FS))
     turn.silence(round(1.176 * FS))
-    assert turn.decide(round(1.176 * FS)) is None
+    # Row 13: X27 to the first body keys the next bytes in a c1 normal
+    # at body +1.250 (k0003 1456.911 -> 1458.161); d07755b85 proposes it
+    # provisionally. Here the whole read misses its notice, so an unkeyed
+    # normal still waits for the deferred slot.
+    slot = round((1.25 if step == 'ladder' else 2.5) * FS)
+    proposal = turn.decide(round(1.176 * FS))
+    if step == 'ladder':
+        assert turn.keyed().stream_sample == proposal.stream_sample == slot
+    else:
+        assert (proposal.kind, proposal.stream_sample, proposal.status,
+                proposal.payload) == ('normal', round(1.25 * FS), 1, b'B' * 31)
+        assert queue._buffer_raw == 62
     turn.observe(word(name if resolution == 'confirmed' else 'Z27',
                       early.observation.stream_sample,
                       outcome=Registered(resolution), replaced=early.observation,
@@ -217,8 +235,9 @@ def test_partial_ack_waits_for_confirmation_then_uses_the_deferred_slot(step, re
                                                               b'B' * 31 + b'A' * 31)
         assert turn._waiting_ack is None
         return
-    proposal = turn.decide(round(2.426 * FS))
-    assert proposal.kind == ('long' if step == 'ladder' else 'normal') and proposal.stream_sample == round(2.5 * FS)
+    if step == 'data':
+        proposal = turn.decide(round(2.426 * FS))
+    assert proposal.kind == ('long' if step == 'ladder' else 'normal') and proposal.stream_sample == slot
     assert proposal.payload == (b'A'*31+b'B'*31 if step == 'ladder' else b'B'*31)
     assert queue._buffer_raw == (62 if step == 'ladder' else 31)
     if step == 'data':
@@ -234,23 +253,18 @@ def test_partial_ack_waits_for_confirmation_then_uses_the_deferred_slot(step, re
 
 
 
-@pytest.mark.parametrize('step', ['ladder', 'data', 'peer-close', 'close-silence'])
+@pytest.mark.parametrize('step', ['data', 'peer-close', 'close-silence'])
 def test_unresolved_ack_cannot_suspend_retry_or_close_forever(step):
     from dataclasses import replace
     from hfmodem.tests.shrike.test_p4turn import machine, word
     from hfmodem.shrike.p4turn import State
 
-    turn, queue = machine(data='long' if step == 'ladder' else 'body')
+    turn, queue = machine(data='body')
     queue.on_host_data(b'A' * 31)
-    if step == 'ladder':
-        turn._short(0, 1)
-        name = 'U27'
-    else:
-        turn._data(0)
-        name = 'X27'
+    turn._data(0)
     turn.keyed()
     onset = round(.920 * FS)
-    turn.observe(word(name, onset, partial=True), now=onset + round(.210 * FS))
+    turn.observe(word('X27', onset, partial=True), now=onset + round(.210 * FS))
     limit = onset + round((.275 + 1.25) * FS)
     turn.silence(limit - 1)
     assert turn.decide(limit - 1) is None
@@ -267,7 +281,7 @@ def test_unresolved_ack_cannot_suspend_retry_or_close_forever(step):
         assert turn.reason == ('peer closed' if step == 'peer-close' else 'close silence')
     else:
         closing = []
-        for cycle in range(12):
+        for cycle in range(24):
             if turn.state == State.DOWN:
                 break
             proposal = turn.decide(limit + cycle * round(1.25 * FS))

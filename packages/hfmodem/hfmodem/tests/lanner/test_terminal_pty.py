@@ -138,7 +138,7 @@ class Terminal:
             if self.alive():
                 os.killpg(self.pid, signal.SIGKILL)
                 # A killed group can stall in exit closing its terminal until the
-                # master is read, so keep reading until the launcher is reaped.
+                # PTY controller endpoint is read, so keep reading until the launcher is reaped.
                 end = time.monotonic() + 15
                 while self.alive() and time.monotonic() < end:
                     self.pump(0.1)

@@ -20,7 +20,9 @@
 
     console vara fly K0SI-40m-7104000-2300 --bw 2300 --sense --dry-run
     console vara campaign --band 40 --bw 2750 2300 --cycles 3 --sense --dry-run
-    console vara chat --band 20                the VarAC session: heard CQs, /answer N, /cq, /call CALL
+    console chat --band 40                     VARA chat and PACTOR chat in one session; /channel, /band N [vara|pactor]
+    console vara chat --band 20                the VARA chat session: heard CQs, /answer N, /cq, /call CALL
+    console pactor chat --channel pchat40        the same session with PACTOR chat stations
     console vara txcal --band 40 --execute     stepped drives with power and ALC read keyed; --set records one
 
     console ardop peers [--refresh]
@@ -447,8 +449,6 @@ def dispatch(mode, args):
 
 def run(argv):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ['chat']:
-        argv = ['vara', 'chat', *argv[1:]]
     if not argv or argv[0] in ('-h', '--help'):
         print(help_text().strip())
         return 0 if argv else 2
@@ -494,10 +494,18 @@ def run(argv):
             from consolelib import rtty
             capability.flight('rtty qso', rtty.parser().parse_args(argv[2:]))
             return rtty.run(argv[2:])
+        if argv[:1] == ['chat']:
+            from consolelib import chat
+            capability.flight('chat', chat.parser(None).parse_args(argv[1:]))
+            return chat.run(argv[1:], protocol=None)
         if argv[:2] == ['vara', 'chat']:
-            from consolelib import varac
-            capability.flight('vara chat', varac.parser().parse_args(argv[2:]))
-            return varac.run(argv[2:])
+            from consolelib import chat
+            capability.flight('vara chat', chat.parser().parse_args(argv[2:]))
+            return chat.run(argv[2:])
+        if argv[:2] == ['pactor', 'chat']:
+            from consolelib import chat
+            capability.flight('pactor chat', chat.parser('pactor').parse_args(argv[2:]))
+            return chat.run(argv[2:], protocol='pactor')
         if argv[:2] == ['vara', 'txcal']:
             from consolelib import txcal
             args = txcal.parser().parse_args(argv[2:])

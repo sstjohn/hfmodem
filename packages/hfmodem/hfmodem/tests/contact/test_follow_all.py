@@ -3,7 +3,7 @@
 """Passive display tests only: fake monitor and already-decoded payload bytes."""
 from types import SimpleNamespace
 import pytest
-from hfmodem.contact import slots as S, varac as v
+from hfmodem.contact import slots as S, vchat as v
 from hfmodem.tests.contact.test_slots import watched
 
 

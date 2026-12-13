@@ -168,11 +168,12 @@ def test_unmapped_control_repetitions_report_no_progress_and_reset_on_data():
     m, _ = machine(role='irs')
     for i in range(4):
         at = FS+i*60000
-        # v57, keyed by WS8EOC 11-14 05:36Z, has no measured answer.
+        # v57, keyed by WS8EOC 11-14 05:36Z, names an SF8 long as v59 does (S1 94.600).
         obs = Observation(Kind.SHORT, FS, 0, at, at, .76, 0., .9,
                           value=57, header='B', placed=True)
         m.observe(RegisteredObservation(obs, Registered.NEW), now=at+round(.81*FS))
-        assert m.decide(at+round(.92*FS)-m.lead).word == 'X27'
+        # Never the same word twice running to a decoded short (WS8EOC-80 12-11 06:02Z).
+        assert m.decide(at+round(.92*FS)-m.lead).word == ('U27', 'X27')[i % 2]
         m.keyed()
     assert [e['copies'] for e in m.link_events if e['event'] == 'peer-control-no-progress'] == [1, 2, 3, 4]
     from hfmodem.tests.shrike.test_p4turn import body

@@ -28,7 +28,7 @@ still in the pipe when the converter's own ring has turned over is a block
 CoreAudio overwrote before the callback could take it, and that is the loss.
 `rates.lost_step` then reads it back off the `ahead` series the delivered blocks
 leave behind -- the same arithmetic, on the same series, that the sidecars in
-`captures/` were written from -- and the two agree.
+`data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` were written from -- and the two agree.
 
 WHAT THE READING TURNS ON. The ring is the only free parameter, and the answer is
 not: unbreathed, the worst stall is 19-57 ms and the loss runs from 1.9-2.7% of
@@ -162,7 +162,7 @@ class _Null:
 def _cycle_audio(seed: int) -> np.ndarray:
     """One cycle of a link: a PACTOR-1 burst on an ordinary noise floor.
 
-    Synthesised rather than read off a capture, because `captures/` is not in the
+    Synthesised rather than read off a capture, because `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` is not in the
     checkout. The original blind PACTOR-3 scan measured 67 ms here against
     78-89 ms on `onair-0830-1215`, and the burst detector 17 against 19.
     """

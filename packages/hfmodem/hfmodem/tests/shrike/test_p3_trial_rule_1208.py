@@ -9,7 +9,7 @@ the IRS holds, with its receiver back on the lower level. A CS4 after a CS4
 therefore acknowledges nothing, on either counter.
 
 Each scene starts on the field the first recorded CS4 answers and feeds the
-gateway's words as logged under operator-data/working/onair-*/.
+gateway's words as logged under data/evidence/14d3fa9a1cb582dc58050fae273ab9adb3374ee63c887e2e0dd3d2cd4b276ca6
 """
 import hashlib
 

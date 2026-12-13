@@ -9,7 +9,7 @@ from hfmodem.contact.chat_controller import Controller
 from hfmodem.contact.chat_session import SessionAdapter
 from hfmodem.tests.contact.test_chat_controller import adapter, completed, execute, request
 from hfmodem.tests.contact.test_chat_state import sample
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.tests.contact.test_vchat import Desk
 
 
 ACTIONS = tuple(sample(cls) for cls, _ in s.ACTIONS.values())

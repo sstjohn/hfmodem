@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
+from hfmodem.tests.evidence import optional_path as evidence_path
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -10,15 +11,15 @@ import pytest
 
 from hfmodem.shrike import p4frame, p4robustrx, spec
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
-from hfmodem.shrike.p4turn import Proposal, State, T
+from hfmodem.shrike.p4turn import Proposal, State
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 from hfmodem.tests.shrike.test_p4robustrx import recorded
 from hfmodem.winlink import B2FSession
 
 ROOT = Path(__file__).resolve().parents[5]
-GREETING = ROOT/'working/p4-normal-budget-0929/greeting-fields.json'
+GREETING = evidence_path('data/evidence/a9c0a493bd03711f5e8dd88ca2b929d1caf11135d2653856779219aeff25601c/greeting-fields.json')
 if not (GREETING).exists():
-    pytest.skip('working/p4-normal-budget-0929/greeting-fields.json is not in this tree', allow_module_level=True)
+    pytest.skip('mapped replay input is unavailable', allow_module_level=True)
 ROWS = json.loads(GREETING.read_text())['frames']
 PREFIX = bytes.fromhex(ROWS[0]['field_hex'])
 
@@ -35,7 +36,7 @@ def packet(kind, at, data, status=0, width=None):
 
 def receive(m, reg, *, key=True):
     at = reg.observation.stream_sample
-    due = at+round(T[reg.observation.kind]*FS)
+    due = at+round(m.t[reg.observation.kind]*FS)
     m.observe(reg, now=due-m.lead-480)
     proposal = m.decide(due-m.lead)
     if key and proposal is not None:
@@ -47,8 +48,12 @@ def negotiate(m, value=49, *, key=True):
     control = Observation(Kind.SHORT, FS, 0, 3*FS+value, 3*FS+value, .758, 0., .8,
                           value=value, header='B', walsh_peak=64)
     m.observe(RegisteredObservation(control, Registered.NEW), now=3*FS+38000)
-    proposal = m.decide(control.stream_sample+44160-m.lead)
-    assert proposal.word == ('U27' if value in (53, 60, 61) else 'X27')
+    register = m._register
+    proposal = m.decide(control.stream_sample+round(m.t[Kind.SHORT]*FS)-m.lead)
+    # A short from 48 up draws U27 (S3 4.350 v48, o0802 1722.410 v53), or X27
+    # when U27 was keyed last (WS8EOC-80 12-11 06:02Z); v13 behind our X27 to
+    # the body draws V27 (S2 3.112).
+    assert proposal.word == (('X27' if register == 'U27' else 'U27') if value >= 48 else 'V27')
     if key:
         m.keyed()
 

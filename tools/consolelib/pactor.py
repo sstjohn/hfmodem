@@ -26,7 +26,6 @@ from hfmodem.shrike.arq import ArqConfig
 from hfmodem.shrike.compress import supervisor_block
 from hfmodem.shrike.p4turn import ANSWER_S
 from hfmodem.shrike.p3trial import reply_offsets
-from hfmodem.shrike.p4turn import chain_resets
 
 from .modes import (ANSWERED, CLEARED, NOT_ATTEMPTED, NO_REPLY, Assessment, Mode, Readout,
                     highest, spoken)
@@ -63,11 +62,14 @@ FLOWN = ('--retries', '20', '--max-cycles', '32', '--hold', '96',
          '--p3-control-waveform', 'current',
          '--p3-wideband-prekey')
 
+# Older arm logs call the robust answer the link; newer ones, link setup.
+ROBUST_ANSWER = re.compile(r'robust answer (?:\(entry \d+\) -> link up|entry \d+ -> link setup)')
+
 # The mail lines unanchored, where the log's clock stamps some of them.
 MILESTONES = (
     ('cleared', CLEARED),
     ('keyed', re.compile(r'TX\[\d+\][^\n]*-- keying|^keyed [1-9]\d* of', re.M)),
-    ('answer', re.compile(r'^control signals decoded [1-9]|robust answer \(entry \d+\) -> link up', re.M)),
+    ('answer', re.compile(rf'^control signals decoded [1-9]|{ROBUST_ANSWER.pattern}', re.M)),
     ('connect', re.compile(r'\*\* CONNECTED to |state CONNECTING -> CONNECTED')),
     ('grant', re.compile(r'0x59A grant -> PACTOR-3 entry packet|'
                          r'0x6A9 experimental entry response -> PACTOR-2 SL1|'
@@ -80,23 +82,22 @@ MILESTONES = (
 )
 
 
+# Every P4 key, from the opening probe on, leads the rig profile by this much.
+# A third-party receiver put our keys 15 ms late at 15 (K4MSU-80 12-11 05:57Z,
+# WS8EOC-80 06:02Z), and 30 moved them 17.7 ms earlier (K4MSU-80 06:37Z). A
+# station's own calibration in its chain replaces this.
+P4_ANSWER_RESIDUAL_MS = 30.
 P4_ARMS = {
     'replica': ('baseline caller sequence; mail delivery unproven', {}),
     'chain-a': ('does the packet toggle advance at baseline timing?', {'--p4-data': 'body'}),
-    'chain-b': ('does keying at 0.900 s (or adding 20 ms residual) advance more packets?', {'--p4-answer-offset': '0.900', '--p4-data': 'body'}),
-    'chain-at': ('does T27 partner X27 on robust longs?', {'--p4-long-ack': 'toggle-t27', '--p4-data': 'body'}),
-    'carry-turn': ('does the ack chain carry across peer turns?', {'--p4-chain-reset': 'form'}),
+    'chain-b': ('does keying 20 ms earlier advance more packets?', {'--p4-data': 'body'}),
     'sl2': ('does the SL2/v49 pair admit data?', {'--p4-long-level': '2', '--p4-ladder-values': '49'}),
-    'admit-u27': ('does the last ladder rung require U27?', {'--p4-ladder-admit': 'u27'}),
     'spug-off': ('does SPUG prevent data acceptance?', {'--p4-spug': 'off'}),
     'sl4': ('does the SL4/v8,59 pair admit data?', {'--p4-long-level': '4', '--p4-ladder-values': '8,59'}),
     'u27-ack': ('does U27 acknowledge counted data?', {'--p4-iss-u27': 'ack'}),
-    'ack-x27': ('does X27 acknowledge every new normal packet at WS8EOC?', {'--p4-normal-ack': 'x27'}),
     'y27-c1': ('does K4MSU take the first body after a bare Y27 as c1?', {'--p4-y27-first-body': 'c1'}),
     'turn-ladder': ('robust-short ladder after the local hand-back body',
                     {'--p4-turn-entry': 'ladder'}),
-    'stock-turn': ('turn ladder after the first local body and a partner word after two held '
-                   'repeats', {'--p4-turn-entry': 'ladder', '--p4-ack-flip': '2'}),
 }
 
 
@@ -106,7 +107,7 @@ def arguments(air):
     mail.add_argument('--mail-password-file', help='Winlink password file; otherwise prompt or use WINLINK_PASSWORD')
     mail.add_argument('--p4-mail', action='store_true',
                       help='experimental P4 mail preset: SL3 robust-long data, per-packet ACK toggle, '
-                           '0.910 s answers, body break-in, QRM guard off, fetching mail client; --level p4-bench by default; '
+                           'answers 0.925 s on air, body turn request, QRM guard off, fetching mail client; --level p4-bench by default; '
                            'explicit flags and --modem-arg override')
     mail.add_argument('--p3-mail', action='store_true',
                       help='experimental mail starting at SL1 with the +603.125 ms initial reply pulse, continued '
@@ -180,7 +181,7 @@ def arguments(air):
                        default='cs1', help='P3 changeover answer; cs4/cs5 apply to up to three copies '
                        'of the same changeover, each read in its own slot (default %(default)s)')
     entry.add_argument('--p3-breakin-cs5', choices=('accept', 'repeat'), default=ArqConfig.p3_breakin_cs5,
-                       help='a CS5 to our P3 changeover: take it as the acknowledgement and send counter 1, '
+                       help='a CS5 to our P3 changeover: take it as the acknowledgement and open the turn at SL5, '
                             'or key the changeover again (default %(default)s)')
     entry.add_argument('--changeover-p1-cs', action='store_true',
                        help="answer the peer's P3 changeover with a PACTOR-1 codeword in the P3 answer slot "
@@ -256,37 +257,21 @@ def arguments(air):
                     help='the data policy each turn keys (default none)')
     p4.add_argument('--p4-train-policy', choices=('repeat', 'passive'), default='repeat',
                     help='opening and first body response train policy (default %(default)s)')
-    p4.add_argument('--p4-normal-ack', choices=('toggle', 'parity', 'x27'),
-                    default=None,
-                    help='ack policy for peer bodies and normal short frames; x27 acks every new packet X27 '
-                         'and asks a repeat with V27 (default toggle)')
     p4.add_argument('--p4-robust-parity', metavar='POLICY', choices=('current', 'stock'), default=None,
                     help='compatibility alternative places opening v6/A in a normal-polarity slot; default current')
-    p4.add_argument('--p4-long-ack', choices=('toggle', 'toggle-t27', 'counter-even-t27'),
-                    default=None,
-                    help='ack policy for peer long frames (default toggle)')
-    p4.add_argument('--p4-chirp-ack', choices=('toggle', 'parity'),
-                    default=None,
-                    help='ack policy for peer chirps (default toggle)')
-    p4.add_argument('--p4-first-ack', choices=('x27', 'v27'),
-                    default=None,
-                    help='first counted ack of a toggle chain (default x27)')
-    p4.add_argument('--p4-chain-reset', type=chain_resets,
-                    default=None,
-                    help='boundaries restarting the toggle chain (default turn,form)')
     p4.add_argument('--p4-word-render', metavar='POLICY', choices=('off', 'stock'), default=None,
-                    help='control-word carrier placement: off uses zero offsets; the compatibility alternative uses body offsets; default off.')
+                    help="control-word carrier placement: with --p4-link or --p4-mail each word and the "
+                    "request body's Y27 head sit at their taped offsets from the body carrier by "
+                    'default; off uses zero offsets.')
     p4.add_argument('--p4-link-timeout', type=float, default=None, metavar='SECONDS',
                     help='session ceiling in seconds (600; 480 with --p4-mail)')
     p4.add_argument('--p4-hold-cycles', type=int, default=None, metavar='N',
                     help='idle cycles before the hold gives up (default 6; 16 with --p4-mail)')
     p4.add_argument('--p4-answer-offset', type=float, default=None, metavar='SECONDS',
                     help=f'answer after a peer short, body or normal onset (default {ANSWER_S} seconds)')
-    p4.add_argument('--p4-turnaround', type=float, default=None, metavar='SECONDS',
-                    help='ISS turnaround after a peer word before our next packet (runtime default when unset)')
-    p4.add_argument('--p4-breakin', metavar='POLICY', choices=('stock', 'body', 'y27'), default='body',
-                    help="default body accepts V27 or Y27 + 0x40 body grants and asks bare Y27 to a long peer; "
-                         "the compatibility alternative requires the gateway's own 0x40 body grant; y27 always asks bare")
+    p4.add_argument('--p4-breakin', metavar='POLICY', choices=('stock', 'body', 'y27'), default='stock',
+                    help="the default answers every offered turn with Y27 + an idle 0x40 body; body is the "
+                         "11-25 entry, a bare Y27 to a long peer and V27 taken as the grant; y27 always asks bare")
 
     p4.add_argument('--p4-opening', metavar='V[,V...]', help='opening robust shorts (default 7,38; 6,9,8 with --after-robust p4-robust)')
     p4.add_argument('--p4-entry-timeout', type=float, default=20.,
@@ -294,7 +279,7 @@ def arguments(air):
     p4.add_argument('--p4-arm', metavar='POLICY', choices=P4_ARMS, help='named mail-arm variant, only with --p4-mail (default replica)')
     from hfmodem.shrike.onair import build_parser
     accepted = build_parser()._option_string_actions
-    for flag in sorted({f for _, overrides in P4_ARMS.values() for f in overrides}):
+    for flag in sorted({'--p4-answer-residual-ms'} | {f for _, overrides in P4_ARMS.values() for f in overrides}):
         if flag in accepted and flag not in air._option_string_actions:
             option = accepted[flag]
             choices = None if option.choices is None else tuple(map(str, option.choices))
@@ -486,19 +471,18 @@ def flags(peer, level, args, directory, send):
     else:
         from hfmodem.core import config
         audio = getattr(args, 'selected_audio', None)
-        preset = ('p4_drive' if level.get('name') == 'p4-bench' or
+        preset = ('p4' if level.get('name') == 'p4-bench' or
                   any(getattr(args, flag, False) for flag in
-                      ('p4_mail', 'p4_link')) else 'p3_drive')
-        sources = {}
-        for field, chain_field in (('tx_drive', preset), ('p1_drive', 'p1_drive')):
-            if getattr(args, field) is not None:
-                sources[field] = 'operator'
-            else:
-                value = getattr(audio, chain_field, None) if audio else None
-                if value is None:
-                    value = getattr(audio, 'tx_drive', None) if audio else None
-                sources[field] = 'station-toml' if value is not None else 'provisional-fallback'
-                setattr(args, field, value if value is not None else config.ChainAudio().drive_for())
+                      ('p4_mail', 'p4_link')) else 'p3')
+        sources = dict(tx_drive='operator', p1_drive='operator')
+        if args.tx_drive is None:
+            value = config.chain_drive(audio, preset)
+            sources['tx_drive'] = 'station-toml' if value is not None else 'provisional-fallback'
+            args.tx_drive = value if value is not None else config.ChainAudio().drive_for()
+        if args.p1_drive is None:
+            sources['p1_drive'] = ('station-toml' if getattr(audio, 'p1_drive', None) is not None
+                                   else 'p1-share-default')
+            args.p1_drive = config.chain_p1_share(audio)
         args.drive_sources = sources
     after_robust = _after_robust(args)
     p4_mail_preset = getattr(args, 'p4_mail', False)
@@ -506,10 +490,12 @@ def flags(peer, level, args, directory, send):
         raise ValueError('--p4-arm requires --p4-mail')
     arm_name = getattr(args, 'p4_arm', None) or 'replica'
     arm_overrides = dict(P4_ARMS[arm_name][1]) if p4_mail_preset else {}
-    residual = getattr(getattr(args, 'selected_audio', None), 'p4_answer_residual_ms', 0)
-    if p4_mail_preset and arm_name == 'chain-b' and residual:
-        arm_overrides.pop('--p4-answer-offset')
-        arm_overrides['--p4-answer-residual-ms'] = str(residual + 20.)
+    residual = getattr(args, 'p4_answer_residual_ms', None)
+    calibrated = getattr(getattr(args, 'selected_audio', None), 'p4_answer_residual_ms', 0)
+    if p4_mail_preset and (residual is not None or arm_name == 'chain-b' or not calibrated):
+        if residual is None:
+            residual = (calibrated or P4_ANSWER_RESIDUAL_MS) + 20. * (arm_name == 'chain-b')
+        arm_overrides['--p4-answer-residual-ms'] = str(float(residual))
 
     if getattr(args, 'long_cycle', None) is None:
         args.long_cycle = p4_mail_preset or bool(getattr(args, 'p3_mail', False))
@@ -528,23 +514,9 @@ def flags(peer, level, args, directory, send):
         raise ValueError('--p4-robust-parity requires --p4-link or --p4-mail or --after-robust p4-robust')
     p4_data = getattr(args, 'p4_data', None) or 'none'
     p4_train_policy = getattr(args, 'p4_train_policy', 'repeat')
-    p4_ack_options = {
-        name: getattr(args, name, None) for name in (
-            'p4_normal_ack', 'p4_long_ack', 'p4_chirp_ack', 'p4_first_ack', 'p4_chain_reset')
-    }
-    if p4_mail_preset:
-        defaults = dict(p4_normal_ack='toggle', p4_chirp_ack='toggle', p4_long_ack='toggle',
-                        p4_first_ack='x27', p4_chain_reset='turn,form')
-        for name, default in defaults.items():
-            flag = '--' + name.replace('_', '-')
-            if p4_ack_options[name] is None:
-                p4_ack_options[name] = arm_overrides.get(flag, default)
-    for name, value in p4_ack_options.items():
-        if value is not None and not p4_link:
-            raise ValueError(f'--{name.replace("_", "-")} requires --p4-link or --p4-mail')
     p4_word_render = getattr(args, 'p4_word_render', None)
     if p4_word_render is None and p4_mail_preset:
-        p4_word_render = 'off'
+        p4_word_render = 'stock'
     if p4_word_render == 'stock' and not p4_link:
         raise ValueError('the selected --p4-word-render policy requires --p4-link or --p4-mail')
     p4_link_timeout = getattr(args, 'p4_link_timeout', None)
@@ -555,12 +527,11 @@ def flags(peer, level, args, directory, send):
         p4_hold_cycles = 16 if p4_mail_preset else 6
     p4_answer_offset = getattr(args, 'p4_answer_offset', None)
     if p4_answer_offset is None:
-        p4_answer_offset = .900 if p4_mail_preset and arm_name == 'chain-b' and not getattr(
-            getattr(args, 'selected_audio', None), 'p4_answer_residual_ms', 0) else ANSWER_S
-    p4_breakin = getattr(args, 'p4_breakin', 'body')
+        p4_answer_offset = ANSWER_S
+    p4_breakin = getattr(args, 'p4_breakin', 'stock')
     if not p4_link and (p4_data != 'none'
                         or p4_link_timeout != 600. or p4_hold_cycles != 6
-                        or p4_answer_offset != ANSWER_S or p4_breakin != 'body'
+                        or p4_answer_offset != ANSWER_S or p4_breakin != 'stock'
                         or p4_train_policy != 'repeat'):
         raise ValueError('P4 policy (--p4-train-policy and other P4 knobs) requires --p4-link or --p4-mail')
     supervisor = _supervisor_channel(args, send)
@@ -704,22 +675,18 @@ def flags(peer, level, args, directory, send):
                 ('--p4-link-timeout', p4_link_timeout, 600.),
                 ('--p4-hold-cycles', p4_hold_cycles, 6),
                 ('--p4-answer-offset', p4_answer_offset, ANSWER_S),
-                ('--p4-breakin', p4_breakin, 'body'),
+                ('--p4-breakin', p4_breakin, 'stock'),
                 ('--p4-train-policy', p4_train_policy, 'repeat')):
             if p4_link and (p4_mail_preset or value != default):
                 words += [flag, str(value)]
-        if p4_link and getattr(args, 'p4_turnaround', None) is not None:
-            words += ['--p4-turnaround', str(args.p4_turnaround)]
         if p4_mail_preset:
             words += ['--p4-arm', arm_name]
-            long_defaults = {'--p4-long-level': '3', '--p4-ladder-admit': 'u27,x27',
-                             '--p4-spug': 'queued', '--p4-iss-u27': 'repeat'}
-            for flag in ('--p4-y27-first-body', '--p4-turn-entry', '--p4-ack-flip'):
+            long_defaults = {'--p4-long-level': '3', '--p4-spug': 'queued', '--p4-iss-u27': 'repeat'}
+            for flag in ('--p4-y27-first-body', '--p4-turn-entry'):
                 if getattr(args, flag[2:].replace('-', '_'), None):
                     long_defaults[flag] = getattr(args, flag[2:].replace('-', '_'))
             for flag, value in (long_defaults | arm_overrides).items():
-                if (flag[2:].replace('-', '_') not in p4_ack_options
-                        and flag not in ('--p4-answer-offset', '--p4-data', '--p4-ladder-values')):
+                if flag not in ('--p4-answer-offset', '--p4-data', '--p4-ladder-values'):
                     words += [flag, str(getattr(args, flag[2:].replace('-', '_'), None) or value)]
         ladder_values = getattr(args, 'p4_ladder_values', None)
         if ladder_values is None:
@@ -727,11 +694,8 @@ def flags(peer, level, args, directory, send):
         if ladder_values is not None:
             words += ['--p4-ladder-values', ladder_values]
         if p4_mail_preset:
-            words += ['--p4-peer-ack', '', '--p4-v53-hold', '24', '--p4-rx-scan', 'legacy']
+            words += ['--p4-v53-hold', '24', '--p4-rx-scan', 'legacy']
         args.repeat_gear = 0
-    for name, value in p4_ack_options.items():
-        if value is not None:
-            words += [f'--{name.replace("_", "-")}', value]
     if robust_parity is not None:
         words += ['--p4-robust-parity', robust_parity]
     if p4_word_render is not None:
@@ -946,7 +910,6 @@ def flags(peer, level, args, directory, send):
                                p4_arm_purpose=P4_ARMS[arm_name][0])
     elif not qrm_guard:
         adjustments['qrm_guard'] = False
-    adjustments.update({name: value for name, value in p4_ack_options.items() if value is not None})
     if p4_word_render is not None:
         adjustments['p4_word_render'] = p4_word_render
     if robust:
@@ -1204,7 +1167,7 @@ def outcome(mode, record, code):
     text = log.read_text(encoding='utf-8', errors='replace') if log.is_file() else ''
     if not KEYED.search(text):
         return NOT_ATTEMPTED
-    if re.search(r'robust answer \(entry \d+\) -> link up', text):
+    if ROBUST_ANSWER.search(text):
         return ANSWERED
     decoded = DECODED.search(text)
     # `experiment`, not `p4_chirp_counter`: every arm this ever flew, before and

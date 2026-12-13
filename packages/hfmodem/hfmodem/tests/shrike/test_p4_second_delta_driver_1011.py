@@ -150,8 +150,8 @@ def lifecycle(managed, recovery, engine=None):
         guard()
         current = m._next  # Must be sampled AFTER final admission.
         assert current is captured if managed else current == captured
-        assert np.array_equal(audio,p4robusttx.robust_word(current.word))
-        if current.word in ('X27', 'T27') and captures and not replays:
+        assert np.array_equal(audio,p4robusttx.robust_word(current.word, word_render='stock'))
+        if current.word in ('X27', 'V27', 'T27') and captures and not replays:
             # Replay during the LIVE recovered answer's sink lifecycle, before
             # its genuine key. Terminal cleanup cannot be the rejection cause.
             assert m.peer_watch is None and m.state == p4turn.State.IRS_ANSWER
@@ -193,8 +193,9 @@ def lifecycle(managed, recovery, engine=None):
 def test_d1_actual_driver_empty_cooldown_slot():
     m,rx,tx,live,captures,keys,counts,feeds,replays = lifecycle(True,'exhaustion')
     assert [(p.stream_sample,p.word) for p in keys[:4]] == [(KEY+i*CYCLE,'Y27') for i in range(4)]
-    assert (keys[4].stream_sample,keys[4].word) == (8911870,'X27')
-    assert (keys[5].stream_sample,keys[5].word) == (9091870,'X27'), 'empty cooldown slot must actually emit held answer'
+    # Nothing read after the requests keys the register, V27 (k0078b 1605.36).
+    assert (keys[4].stream_sample,keys[4].word) == (8911870,'V27')
+    assert (keys[5].stream_sample,keys[5].word) == (9091870,'V27'), 'empty cooldown slot must actually emit held answer'
     assert not any(p.word=='Y27' and 8731870<p.stream_sample<9811870 for p in keys)
     renewed = next(p for p in keys if p.word=='Y27' and p.stream_sample>8731870)
     assert renewed.stream_sample == 9811870
@@ -217,11 +218,12 @@ def test_c3_real_recovery_rejects_frozen_initial_and_final_guard(managed,recover
     assert cells['proposal'] is captured and guard.__code__.co_freevars == tuple(cells)
     assert all(c.cell_contents is cells[n] for n,c in zip(guard.__code__.co_freevars,guard.__closure__))
     assert hashlib.sha256(guard.__code__.co_code).hexdigest()
-    answer = 'X27'
+    # Exhaustion reads nothing after its requests, so it keys the register.
+    answer = 'V27' if recovery=='exhaustion' else 'X27'
     assert any(p.word==answer and p.state==p4turn.State.IRS_ANSWER for p in keys)
     if recovery=='exhaustion':
         assert counts[:5] == [0,1,2,3,4]
-        assert all(p.word=='Y27' for p in keys[:4]) and keys[4].word=='X27'
+        assert all(p.word=='Y27' for p in keys[:4]) and keys[4].word=='V27'
         assert not any(p.word=='Y27' for p in keys[4:] if p.stream_sample<keys[3].stream_sample+960000)
     assert replays==['initial','final']
     emitted=[e for e in tx.p4_probe.link_events if e['event']=='Keyed']
@@ -242,7 +244,10 @@ def test_c3_real_recovery_rejects_frozen_initial_and_final_guard(managed,recover
     assert not any(p.accepted_target is not None and abs(p.accepted_target-PACKET) < FS//20 for p in keys)
     unheard = list(takewhile(lambda p: p.accepted_target is None or p.accepted_target < PACKET, keys))
     assert len(unheard) > 3, 'the slot after the unheard packet went unkeyed'
-    assert [p.stream_sample for p in unheard] == [KEY+i*CYCLE for i in range(len(unheard))]
+    # The peer's next chirp, sweep read at 171.011, starts 146 samples inside
+    # 3.75 s of the one at AT; the watch takes the raster of that heard burst
+    # (12-03 7b21f1636), so every later key follows its onset.
+    assert [p.stream_sample for p in unheard] == [KEY]+[KEY-146+i*CYCLE for i in range(1,len(unheard))]
     acked = {e['at'] for e in tx.p4_probe.link_events if e['event']=='acked-repeat'}
     for p in unheard:
         assert ((p.word,p.state)==('Y27',p4turn.State.IRS_BREAKIN) or

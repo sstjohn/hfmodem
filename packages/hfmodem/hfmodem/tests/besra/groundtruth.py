@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Locate the ARDOP ground-truth artifacts under ``working/ardop/reference/``.
+"""Locate the ARDOP ground-truth artifacts under ``data/evidence/ec867fa5da22611b2657285b4a463c297c99a6e1d454269a263c75b82f6bf96e/``.
 
-Per the project's reading discipline (``working/ardop/reference/README.md``)
+Per the project's reading discipline (``data/evidence/84cc23d19cdbd6f0a22b2dee9542a83783dbc6c758ddde297c56e149a7984099/README.md``)
 nothing under ``reference/`` is copied into besra. The reference implementations
 ship byte-exact validation artifacts, and besra's tests read them *in place*:
 

@@ -5,7 +5,7 @@
 K4MSU 2026-11-07 04:52: one callback ran 4 ms late, the converter stamped 204
 samples on the on-time one after it, and the peer's next frame sat exactly one
 long cycle on -- the stamps re-anchored and no air was lost. A stamp step the
-driver's silence cannot hold moves nothing. Missing air moves our keys and the
+air journal does not count moves nothing. Missing air moves our keys and the
 peer's raster back together by its stamped size. Either way the reply keys on
 the grid that is left, and the first CRC frame past the hole checks the call:
 off the raster, everything moves onto that frame -- the reply clock's pulse
@@ -36,8 +36,9 @@ def carrier(audio_ms, moved=0):
     return END + moved + round(audio_ms * FS / 1e3) - SETTLE_N
 
 
-def stamped(g, step, silence):
-    live = SimpleNamespace(lost=step, xruns=0, fs=FS, lost_at=[(HOLE, step, silence)])
+def stamped(g, step, air):
+    live = SimpleNamespace(lost=step, xruns=0, fs=FS, lost_at=[(HOLE, step, .0027)],
+                           air_lost=step if air else 0, air_at=[(HOLE, step)] if air else [])
     return onair._CycleEvidence(live, SimpleNamespace(host=None), g, None).input_loss('frame-scan')
 
 
@@ -54,7 +55,7 @@ def test_a_rebased_stamp_on_a_late_callback_moves_nothing_and_keeps_keying():
     g = irs_grid()
     slot = reply_slot(g)
     anchor = g.anchor
-    assert not stamped(g, 4800, .0627)
+    assert not stamped(g, 4800, False)
     assert g.anchor == anchor and g._p3_peer[0] == PEER
     assert g.key_refusal(carrier(95), AIR_N) is None
     assert g.p3_control_refusal(slot) is None
@@ -64,7 +65,7 @@ def test_missing_air_moves_ours_and_the_peers_together_and_keeps_keying():
     g = irs_grid()
     slot = reply_slot(g)
     boundary = g.boundary(slot)
-    assert stamped(g, 4800, (4800 + BLOCK) / FS)
+    assert stamped(g, 4800, True)
     assert g.boundary(slot) == boundary - 4800
     assert g.p3_control_refusal(slot) is None
     assert g._peer_raster_position(PEER + 3 * CYCLE - 4800, CYCLE) == PEER + 3 * CYCLE - 4800
@@ -85,7 +86,7 @@ def test_stamps_never_move_the_grid_however_many_come_between_frames():
 def test_the_first_frame_past_a_hole_lands_on_the_raster_or_moves_it():
     for truth in (0, -4800, -720):          # the stamps, or air after all
         g = irs_grid()
-        stamped(g, 4800, .0027)
+        stamped(g, 4800, False)
         at = frame(g, 3, truth)
         assert g._peer_raster_position(at, CYCLE) == at
         assert g.p3_control_refusal(reply_slot(g)) is None
@@ -194,7 +195,7 @@ def _ack_after_a_hole(tmp_path, ahead, lost):
     boundary = tx.boundary
     tx.live.now = tx.live.pos = tx.key_instant(g, slot) - 1920 - lost
     tx.live.lost = lost
-    tx.live.lost_at = [(tx.live.pos, lost, (lost + BLOCK) / FS)]
+    tx.live.air_at = [(tx.live.pos, lost)]
     assert tx._send_p3_control(arq.CS_ACK) is None
     return tx, phase, boundary
 
@@ -234,11 +235,11 @@ def _k4msu_0452(monkeypatch):
 def test_k4msu_0452_rebase_after_a_late_callback_moves_nothing(monkeypatch):
     live = _k4msu_0452(monkeypatch)
     assert live.lost == 204
-    (_, step, silence), = live.lost_at
+    (_, step, _), = live.lost_at
     g = irs_grid()
     slot = reply_slot(g)
     anchor, boundary = g.anchor, g.boundary(slot)
-    stamped(g, step, silence)
+    stamped(g, step, bool(live.air_at))
     assert g.anchor == anchor and g.boundary(slot) == boundary
     assert g.p3_control_refusal(slot) is None
     # The gateway's next frame sat exactly one cycle on, and lands on the raster.
@@ -312,7 +313,7 @@ def test_a_stamp_step_in_the_final_drain_keys_on_its_slot(tmp_path, monkeypatch)
     def splice(*args, **kwargs):
         got = take(*args, **kwargs)
         if not tx.live.lost:
-            tx.live.lost = 12000
+            tx.live.lost, tx.live.air_lost = 12000, 0
             tx.live.lost_at = [(tx.live.pos, 12000, .0027)]
         return got
 
@@ -342,16 +343,10 @@ def test_a_stamp_moves_nothing_in_any_role():
     assert g.anchor == anchor
 
 
-def test_an_on_time_half_block_step_is_a_stamp():
-    """Review of 06558b4da: `lost_step` reports a 64.25-sample increment as 64,
-    and with the callback exactly on time `0 >= 0` called it air."""
-    assert not onair._air_missing(64, BLOCK / FS, FS, BLOCK)
-    assert onair._air_missing(64, (64 + BLOCK) / FS, FS, BLOCK)
-
-
 def test_on_time_callbacks_never_journal_air(monkeypatch):
-    """The same review's run: 199 on-time callbacks, each stamped 64.25
-    samples past its block, journaled 4864 samples of air."""
+    """Review of 06558b4da: `lost_step` reports a 64.25-sample increment as
+    64, and 199 on-time callbacks each stamped that far past its block
+    journaled 4864 samples of air."""
     live, now = _live_late(monkeypatch)
     ind = np.zeros((BLOCK, 1), np.float32)
     for k in range(1, 201):
@@ -404,7 +399,8 @@ def _ack_past_a_stamp(tmp_path, step, silence, offs):
     tx.aim(g, slot)
     aimed = tx.boundary
     if step:
-        live = SimpleNamespace(lost=step, xruns=0, fs=FS, lost_at=[(1540000, step, silence)])
+        live = SimpleNamespace(lost=step, xruns=0, fs=FS, air_lost=0,
+                               lost_at=[(1540000, step, silence)])
         assert not onair._CycleEvidence(live, SimpleNamespace(host=None), g, None).input_loss('p3-crc')
         assert tx.boundary == aimed
     for k, off in enumerate(offs, 1):

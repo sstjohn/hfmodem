@@ -53,7 +53,7 @@ def test_the_example_names_a_recording_that_ships(monkeypatch):
     """A path into the tests directory, which the distribution carries.
 
     The capture corpus does not cross into the distribution, so a station file
-    pointing at `captures/` would work here and nowhere else — which is the
+    pointing at `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` would work here and nowhere else — which is the
     failure that reads as "the project is broken" to the one reader who has
     nothing else to run.
     """

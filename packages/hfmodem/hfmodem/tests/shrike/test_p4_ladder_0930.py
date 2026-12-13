@@ -27,6 +27,8 @@ def opening(at=0):
 @pytest.mark.parametrize('arm', ['0929-1158', '0929-2055', '0929-2105', '0929-2138', '0930-0111'])
 def test_recorded_ladder_keeps_key_positions_and_survives_every_answer(arm):
     seq = SEQUENCES[arm]
+    # Each flight repeated v7 until the gateway keyed X27, then went on to
+    # v38 with header A; the machine keys the same.
     m = opening(seq['emissions'][0]['audio_start'])
     emissions = seq['emissions'][1:]
     if seq['words'][-1]['word'] == 'Z27':
@@ -58,10 +60,10 @@ def test_recorded_ladder_keeps_key_positions_and_survives_every_answer(arm):
             assert m.state != State.DOWN, (arm, now, m.reason)
             assert p is not None
             assert (p.stream_sample, p.value) == (record['audio_start'], record['value'])
-            # The recorded transmitter alternated A/B incorrectly. Preserve
-            # its raster and values, with B on every repeated value.
-            seen = {e.value for e in m._emissions.values()}
-            assert p.header == ('B' if p.value in seen else 'A')
+            # Copies of a rung alternate A and B from its first (K4MSU-80
+            # 12-11 11.308, 12.558: v38/B twice running drew no greeting).
+            copies = sum(e.value == p.value for e in m._emissions.values())
+            assert p.header == 'AB'[copies % 2]
             assert p.stream_sample-keys[-1] == 60000
             keys.append(m.keyed().stream_sample)
     assert m.last.value == 38 and m.state == State.ISS_LADDER
@@ -91,7 +93,9 @@ def test_2031_provisional_breakin_only_anchors_and_never_selects_a_step():
     m.silence(decision)
     p = m.decide(decision)
     assert p is not None and p.value == 7
-    assert p.stream_sample == h['onset_sample']+round(.940*FS)
+    # The slot a body behind this head would be answered in (k0003 1459.087,
+    # 1460.011: .924 s).
+    assert p.stream_sample == h['onset_sample']+round(m.t[Kind.BODY]*FS)
     assert p.stream_sample != 842733
 
 
@@ -128,12 +132,13 @@ def test_v38_x27_is_an_answer_but_does_not_release_data():
     assert m._opening and m._next is proposal
     assert m.repeats == 0
     m.keyed()
-    for _ in range(2):
+    # Copies of a robust short alternate A and B (K4MSU-80 12-11 11.308, 12.558).
+    for header in 'AB':
         due = m.last.stream_sample + round(1.25*FS)
         proposal = m.decide(due-m.lead)
-        assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, 'B')
+        assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, header)
         m.keyed()
-    deadline = FS+round(10*1.25*FS)
+    deadline = FS+round(11*1.25*FS)
     m.silence(deadline-1)
     assert m.decide(deadline-1) is None
     assert m.state == State.ISS_LADDER
@@ -165,7 +170,7 @@ def test_2031_late_repeat_stays_on_the_peer_raster():
     m.observe(word('BREAKIN', h['onset_sample'], partial=True, responds_to=h['responds_to']))
     now = h['onset_sample']+FS
     m.silence(now)
-    assert m.decide(now).stream_sample == h['onset_sample']+round((.940+1.25)*FS)
+    assert m.decide(now).stream_sample == h['onset_sample']+round((m.t[Kind.BODY]+1.25)*FS)
 
 
 def test_silence_is_still_bounded_and_stale_words_cannot_reset_it():
@@ -223,9 +228,9 @@ def test_1158_driver_keys_on_the_recorded_1250ms_raster():
     onair._run_p4_link(tx, stream, onair._MasterGrid(0,60000,0,packet_n=36000,
                                                   cs_n=12000,d_max_n=4800))
     shorts = [e for e in tx.p4_probe.emissions if e.get('value') in (7, 38)]
-    expected = [dict(e, header='B' if i and e['value'] in
-                     {p['value'] for p in seq['emissions'][:i]} else 'A')
-                for i, e in enumerate(seq['emissions'])]
+    ladder = seq['emissions']
+    expected = [dict(e, header='AB'[sum(p['value'] == e['value'] for p in ladder[:i]) % 2])
+                for i, e in enumerate(ladder)]
     assert [{k: e[k] for k in ('audio_start', 'value', 'header')} for e in shorts] == expected
     assert any(h['word'] == 'Y27' and not h['provisional'] for h in tx.p4_probe.heard)
 

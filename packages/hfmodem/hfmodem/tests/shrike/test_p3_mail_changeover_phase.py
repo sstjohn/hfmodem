@@ -12,7 +12,7 @@ from hfmodem.tests.shrike.test_p3_timing_trial import setup, receive
 
 
 def recorded_grid(clock, *, pulse_records):
-    # captures/onair-0919-2227: TX59 audio4112591, pulse4113443;
+    # data/evidence/0b1d1b8ba343a3efd9c39f859877379e68895af4bf713622e22d212015b5c3fe TX59 audio4112591, pulse4113443;
     # following CRC role request phase4128685, width39120, slot69.
     grid = onair._MasterGrid(32591, 60000, 0, packet_n=38880,
                             cs_n=10080, d_max_n=6240)

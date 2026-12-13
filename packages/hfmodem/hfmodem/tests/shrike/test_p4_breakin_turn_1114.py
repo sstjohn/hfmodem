@@ -38,7 +38,9 @@ def test_first_body_after_a_v27_grant_of_our_y27_is_c1_when_asked(monkeypatch):
     turn = next(e for e in probe.link_events if e['event'] == 'turn')
     bodies = [e for e in keyed(probe, turn['at'] / FS) if e['kind'] == 'body' and e.get('payload')]
     assert bodies and all(e['status'] == 0x01 for e in bodies)
-    assert any(e['event'] == 'IssAck' and e['expected'] == 'X27' and e['at'] > turn['at']
+    # The grant word is what the gateway's next answer must differ from (k0003 1481.811 V27
+    # grant, 1483.060 X27 takes the packet).
+    assert any(e['event'] == 'IssAck' and e['heard'] == 'V27' and e['at'] > turn['at']
                for e in probe.link_events)
 
 

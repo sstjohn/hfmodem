@@ -30,7 +30,7 @@ Status of what is proven here:
     `hb9ak_055246_c1500.wav`, and all 31 are byte-exact against the fields an
     independent decoder's CRC accepted for the same bursts, unioned over three
     of its runs -- 0 of 280 graded bits wrong, thirty-one times.
-    `rf-corpus/regress` carries it as the `pos_p2_sl3_hb9ak` fixture.
+    `the corpus regression set` carries it as the `pos_p2_sl3_hb9ak` fixture.
     The two PUBLISHED recordings still do not decode: blind and anchored, the scan
     sits at chance both ways, and a plant demodulated no better than the FEC clip
     decodes outright -- pactor2.md §7.6 and §7.9 carry those trial counts.

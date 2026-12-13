@@ -2,8 +2,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # PACTOR-4 mail arms
 
-Partial experimental support; no successful on-air P4 mail transfer has been
-demonstrated. [Support and limits](STATUS.md#pactor-4).
+Alpha; the first P4 message has been delivered through an SCS gateway. [Support and limits](STATUS.md#pactor-4).
 
 The console owns the single mail preset:
 
@@ -25,34 +24,36 @@ open. Ordinary-call fallback retains P4 entry. These corrected defaults are
 
 The ordinary preset resolves to status bits45=2, stall budget
 12 then opening shorts, `--p4-opening 7,38`, entry timeout 20 s, link timeout
-480 s, hold 16 cycles, answer offset 0.910 s, body break-in, first ACK X27,
-chain reset `turn,form`, and toggle ACKs for normal, chirp and long packets.
+480 s, hold 16 cycles, answers 0.925 s after a short packet's onset and
+3.425 s after a long's, and the stock turn request.
 Data goes as SL3 robust longs after the v13/v60 ladder (`--p4-data long`,
-`--p4-long-level 3`); arms `chain-a`, `chain-b` and `chain-at` send body data
+`--p4-long-level 3`); arms `chain-a` and `chain-b` send body data
 instead. It selects p4-bench, long cycles, QRM guard off and the mail client
 with delivery upload. Explicit console values and later `--modem-arg` values
 win. The preset emits no P3 profile settings or P1 hold override.
 
-The 12-06 VE3KPG and WS8EOC experiments support 0.910 s answers: later
-V27 ACKs were taken as break-in requests, while 0.900 s lost local decode
-budget. The default `--p4-breakin body` accepts WS8EOC's V27 grant and
-VE3KPG's Y27 + 0x40 body grant. Long ACKs remain 3.400 s and
-`--p4-turnaround` remains 0.330 s. These station defaults do not establish
-successful mail upload; the combined defaults still need flight validation.
+Answer offsets are air times. Our packets reach the air about 28 ms after
+the modelled key. The preset supplies `--p4-answer-residual-ms 15` unless
+the station chain carries its own residual, and the modem keys that much
+earlier for the length of the P4 link: 0.910 s locally after a short packet,
+which the 12-06 VE3KPG and WS8EOC flights decoded in time where 0.900 s did
+not. As the sending station every packet
+keys a whole number of cycles (1.250 s, or 3.750 s after a long or chirp)
+after our own previous packet; the other station's word never moves it. The
+default `--p4-breakin stock` answers every offered turn with Y27 + an idle
+0x40 body in the answer slot, whether or not bytes wait. On the gateway's V27
+it keys v13 in the next slot, acting on the word's first read; on the
+gateway's own 0x40 body it sends the data body. Holding the turn with nothing
+to send it keys v13, v12, v11, v10 and a 0x40 normal short that offers the
+turn back; asked for the turn while holding nothing it answers V27. These station defaults do not establish successful
+mail upload; the combined defaults still need flight validation.
 
-The ACK rules are:
-
-- `--p4-normal-ack toggle|parity|x27`; `x27` acks every new packet X27 and asks a
-  repeat with V27.
-- `--p4-chirp-ack toggle|parity`.
-- `--p4-long-ack toggle|toggle-t27|counter-even-t27`.
-- `--p4-first-ack x27|v27`; `--p4-chain-reset` accepts `turn`, `form`,
-  `ladder` comma lists.
-- `--p4-ack-flip N` (0, off): after N repeats of a packet we acked, all
-  answered with one word, we switch to the partner word and the chain follows
-  it, so N more held repeats switch back.
-- Modem `--p4-peer-ack V=WORD,...` overrides control replies, including
-  `53=X27,53/B=V27,59=W27`. An empty table retains the default answers.
+One rule chooses the acknowledgement word. A decoded packet draws a word we
+did not key last: X27, or V27 behind X27. T27 answers the idle rungs v12 and
+v10, and U27 answers a short that announces a long and stands until that long
+is read. A slot in which nothing decoded keys the last word again. As the
+sending station, a word different from the last one heard takes our packet;
+the same word, or none, sends it again.
 
 `--p4-arm` requires `--p4-mail` and defaults to `replica`. Names and questions
 live in one table in `tools/consolelib/pactor.py`:
@@ -61,26 +62,21 @@ live in one table in `tools/consolelib/pactor.py`:
 |---|---|
 | replica | baseline caller sequence; mail delivery unproven |
 | chain-a | does the packet toggle advance at baseline timing? |
-| chain-b | does keying at 0.900 s (or adding 20 ms residual) advance more packets? |
-| chain-at | does T27 partner X27 on robust longs? |
-| carry-turn | does the ack chain carry across peer turns? |
+| chain-b | does keying 20 ms earlier advance more packets? |
 | sl2 | does the SL2/v49 pair admit data? |
-| admit-u27 | does the last ladder rung require U27? |
 | spug-off | does SPUG prevent data acceptance? |
 | sl4 | does the SL4/v8,59 pair admit data? |
 | u27-ack | does U27 acknowledge counted data? |
-| ack-x27 | does X27 acknowledge every new normal packet at WS8EOC? |
 | y27-c1 | does K4MSU take the first body after a bare Y27 as c1? |
 | turn-ladder | robust-short ladder after the local hand-back body |
 
 Arm directory names end `-p4-mail-NAME`. Dry-run prints the arm, overrides, answer offset,
 TX latency and P4 residual calibration with provenance.
 
-`chain-b` uses answer offset 0.900 s without a residual calibration. With a
-nonzero station residual it keeps offset 0.910 and supplies the per-arm modem
-`--p4-answer-residual-ms` override at station residual +20 ms. The modem
-subtracts this correction from the local due time. Station configuration is
-unchanged; its endpoint and TX latency checks still apply.
+`chain-b` supplies the per-arm modem `--p4-answer-residual-ms` override at
+the residual in force +20 ms. The modem subtracts this correction from the
+local due time. Station configuration is unchanged; its endpoint and TX
+latency checks still apply.
 
 The modem has no mail preset. [Opening details](pactor4-entry.md).
 

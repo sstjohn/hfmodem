@@ -19,16 +19,43 @@ CAPTURES = {
     'k4msu': 'onair-20261114T050519328936Z-d7f28db7-e0ff-47f0-bd94-a4b765a5b009',
     'k4spb': 'onair-20261114T051147493217Z-5e953a6c-b9f9-4a64-b262-a275de796517',
     'ws8eoc': 'onair-20261114T044831098622Z-7dae9d3f-c71b-4bf6-bae9-12d1df929ef6',
+    'ws8eoc-1209': 'onair-20261209T174914446412Z-8ea2fcb8-ddb8-4803-8666-3816eb2a7b05',
+    'ws8eoc-80-1210': 'onair-20261210T014808611602Z-a904528a-6210-42fe-829a-4c7237a09b04',
+    'k4msu-80-1210': 'onair-20261210T015022108730Z-940bf815-4ce9-453f-8502-b94d3bdf007a',
+    'k4msu-80-1210-0343': 'onair-20261210T034356517113Z-64da65e7-94d8-4c1a-8134-d89d07616fcb',
+    'ws8eoc-80-1210-0917': 'onair-20261210T091702072175Z-774777ee-72a9-4298-af06-f17a7b8faf35',
+    'k4msu-80-1210-0912': 'onair-20261210T091218856024Z-5abedb2a-7a22-48b5-95c5-abca4c67dc65',
+    'k4msu-80-1210-0919': 'onair-20261210T091931112018Z-f2fe673e-c250-4ce6-be59-811004d3be72',
+    'k4msu-40-1210-1728': 'onair-20261210T172815615489Z-c6673735-a484-4f54-a2d3-866f74bd8271',
+    'k4msu-40-1210-2220': 'onair-20261210T222031806567Z-3047309f-2d7d-471b-bc1e-0b5bb3a8d466',
+    'ws8eoc-80-1210-2222': 'onair-20261210T222246840552Z-70611d31-8b10-4d5a-b3ed-a3180b38d10c',
+    'k4msu-80-1211': 'onair-20261211T042608475722Z-e627a8b6-c004-4fe9-83a1-90a5b349cae3',
+    'ws8eoc-80-1211': 'onair-20261211T042906156831Z-781fbc52-4632-488d-84d0-eb77461c51c2',
+    'k4msu-80-1211-0557': 'onair-20261211T055700802586Z-8ef5deea-08be-4cc8-91e8-48543d708632',
+    'ws8eoc-80-1211-0602': 'onair-20261211T060219141518Z-fec57dd3-e47a-47ee-9f9e-19ac6c3195e1',
+    'k4msu-80-1211-0637': 'onair-20261211T063753815387Z-e4d15bbe-b449-418d-abdb-27b553de56cd',
+    'k4msu-80-1211-2326': 'onair-20261211T232643105850Z-b1602be6-8fc9-4fdf-98d1-2019659fd58d',
+    'ws8eoc-80-1211-2328': 'onair-20261211T232844265099Z-5cdbf2ca-ce83-41c7-8ff0-ea416341356b',
+    'k4msu-80-1212': 'onair-20261212T023501784994Z-382a9652-b81b-4e0c-911d-e45ebcbec852',
+    'ws8eoc-80-1212': 'onair-20261212T023812135117Z-1db361aa-bd14-47ee-8bc8-0104d017002b',
+    'k4msu-80-1212-0444': 'onair-20261212T044440596238Z-7bb1ffab-8b4c-4762-b918-a286503f4a18',
+    'ws8eoc-80-1212-0448': 'onair-20261212T044819071785Z-21b4cb4b-1754-46d1-bd84-623d8c332b01',
+    'k4msu-80-1212-0727': 'onair-20261212T072722426291Z-b084b706-cb3d-4be5-b2c8-df1fa68b8872',
+    'k4msu-80-1212-1252': 'onair-20261212T125247009633Z-fd990176-e73f-4199-955d-67bfcfdaf5a8',
+    'ws8eoc-80-1212-1259': 'onair-20261212T125930044553Z-fe4e188c-259c-465f-b267-9a6c8fd9ba75',
+    'ws8eoc-40-1212-1423': 'onair-20261212T142302811743Z-c18e7f90-91d9-4889-87c5-6dc9440f5b9c',
+    'ws8eoc-40-1212-1428': 'onair-20261212T142841688810Z-8fb3633d-e3d7-4398-83da-fcee9ea7c00c',
+    'ws8eoc-40-1212-1433': 'onair-20261212T143350491646Z-6bd0d5cc-e348-40cb-b7ae-517fc5cb1237',
 }
 _cache = {}
 
 
 def replay(name, *, read_window=.004, read_partial=.003, fail_at=None, queued=None,
-           opening_rx_offset=0., unread_normal_at=None, **options):
+           opening_rx_offset=0., unread_normal_at=None, queue=None, **options):
     # A test that slices the tape patches tape(); key on it so a full flight
     # cached first is never returned for the slice.
     key = (name, tape, read_window, read_partial, fail_at, queued, opening_rx_offset,
-           unread_normal_at,
+           unread_normal_at, queue,
            tuple(sorted(options.items())))
     if key in _cache:
         return _cache[key]
@@ -67,13 +94,18 @@ def replay(name, *, read_window=.004, read_partial=.003, fail_at=None, queued=No
             schedule.append([emission['audio_start'] - round(1.3 * FS), bytes.fromhex(payload)])
     if queued is not None:
         schedule.append([round(queued[0] * FS), queued[1]])
+    if queue is not None:
+        # The host's own stream, where the flight re-sent bytes it had already
+        # had acknowledged.
+        schedule = [[round(at * FS), data] for at, data in queue]
     take = stream.take_until
     rx = tx.sessrx.p4
     if unread_normal_at is not None:
         normal = rx._normal
+        unread_at = unread_normal_at if isinstance(unread_normal_at, tuple) else (unread_normal_at,)
         def unread(audio, origin, *, predicted=None):
             target = rx.clock.next_due if predicted is None else predicted
-            if abs(target - unread_normal_at) < round(.02 * FS):
+            if any(abs(target - at) < round(.02 * FS) for at in unread_at):
                 return None
             return normal(audio, origin, predicted=predicted)
         rx._normal = unread
@@ -164,10 +196,13 @@ def test_k4msu_first_body_after_a_bare_y27_turn_carries_c1_only_when_asked():
 def test_k4spb_close_after_mail_failure_asks_in_every_long_slot():
     probe = replay('k4spb', fail_at=153.509)
     asks = keyed(probe, 153.5)
-    assert len(asks) == 4 and all((e['word'], e['purpose']) == ('Y27', 'close-request') for e in asks)
+    assert len(asks) == 9 and all(e['word'] == 'Y27' for e in asks)
+    # The last follows the tape's end, with no long to answer.
+    assert all(e['purpose'] == 'close-request' for e in asks[:-1])
     assert all(abs((b['at'] - a['at']) - round(3.75 * FS)) <= FS // 50 for a, b in zip(asks, asks[1:]))
-    # The break-in bound ends it, never "peer closed" over registering longs.
-    assert probe.reason == 'break-in unanswered'
+    # It asks until the session ends (k0003 1533.338, 1535.188, 1537.038), never
+    # "peer closed" over registering longs.
+    assert probe.reason == 'session ceiling'
 
 
 def test_ws8eoc_repeat_of_an_acked_greeting_is_acked_again_not_broken_into():
@@ -175,5 +210,8 @@ def test_ws8eoc_repeat_of_an_acked_greeting_is_acked_again_not_broken_into():
     probe = replay('ws8eoc', queued=(31.9, b'[Pat-1.0.0-B2FHM$]\r; WS8EOC DE W9SSJ\rFF\r'))
     after = keyed(probe, 32.5)
     assert after and all(e['kind'] == 'word' for e in after)
-    assert after[0]['word'] == 'V27' and round(after[0]['at'] / FS, 3) == 33.183
+    # A repeat of the packet answered V27 draws X27 (mon 4068.219). The tape
+    # follows the V27 we keyed to it that day, so past it only slots are pinned.
+    assert after[0]['word'] == 'X27' and round(after[0]['at'] / FS, 3) == 33.183
+    assert all(abs(b['at'] - a['at'] - round(1.25 * FS)) <= FS // 100 for a, b in zip(after, after[1:]))
     assert probe.reason != 'break-in unanswered'

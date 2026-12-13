@@ -28,6 +28,7 @@ Run:  .venv/bin/python -m pytest packages/hfmodem/hfmodem/tests/shrike/test_p3rx
 """
 
 from __future__ import annotations
+from hfmodem.tests.evidence import optional_path as evidence_path
 
 
 import numpy as np
@@ -442,7 +443,7 @@ def test_a_variable_header_says_back_what_it_was_built_from(sl: int) -> None:
 # ---------------------------------------------------------------------------
 
 ARCHIVE = evidence.WORKING / "pactor"
-KE5YTA = ARCHIVE / "captures/offair_KE5YTA_p3.wav"
+KE5YTA = evidence_path('data/evidence/8bd1e789c32a7d39e701edcc67c757f9d25a1e132bdaa0e9637557f0159f0e08/offair_KE5YTA_p3.wav')
 """16 s of a live PACTOR-3 QSO off 7101.5 kHz, and the only real case-0 header we
 hold. Scanned at eighth-symbol resolution its 12,208 positions yield two CRC
 accepts, both of them the header, reading `1e1e1e1e1e02` at consecutive
@@ -532,7 +533,7 @@ def test_an_accept_needs_energy_on_both_carriers() -> None:
 
     A whole packet in noise clears it at the alignment the CRC accepts. The same
     audio with channel 5 replaced by noise -- the construction of the confirmed
-    accident held as `rf-corpus/regress/neg_p3_phantom_sl1`, one carrier's signal
+    accident held as `neg_p3_phantom_sl1`, one carrier's signal
     plus the other carrier's floor -- is refused at that same alignment, whatever
     a CRC scan might one day assemble there.
     """
@@ -568,7 +569,7 @@ DL6MAA = corpora.REGRESS_FIXTURES / "oracle_pactor3_dl6maa.wav"
 the corpus declares, so the one test that says shrike can read somebody else's
 speed level 1 does not rest on a file that lives only on one machine."""
 
-OCC15 = ARCHIVE / "captures/occ15.wav"
+OCC15 = evidence_path('data/evidence/2a6d29ce5ed820e6488d43b7c1e7c94c31a081587aecd97fd0b4903cb11b4228/occ15.wav')
 """15 s of a real PACTOR-III link, and the recording this receiver could not read
 at all until the packet header block was found in it. Six packets on the 1.25 s
 cycle, speed level 3 -- which is what an independent decoder reports for it, and

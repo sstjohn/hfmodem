@@ -544,7 +544,7 @@ def _leader_hold(au: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
     ON THE NOMINAL BINS, 1475/1525 Hz, and blind to a channel tuned off them. The
     presence measure has no search in it, so a leader shifted out of those bins
-    reads as absence rather than as a weak leader: on `rf-corpus/7102k_065457.wav`
+    reads as absence rather than as a weak leader: on `7102k_065457.wav`
     the first three leaders sit at −195, −159 and −198 Hz and read 0.131, 0.122
     and 0.232 here against a 0.25 floor, while at the estimated shift the same
     three read 0.927, 0.450 and 0.958. What recovers them is not this function —

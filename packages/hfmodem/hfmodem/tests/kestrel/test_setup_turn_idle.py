@@ -19,12 +19,12 @@ class IO(A.VaraIO):
     def data(self, payload): self.host.append(bytes(payload))
 
 
-def awaiting(*, refused=False):
+def awaiting(*, refused=False, offer=1):
     io = IO()
     hs = A.VaraStationHandshake(['W9SSJ'], io, bw='500', chat=True, high_speed=True)
     hs.originate('K0EPI', 'W9SSJ')
     io.accept = not refused
-    kind = F.connect_response('500', 1)
+    kind = F.connect_response('500', offer)
     hs.on_rx_tones(F.handshake_tones('K0EPI', kind), F.connect_response('500'))
     io.sent.clear()
     return hs, io
@@ -143,11 +143,13 @@ def test_expensive_idle_match_is_bounded_by_span_and_stride(monkeypatch):
 
 
 def test_native_idle_recovery_receives_next_level6_payload(monkeypatch):
+    """A level-4 offer: a high speed caller asks 6 only behind a level-4 setup,
+    as every recorded 06 was, and KQ4RGB's level-1 setup asked 04 (2026-12-08)."""
     from types import SimpleNamespace
     from hfmodem.tests.kestrel.test_bw500_grant_reader_1021 import _peer_over, TEXT
     clock = SimpleNamespace(now=1000.)
     monkeypatch.setattr(A, 'time', SimpleNamespace(monotonic=lambda: clock.now))
-    hs, io = awaiting()
+    hs, io = awaiting(offer=4)
     rate, native = wavfile.read(Path(__file__).with_name('fixtures')/'k0epi-1024-idle.wav')
     for at in range(0, len(native), 960):
         clock.now += 960/M.FS

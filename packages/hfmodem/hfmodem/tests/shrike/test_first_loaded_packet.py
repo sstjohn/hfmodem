@@ -4,7 +4,7 @@
 """The first loaded PACTOR-3 field a granted link keys, against the references.
 
 Two stations key a first loaded packet on tape and both raise STATUS BIT 5 on
-it: DL6MAA at speed level 3 (`rf-corpus/PIII_Complete_1.wav`, 16.613 s, status
+it: DL6MAA at speed level 3 (`PIII_Complete_1.wav`, 16.613 s, status
 0x33, a full 59-byte field) and W4DNA at speed level 1
 (`7101k_234600.wav`, 21.185 s, status 0x21,
 `Q-6.0` filling the field exactly). Ours was 0x03: the ask was gated on the rung

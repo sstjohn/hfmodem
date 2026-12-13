@@ -23,7 +23,8 @@ import pytest
 
 from hfmodem.shrike import p1rx, rxfront
 from hfmodem.core import hostmode
-from hfmodem.shrike.arq import ArqConfig, ArqIO, PactorArq, State, parse_connect_arg
+from hfmodem.shrike.arq import (ArqConfig, ArqIO, PactorArq, State, answers_call,
+                                parse_connect_arg)
 from hfmodem.shrike.ptc import PtcHost, SimPeer
 
 PACTOR_CH = 4
@@ -178,15 +179,31 @@ def test_contype_decides_which_calls_are_answered(contype, accepted):
             f"CONType {contype} {'took' if answered else 'refused'} {variant}"
 
 
-def test_contype_gates_the_decoded_burst_the_receiver_hands_over():
-    for contype, answered in ((3, True), (2, False)):
-        host = PtcHost(mycall="W9SSJ")
-        host.arq.cfg.contype = contype
-        host.arq.on_host_listen(True)
-        host.on_rx_event(rxfront.Event(
-            t=0.0, kind="connect", text="###CONNECT",
-            connect=p1rx.Connect("Normal", "W9SSJ", False)))
-        assert (host.arq.state == State.CONNECTED) == answered
+@pytest.mark.parametrize("contype, answered", [
+    (0, ()),
+    (1, ("Normal", "Longpath")),
+    (2, ("Robust",)),
+    (3, ("Normal", "Longpath", "Robust")),
+])
+def test_an_on_air_station_answers_what_contype_accepts(contype, answered):
+    """A stock PTC answers every call its CONType names; so must we."""
+    for variant in ("Normal", "Longpath", "Robust"):
+        assert answers_call(contype, variant) == (variant in answered), (contype, variant)
+
+
+@pytest.mark.parametrize("contype, variant, answered", [
+    (3, "Normal", True), (2, "Normal", False), (1, "Longpath", True),
+    (2, "Robust", False), (3, "Robust", False),
+])
+def test_contype_gates_the_decoded_burst_the_receiver_hands_over(contype, variant, answered):
+    host = PtcHost(mycall="W9SSJ")
+    host.arq.cfg.contype = contype
+    host.arq.on_host_listen(True)
+    host.on_rx_event(rxfront.Event(
+        t=0.0, kind="connect", text="###CONNECT",
+        connect=p1rx.Connect(variant, "W9SSJ", False)))
+    assert (host.arq.state == State.CONNECTED) == answered
+    assert (host.called_by is not None) == answered
 
 
 def test_the_acceptance_settings_are_the_manuals_defaults():

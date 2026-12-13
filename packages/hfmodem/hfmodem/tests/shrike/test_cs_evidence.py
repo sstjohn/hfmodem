@@ -38,14 +38,14 @@ FS = rxfront.FS
 REPO = Path(__file__).resolve().parents[5]
 
 #: The sessions of 2026-07-30 in which a real gateway answered every cycle.
-#: Named rather than globbed: `captures/` is ignored and holds whatever the last
+#: Named rather than globbed: `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` is ignored and holds whatever the last
 #: run wrote, so a glob measures the machine and these six measure the checkout.
 ANSWERED = [CAPTURES / n for n in
             ("onair-0730-2036", "onair-0730-2037", "onair-0730-2039",
              "onair-0730-2047", "onair-0730-2049", "onair-0730-2050")]
 
 #: The 21 listen windows of the run that produced the false QRM, exactly as the
-#: session handed them to `cs_evidence`. Not committed -- `captures/` is ignored
+#: session handed them to `cs_evidence`. Not committed -- `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` is ignored
 #: and these were written by the run itself.
 INCIDENT = CAPTURES / "onair-0814-1034"
 

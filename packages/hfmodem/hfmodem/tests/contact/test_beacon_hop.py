@@ -5,13 +5,14 @@ from types import SimpleNamespace
 import pytest
 
 from hfmodem.contact.beacon_hop import BeaconHop, HISTORY_S
-from hfmodem.contact import varac as v
-from hfmodem.tests.contact.test_varac import Desk, BEACON, CQ_DONE, wait
+from hfmodem.contact import vchat as v
+from hfmodem.tests.contact.test_vchat import Desk, BEACON, CQ_DONE, wait
 
 
-def hopping_desk(command='/beacon hop 40 20', **replies):
+def hopping_desk(command='/beacon hop 40 20', *, minimum=None, **replies):
     desk = Desk(**{BEACON: CQ_DONE, **replies})
-    desk.session.hopping.readiness.update({b: 'ready' for b in (80, 40, 20)})
+    if minimum is not None:
+        desk.do(f'/beacon min {minimum}')
     desk.do(command)
     return desk
 
@@ -62,17 +63,46 @@ def test_band_numbers_are_not_ambiguous_intervals():
     assert desk.session.hopping.bands == (40, 20) and desk.session.beacon == 30
 
 
+@pytest.mark.parametrize('spelling', ['80m 40M', '80,40', '80 m 40 m'])
+def test_band_spellings(spelling):
+    assert hopping_desk(f'/beacon hop {spelling} every 20').session.hopping.bands == (80, 40)
+
+
+def test_a_refused_hop_names_the_word_it_did_not_understand():
+    desk = hopping_desk('/beacon hop 80 xyz')
+    assert desk.said[-1] == ("error: didn't understand 'xyz' in /beacon hop; "
+                             'use /beacon hop [auto] BANDS [every MINUTES], bands named once')
+    assert not desk.session.hopping.active
+
+
 @pytest.mark.parametrize('mode', ['', 'auto '])
-@pytest.mark.parametrize('minutes', [5, 14])
-def test_shorter_dwell_is_allowed_without_shortening_beacon_cooldown(mode, minutes):
-    desk = hopping_desk(f'/beacon hop {mode}40 20 every {minutes}')
+@pytest.mark.parametrize('minimum, minutes', [(5, 5), (5, 14), (15, 20)])
+def test_dwell_and_cooldown_follow_the_beacon_minimum(mode, minimum, minutes):
+    desk = Desk(**{BEACON: CQ_DONE})
+    desk.do(f'/beacon min {minimum}')
+    desk.do(f'/beacon hop {mode}40 20 every {minutes}')
     hop = desk.session.hopping
     assert hop.minutes == minutes
     hop.last_tx[40] = desk.host.now
-    hop.defer()
-    assert hop.due == desk.host.now + minutes * 60
-    desk.host.now += minutes * 60
-    assert hop.cooldown(40) == (15 - minutes) * 60
+    assert hop.cooldown(40) == minimum * 60
+    desk.host.now += minimum * 60
+    assert hop.cooldown(40) == 0
+
+
+@pytest.mark.parametrize('mode', ['', 'auto '])
+def test_a_dwell_the_operator_names_lowers_the_minimum_to_it(mode):
+    desk = hopping_desk(f'/beacon hop {mode}80 40 every 6')
+    hop = desk.session.hopping
+    assert hop.active and hop.minutes == 6 and desk.session.beacon_min == 6
+    hop.last_tx[40] = desk.host.now
+    assert hop.cooldown(40) == 360
+
+
+@pytest.mark.parametrize('mode', ['', 'auto '])
+def test_a_dwell_under_five_minutes_is_refused_naming_the_floor(mode):
+    desk = hopping_desk(f'/beacon hop {mode}80 40 every 4')
+    assert not desk.session.hopping.active and desk.session.beacon_min == 15
+    assert desk.said[-1] == 'error: beacons are at least 5 min apart'
 
 
 @pytest.mark.parametrize('mode', ['', 'auto '])
@@ -82,7 +112,7 @@ def test_omitted_dwell_still_defaults_to_fifteen_minutes(mode):
 
 
 def test_five_minute_rotation_beacons_on_each_arrival():
-    desk = hopping_desk('/beacon hop 40 20 80 every 5')
+    desk = hopping_desk('/beacon hop 40 20 80 every 5', minimum=5)
     wait(desk, 6)
     first = desk.session.hopping.last_tx[40]
     for band in (20, 80, 40):
@@ -94,31 +124,24 @@ def test_five_minute_rotation_beacons_on_each_arrival():
     assert desk.session.hopping.last_tx[40] - first >= 900
 
 
-def test_unknown_readiness_pauses_without_moving_and_acknowledgement_resumes():
+def test_naming_bands_to_hop_is_all_a_fresh_session_needs_to_beacon_on_them():
+    # Operator, 2026-12-11: "if i say to hop to 80 that means it's ready".
     desk = Desk(**{BEACON: CQ_DONE})
-    desk.do('/beacon hop 40 20')
+    desk.do('/beacon hop 80 40')
     desk.tick()
-    assert desk.tunes == [] and desk.session.hopping.paused == 'readiness'
-    assert BEACON not in desk.sent
-    desk.do('/band 40')
-    assert desk.armed[-1] is False and desk.sent[-1] == 'LISTEN OFF'
-    wait(desk, 10)
-    assert BEACON not in desk.sent
-    desk.do('/band ready')
+    assert desk.flow.band == 80 and not desk.session.hopping.paused
     wait(desk, 6)
-    assert desk.session.hopping.ready(40) and len(desk.kinds('beacon')) == 1
-    assert not any('TUNE' in command or 'PTT' in command for command in desk.sent)
+    assert [e['dial_hz'] for e in desk.kinds('beacon')] == [3_595_000]
+    opportunity(desk)
+    assert desk.flow.band == 40 and [e['dial_hz'] for e in desk.kinds('beacon')] == [3_595_000, 7_105_000]
 
 
-def test_atu_on_and_verified_filters_do_not_imply_readiness():
+@pytest.mark.parametrize('word', ['ready', 'unready'])
+def test_band_ready_is_no_command(word):
     desk = Desk()
-    desk.session.band_tuner = lambda dial: dict(verified=True, tuner_on=True, atu_match_known=False)
-    desk.do('/band 40')
-    assert not desk.session.hopping.ready(40)
-    desk.do('/band ready')
-    assert desk.session.hopping.ready(40)
-    desk.do('/band unready')
-    assert desk.session.hopping.readiness[40] == 'needs operator TUNE'
+    desk.do(f'/band {word}')
+    assert desk.said[-1].startswith('commands: ') and '/band ready' not in desk.said[-1]
+    assert desk.flow.band == 20 and not desk.tunes
 
 
 @pytest.mark.parametrize('guard', ['connected', 'pending', 'ptt', 'line', 'steps', '_closing', '_quitting',
@@ -191,20 +214,19 @@ def test_manual_band_change_queues_arrival_and_respects_last_actual_beacon():
 
 
 def test_manual_beacons_record_cooldown_across_off_and_mode_changes():
-    desk = Desk(**{BEACON: CQ_DONE})
+    desk = Desk(**{BEACON: CQ_DONE, 'CQFRAMEFORCE W9SSJ-9 500': CQ_DONE})
     desk.do('/beacon now')
     wait(desk, 6)
     last = desk.session.hopping.last_tx[20]
     desk.do('/beacon off')
-    desk.do('/band ready')
     desk.do('/beacon hop 20')
     wait(desk, 6)
     assert desk.session.hopping.last_tx[20] == last
     assert desk.sent.count(BEACON) == 1
+    # An explicit beacon keys through the cooldown, and restarts it.
     desk.do('/beacon force')
-    assert not desk.session._beacon_now
-    opportunity(desk)
-    assert desk.sent.count(BEACON) == 2
+    wait(desk, 1)
+    assert len(desk.kinds('beacon')) == 2 and desk.session.hopping.last_tx[20] > last
 
 
 @pytest.mark.parametrize('command', ['/beacon off', '/beacon 20'])
@@ -302,14 +324,6 @@ def test_off_during_hop_beacon_preserves_actual_completion_without_restarting():
     assert desk.session._beacon_due is None
 
 
-def test_disabling_hops_restores_preexisting_auto_answer_setting():
-    desk = Desk()
-    desk.do('/beacon hop auto')
-    assert not desk.armed[-1] and desk.sent[-1] == 'LISTEN OFF'
-    desk.do('/beacon off')
-    assert desk.armed[-1] and desk.sent[-1] == 'LISTEN CQ'
-
-
 def test_contact_after_arrival_cancels_pending_announcement():
     desk = hopping_desk()
     desk.tick()
@@ -324,7 +338,6 @@ def test_contact_after_arrival_cancels_pending_announcement():
 def chooser():
     clock = SimpleNamespace(now=1000, utc=172800 + 23 * 3600)
     hop = BeaconHop((80, 40, 20), lambda: clock.now, lambda: clock.utc)
-    hop.readiness = {b: 'ready' for b in hop.channels}
     hop.configure(['auto'])
     return hop, clock
 
@@ -343,17 +356,16 @@ def test_auto_uses_unique_calls_adjacent_utc_hours_and_bounded_history():
     assert hop.choose()[0] == 80  # No evidence: deterministic exploration.
 
 
-def test_auto_explores_every_third_choice_and_skips_unready_and_cooldown():
+def test_auto_explores_every_third_choice_and_skips_cooldown():
     hop, clock = chooser()
     hop.observe(20, 'W1AAA', 'beacon')
     hop.last_observed.update({80: 2, 40: 1, 20: 3})
     assert [hop.choose()[0] for _ in range(3)] == [20, 20, 40]
-    hop.readiness[20] = 'needs operator TUNE'
-    hop.last_tx[40] = clock.now
+    hop.last_tx[20] = hop.last_tx[40] = clock.now
     assert hop.choose()[0] == 80
-    hop.readiness[80] = 'unknown'
+    hop.last_tx[80] = clock.now
     band, reason = hop.choose()
-    assert band is None and 'needs operator TUNE' in reason and 'cooldown' in reason
+    assert band is None and reason.count('cooldown') == 3
 
 
 def test_listening_time_survives_band_changes_but_excludes_gaps_and_contacts():
@@ -379,3 +391,65 @@ def test_auto_session_uses_heard_events_and_announces_choice():
     assert desk.session.hopping.evidence(20)[0] == 1
     assert desk.flow.band == 20 and desk.sent.count(BEACON) == 1
     assert any('unique stations heard' in line for line in desk.said)
+
+
+def test_beacon_now_keys_at_once_whatever_the_hop_schedule_and_cooldown_say():
+    # Operator, 2026-12-11: "when i say beacon now you need to do it".
+    desk = hopping_desk('/beacon hop auto 80 40')
+    hop = desk.session.hopping
+    hop.last_tx.update({80: desk.host.now, 40: desk.host.now})
+    sent = desk.sent.count(BEACON)
+    desk.do('/beacon now')
+    wait(desk, v.BEACON_CLEAR_S + 1)
+    assert desk.sent.count(BEACON) == sent + 1
+    assert hop.last_tx[desk.flow.band] == desk.session.hopping.last_tx[desk.flow.band] > 0
+    assert not any(line.startswith('error') for line in desk.said)
+
+
+def test_beacon_now_during_a_link_is_refused_naming_the_link():
+    desk = hopping_desk('/beacon hop auto 80 40')
+    desk.hear('CONNECTED N0BBS W9SSJ 500')
+    with pytest.raises(v.HostError, match='the link with N0BBS is up'):
+        desk.session.check_beacon_now()
+
+
+def test_beacon_now_names_the_stations_refusal():
+    desk = Desk(**{BEACON: CQ_DONE})
+    desk.session.transmit_refusal = 'not transmitting: the station would not lend the rig for tuning'
+    with pytest.raises(v.HostError, match='the station would not lend the rig'):
+        desk.session.check_beacon_now()
+
+
+def test_hop_auto_enabled_fresh_picks_a_band_that_has_never_beaconed():
+    hop, clock = chooser()
+    hop.configure(['auto', '80', '40'])
+    band, reason = hop.choose()
+    assert band in (80, 40) and 'excluded' not in reason
+
+
+def test_an_operators_beacon_interval_lowers_the_minimum_and_four_is_refused():
+    desk = Desk(**{BEACON: CQ_DONE})
+    assert desk.session.beacon_min == 15
+    desk.do('/beacon 5')
+    assert desk.session.beacon == 5 and desk.session.beacon_min == 5
+    hop = desk.session.hopping
+    hop.last_tx[20] = desk.host.now
+    assert hop.cooldown(20) == 300
+    desk.do('/beacon 30')
+    assert desk.session.beacon == 30 and desk.session.beacon_min == 5
+    desk.do('/beacon 4')
+    assert desk.session.beacon == 30 and desk.said[-1] == 'error: beacons are at least 5 min apart'
+    desk.do('/beacon min 4')
+    assert desk.session.beacon_min == 5 and desk.said[-1] == 'error: /beacon min MINUTES: 5 or more'
+    desk.do('/beacon min 10')
+    assert desk.session.beacon_min == 10 and desk.said[-1] == 'automatic beacons at least 10 min apart on each band'
+
+
+def test_beacon_now_ignores_the_beacon_minimum():
+    desk = Desk(**{BEACON: CQ_DONE})
+    desk.do('/beacon min 30')
+    desk.do('/beacon now')
+    wait(desk, v.BEACON_CLEAR_S + 1)
+    desk.do('/beacon now')
+    wait(desk, v.BEACON_CLEAR_S + 1)
+    assert desk.sent.count(BEACON) == 2

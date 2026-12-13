@@ -26,6 +26,7 @@ from hfmodem.station.process import Station
 from hfmodem.tests.core.fakerig import FakePtt
 from hfmodem.tests.core.test_rig import SocketPairRig
 from hfmodem.tests.timing import within
+from hfhost.waits import sleep_until
 
 BENCH = Unregulated(because="unit test, no radio")
 
@@ -177,6 +178,7 @@ def test_an_undescribed_emission_is_refused(arb):
 def test_identification_blocks_traffic_rather_than_queueing_behind_it(arb):
     """A priority scheme starves exactly the station that is busiest, which is the
     one most likely to owe a callsign. So this is an interlock, not a request."""
+    arb.identity.note_transmitted()
     arb.identity._last -= 10_000          # overdue
     assert arb.identity.due
     with pytest.raises(Refused, match="identification is due"):
@@ -196,6 +198,7 @@ def test_due_identification_defers_only_launcher_requests(arb, launcher):
     station.audio, station.rig = arb.audio, arb.rig
     station.build_arbiter()
     arb = station.arbiter
+    arb.identity.note_transmitted()
     arb.identity._last -= 10_000
     request = req(protocol='rpr', state=RequestState())
     try:
@@ -206,6 +209,7 @@ def test_due_identification_defers_only_launcher_requests(arb, launcher):
         invalid = arb.submit_result(req(protocol='rpr', emission=None))
         assert invalid.outcome == 'refused' and invalid.reason == 'rpr: no emission described'
         station._identify_if_due()
+        station.arbiter._errand.join(30)
         assert not arb.identity.due and arb.sent == 1
         result = arb.submit_result(request)
         assert (result.outcome, result.state) == ('sent', 'committed')
@@ -930,6 +934,24 @@ def test_attended_policy_comes_from_registry_callback(bench):
     assert bench.identify_if_free(centred(7_100_000, 500)) is False
 
 
+@pytest.mark.parametrize('owed', ['burst', 'contact'])
+def test_an_attended_session_leaves_the_station_its_own_id(bench, owed):
+    """The console's chat holds the rig and keys the ID its VARA owes; a PACTOR
+    contact the station ran owes the station's ID, which the producer keys."""
+    bench._attended = lambda session: session in (None, 'human')
+    bench.identity = Identity('N0CALL', interval_s=0)
+    with lease_of(bench, authority=bench.authority('human')) as lease:
+        lease.end()
+    assert not bench.identity.station_owes
+    if owed == 'burst':
+        bench.submit(req(protocol='pactor'))
+    else:
+        bench.identity.end(identified=False)
+    assert bench.identify_if_free(centred(7_100_000, 500)) is True
+    joined(bench._errand)
+    assert not bench.identity.due and bench.last_sent['ident']
+
+
 @pytest.mark.parametrize('attended', [True, False])
 def test_holder_heartbeat_is_one_second_for_every_lease(bench, monkeypatch, attended):
     bench._attended = lambda session: attended
@@ -1345,6 +1367,7 @@ def test_stop_while_waiting_for_ownership_revalidates_authority(bench):
 def test_identity_errand_keeps_caller_free_and_skips_lease(bench):
     bench.identity = Identity('N0CALL', interval_s=600)
     lease = lease_of(bench).__enter__()
+    bench.identity.note_transmitted()
     bench.identity._last -= 1000
     assert not bench.identify_if_free(centred(7_100_000, 500))
     lease.end()
@@ -1408,12 +1431,13 @@ def test_station_identification_declares_the_passband_of_its_actual_cw_audio(
     station.arbiter, station.rig = arb, arb.rig
     arb.identity.end()
     emissions = []
-    identify = arb.identify
-    def record(emission, **options):
-        emissions.append(emission)
-        return identify(emission, **options)
-    monkeypatch.setattr(arb, 'identify', record)
+    submit = arb.submit
+    def record(request):
+        emissions.append(request.emission)
+        return submit(request)
+    monkeypatch.setattr(arb, 'submit', record)
     station._identify_if_due()
+    station.arbiter._errand.join(30)
     assert len(emissions) == len(arb.audio.transmitted) == 1
     samples = arb.audio.transmitted[0][1]
     peak = np.fft.rfftfreq(len(samples), 1/CARD_RATE_HZ)[np.abs(np.fft.rfft(samples)).argmax()]
@@ -1501,6 +1525,7 @@ def test_a_held_id_is_not_submitted_before_its_slot_and_then_keys_on_it(arb, mon
     assert not submitted and arb._owner is None and arb.identity.due
     arb.audio.samples = 60000
     station._identify_if_due()
+    station.arbiter._errand.join(30)
     assert [request.at for request in submitted] == [72000]
     # The dial is read once, ahead of the submit margin, not inside it.
     assert dials == [59999]
@@ -1517,6 +1542,70 @@ def test_a_placed_id_that_misses_its_index_tells_its_hold_and_then_goes_out(arb,
     arb.identity.end(hold=hold)
     arb.audio.samples = 50_000
     station._identify_if_due()
+    station.arbiter._errand.join(30)
     assert len(missed) == 1 and isinstance(missed[0], MissedIndex) and arb.identity.due
     station._identify_if_due()
+    station.arbiter._errand.join(30)
     assert len(arb.audio.transmitted) == 1 and not arb.identity.due
+
+
+def test_two_ids_due_back_to_back_submit_once(arb, monkeypatch, tmp_path):
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path))
+    station = Station(config.StationConfig(station=config.Station(), rig=config.Rig(power_w=10),
+                                           audio=config.Audio(), protocols={}))
+    station.arbiter, station.rig, station.audio = arb, arb.rig, arb.audio
+    release, submitted = threading.Event(), []
+    submit = arb.submit
+
+    def held(request):
+        submitted.append(threading.current_thread().name)
+        release.wait(30)
+        return submit(request)
+    monkeypatch.setattr(arb, 'submit', held)
+    arb.identity.end()
+    try:
+        station._identify_if_due()
+        assert sleep_until(lambda: submitted, time.monotonic() + 5)
+        station._identify_if_due()
+        assert submitted == ['tx-ident'] and arb.identity.due
+    finally:
+        release.set()
+        arb._errand.join(30)
+    assert len(arb.audio.transmitted) == 1 and not arb.identity.due
+
+
+def test_only_unidentified_output_owes_an_id(arb):
+    """An idle station keys no ID, and neither does one whose last emission named
+    it; anything else owes one an interval after its first unidentified emission,
+    or at once when its communication ends."""
+    identity = arb.identity
+    identity._last -= 11 * 60
+    assert not identity.due
+    arb.submit(req(at=int(arb.audio.samples) + 100))
+    assert not identity.due, 'a quiet spell before the first burst made its ID due mid-handshake'
+    arb.submit(req(at=int(arb.audio.samples) + 100))
+    identity._last -= identity.interval_s
+    assert identity.due
+    identity.end(identified=True)
+    identity._last -= 11 * 60
+    assert not identity.due
+    arb.submit(req(at=int(arb.audio.samples) + 100))
+    assert not identity.due
+    identity.end()
+    assert identity.due
+
+
+def test_a_burst_cut_after_it_keyed_still_owes_an_id(arb, monkeypatch):
+    finish = arb._await_finish
+
+    def halted(flight):
+        end = finish(flight)
+        flight.stop.set()
+        return end
+    monkeypatch.setattr(arb, '_await_finish', halted)
+    with pytest.raises(BurstInvalidated):
+        arb.submit(req(at=int(arb.audio.samples) + 100))
+    identity = arb.identity
+    assert not identity.due
+    identity._last -= identity.interval_s
+    assert identity.due

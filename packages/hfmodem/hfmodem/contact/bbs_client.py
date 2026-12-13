@@ -38,12 +38,12 @@ class BBSClient:
         self.offer = None
 
     def guard(self):
-        self.session.require_service('files')
-        from .varac import HostError, State
+        self.session.require_service('files', operator=True)
+        from .vchat import HostError, State
         s, c = self.session, self.session.client
         if (c.closed or not c.connected or s._closing or s.flow.state is not State.CONNECTED):
             raise HostError('BBS file evidence requires an established link')
-        if s.on_calling_channel():
+        if s.on_calling_channel() and not s.bbs_on_calling():
             raise HostError('BBS file evidence requires QSY off the calling frequency')
         if (s.bbs_host.active or s.steps is not None or s._opening or s.email.waiting or s.mail_ack.busy or s.parking.active
                 or c.pending or c.ptt or s._data_status()[0]):
@@ -67,7 +67,7 @@ class BBSClient:
             self.stop(f'file evidence I/O failed: {error}')
 
     def request_offer(self, selection):
-        from .varac import HostError
+        from .vchat import HostError
         self.guard()
         s, c = self.session, self.session.client
         if self.active:
@@ -99,7 +99,7 @@ class BBSClient:
         s.say(f'File offer requested for {name}; no readiness sent. /stop ends this contact.')
 
     def message(self, text):
-        if not self.session.service_ready('files', reply=True):
+        if not self.session.service_ready('files', reply=True, operator=self.active):
             return False
         c = self.session.client
         if (self.waiting or self.receiving) and (
@@ -169,7 +169,7 @@ class BBSClient:
                              'opaque bytes; this is not a completed download.')
 
     def capture(self):
-        from .varac import HostError
+        from .vchat import HostError
         self.guard()
         c = self.session.client
         if self.active or self.offer is None or self.generation != c.link_generation:
@@ -237,7 +237,7 @@ class BBSClient:
         self.failure = None
 
     def close_steps(self, reason):
-        from .varac import State, HostError
+        from .vchat import State, HostError
         s = self.session
         self.finish(reason)
         self.offer = None

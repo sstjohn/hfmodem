@@ -8,7 +8,7 @@ import signal
 import sys
 
 import numpy as np
-from scipy.signal import fftconvolve, resample_poly
+from scipy.signal import fftconvolve, resample_poly, stft
 
 from creance.monitor.runners.shrike_runner import fsk_offset
 
@@ -20,6 +20,14 @@ LOOKBACK = 4 * FS  # a complete 3.3075 s entry chirp can straddle a block bounda
 #: header, and eight non-P4 recordings reach 0.44 at worst, median 0.25: the
 #: header cannot separate them, so it only chooses where the CRC looks.
 CHIRP_HEADER_KNEE = .33
+#: `chirp_carrier`'s spectrogram: 31.25 Hz bins every 16 ms.
+CARRIER_RATE, CARRIER_SEG = 8000, 256
+#: Where the pair may start: the lower carrier from 200 Hz, the upper to 2980.
+CARRIER_SPAN_HZ = (-350., 1450.)
+#: Noise scores 0.8 along the track and a chirp the CRC still reads at -3 dB
+#: in 2.6 kHz scores 2.1; the BPQ chirps of 12-12, 30 dB up, score 5.6-6.4.
+#: VARA, PACTOR-2 and PACTOR-3 reach 2.6-4.4, so busy audio costs a search.
+CARRIER_KNEE = 2.
 
 
 @lru_cache(maxsize=4)
@@ -34,16 +42,17 @@ def chirp_templates(marker, rotation=0.):
     return templates
 
 
-def chirp_events(audio, max_offset):
+def chirp_events(audio, max_offset, centre=0.):
     """Blind dual-lane header acquisition followed by the existing CRC reader.
 
     Two independent complex phases are allowed, one per physical carrier;
     timing and CFO must agree. A header alone earns only a bounded candidate
     hold. The known full-field decoder decides whether a whole chirp copied.
+    The search spans ``max_offset`` either side of ``centre`` Hz.
     """
     from hfmodem.shrike import p4chirp, p4chirprx
     t = np.arange(len(audio)) / FS
-    lanes = [resample_poly(audio*np.exp(-2j*np.pi*tone*t), 1, 40)
+    lanes = [resample_poly(audio*np.exp(-2j*np.pi*(tone + centre)*t), 1, 40)
              for tone in (1530., 550.)]
     if len(lanes[0]) < 180:
         return []
@@ -85,22 +94,61 @@ def chirp_events(audio, max_offset):
                 if start + shift < 0:
                     continue
                 decoded = p4chirprx.decode_packet(audio, start_sample=start+shift,
-                                                 frequency_offset=cfo)
+                                                 frequency_offset=centre + cfo)
                 if decoded is not None:
                     break
         if decoded is None and score < .87:
             if len(attempted) >= 2:
                 break
             continue
-        found.append(dict(t=start/FS, protocol='PACTOR-4', offset_hz=cfo,
+        found.append(dict(t=start/FS, protocol='PACTOR-4', offset_hz=centre + cfo,
             kind='P4-CHIRP-CRC' if decoded is not None else 'P4-CHIRP-HEADER',
             grade='confirmed' if decoded is not None else 'tentative',
-            detail=f'entry chirp marker={marker} header={score:.3f} cfo={cfo:+.1f} Hz; '
+            detail=f'entry chirp marker={marker} header={score:.3f} cfo={centre + cfo:+.1f} Hz; '
             + (f'CRC valid status=0x{decoded.frame.status.byte:02x}' if decoded is not None
                else 'no complete CRC-valid field')))
         if len(found) == 2:
             break
     return found
+
+
+@lru_cache(maxsize=1)
+def _chirp_track():
+    """The entry chirp's carrier pair as spectrogram cells, three bins wide,
+    the lower carrier starting in column 1."""
+    from hfmodem.shrike import p4chirp
+    hop, bin_hz = CARRIER_SEG // 2, CARRIER_RATE / CARRIER_SEG
+    t = (np.arange(int(p4chirp.PACKET_S * CARRIER_RATE / hop)) + .5) * hop / CARRIER_RATE
+    sweep = p4chirp.CHIRP_HZ_PER_S * np.maximum(t - p4chirp.CHIRP_START_T * p4chirp.SYMBOL_S, 0)
+    low, high = p4chirp.TONES_HZ
+    track = np.zeros((t.size, round((high - low + sweep[-1]) / bin_hz) + 3))
+    for tone in (low, high):
+        column = np.rint((tone - low + sweep) / bin_hz).astype(int)
+        for width in range(3):
+            track[np.arange(t.size), column + width] = 1
+    return track / track.sum()
+
+
+def chirp_carrier(audio):
+    """The offset at which a whole entry chirp's carrier pair best fits the
+    passband, and how strongly: its mean log power along the sweep, each bin
+    whitened by its own median, so a steady signal anywhere is level with
+    noise. Coarse, to a bin of 31 Hz either way, and a few milliseconds an
+    eight-second window: it says where `chirp_events` should look."""
+    from hfmodem.shrike import p4chirp
+    track = _chirp_track()
+    x = resample_poly(audio, 1, FS // CARRIER_RATE)
+    if len(x) < (len(track) + 1) * CARRIER_SEG // 2:
+        return 0., 0.
+    _, _, cells = stft(x, CARRIER_RATE, nperseg=CARRIER_SEG, boundary=None, padded=False)
+    power = np.abs(cells.T)**2
+    power = np.log1p(power / (np.median(power, axis=0) + 1e-20))
+    score = fftconvolve(power, track[::-1, ::-1], mode='valid').max(axis=0)
+    bin_hz = CARRIER_RATE / CARRIER_SEG
+    offsets = (np.arange(score.size) + 1) * bin_hz - p4chirp.TONES_HZ[0]
+    span = (offsets >= CARRIER_SPAN_HZ[0]) & (offsets <= CARRIER_SPAN_HZ[1])
+    best = int(np.argmax(np.where(span, score, -np.inf)))
+    return float(offsets[best]), float(score[best])
 
 
 def analyze(audio, max_offset=60):

@@ -8,7 +8,7 @@ The seams are the station's own -- `PtcHost`, `PactorArq`, `MailClient` and
 reason `tests/winlink/corpora.py` gives about its own arbiter: a second
 `B2FSession` at the gateway end can cancel a shared error and stay green. This
 gateway answers with bytes somebody else's software would have sent, cut into
-the packets `working/pactor3-header-0913` watched WS8EOC key.
+the packets `data/evidence/fe05f8fef4df42f8c17beb10e14eff3d92ac4e3b9db1936e140db7eb9756dcb5` watched WS8EOC key.
 
 What it flew, holds 30-56 of `arm-v10-A-40-ws8eoc-c` (17:14) and the same seven
 steps an hour later:
@@ -57,7 +57,7 @@ GREETING = (b"RMS Trimode 1.4.3.0\r"
 #: and sitting at the head of the buffer when the greeting completes.
 ANNOUNCE = b"1w9ssj\r"
 
-#: K0NTS over PACTOR-1, `working/onair-0909-2353/midnight-04-k0nts-p1`: a CMS
+#: K0NTS over PACTOR-1, `data/evidence/e667b86d77d41ed84f83109568180edafef93150077fdaeb878b1606d32f2b48`: a CMS
 #: that names the host it dialled and reports the connection with `***` before
 #: it says who it is.
 K0NTS_GREETING = (b"Trying ec2-34-196-189-192.compute-1.amazonaws.com\r"
@@ -306,7 +306,7 @@ def linked(gw: Ws8eoc, *, announce: bytes = b"", **kw) -> tuple[PtcHost, B2FSess
     """A PACTOR-3 link the moment before the gateway's break-in.
 
     `p3_speed_up_after` is parked out of reach and `long_cycle` is off, as every
-    arm in `working/pactor3-header-0913` flew them. `announce` is the PACTOR-1
+    arm in `data/evidence/fe05f8fef4df42f8c17beb10e14eff3d92ac4e3b9db1936e140db7eb9756dcb5` flew them. `announce` is the PACTOR-1
     callsign announcement the grant path puts back at the head of the buffer.
     """
     host = PtcHost(gw, mycall="W9SSJ")

@@ -127,6 +127,11 @@ _VERDICT_W = 14
 _WINDOWS = sys.platform == "win32"
 
 
+def notice(text: str) -> None:
+    """Tell the operator the rig is about to key, before it does."""
+    print(f"  preflight: {text}", flush=True)
+
+
 @dataclass(frozen=True, slots=True)
 class Line:
     name: str
@@ -275,11 +280,16 @@ class Preflight:
                 self.say(name, UNKNOWN, f"the card did not open: {exc}")
             return None
 
+        # `open()` returns once the stream has delivered, so these are what the
+        # stream raised as it started: a USB codec on Core Audio flags an
+        # overflow on its first callback, which the flight's loss rule already
+        # leaves out. The dwell is judged from here.
+        start = audio.underruns, audio.overflows
         self.tap = audio.subscribe(StreamLane(CARD_RATE_HZ))
         time.sleep(DWELL_S)
         seg, _ = self._read()
         self._duplex(seg, reference)
-        self._xruns(audio)
+        self._xruns(audio, start)
         self._offset(audio)
         return audio
 
@@ -296,10 +306,14 @@ class Preflight:
         else:
             self.say("duplex", OK, f"{detail}, {rms / reference:.2f}x the reference")
 
-    def _xruns(self, audio: StationAudio) -> None:
-        detail = (f"{audio.underruns} underrun(s), {audio.overflows} overflow(s) "
-                  f"at block {audio.blocksize}")
-        if audio.underruns or audio.overflows:
+    def _xruns(self, audio: StationAudio, start: tuple[int, int]) -> None:
+        underruns, overflows = audio.underruns - start[0], audio.overflows - start[1]
+        detail = (f"{underruns} underrun(s), {overflows} overflow(s) "
+                  f"at block {audio.blocksize} over {DWELL_S:g} s")
+        if any(start):
+            detail += (f"; {start[0]} underrun(s), {start[1]} overflow(s) "
+                       "at stream start")
+        if underruns or overflows:
             self.say("xruns", STOP, detail,
                      "the stream is dropping audio at this blocksize. A dropped "
                      "block moves every later sample index off the air by an "
@@ -406,6 +420,9 @@ class Preflight:
                     configured_dial_hz=cfg.rig.dial_hz,
                     voice_max_key_s=cfg.rig.voice_max_key_s, tune_max_key_s=cfg.rig.tune_max_key_s)
                 rig.ptt.open()
+                if not cat_ptt and cfg.station.transmit:
+                    notice("keying PTT once, unmodulated, for a fraction of a second, "
+                           "to prove the keying line")
                 report = rig.arm(prove_ptt=not cat_ptt)
                 break
             except Exception as exc:      # noqa: BLE001
@@ -463,6 +480,8 @@ class Preflight:
 
         actuation: list[float] = []
         recovery: list[float] = []
+        notice(f"keying PTT {KEYINGS} times, unmodulated, to time the transmit/receive switch "
+               f"(about {KEYINGS * (FLOOR_S + HOLD_S + RECOVER_S):.0f} s)")
         try:
             for _ in range(KEYINGS):
                 if self.cancelled():

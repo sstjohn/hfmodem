@@ -5,7 +5,7 @@ A command can draw multiple replies. A line is matched as sent: case, spacing an
 count are part of the command."""
 import pytest
 
-from .test_varac_answer_1020 import host
+from .test_vchat_answer_1020 import host
 
 RECORDED = [
     ('DRIVELEVEL -5', ['OK']), ('DRIVELEVEL -7', ['OK']),

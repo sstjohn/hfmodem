@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+from hfmodem.tests.evidence import optional_path as evidence_path
 import hashlib
 import itertools
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -58,7 +58,7 @@ def test_p4_qam16_table_provenance():
 
 
 def test_p4_qam16_optional_original_archive():
-    path=Path(__file__).resolve().parents[5]/'working/pactor/spec/interleaver_tables.npz'
+    path=evidence_path('data/evidence/b15bff2edb47291092c7dbd50a3093ef886372dd531e43970a6983275a317529/interleaver_tables.npz')
     if not path.is_file():
         pytest.skip('private original interleaver archive not present')
     with np.load(path,allow_pickle=False) as original:

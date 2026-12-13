@@ -2,9 +2,9 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # Console and operator tools
 
-The console provides per-mode monitoring, including receive-only SafecomLink
+The console provides per-mode monitoring, including receive-only PACTOR chat
 for P1 broadcasts and RUP beacons, bounded PACTOR/VARA/ARDOP/RPR Winlink
-attempts and campaigns, Kestrel chat with VarAC peers, supervised voice and CW,
+attempts and campaigns, Kestrel chat with VARA chat peers, supervised voice and CW,
 ALE/HFLINK, HF selcall, and a logbook with audio replay. The project remains an experimental prerelease for developers only. Successful live-radio
 mail exchanges are established; experimental waveform and host interoperability
 limits are described in the [status guide](STATUS.md).
@@ -78,8 +78,8 @@ hfmodem winlink pactor --refresh
 hfmodem winlink vara --dry-run
 ```
 
-The 40 m example assumes a US General or Extra licence. Use bands permitted by
-your configured station profile. A callsign narrows the gateway choices,
+The example selects 40 m. Choose the band and profile limits for your station;
+the operator remains responsible. A callsign narrows the gateway choices,
 `--band` narrows the band, and `--refresh` downloads a fresh listing. With saved setup, `--dry-run`
 previews without opening radio hardware or requiring Hamlib. Normal calls
 retain the final start prompt.
@@ -204,7 +204,7 @@ For PACTOR, use [P3 mail and campaign selection](pactor3-operation.md),
 [robust connect](pactor-robust.md), [experimental P4 mail](pactor4-mail-experiment.md)
 and [P4 opening](pactor4-entry.md). The [traffic key](implementation/pactor/console-traffic.md)
 explains prepared, cancelled and committed TX and unread receive loss.
-For passive P1/RUP reception use [SafecomLink](pactor-unproto.md).
+For passive P1/RUP reception use [PACTOR chat monitoring](pactor-unproto.md).
 
 ## Robust Packet Winlink
 
@@ -336,7 +336,7 @@ After a hard exit (second panic or deadman), the terminal may need `reset`.
 
 ### VARA chat quickstart
 
-Chat with VarAC peers using hfmodem's Kestrel modem, included in 0.4.0.
+Chat with VARA chat peers using hfmodem's Kestrel modem, included in 0.4.0.
 Use Python 3.13 on macOS or Linux and an
 FTDX10 with USB audio, or an FT-891 with an external audio interface.
 
@@ -423,7 +423,7 @@ heard entry; `host.jsonl` holds the modem host's lines. A CQ marked `keyed on
 slot N, advertising slot M` was heard on slot N but advertises slot M, where
 `/answer` goes for that entry.
 
-See [BBS files](VARAC-BBS.md) for download limits, directory hosting and the
+See [BBS files](VCHAT-BBS.md) for download limits, directory hosting and the
 distinction between validated downloads and raw research capture.
 
 Receive retry requests, successful retry reception, held outgoing bytes and local
@@ -612,6 +612,7 @@ witness_candidates = "/absolute/path/to/kiwi-candidates.csv"
 
 The witness inventory is CSV with `hostname`, `port`, `name_location`,
 `lat_lon` (latitude,longitude) and `free_channels` fields; `tools/kiwi_witness.py --help` shows selection options.
+`console data refresh kiwi` rewrites it from the public KiwiSDR directory.
 `HFMODEM_WITNESS_CANDIDATES` overrides the inventory path. Witness geography
 comes from your station grid; an explicit `--grid` can select another location.
 An absent inventory reports no witness and a regular flight may continue.

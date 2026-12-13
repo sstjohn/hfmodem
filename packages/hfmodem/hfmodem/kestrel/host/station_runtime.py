@@ -32,6 +32,10 @@ ECHO_GUARD = 4800
 LAG_NOTICE = RATE // 10
 
 
+class CaptureFault(ConnectionAbortedError):
+    """Capture lost under a contact: it ends that link, never the station's VARA."""
+
+
 class StationTransport(VaraIO):
     station_ptt = True
     def __init__(self, link):
@@ -46,6 +50,9 @@ class StationTransport(VaraIO):
         self._claimant_lock = threading.Lock()
         self.frames = queue.Queue(maxsize=128)
         self.fault = threading.Event()
+        self._fault_lock = threading.Lock()
+        self._fault_at = None
+        self._attached_at = 0
         self.stop = threading.Event()
         self._hs = None
         self.tune_epoch = self._decoder_epoch = 0
@@ -83,12 +90,20 @@ class StationTransport(VaraIO):
                                       getattr(self._hs, '_decoder_epoch', 0)) + 1
             self._hs = value
             if value is not None:
+                # Capture lost before this attachment is not its fault, as
+                # preflight forgives the stream's first callback.
+                self._attached_at = int(self.link.station.audio.samples)
                 bind = getattr(value, 'bind_capture', None)
                 if bind is not None:
                     bind(self.tune_epoch, self._decoder_epoch)
                 value.receive_context = getattr(self, "receive_context", None)
                 if value.receive_context is not None:
                     value.cq_detector = value.receive_context.detector
+
+    def discontinuity(self, at):
+        with self._fault_lock:
+            self._fault_at = at if self._fault_at is None else max(self._fault_at, at)
+            self.fault.set()
 
     def bind_receive_context(self, context):
         self.receive_context = context
@@ -184,7 +199,7 @@ class StationTransport(VaraIO):
                 self.frames.put_nowait((generation, at+start,
                     np.array(samples[start:start+CHUNK], np.float32, copy=True)))
             except queue.Full:
-                self.fault.set()
+                self.discontinuity(at+start)
                 return
 
     def key(self, on):
@@ -321,9 +336,19 @@ class StationTransport(VaraIO):
         while not self.stop.is_set():
             self.before_step()
             if self.fault.is_set():
-                self.fault.clear()
+                with self._fault_lock:
+                    self.fault.clear()
+                    at, self._fault_at = self._fault_at, None
                 self._reset_rx(int(self.link.station.audio.samples))
-                raise ConnectionAbortedError('VARA station capture discontinuity/overflow')
+                if hs is not None and (at is None or at >= self._attached_at):
+                    modem = getattr(getattr(hs, 'io', None), 'modem', None)
+                    if modem is None or modem.link_engaged():
+                        raise CaptureFault('VARA station capture discontinuity/overflow')
+                    # No contact is owed without a link: a capture fault costs this
+                    # receive span and a CQ or beacon admitted on it, not the attachment.
+                    self.warning('VARA idle capture fault (station capture discontinuity/overflow); '
+                                 + ('the pending CQ or beacon is not sent; ' if modem.spoil_frame() else '')
+                                 + 'listening again')
             if self._bursts:
                 self.burst_start, burst = self._bursts.popleft()
                 # The stream's backlog at handover, not the bracket's: the
@@ -377,8 +402,8 @@ class StationTransport(VaraIO):
             for start, burst in self._ui_channel.push(samples, sink=self.cq_sink,
                     ui=True):
                 if len(self._bursts) >= 8:
-                    self.fault.set()
-                    raise ConnectionAbortedError('VARA station burst queue full')
+                    self.discontinuity(self._rx_end)
+                    raise CaptureFault('VARA station burst queue full')
                 self._bursts.append((self._segment_start + start, burst))
             self._receive_frontier(hs)
             activity = getattr(hs.io, 'channel_activity', None) if hasattr(hs, 'io') else None
@@ -489,14 +514,20 @@ class StationVaraRuntime:
                     self._service_calls()
                     self.owner.step(timeout=.05)
                 except Exception as exc:
-                    self.failure = str(exc)
+                    link_fault = isinstance(exc, CaptureFault)
+                    if link_fault:
+                        self.transport.warning(f'VARA link ended by a capture fault ({exc}); listening again')
+                    else:
+                        self.failure = str(exc)
                     modem = self.owner.modem
                     if modem is not None:
-                        self.transport.diagnostic('runtime_failure',
-                            authority=getattr(modem, 'authority', None), text=str(exc))
+                        if not link_fault:
+                            self.transport.diagnostic('runtime_failure',
+                                authority=getattr(modem, 'authority', None), text=str(exc))
                         observer, was_connected = modem.observer, modem.connected
                         if observer is not None:
-                            observer.modem_warning(f'VARA station owner: {exc}')
+                            observer.modem_warning(f'VARA link ended by a capture fault ({exc})' if link_fault
+                                                   else f'VARA station owner: {exc}')
                         if not modem._stopping:
                             try:
                                 modem.abort()

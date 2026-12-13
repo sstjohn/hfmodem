@@ -9,7 +9,7 @@ HEAD = """  argv: --transmit --mycall W9SSJ --dxcall KB5LZK --outdir {outdir}
 cycle budget: settle 0.040 + packet 0.960 = 1.000 keyed of 1.250 s, leaving 250 ms clear; \
 holds an answer whole for d 55-130 ms, of which 55-107 can be read, against a measured peer \
 at 87-134 (median 96); TX offset 0.185 assumes d 105 ms
-master grid: anchor @ sample 0, cycle 1.2500 s, free-running; a turnaround up to 130 ms \
+caller grid: anchor @ sample 0, cycle 1.2500 s, free-running; a turnaround up to 130 ms \
 is searchable
 ** CONNECTED to KB5LZK **
 """

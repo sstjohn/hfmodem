@@ -45,7 +45,7 @@ def ww2mi() -> tuple[bytes, bytes]:
 
     The other arbiter, and the one this station paid for: a production CMS
     talking to us on 2026-08-16, recovered from the receive recording after
-    the session that heard it kept nothing. See working/winlink/SOURCE.txt.
+    the session that heard it kept nothing. See data/evidence/fd65ab42b16d86fe05354d0c0297b9781a67a43208c987659575570117e23f7f
     """
     if not (WW2MI_STREAM.exists() and WW2MI_PLAIN.exists()):
         pytest.skip("WW2MI capture not present")

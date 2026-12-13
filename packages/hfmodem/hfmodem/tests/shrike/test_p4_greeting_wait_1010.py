@@ -16,7 +16,7 @@ from hfmodem.shrike import p4frame
 from hfmodem.shrike.onair import _p4_mail_progress, _MasterGrid, _keyable_slot
 from hfmodem.shrike.p3progress import MailProgress
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
-from hfmodem.shrike.p4turn import Proposal, State, counter_ack
+from hfmodem.shrike.p4turn import Proposal, State
 from hfmodem.winlink import B2FSession, MailClient
 from hfmodem.winlink.message import compose
 from hfmodem.winlink.session import _WAIT_FS, _THEIR_TURN
@@ -28,7 +28,7 @@ V3 = 'pactor-p4-bench-ve3kpg-40-force-20261010T230003Z-p4-mail--9e5567a3-e18f-46
 
 
 def waiting(clock, **kwargs):
-    m, a = machine(role='irs', data='body',  normal_ack='parity',
+    m, a = machine(role='irs', data='body',
                    prekey_lead=.025, hold_cycles=16, wall_clock=lambda: clock[0],
                    session_end=round(600*FS), managed_application=True, **kwargs)
     return m, a
@@ -102,7 +102,6 @@ def ws8(clock):
     m, a = waiting(clock)
     source(m, W8, [164])
     assert m._held_answer is not None
-    history = m._ack_chain, m._ack_chain
     at = seed(m, 992221, 21.601, 22., 1112221)
     assert (m._held_answer, m._last_ack, m._last_body_ack, m.acked_counter) == (None,)*4
     assert m._handoff_ticket == m._receive_boundary == at
@@ -111,7 +110,8 @@ def ws8(clock):
         refusal(m, seconds)
         idle(m, at+i*CYCLE)
     assert m._handoff_ticket == m._receive_boundary == at
-    assert (m._ack_chain, m._ack_chain) == history
+    # Sending puts the register back to V27 (k0003 1474.961).
+    assert m._register == 'V27'
     return m, a, at
 
 
@@ -400,10 +400,11 @@ def test_p4_settlement_arms_the_post_send_deadline():
     assert m.decide(2071832-m.lead).state == State.ISS_DATA
     m.keyed()
     clock[0] = 50.
-    assert refusal(m, name=counter_ack(m.last.status)).payload == bytes(proposal[31:])
+    # Each word unlike the one heard before takes a packet (S1 110.800, 112.050).
+    assert refusal(m, name='X27').payload == bytes(proposal[31:])
     assert progress.check().deadline is None
     m.keyed()
-    refusal(m, name=counter_ack(m.last.status))
+    refusal(m, name='V27')
     assert a.tx_acked_bytes == len(proposal) and not m.outbox.inflight
     assert progress.check() == (170., False, None)
 
@@ -463,13 +464,15 @@ def test_final_fq_answer_survives_success_only(ownership, failure):
     m.observe(packet(Kind.NORMAL, repeat_at/FS, 1, b'FQ\r', width=40), now=repeat_at)
     repeat_due = repeat_at+round(m.t[Kind.NORMAL]*FS)
     repeat_answer = m.decide(repeat_due-m.lead)
-    assert repeat_answer.word == held.word and m.can_key(repeat_answer)
+    # The repeat draws the other plain word (mon 4064.474 X27, 4068.219 V27).
+    assert (held.word, repeat_answer.word) == ('X27', 'V27') and m.can_key(repeat_answer)
     m.keyed()
     assert delivered == [b'FQ\r']
-    # The existing application-done peer-control route requests the turn.
+    # The existing application-done peer-control route requests the turn at
+    # an idle rung; a short announcing a long draws its word (DESIGN-NOTE 3f).
     peer_at = repeat_at+CYCLE
     control = replace(reg, observation=replace(reg.observation, kind=Kind.SHORT,
-        stream_sample=peer_at, frame=None, value=59, header='A', placed=True))
+        stream_sample=peer_at, frame=None, value=13, header='A', placed=True))
     m.observe(control, now=peer_at)
     request = m.decide(peer_at)
     assert request.state == State.IRS_BREAKIN
@@ -519,8 +522,9 @@ def test_final_fq_deferred_answer_redecides_to_repeat_request(failure):
         assert m._receive_epoch == epoch
         key_at = due+CYCLE
         answer = m.decide(key_at-m.lead)
+        # The first packet read on the link-up V27 draws X27 (k0003 1456.911).
         assert (answer.kind, answer.word, answer.state, answer.stream_sample) == (
-            Kind.WORD, 'V27', State.IRS_ANSWER, key_at)
+            Kind.WORD, 'X27', State.IRS_ANSWER, key_at)
         assert answer.ack_identity == (
             reg.observation.frame.status.byte, reg.observation.frame.data)
         assert answer.purpose is None
@@ -570,7 +574,7 @@ def test_final_fq_preserves_breakin_and_hard_bounds(ceiling):
     peer_at = 10*FS+CYCLE
     reg = packet(Kind.NORMAL, 10., 1, b'FQ\r', width=40)
     control = replace(reg, observation=replace(reg.observation, kind=Kind.SHORT,
-        stream_sample=peer_at, frame=None, value=59, header='A', placed=True))
+        stream_sample=peer_at, frame=None, value=13, header='A', placed=True))
     m.observe(control, now=peer_at)
     request = m.decide(peer_at)
     assert request.state == State.IRS_BREAKIN
@@ -589,7 +593,10 @@ def test_final_fq_preserves_breakin_and_hard_bounds(ceiling):
             now = m.last.stream_sample+CYCLE-m.lead
             m.silence(now)
             request = m.decide(now)
-        assert m.reason == 'break-in unanswered'
+        # Unanswered requests are no bound: every taped close follows a grant
+        # (k0003 1533.338, 1535.188, 1537.038; mon 4128.498, 4129.747).
+        assert request.state == State.IRS_BREAKIN and m.reason is None
+        return
     assert m.state == State.DOWN and a.tx_acked_bytes == 0
 
 
@@ -843,10 +850,11 @@ def test_generic_hold_readout_only_describes_its_live_interval():
 @pytest.mark.parametrize('managed', [False, True])
 @pytest.mark.parametrize('counted', [False, True], ids=['reset', 'counted'])
 def test_acquisition_preserves_nonmail_hold_until_payload_key(managed, counted):
-    m, a = machine(data='body',  hold_cycles=16,
-                   normal_ack='parity', managed_application=managed)
+    m, a = machine(data='body',  hold_cycles=16, managed_application=managed)
     m._data(10*FS)
     m.keyed()
+    # A receiver standing on V27 (k0078b 1605.36): the same word again draws the offer.
+    m._heard = 'V27'
     origin = m._hold_started
     # A full associated seed creates and keys the ordinary four-cycle offer.
     at = m.last.stream_sample+round(.930*FS)

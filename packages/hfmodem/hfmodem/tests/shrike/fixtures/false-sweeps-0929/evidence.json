@@ -3,7 +3,7 @@
   "excerpts": [
     {
       "arm": "0936",
-      "source_capture": "captures/onair-0929-0936/stream.flac",
+      "source_capture": "data/evidence/ba06efbc0fa078354208dbbd5de591935c190876764e71b3d4a5893084698d91/stream.flac",
       "source_sha256": "daa080995d68d01992f49b1e4bf431c85f932809f3d629e424af8f46629154aa",
       "source_start_sample": 2015808,
       "onset_seconds": 42.246,
@@ -12,7 +12,7 @@
     },
     {
       "arm": "0936",
-      "source_capture": "captures/onair-0929-0936/stream.flac",
+      "source_capture": "data/evidence/ba06efbc0fa078354208dbbd5de591935c190876764e71b3d4a5893084698d91/stream.flac",
       "source_sha256": "daa080995d68d01992f49b1e4bf431c85f932809f3d629e424af8f46629154aa",
       "source_start_sample": 2196096,
       "onset_seconds": 46.002,
@@ -21,7 +21,7 @@
     },
     {
       "arm": "0936",
-      "source_capture": "captures/onair-0929-0936/stream.flac",
+      "source_capture": "data/evidence/ba06efbc0fa078354208dbbd5de591935c190876764e71b3d4a5893084698d91/stream.flac",
       "source_sha256": "daa080995d68d01992f49b1e4bf431c85f932809f3d629e424af8f46629154aa",
       "source_start_sample": 3095952,
       "onset_seconds": 64.749,
@@ -30,7 +30,7 @@
     },
     {
       "arm": "0936",
-      "source_capture": "captures/onair-0929-0936/stream.flac",
+      "source_capture": "data/evidence/ba06efbc0fa078354208dbbd5de591935c190876764e71b3d4a5893084698d91/stream.flac",
       "source_sha256": "daa080995d68d01992f49b1e4bf431c85f932809f3d629e424af8f46629154aa",
       "source_start_sample": 3335616,
       "onset_seconds": 69.742,
@@ -39,7 +39,7 @@
     },
     {
       "arm": "2253",
-      "source_capture": "captures/onair-0929-2253/stream.flac",
+      "source_capture": "data/evidence/7c0867b7b14f87f96d431137573358b6940eee8c0fe57900fd42264feb8ba4b4/stream.flac",
       "source_sha256": "f16d19d88bbf9c8c5450c1733a2405b719abba3b82b94f10f25ea0ec8699793b",
       "source_start_sample": 1895808,
       "onset_seconds": 39.746,
@@ -48,7 +48,7 @@
     },
     {
       "arm": "2253",
-      "source_capture": "captures/onair-0929-2253/stream.flac",
+      "source_capture": "data/evidence/7c0867b7b14f87f96d431137573358b6940eee8c0fe57900fd42264feb8ba4b4/stream.flac",
       "source_sha256": "f16d19d88bbf9c8c5450c1733a2405b719abba3b82b94f10f25ea0ec8699793b",
       "source_start_sample": 2314992,
       "onset_seconds": 48.479,

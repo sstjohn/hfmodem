@@ -669,3 +669,25 @@ def test_guard_clamp_updates_all_planner_limits(capsys):
     cfg = config.clamp_key_limits(config.parse(raw, environ={}), ceiling_s=5, source="guard")
     assert (cfg.rig.max_key_s, cfg.rig.voice_max_key_s, cfg.rig.tune_max_key_s) == (5, 5, 5)
     assert "guard's 5 s key limit" in capsys.readouterr().err
+
+
+def test_a_pactor_pty_expands_the_home_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    raw = base(); raw["protocols"]["pactor"] = {"enabled": True, "host": "ptc", "pty": "~/radio/ptc"}
+    assert config.parse(raw).protocols["pactor"].pty == str(tmp_path / "radio/ptc")
+
+
+@pytest.mark.parametrize('section, minimum', [('', 15), ('\n[beacon]\nmin_interval_min = 5\n', 5)])
+def test_the_beacon_minimum_defaults_to_fifteen_minutes_and_takes_an_override(tmp_path, section, minimum):
+    f = tmp_path / "station.toml"
+    f.write_text(EXAMPLE.read_text(encoding="utf-8") + section, encoding="utf-8")
+    assert config.load(f, environ={}).beacon.min_interval_min == minimum
+
+
+@pytest.mark.parametrize('value', ['4', '5.5', 'true'])
+def test_a_beacon_minimum_under_five_minutes_is_refused(tmp_path, value):
+    f = tmp_path / "station.toml"
+    f.write_text(EXAMPLE.read_text(encoding="utf-8") + f'\n[beacon]\nmin_interval_min = {value}\n',
+                 encoding="utf-8")
+    with pytest.raises(config.ConfigError, match=r'\[beacon\] min_interval_min'):
+        config.load(f, environ={})

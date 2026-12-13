@@ -230,16 +230,18 @@ def _calling(variant="%"):
     return arq, io_
 
 
-def test_a_robust_answer_brings_the_link_up_with_us_sending():
+def test_a_robust_answer_opens_link_setup_with_us_sending():
     arq, io_ = _calling()
     arq.on_rx_robust_answer(0)
-    assert arq.state == State.CONNECTED and arq.role == ISS
+    assert arq.state == State.CONNECTING and arq.robust_setup and arq.role == ISS
     assert arq.robust_answer == 0 and arq.dxcall == "KB5LZK"
-    assert "robust answer (entry 0) -> link up" in io_.lines
+    assert "robust answer entry 0 -> link setup" in io_.lines
     arq.note_peer_heard()
     arq.on_cycle()
     assert io_.bursts == 1
     assert not any("still transmitting" in line for line in io_.lines)
+    arq.on_robust_callsign_taken()
+    assert arq.state == State.CONNECTED and not arq.robust_setup
 
 
 def test_only_a_robust_call_is_answered_this_way():
@@ -291,10 +293,10 @@ def _air(tmp_path, *flags):
     return log.getvalue()
 
 
-def _after(log):
+def _after(log, banner="** CONNECTED"):
     assert "robust answer: 0 (052D56)" in log, log
-    assert "robust answer (entry 0) -> link up" in log, log
-    after = log[log.index("** CONNECTED"):]
+    assert "robust answer entry 0 -> link setup" in log, log
+    after = log[log.index(banner):]
     assert "GRID PLACED" not in log, log
     assert "still transmitting" not in after, after
     return after
@@ -370,7 +372,8 @@ def test_p3_starts_bridge_in_next_slot_and_waits_for_entry6(tmp_path, monkeypatc
     _script_wav(tmp_path / "peer.wav", "1" * 16, d_ms)
     keyed = _keyed(monkeypatch)
     log = _air(tmp_path, "--after-robust", "p3")
-    after = _after(log)
+    after = _after(log, "** LINK FAILURE with K7ABC **")
+    assert "** CONNECTED" not in log and "-> CONNECTED" not in log, log
     calls = [slot for slot, what, _ in keyed if what.startswith("connect")]
     slot, what, n = next(k for k in keyed if not k[1].startswith("connect"))
     assert slot == calls[-1] + 1, keyed

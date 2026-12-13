@@ -44,6 +44,8 @@ def empty_hold(obs, counter=0):
     m._first_data = False
     m._data(obs.stream_sample - round(.930 * FS))
     m.keyed()
+    # 0058's peer had stood on V27 since 37.845, so V27 again takes nothing.
+    m._heard = 'V27'
     return m, a
 
 
@@ -192,11 +194,10 @@ def test_k0003_checked_empty_reply_yields_and_peer_resumes():
 
 
 @pytest.mark.parametrize('case', ['partial', 'weak', 'unexpected', 'expired', 'duplicate',
-                                 'unrelated', 'queued', 'inflight', 'odd', 'long-extent'])
+                                 'unrelated', 'queued', 'inflight', 'long-extent'])
 def test_0058_seed_does_not_override_ack_or_unsettled_bytes(case):
     obs = recorded_word('0930-0058', 44.096)
-    m, a = empty_hold(obs, 1 if case == 'odd' else 0)
-    m.normal_ack = 'parity'
+    m, a = empty_hold(obs)
     if case in ('queued', 'inflight'):
         a.on_host_data(b'not accepted')
         if case == 'inflight':
@@ -412,7 +413,7 @@ def test_real_driver_keys_handback_and_reads_reply(monkeypatch, arm, reply):
     offers = [e for e in tx.p4_probe.emissions if e.get('status') == 0x40]
     assert len(offers) == 1
     assert (offers[0]['audio_start']-last['audio_start']) % CYCLE == 0
-    np.testing.assert_array_equal(waves[0], p4breakintx.changeover_packet(b'', 0x40))
+    np.testing.assert_array_equal(waves[0], p4breakintx.changeover_packet(b'', 0x40, word_render='stock'))
     if reply == 'seed':
         assert any(e['event'] == 'handback-seed' for e in tx.p4_probe.link_events)
         idles = [e for e in rx.emissions if e.kind == Kind.NORMAL]
@@ -447,7 +448,7 @@ def test_recorded_2118_full_driver_keys_seed_fallback_without_deadline_refusal()
     tx.p4_probe.emissions = [dict(audio_start=e['audio_start'], audio_end=e['audio_end']) for e in pre]
     o = tx.p4_link_options
     o.p4_data, o.p4_hold_cycles = 'body', 16
-    o.p4_normal_ack, o.p4_breakin = 'parity', 'body'
+    o.p4_breakin = 'body'
     o.p4_link_timeout = 70-live.pos/FS
     onair._run_p4_link(tx, live, onair._MasterGrid(pre[0]['audio_start'], CYCLE, 0,
                          packet_n=36000, cs_n=12000, d_max_n=4800))

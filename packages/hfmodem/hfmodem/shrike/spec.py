@@ -368,7 +368,7 @@ TEMPLATE = bytes((0x0F, 0x8F, 0x87, 0xC7, 0xC3, 0xE3, 0xE1, 0xF1,
                   0xF0, 0x78, 0x78, 0x3C, 0x3C, 0x1E, 0x1E))
 """The walking-bit pattern a PACTOR-III station writes where it has no data.
 
-MEASURED off `rf-corpus/PIII_Complete_1`, which is the only genuine PACTOR-III
+MEASURED off `PIII_Complete_1`, which is the only genuine PACTOR-III
 reference we hold, and it is the same fifteen bytes in three different places:
 the 62-byte header field of pactor3.md §14, the entry packet of §17.1
 (`0f 8f 87 c7 c3 1a 66 89` -- five bytes of it, the status byte, the CRC), and

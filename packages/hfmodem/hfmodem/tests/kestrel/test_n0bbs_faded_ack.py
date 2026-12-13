@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """The native final ACK had a faded first fixed preamble pair, not a missing tail."""
+from hfmodem.tests.evidence import optional_path as evidence_path
 import hashlib
 import json
 import numpy as np
 import pytest
 from scipy.io import wavfile
-from hfmodem.tests.evidence import CORPUS, TREE, require_input
+from hfmodem.tests.evidence import CORPUS, require_input
 from hfmodem.contact.slots import Mixer
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
 from .test_responder_control_stream import station, feed
@@ -15,7 +16,7 @@ from .test_idle_poll import clock as clock
 ORIGINAL=b'15 de W9SSJ <R-08>12 <LOC:EN63bb>7 hello?\n'
 # The final ACK is keyed to the gateway's own callsign, so its provenance stays
 # in the development tree beside the corpus recording it names.
-PROVENANCE=TREE/'working/withheld-fixtures/bbs-turn-loop-1024/provenance.json'
+PROVENANCE=evidence_path('data/evidence/d0b35b48ea9e12d221ec8c0277be56582df2fcb2ef552d057a112802e635b82f/provenance.json')
 
 
 def pending(caller='N0BBS'):

@@ -535,7 +535,7 @@ INTEROP_OPEN = """\
   same bursts, unioned over three of its runs: Hamming distance 0 of 280 graded
   bits, thirty-one times over. Reproduce it with
 
-      working/pactor/analysis/p2/verify.py
+      the PACTOR-2 waveform verification helper
 
   which prints, per burst, the anchor, the arrangement, the field this package
   decodes, that decoder's own payload for it, and the distance between them. It
@@ -648,7 +648,7 @@ INTEROP_OPEN = """\
   against the monitor, and reads NO LEVEL AT ALL against the alphabets it
   carried until 2026-08-03.
 
-  IT IS A REGRESSION FIXTURE NOW. `rf-corpus/regress` carries both recordings that
+  IT IS A REGRESSION FIXTURE NOW. `regress` carries both recordings that
   have byte-level reference fields, as `pos_p2_sl3_hb9ak` and `pos_p2_sl3_hb9ak_055156`, with the
   known fields beside each, and the `p2fields` decoder grades decodes against
   those bytes rather than against a verdict -- the only fixtures in that suite
@@ -773,7 +773,7 @@ See docs/protocols/pactor/pactor2.md §1.3 for the symbol clock, §3 for the
 interleaver, §5.10 for the coding chain and its accepted test vector, §7.6 for the blind scan and its trial counts, and §7.9 for the
 anchored scan, its calibration and the arbiter question, and §7.12 for the three
 measured alphabet origins and the monitor that reads what they emit.
-working/pactor/analysis/p2/anchored.py runs the anchored arms."""
+the PACTOR-2 anchored replay helper runs the anchored arms."""
 
 
 def test_verdict() -> None:

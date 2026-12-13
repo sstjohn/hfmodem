@@ -10,7 +10,7 @@ independent PACTOR monitor reads a fully self-generated connect back as
 `###CONNECT: [Normal Call: N1CALL]`.
 
 FRAME STRUCTURE, as it goes on air and as the real DL6MAA connect in
-captures/real_connect_only.wav carries it:
+data/evidence/0e7d64980275f9e0d82eb6ceff1c45c80fac2f55355f69d385811d63e0808aa3/real_connect_only.wav carries it:
 
 A connect burst is ONE dual-rate FSK frame, continuous phase, 0.960 s:
   * Address section    -- 9 bytes at 100 Bd  (the primary copy)      0.72 s
@@ -193,9 +193,8 @@ CALL_B_RESIDUE = 0xF0B8
 def call_b_address(callsign: str) -> str:
     """The 8-character address field: the callsign repeated on a space, cyclically.
 
-    Derived from the tapes rather than from any published text, and all seven
-    known-good idents agree: `K6SDR` goes out as `K6SDR K6`, `AJ7C` as `AJ7C AJ7`,
-    the 6-character `KD4JWF` as `KD4JWF K`. The field is always full; the space is
+    The seven measured idents use a space separator: `K6SDR` becomes `K6SDR K6`,
+    `AJ7C` becomes `AJ7C AJ7`, and `KD4JWF` becomes `KD4JWF K`. The field is always full; the space is
     a separator, and it doubles as the receiver's terminator, which is why a
     monitor prints only the part before it. An 8-character callsign fills the
     field exactly and carries no space at all.
@@ -335,15 +334,15 @@ DATA_FIELD = {100: 8, 200: 20}   # payload bytes per speed level
 # with whatever the packet it repeats went out with. Reading it as "0xAA means
 # fresh, 0x55 means a repeat" is what this said, and the air says otherwise:
 # W4DNA's link-setup announcement is retransmitted on five consecutive cycles in
-# captures/offair_KE5YTA_p3.wav and every copy carries header 0xAA. (The same
+# data/evidence/8bd1e789c32a7d39e701edcc67c757f9d25a1e132bdaa0e9637557f0159f0e08/offair_KE5YTA_p3.wav and every copy carries header 0xAA. (The same
 # five bursts settle the shift question -- they alternate polarity strictly.)
 #
 # Link setup pins the phase: after the first valid control signal the caller
 # sends "das erste normale Datenpaket mit Head=AA (HEX) und Paketzaehler=1". So
-# the header follows the counter's low bit during the initial sending turn.
-# A break-in starts a new turn whose first ordinary packet is count 1/head55;
-# a speed-down also resets the retained packet's header to55. The host must
-# therefore preserve the current header phase separately and pass it below.
+# the header follows the counter's low bit, and a break-in restarts that phase:
+# the new sender's first ordinary packet is count 1/headAA again. A speed-down
+# resets the retained packet's header to 55, so the host keeps the current
+# header phase separately and passes it below.
 #
 # This was 0x00, which is neither.
 SYNC_HEADER = 0x55               # sync packet; even counter in the setup phase
@@ -477,9 +476,9 @@ def data_packet(payload: bytes, baud: int = 100, packet_count: int = 0,
 
     `payload` is 8-bit data, right-padded with `IDLE` (0x1E, not 0x00) or
     truncated to the speed level's field size. `baud` is 100 (8-byte field) or 200 (20-byte field).
-    `header` defaults to the initial sending turn's counter/header phase.
-    A live host supplies its current phase explicitly after a break-in or
-    speed-down; retransmissions retain that header with the same information.
+    `header` defaults to the counter's own phase. A live host supplies its
+    current phase explicitly after a speed-down; retransmissions retain that
+    header with the same information.
 
     The payload has to be a character stream already -- `compress.transparent`
     is what makes one out of arbitrary bytes. Padding is indistinguishable from
@@ -705,6 +704,16 @@ def control_signal(index: int, *, repeats: int = 1, amp: float = 0.11,
     return amp * np.cos(phase)
 
 
+def robust_answer(word: int, *, amp: float = 0.11, invert: bool = False) -> np.ndarray:
+    """A Robust Connect answer: one twenty-bit CS-burst word at 100 Bd, LSB first.
+
+    The called station's FSK reply to a Robust Call, on the call's shift in
+    the call's own cycle and complemented on each cycle after, as KB5LZK and
+    NC3Z key it (`p1rx.ROBUST_CS_HEARD`)."""
+    bits = [(word >> i) & 1 for i in range(20)]
+    return amp * np.cos(2 * np.pi * np.cumsum(_fsk_freqs(bits, FS // 100, invert)) / FS)
+
+
 def _fsk_burst(data: bytes, baud: int, phase0: float, amp: float,
                invert: bool = False) -> np.ndarray:
     """Continuous-phase FSK for `data`, LSB-first, MARK=1/SPACE=0 (inverted)."""
@@ -795,8 +804,8 @@ def breakin_packet(payload: bytes = b"", baud: int = 100, *,
     """One changeover packet: [CS3 head][field][status][CRC-16], 960 ms.
 
     The counter resets to 0 across a direction change, so `packet_count` defaults
-    to it; the packet after this one is the first of the new direction and carries
-    header 0x55.
+    to it; the packet after this one is the first of the new direction, counter 1
+    under header 0xAA.
     """
     head = breakin_head(baud)
     n = BREAKIN_FIELD[baud]

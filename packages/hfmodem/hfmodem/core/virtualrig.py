@@ -3,7 +3,7 @@
 
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 
 from hfmodem.core import band
 from hfmodem.core.rates import CARD_RATE_HZ
@@ -26,6 +26,7 @@ class VirtualRig:
         self._token = None
         self._seq = 0
         self._lock = threading.RLock()
+        self._dial_pins = 0
 
     @property
     def keyed(self):
@@ -35,10 +36,22 @@ class VirtualRig:
         with self._lock:
             return self._dial_hz
 
+    @contextmanager
+    def pin_dial(self):
+        with self._lock:
+            self._dial_pins += 1
+        try:
+            yield self._dial_hz
+        finally:
+            with self._lock:
+                self._dial_pins -= 1
+
     def tune(self, centre_hz):
         with self._lock:
             if self.keyed:
                 raise RigError("refusing to retune while keyed")
+            if self._dial_pins:
+                raise RigError("refusing to retune a pinned dial")
             self._dial_hz = band.dial_hz(centre_hz)
 
     def arm(self, *, prove_ptt=True):

@@ -210,7 +210,7 @@ def test_protocol_rx_reset_preserves_ledger_queue_and_recovery():
 
 
 def test_launcher_adapter_uses_owner_and_cancels_on_generator_close(tools):
-    from varac_chat import received_retune_adapter
+    from chat_terminal import received_retune_adapter
     runtime, first, modem, events = setup()
     first.cancel()
     runtime._service_retune()

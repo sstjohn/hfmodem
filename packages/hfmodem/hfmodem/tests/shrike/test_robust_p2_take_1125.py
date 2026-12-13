@@ -111,6 +111,7 @@ def test_claim_resume_refusal_does_not_key(reason):
 
 def test_resumed_bridge_grant_preserves_displaced_p1_payload():
     host = _robust_host()
+    host.arq.on_robust_callsign_taken()     # a P1 link, as the bridgeless arms take it
     host.arq.on_host_data(b'HELLO')
     host.tick()
     assert host.arq._inflight.payload == b'HELLO'
@@ -232,7 +233,7 @@ def test_bridge_grant_does_not_acknowledge_queued_message(tmp_path, monkeypatch)
 
     def accepted(arq, entry):
         answer(arq, entry)
-        arq.on_host_data(b'HELLO')
+        arq.io._admit_terminal(b'HELLO')
 
     monkeypatch.setattr(PactorArq, 'on_rx_robust_answer', accepted)
     grants = []
@@ -247,7 +248,8 @@ def test_bridge_grant_does_not_acknowledge_queued_message(tmp_path, monkeypatch)
     monkeypatch.setattr(PtcHost, 'take_bridge_grant', granted)
     run = invites._run(tmp_path, monkeypatch, 'F', tape=_claim_tape())
     pending = (5, 0, b'HELLO', 0, 0)
-    assert grants == [(True, pending, pending)], grants
+    # Typed during setup, the message reaches the link with the grant.
+    assert grants == [(True, (0, 0, b'', 0, 0), pending)], grants
     resent = [r for r in peer.keys if r['protocol'] is spec.Protocol.PACTOR3
               and r['what'].startswith('SL') and not r['entry'] and r['payload'] == b'HELLO']
     assert resent and all(r['confirmed'] == 0 for r in resent), run.log

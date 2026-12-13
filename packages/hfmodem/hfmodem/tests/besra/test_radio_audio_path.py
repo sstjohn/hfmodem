@@ -301,7 +301,7 @@ def test_a_frame_the_window_edge_cuts_is_still_held_for_the_whole_one():
     """The other half, and the reason the hold-back exists at all: a frame the newest
     edge cuts is sighted at the same position as the complete one, so the truncated
     sighting wins `DEDUP_S` and suppresses it. Measured on
-    `rf-corpus/7102k_065457.wav`, where 3 of the 4 ConReqs are first seen with ~1.1 s
+    `7102k_065457.wav`, where 3 of the 4 ConReqs are first seen with ~1.1 s
     of themselves still to come; reproduced here, where every window edge from 1.5 s
     to 2.4 s reads this ConReq as ok=False with no callsign at all.
 
@@ -478,7 +478,7 @@ def _hissy_channel() -> np.ndarray:
 def test_a_channel_that_never_goes_quiet_still_delivers():
     """The defect this receive path exists for: the gate opened above an absolute
     200 int16 RMS and closed on quiet, so on a receiver whose own floor sits above
-    200 it opened once and never closed. Measured on `rf-corpus/7102k_065457.wav`,
+    200 it opened once and never closed. Measured on `7102k_065457.wav`,
     44 s of real off-air audio: not one 0.1 s block under 200, zero bursts, nothing
     reached the modem at all. Nothing here is gated, so the floor is irrelevant."""
     audio = _hissy_channel()

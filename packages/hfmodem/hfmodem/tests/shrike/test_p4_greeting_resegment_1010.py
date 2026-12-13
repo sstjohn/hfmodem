@@ -80,8 +80,7 @@ SPEED_CONTROLS = [
 
 
 def recording():
-    m, arq = machine(role='irs', data='body',  normal_ack='parity',
-                     long_ack='counter-even-t27',
+    m, arq = machine(role='irs', data='body',
                      prekey_lead=.025)
     events = []
     m.adapter.host = SimpleNamespace(deliver=lambda data: events.append(('data', data)),
@@ -134,7 +133,8 @@ def test_k4msu_shrink_preserves_all_source_and_ack_stall():
             assert (len(m.adapter._covered), m.adapter._source_width) == {
                 38.510: (128, 128), 41.010: (128, 40), 88.514: (88, 37),
                 91.012: (51, 40)}[at]
-    assert answers == ['V27']*5+['X27']+['V27']*3
+    # Each decoded copy draws the word we did not key last (mon 4064.474 X27, 4068.219 V27).
+    assert answers == ['X27', 'V27']*4+['X27']
     assert stream(events).count(b'K4MSU Winlink Gateway') == 1
     assert stream(events).count(b'W9SSJ has') == 1
     assert b'\x01' not in stream(events)
@@ -150,14 +150,14 @@ def test_k4msu_shrink_preserves_all_source_and_ack_stall():
     m, events = recording()
     expected = b''
     prior = None
-    for kind, at, status, data in GOOD:
+    for i, (kind, at, status, data) in enumerate(GOOD):
         answer = receive(m, kind, at, status, data)
         identity = status, data
         if identity != prior:
             expected += spec.field_payload(data[3:] if status == 0x82 else data)
         prior = identity
         assert stream(events) == expected
-        assert answer.word == ('X27' if status & 3 in (0, 2) else 'V27')
+        assert answer.word == ('X27', 'V27')[i % 2]
     assert expected.endswith(b'CMS via K4MSU >\r')
     assert b'101 daily minutes' in expected and expected.count(b'W9SSJ has') == 1
     assert b'\x01' not in expected and b'\x1e' not in expected
@@ -197,7 +197,8 @@ def test_resegment_transaction_and_epoch_boundaries(case, counted_kind):
                               value=49, header='B', walsh_peak=64)
             m.observe(RegisteredObservation(obs, Registered.NEW), now=at)
             answer = m.decide(at+round(m.t[Kind.SHORT]*FS)-m.lead)
-            assert answer.word == 'X27'
+            # U27 to any robust short v48 and up (S3 4.350).
+            assert answer.word == 'U27'
             m.keyed()
             assert m._opening_negotiated
         assert m._receipt is not None
@@ -302,7 +303,7 @@ def test_k4msu_restart_at_speed_change():
         assert stream(events) == expected
         assert m.state == State.IRS_ANSWER
         assert len(m.adapter._covered) <= 69
-    assert answers == ['X27']+['V27']*3+['T27']*2+['X27']*2
+    assert answers == ['X27', 'V27']*4
     assert results[1:] == [(0, 40), (40, 0), (40, 0), (40, 29),
                           (69, 0), (0, 39), (39, 0)]
     assert events == [('data', BODY), ('data', A),
@@ -315,7 +316,7 @@ def test_k4msu_restart_at_speed_change():
     repeats = [row for row in m.link_events if row['event'] == 'acked-repeat'
                and row['at'] >= round(29.754*FS)]
     assert [(row['at'], row['word']) for row in repeats] == [
-        (round(33.504*FS), 'T27'), (round(41.003*FS), 'X27')]
+        (round(33.504*FS), 'V27'), (round(41.003*FS), 'V27')]
     assert not any(row['event'] == 'turn' for row in m.link_events)
 
 
@@ -323,17 +324,15 @@ def test_k4msu_restart_at_speed_change():
 def test_recorded_ordinary_speed_changes(rows):
     m, events = recording()
     expected = b''
-    for row in rows:
+    for i, row in enumerate(rows):
         answer = receive(m, *row)
         expected += spec.field_payload(row[3])
         assert stream(events) == expected
         assert m.adapter.result.replayed_source_bytes == 0
         assert m.adapter.result.new_source_bytes == len(spec.field_payload(row[3]))
         assert not m.adapter.result.resegmented
-        if row[0] == Kind.LONG:
-            assert answer.word == ('X27' if row[2] & 1 else 'T27')
-        else:
-            assert answer.word == ('X27' if row[2] & 3 in (0, 2) else 'V27')
+        # No T27 to data: the long draws the other plain word (S2 41.220 X27 to RL).
+        assert answer.word == ('X27', 'V27')[i]
     assert b'\x1e' not in expected
 
 

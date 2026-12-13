@@ -63,8 +63,8 @@ class CatalogueTests(unittest.TestCase):
         entry.pop('source_recording')
         self.assertFalse(catalogue.admissible(entry, recording_evidence=(manifest, [verified])))
 
-    def test_varac_needs_decoded_remote_text_and_peer_arq_or_acknowledged_close(self):
-        entry = copy.deepcopy(next(e for e in self.data['entries'] if e['activity'] == 'VarAC chat'))
+    def test_vchat_needs_decoded_remote_text_and_peer_arq_or_acknowledged_close(self):
+        entry = copy.deepcopy(next(e for e in self.data['entries'] if e['activity'] == 'VARA chat'))
         self.assertTrue(catalogue.admissible(entry))
         exchange = entry['chat_exchange']
         # Our own text does not need a receive decoder or a retained contact end.
@@ -89,9 +89,9 @@ class CatalogueTests(unittest.TestCase):
         exchange['rx'] = []
         self.assertFalse(catalogue.admissible(entry), 'An acknowledged close still requires remote text')
 
-    def test_varac_all_85_candidates_have_original_evidence_and_new_decisions(self):
+    def test_vchat_all_85_candidates_have_original_evidence_and_new_decisions(self):
         from collections import Counter
-        candidates = [c for c in self.data['candidates'] if c.get('activity') == 'VarAC chat']
+        candidates = [c for c in self.data['candidates'] if c.get('activity') == 'VARA chat']
         self.assertEqual(len(candidates), 85)
         self.assertEqual(Counter(c['decision'] for c in candidates), {'admit': 5, 'hold': 80})
         for candidate in candidates:
@@ -105,7 +105,7 @@ class CatalogueTests(unittest.TestCase):
                 self.assertTrue(review['received_text'])
                 self.assertTrue(review['acknowledged_tx'])
                 self.assertTrue(review['moved_files'])
-        entries = [e for e in self.data['entries'] if e['activity'] == 'VarAC chat']
+        entries = [e for e in self.data['entries'] if e['activity'] == 'VARA chat']
         self.assertEqual(Counter(e['band'] for e in entries), {'20 m': 4, '40 m': 1})
         self.assertEqual(Counter(e['peer'] for e in entries),
                          {'KQ4QWH': 2, 'N5YYF': 1, 'KL7QR': 1, 'VE2IMS': 1})
@@ -113,12 +113,20 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(portable['connected_peer'], 'N1ZZZ')
         self.assertEqual(portable['started_utc'], '2026-10-25T19:20:33Z')
         self.assertTrue(all('two-way text decoded' not in e['label'] for e in entries))
-        self.assertIn('unreachable', self.data['inventory']['varac_rule_review']['windows_adif'])
+        self.assertIn('unreachable', self.data['inventory']['vchat_rule_review']['windows_adif'])
         self.assertEqual(min(e['started_utc'] for e in entries), '2026-10-25T20:22:45Z')
         self.assertEqual(max(e['started_utc'] for e in entries), '2026-11-08T21:17:43Z')
 
-    def test_recovered_varac_audio_uses_pinned_contact_windows(self):
-        entries = [e for e in self.data['entries'] if e['activity'] == 'VarAC chat']
+    def test_recovered_vchat_audio_uses_pinned_contact_windows(self):
+        # Pin the original metadata bytes, independent of its storage location.
+        expected_provenance = {
+            '2026-11-08-211743-ve2ims-vara-chat': 'b7490bfe773f7596beb7bca04b44c885b0a94325feb52951bdf6100ad29cd03d',
+            '2026-10-26-002838-kq4qwh-vara-chat': 'e19b9357451401a6f7d328a8768124e9603f2e30dfdab951dc058f2c2efd2656',
+            '2026-10-25-220410-kl7qr-vara-chat': '5bb5d0b558209d8329f57027a78e80fff12fa7ad28ed7072e68d31e9fdbd0f01',
+            '2026-10-25-212940-kq4qwh-vara-chat': 'a49ca1084446bcd61f884c8d870ab197e394661a4910e0bdc2750a89dc2bbf67',
+            '2026-10-25-202245-n5yyf-vara-chat': 'f370c6389f7004e81bc6625b25f55e5b21a2977d43d2cd36ffee48d5da5bcc7b',
+        }
+        entries = [e for e in self.data['entries'] if e['activity'] == 'VARA chat']
         recorded = [e for e in entries if e['assets']]
         self.assertEqual(len(recorded), 5)
         for entry in recorded:
@@ -130,8 +138,8 @@ class CatalogueTests(unittest.TestCase):
                 self.assertGreater(asset['bytes'], 0)
                 self.assertRegex(asset['sha256'], r'^[0-9a-f]{64}$')
                 window = entry['audio_selection']
-                self.assertIn('/vara-chat/arms/', window['provenance'])
-                self.assertRegex(window['provenance_sha256'], r'^[0-9a-f]{64}$')
+                self.assertEqual(Path(window['provenance']).name, 'provenance.json')
+                self.assertEqual(window['provenance_sha256'], expected_provenance[entry['id']])
                 seconds = (window['last_sample'] - window['first_sample']) / window['sample_rate']
                 self.assertAlmostEqual(entry['source_recording']['duration_s'], seconds, places=6)
                 self.assertAlmostEqual(entry['duration_s'], seconds, delta=.05)
@@ -186,7 +194,7 @@ class CatalogueTests(unittest.TestCase):
                 self.assertAlmostEqual(entry['duration_s'], entry['source_recording']['duration_s'], delta=.05)
                 self.assertNotIn('no listening derivative', ' '.join(entry.get('publication_limits', [])))
 
-    def test_varac_remote_station_text_and_message_body_are_distinct_from_controls(self):
+    def test_vchat_remote_station_text_and_message_body_are_distinct_from_controls(self):
         from logbook_catalogue import received_chat_text
         for text in ('<AWQ>', '<Q:-75>', '<QSYF>000007104250</QSYF>', '<SF:offer.txt|123>',
                      '<BL:No file>', 'W1ABC> 16:00:00 / BEACON / 40m / +01dB'):
@@ -375,6 +383,21 @@ class CatalogueTests(unittest.TestCase):
                             or c['decision'] == 'duplicate' for c in link))
         self.assertFalse(any('2026-12-08-143858' in e['id'] for e in entries.values()))
 
+    def test_pactor_4_delivery_names_its_dropped_link(self):
+        import logbook_pages as pages
+        mail = next(e for e in self.data['entries'] if e['id'] == '2026-12-13-002111-ws8eoc-pactor-4')
+        self.assertEqual((mail['mode'], mail['activity'], mail['band']), ('PACTOR-4', 'Winlink mail', '80 m'))
+        self.assertEqual((mail['outcome']['sent'], mail['outcome']['delivered'], mail['outcome']['close']), (1, 1, False))
+        self.assertEqual(mail['completion_evidence']['message_ids'], ['L2IGZZ32BX6G'])
+        self.assertTrue(catalogue.admissible(mail))
+        self.assertEqual(catalogue.public_outcome(mail), '1 sent · destination receipt confirmed · link dropped')
+        rows = {row['id']: row for row in pages.public_rows()}
+        self.assertIn('<span class="glyph" aria-hidden="true">◉</span>PACTOR-4</td>', pages.row_html(rows[mail['id']]))
+        page = pages.shell(mail, pages.manifest_for(mail))
+        self.assertIn('<span id="badge">PACTOR-4</span> · 80 m', page)
+        self.assertIn('Mail: 1 sent · destination receipt confirmed · link dropped', page)
+        self.assertIn('The link dropped after the message went over, with no close.', page)
+
     def test_recent_public_transcripts_select_transactions_without_product_greetings(self):
         for entry in self.data['entries']:
             if entry['started_utc'] < '2026-12-03T00:00:00Z':
@@ -423,7 +446,8 @@ class CatalogueTests(unittest.TestCase):
     def test_inventory_verdicts_use_original_completion_and_keep_gaps(self):
         admitted=[e for e in self.data['entries'] if catalogue.admissible(e)]
         self.assertTrue({'NS0A','N5TW','KB5LZK','W6IDS','K4MSU'}.issubset({e['peer'] for e in admitted}))
-        self.assertFalse(any(e['mode'] in ('PACTOR-2','PACTOR-4') for e in admitted))
+        self.assertFalse(any(e['mode'] == 'PACTOR-2' for e in admitted))
+        self.assertEqual([e['id'] for e in admitted if e['mode'] == 'PACTOR-4'], ['2026-12-13-002111-ws8eoc-pactor-4'])
         for candidate in self.data['candidates']:
             self.assertTrue(candidate['reason'])
         wc9p=next(c for c in self.data['candidates'] if c.get('peer')=='WC9P-10')
@@ -449,7 +473,7 @@ class CatalogueTests(unittest.TestCase):
     def test_public_index_excludes_internal_source_references_and_holds(self):
         import logbook_pages
         public=json.dumps(logbook_pages.public_rows())
-        for text in ['/Users/','working/','captures/','source_path','source_recording','credentials']:
+        for text in ['/' + 'Users/','working/','captures/','source_path','source_recording','credentials']:
             self.assertNotIn(text,public)
         self.assertIn('NS0A',public)
         self.assertIn('N5TW',public)
@@ -583,7 +607,7 @@ class CatalogueTests(unittest.TestCase):
     def test_every_mode_uses_template_without_public_gap_disclosures(self):
         import logbook_pages
         import recorded_exchange as exchange
-        for mode in ('PACTOR-1','PACTOR-3','VARA','ARDOP','Voice'):
+        for mode in ('PACTOR-1','PACTOR-3','PACTOR-4','VARA','ARDOP','Voice'):
             entry=(self.voice_fixture() if mode=='Voice' else
                    next(e for e in self.data['entries'] if e['mode']==mode and catalogue.admissible(e)))
             manifest=logbook_pages.manifest_for(entry)
@@ -632,7 +656,8 @@ class CatalogueTests(unittest.TestCase):
             '1 sent · destination receipt confirmed': '↑1 receipt✓',
             '3 received · link closed': '↓3 closed',
             'link closed': 'closed',
-            'VarAC chat · remote text received · peer ARQ receipt': 'chat rx✓ arq✓',
+            '1 sent · destination receipt confirmed · link dropped': '↑1 receipt✓ dropped',
+            'VARA chat · remote text received · peer ARQ receipt': 'chat rx✓ arq✓',
             'unfamiliar retained fact': 'unfamiliar retained fact',
         }
         for full, compact in cases.items():

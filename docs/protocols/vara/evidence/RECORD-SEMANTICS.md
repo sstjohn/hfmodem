@@ -55,7 +55,7 @@ Frame → MSB-first bits, zero-pad to N → **XOR whitener** → **turbo** → *
 - **Interleavers:** per record, stage-1 (channel) and stage-2 (turbo) permutations from `permutation(n, seed)` (Rnd rejection sampling), stage 2 continuing stage 1's stream. Seeds and lengths for BW2300's 16 records and BW500's 13 are `tablegen.BW2300` / `BW500`; `interleaver(bandwidth, stage, record)` gives each record's pair. On air they are used only at rec0-3 and BW500 rec0-3.
 - **CRC:** CRC-16/GENIBUS over the frame minus its last 2 bytes, big-endian (rx/varahf2300.py:399-404).
 - **Symbol mapping:** `gray_map(bpc)` closed form, bpc 2/3/4. Index law: `bin = ((alloc + stride·gray − first_bin) mod span) + first_bin`. Const law: PSK columns go through Gray, QAM columns are per-axis labelled (rx/varahf2300.py:326-341).
-- **Constellations:** `constellation(pos)` gives QPSK, 8PSK, 16QAM (corner 1.1) and 32-cross (1.5) (rx/tablegen.py:494-500). At this campaign’s source revision, 22 of 32 pos-4 labels were inferred. **All 32 pos-4 labels are observed in recordings.** The later [L16 waveform check](TABLE-bw2300-const.md#evidence-in-order-found) supersedes that count.
+- **Constellations:** `constellation(pos)` gives QPSK, 8PSK, 16QAM (corner 1.1) and 32-cross (1.5) (rx/tablegen.py:494-500). The constructor supplies 32 pos-4 labels. The L16 waveform check covers all 32 labels.
 - **Regenerated tables:** whitener, both interleavers and `alloc_col3`/`map2_col3` come from the Rnd stream. `map1`, reference positions and Gray are closed form. `base_bins_col0/1/2`, `bw500_alloc(0)` and the BW2750 rec0-2 allocations are drawn from each record's gap (`tablegen.index_draws`); `grid480` is a measured literal.
 
 ## 4. What rows 9-15 assume, and what is unknown

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from hfmodem.contact import varac as v
+from hfmodem.contact import vchat as v
 from hfmodem.contact.bbs import HostCatalog
 from hfmodem.kestrel.host.server import HostSession
 from hfmodem.kestrel.host.audio_runtime import AudioHostRuntime
@@ -24,7 +24,7 @@ from hfmodem.kestrel.vara import vara_arq as arq
 
 @pytest.mark.parametrize('snr,wire', [(125., '<R+99>'), (-125., '<R-99>'), (12.4, '<R+12>')])
 def test_opening_report_fits_observed_two_digit_field(snr, wire):
-    from hfmodem.tests.contact.test_varac import Desk
+    from hfmodem.tests.contact.test_vchat import Desk
 
     desk = Desk()
     desk.hear(f'SN {snr}', 'CONNECTED W9SSJ N1CALL 500')

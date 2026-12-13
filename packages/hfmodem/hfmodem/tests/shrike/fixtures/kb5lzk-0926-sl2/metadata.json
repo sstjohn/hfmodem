@@ -1,7 +1,7 @@
 [
   {
     "file": "hold23.wav",
-    "source": "captures/onair-0926-1920/stream.flac",
+    "source": "data/evidence/de43a5e455810cee39df7d2559bdb8b1a5f34c609e727b982f0eb45b6ed1b99b/stream.flac",
     "hold": 23,
     "fs": 12000,
     "start": 2385168,
@@ -17,7 +17,7 @@
   },
   {
     "file": "hold31.wav",
-    "source": "captures/onair-0926-1920/stream.flac",
+    "source": "data/evidence/de43a5e455810cee39df7d2559bdb8b1a5f34c609e727b982f0eb45b6ed1b99b/stream.flac",
     "hold": 31,
     "fs": 12000,
     "start": 2865168,

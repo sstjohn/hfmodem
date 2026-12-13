@@ -60,9 +60,9 @@ starts observing, with no devices open.
 For development without hardware, use the replay configuration in
 `examples/replay.toml`.
 
-**`control`** has no default. `local` means an operator is at the control point;
-`automatic` means the station answers on its own, which is what `listen = true`
-amounts to. The profile checks use this setting.
+**`control`** has no default. It selects the profile's `local` or `automatic`
+limit set. `listen = true` enables delegated replies; the operator remains
+in control.
 
 **`regulatory`** selects the software's emission-checking profile and has no
 default. `part97` requires a licence-class setting; `unregulated` bypasses the
@@ -189,3 +189,21 @@ platform, adapter, line, scenario and measured death-unkeys result (`true` or
 `false`), with timing evidence. A measured `false` is still a result; an
 unperformed or unresolved measurement does not complete the hardware gate.
 No such measurement is recorded here yet.
+
+## Executable locations
+
+Hamlib lookup uses `HAMLIB_BIN` first, then PATH. An optional `HAMLIB_LOCAL_BIN`
+names a local build: console readback prefers it when `HAMLIB_BIN` is unset;
+ordinary lookup uses it only if PATH has no executable. Shell launchers put the
+selected local build on PATH for their children.
+
+The same local-build setting can be kept outside shipped source in
+`operator-data/executables.toml` at the checkout root:
+
+```toml
+[hamlib]
+local_bin = "/path/to/hamlib/bin"
+```
+
+`HFMODEM_EXECUTABLES_CONFIG` selects another file. `HAMLIB_LOCAL_BIN` overrides
+that file. No local build location is guessed when neither is configured.

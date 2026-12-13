@@ -4,7 +4,7 @@
 """Every constant table, generated and held to its recorded values.
 
 This checks `kestrel/rx/tablegen.py` and `shrike/tablegen.py` against optional
-recorded tables under `working/vara/spec/tables/`, or `KESTREL_CORPUS`.
+recorded tables under `data/evidence/80542dee88b52a76e8a2cf526e7b90c2c72f7539a966ac5e5ff2ee7e4ad75ca5/`, or `KESTREL_CORPUS`.
 Comparisons skip when those tables are absent.
 
 Each table is compared byte-for-byte over what a receiver reads: every record's
@@ -40,7 +40,7 @@ requires_archived_interleavers = pytest.mark.skipif(
     reason=f"the archived P3 interleaver tables are not present at {ARCHIVED_INTERLEAVERS}")
 
 #: The recorded VARA tables, which do not ship. A source tree keeps a copy under
-#: `working/vara/`; `KESTREL_CORPUS` points at a tree that has them elsewhere.
+#: `data/evidence/c153cc823658816d94f46779f8bea1971da7a2f7399c29e07bcb42ed429f8bd1/`; `KESTREL_CORPUS` points at a tree that has them elsewhere.
 GOLDEN = Path(os.environ.get("KESTREL_CORPUS") or _REPO / "working" / "vara") / "spec" / "tables"
 
 requires_golden = pytest.mark.skipif(

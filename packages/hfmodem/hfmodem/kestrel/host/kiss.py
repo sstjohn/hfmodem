@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""VARA KISS port: VarAC's advanced beacon is a command-2 frame carrying twenty
+"""VARA KISS port: the VARA chat advanced beacon is a command-2 frame carrying twenty
 characters, the same frame in both directions (2026-10-23: a station keys
 one record-1 burst for `C0 02 <text> C0` and the far station hands the frame back as
 sent). Commands 0 and 1 carry separately validated direct AX.25 UI envelopes;

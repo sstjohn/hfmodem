@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Private Tracker calendar, advancing on its owner's monotonic clock.
 
-SCS 1.7 K supplies the date/time syntax. TheFirmware-derived presentation uses
-US dates until a European date is selected. No command changes the system clock
+SCS 1.7 K supplies the date/time syntax. Dates use US order until a European
+date is selected. No command changes the system clock
 or the AX.25 retransmission clock. The facade starts with host UTC.
 """
 from datetime import datetime, timedelta, timezone

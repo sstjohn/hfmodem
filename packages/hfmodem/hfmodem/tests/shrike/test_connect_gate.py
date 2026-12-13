@@ -3,7 +3,7 @@
 
 """A gateway that answered, and a session that reported hearing nothing.
 
-`captures/onair-0911-2332` is WS8EOC on 80 m, called for 25 cycles while the
+`data/evidence/f4e40582e0392b0c72b9e75b713d946b64b6cd300a97888f5034db5d946ab35c` is WS8EOC on 80 m, called for 25 cycles while the
 operator listened to it answering on a monitor receiver. The production connect
 search reads its answer three times -- CS4 at zero bit errors, 98, 100 and 99 ms
 after our carrier dropped, a 2 ms group against the 2.5 ms the seven 2026-07-30

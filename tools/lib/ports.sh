@@ -124,8 +124,9 @@ beacon_grid() {
 #
 # HAMLIB_BIN names a build that lives somewhere else. An ordinary package
 # install (Homebrew, apt) is already on PATH and needs neither.
-HAMLIB_BIN="${HAMLIB_BIN:-$HOME/src/radio/hamlib/_install/bin}"
-[ -x "$HAMLIB_BIN/rigctl" ] && export PATH="$HAMLIB_BIN:$PATH"
+HAMLIB_BIN="${HAMLIB_BIN:-$(PYTHONPATH="$REPO/packages/hfmodem${PYTHONPATH:+:$PYTHONPATH}" \
+  "${HFMODEM_PYTHON:-$VENV/python}" -c 'from hfmodem.core.hamlib import local_bin; print(local_bin() or "")')}"
+[ -n "$HAMLIB_BIN" ] && [ -x "$HAMLIB_BIN/rigctl" ] && export PATH="$HAMLIB_BIN:$PATH"
 
 # NOTHING HERE PRINTS A COMMAND LINE WITHOUT PASSING IT THROUGH THIS FIRST.
 #

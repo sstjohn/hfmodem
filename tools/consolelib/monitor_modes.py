@@ -5,6 +5,7 @@ from dataclasses import replace
 import math
 
 from creance.monitor.driver import MonitorSpec, RUNNERS, MODEM_ROOT, _interpreter
+from hfmodem.contact.chat_names import current
 
 # None means that the preamble identifies the mode. Other defaults are explicit
 # operator choices; 4285, 4529, the parallel tones and FSK cannot infer them.
@@ -14,7 +15,7 @@ WAVEFORMS = {
     'wbhf': ('WBHF', None), 'tone39': ('39', '600/33/A10.8'),
     'tone16': ('16', '1200'), 'fsk': ('FSK', '75W'),
 }
-NAMES = ('safecomlink', 'pactor', 'pactor4', 'vara', 'ardop', 'rtty', 'sitor-b', 'navtex',
+NAMES = ('pchat', 'pactor', 'pactor4', 'vara', 'ardop', 'rtty', 'sitor-b', 'navtex',
          'sabir', 'rpr', 'ale', 'selcall', *WAVEFORMS, 'mod110', 'cw', 'stanag')
 ALIASES = {
     'shrike': 'pactor', 'p4': 'pactor4', 'kestrel': 'vara', 'besra': 'ardop',
@@ -27,7 +28,7 @@ ALIASES = {
 
 def canonical(name):
     name = name.lower()
-    name = ALIASES.get(name, name)
+    name = current(ALIASES.get(name, name))
     if name not in NAMES:
         raise ValueError(f'Unknown monitor {name!r}; choose {", ".join(NAMES)}.')
     return name
@@ -46,7 +47,7 @@ def selected(args, defaults):
         raise ValueError('--audio-centre is the CW tone, in Hz.')
     if name not in WAVEFORMS and name != 'stanag' and (waveform or framing != 'SYNC' or order != 'lsb'):
         raise ValueError('--mode, --framing and --bit-order apply to Bateleur waveforms.')
-    if name == 'safecomlink':
+    if name == 'pchat':
         shrike = next(s for s in defaults if s.name == 'shrike')
         return [replace(shrike, args=(*shrike.args, '--unproto-only'))]
     if name in ('pactor', 'pactor4', 'vara', 'ardop'):

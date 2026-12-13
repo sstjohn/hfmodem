@@ -5,7 +5,7 @@
 
 The whole `onair --answer` session runs on the bench clock from `test_grid`,
 keying through the production emission path. The far end is a caller built
-the way the reference master is. Its calls and packets go out on its own
+the way the reference caller is. Its calls and packets go out on its own
 free-running 1.25 s (or 1.4 s) grid, off our tone pair by `hz`, on a clock
 `ppm` from ours. It searches for the first control signal across hf-pactor's
 0-138.75 ms window past its packet at zero bit errors and latches the middle
@@ -14,7 +14,7 @@ every later read of any responder ~4 ms early, at the edge of the cliff
 `test_ackplace` measures. From then on it reads twelve bits there with no
 search at all (`test_ackplace._receive_cs`), or our packet from there once the
 link turns, and trims that instant by an eighth of what each read measures,
-as the reference master does. Its link layer is a second `PtcHost`. It hears
+as the reference caller does. Its link layer is a second `PtcHost`. It hears
 only what our transmitter emitted, in noise, and demodulates it at its own
 tones.
 
@@ -74,7 +74,7 @@ def _read(seg: np.ndarray, at: int, errors: int = 1, only=None):
 
 
 class _Caller:
-    """The far station: a reference master's clock around our own link layer."""
+    """The far station: a reference caller's clock around our own link layer."""
 
     def __init__(self, air: "_Air", *, variant: str, hz: float, t0_s: float,
                  noise: float, rng, ppm: float = 0.0, offer: bool = False):
@@ -140,7 +140,7 @@ class _Caller:
         return round(self.rx0 + k * self.slot_n)
 
     def _follow(self, err: float) -> None:
-        """The reference master's receive anchor follows what it reads, an
+        """The reference caller's receive anchor follows what it reads, an
         eighth of the error a cycle, never more than a bit away."""
         self.rx0 += max(-BIT_N, min(BIT_N, err)) / 8
 
@@ -186,17 +186,28 @@ class _Caller:
 
     def _hear_cs(self, j: int) -> bool:
         if self.rx0 is None:
-            lo = self.tx(j) + PACKET_N
-            seg = self._mine(lo, SEARCH_N + CS_N)
-            hits = [(off, word) for off in range(0, SEARCH_N + 1, STEP_N)
-                    for word in [_read(seg, PAD_N + off, 0,
-                                       (pactor1.CS_ACK_A, pactor1.CS_SPEED))]
-                    if word is not None]
-            if not hits:
-                return False
-            run = [off for off, w in hits if w == hits[0][1]
-                   and off - hits[0][0] <= 8 * STEP_N]
-            off, word = (run[0] + run[-1]) // 2, hits[0][1]
+            # Until an answer is latched every slot of the caller's is a call
+            # frame; a robust one is 0.88 s, not a 0.96 s packet, and its
+            # answer is a twenty-bit FSK word rather than a control signal.
+            robust = self.variant == "robust"
+            lo = self.tx(j) + (p1rx.CALL_B_N if robust else PACKET_N)
+            if robust:
+                seg = self._mine(lo, SEARCH_N + round(0.2 * FS))
+                got = p1rx.sweep_robust_answer(seg, PAD_N / FS, SEARCH_N / FS)
+                if got is None or got.entry != 0 or got.sense != j & 1:
+                    return False
+                off, word = round(got.at * FS) - PAD_N, (pactor1.CS_ACK_A, bool(got.sense))
+            else:
+                seg = self._mine(lo, SEARCH_N + CS_N)
+                hits = [(off, word) for off in range(0, SEARCH_N + 1, STEP_N)
+                        for word in [_read(seg, PAD_N + off, 0,
+                                           (pactor1.CS_ACK_A, pactor1.CS_SPEED))]
+                        if word is not None]
+                if not hits:
+                    return False
+                run = [off for off, w in hits if w == hits[0][1]
+                       and off - hits[0][0] <= 8 * STEP_N]
+                off, word = (run[0] + run[-1]) // 2, hits[0][1]
             self.rx0 = float(lo + off - round(j * self.slot_n))
             self.latched = (lo, off)
         else:
@@ -364,8 +375,11 @@ def test_an_answered_call_carries_data_both_ways(monkeypatch, tmp_path,
     assert caller.latched is not None, log[-3000:]
     end, off = caller.latched
     first, burst = air.ours[0]
-    assert abs(first - end - round(onair._p1_answer_delay(.04) * FS)) <= round(0.002 * FS)
+    delay = onair.ROBUST_ANSWER_S if variant == "robust" else onair._p1_answer_delay(.04)
+    assert abs(first - end - round(delay * FS)) <= round(0.002 * FS)
     assert abs(first - end - off) <= round(0.002 * FS)
+    if variant == "robust":
+        return  # a robust answer now leads to the P2 bridge, not P1 data
 
     # ...on the caller's tones: the call search's estimate, and every burst of
     # ours moved there. Read off the first packet-length one, a break-in.

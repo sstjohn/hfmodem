@@ -1700,7 +1700,7 @@ def write_recovered_bank(out, *, control, stream, chain, phases, phase_evidence,
         provenance['cq' if is_cq else name] = source
         confirmations[name] = method
     if not clean:
-        return dict(written=False, reason='whitener needs a CRC-clean decode with recovered tables',
+        return dict(written=False, reason='whitener needs a CRC-clean decode with measured tables',
                     confirmation=confirmations, generators=generators)
     provenance['whitener'] = 'measured'
     literals, headers = recover_headers(observations)

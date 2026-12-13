@@ -7,7 +7,7 @@ Unforgeable gates for the connect-callsign decoder:
 
   1,2. Round-trip: decode shrike's OWN connect TX (pactor1.connect_signal) for
      several callsigns -> byte-exact recovery, Normal vs Longpath classified.
-  3. Real capture: decode captures/real_connect_only.wav -> DL6MAA, the byte
+  3. Real capture: decode data/evidence/0e7d64980275f9e0d82eb6ceff1c45c80fac2f55355f69d385811d63e0808aa3/real_connect_only.wav -> DL6MAA, the byte
      sequence an independent decoder reports as
      ###CONNECT: [Normal Call: DL6MAA].
   4. On-air bytes: the same capture, demodulated here rather than decoded, has to
@@ -195,7 +195,7 @@ def _connect_audio(addr: bytes, red: bytes) -> np.ndarray:
 # A third-party off-air call, tracked in this repo, demodulated once by hand and
 # written down here as literals. The encoder is compared against THESE, not the
 # other way round, so the gate cannot pass by agreeing with a broken encoder.
-# captures/offair_KE5YTA_p3.wav, the burst at t = 1.760 s.
+# data/evidence/8bd1e789c32a7d39e701edcc67c757f9d25a1e132bdaa0e9637557f0159f0e08/offair_KE5YTA_p3.wav, the burst at t = 1.760 s.
 KE5YTA_ADDR = bytes.fromhex("55 4b 45 35 59 54 41 0f 0f")
 KE5YTA_RED = bytes.fromhex("4b 45 35 59 54 41")
 

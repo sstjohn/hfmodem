@@ -8,7 +8,7 @@ VE3KPG granted PACTOR-3 on 2026-09-13, took the speed-level-1 entry packet
 data packet a cycle for 35 cycles and the peer answered CS1 to every one of
 them, which is the codeword that acknowledges an EVEN counter: the peer stayed
 on the entry and never accepted the packet behind it
-(`working/pactor3-header-0913/`).
+(`data/evidence/fe05f8fef4df42f8c17beb10e14eff3d92ac4e3b9db1936e140db7eb9756dcb5/`).
 
 The counter our first post-entry packet carried is not printed anywhere in that
 transcript. Reconstructed through these seams it is 3 -- the entry's counter

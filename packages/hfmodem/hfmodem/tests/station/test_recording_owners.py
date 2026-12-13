@@ -408,9 +408,9 @@ def test_kestrel_barrier_and_future_completion_run_on_the_publisher(owner_factor
 
 
 @pytest.mark.parametrize('policy', recording.POLICIES)
-def test_varac_receive_path_retains_text_under_every_policy(owner_factory, tools, monkeypatch, tmp_path, policy):
-    launch = importlib.import_module('varac_chat')
-    root = tmp_path / 'sessions' / 'varac'
+def test_vchat_receive_path_retains_text_under_every_policy(owner_factory, tools, monkeypatch, tmp_path, policy):
+    launch = importlib.import_module('chat_terminal')
+    root = tmp_path / 'sessions' / 'vchat'
     root.mkdir(parents=True)
     monkeypatch.setenv('HFMODEM_RECORDING', policy)
     args = launch.parser().parse_args([
@@ -437,8 +437,8 @@ def test_varac_receive_path_retains_text_under_every_policy(owner_factory, tools
         launch.run(args, NS(shutdown=lambda: None, keyed=False), NS(opened=lambda: None))
     for filename in ('host.jsonl', 'events.jsonl', 'contacts.jsonl', 'console.log'):
         assert (root / filename).is_file()
-    assert bool(audio_files(root)) == (policy == 'everything'), 'VarAC persisted unselected receive audio'
-    assert len(owner_factory.sessions) == 1, 'VarAC receive path bypasses RecordingSession'
+    assert bool(audio_files(root)) == (policy == 'everything'), 'VARA chat persisted unselected receive audio'
+    assert len(owner_factory.sessions) == 1, 'VARA chat receive path bypasses RecordingSession'
 
 
 def test_station_lane_preserves_block_offsets_and_keyed_intervals(owner_factory):
@@ -612,8 +612,8 @@ def test_vara_submitted_tx_queued_behind_earlier_tx_keeps_identity_card_axis(own
     assert row['end_positions'] == {'card': 28, 'submitted-tx': 28}
 
 
-def test_varac_releases_rig_and_audio_before_blocked_storage(owner_factory, tools, monkeypatch, tmp_path):
-    launch = importlib.import_module('varac_chat')
+def test_vchat_releases_rig_and_audio_before_blocked_storage(owner_factory, tools, monkeypatch, tmp_path):
+    launch = importlib.import_module('chat_terminal')
     kestrel = importlib.import_module('kestrel_connect')
     audio, _, _, _ = owner_factory('vara', 'everything')
     args = launch.parser().parse_args(['--mycall', 'W0QXR', '--band', '40',

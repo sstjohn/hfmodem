@@ -221,7 +221,7 @@ def test_1112_replay_deduplicates_c2_and_acks_each_repeat_again(monkeypatch):
     assert accepted == [(True, False)] + [(False, True)]*3
     keys = [e for e in result['events'] if e['event'] == 'Keyed']
     first_answer, = [e for e in keys if e['at'] == 1231646]
-    assert first_answer['word'] == 'V27' and first_answer['state'] == 'IRS_ANSWER'
+    assert first_answer['word'] == 'X27' and first_answer['state'] == 'IRS_ANSWER'
     first_decision, = [e for e in result['events']
                        if e['event'] == 'Decision' and e['at'] == 1068446]
     assert first_decision['now_sample'] <= first_decision['decision_at']
@@ -229,10 +229,11 @@ def test_1112_replay_deduplicates_c2_and_acks_each_repeat_again(monkeypatch):
     assert not [e for e in keys if e.get('state') == 'IRS_BREAKIN']
     acks = [e for e in keys if e['at'] > 1231646]
     assert [e['at'] for e in acks] == [1411644, 1591649, 1771644]
-    assert all(e.get('kind') == 'word' and e.get('word') == 'V27'
-               and e.get('state') == 'IRS_ANSWER' for e in acks)
+    # Each repeat draws the word the last one did not (mon 4064.474 X27, 4068.219 V27).
+    assert [e.get('word') for e in acks] == ['V27', 'X27', 'V27']
+    assert all(e.get('kind') == 'word' and e.get('state') == 'IRS_ANSWER' for e in acks)
     for emission, protected in zip(
-            [e for e in result['emissions'] if e.get('word') == 'V27' and e['audio_start'] > 1231646],
+            [e for e in result['emissions'] if e.get('word') and e['audio_start'] > 1231646],
             [1428444, 1608444, 1788444]):
         assert emission['audio_end'] < protected
     assert expired

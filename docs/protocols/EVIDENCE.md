@@ -17,12 +17,11 @@ result, which is what makes this the strongest tier available here. It is also
 the scarcest: nobody can commission a recording of a protocol they are trying to
 learn.
 
-**[S] — secondary.** A published document, an independent implementation, or a
-decoder written by somebody else. ITU-R Recommendation M.1798, the SCS protocol
-papers, the 1990 PACTOR-1 description by DL6MAA and DF4KV, and Sailer HB9JNX's
-GPL hf-pactor are the sources that carry this tier in the PACTOR documents. A
-secondary source can be wrong, and where two of them disagree these documents
-say so rather than picking a winner.
+**[S] — comparison.** A comparison with a published description or an
+independently run implementation. These comparisons check the stated format;
+they do not establish protocol facts. Measurements from our captures carry
+those facts, with the recording population and remaining uncertainty stated.
+Where a comparison differs from a measurement, record both results.
 
 **[T] — tertiary.** This station's own sessions, its own transmissions, and
 inferences drawn from them. A tertiary claim is a report about one station's
@@ -31,8 +30,7 @@ the only thing there is — but it cannot settle a question about the protocol,
 and nothing in these documents should rest on it alone without saying so.
 
 Most claims carry more than one tier, and the combination is the point:
-`[P+S]` is a measurement that agrees with a published value, which is as good as
-it gets here. `[T]` alone is a note to the next person, not a specification.
+`[P+S]` is a capture measurement with a separately identified comparison. `[T]` alone is a note to the next person, not a specification.
 
 ## A measurement tag states its population
 
@@ -69,7 +67,6 @@ clip is a binding limit on everything derived from it.
 
 `pactor2.md`, `pactor3.md`, `pactor-connect-frames.md` and
 `pactor-capability.md` tag their section headings and individual claims.
-`pactor1-control-signals.md` states its sources inline instead, naming the 1990
-description, ITU-R M.1798 and hf-pactor at each point and recording where they
-disagree; that is the same discipline written out in prose, and it is the better
-form where three sources have to be weighed in the same sentence.
+`pactor1-control-signals.md` identifies capture measurements and comparison
+results inline. A third-party document or implementation is a comparison target,
+not authority over the protocol; an unmeasured property remains provisional.

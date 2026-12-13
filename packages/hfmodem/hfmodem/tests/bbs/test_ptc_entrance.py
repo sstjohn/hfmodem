@@ -99,7 +99,7 @@ def test_raw_pty_completes_partial_writes_and_deadline(monkeypatch):
             return original(fd, data[:3] if fd == stream.fd else data)
         monkeypatch.setattr(os, 'write', partial)
         assert stream.write(b'abcdefghij') == 10
-        # A Linux PTY hands slave writes to the master asynchronously, so read until all ten arrive.
+        # A Linux PTY delivers terminal-end writes to the controller endpoint asynchronously, so read until all ten arrive.
         got, until = b'', time.monotonic() + 5
         while len(got) < 10 and time.monotonic() < until:
             if select.select([master], [], [], .1)[0]:

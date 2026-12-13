@@ -76,6 +76,9 @@ def build(cfg, *, station=None, log=print, failed=None, retain=None) -> dict[str
             continue
         if station is not None and name not in station.enabled:
             continue
+        if getattr(p, 'host', None) == '':
+            # A console's own lane, attached in process; no application reaches it.
+            continue
         try:
             served = _build_one(name, p, station)
         except Exception as exc:            # noqa: BLE001

@@ -25,7 +25,7 @@ Framing, from the outside in:
   WA8DED packet       host -> modem:  channel, flags, len-1, data
                       modem -> host:  channel, code, [len-1,] data
                       flags bit0 = command (1) or data (0), bit6 = ignore the
-                      packet counter, bit7 = the master's 1-bit packet counter.
+                      packet counter, bit7 = the host controller's 1-bit packet counter.
                       The response code decides the modem->host body shape:
                       0 nothing, 1-5 a NUL-terminated string, 6-7 a counted
                       block. So a frame's length is only knowable by parsing it,
@@ -118,9 +118,9 @@ def reply(channel: int, code: int, body: bytes = b"") -> bytes:
             raise ValueError(f"counted body must be 1..{MAX_DATA} bytes, got {len(body)}")
         return wrap(bytes((channel, code, len(body) - 1)) + body)
     # A NUL ends a string body, so one inside it would truncate the frame and the
-    # CRC would then fail at the master; over-length does the same to the packet
+    # CRC would then fail at the host controller; over-length does the same to the packet
     # counter's 256. Neither may abort the reply: 10.9.2 gives the modem exactly
-    # one reaction per master action, and a raise here would send nothing at all.
+    # one reaction per host action, and a raise here would send nothing at all.
     return wrap(bytes((channel, code)) + body.replace(b"\x00", b"")[:MAX_DATA] + b"\x00")
 
 
@@ -138,8 +138,8 @@ REQUEST_EVENT = "request"
 class Decoder:
     """Byte-stream decoder for one direction of the CRC hostmode.
 
-    ``role="modem"`` parses host -> modem packets, ``role="master"`` parses the
-    modem's replies. Yields ``(Packet|Response)``, or the ``CRC_ERROR`` /
+    The modem role parses host -> modem packets; the host-controller role parses
+    the modem's replies. Yields ``(Packet|Response)``, or the ``CRC_ERROR`` /
     ``REQUEST_EVENT`` sentinels.
 
     ``crc=False`` is plain WA8DED hostmode (JHOST1, 10.4.6): the same packets
@@ -148,7 +148,7 @@ class Decoder:
 
     def __init__(self, role: str = "modem", *, crc: bool = True):
         if role not in ("modem", "master"):
-            raise ValueError("role must be 'modem' or 'master'")
+            raise ValueError("invalid decoder role: select modem or host-controller decoding")
         self.role = role
         self.crc = crc
         self._buf = bytearray()
@@ -242,7 +242,7 @@ class Decoder:
 class Modem:
     """Drives ``handler(Packet) -> response bytes`` under the CRC-hostmode rules.
 
-    The host is the master and every action of its gets exactly one reaction.
+    The host is the controller and every action gets exactly one modem reaction.
     A bad CRC draws the request packet; a repeated packet counter means the host
     never saw our last reply, so we repeat it verbatim and throw the packet away.
 
@@ -265,7 +265,7 @@ class Modem:
         """Start (or restart) hostmode.
 
         10.9.6: at a hostmode start the modem's REQUEST bit is undefined, so
-        either counter value in the master's first packet is an ACK-condition.
+        either counter value in the host controller’s first packet is an ACK-condition.
         Without this a client that left with JHOST0 and came back is answered
         from the previous session's buffer, and its first command is never run.
         """
@@ -280,7 +280,7 @@ class Modem:
             if event == CRC_ERROR:
                 out += REQUEST
             elif event == REQUEST_EVENT:
-                out += self._buffered          # master asks for a repeat
+                out += self._buffered          # host controller asks for a repeat
             else:
                 reply_frame = self._accept(event)
                 out += reply_frame if self.crc else unwrap(reply_frame)

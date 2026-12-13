@@ -382,7 +382,7 @@ def test_chat_greeting_queued_at_connected_is_delivered_on_the_handing_confirm(m
 
 def test_chat_greeting_reaches_a_caller_with_nothing_to_say(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from hfmodem.contact import varac as v
+    from hfmodem.contact import vchat as v
     from hfmodem.contact.bbs import HostCatalog
     from hfmodem.tests.contact.test_kestrel_pair import Channel, Peer
 

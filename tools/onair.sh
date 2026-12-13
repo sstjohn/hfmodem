@@ -215,26 +215,26 @@ identity_verb="${1:-}"
 [ "$identity_verb" != "--capture-prepared" ] || identity_verb="${2:-}"
 if [ -n "$RECORDING_DESTINATION" ]; then
   case "$identity_verb" in
-    pactor*) set -- "$@" --outdir "$RECORDING_DESTINATION" ;;
+    pactor|pactor-answer) set -- "$@" --outdir "$RECORDING_DESTINATION" ;;
   esac
 fi
 if [ "$relaunch" = 0 ]; then
 case "$identity_verb" in
-  pactor*|vara*|ardop*|rpr-mail|sabir)
+  pactor*|vara*|ardop*|rpr-mail|sabir|chat)
     MYCALL="$(station_mycall)"
     [ -n "$MYCALL" ] || die "set MYCALL or [station] mycall before calling"
     ;;
   rtty) MYCALL="$(station_mycall)" ;;
 esac
 case "$identity_verb" in
-  pactor|pactor-answer|vara|vara-mail|vara-chat|ardop|ardop-mail|rpr-mail)
+  pactor|pactor-answer|pactor-chat|vara|vara-mail|vara-chat|ardop|ardop-mail|rpr-mail|chat)
     # Resolve final identity flags before CAT/audio setup. Freeze the fallback
     # so edits to the station file during a pounce cannot change this attempt.
     # Module launchers must validate in their actual snapshot environment.
     # The VARA script inserts its own package tree; mirror only that launcher.
     identity_pythonpath="${PYTHONPATH:-}"
     case "$identity_verb" in
-      vara|vara-mail|vara-chat) identity_pythonpath="$REPO/packages/hfmodem${PYTHONPATH:+:$PYTHONPATH}" ;;
+      vara|vara-mail|vara-chat|pactor-chat|chat) identity_pythonpath="$REPO/packages/hfmodem${PYTHONPATH:+:$PYTHONPATH}" ;;
     esac
     call_identity=$(PYTHONPATH="$identity_pythonpath" \
       "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.core.identification \
@@ -307,7 +307,7 @@ fi
 # that file with O_TRUNC before this script runs a line, so relaunching an arm
 # under the same name destroyed the first run's transcript -- and destroyed it
 # whether or not the second launch was allowed to proceed. That is what happened
-# to ~/vara-day-02-ke8lva.log on 2026-08-28: the relaunch was refused by the rig
+# to the saved KE8LVA day-02 transcript on 2026-08-28: the relaunch was refused by the rig
 # claim, nothing keyed, and all that was left of the arm was the refusal.
 #
 # The minute is the run's identity and it is already decided, so the transcript
@@ -619,22 +619,22 @@ refuse_usage_error() {
 # candidates, connected, recorded 9.6 s and was told CHANNEL_BUSY -- and a
 # `pounce` re-invokes this file once per attempt, so five refusals placed five.
 #
-# Below every other refusal a verb has left, too -- an unreadable argument, a CAT
-# port somebody else is holding -- because each of those ends the arm as surely
-# as the gate does and none of them costs anything to reach.
+# PACTOR IS THE EXCEPTION, AND STARTS IT WITH THE GATE. A PACTOR arm is flown to
+# measure our own first burst off the air, and from 12-08 every one keyed before
+# its walk could end: placed after the gate, the walk raced the modem and lost.
+# So the pactor verb starts the witness before the sense with a 60 s walk
+# (`WITNESS_PLACE_S`), and `witness_ready` holds the first key until the walk
+# has answered or that has run out. The cost is the one named above: a refused
+# channel releases a receiver that had just been placed.
 #
-# NOTHING IS SPENT IN THE GAP EITHER WAY. The recorder is backgrounded and no
-# line here waits on it, so what moved is when the receiver is READY, not when
-# the verb gets on; the walk down the candidate list now overlaps the modem's
-# own startup instead of the sense.
-#
-# WHAT IT COSTS IS THE HEAD OF THE ARM. Over the 30 witnessed arms on file the
-# recording led `stream.wav` by about 21 s; the handshake takes 6 s to first
-# audio (median, 27 s at the 90th and 165 s at the worst in the record), so the
-# witness now opens a few seconds INTO our own recording rather than well ahead
-# of it. witness_align searches either way round and asks for half of ours to
-# lie inside the witness, so what this can lose is a short connect arm whose
-# handshake spent the tail of that spread walking the list.
+# Every other verb still starts it after the gate, below every other refusal --
+# an unreadable argument, a CAT port somebody else is holding -- because each of
+# those ends the arm as surely as the gate does. There, nothing waits on the
+# recorder: the walk overlaps the modem's own startup, and over the 30 witnessed
+# arms on file the handshake took 6 s to first audio (median, 27 s at the 90th
+# and 165 s at the worst in the record), and the walk keeps the recorder's own
+# 20 s budget.
+WITNESS_PLACE_S="${WITNESS_PLACE_S:-60}"
 WITNESS_PID=
 WITNESS_RECORDED=
 WITNESS_WAV=
@@ -645,7 +645,7 @@ WITNESS_WAV=
 # ceiling is what bounds it when the launcher is killed outright and the
 # recorder never hears the ask.
 WITNESS_MAX_S="${WITNESS_MAX_S:-3600}"
-witness_start() {       # <dial Hz> [gateway callsign]
+witness_start() {       # <dial Hz> [gateway callsign] [walk seconds]
   claim_pending witness
   [ -n "$WITNESS" ] || return 0
   if [ "${HFMODEM_RECORDING:-everything}" = off ]; then
@@ -676,9 +676,10 @@ witness_start() {       # <dial Hz> [gateway callsign]
       --dial "$(printf '%d.%03d' "$(($1 / 1000))" "$(($1 % 1000))")" \
       --seconds "$WITNESS_MAX_S" --out "$WITNESS_WAV" \
       --candidates "${HFMODEM_WITNESS_CANDIDATES:-$OPERATOR_DATA/kiwi-candidates.csv}" ${capture_witness_args[@]+"${capture_witness_args[@]}"} \
-      ${2:+--peer "$2"} \
+      ${3:+--place-seconds "$3"} ${2:+--peer "$2"} ${WITNESS_PREFER:+--prefer "$WITNESS_PREFER"} \
       7>&- 8>&- 16>&- >"$witness_log_target" 2>&1 &
   WITNESS_PID=$!
+  WITNESS_STARTED=$SECONDS
   exec 15>&-
   # An optional recorder may fail before metadata discovery reaches it. A gone
   # child needs no teardown; a live child without an identity must fail closed.
@@ -692,6 +693,26 @@ witness_start() {       # <dial Hz> [gateway callsign]
   trap 'claim_exit $?' EXIT
   printf '  witness: kiwi_witness pid %s -> %s (log %s)\n' \
       "$WITNESS_PID" "$WITNESS_WAV" "${WITNESS_LOG:-$SESSION/witness.log}"
+  return 0
+}
+
+# The first key waits for the walk's answer, never longer than the walk may
+# take, and goes ahead without a witness when there is none.
+witness_ready() {
+  [ -n "$WITNESS_PID" ] || return 0
+  local log="${WITNESS_LOG:-$SESSION/witness.log}"
+  local by=$((WITNESS_STARTED + ${WITNESS_PLACE_S%.*} + 5))
+  while kill -0 "$WITNESS_PID" 2>/dev/null && [ "$SECONDS" -lt "$by" ] \
+      && ! grep -qE '^WITNESS (PLACED|NONE|LATE)' "$log" 2>/dev/null; do
+    sleep .2
+  done
+  if grep -qE '^WITNESS PLACED' "$log" 2>/dev/null; then
+    printf '  witness recording, %ss after its walk began\n' "$((SECONDS - WITNESS_STARTED))"
+  elif ! kill -0 "$WITNESS_PID" 2>/dev/null; then
+    printf '  !! witness recorder exited before placing a receiver; the arm goes on without one (%s says why)\n' "$log"
+  else
+    printf '  witness not placed before the first key; the arm goes on (%s says why)\n' "$log"
+  fi
   return 0
 }
 
@@ -1122,13 +1143,14 @@ pactor)  # shrike opens the CAT port ITSELF, so the daemon must let go of it, an
   # call addressed to the station we are about to call is worth saying so.
   export DXCALL="$gw"
   unset HOST_FREE_IDENT HOST_FREE_AT
+  witness_start "$((centre - 1500))" "$gw" "$WITNESS_PLACE_S"
   # `--force` is consumed here, not passed on: shrike has no such flag, and the
   # decision it overrides is this one.
   gate_channel "$((centre - 1500))" pactor "$pbw" "${@:4}"
   out="$SESSION"
   # The handover itself, and the last thing before the port stops being ours.
   cat_free_or_die
-  witness_start "$((centre - 1500))" "$gw"
+  witness_ready
   # Let a mail arm select its own idle hold (96 cycles); passing the probe's
   # 12 here suppresses that default. Explicit --hold below still wins.
   pactor_hold=12
@@ -1463,7 +1485,7 @@ sabir)   # One-way beacon or prepared DATAGRAM proof; no peer reply is expected.
   unkey_and_exit "$rc" "$((centre - 1500))"
   ;;
 
-vara-chat)   # The attended VarAC session: the calling frequency in Hz, then the terminal's
+vara-chat)   # The attended VARA chat session: the calling frequency in Hz, then the terminal's
              # own arguments. Nothing keys until the operator answers, calls or calls CQ,
              # or a station calls us and auto-answer is on.
   dial="${2:?the calling frequency in Hz}"
@@ -1485,6 +1507,54 @@ vara-chat)   # The attended VarAC session: the calling frequency in Hz, then the
       "${chat_args[@]}" || rc=$?
   CLAIM_AFTER_DOWN=
   unkey_and_exit "$rc" "$dial" "kestrel_host.py --chat"
+  ;;
+
+pactor-chat) # The same attended chat with PACTOR chat stations, its modem shrike's PACTOR
+             # stack in-process behind a private PTC. Nothing keys until the operator
+             # answers, calls or calls CQ, or a station calls us and auto-answer is on.
+  dial="${2:?the calling frequency in Hz}"
+  chat_args=("${@:3}")
+  [ -z "${RECORDING_DESTINATION:-}" ] || chat_args+=(--session "$RECORDING_DESTINATION")
+  require_hardware
+  rigctld_start none
+  positional dial "$dial"
+  tune "$dial"
+  rig_power "$dial"
+  pactor_chat_readout() { rig_power "$dial"; prove_unkeyed || true; }
+  CLAIM_AFTER_DOWN=pactor_chat_readout
+  rc=0
+  claim_pending modem
+  claim_run "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/chat_terminal.py" --pactor \
+      --mycall "$MYCALL" --expect-model "$RIG_EXPECT_MODEL" \
+      --rigctld "127.0.0.1:$RIGCTLD_PORT" \
+      --ptt-device "$PTT_PORT" --tx-device "$AUDIO_OUT" --rx-device "$AUDIO_IN" \
+      "${chat_args[@]}" || rc=$?
+  CLAIM_AFTER_DOWN=
+  unkey_and_exit "$rc" "$dial" "chat_terminal.py --pactor"
+  ;;
+
+chat)        # VARA chat and PACTOR chat in one attended session, both in-process on one
+             # station that owns CAT and the keying line; the starting channel's dial.
+             # Nothing keys until the operator acts, a station calls, or a hop beacons.
+  dial="${2:?the calling frequency in Hz}"
+  chat_args=("${@:3}")
+  [ -z "${RECORDING_DESTINATION:-}" ] || chat_args+=(--session "$RECORDING_DESTINATION")
+  require_hardware
+  rigctld_start none
+  positional dial "$dial"
+  tune "$dial"
+  rig_power "$dial"
+  any_chat_readout() { rig_power "$dial"; prove_unkeyed || true; }
+  CLAIM_AFTER_DOWN=any_chat_readout
+  rc=0
+  claim_pending modem
+  claim_run "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/chat_terminal.py" --all-protocols \
+      --mycall "$MYCALL" --expect-model "$RIG_EXPECT_MODEL" \
+      --rigctld "127.0.0.1:$RIGCTLD_PORT" \
+      --ptt-device "$PTT_PORT" --tx-device "$AUDIO_OUT" --rx-device "$AUDIO_IN" \
+      "${chat_args[@]}" || rc=$?
+  CLAIM_AFTER_DOWN=
+  unkey_and_exit "$rc" "$dial" "chat_terminal.py --all-protocols"
   ;;
 
 vara-txcal)  # Stepped VARA drives with the meters read while keyed, on the dial the rig

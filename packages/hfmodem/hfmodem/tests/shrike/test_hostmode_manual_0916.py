@@ -416,7 +416,7 @@ def test_reply_cannot_be_truncated() -> None:
 def test_request_condition() -> None:
     """§10.9.4's request-condition, and the one deviation this tree takes.
 
-    A byte-identical packet under an unchanged counter means the master never
+    A byte-identical packet under an unchanged counter means the host controller never
     saw the reply: repeat the buffered one and do not run the command again.
     The deviation is the other half of the rule -- the same counter carrying
     *different* bytes is treated as new work rather than discarded, because

@@ -118,6 +118,15 @@ def test_missing_witness_is_immediate_and_optional(fresh, monkeypatch):
     assert station.place_kiwi({}, fresh) is None
 
 
+def test_refresh_kiwi_rewrites_the_configured_witness_inventory(fresh, monkeypatch, capsys):
+    import kiwi_witness
+    written = []
+    monkeypatch.setattr(kiwi_witness, 'refresh', lambda path: written.append(path) or 17)
+    assert operator.run(['refresh', 'kiwi']) == 0
+    assert written == [operator.witness_inventory()]
+    assert '17 receivers in' in capsys.readouterr().out
+
+
 def test_shipped_vara_parser_distinguishes_payload_and_next_level():
     report = vara_evidence.analyze_lines([
         ('test', 1, 'BW2300 BITRATE (9) 100 bps TX'),

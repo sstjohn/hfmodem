@@ -174,8 +174,8 @@ class Lines:
     """The operator's view: one line a record, tracks only when they move."""
 
     def __init__(self, clock):
-        from .safecomlink import View
-        self.safecomlink = View()
+        from .pchat import View
+        self.pchat = View()
         self.clock = clock
         self.shown, self.opened, self.pending = {}, {}, {}
 
@@ -192,7 +192,7 @@ class Lines:
         if d.modem == OURS:
             return 'ours', self.relabelled(d), tentative
         if d.monitor and d.monitor.get('unproto'):
-            return self.safecomlink.spell(d)
+            return self.pchat.spell(d)
         if d.modem == TRACKER:
             return self.track(d)
         if d.text is not None or d.protocol == 'CW':
@@ -669,7 +669,7 @@ def report(args):
                               dispatch=args.dispatch, cap=args.cap)
                 completed = True
             finally:
-                for row in lines.safecomlink.station_rows(tapped.heard_s):
+                for row in lines.pchat.station_rows(tapped.heard_s):
                     lines.say(tapped.heard_s, clock(tapped.heard_s, time.time()), 'station', row, True)
                 state = 'finalized' if completed and not caught else 'partial'
                 if recorder:

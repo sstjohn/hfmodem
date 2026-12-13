@@ -114,8 +114,7 @@ def test_driver_answers_first_normal_copy_with_a_costed_fast_decode(monkeypatch)
     wave = p4shorttx.short_packet(b'first copy', 1)
     starts = [at+60000*k for k in (1, 2)]
     for start in starts:
-        head = start+round(308*FS/28800)
-        audio[head:head+len(wave)] = wave
+        audio[start:start+len(wave)] = wave
     stream = Stream(audio)
     wall = [0]
     stream.sample_now = lambda: max(stream.pos, wall[0])
@@ -157,7 +156,8 @@ def test_driver_answers_first_normal_copy_with_a_costed_fast_decode(monkeypatch)
     requests = {e['at'] for e in tx.p4_probe.link_events
                 if e['event'] == 'Keyed' and not e.get('current_slot_accepted', True)}
     words = [e for e in tx.p4_probe.emissions[1:] if e['audio_start'] not in requests]
-    assert [e['word'] for e in words] == ['X27', 'V27', 'V27']
+    # The second copy draws X27 behind the first's V27 (mon 4064.474 X27, 4068.219 V27).
+    assert [e['word'] for e in words] == ['X27', 'V27', 'X27']
     assert [e['audio_start'] for e in words[1:]] == pytest.approx(
         [start+44160 for start in starts], abs=48)
     assert calls == [1, 1]

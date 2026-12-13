@@ -41,12 +41,14 @@ def assert_long42_copies(heard, events):
                         or e['state'] == 'repeat' and e['tier'] is None)
                    for e in engines)
         answers = [e for e in keyed if e.get('accepted_target') == row['onset_sample']]
-        assert answers and all(e['state'] == p4turn.State.IRS_ANSWER
-                               and e['word'] == 'V27' for e in answers)
+        assert answers and all(e['state'] == p4turn.State.IRS_ANSWER for e in answers)
         assert any(e['at'] == row['onset_sample']+163200
                    and e['current_slot_accepted']
                    and abs(e['current_slot']-row['onset_sample']) <= 48
                    for e in answers)
+    # Each copy draws the word not keyed last (mon 4064.474 X27, 4068.219 V27).
+    assert [e['word'] for row in rows for e in keyed
+            if e.get('accepted_target') == row['onset_sample']] == ['V27', 'X27'] * 2 + ['V27']
     return rows
 
 
@@ -285,7 +287,9 @@ def test_final_admission_rechecks_current_rendered_peer_span():
         assert m.peer_span_fits(p, len(audio), 4800)
         # A newer protected phase can arrive between the two admission checks.
         # Isolate span from identity/generation; never shorten the rendered word.
-        m.peer_phase = replace(m.peer_phase, onset=m.peer_phase.onset-960)
+        # 50 ms takes its 106 ms before the next long under the 75 ms a stock
+        # word leaves (S2 85.882).
+        m.peer_phase = replace(m.peer_phase, onset=m.peer_phase.onset-2400)
         assert not m.peer_span_fits(p, len(audio), 4800)
         attempted.append((p.stream_sample, len(audio)))
         tx.p4_tx_admit()

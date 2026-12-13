@@ -179,8 +179,10 @@ claim when they finish.
 | 7 | A live cooperating holder owns the claim. Interrupt the named holder and retry. |
 | Other nonzero | Cleanup failed or was interrupted; retain the diagnostics. |
 
-`PTT LINE low` is the line readback, not a cleanup verdict. `high` or
-`unreadable` blocks completion; `none` means no PTT endpoint is configured.
+`PTT LINE low` is the line readback, not a cleanup verdict. `high`, or
+`held` when another process has the PTT port open, blocks completion; `none`
+means no PTT endpoint is configured. `unreadable` names its cause, and then,
+as with `none`, only a CAT readback of the radio unkeyed completes cleanup.
 `CAT ok`, `CAT failed` or `CAT none` reports the CAT check, with `none` when
 CAT is disabled. `CLEANUP COMPLETE` appears only after the configured checks
 pass and the evidence is written. A low line followed by a failed CAT check,

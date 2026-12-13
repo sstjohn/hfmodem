@@ -3,7 +3,7 @@
 
 """A cycle given to the receiver on purpose, and what it may not cost.
 
-`hold_15` of `captures/onair-0904-1659` is the single most informative window of
+`hold_15` of `data/evidence/9ae1d62ce1ce4d23d3e511ea16e46260ae943896b4241528ac3100dc6f83f52d` is the single most informative window of
 that arm: 1.256 s with the receiver open, where the other twenty-seven windows of
 the session were 0.24 s peepholes between our own carriers. It exists because the
 teardown decision happened to cost a cycle. Everything the arm wanted to know

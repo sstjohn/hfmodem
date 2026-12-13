@@ -23,12 +23,21 @@ collector will say so itself for the asking.
 from __future__ import annotations
 
 import gc
+import sys
+import threading
 import time
 from pathlib import Path
 
 import numpy as np
 
 from . import rates
+
+#: Late past this, a callback has let PortAudio's duplex ring overflow on the Air.
+STALL_S = 0.006
+#: How often the stall watch looks: one short wake, cheap beside a 2.67 ms block.
+STALL_POLL_S = 0.002
+#: Stalls kept, and frames kept per thread in each.
+STALLS, STALL_FRAMES = 256, 8
 
 
 class CallbackTrace:
@@ -58,6 +67,16 @@ class CallbackTrace:
         self.gc_gen = np.zeros(4096, np.int8)
         self.gc_phase = np.zeros(4096, np.int8)    # 0 start, 1 stop
         self._gc_hooked = False
+        #: Station ticks that held its receivers' feed: (start, end, ((what, seconds), ...)).
+        self.held = []
+        #: When the breathing window opened, on this clock; 0 if it never did.
+        self.breathed = 0.0
+        #: (when, seconds overdue, gc.get_count(), stacks) per stall. A collection
+        #: holds the interpreter, so none is ever seen running from here; the
+        #: collector's own rows on this clock say whether one overlapped.
+        self.stalls = []
+        self.stalls_dropped = 0
+        self._stall_stop = None
 
     def stamp(self, t_in: float, t_out: float, t, frames: int, n0: int,
               status) -> None:
@@ -97,6 +116,63 @@ class CallbackTrace:
         self.gc_gen[i] = info["generation"]
         self.gc_phase[i] = 0 if phase == "start" else 1
         self.gc_n = i + 1
+
+    # -- what held the interpreter when the callback was late ---------------
+
+    def watch_stalls(self, overdue_s: float = STALL_S) -> None:
+        """Sample every thread's stack whenever the callback, or this watch, is
+        kept out past `overdue_s`.
+
+        A thread of its own, so the callback does no work for it. It learns of a
+        stall two ways: the last entry is overdue, or its own short sleep overran,
+        because a hold that keeps it out keeps the callback out too, and the
+        callback may win the interpreter first. Either way it samples as soon as
+        it has the interpreter, which is where the holder dropped it.
+        """
+        if self._stall_stop is not None:
+            return
+        self._stall_stop = threading.Event()
+        threading.Thread(target=self._watch_stalls, args=(overdue_s, self._stall_stop),
+                         name="callback-stall-watch", daemon=True).start()
+
+    def unwatch_stalls(self) -> None:
+        if self._stall_stop is not None:
+            self._stall_stop.set()
+            self._stall_stop = None
+
+    def _watch_stalls(self, overdue_s: float, stop: threading.Event) -> None:
+        me, seen = threading.get_ident(), -1
+        slept = time.monotonic()
+        while not stop.wait(STALL_POLL_S):
+            now = time.monotonic()
+            late, slept = now - slept - STALL_POLL_S, now
+            i = self.n
+            overdue = now - self.t_in[i - 1] if i and not self.dropped and i != seen else 0.0
+            if max(late, overdue) >= overdue_s:
+                seen = i
+                self._stall(now, max(late, overdue), me)
+                slept = time.monotonic()
+
+    def _stall(self, now: float, overdue: float, me: int) -> None:
+        if len(self.stalls) >= STALLS:
+            self.stalls_dropped += 1
+            return
+        names = {t.ident: t.name for t in threading.enumerate()}
+        stacks = []
+        for ident, frame in sys._current_frames().items():
+            if ident == me:
+                continue
+            calls = []
+            while frame is not None and len(calls) < STALL_FRAMES:
+                code = frame.f_code
+                calls.append(f"{Path(code.co_filename).name}:{frame.f_lineno} {code.co_name}")
+                frame = frame.f_back
+            stacks.append(f"{names.get(ident, ident)}: " + " < ".join(calls))
+        self.stalls.append((now, overdue, gc.get_count(), "\n".join(stacks)))
+
+    def hold(self, start: float, end: float, spent) -> None:
+        """The thread that feeds the receivers was away from them, on this clock."""
+        self.held.append((start, end, tuple(spent)))
 
     # -- reading it back ---------------------------------------------------
 
@@ -144,6 +220,14 @@ class CallbackTrace:
             dac=self.dac[:i], cur=self.cur[:i], n0=self.n0[:i],
             frames=self.frames[:i], status=self.status[:i],
             gc_t=self.gc_t[:g], gc_gen=self.gc_gen[:g], gc_phase=self.gc_phase[:g],
+            held_t=np.array([(a, b) for a, b, _ in self.held], float).reshape(-1, 2),
+            held_what=np.array(["; ".join(f"{what} {seconds * 1e3:.0f} ms" for what, seconds in spent)
+                                for _, _, spent in self.held], dtype=str),
+            breathed=self.breathed, stalls_dropped=self.stalls_dropped,
+            stall_t=np.array([s[0] for s in self.stalls], float),
+            stall_overdue=np.array([s[1] for s in self.stalls], float),
+            stall_gc_count=np.array([s[2] for s in self.stalls], np.int64).reshape(-1, 3),
+            stall_stacks=np.array([s[3] for s in self.stalls], dtype=str),
             **(dict(timestamp_limitation=self.timestamp_limitation,
                     estimated_lost_samples=self.estimated_lost_samples(),
                     lost_samples=self.lost_samples()) if self.timestamp_limitation else {}))

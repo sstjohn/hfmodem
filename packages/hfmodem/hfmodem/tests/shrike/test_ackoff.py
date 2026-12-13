@@ -19,7 +19,7 @@ against the boundary it aimed at, and no placement error can reach it. A quantit
 with one value across the whole corpus cannot separate the cycles the peer acted
 on from the cycles it did not.
 
-AND A TIGHT PLACEMENT IS NOT ENOUGH. `captures/onair-0809-2202` is the strongest
+AND A TIGHT PLACEMENT IS NOT ENOUGH. `data/evidence/9a274fd101f5e4ade7a338ac27d7e34c0828b616398983f0687ccc9ce54afc12` is the strongest
 negative on file: WS8EOC held the channel for 96 receive windows and this station
 answered every one. Its transmit raster is exact -- 84 of its 96 window starts
 sit on one phase of the 1.25 s slot, spread 82 samples, no wider than the

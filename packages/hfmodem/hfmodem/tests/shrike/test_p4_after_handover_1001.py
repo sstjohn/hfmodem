@@ -28,7 +28,7 @@ def yielded(arm='2028'):
     recorded = probe(arm)
     h = next(h for h in recorded['heard'] if h.get('word') == 'V27'
              and not h['provisional'] and h['outcome'] == 'confirmed')
-    m, a = machine(role='irs', data='chirp', normal_ack='parity', prekey_lead=.044)
+    m, a = machine(role='irs', data='chirp', prekey_lead=.044)
     a.on_host_data(BLOCK)
     m._body(h['responds_to'], 0x40, State.IRS_BREAKIN)
     m.keyed()
@@ -42,9 +42,10 @@ def test_word_yield_ladder_then_chirp_counter_zero_and_parity():
     first = m.keyed()
     assert (first.kind, first.value, first.stream_sample) == (Kind.SHORT, 13, 1651906)
     assert not m.outbox.inflight and bytes(a._outbuf) == BLOCK
+    # k0003 1474.961 X27 to v13; S3 4.350 and o0802 1722.410 U27 to v48 and v53.
     assert answered(m, 'X27').value == 49
-    assert answered(m, 'X27').value == 53
-    chirp = answered(m, 'X27')
+    assert answered(m, 'U27').value == 53
+    chirp = answered(m, 'U27')
     assert (chirp.kind, chirp.status, chirp.payload) == (Kind.CHIRP, 0x60, BLOCK[:22])
     second = answered(m, 'X27')
     assert (second.kind, second.status, second.payload) == (Kind.CHIRP, 0x61, BLOCK[22:44])
@@ -59,9 +60,9 @@ def test_recorded_yield_with_scripted_ladder_acks_keys_prepared_0x60_chirp(monke
     def continuation(*args, **kwargs):
         audio = load(*args, **kwargs).copy()
         audio[round(34.40*FS):] = 0
-        # The recording's body carrier is about -5 Hz; X27 adds its own offset.
-        wave = stock.word('X27', cfo=-5.)
-        for at in (35.345, 36.595, 37.845):
+        # The recording's body carrier is about -5 Hz; each word adds its own offset.
+        for at, name in ((35.345, 'X27'), (36.595, 'U27'), (37.845, 'U27')):
+            wave = stock.word(name, cfo=-5.)
             start = round(at*FS)
             audio[start:start+len(wave)] = wave
         return audio
@@ -91,7 +92,8 @@ def test_exhausted_word_yield_ladder_sends_close(arm, continuation):
     m, a = yielded(arm)
     first = m.keyed()
     assert first.kind == Kind.SHORT and first.value == 13
-    walk = [(13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')] + [(53, 'B')]*7
+    # Each repeat takes the other header (12-11 K4MSU 04:26Z v38 at 11.308, 12.558).
+    walk = [(13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')] + [(53, 'BA'[i % 2]) for i in range(7)]
     for n in range(1, len(walk)+2):
         at = m.last.stream_sample+round(.93*FS)
         reg = word('V27', at, responds_to=m.last.stream_sample)
@@ -137,22 +139,23 @@ def test_exhausted_word_yield_ladder_sends_close(arm, continuation):
     assert bytes(a._outbuf) == BLOCK and not m.outbox.inflight
 
 
-@pytest.mark.parametrize('names', [('Z27', 'Z27'), ('V27', 'Z27'),
-                                 ('Z27', 'V27'), ('T27', 'T27'), ('U27', 'U27')])
+# The U27 that took v53 heard again leaves the chirp unread (mon 4005.717).
+@pytest.mark.parametrize('names', [('Z27', 'Z27'), ('U27', 'Z27'),
+                                 ('Z27', 'U27'), ('U27', 'U27')])
 def test_word_yield_returns_to_ladder_once_and_only_for_two_z27(names):
     m, a = yielded()
     m.keyed()
     answered(m, 'X27')
-    answered(m, 'X27')
-    chirp = answered(m, 'X27')
+    answered(m, 'U27')
+    chirp = answered(m, 'U27')
     assert chirp.kind == Kind.CHIRP and chirp.status == 0x60
     assert answered(m, names[0]).payload == chirp.payload
     result = answered(m, names[1])
     if names == ('Z27', 'Z27'):
         assert result.kind == Kind.SHORT and result.value == 13
         assert answered(m, 'X27').value == 49
-        assert answered(m, 'X27').value == 53
-        retry = answered(m, 'X27')
+        assert answered(m, 'U27').value == 53
+        retry = answered(m, 'U27')
         assert (retry.kind, retry.status, retry.payload) == (chirp.kind, chirp.status, chirp.payload)
         answered(m, 'Z27')
         result = answered(m, 'Z27')
@@ -193,7 +196,7 @@ def test_2031_short_cadence_registers_at_least_thirty_held_v27(monkeypatch):
 
 
 def held_irs():
-    m, a = machine(role='irs', data='chirp', normal_ack='parity', prekey_lead=.044)
+    m, a = machine(role='irs', data='chirp', prekey_lead=.044)
     a.on_host_data(BLOCK)
     # 2031's final v53/U27 pair; the next peer word begins at 71.605 s.
     m._next = p4turn.Proposal(Kind.WORD, 3392326, word='U27', state=State.IRS_ANSWER,
@@ -255,7 +258,7 @@ def test_irs_hold_requires_confirmed_bare_v27_on_raster_with_queued_bytes(invali
         assert proposal is None
 
 
-def test_irs_hold_accepts_association_with_last_word_and_keeps_request_budget():
+def test_irs_hold_accepts_association_with_last_word_and_keeps_asking():
     m, _, reg = held_irs()
     reg = replace(reg, responds_to=m.last.stream_sample)
     m.observe(reg)
@@ -265,12 +268,14 @@ def test_irs_hold_accepts_association_with_last_word_and_keeps_request_budget():
         m.silence(m.last.stream_sample+60000-m.lead)
         assert m.keyed().state == State.IRS_BREAKIN
     m.silence(m.last.stream_sample+60000-m.lead)
-    # R2 §6 bounds this by four actual request keys; silence ends the attempt.
-    assert m.reason == 'break-in unanswered' and m.breakins == 4
+    # No reference requester gives up on unanswered requests: every close
+    # follows a grant (k0003 1533.338, 1535.188, 1537.038; mon 4128.498, 4129.747).
+    assert m.state == State.IRS_BREAKIN and m.reason is None and m.breakins == 4
 
 
 def test_v53_ack_is_still_u27():
-    assert p4turn.PEER_ACK[53] == 'U27'
+    m, _ = machine(role='irs')
+    assert m._answer_53(replace(word('X27', 0).observation, header='A'), 0) == 'U27'
 
 
 @pytest.mark.parametrize('case', ['full', 'truncated', 'floor'])

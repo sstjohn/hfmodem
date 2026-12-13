@@ -26,7 +26,7 @@ FS = onair.FS
 CYCLE = 60000
 SL = 1
 
-# `captures/onair-0914-0850`'s own: the receive window a held short cycle
+# `data/evidence/bdd0a27ab706e6d9f7a553aa43327b1bffc1e54774d93bedb848b3f3a6d99a7d`'s own: the receive window a held short cycle
 # collected, the offset the session latched off its changeover acquisition, and
 # the room the frame-end close left in front of the key.
 WINDOW_N = 45314
@@ -127,7 +127,7 @@ def test_the_answer_sweep_still_runs_where_the_cycle_has_room(stint, sweeps):
 
 
 def test_the_reserve_covers_the_search_it_guards():
-    """5.86 ms median over the receive windows of `captures/onair-0914-0850`."""
+    """5.86 ms median over the receive windows of `data/evidence/bdd0a27ab706e6d9f7a553aa43327b1bffc1e54774d93bedb848b3f3a6d99a7d`."""
     assert onair._SessionRx.P3_ANSWER_ACQUIRE_RESERVE_S * 1e3 >= 5.9
     assert (onair._SessionRx.P3_ANSWER_ACQUIRE_RESERVE_S
             < onair._SessionRx.CHANGEOVER_BODY_RESERVE_S)

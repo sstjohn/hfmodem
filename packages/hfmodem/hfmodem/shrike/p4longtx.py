@@ -43,8 +43,7 @@ normal LONG at sample 2628637 in the 2026-10-27 capture, recovered through the
 channel fitted to its own twenty-five trainings. The stock packet reference
 puts its first training at baseband sample 2548. Its first header pulse begins
 twelve samples before that reference; the returned audio trims those twelve
-leading pulse samples. The earlier Sigidwiki clone retained only 140 chips and
-put the body 308 baseband samples ahead of the live stock raster.
+leading pulse samples.
 
 Every recorded stock SL5 normal LONG on the census ledger (twenty frames,
 six captures) carries header energy over all 160 chips with its first

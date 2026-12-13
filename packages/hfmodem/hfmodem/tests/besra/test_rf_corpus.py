@@ -3,7 +3,7 @@
 
 """besra against the shared off-air corpus: decode real ARDOP, reject everything else.
 
-`rf-corpus/regress/fixtures` holds real recordings with known-enough answers
+`corpus fixture fixtures` holds real recordings with known-enough answers
 (`fixtures.toml`). This is besra's discrimination gate on genuine off-air audio,
 the thing the synthetic fixtures cannot exercise:
 

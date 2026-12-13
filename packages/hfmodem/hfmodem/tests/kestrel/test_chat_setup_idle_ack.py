@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
-from . import test_varac_answer_1020 as R
+from . import test_vchat_answer_1020 as R
 
 PEER, KESTREL = 'WI9YZA', 'W9SSJ'
 

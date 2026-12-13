@@ -291,7 +291,8 @@ def test_recorded_repeats_deliver_once(recording):
     turn, _ = machine(role='irs')
     delivered = []
     turn.adapter.host = SimpleNamespace(deliver=delivered.append, supervisor=lambda *a: None)
-    for row in (rows[1], rows[7]):
+    # The repeat of a packet answered X27 draws V27 (mon 4068.219).
+    for row, word in ((rows[1], 'X27'), (rows[7], 'V27')):
         rx.clock = Clock(Expect.PACKET, row['onset_sample'], .330, 1.25, row['cfo_hz'])
         records = read_row(audio, row, rx)
         assert len(records) == 1
@@ -299,7 +300,7 @@ def test_recorded_repeats_deliver_once(recording):
             at = registered.observation.stream_sample
             turn.observe(registered, now=at+round(.810*FS))
             proposal = turn.decide(at+round(.920*FS)-turn.lead)
-            assert proposal and proposal.word == 'X27'
+            assert proposal and proposal.word == word
             turn.keyed(proposal.stream_sample)
         rx.new_cycle()
     assert len(delivered) == 1
@@ -321,9 +322,9 @@ def test_refused_qam_answer_keeps_key_history_and_deduplicates_source(recording)
         turn.observe(records[0], now=at+round(.810*FS))
         proposal = turn.decide(at+round(.920*FS)-turn.lead)
         assert proposal is not None and proposal.word == 'X27'
-        previous = turn._ack_chain, turn._last_ack
+        previous = turn._register, turn._last_ack
         turn.refused('deadline')
-        assert (turn._ack_chain, turn._last_ack) == previous
+        assert (turn._register, turn._last_ack) == previous
         assert arq._buffer_raw == before
     assert len(delivered) == 1
 

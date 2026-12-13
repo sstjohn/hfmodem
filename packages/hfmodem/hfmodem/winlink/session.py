@@ -308,6 +308,11 @@ class B2FSession:
         #: This station queued the close. Whether it reached the air is the
         #: transport's to know and it does not report back  [see summarize].
         self.our_fq = False
+        #: What the transport still held unkeyed when the link ended, where it
+        #: knows; a proposal found in it never reached the air.
+        self.unkeyed = b""
+        #: The transport heard the far end grant us a turn.
+        self.turn_granted = False
         self.remote_sid = ""
         self.challenge = ""
         self.failure = ""

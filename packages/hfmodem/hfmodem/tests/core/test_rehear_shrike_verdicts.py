@@ -317,7 +317,7 @@ def test_the_summary_line_names_the_three_readings():
 
 # -- the two arms the column was withdrawn on --------------------------------
 
-#: `working/onair-0902-2342/pactor-night-09-ve1yz-mail.log`, and the fourteen
+#: `data/evidence/4ad25e42f3df3ac0583e5d518334ab3b4517f1d5ff76e18b281291b069f804f0/pactor-night-09-ve1yz-mail.log`, and the fourteen
 #: windows it printed `discarded 14` for. The four before the peer's changeover at
 #: 63.21 s are in that log at the same second at zero bit errors; the ten after it
 #: sit inside the 100 Bd packet the peer sent every cycle from there to teardown.
@@ -328,7 +328,7 @@ _VE1YZ_SEEN = ("rx_35", "hold_02", "hold_03", "hold_09")
 _VE1YZ_IN_PACKET = ("hold_29", "hold_30", "hold_34", "hold_35", "hold_45",
                     "hold_70", "hold_73", "hold_92", "hold_96", "hold_97")
 
-#: `working/onair-0903-1107/pactor-day-11-ws8eoc-clean.log`, and the four windows
+#: `data/evidence/ca661e756b92d50f8a2e96e82681c178a8325b19a309d3316fab459259fb54e7/pactor-day-11-ws8eoc-clean.log`, and the four windows
 #: it printed `discarded 4 cs CS1` for. The log names every one of them.
 _WS8EOC = evidence.CAPTURES / "onair-0903-1107"
 _WS8EOC_LOG = (evidence.WORKING / "onair-0903-1107"

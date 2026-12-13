@@ -9,8 +9,8 @@ import pytest
 from hfmodem.contact import chat_state as s
 from hfmodem.contact.chat_controller import Controller, Disposition, TERMINAL
 from hfmodem.contact.chat_session import SessionAdapter
-from hfmodem.tests.contact.test_varac import Desk
-from hfmodem.contact import varac as v
+from hfmodem.tests.contact.test_vchat import Desk
+from hfmodem.contact import vchat as v
 
 
 def request(action, *, controller_id='test', generation=0, actor='view-a', rid=None,
@@ -233,7 +233,6 @@ def test_real_projection_sources_nonzero_monitor_offset_and_unknowns():
     desk.host.client.buffer_sequence = 7
     desk.host.client._sent_after = 8
     desk.session._away_owed = desk.host.client.link_generation
-    desk.session.hopping.readiness[20] = 'ready'
     snap = port.project()
     assert snap.identity.channel_hz == desk.flow.dial == 14106500
     assert snap.receive.wide_offset == -1500
@@ -242,7 +241,7 @@ def test_real_projection_sources_nonzero_monitor_offset_and_unknowns():
     assert snap.link.contact_number == desk.session.contact['n']
     assert snap.link.started_utc == desk.session.contact['started_utc']
     assert snap.policy.away_owed_generation == desk.session._away_owed
-    assert snap.beacon.hop.readiness == ((20, 'ready'),)
+    assert snap.beacon.hop.last_tx == ()
     assert snap.tx.physical_line is None
     assert s.decode(s.encode(snap)) == snap
 
@@ -451,7 +450,7 @@ def test_oversized_record_explicit_marker_and_live_state_invalidation(controlled
 
 @pytest.mark.parametrize('incoming', ['none', 'pending-connected', 'cancelled-child', 'direct-connected'])
 def test_real_client_two_cq_frames_do_not_manufacture_attempts(incoming):
-    from hfmodem.tests.contact.test_varac import CQ_DONE
+    from hfmodem.tests.contact.test_vchat import CQ_DONE
     desk, port, events = adapter()
     command = desk.flow.codec.cq_command('W9SSJ', 2, 500)
     desk.host.replies[command] = CQ_DONE
@@ -500,7 +499,7 @@ def test_cq_busy_before_frame_retains_parent_without_attempt():
 
 @pytest.mark.parametrize('advanced,force', [(False, False), (True, False), (False, True), (True, True)])
 def test_real_client_beacon_frame_then_genuine_incoming(advanced, force):
-    from hfmodem.tests.contact.test_varac import CQ_DONE, BEACON
+    from hfmodem.tests.contact.test_vchat import CQ_DONE, BEACON
     desk, port, _ = adapter(kiss=advanced, loc='EN63BC' if advanced else None)
     command = 'BEACONFORCE ' + desk.session.beacon_text() if advanced and force else (
         'CQFRAMEFORCE W9SSJ-9 500' if force else BEACON)
@@ -540,7 +539,7 @@ def test_outbound_connect_pending_does_not_rebind_and_success_waits_for_opening(
 
 
 def test_one_shot_off_during_tx_keeps_owner_until_actual_completion():
-    from hfmodem.tests.contact.test_varac import BEACON
+    from hfmodem.tests.contact.test_vchat import BEACON
     desk, port, events = adapter(**{BEACON: ['OK', 'PENDING', 'PTT ON']})
     req, _ = execute(port, s.BeaconOnce(False))
     for _ in range(100):

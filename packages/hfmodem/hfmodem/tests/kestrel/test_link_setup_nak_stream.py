@@ -102,7 +102,9 @@ def test_a_nak_steps_each_later_link_setup_down_a_level_to_one(bw, second):
         assert hs.retry_connect()
     assert hs.retry_connect()
     assert _keyed_levels(io) == [2, 1, 1] and hs._linksetup_tx == 4
-    assert hs._setup_ask == hs._next_500 == 1
+    # The level steps down; the greeting is still asked by how the answer was
+    # heard, as a stock caller asks it behind a level-1 setup.
+    assert hs._setup_ask == hs._next_500 == 4
 
 
 def test_a_repeated_offer_after_a_nak_steps_down_too():
@@ -113,7 +115,7 @@ def test_a_repeated_offer_after_a_nak_steps_down_too():
     assert hs._link_setup_nacked(_nak_window())
     hs._accept_connect_response(3)
     assert _keyed_levels(io) == [2, 1]
-    assert hs._setup_ask == hs._next_500 == 1
+    assert (hs._setup_ask, hs._next_500) == (4, 4)
 
 
 @pytest.mark.parametrize("declined", [False, True])

@@ -34,7 +34,7 @@ def test_console_attached_child_policy_and_control_pipe(stage4, monkeypatch, pol
     inventory = stage4.root / 'candidates.csv'
     inventory.write_text('host,port\nreceiver.invalid,8073\n')
     monkeypatch.setattr(operator, 'witness_inventory', lambda: inventory)
-    monkeypatch.setattr(station, 'selection_for_plan', lambda p: NS(RIG_NAME='ft891'))
+    monkeypatch.setattr(station, 'selection_for_plan', lambda p: NS(RIG_NAME='ft891', RIG_PROFILE=dict(tx_witness='tap')))
     monkeypatch.setattr(station, 'station_grid', lambda p: 'AA00aa')
     monkeypatch.setattr(station.claim, 'inherited', lambda *a, **k: NS(failed=lambda: None))
     monkeypatch.setattr(station.claim, 'process_started', lambda *a: 'synthetic')
@@ -128,7 +128,7 @@ def kiwi_capture(stage4, monkeypatch):
     inventory.write_text('synthetic')
     closed = []
     receiver = NS(sample_rate=8.25, close=lambda: closed.append(True))
-    probe = [np.full(4, .125, np.float32)]
+    probe = [NS(samples=np.full(4, .125, np.float32))]
 
     def run(policy='everything', loss=False, operating=True, controls=(), stalled=False):
         monkeypatch.setenv('HFMODEM_RECORDING', policy)
@@ -150,7 +150,7 @@ def kiwi_capture(stage4, monkeypatch):
                     if stalled:
                         pending = list(rec._pcm.queue)
                         assert sum(len(item[3]) for item in pending
-                                   if item[0] in ('window', 'pcm')) <= 2 * receiver.sample_rate
+                                   if item[0] in ('window', 'pcm')) <= kiwi.QUEUE_S * receiver.sample_rate
             if loss:
                 raise OSError('synthetic receiver loss')
         monkeypatch.setattr(kiwi, 'acquire', lambda *a: kiwi.Take(
@@ -167,8 +167,10 @@ def kiwi_capture(stage4, monkeypatch):
     return kiwi, run, closed
 
 
-def test_kiwi_continuous_blocks_obey_callback_bound_with_stalled_drainer(kiwi_capture, stage4):
-    _, run, _ = kiwi_capture
+def test_kiwi_continuous_blocks_obey_callback_bound_with_stalled_drainer(kiwi_capture, stage4, monkeypatch):
+    kiwi, run, _ = kiwi_capture
+    # Six and a half seconds of audio against a two-second bound, so a stalled drainer must drop.
+    monkeypatch.setattr(kiwi, 'QUEUE_S', 2)
     assert run(stalled=True) == 0
     rec = one_session(stage4, 'everything')
     lane = next(iter(rec.lanes.values()))

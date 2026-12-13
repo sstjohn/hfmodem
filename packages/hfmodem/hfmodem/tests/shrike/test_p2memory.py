@@ -24,7 +24,7 @@ once, so each is planted here as its own arm, on one set of noisy renders:
     looks like by the time it reaches the windows.
 
 Noise sigma and seeds are pinned; every decode below is deterministic at SL3.
-The corpus fixtures (`rf-corpus/regress`, `pos_p2_sl3_hb9ak*`) hold the other
+The corpus fixtures (`the corpus regression set`, `pos_p2_sl3_hb9ak*`) hold the other
 side of the bargain: on the real recordings, where nearly every burst decodes
 single-shot, the memory must change nothing.
 """

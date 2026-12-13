@@ -114,7 +114,7 @@ block][one row per symbol] and nothing else. There is no acquisition burst insid
 a cycle and no row is given up at the head; the whole 72-row field is on the air.
 
 That comes to 81 symbols, and 81 is what the air carries. ONE SESSION says so and
-it is written as one: `rf-corpus/PIII_Complete_1.wav` is the corpus's only
+it is written as one: `PIII_Complete_1.wav` is the corpus's only
 genuine PACTOR-3 reference -- its companion `PIII_Complete_2` holds no PACTOR-3
 packet at all, and `ref_occ15_pactor3` is that same QSO re-encoded rather than a
 second receiver. Its speed-level-1 entry packet lights channels 5 and 12 from the

@@ -90,7 +90,7 @@ from ..rx import bw500_locator as _locator500
 from ..rx import bw500_shift as _shift500
 from ..rx.bw500_features import payload_fit as _array_payload_fit
 from ..rx.bw500_features import exact_control_candidates
-from ..rx.control_schedule import ControlSchedule, ControlView
+from ..rx.control_schedule import REACH as _SHIFT_REACH, ControlSchedule, ControlView
 from ..rx.control_track import ControlTrack
 from ..rx import varahf2300 as _RX2300
 from ..rx import varaofdm as _OFDM
@@ -1292,27 +1292,40 @@ _RESP_MIN_HEARD = 8
 # connect-request at 18.35 s and its whole burst sits one carrier low, -23 Hz. At
 # zero offset no alignment anywhere in those 60 s confirms more than 4 of 15 payload
 # tones, and the attempt resent the request until it ran out; at -1 the answer
-# confirms 14 of 15 with all fifteen comparable. `tools/vara_monitor.py` reads that
-# burst off the same file, because it has searched +-3 carriers since it was
-# written.
+# confirms 14 of 15 with all fifteen comparable.
 #
-# Two carriers rather than three, and the bound is our own next transmission rather
-# than this search: 2 carriers is 47 Hz, and a station stops decoding a link-setup
-# somewhere between +60 and +90 Hz of offset (2026-08-14 §4) — so an answer
-# taken at +-3 can come from a station that cannot read the link-setup we would
-# answer it with.
+# Five carriers, 117 Hz, because that is how far off a stock station hears these
+# bursts. On the bench (2026-08-14 §4) it decoded our connect-request at every
+# offset tried, -90 to +120 Hz, and (2026-10-23, bench 3) a CQ or a beacon to
+# 140 Hz and neither at 145. On 2026-12-10 KJ0CFW answered all seven of our BW500
+# requests 64.6 Hz low and KG9B two of five 58.6 Hz low, and a search two
+# carriers wide heard none of them.
 #
-# It costs nothing measurable. Over 2342 s of real off-air HF in 37 recordings —
-# this station's own calls, the gateway sessions, the verified clear channel, the
-# 2026-08-14 slot's 6800 kHz and quiet-40 m controls, and the 31 of the shared
-# regression corpus — scored against every panel callsign not on the recording at
-# every alignment and every one of these five shifts: 134,094,970 alignment-shifts,
-# best non-response 5 of 15. That is the number the zero-offset population alone
-# already reached, so the shift axis multiplies the search without raising the floor
-# it is measured against, and no wrong callsign sweeps any comparable set clean at
-# any shift (``test_no_wrong_callsign_sweeps_a_comparable_tone_set_clean``, 0
-# against the 8 of ``_RESP_MIN_HEARD``).
-_RESP_SHIFTS = tuple(range(-2, 3))
+# A stock station stops reading a link-setup somewhere between +60 and +90 Hz
+# off (2026-08-14 §4), so a peer answering past that may not read ours. That is
+# stock's limit as much as ours, and not ours to move: a stock caller keys
+# its link-setup on its own grid whatever the answer measured — KQ4QWH's to
+# NR5P on 2026-11-08 sat at +4.3 Hz on its own +4.2 Hz request with NR5P's
+# answer at -12.8, and of eleven stock callers' setups to us, nine sat within
+# 0.5 Hz of their own requests, KQ4QWH's three at +3.9 to +4.4, none moved onto
+# our answer — so how far off we listen is the whole of what an offset costs us.
+_RESP_SHIFTS = tuple(range(-_SHIFT_REACH, _SHIFT_REACH + 1))
+
+# And half a carrier up from each of them. KG9B's 58.6 Hz is 2.5 carriers: every
+# tone stands astride two bins, the argmax lands on either one, and no single
+# shift confirms the answer on the integer grid (4 of 4 at best). Read on a grid
+# half a carrier up it confirms 8 of 8. Only the connect-response stream search
+# reads it; once an answer is taken, the link's own measured grid carries every
+# reader after it  [see VaraStationHandshake._note_peer_offset].
+#
+# Together they are 22 hypotheses where there were five, and the floor was
+# measured again rather than carried: over 1588 s of real off-air HF in 35
+# recordings, 391,433,196 alignment-shifts against every panel callsign not on
+# the recording, the best non-response is 5 of 15 on our grid and 6 half a carrier
+# up, with no comparable set swept clean
+# (``test_no_real_off_air_audio_comes_near_the_acceptance_bar``). Thirteen stands
+# seven tones over that.
+_RESP_HALF = 0.5
 
 #: Below this the receiver was not hearing the band — it is muted, not quiet. The
 #: mute reads -83 dBFS on this station against a band noise of -13 to -21.
@@ -1386,7 +1399,7 @@ class PeerAnswer:
     """
     at: float                       #: seconds into the attempt the payload began
     position: int                   #: frame of the callsign's stream  [VF.payload_position]
-    shift: int                      #: carriers the burst arrived off frequency by
+    shift: float                    #: carriers the burst arrived off frequency by
     tones: int                      #: payload tones confirmed
     comparable: int                 #: payload tones the receiver delivered clear
     payload: tuple[int, ...]        #: the tones read, -1 where not comparable
@@ -2096,6 +2109,12 @@ def _answers(m, c):
     return (m >= _RESP_MIN_TONES) | ((c >= _RESP_MIN_HEARD) & (m == c))
 
 
+def _fit_rank(m, c) -> tuple[bool, int, int]:
+    """How a hypothesis confirming ``m`` of ``c`` comparable tones ranks: an
+    answer first, then most tones confirmed, then fewest left unconfirmed."""
+    return bool(_answers(m, c)), int(m), int(m - c)
+
+
 def _best_fit(heard: np.ndarray, comparable: np.ndarray, tones: np.ndarray,
               npre: int) -> tuple[int, int, int, int]:
     """``(row, shift, confirmed, comparable)`` of the hypothesis that fits best.
@@ -2120,8 +2139,7 @@ def _best_fit(heard: np.ndarray, comparable: np.ndarray, tones: np.ndarray,
     for shift in _RESP_SHIFTS:
         m = ((hd == want + shift) & ok).sum(1)
         r = int(np.lexsort((c - m, -m, ~_answers(m, c)))[0])
-        rank = (bool(_answers(m[r], c[r])), int(m[r]), int(m[r] - c[r]))
-        if rank > (bool(_answers(best[2], best[3])), best[2], best[2] - best[3]):
+        if _fit_rank(m[r], c[r]) > _fit_rank(best[2], best[3]):
             best = (r, shift, int(m[r]), int(c[r]))
     return best
 
@@ -2633,7 +2651,7 @@ class VaraStationHandshake:
         self._peer_quit_at: float | None = None   # [see _QUIT_CLOSE_WAIT_S]
         self.quit_answered = False  # our own FQ was acknowledged, and we closed on it
         self._answer_held_from: int | None = None  # [see _answer_early]
-        self._handed_high = False   # our last handover was the 11-symbol idle answer
+        self._handed_high = False   # our last handover was 11-symbol: the idle answer or frame 13
         self._ask_owed = False      # a send() that arrived mid-burst, still to ask
         self._query_ask_until = None
         self._ask_not_before = 0.0
@@ -5822,7 +5840,7 @@ class VaraStationHandshake:
                 # not permission to interrupt that owed peer frame: Pat's reply
                 # keyed a turn-request 0.0-0.1 s behind our answer to the last over,
                 # across the peer's handover 0.29 s behind it (2026-10-21), and
-                # VarAC's QSY opening keyed one 0.06 s behind our frame-1 answer at
+                # the VARA chat QSY opening keyed one 0.06 s behind our frame-1 answer at
                 # BW2300, under the peer's 11-symbol hand-over 0.11 s behind it (10.9 s
                 # to the re-ask).
                 return
@@ -6219,10 +6237,12 @@ class VaraStationHandshake:
 
     def _peer_asks_behind_release(self, samples, track=None) -> bool:
         """The BW500 answerer's 16-symbol turn-request, 1079/1, behind a release
-        of ours: it is still asking, so it never read the release. VA7RMM
-        2026-10-25: a caller whose release faded answered this ask with
-        a fresh copy of it  [see _recover_caller_release]. Read whole and fresh,
-        since it is answered by keying."""
+        of ours: it never read a release that granted it the turn, or it was
+        handed the turn empty and has traffic. VA7RMM 2026-10-25: a caller
+        whose release faded answered this ask with a fresh copy of it
+        [see _recover_caller_release]; behind an empty handover it is
+        granted  [see _grant_asked_turn]. Read whole and fresh, since it is
+        answered by keying."""
         if not (self.bw == '500' and self._released and self.turn != _TURN_OURS
                 and self._tx_pending is None):
             return False
@@ -6261,6 +6281,7 @@ class VaraStationHandshake:
                 # Its own preamble-cut templates, as the recovery reader keeps its own.
                 power = ControlView(power.source, power.start, power.end, 'idle-hand-back')
             if not any(self._complete_responder_pair(x, pairs, track, power)
+                       or self._erased_head_pair(x, pairs, track, power)
                        for pairs in _idle_forms(self.called, self.bw, 1)):
                 return False
             held = len(x) - self._responder_pair_at - _POLL_MIN
@@ -6276,18 +6297,14 @@ class VaraStationHandshake:
         on (s2s-2300 62.0 s). Text queued since asks with frame 0 and goes out
         on the answerer's drained frame, as recorded from a station holding the
         turn (s2s-2300 73.0 s)  [see _ask_held_turn]."""
-        self._hand_back_due = self._handover_unheard = False
-        self.turn = _TURN_OURS
-        self._into_our_turn = 0
-        self._owe_nothing()
-        self._progressed()
+        closing = self._take_handed_back_turn()
         self._idle_polls = 1
         self._poll_at = self._clock() + _IDLE_POLL_FIRST_S
         self.io.log(f"rx {self.called} handed back an empty turn — holding it, "
                     f"{len(self._txq)} block(s) queued")
         def _tx_after_1():
             return
-        if self._close_asked_at is not None or self._close_owed_at is not None:
+        if closing:
             def _tx_resume_2(_tx_value_3):
                 return _tx_after_1()
             return _completion.then(self.disconnect(acquire=True), _tx_resume_2)
@@ -7458,6 +7475,8 @@ class VaraStationHandshake:
                                     return _tx_after_9()
                                 return _completion.then(self._release_on_ask(), _tx_resume_10)
                             return _tx_after_8()
+                        if raw and self.turn == _TURN_PEER and self._tx_pending is None:
+                            return self._take_missed_hand_back()
                         if self._final_ack_candidate():
                             self.io.log(f"rx turn-request from {self.called} — "
                                         "a final short over is still unacknowledged")
@@ -7483,6 +7502,10 @@ class VaraStationHandshake:
                     return self._tx_turn_request()
                 return _tx_after_3()
             if self._released and self.turn != _TURN_OURS and (self._tx_pending is None):
+                if self.role == 'initiator' and (self._release_idle or self._handed_high):
+                    self.io.log(f"rx turn-request from {self.called} behind our "
+                                "handover — it has traffic, granting the turn")
+                    return self._grant_asked_turn()
                 self.io.log(f"rx turn-request from {self.called} behind our release — "
                             f"it went unread, releasing again, {len(self._txq)} block(s) queued")
                 return self._release_on_ask(idle=self._release_idle)
@@ -7495,7 +7518,37 @@ class VaraStationHandshake:
             return raw
         return _tx_after_1()
 
-    def _release_on_ask(self, idle: bool = False) -> bool:
+    def _take_missed_hand_back(self) -> bool:
+        """The turn the peer's ask says we hold, with text queued for it.
+
+        A responder asks only of a caller holding the turn, so the turn was
+        handed back and the hand-back went unread. AC0AE 2026-12-12 16:26:40Z:
+        we retained a turn that was still the peer's, re-answered its finished
+        over on every ask, and AC0AE closed with our text still queued. Taken
+        as the hand-back would have been  [see _hold_handed_back_turn], and the
+        over keyed into the ask's turnaround: an ask of ours answering it would
+        only trade asks."""
+        closing = self._take_handed_back_turn()
+        self.io.log(f"rx turn-request from {self.called} with the turn still its own — "
+                    f"its hand-back went unread; taking the turn, {len(self._txq)} "
+                    "block(s) queued")
+        if closing:
+            def _tx_resume_1(_tx_value_2):
+                return True
+            return _completion.then(self.disconnect(acquire=True), _tx_resume_1)
+        return self._tx_data_over()
+
+    def _take_handed_back_turn(self) -> bool:
+        """The turn the answerer handed back is ours, read or missed. True when
+        a close is pending: it goes ahead of anything queued."""
+        self._hand_back_due = self._handover_unheard = False
+        self.turn = _TURN_OURS
+        self._into_our_turn = 0
+        self._owe_nothing()
+        self._progressed()
+        return self._close_asked_at is not None or self._close_owed_at is not None
+
+    def _release_on_ask(self, idle: bool = False, traffic: bool = False) -> bool:
         """The release the peer's 1078/1 asked for. What answers it is the
         peer's over or its 1078/63, not the poll. Waiting on the poll, the ask
         went 0.45-1.07 s into 1078/63 four times: the band dipped inside it, or never read lit under it, and the
@@ -7511,7 +7564,7 @@ class VaraStationHandshake:
                 # The wide CHAT OFF answer is taken to come as BW500's does.
                 self._ask_not_before = self._clock() + _TURN_IDLE_WAIT_S
             return keyed
-        return _completion.then(self._release_turn(idle=idle), _tx_resume_1)
+        return _completion.then(self._release_turn(idle=idle, traffic=traffic), _tx_resume_1)
 
     def _progressed_past_release(self) -> None:
         """Progress behind a release just keyed, which keeps that release's
@@ -7859,7 +7912,20 @@ class VaraStationHandshake:
             return _completion.then(self._release_turn(idle=True), _tx_resume_7)
         return _tx_after_1()
 
-    def _grant_held_turn(self) -> None:
+    def _grant_asked_turn(self) -> bool:
+        """The answerer asks for a turn our last handover gave it empty, by its
+        frame 0 or by a break: it has traffic. The grant keeps that handover's
+        family, as the 2026-10-18 pairs key it: behind the f20 its traffic
+        member, the 17-symbol release 61/391 (below the base, the drained
+        frame); behind the 11-symbol forms the caller's frame 13. Answered
+        with the f20 again, N4WFF broke in every 7 s at level 1 and never got
+        the turn (2026-12-11). An ask repeated behind the grant draws the
+        same form again."""
+        if self._handed_high:
+            return self._grant_held_turn()
+        return self._release_on_ask(traffic=True)
+
+    def _grant_held_turn(self) -> bool:
         """The peer's frame 0 while the turn is ours, or behind our 11-symbol
         handover, with nothing here: it has traffic, and a holder grants it the
         turn with the caller's frame 13."""
@@ -7868,11 +7934,12 @@ class VaraStationHandshake:
                         "has traffic")
             def _tx_resume_2(_tx_value_3):
                 self._traffic_granted = self._peer_over
-                return
+                self._handed_high = True
+                return True
             return _completion.then(self._hand_turn_over(), _tx_resume_2)
         def _tx_resume_4(_tx_value_5):
             if not _tx_value_5:
-                return
+                return False
             return _tx_after_1()
         return _completion.then(self._tx_responder_reply(VF.caller_turn_grant(self.called, self.bw), 'caller-turn-grant'), _tx_resume_4)
 
@@ -8268,17 +8335,12 @@ class VaraStationHandshake:
                     return
                 return _completion.then(self._took_poll(), _tx_resume_3)
             if frame == 0 and (not self._txq) and (self._tx_pending is None):
-                def _tx_after_5():
+                if not self._handed_high:
                     self.io.log(f"rx control burst frame 0 from {self.called} — it has "
                                 "traffic, handing the turn over")
-                    def _tx_resume_6(_tx_value_7):
-                        return
-                    return _completion.then(self._release_turn(traffic=True), _tx_resume_6)
-                if self._handed_high:
-                    def _tx_resume_8(_tx_value_9):
-                        return
-                    return _completion.then(self._grant_held_turn(), _tx_resume_8)
-                return _tx_after_5()
+                def _tx_resume_6(_tx_value_7):
+                    return
+                return _completion.then(self._grant_asked_turn(), _tx_resume_6)
             return _tx_after_2()
         if frame == 1 and self._ack_again():
             self.io.log(f"rx {self.called}'s connected-ack again — our f20 went unheard; "
@@ -10361,8 +10423,9 @@ class VaraStationHandshake:
         if self.high_speed:
             # A high speed capable caller grades its ask as well: 06 on the
             # clean recorded links, 05 from KD2WNY and 01 from a BBS gateway on the air.
-            # Only a strong path asks the top level.
-            if ask >= 4:
+            # Only a strong path asks the top level, and only from a level-4
+            # setup: KQ4RGB's at level 1 asked 04 (2026-12-08).
+            if ask >= 4 and self._setup_level == 4:
                 ask = 6
             if self._lead is None:
                 self._lead = VB6Rnd(VF.lead_state(self.caller, False, self.bw))
@@ -10414,8 +10477,17 @@ class VaraStationHandshake:
         and K5FIT keyed level-4 greetings we could not read on 2026-09-24. A
         caller asks by what it heard  [vara_frames.link_setup_frame]; on
         clean links its asks fell at 11.9, 11.3-9.4, 9.1 and 8.8 on the measure
-        below, which reads 8-23 off the air. The called station's own offer is
-        the same path heard the other way, and the lower of the two is asked.
+        below, which reads 8-23 off the air.
+
+        What it heard, and not the level the answer offered: that is the level
+        the link-setup is keyed at. Offered levels 1, 2 and 3, a stock caller
+        asked 04 8b and 04 82 on the bench (2026-09-20,
+        ``kd7uhr-response-zero-0920``), and KQ4RGB keyed a level-1 setup asking 4
+        on the air (2026-12-08 13:03Z). The grade goes with the ask: 82 or 8b
+        only behind 4 or 6, 42 or 4b behind 2 to 5, and an ask of 1 closes
+        01 02, or 01 0b at level 1 as KL7QR's own did on 2026-12-08. Capped to
+        a level-1 offer, our ask closed 01 8b, a field no stock caller keys, and
+        KL7QR NAKed it three times on 2026-12-10.
         """
         if measure or self._heard_db is None:
             seg = self._rx_recent[-int(1.15 * MK.FS):-int(0.05 * MK.FS)]
@@ -10424,9 +10496,8 @@ class VaraStationHandshake:
         heard = self._heard_db
         if heard is None:
             return 4, 0x80
-        level = next((lv for lv, floor in _ASK_FLOORS if heard >= floor), 1)
-        ask = min(level, self._setup_level)
-        grade = 0x80 if heard >= _ASK_FLOORS[0][1] else 0x40 if ask > 1 else 0x00
+        ask = next((lv for lv, floor in _ASK_FLOORS if heard >= floor), 1)
+        grade = 0x80 if ask == 4 else 0x40 if ask > 1 else 0x00
         self._next_500 = ask
         self.io.log(f"{self.called}'s answer reached us at {heard:.1f} on the "
                     f"tone measure — asking its greeting at level {ask}")
@@ -11173,7 +11244,7 @@ class VaraStationHandshake:
 
     def _peer_answer(self, track: np.ndarray, clear: np.ndarray, live: np.ndarray,
                      lat: int, resid: np.ndarray | None = None,
-                     include_base: bool = False) -> bool:
+                     include_base: bool = False, grid: float = 0.0) -> bool:
         """Recognize lower-speed connect offers by the called station's payload.
 
         A caller accepts these responses and sends its caller-ID frame
@@ -11186,6 +11257,8 @@ class VaraStationHandshake:
         four on record, K0SI's level 1 of 2026-09-23 and KC9GHZ's level 3 at
         BW2750 and BW500 on 09-20, were answered 0.60-0.67 s after they ended
         against 0.00-0.20 for level 4, and none of those link-setups drew a reply.
+
+        ``grid`` is the fraction of a carrier the track was cut above ours.
         """
         at: object
         level: object
@@ -11228,14 +11301,15 @@ class VaraStationHandshake:
                         r = int(rows[np.lexsort((c[rows] - m[rows], -m[rows]))[0]])
                         at = (lat + r) * _ACK_GRID / MK.FS
                         self.answers.append(PeerAnswer(
-                            at, position, shift, int(m[r]), int(c[r]),
+                            at, position, shift + grid, int(m[r]), int(c[r]),
                             tuple(int(t) - shift if lv else -1
                                   for t, lv in zip(heard[r], comparable[r]))))
                         self._peer_shift = shift
                         if resid is not None:
                             took = comparable[r] & (heard[r] == want + shift)
-                            self._note_peer_offset(resid, idx[r][took], shift)
-                        off = f", {MK.carrier_to_hz(shift):+.0f} Hz off frequency" if shift else ""
+                            self._note_peer_offset(resid, idx[r][took], shift + grid)
+                        off = (f", {MK.carrier_to_hz(shift + grid):+.0f} Hz off frequency"
+                               if shift + grid else "")
                         self.io.log(f"rx {self.called} BW{self.bw} connect-response "
                                     f"at lattice frame {position}: level {level} "
                                     f"({int(m[r])}/{int(c[r])} tones{off})")
@@ -11405,10 +11479,11 @@ class VaraStationHandshake:
             def _tx_resume_2(_tx_value_3):
                 # No greeting is owed: the peer has said it holds nothing.
                 self._setup_grant_pending = False
-                if self.bw == '500' and self._setup_ask < 4:
+                if self.bw == '500' and self._setup_level < 4:
                     # A caller's overs start at L4 and climb to its ask; a path
-                    # whose setup was read below the base starts at that level.
-                    self._rec500 = _phy.level_key(self.bw, self._setup_ask)
+                    # whose setup was keyed below the base starts at that level.
+                    # The ask says how we hear the callee, the offer how it hears us.
+                    self._rec500 = _phy.level_key(self.bw, self._setup_level)
                 def _tx_after_4():
                     return
                 if self._txq:
@@ -11487,6 +11562,7 @@ class VaraStationHandshake:
         self._st_clear = np.zeros((0, 2))
         self._st_resid = np.zeros(0)                # sub-bin, where each tone sat
         self._st_live = np.zeros(0, dtype=bool)     # the receiver was hearing there
+        self._st_half = (np.zeros((0, 3), dtype=np.int32), np.zeros((0, 2)), np.zeros(0))
         self._st_lat = 0                 # lattice offsets already scanned and dropped
         self._near_miss_at = None        # last below-offer connect-response near-miss
 
@@ -11953,8 +12029,8 @@ class VaraStationHandshake:
         distribution is geometric: survival falls by 11-27x per extra confirmed tone
         (0.093, 0.055, 0.037, 0.038 measured at 2..5), so extrapolating the eight
         tones from 5 to ``_RESP_MIN_TONES`` puts a false accept far below 1e-15 per
-        alignment against the ~450,000 alignment-shifts a 60 s connect attempt
-        searches. The genuine answers in that corpus — KB9MMT at 56.01 s and NS0A
+        alignment against the ~2,000,000 alignment-shifts a 60 s connect attempt
+        searches at the 22 hypotheses of :data:`_RESP_SHIFTS` and :data:`_RESP_HALF`. The genuine answers in that corpus — KB9MMT at 56.01 s and NS0A
         at 9.78 s — reach 15 of 15, and N0LCR-1's of 2026-08-15, one carrier low,
         reaches 14 of 15.
 
@@ -11993,8 +12069,11 @@ class VaraStationHandshake:
         comparable: object
         effective: object
         frame: object
+        grid: object
+        halves: object
         heard: object
         idle_span: object
+        measured: object
         idx: object
         j: object
         keep: object
@@ -12064,7 +12143,7 @@ class VaraStationHandshake:
                                                             def _tx_after_14():
                                                                 nonlocal idle_span
                                                                 def _tx_after_15():
-                                                                    nonlocal bins, cached, clear, effective, frame, keep, last, lat, live, n, nwin, resid, span, track, wide
+                                                                    nonlocal bins, cached, clear, effective, frame, halves, keep, last, lat, live, n, nwin, resid, span, track, wide
                                                                     effective = len(self._st_buf)
                                                                     if effective < MK.NFFT + (_ACK_GRID if flush else _STREAM_BLOCK):
                                                                         return
@@ -12091,32 +12170,43 @@ class VaraStationHandshake:
                                                                     self._st_clear = np.concatenate([self._st_clear, clear])
                                                                     self._st_resid = np.concatenate([self._st_resid, resid])
                                                                     self._st_live = np.concatenate([self._st_live, live])
+                                                                    # ...and half a carrier up, for a peer the integer grid reads astride two bins.
+                                                                    halves = _top3_track(self._st_buf[:span], band=self._band, bin_offset=_RESP_HALF,
+                                                                                         **({'frontend': self._control, 'origin': self._response_origin}
+                                                                                            if cached else {}))
+                                                                    self._st_half = tuple(np.concatenate([a, b]) for a, b in zip(self._st_half, halves))
                                                                     self._st_buf = self._st_buf[nwin * _ACK_GRID:]
                                                                     self._response_origin += nwin * _ACK_GRID
                                                                     n = len(self._st_track) - _RESP_SPAN
                                                                     if n <= 0:
                                                                         return
                                                                     track, lat, live = self._st_track, self._st_lat, self._st_live
-                                                                    clear, resid = self._st_clear, self._st_resid
+                                                                    clear, resid, halves = self._st_clear, self._st_resid, self._st_half
+                                                                    self._st_half = tuple(a[n:] for a in halves)
                                                                     self._st_track = track[n:]               # keep only the unscored tail
                                                                     self._st_clear = clear[n:]
                                                                     self._st_resid = resid[n:]
                                                                     self._st_live = live[n:]
                                                                     self._st_lat = lat + n
                                                                     def _tx_after_16():
-                                                                        nonlocal best, c, comparable, heard, idx, kind, m, npre, shift, tones
+                                                                        nonlocal best, c, comparable, grid, heard, idx, kind, m, measured, npre, shift, tones
                                                                         idx = np.arange(n)[:, None] + _RESP_OFF
-                                                                        heard = track[idx][:, :, 0]
-                                                                        comparable = live[idx] & (clear[idx][:, :, 0] >= _CLEAR_DB)
                                                                         kind = VF.connect_response(self.bw)
                                                                         npre = len(kind.preamble)
                                                                         tones = np.asarray(self._burst_tones(self.called, kind), dtype=np.int32)
-                                                                        best, shift, m, c = _best_fit(heard, comparable, tones, npre)
+                                                                        fits = []
+                                                                        for grid, (b, cl, rs) in ((0.0, (track, clear, resid)), (_RESP_HALF, halves)):
+                                                                            heard = b[idx][:, :, 0]
+                                                                            comparable = live[idx] & (cl[idx][:, :, 0] >= _CLEAR_DB)
+                                                                            fits.append((_best_fit(heard, comparable, tones, npre), grid, heard, comparable, rs))
+                                                                        (best, shift, m, c), grid, heard, comparable, measured = max(
+                                                                            fits, key=lambda f: _fit_rank(f[0][2], f[0][3]))
                                                                         def _tx_after_17():
                                                                             nonlocal off, took
                                                                             self._reset_stream()                     # one accept per burst
                                                                             self._peer_shift = shift                 # where its ack will arrive too
-                                                                            off = f", {MK.carrier_to_hz(shift):+.0f} Hz off frequency" if shift else ""
+                                                                            off = (f", {MK.carrier_to_hz(shift + grid):+.0f} Hz off frequency"
+                                                                                   if shift + grid else "")
                                                                             self.io.log(f"rx connect-response for {self.called} found on the receive "
                                                                                         f"stream ({m}/{c} tones the receiver delivered, of "
                                                                                         f"{kind.n_payload}{off}) — no burst was gated")
@@ -12124,7 +12214,7 @@ class VaraStationHandshake:
                                                                             # which is the first thing on the link that can say where the peer is
                                                                             # transmitting rather than which bin it lands nearest.
                                                                             took = comparable[best] & (heard[best] == tones + shift)
-                                                                            self._note_peer_offset(resid, idx[best][npre:][took[npre:]], shift)
+                                                                            self._note_peer_offset(measured, idx[best][npre:][took[npre:]], shift + grid)
                                                                             def _tx_resume_18(_tx_value_19):
                                                                                 return
                                                                             # Symbols the receiver delivered no tone through go on as -1, not as
@@ -12157,7 +12247,11 @@ class VaraStationHandshake:
                                                                                 if _tx_value_22:
                                                                                     return
                                                                                 return _tx_after_20()
-                                                                            return _completion.then(self._peer_answer(track, clear, live, lat, resid, include_base=True), _tx_resume_21)
+                                                                            return _completion.then(_completion.then(
+                                                                                self._peer_answer(track, clear, live, lat, resid, include_base=True),
+                                                                                lambda took: took or self._peer_answer(*halves[:2], live, lat, halves[2],
+                                                                                                                       include_base=True, grid=_RESP_HALF)),
+                                                                                _tx_resume_21)
                                                                         return _tx_after_17()
                                                                     # The ack first: a gateway that repeats its connect-response is telling us
                                                                     # it never heard the link-setup, so the two cannot both be true, and this
@@ -14054,13 +14148,16 @@ class VaraStationHandshake:
                 return True
         return False
 
-    def _final_ack_erased_head(self, buf, pairs, track, power) -> bool:
-        """A final ACK may lose its first fixed pair away from the echo boundary.
+    def _erased_head_pair(self, buf, pairs, track, power) -> bool:
+        """An 11-symbol frame that lost its first fixed pair away from the echo
+        boundary.
 
-        BBS gateway 2026-10-25 22:30Z: the other ten pairs, including the entire
-        callsign/state tail, are exact. Require that evidence plus the existing
-        soft-family fit; never forgive a second erasure or a missing tail.
-        Only the outstanding final-over path calls this recovery reader.
+        BBS gateway 2026-10-25 22:30Z: a final ACK whose other ten pairs,
+        including the entire callsign/state tail, are exact. AC0AE 2026-12-12
+        16:26:34Z: an empty hand-back under a -17 dB over, its first pair faded
+        to 0.9 dB. Require that evidence plus the existing soft-family fit;
+        never forgive a second erasure or a missing tail. Only a frame already
+        owed calls this recovery reader.
         """
         at = self._soft_read(power, pairs)
         if at is None or at < 0 or at + (len(pairs)-1)*MK.HOP + MK.STRIDE > len(buf):
@@ -14085,7 +14182,10 @@ class VaraStationHandshake:
             return False
         weaker = mag[rows[:, None], cols].min(1)
         quiet = weaker <= _QUIET_FRAC * np.median(weaker)
-        return bool(quiet[0] and not np.any(quiet[1:]))
+        if quiet[0] and not np.any(quiet[1:]):
+            self._responder_pair_at = at
+            return True
+        return False
 
     def _soft_read(self, power, pairs, cut: int = 0) -> int | None:
         """``_soft_pairs`` for one of this link's 11-symbol frames at the peer's
@@ -14683,13 +14783,13 @@ class VaraStationHandshake:
                                         idle_ack = VF.control_bursts(self.caller, self.bw, 1)[0]
                                         def _tx_after_50():
                                             return _tx_after_7()
-                                        if final_pending and (self._complete_responder_pair(buf, idle_ack, track, power) or self._final_ack_erased_head(buf, idle_ack, track, power)):
+                                        if final_pending and (self._complete_responder_pair(buf, idle_ack, track, power) or self._erased_head_pair(buf, idle_ack, track, power)):
                                             self._reset_answer_search()
                                             def _tx_resume_51(_tx_value_52):
                                                 return True
                                             return _completion.then(self._took_control_burst(idle=True), _tx_resume_51)
                                         return _tx_after_50()
-                                    if self._complete_responder_pair(buf, pairs, track, power) or (final_pending and self._final_ack_erased_head(buf, pairs, track, power)):
+                                    if self._complete_responder_pair(buf, pairs, track, power) or (final_pending and self._erased_head_pair(buf, pairs, track, power)):
                                         self._reset_answer_search()
                                         def _tx_after_53():
                                             return True

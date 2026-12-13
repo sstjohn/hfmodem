@@ -33,7 +33,7 @@ test('generalized contacts accept real mail, voice and text outcomes; reject inc
  assert.throws(()=>publicContacts([contact,contact]),/duplicate/);
  assert.equal(publicContacts([{...contact,audio:'https://audio.example.test/a.mp3'}])[0].audio,'https://audio.example.test/a.mp3');
  assert.throws(()=>publicContacts([{...contact,audio:'javascript:alert(1)'}]),/Public logbook/);
- assert.equal(publicContacts([{...contact,source_path:'/Users/private'}])[0].source_path,undefined);
+ assert.equal(publicContacts([{...contact,source_path:'/'+'Users/private'}])[0].source_path,undefined);
 });
 
 test('obsolete release queries do not hide contacts; mail can complete without a close receipt',()=>{
@@ -57,7 +57,8 @@ test('compact ledger outcomes retain established counts and receipts',()=>{
   ['1 sent · destination receipt confirmed','↑1 receipt✓'],
   ['3 received · link closed','↓3 closed'],
   ['link closed','closed'],
-  ['VarAC chat · remote text received · peer ARQ receipt','chat rx✓ arq✓'],
+  ['1 sent · destination receipt confirmed · link dropped','↑1 receipt✓ dropped'],
+  ['VARA chat · remote text received · peer ARQ receipt','chat rx✓ arq✓'],
   ['unfamiliar retained fact','unfamiliar retained fact']
  ])assert.equal(compactOutcome(full),compact);
 });

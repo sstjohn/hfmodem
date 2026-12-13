@@ -4,7 +4,7 @@
 
 Observed 2026-10-23: a station shows BUSY
 for a CQ or a beacon keyed at the centre or 400 Hz off it, and for a 1500 Hz carrier. It
-stays clear for the same frames in the VarAC slots 750 Hz either side, for a 2250 Hz
+stays clear for the same frames in the VARA chat slots 750 Hz either side, for a 2250 Hz
 carrier, and for broadband noise at +3, +6 and +10 dB. Over the 10-23 22:25Z 40 m session
 it was BUSY 21.7 % of 480 s, where our broadband gate said 39 %.
 

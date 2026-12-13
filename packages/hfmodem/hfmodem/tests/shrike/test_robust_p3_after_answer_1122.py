@@ -35,12 +35,13 @@ def tape_f(tmp_path_factory):
         return first._replay(tmp_path_factory.mktemp('f'), patch, 'F', 'p3', hold=12)
 
 
-def test_robust_answer_brings_the_link_up_without_claiming_a_grant(tape_f):
+def test_robust_answer_opens_link_setup_without_claiming_a_grant(tape_f):
     calls, opening, log, _ = tape_f
-    assert '[host] robust answer (entry 3) -> link up' in log
-    assert 'state CONNECTING -> CONNECTED' in log
+    assert '[host] robust answer entry 3 -> link setup' in log
+    # The gateway only repeated P2 CS1: our callsign was never taken.
+    assert 'state CONNECTING -> CONNECTED' not in log
     assert "peer's grant" not in log
-    assert '[host] robust answer -> PACTOR-2 bridge at counter 1' in log
+    assert '[host] robust answer entry 3 -> PACTOR-2 bridge at counter 1' in log
     assert 'link upgraded to PACTOR-3' not in log
     assert calls == list(range(6))
     assert opening[0][0] == 6 and opening[0][1].startswith('P2 ROBUST OPENING')
@@ -144,7 +145,7 @@ def test_robust_answer_powers_only_the_p2_bridge(pactor2_only):
     host.take_robust_answer()
     assert host.protocol is spec.Protocol.PACTOR2 and powered == [spec.Protocol.PACTOR2]
     assert not host.arq.entry_pending and not host.peer.p3
-    assert host.log_lines[-1] == 'robust answer -> PACTOR-2 bridge at counter 1'
+    assert host.log_lines[-1] == 'robust answer entry 3 -> PACTOR-2 bridge at counter 1'
 
 
 def test_a_p2_word_completed_by_the_next_window_is_not_that_windows_answer(capsys):
@@ -162,6 +163,7 @@ def test_a_p2_word_completed_by_the_next_window_is_not_that_windows_answer(capsy
 
 def test_a_genuine_grant_after_a_retreat_is_reported_as_a_grant():
     host = _robust_host()
+    host.arq.on_robust_callsign_taken()     # a P1 link, as the bridgeless arms take it
     host.take_robust_answer()
     host.fall_back('a retreat that rules nothing out', rule_out=False)
     assert host.protocol is spec.Protocol.PACTOR1 and not host._grant_taken

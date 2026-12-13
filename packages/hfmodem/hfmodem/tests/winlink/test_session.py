@@ -559,7 +559,7 @@ def test_the_ww2mi_turn_is_received_as_mail():
 
 
 # KN4LQN over ARDOP at 3592008, 2026-08-28 21:11-21:13Z, off
-# `working/onair-0828-2111/ardop-night-05-kn4lqn.log`: every line the gateway
+# `data/evidence/a161b87a5484e630a9d6b438965c74300667b1f658dabb6ae930b297a23a62cb/ardop-night-05-kn4lqn.log`: every line the gateway
 # spoke, in the order it spoke them. The login was accepted — `;PQ:` drew a
 # `;PR:` and the CMS answered with its prompt and an offer rather than English
 # — and the run still ended `*** [1] Unexpected response to proposal -

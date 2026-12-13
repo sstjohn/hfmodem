@@ -31,7 +31,7 @@ def observed_1337():
 
 
 def observed_b3():
-    """`working/onair-0912-2349`: the peer's stint comes back ten periods on.
+    """`data/evidence/58e229d2f200e77025461786d05cfbe94b50a9b9d4a52fc36125c164ded8418d`: the peer's stint comes back ten periods on.
 
     Its changeover train was bounded at eight cycles and refused the ninth, so
     the returning packet at 2568924 is 600053 samples -- ten periods, 53 samples

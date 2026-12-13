@@ -56,7 +56,7 @@ The two cases the old walk genuinely fails are `test_how_late_the_answer_went_ou
 below, which finds no greeting at all in the whole session under it, and
 `test_a_louder_burst_after_the_greeting_does_not_hide_it`, which loses the
 greeting the moment anything louder follows it. The derivation is
-``working/besra-audit/acquisition_walk_two_detectors.py``.
+``data/evidence/c6488a12e22ca9632ee894651c606333d20da8626f19a30a2d8de709d0c9eb34/acquisition_walk_two_detectors.py``.
 """
 
 from __future__ import annotations

@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import tempfile
 
+from .chat_names import current
+
 
 @dataclass(frozen=True)
 class Channel:
@@ -24,8 +26,8 @@ class Channel:
         from ..core.band import AMATEUR_HF_BANDS
         if not self.id or self.protocol not in ('vara', 'pactor', 'ardop') or self.revision < 1:
             raise ValueError('invalid channel identity, protocol or revision')
-        if self.profile not in {'vara': ('varac',), 'pactor': ('safecomlink',),
-                                'ardop': ('hfmodem-chat/1',)}[self.protocol]:
+        if self.profile not in {'vara': ('vchat',), 'pactor': ('pchat',),
+                                'ardop': ('achat',)}[self.protocol]:
             raise ValueError('profile does not belong to channel protocol')
         if len(dict(self.slots)) != len(self.slots) or len(dict(self.options)) != len(self.options):
             raise ValueError('duplicate slot or link option')
@@ -35,11 +37,11 @@ class Channel:
                     for low, high, b in (*AMATEUR_HF_BANDS, (50.0, 54.0, 6)))):
                 raise ValueError('channel must fit a 3 kHz USB passband inside its band')
         if self.protocol == 'vara':
-            from .varac import DEFAULT_CODEC, CALLING_HZ
+            from .vchat import DEFAULT_CODEC, CALLING_HZ
             expected = tuple((n, CALLING_HZ[self.band] + DEFAULT_CODEC.offset_hz(n))
                              for n in DEFAULT_CODEC.slots)
             if self.slots and (self.calling_hz != CALLING_HZ[self.band] or self.slots != expected):
-                raise ValueError('VARA slots must retain the VarAC calling plan')
+                raise ValueError('VARA slots must retain the VARA chat calling plan')
 
     def slot_for(self, dial):
         if dial == self.calling_hz or not self.slots and dial == self.dial_hz:
@@ -54,9 +56,9 @@ class Channel:
 
 
 def vara_channel(band=20):
-    from .varac import CALLING_HZ, DEFAULT_CODEC
+    from .vchat import CALLING_HZ, DEFAULT_CODEC
     dial = CALLING_HZ[band]
-    return Channel(f'vara:{band}:{dial}', 'vara', band, dial, dial, 'varac',
+    return Channel(f'vara:{band}:{dial}', 'vara', band, dial, dial, 'vchat',
                    tuple((n, dial + DEFAULT_CODEC.offset_hz(n)) for n in DEFAULT_CODEC.slots))
 
 
@@ -88,7 +90,7 @@ class Channels:
             if data['version'] != 1:
                 raise ValueError('unsupported channel store')
             for row in data['channels']:
-                channel = Channel(**{**row, 'slots': tuple(map(tuple, row['slots'])),
+                channel = Channel(**{**row, 'profile': current(row['profile']), 'slots': tuple(map(tuple, row['slots'])),
                                      'options': tuple(map(tuple, row['options']))})
                 if channel.id in self.entries:
                     raise ValueError('duplicate saved channel')
@@ -116,8 +118,6 @@ class ChannelSwitch:
     def activate(self, channel):
         if self.pending is not None:
             raise ValueError('channel switch already pending')
-        if channel.protocol != 'vara':
-            raise ValueError('only VARA has a transmitting attachment; PACTOR is monitor-only')
         operation = self.link.retire(self.link.scope)
         self.pending = operation, channel
         return operation

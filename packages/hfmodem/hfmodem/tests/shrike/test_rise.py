@@ -11,7 +11,7 @@ well. Nothing else about the frame is touched: the CRC covers [field][status] an
 NOT the head, so the copy verifies completely.
 
 That cost a Winlink gateway. On 2026-08-18 WS8EOC held a link at 200 Bd and the
-nineteen full cycles of `captures/onair-0818-2235` -- every one of them a frame
+nineteen full cycles of `data/evidence/3a865293db47ec97e597a0844ec32129167daee599fb6c812081bd6d055beb59` -- every one of them a frame
 this decoder can read -- yielded three, nine straight misses ended the session, and
 no mail moved. So each arm below is planted on one of the two things that
 threw them away:

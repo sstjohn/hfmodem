@@ -10,7 +10,7 @@ from hfmodem.bbs.config import BBSConfig
 from hfmodem.bbs.core import BBSCore
 from hfmodem.bbs.store import Store
 from hfmodem.tests.bbs.test_core import Game, drain, settle
-from hfmodem.tests.bbs import test_varac_entrance as radio
+from hfmodem.tests.bbs import test_vchat_entrance as radio
 
 board = radio.board
 

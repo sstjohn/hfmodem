@@ -3,7 +3,7 @@
 
 """The first acknowledgement a PACTOR-3 ISS is owed, and where the next packet goes.
 
-`captures/onair-0913-1837` is the arm this file is built from. It connected,
+`data/evidence/496953d3346bb92d0fe7827eef6e5e691d3e8813dea6f63d3e714f5ada1963bc` is the arm this file is built from. It connected,
 upgraded, took the whole `CMS via WS8EOC >` greeting as IRS -- a stint that needs
 no codeword from the peer at all -- and then broke in to send the Winlink login.
 From that instant the station read nothing: `_p3_cs`'s acquiring search was gated

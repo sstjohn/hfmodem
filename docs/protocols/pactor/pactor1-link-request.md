@@ -2,18 +2,19 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # PACTOR-1 link-request frame
 
-The link request ("Synchronisationspaket") is the frame a master sends to call a
+The link request ("Synchronisationspaket") is the frame a caller sends to call a
 responder. This document specifies its encoding: which bytes leave the transmitter,
 in which order, and where the 200 Bd section starts. For the Normal / Longpath /
 Robust classification a receiver applies to the frame once it has it, see
 `pactor-connect-frames.md`; for the burst's place on the 1.25 s grid, see
 `pactor1-timing.md` §3.
 
-The normative description is the PACTOR Level-1 protocol description (Helfert
-DL6MAA and Strate DF4KV, 5 November 1990), §Aufbau einer PACTOR-Verbindung.
-Sailer HB9JNX's hf-pactor (`hfkernel/fsk/pactor.c`) is a complete PACTOR-1
-implementation that interoperated with commercial controllers and is cited where
-it fixes something the description leaves implicit.
+The external quotation below is from the PACTOR Level-1 protocol description
+(Helfert DL6MAA and Strate DF4KV, 5 November 1990), §Aufbau einer PACTOR-Verbindung,
+and is included for comparison.
+The examined link-request captures show a 9-byte 100 Bd section followed by a 6-byte
+200 Bd section. The second section repeats bytes 1 through 6 of the first; the
+byte layout below records those observed fields.
 
 ## 1. The bytes
 

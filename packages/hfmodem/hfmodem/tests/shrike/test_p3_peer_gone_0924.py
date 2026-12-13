@@ -3,11 +3,11 @@
 """A peer whose PACTOR-3 carrier has gone is answered in every slot until the
 CRC-free lifetime ends the link on a goodbye.
 
-WS8EOC-80 0924-0249 (`captures/onair-0923-2150`): the gateway's last packet is
+WS8EOC-80 0924-0249 (`data/evidence/5b423da28a1be032d8df30de8dd82f99a0bac5316090ba0be1ff60e883653eb5`): the gateway's last packet is
 in hold 56 and it hung up; holds 57-66 carry no PACTOR-3, and the silence budget
 keyed nine CS2s at the empty channel before it ended the link.
 
-KB5LZK-30 0924-1344 (`captures/onair-0924-0844`): the gateway's last packet is
+KB5LZK-30 0924-1344 (`data/evidence/8298193f009554c78158a8ae5f5ffa5af0d8474bd6f1c50339da8f19937ec518`): the gateway's last packet is
 in hold 40; holds 41-46 are dark and each drew a CS1, because the live driver
 keys a window's answer before that window's verdict was taken.
 """

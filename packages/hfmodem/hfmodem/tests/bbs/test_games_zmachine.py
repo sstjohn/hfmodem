@@ -46,7 +46,7 @@ def test_real_zork_native_save_reconnect_restore_and_file_mediation(tmp_path):
         assert first.submit("north")
         wait(first)
     finally:
-        first.close("local-to-VarAC switch")
+        first.close("local-to-VARA chat switch")
         wait(first, "exited")
     second = make()
     try:

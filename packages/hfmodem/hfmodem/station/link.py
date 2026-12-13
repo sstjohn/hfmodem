@@ -478,8 +478,9 @@ class KestrelLink(ProtocolLink):
 
     def poll(self):
         for chunk in self.lane.poll():
-            if any(f.cause != 'flush' for f in chunk.faults):
-                self.runtime.transport.fault.set()
+            lost = [f.index for f in chunk.faults if f.cause != 'flush']
+            if lost:
+                self.runtime.transport.discontinuity(max(lost))
             if any(f.cause == 'flush' for f in chunk.faults):
                 self.runtime.transport.flushed(chunk.at)
             self.runtime.transport.feed(chunk.at, chunk.samples)

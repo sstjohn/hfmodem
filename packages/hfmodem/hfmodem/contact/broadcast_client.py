@@ -18,10 +18,12 @@ class BroadcastClient:
         self._arm_restore_pending = False
         self.result = None
         self.outcome = None
+        self.waiting = None
 
     def help(self):
         self.session.say('/all cf selects the calling frequency; /all slot N selects a slot without transmitting; '
-                         '/all TEXT broadcasts there; /all status shows state; '
+                         '/all TEXT broadcasts there, waiting for a clear channel if it is busy; '
+                         '/all force [TEXT] sends now; /all status shows state; '
                          '/all off returns to CF; /all clear acknowledges possibly outstanding frames. '
                          'Unlinked, no reception acknowledgement; /stop stops waiting; '
                          'the host may still key this frame.')
@@ -29,7 +31,8 @@ class BroadcastClient:
     def status(self):
         place = ('no slot selected' if self.selected is None else
                  f'{self.selected / 1000:.3f} kHz USB dial')
-        self.session.say(f'Broadcast: {self.phase or self.result or "idle"}; {place}; '
+        phase = self.phase or ('pending; waiting for a clear channel' if self.waiting is not None else None)
+        self.session.say(f'Broadcast: {phase or self.result or "idle"}; {place}; '
                          f'{self.possibly_outstanding} possibly outstanding; remote reception is unconfirmed')
 
     def reconnected(self):
@@ -57,7 +60,7 @@ class BroadcastClient:
                              'on the new frequency. /all clear acknowledges them')
 
     def check_idle(self):
-        from .varac import HostError
+        from .vchat import HostError
         s, c = self.session, self.session.client
         for blocked, why in (
                 (self.active, 'a broadcast operation is already in progress'),
@@ -69,12 +72,13 @@ class BroadcastClient:
                 (c.pending, 'the host has a connection pending'),
                 (c.ptt, 'the host reports PTT on'),
                 (s.contact is not None, 'a contact is still open'),
-                (s._band_fault, 'band setup is unverified')):
+                (s._band_fault, 'band setup is unverified'),
+                (s.transmit_refusal is not None, s.transmit_refusal)):
             if blocked:
                 raise HostError(f'Broadcast refused: {why}')
 
     def idle(self, *, arming=False):
-        from .varac import HostError
+        from .vchat import HostError
         s, c = self.session, self.session.client
         self.check_idle()
         if arming and s.line_state() is None:
@@ -90,7 +94,7 @@ class BroadcastClient:
             raise HostError('Broadcast refused while connected-data bytes remain queued')
 
     def command(self, text):
-        from .varac import State
+        from .vchat import State
         s, c = self.session, self.session.client
         words = text.split()
         if not words or words == ['help']:
@@ -132,6 +136,7 @@ class BroadcastClient:
             s.flow._state(State.CALLING)
             s.flow.tune(target)
             self.selected = target
+            s._clear_since = None
             s.arm(True)
             self.result = None
             s.say(f'Broadcast {place} selected: {target / 1000:.3f} kHz USB dial; '
@@ -146,24 +151,53 @@ class BroadcastClient:
             s.monitor()
             s.say('Broadcast slot hold ended; normal monitoring and beacon schedule resumed')
             return
+        if words[0] == 'force':
+            text = text.split(None, 1)[1] if len(words) > 1 else self.waiting
+            if text is None:
+                s.say('No broadcast pending; /all force TEXT sends now')
+                return
+            self.send(text, force=True)
+            return
         self.send(text)
 
-    def send(self, text):
-        from .varac import HostError
+    def send(self, text, *, force=False):
+        from .vchat import BEACON_CLEAR_S, HostError
         s, c = self.session, self.session.client
         self.idle()
         if self.selected is None or self.selected != s.flow.dial:
             raise HostError('Select a channel first with /all cf or /all slot N; no broadcast sent')
-        if c.busy is True:
-            raise HostError('Broadcast not sent: channel is busy; no automatic retry')
-        payload = text.encode('utf-8')
         if not text.isprintable():
             raise ValueError('Broadcast text must be one printable line')
-        self._start('ALL', payload, self.selected)
+        if not force and (c.busy is True or self.waiting is not None):
+            replaced = self.waiting is not None
+            self.waiting = text
+            s.say(f'{"pending broadcast replaced" if replaced else "broadcast pending"}; '
+                  f'waiting for {BEACON_CLEAR_S} s clear; /all force sends now, /stop cancels')
+            return
+        self.waiting = None
+        self._start('ALL', text.encode('utf-8'), self.selected, force=force)
+
+    def tick(self):
+        """Send a pending broadcast once the channel has been clear as long as a beacon waits."""
+        from .vchat import BEACON_CLEAR_S, HostError
+        s = self.session
+        if self.waiting is None or self.active or s.steps is not None:
+            return
+        if self.selected is None or self.selected != s.flow.dial:
+            self.waiting = None
+            s.say('Pending broadcast dropped: its channel is no longer selected')
+            return
+        if s._clear_since is None or s.client.clock() - s._clear_since < BEACON_CLEAR_S:
+            return
+        text, self.waiting = self.waiting, None
+        try:
+            self.send(text)
+        except (HostError, ValueError, OSError) as error:
+            s._error(HostError(f'pending broadcast not sent: {error}'))
 
     def directed(self, recipient, payload=b'<SMP>', *, valid=lambda: True,
                  before_admit=lambda: None):
-        from .varac import HostError
+        from .vchat import HostError
         s, c = self.session, self.session.client
         def admit():
             if c.busy is not False or c._writes or c.buffer != 0:
@@ -207,20 +241,24 @@ class BroadcastClient:
             self._restore_arm()
 
     def _start(self, recipient, payload, dial, *, valid=lambda: True,
-               before_admit=lambda: None, directed=False):
+               before_admit=lambda: None, directed=False, force=False):
         s, c = self.session, self.session.client
         frame = UIFrame.from_ax25(encode_ui(c.mycall, recipient, payload, command=1), command=1)
         packetize(frame)
         if c.kiss_socket is None and c._kiss_connect is None:
-            from .varac import HostError
+            from .vchat import HostError
             raise HostError('the host has no KISS port; enable KISS in VARA')
         self.active, self.cancelled, self.result = True, False, None
         self.outcome = None
         self.phase = 'preparing KISS write; nothing written'
         s._run(self._send(frame, dial, c.link_generation, valid=valid,
-                          before_admit=before_admit, directed=directed))
+                          before_admit=before_admit, directed=directed, force=force))
 
     def cancel(self):
+        if self.waiting is not None:
+            self.waiting = None
+            self.session.say('Pending broadcast cancelled; nothing sent')
+            return True
         if self.active:
             self.cancelled = True
             self.phase = 'stopping wait; the host may still key this frame'
@@ -238,8 +276,8 @@ class BroadcastClient:
         yield from ()
 
     def _send(self, frame, dial, generation, *, valid=lambda: True,
-              before_admit=lambda: None, directed=False):
-        from .varac import HostError
+              before_admit=lambda: None, directed=False, force=False):
+        from .vchat import HostError
         s, c = self.session, self.session.client
         attempted = False
         def writing():
@@ -257,13 +295,13 @@ class BroadcastClient:
                 raise InterruptedError('broadcast wait cancelled')
             if not self._valid(dial, generation) or not valid():
                 raise InterruptedError('broadcast is no longer eligible')
-            if c.pending or c.ptt or s.line_state() is not False or c.busy is True:
+            if c.pending or c.ptt or s.line_state() is not False or (c.busy is True and not force):
                 raise HostError('Channel/keying state changed; broadcast not sent')
             before_admit()
             if not self._valid(dial, generation) or not valid():
                 raise InterruptedError('broadcast is no longer eligible after admission reservation')
             if (c.pending or c.ptt or s.line_state() is not False
-                    or (c.busy is not False if directed else c.busy is True)
+                    or (c.busy is not False if directed else c.busy is True and not force)
                     or directed and (c._writes or c.buffer != 0)):
                 raise HostError('Channel/keying or drain state changed during admission reservation')
             wait = c.queued_kiss_steps(frame, cancelled=lambda: self.cancelled,

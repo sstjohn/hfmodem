@@ -26,6 +26,12 @@ PACTORIVaudio1 that names the caller's three CALLER20 headers and the
 answerer's three answer words, where the spread alone said PACTOR-4 twice. It costs 1.4-5.7 s a four-second block, and only where the
 spread already fired.
 
+Over the whole band, a chirp can sit anywhere in the passband: a BPQ gateway
+answered 905 Hz up on 12-12, where the 60 Hz header search never looks. Each
+window's spectrogram is fitted to the chirp's carrier pair first
+(`detector.chirp_carrier`, a few milliseconds), and where a pair stands clear
+of noise off the nominal centre, the header search runs again around it.
+
 ``--centre HZ`` makes this a track's instance: the audio is cut to ``--bw`` around
 that centre and moved to 1500 Hz, and the offset is reported from where the
 track sits.
@@ -45,7 +51,7 @@ BW_HZ = 2800.0
 READ_BYTES = 9600               # ~0.1 s of s16le
 BLOCK_S = 4.0
 LOOKBACK_S = 4.0
-MAX_OFFSET_HZ = 60.0            # the collector's acceptance: past this is another channel
+MAX_OFFSET_HZ = 60.0            # the header search either side of its centre
 #: A track's centroid is not the chirp's centre until the chirp has run: over the
 #: four recorded Dragon chirps the first track report sat 180-218 Hz off it, and
 #: the channel has already cut every other signal away, so the search widens.
@@ -143,9 +149,14 @@ def main(argv: list[str] | None = None) -> int:
         nonlocal emitted
         audio = buf[lo:hi]
         t0 = (base + lo) / FS
+        events = detector.chirp_events(audio, search)
+        if not chan:
+            centre, strength = detector.chirp_carrier(audio)
+            if strength >= detector.CARRIER_KNEE and abs(centre) > search / 2:
+                events += detector.chirp_events(audio, search, centre)
         found = [normalize(t0 + ev["t"], ev["kind"], ev["detail"],
                            shift(ev["offset_hz"]))
-                 for ev in detector.chirp_events(audio, search)
+                 for ev in events
                  if final or ev["t"] * FS + whole <= len(audio)]
         if (sp := spread(buf[max(lo, done):hi], (base + max(lo, done)) / FS)):
             named, other = bursts(buf[lo:hi], t0, final)

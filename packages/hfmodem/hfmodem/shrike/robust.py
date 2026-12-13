@@ -4,10 +4,11 @@
 
 The caller's raster remains the clock. Acquisition measures a P2 reference;
 FSK onset is only a search hint, and no prediction is a measured P3 answer.
+`hear_caller` is the called side's read of the same exchange.
 """
 from dataclasses import dataclass, field
 import numpy as np
-from . import compress, p1rx, p2rx, p3acquire, pactor2, placement
+from . import compress, p1rx, p2rx, p3acquire, pactor2, placement, spec
 
 
 OBSERVED = {1: 'CS2', 4: 'CS5'}
@@ -301,3 +302,58 @@ class Bridge:
                        phase=measured/self.fs, offset_hz=self.offset_hz, confirmed=self.phase is not None)
         self.heard.append(row)
         return grant, report
+
+
+K9_RUN = 3
+"""Countdown markers, k9 then k8 and k7 a codeword apart in one arrangement,
+that make a window the caller's k9 opening. k9 alone is also a long SL1 data
+marker; three in order at the opening's spacing is no data frame."""
+
+MARKER_STEP_N = round(pactor2.MARKER_CHIPS / p2rx.SYMBOL_RATE * 48000)
+
+
+@dataclass(frozen=True)
+class Heard:
+    """What the robust caller keyed in one slot, as the called side reads it.
+
+    `ref` is the burst's phase reference on the stream, which our P2 answer
+    keys `pactor2.cs_slot` behind, and `swapped` its carrier arrangement, which
+    our answer shares. A packet is CRC-valid and carries its level and fields."""
+    kind: str
+    ref: int
+    swapped: bool
+    sl: int = 0
+    status: int = 0
+    payload: bytes = b''
+
+
+def hear_caller(audio, origin: int, due: int, *, reach: int, fs: int = 48000) -> Heard | None:
+    """The caller's k9 opening or short-frame packet with its phase reference
+    within `reach` of `due`, both stream samples; None if neither reads.
+
+    KJ5XF's and K4MCK's references stood 18.7-21.2 ms past their call's comb,
+    `onair.P2_PHASE_DELAY_N`, which is where `due` predicts them."""
+    lag = round(p2rx.MARKER_PHASE_LAG_S * fs)
+    lo = max(0, due - reach - origin)
+    x = audio[lo:]
+    marks = [(round(t * fs) - lag, k, swapped) for t, _, k, _, score, swapped
+             in p2rx.find_markers(x[:due + reach - origin - lo + K9_RUN * MARKER_STEP_N + lag], fs, 0.90)
+             if score >= p2rx.MARKER_ARM]
+    near = 2 * fs // 1000
+    for ref, k, swapped in marks:
+        if k != 9 or abs(origin + lo + ref - due) > reach:
+            continue
+        if all(any(abs(r - ref - n * MARKER_STEP_N) <= near and kk == 9 - n and s == swapped
+                   for r, kk, s in marks) for n in range(1, K9_RUN)):
+            return Heard('opening', origin + lo + ref, swapped)
+    got = p2rx.decode_expected_burst(
+        x, fs, include_arrangement=True,
+        phase_reach=(due - reach - origin - lo, due + reach - origin - lo))
+    if got is None:
+        return None
+    t, path, field, _, swapped = got
+    if path not in pactor2.PATHS:
+        return None
+    info = field[:path.crc_bytes - 2]
+    return Heard('packet', origin + lo + round(t * fs) - lag, swapped, path.level + 1,
+                 info[-1], spec.field_payload(info[:-1]))

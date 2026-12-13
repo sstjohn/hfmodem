@@ -2,12 +2,12 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Trimode's ack rule, replayed from the 11-16 and 11-21 WS8EOC arms.
 
-IRS. The peer moves on when our word differs from the word that last moved it.
-When its changeover body is unread, we key a V27 for it, and that V27 is the
-word that moves it: each of these arms has a silent slot and then c1 with header
-B. We then keyed the deferred X27 for c0 as the chain start, so c1 drew V27,
-which is the peer's repeat word. 15:35Z held c1 for 60 copies that way, and
-11-16 22:08Z for 9. Under `--p4-normal-ack x27`, c1 moved on X27 at 16:00Z.
+IRS. The peer moves on when our word differs from the last it heard. An
+unread changeover body keys the register, V27, and each copy of c1 read after
+it draws the word the register is not (mon 4064.474 X27, 4068.219 V27 to one
+chirp). The tapes answer the words keyed on the day, so these replays pin our
+words up to the first that differs from them and then that every answer slot
+is keyed.
 
 ISS. V27 to our first body of a turn is the ack after a grant that was not
 itself a V27 word, as at stock k0003 1460.934 after N9VC's Y27 + idle 0x40
@@ -49,23 +49,30 @@ def word_at(probe, at):
     return words[0]['word']
 
 
+def every_slot_keyed(probe, start, slots=8):
+    for k in range(slots):
+        word_at(probe, start + 1.25 * k)
+
+
 def test_1535_c1_after_the_early_v27_draws_x27(monkeypatch):
     probe = replay('ws8eoc-1535', monkeypatch)
-    assert word_at(probe, 18.181) == 'V27'   # the unread body's word, which moved the peer
-    assert word_at(probe, 20.680) == 'X27'   # c1/B at 19.760
+    assert word_at(probe, 18.181) == 'V27'   # the unread body's word, the register
+    assert word_at(probe, 19.430) == 'X27'   # c1 at 18.510
+    every_slot_keyed(probe, 20.680)
 
 
-def test_1600_c1_draws_x27_and_c2_the_toggle(monkeypatch):
+def test_1600_c1_draws_x27(monkeypatch):
     probe = replay('ws8eoc-1600', monkeypatch)
     assert word_at(probe, 20.681) == 'V27'
-    assert word_at(probe, 24.430) == 'X27'   # c1/B at 23.510
-    assert word_at(probe, 25.680) == 'V27'   # c2/A at 24.760, after X27 moved c1
+    assert word_at(probe, 23.180) == 'X27'   # c1 at 22.260
+    every_slot_keyed(probe, 24.430)
 
 
 def test_2208_c1_draws_x27(monkeypatch):
     probe = replay('ws8eoc-2208', monkeypatch)
     assert word_at(probe, 14.430) == 'V27'
-    assert word_at(probe, 16.931) == 'X27'   # c1 at 16.011
+    assert word_at(probe, 15.681) == 'X27'   # c1 at 14.761
+    every_slot_keyed(probe, 16.931)
 
 
 @pytest.mark.xfail(strict=True, reason='open: after a V27-word grant, a held V27 to our first '

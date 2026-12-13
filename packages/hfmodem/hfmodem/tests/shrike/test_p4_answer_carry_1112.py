@@ -31,7 +31,7 @@ def packet(at, counter, kind, tags):
 def test_silent_slot_defers_reacquisition_until_after_repeat_request(monkeypatch):
     cycle = round(3.75 * FS)
     at = cycle + FS
-    due = at + round(p4turn.T[Kind.LONG] * FS)
+    due = at + round(ENTRY_1125['long_answer_offset'] * FS)
     live = Stream(np.zeros(due + FS // 10, np.float32))
     live.pos = at - FS // 2
     live.wall = live.pos
@@ -82,7 +82,7 @@ def test_silent_slot_defers_reacquisition_until_after_repeat_request(monkeypatch
 def test_driver_redecides_missed_answer(monkeypatch, kind, tags, next_packet, miss):
     cycle = round(p4turn.CYCLE[kind] * FS)
     at = cycle + FS
-    offset = p4turn.T[kind] if kind == Kind.LONG else ENTRY_1125['answer_offset']
+    offset = ENTRY_1125['long_answer_offset' if kind == Kind.LONG else 'answer_offset']
     due = at + round(offset * FS)
     live = Stream(np.zeros(due + cycle + FS, np.float32))
     live.pos = at - FS // 2
@@ -165,7 +165,7 @@ def test_driver_redecides_missed_answer(monkeypatch, kind, tags, next_packet, mi
             raise onair._MissedTxSlot('late answer')
         if tx.p4_tx_admit is not None:
             tx.p4_tx_admit()
-        assert np.array_equal(audio, p4robusttx.robust_word(proposal.word))
+        assert np.array_equal(audio, p4robusttx.robust_word(proposal.word, word_render='stock'))
         emit(audio, what)
         keyed.append(proposal)
 
@@ -175,7 +175,7 @@ def test_driver_redecides_missed_answer(monkeypatch, kind, tags, next_packet, mi
     with declared_time(live.sample_now, fs=FS):
         onair._run_p4_link(tx, live, onair._MasterGrid(
             0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
-    ack = 'T27' if tags.get('speedlevel') else 'V27'
+    ack = 'V27'
     assert len(missed) == 1 and missed[0].word == ack
     assert ('body', at + cycle) in emitted
     assert keyed and keyed[0].stream_sample == due + cycle
@@ -190,7 +190,7 @@ def test_driver_redecides_missed_answer(monkeypatch, kind, tags, next_packet, mi
 
 @pytest.mark.parametrize('kind,tags', FORMS)
 @pytest.mark.parametrize('miss', ['deadline', 'expiry', 'decode'])
-def test_deferred_unread_then_read_keeps_ack_chain(kind, tags, miss):
+def test_deferred_unread_then_read_keeps_the_register(kind, tags, miss):
     turn, _ = machine(role='irs')
     cycle = round(p4turn.CYCLE[kind] * FS)
     at = FS
@@ -202,7 +202,7 @@ def test_deferred_unread_then_read_keeps_ack_chain(kind, tags, miss):
     turn.observe(reg, now=due + cycle + 1 if miss == 'decode' else None)
     if miss != 'decode':
         answer = turn.decide(due + cycle - turn.lead)
-        assert answer.word == ('T27' if tags.get('speedlevel') else 'V27')
+        assert answer.word == 'V27'
         if miss == 'deadline':
             turn.refused('deadline')
         else:
@@ -212,13 +212,15 @@ def test_deferred_unread_then_read_keeps_ack_chain(kind, tags, miss):
                                          frame=None))
     turn.observe(unread)
     repeat = turn.decide(due + 2 * cycle - turn.lead)
-    assert repeat.word == ('T27' if tags.get('speedlevel') else 'V27')
+    assert repeat.word == 'V27'
     assert repeat.ack_identity == (reg.observation.frame.status.byte, reg.observation.frame.data)
     assert not repeat.current_slot_accepted
     turn.keyed()
+    # A read repeat of a packet already answered draws the other plain word:
+    # mon 4064.474 X27, 4068.219 V27 to one chirp.
     turn.observe(packet(at + 3 * cycle, 1, kind, tags))
     answer = turn.decide(due + 3 * cycle - turn.lead)
-    assert answer.word == ('T27' if tags.get('speedlevel') else 'V27')
+    assert answer.word == 'X27'
 
 
 @pytest.mark.parametrize('jitter', [0, 96])
@@ -249,11 +251,9 @@ def test_deferred_data_after_control_acknowledges_read_packet(jitter, heard):
     assert answer.purpose != 'repeat-request'
 
 
-@pytest.mark.parametrize('tags,partner', [({'speedlevel': 'SL5-long'}, 'T27'), ({}, 'V27')])
-@pytest.mark.parametrize('stale_form', [None, 'normal long', 'robust'])
-def test_deferred_first_read_long_keeps_ack(tags, partner, stale_form):
+@pytest.mark.parametrize('tags', [{'speedlevel': 'SL5-long'}, {}])
+def test_deferred_first_read_long_keeps_ack(tags):
     turn, _ = machine(role='irs')
-    turn._ack_form = stale_form
     cycle = round(p4turn.CYCLE[Kind.LONG] * FS)
     due = FS + round(turn.t[Kind.LONG] * FS)
     decoded = packet(FS, 0, Kind.LONG, tags)
@@ -265,21 +265,7 @@ def test_deferred_first_read_long_keeps_ack(tags, partner, stale_form):
     assert answer.ack_identity == (decoded.observation.frame.status.byte, decoded.observation.frame.data)
     assert not answer.current_slot_accepted and answer.current_slot == FS + cycle
     turn.keyed()
-    assert turn._ack_chain == (0, 'X27') and turn._unread_data_due is None
-
-
-@pytest.mark.parametrize('tags,partner', [({'speedlevel': 'SL5-long'}, 'T27'), ({}, 'V27')])
-@pytest.mark.parametrize('stale_form', [None, 'normal long', 'robust'])
-def test_unread_first_long_uses_packet_form(tags, partner, stale_form):
-    turn, _ = machine(role='irs')
-    turn._ack_form = stale_form
-    at = 480000
-    unread = replace(body(at).observation, kind=Kind.LONG, frame=None, **tags)
-    due = at + round(turn.t[Kind.LONG] * FS)
-    turn.observe(RegisteredObservation(unread, Registered.NEW), now=due - turn.lead)
-    answer = turn.decide(due - turn.lead)
-    assert answer.word == partner and answer.ack_identity is None
-    assert answer.purpose == 'repeat-request'
+    assert turn._register == 'X27'
 
 
 @pytest.mark.parametrize('kind,tags', FORMS)
@@ -306,7 +292,7 @@ def test_deferred_repeat_log_matches_keyed_word(kind, tags, miss):
     assert not event['current_slot_accepted']
     assert event['current_slot'] == answer.current_slot
     assert turn.keyed() == answer
-    assert turn._ack_chain == (2, 'X27') and turn._unread_data_due is None
+    assert turn._register == 'X27'
 
 
 @pytest.mark.parametrize('kind,width', [(Kind.LONG, 40), (Kind.CHIRP, 22)])
@@ -333,7 +319,7 @@ def test_deferred_control_owner_and_current_data_slot(kind, width, current):
 
 
 def test_unread_form_change_keeps_read_unacknowledged_owner():
-    turn, _ = machine(role='irs', normal_ack='parity', first_ack='v27')
+    turn, _ = machine(role='irs')
     reg = body(FS, b'prior')
     turn.observe(reg)
     selected = turn.decide(FS + round(turn.t[Kind.BODY] * FS) - turn.lead)
@@ -347,41 +333,15 @@ def test_unread_form_change_keeps_read_unacknowledged_owner():
     assert answer.purpose != 'repeat-request' and not answer.current_slot_accepted
     turn.keyed()
     assert turn._last_ack[0] == selected.ack_identity
-    assert turn._ack_chain == (selected.ack_identity[0] & 3, 'X27')
+    assert turn._register == 'X27'
 
 
-@pytest.mark.parametrize('tags,partner', [({}, 'V27'), ({'speedlevel': 'SL5-long'}, 'T27')])
-def test_chain_start_repeat_request_does_not_start_epoch(tags, partner):
-    turn, _ = machine(role='irs')
-    cycle = round(p4turn.CYCLE[Kind.LONG] * FS)
-    due = FS + round(turn.t[Kind.LONG] * FS)
-    decoded = packet(FS, 0, Kind.LONG, tags)
-    turn.observe(replace(decoded, observation=replace(decoded.observation, frame=None)))
-    turn.decide(due + 1)
-    turn.observe(replace(decoded, observation=replace(decoded.observation,
-        stream_sample=FS + cycle, frame=None)))
-    answer = turn.decide(due + cycle - turn.lead)
-    assert answer.word == partner and answer.purpose == 'repeat-request'
-    turn.keyed()
-    assert turn.keyed_ack['chain_epoch'] == 0
-    assert answer.ack_reason is None
-    events = [e for e in turn.link_events if e.get('event') == 'repeat-request']
-    assert len(events) == 1 and events[0]['reason'] is None
-    at = FS + 2 * cycle
-    turn.observe(packet(at, 0, Kind.LONG, tags), now=at)
-    answer = turn.decide(at + round(turn.t[Kind.LONG] * FS) - turn.lead)
-    assert answer.word == 'X27' and answer.ack_identity is not None
-    turn.keyed()
-    assert turn.keyed_ack['chain_epoch'] == 1
-
-
-@pytest.mark.parametrize('chain_reset,word', [('turn,form', 'V27'), ('turn', 'V27')])
 @pytest.mark.parametrize('provisional', [False, True])
-def test_unread_normal_long_copies_and_silence_keep_one_word(chain_reset, word, provisional):
-    """WS8EOC 11-21 15:49Z (7a4af208) puts controls outside the data chain.
-    Here V27 is a data ack, so repeat it even across a LONG form change.
-    """
-    turn, _ = machine(role='irs', chain_reset=chain_reset)
+def test_unread_normal_long_copies_and_silence_keep_one_word(provisional):
+    """Nothing read keys the register again, across a LONG form change too
+    (k0078b V27 x30)."""
+    word = 'V27'
+    turn, _ = machine(role='irs')
     assert key_packet(turn, FS, 0, Kind.NORMAL).word == 'X27'
     assert key_packet(turn, 120000, 1, Kind.NORMAL).word == 'V27'
     at = 240000
@@ -464,16 +424,15 @@ def test_deferred_retained_control_answer_logs_once():
 @pytest.mark.parametrize('kind,tags', FORMS)
 @pytest.mark.parametrize('miss', ['request', 'refused', 'expired', 'late'])
 @pytest.mark.parametrize('heard', ['unread', 'nothing'])
-@pytest.mark.parametrize('first_ack', ['x27', 'v27'])
-def test_read_packet_owns_next_ack_until_keyed(kind, tags, miss, heard, first_ack):
-    turn, _ = machine(role='irs', first_ack=first_ack)
+def test_read_packet_owns_next_ack_until_keyed(kind, tags, miss, heard):
+    turn, _ = machine(role='irs')
     key_packet(turn, FS, 0, kind, **tags)
     cycle = round(p4turn.CYCLE[kind] * FS)
     at = FS + cycle
     due = at + round(turn.t[kind] * FS)
     decoded = packet(at, 1, kind, tags)
     identity = decoded.observation.frame.status.byte, decoded.observation.frame.data
-    expected = ('T27' if tags.get('speedlevel') else 'V27') if first_ack == 'x27' else 'X27'
+    expected = 'V27'
     turn.observe(decoded, now=due + 1 if miss in ('request', 'late') else at)
     if miss in ('refused', 'expired'):
         assert turn.decide(due - turn.lead).word == expected
@@ -496,7 +455,7 @@ def test_read_packet_owns_next_ack_until_keyed(kind, tags, miss, heard, first_ac
     assert answer.accepted_target == at and answer.purpose != 'repeat-request'
     assert not answer.current_slot_accepted
     turn.keyed()
-    assert turn._unread_data_due is None and not turn._read_unacknowledged()
+    assert not turn._read_unacknowledged()
     turn.observe(replace(decoded, observation=replace(decoded.observation,
         stream_sample=at + 2 * cycle, frame=None)))
     repeat = turn.decide(due + 2 * cycle - turn.lead)

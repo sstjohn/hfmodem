@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Self-implementation waveform integration; no stock-peer or RF claim."""
+from hfmodem.tests.evidence import optional_path as evidence_path
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ import sys
 
 from hfmodem.tests.evidence import require_input
 
-BENCH = Path(__file__).resolve().parents[5] / "working/p4-plan-0930/mail-waveform-bench-1004"
+BENCH = evidence_path('data/evidence/d984e6b7cdaac09a28fc66518c2e87d17cb0ae8e299edf2d3afc0da35e11f3ac')
 require_input(BENCH, allow_module_level=True)
 sys.path.insert(0, str(BENCH))
 

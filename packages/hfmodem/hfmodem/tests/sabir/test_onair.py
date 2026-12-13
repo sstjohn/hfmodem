@@ -445,8 +445,8 @@ def no_station(monkeypatch):
 
 
 def test_the_station_file_selects_the_rules_when_no_flag_does(radio_answers, station, capsys):
-    """Technician privileges carry no data on 40 m, so the station file's
-    licence is the only thing here that can refuse this channel."""
+    """The technician profile table excludes this 40 m channel; the station
+    file selects that table."""
     station("technician")
     assert onair.main(without(cli(), "--regulatory", "--licence")) == 2
     out = capsys.readouterr().out

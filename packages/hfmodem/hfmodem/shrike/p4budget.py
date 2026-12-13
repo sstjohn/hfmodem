@@ -8,9 +8,9 @@ import time
 class LongDeadline:
     """Frozen work, publication and enqueue limits for one physical LONG."""
 
-    def __init__(self, fs, onset, sample_now, *, lead_s, sf8=False,
+    def __init__(self, fs, onset, sample_now, *, lead_s, answer_s, sf8=False,
                  notice_s=0., wall_now=time.monotonic):
-        key = onset + round(3.400 * fs)
+        key = onset + round(answer_s * fs)
         self.work = WorkBudget(fs, key, sample_now, wall_now,
                                reserve_s=lead_s + (.010 if sf8 else 0.) + .005)
         self.publication = WorkBudget(fs, key, sample_now, wall_now,

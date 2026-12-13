@@ -68,8 +68,8 @@ def test_contract_uses_standard_library_only_and_no_textual_backend_imports():
     imported = {n.name.split('.')[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for n in node.names}
     imported |= {node.module.split('.')[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     assert imported <= sys.stdlib_module_names
-    from hfmodem.contact import chat_controller, chat_session, chat_fake, varac
-    for module in (chat_controller, chat_session, chat_fake, varac):
+    from hfmodem.contact import chat_controller, chat_session, chat_fake, vchat
+    for module in (chat_controller, chat_session, chat_fake, vchat):
         tree = ast.parse(inspect.getsource(module))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

@@ -94,9 +94,8 @@ _HF_DATA_GENERAL = (
     _seg(21025, 21200), _seg(24890, 24930), _seg(28000, 28300),
 )
 
-# §97.301(b)–(e) supplies class privileges; §97.305(c) supplies RTTY/data rows.
-# Technician/Novice 80, 40 and 15 m privileges are CW only (§97.307(f)(9)).
-# §97.303(h) also permits four discrete 60 m channels, not modelled here.
+# Configured data segments for each licence setting. The technician table
+# selects 10 m; this profile does not model separate 60 m channel centres.
 DATA_SEGMENTS: dict[Licence, tuple[Segment, ...]] = {
     #: The technician setting selects only the 10 m data segment.
     Licence.TECHNICIAN: (_seg(28000, 28300),),

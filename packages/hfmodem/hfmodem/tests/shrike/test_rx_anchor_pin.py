@@ -30,7 +30,7 @@ PULL_N = round(onair.MAX_PULL_S * FS)
 ANSWERS_MS = [1054.3, 1058.3, 1059.3, 1055.3, 1055.3,
               1052.3, 1054.0, 1054.0, 1057.0, 1056.0]
 """Where the peer answered in each of the ten entry cycles, from the slot
-boundary, off `working/onair-0911-2214/evening-E10-ws8eoc-p3-short-clear.log`."""
+boundary, off the evening-E10-ws8eoc-p3-short-clear.log recording."""
 
 FIRST_SLOT = 21
 

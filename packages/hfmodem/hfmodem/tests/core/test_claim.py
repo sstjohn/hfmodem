@@ -1014,7 +1014,8 @@ class FakePtt:
         self.calls.append("release")
 
 
-@pytest.mark.parametrize("sensed, verdict", [(False, "low"), (True, "high"), (None, "unreadable")])
+@pytest.mark.parametrize("sensed, verdict", [(False, "low"), (True, "high"),
+                                             (None, "unreadable: the driver reported no line state")])
 def test_line_proof_under_claim_and_admission(sensed, verdict, capsys):
     ptt = FakePtt(sensed)
     def factory():
@@ -1038,10 +1039,10 @@ def test_line_proof_under_claim_and_admission(sensed, verdict, capsys):
 def test_proof_exception_still_closes_line(monkeypatch, capsys):
     ptt = FakePtt()
     monkeypatch.setattr(ptt, "sense", lambda: (_ for _ in ()).throw(OSError("readback")))
-    with pytest.raises(OSError):
+    with pytest.raises(claim.LineUnreadable, match="PTT LINE unreadable: readback"):
         acquire(prove_line=True, ptt_factory=lambda: ptt)
     assert ptt.calls[-1] == "release"
-    assert capsys.readouterr().out == "PTT LINE unreadable\n"
+    assert capsys.readouterr().out == "PTT LINE unreadable: readback\n"
     assert_free()
 
 

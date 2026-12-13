@@ -337,7 +337,7 @@ HOST_JHOST5 = _reg(Unknown(
     note="10.9.1 says JHOST5 buys one thing: data packets up to 1024 bytes on the "
          "FAX channel 252, PTC to PC, with the two extra length bits in bits 4 and "
          "5 of the code byte. There is no channel 252 here, so every frame we emit "
-         "is a legal JHOST4 frame that a JHOST5 master also parses. Neither ptc-go "
+         "is a legal JHOST4 frame that a JHOST5 host controller also parses. Neither ptc-go "
          "nor BPQ32's SCS driver sends JHOST5; both send JHOST4.",
 ))
 
@@ -461,7 +461,7 @@ ARQ_CHANGEOVER = _reg(Unknown(
                 "the requesting ISS keeps sending until the IRS transmits "
                 "(measured)",
                 "counters restart at 0 on each turnaround"],
-    evidence="Six live WS8EOC sessions, 2026-08-03, captures/p1-ws8eoc-0803-*: "
+    evidence="Six live WS8EOC sessions, 2026-08-03, p1-ws8eoc-0803-*: "
              "in every session that reached an acknowledged bit-6 packet the "
              "gateway acknowledged it (CS1->CS2 alternation) and remained the "
              "IRS -- 120-135 ms control signals every cycle afterwards (CS2 "
@@ -510,7 +510,7 @@ P3_IDLE_PADDING = _reg(Unknown(
           "measured; 0x1E (IDLE) behind a part-filled one, assumed",
     candidates=["spec.TEMPLATE from byte 0", "0x1E IDLE", "0x00",
                 "the template resumed at some phase we cannot derive"],
-    evidence="Fourteen fields of rf-corpus/PIII_Complete_1 carry the walking "
+    evidence="Fourteen fields of the PIII_Complete_1 capture carry the walking "
              "template and nothing else -- speed levels 1, 3 and 6, always from "
              "byte 0 of the pattern -- and the entry packet of pactor3.md §17.1 "
              "is one of them. That settles the EMPTY field. Two fields in the "
@@ -590,18 +590,16 @@ CYCLE_ACROSS_CHANGEOVER = _reg(Unknown(
 CHANGEOVER_ANSWER_CS5 = _reg(Unknown(
     key="CHANGEOVER_ANSWER_CS5",
     what="What the CS5 answering every changeover packet means",
-    status=OPEN,
-    candidates=["an acknowledgement variant peculiar to the slot after a "
-                "changeover", "a genuine NAK of the changeover frame",
-                "a speed vote for the new direction's first packet"],
+    status=RESOLVED,
+    value="an acknowledgement that opens the new sender's turn at SL5, as CS4 "
+          "opens it at SL3 (arq.PactorArq.on_rx_cs)",
     evidence="All three changeover packets in PIII_Complete_1 are answered CS5 "
-             "in the following answer slot (6.52, 65.87, 70.52 s) at zero bit "
-             "errors, yet nothing is repeated and the new ISS transmits its "
-             "first packet on schedule -- at SL5 after one of them, against "
-             "CS5's published 'repeat and reduce'. shrike answers a changeover "
-             "on the traffic behind it and does not key this; a second "
-             "session's changeovers would say whether the pattern is the "
-             "protocol's or this pair's.",
+             "at zero bit errors (6.52, 65.88, 70.52 s); none is sent again, and "
+             "each new ISS sends counter 1 at SL5 next (6.817, 66.170, 70.875 s), "
+             "read there (CS3, CS2, CS2). The one CS4 answer (8.67 s) opens SL3 at 9.023 s, "
+             "as AI4Y does behind K4MCK's CS4 (seg-0049, 288.656 to 289.905 s). "
+             "Read as a NAK, WS8EOC 11-14 15:53Z answered our re-keyed changeover "
+             "CS5 x6, then every SL1 copy of counter 1 CS5.",
 ))
 
 

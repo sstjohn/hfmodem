@@ -80,8 +80,7 @@ def replay(clock_step, *, resolve=False, grant_run=False):
     tx.settle = .037
     tx.p4_probe.emissions = opening
     tx.p4_probe.values = (7, 38)
-    for option in ('p4_data', 'p4_normal_ack', 'p4_first_ack', 'p4_chain_reset',
-                   'p4_train_policy', 'p4_word_render'):
+    for option in ('p4_data', 'p4_train_policy', 'p4_word_render'):
         setattr(tx.p4_link_options, option, recorded['config'][option])
     tx.p4_link_options.p4_link_timeout = (len(stream.audio) - stream.pos) / FS
     received, machines = [], []
@@ -155,7 +154,7 @@ def test_c7eea602_measured_opening_keys_twelve_unread_and_empty_answer_slots(clo
              and 26 * FS - 1000 <= e['at'] < 40 * FS]
     assert len(slots) == 12 and all(e['expected'] == 'packet' for e in slots)
     assert sum(e['registrations'] == 0 for e in slots) >= 4
-    assert machine.first_body and machine._ack_chain is None
+    assert machine.first_body and machine._register == 'V27'
     assert machine._opening_answer_head == HEAD
     assert not machine._accepted_roots and machine.adapter._source_counter is None
     assert received == []
@@ -174,7 +173,7 @@ def test_c7eea602_unread_repeats_preserve_crc_ack_acceptance(clock_step):
     assert (ack['word'], ack['state'], ack['current_slot_accepted']) == (
         'X27', p4turn.State.IRS_ANSWER, True)
     assert not machine.first_body and not machine._owes_opening_answer()
-    assert machine._ack_chain == (0, 'X27')
+    assert machine._register == 'X27'
     assert received == [b'greeting']
 
 
@@ -209,23 +208,20 @@ def seed_unread_opening(extent, v38_sent):
 
 
 @pytest.mark.parametrize('extent', [None, .796])
-@pytest.mark.parametrize('wait_word,train_policy', [
-    ('X27', 'repeat'), ('Z27', 'passive'), ('W27', 'passive'),
-])
+@pytest.mark.parametrize('wait_word,train_policy', [('X27', 'repeat'), ('Z27', 'passive')])
 def test_opening_answer_retires_wait_and_train_suppression(extent, wait_word, train_policy):
     m, _ = machine(train_policy=train_policy)
     m.seed_opening([dict(audio_start=0, value=7)], [], values=(7, 38))
-    if wait_word != 'W27':
-        m._short(CYCLE, 1)
-        m.keyed()
+    m._short(CYCLE, 1)
+    m.keyed()
     root = m.last.stream_sample
     receiver = P4Receiver(FS, admitted=True, breakin=True)
     receiver.note_emission(Emission(
         Kind.SHORT, Role.ISS, root, .758, train=True,
-        train_words=frozenset(('X27', 'Z27', 'Y27')) if wait_word != 'W27' else None))
+        train_words=frozenset(('X27', 'Z27', 'Y27'))))
     at = root + round(.935 * FS)
     m.observe(receiver.register(word(wait_word, at).observation), now=at + round(.3 * FS))
-    assert m._train_active if wait_word == 'W27' else m._opening_wait
+    assert m._opening_wait
     at = root + CYCLE + round(.920 * FS)
     due = at + round(.920 * FS)
     m.observe(receiver.register(word('Y27', at, extent=extent).observation), now=due - m.lead)
@@ -248,7 +244,7 @@ def test_opening_answer_retires_wait_and_train_suppression(extent, wait_word, tr
         assert proposal.ack_identity is None and not proposal.current_slot_accepted
         assert m.can_key(proposal) and m.keyed() == proposal
         assert m.state == p4turn.State.ISS_LADDER and m.first_body
-        assert m._ack_chain is None and not m._accepted_roots
+        assert m._register == 'V27' and not m._accepted_roots
     assert not m._opening_wait and not m._train_active
 
 
@@ -286,7 +282,7 @@ def test_synthetic_opening_unread_slots_always_key_repeat(
     stream = Stream(np.zeros(head + (slots + 2) * CYCLE, np.float32))
     stamp_step = 0
     stream.sample_now = lambda: stream.pos + stamp_step
-    ack_state = (m._ack_chain, m._last_ack, m.acked_counter, m.counter,
+    ack_state = (m._register, m._last_ack, m.acked_counter, m.counter,
                  m.adapter._source_counter)
     keyed = []
     for slot in range(1, slots + 1):
@@ -312,7 +308,7 @@ def test_synthetic_opening_unread_slots_always_key_repeat(
         assert m.can_key(proposal)
         keyed.append(m.keyed())
         assert m.state == p4turn.State.ISS_LADDER and m._opening and m.first_body
-        assert (m._ack_chain, m._last_ack, m.acked_counter, m.counter,
+        assert (m._register, m._last_ack, m.acked_counter, m.counter,
                 m.adapter._source_counter) == ack_state
         assert not m._accepted_roots
     assert [key.stream_sample for key in keyed] == [
@@ -343,7 +339,7 @@ def test_synthetic_opening_repeat_never_keys_over_long_peer_span(extent, v38_sen
         m.silence(now, answer_due=answer_due)
         assert m.decide(now) is None
     assert m._repeating_opening_breakin() or m._owes_opening_answer()
-    assert m._ack_chain is None and m._last_ack is None and m.first_body
+    assert m._register == 'V27' and m._last_ack is None and m.first_body
 
 
 @pytest.mark.parametrize('extent', [None, .796])

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
+from hfmodem.tests.evidence import optional_path as evidence_path
 import json
 from pathlib import Path
 
@@ -13,9 +14,9 @@ from hfmodem.winlink import B2FSession
 from hfmodem.tests.evidence import CAPTURES
 
 ROOT = Path(__file__).resolve().parents[5]
-GREETING = ROOT/'working/p4-normal-budget-0929/greeting-fields.json'
+GREETING = evidence_path('data/evidence/a9c0a493bd03711f5e8dd88ca2b929d1caf11135d2653856779219aeff25601c/greeting-fields.json')
 if not (GREETING).exists():
-    pytest.skip('working/p4-normal-budget-0929/greeting-fields.json is not in this tree', allow_module_level=True)
+    pytest.skip('mapped replay input is unavailable', allow_module_level=True)
 FIELDS = json.loads(GREETING.read_text())['frames']
 
 

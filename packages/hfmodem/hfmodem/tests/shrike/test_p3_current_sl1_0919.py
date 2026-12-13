@@ -57,7 +57,7 @@ def test_first_trim_reaches_its_own_ack_with_only_narrow_budget(monkeypatch, lev
 def test_six_omitted_copies_decode_without_wideband_or_alignment_ladders(monkeypatch):
     path = AUDIT / 'missed-sl1.npz'
     if not path.exists():
-        pytest.skip('run working/pactor3-pattern-2029-0919/audit.py for saved fixture')
+        pytest.skip('the saved PACTOR-3 pattern fixture is unavailable')
     meta = json.loads((AUDIT / 'measurements.json').read_text())
     assert hashlib.sha256(path.read_bytes()).hexdigest() == meta['fixture_sha256']
     monkeypatch.setattr(p3rx, 'levels_present', forbid)

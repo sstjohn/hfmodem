@@ -103,14 +103,15 @@ def test_charged_watch_read_preserves_parent_answers():
     result = replay(arm, stop=round(37.8*FS),
                     work_costs={name: cost(name) for name in ('read_partial', 'read_window')},
                     elapsed_clock=lambda: 0.)
-    # Each c2 repeat is acked again (WS8EOC 04:48Z), never broken into: every
-    # V27 keys in its copy's own answer slot, none slipped by the watch reads.
+    # Each c2 repeat is acked again (WS8EOC 04:48Z), never broken into, with
+    # the word not keyed last (mon 4068.219): every word keys in its copy's
+    # own answer slot, none slipped by the watch reads.
     keyed = [row for row in result['events'] if row['event'] == 'Keyed']
     assert not [row for row in keyed if row.get('state') == 'IRS_BREAKIN']
     keys = [row for row in keyed if row['at'] > round(29.4*FS)]
     assert [row['at'] for row in keys] == [1411644, 1591649, 1771644]
-    assert all(row['word'] == 'V27' and row['state'] == 'IRS_ANSWER'
-               and not row.get('payload') for row in keys)
+    assert [row['word'] for row in keys] == ['V27', 'X27', 'V27']
+    assert all(row['state'] == 'IRS_ANSWER' and not row.get('payload') for row in keys)
     assert max(row.get('cycle_end_sample', 0) for row in result['events']) > round(36.8*FS)
 
 

@@ -77,7 +77,7 @@ def test_last_client_close_retires_endpoint_and_partial_terminal_command():
 
 @PTY
 def test_stop_before_client_attach_closes_both_pty_descriptors(monkeypatch):
-    # The freed slave name may already be another test's pty, so the proof is
+    # The freed terminal endpoint name may already be another test's pty, so the proof is
     # the descriptors themselves rather than a probe of the name.
     opened, closed = [], []
     openpty, close = os.openpty, os.close

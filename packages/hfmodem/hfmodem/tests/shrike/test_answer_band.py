@@ -50,7 +50,7 @@ REPO = Path(__file__).resolve().parents[5]
 D_MAX_N = onair._d_max_n(1.25, 0.030)
 
 #: The three sessions a peer filled the answer slot in, and the cycles of each in
-#: which the PACTOR-1 reader took nothing. Named rather than derived: `captures/`
+#: which the PACTOR-1 reader took nothing. Named rather than derived: `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/`
 #: is ignored and holds whatever the last run wrote, so a glob measures the
 #: machine while these measure the checkout.
 #:
@@ -142,8 +142,8 @@ NOT_NULL = {
     "onair-0906-1558": "SATURATED and DEAF by turns: this capture cannot decode",
 }
 
-#: THE ARM A LEVEL LINE ENDED, `captures/onair-0904-1659` and
-#: `working/onair-0904-1659/pactor-eve-02-ws8eoc-observe.log`. FLAGS are the two
+#: THE ARM A LEVEL LINE ENDED, `data/evidence/9ae1d62ce1ce4d23d3e511ea16e46260ae943896b4241528ac3100dc6f83f52d` and
+#: `data/evidence/4cdad6fd77d3eef086ecb58ebcf88e9ede99060f83d1c12d68dea7758f3bf89b/pactor-eve-02-ws8eoc-observe.log`. FLAGS are the two
 #: windows it printed `ANSWER SLOT OCCUPIED` for and took the link down on the
 #: second of; ANSWERS are the cycles the peer really did answer in, read out of
 #: the same log; AFTER are windows recorded once the link was down and nobody was

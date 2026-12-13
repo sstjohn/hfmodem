@@ -32,7 +32,7 @@ def body_candidate(m, rx, at, *, now=None):
 @pytest.mark.parametrize('queued', [False, True])
 @pytest.mark.parametrize('prior_ack', [False, True])
 def test_provisional_body_must_not_key_inside_unresolved_long(lead, queued, prior_ack):
-    """Own the LONG slot; the 10-10 data-chain rule repeats a prior X27."""
+    """Own the LONG slot; the register is keyed again over it."""
     m, _ = machine(role='irs', prekey_lead=lead)
     m.require_long_crc = True
     rx = P4Receiver(FS)
@@ -50,7 +50,7 @@ def test_provisional_body_must_not_key_inside_unresolved_long(lead, queued, prio
     assert m._next is None
     at = round(3.5*FS)
     candidate = body_candidate(m, rx, at)
-    history = m.last, m._held_answer, m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack
+    history = m.last, m._held_answer, m._register, m.acked_counter, m._last_ack, m._last_body_ack
     due = at+round(m.t[Kind.BODY]*FS)
     decision = due-m.lead
     p = m.decide(decision)
@@ -66,13 +66,13 @@ def test_provisional_body_must_not_key_inside_unresolved_long(lead, queued, prio
     assert p is None
     assert m.pending[at]['body'] == candidate and not m.pending[at]['accepted']
     assert onset not in m._decided
-    assert (m.last, m._held_answer, m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack) == history
+    assert (m.last, m._held_answer, m._register, m.acked_counter, m._last_ack, m._last_body_ack) == history
     long_due = onset+round(m.t[Kind.LONG]*FS)
     p = m.decide(long_due-m.lead)
     assert (p.stream_sample, p.word, p.purpose) == (
         long_due, 'X27' if prior_ack else 'V27', 'repeat-request')
     m.keyed()
-    assert (m._held_answer, m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack) == history[1:]
+    assert (m._held_answer, m._register, m.acked_counter, m._last_ack, m._last_body_ack) == history[1:]
 
 
 @pytest.mark.parametrize('order', list(permutations(('owner', 'body', 'future'))))

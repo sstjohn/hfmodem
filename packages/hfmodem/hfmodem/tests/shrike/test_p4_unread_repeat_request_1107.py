@@ -6,6 +6,7 @@ WS8EOC 40 m, 2026-11-07: the gateway's greeting broke into our opening ladder
 as Y27 + body at 17.242 s. Three copies were unread at their decisions and
 three reply slots (18.18, 23.17, 24.42 s) went out with no key.
 """
+from hfmodem.tests.evidence import optional_path
 from dataclasses import replace
 import json
 
@@ -74,7 +75,8 @@ def test_a_copy_read_after_its_v27_is_acked_x27_on_the_repeat():
     head(m, repeat)
     m.observe(body(repeat, GREETING), now=repeat+round(.5*FS))
     p = decide(m, repeat)
-    assert (p.word, p.ack_reason, p.stream_sample) == ('X27', 'chain start', repeat+round(.92*FS))
+    # k0003 1456.911: X27 to the opening body, behind the register's V27.
+    assert (p.word, p.ack_reason, p.stream_sample) == ('X27', None, repeat+round(.92*FS))
     m.keyed()
     assert m.state == State.IRS_ANSWER and not m._opening
 
@@ -94,9 +96,8 @@ def test_a_changeover_request_read_after_its_v27_draws_our_grant():
         Kind.BODY, 0x40, State.ISS_GRANT, repeat+round(.92*FS))
 
 
-def test_after_a_ladder_x27_the_unread_slot_uses_the_seed():
-    # WS8EOC 11-21 15:49Z (7a4af208): control X27 is outside the data
-    # chain. With no data answer yet, an unread toggle slot uses its seed.
+def test_after_a_ladder_x27_the_unread_slot_keys_it_again():
+    # Nothing decoded keys the register again (k0049 1650-1654).
     m, _ = machine(role='irs')
     m.observe(short(FS, 13, 'A'), now=FS+round(.81*FS))
     assert m.decide(FS+round(.92*FS)-m.lead).word == 'X27'
@@ -106,10 +107,10 @@ def test_after_a_ladder_x27_the_unread_slot_uses_the_seed():
     unread = replace(body(at).observation, frame=None)
     m.observe(RegisteredObservation(unread, Registered.ENRICHED), now=at+round(.81*FS))
     p = decide(m, at)
-    assert p is not None and p.word == 'V27'
+    assert p is not None and p.word == 'X27'
     assert p.ack_identity is None and not p.current_slot_accepted
     m.keyed()
-    assert m._ack_chain is None
+    assert m._register == 'X27'
 
 
 @pytest.mark.parametrize('unread_body', [False, True])
@@ -150,9 +151,9 @@ def test_zero_lead_keys_the_repeat_request_at_its_answer_instant():
     assert p is not None and (p.word, p.stream_sample) == ('V27', at+round(.92*FS))
 
 
-def v53_held(**options):
+def v53_held():
     from hfmodem.tests.shrike.test_p4_v53_0929 import control
-    m, _ = machine(role='irs', **options)
+    m, _ = machine(role='irs')
     m.state = State.IRS_ANSWER
     for at in (48000,):
         m.observe(RegisteredObservation(control(at), Registered.NEW), now=at+round(.81*FS))
@@ -172,21 +173,22 @@ def test_an_expired_chirp_hypothesis_keeps_the_opening_repeat_request():
 
 
 def test_a_held_u27_still_answers_an_unread_chirp():
-    m = v53_held(peer_ack={53: 'U27'})
+    # o0802 1722.410 U27 to v53, 1723.666 U27 again to its chirp.
+    m = v53_held()
     chirp = replace(body(108000).observation, kind=Kind.CHIRP, frame=None)
     m.observe(RegisteredObservation(chirp, Registered.NEW), now=108000+round(3.3*FS))
     p = m.decide(267648)
     if p is None:
         m.silence(267648, answer_due=271200)
         p = m.decide(267648)
-    assert p is not None and (p.word, p.stream_sample) == ('V27', 271200)
+    assert p is not None and (p.word, p.stream_sample) == ('U27', 271200)
     assert p.purpose == 'repeat-request' and p.ack_identity is None
     assert p.peer_control is None
 
 
-@pytest.mark.parametrize('first,expected', [('x27', 'V27'), ('v27', 'X27')])
-def test_opening_unread_uses_opposite_chain_start_word(first, expected):
-    probe = OPERATOR_DATA / 'captures/onair-20261107T152917427998Z-64c4fbe2-3ac9-4306-899e-2b68aca47cf6/p4-probe.json'
+def test_opening_unread_keys_the_register_v27():
+    # V27 to an unread opening body (w0913 493.5, k0054a 137.0).
+    probe = optional_path(OPERATOR_DATA / 'data/evidence/c87650fbcc2b836b2e419ebdab0d7783febf6f059c3d82bbf02c3feba9a389b4/p4-probe.json')
     require_input(probe)
     recorded = json.loads(probe.read_text())
     emission = recorded['emissions'][0]
@@ -195,118 +197,12 @@ def test_opening_unread_uses_opposite_chain_start_word(first, expected):
     assert bytes.fromhex(greeting['data']) == GREETING and greeting['status'] == 0
     at = next(r['onset_sample'] for r in recorded['heard']
               if r.get('word') == 'Y27' and not r['provisional'])
-    m, _ = machine(data='body', managed_application=True, first_ack=first)
+    m, _ = machine(data='body', managed_application=True)
     m.seed_opening([emission], [], values=(7, 38))
     m.observe(word('Y27', at, extent=.8, responds_to=emission['audio_start']),
               now=at+round(.30*FS))
     proposal = decide(m, at)
-    assert (proposal.word, proposal.purpose) == (expected, 'repeat-request')
+    assert (proposal.word, proposal.purpose) == ('V27', 'repeat-request')
     assert proposal.ack_identity is None and not proposal.current_slot_accepted
     m.keyed()
-    assert m._ack_chain is None and m.state == State.ISS_LADDER
-
-
-@pytest.mark.parametrize('late', [False, True])
-@pytest.mark.parametrize('kind,policy', [(Kind.CHIRP, 'chirp_ack'), (Kind.NORMAL, 'normal_ack')])
-@pytest.mark.parametrize('held', ['X27', 'V27'])
-def test_parity_held_v53_keys_on_grid_repeat_request(late, kind, policy, held):
-    m = v53_held(peer_ack={53: held}, **{policy: 'parity'})
-    at = FS + CYCLE
-    due = at + round(m.t[kind]*FS)
-    if late:
-        m.silence(due-m.lead, answer_due=due)
-        previous = m.decide(due-m.lead)
-        assert previous is not None and previous.word == ('V27' if kind == Kind.CHIRP else 'U27')
-    unread = replace(body(at).observation, kind=kind, frame=None)
-    m.observe(RegisteredObservation(unread, Registered.NEW), now=due-m.lead+int(late))
-    proposal = m.decide(due-m.lead+int(late))
-    assert proposal is not None and (proposal.word, proposal.stream_sample) == ('U27', due)
-    assert proposal.purpose == 'repeat-request' and proposal.peer_control is None
-    assert proposal.ack_identity is None and not proposal.current_slot_accepted
-    m.observe(RegisteredObservation(unread, Registered.ENRICHED), now=due-m.lead+2)
-    assert m.can_key(proposal)
-    assert m.decide(due-m.lead+2).word == 'U27'
-    if late:
-        assert m.can_key(previous) is (previous.purpose == 'repeat-request')
-    assert m.keyed().word == 'U27'
-
-
-@pytest.mark.parametrize('kind,policy', [(Kind.CHIRP, 'chirp_ack'), (Kind.NORMAL, 'normal_ack')])
-def test_parity_control_replay_is_replaced_by_unread_repeat_request(kind, policy):
-    m = v53_held(peer_ack={53: 'X27'}, **{policy: 'parity'})
-    at = FS + CYCLE
-    due = at + round(m.t[kind]*FS)
-    replay = replace(m.last, stream_sample=due, current_slot_accepted=False)
-    m._next = replay
-    unread = replace(body(at).observation, kind=kind, frame=None)
-    m.observe(RegisteredObservation(unread, Registered.NEW), now=due-m.lead)
-    assert not m.can_key(replay)
-    proposal = m.decide(due-m.lead)
-    assert proposal is not None and (proposal.word, proposal.stream_sample) == ('U27', due)
-    assert m.can_key(proposal)
-    assert m.keyed().word == 'U27'
-
-
-@pytest.mark.parametrize('kind,policy,counter', [(Kind.CHIRP, 'chirp_ack', 1),
-                                                (Kind.NORMAL, 'normal_ack', 0)])
-@pytest.mark.parametrize('previous', ['X27', 'V27'])
-def test_parity_control_mid_chain_keeps_last_word(kind, policy, counter, previous):
-    from hfmodem.tests.shrike.test_p4turn import propose_ack
-    m, _ = machine(role='irs', **{policy: 'parity'})
-    counter ^= previous == 'V27'
-    assert propose_ack(m, ack_frame(FS, b'packet', counter, kind)).word == previous
-    m.keyed()
-    control_at = 6*FS
-    assert propose_ack(m, short(control_at, 13)).word == 'X27'
-    m.keyed()
-    at = control_at+CYCLE
-    due = at+round(m.t[kind]*FS)
-    unread = replace(body(at).observation, kind=kind, frame=None)
-    m.observe(RegisteredObservation(unread, Registered.NEW), now=due-m.lead)
-    proposal = m.decide(due-m.lead)
-    assert proposal is not None and (proposal.word, proposal.stream_sample) == (previous, due)
-    assert proposal.purpose == 'repeat-request' and proposal.peer_control is None
-    assert m.keyed().word == previous
-    assert m._ack_chain == (counter, previous)
-
-
-@pytest.mark.parametrize('kind,policy,form,history', [
-    (kind, policy, form, history)
-    for kind, policy, form in [(Kind.CHIRP, 'chirp_ack', None),
-                              (Kind.NORMAL, 'normal_ack', None),
-                              (Kind.LONG, 'long_ack', None),
-                              (Kind.LONG, 'long_ack', 'SL5-long')]
-    for history in ('control', 'form', 'turn', 'none')
-    if kind != Kind.NORMAL or history != 'form'])
-@pytest.mark.parametrize('counter', [0, 1])
-def test_parity_chain_start_requests_unread_data_with_u27(kind, policy, form, counter, history):
-    from hfmodem.tests.shrike.test_p4turn import propose_ack
-    options = {policy: 'counter-even-t27' if kind == Kind.LONG else 'parity'}
-    m, _ = machine(role='irs', **options)
-    m.require_long_crc = True
-    if history in ('form', 'turn'):
-        prior_kind = Kind.NORMAL if history == 'form' else kind
-        propose_ack(m, ack_frame(FS, b'prior', 2, prior_kind))
-        m.keyed()
-        if history == 'turn':
-            m._open_receive_epoch(6*FS)
-    if history == 'control':
-        assert propose_ack(m, short(6*FS, 13)).word == 'X27'
-        m.keyed()
-    at = 8*FS
-    packet = ack_frame(at, b'packet', 0x60 | counter, kind)
-    packet = replace(packet, observation=replace(packet.observation, speedlevel=form))
-    unread = replace(packet.observation, frame=None)
-    due = at+round(m.t[kind]*FS)
-    m.observe(RegisteredObservation(unread, Registered.NEW), now=due-m.lead)
-    proposal = m.decide(due-m.lead)
-    assert proposal is not None and (proposal.word, proposal.stream_sample) == ('U27', due)
-    assert proposal.ack_identity is None and not proposal.current_slot_accepted
-    m.keyed()
-    again = replace(packet, observation=replace(packet.observation,
-                    stream_sample=at+round((3.75 if kind != Kind.NORMAL else 1.25)*FS)))
-    ack = propose_ack(m, again)
-    expected = ('T27' if counter == 0 else 'X27') if kind == Kind.LONG else (
-        'V27' if counter == 0 else 'X27') if kind == Kind.CHIRP else (
-        'X27' if counter == 0 else 'V27')
-    assert ack is not None and ack.word == expected and ack.word != proposal.word
+    assert m._register == 'V27' and m.state == State.ISS_LADDER

@@ -68,7 +68,6 @@ def test_2221_first_lock_and_greeting_in_driver(recordings):
     tx.p4_probe.emissions = [dict(audio_start=first, audio_end=first+36367)]
 
     tx.p4_link_options.p4_data = 'body'
-    tx.p4_link_options.p4_normal_ack = 'parity'
     tx.p4_link_options.p4_breakin = 'body'
     onair._run_p4_link(tx, stream, onair._MasterGrid(
         first%60000, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))

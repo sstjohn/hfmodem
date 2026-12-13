@@ -7,7 +7,7 @@ Kestrel answering Kestrel, OpenSlot air loop, 3 dB moderate fading, seed
 its f20, which faded (-3.9 dB); we keyed nothing more and closed the link 30 s
 on while the caller waited for our poll. A CHAT answerer repeats its
 connected-ack every 3.0 s start-to-start until it is answered (recorded silence
-controls, working/varac-on-air/ve6dnl-1024, 2026-10-24: 11.30, 14.29, 17.30,
+controls, data/evidence/848c0ab38e10d2d1c798402a693d7ad95e932193d66beb4c7e65c7fbfa16531a, 2026-10-24: 11.30, 14.29, 17.30,
 20.30 s and 11.31, 14.30, 17.28, 20.27, 23.26 s), and a caller answers the
 repeat as it answered the first.
 
@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from hfmodem.contact import varac as v
+from hfmodem.contact import vchat as v
 from hfmodem.contact.bbs import HostCatalog
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
 from hfmodem.tests.contact.test_kestrel_pair import Channel, Peer

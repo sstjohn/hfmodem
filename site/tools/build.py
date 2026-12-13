@@ -119,6 +119,7 @@ MOVED = {f'docs/protocols/{name}': f'docs/implementation/{name}' for name in (
     'vara/22-turnaround-capture.md', 'vara/24-lower-record-recovery.md',
     'vara/25-recovery-diagnostics.md', 'vara/27-nak-scan-deadline.md',
     'vara/28-short-final-nak-retry.md', 'vara/29-low-level-data-nacks.md')}
+MOVED['packages/hfmodem/hfmodem/shrike/safecomlink.py'] = 'packages/hfmodem/hfmodem/shrike/pchat_unproto.py'
 
 
 # Search titles and descriptions for the site's own pages, by output route.
@@ -136,7 +137,7 @@ METADATA = {
         'PACTOR-4: FSK and multicarrier waveforms, coding and the ARQ cycle.'),
     'pactor-4/index.html': (
         'PACTOR-4 in hfmodem: chirp, spread and QAM packet layouts',
-        'Partial, experimental PACTOR-4 in hfmodem: chirp, spread and single-carrier PSK '
+        'Alpha PACTOR-4 in hfmodem: chirp, spread and single-carrier PSK '
         'and QAM packets, channel coding, training and symbol layouts.'),
     'vara/index.html': (
         'VARA in hfmodem: MFSK handshake, OFDM data and ARQ',
@@ -205,7 +206,7 @@ METADATA = {
     'console/index.html': (
         'hfmodem console: monitoring, Winlink, chat, ALE and logbook',
         'The hfmodem operator console: per-mode monitoring, PACTOR, VARA and ARDOP Winlink, '
-        'VarAC chat, voice and CW, ALE, selcall and a replay logbook.'),
+        'VARA chat, voice and CW, ALE, selcall and a replay logbook.'),
     'monitor/index.html': (
         'Passive HF monitoring with the hfmodem console',
         'Decode one HF protocol at a time with hfmodem console monitor. It listens on the '

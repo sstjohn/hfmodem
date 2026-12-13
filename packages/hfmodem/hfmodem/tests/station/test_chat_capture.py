@@ -8,8 +8,17 @@ import wave
 import numpy as np
 import pytest
 
+from hfmodem.core import gil
 from hfmodem.core.audio import Block, ReplayAudio, StationAudio
+from hfmodem.core.rates import CARD_RATE_HZ
+from hfmodem.station import chat_capture
 from hfmodem.station.chat_capture import ChatCapture, CaptureStartupCleanup
+
+
+@pytest.fixture(autouse=True)
+def owner_drains_only(monkeypatch):
+    """Queue-bound proofs schedule by hand; the pump's own tests set it running."""
+    monkeypatch.setattr(chat_capture, 'PUMP_S', 3600)
 
 
 class Recorder:
@@ -18,6 +27,7 @@ class Recorder:
         self.samples = []
         self.threads = set()
         self.closed = False
+        self.drains = 0
 
     def push(self, samples):
         self.threads.add(threading.get_ident())
@@ -25,6 +35,7 @@ class Recorder:
 
     def drain(self):
         self.threads.add(threading.get_ident())
+        self.drains += 1
 
     def close(self):
         self.threads.add(threading.get_ident())
@@ -59,8 +70,8 @@ def test_recording_keeps_keyed_audio_monitor_masks_and_callback_copies():
         assert recorder.samples == []
         assert capture.flush_through(8) == 4
         np.testing.assert_allclose(recorder.samples, [.1, .2, .3, .4])
-        np.testing.assert_allclose(monitor.items[0], [.1, .2])
-        np.testing.assert_array_equal(monitor.items[1], [0, 0])
+        assert len(monitor.items) == 1
+        np.testing.assert_allclose(monitor.items[0], [.1, .2, 0, 0])
         assert capture.origin == 4
         assert capture.position == 4
         with pytest.raises(ValueError, match='predates'):
@@ -91,19 +102,83 @@ def test_index_gaps_pad_recording_and_reach_monitor_with_provenance():
     ]
 
 
-def test_queue_overflow_is_failure_even_after_cleanup():
+def test_a_batch_reaches_the_monitor_as_one_frame_with_keyed_blocks_zeroed():
+    audio = ReplayAudio(np.zeros(10))
+    recorder, monitor = Recorder(), Monitor()
+    keys = iter([False, True, False, False])
+    capture = ChatCapture(audio, recorder, monitor, keyed=lambda: next(keys))
+    for n0 in range(0, 8, 2):
+        capture.push(Block(0, n0, np.full(2, .1 * (n0 + 1), np.float32)))
+    capture.drain().result()
+    assert len(monitor.items) == 1
+    np.testing.assert_allclose(monitor.items[0], [.1, .1, 0, 0, .5, .5, .7, .7])
+    capture.close()
+
+
+def test_a_gap_mid_batch_splits_the_frame_around_it():
+    audio = ReplayAudio(np.zeros(10))
+    recorder, monitor = Recorder(), Monitor()
+    capture = ChatCapture(audio, recorder, monitor)
+    capture.push(Block(0, 0, np.array([.1, .2], np.float32)))
+    capture.push(Block(0, 4, np.array([.5], np.float32)))
+    capture.drain().result()
+    assert [type(item) for item in monitor.items] == [np.ndarray, tuple, np.ndarray]
+    np.testing.assert_allclose(monitor.items[0], [.1, .2])
+    assert monitor.items[1] == ('gap', 2)
+    np.testing.assert_allclose(monitor.items[2], [.5])
+    capture.close()
+
+
+def test_the_monitor_is_fed_and_closed_on_a_breathing_thread():
+    audio = ReplayAudio(np.zeros(10))
+    breathing = []
+
+    class Joined(Monitor):
+        def put(self, samples):
+            breathing.append(threading.get_ident() in gil._due)
+            super().put(samples)
+
+        def close(self):
+            breathing.append(threading.get_ident() in gil._due)
+            super().close()
+
+    capture = ChatCapture(audio, Recorder(), Joined())
+    capture.push(Block(0, 0, np.array([.1, .2], np.float32)))
+    capture.close()
+    assert breathing == [True, True]
+
+
+def test_queue_overflow_drops_its_backlog_says_so_once_and_keeps_recording():
     audio = ReplayAudio(np.zeros(10))
     recorder = Recorder()
     capture = ChatCapture(audio, recorder, capacity_samples=2)
     capture.push(Block(0, 0, np.ones(2)))
-    capture.push(Block(0, 2, np.ones(1)))
-    with pytest.raises(RuntimeError, match='overflow'):
-        capture.close()
-    assert recorder.closed
+    capture.push(Block(0, 2, np.ones(1)))      # over the bound: the backlog goes
+    capture.push(Block(0, 3, np.ones(2)))      # recorded again after the gap
+    capture.push(Block(0, 5, np.ones(1)))      # over again: the same hole grows
+    assert capture.overflow_notice() and capture.overflow_notice() is None
+    capture.drain().result()
+    capture.push(Block(0, 6, np.full(2, .5)))
+    capture.close()
+    np.testing.assert_allclose(recorder.samples, [0, 0, 0, 0, 0, 0, .5, .5])
+    assert recorder.closed and audio._lanes == []
+    assert recorder.facts['chat_capture_incomplete'] and recorder.facts['chat_capture_overflows'] == 1
+    assert recorder.facts['capture_gaps'] == [
+        {'at': 0, 'end': None, 'cause': 'chat capture queue overflow'},
+        {'at': 0, 'end': 6, 'cause': 'capture index gap'},
+    ]
+    assert recorder.facts['station_end_sample'] == 8
+
+
+def test_an_overflow_longer_than_the_queue_is_still_padded():
+    audio = ReplayAudio(np.zeros(10))
+    recorder = Recorder()
+    capture = ChatCapture(audio, recorder, capacity_samples=2)
+    capture.push(Block(0, 0, np.ones(3)))      # the first block alone overflows
+    capture.push(Block(0, 10, np.ones(1)))
+    capture.close()
+    assert len(recorder.samples) == 11 and recorder.samples[-1] == 1
     assert recorder.facts['chat_capture_incomplete']
-    assert audio._lanes == []
-    with pytest.raises(RuntimeError, match='overflow'):
-        capture.close()
 
 
 def test_active_disk_drain_counts_against_queue_bound_and_close_can_retry():
@@ -204,14 +279,13 @@ def test_backlog_bound_includes_samples_already_handed_to_recording_worker():
     try:
         assert started.wait(20)
         capture.push(Block(0, 2, np.ones(1)))
-        assert capture._failure is not None
+        assert capture._failure is None and capture.overflows == 1
         assert capture.drain() is future
         assert capture.received_through == 2
     finally:
         release.set()
-        with pytest.raises(RuntimeError, match='overflow'):
-            capture.close()
-    assert recorder.closed
+        capture.close()
+    assert recorder.closed and recorder.facts['chat_capture_incomplete']
 
 
 def test_contact_cutout_starts_after_ending_samples_flush():
@@ -313,3 +387,54 @@ def test_removable_audio_subscription_barrier_and_stale_callback_snapshot(kind):
     audio.unsubscribe(tap, timeout=0)
     assert calls == [0]
     assert audio._lanes == []
+
+
+def _blocks(seconds, start=0):
+    for n0 in range(start, start + int(seconds * CARD_RATE_HZ), 128):
+        yield Block(0, n0, np.full(128, n0 % 7 / 10, np.float32))
+
+
+def test_the_pump_records_while_the_owner_is_away(monkeypatch):
+    """Three seconds with no owner drain, under the old 0.68 s chunk bound."""
+    import time
+    monkeypatch.setattr(chat_capture, 'PUMP_S', 0.05)
+    audio = ReplayAudio(np.zeros(10))
+    recorder = Recorder()
+    capture = ChatCapture(audio, recorder, max_chunks=256)
+    try:
+        for k, block in enumerate(_blocks(3)):
+            capture.push(block)
+            if k % 20 == 19:
+                time.sleep(20 * 128 / CARD_RATE_HZ)
+        until = time.monotonic() + 10
+        while capture.flushed_through < capture.received_through and time.monotonic() < until:
+            time.sleep(0.01)
+        assert capture.flushed_through == capture.received_through == 3 * CARD_RATE_HZ
+        assert len(recorder.samples) == 3 * CARD_RATE_HZ and capture.overflows == 0
+    finally:
+        capture.close()
+    assert len(recorder.threads) == 1 and not recorder.facts['chat_capture_incomplete']
+    assert not capture._pump_thread.is_alive()
+
+
+def test_nine_seconds_undrained_fit_the_default_bound():
+    audio = ReplayAudio(np.zeros(10))
+    recorder = Recorder()
+    capture = ChatCapture(audio, recorder)
+    for block in _blocks(9):
+        capture.push(block)
+    assert capture.overflows == 0
+    capture.close()
+    assert len(recorder.samples) == 9 * CARD_RATE_HZ
+    assert not recorder.facts['chat_capture_incomplete']
+
+
+def test_the_wav_header_is_patched_once_per_batch_not_per_block():
+    audio = ReplayAudio(np.zeros(10))
+    recorder = Recorder()
+    capture = ChatCapture(audio, recorder)
+    for block in _blocks(0.1):
+        capture.push(block)
+    capture.drain().result()
+    assert len(recorder.samples) == 4864 and recorder.drains == 1
+    capture.close()

@@ -165,17 +165,18 @@ def test_recorded_driver_never_grants_a_greeting_repeat(monkeypatch, arm, end):
     monkeypatch.setattr(onair, '_prekey_lead', lambda *a: 2131)
     onair._run_p4_link(tx, live, grid())
     keys = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed']
-    # An unread greeting copy in the opening draws the repeat request V27, never a grant.
-    assert keys and all(e['kind'] == Kind.WORD and e['word'] == (
-        'V27' if e.get('accepted_target') is None else 'X27') for e in keys)
-    assert rx.capture_gaps
+    # An unread greeting copy keys the register again; every decoded copy, a repeat or a v5
+    # short, draws the other word (mon 4068.219 V27 to a repeat answered X27; k0003 1527.411).
+    assert keys and all(e['kind'] == Kind.WORD for e in keys)
+    register = 'V27'
     for key in keys:
-        if not key.get('current_slot_accepted', True):
-            assert key['word'] == ('V27' if key.get('accepted_target') is None else 'X27')
-        else:
+        assert (key['word'] == register) != key['current_slot_accepted']
+        register = key['word']
+        if key['current_slot_accepted']:
             assert any(o.kind in (Kind.BODY, Kind.SHORT)
                        and key['at'] == o.stream_sample+round(.920*FS)
                        for o in rx.observations)
+    assert rx.capture_gaps
 
 
 def test_valid_greeting_repeat_acks_again_without_delivering_twice(monkeypatch):
@@ -197,6 +198,7 @@ def test_valid_greeting_repeat_acks_again_without_delivering_twice(monkeypatch):
     monkeypatch.setattr(onair, '_prekey_lead', lambda *a: 2131)
     onair._run_p4_link(tx, live, grid())
     keys = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed']
-    assert [e['word'] for e in keys] == ['X27', 'X27']
+    # A decoded repeat of an answered packet draws the other word (mon 4068.219).
+    assert [e['word'] for e in keys] == ['X27', 'V27']
     assert all(abs(e['at']-want) <= 1 for e, want in zip(keys, (at+44160, at+60000+44160)))
     assert received == [b'hello']

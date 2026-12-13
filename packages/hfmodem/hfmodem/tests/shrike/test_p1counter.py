@@ -15,9 +15,9 @@ exact CS1 and nothing else as the acknowledgement of its own counter-0 packet.
 Keyed off a free-running count of acceptances instead, the codeword that answers
 the counter-0 packet is a coin flip, and both faces are on file against the same
 seven bytes. KB5LZK's `RMS Tri` break-in drew CS1 on 2026-08-22
-(`working/night-17-kb5lzk-pactor-40m-2026-08-22.log:284-330`) and the gateway
+(`data/evidence/291ca595a75f6668872986b512c3e746f64fb247d0f8f6021ea0e5da76ad46db/night-17-kb5lzk-pactor-40m-2026-08-22.log:284-330`) and the gateway
 walked its whole banner through. The byte-identical packet drew CS2 from VE1YZ on
-2026-09-02 (`working/onair-0902-2342/pactor-night-09-ve1yz-mail.log:323-360`),
+2026-09-02 (`data/evidence/4ad25e42f3df3ac0583e5d518334ab3b4517f1d5ff76e18b281291b069f804f0/pactor-night-09-ve1yz-mail.log:323-360`),
 which is the request to send it again, and the gateway sent those seven bytes 45
 more times while we held CS2 for 96 cycles. That is the mail session that stalled.
 
@@ -184,7 +184,7 @@ def _kb5lzk(extra: int) -> tuple[PtcHost, _Keyed, int]:
 def the_banner_that_crossed() -> None:
     """KB5LZK, 2026-08-22, end to end: two of the gateway's stints and ours.
 
-    `working/night-17-kb5lzk-pactor-40m-2026-08-22.log:211-508`. Counter 0 held
+    `data/evidence/291ca595a75f6668872986b512c3e746f64fb247d0f8f6021ea0e5da76ad46db/night-17-kb5lzk-pactor-40m-2026-08-22.log:211-508`. Counter 0 held
     for four cycles, then 1, 2, 3 held for three, 0 held for five, 1 held for
     two, and the twenty codewords we keyed against them.
 

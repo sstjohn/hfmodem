@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""SCS K calendar and TheFirmware-derived event timestamp presentation."""
+"""SCS K calendar and event timestamp presentation."""
 import re
 
 import pytest

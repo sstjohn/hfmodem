@@ -25,6 +25,12 @@ enabled after that fallback.
 | `p3` | Same P2 bridge; require peer entry 6 before P3 SL1 |
 | `p4-robust` | Default with `--p4-link` or `--p4-mail`; P4 opening shorts, normally 6,9,8 |
 
+Called with a Robust Call at CONType 2 or 3, the station answers as a
+PACTOR-3 PTC does: the FSK answer word until the caller's opening, P2 CS1 to
+the opening, then entry 6 to the caller's callsign packet and PACTOR-3 from
+its entry. A station held to PACTOR-1 or PACTOR-2 leaves robust calls
+unanswered.
+
 A robust FSK answer alone is not a P3 grant. Both P2/P3 routes finish the
 P2 opening and callsign bridge and require peer entry 6 before P3 SL1.
 Entry confirmation, connected traffic and mail delivery are separate outcomes.
@@ -45,8 +51,8 @@ See [P4 opening](pactor4-entry.md) and [connect framing](protocols/pactor/pactor
 
 November 26, 2026 robust P3 contacts moved mail. They do not establish robust
 P4 mail. The December 3 P3 admission changes and December 5 P4 default-route
-correction are **not yet flown**. No successful on-air P4 mail transfer is
-demonstrated. See [current status](STATUS.md#pactor).
+correction are **not yet flown**. One P4 message has since been delivered
+through an SCS gateway. See [current status](STATUS.md#pactor).
 
 An answer can leave the peer holding setup without granting P3 or P4. Inspect
 bridge/no-grant and held-entry summaries. A local stop or timeout does not

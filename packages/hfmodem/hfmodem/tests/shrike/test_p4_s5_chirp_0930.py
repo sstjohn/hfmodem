@@ -37,17 +37,23 @@ def observation(row):
 
 
 @pytest.mark.parametrize('arm,count', [('0930-0012', 40), ('0929-1845', 92)])
-def test_recorded_chirps_get_x27_in_each_available_answer_slot(arm, count):
+def test_recorded_chirps_get_a_word_in_each_available_answer_slot(arm, count):
     tape = recording(arm)
     m, _ = machine(role='irs')
-    chirps = 0
+    chirps, last = 0, 'V27'
     for row in tape['rows']:
         obs = observation(row)
         due = obs.stream_sample + round((3.4 if obs.frame else .92)*FS)
         m.observe(RegisteredObservation(obs, Registered.NEW), now=due-m.lead)
         proposal = m.decide(due-m.lead)
         assert proposal is not None
-        assert proposal.word == ('U27' if obs.value == 53 else 'X27')
+        # Shorts from 48 draw U27 (k0003 1476.211, o0802 1722.410), or X27
+        # behind our own U27 (WS8EOC-80 12-11 06:02Z: v53/B drew U27 24 times
+        # running and came again each time); every other read draws the plain
+        # word we did not key last (mon 4064.474 X27, 4068.219 V27 to one chirp).
+        last = (('U27' if last != 'U27' else 'X27') if (obs.value or 0) >= 48
+                else 'V27' if last == 'X27' else 'X27')
+        assert proposal.word == last
         assert proposal.stream_sample == due
         m.keyed()
         chirps += obs.kind == Kind.CHIRP
@@ -59,14 +65,18 @@ def test_condensed_0012_three_v53_then_forty_chirps():
     controls = [r for r in rows if r.get('value') == 53][:3]
     chirp = next(r for r in rows if r['kind'] == 'chirp')
     m, _ = machine(role='irs')
+    words = []
     for row in controls + [dict(chirp, onset_sample=round((48.508+k*3.75)*FS)) for k in range(40)]:
         obs = observation(row)
         due = obs.stream_sample + round((3.4 if obs.frame else .92)*FS)
         m.observe(RegisteredObservation(obs, Registered.NEW), now=due-m.lead)
         p = m.decide(due-m.lead)
-        assert p.word == ('X27' if obs.frame else 'U27')
         assert p.stream_sample == due
-        m.keyed()
+        words.append(m.keyed().word)
+    # The v53 copies alternate U27 and X27 (WS8EOC-80 12-11 06:02Z). The first
+    # chirp read after U27 draws X27; each repeat after it the other plain
+    # word (mon 4064.474 X27, 4068.219 V27).
+    assert words == ['U27', 'X27', 'U27'] + ['X27', 'V27']*20
 
 
 def test_0012_seven_late_chirps_defer_x27_one_cycle():
@@ -93,13 +103,14 @@ def test_recorded_eighth_v53_is_answered_without_dropping_link(arm):
     m, _ = machine(role='irs')
     rows = [r for r in recording(arm)['rows'] if r.get('value') == 53]
     assert len(rows) == 8
-    for row in rows:
+    for k, row in enumerate(rows):
         obs = observation(row)
         due = obs.stream_sample+round(.92*FS)
         m.observe(RegisteredObservation(obs, Registered.NEW), now=due-m.lead)
         assert m.state != State.DOWN
         p = m.decide(due-m.lead)
-        assert (p.word, p.stream_sample) == ('U27', due)
+        # WS8EOC-80 12-11 06:02Z: no word answers a decoded v53 twice running.
+        assert (p.word, p.stream_sample) == (('U27', 'X27')[k % 2], due)
         m.keyed()
     assert m.reason is None
 
@@ -136,5 +147,6 @@ def test_driver_ends_control_train_only_on_silence_or_timeout(monkeypatch, termi
     assert len(sent) >= 8
     requests = {e['at'] for e in tx.p4_probe.link_events
                 if e['event'] == 'Keyed' and not e.get('current_slot_accepted', True)}
-    assert all(e['word'] == 'U27' for e in sent if e['audio_start'] not in requests)
+    answers = [e['word'] for e in sent if e['audio_start'] not in requests]
+    assert set(answers) <= {'U27', 'X27'} and all(a != b for a, b in zip(answers, answers[1:]))
     assert sent[7]['audio_start'] == end+round(.92*FS)

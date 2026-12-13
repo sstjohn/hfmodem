@@ -43,7 +43,7 @@ class PtySerial:
 
     def close(self):
         if self.fd is not None:
-            # A real port's last close drops TIOCEXCL; FakeYaesu's held slave keeps this pty
+            # A real port's last close drops TIOCEXCL; FakeYaesu's held terminal endpoint keeps this PTY
             # from ever seeing one, and Linux would refuse every later open with EBUSY.
             _ioctl(self.fd, termios.TIOCNXCL)
             os.close(self.fd)

@@ -654,6 +654,7 @@ def test_stage_zero_keeps_attended_safety_limits_and_auto_id(station):
     try:
         assert station.sessions.attended(None)
         arb.identity = Identity('N0CALL', interval_s=0)
+        arb.identity.note_transmitted()
         with pytest.raises(ArbiterRefused, match='identification is due'):
             arb._policy(req(authority=arb.authority(holder.id)))
         assert arb.identify_if_free(centred(7_100_000, 500))

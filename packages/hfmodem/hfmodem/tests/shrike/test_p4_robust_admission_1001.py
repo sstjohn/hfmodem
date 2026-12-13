@@ -80,7 +80,10 @@ def test_2031_short_raster_delivers_both_weak_copies_and_the_later_control():
     assert [value for _, value in received] == [49, 49, 53, 53, 53]
     assert [at for at, _ in received] == pytest.approx(
         [61.004, 62.254, 63.504, 64.754, 67.254], abs=.003)
-    assert answers == ['X27', 'X27', 'U27', 'U27', 'U27']
+    # v49 and v53 draw U27 as the shorts from 48 up do (k0003 1476.211,
+    # o0802 1722.410), and X27 behind our U27 so that no word answers a
+    # decoded copy twice running (WS8EOC-80 12-11 06:02Z).
+    assert answers == ['U27', 'X27'] * 2 + ['U27']
 
 
 @pytest.mark.parametrize('at', [34.744, 93.494, 149.743])

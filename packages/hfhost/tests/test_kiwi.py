@@ -27,8 +27,8 @@ def _msg(text: str) -> bytes:
     return _frame(b"MSG" + b"\x00" + text.encode())
 
 
-def _snd(samples: bytes, *, iq: bool = True, flags: int = 0x08) -> bytes:
-    head = b"SND" + struct.pack("<BI", flags, 7) + struct.pack(">H", 1000)
+def _snd(samples: bytes, *, iq: bool = True, flags: int = 0x08, seq: int = 7) -> bytes:
+    head = b"SND" + struct.pack("<BI", flags, seq) + struct.pack(">H", 1000)
     return _frame(head + (bytes(10) if iq else b"") + samples)
 
 
@@ -97,6 +97,15 @@ def test_a_sideband_stream_has_no_gps_header_to_strip():
     _, stream = _open(_msg("sample_rate=12000") + _snd(audio, iq=False, flags=0),
                       mode="usb", lo_hz=0, hi_hz=3000)
     assert list(stream.start().blocks()) == [audio]
+
+
+def test_messages_the_kiwi_dropped_are_counted_from_its_sequence_numbers():
+    """A stalled connection overflows the Kiwi's send queue; the numbering is all that says so."""
+    audio = struct.pack(">2h", 1, 2)
+    _, stream = _open(_msg("sample_rate=12000") + b"".join(
+        _snd(audio, iq=False, seq=seq) for seq in (41, 42, 107, 108)), mode="usb")
+    skipped = [stream.skipped for _ in stream.start().blocks()]
+    assert skipped == [0, 0, 64, 0]
 
 
 def test_a_kiwi_with_a_frequency_offset_is_tuned_at_baseband():
@@ -336,3 +345,31 @@ def test_a_link_local_address_keeps_its_scope_through_resolution():
     index, name = socket.if_nameindex()[0]
     (family, sockaddr), = kiwi._resolve(f"fe80::1%{name}", 8073)
     assert family == socket.AF_INET6 and sockaddr[3] == index
+
+
+def _firmware_1902():
+    """A Kiwi on v1.902: it upgrades any path, and sends audio only on `/kiwi/`."""
+    server = socket.create_server(("127.0.0.1", 0))
+    paths = []
+
+    def serve():
+        conn, _ = server.accept()
+        request = conn.recv(4096)
+        paths.append(request.split(b" ")[1].decode())
+        conn.sendall(HELLO)
+        if paths[-1].startswith("/kiwi/"):
+            conn.sendall(_msg("sample_rate=12000") + _snd(b"\0\1", iq=False))
+            time.sleep(0.5)
+        conn.close()
+        server.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return server.getsockname()[1], paths
+
+
+def test_the_sound_stream_is_asked_for_where_current_firmware_serves_it():
+    port, paths = _firmware_1902()
+    stream = kiwi.KiwiStream.open("127.0.0.1", port, 3583.5, mode="usb", lo_hz=300, hi_hz=2900)
+    assert stream.sample_rate == 12000 and next(stream.blocks()) == b"\0\1"
+    stream.close()
+    assert paths[0].startswith("/kiwi/") and paths[0].endswith("/SND")

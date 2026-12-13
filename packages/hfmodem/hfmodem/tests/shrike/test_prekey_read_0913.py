@@ -3,7 +3,7 @@
 
 """The read in front of the key, over the arm whose every frame arrived late.
 
-`captures/onair-0913-2320` keyed 182 IRS cycles at WS8EOC and its pre-key read
+`data/evidence/0133a18ab43277b0b36847e3113e6cc71f13621809df9b89493a86c00fdea8d6` keyed 182 IRS cycles at WS8EOC and its pre-key read
 delivered one ordinary frame in all of them. The other 81 came from the NEXT
 cycle's top-of-cycle sweep, so every codeword this station keyed answered the
 packet before the one on the air -- 6.07 IRS cycles a delivery against the 2.56

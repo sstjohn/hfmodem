@@ -3,7 +3,7 @@
 # Implementation evidence
 
 Results for hfmodem's data, linking and text modes.
-PACTOR-1, PACTOR-3, VARA and ARDOP are beta. Lanner’s RTTY/SITOR-B/NAVTEX modes, voice and CW are alpha. PACTOR-2, PACTOR-4 and all other modes are experimental.
+PACTOR-1, PACTOR-3, VARA and ARDOP are beta. PACTOR-4, Lanner’s RTTY/SITOR-B/NAVTEX modes, voice and CW are alpha. PACTOR-2 and all other modes are experimental.
 RF reception, gateway transfers, independent bench decodes and simulations
 are identified separately.
 
@@ -11,6 +11,7 @@ are identified separately.
 
 Winlink mail sent and received through WS8EOC over hfmodem’s PACTOR-3.
 Over PACTOR-1, four messages received through KB5LZK with a normal session close, and a message sent through KB5LZK and delivered.
+Over PACTOR-4, a message sent through the SCS gateway WS8EOC and delivered; the link dropped after it went over.
 
 | Result | Evidence and conditions | Record |
 |---|---|---|
@@ -18,6 +19,7 @@ Over PACTOR-1, four messages received through KB5LZK with a normal session close
 | PACTOR-3 message received | W9SSJ via WS8EOC; complete message saved | Station log |
 | PACTOR-3 outbound mail delivered | W9SSJ via WS8EOC; receipt confirmed by the operator | Message `9WQNVWBDLVOY` |
 | Four messages fetched; session closed normally | KB5LZK; PACTOR-1 throughout the exchange. Message IDs: `JWKY65C2OZES`, `FP8L9JM4Q2L3`, `YQKB3UDBH1KG`, `J7VQ9ZYDX9L5` | Station log |
+| PACTOR-4 outbound mail delivered | W9SSJ via WS8EOC on 80 m, December 13, 2026; gateway returned `FS Y`; the link dropped after the message, with no `FF` or close; receipt confirmed by the operator | Message `L2IGZZ32BX6G` |
 | PACTOR-1 outbound mail delivered | W9SSJ via KB5LZK on 80 m, December 9, 2026; gateway returned `FF`; receipt confirmed by the operator | Message `EG6XFENGB71X` |
 | PACTOR-1 payload delivered byte-exact to the peer's host | Independent virtual-audio decode; frozen-counter and altered-payload negative controls | Bench record |
 | PACTOR-1 rate reduction in both directions | Bench tests cover local fallback and requests for the peer to halve its rate | Test suite |
@@ -57,18 +59,19 @@ P1 passive text/envelopes and CRC-valid RUP beacons are supported. P1 applicatio
 checks remain unverified. General P2/P3/P4 unproto text and production unproto
 TX are unsupported. There is no reply, connect or automatic retune. Retained
 recordings and software tests cover reception. The integrated monitor is
-**not yet flown** as of December 5, 2026. [SafecomLink guide](pactor-unproto.md).
+**not yet flown** as of December 5, 2026. [PACTOR chat monitor guide](pactor-unproto.md).
 
 ### PACTOR-4
 
-**Experimental, partial support. No successful on-air PACTOR-4 mail transfer
-has been demonstrated.** The PACTOR-1 and PACTOR-3 mail results above do not
-establish PACTOR-4 interoperability.
+**Alpha, with known rough edges. One PACTOR-4 message has been delivered
+through an SCS gateway.** On December 13, 2026, a message sent through WS8EOC
+on 80 m went over as chirp packets after the gateway accepted it, and reached
+its destination. The link then dropped without a close. One delivery does not
+establish reliable gateway operation.
 Recorded gateway greetings from
 [VE3KPG](../evidence/pactor4-ve3kpg-0929/README.md) and
 [K4SPB](../evidence/pactor4-k4spb-1027/README.md) show earlier reception through the Winlink prompt. Later on-air attempts
-transmitted login/proposal traffic but did not complete uplink mail. By
-December 5, 2026, no accepted complete P4 message or delivery was demonstrated.
+transmitted login/proposal traffic but did not complete uplink mail.
 A transmitted proposal does not establish acceptance or delivery.
 
 | Area | Present support | Limit |
@@ -76,7 +79,7 @@ A transmitted proposal does not establish acceptance or delivery.
 | Reception | Chirp, changeover and selected normal-frame decoding; CRC-valid packets from recordings | Coverage depends on frame type and speed. Live normal-long dispatch includes bounded SL5–10 decoding; synthetic audio and shared header assumptions do not establish on-air acceptance at each level |
 | Transmission | Robust-short entry and control waveforms, chirp, changeover and selected normal-frame renderers | Robust-long TX supports SL2/3 SF16 and SL4 SF8; local waveform tests do not establish peer acceptance or completed mail |
 | Link and host stream | Experimental entry, acknowledgments, retries, turn changes and transparent host data | Recorded replay and simulated-peer tests do not establish reliable gateway operation |
-| Winlink | Recorded offline replay reaches a CMS prompt and queues B2F login/proposal traffic | No demonstrated complete on-air message transfer or destination delivery |
+| Winlink | One outbound message delivered through WS8EOC | The link dropped after the message, with no close; reliability across gateways is unproven |
 
 Current greeting recovery, repeated V27 eligibility, single-count late
 confirmation and revocable prepared turn requests are **not yet flown**.
@@ -100,13 +103,13 @@ also covers coding, interleavers and the [C2 PRNG](protocols/pactor/pactor4-prng
 
 ## VARA
 
-Version 0.4.0 includes Kestrel chat with VarAC peers at BW500, BW2300 and
+Version 0.4.0 includes Kestrel chat with VARA chat peers at BW500, BW2300 and
 BW2750, including CQ, beacons, QSY and VMail. Passive reception includes QSO
 transcripts and slot following. BBS support includes directory requests,
 validated downloads and serving a selected directory. The automatic receiver
 and sender have recorded-replay and software round-trip tests; live RF
 interoperability remains unverified. Raw transfer capture does not validate a
-download. See [BBS evidence and limits](VARAC-BBS.md#evidence-and-validation).
+download. See [BBS evidence and limits](VCHAT-BBS.md#evidence-and-validation).
 See the [chat guide](CONSOLE.md#kestrel-chat).
 
 Mail reception through K0SI and confirmed outbound delivery through KB8AY.
@@ -121,7 +124,7 @@ RF performance at every level.
 | Secure login accepted and outbound body accepted | KB8AY; BW2750, 40 m. CMS challenge answered, proposal `V15F3FF1BAF4` accepted with `FS Y`, body followed by `FF`, session closed with `FQ` | Station log |
 | Outbound message delivered to its internet address | KB8AY; BW2300, 40 m, 7101.5 kHz center; gateway acceptance and destination receipt confirmed | Message `NL03TXWQ8SGL` |
 | Multiple outbound deliveries confirmed | Receipt in Gmail confirmed by the operator; gateway and session details unspecified | Operator report |
-| CRC-valid VarAC receive at L5, L6 and L7 | 24 October; passive BW500, slot 1, 20 m; forwarded VMail fragments; RF endpoints unknown | Station recording |
+| CRC-valid VARA chat receive at L5, L6 and L7 | 24 October; passive BW500, slot 1, 20 m; forwarded VMail fragments; RF endpoints unknown | Station recording |
 | All 41 connect tones recovered | Michigan KiwiSDR recording of a KC9GHZ call on 7103.5 kHz | Remote recording |
 
 Inbox confirmation establishes delivery of the named message through KB8AY.

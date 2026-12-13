@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
 """The IRS asks for the turn with a bare Y27 and sends data only on the grant."""
+from hfmodem.tests.evidence import optional_path as evidence_path
 
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -23,9 +24,9 @@ from hfmodem.tests.shrike.test_p4turn import body, machine, word
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 from hfmodem.tests.shrike.test_p4_normal_short_0928 import decide, normal
 from hfmodem.winlink import B2FSession, MailClient, compose
-from hfmodem.tests.evidence import CAPTURES, RECORD
+from hfmodem.tests.evidence import CAPTURES
 
-K0003 = RECORD/'working/p4-oracle/kiwi/20260924/7101500/seg-0003.wav'
+K0003 = evidence_path('data/evidence/6899207efeefa7439cad06f984861af1daf330fbd06432b0b8c886caeaf1258b/seg-0003.wav')
 K0003_RATE, K0003_SHIFT_HZ = 11998.90779, 910.
 SID = b'[Pat-1.0.0-B2FHM$]\r;FW: W9SSJ\r;PR: 12345678\r'
 IDLE = b''
@@ -33,7 +34,7 @@ T = 44160
 
 
 def queued(**kwargs):
-    m, a = machine(role='irs', data='body', breakin='y27', answer_offset=.920, turnaround=.300, **kwargs)
+    m, a = machine(role='irs', data='body', breakin='y27', answer_offset=.920, **kwargs)
     a.on_host_data(SID)
     return m, a
 
@@ -112,17 +113,17 @@ def test_data_packet_is_acked_not_broken_in_on():
 
 def test_unread_packet_cannot_draw_the_bare_y27():
     m, a = queued()
-    before = bytes(a._outbuf), a._buffer_raw, m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack
+    before = bytes(a._outbuf), a._buffer_raw, m._register, m.acked_counter, m._last_ack, m._last_body_ack
     obs = replace(normal(status=0, data=IDLE), frame=None)
     p = decide(m, obs)
-    # An unread packet earns only the approved seed repeat, never a turn.
+    # An unread packet earns only the register again, never a turn.
     assert (p.kind, p.word, p.state, p.purpose) == (
         Kind.WORD, 'V27', State.IRS_ANSWER, 'repeat-request')
     assert not p.current_slot_accepted and p.accepted_target is None
     assert p.ack_reason is p.ack_identity is None and not p.payload
     m.keyed()
     assert m.last.word == 'V27' and not m.outbox.inflight
-    assert (bytes(a._outbuf), a._buffer_raw, m._ack_chain, m.acked_counter, m._last_ack, m._last_body_ack) == before
+    assert (bytes(a._outbuf), a._buffer_raw, m._register, m.acked_counter, m._last_ack, m._last_body_ack) == before
     assert not [e for e in m.link_events if e['event'] in ('turn', 'data-reply-ack')]
 
 
@@ -137,7 +138,7 @@ def test_unread_grant_draws_the_request_again():
     assert (p.kind, p.word, p.stream_sample) == (Kind.WORD, 'Y27', ours+2*60000)
 
 
-def test_unanswered_requests_repeat_on_our_raster_and_stop_at_four():
+def test_unanswered_requests_repeat_on_our_raster_and_keep_going():
     m, _ = queued()
     at = request(m)
     for k in range(3):
@@ -146,7 +147,9 @@ def test_unanswered_requests_repeat_on_our_raster_and_stop_at_four():
         assert (p.word, p.stream_sample) == ('Y27', at+round(1.25*FS))
         at = m.keyed(p.stream_sample).stream_sample
     m.silence(at+round(1.25*FS)-m.lead)
-    assert m.state == State.DOWN and m.reason == 'break-in unanswered'
+    # No reference requester gives up on unanswered requests: every close
+    # follows a grant (k0003 1533.338, 1535.188, 1537.038; mon 4128.498, 4129.747).
+    assert m.state == State.IRS_BREAKIN and m.reason is None
 
 
 def test_masked_cycle_is_not_peer_silence():
@@ -164,7 +167,7 @@ def driver(audio, *, breakin, timeout):
     tx = Tx(stream)
     tx.p4_link_options.p4_data = 'body'
     tx.p4_link_options.p4_breakin = breakin
-    tx.p4_link_options.p4_answer_offset, tx.p4_link_options.p4_turnaround = .920, .300
+    tx.p4_link_options.p4_answer_offset = .920
     tx.p4_link_options.p4_link_timeout = timeout
     tx.p4_link_host.arq.on_host_data(SID)
     onair._run_p4_link(tx, stream, onair._MasterGrid(0, 60000, 0, packet_n=36000,
@@ -182,7 +185,7 @@ def test_driver_requests_then_sends_data_on_the_peer_grant():
     place(audio, y, p4breakintx.changeover_packet(b'RMS', 0))
     ack = y+T
     idle = ack+round(.330*FS)
-    place(audio, idle+round(308*FS/28800), p4shorttx.short_packet(IDLE, 1))
+    place(audio, idle, p4shorttx.short_packet(IDLE, 1))
     ours = idle+T
     grant = ours+round(.923*FS)
     place(audio, grant, p4breakintx.changeover_packet(b'', 0x40))
@@ -226,7 +229,7 @@ class Replay:
         monkeypatch.setattr(sys, 'argv', ['onair', '--after-connect', 'p1-robust', '--p4-link',
                                          '--p4-data', 'body', '--mail-fetch', '--mail-wait-greeting',
                                          '--no-qrm-guard', '--p4-breakin', breakin,
-                                         '--p4-answer-offset', '0.920', '--p4-turnaround', '0.300'])
+                                         '--p4-answer-offset', '0.920'])
         monkeypatch.setattr(onair, 'run', lambda args: got.append(args) or 0)
         assert onair.main() == 0
         stream = Stream(session.load_wav(str(path/'stream.flac'), FS))
@@ -276,13 +279,22 @@ def test_ws8eoc_idle_requires_a_checked_packet_for_a_bare_y27(
                if e["event"] == "Keyed" and not e.get('current_slot_accepted', True)}
     after = [e for e in run.keyed if e['audio_start'] > idle*FS
              and e['audio_start'] not in repeats]
-    # The repeat at 73.5 is acked again, so all four requests follow the idle.
-    assert [e['word'] for e in after] == (['Y27']*4 if crc else ['X27'])
+    if not crc:
+        # The copies at 104.744 and 105.994 read together (status 1): the Y27s
+        # behind that answer a checked packet, not the idle.
+        read = min(h['onset_sample'] for h in run.probe.heard
+                   if h['onset_sample'] > 104*FS and 'status' in h)
+        after = [e for e in after if e['audio_start'] < read]
+    # The repeat at 73.5 is acked again, so the requests follow the idle; none
+    # is the last (k0003 1533.338, 1535.188, 1537.038). At 0923 the copy read
+    # after the unread idle draws V27 behind our X27 (mon 4064.474, 4068.219).
+    assert {e['word'] for e in after} == ({'Y27'} if crc else {'V27'})
+    assert len(after) >= 4 if crc else len(after) == 1
     if crc:
         assert abs(after[0]['audio_start']-(idle*FS+T)) <= 48
     grants = [h for h in run.probe.heard if h.get('status') == 0x40 and h['kind'] == Kind.BODY]
     assert not grants and all(e['word'] for e in run.keyed)
-    assert run.probe.reason == ('break-in unanswered' if crc else 'capture ended')
+    assert run.probe.reason == 'capture ended'
 
 
 def test_no_ladder_link_sends_body_then_normal_after_the_granted_y27():
@@ -301,7 +313,7 @@ def test_no_ladder_link_sends_body_then_normal_after_the_granted_y27():
     assert (q.stream_sample-p.stream_sample) % round(1.25*FS) == 0
 
 
-def test_refused_unread_grant_retry_keeps_the_four_key_budget():
+def test_refused_unread_grant_retry_spends_no_request_key():
     m, _ = queued()
     at = request(m)
     grant = at+round(.935*FS)
@@ -319,7 +331,7 @@ def test_refused_unread_grant_retry_keeps_the_four_key_budget():
         assert p and p.word == 'Y27' and p.stream_sample == due
         m.keyed()
     m.silence(due+60000-m.lead)
-    assert m.state == State.DOWN and m.breakins == 4
+    assert m.state == State.IRS_BREAKIN and m.breakins == 4
 
 
 def test_unanswered_request_after_long_keeps_peer_long_raster():
@@ -328,7 +340,7 @@ def test_unanswered_request_after_long_keeps_peer_long_raster():
     obs = idle_long(48000).observation
     obs = replace(obs, frame=replace(obs.frame, status=replace(obs.frame.status, protocol=0)))
     m.observe(RegisteredObservation(obs, Registered.NEW), now=48000+158400)
-    due = 48000+163200
+    due = 48000+round(m.t[Kind.LONG]*FS)
     assert m.decide(due-m.lead).word == 'Y27'
     m.keyed()
     m.silence(due+60000-m.lead)
@@ -359,7 +371,7 @@ def test_k0003_long_request_grant_sequence_keeps_one_turn_machine(answer):
     assert long.frame.status.byte == 0x42
     m, _ = queued()
     m.observe(RegisteredObservation(long, Registered.NEW), now=long.stream_sample+round(3.31*FS))
-    due = long.stream_sample+round(3.4*FS)
+    due = long.stream_sample+round(m.t[Kind.LONG]*FS)
     p = m.decide(due-m.lead)
     assert p.word == 'Y27' and p.stream_sample == due
     m.keyed()

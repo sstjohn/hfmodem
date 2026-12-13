@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 import pytest
 
-from hfmodem.contact import varac as v
-from hfmodem.tests.contact.test_varac import Desk, Host
+from hfmodem.contact import vchat as v
+from hfmodem.tests.contact.test_vchat import Desk, Host
 from hfmodem.tests.contact.test_broadcast_client import wire
 
 

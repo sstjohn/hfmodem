@@ -7,8 +7,8 @@ WS8EOC granted PACTOR-3 on 2026-09-11 and held `0x59A` for thirteen consecutive
 cycles while this station put four entry packets on slots 40, 42, 43 and 46 --
 gaps of two, one and three, never two in a row, the first of them 3.75 s after
 the grant commanded it. The transcript is
-`working/onair-0911-1931/evening-E01-ws8eoc-p3-short.log`; the reconstruction is
-`working/pactor-evening-en63bc-0911/investigation/`.
+`data/evidence/61ab6b9a49ee86f0db6757fba9bd7fb45681a104b30dd4e4a50d2bc691039cae/evening-E01-ws8eoc-p3-short.log`; the reconstruction is
+`data/evidence/12edd3752e80d0509de952a84d93243ef36257236dd00cf6c92ac84c6a378785/`.
 
 Nothing in the suite could fail that way, and the reason was one line:
 `test_grid._Bench.samples` returned the bench clock, so the converter and the

@@ -9,9 +9,9 @@ import pytest
 from hfmodem.contact.chat_channels import Channel, Channels, ChannelSwitch, vara_channel
 from hfmodem.contact.chat_link import CallingRecord, LinkEvent
 from hfmodem.contact.data_writer import DataWriter, WriterUnavailable
-from hfmodem.contact.varac import Identification, VMail
+from hfmodem.contact.vchat import Identification, VMail
 from hfmodem.tests.contact.test_data_writer import Stream
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.tests.contact.test_vchat import Desk
 
 
 def bound():
@@ -45,7 +45,7 @@ class OwnerRequest:
 
 def test_saved_channel_roundtrip_selection_and_revision(tmp_path):
     channels = Channels(tmp_path / 'channels.json')
-    pactor = Channel('pactor20', 'pactor', 20, 14120000, 14120000, 'safecomlink',
+    pactor = Channel('pactor20', 'pactor', 20, 14120000, 14120000, 'pchat',
                      options=(('monitor_source', 'capture'),))
     channels.save(vara_channel())
     channels.save(pactor)
@@ -56,7 +56,7 @@ def test_saved_channel_roundtrip_selection_and_revision(tmp_path):
         channels.save(replace(pactor, dial_hz=14117500))
     with pytest.raises(ValueError, match='USB passband'):
         replace(pactor, dial_hz=14349900)
-    with pytest.raises(ValueError, match='VarAC calling plan'):
+    with pytest.raises(ValueError, match='VARA chat calling plan'):
         replace(vara_channel(), slots=((1, 14107500),))
     assert dict(vara_channel().slots)[1] == 14104250
     assert dict(vara_channel().slots)[11] == 14105750
@@ -281,13 +281,13 @@ def test_owner_timeout_reports_failure_and_retains_live_request_and_reservation(
 
 
 def test_scoped_configure_connect_disconnect_and_typed_events_keep_wire_order():
-    from hfmodem.contact.chat_link import VaraChatLink
-    from hfmodem.tests.contact.test_varac import Host
+    from hfmodem.contact.chat_link import VChatLink
+    from hfmodem.tests.contact.test_vchat import Host
     host = Host(replies={
         'CONNECT W9SSJ K7QB': ['OK', 'PENDING', 'CONNECTED W9SSJ K7QB 500', 'PTT OFF'],
         'DISCONNECT': ['OK', 'DISCONNECTED'],
     })
-    link = VaraChatLink(host.client, vara_channel())
+    link = VChatLink(host.client, vara_channel())
     events = []
     def run(ident):
         for _ in range(20):

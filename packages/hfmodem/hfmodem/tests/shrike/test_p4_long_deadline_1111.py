@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Deterministic LONG deadline/publication and complete-repeat evidence gates."""
+from hfmodem.tests.evidence import optional_path as evidence_path
 from time import monotonic
 
 import numpy as np
@@ -10,7 +11,7 @@ from hfmodem.shrike import p4longdecode
 from hfmodem.shrike.p4budget import LongDeadline
 from hfmodem.shrike.p4observation import Kind, Observation
 from hfmodem.shrike.p4receiver import P4Receiver, Clock, Expect
-from hfmodem.tests.evidence import TREE, require_input
+from hfmodem.tests.evidence import require_input
 from hfmodem.tests.shrike.test_p4_long_decode_1111 import encoded
 
 
@@ -20,7 +21,7 @@ ONSET = FS
 
 def limits(*, sf8=False, anchor=100.):
     clock = dict(sample=ONSET, wall=anchor)
-    result = LongDeadline(FS, ONSET, lambda: clock['sample'], lead_s=.050,
+    result = LongDeadline(FS, ONSET, lambda: clock['sample'], lead_s=.050, answer_s=3.4,
                           notice_s=.020, sf8=sf8,
                           wall_now=lambda: clock['wall'])
     return result, clock
@@ -253,7 +254,7 @@ def test_placed_long_uses_existing_physical_slot_grant(shift):
     assert calls == [ONSET] and entry['limits'] is budget
 
 
-MEASURED = TREE / 'working/p4-long-rx-1111/python-components-current.json'
+MEASURED = evidence_path('data/evidence/4d736f87fcc1d4517c6a59ff5957e537b7970a2af6985d77630cdac12e41e0df/python-components-current.json')
 
 
 def python_component_measurements():

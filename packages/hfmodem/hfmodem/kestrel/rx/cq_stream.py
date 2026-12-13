@@ -30,7 +30,7 @@ LATE = 12000
 # canonical re-encode in parse_frame decide acceptance.
 HEADER_MIN = 20
 REFERENCE_MIN = 14
-# The CQ frame and the KISS broadcast frame (VarAC's advanced beacon) share the
+# The CQ frame and the KISS broadcast frame (VARA chat advanced beacon) share the
 # header grid and differ in their 32 tones; each is scored against its own.
 HEADERS = {'cq': HEADER, 'beacon': B.HEADER, 'ui1': UI.HEADERS[1], 'ui4': UI.HEADERS[4]}
 # Header shifts searched, in bins of FS / SYMBOL (23.4 Hz). A station decodes a CQ or

@@ -4,7 +4,7 @@
 """A grant settles the packet it answers, and what the granted link carries after it.
 
 KB5LZK, 2026-09-11 04:10 UTC, 3 597 000 kHz, arm R06
-(`working/pactor-evening-en63bc-0910/`). The link keyed the seven-byte
+(`data/evidence/5efe0f3e5afc251b52151a174c73537dfdffb19246e0e6c4c73a2c289cb33d45/`). The link keyed the seven-byte
 announcement nine times and the gateway asked for it again every cycle; it then
 granted PACTOR-3, read the entry packet and answered it -- and this station keyed
 an EMPTY speed-level-3 field twenty-seven times against a held CS1, spent no

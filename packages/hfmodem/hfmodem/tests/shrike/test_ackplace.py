@@ -10,7 +10,7 @@ A PACTOR-1 ISS latches its read instant once and never searches again:
 (:660) and by the changeover's 840 ms rotation (:1122). Where that instant sits
 against the ISS's OWN packet depends on which end of the call it is:
 
-    ISS as caller (master)     packet_end + d
+    ISS as caller     packet_end + d
     ISS as called (responder)  packet_end + (170 ms - d)
 
 with `d` = 10 ms + the answering station's txdelay (:1745). `_reference` below
@@ -45,6 +45,7 @@ from __future__ import annotations
 import re
 
 import numpy as np
+import pytest
 
 from hfmodem.shrike import onair, p1rx, pactor1, ptc, rxfront, spec
 from hfmodem.shrike.arq import State
@@ -118,7 +119,7 @@ def _reference(txd_master: int, txd_responder: int) -> tuple[int, int]:
     """Both stations' first ISS read, as an offset from their own packet end.
 
     The call (:1884), the responder latching its transmit on what it decoded
-    (:1744/:1745), the master latching its read on the search hit (:1897/:1898,
+    (:1744/:1745), the caller latching its read on the search hit (:1897/:1898,
     :1904), and the changeover rotating each station's own clock by 840 ms
     (:1122 for the new IRS, :1214 for the new ISS).
     """
@@ -287,6 +288,17 @@ def test_a_link_we_answered_puts_nothing_on_the_air(capsys, tmp_path):
     assert not list(tmp_path.glob("tx_*.wav"))
     assert (tx.n, tx.keyed, tx.p1_seq, tx.tx_end) == (0, [], [], None)
     assert "NOT KEYING" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("variant", ["Normal", "Longpath"])
+def test_a_called_grid_keys_the_rigs_transmit_residual_early(variant):
+    """12-12 16:45Z: the Air's 30 ms residual moved only Robust answers."""
+    call = p1rx.Connect(variant, "W9SSJ", False)
+    residual = round(.030 * FS)
+    plain = onair._called_grid(5 * SLOT_N, call, 0.040, offset_n=0)
+    early = onair._called_grid(5 * SLOT_N, call, 0.040, offset_n=0, tx_residual_n=residual)
+    assert early.boundary(0) == plain.boundary(0) - residual
+    assert early.d_n == plain.d_n + residual
 
 
 def test_a_call_answered_on_its_own_grid_keys(capsys, tmp_path):

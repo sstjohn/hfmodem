@@ -235,6 +235,9 @@ def _delivery(session: B2FSession, m) -> str:
         return f"not transmitted {m.mid} — proposal declined{said}"
     if m.status == "deferred":
         return f"not transmitted {m.mid} — proposal deferred{said}"
+    if m.status != "sent" and f"FC EM {m.mid} ".encode() in session.unkeyed:
+        why = "the turn granted ended first" if session.turn_granted else "no turn was granted"
+        return f"not transmitted {m.mid} — the proposal was never keyed: {why}"
     if m.status != "sent":
         return f"not transmitted {m.mid} — the proposal drew no answer"
     body = (f"body prepared ({m.blocks} block(s), {m.csize} B)" if not m.offset

@@ -139,17 +139,18 @@ def test_recorded_normal_is_named_at_its_lattice_without_claiming_bytes():
     obs = full.observation
     assert full.outcome == Registered.CONFIRMED and obs.kind == Kind.NORMAL
     assert obs.lattice >= 0.33 and obs.frame is None and obs.value is None
-    assert obs.stream_sample / fs == pytest.approx(1.092, abs=0.003)
+    # The recording's header fills the 160 chips ahead of its first training, behind 1 s of lead.
+    assert obs.stream_sample / fs == pytest.approx(1.081, abs=0.003)
+    # The lattice carrier is the recording's own, not its 8.65 Hz alias: the body copies there.
+    assert obs.cfo_hz == pytest.approx(1.1, abs=0.4)
     z = p4rx.audio_to_baseband(audio, fs)
-    assert (
-        p4short.decode_body(
-            z,
-            first_training_start=round(obs.stream_sample * p4rx.SAMPLE_RATE / fs)
-            + 140 * 16,
-            frequency_offset=obs.cfo_hz,
-        )
-        is None
+    body = p4short.decode_body(
+        z,
+        first_training_start=round(obs.stream_sample * p4rx.SAMPLE_RATE / fs)
+        + 160 * 16,
+        frequency_offset=obs.cfo_hz,
     )
+    assert body.status.byte == 0x41 and body.data == b"VC>\r" + b"\x1e" * 36
 
 
 @pytest.mark.parametrize("admitted", [False, True])

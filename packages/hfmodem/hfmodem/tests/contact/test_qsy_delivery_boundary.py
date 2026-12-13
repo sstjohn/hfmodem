@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """A manual QSY must drain pending local chat before sending its invitation."""
 import pytest
-from hfmodem.contact import varac as v
-from hfmodem.tests.contact.test_varac_cf_qsy import caller
+from hfmodem.contact import vchat as v
+from hfmodem.tests.contact.test_vchat_cf_qsy import caller
 
 
 def test_pending_chat_and_invitation_stay_in_separate_modem_deliveries():

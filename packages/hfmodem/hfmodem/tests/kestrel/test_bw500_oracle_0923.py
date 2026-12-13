@@ -467,17 +467,22 @@ def test_the_first_message_over_behind_our_release_is_not_keyed_over():
                for m in io.msgs), io.msgs
 
 
-@pytest.mark.parametrize('name,call,offered', [
-    ('aa5af-0519-before-link-setup', 'AA5AF', 3),
-    ('k5fit-0546-before-link-setup', 'K5FIT', 1)])
-def test_the_link_setup_asks_the_greeting_at_the_level_we_heard(name, call, offered):
+@pytest.mark.parametrize('name,call,offered,asked', [
+    ('aa5af-0519-before-link-setup', 'AA5AF', 3, 1),
+    ('k5fit-0546-before-link-setup', 'K5FIT', 1, 4)])
+def test_the_link_setup_asks_the_greeting_at_the_level_we_heard(name, call, offered, asked):
     """AA5AF 05:19Z and K5FIT 80 m 05:46Z, 2026-09-24: our link-setup asked
     level 4 whatever the connect-response sounded like, both gateways sent a
-    level-4 greeting, and we read none of it."""
+    level-4 greeting, and we read none of it.
+
+    The ask is what the answer measured and not what it offered: AA5AF's reads
+    under every floor, K5FIT's at 12.1. Offered level 1, a stock caller asks 4
+    when it heard the answer that well (``kd7uhr-response-zero-0920``, 500-pos21:
+    04 8b)."""
     io = IO()
     hs = VA.VaraStationHandshake(['W9SSJ'], io, bw='500')
     hs.role, hs.called, hs.caller, hs._setup_level = 'initiator', call, 'W9SSJ', offered
     hs._rx_recent = clip(name)
     ask, grade = hs._greeting_ask()
     body = VF.link_setup_frame('W9SSJ', '500', offered, ask, grade)
-    assert (ask, body[-4]) == (1, 1), io.msgs
+    assert (ask, body[-4]) == (asked, asked), io.msgs

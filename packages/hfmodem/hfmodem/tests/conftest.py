@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 
 import pytest
 
@@ -39,6 +40,32 @@ def unsettled(monkeypatch):
     """A panic's settled exit status is process-wide; one test's never reaches the next."""
     from hfmodem.core import rig
     monkeypatch.setattr(rig, "_settled", None)
+
+
+# Tools resolve HFMODEM_DATA_DIR once, on import. One a test imports first under
+# a data directory of its own leaves with that test, or the next reader of it
+# finds the gone directory inside.
+_DATA_DIR = os.environ.get("HFMODEM_DATA_DIR")
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    item.moved_data_dir = os.environ.get("HFMODEM_DATA_DIR") != _DATA_DIR
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    from hfmodem.tests.evidence import TREE
+    before = set(sys.modules)
+    try:
+        return (yield)
+    finally:
+        if getattr(item, "moved_data_dir", False):
+            tools = str(TREE / "tools")
+            for name in set(sys.modules) - before:
+                if str(getattr(sys.modules[name], "__file__", None) or "").startswith(tools):
+                    del sys.modules[name]
 
 
 @pytest.fixture

@@ -86,10 +86,10 @@ def test_cached_word_audio_round_trip_with_zero_offset_placement(name):
     from hfmodem.shrike.p4receiver import Kind
     fs = 48000
     probe = SimpleNamespace(values=())
-    cache = onair._p4_link_waveforms(probe)
+    cache = onair._p4_link_waveforms(probe, word_render='off')
     wave = cache[(Kind.WORD, name, None, 'A', b'', 0)]
     assert np.array_equal(wave, p4robusttx.robust_word(name))
-    assert onair._p4_link_waveforms(probe) is cache
+    assert onair._p4_link_waveforms(probe, word_render='off') is cache
     audio = np.r_[np.zeros(fs//10), wave, np.zeros(fs//10)]
     coherence, symbols, first = p4oracle.placed_despread(audio, fs, .1, 0., count=27)
     matched, score, _ = p4words.match_placed(symbols, cfo_hz=0., carrier_offsets={})

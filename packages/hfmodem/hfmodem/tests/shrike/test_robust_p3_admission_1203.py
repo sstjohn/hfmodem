@@ -45,10 +45,11 @@ def test_recorded_p3_admission(tmp_path, monkeypatch, stamp, granted):
     monkeypatch.setattr(first, '_tape', lambda _: tape)
     calls, keyed, log, _ = first._replay(tmp_path, monkeypatch, 'flight', 'p3', hold=1,
                                        flags=('--robust-p2-max', '2'))
-    assert calls and 'robust answer (entry 0) -> link up' in log
+    assert calls and 'robust answer entry 0 -> link setup' in log
     assert keyed[0][1].startswith('P2 ROBUST OPENING k9'), keyed
     p3 = [(slot, label) for slot, label in keyed if 'SL1 ENTRY' in label]
     assert bool(p3) == granted, log
+    assert ('state CONNECTING -> CONNECTED' in log) == granted, log
     result = json.loads((tmp_path / 'out/robust-bridge.json').read_text())
     assert result['granted'] == granted and not result['forced']
     if granted:

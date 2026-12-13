@@ -68,7 +68,7 @@ def gate_structure() -> bool:
     # PMC German compression, on eight bytes of plain ASCII.
     #
     # These two are the JN36lf station's, demodulated from
-    # rf-corpus/regress/fixtures/pos_p1_data_jn36lf.wav, on a link that is moving:
+    # corpus fixture pos_p1_data_jn36lf.wav, on a link that is moving:
     # the counter runs 3 -> 0 and the header alternates with it. Between them they
     # pin header, field, IDLE padding, status layout, both data types, CRC variant,
     # CRC coverage and CRC byte order -- and the counter/header parity is the

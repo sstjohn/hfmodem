@@ -6,7 +6,7 @@ import pytest
 
 from hfmodem.contact.chat_channels import Channel, vara_channel
 from hfmodem.contact.chat_services import readiness, route
-from hfmodem.contact.varac import HostError, VMail
+from hfmodem.contact.vchat import HostError, VMail
 from hfmodem.tests.contact.test_chat_controller import adapter
 from hfmodem.contact import chat_state as s
 
@@ -14,7 +14,7 @@ from hfmodem.contact import chat_state as s
 def test_14120_calling_channel_denies_services_and_automatic_forwarding():
     desk, port, _ = adapter(connected=True)
     se = desk.session
-    se.flow._channel = Channel('explicit20', 'vara', 20, 14120000, 14120000, 'varac')
+    se.flow._channel = Channel('explicit20', 'vara', 20, 14120000, 14120000, 'vchat')
     se.flow.dial = 14120000
     for service in ('mail', 'files', 'directory', 'email', 'bbs', 'heard'):
         assert not readiness(se, service).allowed
@@ -30,7 +30,7 @@ def test_14120_calling_channel_denies_services_and_automatic_forwarding():
 def test_unverified_dialect_blocks_receive_replies_and_advertisements():
     desk, _, _ = adapter(connected=True)
     se = desk.session
-    se.flow._channel = Channel('pactor20', 'pactor', 20, 14120000, 14120000, 'safecomlink')
+    se.flow._channel = Channel('pactor20', 'pactor', 20, 14120000, 14120000, 'pchat')
     se.flow.dial = 14117500
     before = desk.sent, desk.texts
     assert not se.bbs_host.message('<BLR>')
@@ -63,7 +63,7 @@ def test_collection_route_provenance_and_exact_lookup():
     with pytest.raises(ValueError):
         route(se, dict(dial_hz=14104251))
     with pytest.raises(ValueError, match='protocol/profile'):
-        route(se, dict(dial_hz=14105000, protocol='pactor', profile='safecomlink'))
+        route(se, dict(dial_hz=14105000, protocol='pactor', profile='pchat'))
     with pytest.raises(ValueError, match='activation'):
         route(se, dict(dial_hz=14105000, channel='previous'))
     se.flow._channel = replace(vara_channel(), revision=2)

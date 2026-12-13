@@ -114,3 +114,36 @@ def test_allowed_p1_ack_still_confirms_originals(monkeypatch):
     host.on_rx_event(rxfront.Event(.2, 'cs', 'P1 ACK', protocol=Protocol.PACTOR1,
                                   cs=pactor1.CS_ACK_A))
     assert host.sent_total == len(b'original')
+
+
+@pytest.mark.parametrize('level', ['1', '2', '3'])
+def test_mylevel_bounds_the_link_but_never_the_announcement_digit(level):
+    # Every caller on tape announces `1<call>`, SCS at any level included
+    # (KJ5XF 2026-12-11 entered P3 after `1kj5xf`); NC3Z never took `3w9ssj`.
+    host = PtcHost(mycall='W9SSJ')
+    host._store('MYLEVEL', level)
+    assert host.p1_setup_payload() == b'1w9ssj\r'
+
+
+
+def test_the_station_ptc_announcement_is_the_standalone_wire_packet(tmp_path, monkeypatch):
+    # The console's PTC stores MYLEVEL 3 and MODE 2. Its upgrade request must
+    # still be the packet our standalone flights were granted on: `1w9ssj\r`
+    # uncoded with status 0x31, not `3w9ssj` Huffman-coded at 0x35.
+    from types import SimpleNamespace
+    from hfmodem.tests.shrike.test_p3_offer import cs_event
+    wire, build = [], pactor1.data_packet
+    monkeypatch.setattr(pactor1, 'data_packet',
+                        lambda *a, **kw: wire.append(build(*a, **kw)) or wire[-1])
+    tx = onair.RadioTx(SimpleNamespace(ptt=lambda on: None, key_failure=lambda: None),
+                       transmit=False, outdir=tmp_path)
+    monkeypatch.setattr(tx, '_tx', lambda *a, **kw: None)
+    tx.p1_status_bits45 = 3
+    host = PtcHost(tx, mycall='W9SSJ')
+    host._store('MYLEVEL', '3')
+    host._store('MODE', '2')
+    host.arq.on_host_connect('W9SSJ', 'NC3Z')
+    host.on_rx_event(cs_event(pactor1.CS_SPEED))
+    host.tick()
+    field, status = wire[0][1:9], wire[0][9]
+    assert (field, hex(status)) == (b'1w9ssj\r\x1e', '0x31')

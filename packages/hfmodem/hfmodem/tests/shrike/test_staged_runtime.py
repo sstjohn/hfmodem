@@ -126,6 +126,221 @@ def session_trace(*, block=480, reverse=False):
     return pair
 
 
+def test_a_longpath_call_is_answered_and_linked_on_the_longpath_cycle(monkeypatch):
+    from types import SimpleNamespace
+    from hfmodem.shrike import compress, onair, pactor1, spec
+    from hfmodem.shrike.arq import State
+    grids = []
+    called_grid = onair._called_grid
+    def capture(*args, **kwargs):
+        grids.append(called_grid(*args, **kwargs))
+        return grids[-1]
+    monkeypatch.setattr(onair, '_called_grid', capture)
+    pair = Pair()
+    callee = pair.stations[1]
+    cycle = round(spec.CYCLE_SHORT_LONGPATH_S * 48000)
+    original = b'longpath answered\r'
+    wire = b'1w9ssj\r' + compress.transparent(original)
+    capacity = pactor1.DATA_FIELD[100]
+    fields = [wire[n:n+capacity] for n in range(0, len(wire), capacity)]
+    # A waveform-only caller on the 1.4 s cycle; each packet is sent twice.
+    bursts, slot = [(0, pactor1.connect_signal('W1AW', variant='longpath', invert=True,
+                                               lead_s=0, tail_s=0))], 1
+    for number, field in enumerate(fields, 1):
+        for _ in range(2):
+            bursts.append((slot * cycle, pactor1.packet_signal(field, 100,
+                packet_count=number % 4, invert=not slot % 2, lead_s=0, tail_s=0)))
+            slot += 1
+    at = 4800
+    pair.transmissions[0] = [SimpleNamespace(start_sample=at + offset,
+                                             end_sample=at + offset + len(pcm), pcm=pcm)
+                             for offset, pcm in bursts]
+    pair.until(lambda: original in pair.received[1])
+    assert callee.ptc.arq.state == State.CONNECTED
+    assert callee.ptc.arq.connect_variant == 'longpath'
+    grid, = grids
+    assert grid.slot_n == round(1.4 * 48000)
+    # The caller falls silent: the callee repeats its answer in every 1.4 s slot.
+    pair.until(lambda: pair.sample > at + (slot + 4) * cycle)
+    keyed = [tx.start_sample for tx in pair.transmissions[1]]
+    assert len(keyed) >= slot + 3
+    assert np.diff(keyed).tolist() == [cycle] * (len(keyed) - 1)
+
+
+TAPE_REF_S = .020
+"""Where a robust caller's P2 phase references stand past its call's comb:
+18.7-21.2 ms for KJ5XF (14120 kHz, 2026-12-11) and K4MCK (Kiwi 0925)."""
+
+TAPE_REPLY_S = (.840, .847)
+"""A stock callee's P2 word, reference past the caller's, less its own FSK
+turnaround past the 0.88 s frame: NC3Z 0.841-0.844, AI4Y 0.842-0.846."""
+
+
+def _robust_caller(schedule, at=4800):
+    """A stock robust caller keying `schedule`, one name or None per slot, on the
+    call's comb, its P2 bursts alternating arrangement slot by slot."""
+    from types import SimpleNamespace
+    from hfmodem.shrike import onair, pactor1, pactor2, placement, robust, spec
+    bridge = robust.Bridge('W9SSJ', 0)
+    bridge.prepare()
+    p2 = round(TAPE_REF_S * 48000) - pactor2.pulse_lead()
+    entry = onair._trim_silence(placement.link_packet(1, b'', 0x1a, flush=placement.ENTRY_FLUSH))
+    data = onair._trim_silence(placement.link_packet(1, b'r-ok\r', spec.status_byte(3), swapped=True))
+    bursts = []
+    for slot, name in enumerate(schedule):
+        swapped = bool(slot & 1)
+        if name is not None:
+            offset, pcm = {
+                'call': (0, pactor1.connect_signal('W1AW', variant='robust', invert=True,
+                                                   lead_s=0, tail_s=0)),
+                'opening': (p2, pactor2.k9_opening(swapped=swapped)),
+                'callsign': (p2, bridge.packets[swapped][0]),
+                'entry': (onair.RadioTx.entry_delay_n, entry),
+                'data': (onair.RadioTx.entry_delay_n, data),
+            }[name]
+            bursts.append(SimpleNamespace(start_sample=at + slot * CYCLE + offset,
+                                          end_sample=at + slot * CYCLE + offset + len(pcm), pcm=pcm))
+    return bursts
+
+
+def _keyed(pair, heard):
+    """Each callee transmission as (slot on the call's comb, what it was, start)."""
+    whats = [e[1] for i, _, e in pair.trace if i == 1 and e[0] == 'tx' and e[2] == 'sent']
+    return [((tx.start_sample - heard) // CYCLE, what, tx.start_sample)
+            for tx, what in zip(pair.transmissions[1], whats)]
+
+
+def _air(pair, n):
+    air = np.zeros(n)
+    for tx in pair.transmissions[1]:
+        air[tx.start_sample:tx.end_sample] += tx.pcm[:max(0, n - tx.start_sample)]
+    return air
+
+
+def test_a_robust_call_is_answered_bridged_and_linked_in_pactor3():
+    """The called side of Robust Connect against a caller timed off the tapes:
+    the call until answered, the k9 opening, the level-2 callsign packet, the
+    PACTOR-3 entry and a data packet."""
+    from hfmodem.shrike import p1rx, robust, spec
+    from hfmodem.shrike.arq import State
+    pair = Pair(level=3)
+    callee = pair.stations[1]
+    at = 4800
+    pair.transmissions[0] = _robust_caller(
+        ['call', 'call', 'call', 'opening', 'callsign', 'entry', 'entry', 'data', 'data'], at)
+    pair.until(lambda: b'r-ok\r' in pair.received[1])
+    assert callee.ptc.arq.state == State.CONNECTED and callee.ptc.arq.dxcall == 'W9SSJ'
+    assert callee.ptc.protocol == spec.Protocol.PACTOR3
+    assert callee.tx.raster.robust_reply_n is None
+    assert any(i == 1 and e[0] == 'link' and e[1].endswith('CONNECTED to W9SSJ')
+               for i, _, e in pair.trace)
+    heard = at + pair.delay
+    keyed = _keyed(pair, heard)
+    air = _air(pair, heard + 10 * CYCLE)
+    # The answer word in every slot that holds the call, the turnaround past
+    # the 0.88 s frame and complemented slot by slot on the call's shift.
+    grid = callee.tx.raster
+    turnaround = grid.answer_n - p1rx.CALL_B_N
+    answers = [(slot, start) for slot, what, start in keyed if what.startswith('ROBUST ANSWER')]
+    assert [slot for slot, _ in answers] == list(range(answers[0][0], 3)) and answers[0][0] <= 1
+    for slot, start in answers:
+        assert start == heard + slot * CYCLE + p1rx.CALL_B_N + turnaround
+        word = p1rx.read_held_answer(air, start, sense=1 ^ (slot & 1),
+                                     words={0: p1rx.ROBUST_CS_WORDS[0]})
+        assert word is not None and word.errors == 0 and word.bits == 20, slot
+    # P2 CS1 to the opening, entry 6 to the callsign, where a stock callee keys
+    # them behind the same turnaround and in the arrangement of the burst.
+    for slot, entry_word in ((3, 0), (4, 6)):
+        ref = heard + slot * CYCLE + round(TAPE_REF_S * 48000)
+        lo, hi = (ref + turnaround + round(t * 48000) for t in TAPE_REPLY_S)
+        got = robust.acquire(air, (lo + hi) // 2, radius=(hi - lo) // 2 + 48,
+                             preferred_swap=bool(slot & 1))
+        assert got is not None and (got.entry, got.swapped) == (entry_word, bool(slot & 1)), slot
+        assert lo <= got.at <= hi, (slot, (got.at - ref - turnaround) / 48000)
+    # The entry is answered in PACTOR-3 in its own slot.
+    assert [what.split()[0] for slot, what, _ in keyed if slot == 5] == ['CS1']
+
+
+@pytest.mark.parametrize('residual', [0, 1440])
+def test_the_transmit_residual_keys_the_robust_answer_that_much_earlier(residual):
+    from hfmodem.shrike import onair, p1rx
+    pair = Pair(level=3, tx_residual_samples=residual)
+    at = 4800
+    pair.transmissions[0] = _robust_caller(['call', 'call'], at)
+    pair.until(lambda: _keyed(pair, at + pair.delay))
+    slot, what, start = _keyed(pair, at + pair.delay)[0]
+    assert what.startswith('ROBUST ANSWER')
+    assert start == (at + pair.delay + slot * CYCLE + p1rx.CALL_B_N
+                     + round(onair.ROBUST_ANSWER_S * 48000) - residual)
+
+
+def test_a_repeated_callsign_draws_entry_6_again():
+    from hfmodem.shrike import spec
+    pair = Pair(level=3)
+    at = 4800
+    pair.transmissions[0] = _robust_caller(
+        ['call', 'opening', 'callsign', 'callsign', 'entry', 'data', 'data'], at)
+    pair.until(lambda: b'r-ok\r' in pair.received[1])
+    keyed = _keyed(pair, at + pair.delay)
+    assert [(slot, what.split(' phase')[0]) for slot, what, _ in keyed if 2 <= slot <= 3] == [
+        (2, 'P2 entry 6'), (3, 'P2 entry 6')]
+    assert [what.split()[0] for slot, what, _ in keyed if slot == 4] == ['CS1']
+    assert pair.stations[1].ptc.protocol == spec.Protocol.PACTOR3
+
+
+def test_a_caller_that_never_enters_pactor3_is_answered_in_pactor2():
+    """Past `GRANT_BUDGET` grants the caller is still sending its callsign
+    packet: the answer is its counter's P2 word, never a P3 control."""
+    from hfmodem.shrike import ptc, spec
+    pair = Pair(level=3)
+    at = 4800
+    slots = 3 + ptc.GRANT_BUDGET + 3
+    pair.transmissions[0] = _robust_caller(['call', 'opening'] + ['callsign'] * (slots - 2), at)
+    pair.until(lambda: pair.sample > at + (slots + 1) * CYCLE)
+    callee = pair.stations[1]
+    words = [what.split(' phase')[0] for slot, what, _ in _keyed(pair, at + pair.delay)
+             if 2 <= slot < slots]
+    assert words == (['P2 entry 6'] * ptc.GRANT_BUDGET
+                     + ['P2 CS2 REQ'] * (slots - 2 - ptc.GRANT_BUDGET)), words
+    assert callee.ptc.protocol == spec.Protocol.PACTOR2
+    assert spec.Protocol.PACTOR3 in callee.ptc._ruled_out
+
+
+def test_a_caller_that_never_opens_is_given_up_after_the_bridge_budget():
+    from hfmodem.shrike import onair
+    from hfmodem.shrike.arq import State
+    pair = Pair(level=3)
+    at = 4800
+    slots = onair.ROBUST_CALLEE_CYCLES + 6
+    pair.transmissions[0] = _robust_caller(['call'] * slots, at)
+    pair.until(lambda: pair.sample > at + (slots + 1) * CYCLE, seconds=120)
+    keyed = _keyed(pair, at + pair.delay)
+    answers = [slot for slot, what, _ in keyed if what.startswith('ROBUST ANSWER')]
+    assert answers == list(range(answers[0], answers[0] + onair.ROBUST_CALLEE_CYCLES + 1))
+    assert pair.stations[1].ptc.arq.state != State.CONNECTED
+    assert not pair.stations[1].ptc.robust_answering
+
+
+@pytest.mark.parametrize('contype, variant', [
+    (2, 'normal'), (2, 'longpath'), (1, 'robust'),
+    # A level-1 station has no PACTOR-3 grant for a robust caller.
+    (3, 'robust'),
+])
+def test_a_refused_call_keys_nothing(contype, variant):
+    from types import SimpleNamespace
+    from hfmodem.shrike import pactor1
+    from hfmodem.shrike.arq import State
+    pair = Pair()
+    callee = pair.stations[1]
+    callee.ptc.arq.cfg.contype = contype
+    call = pactor1.connect_signal('W1AW', variant=variant, lead_s=0, tail_s=0)
+    pair.transmissions[0] = [SimpleNamespace(start_sample=4800, end_sample=4800 + len(call),
+                                             pcm=call)]
+    pair.until(lambda: pair.sample > 4800 + len(call) + 2 * CYCLE)
+    assert pair.transmissions[1] == [] and callee.tx.raster is None
+    assert callee.ptc.arq.state != State.CONNECTED
+
+
 def test_every_tx_edge_is_a_deadline_and_unadmitted_work_blocks_time():
     s = StagedPactorRuntime(mycall='W9SSJ', ptt_tail_samples=731)
     tx, = s.host(0, 0, 'connect', 'W1AW').transmissions

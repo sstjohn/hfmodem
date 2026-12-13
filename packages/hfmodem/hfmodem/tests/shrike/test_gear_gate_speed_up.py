@@ -3,7 +3,7 @@
 
 """A rung is asked for on measured legibility, not on a count of accepts.
 
-WS8EOC, 80 m, 2026-09-13 21:35 (`working/pactor3-header-0913/ledger-80m`). The
+WS8EOC, 80 m, 2026-09-13 21:35 (`data/evidence/284fc6c3147e5c72e91720a07fdee044043e4b64c6f0abac909758bcf67a6227`). The
 link took the greeting at speed level 1 and read 5 of the 13 cycles the peer
 transmitted in -- 38%. At k=19 `_gear_cs` printed `clean run -> ask the peer for
 SL2`: `speed_up_after` had closed on three accepted packets spread over

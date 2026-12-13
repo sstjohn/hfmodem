@@ -6,8 +6,8 @@ import random
 import pytest
 from hfhost import ptc
 
-from hfmodem.shrike import compress, pactor1, p1rx, placement, spec
-from hfmodem.shrike.arq import State, ISS, REFUSED
+from hfmodem.shrike import compress, pactor1, pactor2, p1rx, placement, spec
+from hfmodem.shrike.arq import State, IRS, ISS, REFUSED
 from hfmodem.shrike.ptc import PtcHost
 from hfmodem.tests.shrike.test_ptc_compatibility import Client
 
@@ -126,6 +126,31 @@ def test_p1_signal_carries_the_coded_data_type_and_character_prefix(breakin):
     assert frames[0].data_type == field.data_type
     assert compress.decompress(frames[0].payload, frames[0].data_type,
                                spec.Protocol.PACTOR1) == (b' an English message '*10)[:field.consumed]
+
+
+def test_a_p2_changeover_codes_its_field_for_the_changeover_body():
+    """12-11 2047Z: the away greeting's P2 break-in was coded for the SL1 field,
+    5 bytes into a 3-byte changeover body, and the truncation ended the link."""
+    class Peer:
+        def attach(self, host): self.host = host
+        def send_p2_packet(self, sl, payload, status):
+            raise AssertionError('a break-in is keyed as a changeover')
+        def send_p2_breakin(self, payload, status):
+            self.latest = payload, (status >> 2) & 7
+            return pactor2.CHANGEOVER.crc_bytes - 3
+    peer = Peer()
+    host = PtcHost(peer=peer)
+    host._store('MODE', '2')
+    host.protocol = spec.Protocol.PACTOR2
+    host.arq.state, host.arq.role = State.CONNECTED, IRS
+    original = b'39 <AWAY>\r\nhttps://hfmodem.ssj.lol/about~#'
+    assert host.arq.on_host_data(original)
+    host.arq._start_next_packet(breakin=True)
+    data, coding = peer.latest
+    assert len(data) <= pactor2.CHANGEOVER.crc_bytes - 3
+    assert not host._field_truncated and not host.host_output_failure
+    decoded = compress.Supervisor().feed(compress.Decoder().feed(data, coding, spec.Protocol.PACTOR2))
+    assert decoded and original.startswith(decoded)
 
 
 def test_p3_original_binary_credit_survives_coding_and_short_renderer_fallback():

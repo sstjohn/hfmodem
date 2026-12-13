@@ -240,6 +240,17 @@ for _name, _carrier in (("generic", True), ("ft891", True), ("ftdx10", False),
                         ("g90", True), ("x6100", True), ("x6100_relay", True), ("x6100_onboard", True)):
     RIGS[_name]["tune_carrier"] = _carrier
 assert all("tune_carrier" in profile for profile in RIGS.values())
+# Where the rig's own emission is recorded while we key: "tap" is an external
+# converter on the rig's monitor, "receive" is the receive lane itself (the FTDX10's
+# USB codec carries our emission through its DAC-to-ADC path while receive is muted).
+# A profile without the field has no witness.
+RIGS["ft891"]["tx_witness"] = "tap"
+RIGS["ftdx10"]["tx_witness"] = "receive"
+
+
+def tx_witness(env):
+    """The witness kind (`"tap"`, `"receive"` or None) of the rig an arm's env names."""
+    return RIGS.get((env or {}).get("HFMODEM_RIG"), {}).get("tx_witness")
 
 
 # Nominal backend DATA ladders; physical passband qualification is separate.
@@ -428,22 +439,25 @@ class TxTimingPlan:
     p4_answer_base_tx_latency_ms: float | None = None
 
 
-def resolve_tx_timing(override=None, *, rig=None, station_path=None,
+def resolve_tx_timing(override=None, *, rig=None, station_path=None, station_cfg=None,
                       command_path="generic", fs=48000, environ=None):
+    """`station_cfg`, a station file already loaded, stands in for its path."""
     from . import config
 
     environ = os.environ if environ is None else environ
     if command_path not in TX_COMMAND_PATHS:
         raise ValueError(f"unknown TX command path {command_path!r}")
-    path = station_path if station_path is not None else environ.get(config.STATION_ENV)
+    path = (f"station chain {station_cfg.audio_chain}" if station_cfg is not None
+            else station_path if station_path is not None else environ.get(config.STATION_ENV))
     audio = None
-    if path:
+    if station_cfg is None and path:
         try:
             station_cfg = config.load(path, rig_name=rig, environ=environ)
-            audio = station_cfg.audio
-            rig = station_cfg.selected_rig
         except (OSError, ValueError) as exc:
             raise config.ConfigError(f"{config.STATION_ENV} names {path}: {exc}") from exc
+    if station_cfg is not None:
+        audio = station_cfg.audio
+        rig = station_cfg.selected_rig
     else:
         rig = resolve_rig(rig, environ=environ)
     empty_input = "default input" if rig == "ft891" else "unresolved input"

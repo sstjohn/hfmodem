@@ -68,7 +68,7 @@ class Tx:
         self.slot = slot
 
     def _tx(self, audio, what):
-        self.tx_audio_start = self.raster.boundary(self.slot)
+        self.tx_audio_start = self.raster.boundary(self.slot) + (getattr(self, 'p4_chirp_delay_n', None) or 0)
         self.tx_end = self.tx_audio_start + len(audio)
         self.slots_used.append(self.slot)
 
@@ -252,8 +252,8 @@ def test_driver_preserves_peer_sample_positions_when_transmit_flushes(first):
         onair._MasterGrid(0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800),
     )
     assert b"next" in received
-    # AT Phase: the same counter repeats its word even when the bytes differ.
-    ack = "X27"
+    # B2 28:36.567-28:39.067: each packet read draws the word not keyed last.
+    ack = "V27" if first == "body" else "X27"
     answers = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed'
                and e.get('current_slot_accepted', True) and e.get('word') == ack]
     assert abs(answers[-1]["at"] - (following + round(.920 * FS))) <= 1
@@ -312,16 +312,13 @@ def test_robust_packet_after_three_flushed_word_keys_keeps_its_noise_floor():
         onair._MasterGrid(0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
     assert delivered[:3] == [b'part 0', b'part 1', b'part 2']
     words = tx.p4_probe.emissions[1:]
-    assert [e['word'] for e in words[:4]] == ['X27', 'X27', 'X27', 'X27']
+    # S2 3.112: a rung behind our X27 that asks for no change of form draws V27.
+    assert [e['word'] for e in words[:4]] == ['X27', 'V27', 'X27', 'V27']
     assert abs(words[3]['audio_start']-(at+round(.920*FS))) <= 2
 
 
-@pytest.mark.parametrize('policy,expected', [
-    ('parity', ['X27', 'V27', 'X27']),
-    ('toggle', ['X27', 'V27', 'X27']),
-])
 @pytest.mark.parametrize('arm,end', [('1151', 30.8), ('2200', 32.1)])
-def test_normal_ack_driver_policy_and_keyed_reason(policy, expected, arm, end):
+def test_recorded_normals_draw_a_changed_word_every_slot(arm, end):
     import json
 
     capture = CAPTURES / f'onair-0929-{arm}'
@@ -334,7 +331,6 @@ def test_normal_ack_driver_policy_and_keyed_reason(policy, expected, arm, end):
     tx.p4_probe.values = (7, 38)
     stream.pos = tx.p4_probe.emissions[0]['audio_end']
     tx.settle = .044
-    tx.p4_link_options.p4_normal_ack = policy
     tx.p4_link_options.p4_link_timeout = 16
     key = tx._tx
 
@@ -345,13 +341,16 @@ def test_normal_ack_driver_policy_and_keyed_reason(policy, expected, arm, end):
     tx._tx = flushing
     onair._run_p4_link(tx, stream, onair._MasterGrid(
         0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
+    # That day we keyed X27 to every copy of c0 and WS8EOC sent it five times
+    # (k0003 1526.161: the same word says nothing was read). From our second
+    # word on, the tape answers the words of that day.
     keyed = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed']
     choices = [e for e in tx.p4_probe.link_events if e['event'] == 'normal-answer']
     assert {e['counter'] for e in choices} == {0, 1, 2}
-    assert [e['word'] for e in keyed] == [expected[e['counter']] for e in choices]
-    assert all(e['ack_policy'] == policy for e in choices)
-    assert [e['ack_reason'] for e in keyed] == [e['reason'] for e in choices]
-    assert any(e['counter'] == 2 and e['repeat'] for e in choices)
+    assert [e['word'] for e in keyed] == [e['word'] for e in choices] == ['X27', 'V27'] * 5
+    assert [e['register'] for e in choices] == ['V27'] + [e['word'] for e in keyed[:-1]]
+    assert all(abs(b['at'] - a['at'] - round(1.25 * FS)) <= FS // 200
+               for a, b in zip(keyed, keyed[1:]))
 
 
 def test_link_fingerprint_rejects_a_changed_sample_block():

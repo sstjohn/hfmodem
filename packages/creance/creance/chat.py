@@ -13,8 +13,8 @@ What it is, precisely: a **raw UTF-8 line pipe between two creance stations**
 over whichever dialect the modem speaks — VARA, the structured dialect, PTC.
 Each line typed is sent as bytes; each byte received is printed. It carries no
 application framing of its own, so it talks to another creance `chat` (or to
-anything that pipes text), but it does **not** speak VarAC's or any other
-client's chat protocol — interop with a stranger's VarAC is a separate, larger
+anything that pipes text), but it does **not** speak the VARA chat protocol or any other
+chat protocol — interop with a stranger's chat station is a separate, larger
 thing and is gated on the modem holding a real connection to that station.
 """
 

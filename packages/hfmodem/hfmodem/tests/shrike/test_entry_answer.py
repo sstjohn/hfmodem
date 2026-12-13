@@ -24,7 +24,7 @@ channel. The arrangement the sweep already tries IS the clock, because the lead
 belongs to the virtual carrier and the swap moves the two together, so reading
 each carrier on its own costs no extra sweep and no extra trial.
 
-REAL MATERIAL where there is any: `rf-corpus/PIII_Complete_1` changes hands three
+REAL MATERIAL where there is any: `PIII_Complete_1` changes hands three
 times, twice on the home arrangement and once on the swapped one, and all three
 are read here through the session receiver rather than through `p3rx`.
 
@@ -393,7 +393,7 @@ def _answered_cycle(burst: np.ndarray, at: int, n: int) -> np.ndarray:
 
 
 def test_an_iss_that_never_measured_an_answer_acquires_the_peers_codeword():
-    """The read `captures/onair-0913-1837` spent 377 seconds without.
+    """The read `data/evidence/496953d3346bb92d0fe7827eef6e5e691d3e8813dea6f63d3e714f5ada1963bc` spent 377 seconds without.
 
     That link came up, took the whole greeting as IRS -- which needs no peer
     codeword at all -- and then reversed. `_p3_cs`'s acquiring search was gated

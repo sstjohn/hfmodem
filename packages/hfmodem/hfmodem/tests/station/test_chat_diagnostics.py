@@ -10,7 +10,7 @@ from hfmodem.kestrel.host.audio_runtime import AudioHostRuntime
 from hfmodem.kestrel.host.station_runtime import StationTransport
 from hfmodem.station.diagnostics import Diagnostics
 from hfmodem.station.process import Station
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.tests.contact.test_vchat import Desk
 
 
 def test_single_station_tick_drains_and_copies_only_matching_authority():
@@ -26,7 +26,7 @@ def test_single_station_tick_drains_and_copies_only_matching_authority():
     rig.meter_reports.put(dict(peak_watts=99.))  # Never infer its owner from the current chat.
     router.put('acknowledged', authority=('chat-a', 3), bytes=5)
     item = Station.__new__(Station)
-    item.diagnostics, item.arbiter, item.rig = router, arbiter, rig
+    item.diagnostics, item.arbiter, item.rig, item.audio = router, arbiter, rig, None
     item.service = SimpleNamespace(events=SimpleNamespace(publish=lambda *args: public.append(args)))
     import threading
     item._stop = threading.Event()

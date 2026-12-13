@@ -37,7 +37,7 @@ def test_rigctld_bind_refuses_other_addresses(monkeypatch, bind):
 def location(tmp_path, monkeypatch):
     home = tmp_path / 'home'
     home.mkdir()
-    default = home / 'src/radio/hamlib/_install/bin'
+    default = home / 'local-build'
     default.mkdir(parents=True)
     configured = tmp_path / 'configured'
     configured.mkdir()
@@ -51,6 +51,7 @@ def location(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(home))
     monkeypatch.setenv('USERPROFILE', str(home))
     monkeypatch.setattr(hamlib.shutil, 'which', lambda name, **kwargs: None)
+    monkeypatch.setattr(hamlib, 'local_bin', lambda environ=None: str(default))
     return configured, default
 
 
@@ -98,7 +99,9 @@ def test_windows_executable_name(location, monkeypatch):
     assert hamlib.rigctld_path({'HAMLIB_BIN': str(configured)}) == str(configured / 'rigctld.exe')
     (configured / 'rigctld.exe').unlink()
     pe_executable(default / 'rigctld.exe')
-    assert hamlib.rigctld_path({'HAMLIB_BIN': str(configured)}) == str(default / 'rigctld.exe')
+    with pytest.raises(FileNotFoundError):
+        hamlib.rigctld_path({'HAMLIB_BIN': str(configured), 'PATH': ''})
+    assert hamlib.rigctld_path({'PATH': str(default)}) == str(default / 'rigctld.exe')
 
 
 @pytest.mark.parametrize('configured_env', [True, False])
@@ -233,7 +236,7 @@ def test_windows_resolver_uses_pathext(location, monkeypatch, name, source):
 
 
 @pytest.mark.parametrize('name', ['rigctl', 'rigctld'])
-@pytest.mark.parametrize('source', ['HAMLIB_BIN', 'PATH', 'local'])
+@pytest.mark.parametrize('source', ['HAMLIB_BIN', 'PATH'])
 def test_windows_wrappers_cannot_shadow_native_executable(location, monkeypatch, name, source):
     configured, default = location
     monkeypatch.setattr(hamlib.os, 'name', 'nt')
@@ -241,7 +244,7 @@ def test_windows_wrappers_cannot_shadow_native_executable(location, monkeypatch,
     for directory in (configured, default):
         for suffix in ('.bat', '.cmd'):
             (directory / (name + suffix)).touch()
-    directory = default if source == 'local' else configured
+    directory = configured
     executable = directory / (name + '.exe')
     pe_executable(executable)
     env = {'PATH': str(configured), 'PATHEXT': '.BAT;.CMD;.EXE'}
@@ -263,3 +266,21 @@ def test_windows_missing_executable(location, monkeypatch, name):
     assert hamlib.executable_path(name, env, required=False) is None
     with pytest.raises(FileNotFoundError, match=name + r'\.exe'):
         hamlib.executable_path(name, env)
+
+
+def test_local_build_requires_explicit_configuration(tmp_path, monkeypatch):
+    missing = tmp_path / 'missing.toml'
+    env = {'HFMODEM_EXECUTABLES_CONFIG': str(missing)}
+    assert hamlib.local_bin(env) is None
+    config = tmp_path / 'executables.toml'
+    config.write_text('[hamlib]\nlocal_bin = "/chosen/build/bin"\n')
+    env['HFMODEM_EXECUTABLES_CONFIG'] = str(config)
+    assert hamlib.local_bin(env) == '/chosen/build/bin'
+    env['HAMLIB_LOCAL_BIN'] = '/override/bin'
+    assert hamlib.local_bin(env) == '/override/bin'
+
+
+def test_unconfigured_local_build_does_not_override_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(hamlib, 'local_bin', lambda environ=None: None)
+    monkeypatch.setattr(hamlib.shutil, 'which', lambda name, **kwargs: '/path/' + name)
+    assert hamlib.executable_path('rigctl', {}, prefer_local=True) == '/path/rigctl'

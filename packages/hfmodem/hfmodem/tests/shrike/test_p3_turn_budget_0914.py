@@ -3,7 +3,7 @@
 
 """The v23 turn: what a changeover cycle owes, and what a recovered read costs.
 
-`arm-v23-A-40-ws8eoc` (transcript `working/onair-0914-0934`) took the whole
+`arm-v23-A-40-ws8eoc` (transcript `data/evidence/77b53fd32be4ef60c5837a9138f22187ec1911c393ad0f59771ac76590ef9478`) took the whole
 Winlink greeting through `CMS via WS8EOC >` and then refused eight consecutive
 changeovers at +5.1 to +14.8 ms while the gateway repeated ` via WS8EOC >`
 twenty-eight times. Three things in this file are what that cost:
@@ -37,7 +37,7 @@ FS, SPS = onair.FS, rxfront.SPS
 SPAN, CYCLE_N, OFFSET_HZ = 35760, 60000, -13.6
 
 # What a changeover cycle spends between the grid's admission check and the
-# emission path's own, on `captures/onair-0914-0934`: 395 samples, 8.2 ms, of
+# emission path's own, on `data/evidence/b8cb3d74d4ba06ff043dc611c6eed2f517c12ef0cdfdeac0ef26d58cc0fe1157`: 395 samples, 8.2 ms, of
 # which `changeover_packet` and its 2% trim are 1.65 and the rest is the tick
 # that assembles the B2F login. An ordinary cycle's is 1.1 to 1.6 ms.
 CHANGEOVER_COST_N = 395

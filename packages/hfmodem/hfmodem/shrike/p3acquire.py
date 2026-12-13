@@ -421,7 +421,7 @@ def _refined(diffs: np.ndarray, trial_signs: np.ndarray, trial: int, k: int,
     Tsym is 10 ms, so the residual is unambiguous over +/-50 Hz and the grid it
     corrects is finer than that either way. Before the rounding below it reads
     0.04 Hz off our own transmitter's DAC reference at a declared offset, over
-    all 38 controls of `captures/onair-0913-1629`; on WS8EOC's eleven CS3 heads
+    all 38 controls of `data/evidence/307423fc3333b75674318f4d77a67ee91dfbc87441c51cec5a543e739583cc34`; on WS8EOC's eleven CS3 heads
     in the same capture it reads -26.0 Hz with a 0.56 Hz spread, where the coarse
     grid said -25.
     """

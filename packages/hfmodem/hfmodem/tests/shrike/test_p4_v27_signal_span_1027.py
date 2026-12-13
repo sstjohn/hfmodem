@@ -39,9 +39,9 @@ def recording():
 
 
 def requested(probe, row, *, state=State.IRS_BREAKIN):
-    m, a = machine(role='irs', data='body', prekey_lead=.04,
-                   normal_ack='parity', chirp_ack='parity')
+    m, a = machine(role='irs', data='body', prekey_lead=.04)
     m.first_body = False
+    m._register = 'X27'  # the flight's word to the chirp before this one
     rx = P4Receiver(FS, admitted=True, breakin=True, cfo_hz=row['cfo_hz'])
     rx.enable_hold()
     last = next(r for r in reversed(probe['heard'])

@@ -115,6 +115,10 @@ class PttError(Exception):
     """The keying line could not be reached. Always fatal to a transmission."""
 
 
+class PortHeld(PttError):
+    """Another process holds the keying port open."""
+
+
 class Ptt(Protocol):
     """A transmit-enable line."""
 
@@ -244,7 +248,8 @@ class RtsPtt:
         try:
             fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK | os.O_CLOEXEC)
         except OSError as exc:
-            raise PttError(f"cannot open PTT port {self.port}: {exc}") from None
+            refusal = PortHeld if serialline.held(exc) else PttError
+            raise refusal(f"cannot open PTT port {self.port}: {exc}") from None
         try:
             # Before anything else. The open itself has already raised these.
             self._clear(fd, _RTS | _DTR)
@@ -286,7 +291,8 @@ class RtsPtt:
                     pass
                 else:
                     windeadman.unregister_handle(token)
-            raise PttError(f"cannot open PTT port {self.port}: {exc}") from None
+            refusal = PortHeld if serialline.held(exc.__cause__ or exc) else PttError
+            raise refusal(f"cannot open PTT port {self.port}: {exc}") from None
         self._serial, self._deadman_token = ser, token
         self._commanded = False
 

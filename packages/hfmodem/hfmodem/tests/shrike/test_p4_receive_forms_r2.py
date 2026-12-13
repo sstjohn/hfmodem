@@ -5,6 +5,7 @@
 Missing state is an explicit fixture failure; it is not a passed full-session
 claim. Decoder-only evidence never becomes a receiver registration.
 """
+from hfmodem.tests.evidence import optional_path as evidence_path
 from copy import deepcopy
 import hashlib
 import importlib.util
@@ -16,9 +17,9 @@ from hfmodem.tests.float_reference import fingerprint, assert_fingerprint, asser
 from hfmodem.tests.evidence import CAPTURES
 from hfmodem.tests.shrike.r2_replay import ROOT, BoundaryError, FS, digest
 
-PATH = ROOT / 'working/p4-plan-0930/designs-1001/receive_forms_replay.py'
+PATH = evidence_path('data/evidence/fde2041ccb2375244f9a86637297c9c9108c33a7702813d15d4e88f49916c9eb/receive_forms_replay.py')
 if not (PATH).exists():
-    pytest.skip('working/p4-plan-0930/designs-1001/receive_forms_replay.py is not in this tree', allow_module_level=True)
+    pytest.skip('mapped replay input is unavailable', allow_module_level=True)
 spec = importlib.util.spec_from_file_location('receive_forms_replay', PATH)
 replay = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(replay)
@@ -191,29 +192,61 @@ def _check_saved_result(actual, expected):
         assert actual==expected
 
 
-def _through_0210_close(actual, expected):
-    """Both 0210 results up to the golden's break-in on a repeat it had acked.
+def _without_cycle_prepare(result):
+    """`result` without the golden's per-cycle `prepare` ledger rows.
 
-    Word-yield DESIGN-V2 Unit A (working/p4-plan-0930/p4-word-yield-recovery-1004)
-    retries held V27 on the ordinary budget, so the golden's close key is now a
-    third data copy. A repeat of an acked packet is acked again (WS8EOC 02:06Z,
-    04:48Z), and the break-in follows on the next peer frame, whose onset sets
-    our raster 3 samples later. The fixed tape after the repeat answers keys we
-    no longer send, so nothing from it on is compared.
+    Each cycle once rendered its reachable waveforms in one `prepare` call
+    ahead of its reads, charged nothing here. Since 446531163 they render in
+    capture waits, and a decision renders a key the waits left alone; neither
+    is that call, so the rows have no counterpart.
     """
-    breakin = next(e for e in expected['emissions'] if e[0]=='body' and e[3]==0x40 and not e[4])
-    close = next(e for e in expected['emissions'] if e[0]=='body' and e[3]==0x20)
-    acks = [e for e in actual['emissions'] if e[0]=='word' and e[2] <= breakin[2]]
-    assert acks[-1][2] == breakin[2] and acks[-1][1] == acks[-2][1]
-    copies = [e for e in actual['emissions'] if e[0]=='body' and e[4]]
-    cycle = round(1.25*FS)
-    assert [e[2] for e in copies[:3]] == [close[2]-2*cycle+3, close[2]-cycle+3, close[2]+3]
-    assert all(e[3:5] == copies[0][3:5] for e in copies[:3])
+    rows = [r for r in result['ledger'] if r['stage'] == 'prepare']
+    assert all(r['end'] == r['start'] for r in rows)
+    return dict(result, ledger=[r for r in result['ledger'] if r['stage'] != 'prepare'])
+
+
+def _through_repeat(actual, expected, at):
+    """Both results up to our answer to the first decoded repeat, keyed at `at`.
+
+    A decoded repeat of an answered packet draws the other plain word (mon
+    4064.474 X27, 4068.219 V27 to one chirp), where the flight kept its word.
+    The fixed tape after it answers words we no longer key, so nothing from it
+    on is compared.
+    """
+    got, = [e for e in actual['emissions'] if e[2] == at]
+    want, = [e for e in expected['emissions'] if e[2] == at]
+    assert got[0] == want[0] == 'word' and {got[1], want[1]} == {'X27', 'V27'}
     def cut(result):
         kept = {k: v for k, v in result.items() if k not in ('end_sample', 'wall', 'reason')}
-        kept['emissions'] = [e for e in result['emissions'] if e[2] < breakin[2]]
-        kept['registrations'] = [r for r in result['registrations'] if r['onset_sample'] < breakin[2]]
-        kept['ledger'] = [r for r in result['ledger'] if r['support'] < breakin[2]]
+        kept['emissions'] = [e for e in result['emissions'] if e[2] < at]
+        kept['registrations'] = [r for r in result['registrations'] if r['onset_sample'] < at]
+        kept['ledger'] = [r for r in result['ledger'] if r['support'] < at]
+        return kept
+    return cut(actual), cut(expected)
+
+
+def _through_step_down(actual, expected):
+    """Both results up to the golden's third copy of a normal short, keyed into Z27.
+
+    The golden keyed that copy and closed. A stock sender keys v8 in that slot
+    and goes on in SF8 longs (S1 93.350-95.849, VE3KPG), so the fixed tape from
+    there answers keys we no longer send and nothing after it is compared.
+    """
+    from hfmodem.shrike.p4robusttx import robust_short
+    kinds = {e[2]: e[0] for e in expected['emissions']}
+    step = next(e for e in actual['emissions'] if e[0]=='short' and kinds.get(e[2])=='normal')
+    assert_fingerprint_values(step[5], fingerprint(robust_short(8, 'A', fs=FS)))
+    # The Z27 itself is read the same; what its registration records of our
+    # next key is not.
+    refusal = step[2] - round(.4*FS)
+    # The golden's normal short lacks the header's first twenty chips, so
+    # every read after ours ends starts 10.7 ms later than its ledger says.
+    keyed = next(e[2] for e in expected['emissions'] if e[0]=='normal')
+    def cut(result):
+        kept = {k: v for k, v in result.items() if k not in ('end_sample', 'wall', 'reason')}
+        kept['emissions'] = [e for e in result['emissions'] if e[2] < step[2]]
+        kept['registrations'] = [r for r in result['registrations'] if r['onset_sample'] < refusal]
+        kept['ledger'] = [r for r in result['ledger'] if r['support'] < keyed]
         return kept
     return cut(actual), cut(expected)
 
@@ -253,15 +286,38 @@ def test_saved_legacy_baseline(arm):
         expected['emissions']=sorted(expected['emissions']+pins['neutral_emissions'],
                                      key=lambda row:row[2])
         expected['ledger']=pins['ledger']
-        checked,expected=_through_0210_close(actual,expected)
     if arm=='0930-0117':
-        # AT Unread slots: parity's unread chain start draws U27.
+        # The opening body is unread at its answer, so the slot keys the
+        # register: V27 (w0913 493.5, k0054a 137.0).
         pins=json.loads((PATH.parent/'receive_forms_repeat_0117.json').read_text())
-        assert neutral==[dict(row,kind='word') for row in pins['neutral_keys']]
-        expected['emissions']=sorted(expected['emissions']+pins['neutral_emissions'],
+        assert neutral==[dict(row,kind='word',word='V27') for row in pins['neutral_keys']]
+        v27=next(row[5] for row in expected['emissions'] if row[0]=='word' and row[1]=='V27')
+        expected['emissions']=sorted(expected['emissions']+[[row[0],'V27',*row[2:5],v27]
+                                                           for row in pins['neutral_emissions']],
                                      key=lambda row:row[2])
         expected['ledger']=pins['ledger']
     expected['emissions']=_stock_repeat_headers(expected['emissions'])
+    expected=_without_cycle_prepare(expected)
+    if arm in ('0930-0127', '0930-0352'):
+        checked,expected=_through_step_down(actual,expected)
+    if arm in ('0930-0210', '0930-0117'):
+        repeat={'0930-0210':691858, '0930-0117':992024}[arm]
+        # Every answer slot is keyed through to our turn's first body.
+        turn=next(e[2] for e in actual['emissions'] if e[0]=='body' and e[2]>repeat)
+        keyed=[e[2] for e in actual['emissions'] if repeat<=e[2]<=turn]
+        assert all(abs(b-a-round(1.25*FS))<=round(.002*FS) for a,b in zip(keyed,keyed[1:]))
+        checked,expected=_through_repeat(actual,expected,repeat)
+    if arm=='0930-0117':
+        # The reads after the neutral key follow from its word, which is no
+        # longer the pinned U27: their ledger is not compared and their
+        # estimates are compared to a tolerance.
+        late=[]
+        for result in (checked, expected):
+            result['ledger']=[r for r in result['ledger'] if r['support']<752000]
+            late.append([r for r in result['registrations'] if r['onset_sample']>=752000])
+            result['registrations']=[r for r in result['registrations'] if r['onset_sample']<752000]
+        assert len(late[0])==len(late[1])
+        assert all(got==pytest.approx(want,rel=1e-6) for got,want in zip(*late))
     _check_saved_result(checked, expected)
     with neutral_keys() as traced_neutral:
         traced = replay.replay(arm, timing_trace=True)
@@ -282,8 +338,8 @@ def test_0210_without_neutral_requests_preserves_original_full_golden(monkeypatc
     monkeypatch.setattr(p4turn.P4Turn,'silence',no_request)
     monkeypatch.setattr(p4turn.P4Turn,'_answer_unresolved',lambda *a:None)
     monkeypatch.setattr(onair,'_p4_early_empty_answer',lambda *a:False)
-    original=json.loads((PATH.parent/'receive_forms_baseline.json').read_text())['0930-0210']['result']
-    _check_saved_result(*_through_0210_close(replay.baseline_result(replay.replay('0930-0210')),original))
+    original=_without_cycle_prepare(json.loads((PATH.parent/'receive_forms_baseline.json').read_text())['0930-0210']['result'])
+    _check_saved_result(*_through_repeat(replay.baseline_result(replay.replay('0930-0210')),original,691858))
 
 
 def test_reader_log_1045_word(capsys, monkeypatch):
@@ -363,7 +419,7 @@ def test_timing_1059_ledger(arm, capsys, monkeypatch):
     assert rows[-1]['end'] == traced['wall']
     assert sum(r['end']-r['start'] for r in rows) == traced['wall']-rows[0]['start']
     assert any(r['stage'] == 'read_window' and r['phase'] == 'postdecision' for r in rows)
-    assert {'waveform_cache','prepare','feed','read_partial','read_window','decide','capture','decision','emit'} <= {r['stage'] for r in rows}
+    assert {'waveform_cache','prepare_idle','feed','read_partial','read_window','decide','capture','decision','emit'} <= {r['stage'] for r in rows}
     for row in rows:
         if row['stage'] == 'capture':
             assert row['requested_end'] >= row['support_start']
@@ -407,8 +463,10 @@ def test_timing_1059_ledger(arm, capsys, monkeypatch):
     assert fresh['reason'] == 'proposal' and fresh['proposed_at'] == due
     assert repeat['received_at_sample'] == fresh['start'] <= fresh['deadline']
     answer, = [e for e in late['emissions'] if e[2] == due]
-    _check_saved_result(answer, ['word', 'X27', 2971141, 0, '',
-        '65ec8dcda8ce7f28eb29896977ad16ea1381d91d0ed85e65230affa7c6bff469'])
+    # The register still holds the X27 keyed before the unread copy, so the
+    # decoded repeat draws V27 (S2 29.960).
+    _check_saved_result(answer, ['word', 'V27', 2971141, 0, '',
+        '6392ed23802de66f2bdcc7b151df62e7041011a25aacb37bd188e3ae5287e3ff'])
     assert not any(e[2] == 2791229+180000 for e in late['emissions'])
     charged = [r for r in late['ledger'] if r['stage']=='read_window' and r['end']-r['start']==5760]
     assert len(charged) == 1

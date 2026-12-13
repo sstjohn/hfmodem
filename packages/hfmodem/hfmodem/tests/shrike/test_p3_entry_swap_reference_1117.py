@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """VE3KPG 80 m 2026-11-17 06:42Z: the entry re-keyed behind an answer we held as a candidate.
 
-`operator-data/working/onair-20261117T064249676838Z-a80982a4-…`: TX[15], the
+`data/evidence/f24e2ec7489f90191be99ed08c01dc2640deae1c5af82c2608b12779b0d3b84d`: TX[15], the
 entry at slot 14, drew the candidate ACK at 18.538 s (log 232); TX[16], the
 entry again at slot 15, drew the ACK at 19.78 s that corroborated it (log 249).
 Our first data packet, TX[17] at slot 16, alternated from slot 15 and went out

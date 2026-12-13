@@ -146,7 +146,7 @@ corpus negatives plus that day's European 40 m and 80 m captures, per speed leve
 Both confirmed accepts came out of the blind envelope chain, which only speed
 level 1 must always use -- it carries no constant headers, so it can never be
 header-anchored -- and one of them is held as the regression fixture
-`rf-corpus/regress/neg_p3_phantom_sl1`. It stood red from 2026-08-01 until
+`neg_p3_phantom_sl1`. It stood red from 2026-08-01 until
 `sl1_carriers_present` landed, and it is green because that gate rejects the
 accept, not because the scan narrowed: the fixture asserts its own position
 count. The rates above were measured WITHOUT the gate and stay as stated -- the
@@ -980,7 +980,7 @@ A speed level 1 field is a rate-1/2 code over 144 cells split evenly between
 channels 5 and 12, so a genuine field cannot arrive on one of them: with channel
 5 notched out entirely, a rendered packet's own field decodes at no alignment.
 What CAN arrive on one channel is an accident. The confirmed accept held as
-`rf-corpus/regress/neg_p3_phantom_sl1` rides skirt energy that an off-grid
+`neg_p3_phantom_sl1` rides skirt energy that an off-grid
 neighbour near 1950-1990 Hz puts inside channel 12's window while channel 5 runs
 at its own noise floor -- and it cleared the clock-shift rule, whose step sits
 inside the 1860-tap matched filter's correlation length.

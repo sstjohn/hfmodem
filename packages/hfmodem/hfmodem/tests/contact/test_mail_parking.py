@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from hfmodem.contact import varac as v
-from hfmodem.tests.contact.test_varac import Desk, answered
-from hfmodem.tests.contact.test_varac_cf_qsy import caller
+from hfmodem.contact import vchat as v
+from hfmodem.tests.contact.test_vchat import Desk, answered
+from hfmodem.tests.contact.test_vchat_cf_qsy import caller
 from hfmodem.tests.contact.test_email_gateway import gateway, compose as compose_email
 
 

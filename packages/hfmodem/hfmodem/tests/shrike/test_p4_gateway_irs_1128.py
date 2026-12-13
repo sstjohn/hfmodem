@@ -61,7 +61,7 @@ def test_gateway_irs_request_continues_by_grant(grant, kind, value):
     onset = ack.stream_sample + round(.924 * FS)
     m.observe(word('V27', onset, extent=.245, responds_to=ack.stream_sample),
               now=onset + round(.245 * FS))
-    due = max(ack.stream_sample + round(1.25 * FS), onset + m.turnaround)
+    due = ack.stream_sample + round(1.25 * FS)
     request = m.decide(due - m.lead)
     assert (request.kind, request.status, request.state, request.stream_sample,
             request.payload) == (

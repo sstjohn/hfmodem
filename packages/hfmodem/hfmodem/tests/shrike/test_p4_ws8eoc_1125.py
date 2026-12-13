@@ -54,7 +54,10 @@ def test_v5_is_answered_from_the_measured_table_in_every_slot(tape, start, end):
               and h['value'] == 5 and not h['provisional'] and start <= h['onset_sample'] / FS < end]
     assert len(shorts) >= 20
     keys = {e['at']: e['word'] for e in slots.keyed(probe, start, end + 1.)}
-    assert all(keys.get(at + ANSWER) == 'X27' for at in shorts), sorted(keys)
+    # A word to every copy, the plain word we did not key the cycle before
+    # (S2 3.112; mon 4064.474 X27, 4068.219 V27).
+    assert all(keys.get(at + ANSWER) in {'X27', 'V27'} - {keys.get(at + ANSWER - CYCLE)}
+               for at in shorts), sorted(keys.items())
     assert not events(probe, 'unmeasured-peer-ack', start, end)
 
 
@@ -158,4 +161,5 @@ def test_run_v27s_after_a_run_taken_turn_do_not_ack_its_first_body():
     # A missed copy ends the run; the next V27 in the body's slot is its ack.
     at = run + 5 * CYCLE
     m.observe(word('V27', at, responds_to=m.last.stream_sample), now=at + round(.3 * FS))
-    assert a.tx_acked_bytes == len(body.payload)
+    # It opens the ladder, and the body goes again after it (k0003 1473.710, 1477.460).
+    assert a.tx_acked_bytes == 0 and (m._next.kind, m._next.value) == (Kind.SHORT, 13)

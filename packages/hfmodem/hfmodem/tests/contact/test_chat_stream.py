@@ -13,7 +13,7 @@ import pytest
 ])
 def test_ui_fallback_runs_line_console_and_warns_once(tools, monkeypatch, capsys,
                                                      selected, reason, unavailable):
-    import varac_chat as launch
+    import chat_terminal as launch
     events = []
     session = SimpleNamespace(monitor=lambda: events.append('monitor'))
     tty = object()

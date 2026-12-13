@@ -12,8 +12,8 @@ CONFIRMABLE means a line shrike would act on -- a connect, a control signal, or 
 CRC-valid frame. A `detect`/`fsk` line states evidence without claiming a decode,
 so it is not a false positive; the monitor is allowed to say "something is here".
 
-Captures live in ~/src/radio/rf-corpus and, for what the station recorded itself,
-~/src/radio/offair/captures. Neither is in the repo -- between them they are
+Set HFMODEM_CORPUS and HFMODEM_OFFAIR to your recording directories.
+Neither is in the repo -- between them they are
 gigabytes of audio -- and the whole module skips cleanly when they are absent.
 
 Run:  python -m hfmodem.tests.shrike.test_corpus
@@ -21,6 +21,7 @@ Run:  python -m hfmodem.tests.shrike.test_corpus
 from __future__ import annotations
 
 import sys
+import os
 from pathlib import Path
 
 import pytest
@@ -72,7 +73,7 @@ NEGATIVES = ["rig_rx", "7101k_001603", "7104k_001443", "14104k_030841",
              "20260731T153400Z_TI0BCR-14.113MHz-Pactor34",
              "20260731T153425Z_TI0BCR-14.113MHz-Pactor34"]
 
-OFFAIR = Path.home() / "src/radio/offair/captures"
+OFFAIR = Path(os.environ.get('HFMODEM_OFFAIR', Path(__file__).resolve().parents[5].parent / "offair/captures")).expanduser()
 OFFAIR_NEGATIVES = ["20260731T224322Z_KL7RI-3.587MHz-Pactor3",
                     "20260731T224622Z_KL7RI-3.587MHz-Pactor3"]
 """Two dwells on an 80 m gateway that answered nothing, the fourth of the four

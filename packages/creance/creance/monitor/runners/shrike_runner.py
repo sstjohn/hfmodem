@@ -190,7 +190,7 @@ class P3Controls:
     """PACTOR-3 control signals acquired blind, and graded by the cycle they keep.
 
     rxfront reads a control signal only where the header pilot points, which on
-    a monitor is almost never: over `captures/onair-0923-1933`, a VE3KPG link in
+    a monitor is almost never: over `data/evidence/d4fc86f524245ec4e3ef07d6d809922948928cedd1ffdccebc2c63994f6df6ee`, a VE3KPG link in
     PACTOR-3 both ways with 54 control signals in the arm's log, it named one.
     `p3acquire.control_signal` is the arm's own entry-time search -- every
     codeword over +/-75 Hz, two adjacent timings agreeing, the burst's own
@@ -315,10 +315,10 @@ class UnprotoDelivery:
     """Separate passive subscriber; never delivers to the contact state machine."""
 
     def __init__(self, source="band", offset=None):
-        from hfmodem.shrike import rup, safecomlink, unproto
+        from hfmodem.shrike import rup, pchat_unproto, unproto
         self.collector = unproto.Collector(source=source)
         self.rup = rup.Collector(source=source, fs=FS)
-        self.parser = safecomlink.Parser()
+        self.parser = pchat_unproto.Parser()
         self.offset = offset or (lambda hz: hz)
 
     def rup_observations(self, observations):
@@ -334,7 +334,7 @@ class UnprotoDelivery:
             _emit(record)
 
     def messages(self, messages):
-        from hfmodem.shrike.safecomlink import Envelope, safe_text
+        from hfmodem.shrike.pchat_unproto import Envelope, safe_text
         for message in messages:
             complete = isinstance(message, Envelope)
             meta = dict(unproto=True, event='envelope' if complete else 'fragment',
@@ -345,14 +345,14 @@ class UnprotoDelivery:
                 meta.update(fields=[f.hex() for f in message.fields], check_status=message.check_status)
             else:
                 meta['reason'] = message.reason
-            record = normalize(message.last_heard, 'safecomlink' if complete else 'fragment',
+            record = normalize(message.last_heard, 'pchat' if complete else 'fragment',
                                message.render() if complete else f'{message.reason}: {safe_text(message.raw)}',
                                safe_text(message.sender) if complete else '', 'PACTOR-1', grade=TENTATIVE)
             record['monitor'] = meta
             _emit(record)
 
     def deliver(self, events):
-        from hfmodem.shrike.safecomlink import safe_text
+        from hfmodem.shrike.pchat_unproto import safe_text
         for event in events:
             now = event.sample / FS
             meta = dict(unproto=True, event=event.kind, sample=event.sample,
@@ -402,7 +402,7 @@ def build_parser():
     ap.add_argument("--unproto", action="store_true",
                     help="also deliver passive P1 envelopes and RUP beacons")
     ap.add_argument("--unproto-only", action="store_true",
-                    help="receive-only P1 bytes, SafecomLink envelopes and RUP beacons")
+                    help="receive-only P1 bytes, PACTOR chat envelopes and RUP beacons")
     ap.add_argument("--centre", type=float)
     ap.add_argument("--bw", type=float, default=BW_HZ)
     ap.add_argument("--shape", choices=sorted(SHAPES))

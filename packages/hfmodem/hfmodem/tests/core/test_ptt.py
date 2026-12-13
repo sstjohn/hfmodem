@@ -23,13 +23,15 @@ see.
 """
 from __future__ import annotations
 
+import errno
 import os
 import struct
+from types import SimpleNamespace
 
 import pytest
 
-from hfmodem.core.ptt import PttError, RtsPtt, derive_ptt_port, require_char_device
-from hfmodem.core import posix
+from hfmodem.core.ptt import PortHeld, PttError, RtsPtt, derive_ptt_port, require_char_device
+from hfmodem.core import posix, ptt as ptt_module
 
 fcntl = posix.module("fcntl")
 pty = posix.module("pty")
@@ -167,7 +169,7 @@ def test_the_fd_is_close_on_exec(port, recorder):
 
 # --- refusals -----------------------------------------------------------------
 
-def test_a_missing_port_is_refused_by_name():
+def test_a_missing_port_is_refused_by_name(tmp_path):
     """The path must be in the message, at open and from the bare check alike.
 
     The bare check is what the transmit tools run at their arm gates: on
@@ -178,9 +180,9 @@ def test_a_missing_port_is_refused_by_name():
     preflight can report an absent adapter as a finding instead of a crash;
     everything past construction must refuse."""
     with pytest.raises(PttError, match="cu.nonexistent-adapter"):
-        RtsPtt("/dev/cu.nonexistent-adapter").open()
+        RtsPtt(str(tmp_path / "cu.nonexistent-adapter")).open()
     with pytest.raises(PttError, match="cu.usbserial-XXXXB1"):
-        require_char_device("/dev/cu.usbserial-XXXXB1")
+        require_char_device(str(tmp_path / "cu.usbserial-XXXXB1"))
 
 
 def test_a_path_that_is_not_a_character_device_is_refused(tmp_path):
@@ -212,6 +214,17 @@ def test_a_pty_cannot_carry_a_keying_line(port):
     answer: a pseudo-terminal has no modem control lines to offer."""
     with pytest.raises(PttError, match="TIOCMBIC"):
         RtsPtt(port).open()
+
+
+@PTY
+@pytest.mark.parametrize("code, refusal", [(errno.EBUSY, PortHeld), (errno.EIO, PttError)])
+def test_a_port_held_under_tiocexcl_is_told_apart_from_a_failed_open(port, monkeypatch, code, refusal):
+    def refused(*args):
+        raise OSError(code, os.strerror(code))
+    monkeypatch.setattr(ptt_module, "os", SimpleNamespace(**{**vars(os), "open": refused}))
+    with pytest.raises(PttError, match="cannot open PTT port") as raised:
+        RtsPtt(port).open()
+    assert type(raised.value) is refusal
 
 
 # --- port derivation ----------------------------------------------------------

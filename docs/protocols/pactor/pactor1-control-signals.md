@@ -7,14 +7,12 @@ turnaround slot of each 1.25 s ARQ cycle. It carries the whole of the link-layer
 response: acknowledgement, repeat request, speed change, and the handover of the
 transmit direction. Twelve bits at 100 Bd is a 120 ms burst.
 
-The normative description of the layer is the PACTOR Level-1 protocol
-description — Helfert DL6MAA and Strate DF4KV, "PACTOR - Einfuehrende
-Protokollbeschreibung (Level 1)", 5 November 1990, distributed as
-`doc/pactor.txt` in the GPL `hf`/hfterm package. Sailer HB9JNX's hf-pactor
-(`hfkernel/fsk/pactor.c` in the same package) is a complete PACTOR-1 ARQ
-implementation that interoperated with commercial controllers; it is cited where
-it fixes something the description leaves implicit, and where the two disagree
-the disagreement is stated rather than resolved.
+The PACTOR Level-1 description (Helfert DL6MAA and Strate DF4KV, 5 November
+1990, `doc/pactor.txt` in the GPL `hf`/hfterm package) and the hf-pactor
+implementation (`hfkernel/fsk/pactor.c`, Sailer HB9JNX) are comparison targets.
+They are not authorities over the protocol. Capture-backed observations are
+identified below; expectations supported only by these comparisons remain
+provisional. Disagreements are stated explicitly.
 
 ## 1. The codewords
 
@@ -141,7 +139,7 @@ codeword is how a retransmission is requested.
     CS3         changeover
     CS4         speed change control
 
-**There is no NAK codeword.** The description states the rule normatively:
+**There is no NAK codeword.** For comparison, the description states:
 
 > Die Kontrollsignale (CS) werden vom RX als Empfangsbestaetigung ausgesendet.
 > **Wiederholung des gleichen CS bedeutet 'REQUEST'**, d. h. die Anforderung
@@ -252,7 +250,7 @@ CS4 is context-dependent rather than simply "speed change":
     and ignored: "CS4 in Folge (ohne zwischenzeitliches richtiges CS) werden als
     'Request' interpretiert, also ignoriert."
 
-Both branches are normative. §Geschwindigkeitsverminderung: the receiving station
+The receive path handles both transitions. §Geschwindigkeitsverminderung: the receiving station
 "kann **immer** nach einem fehlerhaften Paket ein CS4 senden, was auf der TX-Seite
 **immer** als 'REJECT' interpretiert wird". §Geschwindigkeitserhoehung: it "kann
 nach jedem richtig empfangenen 100-Bd-Paket ... mit CS4 bestaetigen, was den TX
@@ -286,7 +284,7 @@ One further rule constrains the first block of a session:
 
 After a CS4 connect answer, the acknowledgement of the **first** 100 Bd block
 must be CS1 or CS3; a CS4 in that position is still the request. hf-pactor
-implements exactly that — its master, in the state a CS4 connect answer puts it
+implements exactly that — its caller-side endpoint, in the state a CS4 connect answer puts it
 in, tests for CS1 and CS3 and for nothing else, and repeats the packet on a CS4.
 The 100 Bd speed-up branch only becomes reachable once that first block has been
 acknowledged.
@@ -308,14 +306,14 @@ The English translation at ecjones.org reverses this, giving CS4 for a good
 section and CS1 for a bad one. The German original, the ARRL description (Karty
 N5SK) and hf-pactor all agree against it.
 
-**Only CS1 and CS4 are connect answers.** A calling master compares the received
+**Only CS1 and CS4 are connect answers.** A caller compares the received
 word against CS1 and CS4 only — and against their complements, which are the
 other shift polarity — and keeps calling on anything else; CS2 and CS3 are not
 tested. The answer's whole content is the speed flag `cs == CS1`.
 
-The answer is a rate selection, not merely a capability probe. A master that read
+The answer is a rate selection, not merely a capability probe. A caller that read
 CS1 sets the link to 200 Bd and its first data packet is 24 bytes at 200 Bd; a
-master that read CS4 sets 100 Bd and sends 12 bytes. The data field is 20 bytes
+caller that read CS4 sets 100 Bd and sends 12 bytes. The data field is 20 bytes
 against 8, and either packet is 960 ms on the air — 192 bits at 200 Bd, 96 at
 100 Bd (`pactor1-timing.md` §0). The figures 23 and 11 name a different
 region: the packet minus its header byte, i.e. field + status + CRC, the span
@@ -355,7 +353,7 @@ one counting from one and the other from zero.
 
 **§4.3's first block is the one position outside the counter.** After a CS4
 answer the first 100 Bd block is acknowledged CS1 or CS3 whatever counter it
-carries — hf-pactor's master, in the state that answer puts it in, tests for
+carries — hf-pactor's caller-side endpoint, in the state that answer puts it in, tests for
 those two and nothing else, and its responder answers that block CS1 at counter 1.
 Nothing here grades the redundancy section, so this station answers every connect
 CS1 and never keys into that branch; it reads one, in `§4.3`'s REJECT.
@@ -375,7 +373,7 @@ was. §9.3 is the measurement.
 
 ### 5.1 Commit on first answer, or verify
 
-The two references disagree on when the master may commit. The Level-1
+The two references disagree on when the caller may commit. The Level-1
 description sends the first data packet "sobald das erste gueltige CS empfangen
 und synchronisiert ist" — on the first valid control signal. hf-pactor instead
 runs a verify cycle: it retransmits the call, requires the same codeword a second
@@ -393,7 +391,7 @@ The ARQ cycle is 1.25 s. A control signal occupies about 0.12 s of it, leaving
 1.13 s clear — enough for a 0.96 s packet with 170 ms to spare. The answer falls
 at packet end + 105 ms.
 
-The receiving station's grid is the link's master clock: it does not lock to the
+The receiving station's grid is the link timing reference: it does not lock to the
 caller. A measured station's first answer sat 63 ms off the grid it then kept,
 re-anchored once, and never resynchronised while the caller's transmissions
 drifted ~16 ms per cycle past it. A caller therefore synchronises to the peer's

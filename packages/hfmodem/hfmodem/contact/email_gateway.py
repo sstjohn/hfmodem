@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Outbound RF email client. Public ON2AD V16.1.8 manual p113 wire example."""
+"""Outbound RF email client."""
 from dataclasses import dataclass
 import re
 
@@ -45,7 +45,7 @@ class EmailClient:
         self.sent_generation = None
 
     def _guard(self, generation=None, *, owned=False):
-        from .varac import HostError, State, decode_application
+        from .vchat import HostError, State, decode_application
         s, c = self.session, self.session.client
         if c.closed or not c.connected or s._closing or s.flow.state is not State.CONNECTED:
             raise HostError('email needs an established link')
@@ -104,7 +104,7 @@ class EmailClient:
         self.session._run(self.send_steps(email, generation))
 
     def send_steps(self, email, generation, timeout=120):
-        from .varac import HostError
+        from .vchat import HostError
         s, c = self.session, self.session.client
         self._guard(generation)
         end = c.clock() + timeout

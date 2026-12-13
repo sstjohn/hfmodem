@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
+from collections import deque
 import threading
 import time
 from types import SimpleNamespace as NS
@@ -75,6 +76,9 @@ class FakeAudio:
     def breathe(self):
         pass
 
+    def freeze(self):
+        self.calls.append('audio-freeze')
+
     def close(self):
         self.calls.append('audio-close')
 
@@ -134,6 +138,14 @@ def test_own_release_reown(station, receive):
     st.own(receive=receive)
     assert st.audio is not audio and st.rig is not rig
     st.release()
+
+
+def test_own_freezes_after_its_hosts_are_built(station, monkeypatch):
+    build = hosts.build
+    monkeypatch.setattr(hosts, 'build', lambda *a, **kw: station.calls.append('hosts') or build(*a, **kw))
+    station.own(receive=True)
+    assert station.calls.index('hosts') < station.calls.index('audio-freeze')
+    station.release()
 
 
 @pytest.mark.parametrize('step', ['preflight_reference', 'open_audio', 'open_rig',
@@ -1538,6 +1550,7 @@ def test_stop_during_keyed_own_unkeys_within_one_operation(station, monkeypatch,
             return nullcontext(True)
     class Audio:
         _lanes = []
+        underruns = overflows = 0
         def subscribe(self, lane):
             self._lanes.append(lane)
             return lane
@@ -1670,10 +1683,11 @@ def test_a_failed_preflight_names_an_unconfirmed_line(tmp_path, monkeypatch, lin
     path = tmp_path / 'station.toml'
     path.write_text('[station]\ntransmit = true\n')
     st = process.Station(configuration(), station_file=path)
-    st.audio = NS(_lanes=[], subscribe=lambda lane: st.audio._lanes.append(lane) or lane)
+    st.audio = NS(_lanes=[], subscribe=lambda lane: st.audio._lanes.append(lane) or lane,
+                  underruns=0, overflows=0)
     st.rig = NS(line_state='low')
     st._preflight = NS(_read=lambda: (np.zeros(0, np.float32), 0), _duplex=lambda *a: None,
-                       _xruns=lambda a: None, _offset=lambda a: None, _clock=lambda a: None,
+                       _xruns=lambda a, start: None, _offset=lambda a: None, _clock=lambda a: None,
                        _keying=lambda audio, rig: setattr(rig, 'line_state', line_state),
                        verdict=lambda: 1)
     with pytest.raises(process.RigError) as exc:
@@ -1681,6 +1695,36 @@ def test_a_failed_preflight_names_an_unconfirmed_line(tmp_path, monkeypatch, lin
     assert str(exc.value) == reason
     assert st.audio._lanes == []
 
+
+
+@pytest.mark.parametrize('dwell_overflows, verdict', [(0, 'ok'), (1, 'STOP')])
+def test_station_preflight_judges_xruns_from_its_own_dwell(monkeypatch, dwell_overflows, verdict):
+    from hfmodem.station import preflight
+    monkeypatch.setattr(preflight, 'DWELL_S', 0)
+    st = object.__new__(process.Station)
+    st._stop, st.rig = threading.Event(), None
+    # The stream raised one overflow as it opened, before the preflight began.
+    st.audio = NS(_lanes=[], subscribe=lambda lane: st.audio._lanes.append(lane) or lane,
+                  underruns=0, overflows=1, blocksize=128)
+
+    def read():
+        st.audio.overflows += dwell_overflows
+        return np.zeros(0, np.float32), 0
+
+    check = preflight.Preflight(None)
+    for name, stub in (('_read', read), ('_duplex', lambda *a: None),
+                       ('_offset', lambda a: None), ('_keying', lambda a, r: None),
+                       ('_clock', lambda a: None)):
+        monkeypatch.setattr(check, name, stub)
+    st._preflight = check
+    st._check_own_cancelled = lambda: None
+    if verdict == 'STOP':
+        with pytest.raises(process.RigError):
+            st.preflight_measure(None)
+    else:
+        st.preflight_measure(None)
+    line, = (ln for ln in check.lines if ln.name == 'xruns')
+    assert line.verdict == verdict
 
 @pytest.mark.parametrize('when', ['before', 'wait', 'lane'])
 def test_shutdown_stops_rf_producing_ticks(station, when, monkeypatch):
@@ -1692,7 +1736,8 @@ def test_shutdown_stops_rf_producing_ticks(station, when, monkeypatch):
         'first': NS(poll=lambda: (calls.append('first'), station._stop.set())),
         'second': NS(poll=lambda: calls.append('second')),
     }
-    station.arbiter = NS(identity=NS(due=True, hold=None, tone_hz=1500, mycall='K1ABC'), identify=lambda *a, **k: calls.append('identify'))
+    station.arbiter = NS(identity=NS(due=True, hold=None, tone_hz=1500, mycall='K1ABC'),
+                         identify_if_free=lambda *a, **k: calls.append('identify'))
     station.rig = NS(dial=lambda: 7100000)
     if when == 'before':
         station._stop.set()
@@ -1725,9 +1770,10 @@ def test_preflight_dwell_outlasts_a_forward_step(monkeypatch, forward_step):
     read, lanes = [], []
     st = object.__new__(process.Station)
     st._stop, st.rig = threading.Event(), None
-    st.audio = NS(subscribe=lambda lane: lanes.append(lane) or lane, _lanes=lanes)
+    st.audio = NS(subscribe=lambda lane: lanes.append(lane) or lane, _lanes=lanes,
+                  underruns=0, overflows=0)
     st._preflight = NS(_read=lambda: (read.append(time.monotonic()), None),
-                       _duplex=lambda *a: None, _xruns=lambda a: None, _offset=lambda a: None,
+                       _duplex=lambda *a: None, _xruns=lambda a, start: None, _offset=lambda a: None,
                        _keying=lambda a, r: None, _clock=lambda a: None, verdict=lambda: 0)
     st._check_own_cancelled = lambda: None
     start = time.monotonic()
@@ -1958,3 +2004,84 @@ def test_audio_stream_policy_reaches_runtime(tmp_path, monkeypatch):
     assert opened[0]['wasapi_auto_convert'] is True
     assert opened[0]['latency'] == 'high'
     assert opened[0]['blocksize'] == 0
+
+
+class CountingCat:
+    """A synchronous CAT whose VFO the test can move, counting every dial read."""
+
+    def __init__(self, hz):
+        self.hz, self.reads = hz, 0
+
+    def hold(self, deadline_index=None):
+        from contextlib import nullcontext
+        return nullcontext(True)
+
+    def freq(self):
+        self.reads += 1
+        return self.hz
+
+
+@pytest.fixture
+def ident_station():
+    from hfmodem.core.regulatory import Control, Unregulated
+    from hfmodem.core.rig import Rig
+    from hfmodem.station.arbiter import Identity, TxArbiter
+    st = object.__new__(process.Station)
+    st._stop, st._held_dial, st.cfg = threading.Event(), (None, None), NS(declared_power_w=None)
+    st.audio = NS(samples=0)
+    st.cat = CountingCat(7_100_000)
+    st.rig = Rig(model='generic', cat=st.cat, ptt=None, profile=Unregulated(because='fake devices'),
+                 control=Control.LOCAL)
+    st.arbiter = TxArbiter(st.audio, st.rig, identity=Identity('K1ABC', interval_s=0.0))
+    st.arbiter.identity.note_transmitted()
+    st.sent = []
+    st.arbiter.submit = lambda request: st.sent.append(request.emission)
+    st._ident_sent = lambda: None
+    st.transmissions = deque()
+    return st
+
+
+@pytest.mark.parametrize('asynchronous, outcome', [(False, 'sent'), (True, 'unconfirmed')])
+def test_a_station_id_reads_sent_only_with_the_line_read_back_low(asynchronous, outcome, capsys):
+    from hfmodem.core.tx_events import TxEvents
+    st = NS(_ident_seq=0, _ident_events=TxEvents('ident'), rig=NS(asynchronous=asynchronous),
+            arbiter=NS(identity=NS(mycall='K1ABC')), transmissions=deque(), _report_advisories=lambda: None)
+    process.Station._ident_sent(st)
+    assert list(st.transmissions) == [dict(label='ID K1ABC', outcome=outcome)]
+
+
+def admit_ident(st):
+    st._identify_if_due()
+    st.arbiter._errand.join(5)
+    return st.sent[-1]
+
+
+def test_busy_channel_ident_retries_read_no_dial(ident_station):
+    st = ident_station
+    with st.arbiter.try_hold() as held:
+        assert held
+        for _ in range(200):
+            st._identify_if_due()
+    assert st.cat.reads == 0 and st.sent == []
+
+
+def test_uncached_ident_reads_the_dial_once_at_admission(ident_station):
+    st = ident_station
+    assert st.rig.dial_age_s == float('inf')
+    assert admit_ident(st).dial_hz == 7_100_000
+    assert st.cat.reads == 1 and st.rig.dial_provenance == 'read'
+
+
+def test_admitted_ident_follows_a_vfo_moved_after_the_cached_read(ident_station):
+    st = ident_station
+    st.rig.dial()
+    st.cat.hz = 7_074_000
+    with st.arbiter.try_hold():
+        st._identify_if_due()
+    assert st.cat.reads == 1
+    # The ID's emission and the rig's cached dial, which permit and key check,
+    # both name the frequency the radio now reports.
+    sent = admit_ident(st)
+    with st.rig.pin_dial() as cached:
+        assert sent.dial_hz == cached == 7_074_000
+    assert st.cat.reads == 2

@@ -254,7 +254,8 @@ def irs():
     a.state = arq.State.CONNECTED
     delivered = []
     host = SimpleNamespace(deliver=delivered.append, supervisor=lambda *a: None)
-    m = P4Turn(P4Outbox(a), P4Host(host), data='body', role='irs', prekey_lead=LEAD/FS)
+    m = P4Turn(P4Outbox(a), P4Host(host), data='body', role='irs', prekey_lead=LEAD/FS,
+               long_answer_offset=3.4)
     return m, delivered
 
 
@@ -275,7 +276,7 @@ def late_prompt(m):
     assert (answer.word, answer.stream_sample, answer.purpose) == ('X27', FS+T_LONG, None)
     assert m._deferred is None
     m.refused('deadline')
-    assert m._deferred is not None and m._ack_chain is None
+    assert m._deferred is not None and m._register == 'V27'
     m.silence(FS+T_LONG-LEAD)
     assert m._next is None
     return FS+T_LONG+CYCLE_LONG
@@ -295,7 +296,7 @@ def test_unread_repeat_keeps_the_deferred_answer():
     assert proposal.ack_identity is None and proposal.purpose == 'repeat-request'
     m.keyed()
     assert delivered == []
-    assert m._last_ack is None and m._ack_chain is None
+    assert m._last_ack is None and m._register == 'V27'
 
 
 @pytest.mark.parametrize('late', [False, True])

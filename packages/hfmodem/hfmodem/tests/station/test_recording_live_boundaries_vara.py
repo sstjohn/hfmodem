@@ -154,11 +154,11 @@ def test_peer_exit_paths_close_without_waiting_for_host_poll(live, monkeypatch, 
     assert len(owner.starts) == len(owner.ends) == 1
 
 
-@pytest.mark.parametrize('application', ['mail', 'varac-rejection', 'varac-shutdown'])
+@pytest.mark.parametrize('application', ['mail', 'vchat-rejection', 'vchat-shutdown'])
 def test_application_refusal_or_shutdown_cannot_erase_source_contact(
         live, monkeypatch, tools, application):
     import kestrel_connect
-    from hfmodem.contact.varac import Event, Session
+    from hfmodem.contact.vchat import Event, Session
 
     owner = live('off')
     hs, io = core(owner, monkeypatch, incoming=True)
@@ -172,12 +172,12 @@ def test_application_refusal_or_shutdown_cannot_erase_source_contact(
         app.link = NS(fenced=False)
         app.contact, app.intent = None, None
         app.verbose, app.auto = False, False
-        app._closing = application == 'varac-shutdown'
+        app._closing = application == 'vchat-shutdown'
         app._quitting = app._force_close = False
         app.client = NS(send_command=lambda command: seen.append((command, len(owner.starts))))
         app._farewell = lambda: iter(())
         app._run = lambda steps: seen.append(('farewell', len(owner.starts)))
-        if application == 'varac-rejection':
+        if application == 'vchat-rejection':
             io.connected = lambda *args: app._begin()
         else:
             io.connected = lambda *args: app.handle(Event('host', f'CONNECTED {PEER} {LOCAL} 500'))
@@ -206,7 +206,7 @@ def test_rejected_source_contact_publishes_minimal_arm(live, monkeypatch, tmp_pa
     assert len(list((tmp_path / 'arms').glob('*/provenance.json'))) == 1
 
 
-def test_varac_metadata_uses_source_id_and_does_not_end_radio_link(live, monkeypatch, tmp_path):
+def test_vchat_metadata_uses_source_id_and_does_not_end_radio_link(live, monkeypatch, tmp_path):
     from hfmodem.station.contactlog import ContactLog
 
     owner = live('off')
@@ -288,15 +288,15 @@ def test_boundary_and_reporter_failure_preserve_protocol_continuation(live, monk
     assert threading.get_ident() not in reporting_threads
 
 
-def test_delayed_varac_connection_event_keeps_source_id_after_station_replacement(
+def test_delayed_vchat_connection_event_keeps_source_id_after_station_replacement(
         live, monkeypatch, tmp_path, tools):
-    import varac_chat
-    from hfmodem.contact.varac import Event
-    from hfmodem.tests.contact.test_varac import Desk
+    import chat_terminal
+    from hfmodem.contact.vchat import Event
+    from hfmodem.tests.contact.test_vchat import Desk
 
     owner = live('off')
     io = Transport()
-    host = varac_chat.Host(io)
+    host = chat_terminal.Host(io)
     modem = owner.bind(VaraHostModem(io, bandwidth='500', clock=Clock()))
     wire = host.server_factory.session_class(NS(sendall=lambda data: None),
                                             NS(sendall=lambda data: None), modem)
@@ -334,7 +334,7 @@ def test_delayed_varac_connection_event_keeps_source_id_after_station_replacemen
     assert successor.recording_id == second
 
 
-def test_varac_application_source_association_is_bound_once(live, monkeypatch, tmp_path):
+def test_vchat_application_source_association_is_bound_once(live, monkeypatch, tmp_path):
     from hfmodem.station.contactlog import ContactLog
 
     owner = live('off')

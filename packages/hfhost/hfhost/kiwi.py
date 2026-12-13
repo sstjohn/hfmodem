@@ -3,11 +3,8 @@
 
 """A KiwiSDR's sound stream, over the standard library.
 
-Written here rather than vendored. kiwiclient, the client everyone else uses,
-carries no licence at all (github.com/jks-prv/kiwiclient issue 157, open since
-2025-12), so it cannot ship inside an AGPL tree however it is copied. What a
-receive-only stream needs of it is small: one WebSocket, a dozen ``SET``
-commands, and the layout of a ``SND`` frame.
+hfhost implements the receive-only stream with one WebSocket, a dozen ``SET``
+commands and the layout of a ``SND`` frame.
 
 Two settings are chosen, not defaulted, because every consumer here measures
 the signal rather than listening to it. Compression is off: the Kiwi's default
@@ -255,6 +252,15 @@ def _connect(addresses: list[tuple[int, tuple]], timeout: float) -> socket.socke
     raise error or OSError("no address to connect to")
 
 
+def sound_path(wideband: bool = False) -> str:
+    """Where a Kiwi serves its sound stream.
+
+    Firmware v1.902, on 810 of the 833 public receivers by 12-10, upgrades the
+    bare `/<ts>/SND` and then sends nothing at all; it serves `/kiwi/<ts>/SND`,
+    the path its own web page asks for."""
+    return f"/wb/{int(time.time())}/SND" if wideband else f"/kiwi/{int(time.time())}/SND"
+
+
 class KiwiStream:
     """One Kiwi receiver channel, tuned once, yielding raw sample payloads.
 
@@ -278,12 +284,13 @@ class KiwiStream:
         self._messages = ws.messages()
         self._first: bytes | None = None
         self._sent = 0.0
+        self._seq: int | None = None
+        self.skipped = 0
 
     @classmethod
     def open(cls, host: str, port: int, dial_khz: float, *,
              wideband: bool = False, **kw) -> "KiwiStream":
-        path = f"{'/wb' if wideband else ''}/{int(time.time())}/SND"
-        ws = WebSocket.open(host, port, path)
+        ws = WebSocket.open(host, port, sound_path(wideband))
         return cls(ws, dial_khz, name=f"{ws.host}:{port}", **kw).start()
 
     def _set(self, command: str) -> None:
@@ -336,7 +343,13 @@ class KiwiStream:
                 if now - self._sent >= KEEPALIVE_S:
                     self._set("keepalive")
                     self._sent = now
-                flags, = struct.unpack("<B", body[:1])
+                flags, seq = struct.unpack("<BI", body[:5])
+                # The Kiwi numbers every SND it makes and drops what will not fit
+                # its 64-message send queue (nbuf ND_HIWAT, 2.7 s at 12 kHz) while
+                # the connection stalls. The numbering is the only trace of that.
+                ahead = (seq - self._seq) % (1 << 32) if self._seq is not None else 1
+                self.skipped = ahead - 1 if ahead < 1 << 31 else 0
+                self._seq = seq
                 if flags & 0x10:
                     raise KiwiError(f"{self.name}: sent compressed audio after "
                                     "compression=0 was asked for")
@@ -352,6 +365,7 @@ class KiwiStream:
         return self
 
     def blocks(self) -> Iterator[bytes]:
+        """Each SND payload; `skipped` then counts the messages the Kiwi dropped just before it."""
         if self._first is not None:
             first, self._first = self._first, None
             yield first

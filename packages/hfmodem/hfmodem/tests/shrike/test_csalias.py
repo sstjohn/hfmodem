@@ -5,7 +5,7 @@
 
 A bare CS4 read two bit periods late IS CS3, bit for bit, in the same shift
 sense. CS3 is the break-in, so that read hands the link to a station that asked
-for nothing. It happened: `captures/onair-0828-1838` at 22.35 s, where the same
+for nothing. It happened: `data/evidence/372c7131fda7e202db88f88e6d52e85876e8a079e3788d903286366b8e540139` at 22.35 s, where the same
 120 ms of air reads CS4 for any anchor at or below 70 ms into the window and CS3
 for any at or above 72, the session's own anchor sat at 84, and sixteen cycles
 then passed with both ends receiving and neither sending.
@@ -71,7 +71,7 @@ K4MSU_AT = 64.855
 
 #: Arm 2 of the same slot, and the six sessions of 2026-07-30 in which WS8EOC
 #: answered every cycle. Named rather than globbed, for `test_cs_evidence`'s
-#: reason: `captures/` is ignored and holds whatever the last run wrote, so a
+#: reason: `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` is ignored and holds whatever the last run wrote, so a
 #: glob measures the machine and these measure the checkout.
 CORPUS = [CAPTURES / n for n in
           ("onair-0828-1838", "onair-0828-1844", "onair-0730-2036",
@@ -269,7 +269,7 @@ def the_one_real_break_in() -> None:
 
 
 def the_arm_that_gave_the_channel_away() -> None:
-    """`captures/onair-0828-1838`, cycle 11, and the 2 ms that decided it."""
+    """`data/evidence/372c7131fda7e202db88f88e6d52e85876e8a079e3788d903286366b8e540139`, cycle 11, and the 2 ms that decided it."""
     print("\nArm 1 of 2026-08-28, the 22.35 s cycle")
     a = p1rx.load_wav(str(ARM1_CYCLE))
     was, now = _both_ways(lambda: _sweep(a, 0.030, 0.120))

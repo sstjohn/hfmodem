@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import uuid
 
@@ -50,6 +51,59 @@ def unsealed(root):
             reports.append(f'capture {directory} ended unsealed; recover it with: '
                            f'python -m hfmodem.core.recording recover {directory}')
     return reports
+
+
+def tx_records(arm_log):
+    """The completed transmissions an arm log recorded, as `{"t0", "t1"}` seconds on the rx lane.
+
+    A record's PTT-on sample and its PTT duration are on the capture's receive clock.
+    """
+    found = []
+    for line in arm_log.splitlines():
+        if not line.startswith('tx_event {'):
+            continue
+        try:
+            row = json.loads(line[len('tx_event '):])
+        except ValueError:
+            continue
+        if row.get('event') == 'completed' and row.get('ptt_start_sample') is not None:
+            rate = row['sample_rate']
+            found.append(dict(t0=row['ptt_start_sample'] / rate, t1=row['ptt_start_sample'] / rate + row['ptt_s'],
+                              mono=row['available_mono_s'], rate=rate))
+    return found
+
+
+_NAMED = re.compile(r'^station capture: (capture-[0-9a-f]{32})$', re.M)
+
+
+def _rx_lane(index):
+    try:
+        return json.loads(index.read_text(encoding='utf-8'))['lanes']['rx']
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def receive_witness(arm_log, roots, *, slack_s=0.5):
+    """`(rx lane source, TX records)` from the station capture an arm's transmissions fall inside.
+
+    The station names its capture in the transcript when it opens it, and that
+    names it. An older session does not; its capture is the one whose rx lane's
+    monotonic origin plus a transmission's PTT-off sample time is the
+    transmission's own monotonic stamp in the arm log.
+    """
+    records = tx_records(arm_log)
+    roots = [Path(root) for root in roots]
+    for name in _NAMED.findall(arm_log):
+        for root in roots:
+            if (rx := _rx_lane(root / name / 'recording.json')) and records:
+                return root / name / rx['source'], records
+    for root in roots:
+        for index in sorted(root.glob('capture-*/recording.json')):
+            rx = _rx_lane(index)
+            if rx and records and all(abs(rx.get('monotonic_origin', float('inf')) + r['t1'] - r['mono']) <= slack_s
+                                      for r in records):
+                return index.parent / rx['source'], records
+    return None
 
 
 class StationCapture:

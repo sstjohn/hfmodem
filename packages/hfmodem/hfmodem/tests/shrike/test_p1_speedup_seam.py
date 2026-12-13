@@ -13,13 +13,17 @@ from pathlib import Path
 import pytest
 
 from hfmodem.shrike.p1arq import SpeedExchange
-from hfmodem.shrike import onair, pactor1, ptc, rxfront
+from hfmodem.shrike import onair, p1rx, pactor1, ptc, rxfront
 from hfmodem.shrike.arq import IRS, ISS, State
 from hfmodem.tests.shrike.recorded_pcm import recorded_pcm
 from hfmodem.tests.shrike.test_p1peer import ACCEPT_FCS, _fcs, peer_read
 
 PAYLOAD = bytes(range(65, 165))
 SPEEDUP_PATH = Path(__file__).with_name("fixtures") / "p1-speedup.json"
+# K4MSU 12-09 03:40Z, 13.55-15.90 s of the stream: its 200 Bd break-in, then its
+# counter 1 one cycle later.
+K4MSU_BREAKIN = {"file": "k4msu-1209-breakin-counter1.wav",
+                 "sha256": "eaa504166d4b9c05788ec84aff2df1be3141bce03e93a1a1865d3c4dca373a29"}
 
 class Peer:
     def __init__(self):
@@ -37,6 +41,9 @@ class Peer:
 
 
 def after_breakin(peer=None, payload=PAYLOAD):
+    # The turn this opens sends counter 1 under 0xAA, as SCS gateways do
+    # (K4MSU_BREAKIN). The headers below once pinned the reverse, which only
+    # our own two ends had ever agreed on.
     peer = Peer() if peer is None else peer
     host = ptc.PtcHost(peer=peer, mycall="W9SSJ")
     host.stay_in_pactor1 = True
@@ -70,7 +77,7 @@ def test_recorded_speedup_ack_advances_packet_two(station):
         host.arq.on_cycle()
     # BK carried bytes0..6, #1 carried7..14, #2 carried15..34. Its real
     # recorded ACK must send the NEXT twenty bytes, not retransmit #2.
-    assert peer.frames[-1] == (3, 200, 0x55, PAYLOAD[35:55])
+    assert peer.frames[-1] == (3, 200, 0xAA, PAYLOAD[35:55])
     assert host._hispeed_tries == 0
 
 
@@ -94,6 +101,30 @@ def test_speedup_ack_and_decline_are_opposite_phases(prior):
             assert got[2] == trial[2]
 
 
+@pytest.mark.skipif(not SPEEDUP_PATH.with_name(K4MSU_BREAKIN["file"]).exists(),
+                    reason=f"the recorded break-in {K4MSU_BREAKIN['file']} is not installed")
+def test_counter_one_after_breakin_carries_the_header_scs_sends():
+    audio = recorded_pcm(K4MSU_BREAKIN)
+    [bk] = p1rx.decode_p1_packets(audio, breakin=True)
+    [first] = p1rx.decode_p1_packets(audio)
+    assert first.start > bk.start and first.status & 3 == 1
+    assert first.header == 0xAA
+    host, peer = after_breakin()
+    answer(host, pactor1.CS_ACK_A)
+    assert peer.frames[-1][:3] == (1, 100, first.header)
+
+
+def reversed_by_speeddown():
+    """A speed-down on counter 3 leaves the header reversed for the turn."""
+    host, peer = after_breakin()
+    answer(host, pactor1.CS_ACK_A)
+    answer(host, pactor1.CS_SPEED)
+    answer(host, pactor1.CS_ACK_A)
+    answer(host, pactor1.CS_SPEED)
+    assert peer.frames[-1][:3] == (3, 100, 0x55) and host._p1_header_inverted
+    return host, peer
+
+
 def test_header_phase_persists_across_new_packets_and_retries():
     host, peer = after_breakin()
     answer(host, pactor1.CS_ACK_A)
@@ -103,24 +134,40 @@ def test_header_phase_persists_across_new_packets_and_retries():
     for cs in (pactor1.CS_ACK_B, pactor1.CS_ACK_A, pactor1.CS_ACK_B):
         answer(host, cs)
     assert [f[:3] for f in peer.frames[-3:]] == [
-        (2, 100, 0xAA), (3, 100, 0x55), (0, 100, 0xAA)]
+        (2, 100, 0x55), (3, 100, 0xAA), (0, 100, 0x55)]
 
 
 def test_speeddown_reject_resets_header_then_alternates():
-    host, peer = after_breakin()
+    host, peer = reversed_by_speeddown()
     answer(host, pactor1.CS_ACK_A)
     answer(host, pactor1.CS_SPEED)
     answer(host, pactor1.CS_ACK_A)  # first 200 Bd packet accepted
-    answer(host, pactor1.CS_ACK_B)  # second 200 Bd packet accepted
-    assert peer.frames[-1][:3] == (0, 200, 0xAA)
+    answer(host, pactor1.CS_ACK_B)
+    answer(host, pactor1.CS_ACK_A)
+    assert peer.frames[-1][:3] == (0, 200, 0xAA)  # still the reversed phase
     answer(host, pactor1.CS_SPEED)  # true speed-down, counter0 retained
     assert peer.frames[-1][:3] == (0, 100, 0x55)
     answer(host, pactor1.CS_ACK_A)
     assert peer.frames[-1][:3] == (1, 100, 0xAA)
 
 
+def test_breakin_clears_a_speeddown_reversal():
+    host, peer = reversed_by_speeddown()
+    host.on_rx_event(rxfront.Event(0, "packet", "", protocol="PACTOR-1",
+                                  breakin=True,
+                                  packet=(0, 0, b"peer took turn", True)))
+    assert host.arq.role == IRS
+    host.arq.on_host_breakin()
+    host.on_rx_event(rxfront.Event(0, "packet", "", protocol="PACTOR-1",
+                                  packet=(0, 1, b"peer second packet", True)))
+    host.arq.on_cycle()
+    assert peer.frames[-1][:3] == (0, 100, "BK")
+    answer(host, pactor1.CS_ACK_A)
+    assert peer.frames[-1][:3] == (1, 100, 0xAA)
+
+
 def test_new_contact_resets_header_phase():
-    host, peer = after_breakin()
+    host, peer = reversed_by_speeddown()
     answer(host, pactor1.CS_ACK_A)
     answer(host, pactor1.CS_SPEED)
     assert host._p1_header_inverted and host._p1_tx.speed is SpeedExchange.TRIAL_200
@@ -173,7 +220,7 @@ def test_changeover_packet_ends_trial_only_if_accepted(crc_ok):
 
 @pytest.mark.parametrize("protocol", [ptc.Protocol.PACTOR2, ptc.Protocol.PACTOR3])
 def test_leaving_pactor1_ends_speed_trial_without_resetting_header(protocol):
-    host, _ = after_breakin()
+    host, _ = reversed_by_speeddown()
     answer(host, pactor1.CS_ACK_A)
     answer(host, pactor1.CS_SPEED)
     host.protocol = protocol
@@ -229,7 +276,7 @@ def test_sustained_200_baud_and_second_changeover_render_without_byte_loss(tmp_p
     # An independent peer follows the transmitted counter, including the first
     # 200 Bd ACK after CS4 and the wrap from counter3 to counter0.
     for seq in (2, 3, 0, 1, 2, 3):
-        assert peer.frames[-1][:3] == (seq, 200, 0x55 if seq & 1 else 0xAA)
+        assert peer.frames[-1][:3] == (seq, 200, 0xAA if seq & 1 else 0x55)
         received.extend(wire_packet(peer))
         answer(host, seq & 1)
     received.extend(wire_packet(peer))  # the peer's BK acknowledges this block
@@ -244,14 +291,14 @@ def test_sustained_200_baud_and_second_changeover_render_without_byte_loss(tmp_p
     assert peer.frames[-1][:3] == (0, 200, "BK")
     received.extend(wire_packet(peer))
     answer(host, pactor1.CS_ACK_A)
-    assert peer.frames[-1][:3] == (1, 200, 0x55)
+    assert peer.frames[-1][:3] == (1, 200, 0xAA)
     first = wire_packet(peer)
     answer(host, pactor1.CS_ACK_A)  # lost ACK: repeat keeps count, header, field
-    assert peer.frames[-1][:3] == (1, 200, 0x55)
+    assert peer.frames[-1][:3] == (1, 200, 0xAA)
     assert wire_packet(peer) == first
     received.extend(first)
     answer(host, pactor1.CS_ACK_B)
-    assert peer.frames[-1][:3] == (2, 200, 0xAA)
+    assert peer.frames[-1][:3] == (2, 200, 0x55)
     received.extend(wire_packet(peer))
     assert len(received) == 213
     assert received == payload[:213]

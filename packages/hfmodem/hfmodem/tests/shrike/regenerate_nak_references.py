@@ -48,11 +48,21 @@ def main():
         e for e in prerender(result['emissions']) if e['audio_start'] not in neutral_at])
     row['ordinary_waveform_reference'] = normal.trace_reference([
         e for e in waves if e['at'] not in neutral_at])
+    row['decision_digest'] = normal.trace_digest([
+        (e['event'], e['at'], e.get('kind'), e.get('word'), e.get('state'), e.get('reason'))
+        for e in result['events'] if e['event'] in ('Keyed', 'Decision')])
+    row['without_requests_decision_digest'] = normal.trace_digest([
+        (e['event'], e['at'], e.get('kind'), e.get('word'), e.get('state'), e.get('reason'))
+        for e in records['off'][0]['events'] if e['event'] in ('Keyed', 'Decision')])
+    row['neutral'] = neutral
+    row['ordinary_emission_count'] = sum(
+        e['audio_start'] not in neutral_at for e in result['emissions'])
+    row['ordinary_waveform_count'] = sum(e['at'] not in neutral_at for e in waves)
     row['heard_reference'] = normal.trace_reference(protocol_heard(result['heard']))
     row['without_requests_heard_reference'] = normal.trace_reference(
         protocol_heard(records['off'][0]['heard']))
     data['onair-1003-1110']['word_waveform'] = dict(
-        samples=11709, dtype='<f8', fingerprint=fingerprint(p4robusttx.robust_word('X27')))
+        samples=11709, dtype='<f8', fingerprint=fingerprint(p4robusttx.robust_word('X27', word_render='stock')))
     path.write_text(json.dumps(data, indent=2, allow_nan=False) + '\n')
     signal.alarm(0)
 

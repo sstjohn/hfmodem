@@ -19,7 +19,7 @@ shown in a detail view, must come from that contact’s own logs and use
 
 Publication requires a reviewed, original contact that moved mail: a Winlink
 message sent with the far end's `FF` or a destination receipt, or received. A
-VarAC contact must move a file: a VarAC file or VMail completed in either
+VARA chat contact must move a file: a VARA chat file or VMail completed in either
 direction and confirmed in the session record. Peer frames, controls, a
 greeting and an acknowledged close alone do not qualify. A proposal, FS
 acceptance, prepared body or locally printed upgrade does not establish a
@@ -36,7 +36,7 @@ Record `tx_audio.entirely_synthesized: true` with evidence references covering
 the full contact. A logbook entry, recording or machine transcript alone
 does not provide that proof. The publication rule applies after these checks.
 
-Record the waveform as `VARA`, the activity as `VarAC chat`, and bind
+Record the waveform as `VARA`, the activity as `VARA chat`, and bind
 `chat_exchange` to the original UTC contact interval and line references for
 received text, known transmitted text and its ARQ receipts, or the acknowledged
 close. Mark only received text `decoded`; mark peer-receipted local text
@@ -48,10 +48,10 @@ Retain later unacknowledged text internally; admitting a contact does not imply
 an acknowledged radio close. A missing contact end does not invalidate an
 otherwise evidenced exchange.
 
-The 2026-12-05 VarAC review re-decides all 85 retained candidates using original
+The 2026-12-05 VARA chat review re-decides all 85 retained candidates using original
 session events, host receipts, modem logs and exact native-arm provenance;
-`chat_review` records each decision's references and hashes. VarAC's own logbook
-(ADIF on the Windows station) **has not been cross-checked yet because that
+`chat_review` records each decision's references and hashes. The Windows station's
+VARA chat ADIF log **has not been cross-checked yet because that
 machine is unreachable**. No missing Windows record is inferred from this review.
 The review selected 15 candidates (previously 4), from October 24 through November 8,
 2026: 12 on 20 m and 3 on 40 m. The 70 holds comprise 21 local/unattributed
@@ -66,7 +66,7 @@ To repeat only this review, without reading or exporting recordings:
 
 ```sh
 nice -n 19 python3 site/tools/recover_logbook.py \
-  --source-root /path/to/original/hfmodem --varac-only --overwrite
+  --source-root /path/to/original/hfmodem --vchat-only --overwrite
 ```
 
 Missing headers are an identity gap, not an automatic disqualification. Join
@@ -78,12 +78,16 @@ session's send, even when its local receipt was unconfirmed. Preserve the
 transcript's original facts separately, including incomplete subsequent mail
 and unconfirmed close. Match a unique peer/session within the subject's minute
 (allow up to 90 seconds for launch clocks); an ambiguous match stays held.
+When the delivered message names no gateway or session, its MID binds to the
+single retained session in which the gateway accepted that MID (FS) and the
+body was transmitted, provided the destination received it after that
+transmission; a MID transmitted in more than one session stays held.
 An outbound message to the station, an undated summary, a nearby failed attempt
 or a prepared message does not establish a completed radio pickup or send.
 Never publish the private Gmail evidence, its subjects, or background logs.
 
 `recover_logbook.py` rechecks the header-only holds, joins retained metadata,
-and applies the reviewed destination-mail and VarAC evidence selections. It
+and applies the reviewed destination-mail and VARA chat evidence selections. It
 does not export audio. Regenerating the catalogue requires `--overwrite`:
 
 ```sh
@@ -117,7 +121,7 @@ relative path, exact byte count and SHA-256 in the catalogue.
 The operator-approved publication lives in Cloudflare R2 bucket `hfmodem-audio`
 (account `0eeb04549c16550c6de403e92d6447ea`), served at
 `https://audio.ssj.lol/`. The durable local export is
-`/Users/saul/radio/logbook-audio`; keep recordings and derivatives outside Git.
+`/path/to/media`; keep recordings and derivatives outside Git.
 The Pages workflow sets this public base only for its build. Local builds with
 no base continue to hide unpublished players.
 
@@ -150,7 +154,9 @@ Use `--mail-date YYYY-MM-DD` to append completed mail from one UTC date
 without re-curating earlier contacts. The importer follows transcript references
 from native arms and resolves synced station paths under `--source-root`.
 `--deliveries` accepts a private JSON object mapping contact IDs to reviewed
-destination MIDs. The MID must match the original transcript. The scoped import
+destination MIDs. The MID must match the original transcript. A receipt that
+names no session is an object with the `mid` and the destination's
+`received_utc`. The scoped import
 keeps transcript text private and uses only the finalized receive lane for
 indexed recordings. When that lane has multiple segments, a private staged WAV
 preserves the sample clock by filling only indexed gaps with silence.
@@ -166,8 +172,8 @@ To fill missing pinned whole-recording derivatives without rerunning curation:
 
 ```sh
 nice -n 19 python3 site/tools/import_logbook.py \
-  --source-root /Users/saul/src/radio/hfmodem \
-  --audio-directory /Users/saul/radio/logbook-audio --export-selected-audio
+  --source-root "$PWD" \
+  --audio-directory /path/to/media --export-selected-audio
 ```
 
 This verifies existing derivatives and the original source hash, requires the
@@ -179,7 +185,7 @@ With Wrangler OAuth already logged in, upload new selected assets idempotently:
 
 ```sh
 python3 site/tools/publish_logbook_audio.py \
-  --audio-directory /Users/saul/radio/logbook-audio --workers 4
+  --audio-directory /path/to/media --workers 4
 ```
 
 The command validates all admitted `store: "audio"` files, then skips public
@@ -213,7 +219,8 @@ estimate, not a catalogue limit. Longer recordings change that estimate; the
 base URL can change without changing entry identities or existing example URLs.
 
 PSK31 and digital voice are not shipped operator modes in this checkout.
-PACTOR-2 bridge openings followed by P3 mail remain P3 contacts. The retained
+PACTOR-2 bridge openings followed by P3 mail remain P3 contacts. Mail whose
+proposal was keyed on the PACTOR-4 link is a PACTOR-4 contact. The retained
 P4 greetings and probes do not establish a completed payload contact. WC9P's
 later audit correction and the original transcript both leave its transfer
 unconfirmed; it remains held.
@@ -234,7 +241,7 @@ listening copy or a retained full-resolution waterfall if the original is
 unavailable. Image files and their staging index belong outside Git.
 
 ```sh
-LOGBOOK_AUDIO_DIR=/Users/saul/radio/logbook-audio \
+LOGBOOK_AUDIO_DIR=/path/to/media \
 nice -n 19 python3 site/tools/render_logbook_spectra.py render \
   --source-root /path/to/original/hfmodem --output /path/to/staged-spectra
 ```
@@ -334,12 +341,12 @@ every catalogue entry. There is no separate ledger recording player.
 Generate staged artifacts from the pinned original PCM before the site build:
 
 ```sh
-memory_pressure | tail -1
 LOGBOOK_AUDIO_BASE=http://127.0.0.1:59069/audio/ \
-HEAVY_TREE=/Users/saul/src/radio/hfmodem-logbook HEAVY_LANE=logbook HEAVY_SLOTS=1 \
-sh ~/.cache/hfmodem-conductor/heavy-int.sh 19 \
-  /Users/saul/src/radio/hfmodem/.venv/bin/python site/tools/recorded_exchange.py \
-  --source-root /Users/saul/src/radio/hfmodem --site-output /path/to/logbook-site
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1 ACCELERATE_NUM_THREADS=1 \
+nice -n 19 \
+  .venv/bin/python site/tools/recorded_exchange.py \
+  --source-root "$PWD" --site-output /path/to/logbook-site
 ```
 
 The worker processes a representative with PCM from each mode first, then the

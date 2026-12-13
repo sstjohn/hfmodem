@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """VE3KPG-80 0924-0033: our proposal leg, the counters under it, and the turn after.
 
-`working/onair-0923-1933/pactor-current-ve3kpg-80-pounce-20260924T003320Z.log`,
+`data/evidence/1284cca93acdc7afa86eaa4cc71273e1405f5d4c02eab41edbda9a894e18e6f1/pactor-current-ve3kpg-80-pounce-20260924T003320Z.log`,
 --p3-mail --long-cycle --speed-policy stock. The gateway answered TX35 (c1) and
 TX37 (c2) with CS4; the stock gear hold read both as repeat requests, re-cut each
 counter to 5 bytes and requeued 18, and VE3KPG received

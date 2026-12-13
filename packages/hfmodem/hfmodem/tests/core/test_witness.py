@@ -319,7 +319,7 @@ def test_with_no_peer_named_it_claims_nothing_about_the_peer():
 
 # -- the lag is a track, not a fresh search around the caller's guess ----------
 #
-# `captures/onair-0826-1041`: a PACTOR arm where both stations keyed on the same
+# `data/evidence/f5cef15e669166a38a02912af72725d7190a179dc2bab6094e3105eb0ecada6b`: a PACTOR arm where both stations keyed on the same
 # 1.25 s raster for the whole session. A key-down mask of that correlates with
 # itself one whole cycle away nearly as well as at zero, and every window was
 # searched +-2 s around one fixed guess -- three peaks on the menu. The run

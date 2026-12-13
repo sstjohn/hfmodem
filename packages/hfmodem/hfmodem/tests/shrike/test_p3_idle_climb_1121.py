@@ -8,8 +8,10 @@ with every byte already in flight, and we keyed the empty type-6 field a level
 up. WS8EOC 40 m 154106Z: CS4 at :736, SL4 idle at :744, 629/629 acknowledged
 at :768; K4MSU 80 m 040944Z: CS4 at :702, SL4 idle at :710. Neither peer read
 the second SL4 idle, and two repeats and three CS5s (6 long cycles, 22.5 s)
-walked it back to SL1 (154106Z:744-854, 040944Z:710-820). WS8EOC 154425Z,
-after our 3-byte break-in: SL1->SL2 at :1528 and SL2->SL3 at :1549, both 0 B.
+walked it back to SL1 (154106Z:744-854, 040944Z:710-820). The answer to our
+changeover is not such a step: it names the level the turn opens at, idle or
+not. WS8EOC 154425Z, after our 3-byte break-in: SL1->SL2 at :1528 and
+SL2->SL3 at :1549, both 0 B.
 
 The scenes start from the field the first recorded CS4 answers, with the
 bytes the arm still had queued, and feed the recorded words in order.
@@ -33,9 +35,9 @@ class Wire(Sender):
 
 
 def arm_log(arm):
-    logs = sorted(evidence.OPERATOR_DATA.glob(f'working/onair-*/pactor-*-{arm}--*.log'))
+    logs = sorted(evidence.optional_path('data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88').glob(f'onair-*/pactor-*-{arm}--*.log'))
     if not logs:
-        evidence.require_input(evidence.OPERATOR_DATA / 'working' / f'pactor-*-{arm}--*.log')
+        evidence.require_input(evidence.optional_path('data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88') / f'pactor-*-{arm}--*.log')
     return logs[0]
 
 
@@ -125,7 +127,10 @@ def test_the_recorded_cs4s_hold_the_even_trial_until_fallback(
     assert host.arq.speed_level == 2
 
 
-def test_ws8eoc_154425_break_in_turn_stays_at_sl1_on_idle_fields():
+def test_ws8eoc_154425_break_in_turn_opens_at_sl3_on_idle_fields():
+    """The CS4 answering our changeover sets the opening level, idle or not
+    (PIII_Complete_1 9.023 s). Flown at SL2, the idle field drew CS4 again;
+    the SL3 field after it drew the gateway's break-in."""
     words, fields = recorded('20261121T154425Z', 1519, 1557)
     assert words == [(1519, 4), (1542, 4)]
     assert fields == [(1528, 2, 1, 6, 0), (1549, 3, 2, 6, 0)]
@@ -134,15 +139,16 @@ def test_ws8eoc_154425_break_in_turn_stays_at_sl1_on_idle_fields():
     cycle(host, 4)
     host.arq.on_host_over()
     cycle(host, 4)
-    assert keyed(seam) == [(1, 1, 0), (1, 1, 0)]
+    assert keyed(seam) == [(3, 1, 0), (3, 1, 0)]
     assert seam.frames[0] == seam.frames[1]
-    assert host.arq.speed_level == 1
-    assert not any('MAXTry' in line or 'next level' in line for line in host.log_lines)
+    assert host.arq.speed_level == 3
+    assert 'CS4 again on counter 1 at SL3 is no acknowledgement -> repeat, ' \
+           '0B unacknowledged' in host.log_lines
     # Past the recorded words: the offer waits for the idle field's own word.
     cycle(host, 2)
-    assert keyed(seam, 2) == [(1, 2, 0)]
+    assert keyed(seam, 2) == [(3, 2, 0)]
     assert seam.frames[-1][1] & spec.STATUS_CHANGEOVER
-    assert host.arq.speed_level == 1
+    assert host.arq.speed_level == 3
 
 
 def test_a_data_field_climbs_as_before():

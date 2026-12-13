@@ -36,5 +36,6 @@ def test_recorded_chirp_counter_words_ignore_protocol_history():
         words.append(m.keyed().word)
         if at == 2208752:
             once = list(delivered)
-    assert words == ['X27', 'V27', 'X27', 'V27', 'X27', 'V27', 'X27', 'X27']
+    # The repeated 0x03 draws the other word too: mon 4064.474 X27, 4068.219 V27.
+    assert words == ['X27', 'V27'] * 4
     assert delivered == once

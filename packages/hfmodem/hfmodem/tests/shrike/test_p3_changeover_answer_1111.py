@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
+from hfmodem.tests.evidence import optional_path as evidence_path
 import json
 
 import pytest
@@ -410,9 +411,8 @@ def test_changeover_policy_leaves_other_protocols_unchanged(policy, protocol):
 @pytest.mark.parametrize('policy', ['cs4', 'cs5'])
 def test_recorded_ws8eoc_repeated_changeover_timing(tmp_path, policy):
     import re
-    from hfmodem.tests import evidence
 
-    directory = evidence.OPERATOR_DATA / 'working/onair-20261108T234755210382Z-e11d8b1e-3a27-4752-b2ef-859bfc8941cc'
+    directory = evidence_path('data/evidence/f21e9eec503a26a26354772c4f83a877f4692526a47d7e195ef11f8df2823ea1')
     logs = sorted(directory.glob('*.log'))
     if not logs:
         pytest.skip('optional WS8EOC 11-08 23:48Z operator recording is absent')

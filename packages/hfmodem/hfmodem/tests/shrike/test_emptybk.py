@@ -7,11 +7,11 @@ Five transcripts run the same three cycles, four of them before `443c3c1` and
 one after: the gateway keys a CS3-headed packet carrying counter 0 and no field
 at all, then a zero-byte `status=0x41 (cnt=1 BK)` inviting us back, and the link
 turns around. WS8EOC on 2026-08-29
-(`working/onair-0829-2317/pactor-night-12-ws8eoc-80m-bits0.log:146-164`,
-`working/onair-0829-2319/pactor-night-13-ws8eoc-80m-bits0.log:95-177`), VE1YZ on
-2026-09-02 (`working/onair-0902-2347/pactor-night-10-ve1yz-mail2.log:159-174`),
+(`data/evidence/440fa7f06cbf81a3240f7e27d54d9b9b1c0098acd76aedc7c87c2e47194823fa/pactor-night-12-ws8eoc-80m-bits0.log:146-164`,
+`data/evidence/f337aefdd163708904307e5496df348818c4d2f2052ab5e2f599adfe95727854/pactor-night-13-ws8eoc-80m-bits0.log:95-177`), VE1YZ on
+2026-09-02 (`data/evidence/6b2378c90e9a2c809d28bb7230f159f3bf01de07cc649f68e96b2c1e90e19b9f/pactor-night-10-ve1yz-mail2.log:159-174`),
 and KB5LZK on 2026-09-03, the first arm to fly the counter rule
-(`working/onair-0903-1051/pactor-day-05-kb5lzk-mail.log:142-158`): `TX[14] P1
+(`data/evidence/5ca0fccaf71ab04a431b5402fc316738f13661bf19b8ce42bae862c7730ca8e4/pactor-day-05-kb5lzk-mail.log:142-158`): `TX[14] P1
 CS1` against the counter-0 packet, and our own changeover packet -- never a
 codeword -- against the counter-1 one.
 
@@ -154,7 +154,7 @@ def the_second_changeover_answers_the_same_way() -> None:
     The gateway takes the channel, we take it back on its invitation, and it
     takes it back again -- and the counter-0 packet opening that third stint is
     acknowledged by the number it carries, not by how many packets the link has
-    seen (`working/onair-0902-2342/pactor-night-09-ve1yz-mail.log:323-360`).
+    seen (`data/evidence/4ad25e42f3df3ac0583e5d518334ab3b4517f1d5ff76e18b281291b069f804f0/pactor-night-09-ve1yz-mail.log:323-360`).
     """
     host, peer = _the_gateway_takes_the_channel()
     host.on_rx_event(_packet(1, b"", changeover_request=True))

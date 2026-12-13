@@ -380,7 +380,7 @@ def test_full_long_registry_enrichment_delivers_once_and_keeps_repeat_ack(kind, 
     from hfmodem.tests.shrike.test_p4turn import machine
 
     rx = receiver(FS)
-    turn, _ = machine(role='irs', data='body', chirp_ack='parity', long_ack='counter-even-t27')
+    turn, _ = machine(role='irs', data='body')
     received = []
     turn.adapter.host = SimpleNamespace(deliver=received.append, supervisor=lambda *a: None)
     old = Observation(kind, FS, 0, FS, FS, 3.28, 0., .8)
@@ -404,10 +404,10 @@ def test_full_long_registry_enrichment_delivers_once_and_keeps_repeat_ack(kind, 
     assert rx.clock.next_due == FS+shift
     turn.observe(records[0], now=due-turn.lead if late else
                  FS+shift+round(3.4*FS)-turn.lead-round(.010*FS))
-    # B1: a counter-0 chirp takes V27 by parity and a counter-0 long T27; a
+    # The read draws X27 behind V27, as a normal's does (B2 28:37.817); a
     # late frame keys in its own slot, so its repeat answers on the repeat's
     # raster, not a deferred one.
-    expected = 'V27' if kind == Kind.CHIRP else 'T27'
+    expected = 'X27'
     due = FS+shift+round(3.4*FS)
     proposal = turn.decide(due-turn.lead)
     if late:

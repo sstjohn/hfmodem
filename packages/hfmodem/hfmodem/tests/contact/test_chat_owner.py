@@ -8,7 +8,7 @@ import pytest
 
 from hfmodem.contact.chat_owner import retune_owner
 from hfmodem.contact.chat_link import LinkEvent
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.tests.contact.test_vchat import Desk
 from hfmodem.tests.contact.test_chat_link import advance
 
 

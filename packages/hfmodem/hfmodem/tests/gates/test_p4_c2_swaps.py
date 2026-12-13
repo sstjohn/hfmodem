@@ -81,7 +81,7 @@ def test_optional_all_original_reference_entries():
             assert a.astype('<u2').tobytes()==b.astype('<u2').tobytes()
 
 
-def test_unresolved_proof_is_not_reported_as_recovered_recipe():
+def test_unresolved_proof_is_not_reported_as_verified_recipe():
     result = subprocess.run([sys.executable,'-m','hfmodem.shrike.c2proof','--cc','compiler-that-does-not-exist',
                              'verify','1160'],capture_output=True,text=True)
     assert result.returncode == 3

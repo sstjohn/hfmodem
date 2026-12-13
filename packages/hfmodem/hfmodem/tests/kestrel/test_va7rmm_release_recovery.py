@@ -104,30 +104,63 @@ def heard(c, clock, burst):
         c.on_rx_stream(wave[at:at+960])
 
 
-@pytest.mark.parametrize('idle', [False, True], ids=['release', 'f20'])
-def test_the_answerers_ask_behind_our_unheard_release_draws_it_again(clock, idle):
+@pytest.mark.parametrize('idle, record, grant', [
+    (False, 4, F.SESSION_TURN_RELEASE), (True, 4, F.SESSION_TURN_RELEASE),
+    (True, 1, F.SESSION_DRAINED)], ids=['release', 'f20', 'f20-low'])
+def test_the_answerers_ask_behind_our_release_draws_the_traffic_release(clock, idle, record, grant):
     """Kestrel answering Kestrel, OpenSlot air loop at 3 dB moderate fading,
     2026-11-10: our release faded, the answerer asked three times and the
-    caller keyed nothing. A caller keys its release again (VA7RMM)."""
+    caller keyed nothing. A caller keys its release again (VA7RMM). Behind
+    our f20 the ask is for the turn, and the answer is the release's traffic
+    member, never the f20 again (N4WFF 2026-12-11)."""
     h, _ = pending(clock)
     h._link_high_speed, h._rec500 = True, 4
     h._lead = A.VB6Rnd(F.lead_state(h.caller, True, '500'))
     c, cio = caller(clock)
+    c._rec500 = record
     assert c._release_turn(idle=idle)
-    release = cio.sent[-1]
     clock.now += A._IDLE_POLL_S + .01
     h.idle_keepalive()
     heard(c, clock, h.io.sent[-1])
     assert len(cio.sent) == 2, cio.msgs[-3:]
-    np.testing.assert_array_equal(cio.sent[-1], release)
+    answer = M.synth_burst('W9SSJ', F.for_bw(grant, '500'))
+    np.testing.assert_array_equal(cio.sent[-1], answer)
     assert c.turn == A._TURN_PEER and c._tx_pending is None
-    wave = np.r_[np.zeros(4800), release, np.zeros(12000)]
+    wave = np.r_[np.zeros(4800), answer, np.zeros(12000)]
     for at in range(0, len(wave), 960):
         clock.now += .02
         h._stream_responder_control(wave[at:at+960])
-    # The answerer took the handover it was asking after.
+    # The answerer took the turn it was asking for, and its DATA is on the air.
     assert h._answer_owed is None, h.io.msgs[-3:]
-    assert (h._tx_pending is not None) is not idle, h.io.msgs[-3:]
+    assert h._tx_pending is not None, h.io.msgs[-3:]
+
+
+@pytest.mark.parametrize('bw', ['2300', '2750'])
+def test_each_ask_behind_our_11_symbol_handover_draws_the_frame_13_grant(clock, bw):
+    io = _IO()
+    c = A.VaraStationHandshake(['VA7RMM'], io, bw=bw, chat=True)
+    c.role, c.caller, c.called = 'initiator', 'VA7RMM', 'W9SSJ'
+    c.state, c.step, c.turn = A.VaraState.CONNECTED, A._I_CONNECTED, A._TURN_PEER
+    c._released = c._handed_high = True
+    ask = M.synth_burst('VA7RMM', F.for_bw(F.SESSION_TURN_REQUEST_RESPONDER, bw))
+    grant = M.synth_tone_pairs(F.caller_turn_grant('W9SSJ', bw))
+    for n in (1, 2):
+        heard(c, clock, ask)
+        assert len(io.sent) == n, io.msgs[-3:]
+        np.testing.assert_array_equal(io.sent[-1], grant)
+        assert c.turn == A._TURN_PEER and c._handed_high
+
+
+def test_a_chat_off_grant_behind_our_f20_waits_for_its_answer(clock):
+    c, cio = caller(clock)
+    c.chat = False
+    assert c._release_turn(idle=True)
+    ask = M.synth_burst('VA7RMM', F.for_bw(F.SESSION_TURN_REQUEST_RESPONDER, '500'))
+    heard(c, clock, ask)
+    np.testing.assert_array_equal(
+        cio.sent[-1], M.synth_burst('W9SSJ', F.for_bw(F.SESSION_TURN_RELEASE, '500')))
+    assert not c._release_answer_due
+    assert c._ask_not_before > clock.now + A._TURN_IDLE_WAIT_S - .5
 
 
 def test_the_ask_is_left_alone_while_we_hold_the_turn(clock):

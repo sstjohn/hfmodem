@@ -28,9 +28,29 @@ CAPTURES = {
 }
 
 
+def _lane_tape(capture, metadata):
+    """A lane recording: its segment's journal names the runs of audio held."""
+    from hfhost.recordings import extents
+    parts = []
+    for name in metadata['segments']:
+        stem = Path(name).stem
+        held = require_input(capture / f'.{stem}.pending.wav')
+        journal = extents(require_input(capture / f'.{stem}.pending.extents'), held)
+        assert journal.rate == FS
+        raw = held.read_bytes()
+        parts += [(first, np.frombuffer(raw, '<i2', count=count, offset=journal.payload + 2 * offset))
+                  for first, count, offset in journal.runs]
+    audio = np.zeros(max(first + len(pcm) for first, pcm in parts), np.float32)
+    for first, pcm in parts:
+        audio[first:first + len(pcm)] = pcm / 32768.
+    return audio
+
+
 def tape(capture, lane='stream.json'):
     metadata = json.loads(require_input(capture / lane).read_text())
     assert metadata['samplerate'] == FS
+    if any('end_stream_sample' not in s for s in metadata['segment_artifacts'].values()):
+        return _lane_tape(capture, metadata)
     audio = np.zeros(max(s['end_stream_sample'] for s in metadata['segment_artifacts'].values()),
                      np.float32)
     for segment in metadata['segment_artifacts'].values():
@@ -213,11 +233,12 @@ def test_ve3kpg_greeting_opens_chain_and_reads_long_arm():
 
 
 def test_ws8eoc_unread_normal_long_word_and_ledger_onsets():
-    """The 10-10 data-chain rule repeats V27 even across the LONG form."""
+    """An unread slot keys the last word again, across the LONG form too
+    (k0078b V27 x30); here that is the X27 that took the 18.513 normal."""
     probe = replay('ws8eoc')
     keys = [e for e in probe.link_events if e['event'] == 'Keyed' and 24 < e['at'] / FS < 32]
     assert len(keys) == 3
-    assert [e['word'] for e in keys] == ['V27'] * 3
+    assert [e['word'] for e in keys] == ['X27'] * 3
     assert all(e['purpose'] == 'repeat-request' and e['ack_identity'] is None for e in keys)
     ledger = json.loads(require_input(Path(__file__).with_name('fixtures') /
                                       'p4-long-ledger-1111/frames.json').read_text())['frames']

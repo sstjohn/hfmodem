@@ -10,7 +10,7 @@ FT-891 is set for. It is REFUTED, on recorded audio, and both halves of the
 refutation are benched below.
 
 THE OFF-AIR EVIDENCE, which is what actually answers it (measured 2026-08-14 over
-`captures/onair-0803-*/kiwi.wav` and `logs/onair/witness-pactor-ws8eoc.wav` --
+`data/evidence/f6d7701156ac7649a917697d73d4d11598fe75aed2411f12945c6602e7532ff2/kiwi.wav` and `logs/onair/witness-pactor-ws8eoc.wav` --
 a KiwiSDR at KF8KK-2, Empire MI, 103 mi away, hearing our own transmitter):
 
   * nine connect bursts across four recordings decode to `Connect(callsign=
@@ -38,7 +38,7 @@ the HOLDBACK, exactly, and it is arithmetic rather than jitter:
   * `wait_until(boundary - settle_n)` then finds its deadline already gone and
     returns immediately, so the keyed lead comes out at `settle - holdback`.
 
-Corpus-wide, over 89 session logs under `captures/` and `working/` (measured
+Corpus-wide, over 89 session logs under `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` and `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` (measured
 2026-08-14): all 89 first connects, which pass `at=None` and never touch that
 path, keyed 39-40 ms; all 746 gridded bursts keyed 26-34 ms, median 30. Neither
 population reaches the other's range. `holdback` is 13 ms on this machine and
@@ -309,7 +309,7 @@ def test_the_connect_burst_never_goes_through_that_path() -> None:
 
 # -- intended against emitted, on the transmit side alone ------------------
 #
-# `working/txwitness` measured 21 of 71 keyings of 2026-08-15 putting 0.02 s on
+# `data/evidence/1f3f2ff1770830da4e50c735407105aa65475b83b380c09c2e6138026d8d0829` measured 21 of 71 keyings of 2026-08-15 putting 0.02 s on
 # the air where 0.1 s was intended, with dead carrier to 94% of the keying, and
 # it was read as a transmit fault. It is not one. That instrument requires BOTH
 # FSK tones inside the same 20 ms step, and PACTOR-1 sends mark or space and

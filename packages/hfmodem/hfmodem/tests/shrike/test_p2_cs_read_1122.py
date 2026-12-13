@@ -3,7 +3,7 @@
 
 """Stock PACTOR-2 control signals, read where and as stock sends them.
 
-WHERE. HB9AK's SL3 keyboard QSO (`rf-corpus/p2hunt/hb9ak_055246_c1500.wav`),
+WHERE. HB9AK's SL3 keyboard QSO (`hb9ak_055246_c1500.wav`),
 heard by a third station, puts every answer's phase reference 892.15 ms behind
 the packet's (n=26, IQR 0.3 ms). By the triangle inequality that bounds the
 stock IRS turnaround, and the ISS sees the answer that plus the round trip.

@@ -289,6 +289,7 @@ def test_launcher_aged_identity_completes_before_pending_rpr_burst(
     monkeypatch.setattr(link.access, 'contend', lambda *args: True)
     monkeypatch.setattr(link, '_fresh', lambda: None)
     monkeypatch.setattr(link, '_eligible', lambda: True)
+    st.arbiter.identity.note_transmitted()
     st.arbiter.identity._last -= 10_000
     packet = RprRequest(1, ui_frame('TACTIC', 'CQ', b'after identification'),
                         RequestState(), time.monotonic())
@@ -322,6 +323,7 @@ def test_launcher_aged_identity_completes_before_pending_rpr_burst(
         assert st.arbiter.identity.due
         assert packet.state.value == 'waiting' and packet.completion is None
         st._identify_if_due()
+        st.arbiter._errand.join(30)
         assert not st.arbiter.identity.due
         resume.set()
         worker.join(30)

@@ -14,23 +14,31 @@ from hfmodem.tests.shrike.test_p4turn import FS, machine, word
 from hfmodem.tests.shrike.test_p4_data_turn_0930 import CYCLE, T, receive, sending
 from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
 from hfmodem.tests.shrike.test_p4_breakin_v27_0929 import GRID
-from hfmodem.tests.shrike import p4_stock_peer as stock
 from hfmodem.tests.evidence import CAPTURES
 
 
-def test_iss_word_parity_property():
+@pytest.mark.parametrize('heard', [None, 'X27', 'V27'])
+def test_iss_word_different_from_the_last_heard_takes_the_packet(heard):
+    # k0003 1526.161 V27 then 1527.411 X27 to v13; S2 37.460 W27 and 63.720 T27
+    # take SF8 packets.
     for counter in range(4):
-        for name in ('X27', 'V27', 'T27', 'U27', 'Z27', 'Y27'):
-            m, a = machine(data='body',  normal_ack='parity')
+        for name in ('X27', 'V27', 'T27', 'W27', 'U27', 'Z27', 'Y27'):
+            m, a = machine(data='body')
             a.on_host_data(b'packet')
             m.counter = counter
             m._first_data = False   # V27 acks a turn's first body (test_p4_ack_rule_1121)
             m._data(0)
             m.keyed()
+            m._heard = heard
             m.observe(word(name, T, responds_to=0), now=T+12000)
-            accepted = name == ('V27' if counter & 1 else 'X27')
-            assert m.counter == (counter+accepted) % 4, (counter, name)
+            accepted = name in ('X27', 'V27', 'T27', 'W27') and name != heard
             assert a._buffer_raw == (0 if accepted else 6), (counter, name)
+            if name == 'Z27':
+                # A refused normal short goes again behind the short one
+                # counter past it: v8 behind c1 (S1 93.350).
+                assert (m._next.value, m.outbox.inflight) == (8 + (1 - counter) % 4, b'')
+                continue
+            assert m.counter == (counter+accepted) % 4, (counter, name)
             assert m.outbox.inflight == (b'' if accepted else b'packet')
 
 
@@ -50,6 +58,7 @@ def test_0058_v27_to_the_first_body_delivers_counter_zero():
 def test_0058_v27_seed_never_delivers_a_later_packet():
     m, a = sending(b'proposal'*15)
     m._first_data = False
+    m._heard = 'V27'
     original = a._buffer_raw
     for _ in range(12):
         last = m.last
@@ -86,9 +95,10 @@ def test_two_z27_refusals_close_without_committing():
 
 
 @pytest.mark.parametrize('answered', [False, True])
-def test_late_wrong_parity_never_commits(answered):
+def test_late_repeated_word_never_commits(answered):
     m, a = sending()
     m._first_data = False   # V27 acks a turn's first body (test_p4_ack_rule_1121)
+    m._heard = 'V27'
     early = word('V27', T, partial=True, responds_to=0)
     m.observe(early)
     if answered:
@@ -150,7 +160,6 @@ def test_recorded_x27_repeat_through_real_iss_data_driver(monkeypatch, arm):
     tx.p4_probe.handoff_audio = stream.pos-FS, audio[stream.pos-FS:stream.pos].copy()
     tx.p4_link_options.p4_data = 'body'
 
-    tx.p4_link_options.p4_normal_ack = 'parity'
     tx.p4_link_options.p4_link_timeout = 9
     tx.p4_link_host.arq.on_host_data(b''.join(bytes.fromhex(e['payload']) for e in bodies[:3])+b'end'*30)
     rx = tx.sessrx.p4
@@ -164,7 +173,7 @@ def test_recorded_x27_repeat_through_real_iss_data_driver(monkeypatch, arm):
         rx.note_emission(Emission(Kind.BODY, Role.ISS, request, 38286/FS))
     monkeypatch.setattr(P4Turn, '__init__', begin)
     transmit = tx._tx
-    waves, sent = [], []
+    waves, sent, shorts = [], [], []
     def transmit_audio(wave, label):
         waves.append(wave.copy())
         transmit(wave, label)
@@ -180,20 +189,17 @@ def test_recorded_x27_repeat_through_real_iss_data_driver(monkeypatch, arm):
                 # Stock keys header B on every copy after a packet's first.
                 again = prev is not None and prev.kind == Kind.NORMAL and prev.status == p.status
                 np.testing.assert_array_equal(waves[-1], p4shorttx.short_packet(p.payload, p.status, header="B" if again else "A"))
-            if abs(p.stream_sample-(first+3*CYCLE)) < FS//100:
-                rx.cfo_hz = 0.
-                wave = stock.word('V27')
-                answer = p.stream_sample+T
-                audio[answer:answer+len(wave)] = wave
+        elif p.kind == Kind.SHORT:
+            shorts.append(p)
         return p
     monkeypatch.setattr(P4Turn, 'keyed', peer)
     onair._run_p4_link(tx, stream, GRID)
-    assert len(sent) >= 5
-    assert [p.status for p in sent[:5]] == [0, 1, 1, 1, 2]
-    assert sent[1].payload == sent[2].payload == sent[3].payload
-    assert abs(sent[3].stream_sample-(first+3*CYCLE)) < FS//1000
-    assert sent[0].kind == Kind.BODY and all(p.kind == Kind.NORMAL for p in sent[1:])
-    assert [p.stream_sample-sent[0].stream_sample for p in sent[:5]] == [i*CYCLE for i in range(5)]
+    assert [(p.kind, p.status) for p in sent] == [(Kind.BODY, 0), (Kind.NORMAL, 1), (Kind.NORMAL, 1)]
+    assert sent[1].payload == sent[2].payload
+    # The gateway's third word is Z27. A stock sender does not key the short a
+    # third time: VE3KPG went on to v8 in its next slot (S1 93.350).
+    assert shorts[0].value == 8 and abs(shorts[0].stream_sample-(first+3*CYCLE)) < FS//1000
+    assert [p.stream_sample-sent[0].stream_sample for p in sent+shorts[:1]] == [i*CYCLE for i in range(4)]
 
 
 def replay_data_turn(monkeypatch, arm, counter, index):
@@ -271,10 +277,11 @@ def test_recorded_refusals_end_data_loop_without_settlement(monkeypatch, arm, co
 
 
 @pytest.mark.parametrize('speculative', [False, True])
-def test_deferred_iss_data_ack_resolution_requires_parity(speculative):
+def test_deferred_iss_data_ack_resolution_requires_a_changed_word(speculative):
     m, a = machine(data='long')
     a.on_host_data(b'packet')
     m._first_data = False   # V27 acks a turn's first body (test_p4_ack_rule_1121)
+    m._heard = 'V27'
     m._data(0, State.ISS_DATA_ACK, Kind.BODY)
     m.keyed()
     early = word('X27' if speculative else 'V27', T, partial=True, responds_to=0)

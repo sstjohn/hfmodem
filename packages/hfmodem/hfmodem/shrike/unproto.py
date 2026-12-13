@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Device-free passive P1 acquisition and conservative stream continuity."""
+"""PACTOR-1 unproto: passive acquisition with conservative stream continuity, and the job a PTC keys."""
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import time
 
 import numpy as np
 
-from . import compress, p1rx, spec
+from . import compress, p1rx, pactor1, rup, spec
 
 
 @dataclass(frozen=True)
@@ -221,3 +221,92 @@ class Collector:
         if self._end is not None:
             self._base = self._end
         return out
+
+
+PERIOD_S = .9886
+"""Packet start to packet start in an SCS unproto job, the mean over the N1ZZZ,
+WB2YZX, KJ5XF and NC3Z jobs and KJ5XF's broadcast at both receivers
+(fixtures/unproto-1203). The 29 ms between bursts carries no tone."""
+
+COPIES = 2
+"""Copies of each field: the PTC-IIIusb default `1*2` [6.100], and what every
+recorded SCS job sent."""
+
+MAX_COPIES = 5
+
+
+def _plan(data: bytes, baud: int):
+    """(field, counter, header) for each field an SCS PTC keys for `data`.
+
+    Every recorded job opens on an idle Huffman field with counter 1 and
+    header 0x55; both advance with each new field. A field is Huffman-coded
+    when that carries more characters than ASCII or all that remain, as the
+    recorded tails are even where ASCII takes fewer bits. A job ends on a
+    field holding fill, so data that fills its last field exactly is followed
+    by one more idle field (WB2YZX, KJ5XF).
+    """
+    n = pactor1.DATA_FIELD[baud]
+    def coded(chars, data_type):
+        return compress._encode_candidate(chars, n, data_type, False, spec.Protocol.PACTOR1)
+    idle = coded(b'', spec.DataType.HUFFMAN)
+    fields, chars = [idle], compress.transparent(data)
+    while chars:
+        plain, huffman = coded(chars, spec.DataType.ASCII_8BIT), coded(chars, spec.DataType.HUFFMAN)
+        fields.append(huffman if huffman.consumed == len(chars) or huffman.consumed > plain.consumed
+                      else plain)
+        chars = chars[fields[-1].consumed:]
+    if fields[-1].bits == 8 * n:
+        fields.append(idle)
+    return [(f, (i + 1) & 3, pactor1.SYNC_HEADER if i % 2 == 0 else pactor1.DATA_HEADER)
+            for i, f in enumerate(fields)]
+
+
+def packets(data: bytes, baud: int = 100) -> list[bytes]:
+    """The wire packets of one job, each once."""
+    return [pactor1.data_packet(f.data, baud, count, f.data_type, header=header)
+            for f, count, header in _plan(data, baud)]
+
+
+def seconds(data: bytes, baud: int = 100, copies: int = COPIES) -> float:
+    """How long `signal` runs."""
+    bursts = len(_plan(data, baud)) * copies
+    return ((bursts - 1) * round(PERIOD_S * pactor1.FS) + round(spec.P1_PACKET_S * pactor1.FS)) / pactor1.FS
+
+
+def keyed_seconds(data: bytes, baud: int = 100, copies: int = COPIES) -> float:
+    """How long the job keys: `signal`, behind its RUP beacon and gap when it is a beacon envelope."""
+    lead = rup.SECONDS + rup.GAP_S if rup.beacon_frame(data) else 0
+    return lead + seconds(data, baud, copies)
+
+
+def signal(data: bytes, baud: int = 100, copies: int = COPIES, *, amp: float = .11) -> np.ndarray:
+    """One job as audio: each field `copies` times in a row, the shift inverting every burst."""
+    period = round(PERIOD_S * pactor1.FS)
+    bursts = [pactor1.packet_signal(f.data, baud, packet_count=count, header=header,
+                                    data_type=f.data_type, invert=bool(k % 2), amp=amp,
+                                    lead_s=0, tail_s=0)
+              for k, (f, count, header) in enumerate(p for p in _plan(data, baud) for _ in range(copies))]
+    out = np.zeros(period * (len(bursts) - 1) + len(bursts[-1]), np.float32)
+    for k, burst in enumerate(bursts):
+        out[k * period:k * period + len(burst)] = burst
+    return out
+
+
+@dataclass
+class Job:
+    """Host bytes from `U` until the host ends the job; keyed whole once it does,
+    behind its RUP beacon when it is a PACTOR chat beacon envelope."""
+    baud: int
+    copies: int
+    max_seconds: float | None = None
+    data: bytearray = field(default_factory=bytearray)
+    closed: bool = False
+
+    def admit(self, blob: bytes) -> None:
+        if self.closed:
+            raise ValueError('CHANNEL NOT ACCEPTING DATA')
+        data = bytes(self.data) + blob
+        if len(data) > 65536 or (self.max_seconds is not None
+                                 and keyed_seconds(data, self.baud, self.copies) > self.max_seconds):
+            raise ValueError('TRANSMIT BUFFER FULL')
+        self.data += blob

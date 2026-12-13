@@ -331,8 +331,10 @@ def test_peer_free_cache_namespace_preserves_checkout_root(tmp_path, monkeypatch
     expected = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:16]
     assert isolated['REPOSITORY'] == root.resolve()
     assert isolated['cache']('xara').name == expected
-    # This is the pre-extraction namespace for the reviewed in-tree checkout.
-    assert isolated['default_cache']('xara', '/Users/saul/src/radio/hfmodem-interop-sa').name == '5e4ebeaaa8cd6118'
+    # The cache namespace follows the caller's checkout, including another tree.
+    other = tmp_path / 'another-checkout'
+    digest = hashlib.sha256(str(other.resolve()).encode()).hexdigest()[:16]
+    assert isolated['default_cache']('xara', other).name == digest
     import os
     import subprocess
     import sys

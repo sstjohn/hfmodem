@@ -67,5 +67,7 @@ def test_recorded_x27_extent_jitter_keeps_registration_and_key_samples(k4msu_con
                       stream_sample=full.stream_sample + 7, first_chip=full.first_chip + 7)
     assert rx.register(shorter).outcome == Registered.DUPLICATE
     assert rx._classification(full.stream_sample) is full
+    # The decoded repeat draws V27 after X27 (mon 4068.219); the next slot,
+    # unread, keys the register again (k0055 16.72).
     assert [(e['at'], e.get('word')) for e in result['events'] if e['event'] == 'Keyed'] == [
-        (1202623, None), (1291813, 'X27'), (1351808, 'X27'), (1411828, 'X27')]
+        (1202623, None), (1291813, 'X27'), (1351808, 'V27'), (1411828, 'V27')]

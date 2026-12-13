@@ -1,18 +1,18 @@
 {
   "n9vc_0": {
-    "source": "working/p4-oracle/kiwi/20260924/7101500/seg-0047.wav",
+    "source": "data/evidence/a57944d215cab48bb19940e5ed4081d26d215784517cf591d871a9bf0741ebb5/seg-0047.wav",
     "onset_s": 1001.986,
     "extraction": "existing longs-k0047.pkl / longs.py",
     "locked_onset_s": 1001.9770763888891
   },
   "n9vc_1": {
-    "source": "working/p4-oracle/kiwi/20260924/7101500/seg-0047.wav",
+    "source": "data/evidence/a57944d215cab48bb19940e5ed4081d26d215784517cf591d871a9bf0741ebb5/seg-0047.wav",
     "onset_s": 1005.738,
     "extraction": "existing longs-k0047.pkl / longs.py",
     "locked_onset_s": 1005.7359513888895
   },
   "ve3kpg_0": {
-    "source": "captures/onair-0929-0121/stream.flac",
+    "source": "data/evidence/351003d39e0bbe46e9bbe020be1ab78f58d02053ba8beaa2043a86f5f497dcff/stream.flac",
     "fs": 48000,
     "nominal_onset": 2688057,
     "origin": 2683257,
@@ -23,7 +23,7 @@
     "coherence": 0.5923090683870909
   },
   "ve3kpg_1": {
-    "source": "captures/onair-0929-0121/stream.flac",
+    "source": "data/evidence/351003d39e0bbe46e9bbe020be1ab78f58d02053ba8beaa2043a86f5f497dcff/stream.flac",
     "fs": 48000,
     "nominal_onset": 2868057,
     "origin": 2863257,

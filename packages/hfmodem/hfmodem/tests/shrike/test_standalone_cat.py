@@ -447,7 +447,8 @@ def test_station_timing_and_key_limit_are_inherited_without_another_owner(tmp_pa
         arbiter=SimpleNamespace(drive=.4, settle_s=.145,
             transmit_history=lambda: SimpleNamespace(capture_floor=0)),
         audio=SimpleNamespace(samples=0),
-        cfg=SimpleNamespace(resolved_profile=RIGS['x6100_stock'], station=SimpleNamespace(mycall='W9SSJ')))
+        cfg=SimpleNamespace(resolved_profile=RIGS['x6100_stock'], station=SimpleNamespace(mycall='W9SSJ'),
+                            audio=SimpleNamespace()))
     runtime = object.__new__(station_runtime.StationPtcRuntime)
     runtime.link = SimpleNamespace(station=station)
     runtime.host = None

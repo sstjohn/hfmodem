@@ -74,10 +74,10 @@ audio1's unresolved answering bursts at 0.51-0.56. Pairwise the three in the
 bank sit at 0.42-0.60 under this search; they are different words, and the wide
 frequency freedom lifts every floor together.
 
-Provenance: the symbol recovery is `working/`'s header-taxonomy pass --
+Provenance: the symbol recovery is `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/`'s header-taxonomy pass --
 despreading-coherence grid lock, tail-anchored stacking, and the pairwise
 matrix that separated the four. Quantised int16 re/im over 32767, as
-`p4sig.SPREAD16` and `p4shorttx.HEADER` are.
+`p4sig.SPREAD16` is.
 """
 from __future__ import annotations
 
@@ -138,7 +138,7 @@ STEPS = {
     'Y27': (59, 15, -178, 77, 131, 17, 32, -111, 98, -132, 87, -22, -1,
             82, -25, -155, -147, 50, -123, -135, 168, -145, 9, 32, -50, -96),
     # W27: WS8EOC 0930 1509 witness, six copies answering our first data body
-    # (captures/onair-0930-1510/witness.wav 43.38-49.64 s), pairwise r 1.00.
+    # (data/evidence/aaf1c10a8481045867e1c6ac2138bf4b75ba293fa3c93b429dd7caeeb77fde13/witness.wav 43.38-49.64 s), pairwise r 1.00.
     'W27': (146, 72, -71, 37, 156, 180, 32, 60, -51, 142, -58, -102, 179, 25,
             64, 34, 129, -146, -162, -172, -36, 22, -146, -103, 53, -50),
 }

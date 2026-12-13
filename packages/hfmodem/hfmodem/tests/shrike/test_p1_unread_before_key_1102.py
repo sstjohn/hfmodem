@@ -63,13 +63,19 @@ def gap() -> np.ndarray:
     return recorded_pcm(GAP)
 
 
-def _keyed(tmp_path, audio, host, *, pos=CARRIER_END, loss=False):
-    """TX[14] through `RadioTx._tx`, from the read position TX[13] left."""
+def _keyed(tmp_path, audio, host, *, pos=CARRIER_END, loss=False, delivered=None):
+    """TX[14] through `RadioTx._tx`, from the read position TX[13] left.
+
+    `delivered`: a station port, whose pre-key drain takes only the capture
+    delivered by then; the rest comes back in the post-key flush."""
     class Stream(_Stream):
         def take_until(self, index):
             seg = audio[self.pos - CARRIER_END:max(0, index - CARRIER_END)]
             self.pos += seg.size
             return seg
+
+    if delivered is not None:
+        Stream.take_ready = lambda self, index: self.take_until(min(index, delivered))
 
     stream = Stream()
     stream.samples, stream.pos = KEY_UP, pos
@@ -106,10 +112,11 @@ def test_the_key_keeps_what_it_drained(tmp_path, gap):
     assert BURST + BURST_N <= origin + audio.size <= KEY_UP
 
 
-def test_the_next_hold_reads_the_acceptance(tmp_path, gap):
+@pytest.mark.parametrize("delivered", [None, BURST])
+def test_the_next_hold_reads_the_acceptance(tmp_path, gap, delivered):
     host, sessrx, seen = _sessrx()
     sessrx.cs_seen = True       # hold 1 delivered 14.83 s
-    tx = _keyed(tmp_path, gap, host)
+    tx = _keyed(tmp_path, gap, host, delivered=delivered)
     _read(sessrx, tx, host)
     words = _words(seen)
     assert len(words) == 1 and words[0][:2] == (0, 1), words

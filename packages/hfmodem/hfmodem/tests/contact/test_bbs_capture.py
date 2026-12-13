@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Real Client single-pump and Session over fake command/data sockets."""
 import pytest
-from hfmodem.contact import varac as v
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.contact import vchat as v
+from hfmodem.tests.contact.test_vchat import Desk
 
 LIST = '<BL:weather.txt|2026-10-24|100>'
 OFFER = '<SF:weather.txt.VarAC_gzip|25|0123456789ABCDEF0123456789ABCDEF>'

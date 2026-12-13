@@ -89,7 +89,7 @@ def verify_one(binary, n, args):
     if n == 1160:
         emit({"n": n, "status": "unresolved_recipe", "cml_proof": False,
               "runtime_sha256": sha256(reference).hexdigest(), "reference_kind": origin,
-              "reason": "Compact runtime representation exists; no recovered seed/history is claimed."})
+              "reason": "Compact runtime representation exists; no equivalent seed recipe is specified."})
         return 3
     seed, calls = RECIPES[n]
     result, records, seconds = run_generator(binary, args.method, seed, calls, args.max_proposals)
@@ -210,7 +210,7 @@ def build_parser():
     selftest = sub.add_parser("self-test", help="tiny pinned scalar/cache controls")
     selftest.add_argument("--upstream", metavar="SRANDOM_H",
                           help=f"also compare with CML's srandom.h, fetched from {UPSTREAM_URL}")
-    verify = sub.add_parser("verify", help="regenerate selected recovered recipes; may take hours")
+    verify = sub.add_parser("verify", help="regenerate selected permutation recipes; may take hours")
     verify.add_argument("sizes", nargs="*", type=int, choices=(*RUNTIME_SIZES, 2484))
     verify.add_argument("--all-solved", action="store_true", help="all 12 solved runtime sizes, potentially very slow")
     verify.add_argument("--reference", help="explicit canonical uint16LE file (one size only)")

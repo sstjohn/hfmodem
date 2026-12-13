@@ -3,7 +3,7 @@
 
 """The way out of a run of identical packets answered identically.
 
-WS8EOC, 40 m, 2026-09-13 (`working/pactor3-header-0913/cycle-ledger`). Three
+WS8EOC, 40 m, 2026-09-13 (`data/evidence/fea01a31a2b6dbac4b87e9596609a27442a9481d8299b6734791f90e265ee6a3`). Three
 arms broke in on the same gateway within the hour. The two that delivered the
 whole greeting keyed a CS4 speed-up request inside the first three accepted
 packets; the one that stalled keyed none at all, and its transcript is 36

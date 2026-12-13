@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The narrow KISS broadcast frame VarAC's advanced beacon rides.
+"""The narrow KISS broadcast frame carrying the VARA chat advanced beacon.
 
 Measured off air (179 frames from 26 stations, 2026-10-23): a 32-symbol MFSK header on the CQ grid,
 then one BW500 record-1 burst (host level 2) whose 22-byte payload is a type
 byte, twenty 7-bit characters, pad, the VARA short-over trailer and the caller
 CRC byte. A station hands the twenty characters to its KISS port as a command-2
-frame, and keys the same frame for one; what the characters say is VarAC's
-business (contact.varac).
+frame, and keys the same frame for one. The character fields belong to the
+VARA chat application protocol (contact.vchat).
 """
 from dataclasses import dataclass
 import re

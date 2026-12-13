@@ -24,14 +24,14 @@ package.
 
 - At connect the far end's maximum level is unknown, so **every link starts at
   level 1**.
-- **The master declares, upward, in payload text.** The first characters
-  transmitted are the maximum available software level number, then the master's
+- **The caller declares, upward, in payload text.** The first characters
+  transmitted are the maximum available software level number, then the caller’s
   callsign, then CR — the document's own example is `1DF4KV<CR>`. This is user
   data on the PACTOR-1 data channel, not a protocol field.
-- **The slave refuses, downward, and only if it was over-asked.** A slave whose
+- **The callee refuses, downward, and only if it was over-asked.** A callee whose
   own system level is lower than the declared one says so immediately, by a CS3
   break-in plus supervisor information.
-- **Absent a refusal the link continues at the declared master level.** Stated
+- **Absent a refusal the link continues at the declared caller level.** Stated
   outright.
 - The supervisor channel is defined in the same document: SB = ASCII FS =
   `0x1C`, a one-character function code, parameters, terminated by SPACE.
@@ -41,7 +41,7 @@ package.
 Three properties follow, and they are why the arrangement works:
 
 1. **It is settled before the first non-FSK symbol.** The declaration is in the
-   master's first data packet and the refusal window closes with the CR.
+   caller's first data packet and the refusal window closes with the CR.
 2. **It cannot deadlock on an undecodable waveform**, because the whole exchange
    is carried in Level 1, which every PACTOR station has by definition. That is
    the same reason PACTOR-2 and PACTOR-3 still open in FSK.

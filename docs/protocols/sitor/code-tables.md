@@ -300,15 +300,15 @@ information sending station (ISS) transmits a **block of 3 characters
 (3 × 7 units = 210 ms)**, then pauses 240 ms while listening; the
 information receiving station (IRS) replies with **one 70 ms control
 signal**, then pauses 380 ms — both sides thus share a **450 ms basic
-timing cycle**, master-clocked by whichever station initiated the call
-(the "master" station; the callee is "slave" for the life of the circuit
+timing cycle**, referenced to the initiating station
+(the caller; the callee follows that timing reference for the life of the circuit
 regardless of which side later becomes ISS/IRS). CS1 and CS2 alternately
 acknowledge odd/even-numbered blocks; CS3 requests a change of traffic
 direction; a mutilated block draws a "signal repetition" (RQ) triplet; a
 constant equipment delay `t_E` (kept as short as practicable, occasionally
 padded 20–40 ms to let a nearby receiver recover from transmitter
 desensitisation) separates the end of a received signal from the start of
-the reply at the phase-locked slave station.
+the reply at the phase-locked callee.
 
 ---
 

@@ -11,7 +11,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from hfmodem.shrike import onair, p4chirp, p4longtx, p4robustlongtx, p4short, p4shorttx, p4turn
+from hfmodem.shrike import onair, p4chirp, p4longtx, p4robustlongtx, p4shorttx, p4turn
 from hfmodem.shrike.p4receiver import Clock, Expect, Kind, P4Receiver
 from hfmodem.shrike.p4turn import State
 from hfmodem.tests import evidence
@@ -35,14 +35,16 @@ def test_normal_offer_admits_its_invited_body_with_or_without_uplink(queued):
     hear(m, rx, offer)
     due = offer.stream_sample + at(.926)
     answer = m.decide(due - m.lead)
+    # Requested with or without bytes, and the turn passes on the peer's answer
+    # to it (k0003 1480.887 asked holding nothing; 1460.011, 1472.786 handed over).
     assert (answer.kind, answer.status, answer.payload, answer.state) == (
-        Kind.BODY, 0x40, b'', State.IRS_BREAKIN if queued else State.ISS_GRANT)
+        Kind.BODY, 0x40, b'', State.IRS_BREAKIN)
     assert answer.stream_sample == due and m.can_key(answer)
     # Was asked of the checked phase alone. With the offer's own burst heard:
     heard = offer.stream_sample, at(1.25)
     assert m.peer_span_fits(answer, at(.798), at(.1), packet_raster=heard)
     # Neither another grant-shaped body nor a stale invitation owns this slot.
-    m._invited_at = None
+    m._invited_at = m._offer_unanswered = None
     assert not m.peer_span_fits(answer, at(.798), at(.1), packet_raster=heard)
     m._invited_at = offer.stream_sample - at(1.25)
     assert not m.peer_span_fits(answer, at(.798), at(.1), packet_raster=heard)
@@ -88,7 +90,7 @@ def replay(monkeypatch, audio, onset, *, queued, settle=.025, prepare=None):
     return tx
 
 
-def test_ordinary_scs_offer_replay_keys_the_invited_grant_without_uplink(monkeypatch):
+def test_ordinary_scs_offer_replay_keys_the_request_without_uplink(monkeypatch):
     # Replay the SCS c0 then normal 0x41, with no competing local request.
     # Stop at our first divergent answer; later recorded peer packets belong
     # to the original collision and cannot model the response to this body.
@@ -103,7 +105,7 @@ def test_ordinary_scs_offer_replay_keys_the_invited_grant_without_uplink(monkeyp
     assert keys[0]['kind'] == Kind.WORD
     answer = keys[1]
     assert (answer['kind'], answer['status'], answer['payload'], answer['state']) == (
-        Kind.BODY, 0x40, '', State.ISS_GRANT)
+        Kind.BODY, 0x40, '', State.IRS_BREAKIN)
     assert answer['at'] == pytest.approx(offer + at(.926), abs=at(.002))
     assert not any(e['event'] == 'Refused' for e in probe.link_events)
 
@@ -144,13 +146,7 @@ def test_short_watch_follows_acquired_chirp_length_before_any_key(monkeypatch, c
 
 def normal_packet(long):
     render = p4longtx.long_packet if long else p4shorttx.short_packet
-    wave = render(b'continued peer\r', 0x01)
-    if not long:
-        # The short renderer retains 140 header chips. Align its first
-        # training with the receiver's stock packet reference (GEOM).
-        prefix = round((p4short.GEOM - p4shorttx.HEADER_CHIPS * 16) * FS / 28800)
-        wave = np.r_[np.zeros(prefix), wave]
-    return wave
+    return render(b'continued peer\r', 0x01)
 
 
 @pytest.mark.parametrize('long', [True, False], ids=['normal-long', 'normal-short'])
@@ -172,9 +168,8 @@ def test_normal_crossing_protects_the_whole_packet_and_answers_on_its_raster(mon
     assert frames[0]['onset_sample'] == pytest.approx(packet_at, abs=at(.002))
     assert bytes.fromhex(frames[0]['data']).startswith(b'continued peer\r')
     answer = next(e for e in keys if e['at'] > packet_at)
-    # Changing from short to long starts a new ACK form chain.
-    assert (answer['kind'], answer['word'], answer['state']) == (
-        Kind.WORD, 'X27' if long else 'V27', State.IRS_ANSWER)
+    # The request carries no word, so the packet is answered off the X27 register (S2 29.960).
+    assert (answer['kind'], answer['word'], answer['state']) == (Kind.WORD, 'V27', State.IRS_ANSWER)
     assert answer['at'] == pytest.approx(packet_at + at(3.400 if long else .926), abs=at(.002))
     assert len(keys) == 2
     cycles = [e for e in probe.link_events if e['event'] == 'PeerWatchCycle'
@@ -330,13 +325,15 @@ def test_any_long_burst_is_left_whole_until_its_grid_is_known(monkeypatch, kind)
         # Heard to run on, the slot gets its long reads: the packet checks.
         assert frames and frames[0]['status'] == 1
         assert bytes.fromhex(frames[0]['data']).startswith(b'continued peer\r')
-        assert (answer['kind'], answer['word'], answer['state']) == (Kind.WORD, 'X27', State.IRS_ANSWER)
+        # Answered off the X27 register our request left standing (S2 29.960).
+        assert (answer['kind'], answer['word'], answer['state']) == (Kind.WORD, 'V27', State.IRS_ANSWER)
         assert answer['at'] == pytest.approx(packet_at + at(3.400), abs=at(.002))
     else:
-        # Training/header acquisition can locate an unread body's onset.
+        # Training/header acquisition can locate an unread body's onset, and
+        # the request is keyed in the slot that burst is owed.
         assert not frames
         assert (answer['kind'], answer['word'], answer['state']) == (Kind.WORD, 'Y27', State.IRS_BREAKIN)
-        assert answer['at'] == pytest.approx(packet_at + at(3.400 if kind == 'normal-unread' else 10.9), abs=at(.002))
+        assert answer['at'] == pytest.approx(packet_at + at(3.400), abs=at(.002))
 
 
 def test_an_empty_slot_keeps_the_short_answer_grid(monkeypatch):
@@ -631,8 +628,11 @@ def test_repeated_unacquired_longs_keep_the_ordinary_answers(monkeypatch, crosse
     tx = replay(monkeypatch, audio, onset, queued=crossed)
     keys = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed' and e['at'] > long_at]
     assert len(keys) == 4
+    # The checked long draws the word other than the register: X27 after our V27 to the c0,
+    # V27 after a request (S2 29.960). Each unread repeat keys that word again (mon 3946.367).
+    word = 'V27' if crossed else 'X27'
     assert [(e['kind'], e['word'], e['state']) for e in keys] == [
-        (Kind.WORD, 'X27', State.IRS_ANSWER)] * 4
+        (Kind.WORD, word, State.IRS_ANSWER)] * 4
     for n, key in enumerate(keys):
         assert key['at'] == pytest.approx(long_at + at(n * 3.75 + 3.4), abs=at(.002))
 
@@ -815,6 +815,9 @@ def test_crossing_key_grid_property_sweeps_channel_impairments(monkeypatch, posi
                   (later + 11., np.zeros(1))])
         onset += at(later)
         keys = [key for key in keys if key['at'] >= onset]
+        if kind == 'chirp-unread':
+            # The chirp's header places it: its own answer slot is keyed.
+            assert keys and keys[0]['at'] == pytest.approx(onset + at(3.400), abs=at(.002))
     if keys:
         assert_long_answer_grid(keys, onset)
     else:
@@ -849,18 +852,34 @@ def test_reviewers_repeated_longs_after_short_recovery(monkeypatch, kind, count,
         audio[p:p + len(wave)] += wave
     tx = replay(monkeypatch, audio, onset, queued=True)
     keys = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed' and e['at'] > start]
-    assert keys
-    assert all((e['kind'], e['word'], e['state']) ==
-               (Kind.WORD, 'V27', State.IRS_ANSWER) for e in keys)
-    if kind == 'robust-sl4':
-        assert len(keys) == count + 1
-        for n, key in enumerate(keys):
+    words = [e for e in keys if e['kind'] == Kind.WORD]
+    requests = [e for e in keys if e['kind'] != Kind.WORD]
+    # The 0x41 offer is never acked: it draws the request, in every slot we
+    # own until a packet that does not offer is read (k0003 1458.161, S2
+    # 108.380; k0003 1533.338, 1535.188, 1537.038).
+    assert requests
+    assert all((e['kind'], e['status'], e['state']) ==
+               (Kind.BODY, 0x40, State.IRS_BREAKIN) for e in requests)
+    slots = [e['at'] for e in requests]
+    assert slots[0] == pytest.approx(onset + at(3.427), abs=at(.002))
+    assert all(b - a == pytest.approx(at(1.25), abs=at(.002)) for a, b in zip(slots, slots[1:]))
+    if normalize:
+        # The first long read is the first packet acked and retires the crossing watch. Each
+        # read repeat draws the other word, an unread one the register again (mon 4068.219,
+        # 3946.367).
+        assert all(e['at'] < words[0]['at'] for e in requests)
+        assert all(e['state'] == State.IRS_ANSWER for e in words)
+        register = 'X27'
+        for key in words:
+            assert (key['word'] == register) != key['current_slot_accepted']
+            register = key['word']
+        assert len(words) == count + 1
+        for n, key in enumerate(words):
             assert key['at'] == pytest.approx(start + at(3.4 + n * 3.75), abs=at(.002))
+        assert not [e for e in tx.sessrx.p4.live_events
+                    if e['event'] == 'peer extent' and e['at'] >= words[0]['at']]
     else:
-        # Noise supplies no long acquisition to the ordinary short clock.
-        # The trunk ACK/NAK clock remains live, including every repeat.
-        for n in range(count):
-            assert any(start + at(n * 3.75) <= e['at'] < start + at((n + 1) * 3.75)
-                       for e in keys)
-    assert not [e for e in tx.sessrx.p4.live_events
-                if e['event'] == 'peer extent' and e['at'] >= start]
+        # Noise or a long too weak to read is no packet: the offer stands
+        # and no slot goes empty.
+        assert not words
+        assert requests[-1]['at'] >= start + at(count * 3.75)

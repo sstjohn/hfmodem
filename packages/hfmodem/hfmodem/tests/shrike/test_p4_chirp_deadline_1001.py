@@ -18,7 +18,9 @@ from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 def test_first_chirp_keys_admitting_slot_with_charged_misses(monkeypatch, deadline, name, late_source):
     anchor = round((deadline-3.75)*FS)
     audio = np.zeros(round((deadline+5)*FS), np.float32)
-    for index, answer in enumerate(('X27', 'X27', name)):
+    # X27 takes v13 (k0003 1474.961) and U27 v49 (S3 4.350); the same X27
+    # again would leave v49 unread.
+    for index, answer in enumerate(('X27', 'U27', name)):
         at = anchor+index*60000+round(.930*FS)
         wave = p4robusttx.robust_word(answer)
         audio[at:at+len(wave)] = wave
@@ -44,7 +46,7 @@ def test_first_chirp_keys_admitting_slot_with_charged_misses(monkeypatch, deadli
     if not late_source:
         tx.p4_link_host.arq.on_host_data(source)
     original = len(source)
-    machines, misses, confirmations = [], [], []
+    machines, misses, confirmations, window_builds = [], [], [], []
     critical = False
 
     def seed(m, *a, **kw):
@@ -61,8 +63,8 @@ def test_first_chirp_keys_admitting_slot_with_charged_misses(monkeypatch, deadli
                                     (p4breakintx, 'changeover_packet', .0085/5)):
         build = getattr(module, method)
         def timed(*a, _build=build, _seconds=seconds, **kw):
-            if late_source and critical:
-                pytest.fail('waveform builder entered decision-to-key window')
+            if critical:
+                window_builds.append((_build.__name__, bytes(a[0])))
             result = _build(*a, **kw)
             if a[0]:
                 misses.append((stream.sample_now(), _build.__name__, bytes(a[0])))
@@ -106,16 +108,22 @@ def test_first_chirp_keys_admitting_slot_with_charged_misses(monkeypatch, deadli
     chirps = [e for e in tx.p4_probe.emissions if e.get('status', 0) in range(0x60, 0x64)]
     refusals = [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']
     expected = anchor+3*60000
-    first_key = expected+180000 if late_source else expected
-    assert chirps and chirps[0]['proposed_at'] == first_key, (chirps, refusals)
-    assert chirps[0]['keyed_at'] == first_key
+    assert chirps and chirps[0]['proposed_at'] == expected, (chirps, refusals)
+    # A chirp after a short keys whole, its first sample P4_CHIRP_DELAY_N
+    # behind the raster slot (on tape 1.2554-1.2591 s after the short's).
+    assert chirps[0]['keyed_at'] == chirps[0]['audio_start'] == expected+onair.P4_CHIRP_DELAY_N
     assert chirps[0]['status'] == (0x60 if name == 'X27' else 0x61)
-    if late_source:
-        assert [(r['at'], r['reason']) for r in refusals] == [(expected, 'waveform not prepared')]
-    else:
-        assert not refusals
+    assert not refusals
     admission = next(now for at, now in confirmations if abs(at-(expected-round(.320*FS))) < 480)
-    assert not [row for row in misses if admission <= row[0] <= expected-lead]
+    keyed = [row for row in misses if admission <= row[0] <= expected-lead]
+    if late_source:
+        # Source that lands after the admitting word leaves the waits nothing
+        # to render: the decision renders the one chirp it keys, alone, and
+        # still makes the slot. Nothing else is built between decision and key.
+        assert window_builds == [('entry_packet', bytes.fromhex(chirps[0]['payload']))]
+        assert [(row[1], row[2]) for row in keyed] == window_builds
+    else:
+        assert not window_builds and not keyed
     assert any(row[1] == 'entry_packet' for row in misses)
     assert len({(builder, field) for _, builder, field in misses}) >= 4
     from collections import Counter
@@ -180,20 +188,39 @@ def test_1045_recorded_grant_keys_a_body():
                 and e.get('kind') == 'body' and e['reason'] == 'waveform not prepared']
 
 
+@pytest.mark.parametrize('arm,stop,pinned,last', [
+    # T27 at 19.745 draws v7 again until the X27 at 27.243 takes it to v38/A,
+    # each copy on the other header (K4MSU 12-10 17:28Z, 12-11 06:37Z). The
+    # X27 that took v13 heard again to v49 at 52.844 leaves it unread (mon
+    # 4004.449); that day we went on to v53.
+    ('1045', 56, [(None, 7, 'A')] + [('short', 7, 'BA'[i % 2]) for i in range(6)]
+     + [('short', 38, 'AB'[i % 2]) for i in range(8)]
+     + [('word', w, 'A') for w in ('V27', 'X27', 'X27', 'V27', 'V27', 'X27', 'V27', 'X27', 'V27')]
+     + [('body', 0x40, 'A'), ('short', 13, 'A'), ('short', 49, 'A'), ('short', 49, 'B')], 2671874),
+    # The X27 that took v13 heard again to v49 leaves it unread (mon 4004.449);
+    # that day we went on to v53.
+    ('1103', 40, [(None, 7, 'A'), ('word', 'X27', 'A'), ('word', 'V27', 'A'),
+                  ('word', 'V27', 'A'), ('word', 'X27', 'A'), ('word', 'V27', 'A'),
+                  ('body', 0x40, 'A'), ('short', 13, 'A'), ('short', 49, 'A'),
+                  ('short', 49, 'B')], 1891958),
+])
+def test_recorded_prefix_keys_every_slot_past_our_first_changed_word(arm, stop, pinned, last):
+    """Past the changed word the tape answers the flight's own keys, so only
+    the words up to it and an unbroken run of keys after it are pinned."""
+    from hfmodem.tests.shrike.p4_chirp_deadline_support import replay
+    result = replay('onair-1001-'+arm, stop=round(stop*FS))
+    sent = result['emissions']
+    assert [(e.get('kind'), e.get('word') or e.get('value') or e.get('status'), e['header'])
+            for e in sent[:len(pinned)]] == pinned
+    starts = [e['audio_start'] for e in sent[len(pinned)-1:]]
+    assert starts[-1] == last and all(b-a == 60000 for a, b in zip(starts, starts[1:]))
+    assert all(e['proposed_at'] == e['keyed_at'] for e in sent[1:])
+    assert not [e for e in result['events'] if e['event'] == 'Refused']
+
+
 def driver_prepare(m, cache):
-    import ast
-    import inspect
-    from types import SimpleNamespace
-    from hfmodem.shrike import p4shorttx, p4waveforms
-    tree = ast.parse(inspect.getsource(onair._run_p4_link))
-    definitions = [node for node in tree.body[0].body
-                   if isinstance(node, ast.FunctionDef) and node.name in ('prepare', 'cache_key')]
-    scope = dict(machine=m, cache=cache, host=SimpleNamespace(arq=m.outbox.arq),
-                 Kind=Kind, p4chirp=p4chirp, p4breakintx=p4breakintx, p4shorttx=p4shorttx,
-                 cache_key=p4waveforms.cache_key, prepare_waveforms=p4waveforms.prepare,
-                 word_render='off')
-    exec(compile(ast.Module(body=definitions, type_ignores=[]), '<driver prepare>', 'exec'), scope)
-    scope['prepare']()
+    from hfmodem.shrike import p4waveforms
+    p4waveforms.prepare(cache, m, word_render='off')
 
 
 def test_r2_cache_form_roundtrip(monkeypatch):
@@ -270,8 +297,6 @@ def test_r2_cache_form_roundtrip(monkeypatch):
 
 
 @pytest.mark.parametrize('arm,stop,expected,status', [
-    ('1045', 56, 2611874, 0x60),
-    ('1103', 31, 1411958, 0x60),
     ('1103', 64, 3000755, 0x61),
 ])
 def test_recorded_chirp_prefix(arm, stop, expected, status):
@@ -281,30 +306,74 @@ def test_recorded_chirp_prefix(arm, stop, expected, status):
     chirps = [e for e in result['emissions'] if e.get('status') == status]
     keyed = next((e for e in chirps if e['proposed_at'] >= expected-480), None)
     assert keyed is not None, (chirps, result['events'])
-    assert keyed['proposed_at'] == keyed['keyed_at'] == expected
+    # The chirp keys 1.256 s behind its announcing short, as on tape.
+    assert keyed['proposed_at'] == expected
+    assert keyed['keyed_at'] == expected + onair.P4_CHIRP_DELAY_N
     assert not [e for e in result['events'] if e['event'] == 'Refused'
                 and e['at'] == expected]
-    original = next(e for e in result['recorded_emissions']
-                    if e.get('status') == status and e['audio_start'] >= expected)
-    assert keyed['payload'] == original['payload']
+    # The body's X27 opened the ladder and committed nothing (k0003
+    # 1473.710, 1477.460), so the chirp carries the turn from its first byte.
+    body = next(e for e in reversed(result['emissions'])
+                if e.get('kind') == Kind.BODY and e.get('payload'))
+    assert keyed['payload'] == body['payload'][:len(keyed['payload'])]
     assert not [m for m in result['misses'] if expected-result['lead']-1200 <= m['at'] <= expected]
 
 
-def test_1042_w27_to_first_data_body_advances_before_the_chirp():
+def keyed_from(result, first):
+    return [(e['proposed_at'], e['kind'], e['status']) for e in result['emissions']
+            if e.get('proposed_at', 0) >= first]
+
+
+def test_1042_w27_to_the_first_body_keys_c1_in_the_next_slot():
+    """W27 at 19.696 differs from the word before it and takes c0: c1 keys in
+    the next slot, on the word's early read.
+
+    The flight keyed c0 in every slot from 18.766 to 26.266, so the c1 at
+    20.016 is where the replay departs: the gateway's W27s from 20.946
+    answered the flight's c0 copies. Each is the same word again and leaves
+    c1 to go again on header B (rule 3: S2 67.460, k0003 1517.738)."""
     from hfmodem.tests.shrike.p4_chirp_deadline_support import replay
     result = replay('onair-1001-1042', stop=round(40*FS))
-    ack = [e for e in result['events'] if e['event'] == 'IssAck'
-           and e['word'] == 'W27' and e['verdict'] == 'ack'
-           and abs(e['at']-round(19.696*FS)) < round(.020*FS)]
-    assert ack
-    first = next(e for e in result['emissions'] if e.get('proposed_at') == 900780)
-    assert first['kind'] == Kind.BODY and first['status'] == 0
-    normal = next(e for e in result['emissions'] if e.get('proposed_at') == 960780)
-    assert normal['kind'] == Kind.NORMAL and normal['status'] == 1
-    assert normal['proposed_at'] == normal['keyed_at']
-    assert not [e for e in result['events'] if e['event'] == 'Refused'
-                and e['at'] == 960780]
-    assert not [e for e in result['emissions'] if e.get('status') == 0x61]
+    events = result['events']
+    end = 1140780
+    acks = [(e['word'], e['verdict'], e['responds_to']) for e in events
+            if e['event'] == 'IssAck' and 900780 <= e['responds_to'] < end]
+    assert acks == [('W27', 'ack', 900780), ('W27', 'repeat', 960780),
+                    ('W27', 'repeat', 1020780), ('W27', 'repeat', 1080780)]
+    ack = next(e for e in events if e['event'] == 'IssAck' and e['responds_to'] == 900780)
+    assert abs(ack['at']-round(19.696*FS)) < round(.020*FS)
+    assert 960780 not in [e['at'] for e in events if e['event'] == 'armed-repeat']
+    keyed = [k for k in keyed_from(result, 900780) if k[0] <= end]
+    assert keyed == [(900780, Kind.BODY, 0), (960780, Kind.NORMAL, 1), (1020780, Kind.NORMAL, 1),
+                     (1080780, Kind.NORMAL, 1), (1140780, Kind.NORMAL, 1)]
+    sent = {e['proposed_at']: e for e in result['emissions'] if 'proposed_at' in e}
+    assert all(sent[at]['proposed_at'] == sent[at]['keyed_at'] for at, _, _ in keyed)
+    assert sent[900780]['payload'] != sent[960780]['payload']
+    assert len({sent[at]['payload'] for at, _, _ in keyed[1:]}) == 1
+    assert [sent[at]['header'] for at, _, _ in keyed[1:]] == ['A', 'B', 'B', 'B']
+    assert not [e for e in events if e['event'] == 'Refused' and 900780 <= e['at'] <= end]
+    assert not [e for e in events if e['event'] == 'Decision' and e['missed_slots']
+                and 900780 <= e['scheduled_at'] <= end]
+
+
+@pytest.mark.parametrize('read_ms', [28, 36])
+def test_1042_w27_read_overrunning_its_decision_keys_c1_in_the_owed_slot(read_ms):
+    """A confirmation admitted against 4 ms reads that takes 28 or 36 ms ends
+    past the decision for 960780 and before its key notice. The slot keys the
+    c1 the ACK advanced to; it rolled to 1020780 and left 960780 empty."""
+    from hfmodem.tests.shrike.p4_chirp_deadline_support import replay
+    word = round(19.696*FS)
+    result = replay('onair-1001-1042', stop=round(24*FS), work_costs=dict(
+        read_partial=lambda onset, args: .003,
+        read_window=lambda onset, args: read_ms/1000 if abs(onset-word) < FS//10 else .004))
+    events = result['events']
+    decision, = [e for e in events if e['event'] == 'Decision' and e['scheduled_at'] == 960780]
+    assert 960780-result['lead'] < decision['now_sample'] <= 960780-1796
+    assert decision['proposed_at'] == 960780 and decision['missed_slots'] == 0
+    assert 960780 not in [e['at'] for e in events if e['event'] == 'armed-repeat']
+    assert keyed_from(result, 900780)[:3] == [
+        (900780, Kind.BODY, 0), (960780, Kind.NORMAL, 1), (1020780, Kind.NORMAL, 1)]
+    assert not [e for e in events if e['event'] == 'Refused' and e['at'] >= 900780]
 
 
 def test_1056_unread_normal_cannot_start_a_queued_turn():

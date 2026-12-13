@@ -929,7 +929,7 @@ def test_every_way_of_holding_a_rung_names_itself_in_the_record(caplog):
 
 
 def test_the_w6ids_fetch_held_its_rung_on_the_tail_and_one_nak_put_it_there():
-    """`~/ardop-day-08-w6ids.log` 08:40 and `~/ardop-day-12-w6ids.log` 10:26, two
+    """`the recorded ardop-day-08-w6ids.log transcript` 08:40 and `the recorded ardop-day-12-w6ids.log transcript` 10:26, two
     BW500 fetches to the same gateway forty minutes apart, each carrying the same
     four-frame B2F stint. Day 08 was graded 92 then 90 and climbed. Day 12 was
     graded 88, NAKed at 82, then 96 and 90 — a better average at the deciding ACK
@@ -1253,7 +1253,7 @@ def test_a_stint_opens_on_the_parity_after_the_last_frame_acked():
             "Dial frequency: 7102100 Hz USB\n"
             "Console command: tools/console ardop fly WW2MI-40m-7103600-2000 --bw 2000"
             " --pounce 180 --send delivery --mail-password-file"
-            " /home/op/.config/winlink-password --execute\n"
+            " ${WINLINK_PASSWORD_FILE} --execute\n"
             "Git revision: 72c001295907e8f1214ead702ab019c8cc8cfe90 (dirty: True)\n"
             "Runtime source SHA-256: eb77cbd19bb2a8b906b163220d2a11748d4e81b1d6e1394a45f034b75d596fd1\n"
             "\nhttps://hfmodem.ssj.lol\n")

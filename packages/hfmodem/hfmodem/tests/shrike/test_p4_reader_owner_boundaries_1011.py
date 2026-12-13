@@ -94,11 +94,12 @@ def test_c3_exhaustion_all_actual_keys_and_probe_counters(managed):
            actual=[(id(p), sent.stream_sample, sent.word, before, after) for p,sent,before,after in actual],
            replays=replays)
     assert counts[:5] == [0, 1, 2, 3, 4]
+    # Nothing read after the requests keys the register, V27 (k0078b 1605.36).
     assert [(p.stream_sample, p.word) for p in keys[:5]] == [
-        (8191870, 'Y27'), (8371870, 'Y27'), (8551870, 'Y27'), (8731870, 'Y27'), (8911870, 'X27')]
+        (8191870, 'Y27'), (8371870, 'Y27'), (8551870, 'Y27'), (8731870, 'Y27'), (8911870, 'V27')]
     assert all(row[2][5:] == (b'TEST\r', b'', 0) and row[3][5:] == (b'TEST\r', b'', 0) for row in actual)
     assert sum(not ok for _,ok,_,_ in admissions) >= 2
     assert replays == ['initial', 'final']
     assert not any(p.word == 'Y27' and 8731870 < p.stream_sample < 9811870 for p in keys)
     if not managed:
-        assert all(p.word == 'X27' for p in keys[4:])
+        assert all(p.word == 'V27' for p in keys[4:])

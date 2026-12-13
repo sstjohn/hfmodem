@@ -4,20 +4,52 @@
 from collections import deque
 
 
-MIN_DWELL_MINUTES = 5
+LEAST_INTERVAL_MINUTES = 5
 DEFAULT_DWELL_MINUTES = 15
-BEACON_COOLDOWN_SECONDS = 15 * 60
 HISTORY_S = 7 * 86400
+USAGE = '/beacon hop [auto] BANDS [every MINUTES], bands named once'
+
+
+def band_number(word):
+    """`80`, `80m` or `80M` as the band in metres; None for anything else."""
+    digits = word[:-1] if word[-1:] in ('m', 'M') else word
+    return int(digits) if digits.isdigit() else None
+
+
+def hop_words(words, usage, protocols=None):
+    """`[auto] BANDS [PROTOCOL] [every N]` as (auto, bands, protocol, minutes).
+
+    Bands are spelled `80`, `80m`, `80 m` or `80,40`, each named once. A word
+    that fits nowhere is named back to the operator."""
+    words = [w for word in words for w in word.split(',') if w]
+    auto, bands, protocol, minutes = False, [], None, None
+    for at, word in enumerate(words):
+        band, last = band_number(word), words[at - 1] if at else None
+        if at == 0 and word.lower() == 'auto':
+            auto = True
+        elif word.lower() == 'every' and at == len(words) - 2 and words[-1].isdigit():
+            minutes = int(words[-1])
+            break
+        elif protocols and protocol is None and word.lower() in protocols:
+            protocol = protocols[word.lower()]
+        elif band is not None and band not in bands:
+            bands.append(band)
+        elif word.lower() == 'm' and last is not None and band_number(last) is not None:
+            pass
+        else:
+            raise ValueError(f"didn't understand {word!r} in /beacon hop; use {usage}")
+    return auto, bands, protocol, minutes
 
 
 class BeaconHop:
     def __init__(self, channels, clock, wall_clock):
         self.channels, self.clock, self.wall_clock = tuple(channels), clock, wall_clock
-        self.readiness = {}
         self.last_tx = {}
         self.heard = deque(maxlen=8192)
         self.listening = {}
         self.last_observed = {}
+        #: The least time between automatic beacons on a band, and the shortest dwell.
+        self.min_minutes = DEFAULT_DWELL_MINUTES
         self._sample = None
         self.disable()
 
@@ -34,33 +66,30 @@ class BeaconHop:
         self.due = None
 
     def configure(self, words):
-        words = list(words)
-        auto = words[:1] == ['auto']
-        if auto:
-            words.pop(0)
-        minutes = DEFAULT_DWELL_MINUTES
-        if 'every' in words:
-            at = words.index('every')
-            if at != len(words) - 2:
-                raise ValueError('use /beacon hop [auto] BANDS every MINUTES')
-            minutes = int(words[-1])
-            words = words[:at]
-        elif words and int(words[-1]) not in self.channels:
-            minutes = int(words.pop())
-        bands = tuple(map(int, words)) if words else self.channels if auto else ()
-        if (not bands or len(set(bands)) != len(bands)
-                or any(b not in self.channels for b in bands) or minutes < MIN_DWELL_MINUTES):
-            raise ValueError('hop needs distinct supported bands and a dwell of at least 5 minutes')
+        auto, bands, _, minutes = hop_words(words, USAGE)
+        if minutes is None and bands and bands[-1] not in self.channels:
+            minutes = bands.pop()
+        if minutes is None:
+            minutes = max(DEFAULT_DWELL_MINUTES, self.min_minutes)
+        bands = tuple(bands) or (self.channels if auto else ())
+        if not bands:
+            raise ValueError(f'name the bands: {USAGE}')
+        if unknown := [b for b in bands if b not in self.channels]:
+            raise ValueError(f'no calling channel on {unknown[0]} m')
+        self.lower_minimum(minutes)
         self.bands, self.auto, self.minutes = bands, auto, minutes
         self.index = self.choices = 0
         self.pending = self.paused = None
         self.due = self.clock()
 
-    def ready(self, band):
-        return self.readiness.get(band, 'unknown') == 'ready'
+    def lower_minimum(self, minutes):
+        """An interval the operator names is the session's minimum from then on, down to the floor."""
+        if minutes < LEAST_INTERVAL_MINUTES:
+            raise ValueError(f'beacons are at least {LEAST_INTERVAL_MINUTES} min apart')
+        self.min_minutes = min(self.min_minutes, minutes)
 
     def cooldown(self, band):
-        return max(0, self.last_tx.get(band, float('-inf')) + BEACON_COOLDOWN_SECONDS - self.clock())
+        return max(0, self.last_tx.get(band, float('-inf')) + self.min_minutes * 60 - self.clock())
 
     def defer(self):
         self.pending = None
@@ -103,17 +132,12 @@ class BeaconHop:
         self.due = self.clock() + self.minutes * 60
         if not self.auto:
             band = self.bands[self.index]
-            if not self.ready(band):
-                self.paused = 'readiness'
-                return None, (f'hopping paused: {band} m is {self.readiness.get(band, "unknown")}; '
-                              f'use /band {band}, verify the match, then /band ready')
             self.index = (self.index + 1) % len(self.bands)
             if self.cooldown(band):
-                return None, f'{band} m skipped: last beacon less than 15 min ago'
+                return None, f'{band} m skipped: last beacon less than {self.min_minutes} min ago'
             return band, 'next band in configured rotation'
-        eligible = [b for b in self.bands if self.ready(b) and not self.cooldown(b)]
-        excluded = ', '.join(f'{b} m ({self.readiness.get(b, "unknown") if not self.ready(b) else "15 min cooldown"})'
-                             for b in self.bands if b not in eligible)
+        eligible = [b for b in self.bands if not self.cooldown(b)]
+        excluded = ', '.join(f'{b} m ({self.min_minutes} min cooldown)' for b in self.bands if b not in eligible)
         if not eligible:
             return None, f'no eligible hop band; next opportunity in {self.minutes} min; excluded: {excluded}'
         self.choices += 1

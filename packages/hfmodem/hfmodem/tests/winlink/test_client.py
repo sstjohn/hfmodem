@@ -401,3 +401,32 @@ def test_a_proposal_the_far_end_never_answered_says_so():
     s.feed(KC9GHZ)
     assert (f"mail: not transmitted {msg.mid} — the proposal drew no answer"
             in summarize(s))
+
+
+def test_a_proposal_that_never_left_the_modem_is_not_called_unanswered():
+    # WS8EOC-80 12-11 04:29Z: the proposal waited in the outbox for a turn
+    # that was never granted, and the summary said it drew no answer.
+    from hfmodem.tests.winlink.test_session import KC9GHZ, _mail
+
+    msg, _ = _mail()
+    s = B2FSession("W9SSJ", role="calling", target="KC9GHZ", outbox=[msg])
+    proposal = s.feed(KC9GHZ)
+    assert f"FC EM {msg.mid} ".encode() in proposal
+    s.unkeyed = proposal
+    text = summarize(s)
+    assert f"mail: not transmitted {msg.mid} — the proposal was never keyed: no turn was granted" in text
+    assert "drew no answer" not in text
+
+
+def test_a_proposal_unkeyed_in_a_granted_turn_does_not_say_no_turn_was_granted():
+    # K4MSU-80 12-12 02:35Z: the gateway granted our request with V27 and the
+    # proposal still never reached the air.
+    from hfmodem.tests.winlink.test_session import KC9GHZ, _mail
+
+    msg, _ = _mail()
+    s = B2FSession("W9SSJ", role="calling", target="KC9GHZ", outbox=[msg])
+    s.unkeyed = s.feed(KC9GHZ)
+    s.turn_granted = True
+    text = summarize(s)
+    assert f"mail: not transmitted {msg.mid} — the proposal was never keyed: the turn granted ended first" in text
+    assert "no turn was granted" not in text

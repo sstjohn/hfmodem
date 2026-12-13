@@ -768,9 +768,10 @@ SCAN_PRE_SLACK = 2                # preamble tones a lock may lose to fading
 # Frequency offsets searched, in tone bins of 23.4375 Hz. A station tuned off
 # frequency shifts every tone by the same amount, so its preamble still matches —
 # against a shifted copy of itself. The 2026-07-26 recording carries a third
-# station calling 2 bins low, which is how it gets reported at all; ±3 bins is
-# ±70 Hz, past which two operators are not on the same channel.
-SCAN_SHIFTS = tuple(range(-3, 4))
+# station calling 2 bins low, which is how it gets reported at all. Stock hears
+# these bursts to ±120 Hz, so the monitor searches as far as kestrel's own
+# answer search does  [vara_arq, _RESP_SHIFTS].
+SCAN_SHIFTS = tuple(range(-5, 6))
 
 # The BW500 handshake, which shares the preamble and does not share the alphabet.
 #

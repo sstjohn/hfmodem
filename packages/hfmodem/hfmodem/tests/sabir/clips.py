@@ -14,7 +14,7 @@ a path with no fading in it at all. A real 40 m evening path swings the level
 receivers at once, at 21 dB peak SNR, while the deeper rungs decoded either side
 of it. Nothing generated here reproduces it, so the recordings are the gate.
 
-Written by a run into gitignored `captures/`, so no clone has them and only this
+Written by a run into gitignored `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/`, so no clone has them and only this
 station can make more. `tests/gates/test_corpus_present.py` warns by name when
 they are absent, rather than letting the gate become a smaller number.
 """

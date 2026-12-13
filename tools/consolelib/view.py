@@ -267,8 +267,9 @@ class P4Link:
         if P4_QUIET.search(line):
             return [], False
         if line.startswith('tx_event '):
-            if self.ours is not None:
-                event = json.loads(line[len('tx_event '):])
+            event = json.loads(line[len('tx_event '):])
+            # A refused key's record carries no audio: nothing reached the DAC.
+            if self.ours is not None and event.get('audio_start_sample') is not None:
                 self.ours['at'] = event['audio_start_sample'] / event['sample_rate']
             return [], False
         loss = P4_LOSS.search(line)

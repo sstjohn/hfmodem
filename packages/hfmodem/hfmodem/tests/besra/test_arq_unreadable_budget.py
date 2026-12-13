@@ -313,7 +313,7 @@ def test_the_budget_starts_each_stint_at_zero():
 
 
 #: The two greetings the budget of two closed, 2026-08-29, verbatim from
-#: `working/onair-0829-1349/` and `working/onair-0829-1400/`. Each is every frame
+#: `data/evidence/8c021d07d1ee3f5b84f578fae4ae86e70d9335945d55c156aa7a40dd9c2813d8/` and `data/evidence/b4c9b940314d649f82f6c9ff2b6f7c2f5971d2a0217b351945e370d789b2e0ce/`. Each is every frame
 #: the arm reported between conceding W6IDS's BREAK and this end's own DISC. Both
 #: arms connected cleanly, neither reached the banner, and both ended 41 s in.
 ARM01_0829 = """\

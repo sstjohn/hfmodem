@@ -26,14 +26,18 @@ def test_ve3kpg_retake_replay_stops_before_the_colliding_repeat():
     probe = replay('ve3kpg-retake', 48.82,
                    queued=(42.0, ('\r'.join(lines) + '\r').encode('ascii')))
     keys = tapes.keyed(probe, 45.5)
-    request, data = keys
+    request, data, rung = keys
     assert (request['kind'], request['status'], request['state']) == (
         Kind.BODY, 0x40, State.IRS_BREAKIN)
     assert abs(request['at'] - at(45.665)) < at(.02)
     assert (data['kind'], data['state']) == (Kind.BODY, State.ISS_DATA_ACK)
     assert bytes.fromhex(data['payload']).startswith(b';FW')
     assert abs(data['at'] - at(47.541)) < at(.02)
-    assert not any(abs(key['at'] - at(48.791)) < at(.02) for key in keys)
+    # The unanswered first body gives way to v13/A in the next slot (o0802
+    # 1716.160-1717.410), a short that ends before the gateway's raster;
+    # the body is not keyed into it again.
+    assert (rung['kind'], rung['value'], rung['header']) == (Kind.SHORT, 13, 'A')
+    assert abs(rung['at'] - at(48.791)) < at(.02)
 
 
 def retake_client():
@@ -105,7 +109,7 @@ def test_gateway_packet_on_its_raster_retakes_turn_without_delivering_our_data(
     assert bytes(a._buffer_raw) == queued
 
 
-def test_after_an_idle_body_retake_the_next_gateway_packet_draws_the_stock_break_in():
+def test_after_an_idle_body_retake_the_next_gateway_fill_draws_the_request():
     m, _, rx, onset, _ = retake_client()
     hear_body(m, rx, onset, b'', 0x40)
     first = answer(m, rx, onset)
@@ -114,6 +118,8 @@ def test_after_an_idle_body_retake_the_next_gateway_packet_draws_the_stock_break
     peer = packet(following, Kind.NORMAL, 0, b'\x1e' * 128).observation
     m.observe(rx.register(peer), now=following + at(.805))
     response = m.decide(following + at(.926) - m.lead)
+    # Gateways granted requests keyed to fill without the offer bit
+    # (WS8EOC 09-29 23:27Z, 11-28; K4MSU 12-12 02:35Z; WS8EOC 12-12 04:48Z).
     assert (response.kind, response.status, response.state) == (
         Kind.BODY, 0x40, State.IRS_BREAKIN)
     assert response.stream_sample == following + at(.926)
@@ -174,7 +180,7 @@ def test_gateway_disconnect_retake_enters_peer_close():
     hear_body(m, rx, onset, b'', 0x20)
     response = answer(m, rx, onset)
     assert (response.kind, response.word, response.state) == (
-        Kind.WORD, 'V27', State.IRS_CLOSE)
+        Kind.WORD, 'X27', State.IRS_CLOSE)
     m.silence(onset + at(2.5))
     assert (m.state, m.reason) == (State.DOWN, 'peer closed')
 

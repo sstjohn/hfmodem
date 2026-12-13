@@ -55,8 +55,8 @@ from hfhost import waits
 
 from . import (compress, live, ota, p1rx, p2rx, p3acquire, p3frame, p3rx, p4chirp,
                p4oracle, p4robusttx, p4shorttx, p4sig, p4words, pactor1, pactor2,
-               placement, rxfront, session, spec, traffic)
-from ..core import band, config, cwid, gil, identification, levels, posix, rates, wav
+               placement, rup, rxfront, session, spec, traffic, unproto)
+from ..core import audio_io, band, config, cwid, gil, identification, levels, posix, rates, wav
 from ..core.audio import host_api_name, input_latency, open_stream, timestamp_limitation
 from ..core.devices import find_device
 from ..core.occupied import occupied_hz
@@ -238,7 +238,7 @@ REGRID_TRIES = 3
 # from a 1.25 s cadence to minutes: a cycle that overran collected a longer
 # window, a longer window cost more to decode, and the cost was paid in the same
 # wall clock that decides which slot is still reachable. The session's captures
-# are in `captures/onair-0802-1609` and `hfmodem.tests.shrike.test_grid`
+# are in `data/evidence/b2ad913e1c22ba4042e1e18e32ef83bcdbe998c685b094580d7dcea25ce019ef` and `hfmodem.tests.shrike.test_grid`
 # reproduces it from the inside.
 #
 # MEASURED ON THAT SESSION'S OWN AUDIO -- hold_08.wav, the 59.8 s window it
@@ -363,7 +363,7 @@ MIN_DECODE_S = live.MIN_DECODE_S
 # fixed point of the changeover involution. Retracted 2026-07-28: the involution
 # holds for ANY d, a map being an involution selects nothing, and its fixed point
 # 85 + p moves with the path anyway. No source states 85. What sources there are:
-# the 1990 description mandates no offset at all and has the master SEARCH the
+# the 1990 description mandates no offset at all and has the caller SEARCH the
 # window, hf's responder answers at packet_end + txdelay + 10 ms, and WS8EOC measured
 # 172-219 ms. So 40 ms is used here not because it is nominal but because it is
 # the only value a shipped implementation that interoperated actually transmitted.
@@ -373,7 +373,7 @@ MIN_DECODE_S = live.MIN_DECODE_S
 # loses the head of its codeword to our own T/R.
 #
 # What goes here is MEASURED, between two commercial modems on a working link.
-# rf-corpus/7101k_234600.wav carries both stations of a W4DNA -> KE5YTA exchange:
+# The W4DNA-to-KE5YTA reference capture carries both stations of the exchange:
 # anchored on the caller's own 1.2505 s raster, its answers sit at packet_end +
 # 105, 106, 106 and 102 ms, and 968 + 105 + 120 + 58 closes the cycle at 1251 ms.
 # Four cycles inside 4 ms of each other is a station's turnaround, not a spread.
@@ -384,7 +384,7 @@ MIN_DECODE_S = live.MIN_DECODE_S
 # least 40-180 ms across the two stations we have measured, and the moment an
 # answer is heard `_MasterGrid` holds the measured one instead.
 #
-# ACQUISITION ONLY, and that qualifier is the more important half. A master does
+# ACQUISITION ONLY, and that qualifier is the more important half. A caller does
 # not derive its transmit instant from the peer at all -- it holds a free-running
 # grid and the peer comes to it. Referencing the peer here is how we FIND the
 # link; continuing to reference it once running would import the peer's jitter
@@ -410,7 +410,7 @@ P3_PACKET_N = round(placement.PACKET_S * FS)
 # 0.810, which is 2.480 s where the cycle grows 2.500 -- the long cycle carries
 # 20 ms MORE slack behind its packet than the short one does, and that is the
 # whole of why `_MasterGrid.regear` moves the receive anchor by the CYCLE's
-# growth rather than by the packet's. Measured on `rf-corpus/PIII_Complete_1`:
+# growth rather than by the packet's. Measured on the PACTOR-3 reference capture:
 # the reference IRS answers a long packet 3390 ms after its phase reference,
 # against 890 for a short one -- 2500 apart, both 360 ms before the next
 # boundary.
@@ -621,6 +621,16 @@ BREAKIN_CLAMP_TOL_S = 0.005
 # this keeps the old answer and steps to the boundary its shift fits.
 KEY_CLAMP_TOL_S = 0.005
 
+# How late a P4 key carrying the answer lead may still come up. SCS answers
+# start 0.919-0.937 s after the packet they answer, 12 ms past the nominal
+# 0.925; an owed word a few ms late is inside that and keyed, not dropped
+# (K4MSU-80 12-12 04:44Z 31.934, refused 1.5 ms late, its slot left empty).
+P4_LED_LATE_TOL_S = 0.012
+
+# Room past the shortfall a missed enqueue reported: the DAC's count moves
+# on while the key is asked again.
+P4_ENQUEUE_GUARD_N = round(0.003 * FS)
+
 P1_PACKET_TAIL_N = round(0.010 * FS)
 
 # How many PACTOR-3 bursts keep their frequency-corrected render. A cycle holds
@@ -812,9 +822,9 @@ class _P3TxCancelled(RuntimeError):
 class _Burst:
     """One burst in the output stream, and the PTT edges around it."""
 
-    def __init__(self, at, start, first, size, settle, key):
+    def __init__(self, at, start, first, size, settle, key, hold=0.0):
         self.at, self.start, self.first, self.size = at, start, first, size
-        self.settle, self.key = settle, key
+        self.settle, self.key, self.hold = settle, key, hold
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.done = threading.Event()
@@ -887,6 +897,16 @@ def _p3_owned_render(method):
     return owned
 
 
+@contextlib.contextmanager
+def _station_keys_the_id(mycall):
+    """The contact's closing ID, where the station keys any ID it leaves owed."""
+    try:
+        yield
+    except Exception as exc:
+        print(f"  ID {mycall.upper()} not keyed in the contact ({exc!r}); "
+              f"the station keys it", flush=True)
+
+
 class RadioTx:
     """The ARQ FSM's transmit side, on a real rig (or a dry-run WAV sink).
 
@@ -897,6 +917,10 @@ class RadioTx:
     """
 
     behind_key = False      # see `_read_behind_our_carrier`
+    #: Hears every completed-burst record, on the owner thread: O(1) and non-blocking only.
+    tx_listener = None
+    #: The slot and lateness a re-aimed burst was first placed at.
+    _moved_from = None
 
     def __init__(self, rig=None, *, transmit: bool, out_dev=None,
                  outdir: Path, max_key: float = 40.0, settle: float = 0.10,
@@ -1157,15 +1181,18 @@ class RadioTx:
             return self._host_csdelay
         raise ValueError(f'unsupported transmitter control {name}')
 
-    def validate_host_answer(self):
-        """Admit the configured response phase before reserving/keying a call."""
+    def validate_host_answer(self, residual_n: int = 0):
+        """Admit the configured response phase before reserving/keying a call.
+
+        `residual_n` is the rig's transmit residual, which keys the answer that
+        much earlier (`_called_grid`), so the PTT lead is spent before it."""
         delay = self._host_csdelay * (FS // 200)
         # D_MIN_S rejects uncorroborated received energy/echoes; it is not a
         # protocol minimum for a locally configured SCS CSDelay. Explicit
         # placement needs the PTT lead and the responder's 10 ms allowance.
         earliest = round(self.settle * FS) + FS // 100
         latest = _d_max_n(spec.CYCLE_SHORT_S, self.settle)
-        if not earliest <= delay <= latest:
+        if not (earliest <= delay - residual_n and delay <= latest):
             if getattr(self, "cat_profile", False):
                 print('!! CSDelay does not fit the native response window and PTT lead; CAT timing advisory', flush=True)
             else:
@@ -1221,7 +1248,12 @@ class RadioTx:
         journal = getattr(self, "_tx_events", None)
         if journal is None:
             journal = self._tx_events = TxEvents("PACTOR")
-        journal.record(event, self.n, **fields)
+        record = journal.record(event, self.n, **fields)
+        if self.tx_listener is not None and event == "completed":
+            moved, self._moved_from = self._moved_from, None
+            late = fields.get("reason") == "late"
+            self.tx_listener(dict(record, moved_from=moved,
+                                  backlog_n=getattr(self.live, "backlog_n", None) if late else None))
         print("\n".join(journal.lines()), flush=True)
 
     def _log_p3_packet(self, sl, payload, status, *, kind="DATA", long_cycle=False):
@@ -1944,7 +1976,7 @@ class RadioTx:
 
         AND THAT WAS NOT ENOUGH ON ITS OWN. Both writers go through
         `_SessionRx._follow_p3_offset`, because a CRC-valid decode still lands
-        on the alias sometimes: `captures/onair-0913-2152` read one frame at
+        on the alias sometimes: `data/evidence/7b08f7ac6a7601459268cb3fbfedac16ef37711fb41031a2df4c4f7c68524b98` read one frame at
         +75.2 Hz against a peer that sat at -24.5 all arm, and `tx_43` went out
         at +75.0. A jump of more than one coarse step is now held as a candidate
         until a second frame agrees with it, so what reaches this transform is
@@ -2808,6 +2840,12 @@ class RadioTx:
                  f"{'MSB' if self.p1_ack_msb else 'LSB'}",
                  drive=self._fsk_drive)
 
+    def send_robust_answer(self, entry: int = 0) -> int | None:
+        """The answer to a Robust Call: CS-burst `entry` in 100 Bd FSK, on the
+        slot's shift as a PACTOR-1 codeword is (`_called_grid`)."""
+        return self._tx(pactor1.robust_answer(p1rx.ROBUST_CS_WORDS[entry], invert=self._flip()),
+                        f"ROBUST ANSWER entry {entry}", drive=self._fsk_drive)
+
     def _p1_nth(self, packet_count: int, *, breakin: bool = False) -> int:
         """Which DISTINCT data packet this is, 1-based -- a repeat keeps the last.
 
@@ -2883,6 +2921,30 @@ class RadioTx:
         status = pactor1.status_byte(packet_count & 3, bits45=bits45,
                                      changeover_request=changeover_request, qrt=qrt)
         return self._p1_packet_emitted(emission, payload, bits45, packet_count, nth, status)
+
+    #: The longest burst the station's arbiter admits, set by the station that owns this transmitter.
+    unproto_burst_s = None
+
+    @property
+    def unproto_max_s(self) -> float | None:
+        return None if self.unproto_burst_s is None else self.unproto_burst_s - P1_PACKET_TAIL_N / FS
+
+    def send_unproto(self, data: bytes, baud: int, copies: int) -> None:
+        """One P1 unproto job, keyed whole wherever the station admits it: no link, no grid.
+
+        A PACTOR chat beacon uses one keying: the RUP beacon at the PSK level,
+        `rup.GAP_S` of silence,
+        then the envelope at the FSK level.
+        """
+        audio, drive = unproto.signal(data, baud, copies), self._fsk_drive
+        what = f"P1 unproto {baud}Bd x{copies} {len(data)}B"
+        raw = rup.beacon_frame(data)
+        if raw is not None:
+            audio = np.r_[levels.at_drive(rup.waveform(raw, FS), self._psk_drive),
+                          np.zeros(round(rup.GAP_S * FS), np.float32), levels.at_drive(audio, drive)]
+            what, drive = f"RUP beacon {raw.hex()} + {what}", max(drive, self._psk_drive)
+        if self._tx(audio, what, drive=drive, tail_n=P1_PACKET_TAIL_N) is not None:
+            raise ConnectionError(f'unproto not keyed: {self.refusal_cause or "refused"}')
 
     def _p1_packet_emitted(self, emission, payload, bits45, counter, nth, status):
         if emission in (REFUSED, UNKEYED) or self.refused:
@@ -3320,7 +3382,7 @@ class RadioTx:
         return audio, swapped, lead, offsets
 
     def _keyed_audio(self, audio: np.ndarray, drive: Optional[float] = None,
-                     tail_n: int = 0) -> np.ndarray:
+                     tail_n: int = 0, whole: bool = False) -> np.ndarray:
         """`audio` as the DAC takes it: on the tone offset, at drive, trimmed."""
         tones = getattr(self.live, "tone_offset_hz", 0.0)
         if tones:
@@ -3335,7 +3397,8 @@ class RadioTx:
         # 0.5 s at each end of a 1.98 s file for 0.98 s of signal -- and
         # transmitting that padding holds the key open with dead air, which is
         # both bad practice and half the duration of a PACTOR cycle wasted.
-        audio = _trim_silence(audio)
+        if not whole:
+            audio = _trim_silence(audio)
         return np.pad(audio, (0, tail_n)) if tail_n else audio
 
     def arm_p3_reply(self) -> None:
@@ -3752,7 +3815,8 @@ class RadioTx:
                 self.aim(self.raster, self.slot)
         swapped = self._cycle_swap()
         self._tx_p2(pactor2.control_signal(index, swapped=swapped),
-                    f"P2 CS{index + 1} {spec.CS_NAMES[index]}", swapped=swapped)
+                    f"P2 CS{index + 1} {spec.CS_NAMES[index]}" if index < len(spec.CS_NAMES)
+                    else f"P2 entry {index}", swapped=swapped)
 
     def _tx_p2(self, audio: np.ndarray, what: str, *, swapped: Optional[bool] = None) -> None:
         """Place native P2's phase reference at the stock epoch after trim.
@@ -4156,12 +4220,14 @@ class RadioTx:
         stay projected for ever. `ISS_GUARD_CYCLES` + 1 slots on, every
         projection has aged out, which bounds the delay.
 
-        A refusal leaves identification to the operator. This is never called
-        while unwinding an exception, or for a dry run or replay.
+        A refusal leaves identification to the operator, or, on a station's
+        port, to the station's own ID producer. This is never called while
+        unwinding an exception, or for a dry run or replay.
         """
         if not (self.transmit and self.rig is not None):
             return
-        with cwid.confirming(mycall):
+        with (_station_keys_the_id(mycall) if hasattr(self.live, 'identification_scope')
+              else cwid.confirming(mycall)):
             if self.burst_level is None:
                 raise ValueError("no completed data burst for identification level")
             from .host_cwid import CENTER_HZ
@@ -4329,6 +4395,9 @@ class RadioTx:
         P4 probe or held answer, a listening cycle, an observed hold or an
         answered link's placement.
 
+        A P4 chirp keys whole, its quiet head and tail too, `p4_chirp_delay_n`
+        behind the boundary.
+
         `tail_n` keeps the key down that many samples past the last one: the
         carrier drops early against the rig's audio path, and at 200 Bd that
         halves the last CRC bit of a PACTOR-1 packet (1213 witness, 1.2-2.4 ms).
@@ -4344,6 +4413,7 @@ class RadioTx:
         """
         self.refusal_cause = None
         self._refused_input = None
+        self._moved_from = None
         # An armed answer whose PTT is up goes out whatever is decided now; only
         # a link that is down can stop it (`settle_p3_reply`).
         forced = self._p3_forcing
@@ -4414,7 +4484,10 @@ class RadioTx:
         if tones:
             tuned += f"  tones {tones:+g} Hz"
         peak = self._psk_drive if drive is None else drive
-        audio = self._keyed_audio(audio, drive, tail_n)
+        chirp_delay_n = getattr(self, "p4_chirp_delay_n", None)
+        if chirp_delay_n is not None:
+            lead_n -= chirp_delay_n
+        audio = self._keyed_audio(audio, drive, tail_n, whole=chirp_delay_n is not None)
         rms = float(np.sqrt(np.mean(audio ** 2))) if audio.size else 0.0
         level = (levels.sounding_rms(audio), peak)
         papr_db = round(float(20 * np.log10(np.abs(audio).max() / rms)), 2) if rms else None
@@ -4433,6 +4506,7 @@ class RadioTx:
         # millisecond into one has to go on reading as a millisecond late rather
         # than as a boundary that moved. See `KEY_CLAMP_TOL_S`.
         forgiven = 0
+        unread = None
         dur = len(audio) / FS
         self.last_dur = dur
         unheard = round(dur * FS)     # ...until a capture stream says otherwise
@@ -4502,13 +4576,18 @@ class RadioTx:
                 # A simulated clock may itself impose DAC notice. Notice and
                 # settle overlap, so enforce both floors without summing them.
                 late = max(late, int(self.live.sample_now() + settle_n
-                                     + getattr(self.live, "p4_answer_residual_n", 0)
-                                     - self.boundary))
+                                     + _p4_applied_lead(self.live) - self.boundary))
             # THE READER'S OWN NUMBER FOR THIS BURST. Both are five milliseconds
             # -- half a symbol at 100 Bd -- and they are separate constants
             # because they answer about different instants: our comb, and the
             # peer's packet ending.
-            tol_s = (0.0 if getattr(self.live, "p4_answer_residual_n", 0) else
+            # A key carrying the answer lead answers a placed peer word; past
+            # `P4_LED_LATE_TOL_S` it is the turn machine's to re-decide. A key
+            # on our own raster answers nothing: late, it moves to the next
+            # keyable slot like any own-grid burst (K4MSU-80 12-11 23:20Z
+            # ended on a refused stall short).
+            calibrated = _p4_applied_lead(self.live)
+            tol_s = (P4_LED_LATE_TOL_S if calibrated else
                      BREAKIN_CLAMP_TOL_S if placed else KEY_CLAMP_TOL_S)
             if (0 < late <= round(tol_s * FS)
                     and getattr(self.live, "transmit", None) is not None):
@@ -4554,7 +4633,7 @@ class RadioTx:
                       f"{tol_s * 1e3:.0f} ms the reader forgives, so "
                       f"the cycle is keyed rather than given away.", flush=True)
                 late = 0
-            if late and getattr(self.live, "p4_answer_residual_n", 0):
+            if late and calibrated:
                 print(f"    !! {LATE_KEY}: calibrated P4 deadline missed by "
                       f"{late / FS * 1e3:.3f} ms; not keyed.", flush=True)
                 self._late_unkeyed(what, late)
@@ -4611,6 +4690,8 @@ class RadioTx:
                     # as well as the already-rendered carrier arrangement.
                     phase_offset = (self.boundary + lead_n
                                     - self.raster.boundary(self.slot))
+                if self._moved_from is None:
+                    self._moved_from = (self.slot, round(late / FS * 1e3, 1))
                 self.aim(self.raster, _keyable_slot(
                     self.live, self.raster, self.raster.next_slot(self.slot),
                     settle_n, listen=False, shift=inv))
@@ -4673,9 +4754,14 @@ class RadioTx:
             admission_capture_end = getattr(self, "p4_tx_capture_end", None)
             if admit is not None and admission_capture_end is not None:
                 wait_lead = max(wait_lead, self.boundary-admission_capture_end)
+            # A STATION PORT TAKES ONLY WHAT THE CARD HAS DELIVERED. Its read
+            # blocks until capture reaches the deadline, and a station owner
+            # can sit a lanes tick behind the card: on 2026-12-11 that drain
+            # cost 46 keys their DAC notice in one NC3Z link. What is still in
+            # flight is the post-key flush's, held there like the rest.
+            take = getattr(self.live, "take_ready", self.live.take_until)
             waiting_start, drain_epoch = self.live.pos, _loss_epoch(self.live)
-            waiting = _p3_emit_wait(self.sessrx, self.live.take_until,
-                                   self.boundary - wait_lead)
+            waiting = _p3_emit_wait(self.sessrx, take, self.boundary - wait_lead)
             self._drained = (waiting_start, waiting, drain_epoch)
             if waiting.size and self.sessrx is not None:
                 self.sessrx.bridge(waiting)
@@ -4692,14 +4778,16 @@ class RadioTx:
             # ...and kept for the anchored readers when a codeword fits in it,
             # because the flush alone reads this span: a burst keyed from a
             # decode behind the key finds no window collected in front of it.
+            # A station port's drain stops at what was delivered; the rest of
+            # the span joins it after the key, from the post-key flush.
             host = getattr(self, "host", None)
             if (self.tx_end is not None and host is not None
-                    and waiting.size >= round(spec.P1_CS_S * FS)
                     and host.protocol == Protocol.PACTOR1
                     and host.arq.state in LINKED):
-                self.unread_before_key.append((waiting_start, waiting, self.tx_end,
-                                               host.arq._link_generation,
-                                               _loss_epoch(self.live)))
+                unread = (waiting_start, waiting, self.tx_end,
+                          host.arq._link_generation, _loss_epoch(self.live))
+                if waiting.size >= round(spec.P1_CS_S * FS):
+                    self.unread_before_key.append(unread)
             # Draining/bridging can itself stall. The already rendered waveform
             # must not be silently clamped late by the duplex transmitter.
             lost = (_late_at_key(self.live, self.boundary, 0)
@@ -4745,7 +4833,7 @@ class RadioTx:
                 return
         p2_mark = (0, 0)
         if getattr(self, "_p2_phase_lead", None) is not None:
-            p2_mark = (len(getattr(self.live, "lost_at", ())), _capture_air_lost(self.live))
+            p2_mark = (len(getattr(self.live, "air_at", ())), _capture_air_lost(self.live))
 
         def record_slot():
             if self.boundary is not None:
@@ -4795,7 +4883,7 @@ class RadioTx:
             # MODELLED, not measured: a replay has no carrier, so where one would
             # have come up is the best this path can say. The duplex path below
             # reports the sample it actually came up on instead.
-            residual_n = getattr(self.live, "p4_answer_residual_n", 0)
+            residual_n = _p4_applied_lead(self.live)
             off = (self.live.sample_now() + self.settle * FS + residual_n - self.boundary) / FS
             print(f"    [grid] RF would start {off * 1e3:+.1f} ms from the slot "
                   f"boundary", flush=True)
@@ -4829,13 +4917,36 @@ class RadioTx:
                 try:
                     if self._timing_trial_refusal(forgiven):
                         return
-                    self.tx_audio_start, self.tx_end = _p3_emit_wait(
-                        self.sessrx, duplex, audio,
-                        at=None if self.boundary is None
-                        else self.boundary + forgiven, settle=self.settle,
-                        key=self._p3_key_guard(self.rig.ptt, audio=audio,
-                            at=None if self.boundary is None else self.boundary + forgiven),
-                        max_key=self.max_key, **({"admit": admit} if admit is not None else {}))
+                    for retry in (False, True):
+                        try:
+                            self.tx_audio_start, self.tx_end = _p3_emit_wait(
+                                self.sessrx, duplex, audio,
+                                at=None if self.boundary is None
+                                else self.boundary + forgiven, settle=self.settle,
+                                key=self._p3_key_guard(self.rig.ptt, audio=audio,
+                                    at=None if self.boundary is None else self.boundary + forgiven),
+                                max_key=self.max_key,
+                                **({"admit": admit} if admit is not None else {}))
+                            break
+                        except _MissedTxSlot as exc:
+                            # A led key the DAC's notice passed by a little is
+                            # keyed where the DAC can still take it, under the
+                            # same bound as a late decision: SCS answers start
+                            # up to 12 ms past 0.925 s.
+                            short = round(exc.args[0]) if exc.args and isinstance(exc.args[0], (int, float)) else None
+                            shift = None if short is None else short + P4_ENQUEUE_GUARD_N
+                            if (retry or shift is None or self.boundary is None
+                                    or not _p4_applied_lead(self.live)
+                                    or forgiven + shift > round(P4_LED_LATE_TOL_S * FS)):
+                                raise
+                            if getattr(self.rig, "asynchronous", False):
+                                self.rig.cancel_prepared()
+                            forgiven += shift
+                            print(f"    !! {KEYED_LATE}: {what} missed the DAC enqueue "
+                                  f"deadline by {short / FS * 1e3:.1f} ms and comes up "
+                                  f"{forgiven / FS * 1e3:+.1f} ms into its boundary, "
+                                  f"inside the {P4_LED_LATE_TOL_S * 1e3:.0f} ms a led key "
+                                  f"is forgiven.", flush=True)
                     if getattr(self.rig, "asynchronous", False):
                         fail = self.rig.key_failure()
                         if fail is not None:
@@ -4928,6 +5039,11 @@ class RadioTx:
                         origin, tail = drained[0], np.concatenate([drained[1], tail])
                     if tail.size:
                         self.heard_to_key = (origin, tail, epoch)
+                    if (unread is not None and origin == unread[0]
+                            and tail.size >= round(spec.P1_CS_S * FS)):
+                        if self.unread_before_key and self.unread_before_key[-1] is unread:
+                            self.unread_before_key.pop()
+                        self.unread_before_key.append((origin, tail, *unread[2:]))
                 self.live.flush_to(self.tx_end)
                 where = ("%+.1f ms from the slot boundary, its audio %+.1f"
                          % ((self.tx_key_up - self.boundary) / FS * 1e3,
@@ -4960,7 +5076,7 @@ class RadioTx:
                 # is the lead itself and not a floor under it.
                 #
                 # WHAT IT COSTS ON THE AIR IS ZERO, measured off the KiwiSDR
-                # witness of `captures/onair-0803-*`: our own bursts arrive square
+                # witness of `data/evidence/0791b477a431f7a9833f699a4c93dd609a165673fdea5d16f12d183c50e1a7ae`: our own bursts arrive square
                 # at 103 mi, within 1.6 dB of body one millisecond after turn-on,
                 # bit 0 the strongest of the head, nine connects at zero bit
                 # errors. `tests/shrike/test_txhead.py` carries that, the 8 ms of
@@ -5071,8 +5187,17 @@ class _CallbackTimes(NamedTuple):
     outputBufferDacTime: float
 
 
+#: Callbacks an overflow flag may trail the stamp step of its own event by:
+#: two and three on WS8EOC 12-09.
+FLAG_TRAIL = 8
+#: Callbacks in a row, each on a host cycle of its own, that show the host's
+#: buffer is the block. A buffer of two blocks or more never gets past one, and
+#: one within an eighth of a block of ours is not told apart.
+HOST_CYCLE_RUN = 8
+
+
 class _LiveInput:
-    """A continuously-open duplex stream -- the session's master clock, and its
+    """A continuously-open duplex stream -- the session timing reference, and its
     transmitter.
 
     Opening a fresh recording after unkeying costs stream-startup latency on top
@@ -5164,7 +5289,13 @@ class _LiveInput:
         self._ahead: float | None = None   # converter timeline minus samples, s
         self._fits: list[list[tuple[float, int]]] = []   # closed by a loss step
         self.lost_at: list[tuple[int, int, float]] = []  # (sample, lost, callback silence s)
-        self.air_lost = 0                        # the part of `lost` that was air
+        # Where the air runs ahead of the stream index and by how much, as
+        # (stream sample, samples): filled by `_missing_air` alone, and read by
+        # everything that places a key or a peer across a capture loss.
+        self.air_at: list[tuple[int, int]] = []
+        self.air_lost = 0
+        self._step_counted = (0, 0)   # a counted stamp step its flags may yet trail
+        self._own_cycles = 0          # callbacks running, each on a host cycle of its own
         self._cb_at: float | None = None
         self._last = (time.monotonic(), 0)       # (ADC instant, its sample index)
         # Bounded callback-entry history, sampled by the scheduler before keying.
@@ -5184,10 +5315,17 @@ class _LiveInput:
         #: of every protocol and lives in no protocol's constant.
         self.tx_latency_n = int(tx_latency_n)
         self.geometry_n = int(geometry_n)
+        #: Non-zero, PTT stays up until the burst's last sample has crossed
+        #: `tx_latency_n` and this margin more; zero, it drops at the DAC.
+        self.ptt_tail_n = 0
         self.corrected_emission_start = None
         self.corrected_emission_end = None
         self._tx: Optional[np.ndarray] = None    # armed burst, cleared when sent
         self._tx_at = 0                          # output frame it starts on
+        self._io = audio_io.make(1, int(self._duplex), 30 * fs)
+        self._requested_block = blocksize
+        self._pump_thread = None
+        self._closed = False
         self.output_enqueue_sample: int | None = None
         self.output_end_sample: int | None = None
         self._tx_underran = False
@@ -5225,113 +5363,9 @@ class _LiveInput:
             publish_policy(self._rec, write=lambda path, facts:
                 _capture_write_text(path, json.dumps(facts) + '\n', legacy_exclusive=True))
 
-        def _fill(out, frames, n0, dac, timestamps):
-            buf = self._tx
-            submitted = None
-            out.fill(0)
-            if buf is None:
-                return
-            a, b = max(n0, self._tx_at), min(n0 + frames, self._tx_at + buf.size)
-            if b > a:
-                out[a - n0:b - n0, 0] = buf[a - self._tx_at:b - self._tx_at]
-                # Retain the immutable source and coordinates, not a second
-                # numpy copy of the output buffer on PortAudio's thread.
-                submitted = (buf, a - self._tx_at, a - n0, b - a)
-                if self.output_enqueue_sample is None:
-                    self.output_enqueue_sample = a
-                    self.driver_offset_samples = (self._lat if self.timestamp_limitation else round(
-                        (timestamps.outputBufferDacTime
-                         - timestamps.inputBufferAdcTime) * fs))
-                self.output_end_sample = b
-            if b >= self._tx_at + buf.size:
-                self._tx = None
-                self._tx_end_time = dac + (self._tx_at + buf.size - n0) / fs
-                self._tx_done.set()
-            return submitted
-
         def _cb(ind, out, frames, t, status):
-            # An overflow does not accumulate and does not announce itself: lose
-            # 480 samples and the cycle grid shifts 10 ms permanently, silently,
-            # with none of the walk that made the drift visible. A capture taken
-            # across one is measuring a different grid than the log says, so the
-            # index it happened at is kept and the session is called invalid.
-            #
-            # Tested by flag rather than on the status word as a whole, which is
-            # what an input-only stream could afford: a duplex stream also raises
-            # `priming_output` as it starts, and an output underrun is a hole in
-            # what we transmitted rather than a shift in what we heard.
-            if status.input_overflow or status.input_underflow:
-                self.xruns += 1
-                if self.xrun_at is None:
-                    self.xrun_at = self.samples
-            if status.output_underflow:
-                self.underruns += 1
-                if self._tx is not None and self.output_enqueue_sample is not None:
-                    self._tx_underran = True
-            now = time.monotonic()
-            t = _CallbackTimes(float(t.inputBufferAdcTime), float(t.currentTime),
-                               float(t.outputBufferDacTime))
-            # The stream clock and the system clock need not share a base, so the
-            # ADC and DAC instants come across as differences from `currentTime`,
-            # which is read at this same instant. Measured here they agree to
-            # 82 us, but that is a property of this host API and not a promise.
-            base = now - t.currentTime
-            n0 = self.samples
-            self._callback_timing.append((n0, frames, now, t.inputBufferAdcTime))
-            # A rate fit downstream reads what this counts as a crystal
-            # instead, which is what -4860 ppm was.
-            ahead = t.inputBufferAdcTime - n0 / fs
-            step = rates.lost_step(ahead, self._ahead, blocksize, fs)
-            if step and self.timestamp_limitation:
-                self.estimated_lost += step
-                step = 0
-            if step:
-                # ALSA's ADC advance beyond delivered samples is capture loss,
-                # including recovery bursts whose last wall interval is shorter
-                # than the hole (WS8EOC 12-01). Other host APIs keep the silence
-                # rule for harmless re-anchors (K4MSU 11-07 04:52). Overflow
-                # flags can be delayed even after lossless CoreAudio stalls.
-                silence = now - (self._cb_at or now)
-                # Journaled before it is counted: a reader that sees the count
-                # finds the step that explains it.
-                self.lost_at.append((n0, step, silence))
-                if _air_missing(step, silence, fs, frames, host_api=self.host_api):
-                    self.air_lost += step
-                self.lost += step
-                self._fits.append(self._fit)
-                self._fit = []
-            self._ahead = ahead
-            self._cb_at = now
-            blk = ind[:, 0].copy()
-            self.samples = n0 + frames
-            # Anchored on the ADC instant of sample n0, not on callback entry.
-            # Callback entry carries the driver's delivery jitter -- 3 ms rms
-            # here, a whole PACTOR bit -- while the converter's own timestamps
-            # step by exactly one block, forever.
-            #
-            # BUT NEVER LATER THAN THE DELIVERY. PortAudio's WASAPI stream
-            # stamps a block 8.7-16.7 ms after the callback that hands it over,
-            # so `sample_now()` trailed the delivered count and the last wait in
-            # front of a key slept until the admission clamp found it late.
-            self._last = (min(t.inputBufferAdcTime + base, now - frames / fs), n0)
-            self._dac = (t.outputBufferDacTime + base, n0)
-            if self._duplex and self._lat is None and not status.priming_output:
-                self._lat = round((t.outputBufferDacTime
-                                   - t.inputBufferAdcTime) * fs)
-            # WITHOUT `base`, unlike every other consumer above -- see
-            # `clock_ppm`.
-            if not self._fit or t.inputBufferAdcTime - self._fit[-1][0] >= 1.0:
-                self._fit.append((t.inputBufferAdcTime, n0))
-            submitted = None
-            if out is not None:
-                submitted = _fill(out, frames, n0, t.outputBufferDacTime + base, t)
-            if self._rec is not None:
-                self._record_q.put((n0, blk, None if self.timestamp_limitation else t,
-                    bool(status.input_overflow), bool(status.input_underflow),
-                    bool(status.output_underflow), now,
-                    (frames, submitted, time.monotonic()) if out is not None else None))
-            # Publish recording facts before waking the reader on this block.
-            self._q.put((t.inputBufferAdcTime + base, n0, blk))
+            audio_io.feed(self._io, self.samples, ind, out, t, status, time.monotonic())
+            self._drain(time.monotonic())
 
         # ONE STREAM OWNS THE DEVICE, and the small buffer is downstream of that.
         #
@@ -5355,19 +5389,26 @@ class _LiveInput:
         # stays perfectly self-consistent while `pos` never moves -- so this
         # wants a supervised on-air test, and `tests/shrike/test_duplex.py` is
         # what can be checked without one.
+        #
+        # AND ITS CALLBACK IS NOT PYTHON. At 128 frames CoreAudio gives a client
+        # 3.35 ms, a Python callback spends that waiting for the interpreter, and
+        # an overloaded cycle is skipped -- on the output as on the input, so the
+        # burst after one reaches the air late by exactly what the capture lost
+        # while its onset in our own index does not move. `_io` is the callback;
+        # `_pump` reads its blocks afterwards. `_cb` is for a card that can only
+        # call Python, and enters the same code.
         if out_device is None:
-            def make(latency):
-                return sd.InputStream(
-                    device=device, channels=1, samplerate=fs, dtype="float32",
-                    blocksize=blocksize, latency=latency,
-                    callback=lambda ind, frames, t, status: _cb(
-                        ind, None, frames, t, status))
+            options = dict(device=device, channels=1)
+            callback = lambda ind, frames, t, status: _cb(ind, None, frames, t, status)
         else:
-            def make(latency):
-                return sd.Stream(
-                    device=(device, out_device), channels=(1, 1), samplerate=fs,
-                    dtype="float32", blocksize=blocksize, latency=latency,
-                    callback=_cb)
+            options = dict(device=(device, out_device), channels=(1, 1))
+            callback = _cb
+
+        def make(latency):
+            stream, self._native = audio_io.open_stream(
+                sd, self._io, callback, duplex=self._duplex, samplerate=fs,
+                dtype="float32", blocksize=blocksize, latency=latency, **options)
+            return stream
         self._stream, in_lat = open_stream(make, device, blocksize, fs)
         if in_lat != input_latency(self._stream.latency):
             print(f"  capture ring: input latency "
@@ -5396,6 +5437,13 @@ class _LiveInput:
             self._record_thread = threading.Thread(target=self._drain_recording,
                                                    name='capture-recording', daemon=True)
             self._record_thread.start()
+        if audio_io.AudioIo is None:
+            print("  !! no native audio adapter: the callback runs in Python and "
+                  "loses capture whenever it waits for the interpreter", flush=True)
+        if self._native:
+            self._pump_thread = threading.Thread(target=self._pump, name='capture-pump',
+                                                 daemon=True)
+            self._pump_thread.start()
         try:
             self._stream.start()
         except BaseException:
@@ -5444,6 +5492,242 @@ class _LiveInput:
         # `open_stream` keeps the period, and with it the lag a read waits out.
         self._blk = self._stream.blocksize or 128
         self.holdback = self._blk + round(in_lat * fs)
+
+    #: Class defaults, so a stream built around the arithmetic alone has them.
+    _io = audio_io.Unwired()
+    _tx_generation = 1
+    _tx: Optional[np.ndarray] = None
+    _tx_at = 0
+    _native = False
+    _current: float | None = None
+    _own_cycles = 0
+    _fault: BaseException | None = None
+
+    def _alive(self) -> None:
+        """Nothing is read from, waited on or keyed against a capture whose
+        books have stopped."""
+        if self._fault is not None:
+            raise SystemExit(f"the capture pump stopped on {self._fault!r}: the card "
+                             "is still running and nothing is reading it") from self._fault
+
+    def _frames(self) -> int:
+        """Frames the card has delivered. `samples` is that count as of the last
+        block Python has read, and a transmit admitted against a stale one would
+        aim at frames already played."""
+        self._alive()
+        return max(self.samples, self._io.frames)
+
+    def _arm_tx(self, start: int, audio: np.ndarray) -> bool:
+        """Hand the card `audio` for output frame `start`. False if the card is
+        already past it: nothing of `audio` plays, and what was armed stays."""
+        held = self._tx_at, self._tx
+        self._tx_at, self._tx = start, audio
+        if self._io.arm(audio, start, self._tx_generation):
+            return True
+        self._tx_at, self._tx = held
+        return False
+
+    def _drop_tx(self) -> None:
+        self._tx = None
+        self._io.cancel(self._tx_generation)
+
+    def _pump(self) -> None:
+        try:
+            while not self._closed:
+                self._io.wait(0.1)
+                self._drain()
+            self._drain()
+        except BaseException as exc:
+            # The card goes on filling the ring with nobody to read it. Readers
+            # and the transmitter stop on this; the empty block wakes a reader.
+            self._fault = exc
+            print(f"!!!! the capture pump stopped at sample {self.samples}: {exc!r}",
+                  flush=True)
+            traceback.print_exc()
+            self._q.put((self._last[0], self.samples, np.zeros(0, np.float32)))
+
+    def _drain(self, filled: float | None = None) -> None:
+        for block in audio_io.blocks(self._io):
+            self._block(*block, filled)
+
+    def _missing_air(self, n0: int, frames: int, step: int, overflow: bool,
+                     silence: float = 0.0) -> int:
+        """Samples of air the stream never got ahead of the block at `n0`.
+
+        The one rule for every mode. From there on the air stands that far
+        ahead of the stream index, for capture and playback together.
+
+        ALSA: a stamp step is the loss, by its stamped size, flagged or not.
+        Adding the WS8EOC 12-01 steps back to the delivered count restores a
+        clean raster, and recovery bursts there carry no usable flag.
+
+        Every other host:
+        - On Core Audio with the host's cycle shown to be one block, a block
+          flagged input-overflow is one block gone. On WS8EOC and VE3KPG 12-09
+          (USB codec, block 128) the gateway's packets stood one block earlier
+          in the stream per flagged callback, 21 flags in all, whatever the
+          stamps near them had stepped by (200 and 268 against two flags each,
+          127 and 123 moved under two flags with nothing stamped).
+          The cycle is read off `currentTime`, which PortAudio stamps once a
+          host buffer: `HOST_CYCLE_RUN` callbacks in a row each carry their
+          own. That leaves out the flag a stream raises as it starts (K4MSU
+          11-07 04:51Z, first xrun at sample 0), and a host buffer of several
+          blocks, where a flag costs a buffer this has no size for.
+        - A flag anywhere else counts nothing here and stays an xrun: no host
+          but that one has had a flag measured against the air. K4MSU 11-07,
+          the same codec at 128, raised 13 and was read as losing nothing, on
+          frame positions quantised to 120 samples, which a 128-sample block
+          does not show either way.
+        - An unflagged step the callbacks' own silence covers to within half
+          a block is gone by its stamped size: 0921-1209 hold 84 lost 153904
+          samples in 3.2 s without a callback, and keyed ten ACKs 706 ms off a
+          peer on the old raster.
+        - Any other unflagged step is the callback's clock and the stream
+          holds its air, whole blocks or not: the codec's 164 moved nothing,
+          and a re-anchor must not move the grid for landing on a block. The
+          cost is known. A virtual device that stops without a flag (a
+          4608-8192 sample slip measured 0.15 s of silence for 0.16 s lost)
+          is short of the silence clause and goes uncounted.
+        - A counted step and the flags that trail it within `FLAG_TRAIL`
+          callbacks are one event, and the flags count only past the step.
+
+        A timestamp-limited host has no stamps to weigh a flag against; its
+        estimate is kept apart and nothing is counted here.
+        """
+        if self.timestamp_limitation:
+            return 0
+        if self.host_api == "ALSA":
+            return step
+        missing = 0
+        if step and round(silence * self.fs) - frames > step - frames // 2:
+            missing = step
+            self._step_counted = (n0, step)
+        if (overflow and self.host_api == "Core Audio"
+                and self._own_cycles >= HOST_CYCLE_RUN):
+            at, counted = self._step_counted
+            paid = min(frames, counted) if n0 - at <= FLAG_TRAIL * frames else 0
+            self._step_counted = (at, counted - paid)
+            missing += frames - paid
+        return missing
+
+    def _block(self, n0, flags, stamps, now, blk, sent, filled=None) -> None:
+        """Account for one block the card delivered, in order, whenever Python
+        gets to it. `filled` is when its output was complete, where that is not
+        the instant it was entered."""
+        fs = self.fs
+        frames = blk.size
+        overflow = bool(flags & audio_io.INPUT_OVERFLOW)
+        underflow = bool(flags & audio_io.INPUT_UNDERFLOW)
+        starved = bool(flags & audio_io.OUTPUT_UNDERFLOW)
+        if n0 > self.samples:
+            # Python was away longer than the ring is deep. The frames passed,
+            # so they are counted, as silence: every index after them still
+            # names its sample, and the session is told its grid is suspect.
+            gap = np.zeros(n0 - self.samples, np.float32)
+            self.xruns += 1
+            if self.xrun_at is None:
+                self.xrun_at = self.samples
+            if self._rec is not None:
+                self._record_q.put((self.samples, gap, None, True, False, False, now, None))
+            self._q.put((self._last[0], self.samples, gap))
+            self.samples = n0
+        # An overflow does not accumulate and does not announce itself: lose
+        # 480 samples and the cycle grid shifts 10 ms permanently, silently,
+        # with none of the walk that made the drift visible. A capture taken
+        # across one is measuring a different grid than the log says, so the
+        # index it happened at is kept and the session is called invalid.
+        #
+        # Tested by flag rather than on the status word as a whole, which is
+        # what an input-only stream could afford: a duplex stream also raises
+        # `priming_output` as it starts, and an output underrun is a hole in
+        # what we transmitted rather than a shift in what we heard.
+        if overflow or underflow:
+            self.xruns += 1
+            if self.xrun_at is None:
+                self.xrun_at = self.samples
+        if starved:
+            self.underruns += 1
+            if self._tx is not None and self.output_enqueue_sample is not None:
+                self._tx_underran = True
+        t = _CallbackTimes(*stamps)
+        # The stream clock and the system clock need not share a base, so the
+        # ADC and DAC instants come across as differences from `currentTime`,
+        # which is read at this same instant. Measured here they agree to
+        # 82 us, but that is a property of this host API and not a promise.
+        base = now - t.currentTime
+        self._callback_timing.append((n0, frames, now, t.inputBufferAdcTime))
+        # A rate fit downstream reads what this counts as a crystal
+        # instead, which is what -4860 ppm was.
+        ahead = t.inputBufferAdcTime - n0 / fs
+        step = rates.lost_step(ahead, self._ahead, self._requested_block, fs)
+        if step and self.timestamp_limitation:
+            self.estimated_lost += step
+            step = 0
+        # Each journal is written before its count: a reader that sees the
+        # count finds the entry that explains it.
+        if step:
+            self.lost_at.append((n0, step, now - (self._cb_at or now)))
+            self.lost += step
+            self._fits.append(self._fit)
+            self._fit = []
+        own = self._current is not None and t.currentTime - self._current > frames / 2 / fs
+        self._own_cycles = self._own_cycles + 1 if own else 0
+        self._current = t.currentTime
+        missing = self._missing_air(n0, frames, step, overflow, now - (self._cb_at or now))
+        if missing:
+            self.air_at.append((n0, missing))
+            self.air_lost += missing
+        self._ahead = ahead
+        self._cb_at = now
+        self.samples = n0 + frames
+        # Anchored on the ADC instant of sample n0, not on callback entry.
+        # Callback entry carries the driver's delivery jitter -- 3 ms rms
+        # here, a whole PACTOR bit -- while the converter's own timestamps
+        # step by exactly one block, forever.
+        #
+        # BUT NEVER LATER THAN THE DELIVERY. PortAudio's WASAPI stream
+        # stamps a block 8.7-16.7 ms after the callback that hands it over,
+        # so `sample_now()` trailed the delivered count and the last wait in
+        # front of a key slept until the admission clamp found it late.
+        self._last = (min(t.inputBufferAdcTime + base, now - frames / fs), n0)
+        self._dac = (t.outputBufferDacTime + base, n0)
+        if self._duplex and self._lat is None and not flags & audio_io.PRIMING_OUTPUT:
+            self._lat = round((t.outputBufferDacTime
+                               - t.inputBufferAdcTime) * fs)
+        # WITHOUT `base`, unlike every other consumer above -- see
+        # `clock_ppm`.
+        if not self._fit or t.inputBufferAdcTime - self._fit[-1][0] >= 1.0:
+            self._fit.append((t.inputBufferAdcTime, n0))
+        submitted = self._sent(n0, t, base, sent) if self._duplex else None
+        if self._rec is not None:
+            self._record_q.put((n0, blk, None if self.timestamp_limitation else t,
+                overflow, underflow, starved, now,
+                (frames, submitted, filled or now) if self._duplex else None))
+        # Publish recording facts before waking the reader on this block.
+        self._q.put((t.inputBufferAdcTime + base, n0, blk))
+
+    def _sent(self, n0, t, base, sent):
+        """What the card took of the armed burst in this block, as the recorder's
+        (source, offset in source, offset in block, count), or None."""
+        if sent is None:
+            return None
+        generation, _source, offset, pcm, done = sent
+        submitted = (pcm, 0, offset, pcm.size) if pcm.size else None
+        buf = self._tx
+        if generation != self._tx_generation or buf is None:
+            return submitted
+        if pcm.size:
+            if self.output_enqueue_sample is None:
+                self.output_enqueue_sample = n0 + offset
+                self.driver_offset_samples = (self._lat if self.timestamp_limitation else round(
+                    (t.outputBufferDacTime - t.inputBufferAdcTime) * self.fs))
+            self.output_end_sample = n0 + offset + pcm.size
+        if done:
+            self._tx = None
+            self._tx_end_time = (t.outputBufferDacTime + base
+                                 + (self._tx_at + buf.size - n0) / self.fs)
+            self._tx_done.set()
+        return submitted
 
     def _recording_notice(self, message):
         self._rec_fault = message
@@ -5618,6 +5902,7 @@ class _LiveInput:
         difference costs is that much of the window's tail, which the transmit
         would have discarded anyway.
         """
+        self._alive()
         t, n = self._last
         deadline = t + (index - n) / self.fs
         d = deadline - time.monotonic()
@@ -5661,8 +5946,8 @@ class _LiveInput:
         to 60 us over 200 us here and lands up to 9 MS LATE over 20 ms --
         measured, both, on this machine -- because the OS coalesces long timers.
         That was two thirds of the observed PTT jitter and a third of the
-        transmit slot. Short sleeps rather than a spin because the audio callback
-        is Python and wants the GIL back every 2.7 ms.
+        transmit slot. Short sleeps rather than a spin because the capture pump
+        and the keyer are Python and want the GIL back.
         """
         while True:
             d = t - time.monotonic()
@@ -5796,7 +6081,7 @@ class _LiveInput:
                              f"least {dur + 5:.0f} for this transmission.")
         # Three blocks of notice: the callback that fills the buffer after next
         # cannot be pre-empted out from under us at 2.7 ms a block.
-        earliest = self.samples + 3 * self._blk
+        earliest = self._frames() + 3 * self._blk
         if at is None:
             # No slot to aim at -- the connect burst, sent before there is a
             # grid. Take the whole settle rather than the earliest instant the
@@ -5826,6 +6111,9 @@ class _LiveInput:
         self.corrected_emission_start = first
         self.corrected_emission_end = first + audio.size
         self.keyed_at = None
+        # A new generation before the books are cleared: a block of the last
+        # burst still on its way through the pump finds nothing of its own here.
+        self._tx_generation += 1
         self._tx_done.clear()
         self._tx_at = start
         self.output_enqueue_sample = self.output_end_sample = None
@@ -5833,12 +6121,14 @@ class _LiveInput:
         self.driver_offset_samples = None
         if admit is not None:
             admit()
-        b = _Burst(at, start, first, audio.size, settle, key)
+        tail = getattr(self, 'ptt_tail_n', 0)
+        hold = (max(0, self.tx_latency_n) + tail) / self.fs if tail else 0.0
+        b = _Burst(at, start, first, audio.size, settle, key, hold)
         if cat_key:
             def stop_audio():
                 b.stop.set()
                 if self._armed is b:
-                    self._tx = None
+                    self._drop_tx()
             if callable(getattr(key, "prepare", None)):
                 b.key = key.prepare(duration_s=dur, settle_s=settle,
                     sample_now=self.sample_now,
@@ -5849,7 +6139,14 @@ class _LiveInput:
                 key.revise(dur, truncated=cat_truncated,
                            deadline_index=first - self.geometry_n - round(settle * self.fs))
         self._armed = b
-        self._tx = audio                  # ...last: it is what arms the callback
+        # ...last: it is what arms the callback. The card's count moves while
+        # this thread waits for the interpreter, so the check above can be
+        # stale by now, and the card's own answer is the one that counts.
+        if not self._arm_tx(start, audio):
+            self._armed = None
+            if cat_key:
+                b.key.cancel()
+            raise _MissedTxSlot(self._frames() + 3 * self._blk - start)
         limit = (max(0.0, self._dac_time(start) - time.monotonic())
                  + dur + max(2.0, 0.25 * dur))
         self._watchdog_at = None
@@ -5858,7 +6155,7 @@ class _LiveInput:
             if not waits.sleep_until(b.done.is_set, time.monotonic() + limit):
                 if not cat_key or self._armed is b:
                     self._watchdog_at = time.monotonic()
-                    self._tx = None
+                    self._drop_tx()
                 try:
                     if cat_key:
                         b.key.cancel()
@@ -5940,11 +6237,11 @@ class _LiveInput:
                     raise SystemExit("the output stream never sent the burst -- "
                                      "unkeyed and stopping")
             b.played = True
-            self._sleep_until(self._tx_end_time)
+            self._sleep_until(self._tx_end_time + b.hold)
         finally:
             withdrawn = b.stop.is_set() and not b.keying
             if self._armed is None or self._armed is b:
-                self._tx = None
+                self._drop_tx()
             if b.key and withdrawn and getattr(b.key, "asynchronous", False):
                 b.key.cancel()
             if b.key and not withdrawn:
@@ -5969,15 +6266,18 @@ class _LiveInput:
         # Under the lock the keyer takes PTT under: once it has, the audio
         # never moves earlier into the settle.
         with b.lock:
-            late = self.samples + 3 * self._blk - min(start, b.start)
+            late = self._frames() + 3 * self._blk - min(start, b.start)
             if b.keying and start < b.start:
                 late = max(late, b.start - start)
             if late > 0 or self.output_enqueue_sample is not None or b.done.is_set():
                 b.missed = max(late, 1)
                 return
+            # The card may have passed `start` since that count was read. It
+            # says so, and the burst goes out as armed.
+            if not self._arm_tx(start, audio):
+                b.missed = max(self._frames() + 3 * self._blk - start, 1)
+                return
             b.missed, b.ahead = 0, -late
-            # Both well ahead of the callback, so it reads the old pair or the new.
-            self._tx_at, self._tx = start, audio
             b.at, b.start, b.size = at, start, audio.size
             b.first = start + self._lat + self.tx_latency_n
             if getattr(b.key, "asynchronous", False):
@@ -5996,7 +6296,7 @@ class _LiveInput:
             if b.keying:
                 return False
             b.stop.set()
-            self._tx = None
+            self._drop_tx()
         waits.wait_until(b.done.wait, time.monotonic() + 1.0)
         self._close_burst(b)
         return True
@@ -6009,7 +6309,7 @@ class _LiveInput:
             return
         with b.lock:
             b.stop.set()
-            self._tx = None
+            self._drop_tx()
         if not waits.wait_until(b.done.wait, time.monotonic() + 1.0) and b.key:
             try:
                 b.key(False)
@@ -6026,8 +6326,10 @@ class _LiveInput:
         if b.key:
             self.keyed_s = b.down - b.up if b.up and b.down else 0.0
         unkeyed = [t for t in (b.down, self._watchdog_at) if t is not None]
-        self.emitted = self._emission(b.start, b.first, b.size, overrun=(
-            min(unkeyed) - self._tx_end_time if b.up and b.played and unkeyed else 0.0))
+        overrun = min(unkeyed) - self._tx_end_time if b.up and b.played and unkeyed else 0.0
+        if overrun > 0:
+            overrun = max(0.0, overrun - b.hold)
+        self.emitted = self._emission(b.start, b.first, b.size, overrun=overrun)
 
     def _emission(self, start, first, size, *, overrun):
         """(outcome, first, end) of the last burst as the DAC took it, on the capture clock."""
@@ -6104,6 +6406,7 @@ class _LiveInput:
             n = got[0].size
             self._rest = self._rest[n:]
         while n < count:
+            self._alive()
             try:
                 _t, i, blk = self._q.get(timeout=count / self.fs + 2)
             except queue.Empty:
@@ -6163,11 +6466,19 @@ class _LiveInput:
         return {lane.clock: lane.position for lane in self._rec.lanes.values()}
 
     def close(self) -> None:
-        self.abort()
+        # The card first, whatever the burst's teardown does: its callback
+        # holds `_io` by a bare pointer for as long as the stream is open.
         try:
-            self._stream.stop(); self._stream.close()
-        except Exception:
-            pass
+            self.abort()
+        finally:
+            try:
+                audio_io.close_stream(self._stream, self._io, self._native)
+            except Exception as exc:
+                print(f"!! the audio stream did not close ({exc!r}); its callback "
+                      "state is kept for the life of the process", flush=True)
+            self._closed = True
+        if self._pump_thread is not None:
+            self._pump_thread.join(RECORD_DRAIN_JOIN_S)
         self._breathing.close()
         if self._rec is not None:
             if not self._record_stopped:
@@ -6275,7 +6586,7 @@ class _ReplayInput:
     def clamp_late(self, index: int) -> int:
         """A file has no transmitter and no wall clock to be late against: the
         only instant it cannot key on is one the reader has already gone past."""
-        return max(0, self.pos + getattr(self, "p4_answer_residual_n", 0) - index)
+        return max(0, self.pos + _p4_applied_lead(self) - index)
 
     def wait_until(self, index: int) -> float:
         """A recording has no clock to sleep against -- so the file IS the clock,
@@ -6878,7 +7189,7 @@ class _SessionRx:
         taking the channel transmits where it decides to, not on our grid, so the
         anchor cannot be pointed at it and the sweeping decoder is what reads it.
 
-        MEASURED, K4MSU 3595 kHz on 2026-08-19 22:10 (captures/onair-0819-2210).
+        MEASURED, K4MSU 3595 kHz on 2026-08-19 22:10 (data/evidence/2c9d5cd4f2781b3a6e8bafadc22d4cfb07dd932c0dc261b48e903961006602b0).
         Three CS3s reached the FSM; one came from the anchored read and its field
         was taken, and the two the sweep found reversed the role and were never
         read at all. A caller acting on the changeover acts on this.
@@ -7842,7 +8153,7 @@ class _SessionRx:
         again by the positioner aimed at a head and taken only from there.
         Refusing the class costs a real changeover nothing: `cs_head` reads it at
         every anchor across the bracket, rendered and off the air both. What it
-        costs is the 22.35 s cycle of `captures/onair-0828-1838`, where two
+        costs is the 22.35 s cycle of `data/evidence/372c7131fda7e202db88f88e6d52e85876e8a079e3788d903286366b8e540139`, where two
         milliseconds of anchor motion turned a speed request into a handover and
         both ends spent sixteen cycles receiving.
         """
@@ -7891,7 +8202,7 @@ class _SessionRx:
         a word without a CRC body.
 
         `_p3_answer_at is None` AND NOT `entry_pending`, which is what
-        `captures/onair-0913-1837` cost. An IRS stint needs no peer codeword to
+        `data/evidence/496953d3346bb92d0fe7827eef6e5e691d3e8813dea6f63d3e714f5ada1963bc` cost. An IRS stint needs no peer codeword to
         read a greeting, so a link that came up, took the whole greeting and
         then reversed reaches ISS having measured no P3 answer at all -- and the
         gate as it stood switched the acquiring search off the moment entry was
@@ -8158,7 +8469,7 @@ class _SessionRx:
         `deep_scan`'s tracked-changeover branch and this anchored read are aimed
         at the same instant, in the same cycle, at the same audio -- and when the
         word is CS3 each of them demodulates the 0.84 s frame behind it on both
-        carrier arrangements. MEASURED on `captures/onair-0913-2152`:
+        carrier arrangements. MEASURED on `data/evidence/7b08f7ac6a7601459268cb3fbfedac16ef37711fb41031a2df4c4f7c68524b98`:
         `rxfront._cs_event` ran 111 times over 93 cycles, and that decode is
         7.6 ms median of a pre-key budget that is 7.6 ms whole. The second call
         cannot learn anything the first did not, so it is answered out of what
@@ -8987,7 +9298,7 @@ class _SessionRx:
             # carry no signal -- `_sampled_baseband` reads past the buffer as
             # silence -- so what has to be inside the window is the packet, and
             # it was: a median 16.8 ms inside on all 182 IRS cycles of
-            # `captures/onair-0913-2320`, where the margin overran on 125 of them
+            # `data/evidence/0133a18ab43277b0b36847e3113e6cc71f13621809df9b89493a86c00fdea8d6`, where the margin overran on 125 of them
             # by a median 152 samples. Floored against the margin the index
             # dropped a whole cycle, `at` went negative and no read ran at all.
             # STILL A FLOOR: a window that runs on past the frame -- a recovered
@@ -9151,7 +9462,7 @@ class _SessionRx:
 
     `rxfront._cs_event` reads the changeover packet on both carrier
     arrangements: over the 55 linked PACTOR-3 cycles of
-    `captures/onair-0913-2152`, 7.6 ms median, 14.4 at the ninetieth percentile
+    the cited session capture, 7.6 ms median, 14.4 at the ninetieth percentile
     and 56.5 at worst -- against the 7.6 ms a cycle holds between its last read
     and `_regrid`'s admission check. It was the only read in the loop that never
     asked whether it fit, and 21 of the 37 windows in which a changeover
@@ -9172,7 +9483,7 @@ class _SessionRx:
 
     Previously `p3acquire.control_signal` searched thirty-one hypotheses over the 0.46 s
     bracket around the anchor: 5.9 ms median on this machine over the receive
-    windows of `captures/onair-0914-0850`, and `p3acquire._bands` prices the
+    windows of the cited session capture, and `p3acquire._bands` prices the
     same shape at 13.9. It is the cold half, so it runs on every cycle of a link
     whose peer never sends a codeword -- an IRS stint under a gateway -- and on
     that arm's geometry the window closes 1.8 ms in front of the check. Ungated
@@ -9268,7 +9579,7 @@ class _SessionRx:
         WHAT THIS GUARDS IS THE TRANSMITTER. `RadioTx._p3_offset` keys every
         PACTOR-3 burst at whatever this holds, so one acquisition that lands on
         the wrong 25 Hz grid point takes the whole reverse channel off the
-        peer's raster with it. MEASURED, `captures/onair-0913-2152`: the peer
+        peer's raster with it. MEASURED, `data/evidence/7b08f7ac6a7601459268cb3fbfedac16ef37711fb41031a2df4c4f7c68524b98`: the peer
         sat at -24.5 Hz for the arm and one frame read +75.2; `tx_43` went out
         at +75.0, a hundred hertz from the station it was answering.
 
@@ -10056,7 +10367,7 @@ window at the read tail:
 A wider band is more alignments and `p1rx.acquire_null` grows with the span, so
 the ungated rate rises by half; what matters is that the level gate no longer
 holds the line -- 20 ms puts a phantom link back into the corpus, on
-`rf-corpus/offair/ws8eoc_witness_20260806/kiwi_witness.wav`, and the phantoms of
+the WS8EOC off-air witness recording, and the phantoms of
 2026-08-06 are exactly what the rule was bought against.
 
 WHAT THE 35 ms WOULD BUY IS NOT IN THE TAPES EITHER. On the KB5LZK 30 m call the
@@ -10160,8 +10471,17 @@ def _d_max_n(cycle: float, settle: float) -> int:
     return round((cycle - settle - spec.P1_PACKET_S - spec.P1_CS_S) * FS)
 
 
+ROBUST_ANSWER_S = 0.064
+"""Where a called station's FSK answer to a Robust Call reaches the air, past
+the call's 0.88 s frame. Stock callees put it 50-76 ms there as third stations
+heard them: KB5LZK 50-54, NC3Z 63-66 (+0.943-0.9465 from the call's start),
+VE3KPG 76. Ours went out 100-120 ms past the frame, behind CSDelay and the
+Air's late key, and KJ5XF's 37 calls (2026-12-11 18:0xZ) took none of 35."""
+
+
 def _called_grid(start: int, call: p1rx.Connect, settle: float, *,
-                 offset_n: int, response_delay_s: float | None = None) -> "_MasterGrid":
+                 offset_n: int, response_delay_s: float | None = None,
+                 tx_residual_n: int = 0) -> "_MasterGrid":
     """The called station's grid, placed from the call it is answering.
 
     Slot 0 is the caller's cycle: its packet starts on `start`, where the call
@@ -10173,17 +10493,34 @@ def _called_grid(start: int, call: p1rx.Connect, settle: float, *,
     (`_P1TxClock`). The cycle is the call's, 1.4 s on a longpath call, and the
     shift in slot 0 is the one the call came in, because within one cycle both
     directions share it.
+
+    A Robust Call is answered `ROBUST_ANSWER_S` past its own 0.88 s frame on
+    the air, whatever CSDelay or the switching time would place. Every answer
+    is an on-air instant: the rig's measured transmit residual, `tx_residual_n`
+    (the station's `p4_answer_residual_ms`), keys it that much earlier so its
+    RF lands there. A normal call answered without it reached the air 30 ms
+    behind its placement, and NC3Z (2026-12-12 16:45Z) took none of 70 CS1s.
     """
     cycle = (spec.CYCLE_SHORT_LONGPATH_S if call.variant == "Longpath"
              else spec.CYCLE_SHORT_S)
     if response_delay_s is None:
         response_delay_s = _p1_answer_delay(settle)
-    slot_n, d_n = round(cycle * FS), round(response_delay_s * FS)
+    slot_n = round(cycle * FS)
+    # The Air (FTDX10, 30 ms residual) answered NC3Z's normal call 80 ms past
+    # the frame on the capture clock, about 110 ms on the air; with the residual
+    # it keys about 50 on capture, about 80 on air. Stock callees land about
+    # 63-66 ms on air (third-party witness of robust answers), and the SCS
+    # manual's CSDelay default 5 is 25 ms. The ~15 ms left awaits an off-air
+    # witness of a normal answer before anything moves the target.
+    d_n = round((ROBUST_ANSWER_S if call.variant == "Robust" else response_delay_s) * FS) - tx_residual_n
     packet_n, cs_n = round(spec.P1_PACKET_S * FS), round(spec.P1_CS_S * FS)
-    g = _MasterGrid(start + packet_n + d_n, slot_n, offset_n, packet_n=packet_n,
+    frame_n = p1rx.CALL_B_N if call.variant == "Robust" else packet_n
+    g = _MasterGrid(start + frame_n + d_n, slot_n, offset_n, packet_n=packet_n,
                     cs_n=cs_n, d_max_n=_d_max_n(cycle, settle))
     g.called, g.sending, g.shift_slot = True, False, int(call.inverted)
-    g.answer_n = packet_n + d_n
+    g.answer_n = frame_n + d_n
+    if call.variant == "Robust":
+        g.robust_reply_n = d_n + round(ROBUST_REPLY_S * FS)
     g.d_n = slot_n - packet_n - cs_n - d_n
     return g
 
@@ -10254,7 +10591,7 @@ def _heard_to_key(tx, seg: np.ndarray, seg_start: int) -> np.ndarray:
     """This window with the audio `_tx` kept between its end and our PTT.
 
     THE CONNECT SEARCH RUNS BEHIND THE KEY, so it can read to the key, as the
-    1990 description's master does: it searches the whole 290 ms and hears out
+    1990 description has the caller do: it searches the whole 290 ms and hears out
     an answer up to its own key. On a 40 ms settle that is a band top of 128 ms,
     `_d_max_n` less the read's 2 ms of rounding; stopping at the pre-key lead
     put it at 112 ms on the FTDX10. KB2PCN-8 answered at 113.7 and VE3KPG at
@@ -10554,7 +10891,7 @@ ANSWER_FLOOR_WINDOWS = 4
 #: How far the window has to RISE inside itself before the level above is allowed
 #: to mean somebody answered. `rxfront.answer_onset`, in dB.
 #:
-#: Set from the 28 listen windows of `captures/onair-0904-1659`, which is the arm
+#: Set from the 28 listen windows of `data/evidence/9ae1d62ce1ce4d23d3e511ea16e46260ae943896b4241528ac3100dc6f83f52d`, which is the arm
 #: the level test hung a link up on: the five cycles WS8EOC answered in step +3.8,
 #: +3.8, +4.1, +5.7 and +6.1, and the two the arm flagged step +0.1 and +0.7. Two
 #: sits 1.3 dB over the louder flag and 1.8 dB under the weaker answer. Two other
@@ -10578,7 +10915,7 @@ ANSWER_PERSIST_DB = 5.0
 #: ...and in the same place in the passband. The centroid of the excess over the
 #: session's own quietest profile, `rxfront.ONSET_BAND_HZ` resolution; two
 #: unrelated bursts in consecutive cycles are not one emission persisting. The
-#: fifteen filled windows of `captures/onair-0828-1844` walk 1199-1664 Hz and
+#: fifteen filled windows of `data/evidence/2e2f8cf59d39dbf60ccc487dd8415be0d7574c6070adf111f79a8e083febb6fc` walk 1199-1664 Hz and
 #: never move more than 400 between consecutive cycles.
 ANSWER_BAND_TOL_HZ = 400.0
 
@@ -11242,7 +11579,7 @@ class _TurnaroundEvidence:
     "is anything there"; it does not by itself answer "which of these is
     answering us", and where the bench puts a recurring burst either side of the
     band it is the second question that decides the placement. Two witnessed
-    turnarounds in one window is a thing a master cannot resolve from timing, so
+    turnarounds in one window is a thing a caller cannot resolve from timing, so
     it says so and stays on the rotation. Every term is measured over the 106 rig
     sessions of 2026-08-13/14 -- 816 cycles that reached this search, 101 of
     which held a burst at all and 50 a burst inside the band, ending in 16
@@ -11448,11 +11785,11 @@ class _P1TxClock:
 class _MasterGrid:
     """The transmit cycle and its receive window; the caller holds the clock.
 
-    A PACTOR master's transmit instants are a local 1.25 s grid, referenced to
+    A PACTOR caller’s transmit instants are a local 1.25 s grid, referenced to
     nothing the far end does: "Der SLAVE-Takt wird auf den MASTER-Takt
     synchronisiert (Auswertung der Flankenwechsel)", and a reference
     implementation applies its timing correction to the receive anchor
-    unconditionally and to the transmit anchor only when it is NOT the master.
+    unconditionally and to the transmit anchor only when it is NOT the caller.
     See docs/protocols/pactor/pactor1-timing.md §1.
 
     This class used to do the opposite: it pulled the transmit anchor towards the
@@ -11557,7 +11894,7 @@ class _MasterGrid:
         self.evidence = _TurnaroundEvidence()
         # ...and, on a called grid, the caller's packets heard outside the band.
         # A separate witness because they are gaps on a different question:
-        # not where an answer is, but where the master's cycle now starts.
+        # not where an answer is, but where the caller’s cycle now starts.
         self.caller_evidence = _TurnaroundEvidence()
         # ...and whether a turnaround was EVER measured on this grid. `d_n` goes
         # back to None after MAX_MISSES; this does not. See `_blind`.
@@ -11585,6 +11922,10 @@ class _MasterGrid:
         self._p1_peer: Optional[tuple[int, int]] = None  # (first bit, cycle)
         self._p3_peer: Optional[tuple[int, int, int, int]] = None
         self._p2_peer: Optional[tuple[int, int]] = None  # (phase reference, cycle)
+        # Reference to reference, where a called robust station keys its P2
+        # words until the caller's PACTOR-3 is read (`_answer_robust_call`);
+        # None answers at `pactor2.cs_slot`.
+        self.robust_reply_n: Optional[int] = None
         self._p2_turn: Optional[tuple[int, int, bool]] = None
         # An IRS that took the role through a changeover answers on its own
         # rotated raster, as stock does; no single reading re-places that comb.
@@ -11718,7 +12059,7 @@ class _MasterGrid:
         answering exactly where it had. `rx_ref_n` is where the receive side
         stands now, and the measurement is under it.
 
-        MEASURED, `rf-corpus/PIII_Complete_1.wav`, the only real PACTOR-3 link in
+        MEASURED, the PACTOR-3 reference capture, the only real PACTOR-3 link in
         the corpus: over fifteen short cycles the IRS answers 889.4-891.9 ms
         after the packet's phase reference, and `placement.PACKET_S` accounts for
         810 of that. The turnaround left over is 80 ms -- beside the 100-105 ms
@@ -11847,7 +12188,7 @@ class _MasterGrid:
         THE PEER ANSWERS AT A FIXED INSTANT IN THE CYCLE, so what the anchor
         moves by depends on which of the peer's two transmissions we are waiting
         for. Measured on all ten long cycles and all fifteen short ones of
-        `rf-corpus/PIII_Complete_1`, `rxfront._best_cs` swept over the
+        the PACTOR-3 reference capture, `rxfront._best_cs` swept over the
         acquisition band from each packet's phase reference:
 
           * the answer to our PACKET moves with the CYCLE -- 889.4-891.9 ms on
@@ -11947,7 +12288,7 @@ class _MasterGrid:
 
         MEASURED, and against the peers' own transmissions rather than ours: the
         four upgraded arms of 2026-08-26, two stations, 40 m and 80 m,
-        `captures/onair-0825-21{01,05,08,11}`. Each acquired a PACTOR-1 turnaround
+        `data/evidence/a9639a63ecd40792a2421ac7b9a86c2692de822a3edd6c28e6a039e317d7fde8{01,05,08,11}`. Each acquired a PACTOR-1 turnaround
         of 73.0, 77.0, 96.5 and 91.2 ms, upgraded, and keyed four
         150 ms-shorter PACTOR-3 packets. `rxfront.p1_burst_onsets` puts the peer's
         burst 1031-1043, 1030-1047, 1054-1066 and 1048-1101 ms after our slot
@@ -12148,7 +12489,7 @@ class _MasterGrid:
         # so the two ends move alternately and the PEER's comb moves across our
         # ISS stint. A comb that rotates on the first yield and holds through
         # every later one comes back a whole rotation behind, which is what
-        # `captures/onair-0916-2253` recorded: WS8EOC's comb +848 ms across our
+        # `data/evidence/2e81953c7ca61798efc4505020e70630e8b88aad009b5feb47f5e83dd88d2312` recorded: WS8EOC's comb +848 ms across our
         # stint, ours +0, and every acknowledgement of the last 50 s keyed
         # 147 ms into the 960 ms packet it was answering. Thirty codewords at
         # zero bit errors and not one packet.
@@ -12612,6 +12953,9 @@ class _MasterGrid:
         if self._p3_loss_after is not None and at < self._p3_loss_after:
             return
         self._p3_peer_confirmed = True
+        # The robust caller has entered PACTOR-3: a later fall back to
+        # PACTOR-2 answers at `pactor2.cs_slot`, not on the bridge's timing.
+        self.robust_reply_n = None
         if identity is not None and self._p3_step is not None and at > self._p3_step.at:
             self._check_p3_step(at, cycle_n)
         if identity is not None and self._p3_hole_at is not None and at > self._p3_hole_at:
@@ -13124,7 +13468,9 @@ class _MasterGrid:
                 or self.cycles - peer[1] > ONSET_MAX_CYCLES):
             return None
         path = pactor2.PATHS_LONG[0] if self.cycle_long else pactor2.PATHS[0]
-        due = peer[0] + round(pactor2.cs_slot(path) * FS) - P2_PHASE_DELAY_N
+        reply_n = (self.robust_reply_n if self.robust_reply_n is not None and not self.cycle_long
+                   else round(pactor2.cs_slot(path) * FS))
+        due = peer[0] + reply_n - P2_PHASE_DELAY_N
         err = (self.boundary(slot) - due) % self.slot_n
         if err > self.slot_n // 2:
             err -= self.slot_n
@@ -13608,7 +13954,7 @@ class _MasterGrid:
 
         MEASURED, 2026-08-14, both sessions that reversed on a decode nothing
         was answering. rig-session-20260814-211608 read `rx_due(5)` 1.06 s into
-        the 2.045 s captures/onair-0814-2116/hold_01, and -212300 read
+        the 2.045 s data/evidence/42660831b5311362b2031b6de13ac028e0e192955ccd0ea31d69bc2a66aa5e48, and -212300 read
         `rx_due(7)` 1.05 s into the 1.192 s onair-0814-2123/hold_01; both of
         those slots print `HUSHED, not keying`, and both reads came out at zero
         bit errors -- CS3 against a peer whose turnaround measured 81-88 ms,
@@ -13764,15 +14110,20 @@ class _MasterGrid:
                 return "P3 receive position from CRC-valid frame"
             self.peer_onset = None
             return "P3 receive position unconfirmed this cycle"
-        if (self.protocol == Protocol.PACTOR2 and not self.sending
-                and self._p2_peer is not None and self.cycles - self._p2_peer[1] <= 1):
+        if self.protocol == Protocol.PACTOR2 and not self.sending:
             # The receive position is the decoded packet's, and the comb stands
             # on it (`_p2_reply_shift`) or follows it (`_p2_tx_clock`), so an
-            # energy onset measured against the comb is no gap.
+            # energy onset measured against the comb is no gap. Nor is a cycle
+            # with no packet a missing control signal: as IRS none is due, and
+            # the PACTOR-1 answer search reported one missing through KA3ZAI's
+            # whole robust link (2026-12-11).
             self.nearest_gap_n = None
-            self.peer_onset = self._p2_peer[0]
-            return ("P2 receive position from CS3" if self._p2_turn is not None
-                    else "P2 receive position from CRC-valid frame")
+            if self._p2_peer is not None and self.cycles - self._p2_peer[1] <= 1:
+                self.peer_onset = self._p2_peer[0]
+                return ("P2 receive position from CS3" if self._p2_turn is not None
+                        else "P2 receive position from CRC-valid frame")
+            self.peer_onset = None
+            return "P2 receive position unconfirmed this cycle"
         # SIGNED, like the line `_acquire` prints from the same measurement. Its
         # one consumer is `arq.note_burst`, which asks whether the answer
         # arrived where a receiver could have it, and a burst 38 ms in front of
@@ -13886,7 +14237,7 @@ class _MasterGrid:
     def _place(self, at: int) -> str:
         """Phase the grid on a station heard while our own transmitter is off.
 
-        A master creates the grid rather than acquiring one, and a reference
+        A caller establishes the grid rather than acquiring one, and a reference
         implementation simply starts it 200 ms after the local clock. That is
         fine when the call is answered and a lottery when it is not: both rasters
         are stable to a fraction of a millisecond a cycle, so a phase that puts
@@ -13900,13 +14251,13 @@ class _MasterGrid:
         the peer answering, it sets `d`, and it must not move this.
 
         WHICH IS NOT THE SAME AS "not keying this cycle", and reading it that way
-        cost the master its own rule. A hush arms after the cycle it was decided
+        cost the caller its own rule. A hush arms after the cycle it was decided
         in, so the first cycle of one opens where our last carrier dropped and
         carries that call's whole answer band -- `_acquisition_window` searches it
         as exactly that. On the 25 placements on file the two readings disagree
         10 times; of the 9 the logs pin the geometry of, 6 phased the transmit
         grid on a burst 53-76 ms past our own carrier and the other 3 within
-        38 ms of it -- the master retiming towards a peer whose timing is
+        38 ms of it -- the caller retiming towards a peer whose timing is
         already derived from ours. `update` gates this on `since_tx` for that
         reason, and a first-hush burst in the band goes to `_acquire`, which is
         where an answer belongs.
@@ -13928,7 +14279,7 @@ class _MasterGrid:
                  bursts: Sequence[tuple[int, int]] = ()) -> str:
         """Learn `d` from the control signals our own window can hold.
 
-        The master's whole flexibility about the turnaround, and it is spent here:
+        The caller’s whole flexibility about the turnaround, and it is spent here:
         it opens a window at its own data ending and searches it. The span is
         bounded above by the instant a 120 ms control signal must be finished for
         us to key on time -- which is also, to a millisecond, where a reference
@@ -14030,7 +14381,7 @@ class _MasterGrid:
     def _follow_caller(self, bursts: Sequence[tuple[int, int]]) -> Optional[str]:
         """Re-lock a called grid to its caller's packets on a new phase.
 
-        THE RESPONDER LOCKS TO THE MASTER (pactor1-timing.md sec 8), and our own
+        THE RESPONDER FOLLOWS THE CALLER TIMING REFERENCE (pactor1-timing.md sec 8), and our own
         caller moves: a connect budget spent unanswered ends in a hush and
         `_place`, and its packets then arrive wherever that put them. Bench
         2026-11-30 S1 had them 54-63 ms later than the call frames, every hold
@@ -14801,28 +15152,9 @@ def _breakin_audio(head: int, seg: np.ndarray, seg_start: int,
     return np.concatenate([prev[head - prev_start:], seg])
 
 
-def _air_missing(step: int, silence: float, fs: int, block: int = 128,
-                 *, host_api: str | None = None) -> bool:
-    """Whether a stamped step is air the stream never got.
-
-    `step` comes from rates.lost_step: a positive increment, over half a block,
-    in ADC time minus the delivered-sample count at a trustworthy native rate.
-    On ALSA this is capture loss: the WS8EOC 12-01 grants restore a clean raster
-    when these advances are added back to delivered PCM. Recovery can span
-    several callbacks, so the hole need not fit inside the last wall interval.
-    No per-callback overflow association was recorded or is required here.
-
-    Every other (including unknown) host API retains the existing silence rule:
-    beyond one block, the interval must cover the step to within half a block.
-    CoreAudio overflow flags can follow lossless stalls; they cannot establish
-    loss. Timestamp-limited sources do not submit steps here.
-    """
-    return (host_api == "ALSA" and step > 0
-            or round(silence * fs) - block > step - block // 2)
-
-
 def _capture_air_lost(live) -> int:
-    """Capture loss alone, retaining the receive opportunity's existing gate."""
+    """Air the capture is missing. A source that keeps no air journal has
+    lost what its stamps say."""
     return getattr(live, "air_lost", getattr(live, "lost", 0))
 
 
@@ -14831,10 +15163,7 @@ def _p2_capture_spans(live, start: int, end: int, mark: tuple[int, int],
     """Return contiguous PCM spans and their loss offsets since the capture mark."""
     first, baseline = mark
     new = _capture_air_lost(live) - baseline
-    fs, block = getattr(live, "fs", FS), getattr(live, "_blk", 128)
-    host_api = getattr(live, "host_api", None)
-    gaps = [(at, n) for at, n, silence in getattr(live, "lost_at", ())[first:]
-            if _air_missing(n, silence, fs, block, host_api=host_api)]
+    gaps = list(getattr(live, "air_at", ())[first:])
     if new > sum(n for _, n in gaps):
         return []
     spans = []
@@ -14858,82 +15187,131 @@ def _air_lost(live) -> int:
             + getattr(live, "rx_skipped", 0))
 
 
+def _flag_trail(live) -> int:
+    return FLAG_TRAIL * getattr(live, "_blk", 128)
+
+
+def _clock_steps(live, steps) -> list[tuple[int, int]]:
+    """The stamp steps among `steps` that nothing in the air journal counted,
+    at the step or in the flagged blocks trailing it."""
+    holes, trail = getattr(live, "air_at", ()), _flag_trail(live)
+    return [(at, step) for at, step, _ in steps
+            if not any(at <= hole <= at + trail for hole, _ in holes)]
+
+
+class _LossRead:
+    """One reader's place in a capture's journals: the air it is missing
+    (`air_at`) and the steps of its stamps (`lost_at`)."""
+
+    def __init__(self, live):
+        self.live = live
+        self.lost = self.air = self.xruns = 0
+        self._steps = self._holes = 0
+
+    def skip(self) -> None:
+        """Start from here: what the capture lost before now moved nothing
+        this reader stands on."""
+        live = self.live
+        self.lost, self.air = getattr(live, "lost", 0), _capture_air_lost(live)
+        self.xruns = getattr(live, "xruns", 0)
+        self._steps = len(getattr(live, "lost_at", ()))
+        self._holes = len(getattr(live, "air_at", ()))
+
+    def new(self):
+        """What the capture has lost since last asked, or None for nothing:
+        each hole as (stream sample, samples, whether air is missing). Air
+        counted with no journal entry has no known place, and its sample is
+        None. A flag that cost no air leaves the list empty.
+
+        Missing air is said at once. A stamp step waits until the flags of its
+        own event could have trailed it: asked for in between, it would be
+        called the clock's and its blocks then counted as air besides."""
+        live = self.live
+        lost, air, xruns = getattr(live, "lost", 0), _capture_air_lost(live), getattr(live, "xruns", 0)
+        # Counts first: the journals then hold at least what they counted.
+        journal = getattr(live, "lost_at", ())[self._steps:]
+        ripe = getattr(live, "samples", math.inf) - _flag_trail(live)
+        steps = list(itertools.takewhile(lambda step: step[0] <= ripe, journal))
+        lost -= sum(step for _, step, _ in journal[len(steps):])
+        if not (lost > self.lost or air > self.air or xruns > self.xruns):
+            return None
+        holes = list(getattr(live, "air_at", ())[self._holes:])
+        self._steps += len(steps)
+        self._holes += len(holes)
+        placed = sum(n for _, n in holes)
+        unplaced = max(0, air - self.air - placed)
+        flagged = xruns > self.xruns
+        self.lost += max(lost - self.lost, sum(step for _, step, _ in steps))
+        self.air += placed + unplaced
+        self.xruns = xruns
+        said = ([(at, n, True) for at, n in holes]
+                + ([(None, unplaced, True)] if unplaced else [])
+                + [(at, step, False) for at, step in _clock_steps(live, steps)])
+        # A step whose air was said when it was lost has nothing left to say.
+        return said if said or flagged or not steps else None
+
+
 def _loss_seen(live, *, details: bool = False) -> Optional[str]:
     """What a capture source is known to be missing, or None if nothing yet.
 
     Full gap details belong to the session-close transcript.
 
-    Two counters, one consequence, and the one that has never fired here is the
-    one every grader used to ask. `xruns` is the driver's flag: zero on all 68
-    capture-clock readings in this station's record, 31 of which were short of
-    the air, and zero across the 450 windows that lost audio on the 34 sessions
-    binned for the raster. `lost` is `rates.lost_step` -- the converter's own
-    timestamps against the delivered count -- which is the loss this station
-    actually has: measured inside 10% of the stream clock's own shortfall at
-    every stall from 60 to 600 ms, and against a second receiver at 313 ms to
-    the KiwiSDR's 298.
+    `xruns` is the driver's flag, and was once the only thing asked: zero on
+    all 68 capture-clock readings in this station's record to then, 31 of which
+    were short of the air. `lost` is `rates.lost_step` -- the converter's own
+    timestamps against the delivered count. Neither alone is the loss: the air
+    journal is what `_LiveInput._missing_air` makes of the two, and it leads.
 
-    So the count leads and the flag follows it, and everything that grades this
-    capture asks here. It used to be asked separately in three places, all three
-    of them on the flag alone, which is how a preflight cleared a starved stream
-    and a session logged nothing while a fifth of its windows were spliced.
+    Everything that grades this capture asks here. It used to be asked
+    separately in three places, all three of them on the flag alone, which is
+    how a preflight cleared a starved stream and a session logged nothing while
+    a fifth of its windows were spliced.
     """
     said = []
+    fs = getattr(live, "fs", FS)
     skipped = getattr(live, "rx_skipped", 0)
     if skipped:
-        said.append(f"{skipped} samples ({skipped / live.fs * 1e3:.0f} ms) "
+        said.append(f"{skipped} samples ({skipped / fs * 1e3:.0f} ms) "
                     "delivered and skipped unread by this receiver, which "
                     "stood too far behind them; lost receive air")
+    air = _capture_air_lost(live)
+    if air:
+        said.append(f"{air} samples ({air / fs * 1e3:.0f} ms) of air the "
+                    "stream never got")
     if live.lost:
-        said.append(f"{live.lost} samples ({live.lost / live.fs * 1e3:.0f} ms) "
-                    f"the converter timestamped and we were never handed")
-        if details:
-            for at, step, silence in getattr(live, "lost_at", ()):
-                host_api = getattr(live, "host_api", None)
-                missing = _air_missing(step, silence, live.fs, getattr(live, "_blk", 128),
-                                       host_api=host_api)
-                if missing:
-                    why = ("where ALSA ADC time advanced beyond delivered samples: "
-                           "air missing from the stream" if host_api == "ALSA" else
-                           f"where the driver went {silence * 1e3:.0f} ms without "
-                           "calling us: air missing from the stream")
-                else:
-                    why = (f"between two callbacks {silence * 1e3:.1f} ms apart: the "
-                           "stream clock stepped, not the air")
-                said.append(f"{step / live.fs * 1e3:.0f} ms of it at sample {at}, {why}")
+        said.append(f"{live.lost} samples ({live.lost / fs * 1e3:.0f} ms) "
+                    "stepped by the converter's stamps past the delivered count")
+    if details:
+        steps, holes = getattr(live, "lost_at", ()), getattr(live, "air_at", ())
+        stamped = {at: step for at, step, _ in steps}
+        for at, n in holes:
+            said.append(f"{n} samples at sample {at}"
+                        + (f", stamped {stamped[at]}" if at in stamped else "")
+                        + ": air missing from the stream")
+        for at, step in _clock_steps(live, steps):
+            said.append(f"{step} samples at sample {at}, no block flagged and the "
+                        "callbacks ran through it: the stream clock stepped, not the air")
     if live.xruns:
         said.append(f"{live.xruns} driver xrun(s), first at sample {live.xrun_at}")
     return ", ".join(said) or None
 
 
-def _new_loss_gaps(live, new: int, start: int):
-    # The callback journals before counting; leave entries beyond this count
-    # for the next event so its grid correction still has an explanation.
-    losses = getattr(live, "lost_at", ())
-    k, explained = start, 0
-    while k < len(losses) and explained + losses[k][1] <= new:
-        explained += losses[k][1]
-        k += 1
-    fs, block = getattr(live, "fs", FS), getattr(live, "_blk", 128)
-    holes = [(at, step, _air_missing(step, silence, fs, block,
-                                   host_api=getattr(live, "host_api", None)))
-             for at, step, silence in losses[start:k]]
-    if new > explained:
-        holes.append((None, new - explained, True))
-    return k, holes
-
-
-def _capture_loss_line(live, new: int, total: int, where: str, holes) -> str:
+def _capture_loss_line(live, where: str, holes) -> str:
     fs = getattr(live, "fs", FS)
+    new = sum(n for _, n, missing in holes if missing)
     gaps = [f"{step} samples @{at if at is not None else '?'} "
             f"{'air-missing' if missing else 'clock-step'}"
             for at, step, missing in sorted(holes, key=lambda gap: gap[1], reverse=True)[:3]]
     if len(holes) > 3:
         gaps.append(f"+{len(holes) - 3} more")
+    if holes and not new:
+        return (f"    [grid] the stream clock stepped {where}, not the air "
+                f"({', '.join(gaps)}): no block was flagged and the callbacks ran "
+                "through it, so the grid holds.")
     xruns = getattr(live, "xruns", 0)
     return (f"    !!!! CAPTURE LOSS: the input lost {new} samples "
             f"({new / fs * 1e3:.0f} ms) {where} -- "
-            f"{total} samples for the session so far"
+            f"{_capture_air_lost(live)} samples for the session so far"
             + (f", {xruns} driver xrun(s)" if xruns else "")
             + ("; " + ", ".join(gaps) if gaps else ""))
 
@@ -14945,11 +15323,14 @@ class _CycleEvidence:
 
     def __init__(self, live, tx, raster: "_MasterGrid", outdir: Path):
         self.live, self.tx, self.raster, self.outdir = live, tx, raster, outdir
-        self.xruns = self.lost = 0
-        self._loss_count = 0
+        self.loss = _LossRead(live)
         self._estimated_lost = 0
         if tx is not None:
             tx._cycle_evidence = self
+
+    @property
+    def lost(self) -> int:
+        return self.loss.lost
 
     def input_loss(self, name: str) -> bool:
         """Say what the input lost since last asked, and tell the grid.
@@ -14967,24 +15348,20 @@ class _CycleEvidence:
                       f"at {name}; {live.timestamp_limitation}; capture continues "
                       "on the existing grid", flush=True)
                 self._estimated_lost = estimate
-        lost, xruns = getattr(live, "lost", 0), getattr(live, "xruns", 0)
-        if not (lost > self.lost or xruns > self.xruns):
+        holes = self.loss.new()
+        if holes is None:
             return False
-        new = lost - self.lost
-        self.lost, self.xruns = lost, xruns
-        self._loss_count, holes = _new_loss_gaps(live, new, self._loss_count)
-        print(_capture_loss_line(live, new, lost, f"at {name}", holes), flush=True)
         air = 0
         seen = getattr(live, "samples", None)
-        for at, step, missing in holes:
+        for at, n, missing in holes:
             where = {"seen": seen} if at is None else {"at": at}
             if self.raster is None:
                 pass
             elif missing:
-                self.raster.note_capture_loss(step, **where)
+                self.raster.note_capture_loss(n, **where)
             else:
-                self.raster.note_capture_step(step, **where)
-            air += step if missing else 0
+                self.raster.note_capture_step(n, **where)
+            air += n if missing else 0
         host = getattr(self.tx, "host", None)
         if air and host is not None:
             host.forget_p1_phase()
@@ -14992,13 +15369,11 @@ class _CycleEvidence:
             getattr(self.tx, "unread_before_key", []).clear()
             if self.tx is not None:
                 self.tx.heard_to_key = None
+        print(_capture_loss_line(live, f"at {name}", holes), flush=True)
         if air and self.raster is not None:
             print(f"    !!!! GRID MOVED BACK {air} samples to meet the air: our "
                   f"keys and the peer's raster move together and stay on it.",
                   flush=True)
-        elif new:
-            print("    [grid] the stream clock stepped, not the air: nothing is "
-                  "missing, so the grid holds.", flush=True)
         return bool(air)
 
     def record(self, name: str, seg: np.ndarray,
@@ -15178,7 +15553,7 @@ class _Retuned:
 
     A called station comes to the caller's frequency: SCS's link setup adds the
     call's tone offset to the modem's centre, and the reference
-    responder tracks the master in frequency as well as time. Every PACTOR-1
+    responder tracks the caller in frequency as well as time. Every PACTOR-1
     reader here listens at 1400/1600 Hz and searches time only, so the caller is
     brought to them once, here, for the whole link; `RadioTx._tx` moves our own
     bursts up by the same `tone_offset_hz`.
@@ -15220,11 +15595,88 @@ class _Retuned:
         return self._moved(self._live.read_ready())
 
 
+class _AirTimeline:
+    """The capture stream on a timeline that keeps the air the stream is missing.
+
+    L samples in the capture's air journal are L of real time the stream index
+    never counted, for capture and playback alike: with deliberate stalls on a
+    duplex loopback every burst after one stood L late on air and exactly where
+    it was scheduled in the stream. So whatever is carried across one in stream
+    samples is L out afterwards: our own raster keys L late, and a peer slot
+    predicted from before it is looked for L late (VE3KPG 12-09: 2180 samples by
+    37 s). Here the loss is L samples of silence in the audio, every index a
+    reader holds stays on the air, and a key is handed to the stream L earlier.
+    Until the journal grows after this was made, both timelines are the same.
+    """
+
+    def __init__(self, live):
+        self._live = live
+        # A loss the reader has yet to reach is still ahead on both timelines.
+        self._origin = live.pos
+        self._filled = 0
+
+    def __getattr__(self, name):
+        return getattr(self._live, name)
+
+    @property
+    def stream(self):
+        return self._live
+
+    def _steps(self):
+        return [step for step in getattr(self._live, "air_at", ()) if step[0] > self._origin]
+
+    @property
+    def slipped(self) -> int:
+        return sum(step for _, step in self._steps())
+
+    @property
+    def pos(self) -> int:
+        return self._live.pos + self._filled
+
+    def sample_now(self) -> float:
+        return self._live.sample_now() + self.slipped
+
+    def to_stream(self, index: int) -> int:
+        return index - self.slipped
+
+    def to_air(self, index: int) -> int:
+        return index + self.slipped
+
+    def take_until(self, index: int) -> np.ndarray:
+        live, parts = self._live, []
+        while True:
+            owed = sum(step for at, step in self._steps() if at <= live.pos) - self._filled
+            if owed > 0:
+                parts.append(np.zeros(owed, np.float32))
+                self._filled += owed
+            ahead = [at for at, _ in self._steps() if at > live.pos]
+            target = min([index - self._filled] + ahead)
+            if target <= live.pos:
+                break
+            part = live.take_until(target)
+            parts.append(part)
+            # A short read is the stream's to explain; only a loss is resumed.
+            if not part.size or live.pos < target or target == index - self._filled:
+                break
+        if len(parts) == 1:
+            return parts[0]
+        return np.concatenate(parts) if parts else np.zeros(0, np.float32)
+
+    def read(self, count: int) -> np.ndarray:
+        return self.take_until(self.pos + count)
+
+    def wait_until(self, index: int):
+        return self._live.wait_until(self.to_stream(index))
+
+    def clamp_late(self, index: int) -> int:
+        return self._live.clamp_late(self.to_stream(index))
+
+
 CALL_HOP_S = 0.25
 
 
 def _await_call(live, mycall: str, seconds: Optional[float], *, strict: bool = False,
-                eligible=None):
+                eligible=None, hear=None):
     """Listen for a call to `mycall`: (stream sample its frame began at, the call).
 
     None if `seconds` pass, or the input runs dry, with no call heard. A None
@@ -15235,6 +15687,7 @@ def _await_call(live, mycall: str, seconds: Optional[float], *, strict: bool = F
     a scanner hold or newly admitted outgoing C can retire this acquisition.
     A station port's scan epoch also retires a hold/release completed within
     one I/O poll, even when the final admission predicate is true again.
+    `hear(chunk, first_sample)` sees every chunk read, for listen mode.
     """
     if eligible is not None and not callable(eligible):
         raise ValueError('call acquisition eligibility must be callable')
@@ -15257,6 +15710,8 @@ def _await_call(live, mycall: str, seconds: Optional[float], *, strict: bool = F
             raise
         if not chunk.size:
             return None
+        if hear is not None:
+            hear(chunk, live.pos - chunk.size)
         if not current():
             return None
         buf = np.concatenate([buf, chunk])[-keep:]
@@ -16593,7 +17048,7 @@ def _note_peer_word(ev, tx, raster) -> None:
     peer being early -- one session lost 298 ms of capture and walked the
     answer instant 133 ms against a grid whose own off-grid line read +/-2 ms
     every cycle -- and a projection off that instant is not evidence about the
-    next one. `captures/onair-0819-2210` is the recording this is measured on:
+    next one. `data/evidence/2c9d5cd4f2781b3a6e8bafadc22d4cfb07dd932c0dc261b48e903961006602b0` is the recording this is measured on:
     every codeword there decodes cleanly and the grid places all of them 124 ms
     inside our own packet.
     """
@@ -18459,7 +18914,7 @@ class _HoldBudget:
     `--hold N` IS AN IDLE TIMEOUT: the deadline sits N cycles past the last cycle
     that moved payload. N is the right answer for a peer that has gone and the
     wrong one for a peer that is mid-sentence, and a count of cycles cannot tell
-    those apart. K4MSU, 3595 kHz, 2026-08-19 22:10, `captures/onair-0819-2210`:
+    those apart. K4MSU, 3595 kHz, 2026-08-19 22:10, `data/evidence/2c9d5cd4f2781b3a6e8bafadc22d4cfb07dd932c0dc261b48e903961006602b0`:
     twelve cycles of codewords, and in cycle 13 the gateway took the channel with
     a CS3-headed packet carrying `RMS Tri` -- a full 7-byte break-in field, the
     opening of "RMS Trimode". Cycle 13 is the cycle a deadline of 12 expires in.
@@ -18704,7 +19159,7 @@ def _held_answers(held: list, robust_observer=None) -> str:
 
     Six sessions of the 2026-08-19 evening ended down the same branch, and they
     were two entirely different evenings. WS8EOC 20:20, KB5LZK 20:41 and K4MSU
-    20:48 heard a gateway the whole way through -- `captures/onair-0819-2048`
+    20:48 heard a gateway the whole way through -- `data/evidence/200fe671beb8ed2494c4d6a4c008a60014ab2c4ec426c6699f463215c1e0c2f8`
     reads CS1 unbroken across `hold_05` to `hold_16`, twelve consecutive cycles
     of a strong, clean "send that again". KO4HJO 20:53, W9OTR 21:08 and VE3WLR
     21:16 heard nothing inside the link at all. Both groups ended `the peer never
@@ -18804,7 +19259,7 @@ def _observe_out_the_hold(live, raster: _MasterGrid, tx, sessrx, host,
     peer whose acknowledgements we stopped reading goes on asking for its packet;
     a gateway that dropped us signs off, or calls the next station. None of that
     is visible from a session that ends where the ARQ gave up: WS8EOC, 2026-08-28
-    (captures/onair-0828-1844), was still transmitting on our own raster 26 s
+    (data/evidence/2e2f8cf59d39dbf60ccc487dd8415be0d7574c6070adf111f79a8e083febb6fc), was still transmitting on our own raster 26 s
     after we signed off, and the only receiver that knew was a separate tap.
 
     So the loop keeps its receive half and none of its transmit half: no tick, no
@@ -19607,7 +20062,7 @@ def _p4_hold_word_read(tx, host, live, raster, whole, seg_start: int,
     return None
 
 
-def _p4_link_waveforms(probe, *, word_render='off'):
+def _p4_link_waveforms(probe, *, word_render='stock'):
     from . import p4breakintx
     from .p4receiver import Kind
 
@@ -19794,7 +20249,7 @@ def _p4_early_empty_answer(machine, receiver, clock, onset, word_expected):
     # A NORMAL candidate without a measured score still needs the full read.
     # Weak measured copies can be refined after the request is keyed.
     return (machine.state == 'IRS_ANSWER'
-            and (machine._ack_chain is not None or machine._last_body_ack is not None)
+            and (machine._acked_data or machine._last_body_ack is not None)
             and not word_expected and clock.cycle_s == 1.25
             and (receiver.hold is None or receiver.hold.kind != 'normal')
             and not (receiver.normal_waiting and receiver.normal_coherence == 0)
@@ -19821,7 +20276,7 @@ def _p4_word_confirmation_end(receiver, machine, onset, decision, data_admission
                         and machine.last.stream_sample == machine._train_root)
         if (machine._requesting() or passive_head or obs.weak
                 or (machine._data_packet is not None or machine.offers_turn()
-                    or machine.state == 'ISS_HOLD' or data_admission)
+                    or machine.state in ('ISS_HOLD', 'ISS_CLOSE') or data_admission)
                 and horizon <= decision):
             horizons.append(horizon)
     return max(horizons, default=None)
@@ -19945,23 +20400,106 @@ def _p4_answer_timing_defaults(args):
                              'restore p4_answer_residual_ms=0 for an offset trial')
         for field, endpoint in (('audio_in', plan.p4_audio_input),
                                 ('audio_out', plan.p4_audio_output)):
-            if getattr(args, field, endpoint) != endpoint:
+            if endpoint and getattr(args, field, endpoint) != endpoint:
                 raise SystemExit('P4 chain calibration does not match selected audio endpoints')
     return residual
 
 
-def _p4_answer_timing_scope(run_link):
-    """Reuse the existing scheduler correction for the duration of a P4 link.
+def _p4_applied_lead(live):
+    """The answer lead the scheduler is carrying for the key being made."""
+    return getattr(live, 'p4_key_lead_n', getattr(live, 'p4_answer_residual_n', 0))
+
+
+@contextlib.contextmanager
+def _p4_keyed_lead(live, lead_n):
+    """Key with `lead_n` of the calibrated answer lead instead of all of it.
+
+    A peer times its reply from our packet as it hears it, so a raster of our
+    own only has to be regular: a key on it keeps the lead of the key that
+    started it. Only a key timed from a peer onset needs the rig's delay taken
+    out in full (third-party receiver, 12-11: the probe led and the P1 raster
+    the gateway followed did not, WS8EOC 23:22Z; the ladder led and the probe
+    did not, K4MSU 23:26Z, and neither drew the gateway).
+    """
+    applied = _p4_applied_lead(live)
+    if lead_n == applied:
+        yield
+        return
+    live.tx_latency_n += lead_n - applied
+    live.p4_key_lead_n = lead_n
+    try:
+        yield
+    finally:
+        live.tx_latency_n -= lead_n - applied
+        del live.p4_key_lead_n
+
+
+def _p4_raster_lead(kind, at, last_at, last_lead, residual_n):
+    """The lead a P4 key at nominal `at` takes, after our last key at
+    `last_at` took `last_lead`.
+
+    A packet a whole number of 1.25 s cycles behind our last key continues
+    its raster and keeps its lead. A word, or a packet off that raster, is
+    timed from a peer onset and takes the calibrated lead in full.
+    """
+    from .p4receiver import Kind
+    if last_at is not None and kind != Kind.WORD and at > last_at:
+        cycle = round(1.25 * FS)
+        off = (at - last_at) % cycle
+        if min(off, cycle - off) <= round(.002 * FS):
+            return last_lead
+    return residual_n
+
+
+# A chirp's first sample sits 1.256 s behind its announcing short's on tape:
+# N9VC o0802 1.2591 (render fit) and 1.2558 (header), mon 4006.967 1.2561,
+# K4MSU-80 12-10 01:50Z 80.980 1.2554. Ours keyed at the short + 1.250 with
+# 358 samples trimmed off its head, 15.6 ms early, and no gateway took one
+# (WS8EOC-40 12-12 20:01Z: seven chirps, each drew U27). The short goes out
+# trimmed of its first 46 samples, so its keyed start is that far behind its
+# first sample. A repeat keys 3.75 s behind the chirp before it.
+P4_CHIRP_DELAY_N = round(1.256 * FS) - round(1.25 * FS) - 46
+
+
+# A third-party receiver heard the last ~10 ms of every P4 burst we keyed some
+# 16 dB down and none of the gateways' (12-12): PTT dropped at the DAC while
+# the burst was still on its way through the codec and rig.
+P4_PTT_TAIL_S = .015
+
+
+@contextlib.contextmanager
+def _p4_ptt_tail(live):
+    """Hold PTT past each burst's audio by the output latency and P4_PTT_TAIL_S."""
+    if getattr(live, 'ptt_tail_n', 0):
+        yield
+        return
+    live.ptt_tail_n = round(P4_PTT_TAIL_S * FS)
+    try:
+        yield
+    finally:
+        live.ptt_tail_n = 0
+
+
+def _p4_answer_timing_scope(run):
+    """Make the calibrated answer lead available to every P4 key, from the
+    opening probe through the link it hands to; `_p4_keyed_lead` says how
+    much of it each key takes.
 
     The pure turn/receiver retain nominal air coordinates. The scheduler moves
     DAC enqueue, PTT, notice and decode lead together, exactly once. Restoration
     includes decoder/capture exceptions; subsequent protocols keep their plan.
     """
-    @wraps(run_link)
-    def calibrated(tx, live, raster):
-        residual = _p4_answer_timing_defaults(tx.p4_link_options)
+    @wraps(run)
+    def calibrated(tx, live, raster, **kwargs):
+        if getattr(tx, 'p4_answer_scoped', False):
+            return run(tx, live, raster, **kwargs)
+        with _p4_ptt_tail(live):
+            return _calibrated(tx, live, raster, **kwargs)
+
+    def _calibrated(tx, live, raster, **kwargs):
+        residual = _p4_answer_timing_defaults(getattr(tx, 'p4_link_options', None))
         if not residual:
-            return run_link(tx, live, raster)
+            return run(tx, live, raster, **kwargs)
         plan = tx.p4_link_options.tx_timing_plan
         if getattr(live, 'p4_answer_residual_n', 0):
             raise RuntimeError('P4 answer timing scope is already active')
@@ -19969,6 +20507,7 @@ def _p4_answer_timing_scope(run_link):
         original = getattr(live, 'tx_latency_n', 0)
         live.tx_latency_n = original + residual
         live.p4_answer_residual_n = residual
+        tx.p4_answer_scoped = True
         try:
             tx.p4_probe.link_events.append(dict(
                 event='AnswerTiming', residual_ms=plan.p4_answer_residual_ms,
@@ -19980,8 +20519,9 @@ def _p4_answer_timing_scope(run_link):
             print(f'    [p4 timing] residual={plan.p4_answer_residual_ms:+.6g}ms '
                   f'({residual} samples) chain={plan.chain} '
                   f'evidence={plan.p4_answer_residual_evidence}', flush=True)
-            return run_link(tx, live, raster)
+            return run(tx, live, raster, **kwargs)
         finally:
+            tx.p4_answer_scoped = False
             if existed:
                 live.tx_latency_n = original
             else:
@@ -20022,15 +20562,16 @@ def _run_p4_link(tx, live, raster):
     from .p4receiver import P4Receiver, Emission, Role, Kind, Expect, Clock
     from .p4observation import WORD_HORIZON_S
     from .p4host import P4Host, P4Outbox
-    from .p4turn import CYCLE, REPLY_DRAIN_S, P4Turn, State as P4State
+    from .p4turn import CYCLE, ISS_TURN, REPLY_DRAIN_S, P4Turn, State as P4State
     DATA_TURN = (P4State.ISS_DATA, P4State.ISS_DATA_ACK)
 
     args, host, mail = tx.p4_link_options, tx.p4_link_host, tx.p4_link_mail
+    live = _AirTimeline(live)
     # The repeated-entry stop is part of the stock-parity trial; `current`
     # keeps its ladder length so the two arms stay comparable.
     stock_parity = getattr(args, 'p4_robust_parity', 'current') == 'stock'
     from .p4robusttx import carrier_hz as word_carrier_hz
-    word_render = getattr(args, 'p4_word_render', 'off')
+    word_render = getattr(args, 'p4_word_render', None) or 'stock'
     scan = getattr(args, 'p4_rx_scan', 'legacy')
     if scan not in ('legacy', 'incremental'):
         raise ValueError('unknown P4 receive scan mode')
@@ -20059,7 +20600,6 @@ def _run_p4_link(tx, live, raster):
         data=args.p4_data,
         long_level=args.p4_long_level,
         ladder_values=args.p4_ladder_values,
-        ladder_admit=args.p4_ladder_admit,
         spug=args.p4_spug,
         iss_u27=args.p4_iss_u27,
         hold_cycles=args.p4_hold_cycles,
@@ -20069,24 +20609,22 @@ def _run_p4_link(tx, live, raster):
         managed_application=mail is not None,
         answer_offset=args.p4_answer_offset,
         long_answer_offset=args.p4_long_answer_offset,
-        turnaround=args.p4_turnaround,
         breakin=args.p4_breakin,
-        normal_ack=args.p4_normal_ack,
-        long_ack=args.p4_long_ack,
-        chirp_ack=args.p4_chirp_ack,
-        first_ack=args.p4_first_ack,
-        chain_reset=args.p4_chain_reset,
         v53_hold=args.p4_v53_hold,
         v27_run_hold=args.p4_v27_run_hold,
         y27_first_body=args.p4_y27_first_body,
         turn_entry=args.p4_turn_entry,
-        ack_flip=args.p4_ack_flip,
-        peer_ack=args.p4_peer_ack,
         train_policy=args.p4_train_policy,
         session_end=link_end,
     )
     T = machine.t
     residual_n = getattr(live, "p4_answer_residual_n", 0)
+    # Our last key: where it stood on the air and the lead it took. The probe
+    # keyed the opening on the PACTOR-1 raster with none.
+    own_key = [probe.emissions[-1].get('audio_start') if probe.emissions else None, 0]
+
+    def key_lead(kind, at):
+        return _p4_raster_lead(kind, at, *own_key, residual_n)
     if mail:
         machine.allow_breakin = bool(mail.session.sent_text)
     if probe.emissions and not getattr(probe, 'peer_breakin', False):
@@ -20133,7 +20671,7 @@ def _run_p4_link(tx, live, raster):
         if key not in long_deadlines:
             long_deadlines[key] = LongDeadline(FS, at,
                 lambda: max(live.pos, int(live.sample_now())), lead_s=lead/FS,
-                sf8=sf8, notice_s=getattr(live, 'key_notice', 0)/FS,
+                answer_s=T[Kind.LONG], sf8=sf8, notice_s=getattr(live, 'key_notice', 0)/FS,
                 wall_now=time.monotonic)
         return long_deadlines[key]
 
@@ -20244,10 +20782,50 @@ def _run_p4_link(tx, live, raster):
                 messages.append(f"    [p4 detail] {row['event']}{at} {fields}")
             event_counts[i] = len(events)
 
-    from .p4waveforms import cache_key, prepare as prepare_waveforms
+    from .p4waveforms import cache_key, render, unprepared
 
-    def prepare():
-        prepare_waveforms(cache, machine, word_render=word_render)
+    render_cost = [round(.010*FS)]
+
+    def prepare(until):
+        """Render reachable waveforms while the input `until` needs is still
+        to come. No decision waits on it: WS8EOC-40 12-12 19:01Z lost 44.387
+        and 33.188 to 376 and 399 ms renders made before a cycle's reads."""
+        keys = None
+        while max(live.pos, int(live.sample_now())) + 2*render_cost[0] <= until:
+            if keys is None:
+                keys = unprepared(cache, machine)
+            if not keys:
+                return
+            started = time.perf_counter()
+            render(cache, keys.pop(0), machine.fs, word_render)
+            render_cost[0] = max(render_cost[0], round((time.perf_counter()-started)*FS))
+
+    def guarded(call, *a, **kw):
+        """A fault while choosing or cutting a packet costs the slot no key:
+        the last packet goes again and the link runs on. VE3KPG-40 12-12
+        19:39Z ended mid-contact, with no close and no ID, on one at 74.116."""
+        try:
+            return call(*a, **kw)
+        except Exception as error:
+            last = machine.last
+            if last is None or machine.state == P4State.DOWN:
+                raise
+            traceback.print_exc()
+            now = int(live.sample_now())
+            probe.link_events.append(dict(event='slot-fault', at=now, error=repr(error)))
+            cycle = round(CYCLE[last.kind]*FS)
+            due = machine._own_slot()
+            if due < now + lead:
+                due += ((now + lead - due) // cycle + 1) * cycle
+            machine._next = replace(last, stream_sample=due, repeat=True)
+            return None
+
+    def waveform_for(p):
+        key = cache_key(p.kind, p.word, p.value, p.header, p.payload, p.status,
+                        p.repeat, p.chirp_slot, p.level)
+        if key in cache:
+            return cache[key]
+        return measured('prepare', render, cache, key, machine.fs, word_render)
 
     watch_work = {}
     watch_blocked = {}
@@ -20256,6 +20834,10 @@ def _run_p4_link(tx, live, raster):
     due = decision = None
     word_read_n = 0
     read_n = {}
+    # A read's cost is predicted from the slowest of its recent runs: the last
+    # alone let a slower read cross the deadline it was admitted against.
+    read_costs = {}
+    head_behind_key = None
 
     def acquired_chirp_heads(onset):
         # A complete short-window read can acquire a header without publishing
@@ -20356,7 +20938,7 @@ def _run_p4_link(tx, live, raster):
         slot = due-max(0, -(-(due-proposal.stream_sample)//cycle))*cycle
         phase, waits = machine.peer_phase, False
         # Every onset a long could still be running from is heard for itself.
-        while slot > watch.onset and slot > proposal.stream_sample-round(3.400*FS)-cycle:
+        while slot > watch.onset and slot > proposal.stream_sample-round(T[Kind.LONG]*FS)-cycle:
             if phase is None or abs(phase.onset-slot) >= FS//10:
                 # While the watch still owes a slot its read, the key waits on
                 # it and the slot's verdict stays open for what the read finds.
@@ -20364,6 +20946,13 @@ def _run_p4_link(tx, live, raster):
                     waits = True
                 else:
                     receiver.hear_peer_extent(watch, audio, begin, slot)
+                    if slot == due and watch.clock.cycle_s != 1.25:
+                        # The watch's own extent read, reached here when a key's
+                        # decision falls before its horizon. A slot heard long
+                        # starts its long reads, as the watch's service does,
+                        # or the watch never reads again (K4MSU-80 12-11 04:26Z
+                        # at a 30 ms lead never heard v60).
+                        watch_work[(watch.generation, slot)] = 1
             slot -= cycle
         return waits
 
@@ -20390,7 +20979,10 @@ def _run_p4_link(tx, live, raster):
             stage=step[0], now_sample=now))
         return False
 
-    def capture_support(until, *, idle=False):
+    def capture(until, *, idle=False, keying=False):
+        """Audio up to `until`. A `keying` wait ends at a key a decision has
+        already selected and rendered: nothing rendered there serves that key,
+        and a render that ran long would make it late."""
         nonlocal begin, audio
         rescheduled = False
         target = until
@@ -20459,11 +21051,13 @@ def _run_p4_link(tx, live, raster):
                     # A catch-up dispatch yields here. The next dispatch checks
                     # capture/key slack again before spending another block.
                     continue
+            if not keying:
+                measured('prepare_idle', prepare, until)
             part_end = min(until, live.pos + FS // 4)
-            if idle and timing is not None:
+            if timing is not None:
                 capture_start, capture_sample = max(live.pos, int(live.sample_now())), live.pos
             part = live.take_until(part_end)
-            if idle and timing is not None:
+            if timing is not None:
                 trace('capture', capture_start, max(live.pos, int(live.sample_now())),
                       support_start=capture_sample, requested_end=part_end,
                       available_at=max(live.pos, int(live.sample_now())),
@@ -20489,7 +21083,7 @@ def _run_p4_link(tx, live, raster):
         short_window = watch.clock.cycle_s == 1.25
         servicing_watch = True
         try:
-            if not capture_support(max(live.pos, support)):
+            if not capture(max(live.pos, support)):
                 return False
             before = max(live.pos, int(live.sample_now()))
             started = time.perf_counter()
@@ -20521,7 +21115,7 @@ def _run_p4_link(tx, live, raster):
                     if (extra is not None and extra > live.pos
                             and max(extra, int(live.sample_now()))+round(.015*FS)
                                 <= onset+round(T[Kind.LONG]*FS)-lead):
-                        if not capture_support(extra):
+                        if not capture(extra):
                             return False
                         read('watch_window', receiver.read_window, audio, begin, whole=True,
                              long_fallback=True)
@@ -20555,16 +21149,6 @@ def _run_p4_link(tx, live, raster):
         finally:
             servicing_watch = False
 
-    def capture(until, *, idle=False):
-        if timing is None or idle:
-            return capture_support(until, idle=idle)
-        start, support = max(live.pos, int(live.sample_now())), live.pos
-        result = capture_support(until, idle=idle)
-        end = max(live.pos, int(live.sample_now()))
-        trace('capture', start, end, support_start=support,
-              requested_end=until, available_at=end, complete=result)
-        return result
-
     def pending_onsets():
         # A post-key read can register the preceding packet after its answer
         # instant. It still needs decide() to expire it, but must not select
@@ -20581,6 +21165,13 @@ def _run_p4_link(tx, live, raster):
         receiver.note_refusal(proposal.kind, proposal.stream_sample)
         if machine._next is proposal:
             machine.refused(reason, now=max(live.pos, int(live.sample_now())))
+            moved = machine._next
+            if moved is not None and moved.state in ISS_TURN:
+                print(f"    [p4 error] {proposal.kind} refused ({reason}) at "
+                      f"{proposal.stream_sample / FS:.3f}; it keys at "
+                      f"{moved.stream_sample / FS:.3f}", flush=True)
+                probe.link_events.append(dict(event='KeyGuarantee', at=proposal.stream_sample,
+                                              state=machine.state, role='refused'))
         probe.link_events.append(
             dict(
                 event="Refused",
@@ -20590,6 +21181,68 @@ def _run_p4_link(tx, live, raster):
                 state=machine.state,
             )
         )
+
+    def hold_slot(refused, at=None):
+        # Only on a short raster: against a long or chirp, read or heard as
+        # a burst, the refusal is the crossing's own and no slot is owed.
+        phase, watch = machine.peer_phase, receiver.peer_watch
+        at = refused.stream_sample if at is None else at
+        if (phase is not None and phase.kind in (Kind.LONG, Kind.CHIRP)
+                or watch is not None and (watch.burst or watch.located_raster is not None)):
+            return
+        held = machine.hold_slot(at)
+        if held is None or not capture(max(live.pos, at-lead), keying=True):
+            return
+        word = 'Y27' if held.kind == Kind.BODY else held.word
+        waveform = waveform_for(held)
+        if waveform is None:
+            return
+        aimed = _MasterGrid(anchor=live.to_stream(at), slot_n=round(CYCLE[held.kind]*FS),
+                            offset_n=0, packet_n=len(waveform), cs_n=round(.244*FS),
+                            d_max_n=round(.1*FS))
+        if _keyable_slot(live.stream, aimed, 0, 0, listen=False, shift=False) != 0:
+            return
+        tx.aim(aimed, 0)
+        before = len(tx.slots_used)
+        tx.p4_tx_admit = None
+        tx.p4_tx_capture_end = live.to_stream(at-lead)
+        probe.emitting = True
+        key_lead_n = key_lead(held.kind, at)
+        try:
+            with _p4_keyed_lead(live.stream, key_lead_n):
+                tx._tx(waveform, f"P4 LINK {held.kind} {held.word or ''}")
+        except _MissedTxSlot:
+            return
+        finally:
+            tx.p4_tx_capture_end = None
+            probe.emitting = False
+        if tx.refused or len(tx.slots_used) == before:
+            return
+        keyed_at = live.to_air(tx.tx_audio_start)
+        own_key[:] = keyed_at, key_lead_n
+        if held.kind == Kind.BODY:
+            machine._next = replace(held, stream_sample=keyed_at)
+            machine.keyed(keyed_at)
+            receiver.note_emission(Emission(Kind.BODY, Role.ISS, keyed_at, len(waveform)/FS,
+                                            packet_reply=True))
+        else:
+            machine.slot_held(replace(held, stream_sample=keyed_at))
+            receiver.note_held_word(Emission(Kind.WORD, Role.IRS, keyed_at, len(waveform)/FS))
+        print(f"    [p4 link] Held the slot at {keyed_at/FS:.3f} with {word} "
+              f"for the refused {refused.kind}", flush=True)
+        probe.link_events.append(dict(event='Keyed', kind=held.kind, at=keyed_at,
+            nominal_due=keyed_at, local_due=keyed_at-key_lead_n,
+            answer_residual_samples=key_lead_n, word=held.word, word_render=word_render,
+            word_offset_hz=word_carrier_hz(word, word_render), status=held.status,
+            purpose=held.purpose, refused=refused.kind, state=machine.state))
+        probe.emissions.append(dict(slot=tx.slot, audio_start=tx.tx_audio_start,
+            audio_end=tx.tx_end, **owner_timing(live), status=held.status or 0, payload='',
+            value=None, header=None, level=None, kind=held.kind, word=held.word,
+            word_render=word_render, word_offset_hz=word_carrier_hz(word, word_render),
+            proposed_at=at, keyed_at=keyed_at, nominal_due=keyed_at,
+            local_due=keyed_at-key_lead_n, answer_residual_samples=key_lead_n,
+            purpose=held.purpose, refused=None,
+            waveform_sha256=probe.waveform_identity(waveform)))
 
     # Retained source admission owns this deadline even after receiver cleanup.
     sf8_eligible = lambda obs: long_deadline(obs.stream_sample, sf8=obs.sf8).keyable()
@@ -20611,14 +21264,19 @@ def _run_p4_link(tx, live, raster):
             now = max(live.pos, int(live.sample_now()))
             if (id_release_at is None or now < id_release_at
                     or reg.observation.stream_sample < id_release_at):
-                machine.observe(reg, now=now)
+                guarded(machine.observe, reg, now=now)
             receiver.set_receive_phase(machine._peer_generation)
             receiver.sync_peer_watch(machine.peer_watch, receiving=machine.state == P4State.IRS_ANSWER)
             if (receiver.train_lease is not None
                     and (machine.state in (P4State.DOWN, P4State.IRS_ANSWER,
                                            P4State.IRS_BREAKIN, P4State.ISS_CLOSE)
                          or machine._next is not None
-                         and machine.train_root_for(machine._next) != receiver.train_lease.root)):
+                         and machine.train_root_for(machine._next) != receiver.train_lease.root
+                         # A packet keyed ahead of a provisional word stands
+                         # on that word's whole read, which answers the train.
+                         and not (machine._data_ahead is not None
+                                  and machine._data_ahead.keyed is None
+                                  and machine._next is machine._data_ahead.proposal))):
                 receiver.revoke_train()
             if mail and machine.adapter.failure:
                 mail.session.failure = machine.adapter.failure
@@ -20665,6 +21323,47 @@ def _run_p4_link(tx, live, raster):
                 messages.append(f"    [p4 frame] {obs.kind} at {obs.stream_sample / FS:.3f} "
                                 f"status=0x{obs.frame.status.byte:02x} data={obs.frame.data.hex()}")
 
+    def owned_slot(due):
+        # A slot a read already rolled the decision past is still owed while
+        # it can key.
+        now = max(live.pos, int(live.sample_now()))
+        return (scheduled_at if scheduled_at is not None and scheduled_at < due
+                and now + getattr(live, 'key_notice', 0) <= scheduled_at < now + lead else due)
+
+    def owed_answer(rolled, at):
+        # A read that rolled past an answer slot leaves it the request a
+        # standing offer is owed, or the word on air when the answer itself
+        # rolled; a request, body or short of the machine's own stands as it
+        # chose it.
+        held = machine.hold_slot(at)
+        if held is None:
+            return None
+        answer = (rolled.kind == Kind.WORD and rolled.word != 'Y27'
+                  and rolled.state == P4State.IRS_ANSWER)
+        return held if held.kind == Kind.BODY or answer else None
+
+    def confirmation_decides():
+        # A provisional answer the machine will act on only once confirmed
+        # (a grant awaited, a refusal of the packet it would repeat) leaves it
+        # holding nothing for the slot: deferring that read costs the slot or
+        # the step-down a refusal asks for.
+        if machine.state == P4State.ISS_HOLD:
+            # An idle hold always holds its packet.
+            return False
+        if machine._waiting_ack is not None:
+            return True
+        last, held = machine.last, machine._next
+        return (last is not None and (held is None or (held.kind, held.payload, held.value)
+                                      == (last.kind, last.payload, last.value))
+                and any(o.kind == Kind.WORD and o.provisional
+                        and receiver._response_target(o) == last.stream_sample
+                        for o in receiver.observations))
+
+    def slowest(name, spent):
+        recent = read_costs.setdefault(name, deque(maxlen=8))
+        recent.append(spent)
+        return max(recent)
+
     def read(name, method, *a, **kw):
         nonlocal reader_calls, word_read_n
         if (name == 'read_window' and trace_phase == 'predecision'
@@ -20684,12 +21383,26 @@ def _run_p4_link(tx, live, raster):
         started = time.perf_counter() if full else None
         word_read = name == 'read_window' and expectation == 'word'
         started_n = max(live.pos, int(live.sample_now()))
+        if (name == 'read_window' and trace_phase == 'predecision'
+                and decision is not None and decision > started_n):
+            # The greeting's answer, already owed to this slot, cannot wait on
+            # its repeat's decode. Within a data turn the repeat's read still
+            # informs the copy count and the word that follows.
+            kw['answered'] = (machine._deferred is not None and machine._unread_opening_body()
+                              and abs(machine._deferred[1]['due']-due) <= FS//10)
+            kw['within'] = (decision-started_n)/FS
         records = measured(name, method, *a, **kw)
         if word_read:
-            word_read_n = max(live.pos, int(live.sample_now())) - started_n
+            word_read_n = slowest('word', max(live.pos, int(live.sample_now())) - started_n)
         measured('feed', feed, records)
-        if trace_phase == 'predecision':
-            read_n[name] = max(live.pos, int(live.sample_now())) - started_n
+        if trace_phase == 'predecision' or name == 'read_partial':
+            # The partial read put off behind the key is the same work: left
+            # out, one slow read stood as the prediction for the whole link.
+            # A word's read is kept apart from a packet's: K4MSU-80 12-12
+            # 04:44Z put the read of X27 behind the key on the cost of the
+            # long reads before it, and repeated a rung the gateway had taken.
+            kind = (name, expectation) if name == 'read_partial' else name
+            read_n[kind] = slowest(kind, max(live.pos, int(live.sample_now())) - started_n)
         if full:
             remember_full_read(family, onset, before, started)
         # Keep references only: expansion belongs to the miss log after all
@@ -20697,7 +21410,9 @@ def _run_p4_link(tx, live, raster):
         reader_calls = (name, expectation, records, reader_calls)
 
     def fits(name):
-        return max(live.pos, int(live.sample_now())) + read_n.get(name, 0) <= decision
+        expectation = receiver.clock.expects.value if receiver.clock else 'untracked'
+        cost = read_n.get((name, expectation) if name == 'read_partial' else name, 0)
+        return max(live.pos, int(live.sample_now())) + cost <= decision
 
     def read_chirp(onset):
         nonlocal reader_calls
@@ -20705,7 +21420,8 @@ def _run_p4_link(tx, live, raster):
         # turnaround trying robust and normal bodies before the chirp CRC.
         before = max(live.pos, int(live.sample_now()))
         started = time.perf_counter()
-        records = measured('chirp_decode', receiver.read_chirp, audio, begin, onset=onset)
+        records = measured('chirp_decode', receiver.read_chirp, audio, begin, onset=onset,
+                           within=(decision-before)/FS)
         if records is not None:
             measured('feed', feed, records)
         if live.pos >= onset+round(p4chirp.PACKET_S*FS):
@@ -20749,13 +21465,14 @@ def _run_p4_link(tx, live, raster):
                 )
 
     def over(onset, expect, silent, purpose=None):
-        nonlocal lost, loss_count
-        total = getattr(live, 'lost', 0)
-        if total > lost:
-            loss_count, holes = _new_loss_gaps(live, total - lost, loss_count)
-            print(_capture_loss_line(live, total - lost, total,
-                                    f"by {live.pos / FS:.3f} in the P4 link", holes), flush=True)
-            lost = total
+        holes = losses.new()
+        if holes is not None:
+            print(_capture_loss_line(live, f"by {live.pos / FS:.3f} in the P4 link", holes),
+                  flush=True)
+            if any(missing for *_, missing in holes):
+                print(f"    [p4 link] the stream is {live.slipped} samples behind the air: "
+                      "keys go to it that much earlier, and the capture holds silence "
+                      "for each loss.", flush=True)
         counts = [f"at {onset / FS:.3f}", f"state={machine.state}", f"expect={expect}",
                   f"silent={silent}/16", f"unread={machine.unread}"]
         if machine.last is not None and machine.last.kind != Kind.WORD:
@@ -20783,8 +21500,8 @@ def _run_p4_link(tx, live, raster):
         counts.append(f"link={link_s - (link_end - live.pos) / FS:.1f}/{link_s:g}s")
         print("    [p4 over] " + " ".join(counts), flush=True)
 
-    lost = getattr(live, 'lost', 0)
-    loss_count, _ = _new_loss_gaps(live, lost, 0)
+    losses = _LossRead(live)
+    losses.skip()
     link_s = getattr(args, 'p4_link_timeout', 600.)
     measured('feed', feed, receiver.registrations.copy())
     turn = -1
@@ -20835,7 +21552,6 @@ def _run_p4_link(tx, live, raster):
             scheduled_at = (machine.next_raster(max(live.pos, int(live.sample_now())))
                             if raster_cycle else
                             clock.next_due+round(T[Kind.SHORT]*FS) if clock else None)
-            measured('prepare', prepare)
             if clock is None:
                 if not capture(live.pos + round(1.25 * FS), idle=receiver.scan == 'incremental'):
                     break
@@ -20862,6 +21578,7 @@ def _run_p4_link(tx, live, raster):
             onset = clock.next_due
             word_expected = clock.expects.value == "word"
             early = onset + round((clock.slack_s + .180 if word_expected else .81) * FS)
+            unresolved_head = False
             grant_owned = _p4_grant_read_owned(machine, receiver)
             if receiver.peer_normal_pending and receiver.peer_onset is not None:
                 cycle = round(1.25*FS)
@@ -20876,6 +21593,22 @@ def _run_p4_link(tx, live, raster):
                 # A long sensed on the answer clock stretches its cycle. The
                 # retry a heard burst placed is still decided in its own slot.
                 early = retry.stream_sample-lead
+            if word_expected and machine.last is not None:
+                # Optional watch work before this read answers to the decision
+                # of the slot the word precedes, not the last iteration's:
+                # K4MSU-80 12-10 09:12Z spent 40 ms on a watch window under a
+                # stale due and read its grant 0.6 ms late.
+                due = machine.last.stream_sample + round(CYCLE[machine.last.kind]*FS)
+                decision = due - lead
+                if head_behind_key is not None:
+                    # Rule 1 / row 2 owes a repeat only in a clear slot.
+                    # A 240 ms read reserve leaves just 30 ms of a Y27 at
+                    # +0.935: wait for its header rather than key its body.
+                    reserved = due - read_n.get(('read_partial', 'word'), 0) - max(
+                        lead, getattr(live, 'key_notice', 0))
+                    unresolved_head = reserved < onset + round(.180*FS)
+                    if not unresolved_head:
+                        early = min(early, reserved)
             if not capture(early, idle=receiver.scan == 'incremental'):
                 break
             if cycle_watch is not None and receiver.clock is not clock:
@@ -20887,21 +21620,40 @@ def _run_p4_link(tx, live, raster):
                 continue
             capture_lag_before_read_ms = max(0, int(live.sample_now())-live.pos)*1000/FS
             offered_due = None
-            if not (getattr(probe, 'handoff_read', False)
+            # Decide first: a word read that cannot finish before the key
+            # notice of our slot waits until the slot has keyed what the
+            # machine holds, and acts on the next one.
+            late_read = late_confirmation = False
+            if word_expected and machine.last is not None:
+                started = max(live.pos, int(live.sample_now()))
+                cycle = round(CYCLE[machine.last.kind]*FS)
+                upcoming = due + max(0, -(-(started-due)//cycle))*cycle
+                # A packet head read behind our last key leaves this slot to
+                # the peer: nothing keys in it for the read to wait behind.
+                # The head exempts only its own slot: K4MSU-40 12-10 17:28Z
+                # left 29.437 unkeyed when the previous head let this slot's
+                # read run past admission (row 2 requires the repeat).
+                late_read = (not unresolved_head
+                             and (head_behind_key is None or abs(head_behind_key-onset) >= FS//10)
+                             and started + read_n.get(('read_partial', 'word'), 0)
+                             + getattr(live, 'key_notice', 0) > upcoming)
+            if not late_read and not (getattr(probe, 'handoff_read', False)
                     and any(abs(o.stream_sample-onset) < FS//100 for o in receiver.observations)):
                 read('read_partial', receiver.read_partial, audio, begin, deadline=early)
-            if (word_expected and machine.state == P4State.IRS_BREAKIN
+            if word_expected and (
+                    machine.state == P4State.IRS_BREAKIN
                     and machine.breakin == 'stock' and machine.offers_turn()
-                    and (machine._invited() or not machine._long_peer_open())):
+                    and (machine._invited() or not machine._long_peer_open())
+                    or machine.grant_unconfirmed()):
                 answers = [o.stream_sample for o in receiver.observations
                            if o.kind == Kind.WORD
                            and (o.word == 'V27' or o.word == 'W27' and machine._invited())
                            and o.provisional and not o.weak and not o.unexpected
                            and abs(o.stream_sample-onset) < FS//10]
                 if answers:
-                    offered_due = max(
-                        machine.last.stream_sample + round(CYCLE[machine.last.kind]*FS),
-                        max(answers) + machine.turnaround)
+                    # The slot still ahead: behind a refused request the one
+                    # after our last packet is already past.
+                    offered_due = upcoming
                     support = max(live.pos, max(answers)+round(.245*FS))
                     reserve = max(word_read_n, read_n.get('read_window', round(.030*FS)))
                     cutoff = offered_due - lead
@@ -20912,11 +21664,13 @@ def _run_p4_link(tx, live, raster):
                             read('read_window', receiver.read_window, audio, begin, whole=True)
             probe.handoff_read = False
             if (word_expected and receiver.clock is clock and clock.expects.value == 'packet'
-                    and machine.state in DATA_TURN
+                    and machine.state in (*DATA_TURN, P4State.ISS_HOLD)
                     and not any(abs(o.stream_sample-onset) < FS//10 for o in receiver.observations)
                     and not receiver._reply_header(audio, begin)):
                 # K4MSU 1116 147.845: an unread word fills a data body's answer
-                # slot as a packet would. Energy alone gives up no data slot.
+                # slot as a packet would. Energy alone gives up no data slot,
+                # nor an idle one (WS8EOC-80 12-10 22:22Z 74.436, 76.936,
+                # 85.686, 95.686: bursts on a dead channel, four slots empty).
                 clock.expects = Expect.WORD
             if (machine.state == P4State.ISS_GRANT and clock.expects.value == 'word'
                     and receiver.last_emission is not None
@@ -20936,6 +21690,15 @@ def _run_p4_link(tx, live, raster):
                             for o in receiver.observations)):
                 # A ladder answer can be a Y27 body head; leave its whole word on air.
                 if not capture(max(live.pos, onset + round((.300 + clock.slack_s) * FS))):
+                    break
+                read('read_window', receiver.read_window, audio, begin, whole=True)
+            if (word_expected and machine.state == P4State.ISS_LADDER
+                    and any(o.kind == Kind.SHORT and o.provisional
+                            and abs(o.stream_sample-onset) < FS//10
+                            for o in receiver.observations)):
+                # A robust short in a rung's answer slot is owed its answer
+                # 0.925 s after its onset; read it whole before that.
+                if not capture(max(live.pos, onset + round(.800 * FS))):
                     break
                 read('read_window', receiver.read_window, audio, begin, whole=True)
             if (word_expected and machine.state == P4State.ISS_CLOSE
@@ -20975,7 +21738,9 @@ def _run_p4_link(tx, live, raster):
                 kinds = {o.kind for o in nearby
                          if (o.kind != Kind.NORMAL or not o.provisional) and o not in discounted}
                 if any(machine.pending[s].get('body') is not None
-                       and machine.pending[s]['body'].kind in (Kind.LONG, Kind.CHIRP) for s in pending):
+                       and machine.pending[s]['body'].kind in (Kind.LONG, Kind.CHIRP)
+                       and not (machine.pending[s]['body'].provisional and Kind.SHORT in kinds)
+                       for s in pending):
                     return T[Kind.CHIRP]
                 if (any(machine.pending[s].get('word') is not None
                         or machine.pending[s].get('accepted') for s in pending)
@@ -20986,6 +21751,14 @@ def _run_p4_link(tx, live, raster):
                 return T[Kind.LONG] if kinds & {Kind.LONG, Kind.CHIRP} or (not word_expected and clock.cycle_s == 3.75) else T[Kind.SHORT]
 
             delay = packet_delay()
+            if (delay == T[Kind.LONG] and not word_expected and offered_due is None
+                    and live.pos < onset + round(.900*FS)):
+                if not capture(max(live.pos, onset + round(.800*FS))):
+                    break
+                read('read_repeat_short', receiver.read_repeat_short, audio, begin)
+                pending = pending_onsets()
+                iss_slot = word_expected and not pending
+                delay = packet_delay()
             if delay == T[Kind.LONG]:
                 iss_slot = False
             due = offered_due or _p4_link_due(machine, pending, onset, delay,
@@ -21040,21 +21813,43 @@ def _run_p4_link(tx, live, raster):
                                and machine.index == len(machine.ladder) - 1)
             confirmation_end = _p4_word_confirmation_end(
                 receiver, machine, onset, decision, data_admission) if offered_due is None else None
-            armed = machine.armed_repeat() if iss_slot and confirmation_end is not None else None
+            # After our long-class packet the word ends 83 ms before our next
+            # slot just as after a body (VE3KPG-40 12-12 19:08Z 79.119).
+            long_word = word_expected and not pending and delay == T[Kind.LONG]
+            # With no word yet seen after a long or a close short, the slot's
+            # word would still end here.
+            word_end = (confirmation_end if confirmation_end is not None
+                        else onset + round(.245*FS)
+                        if offered_due is None and (long_word or machine.state == P4State.ISS_CLOSE)
+                        else None)
+            armed = machine.armed_repeat() if (iss_slot or long_word) and word_end is not None else None
+            # The word's last audio arrives as late as this cycle's capture
+            # did (19-23 ms at VE3KPG 19:08Z) and the key needs its notice.
             if (armed is not None
-                    and confirmation_end + getattr(live, 'holdback', 0) + word_read_n <= armed - lead):
+                    and max(word_end + round(capture_lag_before_read_ms*FS/1000),
+                            int(live.sample_now())) + getattr(live, 'holdback', 0)
+                    + word_read_n + getattr(live, 'key_notice', 0) <= armed - lead):
                 armed = None
             if armed is not None:
                 # K4MSU 05:05Z: the ACK word ends 62 ms before the next slot, so
                 # a read after it rolls the repeat a whole cycle. The repeat
                 # keys there instead; a late ACK is read after it.
-                if not capture(max(live.pos, min(confirmation_end, armed - lead))):
+                if not capture(max(live.pos, min(word_end, armed - lead))):
                     break
                 if machine._opening_wait:
                     machine._repeat_opening(armed - lead)
+                elif machine.state == P4State.ISS_HOLD:
+                    machine.decide(armed - lead)
                 else:
                     machine._repeat()
                 probe.link_events.append(dict(event='armed-repeat', at=armed, read_n=word_read_n))
+            elif (iss_slot and confirmation_end is not None and not confirmation_decides()
+                    and max(confirmation_end, int(live.sample_now())) + getattr(live, 'holdback', 0)
+                    + max(word_read_n, read_n.get('read_window', 0))
+                    + getattr(live, 'key_notice', 0) > owned_slot(due)):
+                # The confirmation cannot finish before our slot's key notice:
+                # the slot keys what the machine holds and the read follows.
+                late_confirmation = True
             elif iss_slot and confirmation_end is not None:
                 requesting = machine._requesting()
                 if not capture(max(live.pos, confirmation_end)):
@@ -21301,12 +22096,12 @@ def _run_p4_link(tx, live, raster):
                             and any(s > receiver._counted_live_onset
                                     for s in receiver.live_onsets))
             machine._peer_present = peer_present
-            proposal = (measured('decide', machine.decide, decision) if timing is not None
-                        else machine.decide(decision))
+            proposal = (guarded(measured, 'decide', machine.decide, decision) if timing is not None
+                        else guarded(machine.decide, decision))
             if proposal is None:
-                machine.silence(decision, answer_due=due, peer_present=peer_present)
-                proposal = (measured('decide', machine.decide, decision) if timing is not None
-                            else machine.decide(decision))
+                guarded(machine.silence, decision, answer_due=due, peer_present=peer_present)
+                proposal = (guarded(measured, 'decide', machine.decide, decision) if timing is not None
+                            else guarded(machine.decide, decision))
             selected = machine._next
             id_clock(decision)
             if machine._next is not selected:
@@ -21319,10 +22114,7 @@ def _run_p4_link(tx, live, raster):
             if (proposal is not None and machine.data_kind == Kind.LONG
                     and machine._gateway_raster is not None
                     and machine._gateway_first_data):
-                candidate = cache.get(cache_key(
-                    proposal.kind, proposal.word, proposal.value, proposal.header,
-                    proposal.payload, proposal.status, proposal.repeat,
-                    proposal.chirp_slot, proposal.level))
+                candidate = waveform_for(proposal)
                 gateway_due = (machine.gateway_packet_due(proposal.stream_sample, len(candidate))
                                if candidate is not None else None)
                 if gateway_due is not None:
@@ -21337,6 +22129,60 @@ def _run_p4_link(tx, live, raster):
                 messages.append(f"    [p4 link] BREAKIN_UNREAD {machine.unread} "
                                 f"epoch {receiver.hold.epoch}:{receiver.hold.unread} at {onset / FS:.3f}")
             now = max(live.pos, int(live.sample_now()))
+            if (proposal is not None and proposal is machine._next
+                    and scheduled_at is not None and proposal.stream_sample > scheduled_at + FS//20
+                    and now + lead > scheduled_at >= now + getattr(live, 'key_notice', 0)
+                    and (machine.last is None
+                         or abs(machine.last.stream_sample-scheduled_at) > FS//10)
+                    and (owed := owed_answer(proposal, scheduled_at)
+                         if machine.state in (P4State.IRS_ANSWER, P4State.IRS_BREAKIN)
+                         and clock.cycle_s == 1.25 else
+                         machine.owed(proposal, scheduled_at) if iss_slot else None)
+                    is not None):
+                # K4MSU-80 12-10 09:19Z: reads ending 1-11 ms past the decision
+                # rolled the ladder to the following slot, leaving seven empty.
+                # Our own slot keys what the read left the machine holding; an
+                # answer slot keeps the word on air or the request an offer is
+                # owed, and the read acts on the next one.
+                proposal = machine._next = owed
+            if (proposal is None and iss_slot and not pending
+                    and machine.state in (P4State.ISS_DATA, P4State.ISS_DATA_ACK)
+                    and machine._waiting_ack is None and machine._deferred is None
+                    and (armed := machine.armed_repeat()) is not None
+                    and now + getattr(live, 'key_notice', 0) <= armed):
+                # A sender keys every slot: a word no rule takes leaves the
+                # packet unanswered, and it goes again (VE3KPG-40 12-12 19:32Z
+                # selected nothing after T27 at 45.967 and keyed none of
+                # 46.291-50.041).
+                machine._repeat()
+                proposal = machine._next
+            if (proposal is None and not iss_slot and offered_due is None
+                    and (machine.unread != unread or len(probe.heard) > first_heard)):
+                # A read late for its slot leaves the answer the receiver
+                # keys when it reads nothing (turn table rows 30, 34).
+                proposal = machine.held_answer(due)
+                if proposal is not None:
+                    messages.append(f"    [p4 error] no key selected in an answer slot at "
+                                    f"{onset / FS:.3f} state={machine.state.name}; "
+                                    f"{proposal.word or 'request body'} again")
+                    probe.link_events.append(dict(event='KeyGuarantee', at=onset,
+                                                  state=machine.state, role='receiver'))
+            if (proposal is None and iss_slot and not pending
+                    and machine.state in (P4State.ISS_LADDER, P4State.ISS_DATA,
+                                          P4State.ISS_DATA_ACK, P4State.ISS_CLOSE)
+                    and machine.last is not None and machine.last.kind != Kind.WORD
+                    and machine._waiting_ack is None and machine._deferred is None):
+                # A sender keys every slot (turn table rule 1, row 2): a slot
+                # that selected nothing keys the same packet again. Replays
+                # assert this line never appears (WS8EOC-40 12-12 21:11Z keyed
+                # nothing in ISS_LADDER from 13.510 on).
+                guarded(machine._repeat)
+                proposal = machine._next
+                if proposal is not None:
+                    messages.append(f"    [p4 error] no key selected in a sending slot at "
+                                    f"{onset / FS:.3f} state={machine.state.name}; same packet again")
+                    probe.link_events.append(dict(event='KeyGuarantee', at=onset,
+                                                  state=machine.state, role='sender'))
             repeat_request = proposal is not None and proposal.purpose == 'repeat-request'
             reason = ('proposal' if proposal is not None and not repeat_request else
                       machine.reason if machine.state == P4State.DOWN else
@@ -21344,6 +22190,7 @@ def _run_p4_link(tx, live, raster):
                       'awaiting ACK confirmation' if machine._waiting_ack is not None else
                       'answer deferred' if machine._deferred is not None else
                       'awaiting body' if pending else
+                      'repeat request' if repeat_request else
                       'packet observed; no response selected' if len(probe.heard) > first_heard else
                       'no new registration')
             missed = (max(0, round((proposal.stream_sample-scheduled_at)/(clock.cycle_s*FS)))
@@ -21384,23 +22231,13 @@ def _run_p4_link(tx, live, raster):
                 messages.append(f"    [p4 read] {packet_read}")
             details()
             if proposal is not None:
-                key = cache_key(
-                    proposal.kind,
-                    proposal.word,
-                    proposal.value,
-                    proposal.header,
-                    proposal.payload,
-                    proposal.status,
-                    proposal.repeat,
-                    proposal.chirp_slot,
-                    proposal.level,
-                )
-                waveform = cache.get(key)
+                waveform = waveform_for(proposal)
                 if waveform is None:
                     refuse("waveform not prepared", proposal)
+                    hold_slot(proposal)
                 else:
                     aimed = _MasterGrid(
-                        anchor=proposal.stream_sample,
+                        anchor=live.to_stream(proposal.stream_sample),
                         slot_n=round(CYCLE[proposal.kind] * FS),
                         offset_n=0,
                         packet_n=len(waveform),
@@ -21414,22 +22251,31 @@ def _run_p4_link(tx, live, raster):
                                 + (round(.010*FS) if sf8_source is not None and sf8_source.sf8 else 0)
                                 if sf8_source is not None or offered_due is not None
                                 or offered_ladder and proposal.kind in (Kind.SHORT, Kind.LONG) else 0)
-                    if not capture(max(live.pos, proposal.stream_sample - lead - key_wait)):
+                    if not capture(max(live.pos, proposal.stream_sample - lead - key_wait), keying=True):
                         break
                     if not machine.can_key(proposal):
                         refuse("deadline", proposal)
+                        hold_slot(proposal)
                     elif hear_slot(proposal) or not machine.peer_span_fits(proposal, len(waveform), aimed.d_max_n):
                         acquisition = machine.watch_acquisition(proposal)
                         refuse('peer protected span', proposal)
+                        hold_slot(proposal)
                         if acquisition:
                             machine._break_in(machine.breakin_due(max(live.pos, int(live.sample_now())), lead=lead))
                     elif (
-                        _keyable_slot(
-                            live, aimed, 0, 0, listen=False, shift=False
+                        not (key_lead(proposal.kind, proposal.stream_sample)
+                             and live.stream.clamp_late(aimed.boundary(0))
+                             <= round(P4_LED_LATE_TOL_S * FS))
+                        and _keyable_slot(
+                            live.stream, aimed, 0, 0, listen=False, shift=False
                         )
                         != 0
                     ):
                         refuse("deadline", proposal)
+                        if proposal.stream_sample < due - FS//10:
+                            # A proposal left over from a slot already past
+                            # still owes the slot this decision is for.
+                            hold_slot(proposal, due)
                     else:
                         tx.aim(aimed, 0)
                         before = len(tx.slots_used)
@@ -21452,7 +22298,7 @@ def _run_p4_link(tx, live, raster):
                                           or machine.peer_phase is not None
                                           and machine.peer_phase.kind in (Kind.LONG, Kind.CHIRP))
                         tx.p4_tx_admit = admit_answer if guarded_answer else None
-                        tx.p4_tx_capture_end = proposal.stream_sample - lead - key_wait
+                        tx.p4_tx_capture_end = live.to_stream(proposal.stream_sample - lead - key_wait)
                         # How much of the decision-to-admission interval keying
                         # left; the normal decode spends all but 10 ms of it.
                         keying = max(live.pos, int(live.sample_now()))
@@ -21462,25 +22308,37 @@ def _run_p4_link(tx, live, raster):
                         messages.append(f"    [p4 key] at {proposal.stream_sample/FS:.3f} "
                                         f"{(keying-decision)/FS*1000:+.1f}ms after decision, "
                                         f"admission margin {(admission-keying)/FS*1000:.1f}ms")
+                        key_lead_n = key_lead(proposal.kind, proposal.stream_sample)
                         try:
                             admit_answer()
-                            if timing is None:
-                                tx._tx(waveform,
-                                       f"P4 LINK {proposal.kind} {proposal.word or proposal.value or ''}")
-                            else:
-                                measured('emit', tx._tx, waveform,
-                                         f"P4 LINK {proposal.kind} {proposal.word or proposal.value or ''}")
+                            if proposal.kind == Kind.CHIRP:
+                                tx.p4_chirp_delay_n = P4_CHIRP_DELAY_N if (
+                                    machine.last is not None and machine.last.kind == Kind.SHORT) else 0
+                            with _p4_keyed_lead(live.stream, key_lead_n):
+                                if timing is None:
+                                    tx._tx(waveform,
+                                           f"P4 LINK {proposal.kind} {proposal.word or proposal.value or ''}")
+                                else:
+                                    measured('emit', tx._tx, waveform,
+                                             f"P4 LINK {proposal.kind} {proposal.word or proposal.value or ''}")
                         except _MissedTxSlot as exc:
                             acquisition = (str(exc) == 'peer protected span'
                                            and machine.watch_acquisition(proposal))
                             refuse("deadline", proposal)
+                            if not str(exc).startswith('late'):
+                                hold_slot(proposal)
                             if acquisition:
                                 machine._break_in(machine.breakin_due(max(live.pos, int(live.sample_now())), lead=lead))
                         else:
                             if tx.refused or len(tx.slots_used) == before:
-                                refuse("admission", proposal)
+                                # A burst the card had already passed never
+                                # aired: the slot's word is not ours, and the
+                                # next slot keys what the machine then holds.
+                                refuse("deadline" if getattr(tx, "refusal_cause", None) == "late" else "admission",
+                                       proposal)
                             else:
-                                sent = machine.keyed(tx.tx_audio_start)
+                                sent = machine.keyed(live.to_air(tx.tx_audio_start))
+                                own_key[:] = sent.stream_sample, key_lead_n
                                 keyed_purpose = sent.purpose
                                 probe.note_id(sent.payload, sent.kind, tx.tx_audio_start, tx.tx_end)
                                 packet = (dict(status=sent.status, payload=sent.payload.hex())
@@ -21500,8 +22358,8 @@ def _run_p4_link(tx, live, raster):
                                         kind=sent.kind,
                                         at=sent.stream_sample,
                                         nominal_due=sent.stream_sample,
-                                        local_due=sent.stream_sample-residual_n,
-                                        answer_residual_samples=residual_n,
+                                        local_due=sent.stream_sample-key_lead_n,
+                                        answer_residual_samples=key_lead_n,
                                         word=sent.word,
                                         word_render=word_render,
                                         word_offset_hz=word_carrier_hz(
@@ -21554,6 +22412,9 @@ def _run_p4_link(tx, live, raster):
                                         accepted_target=sent.accepted_target,
                                         current_slot=sent.current_slot,
                                         current_slot_accepted=sent.current_slot_accepted,
+                                        offers_turn=sent.state == P4State.ISS_DATA
+                                        and sent.kind in (Kind.BODY, Kind.NORMAL, Kind.LONG)
+                                        and sent.status & 0x60 == 0x40,
                                         close_grant=sent.purpose == 'close-grant'
                                         and sent.kind == Kind.BODY,
                                     )
@@ -21599,17 +22460,18 @@ def _run_p4_link(tx, live, raster):
                                         proposed_at=proposal.stream_sample,
                                         keyed_at=sent.stream_sample,
                                         nominal_due=sent.stream_sample,
-                                        local_due=sent.stream_sample-residual_n,
-                                        answer_residual_samples=residual_n,
+                                        local_due=sent.stream_sample-key_lead_n,
+                                        answer_residual_samples=key_lead_n,
                                         output_enqueue_sample=getattr(live, "output_enqueue_sample", None),
                                         refused=None,
                                         waveform_sha256=probe.waveform_identity(waveform),
                                     )
                                 )
-                                id_clock(tx.tx_end, request=False)
+                                id_clock(live.to_air(tx.tx_end), request=False)
                         finally:
                             tx.p4_tx_admit = None
                             tx.p4_tx_capture_end = None
+                            tx.p4_chirp_delay_n = None
                             probe.emitting = False
             if (proposal is None or not proposal.current_slot_accepted) and machine.state != P4State.DOWN:
                 if not capture(max(live.pos, decision)):
@@ -21622,6 +22484,7 @@ def _run_p4_link(tx, live, raster):
             # Complete the packet horizon so off-raster word acquisition can run.
             if not capture(max(live.pos, onset + round((.28 if word_expected else .85) * FS))):
                 break
+            receiver.behind_key = late_read
             with receiver.scoped_clock(clock):
                 read('read_window', receiver.read_window, audio, begin, whole=True,
                      long_fallback=True)
@@ -21635,6 +22498,15 @@ def _run_p4_link(tx, live, raster):
                 read('read_turn_word', receiver.read_turn_word, audio, begin)
             if machine._repeating_opening_breakin() or machine._owes_opening_answer():
                 read('read_repeat_answer', receiver.read_repeat_answer, audio, begin)
+            if late_read:
+                with receiver.scoped_clock(clock):
+                    read('read_partial', receiver.read_partial, audio, begin, deadline=live.pos)
+            receiver.behind_key = False
+            head_behind_key = onset if late_read and any(
+                o.kind == Kind.WORD and o.word in (None, 'BREAKIN', 'Y27')
+                and abs(o.stream_sample-onset) < FS//10 for o in receiver.observations) else None
+            if late_confirmation and receiver.clock is clock:
+                read('read_window', receiver.read_window, audio, begin, whole=True)
             later_work = {k: round(v-decision_work.get(k, 0.), 3) for k, v in work_ms.items()
                           if v != decision_work.get(k, 0.)}
             decision_row.update(postdecision_work_ms=later_work,
@@ -21677,8 +22549,16 @@ def _run_p4_link(tx, live, raster):
                 machine.link_down('peer silent')
             over(onset, clock.expects.value, silent, keyed_purpose)
             if (opening_packet_clock is not None and receiver.clock is clock
-                    and (machine._unread_opening_breakin() or machine._owes_opening_answer())):
+                    and (machine._unread_opening_breakin() or machine._owes_opening_answer()
+                         or machine._deferred is not None)):
                 receiver.clock = opening_packet_clock
+            elif (machine._opening_hold is not None and receiver.clock is clock
+                    and clock.expects == Expect.WORD):
+                # The answer to the greeting was lost and our repeat word stands:
+                # the gateway is the sender, and its next slot holds the body
+                # again or a packet once it has the greeting acked (K4MSU 80 m
+                # 12-10 23.508).
+                receiver.clock = clock = replace(clock, expects=Expect.PACKET, slack_s=.035)
             if receiver.clock is clock or gateway_listened:
                 active_clock = receiver.clock
                 receiver.new_cycle(max(live.pos, active_clock.next_due
@@ -21698,6 +22578,10 @@ def _run_p4_link(tx, live, raster):
             probe.link_events.append(dict(event='TimingTrace', stages=timing))
         details()
         flush_messages()
+        if mail:
+            # Bytes still lent to a packet may have aired; only these did not.
+            mail.session.unkeyed = bytes(host.arq._outbuf)
+            mail.session.turn_granted = any(e['event'] == 'turn' for e in machine.link_events)
         machine.outbox.requeue()
         tx.p4_link_deadline = None
         receiver.normal_deadline = None
@@ -21760,9 +22644,10 @@ def _prepare_p4_probe(tx):
         probe.opening_waveforms = [p4robusttx.robust_short(v, h)
                                   for v, h in zip(probe.values, probe.headers)]
     if getattr(tx, 'p4_link_options', None) is not None:
-        _p4_link_waveforms(probe, word_render=getattr(tx.p4_link_options, 'p4_word_render', 'off'))
+        _p4_link_waveforms(probe, word_render=getattr(tx.p4_link_options, 'p4_word_render', None) or 'stock')
 
 
+@_p4_answer_timing_scope
 def _run_p4_probe(tx, live, raster, *, in_slot: bool = False, stalled: int = 0,
                   heard: int | None = None) -> str:
     """Own the post-grant clock; retain RX without running connected P3 ARQ.
@@ -21896,8 +22781,7 @@ def _run_p4_probe(tx, live, raster, *, in_slot: bool = False, stalled: int = 0,
 
     reactive = getattr(tx, 'p4_link_options', None) is not None
     if reactive:
-        _p4_link_waveforms(probe, word_render=getattr(tx.p4_link_options, 'p4_word_render', 'off'))
-        from .p4turn import ACK
+        _p4_link_waveforms(probe, word_render=getattr(tx.p4_link_options, 'p4_word_render', None) or 'stock')
         probe.receiver.cfo_hz = probe.cfo_hz or probe.receiver.cfo_hz
         probe.receiver.enable_hold()
         probe.receiver.breakin = True
@@ -21938,7 +22822,9 @@ def _run_p4_probe(tx, live, raster, *, in_slot: bool = False, stalled: int = 0,
             before = len(tx.slots_used)
             probe.emitting = True
             try:
-                tx._tx(audio, what)
+                # The opening continues the PACTOR-1 raster, whose keys carry no lead.
+                with _p4_keyed_lead(live, 0):
+                    tx._tx(audio, what)
             finally:
                 probe.emitting = False
             if tx.refused or len(tx.slots_used) == before:
@@ -22021,8 +22907,7 @@ def _run_p4_probe(tx, live, raster, *, in_slot: bool = False, stalled: int = 0,
                      f"receiving continuously for {probe.listen_seconds:g} seconds; ")
                   + "P3 scans and ARQ replies suspended", flush=True)
             if reactive:
-                probe.receiver.expected_words = {'Y27', 'Z27', 'T27', 'W27', 'X27',
-                                                  ACK.get(probe.emissions[-1].get('value'), 'Y27')}
+                probe.receiver.expected_words = set(p4words.STEPS)
                 first = len(probe.received)
                 early = min(until, tx.tx_audio_start+round((.923+.215)*FS))
                 if not capture(early, defer=True):
@@ -22442,6 +23327,89 @@ K9_OPENING_CYCLES = 36
 """Stock's opening run in Kiwi 09-26 seg-0080: home first, then alternating."""
 
 
+ROBUST_CALLEE_CYCLES = K9_OPENING_CYCLES + 10
+"""Slots the called side keys before the caller's callsign is read: the
+caller's opening ceiling and its callsign budget (`--robust-p2-max`)."""
+
+ROBUST_REPLY_S = 0.843
+"""A called robust station's P2 word, reference past the caller's reference,
+less its own FSK turnaround past the call's frame.
+
+The two answers keep this relation wherever the path puts them: 0.841-0.844 s
+for NC3Z and 0.842-0.846 for AI4Y as third stations heard them, 0.841-0.845
+for K4MSU, WS8EOC and VE3KPG answering our own bridge. Behind a 50 ms
+turnaround it is 0.893 s, beside a stock IRS's 0.892 (`pactor2.cs_slot`);
+behind NC3Z's it put the P2 words 22 ms ahead of its FSK word, the offset
+the tape shows."""
+
+ROBUST_CALLEE_REACH_N = round(.025 * FS)
+"""How far from the call's comb plus `P2_PHASE_DELAY_N` a caller's P2 phase
+reference is looked for. KJ5XF's and K4MCK's stood within 2.5 ms of it as
+third stations heard them; the rest is path."""
+
+
+def _answer_robust_call(live, raster, tx, host, start: int, slot: int):
+    """The called side of Robust Connect, from the slot after the answer word
+    until the caller's callsign is read and answered.
+
+    Returns the slot after the callsign's, from which the ordinary loop runs
+    the link as a PACTOR-2 IRS (`PtcHost.take_robust_callsign`), or None when
+    the callsign never read."""
+    settle_n = round(tx.settle * FS)
+    for slot in range(slot, slot + ROBUST_CALLEE_CYCLES):
+        if tx.refused or host.arq.state != State.CONNECTED:
+            return None
+        live.wait_until(_robust_callee_read_until(raster, start, slot, settle_n) - live.holdback)
+        audio = live.read_ready()
+        taken = _robust_callee_slot(raster, tx, host, start, slot, audio, live.pos - len(audio))
+        _drain_host_log(host)
+        if taken:
+            return slot + 1
+    print(f"    [robust callee] no callsign packet in {ROBUST_CALLEE_CYCLES} slots", flush=True)
+    return None
+
+
+def _robust_callee_read_until(raster, start: int, slot: int, settle_n: int) -> int:
+    """The last sample a bridge slot reads before its earliest key, a P2 word's."""
+    return start + slot * raster.slot_n + raster.robust_reply_n - settle_n
+
+
+def _robust_callee_slot(raster, tx, host, start: int, slot: int, audio, origin: int) -> bool:
+    """One slot of the called side of Robust Connect; True once the callsign is taken.
+
+    NC3Z answering KJ5XF (14120 kHz, 2026-12-11 15:51:49Z) and AI4Y answering
+    K4MCK (Kiwi 0925) key the same exchange. The FSK answer word repeats every
+    slot until the caller's k9 opening is read, PACTOR-2 CS1 answers the
+    opening and is repeated while nothing newer reads, and the level-2
+    callsign packet at counter 1 is answered with entry 6 by a PACTOR-3
+    station (AI4Y); NC3Z, a PACTOR-4 one, keyed entry 7 to one at counter 2.
+    The P2 words key
+    `_MasterGrid.robust_reply_n` past the caller's phase reference, in the
+    burst's own carrier arrangement."""
+    from . import robust
+    due = start + slot * raster.slot_n + P2_PHASE_DELAY_N
+    heard = robust.hear_caller(audio, origin, due, reach=ROBUST_CALLEE_REACH_N)
+    if heard is not None:
+        raster.note_p2_packet(heard.ref)
+        raster.p2_align_answer(slot, heard.swapped)
+        print(f"    [robust callee] slot {slot}: {heard.kind} reference "
+              f"{(heard.ref - due + P2_PHASE_DELAY_N) / FS * 1e3:+.1f} ms on the call's comb, "
+              f"{'swapped' if heard.swapped else 'home'}"
+              + (f", SL{heard.sl} status=0x{heard.status:02x}" if heard.kind == 'packet'
+                 else ''), flush=True)
+    tx.aim(raster, slot)
+    if heard is not None and heard.kind == 'packet':
+        host.take_robust_callsign(heard.sl, heard.status, heard.payload)
+        return True
+    if heard is not None:
+        host.take_robust_opening()
+    if host.robust_answering:
+        tx.send_robust_answer()
+    else:
+        tx.send_p2_cs(0)
+    return False
+
+
 def _key_robust_bridge(tx, bridge, *, opening=False):
     """Key the countdown or counter-1 callsign; alternate every keyed cycle."""
     swapped = bool(bridge.cycles % 2 ^ bridge.swap_offset)
@@ -22477,6 +23445,27 @@ def _start_p2_claim(tx, host, raster):
     return bridge
 
 
+def _bridge_open(host) -> bool:
+    """Whether the bridge may go on: in robust link setup, or on a link it resumed."""
+    arq = host.arq
+    return not arq.terminal_pending and (arq.state in LINKED or arq.robust_setup)
+
+
+def _bridge_word(row) -> str:
+    if row['form'] == 'P2':
+        return f"P2 {row['name']}" + ('' if row['name'].startswith('entry') else f" (entry {row['entry']})")
+    if row['form'] == 'FSK':
+        return f"FSK entry {row['entry']}"
+    return 'nothing read'
+
+
+def _narrate_heard(tx, text: str) -> None:
+    """A word heard from the peer, for the station console's verbose lines."""
+    listener = getattr(tx, 'tx_listener', None)
+    if listener is not None:
+        listener(dict(label=text, outcome='heard'))
+
+
 def _run_robust_bridge(args, bridge, live, raster, tx, host, sessrx, outdir):
     """Read each P2 answer before its next key, preserving the caller's grid.
 
@@ -22505,7 +23494,7 @@ def _run_robust_bridge(args, bridge, live, raster, tx, host, sessrx, outdir):
         while (opening or bridge.cycles - opening_cycles < bridge.max_cycles) and live is not None:
             if tx.refused:
                 break
-            if host.arq.terminal_pending or host.arq.state not in LINKED:
+            if not _bridge_open(host):
                 break
             keyed_slot = tx.slot
             slot = keyed_slot + 1
@@ -22523,6 +23512,7 @@ def _run_robust_bridge(args, bridge, live, raster, tx, host, sessrx, outdir):
             bridge.heard[-1].update(window_start_ms=window_start_ms, window_end_ms=window_end_ms)
             print(f"    [robust bridge] slot {keyed_slot}: {report}; read={cost:.2f}ms; "
                   f"window=B+{window_start_ms:.2f}..{window_end_ms:.2f}ms", flush=True)
+            _narrate_heard(tx, f"robust bridge reply {_bridge_word(bridge.heard[-1])}")
             opening_read = opening
             if opening_read:
                 heard = bridge.heard[-1]
@@ -22549,8 +23539,7 @@ def _run_robust_bridge(args, bridge, live, raster, tx, host, sessrx, outdir):
             tx.aim(raster, slot)
             heard = bridge.heard[-1]
             if (not opening_read and heard['form'] == 'P2' and heard['entry'] == 1
-                    and host.arq.state == State.CONNECTED and host.arq.role == ISS
-                    and not host.arq.terminal_pending):
+                    and _bridge_open(host) and host.arq.role == ISS):
                 raster.align(slot, bool(bridge.cycles % 2 ^ bridge.swap_offset))
                 tx.aim(raster, slot)
                 p2_acked = host.take_bridge_ack(heard['entry'])
@@ -22568,7 +23557,7 @@ def _run_robust_bridge(args, bridge, live, raster, tx, host, sessrx, outdir):
                 break
             if not opening and call_cycles >= bridge.max_cycles:
                 break
-            if host.arq.terminal_pending or host.arq.state not in LINKED:
+            if not _bridge_open(host):
                 break
             _key_robust_bridge(tx, bridge, opening=opening)
             if opening and not tx.refused:
@@ -22589,7 +23578,10 @@ def _run_robust_bridge(args, bridge, live, raster, tx, host, sessrx, outdir):
             forced=bool(granted and bridge.force_after is not None and not grant))
         if p2_acked:
             args._robust_result['p2_acked'] = True
-        _capture_write_text(outdir / 'robust-bridge.json', json.dumps(args._robust_result, indent=2) + '\n')
+        # Only into a recording: a station contact's outdir is its recovery
+        # store, where any file retains the contact, and `[robust result]` logs this.
+        if _capture_writer_for(outdir) is not None:
+            _capture_write_text(outdir / 'robust-bridge.json', json.dumps(args._robust_result, indent=2) + '\n')
 
 
 def _after_answer(args, arq) -> str:
@@ -23823,6 +24815,7 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
     # layer calls in from the transitions and this end owns the CAT.
     power = _phase_power(args, rig)
     host.phase_power = power
+    host.robust_callee = True
     try:
         if args.answer and called is None:
             print(f"listening {args.answer:.0f} s for a call to {args.mycall} ...",
@@ -23832,6 +24825,10 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
                                           strict=host.arq.cfg.conintegrity == 1)
             if not called:
                 ended = f"no call to {args.mycall} was heard in {args.answer:.0f} s"
+                print(f"  {ended}", flush=True)
+                return code
+            if why := host.refuses_call(called[1].variant):
+                ended = f"{called[1].report()} not answered ({why})"
                 print(f"  {ended}", flush=True)
                 return code
         elif called is None:
@@ -23887,7 +24884,7 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
             # packet earlier; anchoring on the drop itself put the second call a whole
             # packet -- 0.96 s -- later than one cycle after the first. That never
             # showed, because the old raster re-anchored on the peer's first burst and
-            # swallowed it. A free-running master has nothing to swallow it with: the
+            # swallowed it. A free-running caller has nothing to swallow it with: the
             # first cycle has to be right, and every one after is this plus 1.25 s.
             if anchor is None:
                 anchor = (tx.tx_end - round(tx.last_dur * FS) if tx.tx_end is not None
@@ -23919,10 +24916,14 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
             # cannot leave PACTOR-1 must not pay it on the way to every key.
             host.arq.p4_admitted = sessrx.p4.admitted = (
                 not host.stay_in_pactor1 and host.allows_protocol("PACTOR-4"))
-            response_delay = (tx.validate_host_answer() if host_controlled else
+            residual_n = getattr(getattr(args, 'tx_timing_plan', None),
+                                 'p4_answer_residual_samples', 0)
+            # A robust answer keys ROBUST_ANSWER_S whatever CSDelay says.
+            response_delay = (tx.validate_host_answer(0 if called[1].variant == "Robust" else residual_n)
+                              if host_controlled else
                               _p1_answer_delay(tx.settle, getattr(tx, 'tr_switch_s', None)))
             raster = _called_grid(*called, tx.settle, offset_n=offset_n,
-                                  response_delay_s=response_delay)
+                                  response_delay_s=response_delay, tx_residual_n=residual_n)
             slot_n, d_max_n, args.cycle = (raster.slot_n, raster.d_max_n,
                                            raster.slot_n / FS)
         else:
@@ -23931,7 +24932,7 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
         if getattr(tx, '_bounded_diagnostics', False):
             from .telemetry import bind_grid
             bind_grid(raster, capacity=tx._diagnostic_capacity)
-        print(f"master grid: anchor @ sample {raster.anchor}, cycle {args.cycle:.4f} s, "
+        print(f"caller grid: anchor @ sample {raster.anchor}, cycle {args.cycle:.4f} s, "
               f"free-running; a turnaround up to "
               f"{d_max_n / FS * 1e3:.0f} ms is searchable", flush=True)
         onsets: list[int] = []             # the peer's bursts, from last cycle
@@ -23943,6 +24944,10 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
         # phase's last one on the same stream.
         prev, prev_start = np.zeros(0, np.float32), 0
         evidence_of = _CycleEvidence(live, tx, raster, outdir)
+        # The grid was anchored a moment ago, on the stream as it then stood:
+        # a flag from the stream's start (K4MSU 11-07, xrun at sample 0) or a
+        # loss before the anchor is behind it and moves nothing.
+        evidence_of.loss.skip()
         # ONE FLOOR FOR THE WHOLE SESSION, both loops, for the raster's reason:
         # the connect phase's windows are the same channel the hold phase listens
         # to, and a floor that started again at CONNECTED would start again in the
@@ -23962,13 +24967,20 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
             live = tx.live = _Retuned(live, call.offset_hz)
             slot = _keyable_slot(live, raster, 0, settle_n, listen=False)
             tx.aim(raster, slot)
+            frame_n = p1rx.CALL_B_N if call.variant == "Robust" else packet_n
             print(f"CALLED: {call.report()} at {call.offset_hz:+g} Hz, frame from "
                   f"sample {start}; answering in slot {slot}, "
-                  f"{(raster.boundary(0) - start - packet_n) / FS * 1e3:.0f} ms past "
-                  f"the caller's packet, on its {args.cycle:.2f} s cycle", flush=True)
+                  f"{(raster.boundary(0) - start - frame_n) / FS * 1e3:.0f} ms past "
+                  f"the caller's frame, on its {args.cycle:.2f} s cycle", flush=True)
             host.on_rx_event(rxfront.Event(live.pos / FS, "connect", call.report(),
                                            connect=call))
             slot += 1
+            if host.robust_answering:
+                slot = _answer_robust_call(live, raster, tx, host, start, slot)
+                if slot is None:
+                    host.arq.on_host_abort()
+                    _drain_host_log(host)
+                    return code
         # A last call still owns an answer window. Keep the decoder and the
         # CONNECTING state alive for two full receive-only cycles before CW or
         # close. The partial window after the last carrier plus those cycles
@@ -24153,7 +25165,7 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
                 # front end raises, and `detect`, `fsk` and `p1reply` are shape lines
                 # `rxfront`'s own contract forbids reading as a station -- so a burst
                 # too weak to decode consumed the search of the cycle it landed in.
-                # `captures/onair-0913-2157` is what that costs: WS8EOC answered from
+                # `data/evidence/530145bb0a6fc91037fd0c8c3c3a70fe1eb807f27c32fe04473d9bc4108a03bf` is what that costs: WS8EOC answered from
                 # cycle 6 at a turnaround repeatable to 0.12 ms, the three cycles
                 # holding its strongest bursts each raised a `p1reply` and were never
                 # searched, and the link came up in cycle 30 instead of 24.
@@ -24236,6 +25248,10 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
                         tx.robust_observer = _RobustHeldObserver(got, answer_slot,
                             seg_start + round(got.at * FS), answer_phase)
                     host.arq.on_rx_robust_answer(got.entry)
+                    _narrate_heard(tx, f"robust answer entry {got.entry}")
+                    if args.after_robust not in ("p2", "p3"):
+                        # No callsign exchange follows in these arms.
+                        host.arq.on_robust_callsign_taken()
                     if args.after_robust == 'p4-robust':
                         # Replace the next call: onair-0923-1636 left this slot
                         # empty when the opening was queued after slot += 1.
@@ -24275,7 +25291,7 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
                 boundary = tx.boundary
                 if _reverse_before_key(raster, host, tx, slot):
                     boundary = tx.boundary
-                if final_listen and host.arq.state in LINKED:
+                if final_listen and (host.arq.state in LINKED or host.arq.robust_setup):
                     hush = False
                 if live is not None and not hush:
                     # LAST, so nothing below it can spend the slot it just checked.
@@ -24332,8 +25348,8 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
                 # This used to widen to two slots whenever we were not locked, on the
                 # reasoning that a station which has not synchronised to us needs
                 # somewhere wider to land its first answer. That reasoning had the
-                # roles backwards: the RESPONDER synchronises to the MASTER's clock, and we
-                # are the master whenever we placed the call. Giving it a wider cadence
+                # roles backwards: the RESPONDER follows the CALLER timing reference, and we
+                # are the caller whenever we placed the call. Giving it a wider cadence
                 # to aim at does not help a receiver that is aiming at ours.
                 if robust is not None and args.after_robust in ("p2", "p3"):
                     from .robust import Bridge
@@ -24346,6 +25362,12 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
                     if host.enter_robust_bridge():
                         tx.aim(raster, slot)
                         _key_robust_bridge(tx, bridge_state, opening=bridge_state.opening == "k9")
+                    else:
+                        print(f"    !! the P2 bridge would not open (protocol {host.protocol}, "
+                              f"P2 {'allowed' if host.allows_protocol(Protocol.PACTOR2) else 'not allowed'}, "
+                              f"terminal {'pending' if host.arq.terminal_pending else 'not pending'}) "
+                              "-> link failure", flush=True)
+                        host.arq.on_host_abort()
                 else:
                     slot += 1
                     if not hush and (robust is None or args.after_robust == "p1"):
@@ -24369,7 +25391,7 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
             # followed a cycle later, never not at all.
             _observe_robust_held(tx, seg, seg_start)
             if (live is not None and host.arq.state == State.CONNECTING
-                    and host.arq.connect_variant == 'robust'):
+                    and host.arq.connect_variant == 'robust' and not host.arq.robust_setup):
                 robust_anchor.offer(*robust_window)
             sessrx.flush()
             # ...which is the third place a direction is decided: the flush
@@ -24586,11 +25608,14 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
                 ended = (f"the after-connect listen read "
                          f"{args.after_connect_cycles} cycles without keying")
                 break
-            if st == State.CONNECTED and host.robust_bridge_active:
+            if host.robust_bridge_active and host.arq.robust_setup:
                 slot, continued = _run_robust_bridge(args, bridge_state, live, raster, tx,
                                                      host, sessrx, outdir)
+                st = host.arq.state
+                linked = linked or st in LINKED
                 if not continued:
-                    print(f"** CONNECTED to {host.arq.dxcall or dx} ** bridge ended; listening", flush=True)
+                    print(f"** LINK FAILURE with {host.arq.dxcall or dx} ** bridge ended; listening",
+                          flush=True)
                     if live is not None:
                         cycles_run += _observe_out_the_hold(live, raster, tx, sessrx, host,
                             evidence_of, _HoldBudget(args.after_connect_cycles), 1, slot)
@@ -24605,7 +25630,11 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
                     if host_controlled else "without an experiment/hold cutoff"
                     if getattr(args, "p3_timing_unbounded", False)
                     else f"{args.hold} idle cycles")
-                print(f"** CONNECTED to {host.arq.dxcall or dx} ** holding "
+                # A forced P3 entry is no accepted callsign: the link is
+                # reported once the peer answers the entry.
+                banner = ("FORCED P3 ENTRY to" if getattr(host, "_robust_link_owed", False)
+                          else "CONNECTED to")
+                print(f"** {banner} {host.arq.dxcall or dx} ** holding "
                       f"{hold_description}, listening", flush=True)
                 if args.message:
                     # `--message` used to be queued only on the branch below --
@@ -25496,7 +26525,7 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
                         live.close()
                         # The tee retains the full journal; the terminal view
                         # hides this telemetry so loss history cannot flood it.
-                        if getattr(live, "lost_at", ()):
+                        if getattr(live, "lost_at", ()) or getattr(live, "air_at", ()):
                             print(f"    [capture loss detail] {_loss_seen(live, details=True)}",
                                   flush=True)
                     print(live.stream_report())
@@ -25681,24 +26710,6 @@ def _supervisor_text(text: str) -> str:
     except (ValueError, UnicodeEncodeError) as exc:
         raise argparse.ArgumentTypeError(f"--p1-supervisor {text!r}: {exc}") from None
     return text
-
-
-def _peer_acks(text):
-    acks = {}
-    if not text.strip():
-        return acks
-    try:
-        for item in text.split(','):
-            key, word = (v.strip().upper() for v in item.split('='))
-            value = int(key.removesuffix('/B'))
-            if not 0 <= value <= 63 or ('/' in key and key != '53/B'):
-                raise ValueError
-            if word not in ('U27', 'X27', 'V27', 'T27', 'Z27', 'W27'):
-                raise ValueError
-            acks['53/B' if key == '53/B' else value] = word
-    except ValueError:
-        raise argparse.ArgumentTypeError('--p4-peer-ack takes V=WORD,53/B=WORD,59=W27') from None
-    return acks
 
 
 def _positive_key_limit(text):
@@ -25981,7 +26992,7 @@ def build_parser() -> argparse.ArgumentParser:
     entry.add_argument("--p3-breakin-cs5", choices=("accept", "repeat"),
                        default=ArqConfig.p3_breakin_cs5,
                        help="a CS5 to our P3 changeover: take it as the acknowledgement and "
-                            "send counter 1, as the reference ISS does, or key the changeover "
+                            "open the turn at SL5, as stock ISSs do, or key the changeover "
                             "again (default %(default)s)")
     entry.add_argument("--p3-counter-gap", choices=("accept", "hold"),
                        default=ArqConfig.p3_counter_gap,
@@ -26198,7 +27209,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "1 through 36, off by default")
     robust.add_argument("--robust-p3-without-grant", type=int, metavar="K")
 
-    from .p4turn import ANSWER_S, LONG_ANSWER_S, TURNAROUND_S, chain_resets
+    from .p4turn import ANSWER_S, LONG_ANSWER_S
     p4 = p.add_argument_group("PACTOR-4 link and ACK policy", "experimental")
     p4.add_argument('--p4-link', action='store_true', help='run the experimental P4 turn machine after the entry shorts')
     p4.add_argument('--p4-data', choices=('none', 'body', 'chirp', 'long'), default='none',
@@ -26207,8 +27218,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help='fixed robust-long transmit level (default %(default)s)')
     p4.add_argument('--p4-ladder-values', type=_ladder_values, metavar='V[,V...]',
                     help='override the control values preceding counted data')
-    p4.add_argument('--p4-ladder-admit', choices=('u27', 'u27,x27'), default='u27,x27',
-                    help='words admitting data after the final ladder rung')
     p4.add_argument('--p4-spug', choices=('queued', 'off'), default='queued',
                     help='set SPUG while more long data is queued, or disable it')
     p4.add_argument('--p4-iss-u27', choices=('repeat', 'ack'), default='repeat',
@@ -26217,21 +27226,10 @@ def build_parser() -> argparse.ArgumentParser:
     p4.add_argument('--p4-robust-parity', choices=('current', 'stock'), default='current',
                     help='stock places the first robust opening v6/A in a normal-polarity slot '
                          'from the answered call (default %(default)s)')
-    p4.add_argument('--p4-normal-ack', choices=('toggle', 'parity', 'x27'),
-                    default='toggle', help='ack policy for peer bodies and normal short frames; x27 acks every '
-                                           'new packet X27 and asks a repeat with V27 (default %(default)s)')
-    p4.add_argument('--p4-long-ack', choices=('toggle', 'toggle-t27', 'counter-even-t27'),
-                    default='toggle', help='ack policy for peer long frames (default %(default)s)')
-    p4.add_argument('--p4-chirp-ack', choices=('toggle', 'parity'),
-                    default='toggle', help='ack policy for peer chirps (default %(default)s)')
-    p4.add_argument('--p4-first-ack', choices=('x27', 'v27'),
-                    default='x27', help='first counted ack of a toggle chain (default %(default)s)')
-    p4.add_argument('--p4-chain-reset', type=chain_resets,
-                    default='turn,form', help='boundaries restarting the toggle chain (default %(default)s)')
-    p4.add_argument('--p4-word-render', choices=('off', 'stock'), default='off',
-                    help='control-word carrier placement: off (legacy zero offsets), stock (measured offsets from body); default off.')
-    p4.add_argument('--p4-peer-ack', type=_peer_acks, default={}, metavar='V=WORD,...',
-                    help="override the word answering the peer's ladder short value V, e.g. 51=U27,61=U27")
+    p4.add_argument('--p4-word-render', choices=('off', 'stock'), default=None,
+                    help='control-word carrier placement: stock puts each word and the request '
+                    "body's Y27 head at its taped offset from the body carrier (default with "
+                    '--p4-link); off uses zero offsets.')
     p4.add_argument('--p4-v53-hold', type=int, default=24, metavar='COPIES',
                     help='after this many unchanged v53 copies, break in if we want the turn, else end '
                          'the link with the closing ID (default %(default)s; 0 holds to the link timeout)')
@@ -26247,28 +27245,18 @@ def build_parser() -> argparse.ArgumentParser:
                          'the robust-short ladder first (13,60 before a long, else 13,12,11,10 '
                          'and an SL5 idle offering the turn). ladder also takes V27 to our first body '
                          'of a turn as its ack and goes on 13,60 and the long (default %(default)s)')
-    p4.add_argument('--p4-ack-flip', type=int, default=0, metavar='N',
-                    help='after N repeats of a packet we acked, all answered with the same word, switch to '
-                         'the partner word; the chain then follows it, so N more held repeats switch back '
-                         '(default %(default)s, off)')
-    p4.add_argument('--p4-breakin', choices=('stock', 'body', 'y27'), default='body',
-                    help="how the IRS asks for the turn: stock keys a Y27 + idle 0x40 body in its answer slot, "
-                         "also to a long offering the turn, and only the gateway's Y27 + idle 0x40 body grants it; "
-                         "body accepts V27 or a Y27 + 0x40 body grant (a bare Y27 request to a long peer); y27 always asks "
+    p4.add_argument('--p4-breakin', choices=('stock', 'body', 'y27'), default='stock',
+                    help="how the IRS asks for the turn: stock answers every offered turn with a Y27 + idle 0x40 "
+                         "body in its answer slot, bytes waiting or not, and takes V27 or the gateway's own 0x40 body "
+                         "as the grant; body is the 11-25 entry (a bare Y27 request to a long peer); y27 always asks "
                          "with a bare Y27 (default %(default)s)")
     p4.add_argument('--p4-hold-cycles', type=int, default=6)
     p4.add_argument('--p4-answer-residual-ms', type=float,
                     help="replace the station's P4 answer residual, ms in [-80, 80]; positive keys earlier")
     p4.add_argument('--p4-answer-offset', type=float, default=ANSWER_S, metavar='SECONDS',
-                    help='IRS answer after a short, normal or body onset (default %(default)s; '
-                         '0.910 kept V27 an ACK at VE3KPG and WS8EOC on 12-06)')
+                    help='answer after a short, normal or body onset, on air (default %(default)s, as stock)')
     p4.add_argument('--p4-long-answer-offset', type=float, default=LONG_ANSWER_S, metavar='SECONDS',
-                    help='IRS answer after a long or chirp onset (default %(default)s; stock keys 3.427-3.431, '
-                         'which our span and SF8 deadlines do not yet admit)')
-    p4.add_argument('--p4-turnaround', type=float, default=TURNAROUND_S, metavar='SECONDS',
-                    help="least gap from the gateway's word to the next packet of our turn (default "
-                         "%(default)s, as stock; the 11-25 entry keyed its own 1.25 s raster, 0.300 after "
-                         "WS8EOC's words)")
+                    help='answer after a long or chirp onset, on air (default %(default)s, as stock)')
     p4.add_argument('--p4-link-timeout', type=float, default=600.)
     p4.add_argument('--p4-rx-scan', choices=('legacy', 'incremental'), default='legacy',
                     help='P4 free word acquisition: legacy or bounded idle blocks (default %(default)s)')

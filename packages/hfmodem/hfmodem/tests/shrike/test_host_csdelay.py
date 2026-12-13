@@ -40,6 +40,17 @@ def test_scs_csdelay_admission_uses_local_switching_not_acquisition_floor(
             tx.validate_host_answer()
 
 
+def test_csdelay_admission_spends_the_rigs_transmit_residual(tmp_path):
+    """The residual keys the answer earlier, so the PTT lead must still fit before it."""
+    tx = onair.RadioTx(transmit=False, outdir=tmp_path, settle=.04, tr_switch_s=0)
+    tx.set_host_control('CSDELAY', 10)
+    assert tx.validate_host_answer() == .050
+    with pytest.raises(ValueError, match='CSDelay'):
+        tx.validate_host_answer(round(.030 * onair.FS))
+    tx.set_host_control('CSDELAY', 16)
+    assert tx.validate_host_answer(round(.030 * onair.FS)) == .080
+
+
 @pytest.mark.parametrize('value', [10, 18])
 def test_csdelay_places_actual_control_audio_after_the_call_frame(tmp_path, value):
     tx, _, _ = transmitter(tmp_path)

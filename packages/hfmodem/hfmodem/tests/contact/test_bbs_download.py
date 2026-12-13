@@ -10,8 +10,8 @@ import pytest
 
 from hfmodem.contact.bbs_download import decode_file, save_file
 from hfmodem.contact.filetransfer import parse_offer
-from hfmodem.contact import varac as v
-from hfmodem.tests.contact.test_varac import Desk
+from hfmodem.contact import vchat as v
+from hfmodem.tests.contact.test_vchat import Desk
 
 FIXTURE = json.loads((Path(__file__).parent / 'fixtures/n0dx-bbs-welcome.json').read_text())
 OFFER = parse_offer(FIXTURE['raw_offer'])

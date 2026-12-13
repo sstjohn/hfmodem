@@ -9,7 +9,7 @@ whether the exchange is still moving -- was never consulted. Twelve cycles is th
 correct answer for a peer that has gone and the wrong one for a peer that is
 mid-sentence, and the loop could not tell the two apart.
 
-MEASURED, K4MSU on 3595 kHz, 2026-08-19 22:10, `captures/onair-0819-2210`. The
+MEASURED, K4MSU on 3595 kHz, 2026-08-19 22:10, `data/evidence/2c9d5cd4f2781b3a6e8bafadc22d4cfb07dd932c0dc261b48e903961006602b0`. The
 session held twelve cycles hearing codewords only -- CS4 CS4 . CS1 CS1 CS1 . CS2
 . . . . -- and in cycle 13 the gateway took the channel with a CS3-headed packet
 and put `RMS Tri` in it, the opening of "RMS Trimode". Cycle 13 is also the cycle

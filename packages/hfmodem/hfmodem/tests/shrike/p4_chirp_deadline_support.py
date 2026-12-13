@@ -11,23 +11,26 @@ from unittest.mock import patch
 
 import numpy as np
 from hfmodem.tests.evidence import require_input
-from hfmodem.shrike import onair, p4chirp, p4breakintx, p4shorttx, p4host
+from hfmodem.shrike import onair, p4chirp, p4breakintx, p4shorttx, p4host, p4words
 from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx, FS
 from hfmodem.tests.evidence import CAPTURES, WORKING, checked_record
 from hfmodem.tests.shrike.p4_declared_clock_1111 import declared_time
 
 
-def prerender(records):
+def prerender(records, render='stock'):
     """Project keyed records onto the schema pinned before `--p4-word-render`,
-    asserting each carried the default off placement."""
+    asserting each carried the placement of the render it was replayed with."""
     projected = []
     for record in records:
         record = dict(record)
+        if 'word_render' in record:
+            word = 'Y27' if record.get('kind') == 'body' else record.get('word')
+            assert record.pop('word_render') == render
+            assert record.pop('word_offset_hz') == (
+                p4words.CARRIER_HZ.get(word, 0.) if render == 'stock' else 0.)
         if 'audio_start' in record:
             record.pop('kind', None)
             assert record.pop('level', None) is None
-        if 'word_render' in record:
-            assert (record.pop('word_render'), record.pop('word_offset_hz')) == ('off', 0.)
         projected.append(record)
     return projected
 
@@ -81,11 +84,9 @@ def replay(arm, stop=None, *, measured_work=False, work_costs=None, elapsed_cloc
     tx.p4_probe.values = recorded.get('values') or (7, 38)
     args = tx.p4_link_options
     for name, value in manifest['options'].items():
-        if name == 'chirp_ack' and value == 'alternate':
-            value = 'parity'
-        elif name in ('normal_ack', 'long_ack') and value == 'alternate-packet':
-            value = 'toggle'
-        setattr(args, 'p4_'+name, value)
+        # The flights chose their acknowledgement words by option; one rule chooses them now.
+        if name not in ('chirp_ack', 'normal_ack', 'long_ack'):
+            setattr(args, 'p4_'+name, value)
     args.p4_link_timeout = len(audio)/FS-stream.pos/FS
     request = next((e for e in recorded['emissions'] if e.get('status') == 0x40), None)
     payload = bytes.fromhex(manifest['source'])

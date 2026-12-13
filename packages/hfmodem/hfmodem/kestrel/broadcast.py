@@ -3,8 +3,8 @@
 """Direct AX.25 UI envelopes for VARA KISS commands 0 and 1.
 
 The published February 2024 VARA KISS interface specifies six-character
-standard addresses for command 0 and seven-character VarAC addresses for
-command 1. Values exclude AX.25 FCS. These are unlinked messages, never VarAC application-stream tags.
+standard addresses for command 0 and seven-character VARA chat addresses for
+command 1. Values exclude AX.25 FCS. These are unlinked messages, never VARA chat application-stream tags.
 """
 
 from dataclasses import dataclass

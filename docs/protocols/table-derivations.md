@@ -108,7 +108,6 @@ All 32 pos-4 labels are observed in recordings. The BW2300 L16 frame at sample
 label, with a clean CRC, byte-exact delivered payload and no re-encoded bit
 errors. Measured interior cells agree with their labelled points within
 0.000430; see [the waveform evidence](vara/evidence/TABLE-bw2300-const.md#evidence-in-order-found).
-The earlier 10-observed/22-inferred count predates these measurements. The
 `mx = 2` column folds onto the `|Q| = 5u` arm with the two rows in opposite order.
 
 ---
@@ -358,8 +357,8 @@ includes them:
 ## PACTOR-4 C2 and higher normal-long geometry
 
 Runtime C2 arrays use an integer square-root column walk plus compact,
-hash-pinned index swaps. Twelve of the thirteen runtime sizes have recovered
-CML generator sessions; the 1160-entry recipe remains unresolved. The replay
+hash-pinned index swaps. Twelve of the thirteen runtime sizes have matching
+CML constructor sessions; the 1160-entry recipe remains unresolved. The replay
 swaps reproduce the exact target and do not claim to be its original swap trace.
 The package retains an offline constructor and verifier, with controls pinned to
 the upstream implementation; see [C2 derivation](pactor/pactor4-c2-derivation.md).
@@ -367,23 +366,23 @@ the upstream implementation; see [C2 derivation](pactor/pactor4-c2-derivation.md
 The 4968-symbol direct-gather order is the existing 24-by-207 walk product.
 SL6–8 point labels invert Gray coding on PSK phase. SL9 and SL10 use quadrant
 geometry, with raw signed 16-bit coordinates at scale 4096. SL10's uniform
-three-decimal coordinate rounding is an inferred compatibility rule. Complete
+three-decimal coordinate rounding remains a provisional compatibility rule. Complete
 coordinate and symbol hashes pin label order, axes, dtype, rounding and scaling.
 None of these geometric generators run the stochastic CML construction during
 modem startup.
 
 | Shipped binary | Category | How known |
 |---|---|---|
-| `c2-280.swaps.z` | Replay swaps | Exact recovered CML session; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-348.swaps.z` | Replay swaps | Exact recovered CML session; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-352.swaps.z` | Replay swaps | Exact recovered CML session; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-704.swaps.z` | Replay swaps | Exact recovered CML session; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-1056.swaps.z` | Replay swaps | Exact recovered CML session; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-280.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-348.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-352.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-704.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-1056.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
 | `c2-1160.swaps.z` | Replay swaps | Exact target, original CML seed/session unresolved; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-1408.swaps.z` | Replay swaps | Exact recovered CML session; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-1656.swaps.z` | Replay swaps | Exact recovered CML session; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-4140.swaps.z` | Replay swaps | Exact recovered CML session; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-8280.swaps.z` | Replay swaps | Exact recovered CML session; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-12420.swaps.z` | Replay swaps | Exact recovered CML session; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-16560.swaps.z` | Replay swaps | Exact recovered CML session; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-20700.swaps.z` | Replay swaps | Exact recovered CML session; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-1408.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-1656.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-4140.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-8280.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-12420.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-16560.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-20700.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |

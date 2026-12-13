@@ -65,7 +65,8 @@ def test_ack_confirmed_after_the_armed_repeat_commits_and_opens_the_ladder():
     assert m._next is not None
     assert (m._next.kind, m._next.state, m._next.value) == (Kind.SHORT, State.ISS_LADDER, 13)
     assert m._next.stream_sample == repeat.stream_sample + CYCLE
-    assert m.counter == (counter + 1) % 4 and a.tx_acked_bytes == len(REPLY[:31])
+    # k0003 1473.710, 1477.460: the body goes again after the ladder, unspent.
+    assert m.counter == (counter + 1) % 4 and a.tx_acked_bytes == 0
 
 
 def test_ack_confirmed_after_two_armed_repeats_moves_on_from_the_last():
@@ -98,7 +99,8 @@ def test_provisional_ack_keys_the_ladder_short_and_its_confirmation_stands(answe
                    answered=short.stream_sample if short else None,
                    responds_to=body.stream_sample),
               now=early.observation.stream_sample + round(.25 * FS))
-    assert a.tx_acked_bytes == len(REPLY[:31])
+    # k0003 1473.710, 1477.460: the body goes again after the ladder, unspent.
+    assert a.tx_acked_bytes == 0 and m._data_packet is None
     if not answered:
         assert (m._next.kind, m._next.value) == (Kind.SHORT, 13)
 
@@ -110,10 +112,10 @@ def test_unconfirmed_provisional_ack_rolls_back_to_the_body(late, keys):
     m.index, m.repeats = 1, 2
     word_, outcome, weak = {'contradicted': ('U27', Registered.CONTRADICTED, False),
                             'expired': ('V27', Registered.EXPIRED, False),
-                            'weak': ('X27', Registered.CONFIRMED, True),
+                            'weak': ('V27', Registered.CONFIRMED, True),
                             'y27': ('Y27', Registered.CONTRADICTED, False)}[late]
     at = body.stream_sample + ANSWER
-    early = word('X27' if late == 'weak' else 'V27', at, partial=True,
+    early = word('V27', at, partial=True,
                  responds_to=body.stream_sample)
     m.observe(early, now=at + round(.10 * FS))
     assert (m._next.kind, m._next.value) == (Kind.SHORT, 13) and m._speculative
@@ -222,7 +224,8 @@ def test_ve3kpg_tape_turn_takes_the_first_ack_once(read):
     m.observe(tape_word(89.113, False, Registered.CONFIRMED, early.observation,
                         keyed.stream_sample, body.stream_sample),
               now=round(89.55 * FS))
-    assert a.tx_acked_bytes == len(REPLY[:31])
+    # k0003 1473.710, 1477.460: the body goes again after the ladder, unspent.
+    assert a.tx_acked_bytes == 0 and m._data_packet is None
     if read == 'armed':
         assert (keyed.kind, keyed.payload) == (Kind.BODY, body.payload)
         assert (m._next.kind, m._next.value) == (Kind.SHORT, 13)
@@ -335,7 +338,7 @@ def test_y27_over_a_data_ack_speculation_still_keys_on_grid():
     assert m.state == State.ISS_DATA_ACK and data.kind == Kind.BODY
     cycle = CYCLE
     at = data.stream_sample + ANSWER
-    early = word('X27', at, partial=True, responds_to=data.stream_sample)
+    early = word('V27', at, partial=True, responds_to=data.stream_sample)
     m.observe(early, now=at + round(.10 * FS))
     assert m._next is not None and m._next.kind == Kind.SHORT and m._speculative
     head = word('Y27', at, outcome=Registered.CONTRADICTED, replaced=early.observation,

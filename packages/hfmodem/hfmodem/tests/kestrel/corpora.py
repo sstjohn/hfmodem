@@ -580,7 +580,7 @@ ONAIR_BW500_ANSWER = (evidence.LOGS / "onair"
 # W8MW still sent nothing afterwards — a peer that has taken the link waits for
 # the session-confirm rather than starting to send.
 #
-# The 2026-08-03 three live under `captures/` rather than `logs/onair`, which is
+# The 2026-08-03 three live under `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` rather than `logs/onair`, which is
 # the same reading of the same thing: written here by a run, in no clone.
 ONAIR_UNCONNECTED_LINKSETUPS = (
     (evidence.CAPTURES / "campaign-0803-0945" / "vara-KB8AY-7101500"

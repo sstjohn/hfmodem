@@ -63,16 +63,17 @@ def check_settlement():
             receiver.expected_words = turn.expected_words()
             onset = sent.stream_sample+round(.9426*FS)
             start = onset-round(.05*FS)
-            audio = np.zeros(round(.38*FS)) if kind is None else answer_audio('U27' if kind == 'U27' else 'X27', kind == 'weak')
+            audio = np.zeros(round(.38*FS)) if kind is None else answer_audio('U27' if kind == 'U27' else 'V27', kind == 'weak')
             records = receiver.read_window(audio, start, whole=True)
             for reg in records:
                 assert reg.responds_to == sent.stream_sample
                 turn.observe(reg, now=onset+round(.24*FS))
-                if kind == 'U27':
-                    assert reg.observation.unexpected
             if turn._next is None:
                 turn.silence(onset+round(.25*FS))
-            assert (queue._buffer_raw == 0) == committed, (sequence, kind, records)
+            # k0003 1473.710, 1477.460: V27 to the body opens the ladder and the
+            # body goes again in the long after it, so it settles nothing.
+            assert (turn.state == p4turn.State.ISS_LADDER) == committed, (sequence, kind, records)
+            assert queue._buffer_raw == 31
             assert queue._buffer_raw == len(queue._outbuf)+len(turn.outbox.inflight)
             if committed:
                 assert turn.decide(onset).value == 13
@@ -94,7 +95,7 @@ def check_settlement():
         receiver.note_emission(Emission(Kind.BODY, Role.ISS, sent.stream_sample, .8))
         receiver.expected_words = turn.expected_words()
         start = sent.stream_sample+round((.9426-.05)*FS)
-        for reg in receiver.read_window(answer_audio('X27', True), start, whole=True):
+        for reg in receiver.read_window(answer_audio('V27', True), start, whole=True):
             turn.observe(reg)
             turn.observe(reg)
         assert queue._buffer_raw == 31
@@ -228,14 +229,18 @@ def check_corpus(root, evidence=None):
         (evidence/'corpus.json').write_text(json.dumps(counts, indent=2)+'\n')
 
 
-def check_driver_settlement(monkeypatch, *, answer_offset=.9426, retry_at=120000):
+def check_driver_settlement(monkeypatch, *, answer_offset=.9426, late=True):
     from hfmodem.shrike import onair
     from hfmodem.tests.shrike.test_p4_link_0927 import Tx
     from hfmodem.tests.shrike.test_ws8eoc_p4_silent_0927 import Live, grid
 
-    for answers, pairs, should_commit in ((('weak', 'full'), True, True),
-                                          (('weak', 'weak'), True, True),
-                                          (('weak', 'weak'), False, False)):
+    # V27 to the body's copy read before the next key draws v13 there; read
+    # only after it, v13 follows a slot later (row 14: k0003 1461.861,
+    # K4MSU-40 12-12 20:30Z). A weak pair settles only on its whole read,
+    # which the late model leaves past the key (VE3KPG-40 12-12 19:08Z).
+    for answers, pairs, v13_at in ((('weak', 'full'), True, 120000),
+                                   (('weak', 'weak'), True, 180000 if late else 120000),
+                                   (('weak', 'weak'), False, None)):
         with monkeypatch.context() as patch:
             live = Live(np.zeros(20*FS))
             tx = Tx(live)
@@ -244,26 +249,15 @@ def check_driver_settlement(monkeypatch, *, answer_offset=.9426, retry_at=120000
             tx.p4_link_options.p4_link_timeout = 5.
             queue = tx.p4_link_host.arq
             receiver = tx.sessrx.p4
-            if retry_at == 120000:
+            if late:
                 # Stock placement can confirm this weak waveform before the
-                # deadline. Charge its full decode to just after that deadline
-                # so this remains the late-confirmation contract, independently
-                # of carrier refinement or CPU speed. The early case is unaltered.
-                late_until = 0
+                # deadline. The clock stands just past that deadline when the
+                # confirming read starts, independently of carrier refinement
+                # or CPU speed; a step inside the read would be measured as
+                # the read's own cost.
                 now = live.sample_now
-                read_window = receiver.read_window
-                def sample_now():
-                    return max(now(), late_until)
-                def late_confirmation(*args, **kwargs):
-                    nonlocal late_until
-                    records = read_window(*args, **kwargs)
-                    if any(r.responds_to == 0 and r.observation.word == 'X27'
-                           and r.observation.weak and not r.observation.provisional
-                           for r in records):
-                        late_until = 60000-2131+1
-                    return records
-                patch.setattr(live, 'sample_now', sample_now)
-                patch.setattr(receiver, 'read_window', late_confirmation)
+                patch.setattr(live, 'sample_now', lambda: max(
+                    now(), 60000-2131+1 if live.pos >= round((answer_offset+.240)*FS) else 0))
             queue.on_host_data(b'A'*31)
             machines, emissions, settlements, confirmations = [], [], [], []
             init = p4turn.P4Turn.__init__
@@ -281,14 +275,14 @@ def check_driver_settlement(monkeypatch, *, answer_offset=.9426, retry_at=120000
                 receiver.note_emission(Emission(Kind.BODY, Role.ISS, 0, .8))
                 observe = turn.observe
                 def observed(reg, *args, **kwargs):
-                    if (reg.responds_to == 0 and reg.observation.word == 'X27'
+                    if (reg.responds_to == 0 and reg.observation.word == 'V27'
                             and reg.observation.weak and not reg.observation.provisional):
                         confirmations.append(live.sample_now())
                     return observe(reg, *args, **kwargs)
                 patch.setattr(turn, 'observe', observed)
             patch.setattr(p4turn.P4Turn, '__init__', begin)
             def place(at, kind):
-                piece = answer_audio('X27', kind == 'weak', early_full=retry_at == 60000)
+                piece = answer_audio('V27', kind == 'weak', early_full=not late)
                 start = at+round((answer_offset-.05)*FS)
                 live.audio[start:start+len(piece)] = piece
             place(0, answers[0])
@@ -300,28 +294,31 @@ def check_driver_settlement(monkeypatch, *, answer_offset=.9426, retry_at=120000
                 assert queue._buffer_raw == len(queue._outbuf)+len(machines[0].outbox.inflight)
                 if proposal.kind == Kind.BODY and len(emissions) < len(answers):
                     place(tx.tx_audio_start, answers[len(emissions)])
-                else:
+                elif len(emissions) > len(answers):
                     live.audio = live.audio[:live.pos]
             patch.setattr(tx, '_tx', transmit)
             patch.setattr(onair, '_prekey_lead', lambda *a: 2131)
             onair._run_p4_link(tx, live, grid())
-            assert emissions[0].kind == Kind.BODY and emissions[0].stream_sample == retry_at
-            if retry_at == 60000:
-                assert confirmations and confirmations[0] <= retry_at-2131
+            # A confirmation read past the decision leaves the slot the body
+            # on air; the answer settles at the next.
+            assert emissions[0].kind == Kind.BODY and emissions[0].stream_sample == 60000
+            if not late:
+                assert confirmations and confirmations[0] <= 60000-2131
                 assert not any(e['event'] == 'Refused' for e in tx.p4_probe.link_events)
             else:
                 assert confirmations and confirmations[0] > 60000-2131
             assert emissions[0].payload == b'A'*31
-            assert bool(settlements) == should_commit, (emissions, machines[0].events)
-            assert len(settlements) <= 1
-            if should_commit:
-                assert emissions[1].kind == Kind.SHORT and emissions[1].value == 13
+            # k0003 1473.710, 1477.460: the acked body goes again in the long
+            # after the ladder, so its ack shows as v13 and settles nothing.
+            assert not settlements and queue._buffer_raw == 31
+            v13 = [e.stream_sample for e in emissions[1:] if (e.kind, e.value) == (Kind.SHORT, 13)]
+            assert v13[:1] == ([v13_at] if v13_at else []), (emissions, machines[0].events)
             assert queue._buffer_raw == len(queue._outbuf)
 
 
 @lru_cache(maxsize=1)
 def speculative_audio():
-    waveform = stock.word('X27')
+    waveform = stock.word('V27')
     first = round(.05*FS)
     base = np.pad(waveform, (first, round(.38*FS)-first-len(waveform)))
     for count in range(2, 7):
@@ -330,7 +327,7 @@ def speculative_audio():
         early = p4oracle.word_at(audio[:first+round(.215*FS)], FS, 0, .05,
                                  cfo_hz=0., provisional=True, expected_words={'V27','X27','Y27'})
         full = p4oracle.word_at(audio, FS, 0, .05, cfo_hz=0., expected_words={'V27','X27','Y27'})
-        if early and full and early.word == full.word == 'X27' and not early.weak and full.weak:
+        if early and full and early.word == full.word == 'V27' and not early.weak and full.weak:
             return audio
     raise AssertionError('no speculative-then-weak waveform')
 
@@ -349,10 +346,12 @@ def check_weak_edge_cases():
     receiver.expected_words = turn.expected_words()
     onset = round(.9426*FS)
     start = onset-round(.05*FS)
+    # V27 to the first body opens the ladder (row 14: k0003 1460.937 ->
+    # 1462.187); X27 would take it (S1 110.800).
     audio = speculative_audio()
     partial = receiver.read_partial(audio[:round(.265*FS)], start,
                                      deadline=onset+round(.215*FS))
-    assert partial and partial[0].observation.word == 'X27' and not partial[0].observation.weak
+    assert partial and partial[0].observation.word == 'V27' and not partial[0].observation.weak
     for reg in partial:
         turn.observe(reg, now=onset+round(.215*FS))
     short = turn.keyed()

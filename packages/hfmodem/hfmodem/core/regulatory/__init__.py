@@ -25,12 +25,10 @@ DEFAULT_DRIFT_HZ = 100
 
 
 class Control(StrEnum):
-    """Whether an operator is at the control point when a transmission is made.
+    """Select the local or automatic set of configured profile limits.
 
-    `LOCAL` means an operator is at the control point — which covers remote
-    control too, since a human is still deciding. `AUTOMATIC` means the station
-    is answering on its own, which is what `listen = true` amounts to. A profile
-    can apply different limits to these two settings.
+    In either setting the operator controls the station and may delegate
+    reply handling to hfmodem with `listen = true`.
     """
 
     LOCAL = "local"

@@ -58,7 +58,7 @@ def _tool(name: str):
 def test_the_shortfall_is_a_fraction_of_the_air_not_of_the_file():
     """The 0819 daytime arm, and the one reading where the difference is not small.
 
-    `captures/onair-0819-1747` delivered 2889600 samples at -4860.19 ppm. Charging
+    `data/evidence/2641b7163ca3066327c3b9888ce70133dd34843f8458c557e9d1fb29a66f73d0` delivered 2889600 samples at -4860.19 ppm. Charging
     that rate to the 60.2 s of file understates by 70 samples, which nobody would
     notice; the 0819-0022 arm at -354881 ppm is 35% of its own elapsed time, and
     charging it to the file loses a third of the answer -- 30.8 s against 47.7.
@@ -232,8 +232,8 @@ def test_the_marking_pass_reaches_the_evening_logs_outside_the_tree(tmp_path):
 
     Fourteen of this record's readings -- every arm of the 0819 evening the
     PACTOR forensics rests on -- were written to the operator's home and never
-    moved into the checkout. A scanner that only walks `working/`, `logs/` and
-    `captures/` does not see one of them.
+    moved into the checkout. A scanner that only walks `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/`, `logs/` and
+    `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/` does not see one of them.
     """
     cs = _tool("clock_shortfall")
     d = _capture(tmp_path, "onair-0819-2048")
@@ -249,9 +249,9 @@ def test_the_record_itself_ranks_the_two_arms_the_way_the_marking_does():
     -4860.19 is marked and the 0814 arm at +2.86 is not, read out of the logs as
     they sit on this disk. Nothing is written here.
 
-    Both readings are in `working/`, which is tracked, so this runs on a fresh
+    Both readings are in `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/`, which is tracked, so this runs on a fresh
     clone. The larger figures in the record -- the 47.7 s arm among them -- are
-    quoted from logs that live only in `captures/`, which is not, and asserting
+    quoted from logs that live only in `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/`, which is not, and asserting
     on those would be a failure and not a skip for anyone who cloned the tree.
     """
     cs = _tool("clock_shortfall")
@@ -288,7 +288,7 @@ def test_a_slope_inside_its_own_sigma_is_not_marked_as_loss(tmp_path):
 
 def test_a_second_pass_does_not_cite_the_marks_from_the_first(tmp_path):
     """The mark quotes the `capture clock` line verbatim so a reader has it, and
-    the mark lands inside `captures/`, which is scanned. Reading its own output
+    the mark lands inside `data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/`, which is scanned. Reading its own output
     back in would have the tool citing itself as a source for the reading."""
     cs = _tool("clock_shortfall")
     d = _capture(tmp_path, "onair-0819-1747")

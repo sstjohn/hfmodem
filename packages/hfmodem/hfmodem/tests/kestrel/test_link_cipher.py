@@ -8,7 +8,7 @@ import types
 
 import pytest
 
-from hfmodem.contact import slots as S, varac as v
+from hfmodem.contact import slots as S, vchat as v
 from hfmodem.kestrel.arq import phy
 from hfmodem.kestrel.host.server import HostSession
 from hfmodem.kestrel.host.vara_modem import VaraHostModem

@@ -541,13 +541,13 @@ The published FEC recording supplies acquisition evidence but does not provide
 a CRC-valid payload reference. Acquisition and payload decoding are separate
 checks; the later off-air comparisons in §7.11–§7.13 provide byte-level results.
 
-### 5.8 The header is 8 pulses, and its codeword table is recovered  [P+S: 1 clip]
+### 5.8 The header is 8 pulses, and its codeword table  [P+S: 1 clip]
 
 SCS Figure 1: "Header consisting of 8 pulses, supports QRG-Tracking,
 Listen-Mode and Memory-ARQ", and "Every packet and CS is preceded by a single
 phase reference pulse", all pulses 10 ms. That is what the detector's chip table
-of §5.3 scores, and the table is now recovered in full: **512 consecutive int16
-of ±800**, the only such run available, read as 64 rows of 8. Row 3 is
+of §5.3 scores. The table has **512 int16 values of ±800**, arranged as 64 rows
+of 8. Row 3 is
 `+ − − − + − − +`, reproducing §5.5's known-good codeword exactly. 51 of the 64
 rows are distinct, so the set is not an orthogonal code.
 
@@ -1111,7 +1111,7 @@ accept it is.~~ **RETRACTED, 2026-08-03:** the 0.650 s decode was byte-exact all
 along; the truth it differed from was mis-parsed (§7.14). The run offers 8,192
 alignments, which buys 0.125 expected false CRC accepts. A CRC accept is worth
 sixteen bits and is therefore not the result; 280 bits of agreement are.
-The comparison runs through the shipped receiver, and `rf-corpus/regress` carries
+The comparison runs through the shipped receiver, and `the corpus regression set` carries
 the recording as `pos_p2_sl3_hb9ak`, graded against those bytes.
 
 That was 14 and 13 when this section was first written, every one of them on an
@@ -1210,7 +1210,7 @@ the 4.409 s burst that first "matched none of them" carries a field the one
 archived run had missed, and the reference payload that "matched no burst" was one
 that decoder's own CRC had REJECTED (§7.14). `_055246` grades 31 of 31.
 `_055208` has no byte-level reference, so its 26 is an agreement of counts and not of
-bytes. `rf-corpus/regress` carries `_055156` as the `pos_p2_sl3_hb9ak_055156`
+bytes. `the corpus regression set` carries `_055156` as the `pos_p2_sl3_hb9ak_055156`
 fixture beside the longer one; pinning the receiver back to the home arrangement
 takes them to 14 and 5 lines, below both fixtures' gates.
 

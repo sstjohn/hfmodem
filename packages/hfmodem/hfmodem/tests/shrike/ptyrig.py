@@ -38,21 +38,18 @@ from __future__ import annotations
 
 import os
 import select
-import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
 
-from hfmodem.core import posix
+from hfmodem.core import hamlib, posix
 
 pty = posix.module("pty")
 termios = posix.module("termios")
 
-# PATH first, matching `ota.Rig`'s own resolution; the second entry is one
-# station's private Hamlib build, kept so its bench keeps running off PATH.
-RIGCTL = (shutil.which("rigctl")
-          or os.path.expanduser("~/src/radio/hamlib/_install/bin/rigctl"))
+# Use the same configured executable lookup as the station.
+RIGCTL = hamlib.executable_path("rigctl", required=False) or "rigctl"
 FT891_MODEL, FT891_BAUD = 1036, 38400
 _SHIM_SRC = Path(__file__).with_name("ptyrts.c")
 _SHIM_LIB = Path(__file__).parent / "__pycache__" / "ptyrts.dylib"

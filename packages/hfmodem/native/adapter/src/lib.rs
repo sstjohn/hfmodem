@@ -5,6 +5,7 @@ use pyo3::exceptions::{PyBufferError, PyValueError};
 use pyo3::prelude::*;
 use std::ffi::CStr;
 
+mod audio;
 mod decision;
 mod frontend;
 mod p3;
@@ -161,5 +162,6 @@ fn _dsp(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(p3::p3_mix_correction, m)?)?;
     m.add_function(wrap_pyfunction!(p3::p3_header_scores, m)?)?;
     receive::register(m)?;
+    audio::register(m)?;
     decision::register(m)
 }

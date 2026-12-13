@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """VE3KPG 11-16 22:17Z: the gateway held robust entry 0 through the whole opening."""
+from hfmodem.tests.evidence import optional_path
 import contextlib
 from functools import lru_cache
 import io
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[5]
 
 @lru_cache(maxsize=1)
 def _tape():
-    stream = next((ROOT / 'operator-data/captures').glob(
+    stream = next((optional_path(ROOT / 'data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688')).glob(
         'onair-20261116T221745091177Z-e6ab9e8a-*/stream-l7278-*.flac'), None)
     if stream is None:
         pytest.skip('VE3KPG 11-16 22:17Z recording is not available')

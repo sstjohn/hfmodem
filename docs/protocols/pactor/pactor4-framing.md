@@ -137,7 +137,7 @@ acceptance or a complete mail session.
 symbols, one phase reference and 64 datablock symbols at 1800 chips/s.
 The six-bit value uses a 64-bit Walsh block. `p4robustlongtx` renders
 SL2/3 SF16 and SL4 SF8 data. `p4waveforms` supplies the timed waveform adapter.
-These are implemented transmit paths; completed P4 mail remains unproven.
+These are implemented transmit paths; the one delivered P4 message went out as chirp packets.
 
 ### The datablock is a [64,6,32] Walsh code
 
@@ -179,8 +179,9 @@ The optional `--p4-link` driver starts after the robust entry shorts.
 `--p4-data none|body|chirp|long` selects the data form and its ladder.
 Body and none use no ladder; chirp uses v13/v49/v53. Long uses v49 at SL2,
 v13/v60 at SL3 (default), or v8/v59 at SL4, selected by `--p4-long-level`.
-`--p4-ladder-values V[,V...]` overrides those values. The last long-ladder rung
-accepts U27 or X27 by default (`--p4-ladder-admit u27` tests U27 alone).
+`--p4-ladder-values V[,V...]` overrides those values. A rung is taken by any
+word different from the last one heard, and U27 takes every rung that announces
+a long.
 
 After the initial body c0, LONG counters continue at c1. `--p4-spug queued`
 sets S=11 while more bytes remain (`first` and `off` are alternatives); the

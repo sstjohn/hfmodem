@@ -4,9 +4,9 @@
 """Where a run's evidence is, which in a worktree is not where its code is.
 
 Every recording this suite is measured against lives outside the package — under
-``working/``, ``logs/`` and ``captures/``, or in the shared corpus beside the
-checkout. Of those four only ``working/`` is in the index: ``.gitignore`` names
-``logs/`` and ``captures/``, and the corpus is not in the checkout at all. A
+``data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/``, ``logs/`` and ``data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/``, or in the shared corpus beside the
+checkout. Of those four only ``data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/`` is in the index: ``.gitignore`` names
+``logs/`` and ``data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688/``, and the corpus is not in the checkout at all. A
 worktree is made from the tree, not from the untracked files in it, so it gets
 the code and the working record and none of the audio, and every declaration
 that resolved the other three against the worktree's own root pointed at
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from hfmodem.evidence_locations import resolve, UnmappedEvidence
 
 #: The checkout this run's code is in.
 TREE = Path(__file__).resolve().parents[4]
@@ -86,9 +87,28 @@ def _sweep_floor(tree: Path, record: Path | None = None) -> tuple[int, int]:
 SWEEP_FLOOR = _sweep_floor(TREE, RECORD)
 
 
+def _resolve_input(path: Path | str) -> Path:
+    if 'data/evidence/' not in str(path):
+        return resolve(path)
+    # Hermetic tests use a temporary data directory for their outputs. Unless it
+    # supplies its own evidence map, inputs still belong to the origin checkout.
+    data = os.environ.get('HFMODEM_DATA_DIR')
+    override = Path(data).expanduser() / 'evidence-map.json' if data else None
+    map_file = override if override is not None and override.is_file() else RECORD / 'operator-data/evidence-map.json'
+    return resolve(path, map_file=map_file)
+
+
+def optional_path(path: Path | str) -> Path:
+    """Resolve available local evidence, retaining absent IDs for skip guards."""
+    try:
+        return _resolve_input(path)
+    except UnmappedEvidence:
+        return Path(path)
+
+
 def require_one_input(directory: Path | str, pattern: str) -> Path:
     """Skip a missing optional glob, but fail an ambiguous capture."""
-    directory = Path(directory)
+    directory = require_input(directory)
     paths = sorted(directory.glob(pattern))
     if not paths:
         require_input(directory / pattern)
@@ -107,7 +127,10 @@ def require_input(path: Path | str, *, allow_module_level: bool = False) -> Path
     """
     import pytest
 
-    path = Path(path)
+    try:
+        path = _resolve_input(path)
+    except UnmappedEvidence as exc:
+        pytest.skip(str(exc), allow_module_level=allow_module_level)
     if path.suffix in {".wav", ".flac"}:
         from hfmodem.core.wav import stored
 

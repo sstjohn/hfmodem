@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""V27 hand-back and normal ack policy pins."""
+"""V27 hand-back pins."""
 
 import json
 
 import pytest
 
 from hfmodem.shrike.p4observation import Kind
-from hfmodem.shrike.p4turn import P4Turn, Proposal, State
+from hfmodem.shrike.p4turn import P4Turn, State
 from hfmodem.tests.shrike.p4_chirp_deadline_support import FS, replay
 from hfmodem.tests.shrike.test_p4_close_refused_0930 import answered
 from hfmodem.tests.shrike.test_p4turn import ack_frame, machine, propose_ack, word
@@ -55,12 +55,13 @@ def test_1013_pin_rejects_chirp_gate(monkeypatch):
     with pytest.raises(AssertionError):
         handback(result, round(49.5*FS))
     late = [e for e in result['events'] if e['event'] == 'Keyed' and e['at'] >= 46*FS]
-    # B1: unread slots, the 46.934 s one included, repeat the held counter-1 ACK; none is accepted.
+    # B1: unread slots, the 46.934 s one included, key the X27 the counter-1
+    # normal drew again (k0003 1517.738); none is accepted.
     assert [(e['at'], e['kind'], e['word'], e['purpose'], e['ack_reason'], e['state'],
              e['current_slot_accepted']) for e in late] == [
-                (2252834, Kind.WORD, 'V27', 'repeat-request', None, State.IRS_ANSWER, False),
-                (2312834, Kind.WORD, 'V27', 'repeat-request', None, State.IRS_ANSWER, False),
-                (2372834, Kind.WORD, 'V27', 'repeat-request', None, State.IRS_ANSWER, False)]
+                (2252834, Kind.WORD, 'X27', 'repeat-request', None, State.IRS_ANSWER, False),
+                (2312834, Kind.WORD, 'X27', 'repeat-request', None, State.IRS_ANSWER, False),
+                (2372834, Kind.WORD, 'X27', 'repeat-request', None, State.IRS_ANSWER, False)]
     assert not [e for e in result['events'] if e['event'] == 'Keyed'
                 and (e.get('kind') in (Kind.BODY, Kind.CHIRP, Kind.LONG)
                      or e.get('word') == 'Y27' or e.get('payload'))]
@@ -92,7 +93,7 @@ def test_2104_seeded_hold_closes_within_four_cycles():
 @pytest.mark.parametrize('breakin', ['stock', 'body'])
 def test_queued_bytes_and_stock_entry_obey_the_greeting_gate(
         data, allow_breakin, handback_expected, breakin):
-    m, a = machine(role='irs', data=data, normal_ack='parity', breakin=breakin)
+    m, a = machine(role='irs', data=data, breakin=breakin)
     sent = propose_ack(m, ack_frame(FS, b'greeting', 0x61))
     m.keyed()
     a.on_host_data(b'waiting')
@@ -105,34 +106,13 @@ def test_queued_bytes_and_stock_entry_obey_the_greeting_gate(
     assert a._buffer_raw == 7
 
 
-@pytest.mark.parametrize('policy,words', [
-    ('parity', ('V27', 'X27')),
-])
-def test_protocol_three_normal_uses_counter_policy(policy, words):
-    m, _ = machine(role='irs', normal_ack=policy)
-    for status, expected in zip((0x61, 0x62), words):
-        p = propose_ack(m, ack_frame(48000+status*60000, b'data', status))
-        assert p.kind == Kind.WORD and p.word == expected
-        m.keyed()
-
-
-@pytest.mark.parametrize('policy,words', [
-    ('parity', ('X27', 'V27', 'X27', 'V27')),
-])
-def test_iss_expectation_matches_normal_policy(policy, words):
-    m, _ = machine(normal_ack=policy)
-    for counter, expected in enumerate(words):
-        m._data_packet = Proposal(Kind.NORMAL, 0, status=counter)
-        assert m._expected_data_ack() == expected
-        irs, _ = machine(role='irs', normal_ack=policy)
-        assert propose_ack(irs, ack_frame(FS, b'', counter)).word == expected
-
-
 def seeded_handback(*, allow_breakin, managed=False):
     m, a = machine(data='chirp',  hold_cycles=16,
                    managed_application=managed)
     m._idle(FS)
     idle = m.keyed()
+    # A receiver standing on V27 (k0078b 1605.36): the same word again draws the offer.
+    m._heard = 'V27'
     if not allow_breakin:
         a.on_host_data(b'queued mail')
         m.allow_breakin = False
@@ -184,9 +164,10 @@ def test_eligible_mail_after_handback_seed_starts_word_yield_ladder():
     assert (p.kind, p.value, p.state) == (Kind.SHORT, 13, State.ISS_LADDER)
     assert a._buffer_raw == len(b'eligible mail')
     m.keyed()
+    # k0003 1463.437: U27 takes each short that announces.
     assert answered(m, 'X27').value == 49
-    assert answered(m, 'X27').value == 53
-    chirp = answered(m, 'X27')
+    assert answered(m, 'U27').value == 53
+    chirp = answered(m, 'U27')
     assert (chirp.kind, chirp.status, chirp.payload) == (
         Kind.CHIRP, 0x60, b'eligible mail')
 
@@ -195,6 +176,7 @@ def test_handback_replaces_existing_hold_deadline():
     m, _ = machine(data='chirp', hold_cycles=16)
     m._idle(FS)
     m.keyed()
+    m._heard = 'V27'
     m._hold_until = FS + round(16*1.25*FS)
     at = FS+round(.935*FS)
     m.observe(word('V27', at, extent=.245, responds_to=FS),

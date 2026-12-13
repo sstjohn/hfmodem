@@ -15,7 +15,7 @@ shifted down exactly as the reference says it should, and its first
 `4FSK.500.100` — the best-received body of the whole slot, one rung off the floor
 of the 2000 Hz ladder — arrived to a DISC instead of a third NAK.
 
-`ARM01` is that stint verbatim from `~/ardop-night-01-kn4lqn.log`.
+`ARM01` is that stint verbatim from `the recorded ardop-night-01-kn4lqn.log transcript`.
 """
 
 from __future__ import annotations

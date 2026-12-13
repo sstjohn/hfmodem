@@ -6,6 +6,7 @@ Recorded arms replay under the declared sample clock with every normal-short
 turbo iteration charged at a multiple of its idle cost on the Mac. A 2-core
 i5-6267U decodes about three times slower.
 """
+from hfmodem.tests.evidence import optional_path
 from contextlib import ExitStack
 import json
 from unittest.mock import patch
@@ -136,10 +137,12 @@ def test_0210_slow_host_answers_each_decodable_normal_in_its_own_cycle():
     capture = CAPTURES/'onair-0930-0210'
     fast, slow = (charged_replay(capture, factor) for factor in (1, 3))
     assert needless_repeats(slow) == []
+    # Each read draws the word not keyed in the slot before (B2 28:36.567-28:39.067).
     def answers(tx):
-        return [k[1:] for k in keyed(tx)
+        keys = keyed(tx)
+        return [(k[1] != before[1], k[2]) for before, k in zip(keys, keys[1:])
                 if any(abs(k[0]-t*FS) < .005*FS for t in (15.664, 23.164))]
-    assert answers(slow) == answers(fast) == [('X27', None), ('V27', None)]
+    assert answers(slow) == answers(fast) == [(True, None)] * 2
     assert frames(slow) == frames(fast)
     partial = [e for e in slow.sessrx.p4.hold.events
                if e.get('stage') == 'partial' and e['reason'] == 'accepted']
@@ -149,9 +152,9 @@ def test_0210_slow_host_answers_each_decodable_normal_in_its_own_cycle():
 # Needless repeat requests per arm: (1x before and after, 3x before, 3x after).
 ARMS = {
     CAPTURES/'onair-0929-1235': (0, 13, 0),
-    OPERATOR_DATA/'captures/onair-20261121T153511521152Z-4a475802-b50e-44b6-a1da-3601d73a44e2': (1, 6, 1),
-    OPERATOR_DATA/'captures/onair-20261114T023314880708Z-eea50784-0ad5-4eb7-8204-a82be9ada1d0': (1, 5, 2),
-    OPERATOR_DATA/'captures/onair-20261128T051909968233Z-ad178248-6105-421b-9a5c-24ce58a30cdf': (3, 9, 4),
+    optional_path(OPERATOR_DATA/'data/evidence/35a3ee0ef83dc286cc2a747f088bcbe0e4dfb11838f75aaf10303ece62296ed9'): (1, 6, 1),
+    optional_path(OPERATOR_DATA/'data/evidence/9528dbba083b50751bf558a88841d4d92776dd1f03fcb5e845220a2c88b9da96'): (1, 5, 2),
+    optional_path(OPERATOR_DATA/'data/evidence/f9c7b92c2c61318b8dfb4bcb9b898986b6e1cdd76d748a5f902e7153af6a2b87'): (3, 9, 4),
 }
 
 

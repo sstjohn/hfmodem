@@ -250,7 +250,7 @@ class Rig:
         the reply so far; other socket errors propagate to the caller.
 
         rigctld can reset a connection instead of replying: on 2026-10-22 one
-        reset the mode set of a VarAC slot QSY just after an unkey, and the
+        reset the mode set of a VARA chat slot QSY just after an unkey, and the
         session died with the slot unreached. Every command sent here is a read
         or an idempotent set, so a reset is asked once more on a fresh connection.
         `whole` reads to the close, for a batch that ends in `q`.

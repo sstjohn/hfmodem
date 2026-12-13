@@ -258,6 +258,7 @@ class VaraHostModem(ModemCore):
         self.kiss_tx_queue = kiss_tx_queue
         self._cq_forced = False
         self._cq_started = False
+        self._cq_spoiled = False
         self._cq_rejections = []
         self._cq_reply_lock = threading.Lock()
         self.generation = 0
@@ -735,7 +736,7 @@ class VaraHostModem(ModemCore):
             with self._cq_reply_lock:
                 self._cq_pending = True
                 self._cq_forced = force
-                self._cq_started = False
+                self._cq_started = self._cq_spoiled = False
 
     def send_beacon(self, text, *, force=False):
         """One KISS broadcast frame, keyed as a CQ is: idle station, clear channel."""
@@ -749,7 +750,19 @@ class VaraHostModem(ModemCore):
             with self._cq_reply_lock:
                 self._cq_pending = True
                 self._cq_forced = force
-                self._cq_started = False
+                self._cq_started = self._cq_spoiled = False
+
+    def link_engaged(self):
+        """A contact, not a lone CQ or beacon, holds the station: what a capture fault ends."""
+        return bool(self._intent_active or self.incoming_pending or self._stopping or self._admission_closing
+                    or self.station.state not in (VaraState.DISCONNECTED, VaraState.LISTENING))
+
+    def spoil_frame(self):
+        """A capture fault took the clear-channel evidence the pending CQ or beacon
+        was admitted on: it is refused before it keys, and the host hears no PTT."""
+        with self._cq_reply_lock:
+            self._cq_spoiled = self._cq_pending
+            return self._cq_spoiled
 
     def defer_cq_rejection(self, reply):
         with self._cq_reply_lock:
@@ -775,6 +788,13 @@ class VaraHostModem(ModemCore):
                 or (admitted_station is not None and admitted_station is not self.station)
                 or self.station.state not in (VaraState.DISCONNECTED, VaraState.LISTENING)):
             return
+        with self._cq_reply_lock:
+            spoiled, self._cq_spoiled = self._cq_spoiled, False
+        if spoiled:
+            self.observer.modem_pending()
+            self._release_cq_rejections()
+            self.observer.modem_pending(cancel=True)
+            return TxDisposition.REFUSED_BEFORE_KEY
         beacon = kind == 'beacon'
         audio = synth_beacon(value) if beacon else synth_frame(value)
         self.attempt_caller = None

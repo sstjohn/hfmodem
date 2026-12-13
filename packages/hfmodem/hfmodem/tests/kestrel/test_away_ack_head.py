@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """A BBS gateway's away greeting ACK loses only its first fixed preamble pair."""
+from hfmodem.tests.evidence import optional_path as evidence_path
 import hashlib
 import json
 
@@ -8,13 +9,12 @@ import numpy as np
 import pytest
 from scipy.io import wavfile
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
-from hfmodem.tests.evidence import TREE
 from .test_responder_control_stream import station, feed
 from .test_idle_poll import clock  # noqa: F401
 
 # The ACK's control bursts are keyed to the gateway's own callsign, so the
 # recording stays in the development tree with that callsign in its provenance.
-AWAY = TREE / 'working/withheld-fixtures/bbs-away-1025'
+AWAY = evidence_path('data/evidence/0a4b7971cda04928eb26cd74564b05ddf8f357a8b8719771049dbe83c8e99cfc')
 
 
 def away():

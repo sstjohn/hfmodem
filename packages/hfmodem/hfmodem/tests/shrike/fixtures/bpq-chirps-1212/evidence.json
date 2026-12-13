@@ -1,0 +1,11 @@
+{
+  "description": "A BPQ gateway's first two entry chirps of 2026-12-12 14:37Z at 7100.000 kHz dial, 905 Hz above the nominal carriers, read whole-band by `pactor4 monitor`.",
+  "source_capture": "data/evidence/f03def63b67255f1c3d181121272baa9ace5694f78c301b931dbc9e0533bd469/receive-l7278-20261212T1437Z-s00000000000000000000.flac",
+  "source_sha256": "5a2aa55dcdd523d9806766c37f66e787eade9b51ad5e751db6581049c2cf99b6",
+  "source_start_sample": 4800,
+  "source_end_sample": 357600,
+  "onset_seconds": [0.186, 3.936],
+  "cfo_hz": 905,
+  "status": "0x62",
+  "data": "[BPQ-6.0.25.1-B2FWIHJM"
+}

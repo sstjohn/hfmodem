@@ -74,13 +74,12 @@ Bare `tools/onair.sh ardop` host sessions, generic host `MYCALL` commands,
 Sabir/Bateleur beacons, and waveform preview tools retain their existing
 identity behavior. This change does not add closing CW to those paths.
 
-## VarAC chat identification schedule
+## VARA chat identification schedule
 
-VarAC chat identifies `[station] id_interval_s` seconds after the first
+VARA chat identifies `[station] id_interval_s` seconds after the first
 transmission since the station last identified, at the first quiet point after
 that, whatever the regulatory profile, and once at the end of a QSO (a link
-that reached CONNECTED). The interval defaults to 540, inside §97.119's ten
-minutes; 0 schedules no periodic ID. The closing ID follows `closing_cwid`
+that reached CONNECTED). The interval defaults to 540 seconds; 0 schedules no periodic ID. The closing ID follows `closing_cwid`
 whatever the profile.
 
 Any transmission that carries the station's call decodably identifies it once
@@ -117,4 +116,4 @@ Once reception is heard, ours waits for 0.5 s of clear channel and goes out anyw
 `[station] closing_cwid = false` turns off the end-of-QSO CW ID when the
 digital and CW calls match; a distinct CW call keeps it on. The QSO's
 transmissions stay on the `id_interval_s` clock and the quit ID still applies.
-`[station] id_mode` does not apply to VarAC chat.
+`[station] id_mode` does not apply to VARA chat.

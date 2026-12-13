@@ -152,6 +152,22 @@ def test_release_attempts_both_outputs_and_readback_before_close(port, monkeypat
         line.assert_(True)
 
 
+@pytest.mark.parametrize('cause, refusal', [
+    ("PermissionError(13, 'Access is denied.', None, 5)", ptt.PortHeld),
+    ("FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)", ptt.PttError)])
+def test_a_held_port_is_told_apart_from_a_failed_open(port, monkeypatch, cause, refusal):
+    factory, _ = port
+    factory.fail_open = True
+    def open_refused(self):
+        raise serial.SerialException(f"could not open port '{self.port}': {cause}")
+    factory.open = open_refused
+    monkeypatch.setattr(winproc, 'port_refusal', lambda port, *, deadline: f'{port} is open in pid 42')
+    with pytest.raises(ptt.PttError) as refused:
+        ptt.RtsPtt(EMULATED).open()
+    assert type(refused.value) is refusal
+    assert ('is open in pid 42' in str(refused.value)) == (refusal is ptt.PortHeld)
+
+
 @pytest.mark.parametrize('stage', ['open', 'clear'])
 @pytest.mark.parametrize('close_failure', [None, 'before', 'after'])
 def test_failed_open_closes_without_masking_error(port, stage, close_failure):

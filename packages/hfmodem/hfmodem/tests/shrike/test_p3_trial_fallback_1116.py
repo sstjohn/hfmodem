@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """K4MSU 40 m 2026-11-16 22:42Z: the SL2 trial a CS4 answered and the peer never read.
 
-`operator-data/working/onair-20261116T224243197453Z-162cab4a-…`: TX[37] SL1 long
+`data/evidence/2ace5e506b4ed6fd845c3c086f3e518d793fe30eac464783b71765f469ff3d27`: TX[37] SL1 long
 counter 3 drew CS4 at 71.63 s; TX[38], SL2 long counter 0 with the proposal's
 last 25 bytes, drew CS4 at 75.38. The first SL3 packet (idle, counter 1) missed
 slot 60 and was never keyed, and the tape holds K4MSU's CS2 at 79.13 and 82.88 s

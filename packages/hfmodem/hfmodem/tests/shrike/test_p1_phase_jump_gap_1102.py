@@ -88,8 +88,7 @@ def test_capture_loss_forgets_the_last_sense(tmp_path):
     host._p1_last_sense = None
     ev = lambda t, s: SimpleNamespace(protocol=Protocol.PACTOR1, t=t, sense=s)
     assert not host._p1_phase_repeats(ev(2.0, N))
-    # A real cycle lost: its 60000 samples of silence past the block.
-    live = SimpleNamespace(fs=48000, lost=60000, xruns=0, lost_at=[(120000, 60000, 60128 / 48000)])
+    live = SimpleNamespace(fs=48000, lost=60000, xruns=0, air_at=[(120000, 60000)])
     loss = onair._CycleEvidence(live, SimpleNamespace(host=host), None, tmp_path)
     assert loss.input_loss('hold')
     assert not host._p1_phase_repeats(ev(4.5, I))

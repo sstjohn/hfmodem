@@ -67,7 +67,7 @@ CENTRE = re.compile(r'--center[= ](\d+)')
 REPLAY = re.compile(r'--replay[= ](?!None)\S')
 OUTDIR = re.compile(r'--outdir[= ](\S+)')
 TRANSMITTED = re.compile(r'--transmit=True')
-ANCHOR = re.compile(r'master grid: anchor @ sample (\d+), cycle ([\d.]+) s')
+ANCHOR = re.compile(r'(?:caller|master) grid: anchor @ sample (\d+), cycle ([\d.]+) s')
 BUDGET = re.compile(r'holds an answer whole for d (\d+)-(\d+) ms, of which (\d+)-(\d+) can '
                     r'be read.*?TX offset ([\d.]+) assumes d (\d+) ms')
 CLOCK = re.compile(r'capture clock: (\d+) samples \([\d.]+ s\), (\d+) xruns, \d+ TX '

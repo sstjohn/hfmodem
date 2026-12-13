@@ -228,7 +228,7 @@
   "packages/hfmodem/hfmodem/shrike/p4robustlongtx.py",
   "packages/hfmodem/hfmodem/shrike/p4waveforms.py",
   "packages/hfmodem/hfmodem/shrike/unproto.py",
-  "packages/hfmodem/hfmodem/shrike/safecomlink.py",
+  "packages/hfmodem/hfmodem/shrike/pchat_unproto.py",
   "packages/hfmodem/hfmodem/shrike/rup.py",
   "packages/creance/creance/monitor/runners/shrike_runner.py",
   "packages/hfmodem/hfmodem/tests/shrike/test_p4_greeting_v27_1205.py"

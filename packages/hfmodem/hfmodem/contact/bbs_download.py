@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Single-message VarAC file codec, verified against a BBS gateway 2026-10-25.
+"""Single-message VARA chat file codec, verified against a BBS gateway 2026-10-25.
 
 Offer integer and MD5 cover the gzip bytes; SFB carries their base64 encoding.
 Only this observed gzip variant is supported. Limits are local policy.
@@ -27,7 +27,7 @@ class DownloadCapture(RawTransferCapture):
 
 def validate_offer(offer):
     if not offer.wire_name.endswith('.VarAC_gzip'):
-        raise ValueError('Only the observed VarAC gzip file format is supported')
+        raise ValueError('Only the observed VARA chat gzip file format is supported')
     if not 0 < offer.declared_integer <= MAX_COMPRESSED:
         raise ValueError('File exceeds the 32 KiB compressed download limit')
 

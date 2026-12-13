@@ -20,8 +20,14 @@ def _accumulate(out, index, weights):
     flat[low:low + len(span)] += span.astype(out.dtype)
 
 
+#: Carriers either side of our grid a hard template is scored at: a peer that far
+#: off tunes every tone by it  [vara_arq, _RESP_SHIFTS].
+REACH = 5
+
+
 class HardBatch:
     capacity = 8192
+    shifts = 2 * REACH + 1
 
     def __init__(self, templates, matches_only=False):
         self.matches_only = matches_only
@@ -41,7 +47,7 @@ class HardBatch:
                                               for j, (length, pre) in enumerate(groups)])
         tones = np.concatenate([t[pre:] for t, pre in templates])
         difference = np.arange(29, 99)[:, None] - tones
-        hits = [np.flatnonzero(abs(row) <= 2) for row in difference]
+        hits = [np.flatnonzero(abs(row) <= REACH) for row in difference]
         width = max(map(len, hits))
         self.hit_offsets = np.zeros((70, width), np.int64)
         self.hit_owner = np.zeros((70, width), np.int64)
@@ -49,10 +55,10 @@ class HardBatch:
         for tone, indices in enumerate(hits):
             self.hit_offsets[tone, :len(indices)] = self.offsets[indices]
             self.hit_owner[tone, :len(indices)] = self.owner[indices]
-            self.hit_shift[tone, :len(indices)] = difference[tone, indices] + 2
+            self.hit_shift[tone, :len(indices)] = difference[tone, indices] + REACH
         self.tags = np.full(self.capacity, np.iinfo(np.int64).min, np.int64)
         self.counts = np.zeros((len(groups), self.capacity), np.int16)
-        self.matches = np.zeros((len(templates), self.capacity, 5), np.int16)
+        self.matches = np.zeros((len(templates), self.capacity, self.shifts), np.int16)
         self.steps = np.arange(self.capacity)
         self.aliases = np.array([0, 1])
         self.first = self.stop = self.allocated = None
@@ -119,14 +125,15 @@ class HardBatch:
             target = starts % self.capacity
             shifts = self.hit_shift[tone, :, None]
             valid = (shifts >= 0) & (self.tags[target] == starts)
-            targets = ((target + self.hit_owner[tone, :, None] * self.capacity) * 5 + shifts)[valid]
+            targets = ((target + self.hit_owner[tone, :, None] * self.capacity) * self.shifts
+                       + shifts)[valid]
             weights = np.broadcast_to(signs[:, None, None], starts.shape)[valid]
             np.add.at(self.matches.reshape(-1), targets, weights)
             if self.matches_only:
-                owners = targets // (self.capacity * 5)
+                owners = targets // (self.capacity * self.shifts)
                 passing = self.matches.reshape(-1)[targets] >= self.minimum[owners]
                 for target in np.unique(targets[passing]):
-                    owner, item = divmod(int(target), self.capacity * 5)
+                    owner, item = divmod(int(target), self.capacity * self.shifts)
                     self.candidates[owner].add(item)
         self.source = source
         self.first, self.stop = first, stop
@@ -141,7 +148,7 @@ class HardBatch:
         matches = self.matches[index]
         valid = matches.reshape(-1)[items] >= self.minimum[index]
         candidates.difference_update(items[~valid])
-        slots, shifts = np.divmod(items[valid], 5)
+        slots, shifts = np.divmod(items[valid], self.shifts)
         starts = self.allocated - self.capacity + (slots - self.allocated) % self.capacity
         keep = (starts >= low) & (starts <= high)
         starts, slots, shifts = starts[keep], slots[keep], shifts[keep]
@@ -154,7 +161,7 @@ class HardBatch:
         answer = (m >= 13) | ((c >= 8) & (m == c))
         rank = np.lexsort((starts, shifts, c, -m, ~answer))
         best = rank[0]
-        return int(starts[best]), int(shifts[best]) - 2
+        return int(starts[best]), int(shifts[best]) - REACH
 
     def best(self, low, high, index=0):
         lows = low + (self.lengths[index] - self.lengths) * 64
@@ -176,9 +183,9 @@ class HardBatch:
             rank = np.where(starts[None, None, :] >= lows[:, None, None], rank, -32768)
             best = rank.reshape(len(self.templates), -1).argmax(1)
             self.winners = starts[best % len(starts)]
-            self.shifts = best // len(starts) - 2
+            self.winning_shifts = best // len(starts) - REACH
             self.ranked = key
-        return int(self.winners[index]), int(self.shifts[index])
+        return int(self.winners[index]), int(self.winning_shifts[index])
 
 
 class HardScores:

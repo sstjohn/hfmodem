@@ -12,6 +12,7 @@ from hfmodem.contact import slots
 from hfmodem.core import wav
 from hfmodem.kestrel.host import audio_runtime, station_runtime
 from hfmodem.station import chat_capture, contactlog
+from hfmodem.station.arbiter import Identity
 
 
 @pytest.mark.parametrize('with_cat', [False, True])
@@ -223,7 +224,8 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
         audio=SimpleNamespace(samples=96000, close=forbidden),
         rig=SimpleNamespace(line_state='low', dial=lambda: 14_105_000, arm=forbidden, cat=cat,
             operations=SimpleNamespace(lease=nullcontext), hold=lambda deadline: nullcontext(True)),
-        arbiter=SimpleNamespace(stop=lambda id: events.append('authority-stopped')),
+        arbiter=SimpleNamespace(stop=lambda id: events.append('authority-stopped'),
+                                identity=Identity('W9SSJ')),
         diagnostics=SimpleNamespace(subscribe=diagnostics_subscribe),
         is_ready=True, station_file=str(tmp_path / 'station.toml'),
         cfg=SimpleNamespace(bbs=SimpleNamespace(config='bbs.toml'),
@@ -263,6 +265,7 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
         assert adapter.delivery_evidence is evidence
         assert adapter.delivery_boundary is seen['host'].delivery_boundary
         assert seen['client'].data_writer.before_write == owner.fence.check
+        assert seen['session'].station_identified == station.arbiter.identity.note_sent
         assert events.index('registered') < events.index('modem-created') < events.index('initialized') < events.index('listen') < events.index('running')
         assert len(pairs) == 2
         assert not attachment._initializing

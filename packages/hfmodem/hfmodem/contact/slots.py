@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Receive-only watch over every VarAC channel the receiver's passband holds.
+"""Receive-only watch over every VARA chat channel the receiver's passband holds.
 
 Each channel inside the passband is mixed to 1500 Hz and read by the CQ and beacon
 detector, the connect-request scanner and the BW500 frame reader. Keyed idle
@@ -32,7 +32,7 @@ from ..kestrel.rx.cq_stream import CQDetector
 from ..kestrel.vara import cipher as CIPHER, compression, vara_frames as VF
 from ..monitor.cw import CwReader
 from .passive import HighSpeed, IdleReplies
-from .varac import BEACON_TEXT, DEFAULT_CODEC, RESUMED, SHED, SLOT_WAIT_S, label
+from .vchat import BEACON_TEXT, DEFAULT_CODEC, RESUMED, SHED, SLOT_WAIT_S, label
 
 FS = 48000
 CENTRE_HZ = 1500
@@ -877,6 +877,9 @@ class SlotWatch:
     callback without blocking it, `poll` hands the session what changed, `table`
     the channels as last judged."""
 
+    #: A parked session's watch hears nothing; the next `retune` starts it afresh.
+    paused = False
+
     def __init__(self, dial, calling, **monitor):
         self._calling, self._generation = calling, 0
         context = multiprocessing.get_context('spawn')
@@ -917,6 +920,8 @@ class SlotWatch:
             self._command_lock.release()
 
     def put(self, frame):
+        if self.paused:
+            return
         # Capture never waits. Hold one lock across pending controls, gap and
         # audio so a UI retune cannot slip between them and mislabel old audio.
         if not self._command_lock.acquire(blocking=False):

@@ -513,12 +513,12 @@ def test_capture_gap_crossing_tx_phase_cannot_promote_a_later_reply(
         live.audio = np.concatenate((physical[:first_gap],
                                      physical[first_gap + first_loss:second_gap],
                                      physical[second_gap + lost - first_loss:]))
-        live.lost_at = [(first_gap, first_loss, 2.6),
-                        (second_gap - first_loss, lost - first_loss, .010)]
+        live.air_at = [(first_gap, first_loss),
+                       (second_gap - first_loss, lost - first_loss)]
     else:
         gap = 783616
         live.audio = np.concatenate((physical[:gap], physical[gap + lost:]))
-        live.lost_at = [(gap, lost, 2.6)]
+        live.air_at = [(gap, lost)]
     live.lost = live.air_lost = lost
     live.now = live.pos + live.lat_in
     rx.new_cycle()
@@ -547,7 +547,7 @@ def test_air_loss_queued_before_hold_cannot_count_as_peer_silence(recorded_reply
     gap, lost = 833280, 1920
     live.audio = np.concatenate((live.audio[:gap], live.audio[gap + lost:]))
     live.now = gap + live._blk + live.lat_in
-    live.lost_at = [(gap, lost, .050)] if located else []
+    live.air_at = [(gap, lost)] if located else []
     live.lost = live.air_lost = lost
     evidence = onair._CycleEvidence(live, tx, grid, tmp_path)
     token, window, origin, _ = _collect_reply(live, grid, tx, rx, slot, evidence)
@@ -572,7 +572,7 @@ def test_air_loss_after_reply_does_not_discard_the_word(recorded_reply, tmp_path
     assert gap == 839680
     live.now = max(live.now, gap + live.lat_in)
     assert live.samples == gap + live._blk
-    live.lost_at = [(gap, 128, .010)]
+    live.air_at = [(gap, 128)]
     live.lost = live.air_lost = 128
     evidence = onair._CycleEvidence(live, tx, grid, tmp_path)
     if corrected:
@@ -603,7 +603,7 @@ def test_air_loss_before_reply_support_preserves_its_measured_delay(
     if before_key:
         live.pos -= lost
     live.now = max(live.pos, gap + live._blk) + live.lat_in
-    live.lost_at = [(gap, lost, .100 if before_key else .010)]
+    live.air_at = [(gap, lost)]
     live.lost = live.air_lost = lost
     evidence = onair._CycleEvidence(live, tx, grid, tmp_path)
     token, window, origin, _ = _collect_reply(live, grid, tx, rx, slot, evidence)

@@ -67,7 +67,9 @@ def test_decided_normal_enriches_and_answers_the_accepted_frame(status):
     assert pending == [repeat.stream_sample]
     assert m._deferred is None
     proposal = m.decide(repeat.stream_sample+44160-m.lead)
-    assert proposal.word == 'X27' and proposal.stream_sample == repeat.stream_sample+44160
+    # The decoded repeat draws the other word: mon 4064.474 X27, 4068.219 V27.
+    assert (answer.word, proposal.word) == ('X27', 'V27')
+    assert proposal.stream_sample == repeat.stream_sample+44160
     m.keyed()
     assert delivered == [TAIL if status & 0x80 else PREFIX + TAIL]
     assert m.decide(proposal.stream_sample) is None
@@ -212,10 +214,10 @@ def test_recorded_prompt_queues_b2f_login_and_leaves_through_driver(monkeypatch)
     path = CAPTURES/'onair-0928-2237/stream.flac'
     if not path.exists():
         pytest.skip('local WS8EOC recording absent')
-    # The scripted gateway grants our Y27 with V27: the 11-25 entry.
+    # Row 28's counter draws our data body (k0003 1460.011 -> 1460.937).
     args = options(monkeypatch, '--mail-fetch', '--mail-wait-greeting',
                    '--p4-link-timeout', '90', '--p4-entry-timeout', '90', '--p4-breakin', 'body',
-                   '--p4-answer-offset', '0.920', '--p4-turnaround', '0')
+                   '--p4-answer-offset', '0.920')
     audio = onair.session.load_wav(str(path), FS)
     stream = Stream(np.r_[audio, np.zeros(90*FS)])
     tx = Tx(stream)
@@ -268,18 +270,20 @@ def test_recorded_prompt_queues_b2f_login_and_leaves_through_driver(monkeypatch)
     def peer(turn, at=None):
         p = keyed(turn, at)
         if p.kind == Kind.BODY:
-            np.testing.assert_array_equal(waves[-1], p4breakintx.changeover_packet(p.payload, p.status))
+            np.testing.assert_array_equal(waves[-1], p4breakintx.changeover_packet(p.payload, p.status, word_render='stock'))
         sent.append(p)
         check()
         if session.sent_text and p.state == State.IRS_BREAKIN:
             phase[0] = 'grant'
             stream.audio[p.stream_sample+round(.920*FS):] = 0
-            place(p.stream_sample+round(.920*FS), stock.word('V27'))
+            place(p.stream_sample+round(.920*FS), stock.body(b'', 0x40))
         elif phase[0] == 'capture' and session.sent_text and p.kind == Kind.WORD:
             assert session.challenge == '31859306'
-            phase[0] = 'grant'
+            # A word to the recorded prompt is still an ACK. Continue with
+            # padding until we ask (row 45, B2 28:40.317); an unsolicited
+            # counter after that ACK cannot grant us the turn.
             stream.audio[p.stream_sample+round(.330*FS):] = 0
-            place(p.stream_sample+round(.330*FS), stock.body(b'', 0x43))
+            place(p.stream_sample+round(.330*FS), stock.normal(b'', 0))
         elif p.kind == Kind.BODY and p.state == State.ISS_GRANT:
             place(p.stream_sample+round(.920*FS), stock.body(b'', 0x40))
         elif p.kind in (Kind.BODY, Kind.NORMAL) and p.payload:

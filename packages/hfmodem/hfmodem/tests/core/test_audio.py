@@ -10,6 +10,8 @@ device really reports, which is why the offset, the clock ppm and the T/R deaf
 window stay `hardware`.
 """
 from __future__ import annotations
+from hfmodem.tests import evidence
+from hfmodem.tests.evidence import optional_path as evidence_path
 
 import ast
 from hashlib import sha256
@@ -18,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
@@ -158,6 +161,31 @@ def test_station_opens_requested_channels(monkeypatch, output_device):
         sa.close()
 
 
+def test_what_is_built_after_open_is_frozen_until_close(monkeypatch):
+    sa, _ = station(monkeypatch)
+    monkeypatch.setattr(FakeStream, "start", lambda self: self.run(audio._LAT_MEDIAN_N))
+    gc.unfreeze()
+    sa.open()
+    try:
+        hosts = [[] for _ in range(1000)]
+        sa.freeze()
+        assert not any(o is hosts for o in gc.get_objects())
+    finally:
+        sa.close()
+    assert gc.get_freeze_count() == 0
+
+
+def test_the_trace_says_when_the_breathing_window_opened(monkeypatch):
+    from hfmodem.core.cbtrace import CallbackTrace
+    sa, _ = station(monkeypatch)
+    sa.trace = CallbackTrace(capacity=16)
+    sa.breathe()
+    try:
+        assert 0 < sa.trace.breathed <= time.monotonic()
+    finally:
+        sa.close()
+
+
 def test_a_closed_station_leaves_nothing_frozen(monkeypatch):
     sa, _ = station(monkeypatch)
     monkeypatch.setattr(FakeStream, "start", lambda self: self.run(audio._LAT_MEDIAN_N))
@@ -237,7 +265,7 @@ def test_station_callback_failure_zeroes_all_channels(monkeypatch):
 def _fix23_stamps(*, varying=True, ages=None, packets=24):
     """The probe's 480/128 FIFO model, with raw median 128 and spread 480.
 
-    From working/windows-phase3/build/wasapi-probe/test_fix23_model.py:
+    From data/evidence/c540d6b35d8897f6cae92b0bb58cd36de14d6674d123733b6ac43193237e64e8
     capture padding is the next packet length, not capture age. The true
     2048-frame offset and packet ages are unavailable to StationAudio.
     """
@@ -1272,7 +1300,7 @@ def _sealed(rel: str) -> bool:
     this scan of active transmit code.
     """
     parts = rel.split("/")[:-1]
-    return (rel.startswith("working/ardop/reference/")
+    return ((evidence.RECORD / rel).resolve().is_relative_to(evidence_path('data/evidence/ec867fa5da22611b2657285b4a463c297c99a6e1d454269a263c75b82f6bf96e').resolve())
             or any(d.endswith("-disasm") for d in parts))
 
 
@@ -1296,7 +1324,7 @@ def _transmit_path(text: str) -> tuple[dict[str, str], int]:
 
 
 def _audio_archives():
-    ledger = REPO / "working/audio-source-archives.json"
+    ledger = evidence_path('data/evidence/4d1c9372c8cf9da4bfa62e195f3f23d6ecf5c8c4ddeb3e23b524a135e29c756d/audio-source-archives.json')
     if not ledger.is_file():
         return {}
     return {REPO / row["path"]: row["sha256"]
@@ -1411,6 +1439,12 @@ def test_audio_source_archives_are_exact_and_do_not_cover_neighbors(tmp_path, mo
     bad = "import sounddevice as sd\nsd.play([1])\n"
     archived.write_text(bad)
     neighbor.write_text(bad)
+    private_map = tmp_path / 'operator-data'
+    private_map.mkdir()
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(private_map))
+    (private_map / 'evidence-map.json').write_text(json.dumps(dict(schema=1, entries={
+        '4d1c9372c8cf9da4bfa62e195f3f23d6ecf5c8c4ddeb3e23b524a135e29c756d': dict(
+            location=str(working / 'audio-source-archives.json'), leaf='audio-source-archives.json')})))
     (working / "audio-source-archives.json").write_text(json.dumps({"archives": [{
         "path": "working/saved.py", "sha256": sha256(archived.read_bytes()).hexdigest()}]}))
     assert list(_python_sources(working)) == [neighbor]
@@ -1467,10 +1501,10 @@ def test_only_core_audio_hands_a_transmission_to_a_sound_card():
     a gate that fires on the reasoning is a gate people switch off.
 
     Only tracked files are walked (an export with no git walks everything): an
-    untracked archive of old trees under `working/` is the operator's disk, not
+    untracked archive of old trees under `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` is the operator's disk, not
     the project's source.
 
-    `working/` is walked too, though it is scratch and is excluded from ruff and
+    `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` is walked too, though it is scratch and is excluded from ruff and
     from pytest collection for being scratch. The bench instruments live there,
     and a probe there played every burst it ever
     transmitted short for exactly as long as this walk stopped at `tools/`. A
@@ -1883,3 +1917,135 @@ def test_stopped_output_does_not_report_buffered_packet_marks(monkeypatch, marke
     with pytest.raises(AudioError, match='output stream stopped'):
         play_drained(np.ones(1000), 1000, 'fake-out', marks=([0], seen.append))
     assert seen == [] and stream.closed
+
+
+def _opened(monkeypatch):
+    from hfmodem.core.cbtrace import CallbackTrace
+    sa, _ = station(monkeypatch)
+    monkeypatch.setattr(FakeStream, "start", lambda self: self.run(audio._LAT_MEDIAN_N))
+    sa.trace = CallbackTrace(capacity=1024)
+    sa.open()
+    return sa
+
+
+def _close_elsewhere(sa):
+    import threading
+    closer = threading.Thread(target=sa.close)
+    closer.start()
+    closer.join(20)
+
+
+def test_the_window_opens_with_the_stream_and_closes_with_it_from_any_thread(monkeypatch):
+    import threading
+    from hfmodem.core import gil
+    me = threading.get_ident()
+    sa = _opened(monkeypatch)
+    try:
+        assert gil._tool is not None and me in gil._due
+        assert 0 < sa.trace.breathed <= time.monotonic()
+    finally:
+        _close_elsewhere(sa)
+    assert gil._tool is None and me not in gil._due
+
+
+def test_the_polling_thread_joins_the_open_window_and_naps(monkeypatch):
+    import threading
+    from hfmodem.core import gil
+    sa = _opened(monkeypatch)
+    window, stamped = gil._tool, sa.trace.breathed
+    seen = {}
+
+    def tick():
+        pass
+
+    def poll():
+        sa.breathe()
+        me = threading.get_ident()
+        seen['joined'] = me in gil._due
+        due = gil._due[me][1]
+        end = time.monotonic() + 10 * gil.PERIOD
+        while time.monotonic() < end:
+            tick()          # a Python call is where the breather naps
+        seen['napped'] = gil._due.get(me, (None, due))[1] > due
+        seen['me'] = me
+
+    try:
+        worker = threading.Thread(target=poll)
+        worker.start()
+        worker.join(20)
+        assert seen['joined'] and seen['napped']
+        assert gil._tool == window and sa.trace.breathed == stamped
+    finally:
+        _close_elsewhere(sa)
+    assert gil._tool is None and seen['me'] not in gil._due
+
+
+def _worst_wait_under_a_joined_load(open_first, monkeypatch):
+    """The open-to-poll-start interval: a joined owner thread (the PTC's) loads
+    the interpreter before any thread has called `breathe`."""
+    import threading
+    from hfmodem.core import gil
+    from hfmodem.tests.core.test_gil import BURST_S, _starve, _waiter
+    sa = _opened(monkeypatch) if open_first else None
+    lags, stop = [], threading.Event()
+
+    def owner():
+        with gil.joined():
+            _starve(BURST_S)
+
+    waiter = threading.Thread(target=_waiter, args=(stop, lags), daemon=True)
+    waiter.start()
+    time.sleep(0.2)
+    lags.clear()
+    busy = threading.Thread(target=owner)
+    busy.start()
+    busy.join(10 * (BURST_S + 2))
+    stop.set()
+    waiter.join(20)
+    if sa is not None:
+        _close_elsewhere(sa)
+    assert lags, 'the waiter never ran'
+    return max(lags)
+
+
+@pytest.mark.realtime
+def test_a_joined_owner_cannot_starve_the_callback_once_the_stream_is_open(monkeypatch):
+    worst = _worst_wait_under_a_joined_load(True, monkeypatch)
+    assert worst < 0.015, f'the callback was kept out {worst * 1e3:.1f} ms with the stream open'
+
+
+@pytest.mark.realtime
+def test_the_same_owner_starves_it_with_no_window_open(monkeypatch):
+    from hfmodem.tests.timing import within
+    worst = _worst_wait_under_a_joined_load(False, monkeypatch)
+    within(worst, 'with no window a joined owner naps nowhere, as before open claimed it',
+           at_least=0.025)
+
+
+def test_a_lease_that_outlives_close_still_gives_the_window_back(monkeypatch):
+    from hfmodem.core import gil
+    from hfmodem.core.operations import LeaseTimeout
+    sa = _opened(monkeypatch)
+    close = sa.operations.close
+
+    def stuck(budget):
+        raise LeaseTimeout('a lease outlived the budget')
+    monkeypatch.setattr(sa.operations, 'close', stuck)
+    with pytest.raises(LeaseTimeout):
+        sa.close()
+    assert gil._tool is None
+    monkeypatch.setattr(sa.operations, 'close', close)
+    sa.close()
+
+
+def test_a_stream_that_fails_to_start_holds_no_window(monkeypatch):
+    from hfmodem.core import gil
+    sa, _ = station(monkeypatch)
+
+    def refuse(self):
+        raise RuntimeError('the device refused to start')
+    monkeypatch.setattr(FakeStream, "start", refuse)
+    with pytest.raises(RuntimeError, match='refused'):
+        sa.open()
+    assert gil._tool is None
+    gc.unfreeze()

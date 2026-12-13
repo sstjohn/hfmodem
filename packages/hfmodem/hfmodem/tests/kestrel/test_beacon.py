@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""VarAC's advanced beacon: the recorded frames, a station's emission,
+"""The VARA chat advanced beacon: the recorded frames, a station's emission,
 our synthesis, and the host's KISS port both ways."""
 import json
 from pathlib import Path

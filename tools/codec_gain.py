@@ -126,7 +126,7 @@ def find(name: str, scope: int = SCOPE_INPUT) -> int:
 
 
 def get_gain(did: int, scope: int = SCOPE_INPUT):
-    """Volume scalar for `scope`, trying the master element then channels 1/2."""
+    """Volume scalar for `scope`, trying the overall volume element, then channels 1/2."""
     for elem in (0, 1, 2):
         addr = _Addr(PROP_VOLUME, scope, elem)
         val = ctypes.c_float()

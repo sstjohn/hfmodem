@@ -1,5 +1,5 @@
 {
-  "source": "working/p4-oracle/kb5lzk-0926/kb5lzk-breakin-body.txt",
+  "source": "data/evidence/0077bf4cccdd17e5031b38245cc86c5107de9caac2bb05e831ac42aeae28e0ec/kb5lzk-breakin-body.txt",
   "transform": "invert every tracked bit; bit 0 = +1 on training phase",
   "order": "channel",
   "symbol_interleaver": "0xba890_840"

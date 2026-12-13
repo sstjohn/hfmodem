@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""VarAC chat at BW2300 and BW2750 between stations, 2026-10-22.
+"""VARA chat at BW2300 and BW2750 between stations, 2026-10-22.
 
 The recorded pair is a VARA HF link in CHAT ON; the faults are the pinned
 kestrel runs beside them."""
@@ -17,7 +17,7 @@ from hfmodem.kestrel.arq import phy
 from hfmodem.kestrel.host.server import HostSession
 from hfmodem.kestrel.host.vara_modem import VaraHostModem
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
-from .test_varac_answer_1020 import live
+from .test_vchat_answer_1020 import live
 
 HERE = Path(__file__).with_name('fixtures')
 WIDE = evidence.CORPUS / 'varac-chat-wide-1022'

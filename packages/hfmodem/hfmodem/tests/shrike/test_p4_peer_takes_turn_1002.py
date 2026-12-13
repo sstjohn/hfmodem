@@ -211,8 +211,8 @@ def test_1018_replay_keeps_grant_retry_budget_without_peer_tail():
                    for e in result['events'])
 
 
-def grant_machine(normal_ack='parity'):
-    m, a = machine(data='chirp',  normal_ack=normal_ack, breakin='body')
+def grant_machine():
+    m, a = machine(data='chirp', breakin='body')
     short = round(38.803*FS)
     m._short(short, 0)
     m.keyed()
@@ -228,7 +228,7 @@ def grant_machine(normal_ack='parity'):
 
 def take(m):
     at = 1968576
-    shared = (m._ack_chain, m._last_ack, m.acked_counter,
+    shared = (m._register, m._last_ack, m.acked_counter,
               m.first_body, m._peer_generation)
     obs = Observation(Kind.NORMAL, FS, 0, at, at, .805, 0., 0., placed=True,
                       peer_raster_tail=True)
@@ -236,7 +236,7 @@ def take(m):
     m.silence(round(41.932*FS)-m.lead)
     assert m.decide(round(41.932*FS)-m.lead) is None
     assert m.state == State.IRS_YIELD and m.grants == 1
-    assert (m._ack_chain, m._last_ack, m.acked_counter,
+    assert (m._register, m._last_ack, m.acked_counter,
             m.first_body, m._peer_generation) == shared
 
 
@@ -298,13 +298,14 @@ def test_1018_muted_take_restores_grant_clock(monkeypatch):
 
 
 def test_0058_slot_reply_keeps_existing_grant_path():
-    m, _ = machine(data='none', normal_ack='parity')
+    m, _ = machine(data='none')
     at = round(67.516*FS)
     m._body(at, 0x40, State.ISS_GRANT)
     m.keyed()
     m.first_body = False
     p = receive(m, round(68.446*FS), status=0, responds_to=at)
-    assert (p.kind, p.word, p.state) == (Kind.WORD, 'V27', State.IRS_ANSWER)
+    # An empty body carries no turn data; read, it draws X27 (k0003 1456.911).
+    assert (p.kind, p.word, p.state) == (Kind.WORD, 'X27', State.IRS_ANSWER)
     assert m.grants == 1
 
 

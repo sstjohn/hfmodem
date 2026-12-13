@@ -157,6 +157,10 @@ class Identity:
     This scheduler requests identification at the end of a communication and at
     the configured interval during one. The default leaves a margin below ten
     minutes so the last frame in hand can finish before the next identification.
+    Nothing is owed until something unidentified goes out: an idle station, or
+    one whose last emission named it, keys no ID. An attended session keys the
+    ID its own transmissions owe; anything else the station sent is the
+    station's to identify, attended session or not.
     """
 
     def __init__(self, mycall: str, *, interval_s: float = 540.0,
@@ -166,14 +170,25 @@ class Identity:
         self.mode = mode
         self.tone_hz = tone_hz
         self._last = time.monotonic()
+        self._unidentified = False
+        self._station_owes = False
         self._in_communication = False
         #: Where an owed end-of-contact ID may key, or None for at once.
         self.hold = None
 
     def note_sent(self) -> None:
         # `due` clears before its hold does: the producer reads both unlocked.
+        self._unidentified = self._station_owes = False
         self._last = time.monotonic()
         self.hold = None
+
+    def note_transmitted(self, *, attended=False) -> None:
+        """An emission that did not identify the station went out. The interval
+        runs from the first of them, not from an ID long before."""
+        if not self._unidentified:
+            self._last = time.monotonic()
+        self._unidentified = True
+        self._station_owes |= not attended
 
     def begin(self) -> None:
         self._in_communication = True
@@ -192,11 +207,17 @@ class Identity:
         else:
             self.hold = hold
             self._last = time.monotonic() - self.interval_s
+            self._unidentified = self._station_owes = True
 
     @property
     def due(self) -> bool:
-        return (self.mode != "none"
+        return (self.mode != "none" and self._unidentified
                 and time.monotonic() - self._last >= self.interval_s)
+
+    @property
+    def station_owes(self) -> bool:
+        """Due, for something the station sent rather than an attended session."""
+        return self.due and self._station_owes
 
     def burst(self, rate: int = 48000) -> np.ndarray:
         return cwid.audio(self.mycall, fs=rate, tone_hz=self.tone_hz)
@@ -256,6 +277,9 @@ class TxArbiter:
         self.sent = self.dropped_late = self.refused = 0
         self._active_protocols = lambda: ()
         self.disabled = set()
+        #: Protocols whose chat is parked: refused like a disabled one, and a scanner
+        #: hold one of them takes only keeps it from calls, so the rig stays with the rest.
+        self.parked = set()
         self.last_sent = {}
         self._history = TransmitHistory()
         self._polling = threading.local()
@@ -353,7 +377,7 @@ class TxArbiter:
             with self._contact_lock:
                 if not self._contact_authorized(authority, fence):
                     return None
-                if protocol in self.disabled:
+                if protocol in self.disabled or protocol in self.parked:
                     return None
                 if receive_epoch is not None and receive_epoch != self._receive_boundary[0]:
                     return None
@@ -365,7 +389,7 @@ class TxArbiter:
                     return token
                 if (receive_epoch is not None and receive_epoch != self._receive_boundary[0]
                         or self._closed or self._owner is not None
-                        or self._contact is not None or self._scan_hold is not None
+                        or self._contact is not None or self._scan_blocks()
                         or protocol in self.disabled
                         or set(self.active_protocols()) - {protocol}
                         or self.identity is not None and self.identity.due
@@ -391,8 +415,24 @@ class TxArbiter:
             return self._contact[0] if self._contact else None
 
     @property
+    def idle(self):
+        """No key, lease or retune hold is in hand."""
+        return self._owner is None
+
+    @property
     def scan_held(self):
         return self._scan_hold is not None
+
+    def _scan_blocks(self):
+        return self._scan_hold is not None and self._scan_hold[0] not in self.parked
+
+    def park(self, protocol):
+        with self._admit:
+            self.parked.add(protocol)
+
+    def unpark(self, protocol):
+        with self._admit:
+            self.parked.discard(protocol)
 
     @property
     def receive_boundary(self):
@@ -427,7 +467,8 @@ class TxArbiter:
                 return None
             token = object()
             self._scan_hold = (protocol, token)
-            self._retire_receive()
+            if protocol not in self.parked:
+                self._retire_receive()
             return token
         finally:
             self._admit.release()
@@ -436,7 +477,8 @@ class TxArbiter:
         with self._admit:
             if self._scan_hold is None or self._scan_hold[1] is not token:
                 raise ValueError('scanner lease does not belong to this token')
-            self._retire_receive()
+            if self._scan_hold[0] not in self.parked:
+                self._retire_receive()
             self._scan_hold = None
 
     @property
@@ -478,6 +520,8 @@ class TxArbiter:
             return
         if request.protocol in self.disabled:
             raise Refused(f"{request.protocol} is disabled on this station")
+        if request.protocol in self.parked:
+            raise Refused(f"{request.protocol} is parked")
         if request.expires is not None and time.monotonic() >= request.expires:
             raise Refused("request expired")
         if isinstance(request.state, RequestState) and request.state.value == "cancelled":
@@ -518,14 +562,15 @@ class TxArbiter:
         self._wake.set()
 
     @contextmanager
-    def try_hold(self, *, scan_token=None):
-        """Reserve a retune through the same owner as finite and leased TX."""
+    def try_hold(self, *, scan_token=None, protocol=None):
+        """Reserve a retune through the same owner as finite and leased TX;
+        a parked `protocol` gets none."""
         self._not_from_owner_poll()
         flight = None
         with self._admit:
-            if (not self._closed and self._owner is None
+            if (not self._closed and self._owner is None and protocol not in self.parked
                     and self.contact_protocol is None and not tuple(self.active_protocols())
-                    and (self._scan_hold is None or self._scan_hold[1] is scan_token)):
+                    and (not self._scan_blocks() or self._scan_hold[1] is scan_token)):
                 self._owner = TxRequest(ERRAND, -1, protocol="hold")
                 self._flight = flight = _Flight(self._owner)
                 self._retire_receive()
@@ -553,7 +598,7 @@ class TxArbiter:
                     and self._contact_authority == authority and self._contact_fence is fence
                     and self._contact_authorized(authority, fence) and paused()
                     and self._owner is None and self._flight is None
-                    and self._scan_hold is None and protocol not in self.disabled
+                    and not self._scan_blocks() and protocol not in self.disabled | self.parked
                     and not (set(self.active_protocols()) - {protocol})
                     and (not self.rig.keyed if getattr(self.rig, 'asynchronous', False)
                          else getattr(self.rig, 'line_state', None) == 'low')):
@@ -746,7 +791,7 @@ class TxArbiter:
                 logging.getLogger(__name__).exception('PTT host notification failed')
 
     def _check_scan_hold(self, req):
-        if self._scan_hold is not None:
+        if self._scan_blocks():
             raise Refused(f'{req.protocol}: scanner lease held by {self._scan_hold[0]}')
 
     def _wait_dac(self, frame, *, request=None, **kwargs):
@@ -859,12 +904,18 @@ class TxArbiter:
                 else:
                     self.sent += 1
                 self.last_sent[req.protocol] = end
-                if self.identity is not None and req.protocol == 'ident':
-                    self.identity.note_sent()
+                if self.identity is not None:
+                    if req.protocol == 'ident':
+                        self.identity.note_sent()
+                    else:
+                        self.identity.note_transmitted(attended=self._attended(req.authority[0]))
             return end
         except BaseException as exc:
             stopped = flight.stop.is_set()
             if flight.key_started is not None:
+                if self.identity is not None:
+                    # Cut short or not, it went out and named nobody.
+                    self.identity.note_transmitted(attended=self._attended(req.authority[0]))
                 with self._admit:
                     self._halt_locked(flight, "stopped" if stopped else str(exc))
                 self._await_finish(flight)
@@ -1196,23 +1247,38 @@ class TxArbiter:
         self.identity.note_sent()
         return end
 
-    def identify_if_free(self, emission):
+    def identify_if_free(self, emission, *, at=None, done=lambda failure: None):
+        """Send the ID on the errand thread, one at a time; `done` hears how it went, there.
+
+        `emission` may be a callable the errand resolves once admitted.
+        """
         self._not_from_owner_poll()
-        if self.identity is None or not self.identity.due or self._attended(None):
+        # An attended session keys the ID it owes; the station keys its own,
+        # but never inside a contact an attended session holds.
+        if self.identity is None or not (self.identity.station_owes if self._attended(None)
+                                         else self.identity.due):
+            return False
+        with self._contact_lock:
+            held = self._contact_authority
+        if held is not None and self._attended(held[0]):
             return False
         with self._admit:
             if self._owner is not None or self._closed or (
                     self._errand is not None and self._errand.is_alive()):
                 return False
             request = TxRequest(ERRAND, -1, protocol="ident",
-                                emission=emission, settle_s=self.settle_s)
+                                emission=emission, at=at, settle_s=self.settle_s)
             def identify():
                 try:
+                    if callable(emission):
+                        request.emission = emission()
                     request.audio = self.identity.burst()
                     self.submit(request)
                     self.identity.note_sent()
-                except (Refused, BurstInvalidated, RigError):
-                    pass
+                except Exception as exc:            # noqa: BLE001  done hears every failure, a dial read's too
+                    done(exc)
+                else:
+                    done(None)
             self._errand = threading.Thread(target=identify, name="tx-ident", daemon=True)
             self._errand.start()
             return True

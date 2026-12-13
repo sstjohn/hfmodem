@@ -21,6 +21,24 @@ requires_live_sources = unittest.skipUnless(
 
 
 class RecordedExchange(unittest.TestCase):
+    def test_source_resolution_keeps_existing_local_locations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bases = [root, root/'captures', root/'operator-data'/'captures']
+            for index, base in enumerate(bases):
+                base.mkdir(parents=True, exist_ok=True)
+                path = base / f'record-{index}.bin'
+                path.write_bytes(b'retained input')
+                entry = {'source_recording': {'path': path.name}}
+                self.assertEqual(exchange.source_path(entry, root), path)
+            home = root / 'home'
+            captures = home / 'radio/captures'
+            captures.mkdir(parents=True)
+            (captures / 'station.bin').write_bytes(b'retained input')
+            with patch.object(Path, 'home', return_value=home):
+                entry = {'source_recording': {'path': 'station.bin', 'store': 'station-captures'}}
+                self.assertEqual(exchange.source_path(entry, root), captures/'station.bin')
+
     @requires_live_sources
     def test_refresh_preserves_independent_replay_views_and_adds_original_rx_evidence(self):
         import sys

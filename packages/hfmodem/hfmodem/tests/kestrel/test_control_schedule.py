@@ -4,7 +4,7 @@
 import numpy as np
 import pytest
 
-from hfmodem.kestrel.rx.control_schedule import ControlSchedule, HardScores, SoftScores
+from hfmodem.kestrel.rx.control_schedule import REACH, ControlSchedule, HardScores, SoftScores
 from hfmodem.kestrel.rx.bw500_features import FeatureTrack
 
 
@@ -141,7 +141,7 @@ def source(n, seed=9):
 
 def scalar_fit(s, tones, pre, first, stop, low, high):
     best = None
-    for shift in range(-2, 3):
+    for shift in range(-REACH, REACH + 1):
         for start in range(low, high + 1):
             c = m = 0
             for k in range(pre, len(tones)):
@@ -168,11 +168,11 @@ def test_incremental_entry_expiry_and_aliases(pre):
             rows = [round((start * 32 + k * 2048 + 16) / 32) for k in range(pre, 5)]
             valid = [r for r in rows if first <= r < stop and s.clear[r % 8192, 0] >= 2]
             assert a.counts[start % 8192] == len(valid)
-            for shift in range(-2, 3):
+            for shift in range(-REACH, REACH + 1):
                 expect = sum(first <= row < stop and s.clear[row % 8192, 0] >= 2
                              and s.bins[row % 8192, 0] == tones[k] + shift
                              for k, row in zip(range(pre, 5), rows))
-                assert a.matches[start % 8192, shift + 2] == expect
+                assert a.matches[start % 8192, shift + REACH] == expect
     before = a.entries, a.expiries
     a.advance(s, 193, 713)
     assert before == (a.entries, a.expiries)

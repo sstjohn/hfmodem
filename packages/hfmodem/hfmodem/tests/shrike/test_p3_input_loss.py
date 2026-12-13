@@ -48,8 +48,15 @@ class _Live:
     fs = FS
 
     def __init__(self):
-        self.lost = self.xruns = 0
-        self.lost_at = []
+        self.lost = self.air_lost = self.xruns = 0
+        self.lost_at, self.air_at = [], []
+
+    def lose(self, at, step, air=True):
+        self.lost += step
+        self.lost_at.append((at, step, .0027))
+        if air:
+            self.air_lost += step
+            self.air_at.append((at, step))
 
 
 def test_the_cycle_says_where_the_input_lost_air_before_it_keys(tmp_path, capsys):
@@ -57,7 +64,7 @@ def test_the_cycle_says_where_the_input_lost_air_before_it_keys(tmp_path, capsys
     evidence = onair._CycleEvidence(live, None, g, tmp_path)
     evidence.input_loss("hold_83")
     assert g.p3_control_refusal(32) is None
-    live.lost, live.lost_at = LOST, [(5_360_000, LOST, 3.21)]
+    live.lose(5_360_000, LOST)
     evidence.input_loss("hold_84")
     out = capsys.readouterr().out
     assert "the input lost 153904 samples (3206 ms) at hold_84" in out
@@ -65,9 +72,10 @@ def test_the_cycle_says_where_the_input_lost_air_before_it_keys(tmp_path, capsys
     assert g.p3_control_refusal(32) is None
     evidence.input_loss("hold_85")
     assert "hold_85" not in capsys.readouterr().out
-    live.lost, live.lost_at = LOST + 960, [(5_360_000, LOST, 3.21), (5_500_000, 960, 0.0027)]
+    live.lose(5_500_000, 960, air=False)
     evidence.input_loss("hold_86")
-    assert "960 samples @5500000 clock-step" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "960 samples @5500000 clock-step" in out and "CAPTURE LOSS" not in out
 
 
 def test_fifty_capture_losses_each_print_a_bounded_line(tmp_path, capsys):
@@ -75,8 +83,7 @@ def test_fifty_capture_losses_each_print_a_bounded_line(tmp_path, capsys):
     evidence = onair._CycleEvidence(live, None, corroborated(), tmp_path)
     for event in range(1, 51):
         step = 960 + event
-        live.lost += step
-        live.lost_at.append((5_360_000 + event * FS, step, 0.03))
+        live.lose(5_360_000 + event * FS, step)
         evidence.input_loss(f"hold_{event}")
     lines = [line for line in capsys.readouterr().out.splitlines() if "CAPTURE LOSS:" in line]
     assert len(lines) == 50
@@ -90,17 +97,16 @@ def test_fifty_capture_losses_each_print_a_bounded_line(tmp_path, capsys):
 def test_capture_loss_shows_only_the_three_largest_new_gaps(tmp_path, capsys):
     live = _Live()
     evidence = onair._CycleEvidence(live, None, None, tmp_path)
-    live.lost, live.lost_at = LOST, [(5_360_000, LOST, 3.21)]
+    live.lose(5_360_000, LOST)
     evidence.input_loss("hold_01")
     capsys.readouterr()
-    gaps = [(5_500_000 + k * FS, step, silence) for k, (step, silence) in enumerate(
-        [(960, .03), (4800, .11), (1920, .05), (3840, .0027), (2880, .07)])]
-    live.lost += sum(step for _, step, _ in gaps)
-    live.lost_at.extend(gaps)
+    for k, (step, air) in enumerate(
+            [(960, True), (4800, True), (1920, True), (3840, False), (2880, True)]):
+        live.lose(5_500_000 + k * FS, step, air)
     evidence.input_loss("hold_02")
     line = capsys.readouterr().out.splitlines()[0]
-    assert "the input lost 14400 samples" in line
-    assert f"{live.lost} samples for the session so far" in line
+    assert "the input lost 10560 samples" in line
+    assert f"{live.air_lost} samples for the session so far" in line
     assert line.endswith("4800 samples @5548000 air-missing, "
                          "3840 samples @5644000 clock-step, "
                          "2880 samples @5692000 air-missing, +2 more")
@@ -108,8 +114,7 @@ def test_capture_loss_shows_only_the_three_largest_new_gaps(tmp_path, capsys):
     assert len(line) < 300
     evidence.input_loss("hold_03")
     assert "CAPTURE LOSS" not in capsys.readouterr().out
-    live.lost += 128
-    live.lost_at.append((5_800_000, 128, .01))
+    live.lose(5_800_000, 128)
     evidence.input_loss("hold_04")
     line = capsys.readouterr().out.splitlines()[0]
     assert line.endswith("128 samples @5800000 air-missing")
@@ -119,17 +124,17 @@ def test_capture_loss_shows_only_the_three_largest_new_gaps(tmp_path, capsys):
 def test_loss_summary_keeps_the_gate_and_reserves_gap_classifications_for_details():
     live = _Live()
     assert onair._loss_seen(live) is None
-    live.lost, live.lost_at = LOST + 960, [
-        (5_360_000, LOST, 3.21), (5_500_000, 960, .0027)]
+    live.lose(5_360_000, LOST)
+    live.lose(5_500_000, 960, air=False)
     summary = onair._loss_seen(live)
+    assert f"{LOST} samples (3206 ms) of air the stream never got" in summary
     assert f"{live.lost} samples" in summary
     assert "at sample" not in summary
     details = onair._loss_seen(live, details=True)
-    assert ("at sample 5360000, where the driver went 3210 ms without calling us: "
-            "air missing from the stream") in details
-    assert ("at sample 5500000, between two callbacks 2.7 ms apart: "
-            "the stream clock stepped, not the air") in details
-    live.lost, live.xruns, live.xrun_at = 0, 1, 1234
+    assert f"{LOST} samples at sample 5360000, stamped {LOST}: air missing from the stream" in details
+    assert ("960 samples at sample 5500000, no block flagged and the callbacks "
+            "ran through it: the stream clock stepped, not the air") in details
+    live.lost, live.air_lost, live.xruns, live.xrun_at = 0, 0, 1, 1234
     assert onair._loss_seen(live) == "1 driver xrun(s), first at sample 1234"
 
 

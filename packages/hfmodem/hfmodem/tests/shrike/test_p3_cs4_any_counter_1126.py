@@ -13,7 +13,7 @@ def ws8eoc(**cfg):
     # Replaying only the first CS4 avoids feeding answers to duplicates that
     # the corrected ISS never sends. The 626-byte watermark and 425 bytes
     # already acknowledged (:751) leave 165 queued behind the 36-byte field.
-    # operator-data/working/onair-20261126T141621235264Z-f75a7340-b149-498c-a43b-ca653e40b819/
+    # data/evidence/102153080a28a685c5d0891f2fcd4ec9e2b9dd6e4888b2256c7be931eae57183/
     # pactor-current-ws8eoc-80-force-20261126T141620Z--f75a7340-b149-498c-a43b-ca653e40b819.log
     # :744 seq=0 SL1; :755/:773 CS4; :762/:780 repeats; :791 CS1 ACK.
     words, fields = recorded('20261126T141620Z', 744, 791)
@@ -38,8 +38,8 @@ def test_ws8eoc_f75a7340_default_cs4_acknowledges_seq0_and_climbs():
 def test_corpus_k4msu_bde20ee7_default_cs4_matches_stock_even_counter_advance():
     # This stock ISS is one of A5's 77 even-counter climbs, so its next
     # readable field pins ACK semantics independently of our ISS's policy.
-    # working/p3-deepdive-1110/recordings/census/packet-opportunities.csv.gz
-    # operator-data/working/onair-20261027T044541374673Z-bde20ee7-b757-43de-b25c-2cb44a714cbb/
+    # data/evidence/27b0c2fb5dcd1a406174c5392bf9219d8cb5dca53f0150e3558c4914ead2dfe2
+    # data/evidence/1b59785b99a18bf4f5e8c0d13df024dde09f009ab25902cf9c5cf839f0efaeac/
     # pactor-current-k4msu-80-sense-20261027T044541Z--bde20ee7-b757-43de-b25c-2cb44a714cbb.log
     # :531 RX SL2 short seq=0 23B; :542 TX CS4; :553 RX SL3 short seq=1 1B.
     host, seam = scene('K4MSU', sl=2, seq=0, sent=23, queued=1, long_cycle=False)

@@ -15,7 +15,7 @@ turnaround, and a Winlink exchange turns the link around every few lines.
 
 Both shapes on file are one packet from the same banner. KB5LZK walked
 `RMS Tri`/`mode 1.4`/`.2.0 KB5`/`LZK at t`/`he Arkan` through on 2026-08-22
-(`working/night-17-kb5lzk-pactor-40m-2026-08-22.log:284-508`) with no changeover
+(`data/evidence/291ca595a75f6668872986b512c3e746f64fb247d0f8f6021ea0e5da76ad46db/night-17-kb5lzk-pactor-40m-2026-08-22.log:284-508`) with no changeover
 in the middle of it; put one there -- which is what an attached app does the
 moment it has a line to send (`ptc.PtcHost.app_turns`) -- and the counter-0
 packet behind it is the one that goes. VE1YZ's 2026-09-02 session is the same

@@ -13,7 +13,7 @@ escalation whichever modem is holding the key.
 The record behind it: on 2026-08-13 every armed VARA attempt held ~8.4 s of
 carrier past its last sample while rigctld accepted ``T 0`` and went silent,
 and the keying line read LOW at once, eight of eight
-(`working/rig-session-20260813-*`). So no daemon is on the transmit path at
+(`data/evidence/6a683d66b44e7fd69e287b3235f34ee9f8860d7c31f2b6b75b5735233de78fd4`). So no daemon is on the transmit path at
 all: the line is keyed and unkeyed by ioctl, its readback is the verdict, and a
 line that will not read low alarms and retires the rig.
 

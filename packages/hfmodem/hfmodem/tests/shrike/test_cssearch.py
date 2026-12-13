@@ -7,7 +7,7 @@ shrike read a PACTOR-1 control signal at one predicted instant, half a bit eithe
 side, because the one written record of the read does exactly that -- `receive_cs`
 at hfkernel/fsk/pactor.c:745, twelve bit periods from a latched instant with no
 search. The 1990 description does not say that. It gives a 0.29 s
-`Fenster fuer Kontrollsignalempfang` for a 0.12 s signal and has the master SEARCH
+`Fenster fuer Kontrollsignalempfang` for a 0.12 s signal and has the caller SEARCH
 it, and nothing in this station's record tests the narrow reading: 149 `[ack]`
 lines and the largest 2.1 ms out, so no codeword has ever been placed outside the
 anchor to see what happens to it (`test_ackoff`).

@@ -1,0 +1,19 @@
+{
+  "source": "14120 kHz FTDX10 receive channel, 2026-12-11, s16le mono 48 kHz capture starting 15:46:14.3 UTC (the NC3Z/KJ5XF findings recording)",
+  "source_rate": 48000,
+  "true_start_s": 334.3,
+  "true_end_s": 338.8,
+  "source_first_sample": 16046400,
+  "output_rate": 12000,
+  "resample": [
+    1,
+    4
+  ],
+  "sha256": "b8092786946551d85c25a96d12e62eb4fbf313c73265dbc8fcb7d4874056c492",
+  "call": "KJ5XF Robust Call to NC3Z, frame start 0.50 s, inverted, +4.2 Hz",
+  "slots": {
+    "0": "call; NC3Z FSK answer entry 0 at +0.944 s",
+    "1": "KJ5XF k9 opening, swapped; NC3Z P2 CS1 at +0.922 s",
+    "2": "KJ5XF level-2 callsign packet status 0x12 kj5xf, home; NC3Z P2 entry 7 at +0.922 s"
+  }
+}

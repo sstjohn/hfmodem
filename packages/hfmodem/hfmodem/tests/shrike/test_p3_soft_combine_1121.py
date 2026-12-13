@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """K4MSU 11-21's six held fields and WS8EOC 11-14 05:42's TX[47] leak."""
+from hfmodem.tests.evidence import optional_path as evidence_path
 import importlib.util
 import json
 import os
@@ -20,7 +21,7 @@ from hfmodem.tests import evidence
 from hfmodem.tests.shrike.onair_support import _Session
 
 ROOT = Path(__file__).resolve().parents[5]
-EVIDENCE = ROOT / 'working/p3-combine-evidence-1121'
+EVIDENCE = evidence_path('data/evidence/f732a18f58b0e0c107dce433b6415ed7e324046096593effbd2391c38f728537')
 ARMS = {
     '042144': 'onair-20261121T042144874851Z-acb708ee-6b20-4d5a-be8c-e6250346fb17',
     '044431': 'onair-20261121T044431002547Z-032e9331-b1cd-4b75-8fb3-d730a8133876',
@@ -36,7 +37,7 @@ STALLS = [('042144', 217.10, 2, 2), ('042144', 258.35, 2, 3),
 def negative_control(monkeypatch):
     """The sized negative control's own search and store, from its evidence script.
 
-    `working/` never ships, so a published tree skips naming the script; a
+    `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` never ships, so a published tree skips naming the script; a
     development tree promises it, and there its absence fails.
     """
     script = EVIDENCE / 'negctl.py'
