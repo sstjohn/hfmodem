@@ -41,7 +41,7 @@ def test_schema_and_resolved_config():
     config = result['config']
     assert {key for key in vars(args) if key.startswith('p4_')} <= config.keys()
     assert config['p4_arm'] == 'chain-a' and config['p4_opening'] == [7, 38]
-    assert config['hold'] == 12
+    assert config['hold'] == onair.MAIL_HOLD_CYCLES
     assert config['tx_latency_ms'] == 12. and config['p4_answer_residual_ms'] == 3.
     timing = config['timing_plan']
     assert timing['scheduled_offset_s'] == pytest.approx(ANSWER_S - .015)

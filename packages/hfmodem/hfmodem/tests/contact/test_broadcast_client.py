@@ -218,7 +218,7 @@ def test_no_kiss_port_has_no_fallback_or_write():
     d.do('/all hello')
     assert d.sent == before and not d.session.broadcast.active
     assert d.session.broadcast.possibly_outstanding == 0
-    assert any('the host has no KISS port; enable KISS in VARA' in line for line in d.said)
+    assert any('the host has no KISS port; enable KISS in Kestrel' in line for line in d.said)
 
 
 @pytest.mark.parametrize('channel', ['slot 11', 'cf'])
@@ -462,7 +462,7 @@ def test_declining_existing_command_keeps_broadcast_slot_and_warning(command):
 @pytest.mark.parametrize('saved_slot', [False, True])
 def test_mail_collection_warns_once_and_waits_for_acknowledgement(saved_slot):
     d = desk()
-    target = 14106500 if saved_slot else 14105000
+    target = 14106500 if saved_slot else 14105750
     if saved_slot:
         from hfmodem.tests.contact.test_mail_collection import notice
         notice(d, source='K1ABC', dial=target)
@@ -670,7 +670,7 @@ def test_completed_all_call_preserves_retune_acknowledgement(accepted):
 @pytest.mark.parametrize('saved_slot', [False, True], ids=['cf', 'saved-slot'])
 def test_completed_all_mail_collection_preserves_retune_acknowledgement(accepted, saved_slot):
     d, _ = completed_broadcast_with_keyer()
-    target = 14106500 if saved_slot else 14105000
+    target = 14106500 if saved_slot else 14105750
     if saved_slot:
         from hfmodem.tests.contact.test_mail_collection import notice
         notice(d, source='K1ABC', dial=target)
@@ -876,6 +876,7 @@ def test_call_replaces_outgoing_after_confirmation_without_identifying(outgoing,
 @pytest.mark.parametrize('accepted', [True, False], ids=['accept', 'refuse-then-accept'])
 def test_completed_notice_operator_qsy_preserves_retune_acknowledgement(accepted):
     d, _ = notice_link_with_yielding_identification()
+    d.receive('hello')
     command = '/qsy 2'
     dial, tunes = request_completed_retune(d, command)
     acknowledge_completed_retune(d, dial, tunes, command, accepted)
@@ -1202,6 +1203,7 @@ def test_linked_qsy_also_requires_acknowledgement_of_an_earlier_kiss_write():
     start(d, directed=True)
     d.do('/stop')
     d.hear('CONNECTED W9SSJ K2ABC 500')
+    d.receive('hello')
     before = d.tunes[:], d.texts[:]
     d.do('/qsy 2')
     assert (d.tunes, d.texts) == before and d.session.steps is None
@@ -1617,3 +1619,23 @@ def test_two_writes_after_stop_still_warn_with_count_two():
     d.do('/all off')
     assert any('2 frames written to the host may still key on the new frequency' in x for x in d.said)
     assert d.flow.dial == 14105750
+
+
+@pytest.mark.parametrize('command, purpose', [('/beacon now', 'the beacon'),
+                                             ('/beacon hop 40 every 15 min', 'the hop'),
+                                             ('/band 20', 'the band change')])
+def test_operator_command_ends_broadcast_hold(command, purpose):
+    d = desk()
+    d.do('/all cf')
+    d.session.command(command)
+    assert d.session.broadcast.selected is None
+    assert f'broadcast hold ended for {purpose}' in d.said
+
+
+def test_automatic_beacon_refusal_names_broadcast_hold():
+    from hfmodem.contact.vchat import HostError
+    d = desk()
+    d.do('/all cf')
+    with pytest.raises(HostError, match='broadcast hold active; /all off'):
+        d.session.beacon_now()
+    assert d.session.broadcast.selected == d.flow.dial

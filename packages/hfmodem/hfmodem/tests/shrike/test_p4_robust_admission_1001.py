@@ -39,7 +39,8 @@ def test_2031_full_walsh_v53_is_admitted(at, coherence, partial):
     assert field['coherence'] == pytest.approx(coherence, abs=.0001)
     rx, obs = placed('2031', at, 2.63, partial)
     assert obs is not None and obs.kind == Kind.SHORT
-    assert (obs.value, obs.walsh_peak, obs.provisional) == (53, 64, partial)
+    assert obs.header in ('A', 'B')
+    assert (obs.value, obs.walsh_peak, obs.provisional) == (53, 64, False)
     assert abs(obs.stream_sample / FS - at) < .003
     assert rx.packet_read['reason'] == 'decoded'
 
@@ -60,7 +61,7 @@ def test_2031_short_raster_delivers_both_weak_copies_and_the_later_control():
     rx.note_emission(Emission(Kind.WORD, Role.IRS, round((61.004 - .33) * FS), .244))
     turn, _ = machine()
     turn.state = State.IRS_ANSWER
-    received, answers = [], []
+    received, answers, keyed_at = [], [], []
     audio = capture('2031')
     for at in (61.004, 62.254, 63.504, 64.754, 66.004, 67.254):
         origin, early, end = (round(t * FS) for t in (at - .05, at + .81, at + .85))
@@ -75,15 +76,16 @@ def test_2031_short_raster_delivers_both_weak_copies_and_the_later_control():
         if proposal is not None:
             sent = turn.keyed()
             answers.append(sent.word)
+            keyed_at.append(sent.stream_sample/FS)
             rx.note_emission(Emission(sent.kind, Role.IRS, sent.stream_sample, .244))
         rx.new_cycle(at=end)
     assert [value for _, value in received] == [49, 49, 53, 53, 53]
     assert [at for at, _ in received] == pytest.approx(
         [61.004, 62.254, 63.504, 64.754, 67.254], abs=.003)
-    # v49 and v53 draw U27 as the shorts from 48 up do (k0003 1476.211,
-    # o0802 1722.410), and X27 behind our U27 so that no word answers a
-    # decoded copy twice running (WS8EOC-80 12-11 06:02Z).
-    assert answers == ['U27', 'X27'] * 2 + ['U27']
+    # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+    # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
+    assert answers == ['U27'] * 3
+    assert keyed_at == pytest.approx([61.924, 64.424, 68.160], abs=.003)
 
 
 @pytest.mark.parametrize('at', [34.744, 93.494, 149.743])

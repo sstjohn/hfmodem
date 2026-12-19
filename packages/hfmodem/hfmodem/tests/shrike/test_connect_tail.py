@@ -21,6 +21,11 @@ LATE_CS1 = Path(__file__).with_name('fixtures') / 'ws8eoc-0913-late-cs1.wav'
 def session(tmp_path, monkeypatch, *, replies=0, retries=20, cycles=2,
             interrupt_tail=None, reply_delay=0, reply_audio=None, cwid_optional=False):
     clock, rig, keys = Clock(), _Rig(), []
+    # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd), N5TW
+    # 12-16 21:17Z: a connected P1 link now ends only at the stock MAXErr of
+    # 70 undecoded cycles, so the bench must outlast that limit and the ID.
+    clock.audio = np.zeros(130 * onair.FS, np.float32)
+    clock.limit = clock.audio.size
     monkeypatch.setattr(onair.ota, 'Rig', lambda *a, **kw: rig)
     monkeypatch.setattr(onair.ota, 'find_rigctl', lambda *_a: 'fake-rigctl')
     monkeypatch.setattr(onair.ota, 'ptt_device', lambda *a, **kw: None)
@@ -106,7 +111,10 @@ def test_late_peer_connects_and_gets_data_instead_of_cw(
     first_data = next(k for k in keys if k[0].startswith('P1 pkt#1'))
     assert (first_data[1] - keys[0][1]) % round(1.25 * onair.FS) == 0
     assert closing_ids(keys) == (0 if optional else 1)
-    assert '** CONNECTED to' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert '** CONNECTED to' in out
+    # The QRT follows the stock 70 undecoded cycles, not the end of the bench.
+    assert '-> QRT' in out and 'the replay ran out of audio' not in out
 
 
 def test_one_unconfirmed_late_codeword_does_not_connect(tmp_path, monkeypatch, capsys):
@@ -125,6 +133,7 @@ def test_candidate_near_tail_deadline_gets_time_to_confirm(
     trace = capsys.readouterr().out
     assert 'exact candidate extends listening' in trace
     assert '** CONNECTED to' in trace
+    assert '-> QRT' in trace and 'the replay ran out of audio' not in trace
 
 
 @pytest.mark.skipif(not LATE_CS1.exists(),

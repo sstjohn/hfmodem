@@ -56,7 +56,7 @@ def test_file_offer_timeout_is_unknown_and_spends_family(tmp_path, action):
     pump(port, lambda: req.id in port._results)
     result = terminal(port, events, req)
     assert result.state == 'unknown'
-    assert port.preflight(action).reason_code == 'reconnect-required'
+    assert port.preflight(action).reason_code != 'reconnect-required'
     desk.session.files.end('test complete')
 
 
@@ -166,16 +166,16 @@ def test_email_timeout_is_unknown_and_late_er_cannot_change_terminal():
     port.poll(0)
     result = terminal(port, events, req)
     assert result.state == 'unknown'
-    assert port.preflight(s.EmailSend('old', 0)).reason_code == 'reconnect-required'
+    assert port.preflight(s.EmailSend('old', 0)).reason_code == 'draft-stale'
     desk.receive('<ER>')
     assert terminal(port, events, req) == result
 
 
-def test_queued_bbs_list_retains_context_through_sent_timeout():
+def test_bbs_list_on_calling_frequency_sends_and_retains_timeout_context():
     desk, port, events = adapter(connected=True)
     desk.flow.dial = v.CALLING_HZ[20]
     req, initial = execute(port, s.BBSList())
-    assert initial.stage == 'queued'
+    assert initial.stage == 'waiting' and req.id in port._sent
     desk.flow.dial = 14106500
     port.poll(0)
     assert req.id in port._sent and '<BLR>' in desk.texts[-1]
@@ -196,16 +196,17 @@ def test_directory_response_has_semantic_success_or_rejection(reply, state):
     assert result.result.result == ('complete' if state == 'done' else 'rejected')
 
 
-def test_legacy_tag_blr_contaminates_typed_directory_attribution():
+def test_operator_directory_after_legacy_request_warns_and_queues():
     desk, port, _ = adapter(connected=True)
     port.legacy_line('/tag BLR')
     desk.receive('<BL:legacy.txt|2026-01-01|5>')
     cap = port.preflight(s.BBSList())
-    assert cap.availability == 'blocked' and cap.reason_code == 'reconnect-required'
+    assert cap.availability != 'blocked'
     assert cap.reservation.state == 'spent' and cap.reservation.request_id is None
     before = tuple(desk.texts)
-    _, refused = execute(port, s.BBSList())
-    assert refused.state == 'refused' and tuple(desk.texts) == before
+    _, repeated = execute(port, s.BBSList())
+    assert repeated.state == 'running' and tuple(desk.texts) == before + ('5 <BLR>',)
+    assert any('Warning:' in line and 'late replies' in line for line in desk.said)
 
 
 def test_legacy_offer_alias_contaminates_typed_file_attribution(tmp_path):
@@ -380,8 +381,9 @@ def test_tag_lhr_uses_inquiry_guards_and_blr_uses_directory_contract():
     desk, port, events = adapter(connected=True)
     desk.flow.dial = v.CALLING_HZ[20]
     before = tuple(desk.texts)
-    _, refused = execute(port, s.ChatTag('LHR', None))
-    assert refused.state == 'refused' and tuple(desk.texts) == before
+    _, sent = execute(port, s.ChatTag('LHR', None))
+    assert sent.state == 'done' and tuple(desk.texts) == before + ('5 <LHR>',)
+    assert any(line.startswith('Warning:') for line in desk.said)
     desk.flow.dial = 14106500
     req, result = execute(port, s.ChatTag('BLR', None))
     assert result.state == 'running'
@@ -449,17 +451,22 @@ def test_vmail_send_guard_retains_draft_before_any_effect(guard):
     if guard == 'closing':
         desk.session._closing = True
     elif guard == 'files-active':
-        desk.session.files.waiting = True
+        desk.session.files.receiving = True
     elif guard == 'bbs-owned':
         desk.session.bbs.remote_view = True
     else:
         desk.session.broadcast.active = True
     req, result = execute(port, s.VMailSend(draft.id, 0))
-    assert result.state == 'refused'
-    assert port.project().application.draft == draft
-    assert desk.session.compose == ('subject', [])
-    assert not desk.texts
-    assert terminal(port, events, req) == result
+    if guard == 'bbs-owned':
+        assert result.state == 'running'
+        assert any('<SM>' in text for text in desk.texts)
+        assert any(line.startswith('Warning:') for line in desk.said)
+    else:
+        assert result.state == 'refused'
+        assert port.project().application.draft == draft
+        assert desk.session.compose == ('subject', [])
+        assert not desk.texts
+        assert terminal(port, events, req) == result
 
 
 def test_vmail_release_size_limit_is_a_pure_typed_refusal():
@@ -545,7 +552,7 @@ def test_real_bbs_reload_applies_or_refuses_on_owner_poll(failure):
     assert not port.project().application.bbs.reload_pending
 
 
-def test_real_term_timeout_is_unknown_and_late_reply_cannot_settle_reissue():
+def test_real_term_timeout_keeps_outcome_while_operator_reissue_warns_and_sends():
     desk, port, events = adapter(connected=True)
     desk.host.client.enable_writer = lambda: None
     execute(port, s.BBSEnter())
@@ -556,8 +563,10 @@ def test_real_term_timeout_is_unknown_and_late_reply_cannot_settle_reissue():
     result = terminal(port, events, req)
     assert result.state == 'unknown'
     assert port.preflight(s.BBSTerm('ansi16', 80, 24)).reservation.state == 'spent'
-    _, refused = execute(port, s.BBSTerm('ansi16', 80, 24))
-    assert refused.state == 'refused'
+    before = len(desk.texts)
+    _, repeated = execute(port, s.BBSTerm('ansi16', 80, 24))
+    assert repeated.state == 'running' and len(desk.texts) == before + 1
+    assert any('Warning:' in line and 'late replies' in line for line in desk.said)
     desk.receive('BBS TERM OK ANSI16 80 24')
     assert terminal(port, events, req) == result
 
@@ -664,7 +673,7 @@ def test_real_host_eof_settles_pending_service_without_replay(tmp_path, kind):
         with pytest.raises(v.HostError, match='(?i)host.*closed'):
             controller.shutdown().result(2)
         result = controller.outcome(req.id)
-        assert result.state.state == ('cancelled' if kind == 'bbs.queued' else 'unknown')
+        assert result.state.state == 'unknown'
         assert result.state.reason_code == 'shutdown'
         terminal_before = result.state
         writes_before = tuple(owner['desk'].sent), tuple(owner['desk'].texts)
@@ -805,10 +814,8 @@ def test_snapshot_every_session_field_uses_its_authoritative_source(monkeypatch)
             reservation = s.ServiceReservation(family, 'available', None)
         if family == 'directory':
             reservation = s.ServiceReservation('directory', 'pending', 'list-id')
-            availability, code, reason = 'blocked', 'service-pending', 'Wait for the pending operation'
         elif family == 'mail':
             reservation = s.ServiceReservation('mail', 'spent', 'mail-id')
-            availability, code, reason = 'blocked', 'reconnect-required', 'Reconnect before another request'
         capabilities.append(s.Capability(kind, effect, availability, reservation, code, reason))
     expected['capabilities'] = tuple(capabilities)
     assert {field.name for field in fields(snapshot)} == set(expected)

@@ -49,11 +49,15 @@ def test_recorded_sl6_tail_is_resent_and_delivered_without_loss():
         assert a.tx_acked_bytes == len(payloads[0])
         assert remaining(a) == payloads[1]
     received = payloads[0]
+    # P3-DESC-1217: this synthetic drain follows the recorded CS5 train;
+    # CS1 accepts its outstanding lower copy, then plain ACKs alternate.
+    ack = 1
     for _ in range(40):
         if not remaining(a):
             break
         received += a._inflight.payload
-        control(host, 1 + a.tx_seq % 2)
+        control(host, ack)
+        ack = 3 - ack
     assert received == b''.join(payloads)
     assert not remaining(a)
     assert a.tx_acked_bytes == len(received)

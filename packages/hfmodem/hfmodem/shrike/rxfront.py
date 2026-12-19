@@ -69,7 +69,7 @@ CS_MAX_ERRORS = 0
 # waiting on a reply has a prior worth spending the code's error-correcting radius
 # on, and the measured evidence was one 16 s capture with no false hits. On the air
 # that relaxation reported ACK, BREAK-IN, CYCLE-TOG and SPEED-UP in sequence from a
-# gateway while the operator heard nothing, and declared the link up on the
+# gateway while rig audio carried nothing, and declared the link up on the
 # strength of it. A 30 s control recording with the transmitter idle then produced
 # two "control signals" at radius 2 and none at radius 0.
 #
@@ -356,6 +356,8 @@ class Event:
     """Measured P3 physical carrier order; independent of header request bit 0."""
     information: bytes | None = None
     """Decoded P3 data, fill and status bytes, before the CRC; never re-padded."""
+    changeover_grade: float | None = None
+    """`p3rx.changeover_grade` of a decoded P3 changeover burst, in degrees."""
     baud: int | None = None
     """The rate a PACTOR-1 data packet was read at, which is the rate its sender
     is on -- the link's, whatever this end last commanded or assumed."""
@@ -797,8 +799,8 @@ def _cs_profile(seg: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 # and 4.7x in the 1.25 s ones of a hushed cycle, on the same channel in the same
 # minute, which is a threshold on how long we listened rather than on what was
 # there. At 3.5 it fired on 18 of the 21 cycles of the N5UXT 14110.0 run of
-# 2026-08-14 and called each one interference; the operator at the rig, asked what
-# the channel sounded like, said "quiet -- no real QRM".
+# 2026-08-14 and called each one interference; by ear at the rig the channel was
+# quiet, with no real QRM.
 #
 # Duration separates where amplitude does not. Over 15,397 quiet listen windows --
 # the 21 of that run, 15,156 sliced from ten 80 m monitor sessions the receiver
@@ -1525,7 +1527,8 @@ def _cs_event(audio: np.ndarray, ci: int, be: int, at: int, t: float,
         idx = idx[(idx >= 0) & (idx < hi - lo + _matched_filter().size - 1)]
         Z = (_sampled_baseband(audio[lo:hi], spec.VH_CHANNELS, idx)
              if idx.size else None)
-        field, ok, swapped = p3rx.decode_changeover_details(audio[lo:hi], at - lo, Z=Z)
+        read = p3rx.decode_changeover_details(audio[lo:hi], at - lo, Z=Z)
+        field, ok, swapped = read
         if ok:
             info, st = field[:-2], field[-3]
             data = spec.field_payload(bytes(info[:-1]))
@@ -1535,9 +1538,30 @@ def _cs_event(audio: np.ndarray, ci: int, be: int, at: int, t: float,
                          protocol="PACTOR-3", breakin=True, cs=ci, start=at,
                          packet=(placement.CHANGEOVER.speed_level, st, data, True),
                          cycle_long=False, carrier_swapped=swapped,
-                         information=bytes(info))
+                         information=bytes(info),
+                         changeover_grade=None if Z is None
+                         else _changeover_grade(audio[lo:hi], Z, idx, read))
     return Event(t, "cs", f"{spec.CS_NAMES[ci]}  ({be} bit errors{tag})",
                  protocol="PACTOR-3", cs=ci, start=at)
+
+
+def _changeover_grade(audio: np.ndarray, Z: dict, read_at: np.ndarray,
+                      read: "p3rx.ChangeoverRead") -> float | None:
+    """The grade, filtering only the head instants the frame's read left out.
+
+    None when the burst's graded instants run past the audio this read holds:
+    the answer then falls back to the ungraded choice rather than failing the
+    receive of a CRC-valid changeover.
+    """
+    delay = (_matched_filter().size - 1) // 2
+    instants = p3rx.changeover_instants(read.frame_at, read[2], delay=delay)
+    missing = np.setdiff1d(np.concatenate([i.ravel() for i in instants.values()]), read_at)
+    try:
+        for cn, tone in _compact_baseband(audio, spec.VH_CHANNELS, missing).items():
+            Z[cn][tone.indices] = tone.values
+        return p3rx.changeover_grade(Z, read.frame_at, read[2], delay=delay)
+    except IndexError:
+        return None
 
 
 def _packet_event(p: "p3rx.P3Packet", *, t: float | None = None,
@@ -1866,7 +1890,7 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
                   p3_packets: bool = True,
                   p3_packets_after: float | None = None,
                   p3_headers: bool = True, p1_controls: bool = True,
-                  p2_markers: bool = True, mycall: str | None = None,
+                  p2_markers: bool = True, mycall: str | tuple[str, ...] | None = None,
                   strict: bool = False, linked: bool = False,
                   p1_marker_veto: bool = False,
                   monitor_p2_frames: list | None = None) -> Iterator[Event]:

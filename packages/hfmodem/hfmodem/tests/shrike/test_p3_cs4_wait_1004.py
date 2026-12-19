@@ -162,6 +162,9 @@ def test_late_parity_ack_uses_actual_host_mapping_and_credits_once(seq):
     host, seam, packet = waiting()
     # Exercise both parities on the same existing sent-field fixture.
     packet.status = (packet.status & ~3) | seq
+    # P3-DESC-1217 fixture bookkeeping: changing the emitted counter also
+    # changes its seeded header bit; this scene has no CS5 phase offset.
+    packet.p3_request = seq & 1
     host.arq._next_seq = (seq + 1) % 4
     before = held(host, seam)
     host.tick(elapsed_ticks=9)

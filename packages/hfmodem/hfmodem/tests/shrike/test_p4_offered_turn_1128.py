@@ -212,8 +212,10 @@ def test_offered_answer_waits_for_pending_gateway_packet_and_resumes(name, kind,
         end = request.stream_sample + at(3.75 if kind == Kind.BODY else 7.5)
         retry = m.decide(end-m.lead)
     assert retry is not None and m.can_key(retry)
+    # Row 28: off a long crossing the unread head draws the waiting bytes.
     assert (retry.kind, retry.status, retry.state, retry.stream_sample) == (
-        Kind.BODY, 0x40, State.IRS_BREAKIN, end)
+        Kind.BODY, 0 if requester is unoffered and kind == Kind.BODY else 0x40,
+        State.IRS_BREAKIN, end)
     m.keyed()
     rx.note_emission(Emission(Kind.BODY, Role.ISS, end, .796, packet_reply=True))
     short = step(m, rx, 'V27', retry)

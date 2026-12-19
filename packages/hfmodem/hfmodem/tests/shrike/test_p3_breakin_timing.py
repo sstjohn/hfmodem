@@ -474,9 +474,10 @@ SETTLE_N = round(.04 * FS)
 
 # WHERE THE OVERRUN CAN STAND. `_Bench` hands the admission guard one 128-frame
 # block at a time -- the quantisation round 14 measured -- so a scene's lateness
-# lives on a lattice 2.67 ms apart, and these are its three points either side
-# of the tolerance. 1.67 and 4.33 ms are the arm's +1.4 to +5.4 band; 7.00 ms is
-# its +7.2.
+# lives on a lattice 2.67 ms apart, and these name three of its points either
+# side of the tolerance, each taken at the lattice point at or below it
+# (`breakin_cycle`). On the quasi-RRC changeover they sat on it exactly: 1.67
+# and 4.33 ms are the arm's +1.4 to +5.4 band; 7.00 ms is its +7.2.
 LATE_N = (80, 208)          # inside what the reader forgives
 PAST_N = 336                # ...and past it
 
@@ -492,7 +493,7 @@ def changeover_lead(swapped=False):
     """
     audio = placement.changeover_packet(PAYLOAD, STATUS, swapped=swapped)
     trim = int(np.flatnonzero(abs(audio) > .02 * max(abs(audio)))[0])
-    return int(np.argmax(placement.protocol_config().pulse())) - trim
+    return int(np.argmax(placement.changeover_config().pulse())) - trim
 
 
 def breakin_cycle(tmp_path, late_n, slot=44):
@@ -510,9 +511,17 @@ def breakin_cycle(tmp_path, late_n, slot=44):
     carrier = key - changeover_lead()
     # Where the stream stands when the changeover reaches `_tx`: the earliest
     # sample the converter can still be handed is `late` past the instant this
-    # burst's carrier has to come up at.
+    # burst's carrier has to come up at. The lattice's phase is the carrier's
+    # against the delivered blocks, so it moves with the changeover's lead:
+    # `late_n` is taken at the lattice point at or below it, and the scene must
+    # stand exactly there.
+    blk = tx.live._blk
+    if late_n:
+        late_n -= (carrier + late_n - tx.live.key_notice) % blk
     tx.live.now = tx.live.pos = carrier + late_n - tx.live.key_notice
-    return g, tx, key, tx.live.clamp_late(carrier)
+    late = tx.live.clamp_late(carrier)
+    assert late == max(0, late_n)
+    return g, tx, key, late
 
 
 def keyed_at(tx):
@@ -524,7 +533,7 @@ def test_a_sub_symbol_overrun_keys_the_changeover_into_its_placed_instant(
         late_n, tmp_path, capsys):
     """0913-1550's own cycle, with the forgiveness the controls already had."""
     g, tx, key, late = breakin_cycle(tmp_path, late_n)
-    assert late == late_n <= round(onair.BREAKIN_CLAMP_TOL_S * FS)
+    assert 0 < late <= round(onair.BREAKIN_CLAMP_TOL_S * FS)
     slot, end = tx.slot, g.peer_packet_end(tx.slot)
     assert tx.send_packet(3, PAYLOAD, STATUS, breakin=True) != arq.REFUSED
     said = capsys.readouterr().out
@@ -569,7 +578,7 @@ def test_past_the_forgiveness_the_changeover_is_still_refused_and_never_moved(
     up and the FSM places it again against the next reading.
     """
     g, tx, key, late = breakin_cycle(tmp_path, PAST_N)
-    assert late == PAST_N > round(onair.BREAKIN_CLAMP_TOL_S * FS)
+    assert late > round(onair.BREAKIN_CLAMP_TOL_S * FS)
     slot = tx.slot
     assert tx.send_packet(3, PAYLOAD, STATUS, breakin=True) == arq.REFUSED
     said = capsys.readouterr().out
@@ -895,11 +904,15 @@ def test_retained_breakin_after_clock_step_does_not_suppress_owed_cs1(tmp_path, 
     g.note_peer_codeword(529696, onair.P3_CS_N, 'BREAK-IN', 'WS8EOC',
                          protocol=spec.Protocol.PACTOR3)
     g.note_p3_head(529696, 60000)
+    # A clock step: the output's stamps stepped with the capture, so our keys
+    # move with the grid (90f251a5c keys follow the output's own stamps).
     g._move_indices(-1647)
+    g.note_output_slip(1647)
     g.cycles = 3
     g.note_peer_codeword(529696, onair.P3_CS_N, 'BREAK-IN', 'WS8EOC',
                          protocol=spec.Protocol.PACTOR3)
     g._move_indices(-148)
+    g.note_output_slip(148)
     g.note_p3_packet(587068, onair.P3_PACKET_N, 60000,
                      identity=(True, 1, 0, b'RMS'))
     g.cycles = 5

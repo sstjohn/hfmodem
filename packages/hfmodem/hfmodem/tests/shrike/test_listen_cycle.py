@@ -120,12 +120,15 @@ def test_listening_cannot_outlast_the_link_budget(capsys, tmp_path):
     host, tx = _linked(tmp_path)
     keyed = tx.n
     tx.listening = True
-    for cycles in range(1, 4 * host.arq.cfg.max_retries):
+    for cycles in range(1, 100):
         host.tick()
         if host.arq._qrt_pending:
             break
     capsys.readouterr()
-    assert cycles == host.arq.cfg.max_retries + 2
+    # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd), N5TW
+    # 12-16 21:17Z: the retry budget no longer signs off; the stock MAXErr
+    # of 70 cycles without a decode does.
+    assert cycles == 70 and host.arq.p1_link_lost
     assert tx.n == keyed
 
 

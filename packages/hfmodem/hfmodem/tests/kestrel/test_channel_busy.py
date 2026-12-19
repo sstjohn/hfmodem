@@ -201,7 +201,7 @@ def test_the_verified_clear_capture_reads_clear(clear):
 @corpora.requires_channel_sense
 def test_the_frequency_that_was_listened_to_and_was_silent_reads_clear():
     """7108.5 kHz on 2026-08-09, and the recording that condemned the old
-    calibration: the operator listened to this channel for 45 s and heard nothing,
+    calibration: 45 s of listening to this channel by ear heard nothing,
     and the guard called it occupied anyway at +0.7 dB — as it did every other
     channel of that slot, until ``--force`` was reflex and it could not be heard on
     the two that mattered. A guard that fires always is a guard that is switched

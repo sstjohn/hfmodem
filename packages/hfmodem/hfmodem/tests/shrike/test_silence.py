@@ -108,7 +108,7 @@ def _peer_wav(path: Path, *, answers: int, slots: int,
 
 def _run(wav: Path, outdir: Path, *, hold: int, message: str | None = None,
          ceiling: int | None = None, pactor1_only: bool = False,
-         observe: bool = False) -> dict:
+         observe: bool = False, operator: bool = False) -> dict:
     """One whole `shrike.onair` session over `wav`, recording every keyed burst.
 
     The label each transmission carries is `onair.RadioTx`'s own, so it says which
@@ -156,12 +156,23 @@ def _run(wav: Path, outdir: Path, *, hold: int, message: str | None = None,
     # The channel ceiling, brought within reach. It is ten minutes of air, and a
     # session that ran to it here would be 480 cycles of rendered PACTOR; the loop
     # cannot be asked what it says at the ceiling without one.
-    budget = onair._HoldBudget
-    saved = onair.RadioTx, onair._save_capture_async, budget
+    budget, due = onair._HoldBudget, onair._hold_close_due
+    saved = onair.RadioTx, onair._save_capture_async, budget, due
     onair.RadioTx = _Tx
     onair._save_capture_async = lambda *a, **kw: None
     if ceiling is not None:
         onair._HoldBudget = lambda cycles, **kwargs: budget(cycles, ceiling, **kwargs)
+    if operator:
+        def operator_at_the_bound(host, budget, h):
+            # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd),
+            # N5TW 12-16 21:17Z: the hold no longer ends a P1 link whose peer
+            # still answers. The operator's Ctrl-G when it runs out does.
+            qrt = getattr(host.peer, "_operator_qrt", None)
+            if (qrt is not None and not qrt.requested
+                    and budget.expired(h, entry=host.arq.answering_grant)):
+                qrt.request(watchdog=False)
+            return due(host, budget, h)
+        onair._hold_close_due = operator_at_the_bound
     argv, log = sys.argv, io.StringIO()
     sys.argv = ["shrike.onair", "--replay", str(wav), "--hold", str(hold),
                 "--max-cycles", "3", "--mycall", "W9SSJ", "--dxcall", "K7ABC",
@@ -176,7 +187,8 @@ def _run(wav: Path, outdir: Path, *, hold: int, message: str | None = None,
         with contextlib.redirect_stdout(log):
             onair.main()
     finally:
-        onair.RadioTx, onair._save_capture_async, onair._HoldBudget = saved
+        (onair.RadioTx, onair._save_capture_async, onair._HoldBudget,
+         onair._hold_close_due) = saved
         sys.argv = argv
     return {"host": made[0].host, "keyed": keyed, "states": states,
             "link": link, "log": log.getvalue()}
@@ -213,7 +225,7 @@ def the_held_link_keeps_talking() -> None:
         # `arq.UPGRADE_SILENCE_CYCLES` cycles the peer cannot read, and the hold
         # budget those come out of is what this arm is counting packets against.
         got = _run(wav, Path(tmp) / "out", hold=HOLD, message=MESSAGE,
-                   pactor1_only=True)
+                   pactor1_only=True, operator=True)
 
     host, keyed = got["host"], got["keyed"]
     pkts = _packets(keyed)
@@ -360,9 +372,11 @@ GONE = 3
 """Cycles the scripted station answers: enough to bring the link up and
 acknowledge one packet, and then nothing ever again."""
 
-GONE_HOLD = 40
-"""Long enough for the ARQ to spend its whole retry budget as the ISS and then to
-have most of a hold still left over. That leftover is the fault.
+GONE_HOLD = 100
+"""Long enough for the ARQ to reach the stock MAXErr of 70 undecoded cycles and
+then to have some of a hold still left over. That leftover is the fault.
+(Class B / stock reference facts (12-12) §7 and standing rule, 27e2193dd: the retry budget
+no longer gives up on a P1 link; the 70-cycle count does.)
 
 It used to be long enough for a yield and eight more silent cycles as the IRS as
 well. A peer that goes quiet no longer buys that handover: `_on_nak` yields to a
@@ -382,8 +396,8 @@ def the_hold_does_not_outlive_the_link() -> None:
     that number: the ARQ could abort in cycle twelve of ninety and the loop would
     go on raising and lowering the carrier for the other seventy-eight, holding a
     channel that nothing was on. At 1.25 s a cycle that is close to two minutes,
-    and it is what the operator heard on 2026-08-06 -- "long periods of silence,
-    on the order of minutes" -- while the log went on printing cycle numbers.
+    and on 2026-08-06 it sounded on the rig like long periods of silence, on
+    the order of minutes, while the log went on printing cycle numbers.
 
     The link ending is the thing the session is for, so it is reported rather
     than absorbed: the summary says which cycle it went down in.
@@ -458,7 +472,8 @@ def the_ending_says_what_the_peer_did() -> None:
             wav = Path(tmp) / "peer.wav"
             _peer_wav(wav, answers=answers, slots=TOLD_APART_HOLD + 8,
                       alternate=alternate)
-            log = _run(wav, Path(tmp) / "out", hold=TOLD_APART_HOLD)["log"]
+            log = _run(wav, Path(tmp) / "out", hold=TOLD_APART_HOLD,
+                       operator=True)["log"]
         ends[name] = log[log.rfind("session ended: "):].splitlines()[0]
         print(f"    {name}: {ends[name]}")
 
@@ -570,7 +585,7 @@ def the_ending_names_the_bound_that_closed_it() -> None:
 # --------------------------------------------------------------------------
 # 7. the rest of a budget, spent listening
 # --------------------------------------------------------------------------
-BACK_ON = range(28, 36)
+BACK_ON = range(85, 93)
 """Cycles the scripted station transmits in again, long after its silence has
 cost us the link. Nothing at our end can answer them by then; they exist to be
 HEARD, and a run that stops at the give-up hears none of them."""

@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""VE3KPG and WS8EOC 12-09: a capture loss costs capture and playback the same
-samples, so the stream index falls behind the air by every entry of the air
-journal. The P4 link keeps its indices on the air across one."""
+"""VE3KPG and WS8EOC 12-09: the stream index falls behind the air by every
+entry of the air journal, and the P4 link keeps its indices on the air across
+one. Our keys go to the output, which falls behind only as far as its own
+stamps stepped (NC3Z 12-19)."""
 
 import numpy as np
 
@@ -19,11 +20,13 @@ class Stream:
 
     def __init__(self, n):
         self.air = np.arange(1, n + 1, dtype=np.float32)
-        self.pos, self.air_lost, self.air_at = 0, 0, []
+        self.pos, self.air_lost, self.air_at, self.lost_at = 0, 0, [], []
 
-    def lose(self, at, step):
+    def lose(self, at, step, *, stamped=True):
         self.air_at.append((at, step))
         self.air_lost += step
+        if stamped:
+            self.lost_at.append((at, step, 0.))
 
     def take_until(self, index):
         start, self.pos = self.pos, max(self.pos, index)
@@ -40,12 +43,22 @@ def link(n=4 * CYCLE):
     return stream, onair._AirTimeline(stream)
 
 
-def test_our_next_packet_is_keyed_the_lost_samples_earlier_in_the_stream():
+def test_our_next_packet_is_keyed_the_stamped_samples_earlier_in_the_stream():
     stream, air = link()
     first = 6000
-    held = air.to_air(first)
+    held = air.from_output(first)
     stream.lose(first + 30000, STEP)
+    assert air.to_output(held + CYCLE) == first + CYCLE - STEP
     assert air.to_stream(held + CYCLE) == first + CYCLE - STEP
+
+
+def test_a_flagged_loss_with_no_stamp_step_leaves_our_next_packet_on_the_output():
+    stream, air = link()
+    first = 6000
+    held = air.from_output(first)
+    stream.lose(first + 30000, 128, stamped=False)
+    assert air.to_output(held + CYCLE) == first + CYCLE
+    assert air.to_stream(held + CYCLE) == first + CYCLE - 128
 
 
 def test_an_answer_keeps_its_offset_from_an_onset_measured_after_the_loss():

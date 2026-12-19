@@ -31,6 +31,13 @@ WORKING = Channel('work40', 'pactor', 40, 7_105_000, None, 'pchat')
 OPENING = PROFILE.frame('de N0CALL') + PROFILE.frame('<LOC:EN52WX>')
 
 
+def test_pactor_byte_counter_remains_separate_from_vara_character_counter():
+    # Non-ASCII PACTOR chat is unobserved; this pins the existing parser contract.
+    raw = PROFILE.frame('café')
+    assert raw == b'7 caf\xc3\xa9~#'
+    assert PROFILE.parser().feed(raw) == ['café'.encode()]
+
+
 def decoded(audio, at=0):
     """What a P1 unproto receiver reads in `audio`: our own Collector, from samples."""
     collector = unproto.Collector()
@@ -49,6 +56,7 @@ class Station:
         self.at = 0
         self.now = 0.0
         self.link = PtcLink(PtcClient(Memory(self.host), channel=31), 'N0CALL', clock=lambda: self.now)
+        self.link.heard_baud = lambda: self.host.heard_baud
         self.link.open(idle=True)
         self.said, self.retunes = [], []
         self.session = chat(self.link, channel, say=self.said.append,
@@ -225,7 +233,8 @@ def test_answering_a_heard_cq_calls_on_the_calling_dial_and_chats_both_ways(tmp_
     s.until(lambda: s.received == OPENING)
     s.peer.send(vchat.frame_message('de OE8RGL <R+03>~#') + vchat.frame_message('Hello from Austria~#'))
     s.until(lambda: s.lines('        Hello') or s.lines('OE8RGL: Hello'))
-    assert s.lines('OE8RGL: ') == ['OE8RGL: de OE8RGL <R+03>', 'OE8RGL: Hello from Austria']
+    assert s.lines('OE8RGL: ') == ['OE8RGL: chat client', 'OE8RGL: de OE8RGL <R+03>',
+                                     'OE8RGL: Hello from Austria']
     s.do('Hello Rudi, 73')
     s.until(lambda: s.received.endswith(PROFILE.frame('Hello Rudi, 73')))
 
@@ -312,11 +321,12 @@ def test_received_records_are_read_leniently(tmp_path):
     connected(s)
     s.peer.send(b'4 <TL>~#\r\n' + vchat.frame_message('no terminator') + b'~#'
                 + vchat.frame_message('<XYZ:new> unknown tag~#'))
-    s.until(lambda: len(s.lines('OE8RGL: ')) == 3)
-    assert s.lines('OE8RGL: ') == ['OE8RGL: <TL>', 'OE8RGL: no terminator', 'OE8RGL: <XYZ:new> unknown tag']
+    s.until(lambda: len(s.lines('OE8RGL: ')) == 4)
+    assert s.lines('OE8RGL: ') == ['OE8RGL: chat client', 'OE8RGL: <TL>', 'OE8RGL: no terminator',
+                                     'OE8RGL: <XYZ:new> unknown tag']
 
 
-def test_an_invitation_we_cannot_follow_is_declined_and_none_is_offered(tmp_path):
+def test_unavailable_retune_is_declined_but_explicit_tag_warns_and_sends(tmp_path):
     s = Station(tmp_path)
     s.called_by('OE8RGL')
     connected(s)
@@ -326,11 +336,13 @@ def test_an_invitation_we_cannot_follow_is_declined_and_none_is_offered(tmp_path
         'OE8RGL invited a QSY (<QSYF>000007117500</QSYF>); <QSYJ> sent: this station cannot retune']
     s.do('/qsy 1')
     s.do('/tag AWQ')
-    assert s.lines('error: PACTOR links do not QSY here')
-    assert s.lines('error: <AWQ> would offer a QSY or service this link does not implement')
+    assert s.lines('error: This station cannot retune')
+    assert s.lines('Warning: <AWQ> offers QSY or a service without an in-link retune adapter')
+    s.until(lambda: s.received.endswith(PROFILE.frame('<AWQ>')))
     for _ in range(20):
         s.session.tick()
-    assert s.received == PROFILE.frame('<QSYJ>') and s.session.flow.dial == DIAL
+    assert s.received == PROFILE.frame('<QSYJ>') + PROFILE.frame('<AWQ>')
+    assert s.session.flow.dial == DIAL
 
 
 def test_bye_sends_73_and_disconnects_then_monitors(tmp_path):
@@ -382,6 +394,29 @@ def test_bye_and_stop_end_a_link_the_ptc_holds_but_never_reported(tmp_path, comm
     assert not s.lines('not linked; no farewell to send') and not s.lines('nothing to stop')
 
 
+@pytest.mark.parametrize('command', ['/bye', '/stop'])
+def test_an_unconfirmed_upgrade_closes_at_once_without_a_farewell(tmp_path, monkeypatch, command):
+    """NC3Z 12-19 16:05Z: under a standing P3 grant no text moves, so /bye
+    waited out its 25 s farewell while entries kept going out, and /stop only
+    cancelled the QSY wait. Both now ask the modem to disconnect at once."""
+    unconfirmed = [False]
+    monkeypatch.setattr(PtcHost, 'setup_unconfirmed', property(lambda host: unconfirmed[0]))
+    s = linked(tmp_path)
+    unconfirmed[0] = True
+    for _ in range(4):
+        s.session.tick()
+    asked, ask = [], s.link._ask
+    s.link._ask = lambda text, *args: asked.append(text) or ask(text, *args)
+    start = s.now
+    s.do(command)
+    s.until(lambda: s.link.peer is None and s.session.steps is None)
+    assert asked.count('D') == 1 and 'DD' not in asked
+    assert s.now - start < 5
+    assert not s.received.endswith(PROFILE.frame('73<DISC>'))
+    assert s.lines('Close: link setup unconfirmed; disconnecting without a farewell')
+    assert bool(s.lines('Link setup unconfirmed; /stop closes the link now')) == (command == '/stop')
+
+
 def test_a_failed_hang_up_of_an_unreported_link_is_said_not_raised(tmp_path):
     s = Station(tmp_path)
 
@@ -411,11 +446,56 @@ def test_broadcast_to_all_and_a_heard_broadcast(tmp_path):
     assert re.fullmatch(rb'<3\|N0CALL\|ALL\|[A-Za-z0-9+/=]+\|.>', s.keyed[0])
     s.do('/all off')
     s.heard(sc.envelope(3, 'KJ5XF', 'ALL', base64.b64encode(b'Back ltr. KJ5XF').decode()))
-    assert s.lines('[broadcast 7120.000 kHz] KJ5XF → ALL: ') == [
-        "[broadcast 7120.000 kHz] KJ5XF → ALL: 'Back ltr. KJ5XF' (check ✓; RF-declared identity; no connected session)"]
+    assert s.lines('[broadcast 7120.000 kHz · P1 unproto 100 Bd] KJ5XF → ALL: ') == [
+        "[broadcast 7120.000 kHz · P1 unproto 100 Bd] KJ5XF → ALL: 'Back ltr. KJ5XF' "
+        "(check ✓; RF-declared identity; no connected session)"]
     s.heard(sc.envelope(3, 'NC3Z', 'KJ5XF', base64.b64encode(b'<SMP>').decode()))
-    assert s.lines('[message 7120.000 kHz] NC3Z → KJ5XF: ') == [
-        "[message 7120.000 kHz] NC3Z → KJ5XF: '<SMP>' (VMail waiting; check ✓; RF-declared identity; no connected session)"]
+    assert s.lines('[message 7120.000 kHz · P1 unproto 100 Bd] NC3Z → KJ5XF: ') == [
+        "[message 7120.000 kHz · P1 unproto 100 Bd] NC3Z → KJ5XF: '<SMP>' "
+        "(VMail waiting; check ✓; RF-declared identity; no connected session)"]
+
+
+def lead(s, body=b'<SMP>', to=b'N0CALL', at=1):
+    """The calling-dial monitor's record of a robust lead from NC3Z."""
+    inner = b'4|NC3Z|' + to + b'|' + body
+    raw = b'<' + inner + b'|' + sc.check_char(inner) + b'>'
+    record = dict(monitor=dict(unproto=True, event='envelope', raw=raw.hex(), first_heard=at, last_heard=at + 10,
+                               source='calling', epoch=0, form='robust lead'))
+    return s.session.ingest_monitor(record, channel='pactor40', band=40, dial_hz=DIAL)
+
+
+def test_a_robust_lead_and_its_p1_copy_are_one_message_heard_both_ways(tmp_path):
+    s = Station(tmp_path)
+    entry = lead(s)
+    assert s.lines('  1  NC3Z  PACTOR broadcast 7120.000 kHz USB  grid unknown  robust lead  check ✓')
+    assert not s.lines('[message')
+    s.host.hear(np.r_[np.zeros(4800), unproto.signal(sc.envelope(3, 'NC3Z', 'N0CALL', 'PFNNUD4=')),
+                      np.zeros(4 * unproto.pactor1.FS)], 0)
+    s.until(lambda: s.lines('[message'))
+    assert s.lines('[message') == [
+        "[message 7120.000 kHz · robust lead + P1 unproto 100 Bd] NC3Z → N0CALL: '<SMP>' "
+        "(VMail waiting; check ✓; RF-declared identity; no connected session)"]
+    assert [e.n for e in s.session.heard] == [entry.n]
+    assert entry.observation.form == 'robust lead + P1 unproto 100 Bd'
+    assert len(s.lines('Mail waiting at NC3Z; ')) == 1
+
+
+def test_a_lead_whose_p1_copy_never_reads_shows_after_the_hold(tmp_path):
+    s = Station(tmp_path)
+    lead(s, '«R-01»'.encode(), b'KM6CQ')
+    s.session.tick()
+    assert not s.lines('[message')
+    s.now += vchat.MESSAGE_HOLD_S
+    s.session.tick()
+    assert s.lines('[message') == [
+        "[message 7120.000 kHz · robust lead] NC3Z → KM6CQ: '«R-01»' "
+        "(check ✓; RF-declared identity; no connected session)"]
+
+
+def test_the_same_text_sent_again_is_a_second_message(tmp_path):
+    s = Station(tmp_path)
+    first, second = lead(s, b'73'), lead(s, b'73', at=12)
+    assert first is not second and len(s.session.heard) == 2
 
 
 def test_every_job_is_mode_1_at_the_ptc_default_copies_and_leaves_the_ptc_idle(tmp_path):
@@ -528,9 +608,19 @@ def test_beacon_now_during_an_answer_goes_once_the_channel_is_clear(tmp_path):
     assert len(s.keyed) == 1
 
 
-def test_the_ptc_carries_only_pchat_pactor_channels(tmp_path):
-    with pytest.raises(ValueError, match='PACTOR chat channels only'):
-        chat(object(), vara_channel(40), say=print, mailbox=vchat.Mailbox(tmp_path))
+def test_the_ptc_keys_pactor_on_a_vara_default_channel(tmp_path):
+    s = Station(tmp_path, channel=vara_channel(40))
+    assert s.session.link.profile == PchatWireProfile()
+    assert s.session.flow.channel_plan.protocol == 'vara'
+    record = dict(monitor=dict(unproto=True, event='envelope', raw=sc.envelope(2, 'K7QB').hex(),
+                               first_heard=1, last_heard=1, source='saved-P1', epoch=0))
+    entry = s.session.ingest_monitor(record, channel='saved', band=40,
+                                     dial_hz=s.session.flow.calling_hz)
+    assert entry.observation.actionable
+    assert s.session.check_answer(entry.n) is entry
+    s.do('/call OE8RGL p1 normal')
+    s.until(lambda: s.session.client.connected)
+    assert s.link.peer == 'OE8RGL'
 
 
 def refusing(s, reason='refused: identification due'):
@@ -603,7 +693,7 @@ def test_every_documented_invitation_form_is_followed(tmp_path, invitation, targ
 
 @pytest.mark.parametrize('invitation, setup, reply', [
     ('<QSYD>', lambda s: s.do('/auto off'), '<QSYJ>'),
-    ('<QF:7140000>', lambda s: None, '<QJO>'),
+    ('<QF:7140000>', lambda s: None, '<QSYJ>'),
     ('<QF:7299000>', lambda s: None, '<QSYJ>'),
 ])
 def test_a_refused_invitation_is_answered_as_the_manual_says(tmp_path, invitation, setup, reply):
@@ -779,8 +869,8 @@ def test_help_lists_the_call_options_where_the_link_takes_them(tmp_path):
     s = Station(tmp_path)
     s.do('/help')
     commands = s.lines('commands: ')[0]
-    assert '/answer N [p1|p2|p3] [normal|robust|longpath], ' in commands
-    assert '/call CALL [SLOT|cf] [p1|p2|p3] [normal|robust|longpath], ' in commands
+    assert '/answer N [p1|p2|p3|p4] [normal|robust|longpath], ' in commands
+    assert '/call CALL [SLOT|cf] [p1|p2|p3|p4] [normal|robust|longpath], ' in commands
 
 
 def test_answer_normal_on_the_calling_dial_sends_a_bare_connect(tmp_path):
@@ -928,7 +1018,8 @@ def test_a_profile_field_holding_the_record_terminator_is_refused(tmp_path):
 
 #: The research note's BBS exchange, two rows, in the VARA reply's shape.
 PCHAT_LIST = '<BL:hello.txt|2025-01-01|5\nwx.txt|2026-12-01|812\n>'
-CF_WARNING = 'BBS on the calling frequency (PACTOR chat normally moves first); unverified over PACTOR'
+CF_WARNING = ('Warning: application dialect is not verified for this channel/service; '
+              'service requires QSY off the calling frequency; proceeding at operator request')
 
 
 def test_bbs_goes_out_on_the_calling_dial_with_one_warning_and_is_never_advertised(tmp_path):
@@ -950,3 +1041,52 @@ def test_bbs_goes_out_on_the_calling_dial_with_one_warning_and_is_never_advertis
     assert s.said.count(CF_WARNING) == 1
     assert not s.session.service_ready('bbs', advertisement=True)
     assert not s.session.service_ready('directory', reply=True)
+
+
+@pytest.mark.parametrize('body', [b'<SMP>', b'<SMU>'])
+def test_addressed_broadcast_saves_a_collection_notice(tmp_path, body):
+    s = Station(tmp_path)
+    s.heard(sc.envelope(3, 'NC3Z', 'N0CALL', base64.b64encode(body).decode()))
+    s.do('/vmail pending')
+    rows = s.session.mail_collection._load()
+    assert len(rows) == 1
+    assert rows[0]['source'] == 'NC3Z' and rows[0]['dial_hz'] == DIAL
+    assert rows[0]['protocol'] == 'pactor' and rows[0]['profile'] == 'pchat'
+    assert rows[0]['urgent'] == (body == b'<SMU>')
+    assert any('NC3Z: mail notice' in line for line in s.said)
+    assert not s.received and not s.peer.unproto
+
+
+@pytest.mark.parametrize('command', ['/vmail send Test', '/email send a@example.org b@example.org Test'])
+def test_operator_mail_on_pactor_warns_and_queues_a_terminated_record(tmp_path, command):
+    s = Station(tmp_path, channel=WORKING)
+    s.do('/call OE8RGL')
+    connected(s)
+    s.do(command)
+    s.do('body')
+    s.do('.')
+    s.until(lambda: b'<SM>' in s.received)
+    assert b'<MSG:body>' in s.received and b'~#' in s.received
+    assert any('Warning:' in line and 'not verified' in line for line in s.said)
+
+
+
+def test_synthetic_operator_collection_receives_mail_on_a_working_pactor_link(tmp_path):
+    s = Station(tmp_path, channel=WORKING)
+    s.do('/call OE8RGL')
+    connected(s)
+    mail = PROFILE.frame('<SM><SBJ:waiting><MSG:body>')
+    sequence = s.session.client.message_sequence
+    s.peer.send(mail)
+    s.until(lambda: s.session.client.message_sequence > sequence)
+    assert not s.session.mailbox.entries()
+    before = s.received
+    s.do('/vmail collect OE8RGL')
+    assert any('waiting for forwarded VMail' in line for line in s.said)
+    sequence = s.session.client.message_sequence
+    s.peer.send(mail)
+    s.until(lambda: s.session.client.message_sequence > sequence)
+    s.until(lambda: s.received == before + b'7 <SMR>~#')
+    assert len(s.session.mailbox.entries()) == 1
+    assert not s.session.service_ready('mail')
+    assert not s.session.service_ready('mail', advertisement=True)

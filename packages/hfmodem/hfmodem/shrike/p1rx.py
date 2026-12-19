@@ -1399,6 +1399,13 @@ order, so one of those joins as `spec.CONTROL_SIGNALS[entry]`. Entry 0, CS1, is
 KB5LZK answering this station's first robust call: 100 Bd FSK, 54 ms after each
 call ended, complemented on alternate cycles, for fourteen cycles."""
 
+ROBUST_SLOW_ENTRY = 3
+"""The answer from CS4's position. A PACTOR call answered with CS4 links at
+100 Bd and its PACTOR-2 starts at level 1, the callee repeating its accept until
+a level-1 packet reads. Behind entry 3 our level-2 callsign packet drew only P2
+CS1 in all twelve arms on file (K4MSU, VE3KPG, WS8EOC, WM4RB, KB5LZK, K4SHP,
+N5TRS; 12-05 to 12-19); behind entry 0 the same packet drew entry 6."""
+
 ROBUST_CS_FORMS = {0: frozenset(("FSK", "P2")), 3: frozenset(("FSK",)),
                    6: frozenset(("P2",))}
 ROBUST_CS_WORDS = {entry: word for entry, (word, _) in ROBUST_CS_HEARD.items()
@@ -1843,9 +1850,9 @@ def _line_offset(frame: np.ndarray, near: float) -> float:
     return float(shifts[np.argmax(pair)]) / per_hz
 
 
-def search_calls(audio: np.ndarray, mycall: str, fs: int = FS,
+def search_calls(audio: np.ndarray, mycall: str | tuple[str, ...], fs: int = FS,
                  strict: bool = False) -> list[tuple[float, Connect]]:
-    """Every call to `mycall` in `audio`, as (seconds at the frame's end, connect).
+    """Calls to one or more `mycall` values, as (seconds at the frame's end, connect).
 
     SCS's standby search, which a called station runs instead of
     the monitor's decode: eleven tone pairs 50 Hz apart across +-250 Hz, several
@@ -1862,16 +1869,19 @@ def search_calls(audio: np.ndarray, mycall: str, fs: int = FS,
     audio = _to_fs(audio, fs)
     sps = FS // 100
     hop = sps // CALL_PHASES
-    call = mycall.upper()
+    calls = (mycall,) if isinstance(mycall, str) else mycall
+    calls = tuple(dict.fromkeys(call.upper() for call in calls))
     thr = CALL_ERRORS_STRICT if strict else CALL_ERRORS
-    images = (("Robust", _bits(pactor1.call_b_bytes(call)), CALL_B_N),
-              ("Normal", _bits(pactor1.address_image(call)[:len(call) + 2]), CALL_N))
+    images = [(call, variant, image, frame_n) for call in calls
+              for variant, image, frame_n in (
+                  ("Robust", _bits(pactor1.call_b_bytes(call)), CALL_B_N),
+                  ("Normal", _bits(pactor1.address_image(call)[:len(call) + 2]), CALL_N))]
     envs, hits = [], []
     pairs = ((MARK + off, SPACE + off) for off in CALL_OFFSETS)
     for o, tones in enumerate(_tone_pairs(audio, sps, pairs)):
         g = (tones.mark > tones.space)[::hop]
         envs.append(tones.env[::hop])
-        for variant, image, frame_n in images:
+        for call, variant, image, frame_n in images:
             span = (image.size - 1) * CALL_PHASES + 1
             if g.size < span:
                 continue
@@ -1880,10 +1890,10 @@ def search_calls(audio: np.ndarray, mycall: str, fs: int = FS,
                 d = (X ^ image).sum(1)
                 rows = np.flatnonzero((d <= thr) | (d >= image.size - thr))
                 found = ((k, o, variant, bool(d[k] > image.size // 2),
-                          int(min(d[k], image.size - d[k])), frame_n) for k in rows)
+                          int(min(d[k], image.size - d[k])), frame_n, call) for k in rows)
             else:
                 rows, longpath, flipped = _normal_hits(X, image, len(call))
-                found = ((k, o, "Longpath" if lp else variant, bool(fl), 0, frame_n)
+                found = ((k, o, "Longpath" if lp else variant, bool(fl), 0, frame_n, call)
                          for k, lp, fl in zip(rows, longpath, flipped))
             hits.extend(found)
     if not hits:
@@ -1903,8 +1913,8 @@ def search_calls(audio: np.ndarray, mycall: str, fs: int = FS,
     out = []
     for burst in bursts:
         best = min(burst, key=lambda h: (h[4], -energy(h[0], h[1])))
-        k0, o, variant, inverted, errors, frame_n = best
-        plateau = [h[0] for h in burst if h[1:5] == best[1:5]]
+        k0, o, variant, inverted, errors, frame_n, call = best
+        plateau = [h[0] for h in burst if h[1:5] == best[1:5] and h[6] == call]
         k = (min(plateau) + max(plateau)) // 2
         offset = _line_offset(audio[k * hop:k * hop + frame_n], CALL_OFFSETS[o])
         out.append((float(k * hop + frame_n) / FS,

@@ -70,20 +70,27 @@ class WorkBudget:
         return False
 
 
-def watch_read_admission(stage, support, now, decision, fs, costs=()):
+def watch_read_admission(stage, support, now, decision, fs, costs=(), *, owed=0, lag=0):
     """Reserve synchronous prefix work as well as final reads for the parent.
 
     Stage 1 can prepare both spread forms. Measured stream charges and host
     elapsed time may raise, but never erase, the conservative initial reserve.
+    `owed` is the parent's own read, still due after this optional one, and
+    `lag` the capture lag the support's audio arrives behind.
     """
     # A partial read runs classification plus feed, not just the cheap header.
     initial = (WorkBudget.COSTS['detect'] if stage == 0 else
                2*WorkBudget.COSTS['long'] if stage == 1 else WorkBudget.COSTS['long'])
-    reserve = max((round(initial*fs), *costs))
-    return max(support, now)+reserve <= decision, reserve
+    reserve = max((round(initial*fs), *costs))+owed
+    return max(support+lag, now)+reserve <= decision, reserve
 
 
 def decision_summary(events, heard, fs):
+    def deadline(event):
+        # Rule 1: the proposal's physical admission is the limit; A12's
+        # rolled nominal_due cannot make an earlier missed key look early.
+        return event.get('admission_at', event['decision_at'])
+
     decisions = [e for e in events if e.get('event') == 'Decision']
     unread = [e for e in decisions if e.get('reason') == 'body unread at decision']
     deferred = [e for e in decisions if e.get('reason') == 'answer deferred']
@@ -113,7 +120,7 @@ def decision_summary(events, heard, fs):
                          if (not body and r.get('word') not in (None, 'BREAKIN')
                              and (r['word'] != 'Y27' or r.get('extent_s') is not None))
                          or r.get('kind') == 'short' and r.get('value') is not None]
-        if any(r['received_at_sample'] <= decision['decision_at'] for r in admitted):
+        if any(r['received_at_sample'] <= deadline(decision) for r in admitted):
             category = ('other_late_admission' if decision in deferred
                         else 'available_at_decision')
         elif crc:
@@ -127,7 +134,7 @@ def decision_summary(events, heard, fs):
     return dict(event='DecodeBudgetSummary', decisions=len(decisions),
                 unread_decisions=len(unread), deferred_decisions=len(deferred),
                 missed_decisions=len(unread)+len(deferred),
-                overdue_decisions=sum(e.get('now_sample', e['decision_at']) > e['decision_at']
+                overdue_decisions=sum(e.get('published_at_sample', e.get('now_sample', e['decision_at'])) > deadline(e)
                                       for e in decisions),
                 refused_transmissions=sum(e.get('event') == 'Refused' for e in events),
                 deferred_frames=len({e['at'] for e in events if e.get('event') == 'answer-deferred'}),

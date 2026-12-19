@@ -624,7 +624,7 @@ class SessionAdapter:
         setup = tuple((str(k), str(val)) for k, val in (se.band_setup or {}).items())
         p = s.initial_snapshot()
         identity = s.Identity(c.mycall, se.idcall, f.band, f.dial, se.calling_hz, slot,
-                              c.bandwidth, se._band_fault, setup, f.channel_plan.protocol, f.channel_plan.profile,
+                              c.bandwidth, se._band_fault, setup, se.link.profile.protocol, se.link.profile.name,
                               f.channel_plan.id, f.channel_plan.revision, se.link.attachment)
         link = s.Link(c.link_generation,
             'host-lost' if c.closed else 'closing' if se._closing else 'established' if c.connected else
@@ -718,16 +718,15 @@ class SessionAdapter:
             code, reason = 'attachment-fenced', self.session.link.capabilities.unavailable_reason
         family = SERVICE_FAMILIES.get(kind)
         reservation = self._reservations.get(family, s.ServiceReservation(family, 'available', None)) if family else None
-        if reservation and reservation.state != 'available':
-            code = 'beacon-pending' if family == 'beacon' else (
-                'service-pending' if reservation.state == 'pending' else 'reconnect-required')
-            reason = 'Wait for the pending operation' if reservation.state == 'pending' else 'Reconnect before another request'
+        if reservation and reservation.state != 'available' and family == 'beacon':
+            code, reason = 'beacon-pending', 'Wait for the pending operation'
         return s.Capability(kind, s.ACTIONS[kind][1], 'blocked' if code else
                             'check-on-execution' if s.ACTIONS[kind][1] is s.Effect.X else 'allowed',
                             reservation, code, reason)
 
     def preflight(self, action):
         self._assert_owner()
+        self._preflight_warnings = ()
         se, c = self.session, self.session.client
         if isinstance(action, s.ChatTag) and action.name in ('BLR', 'LHR') and action.value is None:
             delegated = s.BBSList() if action.name == 'BLR' else s.InquireHeard()
@@ -735,7 +734,14 @@ class SessionAdapter:
         cap = self._capability(action.kind)
         if cap.availability == 'blocked':
             return cap
+        previous_capture = getattr(se, '_policy_warning_capture', None)
+        se._policy_warning_capture = []
         try:
+            family = SERVICE_FAMILIES.get(action.kind)
+            reservation = self._reservations.get(family)
+            if family != 'beacon' and reservation and reservation.state != 'available':
+                from .chat_services import warn
+                warn(se, f'{family} request already sent or pending; late replies may be ambiguous')
             if s.effect(action) is s.Effect.X and not isinstance(action, (s.ChatClose, s.ChatExit, s.ChatCancelWait, s.BufferClear)):
                 c._admit()
             if se.broadcast.possibly_outstanding and isinstance(action, (
@@ -752,14 +758,16 @@ class SessionAdapter:
             if isinstance(action, (s.ChatSend, s.ChatTag, s.VMailCompose, s.EmailCompose, s.VMailSend, s.EmailSend)):
                 se.check_application_input()
             if isinstance(action, (s.ChatSend, s.ChatTag)):
-                if se.bbs.owned or self._draft or se.compose or se.email.draft:
-                    raise ValueError('use the current draft or BBS input action')
-                if se._closing or se.broadcast.active or se.files.active or se.bbs_host.active:
+                if self._draft or se.compose or se.email.draft:
+                    from .chat_services import warn
+                    warn(se, 'a draft is active; returning to operator chat')
+                if se._closing or se.broadcast.active or se.files.opaque or se.files.receiving or se.bbs_host.active:
                     raise ValueError('another operation owns the link')
             if isinstance(action, (s.ChatSend, s.ChatTag, s.BBSInput)):
                 text = (v.emit_tag(action.name, action.value) if isinstance(action, s.ChatTag) else action.text)
                 if any(marker in text.upper() for marker in ('<BLR>', '<LHR>', '<BG:', '<SM>', 'BBS TERM')):
-                    raise ValueError('reserved service request requires its typed action')
+                    from .chat_services import warn
+                    warn(se, 'service text normally uses its typed action')
                 if len(text.encode('utf-8')) > 65536:
                     raise ValueError('text exceeds 64 KiB')
             if isinstance(action, (s.ChatCall, s.ChatAnswer, s.ChatCQ, s.VMailCollect)):
@@ -767,7 +775,9 @@ class SessionAdapter:
                     raise ValueError('band setup unverified')
                 if se._closing_dial is not None:
                     raise ValueError('closing identification pending')
-                if not (se.repeat or se.intent == 'beacon'):
+                collecting_here = (isinstance(action, s.VMailCollect) and c.connected
+                                   and v.canonical_call(action.peer) == v.canonical_call(se.peer))
+                if not collecting_here and not (se.repeat or se.intent == 'beacon'):
                     se.check_outgoing()
             if isinstance(action, s.ChatCall):
                 v.callsign(action.peer)
@@ -803,8 +813,6 @@ class SessionAdapter:
                 if isinstance(action, s.EmailSend):
                     se.email._guard(draft.generation)
                     self._validate_draft(draft, draft.lines)
-                    if se.steps is not None:
-                        raise ValueError('another exchange is active; draft retained')
                 if isinstance(action, s.DraftAppend):
                     self._validate_draft(draft, draft.lines + (action.line,))
             if isinstance(action, (s.BroadcastSelect, s.BroadcastSend, s.BroadcastOff)):
@@ -835,14 +843,19 @@ class SessionAdapter:
                 raise ValueError('away text must be one plain line')
             if isinstance(action, (s.BBSGet, s.BBSRequest, s.BBSCapture)):
                 se.files.guard()
-            if isinstance(action, s.BBSEnter) and not se.bbs.settled():
-                raise ValueError('BBS entry needs a settled off-CF link')
+                if isinstance(action, (s.BBSGet, s.BBSRequest)):
+                    se.files.selection_name(action.selection)
+            if isinstance(action, s.BBSEnter):
+                se.bbs.check_enter()
             if isinstance(action, s.BBSTerm):
                 se.bbs.check_term(action.mode, action.width, action.height)
             if isinstance(action, s.BBSReload) and (se.bbs.core is None or se.bbs.reload is None or se.bbs.reload_future is not None):
                 raise ValueError('BBS reload unavailable or pending')
         except (ValueError, v.HostError, TypeError) as error:
             return self._capability(action.kind, code='guard-refused', reason=str(error))
+        finally:
+            self._preflight_warnings = tuple(se._policy_warning_capture)
+            se._policy_warning_capture = previous_capture
         return cap
 
     def _validate_draft(self, draft, lines):
@@ -885,6 +898,9 @@ class SessionAdapter:
             if capability.availability == 'blocked':
                 self._finish(request.id, 'refused', code=capability.reason_code, detail=capability.reason or '')
                 return self._results[request.id]
+            from .chat_services import warn
+            for reason in self._preflight_warnings:
+                warn(se, reason)
             if isinstance(a, (s.DraftAppend, s.DraftDrop, s.VMailSend, s.EmailSend)):
                 if self._draft.owner != request.actor:
                     self._finish(request.id, 'refused', code='draft-owned')
@@ -892,6 +908,21 @@ class SessionAdapter:
             if self._draft and not s.preserves_draft(a):
                 self._draft, se.compose, se.email.draft = None, None, None
             family = SERVICE_FAMILIES.get(a.kind)
+            if family and family != 'beacon':
+                previous = self._family_id(family)
+                if previous:
+                    self._finish(previous, 'unknown' if previous in self._sent else 'cancelled',
+                                 code='operator-replaced-wait')
+                if family == 'mail' and se.mail_ack.busy:
+                    se.mail_ack.interrupt('operator started another mail exchange; acknowledgement ambiguous')
+                if family in ('mail', 'directory') and se.steps is not None:
+                    close = getattr(se.steps, 'close', None)
+                    if close is not None:
+                        close()
+                    se.steps = None
+            if se.bbs.owned and isinstance(a, (s.ChatSend, s.ChatTag, s.InquireHeard, s.VMailCompose,
+                                             s.EmailCompose, s.VMailSend, s.EmailSend, s.BBSList)):
+                se.bbs.detach('operator control')
             if family:
                 self._reservations[family] = s.ServiceReservation(family, 'pending', request.id)
             if isinstance(a, (s.VMailCompose, s.EmailCompose)):

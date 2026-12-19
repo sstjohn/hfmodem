@@ -76,8 +76,9 @@ def test_protocol3_exchange_answers_repeats_after_refused_keys(kind, delay, cycl
     m.observe(replace(first, observation=replace(first.observation, stream_sample=repeat)),
               now=repeat+round(delay*48000)-m.lead-1)
     p = m.decide(repeat+round(delay*48000)-m.lead)
-    # mon 4068.219: a copy answered X27 draws V27; one never answered, X27 again.
-    assert p.word == ('X27' if refused else 'V27') and p.stream_sample == repeat+round(delay*48000)
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: X27 is still
+    # owed whether the sender missed it or we never keyed it.
+    assert p.word == 'X27' and p.stream_sample == repeat+round(delay*48000)
     m.keyed()
     assert m.adapter.last == (0x61, first.observation.frame.data)
 

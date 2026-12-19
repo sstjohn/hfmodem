@@ -19,12 +19,12 @@ from collections import Counter
 ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 
 # The B2F exchange as the mail client logs it, both sides' commands in the order they went.
-B2F = re.compile(r'\bmail: (we|peer) (?:sent|queued|said): (?:FC \w+ (\w+)|FS (\S+)|(FF|FQ)\b)')
-FS_ANSWER = re.compile(r'([+Yy])|[-Nn]|[=Ll]|([!Aa])\d+')
+B2F = re.compile(r'\bmail: (we|peer) (?:sent|queued|said): (?:FC \w+ (\w+)|FS ([^\r\n]+)|(FF|FQ)\b)')
+FS_ANSWER = re.compile(r'([+YyHh])|[-NnRrEe=Ll]|([!Aa])\d+')
 # A message we took in whole; a .partial.lzh is one that stopped short.
 RECEIVED = re.compile(r'\bmail: received (\w{12})\b|\bmail: wrote \S*?(\w{12})\.b2f\b')
 # The client's closing line for a message of ours once the gateway came back with FF.
-FAR_END_FF = re.compile(r'\bmail: (?:prepared|transmitted) (\w{12}) — accepted FS [^\n]*far end FF received')
+FAR_END_FF = re.compile(r'\bmail: (?:prepared|transmitted) (\w{12}) — accepted(?: and held by peer)? FS [^\n]*far end FF received')
 
 
 # The live verdicts' milestones (tools/consolelib/{pactor,vara,ardop}.py), unanchored where
@@ -90,8 +90,12 @@ def mail(text: str) -> dict[str, list[str]]:
                 if m[2]:
                     offered.append(m[2])
             elif m[3] is not None:
-                answers = [bool(a[1] or a[2]) for a in FS_ANSWER.finditer(m[3])]
-                accepted += [mid for mid, yes in zip(offered, answers) if yes]
+                answer = m[3].replace(' ', '')
+                tokens = list(FS_ANSWER.finditer(answer))
+                # E/R occupy a proposal position even though no body follows.
+                # Never shift a later acceptance onto an earlier refused MID.
+                if len(tokens) == len(offered) and ''.join(t[0] for t in tokens) == answer:
+                    accepted += [mid for mid, token in zip(offered, tokens) if token[1] or token[2]]
                 offered = []
             else:
                 sent += accepted

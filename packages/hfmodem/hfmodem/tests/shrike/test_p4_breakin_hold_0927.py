@@ -8,7 +8,7 @@ import pytest
 
 from hfmodem.tests.evidence import CAPTURES, RECORD
 from hfmodem.shrike import onair, p4oracle, p4breakin, p4turn
-from hfmodem.shrike.p4receiver import P4Receiver, Emission, Role, Kind
+from hfmodem.shrike.p4receiver import P4Receiver, Emission, Role, Kind, NO_DECODE_REASON
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Tx
 from hfmodem.tests.shrike.test_ws8eoc_p4_silent_0927 import Live, grid, hold
 from hfmodem.tests.shrike.test_p4turn import machine, body, word
@@ -94,8 +94,10 @@ def test_kb5lzk_0927_x27_answers_the_combined_greeting(monkeypatch):
 
 def test_kb5lzk_0927_link_holds_while_y27_continues(monkeypatch):
     tx, live, receiver = run_kb(monkeypatch, silent=True)
-    assert tx.p4_probe.reason == 'peer silent'
+    assert tx.p4_probe.reason == NO_DECODE_REASON
     assert live.pos/FS > 50.6
+    # Stock loss counts no-decode slots; the last carrier cannot buy a
+    # seventeenth miss. The decoded Y27 run above still keeps the link up.
     assert receiver.silent_cycles == 16
     assert sum(e['event'] == 'BREAKIN_UNREAD' for e in tx.p4_probe.link_events) >= 11
     # Each unread copy draws the repeat request at its own answer instant, never an ack.
@@ -151,7 +153,7 @@ def test_kb5lzk_0927_witness_agrees_with_the_combined_frame():
     assert any(e.get('reason') == 'different body' for e in holder.events)
 
 
-def test_ve3kpg_0927_z27_draws_v7_on_alternating_headers():
+def test_ve3kpg_0927_z27_draws_v38_again_on_alternating_headers():
     audio = capture('onair-0927-1549')
     receiver = P4Receiver(FS, admitted=True, cfo_hz=2.3, breakin=True)
     receiver.enable_hold()
@@ -168,9 +170,9 @@ def test_ve3kpg_0927_z27_draws_v7_on_alternating_headers():
         for record in records:
             turn.observe(record, now=now)
         proposal = turn.decide(now)
-        # The v7 behind v38 goes again on B, then A: each repeat takes the
-        # other header (12-11 K4MSU 04:26Z v38 at 11.308, 12.558).
-        assert proposal and proposal.value == 7 and proposal.header == 'BA'[index]
+        # The v38 actually keyed goes again on B, then A: each repeat takes
+        # the other header (12-11 K4MSU 04:26Z v38 at 11.308, 12.558).
+        assert proposal and proposal.value == 38 and proposal.header == 'BA'[index]
         assert proposal.stream_sample == 1262631+(index+1)*60000
         assert proposal.stream_sample >= now+turn.lead
         sent = turn.keyed()
@@ -180,7 +182,7 @@ def test_ve3kpg_0927_z27_draws_v7_on_alternating_headers():
     now = round(33.82*FS)
     for record in receiver.read_window(audio[start:now], start, whole=True):
         turn.observe(record, now=now)
-    assert turn.index == 0
+    assert turn.index == turn.ladder.index(38)
 
 
 def test_ve3kpg_0927_late_z27_skips_the_missed_repeat_slot():
@@ -200,7 +202,9 @@ def test_ve3kpg_0927_late_z27_skips_the_missed_repeat_slot():
     for record in records:
         turn.observe(record, now=now)
     proposal = turn.decide(now)
-    assert proposal and proposal.value == 7 and proposal.header == 'B'
+    # The repeat is of the v38 actually keyed (12-11 K4MSU 04:26Z v38 at
+    # 11.308, 12.558), in the next slot the late read can still make.
+    assert proposal and proposal.value == 38 and proposal.header == 'B'
     assert proposal.stream_sample == 1382631
     assert proposal.stream_sample >= now+turn.lead
 
@@ -232,8 +236,8 @@ def test_p4turn_repeat_of_the_acked_body_is_acked_again_with_mail_queued():
     turn.observe(word('Y27', at, extent=.8))
     turn.observe(body(at))
     repeat = turn.decide(at+round(.846*FS))
-    # A copy already answered draws the other word (mon 4064.474 X27, 4068.219 V27).
-    assert (repeat.kind, repeat.word, repeat.state) == (Kind.WORD, 'V27', p4turn.State.IRS_ANSWER)
+    # Rule 3 / rows 1–2, KB5LZK 12-16 05:33Z: a taken body keeps X27.
+    assert (repeat.kind, repeat.word, repeat.state) == (Kind.WORD, 'X27', p4turn.State.IRS_ANSWER)
     assert bytes(queue._outbuf) == b'ready'
     turn.keyed()
     receiver, records = kb_receiver(capture('onair-0927-1544'), copies=4)
@@ -292,7 +296,13 @@ def test_p4_liveness_learns_the_peer_turnaround():
         start, early, end = (round(t*FS) for t in (onset-.05, onset+.215, onset+.31))
         kb.read_partial(audio[start:early], start, deadline=early)
         records = kb.read_window(audio[start:end], start)
-        assert records and kb.finish_cycle(round(onset*FS)) == 0
+        assert records
+        checked = [r.observation for r in records
+                   if not r.observation.provisional and not r.observation.weak
+                   and r.observation.word is not None]
+        # The first Y27 is a full but weak match. Its placement alone
+        # cannot reset no-decode silence; subsequent checked words do.
+        assert kb.finish_cycle(round(onset*FS)) == (0 if checked else 1)
         kb.new_cycle()
     assert len(kb.turnarounds['short']) == 1
     assert abs(kb.turnarounds['short'][0]-.9192) < .001

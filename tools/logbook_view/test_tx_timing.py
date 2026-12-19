@@ -39,6 +39,18 @@ def test_explicit_emission_replaces_early_prose_grid_by_identity():
     assert merge(explicit, legacy) == [explicit[0], legacy[1]]
 
 
+def test_waveform_metadata_join_scopes_tx_id_to_its_session():
+    logs = [TxEvents('PACTOR', session_id=session) for session in ('first', 'second')]
+    for log, label in zip(logs, ('P4 LINK word X27', 'P4 LINK word Z27')):
+        log.record('waveform', 1, outcome='sent', label=label, speed_level=5)
+        log.record('completed', 1, outcome='sent', recording='/capture/stream.wav',
+                   sample_rate=48000, ptt_start_sample=48000, audio_end_sample=96000)
+    text = '\n'.join(line for log in logs for line in log.lines())
+    tx = intervals(text, '/capture/stream.wav', 'rig rx', 10, 'PACTOR')
+    assert [(e['session_id'], e['tx_id'], e['kind']) for e in tx] == [
+        ('first', 1, 'P4 LINK word X27'), ('second', 1, 'P4 LINK word Z27')]
+
+
 def test_vara_display_preserves_frame_and_strips_only_payload_trailer():
     from hfmodem.kestrel.arq.phy import vara_body
     from vara_packets import vara_payloads, packet_bytes

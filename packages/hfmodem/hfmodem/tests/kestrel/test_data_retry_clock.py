@@ -47,10 +47,21 @@ def test_lost_query_answers_repeat_the_query_to_a_finite_budget(clock):
         assert not hs.query_intermediate_answer()
         clock += 4.51
     assert not hs.query_intermediate_answer()
-    assert hs.state is VA.VaraState.DISCONNECTED and hs._tx_pending == old
-    assert len(io.sent) == 2 + VA._FINAL_QUERY_MAX
-    for query in io.sent[1:-1]:
+    assert hs.state is VA.VaraState.CONNECTED and hs._tx_pending == old
+    assert len(io.sent) == 1 + VA._FINAL_QUERY_MAX
+    for query in io.sent[1:]:
         np.testing.assert_array_equal(query, io.sent[1])
+    for _ in range(3):
+        clock += 4.51
+        assert not hs.query_intermediate_answer()
+    assert len(io.sent) == 1 + VA._FINAL_QUERY_MAX
+    assert hs._tx_pending == old and hs._tx_retries == 0
+    clock.now = hs._pending_answer_at + 59.9
+    hs.idle_keepalive()
+    assert hs.state is VA.VaraState.CONNECTED
+    clock += .2
+    hs.idle_keepalive()
+    assert hs.state is not VA.VaraState.CONNECTED and hs._tx_pending == old
 
 
 def test_refused_query_preserves_budget_and_retries_after_its_window(clock):

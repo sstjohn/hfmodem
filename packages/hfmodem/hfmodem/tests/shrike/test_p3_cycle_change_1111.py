@@ -72,7 +72,7 @@ def test_grant_arms_first_commanded_boundary(tmp_path, target):
     (True, 'accept', [(0, 5), (1, 1), (2, 1), (3, 1)]),
     (False, 'duplicate', [(0, 5), (1, 0), (2, 0), (3, 0)]),
     (True, 'duplicate', [(0, 5), (3, 0), (6, 0), (9, 0)]),
-    (False, 'new', [(0, 5), (1, 5), (4, 1), (7, 1)]),
+    (False, 'new', [(0, 5), (1, 5), (4, 1), (7, 4)]),
     (True, 'new', [(0, 5), (3, 5), (6, 1), (9, 1)]),
 ])
 def test_real_arq_cycle_outcomes(tmp_path, monkeypatch, old_long, response, expected):
@@ -133,7 +133,9 @@ def test_short_header_keeps_first_pending_reply(tmp_path, monkeypatch, level):
 
 
 @pytest.mark.parametrize('old_long, expected', [
-    (False, [(0, 5), (3, 0), (6, 0), (9, 0), (12, 0), (15, 0)]),
+    # Skipped short DATA cycles still reach MAXDown while the long command
+    # remains unconfirmed; the control slots retain their exact geometry.
+    (False, [(0, 5), (3, 0), (6, 4), (9, 4), (12, 4), (15, 4)]),
     (True, [(0, 5), (3, 0), (6, 0), (9, 0), (12, 0), (15, 0)]),
 ])
 def test_silent_peer_does_not_expire_pending_interval(tmp_path, monkeypatch,

@@ -387,11 +387,9 @@ def _tick(host, keys):
 
 def test_silence_behind_a_grant_is_the_entry_we_asked_for_up_to_the_budget():
     """A stock called station keys the word once a cycle while it waits for the
-    entry packet (pactor3.md sec 17.1). A cycle that read nothing then is the
-    caller keying a waveform we commanded, so it does not spend the link's
-    silence budget until `GRANT_BUDGET` grants are out -- past our caller's
-    `ENTRY_GRANT_CYCLES` campaign, so that campaign ends first. Then the
-    ordinary held codeword, and the ordinary silence budget, take over."""
+    entry packet (pactor3.md sec 17.1), `GRANT_BUDGET` times -- past our
+    caller's `ENTRY_GRANT_CYCLES` campaign, so that campaign ends first. Then
+    the ordinary held codeword stands until the stock link-loss limit."""
     host, keys = _answering()
     _announce_cycle(host, keys, 0x31)
     assert keys.p1 == [pactor1.CS_ACK_A, pactor1.CS_59A]
@@ -402,12 +400,15 @@ def test_silence_behind_a_grant_is_the_entry_we_asked_for_up_to_the_budget():
     held = _tick(host, keys)
     assert held in (pactor1.CS_ACK_A, pactor1.CS_ACK_B), keys.p1[-3:]
     n = len(keys.p1)
-    for _ in range(host.arq.cfg.max_retries + 4):
+    # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd), N5TW
+    # 12-16 21:17Z: the retry budget no longer ends the link. The stock MAXErr
+    # counts every cycle without a decode, the grant cycles included, to 70.
+    for _ in range(70):
         if host.arq.state != State.CONNECTED:
             break
         host.tick()
     assert set(keys.p1[n:]) == {held}, keys.p1[n:]
-    assert host.arq.state != State.CONNECTED, "the silence budget never ran"
+    assert host.arq.state != State.CONNECTED and host.arq.p1_link_lost, "the silence budget never ran"
 
 
 def test_a_grant_past_the_budget_is_not_keyed_even_without_a_new_packet():

@@ -80,8 +80,13 @@ def test_silence_keeps_the_announcement_to_the_retry_limit():
     # Silence is the 0x21 cell, which we never send, and a late 0x59A can still
     # arrive in those cycles (WS8EOC 2026-09-11): the 0x31 stands until QRT.
     host, seam = caller()
-    p2_only_callee(host, seam, silent=True)
-    assert host.arq.state is not State.CONNECTED
+    # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd), N5TW
+    # 12-16 21:17Z: the retry limit no longer ends the link; the QRT waits
+    # for the stock 70 undecoded cycles.
+    p2_only_callee(host, seam, cycles=68, silent=True)
+    assert host.arq.state is State.CONNECTED and not host.arq.p1_link_lost
+    p2_only_callee(host, seam, cycles=2, silent=True)
+    assert host.arq.state is not State.CONNECTED and host.arq.p1_link_lost
     sent = [b for b in seam.bits if b]
     assert len(sent) > 5 and set(sent) == {3}
     assert not any('withdrawn' in line for line in host.log_lines)

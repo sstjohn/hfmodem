@@ -218,7 +218,7 @@ def test_the_reference_is_pactor1_at_the_drive_the_station_transmits_at(referenc
 def test_pactor3_reports_the_drop_that_is_left_after_the_phase_reference(reference):
     """The tenfold drop this tool was written for, less the part that was a defect.
 
-    -11.5 dB is what the operator measured and what this read until
+    -11.5 dB is what was measured at the rig and what this read until
     `placement.START_PHASE` stopped fourteen carriers entering the phase-reference
     symbol at the same angle. That one symbol was the whole packet's peak, so
     `levels.at_drive` set the drive by it and keyed the other eighty-eight below

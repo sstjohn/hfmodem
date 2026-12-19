@@ -7,7 +7,8 @@ mistake for accidents, so they do not get undone.
 
 ## Three distributions
 
-    packages/hfmodem    the station and its protocol implementations
+    packages/hfmodem    the station and its protocol implementations, in Python
+                        with Rust kernels under native/
     packages/hfhost     host-protocol clients — stdlib only, forever
     packages/creance    the conformance bench
 

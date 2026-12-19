@@ -4,11 +4,11 @@
 """What a listen window that decoded nothing is allowed to say.
 
 On 2026-08-14, calling N5UXT on 14110.0 kHz, shrike printed `energy in the FSK
-bins but not shaped like a control signal (QRM)` on 18 of 21 cycles. The operator
-at the rig, asked what the channel sounded like, said "quiet -- no real QRM". The
-draft reading of that session -- "the channel was dirty, so the sample was never
-fair to PACTOR" -- was built out of those lines and nothing else, and only the
-question to the operator kept it out of the record.
+bins but not shaped like a control signal (QRM)` on 18 of 21 cycles. By ear
+at the rig the channel was quiet, with no real QRM. The draft reading of that
+session -- "the channel was dirty, so the sample was never fair to PACTOR" --
+was built out of those lines and nothing else, and only listening at the rig
+kept it out of the record.
 
 Two things are held here, and the second matters more:
 
@@ -120,7 +120,7 @@ def main() -> int:
     check("...reporting a run at least as long as the burst it found",
           not short, str(short[:2]))
 
-    print("\nThe run the operator heard as quiet")
+    print("\nThe run that sounded quiet on the rig")
     if not INCIDENT.exists():
         print(f"  [SKIP] {INCIDENT} absent -- the run's own capture directory")
     else:

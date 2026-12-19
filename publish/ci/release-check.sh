@@ -59,7 +59,7 @@ smoke() (
         "$venv_python" -I -c "from hfmodem.core import native_capabilities as n; n.require_station()"
         "$venv_python" -m pip install -c "$ROOT/publish/ci/constraints.txt" pytest pytest-xdist
         "$venv_python" -I -m pytest --noconftest --import-mode=importlib -c "$ROOT/pyproject.toml" -q -n 0 \
-            -k 'test_dsp or test_p4long or test_tablefit' "$ROOT/publish/ci/native_wheel_tests.py"
+            "$ROOT/publish/ci/native_wheel_tests.py"
         "$venv_python" -I - <<'PY'
 import hfmodem
 import hfhost

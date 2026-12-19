@@ -80,11 +80,15 @@ def test_heard_while_composing_keeps_the_vmail_draft(tmp_path):
 def test_heard_while_the_remote_bbs_owns_the_conversation():
     desk = Desk()
     desk.hear('CQFRAME K7QB-2 500')
+    from types import SimpleNamespace
+    desk.hear('CONNECTED W9SSJ N0TEST 500')
+    desk.session.bbs.core = SimpleNamespace(close=lambda *args: None)
     desk.session.bbs.sid = 'test'
     desk.session.command('/heard')
     assert desk.said[-1].startswith('  1  K7QB')
     desk.session.command('hello')
-    assert desk.said[-1].startswith('Remote BBS owns this conversation')
+    assert desk.texts[-1] == '6 hello\n'
+    assert any('Warning:' in line and 'returning control' in line for line in desk.said)
 
 
 def test_status_says_when_auto_answer_is_off():
@@ -149,49 +153,40 @@ def test_away_answers_on_the_calling_frequency_with_awq_and_greets_after_the_qsy
     assert desk.texts.count('24 <AWAY>\r\nGone to the shed') == 1
 
 
-def test_responder_bbs_list_on_the_calling_frequency_waits_for_the_callers_qsy():
+def test_responder_bbs_list_on_calling_frequency_warns_and_requests_now():
     desk = Desk()
     desk.hear('SN -5.0', 'CONNECTED KB6CIO W9SSJ 500')
     desk.session.command('/bbs list')
-    assert desk.texts == ['3 <Q>']
-    assert desk.legacy_said[-1] == ('BBS list queued: it is requested once this link settles off the calling '
-                             'frequency; KB6CIO called, so its station starts the QSY. /stop cancels it')
-    desk.receive('<QSYF>000014107250</QSYF>')
-    desk.receive('<TL>')
-    desk.receive('de KB6CIO <R-05>')
-    assert desk.texts[-1] == '5 <BLR>' and desk.texts.count('5 <BLR>') == 1
+    assert desk.texts == ['3 <Q>', '5 <BLR>']
+    assert any('Warning:' in line and 'calling frequency' in line for line in desk.said)
     desk.receive(LIST)
     assert any('hello.txt' in line for line in desk.said)
+    assert desk.flow.dial == v.CALLING_HZ[20]
 
 
-def test_caller_bbs_list_during_the_readiness_wait_runs_after_the_move():
+def test_caller_bbs_list_replaces_readiness_wait_with_warning_and_request():
     desk = caller(readiness=None)
-    def reply(data):
-        desk.host.lines('BUFFER 0')
-        if data == v.frame_message('<TL>'):
-            desk.host.data.incoming.append(v.frame_message('<QSYR>'))
-            desk.host.data.incoming.append(v.frame_message('de KE8PLM <R-02>'))
-    desk.host.data.respond = reply
     desk.session.command('/call KE8PLM')
     desk.tick()
     assert desk.flow.qsy_phase.startswith('waiting for peer auto-QSY readiness')
     desk.session.command('/bbs list')
-    assert desk.said[-1].startswith('BBS list queued') and not desk.kinds('error')
-    desk.receive('<Q>')
-    desk.drive(until=lambda: '5 <BLR>' in desk.texts)
-    assert desk.flow.dial != v.CALLING_HZ[20] and desk.texts[-1] == '5 <BLR>'
+    assert desk.texts[-1] == '5 <BLR>'
+    assert any('Warning:' in line and 'settled' in line for line in desk.said)
+    assert not desk.kinds('error')
+    assert desk.flow.dial == v.CALLING_HZ[20]
 
 
-def test_stop_cancels_a_queued_bbs_list():
+def test_stop_cancels_bbs_wait_without_repeating_the_sent_request():
     desk = Desk()
     desk.hear('SN -5.0', 'CONNECTED KB6CIO W9SSJ 500')
     desk.session.command('/bbs list')
     desk.session.command('/stop')
-    assert desk.legacy_said[-1] == 'queued BBS list cancelled' and desk.host.client.connected
+    assert desk.legacy_said[-1] == 'BBS wait cancelled; the queued request may still be delivered'
+    assert desk.host.client.connected
     desk.receive('<QSYF>000014107250</QSYF>')
     desk.receive('<TL>')
     desk.receive('de KB6CIO <R-05>')
-    assert '5 <BLR>' not in desk.texts
+    assert desk.texts.count('5 <BLR>') == 1
 
 
 def test_old_direct_draft_preserves_original_time_and_cannot_follow_another_peer():

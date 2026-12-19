@@ -68,7 +68,7 @@ def test_policy_counts_only_aired_in_time_copies(tmp_path, policy, word, capsys)
     for slot, kind in enumerate(('late', 'unread', 'timely', 'timely', 'timely', 'timely'), 1):
         held = arm(tx, live, grid, slot)
         assert held == (arq.CS_REQUEST if slot == 1 else
-                        arq.CS_ACK if slot <= 3 or policy == 'cs4' else word)
+                        arq.CS_ACK if slot <= 3 else word)
         if kind != 'unread':
             decode(s)
             decode(s)
@@ -98,12 +98,12 @@ def test_same_word_dac_misses_preserve_policy_budget(tmp_path, policy, word):
     for slot, late in enumerate((False, True, True, False), 1):
         held = arm(tx, live, grid, slot)
         if slot > 1:
-            assert held == (arq.CS_ACK if policy == 'cs4' else word)
+            assert held == word
         decode(s)
         scopes.append(tx._p3_reply_scope())
         assert emit(tx, live, late=late)[0] == (held if late else word)
         assert tx._p3_changeover_emissions == (1 if slot < 4 else 2)
-    unread = arq.CS_ACK if policy == 'cs4' else word
+    unread = word
     assert emitted == [word, unread, unread, word] and delivered == [b'RMS']
     assert tx._p3_changeover_emissions == 2
     assert recorded_copies(tx) == dict(zip(
@@ -140,7 +140,7 @@ def test_policy_answer_does_not_acknowledge_unread_data(tmp_path, policy):
     assert emit(tx, live)[0] == word
     held = arm(tx, live, grid, 2)
     tx.send_cs(held)
-    assert emit(tx, live)[0] == held == (arq.CS_ACK if policy == 'cs4' else word)
+    assert emit(tx, live)[0] == held == word
     assert delivered == [b'RMS'] and s.host.arq.rx_seq == 0
     arm(tx, live, grid, 3)
     s.host.arq._rx_this_cycle = False
@@ -205,7 +205,7 @@ def test_retry_decode_adopts_policy_scope_and_expires_it(tmp_path, monkeypatch,
         assert emit(tx, live)[0] == word
     spent = tx._p3_changeover_emissions if accepted else 0
     held = arm(tx, live, grid, 2 if accepted else 1)
-    assert held == ((arq.CS_ACK if policy == 'cs4' else word)
+    assert held == (word
                     if accepted else arq.CS_REQUEST)
     disarm_reply(tx, live)
     tx.send_cs(held)
@@ -237,7 +237,7 @@ def test_retry_decode_adopts_policy_scope_and_expires_it(tmp_path, monkeypatch,
     monkeypatch.setattr(onair, '_scan_frame', read_body)
     actual, _ = emit(tx, live)
     # An expired policy proposal cannot acknowledge the next unread packet.
-    fallback = word if accepted and policy != 'cs4' else arq.CS_ACK
+    fallback = word if accepted else arq.CS_ACK
     assert calls == [held, word] + ([fallback] if retry_again else [])
     assert actual == (fallback if retry_again else word)
     assert emitted == ([word] if accepted else []) + [actual]
@@ -486,7 +486,7 @@ def test_previous_window_copy_keeps_ordinary_answer(tmp_path, policy, word):
     held = arm(tx, live, grid, 2)
     phase = tx.boundary + tx._p3_control_lead(arq.CS_ACK) - tx.p3_answer_n
     tx.send_cs(held)
-    assert emit(tx, live)[0] == held == (arq.CS_ACK if policy == 'cs4' else word)
+    assert emit(tx, live)[0] == held == word
     arm(tx, live, grid, 3)
     decode(s, phase=phase)
     decode(s, phase=phase)

@@ -39,7 +39,7 @@ def test_final_control_delivery_requires_named_chat_tail(monkeypatch, clock, rec
                  '_peer_query_turn_idle', '_peer_intermediate_query_answer',
                  '_peer_low_record_answer', '_peer_over_continue', '_held_continue',
                  '_peer_responder_nak', '_peer_idle_response', '_peer_ident',
-                 '_peer_responder_idle', '_peer_wants_turn'):
+                 '_peer_responder_idle', '_peer_wants_turn', '_peer_turn_grant'):
         monkeypatch.setattr(hs, name, lambda *a, **k: False)
     # All hard tail scores fail (including a wrong-call tail); a named
     # soft result remains acceptable, preserving weak known controls.
@@ -58,6 +58,12 @@ def test_final_control_delivery_requires_named_chat_tail(monkeypatch, clock, rec
     if route == 'stream':
         hs._ans_due = 0
         hs._stream_answer(samples)
+        if not chat and named is None:
+            # With an over out the tail tells its answer from a repeated grant.
+            assert hs._tx_pending == pending
+            hs._heard += 8 * VA.MK.HOP
+            hs._ans_due = 0
+            hs._stream_answer(np.zeros(8 * VA.MK.HOP))
         if chat and named is None:
             assert hs._tx_pending == pending  # first scan waits for the tail
             hs._ans_due = 0

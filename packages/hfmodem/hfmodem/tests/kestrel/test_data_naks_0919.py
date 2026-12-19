@@ -145,13 +145,23 @@ def test_retry_and_close_preserve_separate_host_delivery(monkeypatch):
     assert hs._tx_pending[2] == 3 and unconfirmed(hs) == b'later'
 
 
-def test_nack_budget_exhaustion_never_retires_data():
+def test_nack_budget_exhaustion_never_retires_data(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(VA.time, 'monotonic', lambda: now[0])
     hs, io, data = pending(ROWS[0])
-    old = hs._tx_pending
+    old, count = hs._tx_pending, len(io.sent)
     hs._tx_retries = VA._OVER_RETRY_MAX
     assert hs._peer_data_nak(native(ROWS[0])[:48000])
     hs._took_data_nak()
-    assert hs.state == VA.VaraState.DISCONNECTED
+    assert hs.state == VA.VaraState.CONNECTED
+    assert hs._tx_retries == VA._OVER_RETRY_MAX and len(io.sent) == count
+    assert hs._tx_pending == old and unconfirmed(hs) == data
+    now[0] += 59.9
+    hs.idle_keepalive()
+    assert hs.state == VA.VaraState.CONNECTED and unconfirmed(hs) == data
+    now[0] += .2
+    hs.idle_keepalive()
+    assert hs.state != VA.VaraState.CONNECTED
     assert hs._tx_pending == old and unconfirmed(hs) == data
 
 

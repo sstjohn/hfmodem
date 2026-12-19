@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """VE3KPG 11-16 22:17Z: the gateway held robust entry 0 through the whole opening."""
-from hfmodem.tests.evidence import optional_path
+from hfmodem.tests.evidence import OPERATOR_DATA
 import contextlib
 from functools import lru_cache
 import io
 import json
-from pathlib import Path
 import sys
 
 import numpy as np
@@ -15,12 +14,11 @@ import pytest
 from hfmodem.shrike import onair, p4probe, session
 
 FS = 48000
-ROOT = Path(__file__).resolve().parents[5]
 
 
 @lru_cache(maxsize=1)
 def _tape():
-    stream = next((optional_path(ROOT / 'data/evidence/2d9457560f1192de6a8da998971a4cfc3c773887307d984c32cb5701ca397688')).glob(
+    stream = next((OPERATOR_DATA / 'captures').glob(
         'onair-20261116T221745091177Z-e6ab9e8a-*/stream-l7278-*.flac'), None)
     if stream is None:
         pytest.skip('VE3KPG 11-16 22:17Z recording is not available')
@@ -76,13 +74,15 @@ def test_held_gateway_gets_v6a_in_every_slot(tmp_path, monkeypatch):
     answer = _answer(log)
     assert answer['entry'] == 0, log
     shorts = result['emissions']
-    assert [(e['value'], e['header']) for e in shorts] == [(6, 'A')] * 10, log
+    # Rows 34/46 replace eight tries: the 11-16 22:17Z held entry
+    # remains audible through all seventeen available short slots.
+    assert [(e['value'], e['header']) for e in shorts] == [(6, 'A')] * 17, log
     starts = [e['audio_start'] for e in shorts]
-    assert starts == [(answer['slot'] + 1 + i) * 60000 for i in range(10)], log
-    assert sum(what.startswith('P4 LINK short') for _, what in keyed) == 7, keyed
+    assert starts == [(answer['slot'] + 1 + i) * 60000 for i in range(17)], log
+    assert sum(what.startswith('P4 LINK short') for _, what in keyed) == 14, keyed
     repeats = [e['slot'] for e in result['link_events'] if e['event'] == 'robust entry repeated']
-    assert repeats == list(range(answer['slot'] + 1, answer['slot'] + 11)), log
-    assert result['reason'] == 'retry budget exhausted'
+    assert repeats == list(range(answer['slot'] + 1, answer['slot'] + 14)), log
+    assert result['reason'] == 'capture ended'
 
 
 def test_stock_parity_keeps_its_opening_and_stops(tmp_path, monkeypatch):

@@ -7,7 +7,7 @@ import pytest
 
 from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 from hfmodem.shrike import onair, p4robustlongtx, p4waveforms
-from hfmodem.shrike.p4turn import Kind, LONG_BYTES, short_counter
+from hfmodem.shrike.p4turn import Kind, LONG_BYTES, STEP_UP, short_counter
 from hfmodem.tests.shrike.test_p4turn_long_1110 import caller, ladder
 from hfmodem.tests.shrike.test_p4robustlongtx import recover_audio_body
 
@@ -25,9 +25,10 @@ def test_reachable_long_keys_and_audio_loopback(level, size):
     p4waveforms.prepare(cache, m)
     assert key(p) in cache
     # A refused long goes again in the form below in its next slot (S2 82.132,
-    # 85.882), so that long is rendered beside this one.
-    assert all(k[-2] in (level, level - 1) and len(k[4]) <= LONG_BYTES[k[-2]]
-               for k in cache if k[0] == Kind.LONG)
+    # 85.882); T27 asks the next bytes one form up (row 9, S2 86.210).
+    expected_levels = {level, STEP_UP[level]} | ({level - 1} if level > 2 else set())
+    assert {k[-2] for k in cache if k[0] == Kind.LONG} == expected_levels
+    assert all(len(k[4]) <= LONG_BYTES[k[-2]] for k in cache if k[0] == Kind.LONG)
     for repeat in (False, True):
         q = replace(p, repeat=repeat)
         wave = cache[key(q)]

@@ -86,3 +86,19 @@ def test_roundtrip_lengths_and_reject_truncation(size):
 def test_invalid_status(kwargs):
     with pytest.raises(ValueError):
         p4frame.Status(**kwargs)
+
+
+@pytest.mark.parametrize('size', [0, 22, 40, 84, 128, 172, 203, 2584])
+def test_cached_dewhitening_preserves_leading_zero_bytes_and_crc(size):
+    for value in (0, 1, 128, 255):
+        data = bytes([value]) * size
+        wire = p4frame.encode_field(data, p4frame.Status(value & 3))
+        expected = p4frame.whiten(wire)
+        actual = (int.from_bytes(wire, 'little') ^ p4frame._whitening_mask(len(wire))).to_bytes(len(wire), 'little')
+        assert actual == expected
+        frame = p4frame.decode_field(wire, data_bytes=size)
+        assert frame.data == data
+        assert frame.crc == coding.crc16(expected[:-2])
+        bad = bytearray(wire)
+        bad[-1] ^= 0x80
+        assert p4frame.decode_field(bytes(bad), data_bytes=size) is None

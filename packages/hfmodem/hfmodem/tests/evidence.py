@@ -68,6 +68,12 @@ CORPUS = Path(os.environ.get("HFMODEM_CORPUS")
               or RECORD.parent / "rf-corpus")
 
 
+#: Copied flight records (per-flight directories such as ``flights-1217b``) that
+#: have not yet moved into ``operator-data``; the same override-or-neighbour rule.
+FLIGHT_RECORDS = Path(os.environ.get("HFMODEM_FLIGHT_RECORDS")
+                      or RECORD.parent / "flight-records")
+
+
 def private_source_tree(*roots: Path) -> bool:
     """Whether code or evidence comes from a tree promising private records.
 

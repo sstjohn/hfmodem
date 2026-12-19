@@ -483,8 +483,8 @@ def test_post_decision_sf16_recovery_registers_crc_valid_late_observation(
         # this arm explicitly models loss of that retained SF16 prefix.
         rx._long_prepared.clear()
     # The admission gate applies to every LONG.
-    # A late SF16 CRC is retained; its expired physical copy cannot register,
-    # deliver bytes, or authorize an ACK. The real next copy owns a fresh gate.
+    # Rows 7/35, WS8EOC 18:21Z 49.760: late checked source is delivered
+    # once, while only a future physical slot can authorize its answer.
     clock = dict(wall=monotonic(), sample=at+round(3.300*FS))
     monkeypatch.setattr(p4receiver, 'monotonic', lambda: clock['wall'])
     # This explicit expiry fixture advances its clock only at the chosen
@@ -563,19 +563,28 @@ def test_post_decision_sf16_recovery_registers_crc_valid_late_observation(
         assert answer is not None and answer.stream_sample == due
         assert not [e for e in turn.link_events if e['event'] == 'answer-deferred']
         return
-    assert not any(row.observation.frame is not None for row in rows)
-    assert not rx.refine(deadline=monotonic()+1)
-    assert not any(obs.frame is not None for obs in rx.observations)
+    history = [row for row in rows if row.observation.frame is not None]
+    history += [row for row in rx.refine(deadline=monotonic()+1)
+                if row.observation.frame is not None]
+    late, = history
+    assert late.observation.late_decode and not late.observation.provisional
+    assert late.observation.frame.status.byte == 0x62
+    assert late.observation.frame.data == DATA_62
+    assert [obs for obs in rx.observations if obs.frame is not None] == [late.observation]
     remembered = [row[0] for row in rx._remembered_longs.values()]
     assert len(remembered) == 1
     assert remembered[0].status.byte == 0x62 and remembered[0].data == DATA_62
     assert any(event['event'] == 'long-engine' and event['crc_valid']
                and not event['timely'] for event in rx.live_events)
     event = next(e for e in reversed(rx.live_events) if e['event'] == 'long decode')
-    assert event['preparation'] == 'unprepared' and not event['crc_valid']
+    assert event['preparation'] == 'unprepared'
+    assert event['crc_valid'] == (expiry in ('before', 'decode'))
     rx.read_window(audio, origin, whole=True, long_fallback=True)
     assert len(calls) == 1
-    assert rx._long(np.pad(audio, (0, FS)), origin)[0] is None
+    # An expired frontend keeps its negative cache; checked history is
+    # registered from the retained engine, not republished by that cache.
+    cached = rx._long(np.pad(audio, (0, FS)), origin)[0]
+    assert cached is (None if expiry == 'placement' else late.observation)
     assert len(calls) == 1 and len(advanced) == (2 if expiry == 'placement' else 1)
 
     turn, _ = machine(role='irs', data='body',
@@ -586,6 +595,11 @@ def test_post_decision_sf16_recovery_registers_crc_valid_late_observation(
     turn.sf8_eligible = lambda obs: deadline(obs.stream_sample, sf8=obs.sf8).keyable()
     expired_due = at+round(turn.t[Kind.LONG]*FS)
     assert turn.decide(expired_due-turn.lead) is None and not delivered
+    turn.observe(late, now=clock['sample'])
+    assert delivered == [DATA_62]
+    turn.observe(late, now=clock['sample']+1)
+    assert delivered == [DATA_62]
+    assert not [e for e in turn.link_events if e['event'] == 'Keyed']
 
     repeat = at+round(3.75*FS)
     repeat_audio, repeat_origin = recording(C, repeat)
@@ -680,11 +694,18 @@ def test_b1_recorded_long_latest_held_and_synthetic_refusal(key_at, refuse_first
         m.refused('deadline')
         assert m._last_ack is None and m._register == 'U27'
         at = 1428171+180000
-        m.observe(unread(Kind.LONG, at), now=at+158400)
+        unread_copy = unread(Kind.LONG, at)
+        m.observe(unread_copy, now=at+158400)
+        assert not m.pending[at]['accepted']
+        # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+        # this synthetic refusal arm must finish reading its current c2
+        # copy before retaining the recorded packet's X27/history control.
+        m.observe(replace(accepted(at, DATA_62, 0x62), outcome=Registered.ENRICHED,
+            replaced=unread_copy.observation), now=at+163200-m.lead)
         held = m.decide(at+163200-m.lead)
+        assert held.current_slot_accepted
         assert held.word == 'X27' and held.ack_identity == (0x62, DATA_62)
         assert held.purpose is None
-        assert not m.pending[at]['accepted']
         m.keyed()
     else:
         m.keyed()
@@ -700,20 +721,23 @@ def test_b1_recorded_long_latest_held_and_synthetic_refusal(key_at, refuse_first
     m.refused('deadline')
     assert m._next is None and (m._last_ack, m._register) == history
     assert m._deferred[1]['due'] == 2131366
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # this synthetic later slot verifies its own c3 copy before V27 takes it.
+    m.observe(accepted(1788166+180000, DATA_03, 3), now=2131366-m.lead)
     fallback = m.decide(2131366-m.lead)
     assert (fallback.word, fallback.stream_sample, fallback.purpose) == (
         next_word, 2131366, None)
-    assert fallback.ack_identity == (3, DATA_03) and not fallback.current_slot_accepted
+    assert fallback.ack_identity == (3, DATA_03) and fallback.current_slot_accepted
     m.keyed()
     assert (m._last_ack, m._register) == (((3, DATA_03), fallback), next_word)
-    # mon 4068.219: a copy already answered draws the other word, which then
-    # stands over the empty slot after it.
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: a copy already
+    # answered keeps V27, which also stands over the unread slot after it.
     at = 1788166+360000
     m.observe(accepted(at, DATA_03, 3), now=at+158400)
-    assert m.decide(at+163200-m.lead).word == 'X27'
+    assert m.decide(at+163200-m.lead).word == 'V27'
     m.keyed()
     m.silence(at+343200-m.lead, answer_due=at+343200)
-    assert m.decide(at+343200-m.lead).word == 'X27'
+    assert m.decide(at+343200-m.lead).word == 'V27'
     assert delivered == [DATA_62, DATA_03[:39]]
 
 
@@ -751,7 +775,10 @@ def test_b1_recorded_normal_missed_slots_wrap_and_delivery():
             assert answer.accepted_target == 1547665 and answer.ack_identity is None
             assert not m.pending[at]['accepted'] and delivered == before
         words.append(m.keyed().word)
-    assert words == ['X27', 'X27', 'X27', 'V27', 'X27', 'V27']
+    # Rule 3 / rows 1–2, KB5LZK 05:33Z: N's 10-05 c0 copy at 1787678
+    # keeps V27; the distinct c1 changes to X27. The flown suffix diverged
+    # at the first X27 and does not establish alternating c0-copy answers.
+    assert words == ['X27', 'X27', 'X27', 'V27', 'V27', 'X27']
     assert delivered == [fields[0], fields[1], b'>\r']
 
 
@@ -764,14 +791,16 @@ def test_b1_due_equality_bounded_fallback_and_held_survives(when):
     assert m.decide(due) is None
     assert m._deferred[1]['due'] == due+180000
     repeat = m.decide(due+180000-m.lead)
-    assert repeat.word == 'X27' and repeat.ack_identity == (0x62, DATA_62)
-    assert repeat.purpose is None
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # these synthetic unobserved slots cannot spend the held c2 receipt.
+    assert repeat.word == 'V27' and repeat.ack_identity is None
+    assert repeat.purpose == 'repeat-request'
     m.refused('deadline')
     assert m._deferred is None and m._next is None and m._last_ack is None
     m.silence(due+360000-m.lead, answer_due=due+360000)
     answer = m.decide(due+360000-m.lead)
-    assert answer.word == 'X27' and answer.ack_identity == (0x62, DATA_62)
-    assert answer.purpose is None
+    assert answer.word == 'V27' and answer.ack_identity is None
+    assert answer.purpose == 'repeat-request' and m._read_unacknowledged()
     assert delivered == [DATA_62]
 
 
@@ -805,7 +834,11 @@ def test_b1_refused_short_supersedes_body_before_any_key():
     m.refused('deadline')
     m.observe(unread(Kind.BODY, at+60000))
     answer = m.decide(at+104160-m.lead)
-    assert answer.word == 'X27' and answer.accepted_target == at
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # the synthetic unread BODY cannot take the earlier refused v53. X27
+    # was already keyed; repeat it without credit for either packet.
+    assert answer.word == 'X27' and answer.accepted_target is None
+    assert answer.ack_identity is None
     assert answer.purpose == 'repeat-request' and answer.peer_control is None
     assert not answer.current_slot_accepted
 
@@ -909,7 +942,10 @@ def test_b1_unread_fallback_key_preserves_receiver_hold_and_slot():
     m.observe(unread(Kind.LONG, at))
     due = FS+343200
     answer = m.decide(due-m.lead)
-    assert answer.accepted_target == FS and answer.current_slot == at
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # this synthetic unread copy keeps the last keyed V27 and the reader;
+    # it cannot acknowledge the held c2 through the fallback emission.
+    assert answer.accepted_target is None and answer.current_slot == at
     assert not answer.current_slot_accepted
     before = rx.hold.epoch, rx.hold.last, m.first_body
     sent = m.keyed()
@@ -919,8 +955,8 @@ def test_b1_unread_fallback_key_preserves_receiver_hold_and_slot():
     assert (rx.hold.epoch, rx.hold.last, m.first_body) == before
     assert at not in rx._answered
     assert rx.last_emission.stream_sample == due and rx.clock.next_due == due+15840
-    assert sent.word == 'X27' and sent.ack_identity == (0x62, DATA_62)
-    assert m._last_ack[0] == (0x62, DATA_62) and m._register == 'X27'
+    assert sent.word == 'V27' and sent.ack_identity is None
+    assert m._last_ack is None and m._register == 'V27' and m._read_unacknowledged()
     assert delivered == [DATA_62]
 
 
@@ -936,9 +972,11 @@ def test_b1_held_chirp_keeps_its_word_before_first_key():
     at = FS+180000
     m.observe(unread(Kind.CHIRP, at))
     repeated = m.decide(at+163200-m.lead)
-    assert repeated.word == expected
-    assert repeated.ack_identity == answer.ack_identity and repeated.purpose is None
-    assert not repeated.current_slot_accepted and repeated.accepted_target == FS
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # the first chirp's unkeyed X27 cannot take this synthetic unread copy.
+    assert repeated.word == 'V27'
+    assert repeated.ack_identity is None and repeated.purpose == 'repeat-request'
+    assert not repeated.current_slot_accepted and repeated.accepted_target is None
 
 
 @pytest.mark.parametrize('sf8', [True, False])
@@ -1007,6 +1045,10 @@ def test_b1_grant_answering_accepted_long_defers_by_long_cadence():
     assert m._deferred[1]['body'] is admitted
     assert m._deferred[1]['receive_epoch'] == epoch[0]
     assert m._deferred[1]['source_root'] is root and m.adapter.result is source
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # this synthetic accounting control supplies a verified same empty LONG
+    # in the answering slot; the retained X27 cannot take an unobserved slot.
+    m.observe(accepted(228000, b'', 0x40), now=391200-m.lead)
     repeated = m.decide(391200-m.lead)
     assert (repeated.kind, repeated.state, repeated.word, repeated.status,
             repeated.payload, repeated.stream_sample) == (
@@ -1014,7 +1056,7 @@ def test_b1_grant_answering_accepted_long_defers_by_long_cadence():
     assert (repeated.accepted_target, repeated.current_slot,
             repeated.current_slot_accepted, repeated.ack_identity,
             repeated.receive_epoch, repeated.source_root) == (
-        FS, 228000, False, (0x40, b''), epoch[0], root)
+        FS, 228000, True, (0x40, b''), epoch[0], root)
     assert repeated.purpose is None
     assert m._accepted_proposal[0] is repeated
     assert m._accepted_proposal[2]['body'] is admitted

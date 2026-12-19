@@ -69,4 +69,4 @@ def test_cli_requires_explicit_opt_in(monkeypatch, enabled):
     observed=[]
     monkeypatch.setattr(onair,"run",lambda args: observed.append(args.p3_changeover_answer) or 0)
     assert onair.main() == 0
-    assert observed == ["cs5-every" if enabled else "cs1"]
+    assert observed == ["cs5-every" if enabled else "auto"]

@@ -78,13 +78,21 @@ class TrafficLog:
 
     @staticmethod
     def control_meaning(direction, ci, arq=None):
+        tx_seq = getattr(arq, 'tx_seq', None)
+        tx_ack = None if tx_seq is None else tx_seq & 1
+        if (arq is not None
+                and getattr(getattr(arq, 'io', None), 'protocol', None) == spec.Protocol.PACTOR3
+                and not getattr(arq, 'terminal_confirm_pending', False)):
+            emitted = getattr(arq, 'p3_tx_ack', None)
+            if emitted is not None:
+                tx_ack = emitted
         if (direction == "RX" and arq is not None
                 and (getattr(arq, "_mail_cs4_wait", None) is not None
                      or (ci == 3 and arq._inflight is not None
                          and arq._inflight is getattr(arq, "_mail_cs4_candidate", None)))
                 and not (ci in (0, 1) and arq._inflight.sent_at_level > 0
                          and getattr(arq.io, "protocol", None) == spec.Protocol.PACTOR3
-                         and (ci == (arq.tx_seq & 1)
+                         and (ci == tx_ack
                               or not arq._inflight.status & spec.STATUS_QRT))
                 and not (ci == 2 and getattr(getattr(arq, "cfg", None),
                                              "p3_mail_cs4_breakin", None) == "yield")):
@@ -101,13 +109,13 @@ class TrafficLog:
             return "ACK/REPEAT (packet counter unknown)"
         if direction == "TX":
             seq = arq.rx_seq
-            if getattr(arq, "_rx_seen", False) and ci == (seq & 1):
+            if getattr(arq, "_rx_seen", False) and ci == (seq & 1) ^ getattr(arq, "p3_ack_phase", 0):
                 return f"ACK seq={seq}"
             return f"REPEAT/await seq={(seq + 1) % 4}"
         seq = arq.tx_seq
         if seq is None:
             return "ACK/REPEAT (no outstanding TX packet)"
-        return f"{'ACK' if ci == (seq & 1) else 'REPEAT'} seq={seq}"
+        return f"{'ACK' if ci == tx_ack else 'REPEAT'} seq={seq}"
 
     def terminal(self, header_bit):
         copy = self._copy("TX terminal", header_bit)

@@ -347,6 +347,8 @@ class Observation:
     bandwidth_hz: int|None = None
     channel_revision: int = 1
     attachment_epoch: str = ''
+    #: What was decoded, in plain words: 'robust lead', 'P1 unproto 100 Bd', 'RUP beacon'.
+    form: str = ''
 
 
 

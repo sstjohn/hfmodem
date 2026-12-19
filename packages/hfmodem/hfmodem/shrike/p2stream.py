@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections import deque
 from contextlib import contextmanager
@@ -152,8 +153,9 @@ class P2Stream:
     BLOCK_S = 6
     RING_S = 19
 
-    def __init__(self, fs=48000, channel=''):
-        self.fs, self.channel = fs, channel
+    def __init__(self, fs=48000, channel='', budget=True):
+        """`budget` False reads every slot to the end, for a recording with no clock to keep."""
+        self.fs, self.channel, self.budget = fs, channel, budget
         self.memory = p2rx.BurstMemory()
         self.stats = Stats()
         self.epoch = 0
@@ -356,7 +358,8 @@ class P2Stream:
             combined = False
             swap = seed.swapped ^ bool(slot & 1)
             try:
-                with deadline(seed.cycle * .5 - self._acq_rate * min(seed.cycle, self._acq_duration)) as check:
+                with deadline(seed.cycle * .5 - self._acq_rate * min(seed.cycle, self._acq_duration)
+                              if self.budget else math.inf) as check:
                     on_trial = lambda: self._trial(check)
                     z = self._z if seed.sense > 0 else self._z.conj()
                     wins = p2rx.burst_window(z, tr.bin_pair, local_t, seed.path.n_symbols,

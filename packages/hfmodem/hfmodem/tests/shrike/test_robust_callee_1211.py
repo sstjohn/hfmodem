@@ -24,6 +24,7 @@ from hfmodem.shrike import onair, p1rx, p2rx, p3acquire, pactor1, ptc, robust, r
 from hfmodem.shrike.arq import State
 from hfmodem.shrike.ptc import PtcHost
 from hfmodem.shrike.spec import Protocol
+from hfmodem.tests.evidence import require_input
 from hfmodem.tests.shrike.test_grid import _Rig
 from hfmodem.tests.shrike.test_identify import Clock
 
@@ -111,7 +112,7 @@ class _Tx:
     def send_p2_packet(self, sl, payload, status):
         self.keyed.append((self.slot, "P2 packet", status, payload))
 
-    def send_p2_breakin(self, payload, status):
+    def send_p2_breakin(self, payload, status, *, level=1):
         self.keyed.append((self.slot, "P2 changeover", status, payload))
 
 
@@ -353,3 +354,61 @@ def test_a_pactor2_irs_cycle_without_a_packet_reports_no_missing_control_signal(
     for _ in range(3):
         line = raster.update([raster.anchor + raster.slot_n // 2], linked=True)
         assert line == "P2 receive position unconfirmed this cycle"
+
+
+CAPTURE_LOSS_TAPE = FIXTURES / "robust-call-1219-capture-loss.wav"
+"""A Robust Call to us, our answer, and the caller's k9 opening in the two
+slots after it (14120 kHz, 2026-12-19 16:40:25Z)."""
+
+
+class _Answered(Exception):
+    pass
+
+
+class _LossTx(_Tx):
+    """Refuses `refuse` as a capture loss at pre-key refuses a word, and stops at `until`."""
+
+    refusal_cause = None
+
+    def __init__(self, refuse, until, cause="input-loss"):
+        super().__init__()
+        self.refuse, self.until, self.cause = refuse, until, cause
+
+    def _refused(self, form):
+        if (self.slot, form) == self.until:
+            raise _Answered
+        self.refused = (self.slot, form) == self.refuse
+        self.refusal_cause = self.cause if self.refused else None
+        return self.refused
+
+    def send_robust_answer(self, entry=0):
+        if not self._refused("FSK"):
+            super().send_robust_answer(entry)
+
+    def send_p2_cs(self, index):
+        if not self._refused("P2"):
+            super().send_p2_cs(index)
+
+
+def _answer_with_loss(tx):
+    live = onair._ReplayInput(str(require_input(CAPTURE_LOSS_TAPE)))
+    start, call = onair._await_call(live, "W9SSJ", 3)
+    live = onair._Retuned(live, call.offset_hz)
+    host = _host(tx, "W9SSJ")
+    raster = onair._called_grid(start, call, tx.settle, offset_n=0)
+    tx.aim(raster, 0)
+    host.on_rx_event(rxfront.Event(0.0, "connect", call.report(), connect=call))
+    return onair._answer_robust_call(live, raster, tx, host, start, 1)
+
+
+@pytest.mark.parametrize("refused, answered", [
+    ((0, "FSK"), (1, "FSK")),   # 16:40:27Z: the first call's answer word
+    ((2, "P2"), (3, "P2")),     # 16:40:29Z: CS1 to the opening our answer drew
+])
+def test_a_word_refused_for_a_capture_loss_goes_out_on_the_next_slot(refused, answered):
+    with pytest.raises(_Answered):
+        _answer_with_loss(_LossTx(refused, answered))
+
+
+def test_a_word_refused_for_anything_else_still_ends_the_answer():
+    assert _answer_with_loss(_LossTx((2, "P2"), (3, "P2"), cause="guard")) is None

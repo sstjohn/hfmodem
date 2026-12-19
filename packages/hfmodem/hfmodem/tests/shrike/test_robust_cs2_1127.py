@@ -163,11 +163,11 @@ def test_bridge_names_gateway_cs2_at_live_cut_without_grant(ve3kpg_tape, missing
 
 
 @pytest.mark.parametrize('swapped', [False, True], ids=['home', 'swapped'])
-@pytest.mark.parametrize('bits', [17, 18, 19, 20])
+@pytest.mark.parametrize('bits', [16, 17, 18, 19])
 @pytest.mark.parametrize('tracked', [False, True], ids=['candidate', 'tracked'])
 def test_cs2_prefix_tracks_exactly_as_silence(swapped, bits, tracked):
-    """No CS2 before 18 bits; a named prefix never creates or refreshes phase."""
-    assert robust.P2_PREFIX_BITS == 18
+    """No CS2 before 17 bits; a named prefix never creates or refreshes phase."""
+    assert robust.P2_PREFIX_BITS == 17
     bridge = robust.Bridge('W9SSJ', round(.991 * FS))
     bridge.candidate = (0, round(.971 * FS))
     bridge.phase = bridge.candidate[1] if tracked else None

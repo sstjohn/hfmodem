@@ -130,6 +130,7 @@ def test_callsign_then_entry6_then_p3_follow_the_opening(opening_run):
     assert p3 and p3[0][0] == cycles + 3, log
     assert 'status=0x1a' in p3[0][1]
     assert 'FORCED P3 ENTRY' not in log
+    assert '** P3 ENTRY (entry 6) to K7ABC **' in log
 
 
 def test_opening_end_log_reports_keyed_and_first_heard_cycles(opening_run):
@@ -216,12 +217,18 @@ def test_observation_keeps_keying_the_current_callsign_packet(tmp_path, monkeypa
     log = _air(tmp_path, '--after-robust', 'p2', '--robust-p2-opening', 'none',
                '--robust-p2-max', '4')
     assert len(waves) == 4, log
+    # The first CS5 repeats the callsign packet at level 1 (81e96c2d1, KB3PCY
+    # 20 m 12-19 17:02Z); every later CS5 keys that level-1 packet again.
+    assert log.count('bridge CS5 -> callsign packet repeats at level 1') == 1, log
     bridge = robust.Bridge('W9SSJ', 0)
-    path = pactor2.PATHS[1]
-    field = pactor2.build_field(placement.field_info(bridge.payload, 14, 0x19), path)
+    level2 = pactor2.build_field(placement.field_info(bridge.payload, 14, 0x19), pactor2.PATHS[1])
+    expected = [pactor2.data_burst(level2, pactor2.PATHS[1], swapped=False, k=bridge.marker)]
+    assert bridge.drop()
+    level1 = pactor2.build_field(bridge.payload + bytes([bridge.status]), bridge.path)
+    expected += [pactor2.data_burst(level1, bridge.path, swapped=bool(n % 2), k=bridge.marker)
+                 for n in range(1, 4)]
     for n, audio in enumerate(waves):
-        np.testing.assert_array_equal(audio, pactor2.data_burst(
-            field, path, swapped=bool(n % 2), k=bridge.marker))
+        np.testing.assert_array_equal(audio, expected[n])
         assert f'[robust bridge] slot {n + 1}: P2 {name} (entry {entry}) ' in log
     assert not any('SL1 ENTRY' in what for _, what, _ in keyed)
     assert 'P2 call packet never taken: 4 cycles' in log

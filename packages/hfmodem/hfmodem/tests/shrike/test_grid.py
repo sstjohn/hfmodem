@@ -418,7 +418,8 @@ def _session(*, cycles: int, hold: int, charge: int, peer: bool,
              onair._SessionRx.new_cycle, onair.find_device, onair.ota.Rig,
              onair._regrid, onair._save_capture_async, onair.PtcHost,
              onair._SessionRx.control_signal, onair._SessionRx.upgrade_scan,
-             onair._SessionRx.feed, onair._HoldBudget, onair.ota.find_rigctl)
+             onair._SessionRx.feed, onair._HoldBudget, onair.ota.find_rigctl,
+             onair._hold_close_due)
     if peer and quiet_after is None and takeover is None:
         # This peer ACKs an endlessly replenished payload stream. Successful
         # ACK processing now renews the real idle timeout, so use the real
@@ -426,6 +427,20 @@ def _session(*, cycles: int, hold: int, charge: int, peer: bool,
         # Idle renewal and the normal 480-slot ceiling have their own tests.
         budget = onair._HoldBudget
         onair._HoldBudget = lambda cycles, **kwargs: budget(cycles, ceiling=hold, **kwargs)
+    if (peer or answer is not None) and quiet_after is None and takeover is None:
+        due = onair._hold_close_due
+
+        def operator_at_the_bound(host, budget, h):
+            # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd),
+            # N5TW 12-16 21:17Z: the hold no longer ends a P1 link whose peer
+            # still answers. The operator's Ctrl-G when it runs out is the
+            # scene's end.
+            qrt = getattr(host.peer, "_operator_qrt", None)
+            if (qrt is not None and not qrt.requested
+                    and budget.expired(h, entry=host.arq.answering_grant)):
+                qrt.request(watchdog=False)
+            return due(host, budget, h)
+        onair._hold_close_due = operator_at_the_bound
     if not keep_upgrade:
         ptc.PtcHost.upgrade = lambda self, payload_waiting: None
     onair.PtcHost = _Host
@@ -464,7 +479,8 @@ def _session(*, cycles: int, hold: int, charge: int, peer: bool,
              onair._SessionRx.new_cycle, onair.find_device, onair.ota.Rig,
              onair._regrid, onair._save_capture_async, onair.PtcHost,
              onair._SessionRx.control_signal, onair._SessionRx.upgrade_scan,
-             onair._SessionRx.feed, onair._HoldBudget, onair.ota.find_rigctl) = saved
+             onair._SessionRx.feed, onair._HoldBudget, onair.ota.find_rigctl,
+             onair._hold_close_due) = saved
             ptc.PtcHost.upgrade = _upgrade
             sys.argv = argv
     return {"bench": bench_box[0], "grid": made[1], "tx": made[0],
@@ -1602,8 +1618,8 @@ def a_hushed_cycle_stands_on_its_own_boundary() -> None:
     printed a walk from +0.1 to +133.8 ms that way, 40 ms of it the FT-891's
     settle and the rest delivery latency and decode time, while its own
     sidecars show the windows holding at one cycle all session (59904 +/- 384
-    samples of 60000) -- a grid that never drifted a sample. The operator read
-    the figure as the receive window walking away from the gateway's answer.
+    samples of 60000) -- a grid that never drifted a sample. The figure was
+    misread as the receive window walking away from the gateway's answer.
 
     The bench charges nothing and its clock is arithmetic, so a session that
     measures each cycle against its own aim point prints zero on every line,
@@ -1696,7 +1712,7 @@ def a_second_burst_in_a_cycle_belongs_to_the_next_one() -> None:
     whole 1.25 s cycle behind, and never drifting off it, because slot parity
     quantises the miss to two. WS8EOC answered CS1 twenty-one times without once
     alternating to CS2: the packet counter never left #1, no greeting arrived,
-    and the operator on a monitor heard us answering every other one.
+    and a monitor receiver had us answering every other one.
     """
     print("\nA second burst in one cycle, against the cycle it belongs to")
     slots, rendered, log = _burst_pair(remember=True)

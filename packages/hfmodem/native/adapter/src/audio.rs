@@ -23,6 +23,43 @@ use std::time::{Duration, Instant};
 
 const INPUT_OVERFLOW: u32 = 2;
 
+#[pyfunction]
+fn adc_residual_spread(py: Python<'_>, mut residuals: Vec<f64>) -> f64 {
+    py.detach(move || {
+        let n = residuals.len();
+        if n < 8 {
+            return 0.0;
+        }
+        if residuals.iter().any(|x| x.is_nan()) {
+            return f64::NAN;
+        }
+        residuals.sort_unstable_by(f64::total_cmp);
+        let median = if n % 2 == 0 {
+            (residuals[n / 2 - 1] + residuals[n / 2]) / 2.0
+        } else {
+            residuals[n / 2]
+        };
+        for x in &mut residuals {
+            *x = (*x - median).abs();
+        }
+        if residuals.iter().any(|x| x.is_nan()) {
+            return f64::NAN;
+        }
+        residuals.sort_unstable_by(f64::total_cmp);
+        let index = (n - 1) as f64 * 0.9;
+        let lo = index.floor() as usize;
+        let hi = (lo + 1).min(n - 1);
+        let fraction = index - lo as f64;
+        let (a, b) = (residuals[lo], residuals[hi]);
+        // Match NumPy's linear quantile interpolation from its nearer endpoint.
+        if fraction >= 0.5 {
+            b - (b - a) * (1.0 - fraction)
+        } else {
+            a + (b - a) * fraction
+        }
+    })
+}
+
 /// One producer, one consumer, a power-of-two capacity.
 struct Ring<T> {
     slots: Box<[UnsafeCell<T>]>,
@@ -757,6 +794,7 @@ impl Drop for AudioCard {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(adc_residual_spread, m)?)?;
     m.add_class::<AudioIo>()?;
     m.add_class::<AudioCard>()
 }

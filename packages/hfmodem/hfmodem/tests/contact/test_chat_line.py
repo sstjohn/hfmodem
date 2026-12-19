@@ -218,7 +218,12 @@ def test_paired_launcher_stdout_screen_and_canonical_logs(tools, monkeypatch, tm
     # Each run keeps its VMail two levels up, apart from the other run and other tests.
     direct = run(False, tmp_path / 'direct' / 'sessions' / 'one')
     adapted = run(True, tmp_path / 'adapted' / 'sessions' / 'one')
-    assert adapted == direct
+    assert adapted[:5] == direct[:5]
+    wire_lines = [line for line in adapted[5].splitlines(keepends=True) if b' TX record to host: ' in line]
+    assert wire_lines == [f'2026-10-28T00:00:00Z TX record to host: {payload!r}\n'.encode()
+                          for payload in adapted[7]]
+    assert b''.join(line for line in adapted[5].splitlines(keepends=True) if line not in wire_lines) == direct[5]
+    assert adapted[6:] == direct[6:]
     assert direct[0] == 'BAND 40 m 7105000 Hz\n'
     assert b'"kind": "contact"' in direct[4]
 

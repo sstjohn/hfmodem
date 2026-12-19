@@ -21,13 +21,13 @@ P0_FIXTURE = Path(__file__).parent / 'fixtures' / 'varac-p0.json'
 P0 = json.loads(P0_FIXTURE.read_text(encoding='utf-8')) if P0_FIXTURE.exists() else {}
 P1 = {row['message_index']: row for row in
       json.loads((Path(__file__).parent / 'fixtures' / 'varac-p1.json').read_text(encoding='utf-8'))}
-#: Session 021's VMail, R04 slot -2, 1551.868–1561.077 s, two frames: 196 counted bytes
-#: and the closing '>' after them.
+#: Session 021's VMail, R04 slot -2, 1551.868–1561.077 s: 196 counted
+#: characters, 197 UTF-8 bytes, with the closing '>' in the count.
 VMAIL_021 = P1[126]['content'] + '>'
 
 
 def vmail_arrives(desk, content=VMAIL_021):
-    desk.host.data.incoming.append(v.frame_message(content[:-1]) + b'>')
+    desk.host.data.incoming.append(v.frame_message(content))
     desk.tick()
 
 
@@ -290,7 +290,7 @@ def test_connect_text_and_called_station_disconnect():
     host.client.finish(host.client.connect_steps('n9test'))
     host.client.send_text('café\n')
     host.client.send_tag('DISC')
-    assert host.data.sent == [b'6 caf\xc3\xa9\n', b'6 <DISC>']
+    assert host.data.sent == [b'5 caf\xc3\xa9\n', b'6 <DISC>']
     host.client.disconnect()
     assert not host.client.connected
 
@@ -692,6 +692,7 @@ def test_answer_a_heard_cq_from_monitoring_to_monitoring(monkeypatch):
         'answering N0TEST on slot 12 (14106.500 kHz) at 500 Hz',
         'connecting N0TEST on 14106.500 kHz at 500 Hz',
         'connected N0TEST; Enter sends, /bye ends',
+        'N0TEST: chat client',
         'N0TEST: de N0TEST <R+03> <S:VE>',
         '        Good evening',
         'N0TEST advertises: VMail, email (availability not yet checked).',
@@ -710,7 +711,8 @@ def test_answer_a_heard_cq_from_monitoring_to_monitoring(monkeypatch):
     assert contact['dial_hz'] == 14_106_500 and contact['line'] == 'keying line reads LOW'
     assert contact['ended_utc'] is not None
     assert [record['kind'] for record in desk.events] == [
-        'state', 'heard', 'heard', 'state', 'link', 'contact', 'state', 'tx', 'rx', 'tag', 'tag', 'tx', 'tx',
+        'state', 'heard', 'heard', 'state', 'link', 'contact', 'state', 'tx_record', 'tx', 'rx', 'tag', 'tag',
+        'tx_record', 'tx', 'tx_record', 'tx',
         'link', 'contact', 'state', 'state']
     assert desk.kinds('heard')[1] == dict(kind='heard', n=2, call='N0TEST', slot=12, beacon=False, band_m=20,
                                           dial_hz=14_106_500, bandwidth_hz=500, sn=6.0,
@@ -1476,7 +1478,7 @@ def test_vmail_send_composes_to_a_line_of_dot_and_the_peers_smr_confirms(tmp_pat
     for line in ('Hello Alex,', '', 'See you on 20 m.', '.'):
         assert desk.do(line)
     assert desk.texts[-1] == v.frame_message(
-        '<SM><SBJ:RE: Exploring New Paths - 2><MSG:Hello Alex,\r\n\r\nSee you on 20 m.').decode() + '>'
+        '<SM><SBJ:RE: Exploring New Paths - 2><MSG:Hello Alex,\r\n\r\nSee you on 20 m.>').decode()
     assert desk.legacy_said[-1] == 'VMail queued for N0TEST; waiting for peer acknowledgement <SMR>'
     desk.receive('<SMR>')
     assert desk.legacy_said[-2:] == ['N0TEST: <SMR>', 'N0TEST acknowledged the VMail']
@@ -1794,6 +1796,16 @@ def test_ident_unkey_failure_never_returns_to_monitoring():
         desk.do('/bye')
     assert desk.sent[-1] == 'DISCONNECT'
     assert desk.session._closing and desk.session._close_failed is not None
+
+
+def test_queued_kiss_without_a_port_names_kestrel():
+    from hfmodem.kestrel.broadcast import encode_ui
+    from hfmodem.kestrel.ui import UIFrame
+    host = Host()
+    frame = UIFrame.from_ax25(encode_ui('W9SSJ', 'ALL', b'hello'), command=1)
+    with pytest.raises(v.Unsupported) as refused:
+        next(host.client.queued_kiss_steps(frame))
+    assert str(refused.value) == 'the host has no KISS port; enable KISS in Kestrel'
 
 
 @pytest.mark.parametrize('count', [1, 3, 9])

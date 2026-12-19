@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Device-free, sample-admitted P1/P3 core-session owner.
+"""Device-free, sample-admitted PACTOR core-session owner.
 
 Only PCM enters RX. No background progress, simulated peer, or suspended stack.
 P3 uses an explicit fixed-work bench policy, not a real-time throughput model.
@@ -87,6 +87,11 @@ class _Arq(PactorArq):
         return then(emitted, lambda value: finish(
             value, answer, status, keep_on_refusal=keep_on_refusal))
 
+    def _start_next_packet(self, *args, **kwargs):
+        if getattr(self.io.peer.owner, '_p4_requested', False):
+            return
+        return super()._start_next_packet(*args, **kwargs)
+
     def _qrt_placement_ready(self):
         owner = self.io.peer.owner
         spent = owner._p1_close_refused_at
@@ -140,6 +145,14 @@ class _Tx(onair.RadioTx):
         # random session ID and monotonic timestamp into a staged trace.
         self.owner._observations.append(('tx-detail', event, self.n,
                                          tuple(sorted(fields.items()))))
+
+    def send_p4_entry_packet(self, payload, status):
+        self.owner._p4_requested = True
+
+    def answered_refusal(self):
+        if getattr(self.owner, 'p4', None) is not None:
+            return None
+        return super().answered_refusal()
 
     def _p3_armed_here(self, slot=None):
         held = self.owner._held
@@ -341,10 +354,16 @@ class StagedPactorRuntime:
     stages = ('COMPLETE', 'TX-COMPLETE', 'RX', 'HOST', 'TIMERS', 'BARRIER')
     native_capacity = 65536
 
+    def __new__(cls, *, level=1, **kwargs):
+        if cls is StagedPactorRuntime and level == 4:
+            from .staged_p4 import StagedP4Runtime
+            return object.__new__(StagedP4Runtime)
+        return object.__new__(cls)
+
     def __init__(self, *, mycall, level=1, settle_samples=1920,
                  ptt_tail_samples=0, receive_guard_samples=2640, tx_residual_samples=0):
         if level not in (1, 3):
-            raise ValueError('only normal P1/P3 core sessions are admitted')
+            raise ValueError('only normal P1/P3/P4 core sessions are admitted')
         if type(tx_residual_samples) is not int:
             raise ValueError('the transmit residual is an integer sample count')
         self.tx_residual = tx_residual_samples
@@ -853,7 +872,8 @@ class StagedPactorRuntime:
         while self._host_queue and self._pending is None and self._unkey is None:
             sequence, command, argument = self._host_queue[0]
             arq = self.ptc.arq
-            if command == 'data' and len(argument) > self.native_capacity - arq.payload_ledger.pending:
+            if command == 'data' and (not self._host_data_open()
+                    or len(argument) > self.native_capacity - arq.payload_ledger.pending):
                 break
             self._host_queue.popleft()
             if command == 'connect':
@@ -927,7 +947,8 @@ class StagedPactorRuntime:
                 out.append(Event(self._deadline_sample(deadline), 'host:' + name, 'TIMERS'))
         if self._host_queue and self._pending is None and self._unkey is None:
             _, command, argument = self._host_queue[0]
-            if command != 'data' or len(argument) <= self.native_capacity - self.ptc.arq.payload_ledger.pending:
+            if command != 'data' or (self._host_data_open()
+                    and len(argument) <= self.native_capacity - self.ptc.arq.payload_ledger.pending):
                 out.append(Event(self.sample, 'host:queue', 'HOST'))
         return tuple(sorted(out))
 
@@ -952,3 +973,9 @@ class StagedPactorRuntime:
         return Flow(sum(len(arg) for _, command, arg in self._host_queue if command == 'data'),
             ledger.pending, max(0, self.native_capacity - ledger.pending), len(arq._outbuf),
             0 if packet is None else len(packet.payload), ledger.accepted, ledger.confirmed)
+
+    def _host_data_open(self):
+        # Rule 3's source ownership survives an owed goodbye: free storage
+        # grants no native admission. No stock host-reservation tape applies.
+        arq = self.ptc.arq
+        return arq.state == State.CONNECTED and not arq._qrt_pending and not arq._entry_p1_close

@@ -34,26 +34,41 @@ def body_scores(
     scale is the fit's, not a calibrated one. Incomplete or silent input
     returns None; malformed input raises ValueError.
     """
-    z = np.asarray(baseband, dtype=complex)
-    if z.ndim != 1 or not np.all(np.isfinite(z)):
-        raise ValueError("baseband must be a finite one-dimensional vector")
-    if type(first_training_start) is not int or first_training_start < 0:
-        raise ValueError("first_training_start must be a nonnegative integer")
-    if (
-        not np.isscalar(frequency_offset)
-        or not np.isreal(frequency_offset)
-        or not np.isfinite(frequency_offset)
-    ):
-        raise ValueError("frequency_offset must be finite and real")
-    start = first_training_start
+    return _BodyInput(baseband, frequency_offset).scores(first_training_start)
+
+
+class _BodyInput:
+    def __init__(self, baseband, frequency_offset):
+        self.z = np.asarray(baseband, dtype=complex)
+        self.frequency_offset = frequency_offset
+        self.matched = None
+        self.rotated = {}
+
+    def scores(self, start):
+        z, frequency_offset = self.z, self.frequency_offset
+        if z.ndim != 1 or not np.all(np.isfinite(z)):
+            raise ValueError("baseband must be a finite one-dimensional vector")
+        if type(start) is not int or start < 0:
+            raise ValueError("first_training_start must be a nonnegative integer")
+        if (
+            not np.isscalar(frequency_offset)
+            or not np.isreal(frequency_offset)
+            or not np.isfinite(frequency_offset)
+        ):
+            raise ValueError("frequency_offset must be finite and real")
+        if len(z) < start + LAYOUT.total_symbols * p4rx.SAMPLES_PER_CHIP + 128:
+            return None
+        if self.matched is None:
+            peak = np.max(abs(z))
+            if peak == 0:
+                return None
+            z = z / peak * np.exp(-2j * np.pi * frequency_offset * np.arange(len(z)) / 28800)
+            self.matched = p4rx.matched_filter(z)
+        return _body_scores(self.matched, start, self.rotated)
+
+
+def _body_scores(prepared, start, rotated):
     spacing = 32 + LAYOUT.block_symbols
-    if len(z) < start + LAYOUT.total_symbols * p4rx.SAMPLES_PER_CHIP + 128:
-        return None
-    peak = np.max(abs(z))
-    if peak == 0:
-        return None
-    z = z / peak * np.exp(-2j * np.pi * frequency_offset * np.arange(len(z)) / 28800)
-    matched = p4rx.matched_filter(z)
     targets = np.arange(10, 22)
     trainings = len(LAYOUT.training_offsets)
     training = np.array([p4normal.training_sequence(k + 1) for k in range(trainings)])
@@ -63,11 +78,13 @@ def body_scores(
     # otherwise that residual rotation is mistaken for channel noise.
     residuals = np.arange(-3.0, 3.01, 0.5)
     expected = training[:, targets].ravel()
-    samples = matched[positions].ravel()
+    samples = prepared[positions].ravel()
     rotations = np.exp(-2j * np.pi * positions.ravel()[:, None] * residuals / 28800)
     coherent = abs((samples * expected.conj()) @ rotations)
     residual = residuals[int(coherent.argmax())]
-    matched *= np.exp(-2j * np.pi * residual * np.arange(len(matched)) / 28800)
+    if residual not in rotated:
+        rotated[residual] = prepared * np.exp(-2j * np.pi * residual * np.arange(len(prepared)) / 28800)
+    matched = rotated[residual]
     observed = matched[positions].ravel()
     if not np.any(observed):
         return None
@@ -155,13 +172,15 @@ def search_scores(z, nominal, cfo, span=48, step=2, *, deadline=None):
     from time import monotonic
 
     best = None
+    prepared = None
     for offset in range(-span, span + 1, step):
         if deadline is not None and monotonic() >= deadline:
             return None
         if nominal + offset < 0:
             continue
-        llr = body_scores(z, first_training_start=int(nominal + offset),
-                          frequency_offset=cfo)
+        if prepared is None:
+            prepared = _BodyInput(z, cfo)
+        llr = prepared.scores(int(nominal + offset))
         if llr is None:
             continue
         q = float(np.mean(abs(llr)))

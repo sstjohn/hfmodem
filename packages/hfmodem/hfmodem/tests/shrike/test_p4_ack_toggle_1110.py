@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Replay CRC-valid probe registrations through packet admission and physical keys.
-
-Every decoded copy draws a word other than the one keyed last, a repeat of a
-packet already answered included (mon 4064.474 X27, 4068.219 V27 to one
-chirp). In our flights a repeated X27 held the gateway on 145 of 164 first
-copies. Where a row here replays one of our flights, the words are the ones
-this rule keys, not the ones keyed on the day, and the expected word is that
-of the packet's first copy.
-"""
-
 from dataclasses import replace
 import json
 
@@ -38,7 +28,9 @@ ARMS = [
      {('body', 0): 'X27', ('normal', 0x61): 'V27', ('long', 0x63): 'X27',
       ('long', 0x60): 'X27', ('chirp', 0x60): 'X27', ('chirp', 0x61): 'V27',
       ('chirp', 0xe2): 'V27', ('chirp', 0x63): 'X27',
-      ('chirp', 0x00): 'V27', ('chirp', 0x41): 'V27', ('chirp', 0x42): 'X27'}),
+      # Row 38: the 10-27 06:43Z idle rungs now draw T27 by position
+      # (k0003 1485.237/1487.737), changing the register for this suffix.
+      ('chirp', 0x00): 'X27', ('chirp', 0x41): 'X27', ('chirp', 0x42): 'V27'}),
 ]
 
 
@@ -74,16 +66,46 @@ def registered(row):
     return RegisteredObservation(obs, Registered.NEW)
 
 
+def recorded_answer(turn, reg):
+    obs = reg.observation
+    phase = turn._announced_phase
+    if phase is not None and turn._announcing_repeat(obs):
+        # Class B, rows 4/35b/36, rule 1: VE3KPG-40 12-12 19:39Z,
+        # K4MSU-80 12:52Z and WS8EOC-40 14:23Z omit intervening short slots.
+        short_due = obs.stream_sample + round(turn.t[Kind.SHORT]*FS)
+        first = phase.onset + round(turn.t[phase.kind]*FS)
+        due = first + round((short_due-first)/phase.cycle)*phase.cycle
+        owned = abs(due-short_due) <= round(.035*FS)
+        turn.observe(reg, now=obs.stream_sample)
+        reply = turn.decide((due if owned else short_due)-turn.lead)
+        if not owned:
+            assert reply is None
+            return None
+        assert reply is not None and (reply.word, reply.stream_sample) == ('U27', due)
+        return reply
+    reply = propose_ack(turn, reg)
+    assert reply is not None
+    return reply
+
+
 @pytest.mark.parametrize('path,end,expected', ARMS, ids=[r[0].split('/')[-1] for r in ARMS])
 def test_recorded_packets(path, end, expected):
     turn, _ = machine(role='irs')
     first = {}
+    last_identity, taking_word = None, None
     for row in registrations(path, end):
         register = turn._register
-        reply = propose_ack(turn, registered(row))
+        reg = registered(row)
+        reply = propose_ack(turn, reg)
         assert reply is not None, row
         if row['kind'] != 'short':
-            assert reply.word == ('V27' if register == 'X27' else 'X27'), row
+            # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: a sender
+            # repeating the same field still needs its first taking word.
+            identity = reg.observation.frame.status.byte, reg.observation.frame.data
+            word = (taking_word if identity == last_identity else
+                    'V27' if register == 'X27' else 'X27')
+            assert reply.word == word, row
+            last_identity, taking_word = identity, reply.word
         first.setdefault((row['kind'], row.get('status')), reply.word)
         turn.keyed()
     assert {key: first.get(key) for key in expected} == expected
@@ -140,11 +162,17 @@ def test_unread_after_mid_chain_control_rekeys_the_control_answer(kind, tags, co
                   responds_to=turn.last.stream_sample)
     assert propose_ack(turn, reg).word == control_answer
     turn.keyed()
-    at = 480000
+    phase = turn._announced_phase if control >= 48 and kind in (Kind.BODY, Kind.NORMAL) else None
+    # Class B, rows 4/34/35b/36, rule 1: VE3KPG-40 12-12 19:39Z,
+    # K4MSU-80 12:52Z and WS8EOC-40 14:23Z retain the long answer raster.
+    at = phase.onset if phase is not None else 480000
     unread = replace(body(at).observation, kind=kind, frame=None, **tags)
-    due = at + round(turn.t[kind]*FS)
+    due = at + round(turn.t[phase.kind if phase is not None else kind]*FS)
     turn.observe(RegisteredObservation(unread, Registered.NEW), now=due-turn.lead)
     answer = turn.decide(due-turn.lead)
+    if answer is None:
+        turn.silence(due-turn.lead, answer_due=due)
+        answer = turn.decide(due-turn.lead)
     assert answer.word == control_answer and not answer.current_slot_accepted
     turn.keyed()
     assert turn._register == control_answer
@@ -268,8 +296,8 @@ def test_k4spb_late_chirp_rejected_copy_does_not_advance(rejection):
     for row in rows:
         if row['onset_sample'] >= 238*FS:
             break
-        assert propose_ack(turn, registered(row)) is not None
-        turn.keyed()
+        if recorded_answer(turn, registered(row)) is not None:
+            turn.keyed()
     register = turn._register
     row = next(r for r in rows if r['kind'] == 'chirp'
                and abs(r['onset_sample']/FS-272.26) < .02)
@@ -294,8 +322,8 @@ def test_recorded_empty_slot_after_k4spb_probes_keys_the_register():
     for row in rows:
         if row['onset_sample'] >= 238*FS:
             break
-        assert propose_ack(turn, registered(row)) is not None
-        turn.keyed()
+        if recorded_answer(turn, registered(row)) is not None:
+            turn.keyed()
     register = turn._register
     due = 250*FS
     turn.silence(due-turn.lead, answer_due=due)

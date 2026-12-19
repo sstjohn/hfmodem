@@ -8,7 +8,7 @@ against a real gateway, having only ever been exercised transmitting. It is not.
 Calling K5FIT on 7105.4 kHz that afternoon this station keyed eight
 connect-requests and reported ``NOT connected``, and the recording holds four
 answers — 35.977 s at 15 of 15 tones, then 48.127, 60.196 and 98.732 s at 13 of
-13. The operator heard the first of them before reading the log.
+13. The first of them was audible on the rig.
 
 Every branch of the handshake that accepts an answer named BW2300's burst by
 constant, so none of them could fire:

@@ -103,10 +103,11 @@ class Keys(list):
     def __init__(self):
         super().__init__()
         self.refused, self.events = [], []
+        self.stock, self.choices = [], []
 
 
 def twin(name, us, start, end, *, holding=b'', role='irs', assume=None, prime=None, host=None,
-         flight=False, late=False, **knobs):
+         flight=False, late=False, stock_counters=(), **knobs):
     """Play `us` over [start, end] of a tape; return what the machine keyed.
 
     The peer's rows are heard at their recorded onsets, each when its last
@@ -163,6 +164,8 @@ def twin(name, us, start, end, *, holding=b'', role='irs', assume=None, prime=No
                           Observation(Kind.LONG, FS, 0, onset, onset, 3.28, 0, .9, **tags)))
     heard.sort(key=lambda entry: entry[0])
     keys = Keys()
+    counters = [k for k in recorded(name, us, start, end) if k.t in stock_counters]
+    assert len(counters) == len(stock_counters)
     keys.events = m.link_events
     if prime is not None:
         link.on_host_data(queue.pop(0)[1])
@@ -192,6 +195,28 @@ def twin(name, us, start, end, *, holding=b'', role='irs', assume=None, prime=No
                 p = m.decide(now)
         if p is None or now < p.stream_sample - m.lead:
             continue
+        stock = next((k for k in counters if abs(at(k.t) - p.stream_sample) <= FS // 100), None)
+        if stock is not None:
+            # Row 22: k0003 chose counters at 1472.786/1481.811; our
+            # empty-queue choice remains V27 (S2 112.733/119.910,
+            # K4MSU 05:28Z). The suffix belongs to the recorded counter.
+            assert (p.kind, p.word, p.purpose) == (Kind.WORD, 'V27', 'peer-grant')
+            assert not m._bytes_waiting()
+            row = next(r for r in tape(name) if r['t'] == stock.t)
+            assert stock.kind == 'body' and row['word'] == 'Y27'
+            if row['read']:
+                assert (stock.status, stock.payload) == (0x40, FILL * 31)
+            else:
+                # k0003 1472.786 has a Y27 head but no checked field;
+                # row 28's counter state uses the same explicit assumption
+                # as N9VC's peer replay, not a claim of a CRC on this body.
+                assert stock.t == 1472.786 and stock.status is None
+            keys.choices.append(Key(round(p.stream_sample / FS + origin, 4), 'word', p.word))
+            m._awaiting_peer_turn = False
+            m._peer_grant_request = None
+            m._body(at(stock.t), 0x40, State.ISS_GRANT)
+            p = m._next
+            counters.remove(stock)
         if p.stream_sample < now or not m.can_key(p):
             keys.refused.append((round(p.stream_sample / FS + origin, 3), 'deadline'))
             m.refused('deadline', now=now)
@@ -218,12 +243,17 @@ def twin(name, us, start, end, *, holding=b'', role='irs', assume=None, prime=No
             else None,
             accepted_target=sent.accepted_target, current_slot=sent.current_slot,
             current_slot_accepted=sent.current_slot_accepted,
-            close_grant=sent.purpose == 'close-grant' and sent.kind == Kind.BODY))
+            close_grant=sent.purpose == 'close-grant' and sent.kind == Kind.BODY),
+            peer_request=sent.current_slot if sent.purpose == 'peer-grant' else None)
         packet_like = sent.kind in (Kind.BODY, Kind.NORMAL, Kind.LONG)
+        if stock is not None:
+            keys.stock.append(stock)
+            continue
         keys.append(Key(round(sent.stream_sample / FS + origin, 4), sent.kind.value, sent.word,
                         sent.value, sent.header if sent.kind == Kind.SHORT else None,
                         sent.status if packet_like else None, sent.payload,
                         sent.level))
+    assert not counters
     return keys
 
 
@@ -242,19 +272,22 @@ SCENARIOS = {
     # k0003 1456.911-1491.6, the caller: N9VC's SID, offer and grant, our SID
     # and proposal, N9VC's FS, its idle turn, then our second turn.
     'caller': dict(name='k0003', us='C', start=1456.911, end=1491.6, aligned=1469.,
-                   holding={1456.911: CALLER_FIRST, 1486.: CALLER_SECOND}),
+                   holding={1456.911: CALLER_FIRST, 1486.: CALLER_SECOND},
+                   stock_counters=(1472.786,)),
     # k0003 1468.437-1491.3, N9VC: the caller's last long, our FS turn, our
     # idle turn. The caller's body at 1472.786 has no CRC on the tape; it sits
     # where N9VC's own idle-body grants do (1460.011, 1481.811, 1534.261).
     'n9vc': dict(name='k0003', us='N', start=1468.437, end=1491.3, aligned=1477.6,
-                 holding=b'FS YY\r', assume={1472.786: IDLE_BODY}),
+                 holding=b'FS YY\r', assume={1472.786: IDLE_BODY},
+                 stock_counters=(1481.811,)),
     'n9vc-idle': dict(name='k0003', us='N', start=1480.887, end=1491.3),
     'n9vc-idle-late-bytes': dict(name='k0003', us='N', start=1480.887, end=1491.3,
                                  holding={1484.5: b'FF\r'}),
-    # The application queues more while the idle ladder is on the air.
+    # Rows 18/20 retain the announced idle ending; no stock tape fixes
+    # the application enqueue time of these late FF bytes.
     'n9vc-late-bytes': dict(name='k0003', us='N', start=1468.437, end=1491.3,
                             holding={1468.437: b'FS YY\r', 1484.5: b'FF\r'},
-                            assume={1472.786: IDLE_BODY}),
+                            assume={1472.786: IDLE_BODY}, stock_counters=(1481.811,)),
     'caller-close': dict(name='k0003', us='C', start=1527.411, end=1541.5),
     's2-a': dict(name='s2-1128', us='A', start=108.38, end=122.6, aligned=116., holding=b'FQ\r'),
     # A's word at 108.020 is seen but not named, 30 ms early by envelope; B's
@@ -393,12 +426,15 @@ def test_an_offer_draws_y27_and_an_idle_body_in_the_answer_slot(scenario, offer,
 
 @pytest.mark.parametrize('scenario,asked', [('n9vc', 1480.887), ('caller', 1471.861)])
 def test_a_body_request_is_answered_with_our_own_body(scenario, asked, arm='preset'):
-    got = reply(play(scenario, arm), asked)
+    # Row 22, k0003 1472.786/1481.811: these are the other stock branch;
+    # the following keys answer that recorded body, not our V27 choice.
+    keys = play(scenario, arm)
+    got = reply(keys.stock, asked)
     assert got is not None and got.kind == 'body', f'keyed {got}'
+    assert got == reply(recorded('k0003', SCENARIOS[scenario]['us'], asked, asked + 1), asked)
+    assert reply(keys.choices, asked).word == 'V27'
 
 
-@departs('a body request draws our own 0x40 body, as N9VC and KY2D key it (k0003 1460.011, '
-         '1472.786, 1481.811); A and B keyed V27 (S2 119.910, 112.733)')
 @pytest.mark.parametrize('scenario,asked', [('s2-a', 118.9825), ('s2-b', 111.812)])
 def test_an_idle_body_after_our_turn_draws_v27_when_we_hold_nothing(scenario, asked):
     got, want = answered(scenario, 'preset', asked)
@@ -586,7 +622,7 @@ def test_a_new_packet_never_draws_the_word_we_keyed_last(scenario, packets, arm)
 
 @pytest.mark.parametrize('t,arm', cases(
     (82.47, 'preset', None),
-    (86.21, 'preset', 'a long read behind our X27 draws V27; B keyed T27 (S2 25.881, 48.381, 89.635)'),
+    (86.21, 'preset', None),
     (89.9618, 'preset', None)))
 def test_a_new_long_draws_the_tapes_word(t, arm):
     got, want = answered('s2-b-longs', arm, t)

@@ -64,7 +64,7 @@ export function linkState(events,time,protocol,selected=null,bw=null) {
   const transmitting=events.find(e=>localTx(e)&&txStart(e)<=time&&time<(txEnd(e)??Infinity));
   const active=selected || transmitting || events.filter(e=>e.t0<=time && time<(e.t1 ?? Infinity)).sort((a,b)=>Number(!!b.symbols)-Number(!!a.symbols))[0];
   const direction=active&&(localTx(active)?'tx':active.direction);
-  const activity=active?(direction==='tx'?'Caller transmitting':direction==='rx'?'Called station received':'Signal · direction uncertain'):'Between observed transmissions';
+  const activity=active?(direction==='tx'?'Caller transmitting':direction==='rx'?'Called station received':(active.observation_label||'Signal · direction uncertain')):'Between observed transmissions';
   return {phase,activity,active,last,evidence,mode:active?radioMode(active,protocol,bw):'No current packet',age:evidence?Math.max(0,time-evidence.t1):null};
 }
 
@@ -107,11 +107,12 @@ export function evidenceClass(e) {
 }
 export function evidenceAvailable(e,time){return (e.available_at_s ?? e.t1 ?? Infinity)<=time;}
 export function directionLabel(e,manifest={}) {
-  if(localTx(e)||e.direction==='tx')return `Local TX · ${manifest.caller||'caller'}`;
-  if(e.direction==='rx')return `RX · ${manifest.called||manifest.call||'other station'}${/assumed/.test(e.attribution||'')?' (assumed)':''}`;
-  return 'Unattributed signal';
+  const local=manifest.local_role||'caller',peer=local==='caller'?'called':'caller';
+  if(localTx(e)||e.direction==='tx')return `Local TX · ${manifest[local]||'local station'}`;
+  if(e.direction==='rx')return `RX · ${manifest[peer]||manifest.call||'other station'}${/assumed/.test(e.attribution||'')?' (assumed)':''}`;
+  return e.observation_label || 'Unattributed signal';
 }
-export function eventLabel(e){const label=e.kind;if(e.transmit_label?.includes('SL1 ENTRY')&&label.startsWith('P3 '))return label.replace(' data',' entry');if(label.startsWith('connect->'))return 'Connect request → '+label.slice(9);if(['unknown','long burst','one-hot burst','wideband'].includes(label)){const named=e.observations?.find(o=>['CR','connect-response','connected-ack','link-setup'].includes(o.kind));if(named)return eventLabel(named);}if(e.transmit_label?.startsWith('tx link-setup'))return 'Link setup · '+label.replace('Base data','Base');if(label.startsWith('tx link-setup'))return 'Link setup';if(label.startsWith('tx connect-request-retry'))return 'Connect request · retry';if(label==='CR'||label.startsWith('tx connect-request'))return 'Connect request';if(label==='connect-response')return 'Connect response';if(label==='link-setup')return 'Link setup';if(label==='connected-ack')return 'Link acknowledgement';return label;}
+export function eventLabel(e){if(e.observation_label)return e.observation_label;const label=e.kind;if(e.transmit_label?.includes('SL1 ENTRY')&&label.startsWith('P3 '))return label.replace(' data',' entry');if(label.startsWith('connect->'))return 'Connect request → '+label.slice(9);if(['unknown','long burst','one-hot burst','wideband'].includes(label)){const named=e.observations?.find(o=>['CR','connect-response','connected-ack','link-setup'].includes(o.kind));if(named)return eventLabel(named);}if(e.transmit_label?.startsWith('tx link-setup'))return 'Link setup · '+label.replace('Base data','Base');if(label.startsWith('tx link-setup'))return 'Link setup';if(label.startsWith('tx connect-request-retry'))return 'Connect request · retry';if(label==='CR'||label.startsWith('tx connect-request'))return 'Connect request';if(label==='connect-response')return 'Connect response';if(label==='link-setup')return 'Link setup';if(label==='connected-ack')return 'Link acknowledgement';return label;}
 export function signalDescription(e,frame,manifest={}){return `${eventLabel(e)} · ${directionLabel(e,manifest)} · ${e.t0.toFixed(2)} s to ${(e.t1??e.t0).toFixed(2)} s · ${frame.status}. Whole-packet measurements, including results ahead of playback. Download the JSON for the full numeric plot data.`;}
 export function playbackSummary(events,time) {
   const completed=events.filter(e=>evidenceAvailable(e,time));

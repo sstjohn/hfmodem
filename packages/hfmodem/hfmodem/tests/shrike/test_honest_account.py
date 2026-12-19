@@ -98,6 +98,9 @@ def _granted() -> PtcHost:
     """A linked ISS that has just taken the gateway's grant and keyed an entry
     packet -- where this station stood at TX[16] of that session."""
     host = PtcHost(peer=_Seam(), mycall="W9SSJ")
+    # Gateway mail flies --no-p3-fallback: the granted entry keeps going past
+    # three copies (211b1704f), so the window's account is what ends it.
+    host.no_p3_fallback = True
     host.arq.on_host_connect("W9SSJ", "WS8EOC")
     host.on_rx_event(_cs(pactor1.CS_SPEED))     # CS4: the link runs 100 Bd
     host.tick()
@@ -212,8 +215,12 @@ def test_a_peer_that_only_answers_never_takes_the_channel_from_us():
             break
         assert host.arq.role is ISS, "the link reversed onto a peer that was answering"
     assert not any("yield the link and listen" in ln for ln in host.log_lines)
-    told = [ln for ln in host.log_lines if "NOT reversing" in ln]
-    assert told, "the declined changeover was silent: " + str(host.log_lines[-3:])
+    # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd), N5TW
+    # 12-16 21:17Z: the retry counter no longer ends a link whose peer decodes
+    # every cycle, so no goodbye starts and no changeover is there to decline.
+    assert host.arq.state == State.CONNECTED and not host.arq._qrt_pending
+    assert host.arq._p1_silent_cycles == 0
+    assert not any("NOT reversing" in ln for ln in host.log_lines)
 
 
 def test_a_peer_transmitting_data_while_we_send_still_takes_the_channel():

@@ -283,11 +283,13 @@ def _pcm(path: Path) -> bytes:
 
 def _run(spec, pcm: bytes) -> list[dict]:
     """Run the real runner over audio, driven exactly as ``ModemMonitor`` drives
-    it: 48 kHz s16le on stdin, detection JSON out."""
+    it: 48 kHz s16le on stdin, detection JSON out. A bare ``{"heard": s}`` says
+    how far the runner has read, and is not a detection."""
     done = subprocess.run([spec.interpreter, spec.runner, *spec.args], input=pcm,
                           cwd=spec.cwd, stdout=subprocess.PIPE, timeout=900,
                           check=True)
-    return [json.loads(ln) for ln in done.stdout.splitlines() if ln.strip()]
+    rows = [json.loads(ln) for ln in done.stdout.splitlines() if ln.strip()]
+    return [r for r in rows if set(r) != {"heard"}]
 
 
 def _detections(fixture: str, spec=BESRA) -> list[dict]:
@@ -583,6 +585,29 @@ def test_p4_finds_a_chirp_anywhere_in_the_passband():
     assert abs(got[0]["offset_hz"] - 640.0) <= 8.0
 
 
+@pytest.mark.skipif(not P4.available(), reason="p4 needs the corpus collector beside it")
+def test_p4_reads_a_chat_frame_504_hz_up_as_it_is_heard():
+    """`pactor4 monitor` at 14117.0 kHz on 12-19 named NC3Z's link by its
+    answer words alone: its SL8 frames sat 504 Hz above the centre, and only a
+    recording's pass decoded frames at all."""
+    import numpy as np
+    from hfmodem import tests
+    from hfmodem.tests.evidence import require_input
+    from scipy.io import wavfile
+
+    rate, pcm = wavfile.read(require_input(
+        Path(tests.__file__).parent / "shrike/fixtures/nc3z-1219-sl8-normal-504hz.wav"))
+    # The band's own noise either side, at the level the clip opens on.
+    band = np.random.default_rng(1219).normal(0, pcm[:rate // 5].std(), 3 * rate).astype("<i2")
+    heard = _run(P4, np.r_[band, pcm, band].tobytes())
+    got = [d for d in heard if d["kind"] == "P4-FRAME"]
+    assert [(d["grade"], round(d["t"], 1)) for d in got] == [(CONFIRMED, 3.3)]
+    assert "SL8 normal 128B status=0x12" in got[0]["detail"]
+    assert abs(got[0]["offset_hz"] - 504.0) < 3
+    assert got[0]["text_lines"][0].startswith("115 OK, going to disconnect")
+    assert not any(d["kind"] == "P4-NORMAL" for d in heard)
+
+
 PACTORIV_AUDIO1 = CORPUS / "sigidwiki" / "PACTORIVaudio1.mp3"
 
 
@@ -852,7 +877,7 @@ def test_p2_runner_replays_ordered_bytes_and_text(options):
     print('HB9AK runner dispatch seconds:', costs)
 
 
-def _runner_in_process(monkeypatch, records):
+def _runner_in_process(monkeypatch, records, argv=('--indexed-v1', '--shape', 'pair', '--centre', '1500')):
     import io
     from hfmodem.shrike import rxfront
     from hfmodem.shrike.p2stream import P2Stream
@@ -869,7 +894,7 @@ def _runner_in_process(monkeypatch, records):
         return gap(self, t0, count, **kw)
     monkeypatch.setattr(P2Stream, 'push', push_record)
     monkeypatch.setattr(P2Stream, 'gap', gap_record)
-    assert shrike.main(['--indexed-v1', '--shape', 'pair', '--centre', '1500']) == 0
+    assert shrike.main(list(argv)) == 0
     return rows, calls
 
 
@@ -1153,3 +1178,24 @@ def test_other_runners_still_receive_raw_pcm():
     mon._closing = True
     mon._write()
     assert sink.getvalue() == b'\x01\x02' * 480
+
+
+def test_whole_band_runners_say_how_far_they_have_read(monkeypatch):
+    """The console says detections in on-air order once every runner has read
+    past them, so a whole-band runner says where it stands before its first
+    block, where nothing it says later can sit earlier, and after every block."""
+    import io
+    from creance.monitor.transport import Record
+    pcm = bytes(2 * 13 * 48000)
+    rows, _ = _runner_in_process(monkeypatch, [Record('pcm', 0, 0, 13 * 48000, pcm),
+                                               Record('eof', 0, 13 * 48000, 0)],
+                                 argv=['--indexed-v1'])
+    heard = [r['heard'] for r in rows if set(r) == {'heard'}]
+    assert heard[0] == 0.0 and heard == sorted(heard) and len(heard) >= 3
+
+    said = []
+    monkeypatch.setattr(p4, '_emit', said.append)
+    monkeypatch.setattr(p4.sys, 'stdin', type('Input', (), {'buffer': io.BytesIO(bytes(2 * 9 * 48000))})())
+    assert p4.main([]) == 0
+    heard = [r['heard'] for r in said if set(r) == {'heard'}]
+    assert heard[0] == 0.0 and heard == sorted(heard) and len(heard) >= 3

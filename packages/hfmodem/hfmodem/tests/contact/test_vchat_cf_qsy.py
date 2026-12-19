@@ -4,7 +4,7 @@
 import pytest
 
 from hfmodem.contact import vchat as v
-from hfmodem.tests.contact.test_vchat import Desk
+from hfmodem.tests.contact.test_vchat import Desk, Host
 
 
 def caller(*, readiness="<AWQ>"):
@@ -38,6 +38,27 @@ def test_default_cf_call_invites_free_slot_then_opens_only_after_qsyr():
     ]
     assert desk.tunes == [target] and desk.session.slot == 2
     assert not desk.kinds('error')
+
+
+def test_dec19_kq4qwh_q_peer_that_stays_on_cf_brings_us_back_with_the_link_kept():
+    # 20261219T160950407985Z: RX <Q> 16:28:44; our QSYF acked 16:29:18 after VARA
+    # retries; we moved to 14104.25 and sent <TL> there, while KQ4QWH idled on CF
+    # until the link dropped at 16:30:32.
+    desk = caller(readiness='<Q>')
+    sent_on = []
+    def peer(data):
+        sent_on.append((desk.flow.dial, data))
+        desk.host.lines('BUFFER 0')
+    desk.host.data.respond = peer
+    start = desk.host.now
+    desk.do('/call KE8PLM')
+    slot1 = v.slot_frequency(20, 1)
+    assert sent_on == [(v.CALLING_HZ[20], v.frame_message('<QSYF>000014104250</QSYF>')),
+                       (slot1, v.frame_message('<TL>'))]
+    assert desk.tunes == [slot1, v.CALLING_HZ[20]] and desk.flow.dial == v.CALLING_HZ[20]
+    assert desk.host.now - start < v.QSY_BACK_S + 5
+    assert desk.host.client.connected and desk.flow.state is v.State.CONNECTED
+    assert any('did not arrive' in line and 'link kept' in line for line in desk.said)
 
 
 def test_explicit_cf_call_keeps_plain_cf_chat():
@@ -159,6 +180,7 @@ def test_readiness_after_connect_request_but_before_connected_is_retained():
 def test_manual_cf_qsy_waits_and_coalesced_acceptance_opens():
     desk = caller(readiness=None)
     desk.do('/call KE8PLM cf')
+    desk.receive('hello')
     desk.session.command('/qsy 15')
     assert desk.texts == [] and not desk.tunes
     def reply(data):
@@ -294,8 +316,8 @@ def advance_mail(desk):
         desk.tick()
 
 
-@pytest.mark.parametrize('outside_count', [False, True])
-def test_tl_sm_responder_custody_and_forwarding_precede_peer_report(outside_count):
+@pytest.mark.parametrize('split_utf8', [False, True])
+def test_tl_sm_responder_custody_and_forwarding_precede_peer_report(split_utf8):
     desk = Desk()
     row = parked(desk)
     desk.hear('CONNECTED K1ABC W9SSJ 500', 'SN -7.0')
@@ -306,12 +328,16 @@ def test_tl_sm_responder_custody_and_forwarding_precede_peer_report(outside_coun
     # C4 establishes this aggregate ordering, but its passive transcript does
     # not preserve the full body. Exercise its shape with a synthetic UTF-8 body.
     text = '<TL>\r\n<SM><SBJ:Happy Sunday!><MSG:café\r\n73>'
-    raw = v.frame_message(text[:-1]) + b'>' if outside_count else v.frame_message(text)
-    for byte in raw[:-1]:
-        desk.host.data.incoming.append(bytes([byte]))
-        desk.tick()
+    raw = v.frame_message(text)
+    split = raw.index(b'\xc3\xa9') + 1 if split_utf8 else len(raw) - 1
+    desk.host.data.incoming.append(raw[:split])
+    desk.tick()
     assert not desk.mailbox.entries() and not mail_wires(desk)
-    desk.host.data.incoming.append(raw[-1:])
+    if split_utf8:
+        assert desk.host.events[-1].kind == 'receiving'
+        received = len(raw[:split].decode('utf-8', errors='ignore')) - len(str(len(text))) - 1
+        assert desk.host.events[-1].raw == f'{received} {len(text)}'
+    desk.host.data.incoming.append(raw[split:])
     advance_mail(desk)
     assert desk.mailbox.read(1)['body'] == 'café\r\n73'
     assert desk.texts.count('5 <SMR>') == desk.texts.count('6 <QSYR>') == 1
@@ -451,3 +477,169 @@ def test_repeated_unchanged_buffer_reports_do_not_renew_mail_progress_timeout():
     assert owner.state == 'unresolved' and owner.busy
     assert desk.session.parking.store.get(row['id'])['state'] == 'uncertain'
     assert len(mail_wires(desk)) == 1
+
+
+@pytest.mark.parametrize('reply', [
+    "I can't QSY", 'CANNOT QSY', "I won't GO", 'I can not QSY', 'I will not GO',
+    'NOT OK', 'NO QSY', "don't GO", 'unable to QSY', 'negative QSY',
+    'OK but I cannot move', 'YES, not yet', 'I cant QSY', 'I wont GO', 'I dont QSY',
+    'QSY?', 'When should I GO?', 'I might QSY',
+])
+def test_plain_qsy_requires_an_unnegated_affirmative(reply):
+    host = Host()
+    client = host.client
+    client.connected = True
+    flow = v.Flow(client, lambda hz: None, band=20, received_retune_steps=lambda hz, g: iter(()))
+    flow.dial = flow.calling_hz
+    steps = flow.plain_qsy_steps(1)
+    try:
+        next(steps)
+        host.lines('BUFFER 0')
+        client.poll()
+        next(steps)
+        client._text((reply + '\r').encode())
+        next(steps)
+        assert len(host.data.sent) == 1
+        assert flow.qsy_phase == 'waiting for plain QSY acceptance'
+    finally:
+        steps.close()
+        client.close()
+
+
+@pytest.mark.parametrize('reply', ['OK', 'YES', 'Yes, QSY', 'GO', 'OK I can QSY'])
+def test_plain_qsy_accepts_clear_affirmatives(reply):
+    host = Host()
+    client = host.client
+    client.connected = True
+    flow = v.Flow(client, lambda hz: None, band=20, received_retune_steps=lambda hz, g: iter(()))
+    flow.dial = flow.calling_hz
+    steps = flow.plain_qsy_steps(1)
+    try:
+        next(steps)
+        host.lines('BUFFER 0')
+        client.poll()
+        next(steps)
+        client._text((reply + '\r').encode())
+        next(steps)
+        assert host.data.sent[-1].decode().startswith('QSY in ')
+    finally:
+        steps.close()
+        client.close()
+
+
+@pytest.mark.parametrize('replacement', [False, True])
+def test_plain_qsy_checks_link_generation_before_peer_arrival(tmp_path, replacement):
+    desk = Desk(mailbox=tmp_path, session_options=dict(id_interval_s=0, closing_cwid=False))
+    try:
+        desk.hear('CONNECTED K1ABC W9SSJ 500')
+        desk.host.data.incoming.append(b'hello\r')
+        desk.tick()
+        desk.session.command('/qsy 1')
+        desk.tick()
+        desk.host.data.incoming.append(b'OK\r')
+        desk.tick()
+        for _ in range(5):
+            desk.tick()
+        desk.host.now += 10
+        desk.tick()
+        desk.tick()
+        assert desk.flow.qsy_phase == 'waiting for plain peer arrival'
+        generation = desk.host.client.link_generation
+        sent = len(desk.host.data.sent)
+        if replacement:
+            desk.host.lines('DISCONNECTED', 'CONNECTED K2ABC W9SSJ 500')
+        desk.host.data.incoming.append(b'here\r')
+        desk.tick()
+        arrivals = [data for data in desk.host.data.sent[sent:] if b'Arrived' in data]
+        if replacement:
+            assert desk.host.client.link_generation != generation
+            assert desk.session.peer == 'K2ABC'
+            assert not arrivals
+            assert desk.session.steps is None
+        else:
+            assert desk.host.client.link_generation == generation
+            assert len(arrivals) == 1
+    finally:
+        desk.session.quit()
+        desk.host.client.close()
+        desk.session.parking.store.close()
+
+
+@pytest.mark.parametrize('bbs', [False, True])
+def test_plain_qsy_acceptance_window_starts_after_invitation_delivery(bbs):
+    host = Host()
+    client = host.client
+    client.connected = True
+    flow = v.Flow(client, lambda hz: None, band=20, received_retune_steps=lambda hz, g: iter(()))
+    flow.dial = flow.calling_hz
+    steps = flow.plain_qsy_steps(1, bbs=bbs)
+    try:
+        next(steps)
+        assert client._sent_after is not None
+        host.now += 61
+        next(steps)
+        assert len(host.data.sent) == 1
+        assert flow.qsy_phase == 'waiting for plain invitation delivery'
+        host.lines('BUFFER 0')
+        client.poll()
+        next(steps)
+        next(steps)
+        assert client._sent_after is None
+        assert flow.qsy_phase == 'waiting for plain QSY acceptance'
+        host.now += 59
+        next(steps)
+        assert len(host.data.sent) == 1
+        client._text(b'OK\r')
+        next(steps)
+        assert host.data.sent[-1].decode().startswith('QSY in ')
+    finally:
+        steps.close()
+        client.close()
+
+
+def test_plain_qsy_acceptance_during_delivery_is_retained():
+    host = Host()
+    client = host.client
+    client.connected = True
+    flow = v.Flow(client, lambda hz: None, band=20, received_retune_steps=lambda hz, g: iter(()))
+    flow.dial = flow.calling_hz
+    steps = flow.plain_qsy_steps(1)
+    try:
+        next(steps)
+        client._text(b'OK\r')
+        next(steps)
+        assert len(host.data.sent) == 1
+        host.lines('BUFFER 0')
+        client.poll()
+        next(steps)
+        next(steps)
+        assert host.data.sent[-1].decode().startswith('QSY in ')
+    finally:
+        steps.close()
+        client.close()
+
+
+
+def test_plain_qsy_acceptance_expires_sixty_seconds_after_delivery():
+    host = Host()
+    client = host.client
+    client.connected = True
+    flow = v.Flow(client, lambda hz: None, band=20, received_retune_steps=lambda hz, g: iter(()))
+    flow.dial = flow.calling_hz
+    steps = flow.plain_qsy_steps(1)
+    try:
+        next(steps)
+        host.now += 61
+        host.lines('BUFFER 0')
+        client.poll()
+        next(steps)
+        next(steps)
+        host.now += 60
+        with pytest.raises(StopIteration) as done:
+            next(steps)
+        assert done.value.value is False
+        assert b'No QSY acceptance received' in host.data.sent[-1]
+        assert client.connected and flow.dial == flow.calling_hz
+    finally:
+        steps.close()
+        client.close()

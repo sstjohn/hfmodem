@@ -1014,6 +1014,14 @@ class StationAudio:
         #: Captured and timestamped by the converter, never handed to Python.
         #: `overflows` is the driver's opinion and it does not cover this.
         self.lost = 0
+        # Journals use the delivered card clock, as standalone onair does.
+        self.lost_at = []
+        self.air_at = []
+        self.air_lost = 0
+        self.host_api = None
+        self._own_cycles = 0
+        self._current = None
+        self._step_counted = (-10**12, 0)
         #: Stamp-derived excursions on hosts without converter timestamps.
         self.estimated_lost = 0
         self.lat: int | None = None
@@ -1086,6 +1094,9 @@ class StationAudio:
         import sounddevice as sd
 
         self._stamp_shift = None
+        self._own_cycles = 0
+        self._current = None
+        self._step_counted = (-10**12, 0)
         options = dict(samplerate=CARD_RATE_HZ, blocksize=self.blocksize,
                        dtype="float32", channels=self.channels)
         if self.output_device is None:
@@ -1125,8 +1136,8 @@ class StationAudio:
                 "capture ring: input latency %.1f ms, %.1f ms on \"low\" and in the "
                 "holdback; stream latency %s", input_latency(self._stream.latency) * 1e3,
                 in_lat * 1e3, self._stream.latency)
-        self.timestamp_limitation = timestamp_limitation(
-            "Windows WASAPI" if self._wasapi else host_api_name(self._stream))
+        self.host_api = "Windows WASAPI" if self._wasapi else host_api_name(self._stream)
+        self.timestamp_limitation = timestamp_limitation(self.host_api)
         if self.trace is not None:
             self.trace.timestamp_limitation = self.timestamp_limitation
         self._floor_loss = (rates.FloorLoss(self.blocksize, CARD_RATE_HZ)
@@ -1494,7 +1505,20 @@ class StationAudio:
                     "%s; capture continues", lost_at, lost, self.timestamp_limitation)
             self.estimated_lost += lost
             lost = 0
+        if lost:
+            self.lost_at.append((lost_at, lost, self._gap))
         self.lost += lost
+        own = self._current is not None and t.currentTime - self._current > frames / 2 / CARD_RATE_HZ
+        self._own_cycles = self._own_cycles + 1 if own else 0
+        self._current = t.currentTime
+        missing, self._step_counted = rates.missing_air(
+            n0, frames, lost, bool(getattr(status, 'input_overflow', False)), self._gap,
+            fs=CARD_RATE_HZ, host_api=self.host_api,
+            timestamp_limitation=self.timestamp_limitation,
+            own_cycles=self._own_cycles, step_counted=self._step_counted)
+        if missing:
+            self.air_at.append((n0, missing))
+            self.air_lost += missing
         if lost:
             for lane in self._lanes:
                 if hasattr(lane, "fault"):

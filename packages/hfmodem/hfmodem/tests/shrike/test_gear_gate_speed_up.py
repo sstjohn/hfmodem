@@ -14,9 +14,10 @@ repeated 33 times. The link went down with the gateway still calling us.
 
 The count could not see that, because a tally of accepts measures how many
 packets got through and never what fraction did. The run is now consecutive
-cycles -- a repeat, an idle field or a cycle nothing was read in ends it -- so
-what reaches `speed_up_after` is a stretch of the peer's transmissions that all
-arrived, which is the only evidence this end has about the level above.
+cycles -- a cycle nothing was read in ends it, and a CRC-valid repeat or idle
+field holds it without adding -- so what reaches `speed_up_after` is a stretch
+of the peer's transmissions that all arrived, which is the only evidence this
+end has about the level above.
 
 `--p3-speed-up hold` is the arm-level override for a path already known to be
 marginal, and it binds both gear seams: the stalled-run exit of
@@ -95,26 +96,30 @@ def test_one_unread_cycle_is_enough_to_end_the_run():
     assert seam.words[-1] == arq.CS_SPEED_UP
 
 
-def test_a_repeat_between_accepts_ends_the_run_too():
-    """A repeat proves the peer is there and nothing about the next level."""
+def test_a_repeat_between_accepts_neither_adds_to_the_run_nor_ends_it():
+    """A CRC-valid duplicate is a cycle that arrived: it adds no new traffic to
+    the run and cannot erase the channel evidence before it (K4MSU, P3EFF-1217:
+    first-copy CRCs landed after our answer)."""
     host, seam = linked_at(speed_up_after=3)
     delivers(host, 1)
     delivers(host, 2)
     arrives(host, status=status_at(2, long_cycle=False), field=b"B")
     host.arq.on_cycle()
-    delivers(host, 3)
     assert arq.CS_SPEED_UP not in seam.words
+    delivers(host, 3)
+    assert seam.words[-1] == arq.CS_SPEED_UP
     assert host.arq.rx_progress == 3
 
 
-def test_an_idle_field_ends_it_as_well():
+def test_an_idle_field_holds_the_run_as_well():
     host, seam = linked_at(speed_up_after=3)
     delivers(host, 1)
     delivers(host, 2)
     arrives(host, status=status_at(3, long_cycle=False), field=b"")
     host.arq.on_cycle()
-    delivers(host, 0)
     assert arq.CS_SPEED_UP not in seam.words
+    delivers(host, 0)
+    assert seam.words[-1] == arq.CS_SPEED_UP
 
 
 # -- hold binds both seams ------------------------------------------------

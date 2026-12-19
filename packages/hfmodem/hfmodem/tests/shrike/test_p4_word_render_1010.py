@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
+from dataclasses import replace
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from scipy.signal import resample_poly
 from math import gcd
 
 from hfmodem.shrike import onair, p4breakintx, p4chirp, p4longtx, p4oracle, p4robusttx, p4rx, p4shorttx, p4sig, p4waveforms, p4words
-from hfmodem.shrike.p4receiver import Kind
+from hfmodem.shrike.p4receiver import Kind, Registered
 from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 from hfmodem.tests.shrike import p4_stock_peer as stock
 from hfmodem.tests.shrike import test_p4_placed_carrier_0929 as placed
@@ -201,11 +202,19 @@ def test_b1_repeated_refused_answers_keep_selection_timing_and_source(refused, p
                 m.refused('deadline')
             else:
                 m.keyed()
-            m.observe(unread(Kind.LONG, 228000))
+            unread_copy = unread(Kind.LONG, 228000)
+            m.observe(unread_copy)
+            if refused:
+                # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+                # this synthetic rendering/history control must refine the
+                # current copy before its refused taking word can be keyed.
+                m.observe(replace(accepted(228000, b'data', status),
+                    outcome=Registered.ENRICHED, replaced=unread_copy.observation),
+                    now=228000+163200-m.lead)
             repeated = m.decide(228000+163200-m.lead)
             assert np.array_equal(wave, cache[p4waveforms.cache_key(repeated.kind, repeated.word)])
             assert repeated.word == first.word and repeated.accepted_target == 48000
-            assert not repeated.current_slot_accepted
+            assert repeated.current_slot_accepted is refused
             sent = m.keyed()
             results.append((first, repeated, sent, delivered, m._last_ack, m.acked_counter,
                             bytes(m.outbox.arq._outbuf), m.outbox.inflight))

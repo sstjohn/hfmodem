@@ -244,10 +244,9 @@ def test_slot35s_changeover_is_read_before_the_next_entry_can_cover_it():
     assert bytes(host.channel(host.ptchn).rx) == b'RMS'
 
 
-@pytest.mark.parametrize('no_fallback', [False, True])
-def test_partial_campaign_keeps_the_entry_without_terminal_p1_proof(no_fallback):
+def test_partial_campaign_keeps_the_entry_without_terminal_p1_proof():
     host, _ = granted()
-    host.no_p3_fallback = no_fallback
+    host.no_p3_fallback = True
     packet, queued, seq = host.arq._inflight, bytes(host.arq._outbuf), host.arq.tx_seq
     for n in range(2 * arq.ENTRY_GRANT_CYCLES):
         host.note_entry_grant_repeat()
@@ -340,8 +339,8 @@ def test_a_sweep_too_slow_for_the_key_runs_behind_it(monkeypatch, tmp_path):
     # answer search is admitted on its 12 ms reserve and run in front of the
     # key, where 50 ms gives the slot up (onair `_p3_cs`). The entry turn is
     # this test's; the ISS turn is held below at a cost it can carry.
-    turn, iss, _ = got['log'].partition('changeover -> ISS')
-    assert iss
+    turn, faildown, _ = got['log'].partition('P3 entry FAILDOWN')
+    assert faildown  # The three-entry scene exhausts its form here.
     assert not re.search(rf'SLOT \d+ {onair.SLOT_GONE}', turn), turn
     assert onair.LATE_KEY not in turn, turn
 
@@ -577,7 +576,7 @@ def test_bounded_entry_fallback_emits_data(tmp_path):
     # through every unconfirmed attempt.
     ack = rxfront.Event(.1, 'cs', 'CS1', protocol=spec.Protocol.PACTOR1,
                         cs=pactor1.CS_ACK_A, sense=0)
-    for silence in range(1, arq.UPGRADE_SILENCE_CYCLES):
+    for silence in range(1, 3):
         host.on_rx_event(ack)
         host.tick()
         assert host.arq.entry_pending and host.arq.upgrade_unanswered
@@ -599,11 +598,11 @@ def test_bounded_entry_fallback_emits_data(tmp_path):
         return result
 
     with patch.object(tx, '_tx', emission), \
-            patch.object(host, 'fall_back', wraps=host.fall_back) as fallback:
+            patch.object(host, 'fail_down_entry', wraps=host.fail_down_entry) as fallback:
         host.on_rx_event(ack)
         host.tick()
     fallback.assert_called_once()
-    assert 'PACTOR-1 control words and no grant' in fallback.call_args.args[0]
+    assert any('P3 entry FAILDOWN' in line for line in host.log_lines)
     assert host.protocol == spec.Protocol.PACTOR1 and host.arq.role == arq.ISS
     assert not host.arq.entry_pending
     assert not host.arq.upgrade_unanswered and host.arq._upgrade_requests == 0

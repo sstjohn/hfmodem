@@ -41,6 +41,9 @@ class IO(arq.ArqIO):
     def defer_rx_close(self):
         return self.deferred
 
+    def p3_control_receipt(self, cs):
+        return PtcHost._counter_cs_for(self, cs)
+
     def deliver(self, payload):
         self.delivered.extend(payload)
 

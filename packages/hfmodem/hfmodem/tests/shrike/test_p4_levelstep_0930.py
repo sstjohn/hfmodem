@@ -378,7 +378,9 @@ def test_repeated_levelstep_ack_leaves_request_state():
     repeated = replace(reg, observation=replace(reg.observation, stream_sample=at+60000))
     turn.observe(repeated, now=at+60000+round(.810*FS))
     ack = turn.decide(at+60000+round(.920*FS)-turn.lead)
-    assert ack.word == 'V27' and ack.state == State.IRS_ANSWER
+    # Class B / rows 1-2, rule 3: this recorded normal copy keeps X27
+    # under KB5LZK 05:33Z.
+    assert ack.word == 'X27' and ack.state == State.IRS_ANSWER
 
 @pytest.mark.parametrize('finish', ['read', 'refine'])
 def test_ranked_sl8_preserves_bpsk_memory_until_its_crc(finish):

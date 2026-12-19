@@ -291,8 +291,9 @@ def test_recorded_repeats_deliver_once(recording):
     turn, _ = machine(role='irs')
     delivered = []
     turn.adapter.host = SimpleNamespace(deliver=delivered.append, supervisor=lambda *a: None)
-    # The repeat of a packet answered X27 draws V27 (mon 4068.219).
-    for row, word in ((rows[1], 'X27'), (rows[7], 'V27')):
+    # Class B / rows 1-2, rule 3: this recorded normal repeat keeps X27
+    # as KB5LZK 05:33Z does.
+    for row, word in ((rows[1], 'X27'), (rows[7], 'X27')):
         rx.clock = Clock(Expect.PACKET, row['onset_sample'], .330, 1.25, row['cfo_hz'])
         records = read_row(audio, row, rx)
         assert len(records) == 1

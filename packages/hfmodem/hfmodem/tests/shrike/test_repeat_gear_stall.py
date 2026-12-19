@@ -122,18 +122,23 @@ def test_a_peer_that_advances_is_answered_from_the_new_counter():
         arrives(host)
     arrives(host, status=status_at(2), field=b"ode")
     arrives(host, status=status_at(3), field=b" more")
+    # The new packet behind our CS4 gets the word saved before the trial, and
+    # the alternation runs on from it (VE3KPG-80 06:27Z, WS8EOC-40 17:12Z).
     assert seam.words == ([arq.CS_REQUEST] * 3 + [arq.CS_SPEED_UP]
-                          + [arq.CS_ACK, arq.CS_REQUEST])
+                          + [arq.CS_REQUEST, arq.CS_ACK])
     assert bytes(host.channel(host.ptchn).rx) == FIELD + b"ode more"
     assert host.arq.rx_progress == 3
 
 
-def test_the_run_restarts_behind_its_own_request():
-    """A peer that goes on repeating is asked again N later, not every cycle."""
+def test_a_peer_that_goes_on_repeating_gets_cs4_once_more_then_the_rejection():
+    """An unchanged repeat behind our CS4 gets CS4 once more; the trial is then
+    failed and the opposite of the saved word answers every later repeat
+    (VE3KPG-80 06:27Z). A fresh clean run is needed before asking again."""
     host, seam = linked(repeat_gear=3)
     for _ in range(8):
         arrives(host)
-    assert seam.words == ([arq.CS_REQUEST] * 3 + [arq.CS_SPEED_UP]) * 2
+    assert seam.words == ([arq.CS_REQUEST] * 3 + [arq.CS_SPEED_UP] * 2
+                          + [arq.CS_ACK] * 3)
 
 
 def test_an_advance_between_repeats_starts_a_new_run():
@@ -184,13 +189,14 @@ def test_the_pactor1_seam_is_never_asked_to_speed_up():
 def test_the_old_climb_never_fires_on_repeats_alone(repeat_gear):
     """The negative control: `speed_up_after` spends ACCEPTED packets, and a
     peer that repeats supplies one. Whatever the new flag is set to, the
-    clean-run count cannot climb -- and since round 24 the repeat behind the
-    single acceptance ends the run outright (`arq._gear_cs`)."""
+    clean-run count cannot climb: a CRC-valid repeat neither adds to the single
+    acceptance nor erases it (`arq._gear_cs`), and the repeat gear's own CS4
+    starts the run again from nothing."""
     host, seam = linked(repeat_gear=repeat_gear, speed_up_after=3)
     for _ in range(9):
         arrives(host)
     assert host.arq.rx_progress == 1
-    assert host.arq._clean_run == 0
+    assert host.arq._clean_run == (0 if repeat_gear else 1)
 
 
 def test_three_accepted_packets_are_what_the_old_climb_spends():

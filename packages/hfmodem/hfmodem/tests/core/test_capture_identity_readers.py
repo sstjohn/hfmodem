@@ -114,7 +114,7 @@ def test_monitor_claims_new_child_before_opening_attached_source(tmp_path,monkey
  monkeypatch.setattr(monitor,'default_specs',lambda **_:[])
  monkeypatch.setattr(monitor.aggregate,'run',lambda *args,**kwargs:None)
  monkeypatch.setattr(monitor.arm,'git_head',lambda:'synthetic')
- args=SimpleNamespace(arm=str(source_root),wav=False,kiwi=False,dispatch='whole-band',cap=1,dial=None,no_record=True,console_argv=[],minutes=0,list_modes=False,no_rtty_usos=False)
+ args=SimpleNamespace(arm=str(source_root),wav=False,kiwi=False,dispatch='whole-band',cap=1,dial=None,no_record=True,console_argv=[],minutes=0,list_modes=False,no_rtty_usos=False,exhaustive=False)
  if source_error:
   with pytest.raises(RuntimeError):monitor.report(args)
  else:assert monitor.report(args)==0
@@ -522,9 +522,10 @@ def test_default_monitor_claims_identity_before_source_open(tmp_path, monkeypatc
     monkeypatch.setattr(monitor, 'default_specs', lambda **_: [])
     monkeypatch.setattr(monitor.aggregate, 'run', lambda *args, **kwargs: None)
     monkeypatch.setattr(monitor.arm, 'git_head', lambda: 'synthetic')
-    args = SimpleNamespace(arm=None, wav=True, kiwi=False, dispatch='whole-band', cap=1,
-                           dial=None, no_record=True, console_argv=[], minutes=0,
-                           list_modes=False, no_rtty_usos=False)
+    args = SimpleNamespace(arm=None, wav=str(tmp_path / 'source.wav'), kiwi=False,
+                           dispatch='whole-band', cap=1, dial=None, no_record=True,
+                           console_argv=[], minutes=0, list_modes=False,
+                           no_rtty_usos=False, exhaustive=False)
     if source_error:
         with pytest.raises(RuntimeError):
             monitor.report(args)
@@ -645,7 +646,7 @@ def test_monitor_failure_remains_partial_and_ends_identity(tmp_path,monkeypatch,
     monkeypatch.setattr(monitor,'default_specs',lambda **_:[])
     monkeypatch.setattr(monitor.aggregate,'run',aggregate)
     monkeypatch.setattr(monitor.arm,'git_head',lambda:'synthetic')
-    args=SimpleNamespace(arm=None,wav=True,kiwi=False,dispatch='whole-band',cap=1,dial=None,no_record=True,console_argv=[],minutes=0,list_modes=False,no_rtty_usos=False)
+    args=SimpleNamespace(arm=None,wav=str(tmp_path/'source.wav'),kiwi=False,dispatch='whole-band',cap=1,dial=None,no_record=True,console_argv=[],minutes=0,list_modes=False,no_rtty_usos=False,exhaustive=False)
     with pytest.raises(RuntimeError):monitor.report(args)
     root=tmp_path/'monitor-fixed'
     assert ci.load(root).ended()

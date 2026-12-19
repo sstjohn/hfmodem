@@ -267,7 +267,7 @@ def codec_levels(*, selection=None):
 def gain_advice(peak_dbfs, floor_dbfs, gain):
     """What scalar puts the loudest thing heard at PEAK_TARGET_DBFS.
 
-    The rig runs with AGC off and IPO on (operator, 2026-09-16) and nothing in
+    The rig runs with AGC off and IPO on (set 2026-09-16) and nothing in
     software writes a receive level, so this scalar is the only gain in the whole
     chain. Setting it against the noise floor, as the per-band working points do,
     sets it against the one thing that never clips: what decides clipping is the
@@ -1086,8 +1086,9 @@ def place_kiwi(plan, directory, *, writer=None, say=None, spawned=None, stop=Non
     say(f'  witness placed from the station grid {grid}' if grid != STATION_GRID
         else f'  witness placed from {grid}, the station default; set [station] grid to change it')
     band_m = band_m_of(plan)
+    witness_near = plan['adjustments'].get('witness_near', 'us')
     window = WITNESS_MI.get(band_m)
-    if window:
+    if window and witness_near == 'us':
         say(f'  witness sought {window[0]}-{window[1]} mi out on {band_m} m, beyond the skip zone')
     log = directory / f'{stem}.log'
     ownership = writer.reserve(log.name) if writer else None
@@ -1102,6 +1103,7 @@ def place_kiwi(plan, directory, *, writer=None, say=None, spawned=None, stop=Non
             process = spawn(None,
                 [str(VENV), str(KIWI), '--dial', f'{plan["dial_hz"] / 1000:.3f}',
                  '--seconds', str(plan['adjustments']['witness_seconds']),
+                 '--witness-near', witness_near,
                  '--out', str(directory / f'{stem}.wav'),
                  '--candidates', str(inventory), '--grid', grid,
                  *(['--peer', plan['call']] if plan['call'] else []),

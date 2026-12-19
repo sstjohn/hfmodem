@@ -5,7 +5,7 @@
 //!
 //! Ties between equal deadlines go by original release, S1's rule and the
 //! gate definition. First in, first out by latest move to ready is replayed
-//! beside it for the operator's ruling on gate (b); it is not adopted.
+//! beside it as the alternative for gate (b); it is not adopted.
 //!
 //! Time is kept in ticks of a third of a nanosecond, so a 48 kHz sample
 //! (62,500 ticks) and a measured nanosecond (3 ticks) are both exact.

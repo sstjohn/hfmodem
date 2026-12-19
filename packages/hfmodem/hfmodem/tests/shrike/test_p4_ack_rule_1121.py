@@ -3,9 +3,9 @@
 """Trimode's ack rule, replayed from the 11-16 and 11-21 WS8EOC arms.
 
 IRS. The peer moves on when our word differs from the last it heard. An
-unread changeover body keys the register, V27, and each copy of c1 read after
-it draws the word the register is not (mon 4064.474 X27, 4068.219 V27 to one
-chirp). The tapes answer the words keyed on the day, so these replays pin our
+unread changeover body keys the register, V27. A decoded repeat retains its
+taking word (rule 3, WS8EOC-80 12-17 14:14:47Z). The tapes answer the words
+keyed on the day, so these replays pin our
 words up to the first that differs from them and then that every answer slot
 is keyed.
 
@@ -91,13 +91,18 @@ def test_1549_first_body_settles_on_the_first_v27_and_the_next_packet_goes_out(m
 
 def test_ve3kpg_2215_long_chain_still_alternates(monkeypatch):
     probe = replay('ve3kpg-2215', monkeypatch)
-    assert [word_at(probe, t) for t in (45.664, 49.414, 53.164, 56.914)] == [
-        'X27', 'V27', 'X27', 'V27']
+    # Row 39 (af297043e): the second distinct clean long asks up with T27
+    # where the day's V27 went; past that word the tape no longer answers ours.
+    assert [word_at(probe, t) for t in (45.664, 49.414)] == ['X27', 'T27']
+    for t in (53.164, 56.914):
+        word_at(probe, t)
 
 
 def test_k4msu_0518_long_chain_still_alternates(monkeypatch):
     probe = replay('k4msu-0518', monkeypatch)
-    assert [word_at(probe, t) for t in (46.907, 50.657, 54.407)] == ['X27', 'V27', 'X27']
+    # Row 39 (af297043e), as above.
+    assert [word_at(probe, t) for t in (46.907, 50.657)] == ['X27', 'T27']
+    word_at(probe, 54.407)
 
 
 def test_mid_chain_late_read_keeps_the_chain_word():
@@ -115,6 +120,13 @@ def test_mid_chain_late_read_keeps_the_chain_word():
     read = ack_frame(at, b'packet', 2)
     turn.observe(replace(read, outcome=Registered.ENRICHED, replaced=unread),
                  now=at + round(1.0 * FS))
+    # Class B synthetic chain: DEFERFIX / row 34, WS8EOC-80 12-17
+    # 472.155 -> 479.330 forbids taking an unread later slot. Its own
+    # checked same-c2 copy is the proof needed for the original X27 below.
+    due = at + 60000 + round(.92 * FS)
+    held = turn.held_answer(due)
+    assert (held.word, held.ack_identity, held.current_slot_accepted) == ('V27', None, False)
+    turn.observe(ack_frame(at + 60000, b'packet', 2), now=due - turn.lead - 1)
     late = decide(turn, at + 60000)
     assert late.word == 'X27', (late.ack_reason, late.purpose)
     turn.keyed()
@@ -148,6 +160,12 @@ def test_a_wrapped_c0_read_late_keeps_the_chain_word():
     read = ack_frame(at, b'packet', 0)
     turn.observe(replace(read, outcome=Registered.ENRICHED, replaced=unread),
                  now=at + round(1.0 * FS))
+    # The wrapped c0 has the same class B/current-copy requirement as c2
+    # above; the counter wrap never licenses an unread deferred take.
+    due = at + 60000 + round(.92 * FS)
+    held = turn.held_answer(due)
+    assert (held.word, held.ack_identity, held.current_slot_accepted) == ('V27', None, False)
+    turn.observe(ack_frame(at + 60000, b'packet', 0), now=due - turn.lead - 1)
     late = decide(turn, at + 60000)
     assert late.word == 'X27'
     turn.keyed()

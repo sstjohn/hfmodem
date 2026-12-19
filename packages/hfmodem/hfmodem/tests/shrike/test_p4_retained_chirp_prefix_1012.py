@@ -346,7 +346,9 @@ def test_lost_chirp_watch_finishes_actual_nominal_once_without_invented_hearing(
         masked_wave = p4breakintx.changeover_packet(b'local history', 0)
         rx.note_emission(Emission(Kind.BODY, Role.ISS, h-48, len(masked_wave)/FS))
         primary = rx.clock
-        assert rx._masked(h)
+        # Rule 1 / K4MSU-40 12-17 40.359: the old WORD's phase
+        # projected into this emission supplies no fresh placed peer head.
+        assert not rx._masked(h)
     elif evidence_kind == 'live':
         # An actual associated WORD decode supplies qualifying liveness.
         due = primary.next_due
@@ -364,7 +366,7 @@ def test_lost_chirp_watch_finishes_actual_nominal_once_without_invented_hearing(
     assert tuple(rx.live_onsets) == live_before
     due = saved.clock.next_due
     assert due == h
-    expected = 1 if evidence_kind == 'unread' else 0
+    expected = 0 if evidence_kind == 'live' else 1
     assert rx.finish_peer_watch(saved, due) == expected
     assert saved.clock.next_due == due+180000
     assert rx.finish_cycle(due) == expected

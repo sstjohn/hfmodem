@@ -486,8 +486,12 @@ def test_a_kilobyte_climbs_to_the_long_cycle_and_arrives_byte_exact() -> None:
                for what in long_out]
     assert all(n <= spec.SPEED_LEVELS[sl].payload_long for sl, n in carried), \
         long_out
-    assert all(n == spec.SPEED_LEVELS[sl].payload_long
-               for sl, n in carried[:-1]), long_out
+    # Two loaded SL3 longs draw the CS4, and the SL4 packet it starts is an
+    # even-counter trial: cut to the SL3 field so a MAXTry return can key it
+    # again unchanged.
+    sl3 = spec.SPEED_LEVELS[3].payload_long
+    assert carried[:-1] == [(3, sl3), (3, sl3), (4, sl3)], long_out
+    assert carried[-1][0] == 4, long_out
 
 
 if __name__ == "__main__":

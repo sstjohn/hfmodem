@@ -177,7 +177,7 @@ def test_the_rung_goes_out_on_the_stream_route_too():
 def test_an_idle_named_late_is_not_a_gap_to_key_into():
     """The gap is 1.7-1.9 s and a frame named a second behind the newest audio is
     one the peer has already keyed past. A rung into that lands on the peer's next
-    transmission — which is what the operator heard twice on 2026-09-08 — so the
+    transmission — which is what rig audio carried twice on 2026-09-08 — so the
     scan that arrives late says so and keys nothing  [see `_GRANT_FRESH_S`]."""
     hs, io = _mid_delivery()
     late = np.concatenate([np.zeros(MK.FS // 4), idle(), np.zeros(int(1.5 * MK.FS))])

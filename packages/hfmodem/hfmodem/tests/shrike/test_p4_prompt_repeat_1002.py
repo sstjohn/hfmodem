@@ -69,14 +69,13 @@ def test_2142_repeated_chirp_prompt_is_acked_again(monkeypatch):
                for f in frames), 'all decoded fields must be the identical recorded c3 prompt'
     # A break-in on a repeat we had acked went unanswered (WS8EOC 02:06Z,
     # 04:48Z). On this arm the gateway gave the turn itself after the prompt
-    # repeats, with an 0x40 long at 151.012 (log :610). That day we keyed V27
-    # to every copy (log :303-335), the same word each time; each copy read
-    # draws the word not keyed last (mon 4064.474 X27, 4068.219 V27), so the
-    # recorded copies answer the words of that day.
+    # repeats, with an 0x40 long at 151.012 (log :610).
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: every decoded
+    # prompt copy still needs its first taking word.
     sent = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed']
     assert len(sent) == len(heard)
     assert all((e['kind'], e.get('state')) == (Kind.WORD, p4turn.State.IRS_ANSWER) for e in sent), sent
-    assert [e['word'] for e in sent] == ['X27', 'V27'] * (len(sent) // 2) + ['X27'] * (len(sent) % 2)
+    assert [e['word'] for e in sent] == ['X27'] * len(sent)
     assert sum(e['event'] == 'acked-repeat' for e in machines[0].link_events) == len(sent) - 1
 
 
@@ -100,7 +99,7 @@ def test_counter_repeat_is_acked_again_with_or_without_mail(queued, allowed):
     m.keyed()
     second = answer(m, FS+round(1.25*FS), 0, b'different bytes')
     # WS8EOC 02:06Z, 04:48Z: a break-in on a repeat we had acked went unanswered.
-    # The repeat draws the other word (mon 4068.219).
+    # Row 33: different bytes under the same counter need a new taking word.
     assert (second.kind, second.word, second.state) == (Kind.WORD, 'V27', p4turn.State.IRS_ANSWER)
     assert first.word == 'X27'
 

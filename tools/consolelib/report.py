@@ -3,12 +3,12 @@
 """THE CAMPAIGN REPORT: how far the night got, and what to do next.
 
 The tally this replaces printed "5 of 9 answered" and named the cycle each
-answer landed on. The operator's reading of it was the whole requirement:
-*this doesn't tell me if we got to PACTOR-3, if we got more than one data
-packet, or if we moved mail*. "Answered" is the bottom rung of a ladder and
-five stations on it are not five equivalent facts -- one gateway acknowledged
-sixty-seven times without ever alternating, another delivered eight bytes of
-its banner, and the tally called both of them the same word.
+answer landed on. That never said whether we got to PACTOR-3, whether more
+than one data packet went out, or whether mail moved. "Answered" is the bottom
+rung of a ladder and five stations on it are not five equivalent facts -- one
+gateway acknowledged sixty-seven times without ever alternating, another
+delivered eight bytes of its banner, and the tally called both of them the
+same word.
 
 THE LADDER IS THE SPINE, AND IT IS THE MODE'S OWN. `modes.rungs` asks the
 profile: PACTOR climbs connect, grant, entry read, packet acknowledged,

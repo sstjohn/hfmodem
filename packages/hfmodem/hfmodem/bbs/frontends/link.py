@@ -44,8 +44,8 @@ class LinkEntrance(Entrance):
         except BaseException as error:
             self.failure = error
             if link.connected:
-                self._abort(lambda kind, **fields: self.observe(
-                    dict(kind=kind, epoch=None, t=time.monotonic(), **fields)))
+                self._abort(lambda kind, /, **fields: self.observe(
+                    {'epoch': None, 't': time.monotonic(), **fields, 'kind': kind}))
         finally:
             link.close()
             self.ready.set()
@@ -71,8 +71,8 @@ class LinkEntrance(Entrance):
         closing = page = None
         early, early_at = bytearray(), 0.0
 
-        def note(kind, **fields):
-            self.observe(dict(kind=kind, epoch=epoch, t=time.monotonic(), **fields))
+        def note(kind, /, **fields):
+            self.observe({'epoch': epoch, 't': time.monotonic(), **fields, 'kind': kind})
 
         def retire(reason):
             nonlocal connected, page

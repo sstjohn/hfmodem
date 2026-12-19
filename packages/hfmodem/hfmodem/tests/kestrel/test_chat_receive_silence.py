@@ -69,7 +69,9 @@ def test_reply_at_previously_requested_rate_is_delivered_once_after_extra_nak():
     h, io = waiting()
     quiet(h)
     h.idle_keepalive()
-    assert h._rx_silence_tries == 1 and h._expect_level == 1
+    # Class B, K9AJC 20261216T054431152323Z/arm.log:522-551 (b9cea0a1b): after
+    # a BW500 CRC NAK took 5 to 4, the next over NAK takes 4 to 3, not 1.
+    assert h._rx_silence_tries == 1 and h._expect_level == 3
     body = phy.vara_body(b'recovered mail', h.caller, body_len=44)
     packet = TX.synth_burst(TX.build_frame(body[:-1], body[-1]))
     feed(h, np.concatenate([np.zeros(4800), packet, np.zeros(24000)]))

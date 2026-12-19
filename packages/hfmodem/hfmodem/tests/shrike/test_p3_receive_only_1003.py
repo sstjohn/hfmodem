@@ -403,5 +403,5 @@ def test_old_crc_cannot_extend_lower_legacy_absence_allowance():
     assert a._dark_windows == a._p3_crc_wait_ticks == 3
     assert io.received == [b'older independently valid bytes']
     assert opportunity(a, source='tracked SL1 short header', tick=False)
-    assert a._silent_cycles == 0
+    assert a._silent_cycles == 4  # A header does not complete a decode (audit #16).
     assert a._p3_crc_wait_ticks == 4

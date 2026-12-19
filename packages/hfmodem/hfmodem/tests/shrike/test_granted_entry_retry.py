@@ -17,86 +17,72 @@ from hfmodem.tests.shrike.p3_arq_support import calling_station, cs_event, grant
 GRANTS_PATH = Path(__file__).with_name("fixtures") / "ve3kpg-0909-grants.json"
 
 
-def test_four_grants_do_not_abandon_the_only_entry_waveform():
+def test_four_grants_fail_down_after_three_entries_without_ending_contact():
     host, keyed = granted()
-    packet = host.arq._inflight
-    queued = bytes(host.arq._outbuf)
+    queued, credit = bytes(host.arq._outbuf), host.sent_total
     for _ in range(4):
         repeat(host)
-    assert host.protocol is Protocol.PACTOR3
-    assert host.arq.entry_pending and host.arq._inflight is packet
-    assert len(keyed.p3) == 5
-    assert bytes(host.arq._outbuf) == queued
-    assert packet.retries == 1  # Each grant restarts the packet retry budget.
+    assert host.protocol is Protocol.PACTOR1 and not host.arq.entry_pending
+    assert host.arq.state is arq.State.CONNECTED and len(keyed.p3) == 3
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == queued
+    assert host.sent_total == credit
 
 
 def test_grants_separate_silent_runs_and_allow_a_late_breakin():
     host, _ = granted()
-    for _ in range(2):
-        for _ in range(3):
-            host.tick()
-        repeat(host)
-        assert host.protocol is Protocol.PACTOR3
-        assert host.arq._unanswered_upgrade == 0
-        assert host.arq._inflight.retries == 1
+    repeat(host)
+    assert host.arq._unanswered_upgrade == 0
     host.on_rx_event(cs_event(arq.CS_BREAKIN, Protocol.PACTOR3))
     assert host.arq.role == arq.IRS
-    assert not host.arq.entry_pending
-    assert not host.arq.upgrade_unanswered
+    assert not host.arq.entry_pending and not host.arq.upgrade_unanswered
 
 
 def test_entry_requests_remain_live_without_claiming_incompatibility():
-    host, _ = granted()
+    host, keyed = granted()
     for _ in range(3 * arq.ENTRY_GRANT_CYCLES):
         repeat(host)
-        assert host.protocol is Protocol.PACTOR3
-        assert host.arq.entry_pending and not host.arq.terminal_pending
-    assert not any('budget exhausted' in line for line in host.log_lines)
+        assert host.arq.state is arq.State.CONNECTED and not host.arq.terminal_pending
+    assert len(keyed.p3) == 3 and host.protocol is Protocol.PACTOR1
+    assert any('FAILDOWN' in line for line in host.log_lines)
 
 def test_a_permanently_granting_peer_reaches_the_new_floor():
-    """2026-09-11: the 40 m WS8EOC arm never saw the peer's
-    PACTOR-1 answer position go quiet because the old eight-cycle limit ended
-    the campaign two cycles before the point the 80 m arm saw it happen at.
-    The campaign now has to survive to at least fourteen keyed entries."""
-    host, _ = granted()
+    host, keyed = granted()
     for _ in range(arq.ENTRY_GRANT_CYCLES - 1):
         repeat(host)
-    assert host.protocol is Protocol.PACTOR3
-    assert host.arq.entry_pending
-    assert host.arq._upgrade_requests == arq.ENTRY_GRANT_CYCLES - 1
+    assert host.protocol is Protocol.PACTOR1 and not host.arq.entry_pending
+    assert len(keyed.p3) == 3 and host.arq.state is arq.State.CONNECTED
 
 
 def test_a_permanently_granting_peer_keeps_the_campaign():
     host, keyed = granted()
     for _ in range(4 * arq.ENTRY_GRANT_CYCLES):
         repeat(host)
-        assert host.protocol is Protocol.PACTOR3
-        assert host.arq.entry_pending
-    assert len(keyed.p3) == 1 + 4 * arq.ENTRY_GRANT_CYCLES
+        assert host.arq.state is arq.State.CONNECTED and not host.arq.terminal_pending
+    assert len(keyed.p3) == 3
+    assert all(proto is Protocol.PACTOR1 for proto, _ in keyed.packets[-4:])
 
 def test_only_quiet_beyond_the_recorded_peer_timeout_ends_entry():
-    host, _ = granted()
-    for _ in range(2 * arq.ENTRY_PEER_QUIET_CYCLES):
-        host.tick()                 # no window reported: nothing was observed
-        assert host.protocol is Protocol.PACTOR3
-    for _ in range(arq.ENTRY_PEER_QUIET_CYCLES - 1):
-        host.arq.note_entry_window_observed()
+    host, keyed = granted()
+    for _ in range(3):
         host.tick()
-        assert host.protocol is Protocol.PACTOR3
-    host.arq.note_entry_window_observed()
+    assert host.protocol is Protocol.PACTOR1 and len(keyed.p3) == 3
+    host.tick()  # consume the last decoded grant's cycle credit
+    for _ in range(69):
+        host.tick()
+        assert not host.arq.terminal_pending
+    assert host.arq._p1_silent_cycles == 69
     host.tick()
-    assert host.arq.state is arq.State.DISCONNECTED
-    assert not host.arq.said_goodbye
+    assert host.arq.p1_link_lost or host.arq.state in (arq.State.DISCONNECTING, arq.State.DISCONNECTED)
 
 def test_silence_after_grants_does_not_erase_the_recorded_answers():
-    host, _ = granted()
+    host, keyed = granted()
     repeat(host)
-    for _ in range(4):
-        host.arq.note_entry_window_observed()
-        host.tick()
-    assert host.protocol is Protocol.PACTOR3
-    assert host.arq._upgrade_requests == 1
-    assert host.arq._unanswered_upgrade == 4
+    host.arq.note_entry_window_observed()
+    host.tick()
+    assert host.protocol is Protocol.PACTOR3 and host.arq._upgrade_requests == 1
+    host.tick()
+    assert host.protocol is Protocol.PACTOR1 and len(keyed.p3) == 3
+    assert not host.arq.terminal_pending
 
 def test_refused_transmissions_do_not_exhaust_entry_budgets():
     # Six counted refusal cycles stay below the eight-cycle placement ceiling.
@@ -140,17 +126,16 @@ def test_transmit_seam_refusal_then_success_charges_only_keyed_entries():
     assert host.arq._inflight.retries == 1
 
 
-def test_optional_next_entry_still_starts_after_four_requests():
+def test_optional_next_entry_starts_after_three_keyed_copies():
     host, keyed = granted()
-    host.arq.cfg.entry_ladder = ("template", "data")
-    for _ in range(4):
+    host.arq.cfg.entry_ladder = ('template', 'data')
+    for _ in range(3):
         repeat(host)
-    assert host.arq.entry_variant == "data"
-    for _ in range(3 * arq.ENTRY_GRANT_CYCLES):
+    assert host.arq.entry_variant == 'data' and len(keyed.p3) == 4
+    for _ in range(3):
         repeat(host)
-        assert host.protocol is Protocol.PACTOR3
-        assert host.arq.entry_variant == "data" and host.arq.entry_pending
-    assert len(keyed.p3) == 5 + 3 * arq.ENTRY_GRANT_CYCLES
+    assert len(keyed.p3) == 6 and host.protocol is Protocol.PACTOR1
+    assert host.arq.state is arq.State.CONNECTED
 
 
 @pytest.mark.skipif(not GRANTS_PATH.exists(),
@@ -161,7 +146,7 @@ def test_recorded_ve3kpg_grants_keep_the_entry_in_flight():
     rows = json.loads(GRANTS_PATH.read_text())
     host, keyed = calling_station()
     host.p1_grant_only = True
-    for row in rows:
+    for i, row in enumerate(rows):
         samples = recorded_pcm(row)
         event = onair._SessionRx._p1_cs(samples, row["anchor"])
         assert event is not None and event.spare == pactor1.CS_59A
@@ -170,10 +155,10 @@ def test_recorded_ve3kpg_grants_keep_the_entry_in_flight():
                                       row["anchor"]) is None
         host.on_rx_event(event)
         host.tick()
-        assert host.protocol is Protocol.PACTOR3
-        assert host.arq.entry_pending
-    assert len(keyed.p3) == 5  # Old implementation sent only four, then P1.
-    assert host.arq._inflight.retries == 1
+        assert host.protocol is (Protocol.PACTOR3 if i < 3 else Protocol.PACTOR1)
+        assert host.arq.entry_pending == (i < 3)
+    assert len(keyed.p3) == 3
+    assert host.arq.state is arq.State.CONNECTED
 
 
 def test_an_entry_that_was_never_keyed_proves_no_quiet():
@@ -191,11 +176,10 @@ def test_an_entry_that_was_never_keyed_proves_no_quiet():
 def test_silence_diagnostics_keep_collision_evidence_after_a_grant():
     host, _ = granted()
     repeat(host)
-    for _ in range(4):
-        host.arq.note_burst(-38)
-        host.tick()
+    host.arq.note_burst(-38)
+    host.tick()
     assert host.arq._entry_quiet_cycles == 0
-    assert host.arq.entry_pending and host.arq._upgrade_bursts == [-38] * 4
+    assert host.arq.entry_pending and host.arq._upgrade_bursts == [-38]
 
 
 def test_a_granted_entry_replaces_a_refused_p1_send_before_the_answered_tick():

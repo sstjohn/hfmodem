@@ -114,6 +114,7 @@ def test_mail_speed_policy_drives_real_counter_mapped_replies(policy):
     args = _parsed('--p3-mail', '--p3-speed-up', policy)
     host, seam = linked_at(args.p3_speed_up, repeat_gear=args.p3_repeat_gear,
                            speed_up_after=3)
+    host.arq.cfg.p3_speed_up_after = 3  # Explicit cadence in this scene.
     for seq in (1, 2, 3):
         delivers(host, seq)
     assert seam.words == [arq.CS_REQUEST, arq.CS_ACK,

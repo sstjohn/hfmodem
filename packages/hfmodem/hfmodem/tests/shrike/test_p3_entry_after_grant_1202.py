@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""A granted PACTOR-3 entry is answered until the peer is observed quiet.
+"""Under --no-p3-fallback a granted PACTOR-3 entry is answered until the peer
+is observed quiet; without it the entry fails down after three keyed copies.
 
 Flight 6d18acb2 (WS8EOC, 2026-12-02) saved no audio. The fixture keeps its
 numbered transcript lines; their TX timestamps measure scheduling, not RF.
@@ -79,13 +80,12 @@ def test_flight_schedule_is_on_the_existing_raster():
     assert rows[0] == (5, 17, 21.12) and rows[-1] == (20, 32, 39.87)
 
 
-@pytest.mark.parametrize('no_fallback', [False, True])
-def test_flight_is_answered_through_its_last_recorded_grant(no_fallback):
+def test_flight_is_answered_through_its_last_recorded_grant():
     """Slots 17-52: the flight stopped keying at 32 while grants ran to 64.87 s."""
     tx = Recorder()
     from hfmodem.shrike.ptc import PtcHost
     host = PtcHost(peer=tx, mycall='W9SSJ')
-    host.p1_grant_only, host.no_p3_fallback = True, no_fallback
+    host.p1_grant_only, host.no_p3_fallback = True, True
     host.arq.on_host_connect('W9SSJ', 'WS8EOC')
     host.on_rx_event(cs(pactor1.CS_SPEED, spec.Protocol.PACTOR1))
     host.tick()
@@ -114,10 +114,9 @@ def test_flight_is_answered_through_its_last_recorded_grant(no_fallback):
 
 
 @pytest.mark.parametrize('evidence, no_fallback', [
-    (evidence, flag) for flag in (False, True)
-    for evidence in ('complete', 'partial', 'skipped', 'missing', 'truncated',
-                     'unobserved', 'refused', 'occupied')
-] + [('other-control', True)])
+    (evidence, True) for evidence in ('complete', 'partial', 'skipped', 'missing', 'truncated',
+                                      'unobserved', 'refused', 'occupied', 'other-control')
+] + [('refused', False)])
 def test_no_local_budget_ends_a_granted_entry(evidence, no_fallback):
     host, tx, _ = entered(enabled=no_fallback, payload=b'keep me')
     for n in range(2 * QUIET + 3 * arq.ENTRY_GRANT_CYCLES):
@@ -177,19 +176,18 @@ def test_only_whole_empty_windows_in_a_row_end_the_link():
 
 
 def test_a_peer_answering_in_pactor1_is_followed_there():
-    """Our own answerer stops granting and acknowledges in PACTOR-1 instead."""
+    """Our own answerer stops granting and acknowledges in PACTOR-1 instead.
+    The third keyed copy exhausts the form before the P1-word run does."""
     host, tx, _ = entered(enabled=False, payload=b'carried in P1')
-    for n in range(arq.UPGRADE_SILENCE_CYCLES):
+    for n in range(2):
         assert host.protocol is spec.Protocol.PACTOR3 and tx.emissions[-1][1] == 'entry'
         if n == 1:
-            # One grant among them is a peer still asking: the run starts over.
+            # One grant among them is a peer still asking.
             repeat(host)
             host.tick()
         host.on_rx_event(cs(pactor1.CS_ACK_A, spec.Protocol.PACTOR1))
         host.tick()
-    assert host.protocol is spec.Protocol.PACTOR3
-    host.on_rx_event(cs(pactor1.CS_ACK_A, spec.Protocol.PACTOR1))
-    host.tick()
+    assert sum(row[1] == 'entry' for row in tx.emissions) == 3
     assert host.protocol is spec.Protocol.PACTOR1 and not host.arq.entry_pending
     assert host.arq.state is arq.State.CONNECTED
     assert tx.emissions[-1][:2] == (spec.Protocol.PACTOR1, 'packet')
@@ -349,7 +347,8 @@ def test_driver_answers_every_grant_and_ends_once_on_observed_quiet(tmp_path, mo
     monkeypatch.setattr(sys, 'argv', [
         'shrike.onair', '--replay', str(wav), '--hold', '24', '--max-cycles', '8',
         '--mycall', 'W9SSJ', '--dxcall', 'K7ABC', '--dial', '7100000',
-        '--outdir', str(tmp_path / 'out'), '--message', MESSAGE, '--p1-grant-only'])
+        '--outdir', str(tmp_path / 'out'), '--message', MESSAGE, '--p1-grant-only',
+        '--no-p3-fallback'])
     log = io.StringIO()
     with contextlib.redirect_stdout(log), contextlib.suppress(SystemExit):
         onair.main()

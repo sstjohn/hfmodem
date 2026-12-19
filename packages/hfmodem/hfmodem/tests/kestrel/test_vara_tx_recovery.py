@@ -156,9 +156,23 @@ def test_unanswered_retries_are_bounded(nak, monkeypatch):
             assert due is not None
             now[0] += due + 1e-9
             hs.query_intermediate_answer()
-    assert hs.state == VA.VaraState.DISCONNECTED
+    assert hs.state == (VA.VaraState.CONNECTED if nak else VA.VaraState.DISCONNECTED)
     assert hs._over == 1 and hs._tx_pending is not None
     assert _unconfirmed(hs) == b"first block" + b"second block"
+    if nak:
+        sent = len(io.sent)
+        assert hs._tx_retries == VA._OVER_RETRY_MAX
+        hs.on_rx_audio(_nak())
+        assert len(io.sent) == sent and hs._tx_retries == VA._OVER_RETRY_MAX
+        assert _unconfirmed(hs) == b"first block" + b"second block"
+        now[0] = hs._peer_heard_at + 59.9
+        monkeypatch.setattr(VA.time, "monotonic", lambda: now[0])
+        hs._wait_data_answer()
+        assert hs.state == VA.VaraState.CONNECTED
+        now[0] += .2
+        hs._wait_data_answer()
+        assert hs.state != VA.VaraState.CONNECTED
+        assert _unconfirmed(hs) == b"first block" + b"second block"
 
 
 @pytest.mark.parametrize("turn", (VA._TURN_OURS, VA._TURN_PEER))

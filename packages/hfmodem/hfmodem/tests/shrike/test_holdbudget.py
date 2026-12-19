@@ -51,6 +51,14 @@ from hfmodem.tests import evidence
 from hfmodem.tests.shrike.test_qrtack import (CS1, CS2, CS3, CS4,
                                               calling_station, cs_audio)
 
+def linked_station():
+    host = calling_station()
+    # 39ece9ca7's P1 rebreak check reads the peer's raster; this stub peer
+    # answers any attribute with a function, so give it no grid.
+    host.peer.raster = None
+    return host
+
+
 #: The windows that session wrote, on this station's disk and no other clone's.
 CAPTURES = evidence.CAPTURES / "onair-0819-2210"
 
@@ -100,7 +108,7 @@ def hold(train, *, base: int = HOLD, blind: bool = False,
     `saying` is how many of the first cycles queue a line of our own -- a station
     mid-message rather than one holding an open link with nothing on it.
     """
-    host = calling_station()
+    host = linked_station()
     rx = onair._SessionRx(host)
     budget = onair._HoldBudget(base, ceiling)
     saved, onair.LINKED = onair.LINKED, (State.CONNECTED, State.DISCONNECTING)
@@ -228,18 +236,20 @@ def the_channel_the_gateway_took() -> None:
 def a_peer_that_has_gone() -> None:
     """Nothing on the channel at all, which is what has to terminate."""
     print("\nA hold nothing answers")
-    quiet = hold((None,) * (HOLD * 4))
-    retries = quiet["host"].arq.cfg.max_retries
+    # Class B / stock reference facts (12-12) §7 and standing rule, N5TW
+    # 21:20Z: the former eight-retry timeout had no stock tape.
+    quiet = hold((None,) * 100, base=100)
+    retries = 70
     check("the deadline never moves off `--hold`: silence buys nothing, so a "
           "hold conditioned on bytes is no longer than the count it replaces",
-          set(quiet["deadlines"]) == {HOLD},
+          set(quiet["deadlines"]) == {100},
           f"deadlines {sorted(set(quiet['deadlines']))}")
     check("...and the deadline is not even what stops it. The ARQ gives up on "
           f"an unanswered packet after {retries} retries and spends "
           f"{GOODBYE_CYCLES} more putting a QRT on the air, so the link is "
-          f"down in cycle {retries + GOODBYE_CYCLES + 3} -- inside the budget, "
+          f"down in cycle {retries + GOODBYE_CYCLES + 1} -- inside the budget, "
           "on a QRT the state machine owed and sent for itself",
-          len(quiet["deadlines"]) == retries + GOODBYE_CYCLES + 3
+          len(quiet["deadlines"]) == retries + GOODBYE_CYCLES + 1
           and quiet["host"].arq.state not in onair.LINKED
           and quiet["host"].arq.said_goodbye,
           f"{len(quiet['deadlines'])} cycles, {quiet['host'].arq.state}, "
@@ -259,7 +269,7 @@ def what_does_not_buy_a_cycle() -> None:
           f"goodbye {acks['goodbye']}, deadlines "
           f"{sorted(set(acks['deadlines']))}")
 
-    host = calling_station()
+    host = linked_station()
     rx = onair._SessionRx(host)
     idle = np.asarray(pactor1.packet_signal(b"", 100, packet_count=1),
                       np.float32)

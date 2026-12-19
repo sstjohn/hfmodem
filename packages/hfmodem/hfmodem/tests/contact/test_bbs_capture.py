@@ -113,7 +113,7 @@ def test_capture_limits_close_without_parsing_binary(tmp_path, monkeypatch, fail
     assert not any('<SFOK>' in text for text in d.texts)
 
 
-def test_offer_requires_current_listing_and_off_cf(tmp_path):
+def test_offer_number_needs_listing_but_named_offer_warns_and_proceeds(tmp_path):
     d = Desk(mailbox=tmp_path)
     d.hear('CONNECTED W9SSJ K6HN 500')
     before = d.texts[:]
@@ -121,7 +121,8 @@ def test_offer_requires_current_listing_and_off_cf(tmp_path):
     assert d.texts == before
     d.flow.dial = 14_106_500
     d.session.command('/bbs offer weather.txt')
-    assert d.texts == before
+    assert d.texts == before + ['16 <BG:weather.txt>']
+    assert any('not from a listing' in line for line in d.said)
 
 
 def test_fragmented_offer_and_provenance(tmp_path):

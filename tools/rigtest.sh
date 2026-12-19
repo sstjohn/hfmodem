@@ -120,8 +120,8 @@ run() {
   # read them. They arrived here only through the environment, so
   # `rigtest.sh run KY4RY 14103000` -- the form the other two verbs teach --
   # passed both words through to shrike as flags and called the 40 m DEFAULT
-  # instead: the wrong station on the wrong band, while the operator read the
-  # 20 m dial they had just set by hand off the rig. Flags still pass through
+  # instead: the wrong station on the wrong band, while the rig showed the
+  # 20 m dial just set by hand. Flags still pass through
   # untouched, which is what the leading `-` distinguishes.
   case "${1:-}" in -*|"") ;; *) GW="$1"; shift ;; esac
   case "${1:-}" in -*|"") ;; *) CENTRE="$1"; shift ;; esac
@@ -162,8 +162,8 @@ run() {
   # already does not count -- not a hard cap of three at every gateway alike.
   # Three cycles is under four seconds. A gateway serving somebody else, or
   # fading, or simply slow to notice, is gone before it could answer, and the one
-  # connect candidate ever recorded at KY4RY came from an operator overriding
-  # this by hand on 2026-08-14 and asking for more. An operator who wants to stop
+  # connect candidate ever recorded at KY4RY came from overriding this by hand
+  # on 2026-08-14 and asking for more. An operator who wants to stop
   # early can still say --retries 2; the wrapper is what guarantees the key comes
   # down on every exit.
   # Trailing args reach the tool unchanged and land last, so an operator who has

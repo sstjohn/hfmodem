@@ -78,8 +78,9 @@ jobs:
       - id: deploy
         uses: actions/deploy-pages@v4
         with:
-          # About 3000 files take GitHub 9-10 minutes to sync, at the action's 10-minute default.
-          timeout: 1800000
+          # deploy-pages caps this at 10 minutes, including time queued by Pages.
+          # Larger values are ignored; retry transient queue/sync stalls after recovery.
+          timeout: 600000
 
   indexnow:
     needs: deploy

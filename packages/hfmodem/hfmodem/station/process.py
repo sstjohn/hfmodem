@@ -137,7 +137,7 @@ def chat_config(cfg: StationConfig, dial: int, rigctld: str | None = None, *, pr
     from dataclasses import replace
     from hfmodem.core.band import DIAL_OFFSET_HZ
     from hfmodem.core.config import ProtocolConfig
-    hosts = {'vara': dict(host=''), 'pactor': dict(host='ptc', pty='')}
+    hosts = {'vara': dict(host=''), 'pactor': dict(host='ptc', pty=''), 'ardop': dict(host='')}
     chosen = {name: replace(cfg.protocols.get(name, ProtocolConfig()), enabled=True, **hosts[name])
               for name in protocols}
     protocols = {name: replace(protocol, enabled=False) for name, protocol in cfg.protocols.items()} | chosen
@@ -420,14 +420,23 @@ class Station:
 
     def preflight_measure(self, reference):
         from hfmodem.core.audio import StreamLane
-        from hfmodem.station.preflight import DWELL_S
+        from hfmodem.station.preflight import DWELL_S, RESELECT, STARVE_SETTLES_S
         check = self._preflight
-        start = self.audio.underruns, self.audio.overflows
-        check.tap = self.audio.subscribe(StreamLane(CARD_RATE_HZ))
+        settles = (0.0, *STARVE_SETTLES_S)
         try:
-            if wait_until(self._stop.wait, time.monotonic() + DWELL_S):
-                raise RigError("shutdown requested")
-            check._duplex(check._read()[0], reference)
+            for attempt, settle in enumerate(settles, 1):
+                if attempt > 1:
+                    reference = self._reopen_audio(check)
+                start = self.audio.underruns, self.audio.overflows
+                # The tap joins after the settle: a reopened stream's first moments
+                # are not what the station will run on.
+                self._hold(settle)
+                check.tap = self.audio.subscribe(StreamLane(CARD_RATE_HZ))
+                self._hold(DWELL_S)
+                starved = check._duplex(check._read()[0], reference,
+                                        attempt=attempt, attempts=len(settles))
+                if not starved:
+                    break
             check._xruns(self.audio, start)
             check._offset(self.audio)
             check._keying(self.audio, self.rig)
@@ -436,9 +445,47 @@ class Station:
             if check.verdict():
                 if getattr(self.rig, "line_state", None) == "unconfirmed":
                     raise RigError("duplex preflight failed: the keying line is unconfirmed")
+                if starved:
+                    raise RigError(f"duplex preflight failed: the input starved on all "
+                                   f"{len(settles)} duplex opens; {RESELECT}")
                 raise RigError("duplex preflight failed")
         finally:
-            self.audio._lanes.remove(check.tap)
+            if self.audio is not None and check.tap in self.audio._lanes:
+                self.audio._lanes.remove(check.tap)
+
+    def _hold(self, seconds):
+        if wait_until(self._stop.wait, time.monotonic() + seconds):
+            raise RigError("shutdown requested")
+
+    def _reopen_audio(self, check):
+        """Close the duplex stream, take capture-only with nothing else open, reopen.
+
+        Two streams on one device is what the comparison exists to catch, so the
+        reference cannot be taken beside the duplex stream. The starved window
+        keeps its own capture; the reopened card starts the next.
+        """
+        audio, capture = self.audio, self.capture
+        audio._lanes.remove(check.tap)
+        audio.close()
+        self.audio = None
+        trace = getattr(audio, "trace", None)
+        if trace is not None and capture is not None:
+            trace.unwatch_gc()
+            trace.unwatch_stalls()
+            trace.save(capture.directory / "callback-trace.npz")
+        if capture is not None:
+            capture.close()
+            self.capture = None
+        self._check_own_cancelled()
+        if self._admission is not None and self._admission.active:
+            # A retry is progress: it renews the launcher's admission wait.
+            print("CLAIM PENDING preflight", flush=True)
+        reference = check._reference()
+        if reference is None:
+            raise RigError("capture-only preflight failed after a starved duplex open: "
+                           "the codec's input is gone with no duplex stream open")
+        self.open_audio()
+        return reference
 
     def build_lanes(self) -> dict:
         """One lane per enabled protocol, each subscribed to the card.

@@ -245,9 +245,9 @@ class BroadcastClient:
         s, c = self.session, self.session.client
         frame = UIFrame.from_ax25(encode_ui(c.mycall, recipient, payload, command=1), command=1)
         packetize(frame)
-        if c.kiss_socket is None and c._kiss_connect is None:
+        if c.broadcast_submit is None and c.kiss_socket is None and c._kiss_connect is None:
             from .vchat import HostError
-            raise HostError('the host has no KISS port; enable KISS in VARA')
+            raise HostError('the host has no KISS port; enable KISS in Kestrel')
         self.active, self.cancelled, self.result = True, False, None
         self.outcome = None
         self.phase = 'preparing KISS write; nothing written'

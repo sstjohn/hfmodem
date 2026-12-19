@@ -266,6 +266,7 @@ class _Air(bench._Bench):
     caller: _Caller | None = None
     _keying = False
     path_delay = 0
+    keyed_hook = None
 
     def _advance(self, to: int) -> None:
         super()._advance(to)
@@ -281,6 +282,8 @@ class _Air(bench._Bench):
         self.ours.append((first, np.asarray(audio, np.float32)))
         self.caller.hear_us(first, audio)
         self.caller.advance(self.now)
+        if self.keyed_hook is not None:
+            self.keyed_hook()
         return first, end
 
 
@@ -308,8 +311,27 @@ def _fly(monkeypatch, tmp_path, *, variant: str, hz: float, noise: float = 0.05,
         air.ours = []
         air.caller = _Caller(air, variant=variant, hz=hz, t0_s=3.1,
                              noise=noise, rng=rng, ppm=ppm, offer=offer)
+        air.keyed_hook = operator_close
         made["air"] = air
         return air
+
+    idle = []
+
+    def operator_close():
+        # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd), N5TW
+        # 12-16 21:17Z: the --hold count no longer ends a P1 link whose peer
+        # still answers. The operator's Ctrl-G, after the eight idle cycles
+        # the arm holds for, is the link's end.
+        host = made.get("host")
+        qrt = getattr(getattr(host, "peer", None), "_operator_qrt", None)
+        if qrt is None or qrt.requested:
+            return
+        ends = (host.arq, made["air"].caller.host.arq)
+        if all(arq.state == State.CONNECTED and arq.tx_acked_bytes and not arq._outbuf
+               and (arq._inflight is None or not arq._inflight.payload) for arq in ends):
+            idle.append(1)
+            if len(idle) == 8:
+                qrt.request(watchdog=False)
 
     scan = p4oracle.word_scan
     received = delivered(monkeypatch)

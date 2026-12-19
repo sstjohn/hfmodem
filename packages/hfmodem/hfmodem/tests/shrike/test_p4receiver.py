@@ -103,7 +103,7 @@ def test_acquisition_establishes_a_clock_and_counts_one_miss_per_slot():
 
 
 @pytest.mark.parametrize("value,header", [(13, "A"), (60, "B"), (49, "A"), (37, "B")])
-def test_placed_short_value_and_provisional_resolution(value, header):
+def test_placed_complete_short_is_final_on_early_read(value, header):
     rx = P4Receiver(FS, admitted=True)
     rx.note_emission(Emission(Kind.WORD, Role.IRS, 0, 0.244))
     onset = round(0.33 * FS)
@@ -112,11 +112,10 @@ def test_placed_short_value_and_provisional_resolution(value, header):
     ]
     early = onset + round(0.81 * FS)
     (partial,) = rx.read_partial(audio[:early], 0, deadline=early)
-    assert partial.observation.kind == Kind.SHORT and partial.observation.provisional
-    (full,) = rx.read_window(audio, 0, whole=True)
-    assert full.outcome == Registered.CONFIRMED
-    assert full.observation.value == value and full.observation.header == header
-    assert abs(full.observation.stream_sample - onset) <= 2
+    assert partial.observation.kind == Kind.SHORT and not partial.observation.provisional
+    assert partial.outcome == Registered.NEW
+    assert partial.observation.value == value and partial.observation.header == header
+    assert abs(partial.observation.stream_sample - onset) <= 2
     assert rx.read_window(audio, 0, whole=True) == []
 
 

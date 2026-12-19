@@ -10,7 +10,7 @@ from hashlib import blake2b
 from time import monotonic
 import numpy as np
 from . import p4oracle, p4words, p4robusttx, p4rx, p4shorttx, p4chirprx, p4short, p4chirp, p4robustrx, p4sf8rx, p4long, p4longtx
-from . import p4shortlevels, p4longdecode, p4longrates
+from . import p4shortlevels, p4longdecode, p4longrates, p4prepare
 from . import p4robustlongtx
 from .p4observation import (Kind, Observation, PEER_WORD_CFO_HZ, Registered, RegisteredObservation,
                             RESPONSE_S, WORD_HORIZON_S)
@@ -20,17 +20,31 @@ SCAN_WINDOW_S = 1.25
 SCAN_STEP_S = .400
 SCAN_ALLOWANCE_S = .080
 EMISSION_LOOKBACK_S = 10*1.25 + WORD_SLACK_S
+NO_DECODE_LIMIT = 16
+# The peer may still key every cycle, in a form we cannot read (K4MSU-80 12-19 02:42Z).
+NO_DECODE_REASON = f'no decode in {NO_DECODE_LIMIT} cycles'
+# Rows 34/42: a stock receiver repeats its word to a silent sender (k0078b
+# V27 x30, nothing keyed) and refuses a copy it hears but cannot read. Over a
+# long's full support noise despreads to 0.067-0.095 (seg-0049, seg-0078,
+# 800 windows); K4MSU-80 12-19 04:46Z's unread c2 copies read 0.10-0.30.
+LONG_PRESENCE_KNEE = .12
 SWEEP_OFFSETS_S = (0., -.015, .015, -.030, .030)
 
 
 def _normal_form(width):
-    level = '9/10' if width == 4 else str(6 if width == 1 else width+5)
+    # S1 88.680 identifies the 84-byte, width-2 short as SL6; row 17's
+    # probe must distinguish it from the 40-byte SL5 form.
+    level = '9/10' if width == 4 else str({1: 5, 2: 6}.get(width, width+5))
     return f'normal-short/SL{level}'
 
 
 @lru_cache(maxsize=1)
 def _warm_long():
     for sl in range(2, 11):
+        # Rule 1 / cache gate: preparation must never construct
+        # a higher permutation during a link; no stock negotiation tape.
+        if sl >= 6 and not p4longrates.available(sl):
+            continue
         p4longdecode.geometry(sl).order
     for sl in p4longrates.LEVELS:
         p4longrates.constellation(sl)
@@ -74,6 +88,7 @@ class Emission:
     current_slot_accepted: bool = True
     offers_turn: bool = False
     close_grant: InitVar[bool] = False
+    word: str | None = None
 
     def __post_init__(self, close_grant):
         object.__setattr__(self, '_close_grant', close_grant)
@@ -123,6 +138,7 @@ class PeerPacketWatch:
     # A long its header placed: energy heard inside it is that long's own.
     long_head: int | None = None
     burst: bool = False
+    passive: bool = False
 
 
 def _decoded_short(obs):
@@ -166,7 +182,7 @@ class TrainLease:
 
 class P4Receiver:
     def __init__(self, fs=48000, *, admitted=False, cfo_hz=None, chirp=False, breakin=False,
-                 scan='legacy'):
+                 scan='legacy', stock_requests=True, response_late_s=WORD_SLACK_S):
         if scan not in ('legacy', 'incremental'):
             raise ValueError('unknown P4 receive scan mode')
         self.scan = scan
@@ -175,10 +191,13 @@ class P4Receiver:
         self.cfo_hz = cfo_hz
         self.chirp = chirp
         self.breakin = breakin
+        self.stock_requests = stock_requests
+        self.response_late_s = response_late_s
         _warm_long()
         self.new_call()
 
     def new_call(self):
+        self._signal_preparation = p4prepare.Preparation()
         self.grant_emission_context = None
         self._body_carrier_known = False
         self._word_cfo_hz = None
@@ -188,6 +207,8 @@ class P4Receiver:
         self._watch_read_generation = None
         self._peer_watch_evidence = {}
         self.last_emission = None
+        self._announced_short = None
+        self._early_short = None
         self._close_grant_word = False
         self.observations = []
         self.registrations = []
@@ -209,12 +230,16 @@ class P4Receiver:
         self._body_heads = {}
         self._body_carrier_check = False
         self.live_onsets = []
+        self.decoded_onsets = []
         self.peer_onset = None
+        self._granted_request = None
         self.turnarounds = {}
         self._tau_seen = set()
         self.live_events = []
+        self._uncached_long_levels = set()
         self._peer_heads = []
         self.silent_cycles = 0
+        self.completed_cycles = 0
         self._counted_cycle = None
         self._counted_live_onset = -1
         self.capture_gaps = []
@@ -247,6 +272,7 @@ class P4Receiver:
         self._long_hint = None
         self._long_phase = None
         self._long_generation = getattr(self, '_long_generation', 0)+1
+        self._copy_history = {}
         self._sf8_recoveries = {}
         self._normal_baseband = None
         self.normal_coherence = 0.
@@ -497,13 +523,17 @@ class P4Receiver:
         for em in reversed(self.emissions):
             if not em.current_slot_accepted:
                 continue
-            after = .330 if em.role == Role.IRS else (3.403 if em.kind in (Kind.LONG, Kind.CHIRP) else RESPONSE_S)
+            after = (.925 if self.stock_requests and em.kind == Kind.WORD and em.word == 'Y27' else
+                     .330 if em.role == Role.IRS else
+                     3.403 if em.kind in (Kind.LONG, Kind.CHIRP) else RESPONSE_S)
             if (self._close_grant_word and em is self.last_emission
                     and obs.kind == Kind.WORD and obs.word == 'V27'
                     and abs(obs.stream_sample-em.stream_sample-round(RESPONSE_S*self.fs))
                     <= round(.035*self.fs)):
                 return em.stream_sample
-            if abs(obs.stream_sample - em.stream_sample - round(after * self.fs)) <= round(.035 * self.fs):
+            delta = obs.stream_sample - em.stream_sample - round(after * self.fs)
+            late = .035 if em.role == Role.IRS else self.response_late_s
+            if -round(.035 * self.fs) <= delta <= round(late * self.fs):
                 if em.train and obs.kind == Kind.WORD and self._train_target(obs) is None:
                     head = (obs.provisional and obs.word in (None, 'BREAKIN')
                             and not any(a < obs.stream_sample+round(.275*self.fs)
@@ -547,10 +577,17 @@ class P4Receiver:
                 and not obs.unexpected and obs.word is not None
                 and (self.expected_words is None or obs.word in self.expected_words))
         live = False
-        if (self.peer_watch is not None and reg.peer_watch_generation == self.peer_watch.generation
-                and obs.kind in (Kind.LONG, Kind.CHIRP) and obs.frame is not None
+        watch = self.peer_watch
+        passive_packet = (watch is not None and watch.passive
+                          and self._watch_read_generation == watch.generation
+                          and obs.kind in (Kind.NORMAL, Kind.LONG, Kind.CHIRP))
+        if (watch is not None and (passive_packet or
+                reg.peer_watch_generation == watch.generation and obs.kind in (Kind.LONG, Kind.CHIRP))
+                and obs.frame is not None
                 and not obs.provisional and not obs.weak and not obs.unexpected):
-            live |= abs(at-self.peer_watch.clock.next_due) <= round(.035*self.fs)
+            # Rule 1 / K4MSU-40 12-17 44.109-49.109: a checked
+            # peer packet is live beside the independent ISS word clock.
+            live |= abs(at-watch.clock.next_due) <= round(.035*self.fs)
         if reg.responds_to is not None:
             em = next(e for e in self.emissions if e.stream_sample == reg.responds_to)
             key = 'word' if em.role == Role.IRS else 'long' if em.kind in (Kind.LONG, Kind.CHIRP) else 'short'
@@ -588,6 +625,16 @@ class P4Receiver:
         if self.peer_onset is None and self.last_emission is None and obs.word == 'Y27':
             live = True
         if live or word_live:
+            # Carrier/placement still owns receive timing, but only a checked
+            # peer word or packet interrupts the stock no-decode run. The
+            # recorded robust value can decode even with an unread A/B header.
+            decoded = (not obs.provisional and not obs.weak and not obs.unexpected
+                       and (word_live or obs.frame is not None
+                            or obs.kind == Kind.SHORT and obs.placed
+                            and obs.value is not None and obs.walsh_peak is not None
+                            and obs.walsh_peak >= p4oracle.ROBUST_BLOCK_KNEE))
+            if decoded and not any(abs(at-s) < self.fs//10 for s in self.decoded_onsets):
+                self.decoded_onsets.append(at)
             if not any(abs(at-s) < self.fs//10 for s in self.live_onsets):
                 self.live_onsets.append(at)
             if live and not obs.provisional and not (obs.kind == Kind.NORMAL and obs.frame is None
@@ -605,28 +652,28 @@ class P4Receiver:
         if self._counted_cycle is not None and onset <= self._counted_cycle + self.fs//10:
             return self.silent_cycles
         self._counted_cycle = onset
-        live = any(at > self._counted_live_onset for at in self.live_onsets)
-        self._counted_live_onset = max(self._counted_live_onset,
-                                       max(self.live_onsets, default=-1))
-        if any(o.kind == Kind.LONG and o.provisional and o.placed
-               and abs(o.stream_sample-onset) < self.fs//10
-               for o in self.observations):
-            self.silent_cycles = 0
-            return self.silent_cycles
-        # A peer can restart words off our packet raster; spend each onset once.
-        if not live and self._masked(onset):
-            return self.silent_cycles
+        self.completed_cycles += 1
+        # Consume each decode once, in its physical cycle, including a word
+        # on the answer phase beside the packet clock. Catch-up must not use
+        # a later decode to forgive earlier empty slots.
+        cycle = round((self.clock.cycle_s if self.clock else 1.25)*self.fs)
+        through = onset+cycle-self.fs//10
+        decoded = max((at for at in self.decoded_onsets if at < through), default=-1)
+        live = decoded > self._counted_live_onset
+        self._counted_live_onset = max(self._counted_live_onset, decoded)
         self.silent_cycles = 0 if live else self.silent_cycles + 1
         return self.silent_cycles
 
     def _masked(self, onset):
-        # 0923 105.994-109.744: the peer kept its raster under our 0.8 s bodies.
-        if self.peer_onset is None:
-            return False
-        cycle = round((self.clock.cycle_s if self.clock else 1.25)*self.fs)
-        at = self.peer_onset + round((onset-self.peer_onset)/cycle)*cycle
-        return any(em.stream_sample <= at < em.stream_sample+round(em.duration_s*self.fs)
-                   for em in self.emissions)
+        # Rule 1 / K4MSU-40 12-17 40.359: a previous head projected
+        # through our ladder/chirps cannot excuse another empty answer slot.
+        return any(o.placed and not o.weak and not o.unexpected
+                   and o.kind != Kind.WORD
+                   and abs(o.stream_sample-onset) <= round(.035*self.fs)
+                   and any(em.stream_sample <= o.stream_sample
+                           < em.stream_sample+round(em.duration_s*self.fs)
+                           for em in self.emissions)
+                   for o in self.observations)
 
     def _trim_emissions(self, at):
         audio_floor = at-round(6*self.fs)
@@ -644,7 +691,7 @@ class P4Receiver:
             self.emissions[:] = retained
             self._emission_revision += 1
 
-    def note_emission(self, em, *, close_grant=False):
+    def note_emission(self, em, *, close_grant=False, peer_request=None):
         # Opening handoff can submit probe keys already evicted from the window.
         if (self.last_emission is not None and em.stream_sample
                 < self.last_emission.stream_sample-round((6+EMISSION_LOOKBACK_S)*self.fs)):
@@ -660,8 +707,14 @@ class P4Receiver:
             due = clock.next_due if clock is not None else None
             onset, heads = self.peer_onset, tuple(self._peer_heads)
         close_grant = close_grant or em._close_grant
-        if em.role == Role.ISS or close_grant:
+        if em.role == Role.ISS:
+            self._granted_request = None
+        if peer_request is not None:
+            # Row 26/rule 1: the granted peer keeps its request's 1.25 s raster.
+            self._granted_request = peer_request
+        if em.role == Role.ISS or close_grant or peer_request is not None:
             self.invalidate_long_phase()
+            self._announced_short = None
         self.close_lease = None
         if em.train and em.role == Role.ISS and em.kind in (Kind.SHORT, Kind.BODY):
             previous = self.train_lease
@@ -690,7 +743,16 @@ class P4Receiver:
             self._emission_revision += 1
         self._trim_emissions(em.stream_sample)
         if self.hold and em.current_slot_accepted:
-            self.hold.reset('our key')
+            retained_body = (self.hold.kind == 'body' and self.hold.frame is not None
+                and self.hold.frame.status.protocol == 0
+                and em.kind == Kind.WORD and em.role == Role.IRS
+                and self.last_emission is not None and self.last_emission.kind == Kind.WORD
+                and self.last_emission.role == Role.IRS and em.word == self.last_emission.word)
+            # Row 35b: repeating the taking word leaves the same body current.
+            # Its validated reference still resolves a faded copy after that
+            # ACK (K4MSU 12-17 305.904); a changed word retires it.
+            if not retained_body:
+                self.hold.reset('our key')
             self._body_heads.clear()
         self.last_emission = em
         self.grant_emission_context = (GrantEmissionContext(
@@ -709,44 +771,82 @@ class P4Receiver:
                                 evidence[0], self._train_generation)
                     self._answered.setdefault(obs.stream_sample, em.stream_sample)
         long = em.kind in (Kind.LONG, Kind.CHIRP)
+        request = (self.stock_requests and (em.kind == Kind.WORD and em.word == 'Y27'
+                   or em.kind == Kind.BODY and em.role == Role.ISS and em.packet_reply))
         peer_long = (
-            em.role == Role.IRS
+            em.role == Role.IRS and peer_request is None and not request
             and (self.peer_watch is not None and self.peer_watch.clock.cycle_s == 3.75
                  or self.clock is not None and self.clock.cycle_s == 3.75)
         )
-        after = (.330 if close_grant else
+        # Rows 22/26/29/30: a request occupies the answer slot; WS8EOC
+        # 16:15Z's Y27 51.885 draws V27 52.810, not a packet at 52.210.
+        after = (.925 if request else .330 if close_grant else
                  float(np.median((self.turnarounds.get("word") or [.330])))
                  if em.role == Role.IRS else (3.403 if long else RESPONSE_S))
         next_due = em.stream_sample + round(after * self.fs)
-        if em.role == Role.IRS and not close_grant:
+        if em.role == Role.IRS and not close_grant and not request:
+            if self._granted_request is not None:
+                cycle = round(1.25*self.fs)
+                elapsed = em.stream_sample-self._granted_request
+                next_due = self._granted_request+(elapsed//cycle+1)*cycle
             packets = [o for o in self.observations if o.kind != Kind.WORD
                        and not o.provisional and o.stream_sample <= em.stream_sample
+                       and (self._granted_request is None or o.stream_sample >= self._granted_request)
                        and (o.frame is not None or o.kind == Kind.SHORT)]
             if packets:
                 peer = max(packets, key=lambda o: o.stream_sample)
                 anchor = peer.stream_sample
                 raster_long = peer.kind in (Kind.LONG, Kind.CHIRP)
+                if (em.word == 'U27' and peer.kind == Kind.SHORT
+                        and (peer.value or 0) >= 48 and not peer.weak and not peer.unexpected
+                        and peer.stream_sample == em.current_slot):
+                    # Row 4/rule 1: each U27 calls for a long-class packet,
+                    # even if a short read ended the preceding long wait.
+                    peer_long = True
+                    if self._announced_short is None or self._announced_short[0] != peer.value:
+                        self._announced_short = peer.value, peer.stream_sample
                 if peer_long and peer.kind == Kind.SHORT and (peer.value or 0) >= 48:
-                    # A short from v48 up announces the long 1.25 s after it;
-                    # unread longs keep that raster, and a rolled key of ours
-                    # never moves it (WS8EOC-40 12-12 14:33Z 100.032).
-                    anchor, raster_long = anchor + round(1.25*self.fs), True
+                    # Row 4: chirps start 1.256 s after their short, longs
+                    # 1.250; unread copies keep that onset (rule 1).
+                    step = 1.256 if 52 <= peer.value < 56 else 1.25
+                    if self._announced_short is not None and self._announced_short[0] == peer.value:
+                        anchor = self._announced_short[1]
+                    anchor, raster_long = anchor + round(step*self.fs), True
                 cycle = round((3.75 if raster_long else 1.25)*self.fs)
                 elapsed = em.stream_sample-anchor
                 next_due = anchor+(elapsed//cycle+1)*cycle
         self.clock = Clock(
-            Expect.PACKET if em.role == Role.IRS else Expect.WORD,
+            Expect.PACKET if em.role == Role.IRS and not request else Expect.WORD,
             next_due,
             after,
             3.75 if long or peer_long else 1.25,
             self.cfo_hz or 0.0,
-            slack_s=.035 if em.role == Role.IRS else WORD_SLACK_S,
+            slack_s=.035 if em.role == Role.IRS else self.response_late_s,
         )
 
     def sync_peer_watch(self, watch, *, receiving=False):
         """Turn admission owns authority; unread slots never create authority."""
         old = self.peer_watch
         if watch is None:
+            # Rule 1 / K4MSU-40 12-17 44.109-79.109: ISS still
+            # listens for the peer's short/long packets on its packet raster.
+            if (self.stock_requests and not receiving and self.last_emission is not None
+                    and self.last_emission.role == Role.ISS):
+                if old is not None and old.passive:
+                    return
+                packets = [o for o in self.observations if o.kind != Kind.WORD
+                           and (o.frame is not None or _decoded_short(o))
+                           and not o.provisional and not o.weak and not o.unexpected]
+                if packets:
+                    peer = max(packets, key=lambda o: o.stream_sample)
+                    cycle_s = 3.75 if peer.kind in (Kind.LONG, Kind.CHIRP) else 1.25
+                    cycle = round(cycle_s*self.fs)
+                    due = peer.stream_sample + max(1,
+                        (self.last_emission.stream_sample-peer.stream_sample)//cycle)*cycle
+                    self.peer_watch = PeerPacketWatch(-self._emission_revision, peer.stream_sample,
+                        Clock(Expect.PACKET, due, .330, cycle_s, peer.cfo_hz), 0, None,
+                        (peer.stream_sample, cycle), (peer.stream_sample, cycle), passive=True)
+                    return
             self.peer_watch = None
             if receiving and self._watch_read_generation is not None and self.clock is not None:
                 self.clock = replace(self.clock)
@@ -936,7 +1036,9 @@ class P4Receiver:
         if slot is not None:
             row['peak_db'] = round(float(10*np.log10(max(slot.max(), 1e-30)/max(floor, 1e-30))), 1)
         held = watch.heard_on
-        watch.burst |= row['reason'] == 'burst'
+        # Rule 1 / WS8EOC 19:02Z: a long prekey lead can precede the
+        # extent horizon, but RF already measured there still bars a key.
+        watch.burst |= slot is not None and bool(slot.max() > midpoint)
         if on:
             # Without a placed head this can be a continuation or a newer
             # burst of any kind. Retain both possible latest onsets. A known
@@ -965,7 +1067,12 @@ class P4Receiver:
             # a new long refused the chirp's own +3.400 answer.
             inside = (watch.long_head is not None
                       and watch.long_head <= onset < watch.long_head+round(3.340*fs))
-            if (held is None or onset > held) and not inside:
+            # Rule 1: WS8EOC 15:41Z's unheard 23.512 long is a read
+            # hypothesis, not a measured span barring the 24.437 request.
+            # K4MSU 20:23Z: an older located head cannot locate this onset.
+            if ((held is None or onset > held) and not inside
+                    and (slot is not None and slot.max() > midpoint
+                         or located is not None and abs(located[0]-onset) <= round(.035*fs))):
                 watch.acquired_raster, watch.heard_on = (onset, round(3.75*fs)), onset
             # WS8EOC 12-09 48.50 s: our body covered a short's head and the
             # watch read that as a long, so the eleven v10 behind it were
@@ -992,6 +1099,9 @@ class P4Receiver:
         """A feed may replace/revoke the owner. Such a transition wins restoration."""
         primary = self.clock
         old_generation = self._watch_read_generation
+        passive = (self.peer_watch is not None and self.peer_watch.passive
+                   and watch_generation == self.peer_watch.generation)
+        carrier = self.cfo_hz, self._word_cfo_hz, self._body_carrier_known
         self.clock = clock
         self._watch_read_generation = watch_generation
         try:
@@ -999,11 +1109,17 @@ class P4Receiver:
         finally:
             if self.clock is clock:
                 self.clock = primary
+                if passive:
+                    # Rule 1 / K4MSU-80 12-12 04:44Z: packet search
+                    # cannot retune the independent X27/V27 answer reader.
+                    self.cfo_hz, self._word_cfo_hz, self._body_carrier_known = carrier
             self._watch_read_generation = old_generation
 
     def finish_peer_watch(self, watch, onset):
         # Account the nominal consumed slot, even when admission replaced phase.
-        silent = self.finish_cycle(onset)
+        # Rule 1 / K4MSU-40 12-17: the ISS answer clock owns silence;
+        # passive packet reads are not additional missed answer cycles.
+        silent = self.silent_cycles if watch.passive else self.finish_cycle(onset)
         current = self.peer_watch
         if current is not None and abs(current.clock.next_due-onset) <= round(.035*self.fs):
             current.clock.next_due += round(current.clock.cycle_s*self.fs)
@@ -1151,11 +1267,17 @@ class P4Receiver:
     def new_cycle(self, at=None):
         self.consumed = None
         if self.clock:
-            if at is None:
-                self.clock.next_due += round(self.clock.cycle_s * self.fs)
-            else:
-                while self.clock.next_due < at:
-                    self.clock.next_due += round(self.clock.cycle_s * self.fs)
+            # The active packet watch owns this opportunity; its associated
+            # word clock is an extra read, not an extra peer cycle.
+            account = not (self.peer_watch is not None and not self.peer_watch.passive
+                           and self.clock.expects == Expect.WORD)
+            cycle = round(self.clock.cycle_s*self.fs)
+            until = self.clock.next_due+cycle if at is None else at
+            while self.clock.next_due < until:
+                if (account and (self._counted_cycle is None
+                        or self.clock.next_due > self._counted_cycle+self.fs//10)):
+                    self.finish_cycle(self.clock.next_due)
+                self.clock.next_due += cycle
 
     def _classification(self, sample):
         return next(
@@ -1195,8 +1317,12 @@ class P4Receiver:
                 and reg.outcome != Registered.EXPIRED):
             if obs.kind == Kind.LONG and obs.sf8:
                 self._long_hint = 'sf8'
-            elif obs.kind == Kind.LONG and any(
-                    entry['obs'] is obs for entry in self._robust_long_cache.values()):
+            elif (obs.kind == Kind.LONG
+                  and (any(entry['obs'] is obs for entry in self._robust_long_cache.values())
+                       or obs.speedlevel in ('2', '3')
+                       and any(entry['obs'] is obs for entry in self._long_jobs.values()))):
+                # Rows 7/35, WS8EOC 49.760: a retained frontend's
+                # completed job still owns the phase and remembered codeword.
                 self._long_hint = 'sf16'
             elif obs.kind == Kind.LONG and obs.speedlevel in (
                     'SL5-long', 'SL6-long', 'SL7-long', 'SL8-long', 'SL9-long', 'SL10-long'):
@@ -1246,14 +1372,21 @@ class P4Receiver:
                               response_slot=None, response_owner=None)
                 self._responds_to[reg.observation.stream_sample] = None
                 self._response_evidence[reg.observation.stream_sample] = None
+            if self.peer_watch is not None and self.peer_watch.passive:
+                reg = replace(reg, peer_watch_generation=None)
+                self._peer_watch_evidence.pop(reg.observation.stream_sample, None)
         if (self.train_lease is not None and reg.response_generation == self.train_lease.generation
                 and reg.response_slot == 0 and reg.outcome in (Registered.NEW, Registered.CONFIRMED)
                 and obs.kind == Kind.WORD and not obs.provisional and not obs.weak
                 and not obs.unexpected and (obs.word in ('T27', 'W27', 'Z27')
-                    or self.train_lease.words == frozenset(('X27', 'Z27', 'Y27'))
+                    or self.train_lease.words in (frozenset(('X27', 'Z27', 'Y27')),
+                                                 frozenset(('X27', 'T27', 'Z27', 'Y27')))
                     and obs.word == 'X27')):
+            # Rule 3 / N5TW 21:17Z: admitting T27 to the opening
+            # preserves the same nine-slot lease as its X27 neighbour.
             self.train_lease.max_slot = (
-                9 if self.train_lease.words == frozenset(('X27', 'Z27', 'Y27')) else 8)
+                9 if self.train_lease.words in (frozenset(('X27', 'Z27', 'Y27')),
+                                               frozenset(('X27', 'T27', 'Z27', 'Y27'))) else 8)
         if self.hold is not None:
             self._live(reg)
             if reg.outcome != Registered.DUPLICATE:
@@ -1303,16 +1436,21 @@ class P4Receiver:
             return RegisteredObservation(obs, Registered.NEW)
         outcome = Registered.DUPLICATE
         watch = self.peer_watch
-        if (watch is not None and self._watch_read_generation == watch.generation
+        watched_long = (watch is not None and self._watch_read_generation == watch.generation
                 and watch.clock.expects == Expect.PACKET
-                and abs(obs.stream_sample-watch.clock.next_due) <= round(.035*self.fs)
+                and abs(obs.stream_sample-watch.clock.next_due) <= round(.035*self.fs))
+        primary_long = (self.clock is not None and self.clock.expects == Expect.PACKET
+                and self.clock.cycle_s == 3.75
+                and abs(obs.stream_sample-self.clock.next_due) <= round(.035*self.fs))
+        if ((watched_long or primary_long)
                 and obs.kind in (Kind.LONG, Kind.CHIRP) and obs.frame is not None
                 and not obs.provisional and not obs.weak and not obs.unexpected
                 and old.kind == Kind.SHORT and old.provisional and not old.placed
                 and old.frame is None and old.header is None
                 and old.value is None and old.word is None):
-            # A current watched CRC packet resolves an empty short hypothesis.
-            # Keep its measured coordinates and the ordinary replacement journal.
+            # WS8EOC 12-17 51.012: a CRC-valid packet on the owned long
+            # clock resolves an empty short guess on that same input, whether
+            # the primary reader or an independent watch completed it.
             outcome = Registered.CONFIRMED
         elif (old.kind == obs.kind == Kind.LONG and old.provisional
                 and obs.provisional and not old.placed and obs.placed):
@@ -1333,6 +1471,13 @@ class P4Receiver:
               and obs.frame is not None and old.frame != obs.frame):
             outcome = Registered.CONTRADICTED
             self.live_events.append(dict(event='long-repeat-contradicted', at=obs.stream_sample))
+        elif (old.kind in (Kind.NORMAL, Kind.LONG, Kind.CHIRP)
+                and old.frame is None and not _decoded_short(old)
+                and obs.kind != old.kind and obs.frame is not None
+                and not obs.provisional and not obs.weak and not obs.unexpected):
+            # Rule 1: the checked frame owns its form and slot; an empty
+            # robust-short watch still needs scoped evidence.
+            outcome = Registered.CONTRADICTED
         elif old.provisional and (not obs.provisional
                 or old.kind == Kind.NORMAL and obs.kind == Kind.CHIRP):
             # An acquired chirp head must extend the read before its payload CRC.
@@ -1413,16 +1558,25 @@ class P4Receiver:
                                                             else obs.word_span_supported))
 
     def _emit(self, obs, result, audio=None, origin=None, *, whole=False, work=None):
+        if (obs.kind == Kind.SHORT and self._early_short is not None
+                and self._classification(obs.stream_sample) is self._early_short):
+            # The complete early read already had these effects, and the
+            # driver may since have moved the raster on its answer: a second
+            # copy of the same short cannot undo that.
+            return
         if audio is not None:
             obs = self._on_lock(obs, audio, origin, whole, work)
         off_lock = self._off_lock(obs)
+        announcing_repeat = (obs.kind == Kind.SHORT and self._announced_short is not None
+            and obs.value in (None, self._announced_short[0]) and self.clock is not None
+            and self.clock.expects == Expect.PACKET)
         if (obs.kind in (Kind.SHORT, Kind.NORMAL, Kind.LONG, Kind.CHIRP)
                 and not obs.weak and not obs.unexpected
                 and (obs.placed or obs.frame is not None or obs.lattice > 0)):
             self._protect_peer_packet(obs.stream_sample, obs.kind, checked=obs.frame is not None
                 or obs.kind == Kind.SHORT and obs.placed and obs.header in ('A', 'B')
                 and obs.value is not None and 0 <= obs.value < 64)
-        if not off_lock and _decoded_short(obs):
+        if not off_lock and _decoded_short(obs) and not announcing_repeat:
             self._short_ends_long(obs.stream_sample)
         if off_lock:
             self.live_events.append(dict(event='off-lock word', at=obs.stream_sample,
@@ -1432,6 +1586,32 @@ class P4Receiver:
         if reg.outcome != Registered.DUPLICATE:
             result.append(reg)
             self.consumed = self.consumed or obs
+        if announcing_repeat:
+            # Rows 4/35b/36, rule 1: VE3KPG-40 12-12 19:39Z,
+            # K4MSU-80 12:52Z and WS8EOC-40 14:23Z retain U27
+            # on the announced raster through intervening short copies.
+            return
+        if (not obs.provisional and not obs.weak and not obs.unexpected
+                and (_decoded_short(obs) or obs.frame is not None)):
+            self._announced_short = None
+        if (obs.kind in (Kind.LONG, Kind.CHIRP) and obs.frame is not None
+                and not obs.provisional and not obs.weak and not obs.unexpected and not off_lock
+                and reg.outcome not in (Registered.DUPLICATE, Registered.EXPIRED)
+                and self.clock is not None and self.last_emission is not None
+                and self.last_emission.role == Role.IRS
+                and self.last_emission.stream_sample <= obs.stream_sample+round(3.460*self.fs)
+                and not any(o.stream_sample > obs.stream_sample+self.fs//10
+                            and (_decoded_short(o) or o.frame is not None)
+                            for o in self.observations)):
+            # Rows 7/34/43, rule 1: K4MSU-80 12-17 279.054's checked
+            # long owns the 3.750 raster even behind the 282.461 fallback.
+            # No stock tape covers decoder lateness.
+            answered = self.last_emission.stream_sample >= obs.stream_sample
+            self.clock = replace(self.clock, expects=Expect.PACKET,
+                next_due=obs.stream_sample+(round(3.75*self.fs) if answered else 0),
+                cycle_s=3.75, slack_s=.035)
+        if obs.late_decode:
+            return
         if obs.word == "Y27":
             self.pending_body = self._classification(obs.stream_sample)
             if self.hold is not None:
@@ -1443,6 +1623,14 @@ class P4Receiver:
         if obs.kind == Kind.NORMAL and obs.frame is None:
             if self.clock and abs(obs.stream_sample-self.clock.next_due) < self.fs//10:
                 self.clock.misses = 0
+                if not off_lock and self.clock.cycle_s == 3.75 and self.normal_short_timing(obs):
+                    # ISSWAIT / VE3KPG-40 12-18: full short-layout training
+                    # and its header move an inherited long raster to the
+                    # short one without a body CRC. An established short
+                    # raster keeps its phase (K4MSU-40 10-01 15:45Z, 39.744).
+                    # This receive clock grants no turn or source credit.
+                    self.clock.next_due = obs.stream_sample
+                    self.clock.cycle_s = 1.25
             return
         if off_lock:
             # An alias or another station's word: registered, but never the lock.
@@ -1495,7 +1683,23 @@ class P4Receiver:
                     or obs.word == "Y27"
                 ):
                     self.clock.cycle_s = 1.25
+            if (obs.kind == Kind.SHORT and obs.value is not None and obs.value >= 48
+                    and not obs.provisional and not obs.weak and not obs.unexpected
+                    and obs.header in ('A', 'B') and self.clock is not None
+                    and self.clock.expects == Expect.WORD
+                    and reg.outcome in (Registered.NEW, Registered.ENRICHED, Registered.CONFIRMED)
+                    and self.last_emission is not None and self.last_emission.role == Role.IRS
+                    and self.last_emission.stream_sample <= obs.stream_sample+round(.960*self.fs)):
+                # Rows 4/36, rule 1: VE3KPG-80 12-17 53.516 v49/B owns
+                # the packet raster even when read behind our fallback word.
+                # No stock tape covers decoder lateness.
+                answered = self.last_emission.stream_sample >= obs.stream_sample
+                step = 1.256 if 52 <= obs.value < 56 else 1.25
+                self.clock = replace(self.clock, expects=Expect.PACKET,
+                    next_due=obs.stream_sample + (round(step*self.fs) if answered else 0),
+                    cycle_s=3.75 if answered else 1.25, slack_s=.035)
 
+    @p4prepare.reader
     def read_breakin(self, audio, origin, *, carrier_end, work=None, words_only=False):
         self.breakin = True
         result = []
@@ -1517,6 +1721,7 @@ class P4Receiver:
                                            **({'work': work} if work else {})))
         return result
 
+    @p4prepare.reader
     def read_hold_word(self, audio, origin, *, due, carrier_end, work):
         """One P1 answer opportunity; no packet search behind a word head."""
         result = []
@@ -1597,7 +1802,16 @@ class P4Receiver:
     def _word(self, audio, origin, *, provisional=False, whole=False):
         onset = (self.clock.next_due-origin)/self.fs
         words = self._placed_words()
+        if (self.peer_watch is not None and self.peer_watch.passive
+                and self._watch_read_generation == self.peer_watch.generation):
+            # Rule 1 / K4MSU-40 12-17: this watch reads packets;
+            # Y27 can lead a body, while ACK words belong to the ISS clock.
+            words = {'Y27'}
         slack = self.clock.slack_s
+        if self.clock.expects == Expect.WORD and slack > WORD_SLACK_S:
+            # Propagation extends the late side, not the preceding packet's tail.
+            onset += (slack - WORD_SLACK_S) / 2
+            slack = (slack + WORD_SLACK_S) / 2
         cfo = self.clock.cfo_hz
         offsets = None
         if self._word_cfo_hz is not None:
@@ -1634,31 +1848,43 @@ class P4Receiver:
                     break
         return self._ladder_word(obs, origin + len(audio))
 
-    def read_turn_word(self, audio, origin):
+    @p4prepare.reader
+    def read_turn_word(self, audio, origin, *, body_only=False):
         """The IRS can hear a held V27 at word + .935 instead of a packet at + .330."""
         em = self.last_emission
         if (self.clock is None or self.clock.expects != Expect.PACKET
-                or self.clock.cycle_s != 1.25 or em is None
+                or (self.clock.cycle_s != 1.25 and self._announced_short is None and not body_only)
+                or em is None
                 or (em.kind != Kind.WORD and not self._close_grant_word)
                 or em.role != Role.IRS):
             return []
         cycle = round(1.25*self.fs)
         at = em.stream_sample + round(RESPONSE_S*self.fs)
         at += max(0, round((self.clock.next_due-at)/cycle))*cycle
-        args = (audio, self.fs, origin, (at-origin)/self.fs)
-        kwargs = dict(slack_s=.035, expected_words=self.expected_words,
-                      gaps=self._gaps(audio, origin))
-        obs = p4oracle.word_at(*args, **kwargs,
-            cfo_hz=self.clock.cfo_hz, whole=True, diagnostics=self.live_events)
-        if obs is None:
-            head = p4oracle.word_at(*args, **kwargs, cfo_hz=None, provisional=True)
-            if head is not None and head.word == 'V27':
-                obs = p4oracle.word_at(*args, **kwargs,
-                    cfo_hz=head.cfo_hz, whole=True, diagnostics=self.live_events)
+        long_wait = self.clock.cycle_s == 3.75
+        last = origin+len(audio)-round(.240*self.fs) if long_wait else at
+        obs = None
+        while at <= last:
+            args = (audio, self.fs, origin, (at-origin)/self.fs)
+            kwargs = dict(slack_s=.035, expected_words=self.expected_words,
+                          gaps=self._gaps(audio, origin))
+            obs = p4oracle.word_at(*args, **kwargs,
+                cfo_hz=self.clock.cfo_hz, whole=True, diagnostics=self.live_events)
+            if obs is None:
+                head = p4oracle.word_at(*args, **kwargs, cfo_hz=None, provisional=True)
+                if head is not None and head.word == 'V27':
+                    obs = p4oracle.word_at(*args, **kwargs,
+                        cfo_hz=head.cfo_hz, whole=True, diagnostics=self.live_events)
+            if obs is not None:
+                break
+            at += cycle
         result = []
-        if (obs is not None and obs.word == 'V27' and not obs.provisional
+        if (obs is not None and (obs.word == 'V27' and not body_only
+                # Rules 1/6 / W05 05:24Z: Y27 at 6,795,085 is a
+                # new body on this answer phase, not another unread slot.
+                or obs.word == 'Y27' and not self._close_grant_word) and not obs.provisional
                 and not obs.weak and not obs.unexpected
-                and (obs.extent_s is None or obs.extent_s <= .50)):
+                and (obs.word == 'Y27' or obs.extent_s is None or obs.extent_s <= .50)):
             packet_due = self.clock.next_due
             self._emit(obs, result, audio, origin, whole=True)
             if self._close_grant_word:
@@ -1666,8 +1892,12 @@ class P4Receiver:
                 self.clock.next_due = packet_due
             else:
                 self.clock.expects = Expect.WORD
+                self.clock.cycle_s = 1.25
+                if long_wait and obs.word == 'V27':
+                    self.clock.next_due = obs.stream_sample+cycle
         return result
 
+    @p4prepare.reader
     def read_repeat_answer(self, audio, origin):
         """KO4HJO 1117 30.358: the gateway answered our opening repeat word with
         V27 at word + RESPONSE_S each cycle, off the Y27 raster our clock holds."""
@@ -1676,47 +1906,68 @@ class P4Receiver:
             return []
         cycle = round(1.25*self.fs)
         first = em.stream_sample + round(RESPONSE_S*self.fs)
-        at = first + (origin + len(audio) - round(.300*self.fs) - first)//cycle*cycle
-        if at < origin or any(not o.provisional and abs(o.stream_sample-at) < self.fs//10
-                              for o in self.observations):
-            return []
-        args = (audio, self.fs, origin, (at-origin)/self.fs)
-        kwargs = dict(slack_s=.035, expected_words=self.expected_words,
-                      gaps=self._gaps(audio, origin), whole=True, diagnostics=self.live_events)
-        obs = p4oracle.word_at(*args, **kwargs, cfo_hz=self.clock.cfo_hz)
         result = []
-        if (obs is not None and obs.word == 'V27' and not obs.provisional
-                and not obs.weak and not obs.unexpected):
-            due, expects = self.clock.next_due, self.clock.expects
-            self._emit(obs, result)
-            # The Y27 raster still owns the unread body's repeat.
-            self.clock.next_due, self.clock.expects = due, expects
+        last = first + (origin + len(audio) - round(.300*self.fs) - first)//cycle*cycle
+        # Row 46 / W00 00:48Z: a long receive horizon can contain three
+        # short receiver words; retaining only the last loses the V27 run.
+        begin = last - (2*cycle if self.clock.cycle_s == 3.75 else 0)
+        for at in range(begin, last+1, cycle):
+            if at < origin or any(not o.provisional and abs(o.stream_sample-at) < self.fs//10
+                                  for o in self.observations):
+                continue
+            obs = p4oracle.word_at(audio, self.fs, origin, (at-origin)/self.fs,
+                slack_s=.035, expected_words=self.expected_words, gaps=self._gaps(audio, origin),
+                whole=True, diagnostics=self.live_events, cfo_hz=self.clock.cfo_hz)
+            if (obs is not None and obs.word == 'V27' and not obs.provisional
+                    and not obs.weak and not obs.unexpected):
+                due, expects = self.clock.next_due, self.clock.expects
+                self._emit(obs, result)
+                # The Y27 raster still owns the unread body's repeat.
+                self.clock.next_due, self.clock.expects = due, expects
         return result
 
-    def read_repeat_short(self, audio, origin):
-        """A sender whose short drew no word it took repeats the short, with
-        the other header, before any long it announced (WS8EOC-80 12-11 23:28Z:
-        v13/B at 22.26, 23.51 and 24.76 behind v13/A at 21.01; witness
-        correlation 0.89-0.91). Where the clock waits on that long, the same
-        value read at its onset is that repeat, in time for its 0.925 s answer;
-        A provisional long read there does not stand in its way, and the value
-        already known lets it stand below the coherence knee an
-        unknown short needs (22.26 on the station lane: 60 of 64, 0.22)."""
+    @p4prepare.reader
+    def read_repeat_short(self, audio, origin, *, onset=None):
+        # Rows 4/35b/36, rule 1: 12-12 VE3KPG/K4MSU/WS8EOC announcing
+        # copies retain the long raster; a provisional long cannot hide a copy.
         clock, fs = self.clock, self.fs
         if clock is None or clock.expects != Expect.PACKET:
             return []
+        inside = onset is not None
+        onset = clock.next_due if onset is None else onset
         cycle = round(1.25*fs)
         prior = next((o for o in reversed(self.observations)
                       if o.kind == Kind.SHORT and not o.provisional and o.value is not None
-                      and abs(clock.next_due - o.stream_sample - cycle) < fs//10), None)
+                      and (abs(clock.next_due - o.stream_sample - cycle) < fs//10
+                           or self._announced_short is not None
+                           and o.value == self._announced_short[0]
+                           and o.stream_sample < onset)), None)
         if prior is None or any((o.kind == Kind.SHORT and not o.provisional or o.frame is not None)
-                                and abs(o.stream_sample - clock.next_due) < fs//10
+                                and abs(o.stream_sample - onset) < fs//10
                                 for o in self.observations):
             return []
-        field = p4oracle.robust_at(audio, fs, (clock.next_due - origin)/fs, clock.cfo_hz)
-        if (field['first_chip'] is None or field['p4_value'] != prior.value
+        field = p4oracle.robust_at(audio, fs, (onset - origin)/fs, clock.cfo_hz)
+        knee = (p4oracle.coherence_knee(field['p4_walsh_peak'], p4oracle.ROBUST_FRACTION_KNEE)
+                if inside else p4oracle.FULL_PEAK_COHERENCE)
+        # Row 4/rule 1: only a whole short read can clear the awaited long;
+        # a Walsh value without its header may belong to that long's body.
+        if (field['first_chip'] is None or field['p4_value'] is None
+                or inside and field['p4_hdr'] not in ('A', 'B')
+                or not inside and field['p4_value'] != prior.value
                 or field['p4_walsh_peak'] < p4oracle.ROBUST_BLOCK_KNEE
-                or field['coherence'] < p4oracle.FULL_PEAK_COHERENCE):
+                or field['coherence'] < knee):
+            if inside and self._announced_short is not None:
+                temporary = replace(clock, next_due=onset)
+                with self.scoped_clock(temporary):
+                    packet = self._packet(audio, origin, partial=True)
+                if packet is not None and packet.kind in (Kind.LONG, Kind.CHIRP):
+                    # Row 4/rule 1: WS8EOC-80 12-13 01:10Z starts
+                    # its SL3 at 43.511 after intervening v60 copies;
+                    # the real receive span still excludes a held answer.
+                    self.clock = replace(clock, next_due=packet.stream_sample, cycle_s=3.75)
+                    result = []
+                    self._emit(packet, result)
+                    return result
             return []
         header = (field['p4_hdr'] if field['p4_hdr'] in ('A', 'B') else
                   'A' if prior.header == 'B' else 'B')
@@ -1725,7 +1976,7 @@ class P4Receiver:
         self._emit(Observation(
             Kind.SHORT, fs, origin, first, origin+first,
             p4robusttx.SHORT_SYMBOLS/112.5, clock.cfo_hz, field['coherence'],
-            header=header, value=prior.value, walsh_peak=field['p4_walsh_peak'],
+            header=header, value=field['p4_value'], walsh_peak=field['p4_walsh_peak'],
             placed=True, form='robust-short'), result)
         return result
 
@@ -1884,6 +2135,18 @@ class P4Receiver:
                                  next_due=onset, after_s=RESPONSE_S,
                                  cycle_s=1.25, slack_s=WORD_SLACK_S, misses=0)
 
+    @p4prepare.reader
+    def read_request_head(self, audio, origin, *, deadline, announcing=False):
+        result = []
+        word = self._word(np.asarray(audio)[:max(0, deadline-origin)], origin,
+                          provisional=True)
+        if (word is not None and not word.weak
+                and (word.word in (None, 'BREAKIN', 'Y27')
+                     or announcing and word.word == 'U27')):
+            self._emit(word, result)
+        return result
+
+    @p4prepare.reader
     def read_partial(self, audio, origin, *, deadline):
         result = []
         if not (self.admitted or self.expected) or not self.clock:
@@ -1908,6 +2171,28 @@ class P4Receiver:
         decoded = [o for o in self.observations if o.kind != Kind.WORD and o.frame is not None
                    and not o.provisional]
         return bool(decoded) and max(decoded, key=lambda o: o.stream_sample).kind == Kind.NORMAL
+
+    def normal_short_timing(self, obs):
+        if not (obs.kind == Kind.NORMAL and not obs.provisional and not obs.weak
+                and not obs.unexpected and obs.placed and obs.header in ('A', 'B')
+                and obs.form is not None and obs.form.startswith('normal-short')
+                and obs.lattice >= p4short.NORMAL_ACQUIRE_KNEE):
+            return False
+        # Rule 1 / W00 00:48Z: an interior short alias cannot shorten an
+        # established peer long. Our own preceding long is not that evidence.
+        own_turn = max((e.stream_sample for e in self.emissions if e.role == Role.ISS), default=-1)
+        peers = [o for o in self.observations if own_turn < o.stream_sample < obs.stream_sample
+                 and o.kind in (Kind.NORMAL, Kind.LONG, Kind.CHIRP)
+                 and not o.weak and not o.unexpected
+                 and (not o.provisional and o.frame is not None
+                      or o.kind in (Kind.LONG, Kind.CHIRP) and o.placed
+                      and o.coherence >= p4short.NORMAL_ACQUIRE_KNEE)]
+        peer_long = (self.last_emission is not None and self.last_emission.role == Role.IRS
+                     and peers and max(peers, key=lambda o: o.stream_sample).kind
+                     in (Kind.LONG, Kind.CHIRP))
+        return not (peer_long or self._announced_short is not None
+                    or self.has_normal_long(obs.stream_sample)
+                    or self.sf8_prepared())
 
     def _normal_eligible(self):
         return (self.hold is not None and self.clock is not None
@@ -2023,9 +2308,12 @@ class P4Receiver:
             self.live_events.append(dict(event='normal-header', at=at, header=heard[0],
                                          a=round(heard[1], 3), b=round(heard[2], 3)))
         obs = Observation(Kind.NORMAL, self.fs, origin, at-origin, at, .805, cfo,
-                          coherence, lattice=coherence, placed=True, form='normal-short')
+                          coherence, lattice=coherence, placed=True, form='normal-short',
+                          header=heard[0] if heard is not None else None)
         deadline = self.normal_deadline(at) if self.normal_deadline else None
         ranked = p4shortlevels.candidates(*equalized, scored[2], self._normal_level, qam=True)
+        copy_models = tuple((str(width), fields, (('field', 0, len(fields)),), ())
+                            for width, fields in ranked)
         qam = any(width == 4 and p4shortlevels.agreement(fields)
                   >= p4shortlevels.LEVEL_CHANGE_AGREEMENT for width, fields in ranked)
         if not qam:
@@ -2066,6 +2354,7 @@ class P4Receiver:
                 self._normal_level = entry['decoder'].width
                 form = _normal_form(self._normal_level)
                 self.hold.reset('single-copy normal')
+        obs = self._copy_evidence(obs, copy_models)
         entry['obs'] = replace(obs, frame=frame,
             speedlevel='SL9/10-short' if frame is not None and self._normal_level == 4 else None,
             form=form)
@@ -2120,7 +2409,9 @@ class P4Receiver:
             if monotonic() >= limit:
                 break
             if not entry['search'].done:
-                self._advance_long(entry, deadline=limit, relaxed=True)
+                obs = self._advance_long(entry, deadline=limit, relaxed=True)
+                if obs is not None:
+                    self._emit(obs, result)
         # A failed splice or an expired frontend may not have constructed an
         # engine job yet. Retained complete input belongs to this same bounded
         # relaxed scheduler, never a late current-slot publication path.
@@ -2144,7 +2435,9 @@ class P4Receiver:
                             reserve_s=.015+max(self._long_frontend_seconds(sf8=True),
                                               self._long_frontend_seconds(fallback=True))):
                         continue
-                    self._packet(saved['audio'], saved['origin'], long_fallback=True)
+                    obs = self._packet(saved['audio'], saved['origin'], long_fallback=True)
+                    if obs is not None and obs.frame is not None:
+                        self._emit(obs, result)
                 # Spending the remaining slice before constructing a job is
                 # a deferral, not a negative result for this retained input.
                 saved['tried'] = (monotonic() < limit
@@ -2203,15 +2496,73 @@ class P4Receiver:
             # Looking up a newly placed onset here would start a fresh wall
             # allowance after the frontend has already spent receive time.
             limits = self.long_deadline(key[0], sf8=obs.sf8) if self.long_deadline else None
+            obs = self._copy_evidence(obs, (
+                (str(m.geometry.speedlevel), m.fields, m.geometry.regions,
+                 (m.quarter_turn, m.weighting, m.polarity, m.label))
+                for m in members if not m.label.startswith('copies:')))
             entry = dict(search=p4longdecode.LongSearch(members, policy='live'),
                          obs=obs, limits=limits, result=None)
             self._long_jobs = {k: v for k, v in self._long_jobs.items()
                                if k[0] >= key[0]-6*self.fs}
             self._long_jobs[key] = entry
         elif replace_members:
+            obs = self._copy_evidence(obs, (
+                (str(m.geometry.speedlevel), m.fields, m.geometry.regions,
+                 (m.quarter_turn, m.weighting, m.polarity, m.label))
+                for m in members if not m.label.startswith('copies:')))
             entry.update(search=p4longdecode.LongSearch(members, policy='live'),
                          obs=obs, result=None)
         return entry
+
+    def _copy_evidence(self, obs, models):
+        """Compare raw physical copies, never decoder posteriors or sums.
+
+        Use the existing long-repeat agreement bound in both directions and
+        every coding region, including reliable status bits. A scalar quality
+        diagnostic, header alone, or missing packet cannot supply this proof.
+        """
+        models = tuple(models)
+        family = 'sf8' if obs.sf8 else obs.form or obs.kind
+        key = (self._long_generation, obs.kind, family)
+        history = self._copy_history
+        copies = history.get(key, {})
+        prior = [at for at in copies if at < obs.stream_sample]
+        old = copies[max(prior)] if prior else None
+        repeat = None
+        if old is not None:
+            previous, before = old
+            cycle = round((3.75 if obs.kind == Kind.LONG else 1.25)*self.fs)
+            clean = (abs(obs.stream_sample-previous.stream_sample-cycle) <= self.fs//20
+                and abs(obs.cfo_hz-previous.cfo_hz) <= 1.
+                and not (obs.kind == Kind.NORMAL and obs.header == 'A')
+                and not any(a < o.stream_sample+round(o.duration_s*self.fs)
+                            and b > o.stream_sample
+                            for o in (previous, obs) for a, b in self.capture_gaps))
+            if clean:
+                for form, fields, regions, variant in models:
+                    for old_form, old_fields, _, old_variant in before:
+                        if form != old_form or variant != old_variant or len(fields) != len(old_fields):
+                            continue
+                        # A similar padded field with one changed reliable
+                        # source/status bit is not the same packet either.
+                        reliable = (abs(fields) >= 2) & (abs(old_fields) >= 2)
+                        if np.any(((fields < 0) != (old_fields < 0)) & reliable):
+                            continue
+                        if all(np.any(a := fields[lo:hi]) and np.any(b := old_fields[lo:hi])
+                               and a @ np.where(b < 0, -1., 1.) >= .70*np.sum(abs(a))
+                               and b @ np.where(a < 0, -1., 1.) >= .70*np.sum(abs(b))
+                               for _, lo, hi in regions):
+                            repeat = previous.stream_sample
+                            break
+                    if repeat is not None:
+                        break
+        history = {k: {at: row for at, row in v.items() if at >= obs.stream_sample-4*self.fs}
+                   for k, v in history.items() if k[0] == self._long_generation}
+        # A fuller read replaces this physical copy's model; it is never
+        # counted as another copy and cannot freeze an incomplete prefix.
+        history.setdefault(key, {})[obs.stream_sample] = (obs, models)
+        self._copy_history = history
+        return replace(obs, repeat_of=repeat)
 
     def _long_work_expired(self, onset, *, sf8=False, reserve_s=0.):
         if self._long_relaxed_deadline is not None:
@@ -2242,7 +2593,7 @@ class P4Receiver:
             deadline = self._long_relaxed_deadline
         obs, search, limits = entry['obs'], entry['search'], entry['limits']
         if obs.frame is not None:
-            return None if relaxed else obs
+            return obs
         if not relaxed:
             if limits is not None:
                 deadline = limits.work_limit()
@@ -2298,9 +2649,12 @@ class P4Receiver:
         timely = (not relaxed and (limits is None or limits.publishable())
                   and (not obs.sf8 or self.sf8_deadline is None or
                        monotonic()+.005 <= self.sf8_deadline(obs.stream_sample)))
-        if frame is not None and timely:
+        if frame is not None:
             sl = member.geometry.speedlevel
+            # WS8EOC 18:21Z, 49.760: a late CRC-valid long is still
+            # peer evidence (rows 7/35); only its original key deadline expired.
             entry['obs'] = replace(obs, frame=frame, provisional=False, placed=True,
+                late_decode=not timely,
                 speedlevel=str(sl) if sl < 4 else f'SL{sl}-long',
                 form=f"{'robust' if sl <= 4 else 'normal'}-long/SL{sl}")
         stop_level, skipped = (result.level_stop if result is not None and result.level_stop
@@ -2455,7 +2809,7 @@ class P4Receiver:
         norm = np.linalg.norm(a)*np.linalg.norm(b)
         if abs(phase) < .999*max(norm, 1e-30):
             return None
-        tail *= phase/abs(phase)
+        tail = tail * (phase/abs(phase))
         join = offset+hi
         z = np.concatenate((old[:join], tail[hi:]))
         placements, matched_rows = [], []
@@ -2562,8 +2916,14 @@ class P4Receiver:
             chips = matched[header]
             energy = np.sqrt(np.vdot(chips, chips).real*p4longtx.HEADER_CHIPS)
             if energy:
+                profiles = {sl: float(abs(np.vdot(p4longtx.header(False, sl), chips))/energy)
+                            for sl in range(5, 11)}
+                level = max(profiles, key=profiles.get)
+                a = profiles[level]
+                rq = float(abs(np.vdot(p4longtx.HEADER_REPEAT, chips))/energy)
                 self.live_events.append(dict(event='long-header', at=entry['obs'].stream_sample,
-                    a=float(abs(np.vdot(p4longtx.HEADER, chips))/energy)))
+                    a=a, rq=rq, header='rq' if rq > a else 'new',
+                    speedlevel_hint=None if rq > a else level))
         members, member_placements = [], []
         for index, placement in enumerate(placements):
             retained = matched_rows[index] if finished is not None else None
@@ -2574,6 +2934,13 @@ class P4Receiver:
                         p4longrates.observe_body(z, first_training_start=int(placement[1]),
                                                frequency_offset=placement[2]))
             if observed is not None:
+                # Rule 1 / cache gate: skip uncached peer profiles
+                # without building; no stock tape specifies this local limit.
+                for sl in p4longrates.LEVELS:
+                    if not p4longrates.available(sl) and sl not in self._uncached_long_levels:
+                        self._uncached_long_levels.add(sl)
+                        self.live_events.append(dict(event='long-profile-unavailable',
+                            speedlevel=sl, reason='C2 permutation not cached'))
                 group = p4longrates.build_members(observed)
                 members.extend(group)
                 member_placements.extend([placement]*len(group))
@@ -2597,6 +2964,8 @@ class P4Receiver:
         job = self._start_long((predicted, self.clock.cfo_hz, 'normal'),
                                members, obs)
         decoded = self._advance_long(job)
+        if decoded is None:
+            entry['obs'] = job['obs']
         if decoded is not None:
             if 'selected_member' in job:
                 selected = member_placements[job['selected_member']]
@@ -2605,6 +2974,7 @@ class P4Receiver:
             entry['obs'] = decoded
         return entry['obs'], coherence
 
+    @p4prepare.reader
     def prepare_long(self, audio, origin):
         if self.clock is None or self.clock.expects != Expect.PACKET:
             return None
@@ -2695,6 +3065,7 @@ class P4Receiver:
             self._robust_long_cache[(obs.stream_sample, cfo)] = cached
         return obs, coherence
 
+    @p4prepare.reader
     def prepare_sf8(self, audio, origin):
         if self.clock is None or self.clock.expects != Expect.PACKET:
             return None
@@ -2910,7 +3281,8 @@ class P4Receiver:
             timely = timely and monotonic()+.005 <= self.sf8_deadline(predicted)
         # Complete physical presence is independently useful to liveness. A CRC
         # found after publication remains retained in the engine, never on obs.
-        placed = decoded if decoded is not None else obs if present and coherence >= .40 else None
+        placed = (decoded if decoded is not None else job['obs']
+                  if present and coherence >= .40 else None)
         self.live_events.append(dict(event='sf8-long', at=predicted,
             coherence=coherence, presence_rank=bool(present),
             crc_valid=bool(decoded is not None or result is not None and result.frame is not None),
@@ -3006,6 +3378,7 @@ class P4Receiver:
                                p4chirp.PACKET_S, key[1], 0., frame=reception.frame, form='chirp')
         return None
 
+    @p4prepare.reader
     def read_chirp(self, audio, origin, *, onset, within=None):
         """Register an acquired chirp; None means unread, [] an already registered frame."""
         if onset < origin or not self.has_chirp_header(onset):
@@ -3046,6 +3419,13 @@ class P4Receiver:
                 and abs(entry['obs'].stream_sample-self.clock.next_due) < fs//20), None)
             if cached is not None:
                 return cached
+            # A robust short complete on the early read already moved the
+            # raster to its first chip; reading it again there misses the
+            # early read's prepared despread and only finds the same short.
+            early = self._early_short
+            if (early is not None and abs(early.stream_sample-self.clock.next_due) < fs//20
+                    and any(o is early for o in self.observations)):
+                return early
             complete_long = not partial and origin+len(audio) >= self.clock.next_due+round(3.280*fs)
             if complete_long and self._long_relaxed_deadline is None:
                 key = (self._long_generation, self.clock.next_due, self.clock.cfo_hz)
@@ -3116,11 +3496,16 @@ class P4Receiver:
                         and field['p4_value'] is not None
                         and field['p4_walsh_peak'] >= p4oracle.ROBUST_BLOCK_KNEE):
                     first = field['first_chip']
-                    return Observation(
+                    short = Observation(
                         Kind.SHORT, fs, origin, first, origin+first,
                         p4robusttx.SHORT_SYMBOLS/112.5, self.clock.cfo_hz,
-                        field['coherence'], provisional=partial, header=field['p4_hdr'],
+                        field['coherence'],
+                        provisional=partial and field['p4_hdr'] not in ('A', 'B'),
+                        header=field['p4_hdr'],
                         value=field['p4_value'], walsh_peak=field['p4_walsh_peak'], placed=True, form='robust-short')
+                    if partial and not short.provisional:
+                        self._early_short = short
+                    return short
             if (not partial
                     and origin+len(audio)-self.clock.next_due >= round(3.28*fs)
                     ):
@@ -3356,6 +3741,22 @@ class P4Receiver:
                     form={Kind.SHORT: 'robust-short', Kind.LONG: 'robust-long',
                           Kind.CHIRP: 'chirp', Kind.NORMAL: 'normal-short'}[kind],
                 )
+        if not partial and self.clock is not None and self.clock.expects == Expect.PACKET:
+            retained = self._long_jobs.get((self.clock.next_due, self.clock.cfo_hz, 'sf16'))
+            copy = retained['obs'] if retained is not None else None
+            # A complete placed SF16 field can be unread even when its noisy
+            # RF envelope never closes cleanly; rows 41/42 need that copy on
+            # its own placement, not an envelope onset. The placement is the
+            # clock's prediction, so it must not steer a pending Y27 break-in,
+            # where rows 41/42 do not apply (512b8e8a 174.730 moved our raster
+            # and lost the 0x42 long at 178.507).
+            if (copy is not None and copy.coherence >= LONG_PRESENCE_KNEE
+                    and not (self.last_emission is not None and self.last_emission.kind == Kind.WORD
+                             and self.last_emission.word == 'Y27')
+                    and origin+len(audio) >= copy.stream_sample+round(copy.duration_s*fs)
+                    and not any(a < copy.stream_sample+round(copy.duration_s*fs)
+                                and b > copy.stream_sample for a, b in self.capture_gaps)):
+                return copy
         return None
 
     def _read_peer_normal(self, audio, origin, result):
@@ -3393,6 +3794,7 @@ class P4Receiver:
                     self._emit(normal, result)
                     self.clock = grant_clock
 
+    @p4prepare.reader
     def read_window(self, audio, origin, *, within=None, answered=False, **kwargs):
         """`within` is the time in seconds to the answer decision this read
         precedes; `answered` says that decision is an answer already owed to a
@@ -3552,6 +3954,11 @@ class P4Receiver:
         for old in list(self.observations):
             if not old.provisional:
                 continue
+            if (old.kind == Kind.WORD and old.word not in (None, 'BREAKIN', 'Y27')
+                    and self.peer_watch is not None
+                    and self.peer_watch.passive
+                    and self._watch_read_generation == self.peer_watch.generation):
+                continue
             if (old.kind == Kind.CHIRP and old.stream_sample < origin
                     and self.clock is not None and self.clock.expects == Expect.PACKET
                     and abs(self.clock.next_due-old.stream_sample) <= round(.035*self.fs)
@@ -3626,5 +4033,6 @@ class P4Receiver:
             self._body_heads.pop(head.stream_sample, None)
         return result
 
+    @p4prepare.reader
     def read_long_answer(self, audio, origin):
         return self.read_window(audio, origin, whole=True)

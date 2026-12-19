@@ -137,7 +137,8 @@ def test_silent_unconfirmed_entry_ends_without_p1_even_during_teardown():
 
 @pytest.mark.parametrize("confirmed,closing", [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("kind", ["ack", "cs3", "packet", "breakin"])
-def test_p1_events_cannot_acknowledge_yield_or_close_p3(confirmed, closing, kind):
+def test_p1_events_cannot_acknowledge_yield_or_close_p3_and_changeovers_follow_until_confirmed(
+        confirmed, closing, kind):
     host, tx, mark = entered(payload=b"" if closing else b"keep a real packet pending")
     if confirmed:
         acknowledge(host)
@@ -165,6 +166,12 @@ def test_p1_events_cannot_acknowledge_yield_or_close_p3(confirmed, closing, kind
               host.arq.upgrade_unanswered, host.sent_total, host.rcvd_total,
               len(tx.emissions))
     host.on_rx_event(event)
+    if not confirmed and kind in ("cs3", "breakin"):
+        # Until the peer answers our entry in P3 the link is still PACTOR-1 on
+        # its side: a stock station follows its changeover there, and keying
+        # entries over it would be keying over the gateway.
+        assert host.protocol is spec.Protocol.PACTOR1
+        return
     after = (host.arq.state, host.arq.role, host.arq._inflight,
              host.arq.tx_seq, host.arq.rx_seq, host.arq.entry_pending,
              host.arq.upgrade_unanswered, host.sent_total, host.rcvd_total,
@@ -282,27 +289,29 @@ def test_option_off_retains_entry_but_follows_peer_breakin(reason):
             if reason == "grants":
                 grant(host)
             host.tick()
-    if reason == 'breakin':
-        assert host.protocol is spec.Protocol.PACTOR1
-        assert any(row[0] is spec.Protocol.PACTOR1 for row in tx.emissions[mark:])
-    else:
-        assert host.protocol is spec.Protocol.PACTOR3
-        assert host.arq.entry_pending and not host.arq.terminal_pending
+    # Without the option the entry form is spent after three keyed copies.
+    assert host.protocol is spec.Protocol.PACTOR1 and not host.arq.terminal_pending
+    assert any(row[0] is spec.Protocol.PACTOR1 for row in tx.emissions[mark:])
+    if reason != 'breakin':
+        assert sum(row[1] == 'entry' for row in tx.emissions) == 3
 
 
 def test_a_cs5_train_on_the_first_packet_holds_the_link():
-    """KB5LZK-30 0924-1348: the entry drew CS5 six times and then CS1, and our
-    first empty bit-6 packet (0x5b) drew CS5 seventeen times at zero bit errors.
-    CS5 is the IRS asking for the packet again; the unread-rung bound hung up on
-    it. Elsewhere the same train ended in the peer's own CS3."""
+    """Keep answering the recorded six-plus-seventeen CS5 train in P3.
+
+    Setup's first CS5 now starts ordinary counter zero. Acknowledging that
+    opening uses its selected phase; the next idle is counter one. The
+    acknowledged opening already carried the over request.
+    """
     host, tx, mark = entered()
     host.arq.on_host_over()
     for _ in range(6):
         host.on_rx_event(cs(arq.CS_NAK))
         host.tick()
-    acknowledge(host)
+    assert tx.emissions[-1][3] == 0x58  # counter-zero idle with over
+    host.on_rx_event(cs(host.arq.p3_tx_ack))
     first = tx.emissions[-1]
-    assert first[1] == "packet" and first[3] == 0x5b
+    assert first[1] == "packet" and first[3] == 0x19
     # Past the unread-rung bound, short of `arq.P3_REPEAT_COPIES`.
     for _ in range(2 * arq.UNREAD_RUNG_REPEATS):
         host.on_rx_event(cs(arq.CS_NAK))

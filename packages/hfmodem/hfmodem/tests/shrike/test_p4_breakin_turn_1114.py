@@ -29,7 +29,27 @@ def test_v27_grant_inside_the_chirp_span_takes_the_turn_and_keys_every_slot(monk
     after = keyed(probe, turn['at'] / FS)
     assert (after[0]['kind'], after[0]['state']) == ('body', 'ISS_DATA')
     assert after[0]['at'] == asks[0]['at'] + 2 * SLOT
-    assert all(b['at'] - a['at'] == SLOT for a, b in zip(after, after[1:]))
+    # Class B / row 16 and coordinator FAILDOWN: this non-taking
+    # BODY gets three copies, v53 A/B and its retained prefix in chirps.
+    # The recorded 91.608 request answered the old BODY-only flight; it
+    # falls inside our new chirp and cannot define this changed suffix.
+    assert [(e['kind'], e['state'], e.get('value')) for e in after[:5]] == (
+        [(Kind.BODY, State.ISS_DATA, None)]*3
+        + [(Kind.SHORT, State.ISS_LADDER, 53)]*2)
+    assert [e['header'] for e in after[3:5]] == ['A', 'B']
+    assert all(e['status'] == 0 and bytes.fromhex(e['payload']) == REPLY[1] for e in after[:3])
+    chirps = after[5:]
+    assert len(chirps) == 11
+    assert all((e['kind'], e['state'], e['status'], bytes.fromhex(e['payload'])) == (
+        Kind.CHIRP, State.ISS_DATA, 0x61, REPLY[1][:22]) for e in chirps)
+    assert chirps[0]['at'] == after[4]['at']+SLOT+242
+    assert all(b['at']-a['at'] == SLOT for a,b in zip(after[:5],after[1:5]))
+    assert all(b['at']-a['at'] == 3*SLOT for a,b in zip(chirps,chirps[1:]))
+    peer = round(91.608*FS)
+    assert any(e.get('kind') == Kind.CHIRP and e['audio_start'] < peer < e['audio_end']
+               for e in probe.emissions)
+    assert not any(h['kind'] == Kind.BODY and h.get('crc_ok')
+                   and abs(h['onset_sample']-peer) < round(.003*FS) for h in probe.heard)
     assert not any(e['event'] == 'Refused' for e in probe.link_events)
 
 

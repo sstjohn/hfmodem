@@ -24,6 +24,7 @@ base class would admit:
     send            callable(bytes) — queue payload on the link
     attach(client)  route delivered payload to `client.on_link_data` and the
                     link-up edge to `client.link_up`
+    client.poll()   service operator selection on idle ticks (done also polls)
     connect()       bring the link up; True once it is, False when it will
                     never be
     step()          advance the modem by one increment (an ARQ cycle, a
@@ -44,14 +45,18 @@ parsed.
 from __future__ import annotations
 
 import contextlib
+from collections import deque
+from datetime import datetime, timezone
+import json
 import logging
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Callable
 
 from .message import Message
-from .session import B2FSession
+from .session import B2FSession, _CHOOSING
 
 log = logging.getLogger(__name__)
 
@@ -89,13 +94,13 @@ class MailClient:
     """One B2F session pumped over one link's byte pipe, and the exchange's
     only live instrument.
 
-    `summarize` runs at teardown and nowhere else. On 2026-08-28 an operator
-    watched a running W6IDS arm for `mail:` lines, saw none, and stopped it
-    after two minutes of clean decodes on the reading that payload was not
-    reaching the application — while the gateway's greeting was already in
-    hand, the link had 120 minutes left on it and the login was the next thing
-    due. Absence in a running log meant nothing, and a rule to remember that is
-    weaker than a reading that shows the stage.
+    `summarize` runs at teardown and nowhere else. On 2026-08-28 a running
+    W6IDS arm showed no `mail:` lines and was stopped after two minutes of
+    clean decodes on the reading that payload was not reaching the
+    application — while the gateway's greeting was already in hand, the link
+    had 120 minutes left on it and the login was the next thing due. Absence
+    in a running log meant nothing, and a rule to remember that is weaker than
+    a reading that shows the stage.
 
     So the two things the session knows about its own progress are emitted as
     they change: `B2FSession.stage`, and the events the session was already
@@ -109,6 +114,9 @@ class MailClient:
 
     def __init__(self, session: B2FSession, send: Callable[[bytes], None]):
         self.session = session
+        self._lock = threading.RLock()
+        self._pending = deque()
+        self._sending = False
         self._send = send
         self._stage = ""
         self._logged = 0
@@ -117,23 +125,32 @@ class MailClient:
 
     def link_up(self) -> None:
         """The link connected: transmit whatever the session opens with."""
-        self._push(self.session.start())
-        self._watch()
+        with self._lock:
+            self._queue(self.session.start())
+            self._watch()
+        self._drain()
 
     def on_link_data(self, blob: bytes) -> None:
         """The link delivered payload: feed it, transmit the answer."""
+        with self._lock:
+            self._on_link_data(blob)
+        self._drain()
+
+    def _on_link_data(self, blob):
         before = self.session.peer_progress
         tx = self.session.feed(blob)
         if self.progress is not None:
             self.progress.update(source=bool(blob),
                                  b2_progress=self.session.peer_progress != before)
-        self._push(tx)
+        self._queue(tx)
         self._watch()
 
     def on_empty_turn(self) -> None:
         """The link accepted a new empty invitation to take the channel."""
-        self._push(self.session.empty_turn())
-        self._watch()
+        with self._lock:
+            self._queue(self.session.empty_turn())
+            self._watch()
+        self._drain()
 
     @property
     def empty_turn_recovery_ready(self) -> bool:
@@ -152,14 +169,45 @@ class MailClient:
             self._stage = self.session.stage
             log.info("mail: stage %s", self._stage)
 
-    def _push(self, tx: bytes) -> None:
+    def _queue(self, tx: bytes) -> None:
         if tx:
-            self._send(tx)
-        if self.progress is not None:
-            self.progress.update(sent=bool(tx))
+            self._pending.append(tx)
+
+    def _push(self, tx: bytes) -> None:
+        self._queue(tx)
+        self._drain()
+
+    def _drain(self):
+        # A receive callback may hold the modem lock. It must be able to queue
+        # its reply while another thread is waiting to send through that modem.
+        with self._lock:
+            if self._sending:
+                return
+            self._sending = True
+        try:
+            while True:
+                with self._lock:
+                    if not self._pending:
+                        self._sending = False
+                        return
+                    tx = self._pending.popleft()
+                self._send(tx)
+                if self.progress is not None:
+                    self.progress.update(sent=True)
+        except BaseException:
+            with self._lock:
+                self._sending = False
+            raise
+
+    def poll(self):
+        with self._lock:
+            if self.session._state == _CHOOSING:
+                self._on_link_data(b'')
+        self._drain()
 
     @property
     def done(self) -> bool:
+        self.poll()
         return self.session.done
 
 
@@ -198,6 +246,7 @@ class MailExchange:
             self._mark("connect: link up")
             stage = self.session.stage
             for step in range(self.max_steps):
+                client.poll()
                 if self.session.done:
                     break
                 self.transport.step()
@@ -231,19 +280,22 @@ def _delivery(session: B2FSession, m) -> str:
     cannot establish transmission or final mailbox delivery.
     """
     said = f" FS {m.answer}" if m.answer else ""
-    if m.status == "rejected":
-        return f"not transmitted {m.mid} — proposal declined{said}"
-    if m.status == "deferred":
-        return f"not transmitted {m.mid} — proposal deferred{said}"
-    if m.status != "sent" and f"FC EM {m.mid} ".encode() in session.unkeyed:
+    dispositions = {'duplicate': 'duplicate (already held by peer)',
+                    'rejected': 'rejected', 'proposal-error': 'format error',
+                    'deferred': 'deferred'}
+    if m.status in dispositions:
+        return f"not transmitted {m.mid} — proposal {dispositions[m.status]}{said}"
+    prepared = m.status in ('sent', 'held')
+    if not prepared and f"FC EM {m.mid} ".encode() in session.unkeyed:
         why = "the turn granted ended first" if session.turn_granted else "no turn was granted"
         return f"not transmitted {m.mid} — the proposal was never keyed: {why}"
-    if m.status != "sent":
+    if not prepared:
         return f"not transmitted {m.mid} — the proposal drew no answer"
     body = (f"body prepared ({m.blocks} block(s), {m.csize} B)" if not m.offset
             else f"body prepared from byte {m.offset} of {m.csize} "
                  f"({m.blocks} block(s))")
-    facts = [f"accepted{said}", body,
+    disposition = 'accepted and held by peer' if m.status == 'held' else 'accepted'
+    facts = [f"{disposition}{said}", body,
              "far end FF received" if session.remote_ff else "no FF from the far end",
              "our FQ queued" if session.our_fq else "no close of ours"]
     return (f"prepared {m.mid} — " + ", ".join(facts)
@@ -308,11 +360,23 @@ def write_inbox(session: B2FSession, outdir: str | Path) -> list[Path]:
     something to take apart.
 
     A message the link stopped in the middle of gets `<mid>.partial.lzh`: the
-    same compressed bytes, as far as they came. It will not decompress — lzhuf
-    reads a stream, not a prefix — and it is still the only copy of what
-    crossed, and the only thing that says how far a stalled transfer got.
+    compressed prefix including any bytes retained from an earlier session.
+    InboxStore loads it for the next proposal; completed or invalid partials
+    are removed from all directories in that snapshot. Failed complete blocks
+    remain diagnostic `.lzh` files and are never used for restart.
     """
+    if session.receive:
+        session.receive.close()
     out = Path(outdir)
+    if session.receive and session.receive.check:
+        out.mkdir(parents=True, exist_ok=True)
+        record = dict(checked_utc=datetime.now(timezone.utc).isoformat(),
+                      gateway=session.target, complete=session.done and not session.failure,
+                      messages=list(session.pending.values()))
+        (out / 'pending.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+        print('Pending on CMS (last check): MID\tFrom\tSize\tSubject')
+        for row in record['messages']:
+            print(f'{row["mid"]}\t{row["sender"]}\t{row["size"]}\t{row["subject"]}')
     read = {m.mid for m in session.inbox}
     unread = [(mid, blob) for mid, blob in session.received_blocks
               if mid not in read]
@@ -328,6 +392,7 @@ def write_inbox(session: B2FSession, outdir: str | Path) -> list[Path]:
         p = out / f"{mid or 'NOMID'}.lzh"
         p.write_bytes(blob)
         written.append(p)
+    session.inbox_store.remove_discarded(out)
     if partial:
         mid, _, _ = session.in_flight
         p = out / f"{mid}.partial.lzh"

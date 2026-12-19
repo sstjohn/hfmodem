@@ -65,7 +65,7 @@ def test_outgoing_smp_exactly_matches_captured_ui_bytes(at, raw, source, destina
     assert not d.session.broadcast.active
 
 
-def test_relay_off_logs_raw_smu_but_preserves_saved_notice():
+def test_relay_off_logs_raw_smu_and_refreshes_saved_notice():
     d = Desk(kiss=True)
     _, raw, _, destination, _ = CAPTURED[3]
     d.host.client.mycall = destination
@@ -75,9 +75,10 @@ def test_relay_off_logs_raw_smu_but_preserves_saved_notice():
     d.do('/vmail relay off')
     d.host.kiss.incoming.append(kiss.encode(bytes.fromhex(raw), 1))
     d.tick()
-    assert d.session.mail_collection._load() == saved
+    refreshed = d.session.mail_collection._load()
+    assert [{**row, 'utc': saved[0]['utc']} for row in refreshed] == saved
     assert len(d.kinds('broadcast_rx')) == 2
-    assert len(d.kinds('vmail_notice')) == 1
+    assert len(d.kinds('vmail_notice')) == 2
     d.do('/vmail pending')
     assert any('urgent' in line for line in d.said)
 

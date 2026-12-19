@@ -60,18 +60,18 @@ class StationInput:
 
     The first read/transmit/flush binds the contact owner. All subsequent
     consumer operations, including close, require that same thread object.
-    Capture faults and overflow permanently retire the port. Only an exact
-    flush from this port's own completed transmission is authorized.
+    Capture resyncs and dropped buffers are missed air, not contact retirement.
+    Only an exact flush from this port's own completed transmission is authorized.
     """
 
     fs = FS
 
     def __init__(self, link, *, depth=512, stall_timeout=2.0, responding=lambda: False,
-                 owner_poll=None, scannable=lambda: False, pull=None):
+                 owner_poll=None, scannable=lambda: False, pull=None, contact=lambda: None):
         if (not isinstance(depth, int) or isinstance(depth, bool) or depth <= 0
                 or not math.isfinite(stall_timeout) or stall_timeout <= 0
                 or not callable(responding)
-                or not callable(scannable)
+                or not callable(scannable) or not callable(contact)
                 or owner_poll is not None and not callable(owner_poll)
                 or pull is not None and not callable(pull)):
             raise ValueError('positive capture depth and finite stall timeout required')
@@ -104,11 +104,14 @@ class StationInput:
         self.stall_timeout = stall_timeout
         self.responding = responding
         self.scannable = scannable
+        #: The station contact token this port's link holds, if any.
+        self.contact = contact
+        self._dial_epoch = None
         self._scan_token = None
         self.scan_epoch = 0
         self.capture_retired = False
-        #: A capture fault, gap or stall: card indices past it no longer
-        #: continue the contact's raster.
+        #: An unrecoverable source stall or unauthorized capture boundary.
+        #: Ordinary resyncs and dropped buffers leave this false.
         self.capture_broken = False
         self.owner_poll = owner_poll
         #: Feeds this port from the station lane on the owner's own thread, so
@@ -124,6 +127,10 @@ class StationInput:
         self.output_enqueue_sample = self.driver_offset_samples = None
         self.lost = self.xruns = self.underruns = 0
         self.lost_at = []
+        self.air_at = []
+        self.air_lost = 0
+        self._source_steps = len(getattr(self.audio, 'lost_at', ()))
+        self._source_holes = len(getattr(self.audio, 'air_at', ()))
         self.xrun_at = None
 
     @property
@@ -198,6 +205,7 @@ class StationInput:
                 pin = rig.pin_dial()
                 self._dial = pin.__enter__()
                 self._dial_pin = pin
+                self._dial_epoch = self.channel_epoch
 
     def unpin_dial(self):
         with self._dial_pin_lock:
@@ -271,32 +279,60 @@ class StationInput:
     def _check_state(self):
         arbiter = self.link.station.arbiter
         if arbiter is not None and arbiter.receive_boundary[0] != self.channel_epoch:
-            self.capture_retired = True
+            # Our own linked QSY moved the dial under the contact's hold: the card
+            # clock and raster go on, and the air during the move was only missed.
+            boundary = arbiter.contact_retune_boundary('pactor', self.contact(), self.channel_epoch)
+            if boundary is None:
+                self.capture_retired = True
+            else:
+                self.channel_epoch = boundary[0]
+        self._sync_loss()
         if self._overflow.is_set():
-            self._fail('station capture queue overflow')
+            self._overflow.clear()
+            self.xruns += 1
+            if self.xrun_at is None:
+                self.xrun_at = self.pos
         if self._fault is not None:
             raise ConnectionAbortedError(self._fault)
         if self.closed:
             raise ConnectionAbortedError('PACTOR station input closed')
         if self.capture_retired:
-            raise ConnectionAbortedError('PACTOR capture retired by scanner hold')
+            raise ConnectionAbortedError('PACTOR capture retired by a retune or scanner hold')
+
+    def _sync_loss(self):
+        # Same journals consumed by onair._LossRead and _CycleEvidence. Missing
+        # air moves the grid; timestamp-only steps await frame corroboration.
+        steps = getattr(self.audio, 'lost_at', ())
+        holes = getattr(self.audio, 'air_at', ())
+        for at, n, silence in steps[self._source_steps:]:
+            if at >= self._epoch_floor:
+                self.lost_at.append((at, n, silence))
+                self.lost += n
+        for at, n in holes[self._source_holes:]:
+            if at >= self._epoch_floor:
+                self.air_at.append((at, n))
+                self.air_lost += n
+        self._source_steps, self._source_holes = len(steps), len(holes)
 
     def _fail(self, reason):
         self._fault = reason
         self.capture_broken = True
+        host = getattr(self, 'host', None)
+        if host is not None:
+            host.capture_failure = reason
         self.close()
         raise ConnectionAbortedError(reason)
 
     def feed(self, chunk: StreamChunk):
         """Copy bounded fresh capture from the station; never touch the host."""
         with self._feed_lock:
-            if self.closed or self._overflow.is_set() or self.capture_retired:
+            if self.closed or self.capture_retired:
                 return
             # A freshly published contact port may be handed older blocks
             # already waiting in the station's lane. They are outside this
             # port's epoch, including faults strictly before its birth floor.
-            # Current-boundary faults remain fatal; no old waveform or decoder
-            # evidence is spliced into the new contact.
+            # Current-boundary faults are journaled by the contact; old faults
+            # cannot move the new contact's grid.
             faults = tuple(f for f in chunk.faults if f.index >= self._epoch_floor and not f.at_stream_start
                 and not (f.cause == 'flush' and self._birth_tx is not None
                          and self._birth_tx.sequence > 0
@@ -324,19 +360,30 @@ class StationInput:
         for fault in chunk.faults:
             if fault.cause == 'flush' and fault.index in self._flushes:
                 self._flushes.remove(fault.index)
+            elif fault.cause in ('resync', 'timestamp loss', 'index gap', 'deque drop'):
+                self.xruns += 1
+                if self.xrun_at is None:
+                    self.xrun_at = fault.index
             else:
                 self._fail(f'station capture {fault.cause} at sample {fault.index}')
+        self._sync_loss()
         end = chunk.at + len(chunk.samples)
         if end <= self._skip_before:
             # Queued pre-transmit capture is older than our authorized floor.
             return True
         if chunk.at > self._next:
-            self._fail(f'station capture index gap: {self._next}..{chunk.at}')
-        if chunk.at < self._next and self._next != self._skip_before:
-            self._fail(f'station capture overlap at sample {chunk.at}')
-        skip = self._next - chunk.at
-        self._rest = chunk.samples[skip:]
-        self._next = end
+            # These samples have card indices: this reader lost them, the card
+            # clock did not. Match standalone ring-overrun recovery with zeros
+            # at those indices, so no two sides of a hole splice into a frame.
+            self.xruns += 1
+            self.rx_skipped = getattr(self, 'rx_skipped', 0) + chunk.at - self._next
+            self._rest = np.concatenate((np.zeros(chunk.at - self._next, np.float32),
+                                         chunk.samples))
+        else:
+            # A duplicate suffix never replays already consumed samples.
+            skip = min(len(chunk.samples), self._next - chunk.at)
+            self._rest = chunk.samples[skip:]
+        self._next = max(self._next, end)
         return True
 
     def _arrive(self, timeout):
@@ -361,7 +408,7 @@ class StationInput:
         return self._capture(0)
 
     def read(self, count):
-        """Read consecutive samples without filling a missing interval with zeros."""
+        """Read on the card clock, marking unavailable indexed capture as silence."""
         self._check()
         count = max(0, int(count))
         parts = []
@@ -524,6 +571,8 @@ class StationInput:
                 admit()
 
         current()
+        if self._dial_pin is not None and self._dial_epoch != self.channel_epoch:
+            self.unpin_dial()
         self.pin_dial()
         emission = (self.link.waveform.emission(self._dial,
                         power_w=station.cfg.declared_power_w)

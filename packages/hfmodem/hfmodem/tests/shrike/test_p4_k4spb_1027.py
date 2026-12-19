@@ -172,9 +172,15 @@ def test_unmapped_control_repetitions_report_no_progress_and_reset_on_data():
         obs = Observation(Kind.SHORT, FS, 0, at, at, .76, 0., .9,
                           value=57, header='B', placed=True)
         m.observe(RegisteredObservation(obs, Registered.NEW), now=at+round(.81*FS))
-        # Never the same word twice running to a decoded short (WS8EOC-80 12-11 06:02Z).
-        assert m.decide(at+round(.92*FS)-m.lead).word == ('U27', 'X27')[i % 2]
-        m.keyed()
+        # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+        # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
+        if i % 3:
+            assert m.decide(at+round(.92*FS)-m.lead) is None
+        else:
+            due = FS+round(.92*FS) if i == 0 else FS+round((1.25+3.4)*FS)
+            proposal = m.decide(due-m.lead)
+            assert (proposal.word, proposal.stream_sample) == ('U27', due)
+            m.keyed()
     assert [e['copies'] for e in m.link_events if e['event'] == 'peer-control-no-progress'] == [1, 2, 3, 4]
     from hfmodem.tests.shrike.test_p4turn import body
     m.observe(body(8*FS), now=8*FS)

@@ -156,8 +156,9 @@ def test_driver_answers_first_normal_copy_with_a_costed_fast_decode(monkeypatch)
     requests = {e['at'] for e in tx.p4_probe.link_events
                 if e['event'] == 'Keyed' and not e.get('current_slot_accepted', True)}
     words = [e for e in tx.p4_probe.emissions[1:] if e['audio_start'] not in requests]
-    # The second copy draws X27 behind the first's V27 (mon 4064.474 X27, 4068.219 V27).
-    assert [e['word'] for e in words] == ['X27', 'V27', 'X27']
+    # Class B / rows 1-2, rule 3: the recorded normal repeats its field;
+    # KB5LZK 05:33Z keeps V27, as WS8EOC-80 12-17 keeps V27/T27.
+    assert [e['word'] for e in words] == ['X27', 'V27', 'V27']
     assert [e['audio_start'] for e in words[1:]] == pytest.approx(
         [start+44160 for start in starts], abs=48)
     assert calls == [1, 1]

@@ -187,7 +187,8 @@ def test_repeat_then_cs5_then_cs6_still_leaves_the_field_provisional():
     assert a.tx_acked_bytes == host.sent_total == 0
     assert a._inflight.seq == 0 and not a.cycle_long
     following = a._inflight.payload
-    cycle(host, 1)
+    # Class B P3-DESC-1217: after the c3 CS5 reset, c0 has request 1.
+    cycle(host, 2)
     assert a._p3_unsettled is None
     assert a.tx_acked_bytes == host.sent_total == len(payload) + len(following)
 

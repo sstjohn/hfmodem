@@ -68,6 +68,8 @@ class _ObserverAdapter:
 
     def connected(self, remote: str, bw: int) -> None:
         if self.modem is not None:
+            if self.modem._burst is not None:
+                self.modem._burst.established(remote, bw)
             self.modem._session._recording_reason = 'link interrupted'
             contact_established(self.modem, 'ardop', self.modem._mycall, remote)
         self._obs.modem_connected(remote, bw)
@@ -105,9 +107,14 @@ class BesraModem(ModemCore):
 
     def __init__(self, *, bandwidth: int = 500, timeout_s: int = 90,
                  leader_ms: int = modulator.DEFAULT_LEADER_MS,
-                 threaded: bool = False) -> None:
+                 threaded: bool = False, burst: bool = False) -> None:
+        # WHY: burst encodings are provisional and require an explicit besra-only peer signal.
+        self.burst = burst
+        self._burst = None
+        self.burst_peer_signal = None  # trusted transport discovery; absent on radio links
         self._start_threaded = threaded    # host server drives live; sim drives passively
         self._mycall = ""
+        self._myaux = ()
         self._gridsquare = ""
         self._bandwidth = bandwidth
         self._bw_forced = False
@@ -121,6 +128,10 @@ class BesraModem(ModemCore):
         self._autobreak = True
         self._cwid = 'FALSE'
         self._closing_id = None
+        self._fec = None
+        self._fec_even = True
+        self._fec_last = None
+        self._fec_last_at = float("-inf")
         self._tx_bandwidth = None
         self._unidentified_since = None
 
@@ -132,6 +143,7 @@ class BesraModem(ModemCore):
                                   rx_epoch=self.rx_epoch)
         self._clock = 0.0
         self.audio_out = None            # set by the air / device: called with int16 samples
+        self.receive_poll = None         # live capture: drain RX before polling timers
 
         self._lock = threading.RLock()
         self._rx_q: "queue.Queue[np.ndarray]" = queue.Queue()
@@ -152,6 +164,11 @@ class BesraModem(ModemCore):
             bandwidth=self._bandwidth, bandwidth_forced=self._bw_forced,
             timeout_s=self._timeout_s,
             listen=self._listen, identify=self._identify_on_close)
+        self._session.myaux = self._myaux
+        if self.burst:
+            from ..burst.link import BurstLink
+            self._burst = BurstLink(self)
+            self._session.burst = self._burst
         self._session.tick(self._clock)      # publishes the initial NEWSTATE DISC
         self._session.autobreak = self._autobreak
         if self._start_threaded if threaded is None else threaded:
@@ -166,6 +183,7 @@ class BesraModem(ModemCore):
         self._generation += 1
         with self._lock:
             self._closing_id = None
+            self._fec = None
             if self._session is not None:
                 self._session.abort()
                 session = self._session
@@ -191,6 +209,8 @@ class BesraModem(ModemCore):
     def state(self) -> str:
         if not self._codec_online:
             return P.ArdopState.OFFLINE
+        if self._fec is not None:
+            return P.ArdopState.FECSEND
         return self._session.state if self._session else P.ArdopState.OFFLINE
 
     @property
@@ -221,6 +241,18 @@ class BesraModem(ModemCore):
 
     # -- config (the host server pushes these before start) ----------------
 
+    def set_burst(self, on: bool) -> None:
+        with self._lock:
+            if self._session is not None and self._session.state != P.ArdopState.DISC:
+                raise ValueError('burst setting requires an idle modem')
+            self.burst = bool(on)
+            self._burst = None
+            if self.burst and self._session is not None:
+                from ..burst.link import BurstLink
+                self._burst = BurstLink(self)
+            if self._session is not None:
+                self._session.burst = self._burst
+
     def set_mycall(self, call: str) -> None:
         # The host sets MYCALL after start(), so push it into the live session.
         with self._lock:
@@ -229,6 +261,12 @@ class BesraModem(ModemCore):
             self._mycall = call
             if self._session is not None:
                 self._session.mycall = call
+
+    def set_myaux(self, calls) -> None:
+        with self._lock:
+            super().set_myaux(calls)
+            if self._session is not None:
+                self._session.myaux = self._myaux
 
     def set_listen(self, on: bool) -> None:
         self._listen = on
@@ -302,6 +340,47 @@ class BesraModem(ModemCore):
                 or self.identification_pending):
             raise ValueError('unconnected transmission requires an idle online lane')
 
+    def fec_send(self, on, mode, repeats, identify):
+        with self._lock:
+            if not on:
+                self._fec = None
+                if self._observer is not None:
+                    self._observer.modem_newstate(self.state)
+                return
+            self._require_auxiliary_idle()
+            fd = next(fd for fd in F.FRAMES.values() if fd.name == mode + '.E')
+            self._fec = dict(frame=fd, repeats=repeats, identify=identify,
+                             due=self._clock, payload=None, left=0)
+            self._observer.modem_newstate(self.state)
+
+    def _fec_tick(self, now):
+        fec = self._fec
+        if now < fec['due']:
+            return
+        if fec['payload'] is None:
+            if not self._session.queued:
+                return
+            fec['payload'] = bytes(self._session._outbound[:fec['frame'].net_payload])
+            fec['left'] = fec['repeats'] + 1
+        ft = fec['frame'].type + int(not self._fec_even)
+        self._tx_bandwidth = int(fec['frame'].name.split('.')[1])
+        try:
+            duration = self.send(ft, fec['payload'], 0xFF)
+        finally:
+            self._tx_bandwidth = None
+        fec['left'] -= 1
+        fec['due'] = now + duration
+        if fec['left']:
+            return
+        self._session.fec_sent(len(fec['payload']))
+        self._fec_even = not self._fec_even
+        fec['payload'] = None
+        if not self._session.queued:
+            if fec['identify']:
+                self._send_identification(self._mycall, self._gridsquare, self._cwid)
+            self._fec = None
+            self._observer.modem_newstate(self.state)
+
     def send_id(self):
         with self._lock:
             self._require_auxiliary_idle()
@@ -374,16 +453,20 @@ class BesraModem(ModemCore):
 
     # -- ModemCore session verbs ------------------------------------------
 
-    def connect(self, target: str, repeats: int = 5) -> None:
+    def connect(self, target: str, repeats: int = 10) -> None:
         with self._lock:
             if not self._codec_online:
                 raise ValueError("codec is offline")
+            if self._fec is not None:
+                raise ValueError("FEC transmission active")
             if self._protocolmode != "ARQ":
                 raise ValueError("protocol mode is not ARQ")
             if self.identification_pending:
                 raise ValueError('closing identification is pending')
             if self._session is None:
                 raise ValueError('modem session is not running')
+            if self._burst is not None and self._session.state == P.ArdopState.DISC:
+                self._burst.caller = True
             self._session.connect(target, repeats)
 
     def transmit(self, blob: bytes) -> None:
@@ -396,6 +479,8 @@ class BesraModem(ModemCore):
 
     def purge_buffer(self) -> None:
         with self._lock:
+            if self._fec is not None:
+                self.fec_send(False, "", 0, False)
             if self._session is None:
                 return
             self._session.purge()
@@ -408,6 +493,7 @@ class BesraModem(ModemCore):
 
     def abort(self) -> None:
         with self._lock:
+            self._fec = None
             closing, self._closing_id = self._closing_id, None
             if closing is not None:
                 # The contact already ended; abort cuts short only the wait
@@ -484,6 +570,9 @@ class BesraModem(ModemCore):
     def receive_audio(self, samples: np.ndarray) -> None:
         if not self._codec_online:
             return
+        with self._lock:
+            if self._burst is not None and self._burst.receive(samples):
+                return
         padded = np.concatenate([
             np.zeros(self._PAD_LEAD, dtype="<i2"), samples,
             np.zeros(self._PAD_TAIL, dtype="<i2")])
@@ -523,6 +612,25 @@ class BesraModem(ModemCore):
             if self._running:
                 self._clock = self._session._now = time.monotonic() - self._t0
             for frame in frames:
+                if self._fec is not None:
+                    continue
+                fd = F.FRAMES.get(frame.type)
+                if self._session.state == P.ArdopState.DISC and frame.session_id == 0xFF:
+                    if frame.type == 0x30 and frame.ok:
+                        self._fec_last = None
+                        self._observer.modem_data_received('IDF',
+                            f' {frame.caller}:[{frame.grid or "NO-GS"}] '.encode('ascii'))
+                        continue
+                    if fd is not None and fd.has_crc and not frame.header_only:
+                        if self._fec_last is not None and frame.type != self._fec_last[0]:
+                            self._fec_last = None
+                        if frame.ok:
+                            identity = (frame.type, frame.payload)
+                            if identity != self._fec_last or self._clock - self._fec_last_at > 30:
+                                self._observer.modem_data_received('FEC', frame.payload)
+                            self._fec_last = identity
+                            self._fec_last_at = self._clock
+                        continue
                 if self.identification_pending:
                     # Retain the previous session's lost-END recovery without
                     # accepting another call during its closing identification.
@@ -535,7 +643,23 @@ class BesraModem(ModemCore):
     def tick(self, now: float) -> None:
         self._clock = now
         with self._lock:
+            if self.receive_poll is not None:
+                # Waiting for the receive lock may itself make IDLE due.
+                if self._running:
+                    now = self._clock = time.monotonic() - self._t0
+                if self._session is not None:
+                    # A passive sample-clock owner also needs the new timestamp
+                    # before a polled ACK can schedule its next DATA/repeat.
+                    self._session._now = now
+                if self.receive_poll(force=self._session is not None
+                                     and self._session.idle_due(now)):
+                    return              # acquired peer frame/trailer still on air
+                if self._running:
+                    now = self._clock = time.monotonic() - self._t0
             if self._session is not None and self._codec_online:
+                if self._fec is not None:
+                    self._fec_tick(now)
+                    return
                 if self._closing_id is not None:
                     due, identity = self._closing_id
                     if now < due:

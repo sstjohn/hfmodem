@@ -31,13 +31,15 @@ rx session-retry-query-answer (288/249) — acknowledged over #1, record 101, 22
 The names do not broaden recognition or change delivery ownership. Waveform
 identity and native reply/action diagnostics are checked by regression tests.
 
-Interactive CHAT uses at most four unanswered status queries per transmitted
-DATA over, in either connection role. It then closes with delivery unconfirmed.
+Interactive CHAT uses at most seven unanswered status queries per transmitted
+DATA over, in either connection role. Exhaustion ends the query train while
+retaining the pending bytes and the link. The recorded 60-second no-decode loss
+in `docs/protocols/vara/20-peer-turn-measurements.md` governs closure.
 Queued host writes and rejected receive candidates do not restart that budget;
 refused transmissions do not consume it. A qualified NAK can authorize a DATA
 retry under the separate, existing three-retry bound. Non-chat BW500 retains
-the eighteen-query allowance. The four-query limit is a local fail-fast policy,
-not a claim that the VARA protocol requires four queries.
+the eighteen-query allowance. The query limit is a local transmission budget,
+not a claim that the VARA protocol requires that count.
 
 W1HPC on 2026-10-25 reached seventeen of the old eighteen queries while our QSY
 invitation remained unconfirmed. Its recorded DATA rejection has all 29 leading

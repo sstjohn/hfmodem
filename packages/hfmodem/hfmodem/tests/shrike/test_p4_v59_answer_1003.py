@@ -12,7 +12,7 @@ from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 from hfmodem.shrike import p4robusttx
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
 from hfmodem.shrike.p4turn import State
-from hfmodem.tests.evidence import CAPTURES
+from hfmodem.tests.evidence import CAPTURES, require_input
 from hfmodem.tests.shrike import p4_chirp_deadline_support as support
 from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, machine, propose_ack
 
@@ -34,7 +34,8 @@ def archived_emission_reference(row):
 
 
 def control(m, header='A'):
-    at = m.last.stream_sample + round(.330 * FS)
+    at = m.last.stream_sample + round((3.75-m.t[Kind.SHORT] if m._announced_phase
+                                      else .330)*FS)
     obs = Observation(Kind.SHORT, FS, 0, at, at, .758, 0., .95,
                       value=59, header=header, walsh_peak=64, placed=True)
     return RegisteredObservation(obs, Registered.NEW,
@@ -50,9 +51,13 @@ def answering(**options):
 
 def proposal(m, reg):
     at = reg.observation.stream_sample
-    now = at + round(.920 * FS) - m.lead
-    m.observe(reg, now=now)
-    return m.decide(now)
+    m.observe(reg, now=at+round(.810*FS))
+    due = at+round(m.t[Kind.SHORT]*FS)
+    if m._announced_phase is not None:
+        phase = m._announced_phase
+        first = phase.onset+round(m.t[phase.kind]*FS)
+        due = first+round((due-first)/phase.cycle)*phase.cycle
+    return m.decide(due-m.lead)
 
 
 def ownership(m, a):
@@ -67,11 +72,9 @@ def test_queued_mail_keeps_its_existing_turn_permission(allowed):
     a.on_host_data(b'queued mail')
     m.allow_breakin = allowed
     before = ownership(m, a)
-    # A robust control has neither checked data status nor an idle/turn
-    # invitation. Break-in permission alone cannot turn it into a grant.
-    # Each copy takes the other header, and is answered U27 and X27 in turn
-    # (WS8EOC-80 12-11 06:02Z).
-    for header, word in (('A', 'U27'), ('B', 'X27'), ('A', 'U27')):
+    # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+    # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
+    for header, word in (('A', 'U27'), ('B', 'U27'), ('A', 'U27')):
         p = proposal(m, control(m, header=header))
         assert p.state == State.IRS_ANSWER and p.kind == Kind.WORD
         assert p.word == word
@@ -165,9 +168,8 @@ def replay_1123():
 
 
 def test_1123_replay_keys_the_flown_words_until_c1_repeats_then_every_slot():
-    """The flight keyed V27 to both copies of c1 (29.435, 31.935); the second
-    copy here draws X27 (mon 4064.474 X27, 4068.219 V27 to one chirp), and the
-    tape answers the V27, so from 31.935 only the slots are pinned. Slots the
+    """Rule 3 / WS8EOC-80 12-17 14:14:47Z: the repeated c1 retains
+    its taking V27, as the flight keyed at 29.435 and 31.935. Slots the
     flight left unkeyed key the register: V27 to the unread opening body
     (w0913 493.5), X27 and V27 to unread normals (k0049 1650-1654)."""
     result = replay_1123()
@@ -180,10 +182,43 @@ def test_1123_replay_keys_the_flown_words_until_c1_repeats_then_every_slot():
     assert [a['audio_end'] - b['audio_end'] for a, b in zip(opening, flown)] == [0, 88]
     answers = emissions[2:]
     assert all(abs(e['audio_start'] / FS - (21.934 + 1.25 * k)) < .015
-               for k, e in enumerate(answers))
-    assert len(answers) == 21
-    assert [e['word'] for e in answers[:9]] == [
-        'V27', 'V27', 'V27', 'X27', 'X27', 'X27', 'V27', 'V27', 'X27']
+               for k, e in enumerate(answers[:11]))
+    # Rows 4/35b/36, rule 1: v59/A 33.514 is taken with U27, and its
+    # repeats keep U27 only in the announced SL4 long's answer slots,
+    # 3.750 s apart from its 34.764 onset at ENTRY_1125's 3.400 long
+    # offset (12-12 VE3KPG/K4MSU/WS8EOC). The 47.2 s crop ends before
+    # the slot after 45.664.
+    assert all(abs(e['audio_start'] / FS - (38.164 + 3.75 * k)) < .015
+               for k, e in enumerate(answers[11:]))
+    assert len(answers) == 14
+    assert [e['word'] for e in answers] == [
+        'V27', 'V27', 'V27', 'X27', 'X27', 'X27', 'V27', 'V27', 'V27', 'X27'] + ['U27']*4
+
+
+def test_1123_headerless_v59_cannot_reacquire_inside_the_announced_long():
+    from hfmodem.shrike import p4oracle
+    from hfmodem.shrike.p4receiver import Clock, Expect, P4Receiver
+    capture = CAPTURES / 'onair-1003-1123'
+    recorded = json.loads(require_input(capture / 'p4-probe.json').read_text())
+    previous = next(h for h in recorded['heard'] if h.get('value') == 59
+                    and not h['provisional'] and 43 * FS < h['onset_sample'] < 44 * FS)
+    later = next(h for h in recorded['heard'] if h.get('value') == 59
+                 and not h['provisional'] and 46 * FS < h['onset_sample'] < 47 * FS)
+    assert (later['onset_sample'], later['header']) == (2208669, '?')
+    audio = support.onair.session.load_wav(str(capture / 'stream.flac'), FS)
+    for e in recorded['emissions']:
+        audio[e['audio_start']:e['audio_end']] = 0
+    field = p4oracle.robust_at(audio, FS, later['onset_sample'] / FS, previous['cfo_hz'])
+    assert (field['p4_value'], field['p4_hdr']) == (59, '?')
+    rx = P4Receiver(FS, admitted=True)
+    rx.observations.append(Observation(Kind.SHORT, FS, 0, previous['onset_sample'],
+        previous['onset_sample'], .758, previous['cfo_hz'], previous['coherence'],
+        value=59, header='B', placed=True))
+    rx.clock = Clock(Expect.PACKET, previous['onset_sample'] + round(1.25 * FS),
+                     3.425, 3.75, previous['cfo_hz'])
+    before = replace(rx.clock)
+    assert rx.read_repeat_short(audio, 0, onset=later['onset_sample']) == []
+    assert rx.clock == before and len(rx.observations) == 1
 
 
 @pytest.mark.parametrize('header', ['A', 'B'])

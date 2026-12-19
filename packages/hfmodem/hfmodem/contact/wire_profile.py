@@ -61,16 +61,34 @@ class VaraWireProfile:
         return emit_tag(name, value)
 
     def vmail(self, mail):
-        text = mail.wire()
-        return self.frame(text[:-1]) + b'>'
+        return self.frame(mail.wire())
 
     def parser(self):
         from .vchat import MessageParser
         return MessageParser()
 
     def permits(self, channel, service, operator=False):
-        return ((channel.protocol, channel.profile) == (self.protocol, self.name)
+        from .chat_channels import PROFILES
+        return (PROFILES.get(self.protocol) == self.name
                 and (service in self.verified_services or operator and service in self.operator_services))
+
+
+@dataclass(frozen=True)
+class ArdopWireProfile(VaraWireProfile):
+    name: str = 'achat'
+    protocol: str = 'ardop'
+    auto_qsy: bool = False
+    follow_qsy: bool = True
+    accept_before_move: bool = True
+    qsy_recovery_s: int = 25
+    verified_services: frozenset = frozenset()
+    operator_services: frozenset = frozenset(('bbs',))
+
+    def frame(self, text):
+        return byte_counted(text, self.max_text_bytes)
+
+    def parser(self):
+        return TerminatedParser(b'~#')
 
 
 @dataclass(frozen=True)
@@ -87,12 +105,13 @@ class PchatWireProfile(VaraWireProfile):
     max_text_bytes: int = 4096
     max_receive_bytes: int = 65536
     verified_services: frozenset = frozenset()
-    #: The operator, 2026-12-12: BBS need not move off the calling frequency. Never heard over PACTOR.
-    operator_services: frozenset = frozenset(('directory', 'files'))
+    #: Directory and file requests may use CF; interactive BBS entry stays off CF.
+    operator_services: frozenset = frozenset(('directory', 'files', 'bbs'))
     auto_qsy: bool = False
+    follow_qsy: bool = True
     slot_hz: int = 2500
     accept_before_move: bool = True
-    #: The vendor's QSY recovery brings both ends back within 20-30 s.
+    #: Local arrival wait after our retune completes, not a peer timer.
     qsy_recovery_s: int = 25
     #: V is VMail with attachments, not VMail as such.
     service_names: tuple = (('A', 'AI gateway'), ('E', 'email gateway'), ('B', 'BBS'),
@@ -104,13 +123,27 @@ class PchatWireProfile(VaraWireProfile):
     calling_limit_s: int | None = 240
 
     def frame(self, text):
-        return super().frame(text + self.terminator)
+        return byte_counted(text + self.terminator, self.max_text_bytes)
+
+    def tag(self, name, value=None):
+        if name in ('QSYD', 'QSYU') and value is None:
+            return f'<{name}>'
+        return super().tag(name, value)
 
     def parser(self):
         return TerminatedParser(self.terminator.encode())
 
     def vmail(self, mail):
-        raise ValueError('PACTOR chat mail is not a verified service')
+        return self.frame(mail.wire())
+
+
+def byte_counted(text, limit):
+    # VARA chat counts UTF-16 units; non-ASCII over PACTOR and ARDOP is unobserved,
+    # so their records keep the byte count TerminatedParser reads.
+    content = text.encode('utf-8')
+    if len(content) > limit:
+        raise ValueError('encoded text exceeds wire profile limit')
+    return str(len(content)).encode('ascii') + b' ' + content
 
 
 class TerminatedParser:

@@ -64,8 +64,9 @@ def test_ordinary_hold_keyed_ack_then_queue_acks_the_repeat_again(explicit, mana
     assert not m._long_peer_open()
     assert m.pending[r.observation.stream_sample]['accepted']
     p = m.decide(now)
-    # A decoded repeat draws the other plain word: mon 4064.474 X27, 4068.219 V27.
-    assert (ack.word,p.kind,p.word,p.state) == ('X27',Kind.WORD,'V27',State.IRS_ANSWER)
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: queued bytes
+    # do not change the taking X27 of an already accepted repeat.
+    assert (ack.word,p.kind,p.word,p.state) == ('X27',Kind.WORD,'X27',State.IRS_ANSWER)
     assert p.ack_identity == (r.observation.frame.status.byte,r.observation.frame.data)
     assert bytes(a._outbuf) == b'ready' and not m.outbox.inflight and a.tx_acked_bytes == 0
     assert m._receive_epoch == epoch and delivered == [b'hello']
@@ -119,10 +120,19 @@ def test_real_refinement_retains_long_gate_then_normal_replaces_it(kind,managed,
     phase=m.peer_phase
     _,now=feed(m,rx,Kind.BODY,KEY+60000,0,b'')
     p=m.decide(now)
-    assert p.kind==Kind.WORD and p.state==State.IRS_ANSWER and m.peer_phase is phase
+    # Class B, rule 1 / W05 05:24Z 6,795,085 (2d6917fd8): a checked idle
+    # Y27 body replaces the long's raster just as a checked normal does,
+    # so the idle answer below applies to it too.
+    assert m.peer_phase is not phase and not m._long_peer_open()
+    assert (m.peer_phase.kind,m.peer_phase.onset)==(Kind.BODY,KEY+60000)
+    if managed:
+        assert (p.kind,p.state)==(Kind.WORD,State.IRS_ANSWER)
+    else:
+        assert (p.kind,p.status,p.state)==(Kind.BODY,0x40,State.IRS_BREAKIN)
+    assert p.stream_sample==KEY+60000+round(m.t[Kind.BODY]*FS)
     key_answer(m,rx,p)
     # Check the NORMAL transition with and without transmit capability after
-    # exercising the constructor's hold policy on the refined long and BODY.
+    # exercising the constructor's hold policy on the refined long.
     m.sends_data=data=='body'
     at=AT+2*CYCLE
     r,now=feed(m,rx,Kind.NORMAL,at,0,b'')
@@ -139,7 +149,7 @@ def test_real_refinement_retains_long_gate_then_normal_replaces_it(kind,managed,
         assert m.can_key(p)
     assert p.stream_sample==at+round(m.t[Kind.NORMAL]*FS)
     key_answer(m,rx,p)
-    assert m.breakins==(0 if managed and data=='none' else 1)
+    assert m.breakins==(2 if not managed else 0 if data=='none' else 1)
     assert bytes(a._outbuf)==b'ready'
     assert not m.outbox.inflight and a.tx_acked_bytes==0 and delivered==[b'peer\r']
 

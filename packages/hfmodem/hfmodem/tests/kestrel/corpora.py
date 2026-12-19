@@ -289,7 +289,7 @@ SENSE_REFUSED_EMPTY_BAND = (380.0, 2620.0)
 # offset nothing anywhere in the recording confirms more than 4 of 15 — that is the
 # whole of why the search walked past it, and why `tools/vara_monitor.py`, which has
 # searched +-3 carriers since it was written, names it off the same file. The other
-# six windows reach 4 of 15 at best at every shift: the operator heard the gateway
+# six windows reach 4 of 15 at best at every shift: the gateway was audibly
 # answering more than once, but only this one answer is in the recording.
 #
 # It is this station's own receive recording of a live attempt, so it also carries
@@ -384,8 +384,8 @@ ONAIR_CROWDED_ACK = (evidence.LOGS / "onair"
                      / "20260826T013002Z-W9SSJ-KD0PYG.wav")
 
 # The two 2026-08-26 calls to KB3AC-10 on 3596.5 kHz, and the recordings that say
-# what "no connect-response" was covering. The operator heard the gateway answer
-# calls 2 and 3 on both arms; the first arm's log names one answer and the second
+# what "no connect-response" was covering. The gateway audibly answered calls 2
+# and 3 on both arms; the first arm's log names one answer and the second
 # arm's names none.
 #
 # One burst answers the second call on BOTH arms, 4 ms after this station's

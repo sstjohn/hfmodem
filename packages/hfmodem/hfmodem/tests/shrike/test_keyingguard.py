@@ -3,8 +3,8 @@
 
 """What stands between a rendered burst and the peer's air, read off one session.
 
-The 2026-08-26 WS8EOC arm ended on the operator's ear: they heard this station
-transmitting over the gateway. Its log is the evidence and it is committed beside
+The 2026-08-26 WS8EOC arm ended when this station was heard transmitting over
+the gateway. Its log is the evidence and it is committed beside
 this file, so every figure below is one a run printed rather than one a round
 trip through our own encoder produced.
 

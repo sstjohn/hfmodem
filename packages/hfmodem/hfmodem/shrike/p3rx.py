@@ -425,7 +425,9 @@ def path_for(sl: int, header: p3frame.PacketHeader | None) -> placement.Path:
 
 def decode_at(audio: np.ndarray, start: int, sl: int, *,
               fs: int = FS, Z: dict | None = None,
-              header: p3frame.PacketHeader | None = None) -> P3Packet | None:
+              header: p3frame.PacketHeader | None = None,
+              amplitude_limit: float | None = None,
+              amplitude_power: float = 1.0) -> P3Packet | None:
     """One speed level, one alignment. `start` is the sample of grid row 0.
 
     `Z` is the per-tone baseband, already filtered. Passing it is not an
@@ -446,7 +448,8 @@ def decode_at(audio: np.ndarray, start: int, sl: int, *,
         field, ok = _case0_at(audio, start, rot, fs=fs, Z=Z, header=header,
                               path=path)
     else:
-        chan = _cells(audio, start, path, rot, fs=fs, Z=Z)
+        chan = _cells(audio, start, path, rot, fs=fs, Z=Z,
+                      amplitude_limit=amplitude_limit, amplitude_power=amplitude_power)
         if chan is None:
             return None
         field, ok = rx.decode_frame_softs(placement.deinterleave(chan, path), path)
@@ -481,7 +484,9 @@ def _case0_at(audio: np.ndarray, start: int, rot: float, *,
 
 
 def _cells(audio: np.ndarray, start: int, path: placement.Path, rot: float, *,
-           fs: int = FS, Z: dict | None = None) -> np.ndarray | None:
+           fs: int = FS, Z: dict | None = None,
+           amplitude_limit: float | None = None,
+           amplitude_power: float = 1.0) -> np.ndarray | None:
     """One frame's channel-order softs at `start`, or None off the audio's end.
 
     The demodulation `decode_at` runs, split out so `FieldMemory` can hold the
@@ -492,12 +497,66 @@ def _cells(audio: np.ndarray, start: int, path: placement.Path, rot: float, *,
     try:
         if Z is None:
             return rx.demod_cells(audio, start, path, fs=fs,
-                                  n_rows=path.n_symbols, rot=rot)
+                                  n_rows=path.n_symbols, rot=rot,
+                                  amplitude_limit=amplitude_limit,
+                                  amplitude_power=amplitude_power)
         delay = (rx._pulse(sps).size - 1) // 2
         return rx.cells_from_baseband(Z, start, path, fs=fs, delay=delay,
-                                      n_rows=path.n_symbols, rot=rot)
+                                      n_rows=path.n_symbols, rot=rot,
+                                      amplitude_limit=amplitude_limit,
+                                      amplitude_power=amplitude_power)
     except ValueError:
         return None
+
+
+def _field_median(Z: dict, start: int, path: placement.Path, fs: int) -> float:
+    sps = fs // 100
+    rows = (np.arange(path.n_symbols + 1) - 1) * sps + (rx._pulse(sps).size - 1) // 2
+    products = []
+    for cn, offset in zip(path.tones, path.clock_offsets(sps)):
+        y = Z[cn][start + offset + rows]
+        products.append(np.abs(y[1:] * np.conj(y[:-1])))
+    return float(np.median(products))
+
+
+def recover_timing(audio: np.ndarray, start: int, sl: int, *,
+                   header: p3frame.PacketHeader,
+                   sample: Callable[[int], dict | None],
+                   can_decode: Callable[[], bool], fs: int = FS) -> P3Packet | None:
+    """A bounded amplitude-aware retry after the retained field's CRC failed."""
+    step = fs // 800
+    accepted = []
+    trials = 0
+    path = path_for(sl, header)
+    for shift in (3 * step // 2, 5 * step // 2, -3 * step // 2,
+                  -5 * step // 2, step // 2, -step // 2):
+        if not can_decode():
+            break
+        at = start + shift
+        bank = sample(at)
+        if bank is None:
+            continue
+        # A header-only window has zero median field power. Its weighted
+        # softs are all zero, so further clocks cannot justify a CRC trial.
+        if _field_median(bank, at, path, fs) == 0:
+            return None
+        trials += 1
+        rot, _ = field_rotation(bank, at, path, header.rot, fs=fs)
+        packet = decode_at(audio, at, sl, fs=fs, Z=bank,
+                           header=dataclasses.replace(header, rot=rot),
+                           amplitude_limit=2.0, amplitude_power=1.5)
+        if packet is None:
+            continue
+        # Keep the existing eighth-symbol confirmation distance, comparing
+        # fill and status too; a single lucky CRC cannot promote a failed field.
+        for previous in accepted:
+            if (abs(packet.start - previous.start) == step
+                    and (packet.status, packet.info) == (previous.status, previous.info)):
+                # Body sampling must not move the retained header's packet
+                # identity or the answer raster that already owns its slot.
+                return dataclasses.replace(previous, start=start, trials=trials)
+        accepted.append(packet)
+    return None
 
 
 def field_rotation(Z: dict, start: int, path: placement.Path, near: float, *,
@@ -1596,8 +1655,18 @@ The seventeen alignments on each carrier arrangement are spent only where a
 codeword has already read at zero bit errors of twenty."""
 
 
+class ChangeoverRead(tuple):
+    """`decode_changeover_details`' three values, plus `frame_at`: the sample
+    the accepted read put the frame's phase reference at, None without a CRC."""
+
+    def __new__(cls, field, ok, swapped, frame_at):
+        read = super().__new__(cls, (field, ok, swapped))
+        read.frame_at = frame_at
+        return read
+
+
 def decode_changeover_details(audio: np.ndarray, head_at: int, *, fs: int = FS,
-                             Z: dict | None = None) -> tuple[bytes, bool, bool | None]:
+                             Z: dict | None = None) -> ChangeoverRead:
     """CS3 field, CRC result, and the confirmed physical carrier arrangement.
 
     The arrangement is None when no field validates; it is not inferred from
@@ -1660,8 +1729,60 @@ def decode_changeover_details(audio: np.ndarray, head_at: int, *, fs: int = FS,
         for swapped, at in readers:
             field = at(pos)
             if field is not None and confirmed(at, pos, field):
-                return field, True, swapped
-    return b"", False, None
+                return ChangeoverRead(field, True, swapped, pos)
+    return ChangeoverRead(b"", False, None, None)
+
+
+CHANGEOVER_STEPS = placement.CHANGEOVER_HEAD_SYMBOLS + placement.CHANGEOVER.n_symbols
+"""The changeover burst's differential steps per carrier: 24 behind its phase
+reference for the codeword and run-in, then the frame's 56 rows."""
+
+GRADE_IMBALANCE_DEG_PER_DB = 0.185
+
+
+GRADE_SHIFTS = range(-4 * CONFIRM_STEP, 4 * CONFIRM_STEP + 1, CONFIRM_STEP)
+"""Timings the grade is read at around the accepted frame, half a symbol either
+side. The CRC accepts across several eighths of a symbol and the decoder takes
+the first of them, not the cleanest: on `PIII_Complete_1` the 5.56 s and 64.92 s
+changeovers grade 4.6 and 3.3 degrees where they were accepted and 1.4 and 1.2
+two eighths later, and the stock IRS answered both T."""
+
+
+def changeover_instants(frame_at: int, swapped: bool, *, fs: int = FS,
+                        delay: int = 0) -> dict[int, np.ndarray]:
+    """Each carrier's baseband indices for the burst's 81 pulses, one row per
+    `GRADE_SHIFTS` timing, on the clocks the accepted read used."""
+    sps = fs // 100
+    path = placement.CHANGEOVER
+    tones = (tuple(spec.CARRIER_SWAP[cn] for cn in path.tones) if swapped
+             else path.tones)
+    head = frame_at - placement.CHANGEOVER_HEAD_SYMBOLS * sps + delay
+    pulses = np.add.outer(np.asarray(GRADE_SHIFTS), head + np.arange(CHANGEOVER_STEPS + 1) * sps)
+    return {cn: pulses + lead for cn, lead in zip(tones, path.clock_offsets(sps))}
+
+
+def changeover_grade(Z: dict, frame_at: int, swapped: bool, *, fs: int = FS,
+                     delay: int = 0) -> float:
+    """How cleanly a peer's changeover burst came through, in degrees.
+
+    The IRS answers it by `spec.changeover_answer_level`. The grade is the
+    mean distance of every DBPSK step on both carriers from the nearest quarter
+    turn once their shared offset is removed, plus `GRADE_IMBALANCE_DEG_PER_DB`
+    for each dB one carrier sits below the other, at the cleanest of the
+    `GRADE_SHIFTS` timings.
+    """
+    steps, levels = [], []
+    for cn, idx in changeover_instants(frame_at, swapped, fs=fs, delay=delay).items():
+        y = Z[cn][idx]
+        steps.append(np.angle(y[:, 1:] * np.conj(y[:, :-1])))
+        levels.append(np.median(np.abs(y), axis=1))
+    steps = np.concatenate(steps, axis=1)
+    offset = np.angle(np.exp(2j * steps).sum(axis=1, keepdims=True)) / 2
+    quarter = np.pi / 2
+    off = np.mod(steps - offset, quarter)
+    error = np.degrees(np.minimum(off, quarter - off)).mean(axis=1)
+    imbalance = 20 * np.log10(np.maximum(*levels) / np.maximum(np.minimum(*levels), 1e-12))
+    return float((error + GRADE_IMBALANCE_DEG_PER_DB * imbalance).min())
 
 
 def decode_changeover(audio: np.ndarray, head_at: int, *, fs: int = FS,

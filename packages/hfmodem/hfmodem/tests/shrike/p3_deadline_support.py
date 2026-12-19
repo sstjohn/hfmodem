@@ -347,8 +347,8 @@ class Replay:
         """Slots the runtime's own words say it gave up, on cycles it keyed.
 
         A cycle the ARQ had nothing for keys nothing, and an aim moved on such
-        a cycle costs no transmission -- the operator's standard is the
-        ELIGIBLE slot. A cycle that gave a slot back and then keyed is a miss
+        a cycle costs no transmission -- the standard is the ELIGIBLE
+        slot. A cycle that gave a slot back and then keyed is a miss
         whatever it went on to do with the next one.
         """
         said = ''.join(c['said'] for c in self.cycles if c['keyed'])

@@ -53,7 +53,13 @@ def _spent_link(budget: int | None = None):
 
 def test_a_grant_read_in_the_teardown_is_refused_and_said_out_loud():
     host, _ = _spent_link()
-    assert host.arq.state == State.DISCONNECTING
+    # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd), N5TW
+    # 12-16 21:17Z: the spent retry budget no longer starts the goodbye;
+    # the stock MAXErr of 70 undecoded cycles does.
+    for _ in range(60):
+        assert host.arq.state == State.CONNECTED
+        host.tick()
+    assert host.arq.state == State.DISCONNECTING and host.arq.p1_link_lost
     said = len(host.log_lines)
     host.on_rx_event(GRANT)
 

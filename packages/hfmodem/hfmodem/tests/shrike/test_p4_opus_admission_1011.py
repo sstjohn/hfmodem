@@ -129,21 +129,24 @@ def test_f1_captured_span_refusal_keeps_answer_or_close_owner(boundary, kind):
     else:
         assert retained and all(owners and set(owners) == {AT} and word == 'X27'
                                 for owners, word in retained)
-        assert all(p.word == 'X27' and p.state == p4turn.State.IRS_ANSWER
-                   and p.accepted_target == AT for p in before)
+        # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+        # this is our captured flight with synthetic span refusals. A refused
+        # take cannot spend the receipt in a later slot that was not read.
+        assert all(p.word == 'V27'
+                   and p.state == p4turn.State.IRS_ANSWER
+                   and p.accepted_target is None for p in before)
+        assert all(p.ack_identity is None and not p.current_slot_accepted for p in before)
         if not before:
             # A new CRC can precede the deferred answer's next retry slot.
             # Its earlier answer may then supersede that refused proposal.
             assert (kind, boundary) == ('deferred', 'final')
-            assert refused[0].word == 'X27' and refused[0].accepted_target == AT
+            assert refused[0].word == 'V27' and refused[0].accepted_target is None
+            assert refused[0].ack_identity is None and not refused[0].current_slot_accepted
             assert fresh_at+163200 < refused[0].stream_sample+CYCLE
         assert not acquisitions
-    # The 0x42 is robust LONG: its toggle partner is V27. A refused
-    # acquisition/deferred-final answer never keys the preceding X27, so
-    # those chains still start with X27; otherwise the new packet toggles
-    # the already keyed X27 to V27. Repeats must retain that packet's ACK.
-    fresh_word = ('X27' if kind == 'acquisition' or (kind, boundary) == ('deferred', 'final')
-                  else 'V27')
+    # The checked 0x42 earns X27: earlier unread slots held V27 or requested
+    # the turn, without taking the refused receipt.
+    fresh_word = 'X27'
     assert [(p.stream_sample, p.word, p.accepted_target) for p in fresh] == [
         (8731525, fresh_word, LONG42_ONSETS[0])]
     assert all(p.word == fresh_word and p.state == p4turn.State.IRS_ANSWER

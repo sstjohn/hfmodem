@@ -12,13 +12,12 @@ from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, machine, propose_ack
 
 
 def test_ws8eoc_unread_long_keys_every_slot():
-    # The tape answers the V27s keyed on the day to c1; the second copy of c1
-    # here draws X27 (mon 4064.474 X27, 4068.219 V27 to one chirp), and from
-    # there only the slots are pinned.
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: the repeated
+    # c1 retains its first taking V27.
     probe = replay('ws8eoc-repeat-word', 45.72)
     keys = tapes.keyed(probe)
     assert len(keys) == 24 and all(key['kind'] == Kind.WORD for key in keys)
-    assert [key['word'] for key in keys[:4]] == ['V27', 'X27', 'V27', 'X27']
+    assert [key['word'] for key in keys[:4]] == ['V27', 'X27', 'V27', 'V27']
     assert all(abs(key['at'] / FS - (14.434 + index * 1.25)) < .015
                for index, key in enumerate(keys[:-1]))
     assert abs(keys[-1]['at'] / FS - 45.658) < .015
@@ -91,7 +90,8 @@ def test_a_repeat_request_is_repeated_across_a_long_form_change():
 
 def test_decoded_long_after_control_and_repeat_draws_a_changed_word():
     # k0049 1650-1654: an empty slot keys the register; S2 3.112: the next
-    # packet read draws the other word, a copy of it the other again.
+    # packet read draws the other word. Class B / rule 3, WS8EOC-80
+    # 12-17 14:14:47Z: its checked repeat retains that taking word.
     m, _ = machine(role='irs')
 
     def answer(reg):
@@ -119,4 +119,4 @@ def test_decoded_long_after_control_and_repeat_draws_a_changed_word():
     decoded = answer(ack_frame(647040, b'third', 3, Kind.LONG))
     assert decoded.word == 'V27'
     repeated = answer(ack_frame(827040, b'third', 3, Kind.LONG))
-    assert repeated.word == 'X27'
+    assert repeated.word == 'V27'

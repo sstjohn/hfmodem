@@ -19,10 +19,11 @@ from .lzhuf import LzhufError, compress, decompress
 from .message import Attachment, Message, MessageError, compose
 from .session import (CLIENT_SID, B2FSession, secure_login_response,
                       sid_line)
+from .store import InboxStore
 
 __all__ = [
     "Attachment", "B2FSession", "CLIENT_SID", "LzhufError", "MailClient",
-    "MailExchange", "Message", "MessageError", "compose", "compress",
+    "MailExchange", "InboxStore", "Message", "MessageError", "compose", "compress",
     "decompress", "load_outbound", "progress_to_stdout",
     "secure_login_response", "sid_line", "summarize", "write_inbox",
 ]

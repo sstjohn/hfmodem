@@ -21,7 +21,8 @@ from hfmodem.tests.station.recording_live_support import OTHER
 @pytest.fixture
 def rtty_owner(stage4, monkeypatch):
     owners = []
-    monkeypatch.setattr(qso.rtty, 'Stream', lambda **k: NS(feed=lambda *a, **k: None, events=[]))
+    monkeypatch.setattr(qso.rtty, 'Stream', lambda **k: NS(feed=lambda *a, **k: None, events=[],
+                                                           reverse=False, automatic=True))
     def make(policy='contacts', name='rtty', log=None):
         monkeypatch.setenv('HFMODEM_RECORDING', policy)
         directory = stage4.root / name

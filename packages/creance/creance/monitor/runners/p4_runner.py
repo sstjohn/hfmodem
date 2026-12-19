@@ -32,6 +32,13 @@ window's spectrogram is fitted to the chirp's carrier pair first
 (`detector.chirp_carrier`, a few milliseconds), and where a pair stands clear
 of noise off the nominal centre, the header search runs again around it.
 
+Every normal-short burst is decoded as `P4-FRAME`, CONFIRMED on its CRC, at
+any level and wherever its carrier sits within 700 Hz of the centre
+(`p4oracle.read_normal`); the decoded frame replaces the burst's `P4-NORMAL`.
+NC3Z's chat on 12-19 ran at SL8 504 Hz up, where `pactor4 monitor` named only
+the answer words. The first read searches the whole span (about 0.3 s a burst);
+later ones start at the carrier the last one found (about 0.05 s).
+
 ``--centre HZ`` makes this a track's instance: the audio is cut to ``--bw`` around
 that centre and moved to 1500 Hz, and the offset is reported from where the
 track sits.
@@ -119,6 +126,39 @@ def spread(audio, t0: float) -> dict | None:
     return normalize(t0 + at / FS, "P4-SPREAD", f"SF-16 spread {score:.3f}")
 
 
+def frames(audio, t0: float, shift) -> list[dict]:
+    """Every CRC-valid PACTOR-4 frame in ``audio``, read by the offline field
+    reader (`pchat_watch.pactor.p4_fields`): the receiver's own windows, and
+    every normal-short off its own training lattice."""
+    from pchat_watch.pactor import p4_fields
+
+    return [_frame(row, t0, shift) for row in p4_fields(audio, FS)]
+
+
+def normals(audio, t0: float, shift, carrier: float | None) -> tuple[list[dict], float | None]:
+    """Each normal-short in ``audio`` decoded at whatever carrier and level its
+    link is on, and the carrier to look at first next time. This is the live
+    frame reader: a stock link climbs to SL8 within seconds, and is seldom on
+    the operator's centre."""
+    from pchat_watch.pactor import p4_normals
+
+    rows = p4_normals(audio, FS, carrier)
+    return [_frame(row, t0, shift) for row in rows], rows[-1]["cfo_hz"] if rows else carrier
+
+
+def _frame(row: dict, t0: float, shift) -> dict:
+    size = len(row["raw_hex"]) // 2
+    level = f"SL{row['level']} " if row["level"] is not None else ""
+    det = normalize(t0 + row["offset_s"], "P4-FRAME",
+                    f"{level}{row['packet_kind']} {size}B status=0x{row['status']:02x}"
+                    f"  [CRC valid]" + (f"; {row['reason']}" if row["reason"] else ""),
+                    None if row.get("cfo_hz") is None else shift(row["cfo_hz"]),
+                    grade=CONFIRMED)
+    det.update(packet=[row["level"], row["status"], row["raw_hex"], True],
+               text_lines=[row["body"]] if row["body"] else [])
+    return det
+
+
 def main(argv: list[str] | None = None) -> int:
     sys.path.insert(0, str(Path.cwd() / "tools"))
     import numpy as np
@@ -130,15 +170,19 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--centre", type=float)
     ap.add_argument("--bw", type=float, default=BW_HZ)
+    ap.add_argument("--exhaustive", action="store_true",
+                    help="for a recording: the track's header search over the whole band, "
+                         "every block's bursts named, and every CRC-valid frame read")
     args = ap.parse_args(argv)
     chan = tuned(args.centre, args.bw)
     shift = chan.offset if chan else (lambda hz: hz)
-    search = TRACK_OFFSET_HZ if chan else MAX_OFFSET_HZ
+    search = TRACK_OFFSET_HZ if chan or args.exhaustive else MAX_OFFSET_HZ
 
     buf = np.zeros(0)
     base = 0                       # global sample index of buf[0]
     done = 0                       # samples from base already decoded
     emitted: list[tuple[float, str]] = []
+    carrier: float | None = None
     block, lookback = int(BLOCK_S * FS), int(LOOKBACK_S * FS)
     whole = round(p4chirp.PACKET_S * FS)
 
@@ -146,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         return "P4-CHIRP" if kind.startswith("P4-CHIRP") else kind
 
     def decode(lo: int, hi: int, final: bool) -> None:
-        nonlocal emitted
+        nonlocal emitted, carrier
         audio = buf[lo:hi]
         t0 = (base + lo) / FS
         events = detector.chirp_events(audio, search)
@@ -158,20 +202,29 @@ def main(argv: list[str] | None = None) -> int:
                            shift(ev["offset_hz"]))
                  for ev in events
                  if final or ev["t"] * FS + whole <= len(audio)]
-        if (sp := spread(buf[max(lo, done):hi], (base + max(lo, done)) / FS)):
+        sp = spread(buf[max(lo, done):hi], (base + max(lo, done)) / FS)
+        if args.exhaustive:
+            found += frames(audio, t0, shift)
+        else:
+            # A burst the last block cut short began under a second before it ended.
+            fresh = max(lo, done - FS)
+            read, carrier = normals(buf[fresh:hi], (base + fresh) / FS, shift, carrier)
+            found += read
+        if sp or args.exhaustive:
             named, other = bursts(buf[lo:hi], t0, final)
             found += named
-            if not named:
+            if sp and not named:
                 found.append(dict(sp, detail=sp["detail"] + (
                     f"; its bursts read {', '.join(sorted(set(other)))}"
                     if other else "")))
+        # A decoded frame says more than the training lock that named its burst.
+        emitted += [(d["t"], "P4-NORMAL") for d in found if d["kind"] == "P4-FRAME"]
         for det in sorted(found, key=lambda d: d["t"]):
             t, k = det["t"], family(det["kind"])
             if not any(k == pk and abs(t - pt) < DEDUP_S for pt, pk in emitted):
                 emitted.append((t, k))
                 _emit(det)
-        if chan:
-            _emit({"heard": round((base + hi) / FS - LOOKBACK_S, 3)})
+        _emit({"heard": round((base + hi) / FS - LOOKBACK_S, 3)})
         cutoff = (base + hi) / FS - (BLOCK_S + LOOKBACK_S)
         emitted = [(t, k) for t, k in emitted if t > cutoff]
 
@@ -183,6 +236,8 @@ def main(argv: list[str] | None = None) -> int:
             base += keep
             done -= keep
 
+    if not chan:
+        _emit({"heard": 0.0})
     stdin = sys.stdin.buffer
     while True:
         raw = stdin.read(READ_BYTES)

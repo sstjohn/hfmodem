@@ -7,13 +7,14 @@ VE3KPG exchanged mail in long cycles and closed normally. The older progress
 entries below are dated history, not current blockers. See [status](STATUS.md#pactor),
 [P3 operation](pactor3-operation.md) and the
 [long-cycle exchange](../evidence/pactor3-ve3kpg-1116/README.md).
-Current entry, delayed-trial ACK, safe descent, tail close and staged runtime
-changes are **not yet flown**. Reliability across gateways remains open.
+P3 mail has since moved through several gateways; the 0.9.1 changeover and
+acknowledgement changes come from the December 17–18 contacts. Reliability
+across gateways remains open.
 
 
-The demonstrated PACTOR mail transfers use PACTOR-1 and PACTOR-3, with one
-PACTOR-4 send. PACTOR-4 is alpha: its first Winlink message has been delivered
-through an SCS gateway. See [PACTOR-4 limits](STATUS.md#pactor-4).
+The demonstrated PACTOR mail transfers use PACTOR-1, PACTOR-3 and PACTOR-4.
+PACTOR-4 is beta: mail has been sent and received through SCS gateways. See
+[PACTOR-4 limits](STATUS.md#pactor-4).
 
 Select the radio with `HFMODEM_RIG=ftdx10` or `--rig ftdx10` where offered;
 use `ft891` for the FT-891. `HFMODEM_STATION` selects the station TOML. Explicit

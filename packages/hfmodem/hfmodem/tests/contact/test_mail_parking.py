@@ -125,7 +125,7 @@ def test_linked_legacy_subject_beginning_with_callsign_is_not_a_destination():
     assert d.session.parking.store.get(row['id'])['state'] == 'delivered'
 
 
-def test_release_line_send_saves_custody_before_incomplete_frame_refusal(tmp_path):
+def test_release_line_send_warns_on_incomplete_frame_and_saves_custody(tmp_path):
     from hfmodem.contact.mail_parking import ParkedStore
     d = Desk(mailbox=tmp_path)
     off_channel_link(d, 'N0XYZ')
@@ -135,15 +135,15 @@ def test_release_line_send_saves_custody_before_incomplete_frame_refusal(tmp_pat
     d.host.client._messages.pending.extend(b'partial')
     before = list(d.host.data.sent)
     d.session.command('.')
-    assert d.host.data.sent == before
+    assert len(d.host.data.sent) == len(before) + 1
     assert any('incomplete incoming application frame' in line for line in d.said)
     d.session.parking.store.close()
     restarted = ParkedStore(tmp_path)
     try:
         row, = restarted.records
         assert (row['subject'], row['body'], row['composed_utc'], row['state'], row['origin']) == (
-            'retained subject', 'retained body', composed, 'queued', 'direct')
-        assert row['attempts'] == 0 and row['owner'] == 'W9SSJ' and row['to'] == 'N0XYZ'
+            'retained subject', 'retained body', composed, 'uncertain', 'direct')
+        assert row['attempts'] == 1 and row['owner'] == 'W9SSJ' and row['to'] == 'N0XYZ'
     finally:
         restarted.close()
 
@@ -202,6 +202,17 @@ def test_missing_tme_dedup_only_within_contact():
     assert all(row['dedup_key'] is None for row in d.session.parking.store.records)
 
 
+def refused_short_count(d):
+    # Class B, f774ddd2d (P1 session 021 message 126): a VMail count covers
+    # its closing '>' as the peer's does. A count one short is a framing error
+    # or an unrecognized envelope, never custody or an SMR.
+    assert not d.session.parking.store.records
+    assert '5 <SMR>' not in d.texts
+    assert (any(event.kind == 'peer_protocol_error'
+                and 'Invalid VARA chat message length' in event.raw for event in d.host.events)
+            or any('Unrecognized VMail envelope' in line for line in d.said))
+
+
 @pytest.mark.parametrize('prefix', ['', '<TL>\r\n', '<QSYR>\r\n'])
 @pytest.mark.parametrize('inside', [False, True])
 def test_aggregates_at_every_byte_split_keep_one_custody_ack_and_next_frame(prefix, inside):
@@ -217,6 +228,10 @@ def test_aggregates_at_every_byte_split_keep_one_custody_ack_and_next_frame(pref
             assert not d.session.parking.store.records
         d.host.data.incoming.append(wire[split:] + v.frame_message('next frame'))
         d.tick()
+        if not inside:
+            refused_short_count(d)
+            d.session.parking.store.close()
+            continue
         assert len(d.session.parking.store.records) == 1
         assert d.texts[before:].count('5 <SMR>') == 1
         assert [event.raw for event in d.host.events if event.kind == 'message'][-2:] == [text, 'next frame']
@@ -253,6 +268,10 @@ def test_tl_mail_aggregate_satisfies_responder_and_custody_at_every_split(inside
         d.host.data.incoming.append(wire[split:] + v.frame_message('de N0TEST <R-05>'))
         d.tick()
         d.drive()
+        if not inside:
+            refused_short_count(d)
+            d.session.parking.store.close()
+            continue
         assert d.session.steps is None and d.flow.dial == 14107250
         assert d.texts.count('6 <QSYR>') == 1
         assert d.texts.count('5 <SMR>') == 1
@@ -272,6 +291,9 @@ def test_qsyr_mail_aggregate_satisfies_requester_and_custody(inside):
             d.host.data.incoming.extend(bytes([byte]) for byte in wire)
     d.host.data.respond = reply
     d.do('/call KE8PLM')
+    if not inside:
+        refused_short_count(d)
+        return
     assert d.session.steps is None and d.flow.dial != d.session.calling_hz
     assert d.texts.count('5 <SMR>') == 1
     assert len(d.session.parking.store.records) == 1
@@ -329,7 +351,7 @@ def test_negative_ack_retains_custody_and_stops_fifo_for_current_link(ack):
     assert len(mail_wires(d)) == 1
 
 
-def test_timeout_keeps_ack_owner_blocks_new_send_and_accepts_late_smr():
+def test_timeout_keeps_automatic_mail_gated_but_operator_send_warns_and_queues():
     d = Desk()
     first = queued(d, subject='first')
     queued(d, subject='second')
@@ -338,13 +360,16 @@ def test_timeout_keeps_ack_owner_blocks_new_send_and_accepts_late_smr():
     d.tick()
     assert d.session.parking.store.get(first['id'])['state'] == 'uncertain'
     assert d.session.mail_ack.state == 'unresolved'
-    d.session.command('/vmail send blocked')
-    d.session.command('not admitted')
+    assert len(mail_wires(d)) == 1
+    d.session.command('/vmail send requested')
+    d.session.command('operator body')
     d.session.command('.')
-    assert len(mail_wires(d)) == 1
+    assert len(mail_wires(d)) == 2
+    assert any(line.startswith('Warning:') for line in d.said)
     d.receive('<SMR>')
-    assert d.session.parking.store.get(first['id'])['state'] == 'delivered'
-    assert len(mail_wires(d)) == 1
+    assert d.session.parking.store.get(first['id'])['state'] == 'uncertain'
+    assert d.session.parking.store.records[-1]['state'] == 'in_flight'
+    assert any('attribution is ambiguous' in line for line in d.said)
 
 
 def test_cancellation_inflight_keeps_owner_and_honors_smr():
@@ -392,20 +417,17 @@ def test_delayed_email_smr_cannot_complete_parked_or_direct_mail(action):
     queued(d, subject='parking stays queued')
     d.session.parking.start_delivery()
     d.tick()
-    d.session.command('/vmail send direct must wait')
-    d.session.command('no second SM transaction')
-    d.session.command('.')
-    assert len(mail_wires(d)) == 1 and b'<EG>' in mail_wires(d)[0]
-    d.receive('<SMR>')
-    assert d.session.mail_ack.kind == 'email' and d.session.mail_ack.busy
-    assert all(row['state'] == 'queued' for row in d.session.parking.store.records)
-    assert any(event.get('event') == 'vmail_accepted' for event in d.kinds('email'))
-    if action == 'er_before_smr':
-        assert 'gateway reported email sent' in d.session.email.phase
-    else:
-        d.receive('<ER>')
-        assert any(event.get('event') == 'gateway_reported_sent' for event in d.kinds('email'))
     assert len(mail_wires(d)) == 1
+    d.session.command('/vmail send operator request')
+    d.session.command('second transaction')
+    d.session.command('.')
+    assert len(mail_wires(d)) == 2 and b'<EG>' in mail_wires(d)[0]
+    assert any(line.startswith('Warning:') for line in d.said)
+    d.receive('<SMR>')
+    assert d.session.mail_ack.kind == 'direct' and d.session.mail_ack.busy
+    assert d.session.parking.store.records[-1]['state'] == 'in_flight'
+    assert any('attribution is ambiguous' in line for line in d.said)
+    assert d.session.parking.store.records[-2]['state'] == 'queued'
 
 
 def test_peek_is_explicit_negative_answer_once_per_complete_top_level_message():

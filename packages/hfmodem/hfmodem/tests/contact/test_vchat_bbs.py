@@ -63,7 +63,7 @@ def test_rejection_and_no_implicit_retry():
 
 
 @pytest.mark.parametrize('state', ['unlinked', 'cf', 'exchange'])
-def test_list_guard_sends_nothing(state):
+def test_list_warns_on_policy_and_refuses_without_link(state):
     desk = Desk() if state == 'unlinked' else linked()
     if state == 'cf':
         desk.flow.dial = desk.session.calling_hz
@@ -71,8 +71,11 @@ def test_list_guard_sends_nothing(state):
         desk.session.steps = iter([.1])
     before = desk.texts[:]
     desk.session.command('/bbs list')
-    assert desk.texts == before
-    assert desk.said[-1].startswith('BBS list queued' if state == 'cf' else 'error:')
+    if state == 'unlinked':
+        assert desk.texts == before and desk.kinds('error')
+    else:
+        assert desk.texts[-1] == '5 <BLR>'
+        assert any(line.startswith('Warning:') for line in desk.said)
 
 
 def test_stop_cancels_wait_but_does_not_claim_request_unsent():
@@ -111,22 +114,22 @@ def test_bye_and_quit_remain_available_during_bbs_wait():
         assert sum('<BLR>' in text for text in desk.texts) == 1
 
 
-def test_get_requires_a_current_directory():
+def test_number_without_directory_requires_a_filename():
     desk = linked()
     desk.session.command('/bbs get 1')
     assert desk.texts == []
-    assert 'Run /bbs list' in desk.said[-1]
+    assert 'no directory on this link; name the file' in desk.said[-1]
     with pytest.raises(ValueError):
         v.emit_tag('BG', 'hello.txt')
 
 
-def test_explicit_tag_uses_the_same_calling_frequency_guard():
+def test_explicit_tag_warns_and_lists_on_calling_frequency():
     desk = linked()
     desk.session.intent = 'call'
     desk.flow.dial = desk.session.calling_hz
     desk.session.command('/tag BLR')
-    assert desk.texts == []
-    assert 'QSY off' in desk.said[-1]
+    assert desk.texts == ['5 <BLR>']
+    assert any('Warning:' in line and 'QSY off' in line for line in desk.said)
 
 
 def test_directory_row_limit_and_tag_argument_validation():
@@ -138,15 +141,15 @@ def test_directory_row_limit_and_tag_argument_validation():
     assert 'takes no value' in desk.said[-1]
 
 
-@pytest.mark.parametrize('intent, said', [('call', 'QSY off'), (None, 'BBS list queued')])
+@pytest.mark.parametrize('intent', ['call', None])
 @pytest.mark.parametrize('frequency', v.CALLING_HZ.values())
-def test_list_waits_off_every_configured_calling_frequency(frequency, intent, said):
+def test_list_warns_on_every_configured_calling_frequency(frequency, intent):
     desk = linked()
     desk.session.intent = intent
     desk.flow.dial = frequency
     desk.session.command('/bbs list')
-    assert desk.texts == []
-    assert said in desk.said[-1]
+    assert desk.texts == ['5 <BLR>']
+    assert any('Warning:' in line and 'calling frequency' in line for line in desk.said)
 
 
 @pytest.mark.parametrize('ending', ['disconnect', 'eof'])
@@ -173,7 +176,7 @@ def test_incomplete_list_is_retained_but_never_rendered(ending):
     assert not any('files (sizes in bytes)' in line for line in desk.said)
 
 
-def test_mail_transaction_blocks_bbs_client_directory_and_file_offer():
+def test_mail_transaction_warns_and_allows_bbs_directory_and_named_offer():
     from hfmodem.tests.contact.test_vchat_cf_qsy import advance_mail, parked
     desk = linked()
     parked(desk, 'OH8XAT')
@@ -181,9 +184,10 @@ def test_mail_transaction_blocks_bbs_client_directory_and_file_offer():
     assert desk.session.mail_ack.busy
     before = list(desk.texts)
     desk.session.command('/bbs list')
-    desk.session.command('/bbs get 1')
-    assert desk.texts == before
-    assert not desk.session._bbs_waiting and not desk.session.files.active
+    desk.session.command('/bbs get weather.txt')
+    assert desk.texts[len(before):] == ['5 <BLR>', '16 <BG:weather.txt>']
+    assert desk.session.files.active
+    assert any(line.startswith('Warning:') for line in desk.said)
 
 
 @pytest.mark.parametrize('parking', [False, True])
@@ -235,11 +239,83 @@ def test_remote_bbs_view_pauses_forwarding_refuses_deposits_and_resumes_on_exit(
     assert desk.session.parking.store.get(row['id'])['state'] == 'in_flight'
 
 
-def test_vara_still_refuses_bbs_on_the_calling_frequency_without_the_pactor_warning():
+def test_vara_bbs_on_calling_frequency_warns_and_requests_directory():
     desk = linked()
     desk.session.intent = 'call'
     desk.flow.dial = desk.session.calling_hz
     desk.session.command('/bbs list')
-    assert desk.texts == []
-    assert desk.said[-1] == 'error: BBS list requires QSY off the calling frequency first; /qsy SLOT moves this link'
+    assert desk.texts == ['5 <BLR>']
+    assert any('Warning:' in line and 'calling frequency' in line for line in desk.said)
     assert not any('unverified over PACTOR' in line for line in desk.said)
+
+
+@pytest.mark.parametrize('mode', ['get', 'request'])
+@pytest.mark.parametrize('directory', ['missing', 'rejected', 'stale', 'different-name'])
+def test_named_file_warns_and_queues_without_a_matching_listing(mode, directory):
+    desk = linked()
+    if directory == 'rejected':
+        desk.session.command('/bbs list')
+        desk.receive('<BLJ>')
+    elif directory in ('stale', 'different-name'):
+        desk.session.files.listed([v.BBSFile('other.txt', '2026-01-01', 1)])
+        if directory == 'stale':
+            desk.session.files.list_generation -= 1
+    before = len(desk.texts)
+    desk.session.command(f'/bbs {mode} weather.txt')
+    assert desk.texts[before:] == ['16 <BG:weather.txt>']
+    assert desk.session.files.waiting
+    assert any('Warning:' in line and 'not from a listing' in line for line in desk.said)
+
+
+
+def test_named_offer_on_calling_frequency_during_opening_warns_and_queues():
+    desk = linked()
+    desk.flow.dial = desk.session.calling_hz
+    desk.session._opening = True
+    desk.session.command('/bbs offer weather.txt')
+    assert desk.texts == ['16 <BG:weather.txt>']
+    assert desk.session.files.waiting
+    assert any('Warning:' in line and 'calling frequency' in line and 'settled' in line
+               for line in desk.said)
+
+
+
+@pytest.mark.parametrize('command', ['/bbs request second.txt', 'operator text'])
+def test_pending_offer_warns_and_allows_the_next_operator_command(command):
+    desk = linked()
+    desk.session.command('/bbs request first.txt')
+    desk.session.command(command)
+    assert len(desk.texts) == 2
+    expected = 'second.txt' if command.startswith('/bbs') else 'operator text'
+    assert expected in desk.texts[-1]
+    assert any('Warning:' in line and 'offer request is pending' in line for line in desk.said)
+
+
+@pytest.mark.parametrize('phase', ['opaque', 'receiving'])
+def test_active_binary_stream_keeps_its_owner_when_another_file_is_requested(phase):
+    from hfmodem.contact import chat_state as state
+    from hfmodem.tests.contact.test_chat_controller import adapter, execute
+    desk, port, _ = adapter(connected=True)
+    setattr(desk.session.files, phase, True)
+    before = list(desk.texts)
+    _, result = execute(port, state.BBSRequest('other.txt'))
+    assert result.state == 'refused'
+    assert desk.texts == before and getattr(desk.session.files, phase)
+
+
+
+@pytest.mark.parametrize('typed', [False, True])
+def test_unresolvable_number_keeps_the_pending_offer_request(typed):
+    from hfmodem.contact import chat_state as state
+    from hfmodem.tests.contact.test_chat_controller import adapter, execute
+    desk, port, _ = adapter(connected=True)
+    first, _ = execute(port, state.BBSRequest('first.txt'))
+    recorder = desk.session.files.recorder
+    if typed:
+        _, result = execute(port, state.BBSRequest('1'))
+        assert result.state == 'refused'
+    else:
+        desk.session.command('/bbs request 1')
+    assert first.id not in port._results
+    assert desk.session.files.recorder is recorder and desk.session.files.waiting
+    assert desk.texts == ['14 <BG:first.txt>']

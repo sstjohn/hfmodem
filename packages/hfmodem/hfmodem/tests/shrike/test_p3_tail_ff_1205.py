@@ -103,15 +103,16 @@ def test_recorded_tail_waits_for_ff_and_sends_fq_without_tail_credit(
     cycle(host, 6)
     assert wire.frames[-1] == (False, 2, 3, field[:keep])
     peer.receive(wire.frames[-1])
-    # Synthetic qualified repeats inside the tail exercise trunk's
-    # established-stall downshift and break the run of echoes.
+    # Class B P3-DESC-1217: synthetic repeats break the echo run, but cannot
+    # invent an established-level descent without the IRS's CS5. All exact
+    # original-byte, FF, FQ and uncertainty assertions below still apply.
     for _ in range(stall_requests):
         cycle(host, 1)
         peer.receive(wire.frames[-1])
         assert a._inflight.payload == field and not a._outbuf
         assert a.tx_acked_bytes == host.sent_total == 0
         assert not a.terminal_pending
-    copy = (False, 1, 3, field[:5]) if stall_requests else (False, 2, 3, field[:keep])
+    copy = (False, 2, 3, field[:keep])
     assert wire.frames[-1] == copy
     for n in range(1, len(cs6)):
         cycle(host, 6)

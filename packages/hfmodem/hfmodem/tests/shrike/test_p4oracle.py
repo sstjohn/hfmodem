@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Every probe window reads back as the answer to the chirp before it."""
-from hfmodem.tests.evidence import optional_path as evidence_path
+from hfmodem.tests.evidence import optional_path as evidence_path, require_input
 import json
 from pathlib import Path
 
@@ -94,6 +94,30 @@ def test_a_normal_short_is_named_off_its_lattice():
     assert reply['root'] is None and reply['header_score'] is None
     assert 'training lattice' in p4oracle.lines(
         p4oracle.query(1, 0x63, 0, 0, _place(_quiet(4.0), _short_packet(), 0.5)))[0]
+
+
+@pytest.mark.parametrize('name,level,status,text', [
+    ('nc3z-1219-sl8-normal-504hz.wav', '8', 0x12,
+     b'115 OK, going to disconnect and then if you could try that after. '
+     b'You should also decode the one que up on this band.~#'),
+    ('nc3z-1219-sl5-normal-504hz.wav', '5', 0x12, b'6 &IT&~#'),
+])
+def test_an_off_centre_normal_short_reads_at_its_own_level(name, level, status, text):
+    """NC3Z's chat on 14117.0 kHz, 12-19 17:34-17:35Z: 504 Hz above the centre,
+    and on the lattice's next alias up from where the trainings lock."""
+    from hfmodem.shrike import compress, spec
+    rate, pcm = wavfile.read(require_input(Path(__file__).parent / 'fixtures' / name))
+    read = p4oracle.read_normal(pcm / 32768., rate)
+    assert (read.level, read.frame.status.byte) == (level, status)
+    assert abs(read.cfo_hz - 504) < 3 and abs(read.first / rate - .28) < .02
+    assert compress.Supervisor().feed(compress.decompress(
+        read.frame.data, read.frame.status.source_mode, spec.Protocol.PACTOR3)) == text
+    assert p4oracle.read_normal(pcm / 32768., rate, cfo_hz=read.cfo_hz).frame == read.frame
+
+
+def test_no_normal_is_read_from_noise_or_a_robust_burst():
+    assert p4oracle.read_normal(_quiet(1.2, seed=5)) is None
+    assert p4oracle.read_normal(_robust(85)) is None
 
 
 @pytest.mark.parametrize('symbols,expected', [

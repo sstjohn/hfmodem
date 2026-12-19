@@ -42,6 +42,22 @@ def event(kind, **fields):
         stream.write(json.dumps(dict(kind=kind, at=time.monotonic(), **fields)) + '\n')
 
 
+def end_with_owner():
+    """End this process group as soon as the test process that started it is gone.
+
+    Stations and Pat run in sessions of their own, so a worker killed before its
+    teardown (a cancelled partition) would otherwise orphan them.
+    """
+    owner = os.environ.get('HFMODEM_PAT_TEST_OWNER')
+    if owner is None or os.getpgrp() != os.getpid():
+        return
+    def watch():
+        while os.getppid() == int(owner):
+            time.sleep(.05)
+        os.killpg(os.getpid(), signal.SIGKILL)
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def leak_in_group():
     read_fd, write_fd = os.pipe()
     try:
@@ -223,7 +239,10 @@ def fake_station():
 
 
 if __name__ == '__main__':
+    if sys.argv[1] in ('pat', 'station'):
+        end_with_owner()
     if sys.argv[1] == 'supervisor':
+        os.environ['HFMODEM_PAT_TEST_OWNER'] = str(os.getpid())
         from hfmodem import cli
         from hfmodem.operator import pat
         pat.build_metadata = lambda *a, **kw: ''

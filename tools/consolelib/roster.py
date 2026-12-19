@@ -14,6 +14,8 @@ import json
 import math
 import random
 import re
+from datetime import datetime, timezone
+from pathlib import Path
 
 from hfmodem.core.band import DIAL_OFFSET_HZ
 
@@ -158,6 +160,21 @@ def rank(mode, peer, args):
 def peer_for(mode, name, band, args=None):
     """One channel, named by call or by full ID, on a band or on the only band it has."""
     listed = peers(mode)
+    if name.lower() == 'last':
+        from . import logbook
+        history = logbook.records(mode)
+        if not history:
+            raise ValueError(f'No previous {mode.name} channel in the arm history.')
+        previous = history[0]
+        matches = [p for p in listed if same_channel(p, previous)]
+        if len(matches) != 1:
+            raise ValueError('Last channel is missing or ambiguous in the current roster.')
+        previous_peer = matches[0]
+        if band is not None and band != previous_peer['band_m']:
+            raise ValueError('--band differs from the last channel.')
+        name = previous_peer['id']
+        if args is not None and hasattr(args, 'bw') and args.bw is None:
+            args.bw = (previous.get('adjustments') or {}).get('bw_hz', previous_peer.get('bw_hz'))
     if not listed:
         raise ValueError(f'No {mode.name} peers. Run console data init, then console data import-roster {mode.name} FILE.')
     wanted = name.upper()
@@ -171,6 +188,8 @@ def peer_for(mode, name, band, args=None):
                          f'{len(matches)}. Run `console {mode.name} peers` and use a full '
                          f'ID such as {listed[0]["id"]}.')
     peer = matches[0]
+    if args is not None and hasattr(args, 'bw') and args.bw is None and mode.name == 'vara':
+        args.bw = peer['bw_hz']
     if peer['dial_hz'] != peer['centre_hz'] - DIAL_OFFSET_HZ:
         raise ValueError(f'{peer["id"]} has a dial that is not its centre minus '
                          f'{DIAL_OFFSET_HZ} Hz.')
@@ -315,8 +334,8 @@ def reshuffle(calls, bands):
     exactly as a fixed order confounds the station with it. Grouping by mode
     confounds the mode with it the same way. A band hop costs what a within-band
     hop costs -- `RETUNE_S`, two seconds -- because the station's tuner recalls a
-    stored match on its own; a mode hop costs a rigctld stop or start, which the
-    operator has said to spend.
+    stored match on its own; a mode hop costs a rigctld stop or start, spent rather
+    than leave the mode confounded with the hour.
 
     A channel still keeps its own arms together, in the order the line asked for
     them, because that is what `campaign.preview` promises a reader. What is
@@ -335,14 +354,152 @@ def offset(peer):
     return f' {peer["offset_hz"]:+d} Hz' if peer.get('offset_hz') else ''
 
 
-def spell_peers(mode):
-    for peer in peers(mode):
-        said = (peer.get('last_result') or peer.get('latest_activity_utc')
-                or 'never called from here')
-        if 'pactor_levels' in peer:
-            levels = peer['pactor_levels']
-            said = ('P' + ','.join(map(str, levels)) if levels else 'P?') + '  ' + said
-        yield (f'{peer["id"]:12} centre {peer["centre_hz"]}{offset(peer)} dial {peer["dial_hz"]}  '
-               f'{said}')
+def peer_arguments(parser):
+    parser.add_argument('--band', type=int, metavar='N', help='band in metres')
+    parser.add_argument('--level', help='advertised P1–P4 for PACTOR; bandwidth in Hz for other modes')
+    parser.add_argument('--open-now', action='store_true', help='channels open at the current UTC hour')
+    parser.add_argument('--near', type=float, metavar='MILES', help='within this distance of the station grid')
+    parser.add_argument('--auto-ok', action='store_true', help='whole mode emission, with drift, within a Part 97.221 automatic segment')
+    parser.add_argument('--best', nargs='?', const=5, type=int, metavar='N', help='show only the top N channels (default 5)')
+
+
+def same_channel(peer, record):
+    saved = record.get('peer') or {}
+    # Frequency identity matters: a reused ID must not inherit another channel's record.
+    if (record.get('call', '').upper(), record.get('centre_hz')) != (peer['call'].upper(), peer['centre_hz']):
+        return False
+    width = saved.get('bw_hz')
+    return width is None or width == peer.get('bw_hz')
+
+
+def mail_result(record, receipts):
+    """Prefer completed mail transfers to the link verdict; receipts upgrade delivery."""
+    from logbook_view import link
+    from hfmodem.core.capture_identity import associated_transcripts
+    from . import operator
+
+    mids = {r['mid'] for r in receipts if r.get('arm') == record.get('arm') and r.get('mid')}
+    if not record.get('directory'):
+        return None
+    provenance = Path(record['directory']) / 'provenance.json'
+    accepted = set()
+    sent, received = set(), set()
+    try:
+        for path in associated_transcripts(operator.data_root(), provenance, record):
+            text = path.read_text(encoding='utf-8', errors='replace')
+            # B2F status 'sent' only means body queued. The logbook parser
+            # requires acceptance followed by the peer's next protocol turn.
+            evidence = link.mail(text)
+            sent.update(evidence['sent'])
+            received.update(evidence['received'])
+            accepted.update(re.findall(r'\bmail: (?:prepared|transmitted) (\w{12}) — accepted(?: and held by peer)? FS ', text))
+    except (OSError, ValueError):
+        return None
+    delivered = mids & (accepted | sent)
+    parts = []
+    if delivered:
+        parts.append('delivered ' + ', '.join(sorted(delivered)))
+    if sent - delivered:
+        parts.append('sent ' + ', '.join(sorted(sent - delivered)))
+    if received:
+        parts.append(f'received {len(received)}')
+    return '; '.join(parts) or None
+
+
+def channel_history(peer, records, receipts=()):
+    from logbook_view import link
+    matching = [r for r in records if same_channel(peer, r)]
+    matching.sort(key=lambda r: r['started_utc'], reverse=True)
+    rank = 3 if not matching else 2
+    for record in matching:
+        verdict = record.get('verdict') or {}
+        reached = verdict.get('reached') or []
+        if verdict.get('connected') or 'connect' in reached or 'connected' in reached:
+            rank = min(rank, 1)
+        moved = bool(record.get('sent'))
+        path = Path(record.get('directory') or '') / 'arm.log'
+        if path.is_file():
+            evidence = link.mail(path.read_text(encoding='utf-8', errors='replace'))
+            moved = moved or bool(evidence['sent'] or evidence['received'])
+        if moved:
+            rank = 0
+    latest = matching[0] if matching else {}
+    verdict = latest.get('verdict') or {}
+    result = mail_result(latest, receipts) or verdict.get('line', 'running' if matching else 'never called')
+    return rank, result, latest.get('started_utc', '')
+
+
+def automatic_ok(mode, peer):
+    from hfmodem.core.occupied import occupied_hz
+    from hfmodem.core.regulatory import Emission
+    from hfmodem.core.regulatory.part97 import AUTOMATIC_SEGMENTS
+    # A listing's P-level is an advertisement, not a ceiling on our waveform.
+    # Use the mode's unpinned bounds unless the channel carries a bandwidth.
+    low, high = occupied_hz(mode.name, str(peer.get('bw_hz', '')))
+    span = Emission(peer['dial_hz'] + peer.get('offset_hz', 0), low, high).span
+    return any(segment.contains(*span) for segment in AUTOMATIC_SEGMENTS)
+
+
+def selected_peers(mode, args, *, now=None, history=None):
+    from . import logbook, operator
+    now = now or datetime.now(timezone.utc)
+    listing = load(mode)
+    try:
+        candidates, _ = locate(listing, args)
+    except ValueError:
+        if getattr(args, 'near', None) is not None:
+            raise
+        candidates = [dict(p) for p in listing['peers']]
+        for peer in candidates:
+            peer.pop('distance_km', None)
+            peer.pop('distance_mi', None)
+    near = getattr(args, 'near', None)
+    if near is not None and (not math.isfinite(near) or near < 0):
+        raise ValueError('--near must be finite, nonnegative miles.')
+    best = getattr(args, 'best', None)
+    if best is not None and best < 1:
+        raise ValueError('--best must be positive.')
+    level = getattr(args, 'level', None)
+    if level:
+        level = level.lower().removeprefix('p' if mode.name == 'pactor' else 'bw')
+        if not level.isdigit() or (mode.name == 'pactor' and int(level) not in range(1, 5)):
+            raise ValueError('Use P1–P4 for PACTOR or bandwidth in Hz for other modes.')
+        level = int(level)
+    records = logbook.records(mode) if history is None else history
+    try:
+        receipts = read_json(operator.data_root() / 'working' / 'winlink-delivered.json')
+    except (OSError, ValueError):
+        receipts = []
+    selected = []
+    for peer in candidates:
+        if getattr(args, 'band', None) is not None and peer['band_m'] != args.band:
+            continue
+        if level and (level not in (advertised_levels(peer) or []) if mode.name == 'pactor'
+                      else peer.get('bw_hz') != level):
+            continue
+        if getattr(args, 'open_now', False) and not hours_open(peer.get('hours', ''), now.hour)[0]:
+            continue
+        if near is not None and distance_km(peer) / 1.609344 > near:
+            continue
+        if getattr(args, 'auto_ok', False) and not automatic_ok(mode, peer):
+            continue
+        peer['history_rank'], peer['our_last_result'], peer['our_last_date'] = channel_history(peer, records, receipts)
+        selected.append(peer)
+    selected.sort(key=lambda p: (p['history_rank'], distance_km(p), p['id']))
+    return selected[:best] if best else selected
+
+
+def spell_peers(mode, args=None):
+    from types import SimpleNamespace
+    yield 'Channel ID\tBand\tDial Hz\tLevels / BW\tHours UTC\tMiles\tLast result\tDate'
+    for peer in selected_peers(mode, args or SimpleNamespace()):
+        levels = advertised_levels(peer) if mode.name == 'pactor' else None
+        level = ','.join(f'P{n}' for n in levels) if levels else str(peer.get('bw_hz', '?'))
+        distance = distance_km(peer) / 1.609344
+        miles = f'{distance:.0f}' if math.isfinite(distance) else '?'
+        yield (f'{peer["id"]}\t{peer["band_m"]}\t{peer["dial_hz"]}\t{level}\t'
+               f'{peer.get("hours", "?")}\t{miles}\t{peer["our_last_result"]}\t{peer["our_last_date"]}')
+        if peer.get('offset_hz'):
+            yield f'  centre {peer["centre_hz"]}{offset(peer)}; listed dial {peer["dial_hz"]}'
         if peer.get('warning'):
             yield f'  warning: {peer["warning"]}'

@@ -119,9 +119,20 @@ def test_repeated_missing_data_remains_bounded():
         assert h._tx_retries == n + 1, io.msgs
         assert h.payload_ledger.confirmed == 0
     assert h._query_answerer_over()
+    count, old, ledger = len(io.sent), h._tx_pending, h.payload_ledger.pending
     feed(h, generated())
     assert h._tx_retries == A._OVER_RETRY_MAX
-    assert any('retry budget exhausted' in m for m in io.msgs)
+    assert any('DATA recovery budget exhausted' in m for m in io.msgs)
+    assert h.state == A.VaraState.CONNECTED and len(io.sent) == count
+    assert h._tx_pending is old and h.payload_ledger.pending == ledger
+    assert h.payload_ledger.confirmed == 0
+    _Clock.t = h._peer_heard_at + 59.9
+    h.idle_keepalive()
+    assert h.state == A.VaraState.CONNECTED
+    assert h._tx_pending is old and h.payload_ledger.pending == ledger
+    _Clock.t += .2
+    h.idle_keepalive()
+    assert h.state != A.VaraState.CONNECTED
     assert h.payload_ledger.confirmed == 0
 
 

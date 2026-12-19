@@ -236,10 +236,11 @@ def test_a_pactor1_link_changes_over_both_ways():
     assert link.host.protocol is Protocol.PACTOR1
 
 
-def test_a_link_that_falls_back_to_pactor1_keeps_changing_over():
-    link = Link()
-    link.host._fall_back_to_pactor1("test fallback")
-    assert link.host.protocol is Protocol.PACTOR1
+def test_a_link_held_in_pactor1_keeps_changing_over():
+    """An answered P3 entry never falls back, so the P1 leg is a link that
+    stays in PACTOR-1 from the connect."""
+    link = Link(level=Protocol.PACTOR1)
+    link.host.stay_in_pactor1 = True
     link.duplex()
     link.until(lambda: link.host.arq.role == IRS)
     link.write(b"answer\r")
@@ -327,17 +328,14 @@ def test_no_turn_while_the_link_is_finding_its_level(guard):
     assert not link.host.arq._over_pending
 
 
-def test_pactor2_keeps_the_clients_turns():
-    """PACTOR-2 is not designed for: no automatic turn, and the stock take."""
+def test_pactor2_turns_like_the_other_levels():
+    """Stock's rule names no level; the NC3Z pin is `test_p2_irs_breakin_1219`."""
     link = Link(level=Protocol.PACTOR1)
     link.duplex()
     link.host.protocol = Protocol.PACTOR2
-    assert not link.host.pduplex
+    assert link.host.pduplex
     link.host._duplex_turns(1)
-    assert not link.host.arq._over_pending
-    link.to_irs()
-    link.peer.over()
-    link.until(lambda: link.host.arq.role == ISS, ticks=8)
+    assert link.host.arq._over_pending
 
 
 @pytest.mark.parametrize("pduplex", ["0", "1"])

@@ -183,6 +183,9 @@ def _run_morning(monkeypatch, tmp_path, *, recovery=True, scale=None, measured_c
             link._upgrade_granted = False
         link._on_nak(speed_down=False, answered=False)
 
+    # Explicitly replay September's local policy, before NC3Z's form cap.
+    # The production three-copy policy is pinned separately against NC3Z.
+    monkeypatch.setattr(onair.PtcHost, "fail_down_entry", lambda host: False, raising=False)
     monkeypatch.setattr(arq.PactorArq, "_service_granted_entry", as_flown)
     monkeypatch.setattr(loop, "LatePeer", lambda *a, **kw: peer)
     main = onair.main

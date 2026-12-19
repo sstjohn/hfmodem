@@ -50,10 +50,9 @@ def negotiate(m, value=49, *, key=True):
     m.observe(RegisteredObservation(control, Registered.NEW), now=3*FS+38000)
     register = m._register
     proposal = m.decide(control.stream_sample+round(m.t[Kind.SHORT]*FS)-m.lead)
-    # A short from 48 up draws U27 (S3 4.350 v48, o0802 1722.410 v53), or X27
-    # when U27 was keyed last (WS8EOC-80 12-11 06:02Z); v13 behind our X27 to
-    # the body draws V27 (S2 3.112).
-    assert proposal.word == (('X27' if register == 'U27' else 'U27') if value >= 48 else 'V27')
+    # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+    # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
+    assert proposal.word == ('U27' if value >= 48 else 'V27')
     if key:
         m.keyed()
 
@@ -141,9 +140,12 @@ def test_consumed_opening_credit_does_not_rearm_on_later_body_or_counter_wrap():
 @pytest.mark.parametrize('status', [0x65, 0xe1, 0x81])
 def test_unsupported_first_long_is_validated_before_opening_credit(status):
     m, received, _ = opening()
-    receive(m, packet(Kind.LONG, 5*FS, PREFIX+b'tail', status))
+    answer = receive(m, packet(Kind.LONG, 5*FS, PREFIX+b'tail', status))
     assert received == [PREFIX]
-    assert m.adapter.failure and m.state == State.IRS_CLOSE
+    # Row 34 and the standing rule (27e2193dd): the unsupported source is
+    # recorded and closes nothing; the packet is answered as an unread one.
+    assert m.adapter.failure and answer.kind == Kind.WORD
+    assert m.state == State.IRS_ANSWER and m.close_context is None
 
 
 @pytest.mark.parametrize('name', ['n9vc_0', 've3kpg_0'])
@@ -173,7 +175,9 @@ def test_stock_normal_vc_continuation_is_not_credited():
 
 
 @pytest.mark.parametrize('mode', ['proposed', 'refused', '13-only', '49-then-53'])
-def test_unkeyed_or_incompatible_negotiation_cannot_credit_long(mode):
+def test_long_behind_any_read_short_repeats_the_body(mode):
+    # Rule 7: the sender's shorts after a body re-send it from byte 0,
+    # whatever we answered them with.
     m, received, _ = opening(negotiated=False)
     negotiate(m, 13 if mode == '13-only' else 49, key=mode in ('13-only', '49-then-53'))
     if mode == 'refused':
@@ -181,7 +185,7 @@ def test_unkeyed_or_incompatible_negotiation_cannot_credit_long(mode):
     if mode == '49-then-53':
         negotiate(m, 53)
     receive(m, packet(Kind.LONG, 5*FS, PREFIX+b'again', 0x61))
-    assert received[-1] == PREFIX+b'again'
+    assert received == [PREFIX, b'again']
 
 
 @pytest.mark.parametrize('state,payload', [(State.ISS_GRANT, b''), (State.ISS_CLOSE, b''),

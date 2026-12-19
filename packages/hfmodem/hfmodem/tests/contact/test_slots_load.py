@@ -54,9 +54,9 @@ def test_the_live_watch_sheds_when_behind_and_takes_the_channel_back(monkeypatch
 
 def test_the_watcher_lowers_its_priority_where_there_is_no_nice(monkeypatch):
     # Windows rig proof 2026-11-06: os.nice is POSIX, and the watch process died at start.
-    from hfmodem.core import winproc
+    from hfmodem.core import childproc, winproc
     lowered = []
     monkeypatch.setattr(winproc, 'lower_thread_priority', lambda: lowered.append(True))
-    monkeypatch.setattr(S, 'os', SimpleNamespace(name='nt'))
-    S._lower_priority(10)
+    monkeypatch.setattr(childproc, 'os', SimpleNamespace(name='nt'))
+    childproc.lower_priority(10)
     assert lowered == [True]

@@ -192,7 +192,7 @@ def test_pending_long_stops_silence_and_late_frame_reanchors_clock():
                           provisional=True, placed=True)
     rx.register(pending)
     rx.silent_cycles = 2
-    assert rx.finish_cycle(FIRST) == 0
+    assert rx.finish_cycle(FIRST) == 3
     frame = p4frame.decode_field(p4frame.encode_field(
         b'x'*203, p4frame.Status.from_byte(2)), data_bytes=203)
     rx.clock.next_due = FIRST+round(2*1.25*FS)
@@ -216,7 +216,7 @@ def test_expired_crc_miss_retains_placed_long_carrier_liveness():
         rx.register(pending)
         rx.observations.remove(pending)
         rx._live(RegisteredObservation(pending, Registered.EXPIRED, pending))
-        assert rx.finish_cycle(at) == 0
+        assert rx.finish_cycle(at) == cycle+1
     assert len(rx.live_onsets) == 5
 
 
@@ -239,9 +239,9 @@ def test_second_and_third_1049_long_crc_misses_keep_carrier_live(monkeypatch):
     assert first is not None and first.provisional and first.placed and first.frame is None
     rx.register(first)
     assert rx.clock.cycle_s == 3.75
-    assert rx.finish_cycle(FIRST) == 0
+    assert rx.finish_cycle(FIRST) == 1
 
-    for at in (SECOND, SECOND+round(3.75*FS)):
+    for missed_cycles, at in enumerate((SECOND, SECOND+round(3.75*FS)), 2):
         rx.new_cycle(at)
         start = at-round(.050*FS)
         pending, _ = rx._long(tape[start:at+round(.810*FS)], start,
@@ -263,7 +263,7 @@ def test_second_and_third_1049_long_crc_misses_keep_carrier_live(monkeypatch):
         assert missed.placed and any(abs(at-s) <= 1680 for s in rx.live_onsets)
         rx.observations.remove(missed)
         rx._live(RegisteredObservation(missed, Registered.EXPIRED, missed))
-        assert rx.finish_cycle(at) == 0
+        assert rx.finish_cycle(at) == missed_cycles
     assert rx.peer_onset == FIRST-round(1.25*FS)
 
 
@@ -307,15 +307,15 @@ def test_failed_quick_decode_gets_eight_iteration_refine(monkeypatch):
     assert job['search'].policy == 'live' and job['search'].last_tier == 9
     assert not job['search'].done
     job['search'].component_budget = None
-    # Design 170: relaxed success is remembered, never delivered into an old
-    # slot. The full repeat receives its own registration and deadline.
-    assert rx.refine(deadline=unhurried()) == []
+    history = assert_late_history(rx, rx.refine(deadline=unhurried()))
     assert job['result'].state == 'unique' and job['result'].frame.status.byte == 2
     assert job['result'].completed_tier == 9 and job['search'].done
     chosen = job['result'].selected_provenance
     assert (chosen.method, chosen.iteration) == ('turbo', 8)
     assert {p.iteration for p in job['result'].provenance if p.method == 'turbo'} == set(range(1, 9))
-    assert job['obs'].frame is None and rx.registrations == []
+    assert job['obs'].frame == history.frame == job['result'].frame
+    assert job['obs'].late_decode
+    assert [reg.observation for reg in rx.registrations] == [history]
     assert any(e['event'] == 'long-engine' and e['relaxed']
                and e['crc_valid'] and not e['timely'] for e in rx.live_events)
     rx.clock.next_due = SECOND
@@ -326,6 +326,16 @@ def test_failed_quick_decode_gets_eight_iteration_refine(monkeypatch):
     repeated, _ = rx._long(tape[start:SECOND+round(3.355*FS)], start, placed=True)
     assert repeated.frame == job['result'].frame
     assert abs(repeated.stream_sample-SECOND) <= 1680
+
+
+def assert_late_history(rx, records):
+    # Rows 7/35, WS8EOC 18:21Z 49.760: a checked late long remains
+    # source history; it cannot authorize a key in its expired slot.
+    reg, = records
+    obs = reg.observation
+    assert obs.late_decode and obs.frame is not None and not obs.provisional
+    assert obs in rx.observations and rx.registrations == records
+    return obs
 
 
 def independent_repeat_models(rx, *, shared_error=False):
@@ -412,7 +422,11 @@ def test_recorded_single_and_sum_models_reach_real_decoder_in_three_grants(monke
         np.testing.assert_array_equal(combined.fields, previous.fields+single.fields)
     retained = tuple(m.fields.copy() for m in second.members)
     second.component_budget = None
-    assert rx._advance_long(jobs[1], deadline=unhurried(), relaxed=True) is None
+    # Rows 7/35, WS8EOC 18:21Z 49.760: return checked history without
+    # publishing it or reopening the original slot's admission.
+    history = rx._advance_long(jobs[1], deadline=unhurried(), relaxed=True)
+    assert history is not None and history.late_decode
+    assert rx.observations == []
     result = jobs[1]['result']
     assert calls == [8, 10, 10]
     assert result.complete and result.completed_tier == 1
@@ -427,7 +441,8 @@ def test_recorded_single_and_sum_models_reach_real_decoder_in_three_grants(monke
     assert rx.live_events[-1]['copies'] == 2
     for member, fields in zip(second.members, retained):
         np.testing.assert_array_equal(member.fields, fields)
-    assert jobs[1]['obs'].frame is None and rx.registrations == []
+    assert jobs[1]['obs'].frame == history.frame == result.frame
+    assert jobs[1]['obs'].late_decode and rx.registrations == []
 
 
 @pytest.mark.parametrize('winner', ('single', 'sum'))
@@ -452,7 +467,7 @@ def test_both_single_and_sum_keep_independent_eight_iteration_priors(monkeypatch
                           provisional=True, placed=True)
     entry = rx._start_long((SECOND, -6.94, 'normal'), domain, pending)
     entry.update(search=job, result=urgent)
-    assert rx.refine(deadline=unhurried()) == []
+    history = assert_late_history(rx, rx.refine(deadline=unhurried()))
     result = entry['result']
     assert result.frame == wanted and result.completed_tier == 9
     assert result.component_calls == 32
@@ -461,7 +476,9 @@ def test_both_single_and_sum_keep_independent_eight_iteration_priors(monkeypatch
     np.testing.assert_array_equal(job.first[index], model.first[0])
     for member, original in zip(job.members, retained):
         np.testing.assert_array_equal(member.fields, original)
-    assert entry['obs'].frame is None and rx.registrations == []
+    assert entry['obs'].frame == history.frame == wanted
+    assert entry['obs'].late_decode
+    assert [reg.observation for reg in rx.registrations] == [history]
     assert next(iter(rx._remembered_longs.values()))[0] == wanted
 
 
@@ -522,7 +539,7 @@ def test_failed_sum_keeps_single_copy_for_eight_iteration_refine(monkeypatch, wi
     assert not any(p.crc_valid for p in entry['result'].provenance)
     retained = tuple(m.fields.copy() for m in job.members)
     job.component_budget = None
-    assert rx.refine(deadline=unhurried()) == []
+    history = assert_late_history(rx, rx.refine(deadline=unhurried()))
     result = entry['result']
     assert result.frame == wanted and result.completed_tier == 9
     assert result.component_calls == 32 and len(result.provenance) == 20
@@ -532,7 +549,9 @@ def test_failed_sum_keeps_single_copy_for_eight_iteration_refine(monkeypatch, wi
             if p.method == 'turbo' and p.iteration == 8 and p.identity_index == 0] == [(selected, 8)]
     for member, original in zip(job.members, retained):
         np.testing.assert_array_equal(member.fields, original)
-    assert entry['obs'].frame is None and rx.registrations == []
+    assert entry['obs'].frame == history.frame == wanted
+    assert entry['obs'].late_decode
+    assert [reg.observation for reg in rx.registrations] == [history]
     assert next(iter(rx._remembered_longs.values()))[0] == wanted
 
 
@@ -568,9 +587,10 @@ def test_refine_admits_measured_pass_and_resumes_negative_polarity(monkeypatch):
     assert rx.refine(deadline=now[0]+.060) == []
     assert calls == [1] and entry['result'].state == 'incomplete'
     assert entry['search'].member_index == 1 and entry['result'].completed_tier == -1
-    assert rx.refine(deadline=now[0]+.060) == []
+    history = assert_late_history(rx, rx.refine(deadline=now[0]+.060))
     assert calls == [1, -1] and entry['result'].frame == wanted
-    assert entry['result'].completed_tier == 0 and entry['obs'].frame is None
+    assert entry['result'].completed_tier == 0 and entry['obs'].frame == history.frame == wanted
+    assert entry['obs'].late_decode
     assert next(iter(rx._remembered_longs.values()))[0] == wanted
 
 
@@ -659,6 +679,8 @@ def test_recorded_negative_controls_keep_their_decisions(arm, stop, digest, monk
     # The original no-request trace stays frozen; unread requests carry no stale ACK identity.
     assert pins['without_requests_decision_digest']==digest
     assert trace_digest(rows)==pins['decision_digest']
+    # Rows 2/3, onair-1001-1045 Z27 at 3256508: arming the owed rung
+    # postpones its whole read past the key, superseding one intermediate record.
     assert_references(trace_reference(protocol_heard(result['heard'])), pins['heard_reference'])
     assert neutral==pins['neutral']
     neutral_at={e['at'] for e in neutral}

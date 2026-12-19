@@ -45,10 +45,11 @@ def test_input_loss_and_burst_analysis_do_not_depend_on_reference_recording(tmp_
     tx, live, _ = producer(tmp_path, record=record)
     losses, captures = [], []
     raster = SimpleNamespace(note_capture_loss=lambda *a, **kw: losses.append((a, kw)),
-                             note_capture_step=lambda *a, **kw: None)
+                             note_capture_step=lambda *a, **kw: None,
+                             note_output_slip=lambda n: None)
     evidence = onair._CycleEvidence(live, tx, raster, tmp_path)
     monkeypatch.setattr(onair, '_save_capture_async', lambda *a, **kw: captures.append((a, kw)))
-    live.lost = 1
+    live.lost = live.air_lost = 1  # one stamp step corroborated as missing air
     signal = pactor1.control_signal(pactor1.CS_SPEED)
     try:
         bursts = evidence.record('native-input', signal, 0)

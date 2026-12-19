@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""WS8EOC 1114 break-in slots and a bounded close after an unchanged v53 hold."""
+"""WS8EOC 1114 break-in slots, and an unchanged v53 hold answered until an authorized close."""
 
 from dataclasses import replace
 import json
@@ -43,8 +43,8 @@ def test_breakin_normal_packets_answer_on_every_peer_slot():
 
 
 def test_breakin_normal_packets_change_the_word_and_unread_slots_hold_it():
-    # Each decoded copy draws the word we did not key last (mon 4064.474 X27,
-    # 4068.219 V27); an unread slot keys the last word again (k0078b V27 x30).
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: checked copies
+    # retain their taking word; unread slots retain the register.
     probe = replay('ws8eoc-1114-breakin')
     decisions = every_slot(probe, 19.7, 40.)
     assert len(decisions) == 17
@@ -52,9 +52,11 @@ def test_breakin_normal_packets_change_the_word_and_unread_slots_hold_it():
     keyed = [keys[d['proposed_at']] for d in decisions]
     pairs = list(zip(keyed, keyed[1:]))
     unread = [k['word'] == last['word'] for last, k in pairs if not k.get('ack_identity')]
-    acks = [k['word'] != last['word'] for last, k in pairs
-            if k.get('ack_identity') and k['ack_identity'][0] == 1]
-    assert unread and all(unread) and acks and all(acks)
+    acks = [k for k in keyed if k.get('ack_identity') and k['ack_identity'][0] == 1]
+    identities = {repr(k['ack_identity']) for k in acks}
+    assert unread and all(unread) and acks
+    assert all(len({k['word'] for k in acks if repr(k['ack_identity']) == identity}) == 1
+               for identity in identities)
     assert keyed[1]['word'] == 'X27'
 
 
@@ -125,13 +127,24 @@ def test_irs_answer_recorded_head_only_slots_repeat_the_held_answer():
         assert m.state == State.IRS_ANSWER
 
 
+def held_then_finished(**options):
+    """An unchanged v53 hold at its bound, then the mail session's own end."""
+    m, _ = irs(v53_hold=2, **options)
+    words(m, 1)
+    held = copy(m, 1)
+    # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z:
+    # the bound no longer closes a peer whose controls still decode.
+    assert m.state == held.state == State.IRS_ANSWER and held.word == 'U27'
+    assert m.close_context is None and not m.app_done and m.reason is None
+    assert [e['action'] for e in m.link_events if e['event'] == 'v53-hold-exit'] == ['answer']
+    m.finish_application(m.keyed().stream_sample + 1)
+    return m, copy(m, 2)
+
+
 @pytest.mark.parametrize('breakin', ['body', 'y27'])
 def test_v53_hold_close_keeps_asking_when_breakin_is_unanswered(breakin):
-    m, _ = irs(v53_hold=2, breakin=breakin)
-    words(m, 1)
-    proposal = copy(m, 1)
-    assert m.state == State.IRS_CLOSE and m._closing_failure and m.app_done
-    assert proposal.state == State.IRS_BREAKIN
+    m, proposal = held_then_finished(breakin=breakin)
+    assert m.app_done and proposal.state == State.IRS_BREAKIN
     for _ in range(4):
         assert m._next.state == State.IRS_BREAKIN
         sent = m.keyed()
@@ -144,13 +157,13 @@ def test_v53_hold_close_keeps_asking_when_breakin_is_unanswered(breakin):
 @pytest.mark.parametrize('data', ['none', 'body', 'long'])
 @pytest.mark.parametrize('breakin', ['body', 'y27'])
 def test_v53_hold_granted_close_keys_body_then_v37(data, breakin):
-    m, _ = irs(v53_hold=2, breakin=breakin, data=data)
-    words(m, 1)
-    assert copy(m, 1).state == State.IRS_BREAKIN
-    assert m.reason == 'no progress after 2 peer control 53 copies'
+    m, proposal = held_then_finished(breakin=breakin, data=data)
+    assert proposal.state == State.IRS_BREAKIN
     request = m.keyed()
     if breakin == 'y27':
-        at = request.stream_sample + round(.330 * FS)
+        # Rows 22/26, WS8EOC 16:15Z 51.885 -> 52.810: a bare
+        # request's grant is at +0.925, as a request with a body is.
+        at = request.stream_sample + round(.925 * FS)
         m.observe(word('V27', at, responds_to=request.stream_sample), now=at + round(.25 * FS))
         close = m.decide(m.next_raster(at) - m.lead)
     else:
@@ -159,7 +172,7 @@ def test_v53_hold_granted_close_keys_body_then_v37(data, breakin):
         m.observe(grant, now=at + round(.81 * FS))
         close = m.decide(at + round(.920 * FS) - m.lead)
     assert (close.kind, close.status, close.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
-    assert m.close_context.reason == 'no progress after 2 peer control 53 copies'
+    assert m.close_context.reason is None and m.close_context.terminal
     sent = m.keyed()
     m.silence(sent.stream_sample + 60000 - m.lead)
     robust = m.decide(sent.stream_sample + 60000 - m.lead)

@@ -20,14 +20,12 @@ def test_maxdown_requests_lower_speed_on_threshold_error(threshold, deferred, ho
         packet(a, crc=False)
         io.emit()
         assert io.emissions[-1] == (arq.CS_NAK if n == threshold-1 else arq.CS_REQUEST)
-    assert a._p3_rx_errors == (threshold if hold == 'held' else 0)
+    assert a._p3_rx_errors == threshold
     assert a.state == arq.State.CONNECTED
     for _ in range(3):
         packet(a, crc=False)
         io.emit()
-    assert io.emissions[threshold:] == (
-        [arq.CS_NAK] * 3 if hold == 'held' else
-        [arq.CS_NAK if n % threshold == 0 else arq.CS_REQUEST for n in range(1, 4)])
+    assert io.emissions[threshold:] == [arq.CS_NAK] * 3
 
 
 @pytest.mark.parametrize('hold', ['held', 'once'])
@@ -40,14 +38,15 @@ def test_even_a_valid_duplicate_resets_consecutive_error_run(hold):
     for _ in range(7):
         packet(a, crc=False)
         io.emit()
-    assert io.emissions[-2:] == [arq.CS_NAK,
-                                arq.CS_NAK if hold == 'held' else arq.CS_REQUEST]
+    assert io.emissions[-2:] == [arq.CS_NAK] * 2
     packet(a)
     io.emit()
     assert a._p3_rx_errors == 0
     packet(a, crc=False)
     io.emit()
-    assert a._p3_rx_errors == 1 and io.emissions[-1] != arq.CS_NAK
+    assert a._p3_rx_errors == 1
+    # The duplicate decodes, but the outstanding counter still owns its CS5.
+    assert io.emissions[-1] == arq.CS_NAK
     assert io.delivered == b'repeat'
 
 
@@ -67,7 +66,7 @@ def test_refused_cs5_keeps_request_due_until_actual_emission(hold):
     packet(a, crc=False)
     assert a._p3_rx_errors == 3 and io.pending == arq.CS_NAK
     io.emit()
-    assert a._p3_rx_errors == (3 if hold == 'held' else 0)
+    assert a._p3_rx_errors == 3
     assert io.emissions[-1] == arq.CS_NAK
 
 
@@ -82,7 +81,7 @@ def test_multiple_failed_candidates_in_one_window_count_once(sl, hold):
         a.on_rx_packet(sl, b'bad', 1, False, protocol=spec.Protocol.PACTOR3)
     a.note_burst(0, at_anchor=True)
     a.finish_receive_opportunity(token)
-    assert a._p3_rx_errors == (1 if sl > 1 or hold == 'held' else 0)
+    assert a._p3_rx_errors == 1
     assert a._unrepaired == 1
     assert not a._qrt_pending
     io.emit()
@@ -115,7 +114,7 @@ def test_live_occupied_windows_count_once_after_all_readers(hold):
     a.on_cycle()  # Retire the successful packet's cycle.
     for _ in range(2):
         token = a.begin_receive_opportunity()
-        a.on_cycle(elapsed_ticks=7)  # Missed historical slots add no errors.
+        a.on_cycle(elapsed_ticks=1)  # One fully read DATA opportunity.
         io.emit()
         a.note_burst(0, at_anchor=True)
         a.finish_receive_opportunity(token)
@@ -125,10 +124,10 @@ def test_live_occupied_windows_count_once_after_all_readers(hold):
     assert io.pending == arq.CS_NAK
     io.emit()
     a.finish_receive_opportunity(token)
-    assert a._p3_rx_errors == (2 if hold == 'held' else 0)
+    assert a._p3_rx_errors == 3
 
 
-def test_silence_and_out_of_slot_energy_are_not_received_error_packets():
+def test_silence_and_out_of_slot_energy_are_failed_receive_opportunities():
     a, io = linked()
     packet(a)
     io.emit()
@@ -138,7 +137,7 @@ def test_silence_and_out_of_slot_energy_are_not_received_error_packets():
         a.on_cycle()
         a.note_burst(200, at_anchor=False)
         a.finish_receive_opportunity(token)
-    assert a._p3_rx_errors == 0
+    assert a._p3_rx_errors == 3
 
 
 @pytest.mark.parametrize('hold', ['held', 'once'])
@@ -149,8 +148,7 @@ def test_sl1_maxdown_response(hold):
     for _ in range(7):
         a.on_rx_packet(1, b'bad', 0, False, protocol=spec.Protocol.PACTOR3)
         io.emit()
-    assert io.emissions == ([arq.CS_REQUEST] * 5 + [arq.CS_NAK] * 2
-                            if hold == 'held' else [arq.CS_REQUEST] * 7)
+    assert io.emissions == [arq.CS_REQUEST] * 7
 
 
 @pytest.mark.parametrize('hold', ['held', 'once'])
@@ -166,7 +164,7 @@ def test_maxdown_remains_held_through_downshifts_to_sl1(hold):
     for sl in (2, 1, 1, 1):
         a.on_rx_packet(sl, b'bad', 1, False, protocol=spec.Protocol.PACTOR3)
         io.emit()
-    assert io.emissions[2:] == [arq.CS_NAK if hold == 'held' else arq.CS_REQUEST] * 4
+    assert io.emissions[2:] == [arq.CS_NAK] * 4
     a.on_rx_packet(1, b'read', 1, True, protocol=spec.Protocol.PACTOR3)
     io.emit()
     assert io.emissions[-1] == arq.CS_REQUEST

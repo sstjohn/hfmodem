@@ -164,9 +164,23 @@ def keyed(probe, start=0., end=1e9):
     return [e for e in probe.link_events if e['event'] == 'Keyed' and start <= e['at'] / FS < end]
 
 
+def assert_keyed_prefix(actual, expected, end):
+    # Event waveform IDs are hashes, not portable float references.
+    def protocol(probe):
+        return [{k: v for k, v in e.items() if k != 'waveform_sha256'}
+                for e in keyed(probe, end=end)]
+    assert protocol(actual) == protocol(expected)
+
+
 
 def test_k4msu_peer_turn_in_our_close_is_answered_with_words_and_asks_before_closing():
-    probe = replay('k4msu')
+    # Rows 34/46 replaced the eight-copy retry close. An application
+    # close at the 74.414 recorded slot retains this close-receive contract.
+    probe = replay('k4msu', fail_at=74.)
+    assert_keyed_prefix(probe, replay('k4msu'), 74.)
+    close = next(e for e in keyed(probe) if e['state'] == 'ISS_CLOSE')
+    assert close['at'] == 3571896
+    assert close['at'] == keyed(probe, end=74.)[-1]['at'] + round(1.25 * FS)
     grant = keyed(probe, 82.4, 82.7)
     assert [(e['kind'], e['word'], e['purpose']) for e in grant] == [('word', 'V27', 'close-grant')]
     after = keyed(probe, 83.)
@@ -179,10 +193,30 @@ def test_k4msu_peer_turn_in_our_close_is_answered_with_words_and_asks_before_clo
 
 def test_k4msu_slow_ack_read_keys_the_armed_repeat_in_every_slot():
     probe = replay('k4msu', read_window=.025)
-    # Eight tries of the c0 body, then the close its exhausted budget owes.
-    data = [e['at'] for e in keyed(probe) if e['kind'] == 'body']
-    assert len(data) == 9 and keyed(probe, 74.)[0]['status'] == 0x20
-    assert all(b - a == round(1.25 * FS) for a, b in zip(data, data[1:]))
+    # Class B / row 16 and rules 1/2: BODY is three copies, then v53
+    # A/B and retained c1 chirps. The old 14-copy BODY flight was our own
+    # retry policy. Row 22's taped 81.611 request answers an offered chirp,
+    # retaining the base's BODY-counter option and its own answer slot.
+    bodies = [e for e in keyed(probe) if e['kind'] == 'body']
+    data = [e for e in bodies if e['state'] == 'ISS_DATA']
+    counters = [e for e in bodies if e['state'] == 'ISS_DATA_ACK']
+    assert len(bodies) == 4 and len(data) == 3 and len(counters) == 1
+    assert all(e['status'] == 0 for e in data)
+    assert all(b['at'] - a['at'] == round(1.25 * FS) for a, b in zip(data, data[1:]))
+    between = [e for e in keyed(probe) if data[-1]['at'] < e['at'] < counters[0]['at']]
+    assert [(e['kind'], e['value']) for e in between] == [
+        ('short', 53), ('short', 53), ('chirp', None), ('chirp', None), ('chirp', None)]
+    assert between[0]['at'] == data[-1]['at'] + round(1.25 * FS)
+    assert between[1]['at'] == between[0]['at'] + round(1.25 * FS)
+    assert between[2]['at'] == between[1]['at'] + round(1.25 * FS) + 242
+    assert all(e['status'] == 0x61 for e in between[2:])
+    assert all(b['at'] - a['at'] == round(3.75 * FS)
+               for a, b in zip(between[2:], between[3:]))
+    request = next(h for h in probe.heard if h['kind'] == 'body' and h.get('crc_ok')
+                   and round(h['onset_sample'] / FS, 3) == 81.611)
+    assert counters[0]['at'] == request['onset_sample'] + round(.920 * FS)
+    assert counters[0]['status'] == 0
+    assert not [e for e in keyed(probe) if e['state'] == 'ISS_CLOSE']
     assert any(e['event'] == 'armed-repeat' for e in probe.link_events)
 
 
@@ -210,8 +244,9 @@ def test_ws8eoc_repeat_of_an_acked_greeting_is_acked_again_not_broken_into():
     probe = replay('ws8eoc', queued=(31.9, b'[Pat-1.0.0-B2FHM$]\r; WS8EOC DE W9SSJ\rFF\r'))
     after = keyed(probe, 32.5)
     assert after and all(e['kind'] == 'word' for e in after)
-    # A repeat of the packet answered V27 draws X27 (mon 4068.219). The tape
-    # follows the V27 we keyed to it that day, so past it only slots are pinned.
-    assert after[0]['word'] == 'X27' and round(after[0]['at'] / FS, 3) == 33.183
+    # Row 42: the unread 26.013 A / 27.263 B copies drew Z27, so 31.013 took X27.
+    # Row 33 / WS8EOC 04:48Z: the 32.263 SL5 field has different
+    # bytes from the 31.013 SL8 field, so its same counter needs a new word.
+    assert after[0]['word'] == 'V27' and round(after[0]['at'] / FS, 3) == 33.183
     assert all(abs(b['at'] - a['at'] - round(1.25 * FS)) <= FS // 100 for a, b in zip(after, after[1:]))
     assert probe.reason != 'break-in unanswered'

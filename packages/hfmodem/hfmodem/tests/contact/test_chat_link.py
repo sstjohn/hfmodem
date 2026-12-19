@@ -56,8 +56,7 @@ def test_saved_channel_roundtrip_selection_and_revision(tmp_path):
         channels.save(replace(pactor, dial_hz=14117500))
     with pytest.raises(ValueError, match='USB passband'):
         replace(pactor, dial_hz=14349900)
-    with pytest.raises(ValueError, match='VARA chat calling plan'):
-        replace(vara_channel(), slots=((1, 14107500),))
+    assert replace(vara_channel(), slots=((1, 14107500),)).slot_for(14107500) == 1
     assert dict(vara_channel().slots)[1] == 14104250
     assert dict(vara_channel().slots)[11] == 14105750
 
@@ -66,15 +65,19 @@ def test_profile_preserves_exact_vara_bytes():
     desk, link = bound()
     c = desk.host.client
     c.connected = True
+    # Class B, f774ddd2d (K9AJC 12-16 host.jsonl:359): VARA chat counts
+    # UTF-16 units, like the peer.
     for text, expected in (
         ('hello\n', b'6 hello\n'),
-        ('é <NAME:José>\r\n', b'17 \xc3\xa9 <NAME:Jos\xc3\xa9>\r\n'),
+        ('é <NAME:José>\r\n', b'15 \xc3\xa9 <NAME:Jos\xc3\xa9>\r\n'),
         ('<QSYF>000014104250</QSYF>', b'25 <QSYF>000014104250</QSYF>'),
     ):
         c.send_text(text)
         assert c.data_socket.sent[-1] == expected
     c.send_vmail(VMail('subject', 'body'))
-    assert c.data_socket.sent[-1] == b'26 <SM><SBJ:subject><MSG:body>'
+    # Class B, f774ddd2d (P1 session 021 message 126): the count covers the
+    # whole VMail, its closing '>' included.
+    assert c.data_socket.sent[-1] == b'27 <SM><SBJ:subject><MSG:body>'
     assert link.profile.tag('R', -4) == '<R-04>'
 
 
@@ -248,7 +251,9 @@ def test_retirement_cancel_or_revoke_and_timeout_block_replacement(revoked):
 def test_wire_profile_bounds_encoded_bytes_without_truncation_and_retires_overflow():
     desk, link = bound()
     profile = replace(link.profile, max_text_bytes=4)
-    assert profile.frame('éé') == b'4 \xc3\xa9\xc3\xa9'
+    # Class B, f774ddd2d (K9AJC 12-16 host.jsonl:359): VARA chat counts
+    # UTF-16 units, like the peer.
+    assert profile.frame('éé') == b'2 \xc3\xa9\xc3\xa9'
     with pytest.raises(ValueError, match='encoded text'):
         profile.frame('ééa')
     c = desk.host.client
@@ -344,3 +349,24 @@ def test_owner_transition_waits_for_listen_off_ack_before_identification_or_tuni
     link.cancel(ident)
     assert finish(link, ident).outcome == 'cancelled'
     assert not called and desk.session.owed and link.fenced
+
+
+def test_vara_keys_on_a_channel_whose_default_is_pactor():
+    from hfmodem.contact.chat_channels import pchat_channel
+    from hfmodem.contact.chat_link import VChatLink
+    from hfmodem.tests.contact.test_vchat import Host
+    host = Host(replies={'CONNECT W9SSJ K7QB': ['OK', 'CONNECTED W9SSJ K7QB 500', 'PTT OFF']})
+    link = VChatLink(host.client, pchat_channel())
+    ident = link.connect(link.scope, 'K7QB')
+    assert finish(link, ident).outcome == 'complete'
+    assert link.profile.name == 'vchat'
+    assert host.command.sent == [b'CONNECT W9SSJ K7QB\r']
+
+
+def test_retune_can_change_the_channels_default_mode():
+    desk, link = bound()
+    target = replace(link.channel, protocol='pactor', profile='pchat', revision=2)
+    request = OwnerRequest(done=True)
+    link.bind_owner(desk.session, retune=lambda *args: request)
+    assert finish(link, link.retune(link.scope, target)).outcome == 'complete'
+    assert link.channel == target and link.profile.name == 'vchat'

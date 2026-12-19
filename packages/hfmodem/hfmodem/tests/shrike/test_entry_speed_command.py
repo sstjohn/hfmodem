@@ -115,21 +115,23 @@ def test_default_entry_cs6_changes_length_without_raising_speed():
     assert tx.p3[-1] == ("packet", 1)
 
 
-def test_entry_repeat_does_not_complete_entry_or_change_speed():
+def test_entry_repeat_completes_entry_without_changing_speed():
+    """Any decoded P3 control answers the entry; a repeat request keeps the
+    acquired level and the counter, and repeats the packet as traffic."""
     host, tx = _granted(traffic_sl=6)
     seq = host.arq.tx_seq
     host.on_rx_event(_cs(arq.CS_ACK if seq & 1 else arq.CS_REQUEST))
-    assert host.arq.entry_pending
+    assert not host.arq.entry_pending and host.arq._p3_entry_confirmed
     assert host.arq.speed_level == 1
-    assert tx.p3[-1] == ("entry", 1)
+    assert tx.p3[-1] == ("packet", 1)
     assert host.arq.tx_seq == seq
 
 
-def test_bare_cs4_while_receiving_does_not_complete_entry():
+def test_bare_cs4_while_receiving_completes_entry_without_changing_speed():
     host, _ = _granted()
     host.arq.role = arq.IRS
     host.on_rx_event(_cs(arq.CS_SPEED_UP))
-    assert host.arq.entry_pending
+    assert not host.arq.entry_pending and host.arq._p3_entry_confirmed
     assert host.arq.speed_level == 1
     assert host.protocol == spec.Protocol.PACTOR3
 

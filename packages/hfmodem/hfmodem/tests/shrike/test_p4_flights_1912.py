@@ -4,6 +4,7 @@
 (VE3KPG), replayed."""
 
 from contextlib import ExitStack
+from dataclasses import replace
 from functools import cache
 from unittest.mock import patch
 
@@ -129,15 +130,17 @@ def test_ws8eoc_1901_waveform_renders_cost_no_slot():
 
 
 def first_body(ack_word, *, partial=False):
-    """Our first body of a turn, keyed into the gateway's 0x40 grant, and
+    """Our first body answering the gateway's 0x40 counter, and
     `ack_word` 0.925 s after it."""
     m, a, rx = client(data='long')
     request_after_normal(m, rx)
     grant = n(1460)
     hear_body(m, rx, grant, b'', 0x40)
     body = answer(m, rx, grant)
-    hear(m, rx, word(ack_word, body.stream_sample + n(.925), partial=partial,
-                     responds_to=None).observation)
+    obs = word(ack_word, body.stream_sample + n(.925), partial=partial,
+               responds_to=None).observation
+    obs = replace(obs, symbols_read=20 if partial else 27)
+    hear(m, rx, obs)
     return m, a, body
 
 
@@ -146,7 +149,8 @@ def test_x27_to_our_first_body_draws_the_next_bytes_in_a_normal_short_at_c1():
     # B1 22:51.217; W 59:52.177 -> 59:53.427: the next counter, the next bytes,
     # 1.250 s after the body.
     m, a, body = first_body('X27')
-    assert (body.kind, body.status, body.state) == (Kind.BODY, 0, State.ISS_DATA_ACK)
+    # Rows 22/28: the counter permits this body; X27 is the taking word.
+    assert (body.kind, body.status, body.state) == (Kind.BODY, 0, State.IRS_BREAKIN)
     p = m.decide(body.stream_sample + n(1.25) - m.lead)
     assert (p.kind, p.state, p.status & 3, p.header) == (Kind.NORMAL, State.ISS_DATA, 1, 'A')
     assert p.stream_sample == body.stream_sample + n(1.25)
@@ -161,12 +165,26 @@ def test_a_provisional_x27_keys_the_normal_short_ahead_of_its_whole_read():
 
 
 def test_v27_to_our_first_body_draws_v13_and_the_bytes_again_behind_the_ladder():
-    # k0003 1460.937 body, V27 1461.861, v13 1462.187, v60 1463.437, the long
-    # from byte 0 at 1464.688; w0913 493.456, k0054a 137.036.
+    # Class B / row 14: k0003 1460.937 body, V27 grant at 1461.861,
+    # v13 at 1462.187; the long replays its prefix (1473.710 -> 1477.460).
     m, a, body = first_body('V27')
     p = m.decide(body.stream_sample + n(1.25) - m.lead)
     assert (p.kind, p.state, p.value) == (Kind.SHORT, State.ISS_LADDER, 13)
     assert a.tx_acked_bytes == 0
+    for answer_word in ('X27', 'U27'):
+        sent = m.keyed(p.stream_sample)
+        onset = sent.stream_sample+n(.925)
+        m.observe(word(answer_word, onset, extent=.245,
+                       responds_to=sent.stream_sample), now=onset+n(.245))
+        p = m.decide(sent.stream_sample+n(1.25)-m.lead)
+    assert (p.kind, p.status & 3, p.payload) == (Kind.LONG, 2, SID)
+    assert p.payload.startswith(body.payload)
+    assert a.tx_acked_bytes == 0
+    sent = m.keyed(p.stream_sample)
+    onset = sent.stream_sample+n(3.425)
+    m.observe(word('X27', onset, extent=.245,
+                   responds_to=sent.stream_sample), now=onset+n(.245))
+    assert a.tx_acked_bytes == len(SID)
 
 
 @pytest.mark.slow
@@ -193,10 +211,31 @@ def test_ve3kpg_1908_a_late_read_word_never_costs_the_repeat_its_slot():
     # chirp went every 7.5 s (79.442 ... 116.942 skipped) and the close's v37
     # every 2.5 s (123.192 ... 133.192 skipped). Long-class packets go every
     # 3.750 s, shorts every 1.250 s; the repeat is committed on time.
-    probe = flown('ve3kpg-40-1212-1908', 100, Station(lag=.040, after=62))
+    decide = P4Turn.decide
+
+    def closing(machine, now, **kwargs):
+        # Row 34 keeps the taped U27 peer up past seven chirps. Request
+        # an application close explicitly to retain the v37 timing proof.
+        if now >= n(88) and not machine.app_done:
+            machine.managed_application = True
+            machine.finish_application(now, failure='replay application finished')
+        return decide(machine, now, **kwargs)
+
+    with patch.object(P4Turn, 'decide', closing):
+        probe = flown('ve3kpg-40-1212-1908', 100, Station(lag=.040, after=62))
     chirps = [s for s, e in sent(probe, 60, 100) if e['kind'] == Kind.CHIRP]
-    close = [s for s, e in sent(probe, 60, 100) if e['state'] == State.ISS_CLOSE]
-    assert len(chirps) >= 5 and len(close) >= 5
+    closing = [(s, e) for s, e in sent(probe, 60, 100) if e['state'] == State.ISS_CLOSE]
+    close = [s for s, _ in closing]
+    # Row 3's v53/B shifts this replay off the flown 19:08Z long phase.
+    # No admissible whole word answers the close; 121ad6e5's quiet-close
+    # policy ends after three v37s. Rows 49/51 still fix their short raster.
+    assert len(chirps) >= 5
+    assert [(e['kind'], e.get('status'), e.get('value')) for _, e in closing] == [
+        (Kind.BODY, 0x20, None), *[(Kind.SHORT, 0, 37)] * 3]
+    assert probe.reason == 'close silence'
+    assert not [h for h in probe.heard if h['kind'] == Kind.WORD and h['word'] is not None
+                and not h['provisional'] and not h['weak'] and not h['unexpected']
+                and close[0] * FS <= h['onset_sample']]
     assert np.diff(chirps) == pytest.approx([3.75] * (len(chirps) - 1), abs=.003)
     assert np.diff(close) == pytest.approx([1.25] * (len(close) - 1), abs=.003)
 
@@ -210,47 +249,57 @@ def _walk_to_the_long(m, p, words):
     return p
 
 
-def test_t27_to_our_body_takes_it_and_the_next_bytes_go_in_the_sl3_long_behind_v13_v60():
-    # VE3KPG 19:56Z: body c0, T27 at 54.714, then normal shorts c1 and c2 drew
-    # T27 to every copy and the proposal never reached the gateway. The
-    # gateways leave the short cycle by v13, v60 and an SL3 c2 long 1.250 s
-    # behind the short (K4MSU 12:52Z 27.259-33.509, VE3KPG 19:08Z 29.768).
+def test_t27_to_our_body_takes_it_and_steps_the_next_bytes_up_a_form():
+    # Class B, row 15 / rule 4: no SCS sender tape covers body T27. Taped T27
+    # to a short-class packet draws the next short form up (k0003 1486.810
+    # -> 1488.061, S2 4.362 -> 5.610): S1 88.680's SL6 above row 13's SL5.
+    # VE3KPG-40 12-17 15:36Z and 12-18 16:42Z never read the long.
     m, a, body = first_body('T27')
     assert a.tx_acked_bytes == len(body.payload)
     p = m.decide(body.stream_sample + n(1.25) - m.lead)
-    assert (p.kind, p.value, p.header, p.stream_sample) == (
-        Kind.SHORT, 13, 'A', body.stream_sample + n(1.25))
-    p = _walk_to_the_long(m, p, ('X27',))
-    assert (p.kind, p.value, p.stream_sample) == (Kind.SHORT, 60, body.stream_sample + n(2.5))
-    p = _walk_to_the_long(m, p, ('U27',))
-    assert (p.kind, p.level, p.status, p.payload, p.stream_sample) == (
-        Kind.LONG, 3, 0x42, SID[31:], body.stream_sample + n(3.75))
+    assert (p.kind, p.level, p.stream_sample) == (Kind.NORMAL, 6, body.stream_sample + n(1.25))
+    assert p.status & 3 == 1 and p.payload == SID[31:31 + 84]
+    first = p
+    # Row 2: an unchanged T27 repeats the short on B (S2 5.610 -> 6.840).
+    p = _walk_to_the_long(m, p, ('T27',))
+    assert (p.kind, p.level, p.status, p.payload, p.header) == (
+        Kind.NORMAL, 6, first.status, first.payload, 'B')
+    assert p.repeat and p.stream_sample == first.stream_sample + n(1.25)
+    assert a.tx_acked_bytes == len(body.payload)
 
 
-def test_t27_again_to_our_normal_short_puts_its_bytes_in_the_long_entry():
+def test_t27_again_to_our_normal_short_repeats_it_once_then_lowers_it():
+    # Rule 3, S2 5.610: a repeated T27 takes nothing. Row 17 has no
+    # changed-T27 SCS tape; the keyable short ceiling is the normal short.
+    # Stock keys a form twice, then lowers it at its counter (S2
+    # 67.460-74.960); a normal short's descent is announced behind v8.
     m, a, body = first_body('X27')
     p = m.decide(body.stream_sample + n(1.25) - m.lead)
     assert (p.kind, p.status & 3, p.payload) == (Kind.NORMAL, 1, SID[31:])
     m._heard = 'T27'
     p = _walk_to_the_long(m, p, ('T27',))
-    assert (p.kind, p.value) == (Kind.SHORT, 12)
-    p = _walk_to_the_long(m, p, ('X27',))
-    assert (p.kind, p.value) == (Kind.SHORT, 63)
-    p = _walk_to_the_long(m, p, ('U27',))
-    assert (p.kind, p.level, p.status, p.payload) == (Kind.LONG, 3, 0x43, SID[31:])
-    assert a.tx_acked_bytes == len(body.payload)
+    assert (p.kind, p.level, p.status, p.payload) == (Kind.NORMAL, None, 0x41, SID[31:])
+    assert p.header == 'B' and p.repeat
+    p = _walk_to_the_long(m, p, ('T27',))
+    assert (p.kind, p.value, p.header, p.repeat) == (Kind.SHORT, 8, 'A', False)
+    assert a.tx_acked_bytes == len(body.payload) and m.counter == 1
 
 
 @pytest.mark.slow
-def test_ve3kpg_1932_t27_to_our_body_draws_v13_at_body_plus_1250():
+def test_ve3kpg_1932_t27_to_our_body_draws_the_next_form_at_body_plus_1250():
     # Our body at 45.041 into VE3KPG's Y27 + fill grant drew T27 at 45.967; the
     # flight selected nothing and keyed none of 46.291-50.041 while the gateway
     # stood T27 every 1.25 s (47.217, 48.465, 49.717).
+    # Class B, row 15 / rule 4: that T27 asked for the next form up. Taped T27
+    # to a short-class packet draws the next short form (k0003 1486.810 ->
+    # 1488.061, S2 4.362 -> 5.610): S1 88.680's SL6 above row 13's SL5.
+    # VE3KPG-40 12-17 15:36Z and 12-18 16:42Z never read the long.
     probe = flown('ve3kpg-40-1212-1932', 48)
     (_, body), (at, nxt) = sent(probe, 45, 46.5)
     assert (body['kind'], body['status'], body['payload']) == (Kind.BODY, 0, VE3KPG[:31].hex())
     assert at == pytest.approx(45.041 + 1.25, abs=.003)
-    assert (nxt['kind'], nxt['value'], nxt['header']) == (Kind.SHORT, 13, 'A')
+    assert (nxt['kind'], nxt['level'], nxt['status']) == (Kind.NORMAL, 6, 0x41)
+    assert bytes.fromhex(nxt['payload']) == VE3KPG[31:]
     ack = next(e for e in probe.link_events if e['event'] == 'IssAck' and e['at'] > n(45.9))
     assert (ack['word'], ack['verdict']) == ('T27', 'ack')
 
@@ -284,6 +333,9 @@ def test_a_whole_t27_read_behind_a_keyed_fill_long_settles_without_lending_bytes
     p = answer(m, rx, grant)
     for answer_word in ('V27', 'X27', 'U27'):
         p = step(m, rx, answer_word, p)
+    # Class B / row 14: V27 grants, and the long replays the body prefix
+    # from byte zero (k0003 1473.710 -> 1477.460).
+    assert a.tx_acked_bytes == 0
     assert (p.kind, p.status & 0x40, p.payload) == (Kind.LONG, 0x40, SID)
     onset = p.stream_sample + n(3.424)
     hear(m, rx, word('T27', onset, partial=True, responds_to=None).observation)
@@ -370,6 +422,8 @@ def test_the_packet_that_empties_the_queue_offers_the_turn_and_a_plain_word_keep
 def test_t27_to_a_long_draws_the_next_bytes_one_form_up_and_again_holds_them():
     # S2 22.460, 44.960, 86.210: T27 to an SF-16 long, the next bytes in SF8.
     # S2 67.460: T27 again, the same packet again. SL4 is the top we key.
+    # Class B, S2 63-86: the old X -> T -> T -> V take was our guess;
+    # opposite V refuses c2, then changed T takes its smaller source cut.
     m, a = machine(data='long')
     data = bytes(np.random.default_rng(1912).integers(ord('A'), ord('Z') + 1, 600, dtype=np.uint8))
     a.on_host_data(data)
@@ -384,7 +438,9 @@ def test_t27_to_a_long_draws_the_next_bytes_one_form_up_and_again_holds_them():
         p = m.keyed()
         sent.append((p.level, data.index(p.payload), p.stream_sample))
     assert [(level, start) for level, start, _ in sent] == [
-        (3, 69), (4, 138), (4, 138), (4, 279), (4, 420)]
+        (3, 69), (4, 138), (4, 138), (3, 138), (4, 207)]
+    assert a.tx_acked_bytes == 207 and m.counter == 3
+    assert m.outbox.inflight + bytes(a._outbuf) == data[207:]
     assert all(b - a_ == n(3.75) for (_, _, a_), (_, _, b) in zip(sent, sent[1:]))
 
 
@@ -477,12 +533,16 @@ def test_row14_v27_to_our_first_body_draws_v13_not_another_copy(copy_keyed):
     if copy_keyed:
         m.keyed(copy.stream_sample)
     early = word('V27', at + n(.925), partial=True, responds_to=at)
+    early = replace(early, observation=replace(early.observation, symbols_read=20))
     m.observe(early, now=at + n(1.3 if copy_keyed else .95))
-    m.observe(word('V27', at + n(.925), outcome=Registered.CONFIRMED, replaced=early.observation,
-                   responds_to=at), now=at + n(1.35 if copy_keyed else 1.))
+    whole = word('V27', at + n(.925), outcome=Registered.CONFIRMED,
+                 replaced=early.observation, responds_to=at)
+    whole = replace(whole, observation=replace(whole.observation, symbols_read=27))
+    m.observe(whole, now=at + n(1.35 if copy_keyed else 1.))
     if copy_keyed:
-        m.observe(word('V27', at + n(2.175), partial=True, responds_to=copy.stream_sample),
-                  now=at + n(2.19))
+        following = word('V27', at + n(2.175), partial=True, responds_to=copy.stream_sample)
+        following = replace(following, observation=replace(following.observation, symbols_read=20))
+        m.observe(following, now=at + n(2.19))
     due = at + n(2.5 if copy_keyed else 1.25)
     p = m.decide(due - m.lead)
     assert (p.kind, p.value, p.header, p.stream_sample) == (Kind.SHORT, 13, 'A', due)
@@ -532,7 +592,8 @@ def test_row23_a_data_body_that_empties_the_queue_goes_without_the_offer_bit_and
     assert (p.kind, p.status, p.payload) == (Kind.BODY, 0x00, b'FF\r')
     sent = []
     for w in ('X27', 'V27', 'V27'):
-        hear(m, rx, word(w, p.stream_sample + n(.925), responds_to=None).observation)
+        obs = word(w, p.stream_sample + n(.925), responds_to=None).observation
+        hear(m, rx, replace(obs, symbols_read=27))
         p = m.decide(p.stream_sample + n(1.25) - m.lead)
         m.keyed(p.stream_sample)
         sent.append((p.kind, p.status, p.payload, p.header))

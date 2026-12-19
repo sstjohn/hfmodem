@@ -166,11 +166,11 @@ deaf_or_die() {
 # and it is not a thing to summarise.
 #
 # THE RESULT IS WHAT WE DECODED, NOT WHO WAS ON THE AIR. The word here was
-# `nothing` until a summary of it became "WS8EOC never answers on 40 m", and the
-# operator contradicted that from having heard WS8EOC answer on 40 m the same
-# evening. Our receiver decoding nothing across the cycles we called in is the
-# measurement; whether the far station transmitted is not ours to say. NO_DECODE
-# says the first and stops, and the detail beside it carries the count.
+# `nothing` until a summary of it became "WS8EOC never answers on 40 m", though
+# WS8EOC had been heard answering on 40 m the same evening. Our receiver
+# decoding nothing across the cycles we called in is the measurement; whether
+# the far station transmitted is not ours to say. NO_DECODE says the first and
+# stops, and the detail beside it carries the count.
 report() {
   local mode="$1" call="$2" centre="$3" res="$4" detail="$5" log="$6"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' \

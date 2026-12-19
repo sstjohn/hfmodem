@@ -111,7 +111,7 @@ def test_keys_reach_the_session(session):
     assert session.typeahead == ['A', '\n']
     terminal.handle(session, curses.KEY_RIGHT)
     terminal.handle(session, '\x12')
-    assert session.rx_centre == qso.CENTRE_HZ + qso.NUDGE_HZ and session.reverse
+    assert session.rx_centre == qso.CENTRE_HZ + qso.NUDGE_HZ and not session.stream.automatic
     terminal.handle(session, '\x15')
     assert not session.stream.unshift_on_space
     before = session.drive
@@ -148,7 +148,7 @@ def test_the_pane_interleaves_both_sides_and_notes():
 
 def test_the_status_line_says_where_we_are(session):
     line = terminal.status(session)
-    assert line.startswith('RX  45.45/170  mark 14082.295 kHz dial 14080.000  rx +0 Hz')
+    assert line.startswith('RX  45.45/170  mark 14082.295 kHz dial 14080.000  rx +0 Hz NOR/auto')
     assert 'ID never' in line and '#001' in line
     session.adjust_drive(+3)
     assert 'ABOVE tx_drive' in terminal.status(session)
@@ -328,3 +328,25 @@ def test_owner_eof_ends_the_qso_loop_without_waiting_for_a_key(session):
     screen = Screen(session, [])
     assert terminal.loop(screen, session, {}) == 1
     assert session.state == 'rx'
+
+
+def test_the_strip_marks_the_receive_pair_and_ours_only_when_they_part(session):
+    screen = Screen(session, [], size=(24, 100))
+    terminal.draw(screen, session, terminal.Pane(), ATTRS)
+    assert sorted(c for c in screen.text[22] if c in 'MSms') == ['M', 'S']
+    session.nudge(-3)
+    terminal.draw(screen, session, terminal.Pane(), ATTRS)
+    strip = screen.text[22]
+    assert all(strip.count(c) == 1 for c in 'MSms')
+    assert strip.index('M') < strip.index('m') and strip.index('S') < strip.index('s')
+
+
+def test_ctrl_n_cycles_net_and_the_status_says_what_it_does(session):
+    assert 'NET/auto' in terminal.status(session)
+    terminal.handle(session, '\x0e')
+    assert ' NET ' in terminal.status(session) + ' '
+    terminal.handle(session, '\x0e')
+    assert 'FIX' in terminal.status(session) and 'FIX/auto' not in terminal.status(session)
+    terminal.handle(session, '\x0e')
+    assert 'NET/auto' in terminal.status(session)
+    assert '^N net' in '  '.join(terminal.help_rows(200, 3))

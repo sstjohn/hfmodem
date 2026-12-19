@@ -12,19 +12,30 @@ hfmodem console pactor fly VE3KPG --band 40 --sense --p3-mail --send message.b2f
 
 `--p3-mail` fetches mail and enables long cycles. `--send PATH` also offers an
 outbound message. Check credentials and the resolved command in the preview.
-The preset starts granted P3 entry at SL1. `--long-cycle` enables negotiation
+The preset calls robust: the P2 bridge reaches P3 SL1 on the peer's entry 6,
+without the PACTOR-1 upgrade. `--no-robust` calls with the PACTOR-1 upgrade
+and starts granted P3 entry at SL1. Once the peer answers our entry in P3,
+the link stays in P3. `--long-cycle` enables negotiation
 of 3.75 s cycles. `--no-long-cycle` suppresses local requests for long cycles
 and declines peer requests to enter them, but still obeys a peer's CS6
 cycle-toggle command. It does not guarantee 1.25 s cycles. A requested cycle
 or speed is not confirmed until the peer's response supports it.
 
 `--p3-max-try N` sets speed-up trial transmissions (1–9, default 2).
-`--p3-max-down N` sets consecutive receive errors before asking for a lower
-speed (2–30, default 6). The transmitter and receiver track their levels
+`--p3-max-down N` sets consecutive receive errors before asking one level
+down with CS5 (2–30, default 5). The transmitter and receiver track their levels
 separately. See [adaptation](implementation/pactor/P3-ADAPTATION.md).
 `--p3-repeat-bound` and `--no-p3-repeat-bound` are compatibility options with
-no effect. Qualified repeat requests can cause safe descent. Silence and
-local transmission refusals have independent limits.
+no effect. Descent follows the per-level retries and CS5; an accepted CS5
+re-cuts the outstanding data at the lower level. Silence and local
+transmission refusals have independent limits.
+
+After a break-in, the receiving station grades the changeover burst and
+answers CS5 to open the turn at SL5, or CS4 for SL3, as stock stations do.
+hfmodem grades a peer's burst the same way and keys its own changeover on the
+narrow stock pulse so the peer can grade it for SL5. `--p3-breakin-cs5 repeat`
+keys our changeover again instead of taking a CS5. Each packet at the
+established or trial level is decoded in time for its own acknowledgement.
 
 ## Campaign generation selection
 
@@ -39,8 +50,8 @@ It derives `pactor_levels`; editing that derived field alone does not set the
 advertisement. Peer listings show `P1,3,4` or `P?` for unknown generations. With no
 explicit preset or protocol overrides, the campaign selects the highest
 allowed advertised generation and its mail preset. Unknown advertisements or
-no overlap use the lowest allowed generation and print a warning. P4 remains
-experimental. A named mail preset, a generation ceiling, protocol shaping
+no overlap use the lowest allowed generation and print a warning. P4 is
+beta. A named mail preset, a generation ceiling, protocol shaping
 options or `--modem-arg` disable automatic preset selection; `--pactor` then
 filters peers. Read the preview's selection and warnings before execution.
 
@@ -53,11 +64,11 @@ Body acceptance, a saved inbound message, destination delivery and confirmed
 link close are separate results. A local timeout proves none of the others.
 Keep unconfirmed bytes for review; do not treat them as delivered.
 
-As of December 5, 2026, these current changes are **not yet flown**:
-continued entry while grants arrive; delayed-trial acknowledgement; safe
-descent after six qualified repeats; same-counter tail recovery and FF/FQ
-close; and the staged runtime. Staged waveform and session checks are
-simulations. Their throughput and faint-signal behavior remain unproven on air.
+P3 mail has moved in both directions through several gateways since
+December 5; the [logbook](https://hfmodem.ssj.lol/examples/logbook/) records
+each contact and how it closed. The 0.9.1 changes above come from the
+December 17–18 contacts. Staged waveform and session checks are simulations.
+Their throughput and faint-signal behavior remain unproven on air.
 
 Closing during unconfirmed granted entry allows one P1 goodbye opportunity
 clear of peer transmissions. It then closes locally. Peer shutdown and pending

@@ -3,13 +3,13 @@
 
 """hfmodem — four HF softmodems and the station that runs them.
 
-Each protocol is a subpackage: `shrike` (PACTOR-1/2/3), `kestrel` (VARA),
+Each protocol is a subpackage: `shrike` (PACTOR-1/2/3/4), `kestrel` (VARA),
 `besra` (ARDOP) and `sabir`. They share `core` for everything that touches the
 radio rather than the waveform, and `host` for the dialects an application
 speaks to a modem.
 """
 
-__version__ = "0.9.0"
+__version__ = "0.9.1"
 
 
 from .bateleur.config import (validate as _validate_bateleur_config,

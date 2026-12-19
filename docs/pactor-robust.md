@@ -12,8 +12,9 @@ hfmodem console pactor fly CALL --band 40 --robust --p3-mail --dry-run
 hfmodem console pactor fly CALL --band 40 --robust --p4-mail --dry-run
 ```
 
-`--connect-fallback-after N` spends N unanswered robust calls from the total
-`--retries` budget. Remaining retries use ordinary calling. It does not add
+`--p3-mail` calls robust without `--robust`; `--no-robust` restores the
+ordinary PACTOR-1 upgrade call. `--connect-fallback-after N` spends N
+unanswered robust calls from the total `--retries` budget. Remaining retries use ordinary calling. It does not add
 retries or change the selected generation's entry route. P4 entry remains
 enabled after that fallback.
 
@@ -49,10 +50,11 @@ See [P4 opening](pactor4-entry.md) and [connect framing](protocols/pactor/pactor
 
 ## Evidence and failed attempts
 
-November 26, 2026 robust P3 contacts moved mail. They do not establish robust
-P4 mail. The December 3 P3 admission changes and December 5 P4 default-route
-correction are **not yet flown**. One P4 message has since been delivered
-through an SCS gateway. See [current status](STATUS.md#pactor).
+November 26, 2026 robust P3 contacts moved mail, and a December 18 robust
+call reached P3 through the P2 bridge. These do not establish robust P4 mail;
+the December 5 P4 default-route correction is **not yet flown**. P4 mail has
+since been sent and received through SCS gateways. See
+[current status](STATUS.md#pactor).
 
 An answer can leave the peer holding setup without granting P3 or P4. Inspect
 bridge/no-grant and held-entry summaries. A local stop or timeout does not

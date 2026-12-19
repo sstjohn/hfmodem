@@ -147,6 +147,11 @@ def replay_controls(cap, rows, tmp_path, monkeypatch, request, *, option, wavefo
             s.host.arq.on_host_abort()
             return
         row = rows[len(emissions)]
+        # This render-only replay supplies the recorded current DATA CRC.
+        # Its decoders are disabled below; a phase label alone is not success.
+        op = s.host.arq._receive_opportunity
+        if op is not None:
+            op.crc = op.current_crc = True
         path = (placement.LONG_PATHS if row['long'] else placement.SPEED_PATHS)[row['level']]
         width = rxfront._packet_span(rxfront._frame_span(path)) + p3frame.DATA_OFFSET * rxfront.SPS
         g.note_p3_packet(row['phase'] - origin, width, period, swapped=None,

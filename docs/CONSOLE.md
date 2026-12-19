@@ -118,6 +118,7 @@ hfmodem winlink --inbox
 Replace `CALL` with the recipient's callsign or email address. The send command
 still offers gateway selection and the final start confirmation, and receives
 mail in the same call. `--inbox` reads saved received messages entirely offline.
+VARA chat VMail is a separate mail system; read it with `/vmail` in the chat console.
 
 ## Advanced setup and checkout tools
 
@@ -201,7 +202,7 @@ the preset's, and every flight and chat session lowers a radio found above
 `[rig] power_clamp_w` to it; see [the station file](CONFIG.md#transmit-power).
 
 For PACTOR, use [P3 mail and campaign selection](pactor3-operation.md),
-[robust connect](pactor-robust.md), [experimental P4 mail](pactor4-mail-experiment.md)
+[robust connect](pactor-robust.md), [P4 mail](pactor4-mail-experiment.md)
 and [P4 opening](pactor4-entry.md). The [traffic key](implementation/pactor/console-traffic.md)
 explains prepared, cancelled and committed TX and unread receive loss.
 For passive P1/RUP reception use [PACTOR chat monitoring](pactor-unproto.md).
@@ -400,7 +401,7 @@ returns to monitoring when a contact ends. Bandwidths are 500, 2300 and 2750 Hz.
 | `/beacon hop status`, `/band ready`, `/band unready` | Inspect hopping, acknowledge the current band's match, or withdraw readiness |
 | `/away [MESSAGE]`, `/back` | Set or clear the away reply |
 | `/vmail [N]`, `/vmail send SUBJECT` | Read or send VMail |
-| `/vmail pending`, `/vmail collect CALL`, `/vmail dismiss CALL` | List parked-mail notices, connect to collect mail, or dismiss a notice |
+| `/vmail pending`, `/vmail collect [CALL]`, `/vmail dismiss CALL` | List parked-mail notices, collect mail (default: the linked station, else the latest notice), or dismiss a notice |
 | `/bbs list`, `/bbs get N` | List files and download a selected file with checksum and format validation |
 | `/all` | All-stations broadcast; choose `cf` or `slot N`, enter text, inspect `status` or stop with `off` |
 | `/inquire heard` | Request the connected peer’s last-heard list |
@@ -411,7 +412,10 @@ returns to monitoring when a contact ends. Bandwidths are 500, 2300 and 2750 Hz.
 | `/bye [text]`, `/quit` | Close the contact or leave the session |
 | `/stop` | Cancel the current operation; abort a connected link and discard unconfirmed text |
 
-Plain text goes to the connected peer. Passive following covers the current
+Plain text goes to the connected peer. After a slot invitation is delivered,
+the inviter moves, sends `<TL>` there and waits 35 seconds for the partner's
+`<QSYR>`; without it, the inviter returns to the calling frequency and keeps
+the link. Passive following covers the current
 receive passband; activity outside it is missed. `/follow cf` returns to the
 calling frequency. Each chat session keeps its records in its own directory,
 named for its UTC start, in `vara-chat/sessions` inside the data directory's
@@ -457,6 +461,11 @@ withdraws it. ATU on/off and filter readback alone never establish a usable matc
 The first form cycles through the listed calling channels in order. The second
 chooses automatically within the list; `/beacon hop auto` considers all supported
 bands. Lists use band numbers, not arbitrary dial frequencies or QSO slots.
+In multimode `console chat`, `/beacon hop BANDS [vara|pactor|ardop] [every MINUTES]`
+visits VARA and PACTOR calling channels and adds an ARDOP FEC beacon on each where
+placement permits it. `ardop` selects ARDOP beacons alone on both sets of channels;
+`vara` or `pactor` selects that protocol's channels and beacons alone. ARDOP must
+be running; otherwise the console says so once and continues with the other modes.
 Hop dwell defaults to 15 minutes and can be as short as 5 minutes, for example
 `/beacon hop 80 40 20 every 5`. Use `every MINUTES` to
 distinguish an interval from a band number such as 15, 20 or 30.
@@ -489,6 +498,11 @@ For example, `/vmail collect N0BBS` calls that station on its saved notice
 channel and uses the normal QSY exchange. If the notice is on another band,
 use `/band N` first. Without a saved notice, collection calls on the current
 band's calling frequency. Reception of a notice never starts a call by itself.
+On a linked station, `/vmail collect` uses that link. PACTOR collection proposes
+`<QSYD>`, waits for `<QSYR>` (or ten silent seconds from an automatic peer), and
+moves down 2500 Hz before waiting for mail.
+Peer-initiated delivery after a PACTOR QSY also reaches the inbox. PACTOR VMail
+uses the compatible text envelope parser; it remains an unverified service.
 
 The relay forwards its mail after connection and QSY; there is no separate
 download request. Each complete VMail is saved before `<SMR>` acknowledges it.
@@ -496,8 +510,9 @@ Forwarded mail retains its original sender and compose time separately from
 the connected relay. `/vmail` lists saved mail, `/vmail N` reads it, and
 `/bye` ends the contact. `/stop` uses the normal call/QSY cancellation behavior.
 Failed calls and interrupted messages leave the notice available for retry.
-A repeated forwarded message with the same author, compose time, recipient,
-subject and body is acknowledged without adding another inbox entry.
+A message repeated by the same relay with the same author, recipient, subject,
+body and compose time (when it has one) is acknowledged without adding another
+inbox entry.
 
 Notices remain until `/vmail dismiss CALL`: receiving one message does not
 prove that the relay has no more mail. Dismissing a notice keeps downloaded
@@ -591,6 +606,12 @@ options. A VARA TX flight defaults to a delivery-test message. Set its recipient
 `operator.toml` under the selected data directory, or export
 `HFMODEM_DELIVERY_TO`. `--send delivery` selects the same feature for other
 mail-capable flight paths; `--send FILE` sends an explicitly supplied B2F file.
+`--send long` sends a long delivery test: the same header and site link around
+about 11.6 KB of lorem text (4.1 KB compressed), so the link can step up.
+`--send noise:16k` sends the delivery test with an attached file of random
+bytes that B2F cannot compress; the body names the file, its size and its
+SHA-256. The size is bytes or KiB with a `k` suffix, 4k by default and at most
+64k.
 The arm freezes sender, recipient, MID and message hash so later configuration
 changes cannot alter the recorded message. Missing delivery configuration
 refuses during planning.

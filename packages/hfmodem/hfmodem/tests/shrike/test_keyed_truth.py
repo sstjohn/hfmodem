@@ -5,8 +5,8 @@
 
 On 2026-08-10 `tools/onair.sh pactor` ran a 27-cycle session whose summary read
 "keyed 23 of 27 cycles, 22.1 s of carrier" -- against `--serial`'s placeholder
-default, `/dev/cu.usbserial-XXXXB0`, a path that exists on no machine. The
-operator was at the radio and heard nothing, because there was nothing: every
+default, `/dev/cu.usbserial-XXXXB0`, a path that exists on no machine. Nothing
+was heard at the radio, because there was nothing: every
 key-down was a pipe write into a freshly spawned rigctl already dying on a
 serial port it could not open, and a pipe write succeeds whether or not anything
 reads it. Nothing between the flag and the ioctl ever asked whether the device

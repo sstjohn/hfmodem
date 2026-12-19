@@ -3,6 +3,7 @@
 """Deterministic LONG deadline/publication and complete-repeat evidence gates."""
 from hfmodem.tests.evidence import optional_path as evidence_path
 from time import monotonic
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -114,26 +115,33 @@ def test_expired_slot_does_not_start_another_long_frontend(monkeypatch):
 
 
 @pytest.mark.parametrize('relaxed', [False, True])
-def test_late_or_relaxed_crc_is_remembered_without_publication(monkeypatch, relaxed):
+def test_late_or_relaxed_crc_is_retained_for_the_next_decision(monkeypatch, relaxed):
     member, frame = member_frame()
     receiver = P4Receiver(FS, admitted=True)
     budget, clock = limits(anchor=monotonic())
     receiver.long_deadline = lambda at, **kwargs: budget
+    receiver.clock = Clock(Expect.PACKET, ONSET + round(3.75 * FS), 3.425, 3.75, 0.)
     entry = receiver._start_long((ONSET, 0.), [member], observation())
+    receive_clock = replace(receiver.clock)
     advance = entry['search'].advance
     def completed_late(**kwargs):
         result = advance(**kwargs)
         clock['wall'] = budget.publication.wall_deadline + .001
         return result
     monkeypatch.setattr(entry['search'], 'advance', completed_late)
-    assert receiver._advance_long(entry, relaxed=relaxed) is None
+    # WS8EOC 18:21Z 49.760, rows 7/35: the missed answer deadline
+    # does not erase a valid frame from the peer's source history.
+    decoded = receiver._advance_long(entry, relaxed=relaxed)
+    assert decoded.frame == frame and decoded.late_decode
     assert entry['result'].frame == frame
-    assert entry['obs'].frame is None and entry['obs'].provisional
+    assert entry['obs'].frame == frame and not entry['obs'].provisional
     repeat_at = ONSET + round(3.75 * FS)
     assert receiver._long_agreement([member], repeat_at) == (frame, member)
     assert receiver.live_events[-1]['crc_valid']
     assert not receiver.live_events[-1]['timely']
     assert receiver.registrations == []
+    assert receiver.observations == [] and receiver.clock == receive_clock
+    assert not budget.publishable()
 
 
 def test_result_after_work_limit_but_before_publication_can_publish(monkeypatch):
@@ -418,8 +426,17 @@ def test_relaxed_python_grant_uses_stage_reserve_without_blanket_floor(monkeypat
     monkeypatch.setattr(p4longdecode.time, 'monotonic', lambda: now[0])
     monkeypatch.setattr(p4longdecode, '_member_step', timed_step)
     monkeypatch.setattr(p4longdecode, '_check', timed_check)
-    assert rx.refine(deadline=grant) == []
+    records = rx.refine(deadline=grant)
+    assert len(records) == bool(calls)
     assert entry['result'].component_calls == calls
     assert entry['result'].frame == (frame if calls else None)
     assert now[0] <= grant
-    assert entry['obs'].frame is None and not rx.registrations
+    # WS8EOC 18:21Z 49.760: bounded refinement publishes checked history
+    # for the next decision; it never buys time for the expired key.
+    assert entry['obs'].frame == (frame if calls else None)
+    # Rows 7/35: this non-breakin receiver returns checked history
+    # directly; only a linked breakin receiver also queues registrations.
+    assert len(rx.observations) == bool(calls) and not rx.registrations
+    if calls:
+        assert records[0].observation.late_decode
+        assert rx.refine(deadline=grant) == []

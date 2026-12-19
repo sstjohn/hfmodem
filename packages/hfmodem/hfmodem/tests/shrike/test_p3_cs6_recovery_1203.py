@@ -171,7 +171,13 @@ def test_k4msu_051106_cs5_control_retains_fifo_and_distinct_ack_progress():
     for cs in (6, 1, 6, 1):
         cycle(host, cs)
         peer.receive(wire.frames[-1])
+    # Class B P3-ISSDOWN-1218: a stock IRS answers the packet after its CS6
+    # with CS1, so each recorded CS1 acknowledges (the CS6 on c1 shows c0
+    # read). The recorded CS1 on c3 that follows (arm.log:1068) repeats it.
     assert host.arq.tx_acked_bytes == host.sent_total == len(tail)
+    assert host.arq.tx_seq == 3
+    cycle(host, 1)
+    assert host.arq.tx_seq == 3 and wire.frames[-1] == wire.frames[-2]
     assert bytes(peer.delivered) == tail
     assert not host.arq.terminal_pending
 

@@ -116,8 +116,10 @@ def test_wide_query_ladder_cadence_phases_and_budget(bw):
     assert h.payload_ledger.confirmed == first_credit
     _Clock.t = h._answer_query_at + A._FINAL_QUERY_REPLY_S
     assert not h.query_intermediate_answer()
+    assert h.state is A.VaraState.CONNECTED, io.msgs
+    _Clock.t = h._pending_answer_at + 60.1
+    h.idle_keepalive()
     assert h.state is A.VaraState.DISCONNECTED, io.msgs
-    assert any('query budget' in msg for msg in io.msgs)
 
 
 @pytest.mark.parametrize('bw', ['2300', '2750'])

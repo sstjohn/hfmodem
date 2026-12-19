@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
+from functools import lru_cache
 
 from .coding import crc16
 
@@ -88,6 +89,11 @@ class Frame:
     crc: int
 
 
+@lru_cache(maxsize=16)
+def _whitening_mask(length):
+    return int.from_bytes(whiten(bytes(length)), 'little')
+
+
 def decode_field(field: bytes, *, data_bytes: int) -> Frame | None:
     """Validate a complete decoded field; return None on bad length or CRC.
 
@@ -100,7 +106,7 @@ def decode_field(field: bytes, *, data_bytes: int) -> Frame | None:
         raise ValueError("data_bytes must be a nonnegative integer")
     if len(field) != data_bytes + 3:
         return None
-    packet = whiten(field)
+    packet = (int.from_bytes(field, 'little') ^ _whitening_mask(len(field))).to_bytes(len(field), 'little')
     received = int.from_bytes(packet[-2:], "little")
     if crc16(packet[:-2]) != received:
         return None

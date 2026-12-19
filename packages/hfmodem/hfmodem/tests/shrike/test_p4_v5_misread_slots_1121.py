@@ -71,7 +71,7 @@ def test_real_chirp_after_held_v5_is_answered_at_its_span_end(monkeypatch):
     assert chirp['status'] == 0x61
     answer, = tapes.keyed(probe, 75.9, 79.6)
     assert abs(answer['at'] - chirp['onset_sample'] - round(3.400 * FS)) <= 48
-    assert answer['word'] == 'V27'  # behind X27, as mon 4068.219
+    assert answer['word'] == 'V27'  # Row 33: new c1 behind X27.
 
 
 def test_missed_slots_stays_zero_on_genuine_long_traffic():

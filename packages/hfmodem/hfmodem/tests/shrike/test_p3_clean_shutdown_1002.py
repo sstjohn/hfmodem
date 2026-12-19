@@ -106,7 +106,10 @@ def test_cs5_downshifts_qrt_without_confirming_close(sl):
     first = keyed(host)
     counter, status = first.seq, first.status
     assert peer.last[0] == sl
-    for expected_sl in range(sl - 1, 0, -1):
+    # P3-DESC-1217: first/sixth CS5 reduce; the four intervening requests
+    # key the same outstanding QRT without confirming close.
+    expected_levels = ([2] * 5 + [1]) if sl == 3 else [1]
+    for expected_sl in expected_levels:
         transmissions = len(peer.keyed_bursts)
         wire(host, arq.CS_NAK)
         assert a.speed_level == expected_sl
@@ -121,11 +124,11 @@ def test_cs5_downshifts_qrt_without_confirming_close(sl):
     # A repeat request still cannot acknowledge the QRT at the speed floor.
     wire(host, arq.CS_NAK)
     assert a.speed_level == 1 and a._qrt_keyed is first
-    wire(host, (counter & 1) ^ 1)
+    wire(host, arq.CS_REQUEST)  # CS2 repeats after the ordinary CS5.
     assert a._inflight is first and not a.terminal_confirm_started
     host.tick()
     assert peer.marker_calls == 0 and not a.goodbye_acked
-    wire(host, counter & 1)
+    wire(host, arq.CS_ACK)  # CS1 accepts; the terminal marker stays explicit.
     assert a.terminal_confirm_pending and not a.goodbye_acked
     host.tick()
     assert peer.marker_bits == [(counter & 1) ^ 1]

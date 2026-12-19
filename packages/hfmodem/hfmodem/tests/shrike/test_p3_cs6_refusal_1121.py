@@ -188,6 +188,7 @@ def packet(fsm, seq, *, long=False, request=True, data=b'lorem'):
 def short_irs():
     fsm, io = linked(deferred=False)
     io.protocol, io.app = P3, types.SimpleNamespace()
+    fsm.cfg.p3_speed_up_after = 3  # Recorded cadence, independent of the new default.
     return fsm, io
 
 

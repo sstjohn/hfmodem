@@ -131,9 +131,14 @@ def test_long_miss_stays_inside_its_reserve(row0, room, monkeypatch):
     assert s.rx._p3_delivered_at == row['previous_row0']
     assert trials == ([row['sl']] * len(trials) if room else [])
     assert 1 <= len(trials) <= 2 if room else not trials
-    # The level is asked for what the transform and header probe left of it.
+    # A credible header buys exactly the level's first-body budget; a faded
+    # header leaves a speculative read inside the level's reserve, with the
+    # head credited separately.
     share = onair._SessionRx.P3_LONG_HEAD_S
-    assert not room or any(reserve - share <= r < reserve for r in asked)
+    if room and row0 == 5932794:
+        assert onair._SessionRx.P3_LONG_FIRST_BODY_S[row['sl']] in asked
+    elif room:
+        assert any(reserve - share <= r < reserve for r in asked)
     # The cycle's readers share one transform of the window.
     assert len(shifts) == 1
     # The cycle is still answered, with the word that does not acknowledge it.
@@ -188,7 +193,7 @@ def test_the_level_is_admitted_on_what_its_reserve_has_left(monkeypatch, spent):
     monkeypatch.setattr(s.rx, '_read_p3_packet', lambda *a, **k: None)
     onair._scan_frame(s.rx, recorded(row), row['start'], tracked_only=True)
     reserves = onair._SessionRx.P3_LONG_RESERVE_S
-    entry = asked.index(min(reserves.values()))
+    entry = asked.index(min(onair._SessionRx.P3_LONG_FIRST_BODY_S.values()))
     share = onair._SessionRx.P3_LONG_HEAD_S
     assert asked[entry + 1] == pytest.approx(reserves[4] - min(spent, share))
     assert asked[entry + 1] >= reserves[4] - share

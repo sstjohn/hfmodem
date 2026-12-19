@@ -15,7 +15,7 @@ has already built: one symbol apart, a differential product's phase is the
 data's 0 or pi plus 2.pi.df.Tsym, and the codeword is what takes the data off.
 Held here against our own transmitter, against the grid it corrects, and against
 three recorded WS8EOC cycles whose rows record the hypothesis and whose carriers
-are somewhere else -- `test_p3_rx_recovery.CYCLE_13_TRUE_HZ`.
+are somewhere else -- `test_p3_rx_recovery.CYCLE_13_HEAD_HZ`.
 
 The second half of the file is `compensate`'s transform length, which is the
 same file's other cost: see its docstring.

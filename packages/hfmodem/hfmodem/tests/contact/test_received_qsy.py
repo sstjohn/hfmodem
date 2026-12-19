@@ -13,6 +13,31 @@ def linked():
     return d
 
 
+def test_vara_received_qsy_retune_value_error_marks_the_flow_failed():
+    d = linked()
+    def retune(target, generation):
+        raise ValueError('retune failed')
+        yield
+    d.flow.received_retune_steps = retune
+    d.receive('<Q:75>')
+    assert d.flow.state is v.State.FAILED
+    assert d.session.steps is None and not d.flow.qsy_receiving
+    assert d.kinds('error')[-1]['text'] == 'retune failed'
+
+
+def test_vara_arrival_and_opening_keep_separate_operation_timeouts():
+    d = linked()
+    d.receive('<Q:75>')
+    assert d.flow.qsy_phase == 'waiting for peer arrival (<TL>)'
+    d.host.now += 60
+    d.receive('<TL>')
+    assert d.flow.qsy_phase == 'waiting for peer opening signal report'
+    d.host.now += 60
+    d.receive('de N0BBS <R+02>')
+    assert d.session.steps is None and d.flow.state is v.State.CONNECTED
+    assert d.tunes == [14_105_750] and not d.kinds('error')
+
+
 def test_kq_queued_awq_and_chat_do_not_block_receiver_move():
     d = linked()
     d.host.data.respond = lambda data: None

@@ -9,12 +9,13 @@ is `note_upgrade_unread`, and KB5LZK on 30 m, 2026-09-16, is what it was written
 off: ten of sixteen in-link slots carried the word at zero bit errors and the
 session signed off with a QRT over a gateway answering two cycles in three.
 
-But the credit is a reset, and a reset every cycle is no bound at all: a peer
-that only ever grants would hold an ISS repeating one packet for as long as it
-cared to keep answering. The repo already says how long a repeated-grant
-campaign may run -- `ENTRY_GRANT_CYCLES`, fourteen cycles, raised to clear the
-only point a granting gateway was ever seen to react -- and that is the constant
-the run of consecutive credited cycles is spent against here.
+But the credit is a reset, and a reset every cycle is no bound at all. The
+repo already says how long a repeated-grant campaign may run --
+`ENTRY_GRANT_CYCLES`, fourteen cycles, raised to clear the only point a granting
+gateway was ever seen to react -- and that is the constant the run of
+consecutive credited cycles is spent against here. What a spent count may not
+do is close a PACTOR-1 link whose peer is still decoding: only the stock
+70-cycle link-loss limit does that.
 
 Run:  pytest hfmodem/tests/shrike/test_grant_credit_bound.py
 """
@@ -72,22 +73,17 @@ def test_a_gateway_answering_every_cycle_holds_the_link_through_the_grant_budget
     assert not any("max retries" in ln for ln in host.log_lines), host.log_lines[-3:]
 
 
-def test_past_the_budget_the_cycle_charges_again_and_the_decision_is_reached():
-    """...and a peer that only ever grants does not get the channel for free.
-
-    Past `ENTRY_GRANT_CYCLES` consecutive credited cycles the retry count runs
-    as it does on any other unanswered transmission, so the budget exhausts and
-    `_on_nak`'s changeover decision is taken -- declined, because nothing the
-    peer sent asked for the channel, and said out loud rather than left as an
-    absence.
+def test_past_the_budget_the_cycle_charges_again_and_the_link_holds():
+    """...and past `ENTRY_GRANT_CYCLES` consecutive credited cycles the retry
+    count runs as it does on any other unanswered transmission. A spent count
+    is not the stock link-loss limit, though: every grant is a decoded peer
+    word, so the link neither closes nor reverses onto the granting peer.
     """
     host = _linked()
     seen = _cycles(host, [True] * (ENTRY_GRANT_CYCLES + host.arq.cfg.max_retries + 2))
-    assert host.arq.state is not State.CONNECTED, seen
+    assert host.arq.state is State.CONNECTED and not host.arq._qrt_pending, seen
     assert host.arq.role is ISS, "the link reversed onto a peer that was answering"
     assert max(r for r in seen if r is not None) >= host.arq.cfg.max_retries, seen
-    told = [ln for ln in host.log_lines if "NOT reversing" in ln]
-    assert told, "the declined changeover was silent: " + str(host.log_lines[-3:])
     assert not any("yield the link and listen" in ln for ln in host.log_lines)
 
 

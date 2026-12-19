@@ -29,16 +29,15 @@ def test_help_is_local_and_explains_text_and_bbs_limits():
     assert desk.texts == before
 
 
-def test_bbs_wait_diagnostic_does_not_send_or_offer_a_readiness_bypass():
+def test_bbs_request_during_readiness_wait_warns_and_sends():
     desk = Desk()
     desk.hear('CONNECTED W9SSJ KF0RKC 500')
     desk.flow.qsy_phase = 'waiting for peer auto-QSY readiness (<AWQ> or <Q>)'
     desk.session.steps = iter([None])
     before = list(desk.texts)
     desk.session.command('/bbs list')
-    assert desk.said[-1].startswith('BBS list queued')
-    assert '/stop' in desk.said[-1] and '/qsy' not in desk.said[-1]
-    assert desk.texts == before
+    assert desk.texts == before + ['5 <BLR>']
+    assert any('Warning:' in line and 'settled' in line for line in desk.said)
 
 
 def test_service_hint_off_cf_and_per_contact():

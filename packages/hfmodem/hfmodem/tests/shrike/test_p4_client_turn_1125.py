@@ -2,10 +2,10 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """The stock client's turn entry, as two clients keyed it on tape.
 
-KY2D with N9VC (BPQ), k0003 1458.150-1461.850: N9VC offered the turn with a
-c1 0x41 normal; KY2D asked with a Y27 + idle 0x40 body 0.926 later; N9VC
-granted with its own Y27 + idle 0x40 body; KY2D keyed its c0 0x00 data body
-0.926 after that, and N9VC acked it V27. At 1529.899 the same ran after an
+Rows 22/28/26, k0003: N9VC offered a c1 0x41 normal; KY2D requested
+at 1459.087, N9VC countered at 1460.011, KY2D sent its data body at
+1460.937, and N9VC granted V27 at 1461.861 before v13 at 1462.187.
+The counter body alone never grants the sending turn. The same ran after an
 0x42 robust-long, KY2D's request 3.427 after it.
 
 VA3ZTF with VE3KPG (Trimode 1.4.4.0), 10-02 22:15Z: VE3KPG offered with a c0
@@ -84,30 +84,35 @@ def test_ky2d_asks_for_the_offered_turn_with_an_idle_body_at_its_answer_instant(
     assert abs(p.stream_sample - at(1459.076)) <= MS
 
 
-def test_ky2d_data_follows_only_the_gateways_body_grant_and_its_v27_acks_it():
-    m, a, rx = client()
+def test_ky2d_counter_body_waits_for_v27_before_v13():
+    m, a, rx = client(data='long')
     request_after_normal(m, rx)
     grant = at(1460.000)
     hear_body(m, rx, grant, b'', 0x40)
     p = answer(m, rx, grant)
     assert (p.kind, p.status, p.payload) == (Kind.BODY, 0, SID[:31])
+    assert p.state == State.IRS_BREAKIN
+    assert not any(e['event'] == 'turn' for e in m.link_events)
     assert abs(p.stream_sample - at(1460.926)) <= MS
     ack = at(1461.850)
-    hear(m, rx, word('V27', ack, responds_to=None).observation)
+    hear(m, rx, word('V27', ack, extent=.245, responds_to=None).observation)
     after = m.decide(ack + round(.300 * FS))
-    assert after.payload and after.payload == SID[31:31 + len(after.payload)]
+    assert (after.kind, after.value, after.state) == (Kind.SHORT, 13, State.ISS_LADDER)
     assert after.stream_sample == p.stream_sample + at(1.25)
-    assert a.tx_acked_bytes == 31
+    # Class B / row 14: k0003 1461.861 grants v13; the first long
+    # replays this body's prefix from byte zero (1473.710 -> 1477.460).
+    assert a.tx_acked_bytes == 0
+    assert [e['word'] for e in m.link_events if e['event'] == 'turn'] == ['V27']
 
 
 def test_our_turn_keys_on_our_own_raster():
-    m, _, rx = client()
+    m, _, rx = client(data='long')
     request_after_normal(m, rx)
     grant = at(1460.000)
     hear_body(m, rx, grant, b'', 0x40)
     first = answer(m, rx, grant)
     ack = at(1461.850)
-    hear(m, rx, word('V27', ack, responds_to=None).observation)
+    hear(m, rx, word('V27', ack, extent=.245, responds_to=None).observation)
     assert m.decide(ack + round(.300 * FS)).stream_sample == first.stream_sample + at(1.25)
 
 
@@ -148,8 +153,9 @@ def test_an_unread_grant_after_our_body_request_gets_an_answer(kind):
     due = onset + round(m.t[kind or Kind.BODY] * FS)
     p = m.decide(due - m.lead)
     assert p is not None and m.can_key(p)
+    # Row 28: a Y27 head alone is the counter; the bytes that wait answer it.
     assert (p.kind, p.status, p.state, p.stream_sample) == (
-        Kind.BODY, 0x40, State.IRS_BREAKIN, due)
+        Kind.BODY, 0 if kind is None else 0x40, State.IRS_BREAKIN, due)
     assert not any(e['event'] == 'turn' for e in m.link_events)
 
 
@@ -165,7 +171,7 @@ def test_an_unread_stock_grant_does_not_preempt_its_answer(answer_state, grant_d
     assert m.pending[grant_onset]['accepted']
     grant_due = grant_onset + round(m.t[Kind.BODY] * FS)
     if answer_state == 'selected':
-        m._begin_data_turn(grant_due, State.ISS_DATA_ACK)
+        m._counter_body(grant_due)
         m._decided.add(grant_onset)
     elif answer_state == 'deferred':
         pending = m.pending[grant_onset]
@@ -182,9 +188,14 @@ def test_an_unread_stock_grant_does_not_preempt_its_answer(answer_state, grant_d
         m.silence(decision, answer_due=due)
         p = m.decide(decision)
     assert p is not None and m.can_key(p)
-    retry = answer_state == 'pending' and grant_delay > 0
-    expected = ((Kind.BODY, 0x40, State.IRS_BREAKIN, b'', due) if retry else
-                (Kind.BODY, 0, State.ISS_DATA_ACK, SID[:31], grant_due))
+    # Rows 28/30, WS8EOC 19:02Z 16.610 -> missed 17.535: an old
+    # counter cannot grant data in a later slot without a fresh counter.
+    retry = answer_state == 'deferred' or answer_state == 'pending' and grant_delay > 0
+    # Row 28: an unread counter head still draws the waiting bytes.
+    asked = (0, SID[:31]) if answer_state == 'pending' else (0x40, b'')
+    expected = ((Kind.BODY, asked[0], State.IRS_BREAKIN, asked[1],
+                 grant_due if answer_state == 'deferred' else due) if retry else
+                (Kind.BODY, 0, State.IRS_BREAKIN, SID[:31], grant_due))
     assert (p.kind, p.status, p.state, p.payload, p.stream_sample) == expected
     assert m.keyed(p.stream_sample) == p
     if retry:
@@ -197,9 +208,21 @@ def test_an_unread_stock_grant_does_not_preempt_its_answer(answer_state, grant_d
             m.silence(decision, answer_due=due)
             p = m.decide(decision)
         assert p is not None and m.can_key(p)
+        # Rows 28/30: our unanswered data body goes again on the read
+        # counter's raster (2327 120.024 -> 121.274).
+        again = ((0, due + grant_delay) if answer_state == 'pending' else (0x40, due))
         assert (p.kind, p.status, p.state, p.stream_sample) == (
-            Kind.BODY, 0x40, State.IRS_BREAKIN, due)
+            Kind.BODY, again[0], State.IRS_BREAKIN, again[1])
         assert m.keyed(p.stream_sample) == p
+    if answer_state == 'deferred':
+        rx.note_emission(Emission(p.kind, Role.ISS, p.stream_sample, .796, packet_reply=True))
+        fresh = p.stream_sample + at(.924)
+        hear_body(m, rx, fresh, b'', 0x40)
+        data = answer(m, rx, fresh)
+        assert (data.kind, data.status, data.state, data.payload, data.stream_sample) == (
+            Kind.BODY, 0, State.IRS_BREAKIN, SID[:31], fresh + round(m.t[Kind.BODY] * FS))
+        assert m.outbox.arq.tx_acked_bytes == 0
+    assert not any(e['event'] == 'turn' for e in m.link_events)
 
 
 @pytest.mark.parametrize('answer_state', ['unread', 'deferred'])
@@ -220,8 +243,8 @@ def test_another_slot_does_not_silence_an_unread_stock_grant(answer_state):
     m.pending = {onset: unread, **m.pending}
     p = m.decide(due - m.lead)
     assert p is not None and m.can_key(p)
-    assert (p.kind, p.status, p.state, p.stream_sample) == (
-        Kind.BODY, 0x40, State.IRS_BREAKIN, due)
+    assert (p.kind, p.status, p.state, p.payload, p.stream_sample) == (
+        Kind.BODY, 0, State.IRS_BREAKIN, SID[:31], due)
 
 
 @pytest.mark.parametrize('state', [State.IRS_BREAKIN, State.ISS_GRANT])
@@ -344,18 +367,15 @@ def test_a_late_stock_body_grant_survives_our_unread_request_retry(offer_kind, l
     hear(m, rx, word('Y27', onset, extent=.8, responds_to=None).observation)
     due = onset + round(m.t[Kind.BODY] * FS)
     retry = m.decide(due - m.lead)
-    assert (retry.kind, retry.status, retry.state) == (Kind.BODY, 0x40, State.IRS_BREAKIN)
-    if offer_kind == Kind.LONG:
-        # An unchecked body has not granted the turn. Refuse the off-grid
-        # retry, retaining a keyable request at the next long answer slot.
-        assert not m.can_key(retry)
-        m.refused('deadline', now=due-m.lead)
-        assert m._next.stream_sample == request.stream_sample + at(3.75)
-        assert m.can_key(m._next)
-    else:
-        assert m.can_key(retry)
-    if late and offer_kind == Kind.NORMAL:
-        # Preserve the actual late-grant/own-key race on the short path.
+    # Row 28: off a long crossing the unread counter draws the waiting bytes.
+    assert (retry.kind, retry.status, retry.state) == (
+        Kind.BODY, 0x40 if offer_kind == Kind.LONG else 0, State.IRS_BREAKIN)
+    # Class B, row 28 / K4MSU-80 12-17 303.079 (5f7dd64d1): a full Y27
+    # counter to our keyed body owns its +0.925 answer, off the old long
+    # crossing's grid as well as on the short path.
+    assert retry.stream_sample == due and m.can_key(retry)
+    if late:
+        # Preserve the actual late-grant/own-key race.
         m.keyed()
         rx.note_emission(Emission(Kind.BODY, Role.ISS, retry.stream_sample, .796,
                                   packet_reply=True))
@@ -366,9 +386,30 @@ def test_a_late_stock_body_grant_survives_our_unread_request_retry(offer_kind, l
     assert (m._deferred is not None) == late
     answer_due = due + at(1.25) if late else due
     p = m.decide(max(now, answer_due - m.lead))
+    if late:
+        # Rows 28/30, WS8EOC 19:02Z: the missed counter slot asks again;
+        # a fresh counter permits these same unacknowledged bytes as a request.
+        assert p is not None
+        if not m.can_key(p):
+            m.refused('deadline', now=max(now, answer_due - m.lead))
+            p = m._next
+        assert p is not None and m.can_key(p)
+        # Off a long crossing the retry already carried the bytes; unanswered,
+        # that body goes again (rows 28/30, 2327 120.024 -> 121.274).
+        assert (p.kind, p.status, p.state, p.payload) == (
+            (Kind.BODY, 0x40, State.IRS_BREAKIN, b'') if offer_kind == Kind.LONG
+            else (Kind.BODY, 0, State.IRS_BREAKIN, SID[:31]))
+        m.keyed(p.stream_sample)
+        rx.note_emission(Emission(p.kind, Role.ISS, p.stream_sample, .796, packet_reply=True))
+        fresh = p.stream_sample + at(.924)
+        hear_body(m, rx, fresh, b'', 0x40)
+        answer_due = fresh + round(m.t[Kind.BODY] * FS)
+        p = m.decide(answer_due - m.lead)
     assert p is not None and m.can_key(p)
     assert (p.kind, p.status, p.state, p.payload, p.stream_sample) == (
-        Kind.BODY, 0, State.ISS_DATA_ACK, SID[:31], answer_due)
+        Kind.BODY, 0, State.IRS_BREAKIN, SID[:31], answer_due)
+    assert m.outbox.arq.tx_acked_bytes == 0
+    assert not any(e['event'] == 'turn' for e in m.link_events)
 
 
 @pytest.mark.parametrize('onset,status', [(99.600, 0x40), (1529.899, 0x42)])
@@ -446,7 +487,7 @@ def test_k0003_long_offer_request_and_grant_from_the_tape(managed):
 
 GATEWAYS = {
     # N9VC (BPQ 6.0.25.1), k0003: offers with a c1 0x41 normal 0.324 after
-    # our word, answers 0.924 after our packets, and acks the first body V27.
+    # our word, counters the request, then grants the negotiating body V27.
     'bpq': dict(greeting=b'[BPQ-6.0.25.1-B2FWIHJM$]\r', offer='normal', turnaround=.324,
                 answer=.924, first_ack='V27'),
     # VE3KPG (Trimode 1.4.4.0), 10-02 22:15Z: offers with a c0 0x40 robust-long
@@ -536,10 +577,16 @@ def test_stock_gateway_grants_our_body_request_and_takes_our_data(monkeypatch, g
     assert bytes.fromhex(data[0]['payload']) == SID[:31]
     assert any(h['kind'] == 'word' and h['onset_sample'] > data[0]['at'] for h in heard)
     assert data[1]['at'] == data[0]['at'] + round(1.25 * FS)
-    assert tx.p4_link_host.arq.tx_acked_bytes >= 31 + len(bytes.fromhex(data[1]['payload']))
-    # The counter-body grants the turn (k0003 1460.011, KY2D's data at
-    # 1460.937), and the mail result reads it from this event.
-    assert [e['at'] for e in tx.p4_probe.link_events if e['event'] == 'turn'] == [grant['onset_sample']]
+    # Rows 13–14: this explicit body-mode policy has no ladder; the
+    # robust ladder's V27 prefix replay is pinned separately above.
+    assert data[0]['state'] == State.IRS_BREAKIN
+    grant_word = next(h for h in heard if h['kind'] == 'word'
+                      and h['onset_sample'] > data[0]['at'])
+    assert grant_word['word'] == GATEWAYS[gateway]['first_ack']
+    assert bytes.fromhex(data[1]['payload']) == SID[31:]
+    assert tx.p4_link_host.arq.tx_acked_bytes == len(SID)
+    assert [(e['at'], e['word']) for e in tx.p4_probe.link_events if e['event'] == 'turn'] == [
+        (grant_word['onset_sample'], grant_word['word'])]
 
 
 @pytest.mark.parametrize('extra,expected', [
@@ -573,32 +620,24 @@ def k4msu_1125(**options):
     return slots, probe
 
 
-def test_k4msu_offered_turn_replay_stops_at_the_divergent_body_request():
-    """K4MSU 11-25 15:05Z (a6dbde1e) stops at our divergent request.
-
-    The bare-V27-grants-nothing rule from 2f471beee is superseded.
-
-    Stock evidence: monitor-20261128T045217Z (N9VC, 80 m, 04:52Z):
-    V27 answered the offered-turn request 5 of 5
-    (requests at 7.783, 16.212, 104.633, 111.812, 118.982); the v13 then
-    v60 entry starts at 9.032. VA3ZTF->VE3KPG, 10-02 22:15Z: W27 answered
-    2 of 2 at 103.949 and 108.299.
-
-    The recorded request at 74.402 was bare Y27. Our Y27 + 0x40 body
-    is the first divergent key; its response is tested with constructed inputs.
-    """
+def test_k4msu_taken_long_request_repeat_keeps_its_y27():
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: queued mail
+    # does not change the Y27 that took K4MSU's c2 at 59.777.
     from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as slots
     tape = slots.tape
-    with patch.object(slots, 'tape', lambda path: tape(path)[:at(74.46)]):
+    with patch.object(slots, 'tape', lambda path: tape(path)[:at(67.25)]):
         slots, probe = k4msu_1125()
-    keys = slots.keyed(probe, 72.)
-    request = next(e for e in keys if e['state'] == 'IRS_BREAKIN')
-    assert (request['kind'], request['status']) == ('body', 0x40)
-    offer = next(h for h in probe.heard if h['kind'] == 'long' and h.get('status') == 0x43
-                 and not h['provisional'])
-    assert abs(offer['onset_sample'] - at(71.002)) <= 30 * MS
-    assert request['at'] == offer['onset_sample'] + round(T[Kind.LONG] * FS)
-    assert keys == [request]
+    copies = [h for h in probe.heard if h['kind'] == 'long' and h.get('status') == 2
+              and not h['provisional']]
+    assert len(copies) == 2 and copies[0]['data'] == copies[1]['data']
+    assert abs(copies[0]['onset_sample'] - at(59.777)) <= 30 * MS
+    assert abs(copies[1]['onset_sample'] - at(63.526)) <= 30 * MS
+    keys = slots.keyed(probe, 62.)
+    assert [(e['kind'], e['word'], e['state']) for e in keys] == [
+        ('word', 'Y27', 'IRS_BREAKIN'), ('word', 'Y27', 'IRS_ANSWER')]
+    assert [e['at'] for e in keys] == [
+        h['onset_sample'] + round(T[Kind.LONG] * FS) for h in copies]
+    assert keys[1]['accepted_target'] == copies[1]['onset_sample']
 
 
 def test_k4msu_old_entry_still_takes_the_v27_as_the_grant():

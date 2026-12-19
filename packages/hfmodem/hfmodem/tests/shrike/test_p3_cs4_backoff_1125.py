@@ -13,6 +13,7 @@ def receiver(sl=1):
     fsm, io = linked(deferred=False)
     io.protocol, io.app = spec.Protocol.PACTOR3, types.SimpleNamespace()
     fsm.speed_level = sl
+    fsm.cfg.p3_speed_up_after = 3  # Explicit cadence override; default is now two.
     return fsm, io
 
 
@@ -83,15 +84,13 @@ def test_old_level_duplicates_preserve_the_delayed_trial_ack(first_seq):
     assert fsm.cycle_request is True
 
 
-def test_fall_to_another_level_resets_backoff():
+def test_fall_to_another_level_preserves_failed_acquisition_history():
     fsm, io = receiver(2)
     backed_off(fsm, io, 2)
-    # Fall directly to SL1 so a clean SL2 fallback cannot advance the run.
     packet(fsm, io, 3, good=False)
-    clean_run(fsm, io, 1, 3)
-    assert (fsm._p3_cs4_backoff_sl, fsm._p3_cs4_failures) == (1, 0)
-    failed_trial(fsm, io, 1)
-    clean_run(fsm, io, 1, 2)
+    assert packet(fsm, io, 1) == arq.CS_ACK
+    assert (fsm._p3_cs4_backoff_sl, fsm._p3_cs4_failures) == (2, 3)
+    clean_run(fsm, io, 1, 11)  # The fallback supplied the first fresh credit.
 
 
 @pytest.mark.parametrize('repeated', [False, True])
@@ -121,18 +120,15 @@ def test_climbs_without_failures_keep_the_configured_clean_run():
     clean_run(fsm, io, 3, 7)
 
 
-def test_refused_or_ignored_asks_do_not_grow_backoff():
+def test_ignored_asks_expire_and_need_fresh_clean_evidence():
     fsm, io = receiver()
     fsm.cfg.repeat_gear = 2
     clean_run(fsm, io, 1, 3)
-    seq = fsm.rx_seq
-    for _ in range(3):
-        assert [packet(fsm, io, 1, seq=seq) for _ in range(3)] == [
-            arq.CS_ACK, arq.CS_ACK, arq.CS_SPEED_UP]
-    backed_off(fsm, io, 1)
-    for _ in range(3):
-        clean_run(fsm, io, 1, 6)
-        assert fsm._p3_cs4_failures == 2
+    for failure, delay in ((1, 3), (2, 6), (3, 12)):
+        seq = fsm.rx_seq
+        assert [packet(fsm, io, 1, seq=seq) for _ in range(3)] == [arq.CS_ACK]*3
+        assert fsm._p3_climb_from is None and fsm._p3_cs4_failures == failure
+        clean_run(fsm, io, 1, delay)
 
 
 def test_repeat_gear_cannot_bypass_failed_trial_backoff():
@@ -145,7 +141,8 @@ def test_repeat_gear_cannot_bypass_failed_trial_backoff():
     assert fsm._p3_cs4_failures == 3
     for _ in range(12):
         assert packet(fsm, io, 1, seq=seq) == arq.CS_ACK
-    clean_run(fsm, io, 1, 12)
+    assert fsm._clean_run == 2  # Duplicates supplied no credit and erased none.
+    clean_run(fsm, io, 1, 10)
 
 
 def test_unread_changeover_preserves_peer_stint_backoff():

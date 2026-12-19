@@ -26,11 +26,13 @@ class _Request(ct.Structure):
         'state', 'bits', 'flags', 'timings')]
 
 
-@lru_cache(maxsize=1)
-def _tables():
+@lru_cache(maxsize=16)
+def _tables(levels):
     from . import p4longdecode as engine, p4frame
     orders = np.zeros((9, _WIDTH), dtype=np.uint32)
-    for sl in range(2, 11):
+    # The ABI only reads member rows; unrelated cold profiles must not disable
+    # lower-level jobs or the native library's SL2/SL3 self-test.
+    for sl in levels:
         order = engine.geometry(sl).order
         orders[sl - 2, :len(order)] = order
     whitening = np.frombuffer(p4frame.whiten(bytes(2587)), np.uint8)
@@ -41,7 +43,8 @@ def _tables():
 class _State:
     def __init__(self, job):
         m, w = job.priors.shape
-        orders, whitening = _tables()
+        levels = tuple(sorted({member.geometry.speedlevel for member in job.members}))
+        orders, whitening = _tables(levels)
         self.arrays = dict(llrs=job.llrs, geometries=np.array(
             [member.geometry.speedlevel for member in job.members], dtype=np.uint32),
             orders=orders, whitening=whitening, priors=job.priors, first=job.first,

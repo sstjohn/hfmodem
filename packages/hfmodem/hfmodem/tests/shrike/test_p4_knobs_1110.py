@@ -53,7 +53,9 @@ def test_p1_hold_and_p3_profile_do_not_shape_p4_driver(monkeypatch):
             '--p4-data','body','--p4-link-timeout','1',*profile])
         onair._connect_defaults(args)
         onair._p4_entry_defaults(args)
-        assert args.hold == 13 and args.p3_entry == ('p4chirp',)
+        # Class B, k0003 CS1 -> v7 and stock reference facts (12-12) section 3 (9cb796954):
+        # P4 entry keeps the mail hold, and a 0x59A grant draws P3 SL1 A1.
+        assert args.hold == onair.MAIL_HOLD_CYCLES and args.p3_entry == ('template',)
         live = Stream(np.zeros(2*onair.FS))
         tx = Tx(live)
         tx.p4_link_options = args

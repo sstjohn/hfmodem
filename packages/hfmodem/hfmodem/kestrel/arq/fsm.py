@@ -53,6 +53,8 @@ class ArqConfig:
     # established (doc mentions ~4.6 s P2P retry cycle, §5.7).
     connect_timeout_s: float = 8.0              # [ours]
     max_connect_retries: int = 4                # [ours]
+    # Matching requests renew acquisition.
+    incoming_timeout_s: float = 30.0
     # Gear-shift: spec 05 §5.4 "grows 1->2 blocks/over after several consecutive
     # successes". Threshold count itself is [ours].
     gear_up_after: int = 3                      # [ours — "several", spec 5.4]
@@ -165,6 +167,7 @@ class ArqFsm:
         # timers (monotonic deadlines; None = disarmed)
         self._t_ack: float | None = None
         self._t_connect: float | None = None
+        self._incoming_deadline: float | None = None
         self._t_keepalive: float | None = None
         self._last_activity = self._clock()
 
@@ -360,6 +363,13 @@ class ArqFsm:
     def _rx_connect_request(self, c: F.Control) -> None:
         if self.state not in (State.LISTENING, State.CONNECTING):
             return
+        if (self.state == State.CONNECTING and self.role == "responder"
+                and (c.src != self.dst or c.dst != self.src)):
+            return
+        if self.state == State.LISTENING:
+            self._connect_retries = 0
+        self._incoming_deadline = (self._clock() + self.cfg.incoming_timeout_s
+                                   if self.cfg.incoming_timeout_s > 0 else None)
         # responder: reply connect-answer  [spec 05 §5.2/5.3 step 2]
         self.role = "responder"
         # the connect-request carries the initiator's src/dst; the responder
@@ -386,6 +396,7 @@ class ArqFsm:
         self._enter_connected()
 
     def _enter_connected(self) -> None:
+        self._incoming_deadline = None
         self._to(State.CONNECTED)                         # [spec 05 §5.2]
         self._blocks_per_over = 1
         self._successes = 0
@@ -581,6 +592,10 @@ class ArqFsm:
     # ==================================================================== #
     def on_timer(self) -> None:
         now = self._clock()
+        if self._incoming_deadline is not None and now >= self._incoming_deadline:
+            self.io.on_pending(cancel=True)
+            self._hard_close(notify=False)
+            return
         if self._t_ack is not None and now >= self._t_ack:
             self._t_ack = None
             self.io.log("ACK timeout")
@@ -608,6 +623,7 @@ class ArqFsm:
             self._send_control(F.CR)                      # resend connect-request
             self._t_connect = self._clock() + self.cfg.connect_timeout_s
         elif self.state == State.CONNECTING and self.role == "responder":
+            self._connect_retries += 1
             self._send_control(F.CA)                      # resend connect-answer
             self._t_connect = self._clock() + self.cfg.connect_timeout_s
         elif self.state == State.DISCONNECTING:
@@ -615,3 +631,4 @@ class ArqFsm:
 
     def _disarm_all(self) -> None:
         self._t_ack = self._t_connect = self._t_keepalive = None
+        self._incoming_deadline = None

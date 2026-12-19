@@ -137,9 +137,10 @@ def main() -> int:
           and len(keyed.p3) == arq.UPGRADE_SILENCE_CYCLES,
           f"{len(keyed.p3)} PACTOR-3 packets keyed in the whole link")
 
-    # THE CONTRADICTION IS DEFERRED, NOT REMOVED. It is what makes an upgrade
-    # into the 83 PACTOR-2-only channels recoverable, and it works from the
-    # moment the far end has been heard in the protocol we moved to.
+    # THE WINDOW ABOVE IS THE WHOLE OF THE CONTRADICTION. It is what makes an
+    # upgrade into the 83 PACTOR-2-only channels recoverable; once the far end
+    # has answered in PACTOR-3 the link is established there and, as on a stock
+    # station, no lower-mode word takes it back down.
     host, keyed = upgraded_station()
     acknowledge(host)
     host.tick()
@@ -147,9 +148,8 @@ def main() -> int:
     check("a PACTOR-3 codeword answers the upgrade",
           not host.arq.upgrade_unanswered and host.protocol is Protocol.PACTOR3)
     acknowledge(host)
-    check("...and a PACTOR-1 answer after that contradicts it, as it always did",
-          host.protocol is Protocol.PACTOR1
-          and Protocol.PACTOR3 in host._ruled_out,
+    check("...and a PACTOR-1 answer after that leaves the link in PACTOR-3",
+          host.protocol is Protocol.PACTOR3 and not host._ruled_out,
           f"{host.protocol}, ruled out {sorted(host._ruled_out)}")
 
     # A break-in is the peer taking the channel, which is not a statement about

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import codecs
-from contextlib import contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from datetime import datetime, timezone
 import glob
 import io
@@ -277,6 +277,30 @@ def signals():
             signal.signal(sig, handler)
 
 
+@contextmanager
+def forward_qrt(process, enabled=True):
+    sig = getattr(signal, 'SIGUSR2', None)
+    if not enabled or sig is None:
+        yield
+        return
+    sent = False
+
+    def request(_signum, _frame):
+        nonlocal sent
+        if not sent:
+            sent = True
+            try:
+                process.send_signal(sig)
+            except ProcessLookupError:
+                pass
+
+    previous = signal.signal(sig, request)
+    try:
+        yield
+    finally:
+        signal.signal(sig, previous)
+
+
 def say(message):
     print(f'\n\033[1m== {message}\033[0m', flush=True)
 
@@ -440,8 +464,7 @@ class Launcher:
         self.cfg = config.load(path) if path else None
         self.name, self.profile = ((self.cfg.selected_rig, self.cfg.resolved_profile)
                                   if self.cfg else resolve_profile()[:2])
-        ports = [os.environ.get(env) or (self.profile.get(field, '') if self.name != 'ft891' or
-                 self.cfg and self.cfg.resolution_sources.get(field) != 'rig-profile' else '')
+        ports = [os.environ.get(env) or self.profile.get(field, '')
                  for field, env in (('cat_port', 'CAT_PORT'), ('ptt_port', 'PTT_PORT'))]
         self.cat_port, self.ptt_port = ports
         if self.cat_keying:
@@ -994,6 +1017,7 @@ class Launcher:
                handles=None, timeout=None, service=None, acknowledge=ACKNOWLEDGE_S):
         admission = hardware.inherited(self.descriptor, launch=True)
         process = reader = None
+        forwarding = ExitStack()
         admitted = False
         if command and not internal and verb != 'pounce':
             self.pending('modem')
@@ -1012,6 +1036,7 @@ class Launcher:
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     **options, **passed)
                 self.attempted = True
+            forwarding.enter_context(forward_qrt(process, verb == 'pactor'))
             if control:
                 control.attach(process)
             reader = Reader(process.stdout, lines=True)
@@ -1040,6 +1065,9 @@ class Launcher:
                         if ready:
                             ready(process, pump)
                     else:
+                        if not admitted and line.startswith('CLAIM PENDING'):
+                            # A child still preparing renews its wait, as bash's claim_pending does.
+                            deadline = max(deadline, time.monotonic() + acknowledge)
                         print(line, end='', flush=True)
                 except Empty:
                     pass
@@ -1069,6 +1097,7 @@ class Launcher:
                 raise Failure('CLAIM NOT ADMITTED child exited or acknowledgement timed out', code or 1)
             return 128 - process.returncode if command and process.returncode < 0 else process.returncode
         finally:
+            forwarding.close()
             try:
                 if process is not None:
                     with unwind_bound(CHILD_STOP_S):
@@ -1502,7 +1531,6 @@ class Launcher:
             except (hardware.ClaimError, OSError, subprocess.SubprocessError) as exc:
                 print(f'NOT CONFIRMED: {exc}', file=sys.stderr, flush=True)
             self.power(dial)
-            # The walk runs while the sense listens, and the first key waits for its answer.
             from .launch_capture import WITNESS_PLACE_S
             self.pending('witness')
             with evidence.witness(self, dial, words[1] if not answer else None, enabled=witness,
@@ -1530,6 +1558,8 @@ class Launcher:
                                       for group in mail_words(extra)) else '12'
                     command += ['--retries', '20', '--max-cycles', '48', '--hold', hold]
                 command += ['--outdir', str(evidence.session), *evidence.modem_args, *extra]
+                # K0NTS-20 12-16 21:06/21:07/21:09Z: witness placement is optional;
+                # waiting here after cat-free exhausts admission. No turn-table row applies.
                 evidence.ready()
                 try:
                     rc = self.worker('pactor', command=command)

@@ -168,11 +168,11 @@ def admissible(row):
 
 
 def test_k4spb_c2_is_answered_on_its_own_slot():
-    # The greeting's repeat at 26.015 draws V27 (as mon 4068.219), so c2
-    # behind our X27 to c1 draws V27.
+    # Class B / rows 1-2, rule 3: K4SPB's repeated greeting keeps X27
+    # (KB5LZK 05:33Z), c1 draws V27, and this distinct c2 draws X27.
     probe = replay('k4spb', 31.)
     (row, keyed), = decisions(probe, 28.4, 28.6)
-    assert keyed is not None and keyed['word'] == 'V27'
+    assert keyed is not None and keyed['word'] == 'X27'
     assert round(keyed['at']/FS, 3) == 29.436 and keyed['purpose'] != 'repeat-request'
     assert admissible(row) and 'read_window' not in row['work_ms']
     assert any(h['kind'] == 'normal' and h.get('status') == 0x02 and 28.4 < h['onset_sample']/FS < 28.6
@@ -183,14 +183,25 @@ def test_wm4rb_unreadable_normals_are_still_answered_in_their_slots():
     probe = replay('wm4rb', 37.)
     rows = decisions(probe, 28.4, 36.1)
     unread = [(row, keyed) for row, keyed in rows if row['reason'] == 'body unread at decision']
-    # 0d2432aaf gives the newest copy the tight allowance first (K4MSU-40
-    # 12-12 19:35Z, 19.762 + 21.012). WM4RB's sums at 31.021 and 33.521
-    # now decode behind the key; their next copies carry the changed ACK.
-    assert {round(row['at']/FS, 2) for row, _ in unread} >= {28.52, 29.77, 31.02, 33.52, 36.02}
+    # Rows 34/35, WM4RB 05:23Z: the unplaced 28.520 slot holds
+    # the register; the 32.271 c1 read completes behind its key,
+    # then the 33.522 repeat is CRC-valid before its decision.
+    assert {round(row['at']/FS, 2) for row, _ in unread} == {29.77, 31.02, 32.27, 34.77, 36.02}
     for row, keyed in rows:
         assert admissible(row) and keyed is not None, row
     assert all(keyed['purpose'] == 'repeat-request' for _, keyed in unread)
-    assert {round(row['at']/FS, 2) for row, _ in rows if row['reason'] == 'proposal'} == {32.27, 34.77}
+    assert {round(row['at']/FS, 2) for row, _ in rows if row['reason'] == 'proposal'} == {33.52}
+    # Independent read/key timing in sample ticks: the c1 CRC completes
+    # at 1606322 after its 1590839 decision; the next c1 CRC is ready
+    # at 1649207 before 1650842. The earlier 28.520 slot has no placement.
+    checked = [h for h in probe.heard if h.get('crc_ok') and 32 * FS < h['onset_sample'] < 34 * FS]
+    assert [(h['onset_sample'], h['received_at_sample']) for h in checked] == [
+        (1549031, 1606322), (1609034, 1649207)]
+    by_onset = {round(row['at'] / FS, 2): row for row, _ in rows}
+    assert checked[0]['received_at_sample'] > by_onset[32.27]['decision_at'] == 1590839
+    assert checked[1]['received_at_sample'] < by_onset[33.52]['decision_at'] == 1650842
+    assert not any(h.get('placed') and 28.4 * FS < h['onset_sample'] < 28.6 * FS
+                   for h in probe.heard)
 
 
 def test_a_placed_normal_is_read_before_the_robust_and_chirp_probes(monkeypatch):

@@ -23,8 +23,8 @@ Each connected in PACTOR-1, upgraded on the peer's grant, and read nothing back:
 The yield is deliberate and it is not what failed: it exists to break a lost
 turnaround, and a peer that never took the channel leaves this end holding the
 RECEIVING role when the budget behind it runs out. Ending there put both
-stations in the same role, which is what the operator heard as "it ended with
-both of us acting as though we were receiving" and, the cycle before, as a peer
+stations in the same role, which sounded on the rig like both stations ending
+up receiving and, the cycle before, like a peer
 still keying control tones at a station that had already gone.
 
 So the give-up is asked the one question that separates the two findings an

@@ -78,8 +78,9 @@ it does not tune the radio.
 | `mod110` | 188-110A MOD channel bits | Payload coding remains unknown; output is packed channel bits |
 | `cw` | Morse text | `--audio-centre 700` Hz by default |
 
-The dedicated `pactor4` receiver provides experimental PACTOR-4 chirp and
-burst recognition. It selects PACTOR-4 only.
+The dedicated `pactor4` receiver recognizes PACTOR-4 chirps and bursts, and
+decodes normal-short frames from SL5 to SL9/10 within 700 Hz either side of
+the 1500 Hz centre. It selects PACTOR-4 only.
 
 `stanag` (also `stang` or `bateleur`) is a convenience spelling for selecting
 one Bateleur waveform. It defaults to 4285 at 1200L; for example,
@@ -138,3 +139,20 @@ retuned with `--freq` or a peer; use `--dial HZ` for its frequency label.
 The selected receiver runs directly over the input audio, without the
 multimode tracker or per-track dispatch. Use the original `hfmodem console
 monitor` when you want all available monitor decoders and track discovery.
+
+Detections print in on-air order. Each decoder reads the audio in blocks of its
+own length, so a line waits until every decoder has read past its time; on a
+live source it waits at most 15 seconds.
+
+`--wav` also takes a capture directory, as a monitor run or a flight writes
+one, and replays it at the dial and receive window that run recorded. Add
+`--exhaustive` to decode a recording with no real-time budget: the PACTOR
+decoders run over the whole band and on every track the tracker finds, with
+finer search steps and wider offset searches, and nothing is dropped for time.
+It writes `transcript.txt` beside `events.jsonl`. Against a capture that has
+its own `events.jsonl`, each detection that run did not write is marked
+`(new)`, and the totals print at the end.
+
+```sh
+hfmodem console pactor monitor --wav CAPTURE-DIR --exhaustive
+```

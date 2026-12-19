@@ -47,30 +47,52 @@ def test_lone_v27_inside_the_greeting_keeps_us_answering_with_words(monkeypatch,
 @pytest.mark.parametrize('arm', [arm for arm in ARMS if arm != 'k4msu-1545'])
 def test_greeting_answers_key_every_slot(monkeypatch, arm):
     after = after_greeting(monkeypatch, arm)
+    if arm == 'ws8eoc-0536':
+        # Class B, rows 4/35b/36, rule 1: the 12-12 stock gateways omit
+        # intervening short answers. This arm's V27 at 39.111 then ends
+        # the packet wait; its word run has the 1.250 s raster (row 46).
+        tail = [e for e in after if e['at'] >= round(33.180 * FS)]
+        assert [e['at'] / FS for e in tail] == pytest.approx(
+            [33.181, 36.911, 38.180] + [41.930 + 1.250*i for i in range(45)], abs=.005)
+        assert [e['word'] for e in tail] == ['U27']*48
+        after = [e for e in after if e['at'] <= round(33.181 * FS)]
+    elif arm == 've3kpg-1121':
+        # Rows 4/35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+        # 12:52Z and WS8EOC-40 14:23Z retain U27 on the long raster.
+        # This arm's V27 at 35.366 replaces the packet expectation.
+        assert len(after) == 59
+        assert [e['word'] for e in after[2:]] == ['U27']*57
+        gaps = [(b['at']-a['at'])/FS for a, b in zip(after, after[1:])]
+        assert gaps == pytest.approx([1.25, 1.25, 3.75] + [1.25]*55, abs=.005)
+        return
     # Answers follow the peer's own instant, a few samples either side of the cycle.
     assert all(abs(b['at'] - a['at'] - CYCLE) <= FS // 200 for a, b in zip(after, after[1:]))
 
 
-def test_ve3kpg_answers_v60_b_with_its_ladder_word(monkeypatch):
+def test_ve3kpg_repeated_v60_b_waits_for_the_owned_answer_slot(monkeypatch):
     after = after_greeting(monkeypatch, 've3kpg-1121')
-    answer, = [e for e in after if 33.516 <= e['at'] / FS < 33.516 + 1.25]
-    # A robust v60 draws U27 (k0054a 149.213), and its copy behind our U27
-    # draws X27 (WS8EOC-80 12-11 06:02Z).
-    assert answer['word'] == 'X27'
-    assert round(answer['at'] / FS, 3) == 34.436
+    # Class B, rows 4/35b/36, rule 1: VE3KPG-40 12-12 19:39Z,
+    # K4MSU-80 12:52Z and WS8EOC-40 14:23Z omit the extra short slots.
+    assert not [e for e in after if 33.516 <= e['at']/FS < 34.766]
+    answer, = [e for e in after if 36.9 <= e['at']/FS < 37.0]
+    assert answer['word'] == 'U27'
+    assert answer['at']/FS == pytest.approx(36.936, abs=.003)
 
 
 def test_k4msu_answers_its_robust_long_once_in_the_long_slot(monkeypatch):
     # Shorts at 29.757 and 34.757 bracket a robust long from 31.007 that the
     # peer keys unbroken to 34.37: its one answer slot is 3.400 after the
     # instant, and nothing keys over it at the short-cycle slots between.
-    # The greeting's second copy, answered X27 once, draws V27 (mon 4068.219),
-    # and the unread long keys that V27 again.
     after = after_greeting(monkeypatch, 'k4msu-1545')
     assert [(round(e['at'] / FS, 3), e['word']) for e in after if 30 <= e['at'] / FS < 36] == [
-        (30.677, 'V27'), (34.407, 'V27'), (35.677, 'V27')]
+        # Class B / rows 34/35b, KB5LZK 12-16 05:33Z: short
+        # copies keep their word; the held register here is consequently X27.
+        (30.677, 'X27'), (34.407, 'X27'), (35.677, 'X27')]
     rest = [e for e in after if e['at'] / FS >= 35.677]
-    assert all(abs(b['at'] - a['at'] - CYCLE) <= FS // 200 for a, b in zip(rest, rest[1:]))
+    # Class B, rows 4/35b/36: 12-12 stock gateway repeats retain U27;
+    # this arm's real V27 at 39.106 replaces the chirp expectation.
+    gaps = [(b['at'] - a['at']) / FS for a, b in zip(rest, rest[1:])]
+    assert gaps == pytest.approx([1.25, 3.75] + [1.25] * (len(rest) - 3), abs=.005)
 
 
 @pytest.mark.parametrize('arm', ['ws8eoc-0216', 've3kpg-1121'])

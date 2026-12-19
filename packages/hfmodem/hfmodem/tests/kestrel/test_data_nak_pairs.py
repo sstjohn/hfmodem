@@ -71,7 +71,9 @@ def test_no_action_before_tail_or_after_fresh_window(row):
 
 
 @pytest.mark.parametrize('row', ROWS, ids=[r['name'] for r in ROWS])
-def test_refusal_and_exhausted_budget_keep_rejected_bytes(row):
+def test_refusal_and_exhausted_budget_keep_rejected_bytes(row, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(VA.time, 'monotonic', lambda: now[0])
     hs, io, data, audio = setup(row)
     # Use the bracket to isolate transaction behavior from callback scheduling.
     at = hs._peer_nak_at(audio)
@@ -83,9 +85,19 @@ def test_refusal_and_exhausted_budget_keep_rejected_bytes(row):
     assert hs._tx_pending == old and hs._txq == queue and hs._tx_retries == 0
     io.tx_went_out = lambda: True
     hs._tx_retries = VA._OVER_RETRY_MAX
+    count = len(io.sent)
     assert hs._peer_data_nak(fresh)
     hs._took_data_nak()
-    assert hs.state == VA.VaraState.DISCONNECTED
+    assert hs.state == VA.VaraState.CONNECTED
+    assert hs._tx_pending == old and hs._txq == queue
+    assert hs._tx_retries == VA._OVER_RETRY_MAX and len(io.sent) == count
+    assert unconfirmed(hs) == data
+    now[0] += 59.9
+    hs.idle_keepalive()
+    assert hs.state == VA.VaraState.CONNECTED and unconfirmed(hs) == data
+    now[0] += .2
+    hs.idle_keepalive()
+    assert hs.state != VA.VaraState.CONNECTED
     assert unconfirmed(hs) == data
 
 

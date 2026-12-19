@@ -23,8 +23,8 @@ def opening(turn):
 
 
 def test_k4msu_c1_then_33_c2_copies():
-    # Every copy read draws the word we did not key last: mon 4064.474 X27,
-    # 4068.219 V27 to one chirp.
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: every decoded
+    # copy still needs the word that took its first copy.
     turn, _ = machine(role='irs')
     opening(turn)
     c1 = ack_frame(300000, b'first packet', 0x61, Kind.LONG)
@@ -39,7 +39,7 @@ def test_k4msu_c1_then_33_c2_copies():
         assert reply.stream_sample == c2.observation.stream_sample + round(3.4 * FS)
         words.append(reply.word)
         turn.keyed()
-    assert words == ['X27', 'V27'] * 16 + ['X27']
+    assert words == ['X27'] * 33
     assert turn.acked_counter == 2
     assert turn.adapter.result.duplicate
 
@@ -81,14 +81,21 @@ def test_late_long_keeps_history_until_deferred_answer_is_keyed():
     assert turn._deferred is not None
     assert turn._register == 'V27' and turn.acked_counter == 1
     later = due + round(3.75 * FS)
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: this generated history control needs a checked
+    # same c2 in the later slot before its retained X27 may advance history.
+    turn.observe(ack_frame(c2.observation.stream_sample + round(3.75 * FS),
+        b'second packet', 0x62, Kind.LONG, header='B'), now=later - turn.lead)
     reply = turn.decide(later - turn.lead)
     assert reply.word == 'X27' and reply.stream_sample == later
+    assert reply.current_slot_accepted
     assert turn._register == 'V27' and turn.acked_counter == 1
     turn.keyed()
     assert turn._register == 'X27' and turn.acked_counter == 2
 
 
-def test_distinct_long_identity_does_not_advance_without_key():
+@pytest.mark.parametrize('replay_counter', [1, 2])
+def test_distinct_long_identity_does_not_advance_without_key(replay_counter):
     turn, _ = machine(role='irs')
     opening(turn)
     c1 = ack_frame(300000, b'first packet', 0x61, Kind.LONG)
@@ -98,15 +105,33 @@ def test_distinct_long_identity_does_not_advance_without_key():
     assert propose_ack(turn, c2).word == 'X27'
     turn.refused('deadline')
     assert turn._register == 'V27' and turn.acked_counter == 1
-    repeat = propose_ack(turn, ack_frame(660000, b'first packet', 0x61, Kind.LONG,
-                                         header='B'))
+    # Class B / rows 1/6, rule 4, N5TRS 12-16 22:00Z: refusing our
+    # answer does not undo source already read. The old c2 -> c1 fixture
+    # invented a gap; only the actual c2 repeat can take the next answer.
+    repeat = propose_ack(turn, ack_frame(660000,
+                                         b'first packet' if replay_counter == 1 else b'second packet',
+                                         0x60 | replay_counter, Kind.LONG, header='B'))
+    if replay_counter == 1:
+        # Row 34: the gapped c1 still draws an answer, the held V27,
+        # taking nothing.
+        assert (repeat.kind, repeat.word, repeat.state, repeat.stream_sample,
+                repeat.current_slot_accepted) == (
+            Kind.WORD, 'V27', State.IRS_ANSWER, 660000 + round(3.4 * FS), False)
+        assert turn.adapter.failure == ('P4 receive gap: c3, c0 missing between '
+                                        'c2 and c1; message incomplete')
+        turn.keyed()
+        assert turn._register == 'V27' and turn.acked_counter == 1
+        assert turn.close_context is None
+        return
+    assert turn.adapter.failure is None
     assert repeat.word == 'X27'
     turn.keyed()
-    assert turn._register == 'X27' and turn.acked_counter == 1
+    assert turn._register == 'X27' and turn.acked_counter == 2
 
 
 def test_ve3kpg_normal_c1_copies_alternate_words():
-    # mon 4064.474 X27, 4068.219 V27: a copy already answered draws the other word.
+    # Class B / rule 3, rows 1-2, KB5LZK 05:33Z: identical short-class
+    # copies keep V27, as do the long copies at WS8EOC 12-17 14:14:47Z.
     turn, _ = machine(role='irs')
     opening(turn)
     words = []
@@ -115,7 +140,7 @@ def test_ve3kpg_normal_c1_copies_alternate_words():
                                             header='A' if i % 2 == 0 else 'B'))
         words.append(reply.word)
         turn.keyed()
-    assert words == ['V27', 'X27'] * 3
+    assert words == ['V27'] * 6
 
 
 def test_k4msu_recorded_long_crc_and_identity():
@@ -148,13 +173,13 @@ def test_refused_chirp_does_not_advance_either_selection_history():
     turn.keyed()
     assert turn._last_ack[0] == second.ack_identity
     assert turn._register == 'X27'
-    # mon 4068.219: the repeat of a chirp answered X27 draws V27.
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: retain the take.
     repeat = propose_ack(turn, ack_frame(480000, b'different chirp', 0x62, Kind.CHIRP,
                                         header='B'))
-    assert repeat.word == 'V27'
+    assert repeat.word == 'X27'
     turn.keyed()
     third = propose_ack(turn, ack_frame(660000, b'third chirp', 0x63, Kind.CHIRP))
-    assert third.word == 'X27'
+    assert third.word == 'V27'
 
 
 def test_keyed_shared_packet_history_across_body_chirp_long_and_normal():
@@ -171,9 +196,9 @@ def test_keyed_shared_packet_history_across_body_chirp_long_and_normal():
         assert turn._register == expected
 
 
-def test_long_form_change_from_opening_is_v27_x27_v27():
-    # S2 29.960: V27 to a long read behind our X27; the repeat of c2 draws a word
-    # again (mon 4068.219).
+def test_long_form_change_from_opening_is_v27_x27_x27():
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: new c2 changes
+    # the taking word; its repeat keeps it.
     turn, _ = machine(role='irs')
     opening(turn)
     words = []
@@ -182,7 +207,7 @@ def test_long_form_change_from_opening_is_v27_x27_v27():
                                             b'c1' if i == 0 else b'c2', status, Kind.LONG))
         words.append(reply.word)
         turn.keyed()
-    assert words == ['V27', 'X27', 'V27']
+    assert words == ['V27', 'X27', 'X27']
 
 
 def test_history_neutral_repeat_request_preserves_late_long_deferred_answer():
@@ -204,7 +229,14 @@ def test_history_neutral_repeat_request_preserves_late_long_deferred_answer():
     assert request.ack_identity is None and request.ack_reason is None
     assert turn._deferred == deferred
     assert (turn._register, turn.acked_counter, turn._last_ack, turn.first_body) == before
-    reply = turn.decide(due+round(3.75*FS)-turn.lead)
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # this synthetic history control must verify the answering slot's c2
+    # before the retained X27 can advance its ACK history.
+    cycle = round(3.75*FS)
+    turn.observe(replace(c2, observation=replace(c2.observation,
+        stream_sample=c2.observation.stream_sample+cycle)), now=due+cycle-turn.lead)
+    reply = turn.decide(due+cycle-turn.lead)
+    assert reply.current_slot_accepted
     assert reply.word == 'X27' and reply.ack_identity == (0x62, c2.observation.frame.data)
     turn.keyed()
     assert turn.acked_counter == 2 and turn._register == 'X27'
@@ -225,13 +257,16 @@ def test_physical_key_shift_keeps_admitted_family_history_and_repeats(
     assert keyed.stream_sample == first.stream_sample+delta
     assert turn._register == first_word
     assert turn._last_ack[0] == first.ack_identity
-    # mon 4068.219: the repeat draws V27, and the packet after it X27.
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z and KB5LZK
+    # 05:33Z: physical key shifts do not change the taking word.
     repeat = propose_ack(turn, ack_frame(300000, b'first packet', status, kind, header='B'))
-    assert repeat.word == 'V27'
+    repeated_word = 'X27'
+    assert repeat.word == repeated_word
     turn.keyed(repeat.stream_sample+delta)
-    assert turn._register == 'V27' and turn._last_ack[0] == first.ack_identity
+    assert turn._register == repeated_word and turn._last_ack[0] == first.ack_identity
     next_packet = propose_ack(turn, ack_frame(480000, b'different packet', 0x62, Kind.CHIRP))
-    assert next_packet.word == 'X27' and turn._register == 'V27'
+    assert next_packet.word == ('V27' if repeated_word == 'X27' else 'X27')
+    assert turn._register == repeated_word
     turn.keyed(next_packet.stream_sample+delta)
     assert turn._last_ack[0] == next_packet.ack_identity
     assert turn._register == next_packet.word
@@ -309,19 +344,21 @@ def test_driver_records_shifted_body_and_chirp_keys_using_actual_writer_sample(m
     onair._run_p4_link(tx, stream, onair._MasterGrid(
         0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
     emitted = tx.p4_probe.emissions[1:]
-    assert [e['word'] for e in emitted] == ['X27', 'V27', 'X27', 'V27']
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: the c1 copy
+    # retains V27, then new c2 takes X27.
+    assert [e['word'] for e in emitted] == ['X27', 'V27', 'V27', 'X27']
     assert all(e['keyed_at'] == e['audio_start'] == e['proposed_at']+delta for e in emitted)
     assert not [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']
     turn, = machines
-    assert turn._register == 'V27'
-    assert keyed_history[-1][1] == keyed_history[-1][2][1].word == 'V27'
+    assert turn._register == 'X27'
+    assert keyed_history[-1][1] == keyed_history[-1][2][1].word == 'X27'
     assert [sent.stream_sample for sent, _, _ in keyed_history] == [
         e['audio_start'] for e in emitted]
 
 
-def test_ws8eoc_1108_c1_c2_c2_answers_v27_x27_v27():
-    # 2026-11-08 23:33Z: fixed-x27 keyed a second X27 here, WS8EOC took it as
-    # a repeat request and re-sent c2 until the link stalled.
+def test_ws8eoc_1108_c1_c2_c2_answers_v27_x27_x27():
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: the 11-08
+    # 23:33Z c2 copy retains X27; a repeat does not establish receipt.
     turn, _ = machine(role='irs')
     opening(turn)
     words = []
@@ -332,7 +369,7 @@ def test_ws8eoc_1108_c1_c2_c2_answers_v27_x27_v27():
     ]:
         words.append(propose_ack(turn, ack_frame(round(at*FS), data, status, Kind.LONG)).word)
         turn.keyed()
-    assert words == ['V27', 'X27', 'V27']
+    assert words == ['V27', 'X27', 'X27']
     assert turn.acked_counter == 2
     assert [(e['word'], e['counter']) for e in turn.link_events
-            if e['event'] == 'acked-repeat'] == [('V27', 2)]
+            if e['event'] == 'acked-repeat'] == [('X27', 2)]

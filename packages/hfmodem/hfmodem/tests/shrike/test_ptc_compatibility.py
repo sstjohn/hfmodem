@@ -277,6 +277,10 @@ def test_echo_overflow_does_not_reenter_an_ack_transition():
     assert len(host.channel(31).echo) <= host.host_output_limit
     assert host.host_output_failure == "HOST OUTPUT OVERFLOW"
     host.service_host_output()
+    # Class B / standing rule, N5TW 21:17Z: an untaped output-error
+    # close cannot replace a decoded peer; an operator abort remains final.
+    assert host.arq.state == State.CONNECTED and not host.arq._qrt_pending
+    assert client.cmd('DD').code == ptc.OK
     assert host.arq.state == State.DISCONNECTED
 
 

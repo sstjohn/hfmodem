@@ -96,8 +96,12 @@ acceptance of a new transmission.
 
 ## Normal-long reception and transmission
 
-`p4longtx` and `p4long` cover the 206-byte BPSK form. `p4longrates`
-covers SL6–10 with 4968 body symbols. The live receiver uses bounded
+`p4longtx` transmits SL5–10; `p4long` decodes the 206-byte BPSK form and
+`p4longrates` decodes SL6–10, all with 4968 body symbols. SL6–10 use generated
+C2 permutations and 160-chip transition-root headers 14, 15, 16, 11, 7; a
+repeat/override uses root 10. `p4half` separately encodes and decodes the
+unpublished 308-input, 310-net-byte BPSK 1/2 form with root 13. That codec has
+no speed-level number and is unreachable from the state machine. The live receiver uses bounded
 per-packet decoding. Header interpretation remains partial. Packet CRC,
 source decoding, host delivery and peer acceptance are separate checks.
 
@@ -200,3 +204,27 @@ These are experimental link policies. Recorded decoding and simulated-peer
 traces establish offline behavior; device-loopback timing and the staged
 gateway experiments are required before an interoperability claim. The placed
 chirp receiver is separately opt-in and is not enabled by the link driver.
+
+### Higher LONG ladder (December 15, 2026)
+
+`--p4-speed-ladder` / `--no-p4-speed-ladder` defaults on in both the console
+and modem parsers. Once at SL5, an accepted T27 advances exactly one published
+level through SL10 only when that level's C2 permutation is cached; a cold
+cache caps the ladder at SL5. Prewarm offline with
+`python -m hfmodem.shrike.p4c2generated` and verify with `--check` before a
+session. Turning it off keeps SL5. The existing `--p4-normal-long`
+option still controls entry from SL4 or a normal short to SL5. An unchanged
+T27 retains the existing repeat semantics: it does not commit bytes or climb.
+Rejected/missing answers retain unacknowledged bytes; stepping down uses the
+preceding published level. The shared override header does not itself prove an
+acknowledgement. Higher-level negotiation and peer acceptance remain unverified.
+
+The implementation follows the operator-supplied specification.
+H03 at sample 2,028,703 of the named
+48-kHz recording decodes as SL6: 514 idle bytes (`1e`), status `40`, X-25
+`ef36`. It supports the SL6 body and override header, not profile root 14.
+The regression derives placement and carrier from training. Synthetic checks
+cover all six codecs at high and low symbol SNR, full audio round trips, exact
+field lengths and bits, generated bijections and every specified proposal count.
+No new on-air evidence establishes SL7–10, the unpublished profile, or the
+separate 140-active-chip header family.

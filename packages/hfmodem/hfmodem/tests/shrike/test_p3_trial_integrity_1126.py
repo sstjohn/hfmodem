@@ -205,9 +205,12 @@ def test_even_trial_cs4_fallback_parity_hold_resolves_on_its_cap(fallback, resto
     host, seam, message, head, trial, packet = _fallback_after_trial_cs4(
         fallback, restore, p3_cs4_parity=True)
     a = host.arq
-    # c3's word between them makes each CS4 a first one, which the flag holds.
+    # P3-DESC-1217: a CS5 arms CS1 independently of VH; a subsequent CS6
+    # acceptance alternates it, including when its field is later restored.
+    repeat = 1 if fallback == 'cs5' and restore else 2
+    # A plain repeat between them makes each CS4 a first one, which the flag holds.
     for _ in range(arq.P3_CS4_PARITY_REPEATS):
-        for cs in (4, 2):
+        for cs in (4, repeat):
             cycle(host, cs)
             assert a._inflight is packet and packet.delivery_uncertain
             assert a.tx_acked_bytes == host.sent_total == len(head)
@@ -317,6 +320,11 @@ def test_even_trial_after_breakin_two_cs5s_retain_suffix_until_its_own_ack():
     assert (trial[0], trial[1] & 3, len(trial[2])) == (4, 2, 59)
     cycle(host, 5)
     cycle(host, 5)
+    # P3-DESC-1217: the second CS5 repeats SL3; the sixth reaches SL2.
+    assert seam.frames[-1] == (3, 2, trial[2])
+    assert a.tx_acked_bytes == len(breakin + opener[2] + first[2])
+    for _ in range(4):
+        cycle(host, 5)
 
     # Only c3/c0/c1 were delivered; c2's rejected suffix still needs its own ACKs.
     delivered = breakin + opener[2] + first[2]
@@ -359,14 +367,15 @@ def test_ambiguous_cs4_then_cs5_resends_the_counter_byte_identical():
     cycle(host, 5)
 
     # The CS4 may acknowledge this field; CS5 cannot erase that possibility.
-    assert a.speed_level == 1 and seam.frames == [original] * 3
+    # Class B P3-CS5-1218: explicit CS5 re-cuts; it credits no bytes.
+    assert a.speed_level == 1 and seam.frames == [original] * 2 + [(1, 0, message[:5])]
     assert a.tx_acked_bytes == host.sent_total == 0
     assert a._inflight.payload + bytes(a._outbuf) == message
     cycle(host, 1)
-    assert a.tx_acked_bytes == host.sent_total == len(original[2])
-    assert seam.frames[-1] == (1, 1, message[23:28])
+    assert a.tx_acked_bytes == host.sent_total == 5
+    assert seam.frames[-1] == (1, 1, message[5:10])
     a.on_host_abort()
-    _assert_retained(host, message, peer_read=original[2])
+    _assert_retained(host, message, peer_read=original[2][:5])
 
 
 @pytest.mark.parametrize('size', [4, 95])
@@ -390,17 +399,18 @@ def test_ordinary_counter_bare_timeout_then_cs5_resends_byte_identical_until_ack
     for _ in range(2):
         cycle(host, 5)
         # A later CS5 cannot disprove delivery before the unanswered slot.
-        level = 1 if len(original[2]) <= a._payload_bytes(level=1) else 2
+        # Class B P3-CS5-1218: retain the exact lower prefix and suffix.
         assert a.speed_level == 1 and a._inflight is packet
-        assert seam.frames[-1] == (level, seq, original[2])
+        assert seam.frames[-1] == (1, seq, original[2][:5])
         assert packet.delivery_uncertain
         assert packet.payload + bytes(a._outbuf) == message
         assert a._buffer_raw == len(message)
         assert a.tx_acked_bytes == a.payload_ledger.confirmed == 0
         assert host.sent_total == host.wire_sent_total == 0
-    _assert_identical_counters(seam.frames)
-    cycle(host, 1 if seq % 2 == 0 else 2)
-    credited = len(original[2])
+    assert all(original[2].startswith(payload) for _, _, payload in seam.frames)
+    # Class B P3-CS5-1218: the lower field takes CS1 and settles its prefix.
+    cycle(host, 1)
+    credited = min(5, len(original[2]))
     assert a.tx_acked_bytes == a.payload_ledger.confirmed == credited
     assert host.sent_total == host.wire_sent_total == credited
     assert a._buffer_raw == len(message) - credited
@@ -459,15 +469,19 @@ def test_restored_odd_top_trial_cs4_lost_reply_maxtry_cs2_keeps_delivered_field(
     assert a.speed_level == 5 and a._inflight.trial_from is None
     assert seam.frames[-1] == original and a.tx_acked_bytes == 0
     cycle(host, 5)
-    assert a.speed_level == 4 and seam.frames[-1] == original
+    # Class B P3-CS5-1218: a later CS5 is an independent physical descent.
+    capacity = a._payload_bytes(level=4)
+    lower = (4, original[1], message[:capacity])
+    assert a.speed_level == 4 and seam.frames[-1] == lower
+    assert a._inflight.payload + bytes(a._outbuf) == message
     before_ack = len(seam.frames)
-    cycle(host, 2)
+    # P3-DESC-1217: the intervening ordinary CS5 arms CS1, despite odd c1.
+    cycle(host, 1)
     a.on_host_abort()
-    _assert_identical_counters(seam.frames)
-    assert not any(payload for _, status, payload in seam.frames[before_ack:]
-                   if status & spec.STATUS_SEQ == 2)
-    assert a.tx_acked_bytes == len(message)
-    _assert_retained(host, message, peer_read=message)
+    assert all(message.startswith(payload) for _, _, payload in seam.frames[:before_ack])
+    assert seam.frames[before_ack:][-1] == (4, 2, message[capacity:2*capacity])
+    assert a.tx_acked_bytes == capacity
+    _assert_retained(host, message, peer_read=message[:capacity])
 
 
 def test_top_trial_cs4_fallback_keeps_field_through_naks_and_later_restore():
@@ -479,24 +493,30 @@ def test_top_trial_cs4_fallback_keeps_field_through_naks_and_later_restore():
     cycle(host, 4)
     host.tick()
     assert a.speed_level == 5 and a._inflight.trial_from is None
-    for cs in (5, 1):
+    # P3-DESC-1217: after CS5, CS2 repeats this odd field and CS1 accepts it.
+    # Class B P3-CS5-1218: CS5 cuts the field, later restoration holds that cut.
+    capacity = a._payload_bytes(level=4)
+    lower = (4, original[1], message[:capacity])
+    for cs in (5, 2):
         cycle(host, cs)
-        assert seam.frames[-1] == original
+        assert seam.frames[-1] == lower
         assert a._inflight.delivery_uncertain and a.tx_acked_bytes == 0
     cycle(host, 6)
     for _ in range(arq.P3_CS6_UNSETTLED_REPEATS):
         cycle(host, 6)
     assert a._inflight is a._cs6_restored and not a.cycle_long
-    assert a._inflight.delivery_uncertain and seam.frames[-1] == original
+    assert a._inflight.delivery_uncertain and seam.frames[-1] == lower
     host.tick()
     cycle(host, 5)
-    assert seam.frames[-1] == original and a.tx_acked_bytes == 0
+    # Restoring the trial starts another descent episode at the restored level.
+    capacity = a._payload_bytes(level=3)
+    assert seam.frames[-1] == (3, original[1], message[:capacity]) and a.tx_acked_bytes == 0
     assert a._inflight.payload + bytes(a._outbuf) == message
-    cycle(host, 2)
-    assert a.tx_acked_bytes == host.sent_total == len(message)
+    cycle(host, 1)
+    assert a.tx_acked_bytes == host.sent_total == capacity
     a.on_host_abort()
-    _assert_identical_counters(seam.frames)
-    _assert_retained(host, message, peer_read=message)
+    assert all(message.startswith(payload) for _, status, payload in seam.frames if status & 3 == 1)
+    _assert_retained(host, message, peer_read=message[:capacity])
 
 
 def test_even_trial_after_breakin_two_cs5s_cannot_recut_counter():

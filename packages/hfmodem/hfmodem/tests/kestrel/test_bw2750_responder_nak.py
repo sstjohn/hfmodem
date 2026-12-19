@@ -98,17 +98,26 @@ def test_nak_resends_the_outstanding_over_under_disabled_retries():
     assert hs.state == VA.VaraState.CONNECTED
 
 
-def test_resend_is_bounded_by_the_retry_budget():
+def test_resend_is_bounded_by_the_retry_budget(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(VA.time, 'monotonic', lambda: now[0])
     hs, io = sending(allow_retries=False)
     for n in range(1, VA._OVER_RETRY_MAX + 1):
         hs._reset_answer_search()
         assert hs._stream_answer(nak_burst())
         assert hs._tx_retries == n and len(io.sent) == n
-    # Budget spent: the next NAK closes rather than keying a fourth over.
+    old = hs._tx_pending
     hs._reset_answer_search()
     assert hs._stream_answer(nak_burst())
     assert hs._tx_retries == VA._OVER_RETRY_MAX      # no fourth over
-    assert hs.state == VA.VaraState.DISCONNECTED
+    assert len(io.sent) == VA._OVER_RETRY_MAX and hs._tx_pending == old
+    assert hs.state == VA.VaraState.CONNECTED
+    now[0] += 59.9
+    hs.idle_keepalive()
+    assert hs.state == VA.VaraState.CONNECTED and hs._tx_pending == old
+    now[0] += .2
+    hs.idle_keepalive()
+    assert hs.state != VA.VaraState.CONNECTED and hs._tx_pending == old
 
 
 def test_nak_with_nothing_pending_keys_nothing():

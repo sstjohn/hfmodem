@@ -7,6 +7,7 @@ import pytest
 
 from hfmodem.contact import vchat as v
 from hfmodem.tests.contact.test_vchat import Host
+from hfmodem.contact.wire_profile import VaraWireProfile, PchatWireProfile, ArdopWireProfile
 
 P1 = json.loads((Path(__file__).parent / 'fixtures' / 'varac-p1.json').read_text())
 MESSAGES = {row['message_index']: row for row in P1}
@@ -19,7 +20,7 @@ def wire(index):
 def test_utf8_lengths_concatenation_and_every_split():
     messages = ['', 'café <NAME:Alex>', '<R-05>', 'first\r\nsecond', '&IT&']
     raw = b''.join(v.frame_message(text) for text in messages)
-    assert v.frame_message('café') == b'5 caf\xc3\xa9'
+    assert v.frame_message('café') == b'4 caf\xc3\xa9'
     for split in range(len(raw) + 1):
         parser = v.MessageParser()
         got = parser.feed(raw[:split]) + parser.feed(raw[split:])
@@ -33,18 +34,18 @@ def test_sanitized_capture_frames_reassemble(row):
     for part in row['fragments_hex']:
         host.data.incoming.append(bytes.fromhex(part))
         host.client.poll()
-    # The VMail's closing '>' followed its counted bytes in the same frame (session 021).
+    # P1 session 021 fixture message 126 contains one UTF-8 »; its closing > completes 196 characters.
     tail = '>' if row['content'].startswith('<SM>') else ''
     if tail:
-        assert {e.kind for e in host.events} == {'receiving'}
+        assert {e.kind for e in host.events} == {'receiving', 'rx_partial'}
         host.data.incoming.append(b'>')
         host.client.poll()
     assert [e.raw for e in host.events if e.kind == 'message'] == [row['content'] + tail]
     assert ''.join(e.raw for e in host.events if e.kind in ('text', 'tag')) == row['content'] + tail
-    assert v.frame_message(row['content']) == wire(row['message_index'])
+    assert v.frame_message(row['content'] + tail) == wire(row['message_index']) + tail.encode()
     host.client.connected = True
-    host.client.send_text(row['content'])
-    assert host.data.sent == [wire(row['message_index'])]
+    host.client.send_text(row['content'] + tail)
+    assert host.data.sent == [wire(row['message_index']) + tail.encode()]
 
 
 @pytest.mark.parametrize('name,value,raw', [
@@ -102,9 +103,9 @@ def test_bad_length_is_rejected_and_the_next_framed_delivery_resyncs(raw):
 def test_partial_message_does_not_trigger_tags_and_disconnect_resets_it():
     host = Host()
     host.client._text(b'6 <DIS')
-    assert host.events == [v.Event('receiving', '4 6')]
+    assert host.events == [v.Event('rx_partial', "b'6 <DIS'"), v.Event('receiving', '4 6')]
     host.client._line('DISCONNECTED')
-    assert host.events[1] == v.Event('incomplete', '6 <DIS')
+    assert host.events[2] == v.Event('incomplete', '6 <DIS')
     host.client._text(b'4 &IT&')
     assert host.events[-1] == v.Event('tag', '&IT&')
 
@@ -250,6 +251,29 @@ def test_opening_uses_latest_host_sn_without_waiting():
     assert host.data.sent[0] == v.frame_message('de N0BBS <R+07>')
 
 
+@pytest.mark.parametrize('name', ['VaraWireProfile', 'PchatWireProfile', 'ArdopWireProfile'])
+def test_opening_records_are_sent_once_per_live_link(name):
+    from hfmodem.contact import wire_profile
+    host = Host()
+    host.client.mycall = 'W9SSJ'
+    host.client.reports_snr = False
+    profile = getattr(wire_profile, name)()
+    flow = v.Flow(host.client, lambda hz: None, profile={'LOC': 'EN63BC'}, wire_profile=profile)
+    host.client.connected = True
+    flow.opening()
+    opening = [profile.frame('de W9SSJ'), profile.frame('<LOC:EN63BC>')]
+    assert host.data.sent == opening
+    flow.opening()
+    flow.dial = 14104250
+    flow.opening()
+    assert host.data.sent == opening
+    host.client._line('DISCONNECTED')
+    host.client._line('CONNECTED W9SSJ N0TEST 500')
+    flow.opening()
+    flow.opening()
+    assert host.data.sent == opening * 2
+
+
 def test_opening_without_sn_times_out_without_report_or_profile():
     host, tunes, flow = session(snr=None)
     with pytest.raises(TimeoutError, match='Opening signal report timed out'):
@@ -289,13 +313,17 @@ def test_qsy_never_retunes_before_delivery_and_unkey(reply):
     assert host.data.sent == [v.frame_message('<QSYF>000014108750</QSYF>')]
 
 
-def test_missing_qsyr_sends_no_profile_and_does_not_retune_back():
+def test_missing_qsyr_sends_no_profile_and_returns_to_the_calling_dial_with_the_link():
+    # The stock QSY-back threshold (QSY_BACK_S, 35 s) or the caller's shorter
+    # wait: with no <QSYR> the inviter goes back to the calling dial, link kept
+    # (KQ4QWH stayed on the calling dial, 12-19 16:29Z).
     host, tunes, flow = session()
     host.client._text(v.frame_message('<AWQ>'))  # current-link readiness prerequisite
     host.data.respond = lambda data: host.lines('BUFFER 0')
-    with pytest.raises(TimeoutError):
+    with pytest.raises(v.HostError, match='back on calling dial .* with the link kept'):
         flow.request_qsy(15, timeout=.2)
-    assert tunes == [14_108_750]
+    assert tunes == [14_108_750, v.CALLING_HZ[20]]
+    assert flow.dial == v.CALLING_HZ[20] and flow.state == v.State.CONNECTED
     assert host.data.sent == [v.frame_message('<QSYF>000014108750</QSYF>'), wire(136)]
 
 
@@ -396,15 +424,16 @@ def test_answerer_default_window_covers_r08_measured_q_to_tl_delay():
 
 
 def test_session_021_vmail_parses_and_re_emits_byte_for_byte():
-    # The counted 196 bytes end at CR LF; the closing '>' followed in the same frame.
+    # P1 session 021 fixture message 126: 196 characters, 197 UTF-8 bytes, including closing >.
     sent = wire(126) + b'>'
     assert len(wire(126)) == 4 + 196 and not MESSAGES[126]['content'].endswith('>')
+    assert len(sent[4:].decode()) == 196 and len(sent[4:]) == 197
     for split in range(1, len(sent)):
         parser = v.MessageParser()
         messages = parser.feed(sent[:split]) + parser.feed(sent[split:])
         assert messages == [sent[4:]], split
-    assert v.MessageParser().feed(sent[:-1]) == [] and v.MessageParser().feed(sent[:-1], final=True) == [sent[4:-1]]
-    assert v.MessageParser().feed(sent[:-1] + b'5 <SMR>') == [sent[4:-1], b'<SMR>']
+    assert v.MessageParser().feed(sent[:-1]) == [] and v.MessageParser().feed(sent[:-1], final=True) == []
+    assert v.MessageParser().feed(sent + b'5 <SMR>') == [sent[4:], b'<SMR>']
     text = sent[4:].decode()
     vmail = v.VMail.parse(text)
     assert vmail.subject == 'RE: Exploring New Paths - 2'
@@ -430,3 +459,55 @@ def test_a_subjectless_relay_envelope_remains_forwardable():
     for vmail in (v.VMail('a>b', 'hi'), v.VMail('two\r\nlines', 'hi'), v.VMail('s', 'a<b')):
         with pytest.raises(ValueError):
             vmail.wire()
+
+
+@pytest.mark.parametrize('profile', [VaraWireProfile, PchatWireProfile, ArdopWireProfile])
+@pytest.mark.parametrize('split', [False, True])
+@pytest.mark.parametrize('greeting', [b'', b'BBS\rD\r'])
+def test_numeric_terminal_line_keeps_later_commands_plain(profile, split, greeting):
+    client = v.Client(None, None, wire_profile=profile())
+    client.connected = True
+    try:
+        client._text(greeting)
+        for chunk in ([b'1', b'\r'] if split else [b'1\r']):
+            client._text(chunk)
+        client._text(b'PLAY zork\r')
+        client._text(b'BBS EXIT\r')
+        expected = (['BBS', 'D'] if greeting else []) + ['1', 'PLAY zork', 'BBS EXIT']
+        assert [text for _, text in client.messages] == expected
+        assert client.terminal_seen and not client.peer_counted and not client._resyncing
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('profile', [VaraWireProfile, PchatWireProfile, ArdopWireProfile])
+def test_terminal_peer_can_resume_plain_lines_after_invalid_input(profile):
+    client = v.Client(None, None, wire_profile=profile())
+    client.connected = True
+    try:
+        client._text(b'hello\r')
+        client._text(b'\x00')
+        client._text(b'PLAY zork\rBBS EXIT\r')
+        assert [text for _, text in client.messages] == ['hello', 'PLAY zork', 'BBS EXIT']
+        assert not client.peer_counted and not client._resyncing
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('profile', [VaraWireProfile, PchatWireProfile, ArdopWireProfile])
+def test_chat_client_keeps_exact_counted_parsing_and_resynchronization(profile):
+    client = v.Client(None, None, wire_profile=profile())
+    client.connected = True
+    try:
+        for chunk in (b'3', b' <', b'Q>'):
+            client._text(chunk)
+        assert client.peer_counted
+        client._text(b'1\r')
+        client._text(b'PLAY zork\rBBS EXIT\r')
+        assert [text for _, text in client.messages] == ['<Q>']
+        assert client._resyncing
+        client._text(v.frame_message('1\r'))
+        assert [text for _, text in client.messages] == ['<Q>', '1\r']
+        assert not client._resyncing
+    finally:
+        client.close()

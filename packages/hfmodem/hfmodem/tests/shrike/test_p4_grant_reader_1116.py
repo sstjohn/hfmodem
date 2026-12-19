@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from hfmodem.shrike import onair
-from hfmodem.shrike.p4receiver import Emission, Expect, Kind, P4Receiver, Role
+from hfmodem.shrike.p4receiver import Emission, Expect, Kind, P4Receiver, Role, NO_DECODE_REASON
 from hfmodem.shrike.p4turn import State
 from hfmodem.tests.shrike.p4_grant_1116_support import CLEAR, FILL_HASH, GRANT, replay
 from hfmodem.tests.shrike.test_p4_normal_short_0928 import normal
@@ -218,7 +218,7 @@ def test_1116_disabled_breakin_keeps_queue_and_receives_clear_tails():
 def test_1116_irs_only_reader_mutation_loses_clear_tails():
     result = replay(legacy=True)
     assert not tails(result)
-    assert result['grants'] == 4 and result['reason'] == 'peer silent'
+    assert result['grants'] == 4 and result['reason'] == NO_DECODE_REASON
     assert not any(e['audio_start'] == CLEAR[0] + round(.920 * FS) for e in result['emissions'])
 
 
@@ -226,7 +226,7 @@ def test_1116_no_readable_return_retains_four_grant_bound():
     result = replay(silent=True)
     assert not tails(result)
     assert result['grants'] == 4 and result['breakins'] == 0
-    assert result['reason'] == 'peer silent'
+    assert result['reason'] == NO_DECODE_REASON
 
 
 def test_1116_work_overrun_cannot_key_first_answer_late():

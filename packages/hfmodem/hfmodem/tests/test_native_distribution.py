@@ -251,7 +251,9 @@ def test_explicit_cargo_target_requires_regular_native_build(setup_config, monke
     artifact = build._cargo_output(extension)
     assert artifact.parent.parts[-3:] == ('target', target, 'release')
 
-    def cargo(*args, **kwargs):
+    commands = []
+    def cargo(args, **kwargs):
+        commands.append(args)
         artifact.parent.mkdir(parents=True)
         artifact.write_bytes(b'explicit-target cargo output')
     monkeypatch.setattr(subprocess, 'run', cargo)
@@ -263,6 +265,13 @@ def test_explicit_cargo_target_requires_regular_native_build(setup_config, monke
     else:
         build.build_extension(extension)
         assert Path(build.get_ext_fullpath(extension.name)).read_bytes() == artifact.read_bytes()
+        command, = commands
+        if target == 'aarch64-apple-darwin':
+            assert command[1] == 'rustc'
+            assert command[-3:] == ['--', '-C', 'link-arg=-Wl,-install_name,@loader_path/'
+                                    + Path(build.get_ext_filename(extension.name)).name]
+        else:
+            assert command[1] == 'build' and 'link-arg' not in ' '.join(command)
 
 
 @pytest.mark.parametrize('error', [ImportError('DLL load failed'), OSError('dependency missing')])
@@ -290,6 +299,20 @@ def test_raw_dsp_with_python_active_frontend_is_not_ready(monkeypatch):
 def test_portable_native_matrix(support, tmp_path, platform, dsp_suffix):
     path = wheel(tmp_path, tag=f'cp313-abi3-{platform}', dsp_suffix=dsp_suffix)
     assert len(support.validate_wheel(path, platform)['artifacts']) == 3
+
+
+@pytest.mark.parametrize('arch,native', [('arm64', True), ('x86_64', False)])
+def test_macos_pip_tag_preference_preserves_intel_pure_fallback(arch, native):
+    from packaging.tags import Tag, compatible_tags, cpython_tags, mac_platforms
+    platforms = list(mac_platforms(version=(11, 0), arch=arch))
+    supported = list(cpython_tags((3, 13), abis=['cp313'], platforms=platforms))
+    supported += list(compatible_tags((3, 13), interpreter='cp313', platforms=platforms))
+    pure = Tag('py3', 'none', 'any')
+    apple = Tag('cp313', 'abi3', 'macosx_11_0_arm64')
+    assert pure in supported
+    assert (apple in supported) == native
+    if native:
+        assert supported.index(apple) < supported.index(pure)
 
 
 @pytest.mark.parametrize('platform,suffix', [

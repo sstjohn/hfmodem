@@ -13,25 +13,28 @@ class Readiness:
 def readiness(session, service, *, generation=None, advertisement=False, reply=False, settled=False,
               operator=False):
     c, link, channel = session.client, session.link, session.flow.channel_plan
-    if not link.profile.permits(channel, service, operator):
-        return Readiness(False, 'application dialect is not verified for this channel/service')
     if generation is not None and generation != c.link_generation:
         return Readiness(False, 'service generation is stale')
-    if not link.valid() or link.fenced or link.retired or link.recovery_required:
-        return Readiness(False, 'attachment ownership or admission unavailable')
-    if advertisement:
-        return Readiness(True)
-    if c.closed or not c.connected:
+    for blocked, reason in ((not link.valid(), 'attachment ownership is stale'),
+                            (link.fenced, 'attachment admission is fenced'),
+                            (link.retired, 'attachment is retired'),
+                            (link.recovery_required, 'attachment requires recovery')):
+        if blocked:
+            return Readiness(False, reason)
+    if c.closed or not advertisement and not c.connected:
         return Readiness(False, 'service requires an established link')
-    if reply:
-        return Readiness(True)
-    if channel.is_calling(session.flow.dial) and not (operator and service in link.profile.operator_services):
-        return Readiness(False, 'service requires QSY off the calling frequency')
-    if settled and (session._opening or session.steps is not None or c.pending or c.ptt
+    reasons = []
+    if not link.profile.permits(channel, service, operator=service == 'bbs' and (not advertisement or getattr(getattr(session, 'bbs', None), 'core', None) is not None)):
+        reasons.append('application dialect is not verified for this channel/service')
+    if not (advertisement or reply) and session.on_calling_channel():
+        reasons.append('service requires QSY off the calling frequency')
+    if settled and (session.flow.state != 'connected' or session._opening
+                    or session.steps is not None or c.pending or c.ptt
                     or session.mail_ack.busy or session.files.active or session.bbs_host.active
-                    or session._data_status()[0] or c._messages.pending):
-        return Readiness(False, 'service requires settled exchanges')
-    return Readiness(True)
+                    or session.parking.active or session.email.waiting or session.bbs.owned
+                    or session._bbs_waiting or session._data_status()[0] or c._messages.pending):
+        reasons.append('service requires settled exchanges')
+    return Readiness(operator or not reasons, '; '.join(reasons))
 
 
 def require(session, service, **policy):
@@ -39,13 +42,31 @@ def require(session, service, **policy):
     state = readiness(session, service, **policy)
     if not state.allowed:
         raise HostError(state.reason)
+    if session.files.opaque or session.files.receiving or session.bbs_host.active:
+        raise HostError('Application commands cannot share an active binary file stream')
+    if state.reason:
+        warn(session, state.reason)
+
+
+def warn(session, reason):
+    capture = getattr(session, '_policy_warning_capture', None)
+    if capture is not None:
+        capture.append(reason)
+        return
+    key = (session.client.link_generation, reason)
+    warnings = getattr(session, '_policy_warnings', set())
+    if key not in warnings:
+        session.say(f'Warning: {reason}; proceeding at operator request')
+        session._policy_warnings = {item for item in warnings if item[0] == key[0]} | {key}
 
 
 def route(session, notice):
     channel = session.flow.channel_plan
     from .chat_names import current
-    protocol, profile = notice.get('protocol', 'vara'), current(notice.get('profile', 'vchat'))
-    if (protocol, profile) != (channel.protocol, channel.profile):
+    active = session.link.profile
+    protocol = notice.get('protocol', active.protocol)
+    profile = current(notice.get('profile', active.name))
+    if (protocol, profile) != (active.protocol, active.name):
         raise ValueError('mail route protocol/profile differs from active attachment')
     if current(notice.get('channel', channel.id)) != channel.id:
         raise ValueError('mail route requires explicit activation of its saved channel')

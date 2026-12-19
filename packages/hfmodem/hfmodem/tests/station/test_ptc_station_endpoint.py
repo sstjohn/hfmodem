@@ -94,10 +94,13 @@ def test_the_in_process_ptc_outlives_listen_and_a_capture_fault(tmp_path, monkey
         st.own()
         link = attach(st)
         hold_through_a_capture_fault(st, link)
+        # Class B, NC3Z 12-17 (39ece9ca7): a timestamp-loss resync is missed
+        # air journaled on the contact's input, not a retirement of it.
+        assert st.lanes['pactor'].runtime._port.xruns >= 1
         link.hang_up()
     finally:
         st.shutdown()
-    assert 'PTC idle capture fault (station capture timestamp loss' in capsys.readouterr().out
+    assert 'PTC idle capture fault' not in capsys.readouterr().out
 
 
 def test_the_standalone_station_keeps_serving_past_listen_and_a_capture_fault(tmp_path, monkeypatch, paced):

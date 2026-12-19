@@ -83,7 +83,7 @@ W9SSJ's reply and the rest of the exchange:
 ; VE3KPG DE W9SSJ (EN63bc)
 FC EM WDPURMGSL24K 608 450 0
 F> 5B
-                                  ;PM: W9SSJ N7EMB1JPLLC4 475 saul.stjohn@gmail.com test
+                                  ;PM: W9SSJ N7EMB1JPLLC4 475 [address withheld] test
                                   FS Y
 (outbound message, 450 bytes compressed)
                                   FC EM N7EMB1JPLLC4 569 475 0

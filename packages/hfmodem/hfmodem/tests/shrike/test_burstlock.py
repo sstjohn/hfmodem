@@ -586,8 +586,8 @@ def an_impossible_turnaround_is_not_acquired() -> None:
 def the_anchored_read_is_aimed_at_a_slot_we_keyed() -> None:
     """The receive instant is OUR OWN data end plus `d`, or there is not one.
 
-    2026-08-14, the night the operator heard it first: "we acted like the flow
-    direction reversed but nothing was going on on-channel". Two of the four
+    2026-08-14, the night it was first heard on the rig: we acted as though the
+    flow direction had reversed with nothing on the channel. Two of the four
     sessions that reached a peer changed over on a zero-error codeword read at
     the receive instant of a slot they had spent HUSHED -- an answer to a packet
     that never went out. rig-session-20260814-211608 read `rx_due(5)` 1.06 s

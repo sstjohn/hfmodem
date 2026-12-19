@@ -93,8 +93,8 @@ class VChatLink:
 
     def __init__(self, client, channel, *, profile=None, valid=lambda: True):
         self.profile = profile or VaraWireProfile()
-        if (channel.protocol, channel.profile) != (self.profile.protocol, self.profile.name):
-            raise ValueError('channel and wire profile disagree')
+        if channel.profile_for(self.profile.protocol) != self.profile.name:
+            raise ValueError('wire profile does not belong to transmit protocol')
         self.client, self.channel = client, channel
         self.valid = valid
         self.attachment = str(uuid4())
@@ -326,8 +326,6 @@ class VChatLink:
     def retune(self, scope, channel):
         if self.owner_retune is None:
             raise WriterUnavailable('modem-owner retune unavailable')
-        if (channel.protocol, channel.profile) != (self.channel.protocol, self.channel.profile):
-            raise ValueError('protocol/profile switch requires attachment retirement')
         if channel.revision <= self.channel.revision:
             raise ValueError('retune requires a newer channel revision')
         if self.client.connected:

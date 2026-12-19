@@ -35,13 +35,22 @@ def test_shorts_after_an_unread_opening_body_draw_x27_v27_then_u27_as_receiver(e
     m.keyed()
     answers = []
     while shorts:
-        due = m.last.stream_sample + CYCLE
+        phase = m._announced_phase
+        if phase is None:
+            due = m.last.stream_sample+CYCLE
+        else:
+            first = phase.onset+round(m.t[phase.kind]*FS)
+            due = first+max(0, (m.last.stream_sample-first)//phase.cycle+1)*phase.cycle
         row = shorts[0] if shorts[0]['onset_sample'] < due else None
         if row is None:
             m.silence(due - m.lead, answer_due=due)
         else:
             shorts.pop(0)
             m.observe(registered(row), now=row['onset_sample'] + round(.81 * FS))
+            if m._next is None:
+                assert m.decide(row['onset_sample']+round(m.t[Kind.SHORT]*FS)-m.lead) is None
+                continue
+            due = m._next.stream_sample
         answer = m.decide(due - m.lead)
         # A short's answer follows its onset; a silent slot's follows our last word.
         assert answer.kind == Kind.WORD and abs(answer.stream_sample - due) < round(.03 * FS)
@@ -50,11 +59,10 @@ def test_shorts_after_an_unread_opening_body_draw_x27_v27_then_u27_as_receiver(e
         elif answers:
             assert answer.word == answers[-1][2]
         m.keyed()
-    # The v8 repeat draws the other plain word (mon 4064.474 X27, 4068.219
-    # V27); shorts from 48 draw U27 (o0802 1722.410), and X27 behind our U27
-    # (WS8EOC-80 12-11 06:02Z).
-    assert answers[:4] == [(8, 'A', 'X27'), (8, 'B', 'V27'), (59, 'A', 'U27'), (59, 'B', 'X27')]
+    # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+    # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
+    assert answers[:3] == [(8, 'A', 'X27'), (8, 'B', 'V27'), (59, 'A', 'U27')]
     assert {value for value, _, _ in answers} == {8, 59, 58, 57}
     replies = [reply for *_, reply in answers[2:]]
-    assert set(replies) == {'U27', 'X27'} and all(a != b for a, b in zip(replies, replies[1:]))
+    assert set(replies) == {'U27'}
     assert m.state == State.IRS_ANSWER

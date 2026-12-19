@@ -59,9 +59,11 @@ def test_1013_pin_rejects_chirp_gate(monkeypatch):
     # normal drew again (k0003 1517.738); none is accepted.
     assert [(e['at'], e['kind'], e['word'], e['purpose'], e['ack_reason'], e['state'],
              e['current_slot_accepted']) for e in late] == [
-                (2252834, Kind.WORD, 'X27', 'repeat-request', None, State.IRS_ANSWER, False),
-                (2312834, Kind.WORD, 'X27', 'repeat-request', None, State.IRS_ANSWER, False),
-                (2372834, Kind.WORD, 'X27', 'repeat-request', None, State.IRS_ANSWER, False)]
+                # Class B / rows 34/35b, KB5LZK 12-16 05:33Z:
+                # the taken short's word remains V27 through these misses.
+                (2252834, Kind.WORD, 'V27', 'repeat-request', None, State.IRS_ANSWER, False),
+                (2312834, Kind.WORD, 'V27', 'repeat-request', None, State.IRS_ANSWER, False),
+                (2372834, Kind.WORD, 'V27', 'repeat-request', None, State.IRS_ANSWER, False)]
     assert not [e for e in result['events'] if e['event'] == 'Keyed'
                 and (e.get('kind') in (Kind.BODY, Kind.CHIRP, Kind.LONG)
                      or e.get('word') == 'Y27' or e.get('payload'))]
@@ -77,12 +79,14 @@ def test_1027_protocol_zero_chirp_handback():
     assert all(heard_bare_v27(recorded['heard'], at) for at in (1517328, 1577328))
 
 
-def test_2104_seeded_hold_closes_within_four_cycles():
+def test_2104_seeded_hold_keeps_the_link_after_four_cycles():
     result = replay('onair-1001-2104', stop=38*FS)
     body = handback(result, 31*FS)
     closes = [e for e in result['events'] if e['event'] == 'Keyed'
               and e.get('kind') == Kind.BODY and e.get('status') == 0x20]
-    assert closes and closes[0]['at'] <= body['at']+4*round(1.25*FS)
+    # Class B / row 18 and standing rule, N5TW 21:17Z: the old
+    # four-cycle close was our own policy without a stock close tape.
+    assert not closes and result['reason'] == 'session ceiling'
 
 
 @pytest.mark.parametrize('data,allow_breakin,handback_expected', [
@@ -147,13 +151,15 @@ def test_gated_mail_stays_queued_after_handback_seed_and_idle(managed):
         m.keyed()
         assert m._hold_until == deadline
     p = m.decide(m.last.stream_sample+round(1.25*FS)-m.lead)
+    # Class B / row 18 and standing rule, N5TW 21:17Z: neither a
+    # hold count nor a local mail failure authorizes the old untaped close.
+    assert (p.kind, p.status, p.state) == (Kind.NORMAL, 0, State.ISS_HOLD)
+    assert m.close_context is None
     if managed:
-        assert (p.kind, p.state) == (Kind.NORMAL, State.ISS_HOLD)
-        assert m.close_context is None
         m.finish_application(p.stream_sample, failure='mail expired')
         p = m.decide(p.stream_sample)
-    assert (p.kind, p.status, p.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
-    assert p.stream_sample <= deadline + (round(1.25*FS) if managed else 0)
+    assert (p.kind, p.status, p.state) == (Kind.NORMAL, 0, State.ISS_HOLD)
+    assert p.stream_sample <= deadline + round(1.25*FS)
     assert a._buffer_raw == len(b'queued mail')
 
 
@@ -168,8 +174,9 @@ def test_eligible_mail_after_handback_seed_starts_word_yield_ladder():
     assert answered(m, 'X27').value == 49
     assert answered(m, 'U27').value == 53
     chirp = answered(m, 'U27')
+    # Rule 6: k0047 1013.242/1040.091 ends its data in an offering chirp.
     assert (chirp.kind, chirp.status, chirp.payload) == (
-        Kind.CHIRP, 0x60, b'eligible mail')
+        Kind.CHIRP, 0x40, b'eligible mail')
 
 
 def test_handback_replaces_existing_hold_deadline():

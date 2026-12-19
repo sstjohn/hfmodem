@@ -486,15 +486,13 @@ def over_audio() -> None:
           ", ".join(w for w, _ in sent) or "nothing")
     if sent:
         rf = onair._trim_silence(sent[0][1])
-        # Against a speed-level-1 packet from the same renderer rather than a
-        # nominal duration: same two carriers, same shaping skirts, so the
-        # comparison is exact instead of a tolerance on a figure -- less the one
-        # trailer symbol the entry-level packet keys and this one does not yet.
-        # The reference's changeover keys one too (82 symbols at its head
-        # anchor), but its trailer bits vary packet to packet where the entry's
-        # are constant, so nothing is keyed there on a guess.
-        slot = onair._trim_silence(np.asarray(qso.placement.link_packet(1, b"", 0),
-                                              np.float32)).size - FS // 100
+        # Against the changeover renderer's own packet rather than a nominal
+        # duration, so the comparison is exact instead of a tolerance on a
+        # figure. It is no longer measured off a speed-level-1 packet: the
+        # changeover keys the stock narrow pulse (`placement.changeover_config`)
+        # and its skirts are 17.8 ms shorter than the data packets'.
+        slot = onair._trim_silence(np.asarray(
+            qso.placement.changeover_packet(b"", 0), np.float32)).size
         check("...and its carrier is up for a PACKET's slot rather than a control "
               "signal's, so the cycle arithmetic either side of the reversal "
               "still closes",
@@ -660,7 +658,8 @@ def _peer_wav(path: Path, slots: int = 10) -> None:
 
 def _run_loop(wav: Path, outdir: Path, *, head_read: bool = True,
               hold: int = BREAKIN_SLOT + 3, over: bool = False,
-              cycles: int = 3, retries: int = 0, call_hush: str = "") -> dict:
+              cycles: int = 3, retries: int = 0, call_hush: str = "",
+              stock_peer: bool = False) -> dict:
     """One whole `shrike.onair` session over `wav`, with the loop instrumented.
 
     Instrumented rather than read back out of the log: the claims below are about
@@ -673,6 +672,8 @@ def _run_loop(wav: Path, outdir: Path, *, head_read: bool = True,
     patches = pytest.MonkeyPatch()
     received = delivered(patches)
 
+    yielded: list[int] = []
+
     class _Tx(onair.RadioTx):
         def __init__(self, *a, **kw):
             super().__init__(*a, **kw)
@@ -684,6 +685,28 @@ def _run_loop(wav: Path, outdir: Path, *, head_read: bool = True,
             keyed_roles.append((what, self.host.arq.role))
             super()._tx(audio, what, drive=drive, lead_n=lead_n,
                         strict_guard=strict_guard, pulse_offsets=pulse_offsets, tail_n=tail_n)
+            if stock_peer and self.tx_end is not None:
+                self._stock_answer(what)
+
+        def _stock_answer(self, what):
+            # A STOCK PEER YIELDS TO OUR BREAK-IN. The recording cannot react,
+            # so from our first break-in on, the peer's free-running answers
+            # stop and it answers as the receiving station: CS1 to the
+            # break-in, then the alternation `p1arq.SendTurn.expected` keeps
+            # for each packet, `d` after it ends.
+            arq, track = self.host.arq, self.live.audio
+            if what.startswith("P1 BREAK-IN") and not yielded:
+                yielded.append(self.tx_end)
+                track[self.tx_end:] = 0
+            if not yielded or not (what.startswith("P1 BREAK-IN") or what.startswith("P1 pkt")):
+                return
+            word = (pactor1.CS_ACK_A if what.startswith("P1 BREAK-IN")
+                    else self.host._p1_tx.expected(arq._inflight.seq))
+            rf = onair._trim_silence(np.asarray(pactor1.control_signal(word), np.float32))
+            at = self.tx_end + round(D_MS / 1000 * FS)
+            end = min(at + rf.size, track.size)
+            if end > at:
+                track[at:end] += rf[:end - at]
 
     class _Grid(onair._MasterGrid):
         def __init__(self, *a, **kw):
@@ -697,9 +720,22 @@ def _run_loop(wav: Path, outdir: Path, *, head_read: bool = True,
             self.rotations.append((to_iss, self.anchor - was))
             return line
 
+    due = onair._hold_close_due
+
+    def operator_at_the_bound(host, budget, h):
+        # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd), N5TW
+        # 12-16 21:17Z: the hold no longer ends a P1 link whose peer still
+        # answers. The operator's Ctrl-G when it runs out does.
+        qrt = getattr(host.peer, "_operator_qrt", None)
+        if (qrt is not None and not qrt.requested
+                and budget.expired(h, entry=host.arq.answering_grant)):
+            qrt.request(watchdog=False)
+        return due(host, budget, h)
+
     saved = (onair.RadioTx, onair._MasterGrid, onair._SessionRx.control_signal,
-             onair._save_capture_async)
+             onair._save_capture_async, onair._hold_close_due)
     onair.RadioTx, onair._MasterGrid = _Tx, _Grid
+    onair._hold_close_due = operator_at_the_bound
     # Captures go through a module-global daemon thread that outlives `main()`,
     # and `outdir` here lives in a TemporaryDirectory: under load the drain
     # falls behind and writes into the tree while the context manager is
@@ -722,7 +758,7 @@ def _run_loop(wav: Path, outdir: Path, *, head_read: bool = True,
         rx = received(made[0].host)
     finally:
         (onair.RadioTx, onair._MasterGrid, onair._SessionRx.control_signal,
-         onair._save_capture_async) = saved
+         onair._save_capture_async, onair._hold_close_due) = saved
         sys.argv = argv
         patches.undo()
     tx, grid = made[0], made[1]
@@ -977,9 +1013,11 @@ def the_live_loop() -> None:
     print("\nThe reversal through the live session loop, over a recording")
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "peer.wav"
-        _peer_wav(wav)
+        # Long enough for the hold to run out and the operator's QRT to
+        # follow (27e2193dd), now that the hold alone no longer closes.
+        _peer_wav(wav, slots=24)
         deaf = _run_loop(wav, Path(tmp) / "deaf", head_read=False)
-        got = _run_loop(wav, Path(tmp) / "live")
+        got = _run_loop(wav, Path(tmp) / "live", stock_peer=True)
 
     # THE REGRESSION. Everything below passed as arithmetic while this was the
     # behaviour of the program that flies.
@@ -1132,7 +1170,9 @@ def the_changeover_the_peer_never_takes() -> None:
     print("\nA caller that asked for the changeover, against a peer that waits")
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "peer.wav"
-        _asking_peer_wav(wav, slots=ASK_HOLD + onair.QRT_CYCLES + 3)
+        # The operator's QRT follows the hold's end by a cycle (27e2193dd);
+        # the recording covers its unanswered teardown too.
+        _asking_peer_wav(wav, slots=ASK_HOLD + onair.QRT_CYCLES + 6)
         got = _run_loop(wav, Path(tmp) / "out", hold=ASK_HOLD, over=True)
 
     host, grid = got["host"], got["grid"]
@@ -1272,7 +1312,7 @@ def the_head_of_a_packet_we_could_not_read() -> None:
     check("...and it owes the peer one control signal a cycle, and pays it",
           len(acks) >= unread, f"{len(acks)} against {unread} cycles")
 
-    # The instrument the operator's report was read off. Every hold cycle here
+    # The instrument the report was read off. Every hold cycle here
     # has the peer transmitting in it, so every acknowledgement has a burst to be
     # measured against; the fallback below it counts from a stamp the hold loop
     # never set, and reported the age of the connect phase instead.

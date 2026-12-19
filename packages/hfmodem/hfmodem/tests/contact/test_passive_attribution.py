@@ -7,7 +7,7 @@ import pytest
 
 from hfmodem.contact import slots as S
 
-# Exact fragments supplied by the operator, not a claim of complete RF decoding.
+# Exact transcribed fragments, not a claim of complete RF decoding.
 LHR_FRAGMENTS = (
     '5 <LHR>', '386 [2]', 'VO1CBL> 15:52:27 / BEACON / 20m / -',
     '15:49:19 / BEACON / 20m / -08dB', 'KC0TAF> 15:',

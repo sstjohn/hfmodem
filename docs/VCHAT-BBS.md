@@ -1,14 +1,20 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
-# VARA chat BBS files
+# Chat BBS files
 
-The VARA chat terminal can download files and serve an explicitly selected directory.
+VARA chat can download files and serve an explicitly selected directory.
+The interactive BBS also accepts VARA, PACTOR and ARDOP callers: type `BBS`,
+then `PLAY zork` if installed. On a calling channel, chat clients arrange QSY
+with the shared grammar; plain terminals receive a USB dial and accept with
+`OK` before a delivered countdown and in-link retune. Send any data after
+retuning to confirm arrival. On a clear non-calling dial entry is direct.
+See [BBS.md](BBS.md) for acceptance and recovery bounds.
 Restart the terminal to load code/configuration changes. These settings do not
 start a session or schedule beacons by themselves.
 
 ## Download
 
-After connecting and completing QSY off the calling frequency:
+On a non-calling dial, or after an agreed QSY off a calling channel:
 
 ```text
 /bbs list

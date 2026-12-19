@@ -265,7 +265,7 @@ def visit(args, path, channel, stopped, readback):
 
     with (path / 'events.jsonl').open('w', buffering=1) as log:
         def emit(obj):
-            log.write(json.dumps(dict(wall_utc=utc(), **obj)) + '\n')
+            log.write(json.dumps({'wall_utc': utc(), **obj}) + '\n')
 
         def detections():
             nonlocal analyzed_until

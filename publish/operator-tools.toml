@@ -37,6 +37,8 @@ paths = [
   "tools/consolelib/launch_capture.py",
   "tools/consolelib/launch_io.py",
   "tools/consolelib/logbook.py",
+  "tools/consolelib/long_message.py",
+  "tools/consolelib/lorem-body.txt",
   "tools/consolelib/mail.py",
   "tools/consolelib/modes.py",
   "tools/consolelib/monitor.py",

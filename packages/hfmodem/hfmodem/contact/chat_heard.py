@@ -45,6 +45,13 @@ def mark(validation):
 CENTRE_TOLERANCE_HZ = 100
 
 
+def form_of(meta):
+    """What a monitor record decoded, in plain words."""
+    if meta.get('form'):
+        return meta['form']
+    return 'RUP beacon' if meta.get('event') == 'rup' else 'P1 unproto' if meta.get('source') == 'ptc' else 'P1 ARQ'
+
+
 def listening_dial(record, listening_dial_hz):
     """The dial a monitor on `listening_dial_hz` heard this record on, or None when its RF centre is elsewhere."""
     from ..shrike.spec import CENTER_FREQ_HZ
@@ -85,12 +92,11 @@ class MonitorHeard:
             return None
         raw = bytes.fromhex(meta['raw'])
         if event == 'envelope':
-            messages = sc.Parser().feed(raw, meta['last_heard'], source=source, epoch=epoch)
-            if len(messages) != 1 or not isinstance(messages[0], sc.Envelope):
+            message = sc.parse(raw, meta['first_heard'], meta['last_heard'], source=source, epoch=epoch)
+            if message is None:
                 raise ValueError('invalid PACTOR chat envelope event')
-            message = messages[0]
             call, grid = sc.safe_text(message.sender), message.locator or ''
-            kind = {b'1': 'beacon', b'2': 'cq', b'3': 'broadcast'}.get(message.type, 'envelope')
+            kind = {b'1': 'beacon', b'2': 'cq', b'3': 'broadcast', b'4': 'broadcast'}.get(message.type, 'envelope')
             first, last = meta['first_heard'], meta['last_heard']
             slot = message.cq_slot[1] if message.cq_slot else None
             validation, sn, basis = f'application check {message.check_status}', None, ''
@@ -114,14 +120,15 @@ class MonitorHeard:
             return None
         flow = getattr(session, 'flow', None)
         plan = flow.channel_plan if flow is not None else None
-        here = (plan is not None and (plan.protocol, plan.profile) == ('pactor', 'pchat')
+        here = (plan is not None and (session.link.profile.protocol, session.link.profile.name) == ('pactor', 'pchat')
                 and dial_hz is not None and dial_hz == flow.calling_hz and band == plan.band)
         observation = Observation(identity, 1, 'pactor', plan.id if here else channel, 'pchat', dial_hz,
                                   'USB dial' if dial_hz is not None else 'RF centre' if record.get('rf_hz') is not None else 'unknown', source, epoch,
                                   first, last, kind, evidence, validation, here and kind in ('beacon', 'rup-beacon', 'cq'), slot,
                                   scope not in self.incomplete, basis, record.get('rf_hz'), call,
                                   channel_revision=plan.revision if here else 1,
-                                  attachment_epoch=session.link.attachment if here else '')
+                                  attachment_epoch=session.link.attachment if here else '',
+                                  form=form_of(meta))
         entry = Heard(max((e.n for e in session.heard), default=0) + 1, call, None,
                       session.bandwidth if here else 0, sn,
                       session.client.clock(), kind in ('beacon', 'rup-beacon'), grid,

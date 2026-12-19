@@ -88,12 +88,14 @@ def test_held_seed_repeats_v13_with_header_b_without_spending_data_refusals():
 @pytest.mark.parametrize('arm', ['2028', '2011'])
 @pytest.mark.parametrize('continuation', ['held', 'changed', 'silent'])
 def test_exhausted_word_yield_ladder_sends_close(arm, continuation):
-    """Extend the recorded yield with a held V27 through the walk and eight v53s."""
+    """Extend the recorded yield with a held V27 through the walk and thirty v53s."""
     m, a = yielded(arm)
     first = m.keyed()
     assert first.kind == Kind.SHORT and first.value == 13
     # Each repeat takes the other header (12-11 K4MSU 04:26Z v38 at 11.308, 12.558).
-    walk = [(13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')] + [(53, 'BA'[i % 2]) for i in range(7)]
+    # Policy: thirty copies, bounded by k0078b 1605.36 V27 x30;
+    # four-cycle hand-back retains the onair-1001-2104 legacy hold.
+    walk = [(13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')] + [(53, 'BA'[i % 2]) for i in range(29)]
     for n in range(1, len(walk)+2):
         at = m.last.stream_sample+round(.93*FS)
         reg = word('V27', at, responds_to=m.last.stream_sample)
@@ -168,14 +170,22 @@ def test_word_yield_returns_to_ladder_once_and_only_for_two_z27(names):
     assert m.counter == 0
 
 
-@pytest.mark.parametrize('arm,last_word,request_at', [('2031', 3392326, 3452326),
-                                                ('0103', 2552115, 2612115)])
-def test_hold_driver_requests_the_next_slot_after_last_u27(arm, last_word, request_at):
-    tx = replay(arm, end=request_at/FS+4)
-    sent = next(e for e in tx.p4_probe.emissions if e['audio_start'] > last_word)
-    assert abs(sent['audio_start']-request_at) < FS//100
+@pytest.mark.parametrize('arm,last_word,request_at,held', [
+    ('2031', 3392326, 75.67345833333333, 1),
+    ('0103', 2552115, 55.669, 0),
+])
+def test_hold_driver_requests_after_the_announced_answer_raster(arm, last_word, request_at, held):
+    # Class B, rows 4/35b/36, rule 1: VE3KPG-40 12-12 19:39Z,
+    # K4MSU-80 12:52Z and WS8EOC-40 14:23Z omit extra short answers;
+    # the flown last U27 on that short grid cannot root this receive turn.
+    tx = replay(arm, end=request_at+4)
+    tail = [e for e in tx.p4_probe.emissions if e['audio_start'] > last_word]
+    sent = next(e for e in tail if e['status'] == 0x40)
+    assert sent['audio_start']/FS == pytest.approx(request_at, abs=.010)
+    prefix = [e for e in tail if e['audio_start'] < sent['audio_start']]
+    assert len(prefix) == held and [e['word'] for e in prefix] == ['U27']*held
     assert sent['status'] == 0x40 and not sent['payload'] and sent['value'] is None
-    assert any(e.get('value') == 13 for e in tx.p4_probe.emissions if e['audio_start'] > request_at)
+    assert any(e.get('value') == 13 for e in tail if e['audio_start'] > sent['audio_start'])
 
 
 def test_2031_short_cadence_registers_at_least_thirty_held_v27(monkeypatch):

@@ -77,7 +77,7 @@ def confirm(m, rx, reg, now=824635, **changes):
 
 
 @pytest.mark.parametrize('control', [False, True])
-def test_the_second_physical_word_draws_the_empty_request_without_mail_credit(control):
+def test_the_second_physical_word_brings_back_our_ladder_without_mail_credit(control):
     # Live, eighteen copies drew U27 while the greeting waited, then the link closed.
     m, a, rx, mail, delivered = setup(control)
     first(m, rx)
@@ -86,8 +86,11 @@ def test_the_second_physical_word_draws_the_empty_request_without_mail_credit(co
     key(m, rx, 812894)
     confirm(m, rx, reg)
     request = m.decide(872894-m.lead)
-    assert (request.kind, request.status, request.payload, request.purpose) == (
-        Kind.BODY, 0x40, b'', 'gateway-irs')
+    # Class B, row 46 / W05 05:24Z (2d6917fd8): the V27 run establishes
+    # the peer's receiver turn; an empty sender starts idle v13, not a
+    # fresh empty request.
+    assert (request.kind, request.value, request.payload, m.state) == (
+        Kind.SHORT, 13, b'', State.ISS_LADDER)
     assert request.stream_sample == 872894 and m.can_key(request)
     assert not any(e['event'] == 'standing-v27-blocked' for e in m.link_events)
     assert b''.join(delivered) == BANNER+(b'' if control else REMAINDER)
@@ -108,7 +111,9 @@ def test_late_confirmation_with_eligible_output_uses_next_legal_slot(control, co
     confirm(m, rx, reg, now=confirmed_at)
     proposal = m.decide(due-m.lead)
     assert proposal is not None and proposal.stream_sample == due
-    assert (proposal.kind, proposal.purpose, proposal.status) == (Kind.BODY, 'gateway-irs', 0x40)
+    # Class B, row 46 / W05 05:24Z (2d6917fd8): the confirmed run brings
+    # back our sender, whose data turn opens on the ladder's v13.
+    assert (proposal.kind, proposal.value, m.state) == (Kind.SHORT, 13, State.ISS_LADDER)
     assert proposal.control_run is not None and m.can_key(proposal)
     assert a.tx_acked_bytes == 0
 
@@ -163,9 +168,13 @@ def test_recorded_source_fields_reach_application_without_counter_or_extension_l
         assert answer.ack_identity == (frame['status'], bytes.fromhex(frame['data']))
         words.append(answer.word)
         m.keyed()
-    # Each decoded copy, a repeat included, draws the word not keyed last:
-    # B2 28:36.567-28:39.067, and mon 4068.219 V27 to a repeat answered X27.
-    assert words == [('X27', 'V27')[i % 2] for i in range(len(words))]
+    # Class B / rule 3, KB5LZK 05:33Z and WS8EOC-80 12-17
+    # 14:14:47Z: only distinct identities change the taking word.
+    assert words == [
+        ['X27', 'V27'], ['X27', 'V27'], ['X27', 'V27', 'X27', 'V27'],
+        ['X27', 'V27', 'V27', 'X27', 'V27', 'V27', 'V27'],
+        ['X27', 'X27'], ['X27', 'V27', 'V27', 'X27', 'V27'],
+    ][index]
     actual = b''.join(delivered)
     assert len(actual) == row['source_length']
     assert actual == bytes.fromhex(row['source_hex'])
@@ -198,4 +207,6 @@ def test_late_prepared_request_remains_revocable_until_key(change, control):
         m.observe(rx.register(replace(refined.observation, extent_s=.230)), now=860000)
     assert not m.can_key(request)
     assert a.tx_acked_bytes == 0
-    assert m.state == State.IRS_ANSWER and m.close_context is None
+    # Class B, row 46 / W05 05:24Z (2d6917fd8): the run already took the
+    # turn, so the revoked key is our ladder's v13, not an IRS request.
+    assert m.state == State.ISS_LADDER and m.close_context is None

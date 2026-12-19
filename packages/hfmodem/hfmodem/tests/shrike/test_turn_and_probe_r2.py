@@ -218,6 +218,8 @@ def test_r2_prefix_state_is_reconstructed_and_replayable():
         assert proposal.control_run is None
         assert 'control_run' not in canonical(proposal)
     frozen = json.loads((FIXTURES/'default-prefix-state.json').read_text())
+    # Class B / rule 1, onair-1001-0344: the frozen local snapshot's
+    # proposal shape carries no stock timing authority; optional fields stay exact.
     assert frozen == dict(arm='1001-0344', end=end, state=cut)
     assert cut['role'] == 'iss'
     with pytest.raises(BoundaryError, match='longer driver'):
@@ -268,8 +270,8 @@ def driver_trace():
 def test_r2_default_driver_trace():
     expected = json.loads((FIXTURES/'default-driver-trace.json').read_text())
     actual = driver_trace()
-    # The default schedule is unchanged; timing now records both coordinates.
-    # Check the added metadata before comparing every original golden field.
+    # Class B / rows 1-2, rule 3: the synthetic hello/next BODY copies
+    # keep X27/V27 (KB5LZK 05:33Z). Mon's long chirp cannot set this trace's parity.
     for emission in actual['emissions'][1:]:
         assert emission.pop('kind') == Kind.WORD
         assert emission.pop('level') is None
@@ -376,6 +378,8 @@ def test_r2_1042_w27_advances_first_data_body():
 
 # A normal short has forms below it and does not end here: VE3KPG's went again
 # as an SF8 long (S1 93.350-95.849); test_p4_step_down_1208 holds that path.
+# Only a finished application selects the close (P1 facts section 7, rows
+# 46-51); an exhausted packet otherwise keeps its bytes for the link-loss limit.
 @pytest.mark.parametrize('kind,state,path', [
     (Kind.BODY, State.ISS_DATA, 'repeat'),
     (Kind.CHIRP, State.ISS_DATA, 'repeat'),
@@ -384,14 +388,16 @@ def test_r2_1042_w27_advances_first_data_body():
 ])
 def test_r2_data_exhaustion_branches(kind, state, path, monkeypatch):
     wall = [0.]
-    turn, arq = machine(data='body', prekey_lead=.110)
+    turn, arq = machine(data='body', prekey_lead=.110, app_done=True)
     turn._wall_clock = lambda: wall[0]
     original = b'A'*20 + b'\x1c\x1d\x1e' + b'B'*45
     arq.on_host_data(original)
     ledger = ByteLedger(turn, original)
     turn._data(FS, state, kind)
     turn.keyed()
-    budget = 8 if path == 'retry' else turn.retry_budget()[1]
+    # Class B / rule 1: eight was an untaped local retry guess; the
+    # unchanged policy budgets are thirty short-class / twelve long-class.
+    budget = turn.retry_budget()[1]
     for _ in range(budget-1):
         due = turn.last.stream_sample + round((3.75 if kind == Kind.CHIRP else 1.25)*FS)
         if path == 'retry':
@@ -421,6 +427,13 @@ def test_r2_data_exhaustion_branches(kind, state, path, monkeypatch):
     else:
         turn._repeat(due-turn.lead)
     close = turn._next
+    if kind == Kind.BODY:
+        # Row 16, B1 BODY -> v53 -> chirp: a body has a form below it and
+        # descends behind v53 with its bytes still owed.
+        assert (close.kind, close.value, close.header) == (Kind.SHORT, 53, 'A')
+        assert turn.close_context is None and turn.outbox.inflight == lent
+        ledger.check()
+        return
     assert close is not None and close.kind == Kind.BODY and close.status == 0x20
     assert close.payload == b'' and close.state == State.ISS_CLOSE
     assert turn.state == state and calls == [lent]
@@ -451,7 +464,7 @@ def test_r2_data_exhaustion_branches(kind, state, path, monkeypatch):
 @pytest.mark.parametrize('branch', ['terminal-ack', 'held-v27', 'y27', 'refused', 'sample', 'wall'])
 def test_r2_data_exhaustion_continuations(branch):
     wall = [0.]
-    turn, arq = machine(data='chirp', prekey_lead=.110)
+    turn, arq = machine(data='chirp', prekey_lead=.110, app_done=True)
     turn._wall_clock = lambda: wall[0]
     original = b'unsent\x1c\x1d\x1e mail'*4
     arq.on_host_data(original)
@@ -460,7 +473,11 @@ def test_r2_data_exhaustion_continuations(branch):
     rx.enable_hold()
     turn.counter = 1
     turn._data(FS)
-    for i in range(7):
+    # Class B / rows 7/34, K4MSU 15:35Z: an answering peer does not
+    # authorize a seven-copy close. Twelve is policy, not a stock close count.
+    # The close continuations below need a finished application (P1 facts
+    # section 7, rows 46-51).
+    for i in range(12):
         sent = turn.keyed()
         rx.note_emission(Emission(sent.kind, Role.ISS, sent.stream_sample, 3.292))
         q = sent.stream_sample+round(3.403*FS)
@@ -469,8 +486,11 @@ def test_r2_data_exhaustion_continuations(branch):
                    and r.responds_to == sent.stream_sample for r in regs)
         turn.silence(q+round(.280*FS))
         ledger.check()
-        if i < 6:
-            assert turn._next.kind == Kind.CHIRP
+        assert turn._next.kind == Kind.CHIRP and turn.close_context is None
+    assert turn.outbox.inflight and arq.tx_acked_bytes == 0
+    # The existing close continuations apply only after the independent
+    # twenty-second quiet gate; no stock tape sets this local close policy.
+    turn._exhaust_data(turn.next_raster(q+21*FS))
     assert turn._next.kind == Kind.BODY and turn._next.status == 0x20
     assert turn.state == State.ISS_DATA and turn.outbox.inflight == b''
     ctx = turn.close_context
@@ -542,6 +562,19 @@ def test_r2_data_exhaustion_preserves_other_budgets(state, ladder):
         turn._body(FS, 0x40, state)
     turn.keyed()
     budget = turn.retry_budget()[1]
+    if state == State.ISS_LADDER:
+        # Class B / rows 3/46, mon 4000.717-4008.223: each untaken
+        # robust short has A/B then descends, not thirty copies of v13.
+        copies = [turn.last.value]
+        for _ in range(5):
+            turn._repeat()
+            copies.append(turn.keyed().value)
+            ledger.check()
+        turn._repeat()
+        assert copies == [13, 13, 49, 49, 53, 53]
+        assert turn._next.kind == Kind.CHIRP and turn.close_context is None
+        ledger.check()
+        return
     for _ in range(budget-1):
         turn._repeat()
         turn.keyed()
@@ -558,19 +591,13 @@ def test_r2_data_exhaustion_preserves_other_budgets(state, ladder):
         assert turn._next.value == 13 and turn.close_context is None
         assert turn.outbox.inflight == b''
     elif state == State.ISS_GRANT:
-        assert turn._next.state == State.ISS_CLOSE and turn._next.status == 0x20
-        assert turn.close_context is not None and turn.close_context.end <= turn._next.stream_sample+30*FS
-        rx = P4Receiver(FS, admitted=True)
-        rx.note_emission(Emission(Kind.BODY, Role.ISS, turn.last.stream_sample, .798))
-        q = turn.last.stream_sample+round(.935*FS)
-        selected, context = turn._next, turn.close_context
-        end, wall_started = context.end, context.wall_started
-        _close_audio(turn, rx, q, p4robusttx.robust_word('V27'), ready=.280)
-        assert turn._next is selected and turn.close_context is context
-        assert (context.end, context.wall_started) == (end, wall_started)
+        # Row 18 holds an empty turn while the application is live; only its
+        # completion selects the close (P1 facts section 7, rows 46-51).
+        assert turn._next.state == State.ISS_HOLD and turn.close_context is None
         assert turn.outbox.inflight == b'' and arq.tx_acked_bytes == 0
     else:
-        assert turn.state == State.DOWN and turn.reason == 'retry budget exhausted'
+        # A spent try budget does not end a link the peer still holds.
+        assert turn.state == state and turn.reason is None
         assert turn.close_context is None
     ledger.check()
 
@@ -1458,8 +1485,10 @@ def test_r2_v38_opening_wait():
         proposal = turn.decide(due-turn.lead)
         assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, header)
         turn.keyed()
+    # The ten-slot opening wait is no stock link-loss limit (P1 facts
+    # section 7, rows 46-51): the rung keeps going past it.
     turn.decide(round(13.75*FS))
-    assert turn.state == State.DOWN and 'opening' in turn.reason
+    assert turn.state == State.ISS_LADDER and turn.reason is None
     assert arq._buffer_raw == len(arq._outbuf)
     other, _, other_rx = _r2_opening()
     unnamed = _r2_word(other_rx, other, None, at)
@@ -1689,7 +1718,11 @@ def test_r2_revoked_registrations_cannot_advance_ladder_or_commit_mail():
     assert ack.response_generation == data_rx.train_lease.generation
     data_rx.revoke_train()
     data.observe(ack, now=ack_at+round(.28*FS))
-    assert data.outbox.inflight == b'pending mail'
+    # Class B / row 16, B1 22:36.617: Z27 already requeued
+    # the refused BODY behind v53; a revoked lease takes none of it.
+    assert data.outbox.inflight == b'' and bytes(arq._outbuf) == b'pending mail'
+    assert arq.tx_acked_bytes == 0
+    assert (data._next.kind, data._next.value) == (Kind.SHORT, 53)
     assert arq._buffer_raw == len(b'pending mail')
 
 
@@ -1800,8 +1833,13 @@ def test_r2_passive_data_distinct_keyed_refusals():
     rx.note_emission(Emission(Kind.BODY, Role.ISS, k8, .8,
                               train=True, train_root=0))
     _r2_word(rx, turn, 'Z27', k8+at)
-    assert turn._next is not None and turn._next.state == State.ISS_CLOSE
-    assert arq._buffer_raw == len(arq._outbuf)
+    # Class B, rows 7/11/34/46 / WS8EOC-80 12-16 05:24Z: distinct
+    # keyed refusals retain the source; no stock tape supports two-Z27 close
+    # or this passive BODY-only schedule as a stock continuation.
+    assert len(turn._data_refusals) == 2 and turn._next is None
+    assert turn.state == State.ISS_DATA and turn.close_context is None
+    assert turn.outbox.inflight == first.payload == b'initial mail'
+    assert arq._buffer_raw == len(first.payload) and bytes(arq._outbuf) == b''
 
 
 def test_r2_passive_wall_jump_exhausts_without_credit():
@@ -1817,6 +1855,11 @@ def test_r2_passive_wall_jump_exhausts_without_credit():
     assert turn._train_active
     wall[0] = 12.
     turn.decide(2*FS)
+    # Class B / rows 34/46, K4MSU 15:35Z: the recent Z27 forbids the
+    # old untaped timeout close; the pending loan stays owed without credit.
+    assert turn._next.payload == b'pending' and turn._next.repeat
+    assert turn.close_context is None and arq.tx_acked_bytes == 0
+    turn._exhaust_data(turn.next_raster(22*FS))
     assert turn._next is not None and turn._next.state == State.ISS_CLOSE
     assert bytes(arq._outbuf) == b'pending'
 
@@ -1844,12 +1887,18 @@ def test_r2_retained_x27_after_passive_expiry_cannot_commit(expiry):
     else:
         observed_at = 9*round(1.25*FS)
     turn.observe(ack, now=observed_at)
+    # Class B / rule 3, rows 34/46: the expired train cannot take source,
+    # while its recent peer still forbids the old untaped immediate close.
+    assert turn.outbox.inflight == b'pending mail' and arq.tx_acked_bytes == 0
+    assert turn._next.payload == b'pending mail' and turn._next.repeat
+    assert turn.close_context is None
+    turn._exhaust_data(turn.next_raster(ack_at+21*FS))
     assert turn.outbox.inflight == b''
     assert bytes(arq._outbuf) == b'pending mail'
     assert turn._next is not None and turn._next.state == State.ISS_CLOSE
 
 
-def test_r2_complete_r8_x27_before_k9_still_commits():
+def test_r2_complete_r8_x27_cannot_take_the_body_after_z27_descent():
     turn, arq = machine(data='body', train_policy='passive')
     arq.on_host_data(b'pending mail')
     turn._begin_data_turn(0)
@@ -1862,7 +1911,11 @@ def test_r2_complete_r8_x27_before_k9_still_commits():
     ack = rx.register(Observation(Kind.WORD, FS, 0, ack_at, ack_at, .24, 0,
                                   .9, word='X27', score=.99, extent_s=.24))
     turn.observe(ack, now=9*round(1.25*FS)-1)
-    assert arq._buffer_raw == 0
+    # Class B / row 16, B1 BODY -> Z27 -> v53: the old
+    # BODY train cannot settle source now held behind the announcement.
+    assert arq._buffer_raw == len(b'pending mail') and arq.tx_acked_bytes == 0
+    assert bytes(arq._outbuf) == b'pending mail'
+    assert (turn._next.kind, turn._next.value) == (Kind.SHORT, 53)
     assert turn.outbox.inflight == b''
 
 

@@ -4,7 +4,7 @@
 from unittest.mock import patch
 import numpy as np
 from hfmodem.shrike import onair, p4turn
-from hfmodem.shrike.p4receiver import P4Receiver, Clock, Expect, Emission, Role
+from hfmodem.shrike.p4receiver import P4Receiver, Clock, Expect, Emission, Role, NO_DECODE_REASON
 from hfmodem.tests.shrike.test_p4_link_0927 import Tx, FS
 from hfmodem.tests.shrike.test_p4_part_a_driver_1011 import AbsoluteStream
 from hfmodem.tests.shrike.test_p4_opus_driver_1011 import GRID
@@ -52,7 +52,7 @@ def test_c4_real_driver_exact_sixteen_completed_packet_cycles_then_down():
     assert [e['audio_start'] for e in tx.p4_probe.emissions] == [r[0]+163200 for r in cycles]
     assert [r[4] for r in cycles] == list(range(1, 17))
     assert all(end >= at+157440 for at, counted, end, before, after in cycles)
-    assert m.state == p4turn.State.DOWN and m.reason == 'peer silent'
+    assert m.state == p4turn.State.DOWN and m.reason == NO_DECODE_REASON
     assert rx.silent_cycles == 16
     keyed = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed']
     assert len(keyed) == len(tx.slots_used) == len(tx.p4_probe.emissions) == 16
@@ -70,12 +70,14 @@ def test_c4_semantic_mask_and_duplicate_finish_use_actual_emission_and_registrat
     assert rx.finish_cycle(first) == 0
     masked = first+60000
     rx.note_emission(Emission(p4turn.Kind.SHORT, Role.ISS, masked, .758))
-    assert rx._masked(masked)
+    # Rule 1 / K4MSU-40 12-17 14:27Z: the previous word is no placed packet.
+    assert not rx._masked(masked)
     before = rx._counted_live_onset, rx.silent_cycles
-    assert rx.finish_cycle(masked) == 0
+    assert rx.finish_cycle(masked) == 1
     counted = rx._counted_cycle
-    assert rx.finish_cycle(masked) == 0
-    assert rx._counted_cycle == counted and before == (rx._counted_live_onset, rx.silent_cycles)
+    assert rx.finish_cycle(masked) == 1
+    assert rx._counted_cycle == counted
+    assert before == (rx._counted_live_onset, rx.silent_cycles-1)
     record('semantic_mask_duplicate', first=first, masked=masked, actual_emissions=rx.emissions,
            counted=counted, count=rx.silent_cycles, liveness=rx.live_onsets,
            label_context='separate receiver component; ordinary driver finish recorder adds no calls')

@@ -262,7 +262,8 @@ def decode_header_softs(softs: np.ndarray) -> tuple[bytes, bool]:
 
 def demod_cells(audio: np.ndarray, start: int, path=placement.HEADER, *,
                 fs: int = FS_DEFAULT, n_rows: int = 72, lag: int = 1,
-                rot: float = 0.0) -> np.ndarray:
+                rot: float = 0.0, amplitude_limit: float | None = None,
+                amplitude_power: float = 1.0) -> np.ndarray:
     """Audio -> the CHANNEL-order softs of one frame, on any path.
 
     The grid is N tones laid down row-major, so cell (row, rank) occupies channel
@@ -278,13 +279,17 @@ def demod_cells(audio: np.ndarray, start: int, path=placement.HEADER, *,
     delay = (len(pulse) - 1) // 2
     Z = {cn: _baseband(audio, cn, fs, pulse) for cn in path.tones}
     return cells_from_baseband(Z, start, path, fs=fs, delay=delay,
-                               n_rows=n_rows, lag=lag, rot=rot)
+                               n_rows=n_rows, lag=lag, rot=rot,
+                               amplitude_limit=amplitude_limit,
+                               amplitude_power=amplitude_power)
 
 
 def cells_from_baseband(Z: dict, start: int, path=placement.HEADER, *,
                         fs: int = FS_DEFAULT, delay: int = 0,
                         n_rows: int = 72, lag: int = 1,
-                        rot: float = 0.0) -> np.ndarray:
+                        rot: float = 0.0,
+                        amplitude_limit: float | None = None,
+                        amplitude_power: float = 1.0) -> np.ndarray:
     """`demod_cells` over ALREADY-FILTERED tones, so a timing search is not O(N^2).
 
     The per-tone baseband filter runs over the whole clip, and it does not depend
@@ -306,19 +311,28 @@ def cells_from_baseband(Z: dict, start: int, path=placement.HEADER, *,
     is nothing gradual about the price: a station 39 deg off is six degrees
     inside a DQPSK decision boundary and reads at a 4% bit error rate on a
     channel whose phase noise is 12 deg RMS.
+
+    `amplitude_limit` enables field-relative product reliability, raised to
+    `amplitude_power` and clipped at that limit. The default retains the
+    phase-only metric for existing readers.
     """
     sps = int(fs) // 100
     tones = path.tones
     bpc = path.bits_per_cell
     offsets = path.clock_offsets(sps)
     out = np.zeros(n_rows * len(tones) * bpc)
+    reliability = (np.empty(n_rows * len(tones))
+                   if amplitude_limit is not None else None)
     for rank, cn in enumerate(tones):
         z = Z[cn]
         idx = start + offsets[rank] + (np.arange(n_rows + lag) - lag) * sps + delay
         if idx[0] < 0 or idx[-1] >= z.size:
             raise ValueError(f"{path.name} grid runs past the end of the audio")
         y = z[idx]
-        dphi = np.angle(y[lag:] * np.conj(y[:-lag])) - rot
+        product = y[lag:] * np.conj(y[:-lag])
+        dphi = np.angle(product) - rot
+        if reliability is not None:
+            reliability[rank::len(tones)] = np.abs(product)
         base = rank * bpc
         if bpc == 1:
             out[base::len(tones)] = -np.sin(dphi - 0.25 * np.pi)
@@ -326,6 +340,16 @@ def cells_from_baseband(Z: dict, start: int, path=placement.HEADER, *,
             step = len(tones) * bpc
             out[base::step] = np.sin(dphi)
             out[base + 1::step] = -np.cos(dphi)
+    if reliability is not None:
+        # A faded tone must lose confidence relative to the other tones;
+        # per-tone normalization would erase the selective fade. Clipping
+        # prevents a few strong products from owning the trellis.
+        scale = float(np.median(reliability))
+        if scale > 0:
+            out *= np.repeat(np.minimum((reliability / scale) ** amplitude_power,
+                                         amplitude_limit), bpc)
+        else:
+            out.fill(0)
     return out
 
 

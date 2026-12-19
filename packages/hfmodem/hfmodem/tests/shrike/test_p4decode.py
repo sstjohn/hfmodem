@@ -2,11 +2,60 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Independent short paths, exchange invariants and noisy offline codewords."""
 from itertools import product
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from hfmodem.shrike import p4decode
+from hfmodem.tests.evidence import require_input
+
+
+def _reference(systematic, parity, prior, *, initial_state=None, end_state=None):
+    local = systematic + prior
+    input_log = -np.logaddexp(0., -(1 - 2 * p4decode._INPUT) * local[:, None])
+    parity_log = -np.logaddexp(0., -(1 - 2 * p4decode._PARITY) * parity[:, None, None])
+    gamma = input_log[:, None, :] + parity_log
+    n = len(local)
+    alpha, beta = np.empty((n + 1, 8)), np.empty((n + 1, 8))
+    alpha[0], beta[n] = -np.log(8.), 0.
+    if initial_state is not None:
+        alpha[0] = -np.inf
+        alpha[0, initial_state] = 0.
+    if end_state is not None:
+        beta[n] = -np.inf
+        beta[n, end_state] = 0.
+    interval = 32 if n >= 704 and np.max(abs(gamma)) < 1e6 else 1
+    for t in range(n):
+        incoming = alpha[t, p4decode._PREV] + gamma[t, p4decode._PREV, p4decode._INCOMING_INPUT]
+        alpha[t + 1] = np.logaddexp(incoming[:, 0], incoming[:, 1])
+        r = n - 1 - t
+        outgoing = beta[r + 1, p4decode._NEXT] + gamma[r]
+        beta[r] = np.logaddexp(outgoing[:, 0], outgoing[:, 1])
+        if (t + 1) % interval == 0:
+            alpha[t + 1] -= np.logaddexp.reduce(alpha[t + 1])
+            beta[r] -= np.logaddexp.reduce(beta[r])
+    branch = alpha[:-1, :, None] + parity_log + beta[1:, p4decode._NEXT]
+    marginal = np.logaddexp.reduce(branch, axis=1)
+    extrinsic = marginal[:, 0] - marginal[:, 1]
+    edges = alpha[:-1, :, None] + input_log[:, None, :] + beta[1:, p4decode._NEXT]
+    parity_extrinsic = (np.logaddexp.reduce(edges[:, p4decode._PARITY == 0], axis=1)
+                        - np.logaddexp.reduce(edges[:, p4decode._PARITY == 1], axis=1))
+    return p4decode.ComponentDecode(extrinsic + local, extrinsic, parity_extrinsic)
+
+
+@pytest.mark.parametrize('n', [280, 352, 704, 1056])
+@pytest.mark.parametrize('boundaries', [(None, None), (0, 0), (3, 6)])
+def test_recorded_component_matches_original_recurrence(n, boundaries):
+    with np.load(require_input(Path(__file__).with_name('fixtures') / 'p4-component-windows-1216.npz')) as windows:
+        systematic, parity, prior = (windows[f'{name}_{n}'] for name in ('sys', 'par', 'prior'))
+    initial, end = boundaries
+    expected = _reference(systematic, parity, prior, initial_state=initial, end_state=end)
+    actual = p4decode.component_decode(systematic, parity, prior, parity_output=True,
+                                       initial_state=initial, end_state=end)
+    for field in ('posterior', 'extrinsic', 'parity_extrinsic'):
+        np.testing.assert_allclose(getattr(actual, field), getattr(expected, field), atol=1e-12, rtol=1e-12)
+    np.testing.assert_array_equal(actual.posterior < 0, expected.posterior < 0)
 
 
 def _parity(bits, state):

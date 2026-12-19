@@ -210,14 +210,24 @@ def test_recorded_timely_sf8_keys_with_capture_holdback(monkeypatch, peer):
 
 def test_genuinely_late_sf8_decode_is_not_accepted(monkeypatch):
     row = recorded_frame('37.258')
-    probe, rx, _, _, deadlines, _ = replay(monkeypatch, row, completion='late-publication')
+    probe, rx, turn, live, deadlines, _ = replay(monkeypatch, row, completion='late-publication')
     decoded, = [e for e in rx.live_events if e['event'] == 'sf8-long']
     assert decoded['crc_valid'] and not decoded['timely']
     assert not [e for e in probe.link_events if e['event'] == 'Keyed'
                 and e['current_slot_accepted']]
     engine, = [e for e in rx.live_events if e['event'] == 'long-engine']
     assert engine['crc_valid'] and not engine['timely']
-    assert not [e for e in probe.link_events if e['event'] == 'source-accept']
+    # Rows 7/35, WS8EOC 18:21Z 49.760: accept late checked source
+    # once as history, without accepting or keying in the missed slot.
+    accepted, = [e for e in probe.link_events if e['event'] == 'source-accept']
+    assert accepted['at'] == row.at and accepted['new_source_bytes'] == 0
+    obs, = live.decoded
+    assert obs.late_decode and obs.frame.data == row.data
+    delivery = turn.adapter.result.delivery
+    assert delivery == b''
+    turn.observe(rx.register(obs), now=live.sample_now())
+    assert turn.adapter.result.delivery == delivery
+    assert len([e for e in probe.link_events if e['event'] == 'source-accept']) == 1
     assert not deadlines[0]['limits'].publishable()
 
 

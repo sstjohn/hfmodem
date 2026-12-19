@@ -75,7 +75,9 @@ def test_transition_window_outcomes_under_the_default(
         tmp_path, monkeypatch, old_long, response, expected):
     monkeypatch.setattr(p3_cycle_support, 'UNREAD_AFTER_CS6', 'repeat')
     if response == 'new':
-        expected = [(slot, arq.CS_CYCLE_TOG) for slot, _ in expected]
+        # MAXDown still owns the next answer while the CS6 is unresolved.
+        expected = [(slot, word if word == arq.CS_NAK else arq.CS_CYCLE_TOG)
+                    for slot, word in expected]
     cycle.test_real_arq_cycle_outcomes(tmp_path, monkeypatch, old_long, response, expected)
 
 

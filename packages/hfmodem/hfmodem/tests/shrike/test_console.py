@@ -78,3 +78,33 @@ def test_close_takes_every_thread_s_unfinished_line():
     stream.write("from the loop")
     console.close([stream], 5.0)
     assert sorted(out.getvalue().split("from ")[1:]) == ["a worker", "the loop"]
+
+
+def test_deferred_receive_formatting_uses_the_writer_and_keeps_fifo(monkeypatch):
+    console, out = onair._Console(), io.StringIO()
+    stream = onair._ConsoleStream(console, out)
+    entered, release = threading.Event(), threading.Event()
+    threads = []
+
+    def receive(text):
+        threads.append(threading.get_ident())
+        entered.set()
+        assert release.wait(5)
+        return text
+
+    monkeypatch.setattr(sys, 'stdout', stream)
+    try:
+        stream.write('before\n')
+        onair._console_defer(receive, 'received\n')
+        assert entered.wait(5)
+        # Even the formatter is stalled. Neither enqueue nor a normal decision
+        # log depends on it finishing; no queue drain belongs to either path.
+        onair._console_defer(lambda: 'second receive\n')
+        stream.write('decision\n')
+        assert not release.is_set()
+    finally:
+        release.set()
+        console.close([stream], 5)
+    assert threads == [console._thread.ident]
+    assert threads[0] != threading.get_ident()
+    assert out.getvalue() == 'before\nreceived\nsecond receive\ndecision\n'

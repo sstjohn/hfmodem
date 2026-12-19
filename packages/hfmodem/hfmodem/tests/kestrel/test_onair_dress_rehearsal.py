@@ -571,7 +571,7 @@ def test_a_gateway_that_answers_produces_a_connect(rigctld, session):
 def test_a_session_records_everything_it_heard(rigctld, session):
     """The change with the most to say for itself, because the last session proved it.
 
-    2026-07-26 is diagnosable only because the operator happened to be recording by
+    2026-07-26 is diagnosable only because a recording happened to be running by
     hand — and what that recording turned out to hold was a gateway answering us
     twice while the tool reported silence. Neither tool wrote a byte of audio, and
     the session printed the last ten lines of each attempt and dropped the rest.
@@ -1019,7 +1019,7 @@ def test_the_channel_sense_decides_on_real_receiver_audio(rigctld, session,
 
 @PTY
 def test_force_calls_a_channel_the_sense_reports_busy(rigctld, session):
-    """The operator's ears outrank the detector, and until now he had no way to say so.
+    """The operator's ears outrank the detector, and the session lets them say so.
 
     The occupancy gate is biased toward busy on purpose, and on a noisy evening it
     can skip every target in the window — it reads the frequency of 2026-07-26 as
@@ -1076,7 +1076,7 @@ def test_arm_is_refused_when_there_is_no_keying_line_to_unkey_with(rigctld, sess
     A session was armed with no keying line behind it. rigctld took the unkey and
     never answered; the last resort — RTS cleared on the line itself, which needs no
     daemon and no reply — had no line to clear, and the transmitter sat keyed with no
-    modulation while the operator watched it. The rehearsal armed the same way in
+    modulation in plain view at the rig. The rehearsal armed the same way in
     every test here and none of them noticed, because a fallback that is never
     exercised looks exactly like one that works.
 

@@ -37,6 +37,7 @@ from . import protocol as P
 from .modem_core import LoopbackModem, ModemCore, ModemObserver
 
 VERSION_STRING = f"besra-{__version__}"
+MAX_AUX_CALLS = 10
 
 # Value sets, verbatim from docs/protocols/ardop/10-HOST-API.md §3.3.
 _BW_SET = (
@@ -141,6 +142,7 @@ class HostServer(ModemObserver):
             "DEBUGLOG": "FALSE", "INPUTNOISE": "0", "RXLEVEL": "100",
             "TXLEVEL": "100", "MYAUX": "",
             "CODEC": "TRUE", "RADIOCTRL": "FALSE",
+            "BESRABURST": "TRUE" if getattr(self.modem, "burst", False) else "FALSE",
         }
         self._mycall = ""
         self._initializing = False
@@ -489,6 +491,7 @@ class HostServer(ModemObserver):
         t["CONSOLELOG"] = consolelog
 
         # Enums.
+        t["BESRABURST"] = enum_knob("BESRABURST", ("TRUE", "FALSE"), in_session_fault=True)
         t["ARQBW"] = enum_knob("ARQBW", ARQBW_VALUES, in_session_fault=True)
         t["CALLBW"] = enum_knob("CALLBW", CALLBW_VALUES)
         t["FECMODE"] = enum_knob("FECMODE", FECMODE_VALUES)
@@ -526,10 +529,12 @@ class HostServer(ModemObserver):
             if not args:
                 return f"MYAUX {self._cfg['MYAUX']}"
             calls = " ".join(args).replace(",", " ").split()
-            if len(calls) > 10 or any(not _valid_call(c.upper()) for c in calls):
+            if len(calls) > MAX_AUX_CALLS or any(not _valid_call(c.upper()) for c in calls):
+                self.modem.set_myaux(())
                 self._cfg["MYAUX"] = ""          # an illegal call clears the whole list
                 raise Fault(f"Syntax Err: MYAUX {' '.join(args)}")
             val = ",".join(c.upper() for c in calls)
+            self.modem.set_myaux(calls)
             self._cfg["MYAUX"] = val
             return f"MYAUX now {val}"
         t["MYAUX"] = myaux
@@ -595,6 +600,8 @@ class HostServer(ModemObserver):
         """Propagate the config knobs the modem cares about."""
         if name == "LISTEN":
             self.modem.set_listen(value == "TRUE")
+        elif name == "BESRABURST":
+            self.modem.set_burst(value == "TRUE")
         elif name == "ARQBW":
             forced = value.endswith("FORCED")
             self.modem.set_bandwidth(int(value[:-6] if forced else value[:-3]), forced)
@@ -614,6 +621,9 @@ class HostServer(ModemObserver):
             self.modem.set_trailer(int(value))
         elif name == 'CWID':
             self.modem.set_cwid(value)
+        elif name == 'USE600MODES' and value == 'TRUE':
+            # The PHY has classic 600-baud frames, but the ARQ ladder does not.
+            raise Fault('USE600MODES TRUE unsupported: no 600-baud ARQ mode')
 
     def _cmd_break(self, args, line):
         if args:
@@ -652,10 +662,10 @@ class HostServer(ModemObserver):
     def _cmd_connect(self, args, line):
         """Trimode's call-only legacy verb, with the published 2015 reply.
 
-        The current shipped Windows dispatcher has no CONNECT verb. This
-        compatibility form uses the selected ARQBW and the modem's source-backed
-        five-repeat default; ARQCALL retains its explicit per-call budget and
-        original-line echo. Neither reply is a claim that RF connected.
+        This compatibility form uses the selected classic ARQBW and the modem's
+        ten-repeat default (Winlink setup advice, 2026-12-14); ARQCALL retains its
+        explicit per-call budget and original-line echo. Neither reply is a claim
+        that RF connected.
         """
         if len(args) != 1 or not _valid_call(args[0].upper()):
             raise Fault('Connect Failure')
@@ -699,6 +709,8 @@ class HostServer(ModemObserver):
             raise Fault(f"Syntax Err: {line}")
         if not self._mycall:
             raise Fault("MYCALL not set")
+        self.modem.fec_send(args[0].upper() == "TRUE", self._cfg["FECMODE"],
+                            int(self._cfg["FECREPEATS"]), self._cfg["FECID"] == "TRUE")
         return f"FECSEND now {args[0].upper()}"
 
     def _cmd_purgebuffer(self, args, line):

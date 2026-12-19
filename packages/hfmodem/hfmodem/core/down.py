@@ -144,17 +144,15 @@ def endpoint_inventory(path=None):
     except (OSError, ValueError):
         body = {}
     rig = table(body.get('rig'))
-    try:
-        name, profile, sources = resolve_profile(
-            legacy_model=string(rig.get('model')), profiles=table(rig.get('profiles')))
-    except ValueError:
-        name, profile, sources = resolve_profile('generic', environ={})
-    ports = [os.environ.get(env) or (profile.get(field) if name != 'ft891' or
-             sources.get(field) != 'rig-profile' else None)
-             for field, env in (('cat_port', 'CAT_PORT'), ('ptt_port', 'PTT_PORT'))]
     ptt = table(rig.get('ptt'))
-    if (name in ('ft891', 'generic') or 'line' in ptt) and not os.environ.get('PTT_PORT'):
-        ports[1] = string(ptt.get('port')) or ports[1]
+    try:
+        name, profile, _ = resolve_profile(
+            legacy_model=string(rig.get('model')), profiles=table(rig.get('profiles')),
+            station_ptt_port=string(ptt.get('port')))
+    except ValueError:
+        name, profile, _ = resolve_profile('generic', environ={})
+    ports = [os.environ.get(env) or profile.get(field)
+             for field, env in (('cat_port', 'CAT_PORT'), ('ptt_port', 'PTT_PORT'))]
     backend = string(ptt.get('backend'), 'rts' if name == 'generic' and 'line' in ptt
                      else profile.get('ptt_backend', 'rts'))
     if ((backend == 'cat' and not os.environ.get('PTT_PORT'))

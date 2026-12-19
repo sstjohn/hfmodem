@@ -54,6 +54,7 @@ from .roster import read_json
 from . import claim, station
 from .station import launcher_command, ROOT, winlink_password
 
+from .mail import send_flags
 from .operator import mode_root
 HERE = mode_root('vara')
 
@@ -62,7 +63,7 @@ BANDWIDTHS = (500, 2300, 2750)
 BANDS = ((3525000, 3600000), (7025000, 7125000),
          (10100000, 10150000), (14025000, 14150000))
 
-# The operator authorised these arms at 50 W. No preset asks the radio for watts,
+# These arms are authorised at 50 W. No preset asks the radio for watts,
 # so the figure stands as the ceiling a preset may name.
 AUTHORISED_WATTS = 50.0
 
@@ -197,6 +198,8 @@ def width_rank(peer, bw):
 
 def channel_rank(peer, args):
     """Which listings this line may call at all, at the best of the widths it names."""
+    if args.bw is None:
+        return 0
     fits = [fit for fit in (width_rank(peer, bw) for bw in widths(args)) if fit is not None]
     return min(fits, default=None)
 
@@ -215,8 +218,8 @@ def channel_arms(args, peer):
 def arguments(air):
     """What a VARA arm may vary. The defaults are what flew."""
     link = air.add_argument_group('VARA link')
-    link.add_argument('--bw', type=int, choices=BANDWIDTHS, required=True,
-                      help='the channel width this arm calls at (required)')
+    link.add_argument('--bw', type=int, choices=BANDWIDTHS,
+                      help='the channel width; default the selected channel or last flight width')
     varied(air, link)
 
 
@@ -309,7 +312,7 @@ def flags(peer, level, args, directory, send):
     if not args.data_retries:
         words += ['--no-data-retries']
     if send:
-        words += ['--mail-send', str(send)]
+        words += send_flags(send)
     if args.bw in (2300, 2750):
         words += ['--over-continue', 'short']
     # The pending-over query holds the original DATA until a response resolves it,

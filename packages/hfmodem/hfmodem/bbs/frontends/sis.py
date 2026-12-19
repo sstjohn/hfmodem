@@ -139,8 +139,8 @@ class SisEntrance(Entrance):
         epoch = 0
         session = closing = page = None
 
-        def note(kind, **fields):
-            self.observe(dict(kind=kind, epoch=epoch, t=time.monotonic(), **fields))
+        def note(kind, /, **fields):
+            self.observe({'epoch': epoch, 't': time.monotonic(), **fields, 'kind': kind})
 
         def say(kind, payload=b''):
             session.said += 1

@@ -80,7 +80,11 @@ def test_d2_retained_candidate_answered_and_real_old_generation(refuse):
     if refuse:
         m.refused('deadline')
         p = m.decide(n+343200-m.lead)
-        assert p.accepted_target == n and not p.current_slot_accepted
+        # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+        # this synthetic unobserved slot keeps the last keyed word without
+        # marking the retained candidate or a later generation answered.
+        assert p.accepted_target is None and not p.current_slot_accepted
+        assert p.word == m._register and p.ack_identity is None
         third = replace(new, stream_sample=n+180000+3840, first_chip=n+180000+3840)
         reg = rx.register(third)
         m.observe(reg, now=p.stream_sample-m.lead)

@@ -495,7 +495,9 @@ def test_worker_serves_real_serial_and_reopens_a_fresh_attachment(running):
     client = Client(server.endpoint)
     try:
         assert client.command('#MODE 0').code == ptc.OK
-        assert client.command('#MYL 4').code == ptc.FAIL
+        # Class B (c642d6662): a PACTOR-4 modem takes MYLevel 1..4, so
+        # the out-of-range refusal is 5.
+        assert client.command('#MYL 5').code == ptc.FAIL
         assert runtime.host.arq.state == State.LISTENING
         assert not station.rig.edges and runtime.host.settings['MYLEVEL'] == '3'
         old_owner, old_ep, old_port = runtime.host._owner, runtime._endpoint, runtime._port
@@ -670,7 +672,7 @@ def test_a_robust_call_is_refused_below_pactor2_redial_included(running, remote)
 @pytest.mark.realtime
 def test_serial_unproto_keys_the_job_once_and_cw_only_where_it_names_no_station(running, payload, cw):
     # A PACTOR chat envelope names its sender, so a beacon, CQ or broadcast
-    # identifies the station in PACTOR (operator ruling, 2026-12-11). So does
+    # identifies the station in PACTOR. So does
     # the RUP beacon keyed ahead of a beacon envelope.
     from hfmodem.shrike import rup, unproto
     runtime, station, server = running
@@ -979,7 +981,7 @@ def listening_again(runtime):
 @PTY
 @pytest.mark.parametrize('running', ['producer'], indirect=True)
 @pytest.mark.realtime
-def test_a_capture_fault_mid_link_ends_that_link_and_the_station_listens_again(running, monkeypatch,
+def test_a_capture_resync_mid_link_preserves_contact_until_operator_close(running, monkeypatch,
                                                                                capsys):
     """12-11 1756Z: an input overflow under NC3Z's P1 link stopped the PTC owner and the console."""
     runtime, station, server = running
@@ -994,19 +996,85 @@ def test_a_capture_fault_mid_link_ends_that_link_and_the_station_listens_again(r
         monkeypatch.setattr(runtime.host, 'disconnected', link_down)
         fault_at = station.audio.samples
         lane.fault(fault_at, 'resync')
+        port = runtime._port
+        eventually(lambda: port.xruns > 0, timeout=10)
+        assert runtime.active and not port.capture_broken and not port.closed
+        assert not down and len(poll()) == 1
+        assert client.command('DD').code == ptc.OK
         eventually(lambda: '(31) DISCONNECTED fm N0DX' in poll(), timeout=20)
-        assert client.command('L').text.split()[-1] == '0'
-        # The PTC leaves the link at the fault, the console's "disconnected" with
-        # it; the CW ID the contact owes keys after both.
-        assert len(down) == 1 and down[0] - fault_at < round(1.25 * 48000)
+        assert client.command('L').text.split()[-1] == '0' and len(down) == 1
         ident, _ = station_id(station, timeout=30)
         assert ident > down[0]
         listening_again(runtime)
     finally:
         client.close()
     out = capsys.readouterr().out
-    assert f'PTC link with N0DX ended by a capture fault (station capture resync at sample {fault_at}); listening again' in out
+    assert 'ended by a capture fault' not in out
+    assert 'SESSION FAILED' not in out
     assert 'PTC idle capture fault' not in out
+
+
+@PTY
+@pytest.mark.parametrize('running', ['producer'], indirect=True)
+@pytest.mark.realtime
+def test_a_retune_under_a_link_ends_the_contact_not_the_owner(running, capsys):
+    """12-19 1607Z: a retune under NC3Z's P1 link retired its capture, and the
+    ConnectionAbortedError stopped the PTC owner and PACTOR with it."""
+    runtime, station, server = running
+    client = Client(server.endpoint)
+    try:
+        poll, links = a_caller_links(station, client)
+        station.arbiter._retire_receive()
+        eventually(lambda: len(poll()) > 1, timeout=30)
+        assert links[1].startswith('(31) ') and links[1].endswith(' N0DX')
+        station_id(station, timeout=30)
+        listening_again(runtime)
+        assert client.command('L').code != ptc.FAIL
+    finally:
+        client.close()
+    out = capsys.readouterr().out
+    assert ('PTC link with N0DX ended by a capture fault '
+            '(PACTOR capture retired by a retune or scanner hold); listening again') in out
+
+
+@PTY
+def test_a_failed_owner_costs_pactor_alone_and_restarts_behind_a_fresh_endpoint(running, monkeypatch, capsys):
+    runtime, station, server = running
+    link = station.lanes['pactor']
+    card = station.audio
+    advance = card.advance
+
+    class Current:
+        """The card feeds whichever owner the lane has, through the station's lane poll."""
+        def __getattr__(self, name):
+            return getattr(link.runtime, name)
+
+        def pump(self):
+            return link.poll()
+    monkeypatch.setattr(card, 'advance', lambda lane, owner: advance(lane, Current()))
+
+    def broken():
+        raise OSError('the owner broke')
+    first = Client(server.endpoint)
+    try:
+        assert first.command('#MYL 1').code == ptc.OK
+        monkeypatch.setattr(runtime, '_service', broken)
+        eventually(lambda: runtime.failure is not None and not runtime._thread.is_alive(), timeout=20)
+    finally:
+        first.close()
+    eventually(lambda: 'PTC station owner failed: the owner broke' in capsys.readouterr().err, timeout=10)
+    assert link.poll() == [] and not link.active and card.failure is None
+    station.hosts = {'pactor': hosts.Served('pactor', server, (), keys=True, endpoint_attrs=('endpoint',))}
+    served = hosts.restart(station, 'pactor')
+    assert link.runtime is not runtime and link.runtime.failure is None
+    assert station.hosts['pactor'] is served and served.endpoints == (str(station.cfg.protocols['pactor'].pty),)
+    client = Client(served.server.endpoint)
+    try:
+        assert client.command('#MYL 1').code == ptc.OK
+        assert client.command('L').code != ptc.FAIL
+    finally:
+        client.close()
+    assert link.runtime.failure is None and link.runtime._thread.is_alive()
 
 
 @PTY
@@ -1028,6 +1096,11 @@ def test_a_link_that_fails_its_transmit_field_keeps_the_endpoint_for_the_console
                 cut.append(host._packet_rendered(len(field.data) - 1, field.data, field))
             return send_cs(index)
         monkeypatch.setattr(host, 'send_cs', cut_once)
+        eventually(lambda: cut, timeout=30)
+        # Class B / standing rule (27e2193dd), N5TW 12-16 21:17Z: a cut field
+        # is no link end short of the 70-cycle MAXErr; the operator's DD is one.
+        assert host.arq.state == State.CONNECTED
+        assert client.command('DD').code == ptc.OK
         eventually(lambda: len(poll()) > 1, timeout=30)
         assert links[1].startswith('(31) ') and links[1].endswith(' N0DX')
         assert client.command('L').text.split()[-1] == '0'
@@ -1066,8 +1139,8 @@ def test_a_capture_fault_after_the_link_ends_inside_the_hold_loop_is_an_idle_fau
         client.close()
     out = capsys.readouterr().out
     assert len(faults) == 1
-    assert f'PTC idle capture fault (station capture resync at sample {faults[0]}); listening again' in out
-    assert '** LINK DOWN **' not in out and 'ended by a capture fault' not in out
+    assert 'PTC idle capture fault' not in out
+    assert 'SESSION FAILED' not in out and 'ended by a capture fault' not in out
 
 
 @PTY
@@ -1094,14 +1167,15 @@ def test_a_closing_id_lost_to_a_capture_fault_is_keyed_by_the_station_not_left_t
         client.close()
     out = capsys.readouterr().out
     assert len(faults) == 1
-    assert "ID K1ABC not keyed in the contact (ConnectionAbortedError(" in out
+    assert 'SESSION FAILED' not in out
+    assert 'ended by a capture fault' not in out
     assert 'IDENTIFICATION NOT CONFIRMED' not in out
 
 
 @PTY
 @pytest.mark.parametrize('running', ['producer'], indirect=True)
 @pytest.mark.realtime
-def test_a_capture_fault_while_answering_a_robust_call_ends_the_answer_and_listens_again(running, capsys):
+def test_a_capture_resync_while_answering_a_robust_call_preserves_the_answer(running, capsys):
     """12-11 1809Z: an overflow under ROBUST ANSWER entry 0, the caller's bridge never heard."""
     from hfmodem.shrike import pactor1
     runtime, station, server = running
@@ -1120,20 +1194,22 @@ def test_a_capture_fault_while_answering_a_robust_call_ends_the_answer_and_liste
         eventually(lambda: runtime.active and len(station.audio.sent) >= 3, timeout=30)
         fault_at = station.audio.samples
         station.lanes['pactor'].lane.fault(fault_at, 'resync')
-        events = []
-        def drained():
-            reply = client.command('G')
-            if reply.code == ptc.LINK:
-                events.append(reply.text)
-            return not runtime.active and runtime._port is not None and not runtime._port.capture_broken
-        eventually(drained, timeout=40)
+        port = runtime._port
+        sent = len(station.audio.sent)
+        eventually(lambda: port.xruns > 0 and len(station.audio.sent) > sent, timeout=10)
+        assert runtime.active and not port.closed and not port.capture_broken
+        assert client.command('DD').code == ptc.OK
+        # Retire the terminal host event before expecting a fresh listen port.
+        # A never-established robust answer reports LINK FAILURE, not CONNECTED.
+        eventually(lambda: client.command('G').code == ptc.LINK, timeout=20)
+
         listening_again(runtime)
         station_id(station, timeout=30)
     finally:
         client.close()
     out = capsys.readouterr().out
     assert 'ROBUST ANSWER' in out
-    assert f'capture fault (station capture resync at sample {fault_at}); listening again' in out
+    assert 'SESSION FAILED' not in out and 'ended by a capture fault' not in out
 
 
 @PTY

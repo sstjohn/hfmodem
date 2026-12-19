@@ -57,6 +57,10 @@ INTERRUPT_GRACE_S = 45.0
 DOWN_TIMEOUT_S = 120.0
 
 
+class AdmissionTimeout(TimeoutError):
+    pass
+
+
 def source_evidence():
     """Hash shipped runtime files; an explicitly supplied baseline is optional."""
     files = [p for parent in ('hfmodem', 'hfhost', 'creance')
@@ -220,7 +224,7 @@ def plan(mode, args, now):
     name = arm_name(mode, peer, level, fly_mode, now)
     if mode.name == 'pactor' and getattr(args, 'p4_link', False) and not getattr(args, 'p4_mail', False):
         name += '-p4-link'
-    if mode.name == 'pactor' and getattr(args, 'robust', False):
+    if mode.name == 'pactor' and pactor.robust_call(args):
         name += '-robust'
     if mode.name == 'pactor' and getattr(args, 'after_connect', 'arq') != 'arq':
         name += f'-{args.after_connect}'
@@ -241,9 +245,6 @@ def plan(mode, args, now):
     directory = mode.arms / name
     named_send = args.send
     if mode.name == 'vara' and args.direction == 'tx' and not named_send:
-        named_send = mail.DELIVERY
-    if (mode.name == 'pactor' and getattr(args, 'p4_mail', False) and not named_send
-            and not (generation and generation['by'] in ('advertisement', 'fallback'))):
         named_send = mail.DELIVERY
     profile = dict(bw_hz=args.bw) if mode.name == 'vara' else None
     source, git = source_evidence(), git_head()
@@ -270,6 +271,7 @@ def plan(mode, args, now):
     send, delivery = mail.outbound(mode.name, peer, named_send, directory, now, profile,
                                    metadata=metadata, station=station_file,
                                    sender=identity.digital_call if identity is not None else None)
+    outbox = mail.queue_records(send, station_file) if send and not delivery else []
 
     command = (mode.head(mode, peer, args, name) if mode.head else
                station.launcher_command(mode.launcher, profile=selection.RIG_PROFILE) + [peer['call'], str(peer['centre_hz']),
@@ -277,7 +279,11 @@ def plan(mode, args, now):
     level, power_w = held_power(mode, level, getattr(args, 'power', None),
                                 selected_cfg.rig.power_clamp_w if selected_cfg else None)
     words, adjustments = mode.flags(peer, level, args, directory, send)
-    command += words
+    selected = any((getattr(args, 'check', False), getattr(args, 'fetch', None),
+                    getattr(args, 'choose', False)))
+    if selected and '--mail-fetch' not in words:
+        raise ValueError('Receive selection requires a Winlink mail flight.')
+    command += words + (mail.receive_flags(args) if '--mail-fetch' in words else [])
     if selected_cfg and mode.name == 'pactor':
         level = dict(level, tx_drive=args.tx_drive, p1_drive=args.p1_drive,
                      note='selected station chain; calibration remains advisory')
@@ -295,6 +301,7 @@ def plan(mode, args, now):
 
     env = dict(CAT_PORT=selection.CAT_PORT, PTT_PORT=selection.PTT_PORT,
                POUNCE_WAIT=str(args.pounce), WITNESS_MAX_S=str(args.witness_seconds),
+               WITNESS_NEAR=getattr(args, 'witness_near', 'us'),
                HFMODEM_STATION=station_file)
     if args.kiwi:
         # The launcher's own witness, the one its session aligns and reports on, takes this receiver first.
@@ -342,9 +349,10 @@ def plan(mode, args, now):
     # flown arm; the radio mode is the arm name's own prefix.
     return dict(arm=name, directory=str(directory), mode=fly_mode, pounce_s=args.pounce,
                 call=peer['call'], band_m=peer['band_m'], centre_hz=peer['centre_hz'],
-                dial_hz=peer['dial_hz'], peer=peer, level=level, delivery=delivery,
+                dial_hz=peer['dial_hz'], peer=peer, level=level, delivery=delivery, outbox=outbox,
                 adjustments=dict(adjustments, power_w=power_w,
                                  witness=args.witness, witness_seconds=args.witness_seconds,
+                                 witness_near=getattr(args, 'witness_near', 'us'),
                                  kiwi=args.kiwi, retune=args.retune,
                                  tap_tail_s=args.tap_tail, passthrough=extra,
                                  prepare_radio=getattr(args, 'prepare_radio', False),
@@ -561,7 +569,11 @@ def pump(launcher, sink, screen, *, deadline=None):
         if deadline is not None and now >= deadline:
             raise TimeoutError('launcher did not finish unwinding')
         if admitting() and now >= admission_deadline:
-            raise TimeoutError('launcher did not acknowledge claim admission')
+            # K0NTS-20 12-16: cat-free hid the witness wait; a refusal must name
+            # the last reported stage. No turn-table row governs launcher admission.
+            stage = getattr(launcher, '_admission_stage', 'launcher startup')
+            raise AdmissionTimeout(f'waiting on {stage} for {claim.ADMISSION_TIMEOUT_S:g} s '
+                '(admission timed out; launcher did not acknowledge claim admission)')
 
     while True:
         now = time.monotonic()
@@ -604,6 +616,9 @@ def pump(launcher, sink, screen, *, deadline=None):
         expire(time.monotonic())
         if (line.strip().startswith('CLAIM PENDING') and admission is not None
                 and admission.fd is not None):
+            stage = line.strip().removeprefix('CLAIM PENDING').strip()
+            launcher._admission_stage = {'witness': 'witness search',
+                'modem': 'modem admission acknowledgement'}.get(stage, stage or 'launcher startup')
             # Progress renews the admission wait only; `deadline` still stands.
             admission_deadline = launcher._admission_deadline = (
                 time.monotonic() + claim.ADMISSION_TIMEOUT_S)
@@ -807,6 +822,11 @@ def _fly(mode, plan, qualify=None, *, capture=None, capture_state=None):
                 # console.main prints this after fly has restored its streams.
                 sink.write('\ninterrupted.\n')
                 raise
+            except AdmissionTimeout as error:
+                # K0NTS-20 12-16: expected admission refusal needs its cause,
+                # not a Python traceback. No turn-table row applies.
+                sink.write(f'REFUSED: {error}\n')
+                raise
             except Exception as error:
                 # Keep the outer console's refusal and the underlying failure,
                 # without printing a second copy to the operator's terminal.
@@ -925,6 +945,11 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
                     plan['adjustments'].update(robust_observations(directory))
                 if interrupted:
                     plan['hand_stopped'] = True
+                if plan.get('outbox'):
+                    sent = finalize(lambda: mail.archive_sent(
+                        plan['outbox'], (directory / 'arm.log').read_text(encoding='utf-8', errors='replace')))
+                    if sent is not None:
+                        plan['sent'] = sent
                 if failures:
                     plan['console finalization failed'] = failures
                 if provenance is None:

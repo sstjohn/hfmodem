@@ -128,15 +128,14 @@ def test_the_idle_ladder_draws_its_taped_words():
     assert keyed == ['X27', 'T27', 'X27', 'T27']
 
 
-def test_a_repeat_already_answered_draws_the_other_plain_word():
-    # mon 4064.474 X27, 4068.219 V27 to the identical chirp.
+def test_two_new_packets_change_the_plain_word_twice():
+    # Row 33 / S1 110.800, 112.050: distinct packets change the word.
     assert ack_word(ack_word('V27', 'taken'), 'taken') == 'V27'
 
 
-def test_an_announcing_short_never_draws_the_same_word_twice_running():
-    # WS8EOC-80 12-11 06:02Z: v53/B drew U27 twenty-four times running and
-    # came again every time. No tape row answers a short from 48 up while the
-    # register is U27.
+def test_an_announcing_short_retains_u27():
+    # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+    # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
     def answers(register, packets):
         keyed = []
         for packet in packets:
@@ -144,5 +143,5 @@ def test_an_announcing_short_never_draws_the_same_word_twice_running():
             keyed.append(register)
         return keyed
 
-    assert answers('X27', ('announce',) * 3) == ['U27', 'X27', 'U27']
+    assert answers('X27', ('announce',) * 3) == ['U27'] * 3
     assert answers('X27', ('announce', None)) == ['U27', 'U27']

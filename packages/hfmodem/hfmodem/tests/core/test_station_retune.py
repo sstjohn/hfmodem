@@ -161,6 +161,35 @@ def test_pactor_capture_and_already_decoded_call_cannot_survive_a_channel_change
     live.close()
 
 
+def test_dec19_pactor_link_keeps_its_capture_across_its_own_held_qsy_retune():
+    # 20261219T160319727489Z 16:07:38.889: following NC3Z to slot 1 took the linked hold,
+    # and the capture retired as if by a scanner hold, ending the link 158 ms later.
+    from hfmodem.tests.shrike.test_station_io import port, chunk
+    from hfmodem.station.contact import ContactOwner
+    from hfmodem.station.listener_chat import linked_hold
+    owner = ContactOwner(None, 'pactor')
+    live, st = port(contact=lambda: owner.token)
+    owner.arbiter = st.arbiter
+    st.rig.line_state = 'low'
+    assert owner.admit()
+    live.feed(chunk(0, [1, 2, 3]))
+    with linked_hold(st.arbiter, 'pactor', owner.token, authority=('chat', 0),
+                     fence=lambda: True, unkeyed=lambda: True) as held:
+        assert held
+        st.audio.samples = 30
+        live._check_state()
+    live._check_state()
+    assert not live.capture_retired and live.channel_epoch == st.arbiter.receive_boundary[0]
+    live.feed(chunk(3, [4, 5]))
+    np.testing.assert_array_equal(live.read(5), [1, 2, 3, 4, 5])
+    owner.close()
+    with st.arbiter.try_hold() as held:
+        assert held
+    with pytest.raises(ConnectionAbortedError, match='scanner hold'):
+        live._check_state()
+    live.close()
+
+
 def test_rpr_discards_old_pcm_and_does_not_relabel_old_decoder_output(monkeypatch):
     from hfmodem.tests.brubru.test_station import station, feed
     st = station()

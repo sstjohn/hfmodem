@@ -32,7 +32,7 @@ import pytest
 from hfmodem.shrike.p1arq import SpeedExchange
 from hfmodem.shrike import compress, p1rx, pactor1, ptc, rxfront, spec
 from hfmodem.shrike.arq import (BREAKIN_GOODBYE_CYCLES, GOODBYE_CYCLES, GOODBYE_PLACE_TICKS,
-                                IRS, ISS, State)
+                                IRS, ISS, UPGRADE_SILENCE_CYCLES, State)
 
 
 class Peer:
@@ -145,7 +145,9 @@ def test_the_silence_budget_ends_a_link_whose_control_words_arrive_clean(reject)
     host, peer = irs_at_200()
     if not reject:
         host.arq.peer_reads = 0
-    for _ in range(host.arq.cfg.max_retries + 1):
+    # Class B / stock reference facts (12-12) §7 and standing rule, N5TW
+    # 21:20Z: the former cfg.max_retries close was an untaped local limit.
+    for _ in range(69):
         host.arq.on_cycle()
     assert host.arq.state is State.CONNECTED
     host.arq.on_cycle()
@@ -157,6 +159,7 @@ def test_the_silence_budget_ends_a_link_whose_control_words_arrive_clean(reject)
         assert host.arq.state is State.DISCONNECTED and host.arq.goodbye_unplaceable
         assert peer.cs[-1] == pactor1.CS_SPEED and len(peer.frames) == frame_count
     else:
+        host.arq.on_cycle()
         assert host.arq.state is State.DISCONNECTING and not host.arq.said_goodbye
         assert peer.frames[-1][2] == "BK"
         for _ in range(GOODBYE_CYCLES + BREAKIN_GOODBYE_CYCLES + 1):
@@ -393,9 +396,13 @@ def test_grant_settles_recut_ack_phase_through_entry_fallback(counter, word, gra
     host.arq.on_cycle()
     assert host.protocol is spec.Protocol.PACTOR3 and host.arq.entry_pending
     assert host.arq.tx_acked_bytes == acked + len(granted.payload)
-    for _ in range(4):
+    # The third keyed copy of a granted entry exhausts the form (211b1704f,
+    # NC3Z 12-19 16:05Z), before a run of PACTOR-1 words would return the link.
+    for _ in range(UPGRADE_SILENCE_CYCLES):
         host.on_rx_event(_cs(pactor1.CS_ACK_A))
         host.arq.on_cycle()
+        if host.protocol is spec.Protocol.PACTOR1:
+            break
     assert host.protocol is spec.Protocol.PACTOR1
     assert host.arq.tx_seq == (counter + 1) % 4
     frame = peer.frames[-1]

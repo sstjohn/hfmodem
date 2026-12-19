@@ -345,7 +345,7 @@ def controls(turn, *, start=3*FS, key=True, values=(49, 53)):
 
 
 @pytest.mark.parametrize('name', ROWS)
-def test_turn_recorded_stream_draws_a_changed_word_per_copy(name):
+def test_turn_recorded_stream_changes_word_only_for_a_new_packet(name):
     row = ROWS[name]
     turn, _ = machine(role='irs', prekey_lead=2132/FS)
     sink = Sink()
@@ -364,11 +364,14 @@ def test_turn_recorded_stream_draws_a_changed_word_per_copy(name):
             chirp=SimpleNamespace(marker=copy['marker'], rank0_upper=copy['lane'] == 'upper')))
         proposal = receive(turn, incoming)
         words.append(proposal.word)
-    # That day we keyed X27 to the second copy as well; a copy already answered
-    # draws the other word (mon 4064.474 X27, 4068.219 V27), and from there the
-    # recorded copies answer the words of that day.
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: only the next
+    # distinct packet changes the taking word; its copies retain that word.
     assert words[0] == row['words'][0] == 'X27'
-    assert words == ['X27', 'V27'] * (len(words) // 2) + ['X27'] * (len(words) % 2)
+    assert words == {
+        '0930-2206': ['X27'] * 2 + ['V27'] * 14 + ['X27'],
+        '0930-2226': ['X27', 'X27', 'V27', 'X27'],
+        '1001-0952': ['X27', 'X27', 'V27'],
+    }[name]
     assert sink.payload == bytes.fromhex(row['expected'])
     assert sink.blocks == []
 
@@ -405,7 +408,9 @@ def test_turn_unexpected_to_valid_same_outcome_and_expired_to_valid():
 
 
 @pytest.mark.parametrize('operation', ['finish', 'close', 'link_down', 'unsupported'])
-def test_turn_lifecycle_flushes_tentative_source(operation):
+def test_turn_lifecycle_releases_no_repeat_matched_behind_shorts(operation):
+    # Rule 7: the chirp behind v49/v53 re-sends the body from byte 0, so
+    # ending the transaction early has no held source to release.
     turn, sink, _ = turn_open()
     receive(turn, packet(Kind.CHIRP, 6*FS, PREFIX[:22], 0x61, 22))
     assert sink.payload == PREFIX
@@ -417,11 +422,11 @@ def test_turn_lifecycle_flushes_tentative_source(operation):
         turn.link_down('test')
     else:
         receive(turn, packet(Kind.CHIRP, 10*FS, b'bad', 0x65, 22))
-    assert sink.payload == PREFIX+PREFIX[:22]
+    assert sink.payload == PREFIX
 
 
 @pytest.mark.parametrize('action', ['proposed', 'refused', 'keyed'])
-def test_turn_only_keyed_local_acquisition_flushes(action):
+def test_turn_local_acquisition_preserves_pending_source(action):
     turn, sink, _ = turn_open()
     receive(turn, packet(Kind.CHIRP, 6*FS, PREFIX[:22], 0x61, 22))
     assert sink.payload == PREFIX
@@ -430,7 +435,9 @@ def test_turn_only_keyed_local_acquisition_flushes(action):
         turn.refused('deadline')
     elif action == 'keyed':
         turn.keyed()
-    assert sink.payload == PREFIX+(PREFIX[:22] if action == 'keyed' else b'')
+    # Our acquisition cannot release a partial replay as new
+    # source (WS8EOC-80 12-11 06:02Z; test_p4_byte_ledger_gate).
+    assert sink.payload == PREFIX
     if action != 'keyed':
         receive(turn, packet(Kind.CHIRP, 14*FS, PREFIX[22:]+b'Z', 0x62, 22))
         assert sink.payload == PREFIX+b'Z'
@@ -447,16 +454,21 @@ def test_turn_handoff_ticket_and_closed_epoch_refinement(associated):
     receive(turn, replace(new, responds_to=grant.stream_sample if associated else None))
     turn.observe(replace(old, outcome=Registered.CONFIRMED, replaced=old.observation,
                          observation=replace(old.observation, stream_sample=8*FS+3)))
-    assert sink.payload == PREFIX*(2 if associated else 1)
+    # A handoff ticket does not retire unresolved peer source
+    # (WS8EOC-80 12-11 06:02Z; test_p4_byte_ledger_gate).
+    assert sink.payload == PREFIX
     controls(turn, start=10*FS)
     receive(turn, packet(Kind.CHIRP, 13*FS, PREFIX[:22], 0x61, 22))
     receive(turn, packet(Kind.CHIRP, 17*FS, PREFIX[22:]+b'Z', 0x62, 22))
-    assert sink.payload == (PREFIX*2+b'Z' if associated else PREFIX)
+    assert sink.payload == (PREFIX+b'Z' if associated else PREFIX)
     assert turn.adapter.last_credit == (31 if associated else 0)
 
 
 @pytest.mark.parametrize('mode', ['none', 'unkeyed', 'refused', 'v13', 'v53-only'])
-def test_turn_no_positive_sequence_delivers_chirps_without_credit(mode):
+def test_turn_chirps_behind_any_read_short_repeat_the_body(mode):
+    # Rule 7: shorts after a body re-send its bytes from byte 0, whatever
+    # we answered (WS8EOC-80 12-11 04:29Z v5, N5TW-20 12-19 15:16Z v5/v52).
+    # With no short read the chirp is new source.
     turn, sink, _ = turn_open(negotiate=False)
     if mode != 'none':
         controls(turn, key=mode not in ('unkeyed', 'refused'),
@@ -465,11 +477,11 @@ def test_turn_no_positive_sequence_delivers_chirps_without_credit(mode):
             turn.refused('deadline')
     receive(turn, packet(Kind.CHIRP, 6*FS, PREFIX[:22], 0x61, 22))
     receive(turn, packet(Kind.CHIRP, 10*FS, PREFIX[22:]+b'Z', 0x62, 22))
-    assert sink.payload == PREFIX*2+b'Z' and turn.adapter.last_credit == 0
+    assert sink.payload == (PREFIX*2 if mode == 'none' else PREFIX)+b'Z'
 
 
 @pytest.mark.parametrize('reply', ['data', 'idle', 'unassociated'])
-def test_turn_ordinary_protocol_two_reply_does_not_arm_chirp_credit(reply):
+def test_turn_protocol_two_reply_body_is_repeated_behind_shorts(reply):
     turn, arq = machine(role='irs', data='body')
     sink = Sink()
     turn.adapter.host = sink
@@ -488,7 +500,7 @@ def test_turn_ordinary_protocol_two_reply_does_not_arm_chirp_credit(reply):
     controls(turn)
     receive(turn, packet(Kind.CHIRP, 6*FS, PREFIX[:22], 0x61, 22))
     receive(turn, packet(Kind.CHIRP, 10*FS, PREFIX[22:]+b'Z', 0x62, 22))
-    assert sink.payload == PREFIX*2+b'Z' and turn.adapter.last_credit == 0
+    assert sink.payload == PREFIX+b'Z'
 
 
 def test_turn_accepted_root_and_older_unseen_source_cannot_deliver_again():
@@ -505,8 +517,9 @@ def test_turn_accepted_root_and_older_unseen_source_cannot_deliver_again():
 
 def test_turn_new_epoch_accepts_same_identity_and_rejects_closed_emission():
     turn, sink, body = turn_open()
-    # v49 drew U27 and v53 behind it X27 (WS8EOC-80 12-11 06:02Z).
-    assert turn._register == 'X27'
+    # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+    # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
+    assert turn._register == 'U27'
     old_answer = next(p.stream_sample for p in turn._emissions.values() if p.ack_identity)
     turn._next = Proposal(Kind.BODY, 6*FS, status=0x40, state=State.ISS_HANDBACK)
     grant = turn.keyed()
@@ -517,12 +530,14 @@ def test_turn_new_epoch_accepts_same_identity_and_rejects_closed_emission():
     assert turn._register == 'V27'
     new = packet(Kind.BODY, 8*FS, PREFIX)
     receive(turn, replace(new, responds_to=grant.stream_sample))
-    assert sink.payload == PREFIX*2
+    # Unresolved source survives our turn (WS8EOC-80
+    # 12-11 06:02Z; test_p4_byte_ledger_gate), without a second delivery.
+    assert sink.payload == PREFIX
     stale = packet(Kind.CHIRP, 9*FS, b'late', 0x61, 22)
     turn.observe(replace(stale, responds_to=old_answer))
     turn.observe(replace(body, outcome=Registered.ENRICHED, replaced=body.observation,
                          observation=replace(body.observation, stream_sample=9*FS)))
-    assert sink.payload == PREFIX*2
+    assert sink.payload == PREFIX
 
 
 def test_closed_receive_epoch_rejects_new_chirp_for_old_ack():
@@ -550,13 +565,15 @@ def test_handoff_after_unassociated_body_accepts_identical_ticketed_body():
     assert turn.adapter._active == turn._receipt
 
 
-def test_handoff_retires_intervening_receipt_and_resets_identity():
+def test_handoff_rebinds_intervening_receipt_without_redelivery():
     turn, sink, _ = turn_open()
     turn._next = Proposal(Kind.BODY, 6*FS, status=0x40, state=State.ISS_GRANT)
     grant = turn.keyed()
     body = packet(Kind.BODY, 8*FS, b'new source', 0x40)
     old = SourceReceipt(turn._receive_epoch, (Kind.BODY, 7*FS),
                         (body.observation.frame.status.byte, body.observation.frame.data))
+    turn.adapter.cancel(turn._receipt, 'incompatible BODY')
+    turn.adapter.accept(body.observation.frame, receipt_context=ReceiptContext(old, Kind.BODY))
     turn.adapter.last = old.identity
     turn.adapter.candidate(old, b'new source', 'changeover')
     turn._receipt = old
@@ -565,7 +582,9 @@ def test_handoff_retires_intervening_receipt_and_resets_identity():
                         receipt_context=ReceiptContext(old, Kind.CHIRP))
     turn.adapter.last = old.identity
     receive(turn, replace(body, responds_to=grant.stream_sample))
-    assert sink.payload == PREFIX+b'new '+b'new source'
+    # The interrupted match and BODY both repeat the source
+    # already delivered (WS8EOC-80 12-11 06:02Z; test_p4_byte_ledger_gate).
+    assert sink.payload == PREFIX+b'new source'
     assert turn.adapter.arm(old) == 'spent'
     assert turn._receipt is not None and turn._receipt.epoch == 2
     assert turn.adapter._active == turn._receipt
@@ -603,8 +622,8 @@ def test_recognized_extended_c3_can_complete_matching_transaction():
 def test_epoch_reset_admits_same_identity_without_resetting_ledger():
     host, sink, receipt = setup()
     chirp(host, receipt, PREFIX[:22])
-    host.end_epoch(1, 'local acquisition')
-    assert host.last is None and host.arm(receipt) == 'spent'
+    host.end_epoch(1, 'local acquisition', preserve_source=True)
+    assert host.last is None and host.arm(receipt) == 'armed'
     body = frame(PREFIX)
     new = SourceReceipt(2, (Kind.BODY, 20*FS), receipt.identity)
     host.accept(body, receipt_context=ReceiptContext(new, Kind.BODY))
@@ -612,7 +631,9 @@ def test_epoch_reset_admits_same_identity_without_resetting_ledger():
     assert host.arm(new) == 'armed'
     chirp(host, new, PREFIX[:22])
     chirp(host, new, PREFIX[22:]+b'Z', 2)
-    assert sink.payload == PREFIX+PREFIX[:22]+PREFIX+b'Z'
+    # The unresolved prefix is credited once across our turn
+    # (WS8EOC-80 12-11 06:02Z; test_p4_byte_ledger_gate).
+    assert sink.payload == PREFIX+b'Z'
 
 
 def test_unknown_receipt_cannot_arm_and_new_candidate_requires_retirement():
@@ -628,7 +649,7 @@ def test_unknown_receipt_cannot_arm_and_new_candidate_requires_retirement():
 
 
 @pytest.mark.parametrize('mode', ['unkeyed-body', 'refused-body'])
-def test_turn_positive_control_sequence_without_keyed_body_cannot_arm(mode):
+def test_turn_unanswered_body_is_repeated_behind_shorts(mode):
     turn, _ = machine(role='irs', data='body')
     sink = Sink()
     turn.adapter.host = sink
@@ -638,7 +659,7 @@ def test_turn_positive_control_sequence_without_keyed_body_cannot_arm(mode):
     controls(turn)
     receive(turn, packet(Kind.CHIRP, 6*FS, PREFIX[:22], 0x61, 22))
     receive(turn, packet(Kind.CHIRP, 10*FS, PREFIX[22:]+b'Z', 0x62, 22))
-    assert sink.payload == PREFIX*2+b'Z'
+    assert sink.payload == PREFIX+b'Z'
 
 
 def test_frozen_recorded_oracles():
@@ -679,10 +700,11 @@ def test_turn_rejected_body_cannot_deliver_or_create_candidate(rejection):
 def test_turn_legacy_receipt_stays_spent_while_counted_source_deduplicates_chirps(kind):
     turn, sink, _ = turn_open()
     receive(turn, packet(kind, 6*FS, PREFIX+b'Z', 0x61, 40))
-    assert sink.payload == PREFIX*2+b'Z'
+    # Rule 7: behind v49/v53 the packet re-sends the body from byte 0.
+    assert sink.payload == PREFIX+b'Z'
     receive(turn, packet(Kind.CHIRP, 10*FS, PREFIX[:22], 0x61, 22))
     receive(turn, packet(Kind.CHIRP, 14*FS, PREFIX[22:]+b'Z', 0x62, 22))
-    assert sink.payload == PREFIX*2+b'Z'
+    assert sink.payload == PREFIX+b'Z'
     assert turn.adapter.last_credit == turn.adapter.result.committed_credit == 0
 
 
@@ -692,8 +714,8 @@ def test_turn_tentative_chirp_interrupts_legacy_long_credit():
     assert sink.payload == PREFIX
     controls(turn, start=10*FS, values=(49,))
     receive(turn, packet(Kind.LONG, 13*FS, PREFIX+b'Z', 0x61, 40))
-    assert sink.payload == PREFIX+PREFIX[:22]+PREFIX+b'Z'
-    assert turn.adapter.last_credit == 0
+    # Rule 7: the long behind the new short restarts the body from byte 0.
+    assert sink.payload == PREFIX+b'Z'
 
 
 def test_turn_controls_and_rejected_unsupported_source_preserve_tentative_match():
@@ -707,12 +729,12 @@ def test_turn_controls_and_rejected_unsupported_source_preserve_tentative_match(
     assert sink.payload == PREFIX+b'Z' and not turn.adapter.failure
 
 
-def test_turn_reversed_control_sequence_cannot_arm():
+def test_turn_reversed_control_sequence_still_repeats_the_body():
     turn, sink, _ = turn_open(negotiate=False)
     controls(turn, values=(53, 49))
     receive(turn, packet(Kind.CHIRP, 6*FS, PREFIX[:22], 0x61, 22))
     receive(turn, packet(Kind.CHIRP, 10*FS, PREFIX[22:]+b'Z', 0x62, 22))
-    assert sink.payload == PREFIX*2+b'Z'
+    assert sink.payload == PREFIX+b'Z'
 
 
 @pytest.mark.parametrize('prefix', [b'A', b'B'*22, PREFIX])
@@ -727,13 +749,16 @@ def test_turn_handoff_short_prefix_and_one_use_ticket(prefix, state, status):
     controls(turn, start=10*FS)
     receive(turn, packet(Kind.CHIRP, 13*FS, prefix[:22], 0x61, 22))
     receive(turn, packet(Kind.CHIRP, 17*FS, prefix[22:]+b'Z', 0x62, 22))
-    assert sink.payload == PREFIX+prefix+b'Z'
+    # Only a different unresolved source is new at handoff
+    # (WS8EOC-80 12-11 06:02Z; test_p4_byte_ledger_gate).
+    expected = PREFIX+(b'' if prefix == PREFIX else prefix)+b'Z'
+    assert sink.payload == expected
     repeated_ticket = packet(Kind.BODY, 21*FS, prefix, 0x40)
     receive(turn, replace(repeated_ticket, responds_to=grant.stream_sample))
     controls(turn, start=23*FS)
     receive(turn, packet(Kind.CHIRP, 26*FS, prefix[:22], 0x61, 22))
     receive(turn, packet(Kind.CHIRP, 30*FS, prefix[22:]+b'Z', 0x62, 22))
-    assert sink.payload == PREFIX+prefix+b'Z'+prefix*2+b'Z'
+    assert sink.payload == expected+prefix+b'Z'
 
 
 @pytest.mark.parametrize('terminate', [False, True])
@@ -765,7 +790,7 @@ def test_turn_boundary_discards_old_deferred_source_answers_but_keeps_emissions(
     grant = turn.keyed()
     first = packet(Kind.BODY, 12*FS, b'new epoch', 0x40)
     receive(turn, replace(first, responds_to=grant.stream_sample))
-    assert sink.payload == PREFIX+PREFIX[:22]+b'new epoch'
+    assert sink.payload == PREFIX+b'new epoch'
     assert turn._deferred is None
     assert not any(p.get('body') and p['body'].stream_sample < 12*FS
                    for p in turn.pending.values())

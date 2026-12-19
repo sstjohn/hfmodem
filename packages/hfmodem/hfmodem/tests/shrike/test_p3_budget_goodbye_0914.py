@@ -70,10 +70,17 @@ def test_skipped_slots_still_expire_goodbye_without_a_late_attempt():
     assert a.goodbye_unplaceable and io.events == []
 
 
-def test_p1_budget_goodbye_keeps_existing_behavior():
+def test_p1_budget_goodbye_waits_for_the_link_loss_limit():
+    """A local budget is not MAXErr: P1 closes on its own only after the stock
+    70 undecoded cycles, and then by the same goodbye as before."""
     a, io = receiving(spec.Protocol.PACTOR1)
     a._give_up('offline exhausted retry budget')
+    assert not a._qrt_pending
+    for _ in range(69):
+        a.on_cycle()
+    assert not a._qrt_pending
     a.on_cycle()
+    assert a.p1_link_lost
     assert io.events[-1] == ('cs', arq.CS_REQUEST)
     assert a._qrt_pending and not a._budget_goodbye
 

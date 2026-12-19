@@ -12,7 +12,7 @@ import pytest
 
 from hfmodem.shrike import onair
 from hfmodem.shrike.p4observation import PEER_WORD_CFO_HZ
-from hfmodem.shrike.p4receiver import P4Receiver
+from hfmodem.shrike.p4receiver import P4Receiver, NO_DECODE_REASON
 from hfmodem.tests.evidence import RECORD, require_input
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as slots
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Tx
@@ -65,9 +65,9 @@ def test_k4msu_turn_is_taken_on_the_peers_carrier():
     assert round(turns[0]['at'] / FS, 2) == 137.86
     first = next(e for e in keyed(probe, 136.6) if e['kind'] == 'body')
     assert round(first['at'] / FS, 2) == 140.66
-    # Live, the gateway never heard this turn: its V27 train runs on through
-    # our 0x20 and every v37, so the close reads it as held.
-    assert probe.reason == 'close refused'
+    # Row 34, K4MSU-40 15:12Z: the heard V27 train keeps the data
+    # alive past the old eight-copy close; this tape then goes silent.
+    assert probe.reason == NO_DECODE_REASON
 
 
 def test_k4msu_data_turn_keys_every_slot():
@@ -127,7 +127,12 @@ def test_ws8eoc_slow_reads_key_43_18():
 
 
 def test_ve3kpg_word_grant_close_asks_for_the_turn_back_in_word_slots():
-    probe = slots.replay('ve3kpg-1116', **VE3KPG)
+    # Row 34 replaces retry-count closing; seed the application close
+    # at this tape's 73.164 close to retain the close-grant suffix contract.
+    probe = slots.replay('ve3kpg-1116', **VE3KPG, fail_at=73.)
+    slots.assert_keyed_prefix(probe, slots.replay('ve3kpg-1116', **VE3KPG), 73.)
+    close = next(e for e in keyed(probe) if e['state'] == 'ISS_CLOSE')
+    assert round(close['at'] / FS, 3) == 73.164
     grant = [e for e in keyed(probe) if e.get('purpose') == 'close-grant']
     assert grant and grant[0]['kind'] == 'word'
     after = keyed(probe, grant[0]['at'] / FS + .1)

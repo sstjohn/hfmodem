@@ -7,5 +7,6 @@ include native/adapter/Cargo.toml
 recursive-include native/adapter/src *.rs
 include native/engine/Cargo.toml
 recursive-include native/engine/src *.rs
-include native/p4long/Cargo.toml native/p4long/Cargo.lock native/p4long/src/lib.rs
+include native/p4long/Cargo.toml native/p4long/Cargo.lock
+recursive-include native/p4long/src *.rs
 include native/tablefit/Cargo.toml native/tablefit/Cargo.lock native/tablefit/src/lib.rs

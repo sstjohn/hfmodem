@@ -52,14 +52,210 @@ class SiteBuild(unittest.TestCase):
             about = (root / 'about/index.html').read_text()
             self.assertIn('<title>W9SSJ station logbook · hfmodem</title>', home)
             self.assertIn('<h1 class="visually-hidden">W9SSJ station logbook</h1>', home)
+            contact_id = '2026-12-15-152957-ws8eoc-pactor-4'
+            self.assertIn('/examples/logbook/' + contact_id + '/', home)
+            contact = (root / 'examples/logbook' / contact_id / 'index.html').read_text()
+            self.assertIn('Mail: 1 sent · destination receipt confirmed · link dropped', contact)
+            self.assertIn('The gateway answered FF after the message body.', contact)
+            third_id = '2026-12-16-005315-k4msu-pactor-4'
+            self.assertIn('/examples/logbook/' + third_id + '/', home)
+            third = (root / 'examples/logbook' / third_id / 'index.html').read_text()
+            self.assertIn('Mail: 1 sent · destination receipt confirmed · link dropped', third)
+            self.assertIn('Gateway-requested SL2 → SL3 → SL4 during the mail transfer.', third)
+            self.assertIn('The gateway accepted the message with FS Y.', third)
+            self.assertIn('No far-end FF or acknowledged close was recorded.', third)
+            for entry_id, closed in (
+                    ('2026-12-16-145638-ws8eoc-pactor-4', False),
+                    ('2026-12-16-152602-ns0a-vara', False),
+                    ('2026-12-16-153048-w6ids-ardop', True)):
+                self.assertIn('/examples/logbook/'+entry_id+'/', home)
+                checkin = (root/'examples/logbook'/entry_id/'index.html').read_text()
+                self.assertIn('Winlink Wednesday check-in.', checkin)
+                self.assertIn('Mail: 1 sent'+(' · link closed' if closed else ''), checkin)
+                self.assertIn('The gateway answered FF after the message body.', checkin)
+                for transcript in re.findall(r'<pre\b[^>]*>(.*?)</pre>', checkin, re.S):
+                    self.assertNotIn('@', transcript)
+                for forbidden in ('Subject:', '/'+'Users/', '/'+'private/', 'operator-data'):
+                    self.assertNotIn(forbidden, checkin)
+            for night_id, night_expected in (
+                ('2026-12-19-020521-k4msu-pactor-3', ['Mail: 1 sent · destination receipt confirmed · link closed', '5SQAHFLS2H9S', '436 of its 4,654 compressed bytes', '02:15:50Z']),
+                ('2026-12-19-021756-ws8eoc-pactor-3', ['Mail: 1 sent · 1 received · destination receipt confirmed · link closed', '40TC0WV3Y8JY', 'VS0JY3CA4NP3', 'EOT 0xC4']),
+                ('2026-12-19-045229-k4msu-pactor-4', ['Mail: 1 sent · destination receipt confirmed · link dropped', 'QQYYRMG3UIWN', '499 of its 4,658 compressed bytes']),
+                ('2026-12-19-061537-ve3kpg-pactor-3', ['Mail: 1 sent · 1 received · destination receipt confirmed · link closed', 'SKD7O4VP8WOT', 'FS !499', 'EOT 0x61', '12,488-byte message', 'byte-identical']),
+                ('2026-12-19-154229-ve3kpg-pactor-3', ['Mail: 1 sent · 2 received · destination receipt confirmed', 'DMC0CUGDHNP2', 'CLHEKHZCRG7N', 'EOT 0x19', 'EOT 0x3F']),
+                ('2026-12-19-164507-ve3kpg-pactor-4', ['Mail: 1 sent · destination receipt confirmed · link dropped', 'PTGZVBTHTU4R', '4,839 message bytes']),
+                ('2026-12-19-164945-ve3kpg-pactor-3', ['Mail: 1 sent · destination receipt confirmed · link closed', '4XO6EL1V8NEM', '17,132 message bytes']),
+                ('2026-12-19-165631-kb2pcn-8-pactor-3', ['Mail: 1 sent · destination receipt confirmed · link closed', 'MX35E0NMHZA5']),
+                ('2026-12-19-170642-ve1yz-pactor-3', ['Mail: 1 sent · destination receipt confirmed · link closed', 'PNNU2EYKSIPU']),
+                ('2026-12-19-171138-n5trs-pactor-3', ['Mail: 1 sent · destination receipt confirmed', 'UEU93PZVSR4A']),
+            ):
+                self.assertIn('/examples/logbook/'+night_id+'/', home)
+                night = (root/'examples/logbook'/night_id/'index.html').read_text()
+                for expected in night_expected:
+                    self.assertIn(expected, night)
+                for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                    self.assertNotIn(forbidden, night)
+            for afternoon_id, afternoon_expected in (
+                ('2026-12-18-160011-k4msu-pactor-4', ['Mail: 1 sent · 1 received', 'U9DCYXIZC5W0', 'DIHBEY6IC3P3', 'Fwd: lorem test 2', '3,923 bytes in 16 blocks', '11,751 message bytes']),
+                ('2026-12-18-164907-ws8eoc-pactor-3', ['Mail: 1 sent · destination receipt confirmed · link closed', '3LPXYQKGR8NK', '11,617 message bytes', '4,198 bytes in 17 blocks', '16:50:06Z', 'SL3 and SL4']),
+                ('2026-12-18-165421-ve3kpg-pactor-3', ['Mail: 1 sent · 1 received', 'SERBWH92YGPL', '4,198 bytes in 17 blocks', '16:55:56Z', '1IHYYWZWUUJN', '12,516 message bytes']),
+                ('2026-12-18-170928-ws8eoc-pactor-3', ['Mail: 1 sent · 1 received', 'MXDD667NBZQ8', '17:10:39Z', 'QZMEY4U51KKR', '12,500 message bytes', '4,670 compressed bytes in 19 B2F blocks']),
+                ('2026-12-18-173938-ve3kpg-pactor-3', ['Mail: 1 sent · 1 received', '46RDXIREVRK2', '4,194 bytes in 17 blocks', '17:40:53Z', 'answered one of our P3 break-ins with CS5, so the turn reopened at SL5', 'F21R2LA82JSQ']),
+                ('2026-12-18-174701-ws8eoc-pactor-3', ['Mail: 1 sent · 1 received · destination receipt confirmed · link closed', '7IQ9UDAU188S', '4,189 bytes in 17 blocks', '17:48:07Z', 'VNMCH5IJTC09', '12,484 message bytes']),
+            ):
+                self.assertIn('/examples/logbook/'+afternoon_id+'/', home)
+                afternoon = (root/'examples/logbook'/afternoon_id/'index.html').read_text()
+                for expected in afternoon_expected:
+                    self.assertIn(expected, afternoon)
+                for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                    self.assertNotIn(forbidden, afternoon)
+            receive_id = '2026-12-18-070544-ve3kpg-pactor-3'
+            self.assertIn('/examples/logbook/'+receive_id+'/', home)
+            received = (root/'examples/logbook'/receive_id/'index.html').read_text()
+            for expected in ('Mail: 1 received', 'PACTOR-2 into PACTOR-3',
+                             'HUTT7X0LATTE', 'Fwd: lorem test 2', '11,751 message bytes',
+                             '4,323 compressed bytes in 18 B2F blocks', 'EOT 0xB7',
+                             '07:10:14Z', 'mail exchange completed in cycle 86',
+                             'final P3 terminal acknowledgment'):
+                self.assertIn(expected, received)
+            for forbidden in ('transfer unconfirmed', 'receive FAILED',
+                              '/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                self.assertNotIn(forbidden, received)
+            k4msu_id = '2026-12-18-065509-k4msu-pactor-3'
+            self.assertIn('/examples/logbook/'+k4msu_id+'/', home)
+            k4msu = (root/'examples/logbook'/k4msu_id/'index.html').read_text()
+            for expected in ('Mail: 1 sent', 'PACTOR-2 into PACTOR-3', 'UELVVKGGW7PW',
+                             'FS Y accepted at 06:57:06Z', '3,632 bytes in 15 blocks',
+                             'acknowledged=3863', 'operator separately confirms',
+                             'long message received', 'HUTT7X0LATTE receive FAILED',
+                             '07:04:10Z', 'began 0x31, not SOH',
+                             'the link delivered this message short of its head',
+                             'session ended: transfer unconfirmed',
+                             'No FF or CMS onward delivery confirmation was logged'):
+                self.assertIn(expected, k4msu)
+            for forbidden in ('link closed', 'closed cleanly', 'destination receipt confirmed',
+                              '/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                self.assertNotIn(forbidden, k4msu)
+            robust_p3_id = '2026-12-18-062728-ve3kpg-pactor-3'
+            self.assertIn('/examples/logbook/'+robust_p3_id+'/', home)
+            robust_p3 = (root/'examples/logbook'/robust_p3_id/'index.html').read_text()
+            for expected in ('Mail: 1 sent · link dropped', 'PACTOR-2 into PACTOR-3',
+                             'D4M4X9HGJKP5', '06:29:09Z', '3,637 bytes in 15 blocks',
+                             'FC EM HUTT7X0LATTE 11751 4323 0', 'acknowledged=3887',
+                             '3,760 of 4,323 compressed bytes', 'unconfirmed CS4',
+                             'No FF or CMS onward delivery confirmation was logged',
+                             'session ended: operator QRT identification deadline'):
+                self.assertIn(expected, robust_p3)
+            for forbidden in ('link closed', 'closed cleanly', 'destination receipt confirmed',
+                              '/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                self.assertNotIn(forbidden, robust_p3)
+            p4_send_id = '2026-12-18-054201-ve3kpg-pactor-4'
+            self.assertIn('/examples/logbook/'+p4_send_id+'/', home)
+            p4_send = (root/'examples/logbook'/p4_send_id/'index.html').read_text()
+            for expected in ('Mail: 1 sent', 'EX4DKMF7YHBJ',
+                             'PACTOR long test', '6,951 message bytes', '3,633 bytes in 15 blocks',
+                             '05:43:44Z', 'later sent FF after the whole message', 'we sent FQ',
+                             'CMS onward delivery is unconfirmed in-session', 'asked up with T27',
+                             '40 → 69 → 141 → 203 → 513 → 1,031 bytes', 'final 566-byte packet',
+                             'LINK DOWN: close deadline', 'not a confirmed radio close'):
+                self.assertIn(expected, p4_send)
+            for forbidden in ('link closed', 'closed cleanly', 'destination receipt confirmed',
+                              '/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                self.assertNotIn(forbidden, p4_send)
+            second_p4_id = '2026-12-18-022455-ve3kpg-pactor-4'
+            self.assertIn('/examples/logbook/'+second_p4_id+'/', home)
+            second_p4 = (root/'examples/logbook'/second_p4_id/'index.html').read_text()
+            for expected in ('Mail: 2 received', '8I2XNWW9SZ6E', 'EUV420OFY3VP',
+                             'Winlink Wednesday Roster Published (16 December 2026, Episode #536)',
+                             'Fwd: lorem test 2', '1,358 message bytes', '722 compressed bytes',
+                             '11,750 message bytes', '4,325 compressed bytes',
+                             '02:27:48Z (30.910 seconds)', '02:30:31Z (158.763 seconds)',
+                             'normal shorts with some longs', 'Ctrl-G', 'closed cleanly',
+                             'operator QRT complete', 'public bulletin'):
+                self.assertIn(expected, second_p4)
+            for forbidden in ('close unconfirmed', 'QRT not confirmed', 'longest',
+                              'destination receipt confirmed', '/'+'Users/', '/'+'private/',
+                              'operator-data', 'scratchpad'):
+                self.assertNotIn(forbidden, second_p4)
+            p4_receive_id = '2026-12-18-015200-ve3kpg-pactor-4'
+            self.assertIn('/examples/logbook/'+p4_receive_id+'/', home)
+            p4_receive = (root/'examples/logbook'/p4_receive_id/'index.html').read_text()
+            for expected in ('Mail: 1 received', '22LUY016EUUJ', 'Fwd: lorem test 2',
+                             '11,751 message bytes', '4,322 compressed bytes',
+                             '01:57:07Z (160 seconds)', 'PACTOR-4 normal shorts',
+                             'local QRT (Ctrl-G)', 'QRT not confirmed in 30 s; stopped locally',
+                             'No confirmed radio close is claimed.'):
+                self.assertIn(expected, p4_receive)
+            for forbidden in ('link closed', 'longest', 'destination receipt confirmed',
+                              '/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                self.assertNotIn(forbidden, p4_receive)
+            p3_send_id = '2026-12-17-184244-ws8eoc-pactor-3'
+            self.assertIn('/examples/logbook/'+p3_send_id+'/', home)
+            p3_send = (root/'examples/logbook'/p3_send_id/'index.html').read_text()
+            for expected in ('Mail: 1 sent', '9K9HOU16JJ6Q: sent (FS Y)', '18:44:32Z',
+                             'Fwd: lorem test 2', 'RMS Trimode 1.4.4.0', 'EN72QQ',
+                             'the receive did not complete before WS8EOC ended the link.',
+                             'No completed receive or confirmed radio close is claimed.'):
+                self.assertIn(expected, p3_send)
+            for forbidden in ('Mail: 1 received', 'link closed', 'destination receipt confirmed',
+                              '/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                self.assertNotIn(forbidden, p3_send)
+            p3_wednesday_id = '2026-12-17-154609-k4msu-pactor-3'
+            self.assertIn('/examples/logbook/'+p3_wednesday_id+'/', home)
+            p3_wednesday = (root/'examples/logbook'/p3_wednesday_id/'index.html').read_text()
+            for expected in ('Mail: 2 received · link closed', 'PPON2H0WWBHY', '2Y04QA3BZQIX',
+                             'Winlink Wednesday Net Confirmation (Episode #536)',
+                             'Welcome to Winlink Wednesday!', 'RMS Trimode 1.4.4.0', 'EM56UO',
+                             'PACTOR-1 connect', 'received speed levels SL1 to SL2',
+                             'The gateway closed the mail session with FQ.',
+                             'The radio session ended with the final P3 terminal acknowledgment.'):
+                self.assertIn(expected, p3_wednesday)
+            for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                self.assertNotIn(forbidden, p3_wednesday)
+            p3_lorem_id = '2026-12-17-151842-ws8eoc-pactor-3'
+            self.assertIn('/examples/logbook/'+p3_lorem_id+'/', home)
+            p3_lorem = (root/'examples/logbook'/p3_lorem_id/'index.html').read_text()
+            for expected in ('Mail: 1 received · link closed', 'V11CX5FTG5JQ',
+                             'lorem test 2', 'RMS Trimode 1.4.4.0', 'EN72QQ',
+                             'PACTOR-1 connect', 'received speed levels SL1 to SL4',
+                             'The gateway closed the mail session with FQ.',
+                             'The radio session ended with the final P3 terminal acknowledgment.'):
+                self.assertIn(expected, p3_lorem)
+            for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                self.assertNotIn(forbidden, p3_lorem)
+            lorem_id = '2026-12-16-204253-ve3kpg-pactor-4'
+            self.assertIn('/examples/logbook/'+lorem_id+'/', home)
+            lorem = (root/'examples/logbook'/lorem_id/'index.html').read_text()
+            for expected in ('Mail: 1 received · link closed', '6PA3SJ2KVYOH',
+                             'lorem test', 'RMS Trimode 1.4.4.9', 'FN04VE',
+                             'The gateway closed the mail session with FQ.'):
+                self.assertIn(expected, lorem)
+            for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data'):
+                self.assertNotIn(forbidden, lorem)
+            for identity, count in [('2026-12-16-054605-k9ajc-vara-chat', '1 sent'),
+                                    ('2026-12-16-055454-k9ajc-vara-chat', '1 received')]:
+                self.assertIn('/examples/logbook/'+identity+'/', home)
+                page = (root/'examples/logbook'/identity/'index.html').read_text()
+                self.assertIn(count, page)
+                self.assertIn('&lt;QSYF&gt;000003594250&lt;/QSYF&gt;', page)
+                for forbidden in ('@gmail.com', '@GMAIL.COM', '@winlink.org', '/'+'Users/', 'operator-data', '&lt;SBJ:'):
+                    self.assertNotIn(forbidden, page)
+                if count == '1 sent':
+                    self.assertIn('&lt;SMR&gt;', page)
+                    self.assertIn('&lt;ER&gt;', page)
+                    self.assertIn('hope you are well', page)
+                else:
+                    self.assertIn('framing warning: Invalid VARA chat message length; raw', page)
+                    self.assertIn('&lt;MSG:Thank you', page)
+            historical = (root/'reference/evidence/pactor3-ve3kpg-1116/index.html').read_text()
+            self.assertNotIn('@gmail.com', historical)
+            self.assertIn(';PM: W9SSJ N7EMB1JPLLC4 475 [address withheld] test', historical)
             self.assertIn('<title>hfmodem: multimode software modem featuring PACTOR-3</title>', about)
             self.assertIn('<h1>Multimode software modem featuring <span>PACTOR-3</span></h1>', about)
             self.assertIn('The first PACTOR-3 to run beyond its original hardware.', about)
             self.assertIn('It sends and receives Winlink mail with PACTOR-1, PACTOR-3, VARA and ARDOP, '
-                          'and has delivered mail over PACTOR-4 through an SCS gateway.', about)
-            self.assertIn('current P3 entry, delayed-trial ACK, six-repeat safe descent, '
-                          'tail close and staged runtime changes are not yet flown.', about)
-            self.assertIn('Earlier mail contacts establish the narrower recorded outcomes.', about)
+                          'and has sent and received mail over PACTOR-4 through SCS gateways.', about)
+            self.assertIn('keys its own changeover on the narrow stock pulse', about)
             for guide in ('pactor3-operation', 'pactor-unproto', 'pactor-robust'):
                 self.assertIn(f'href="/reference/docs/{guide}.html"', about)
                 self.assertTrue((root / f'reference/docs/{guide}.html').is_file())
@@ -219,6 +415,16 @@ class SiteBuild(unittest.TestCase):
                 self.assertNotIn('private response', str(output.call_args_list))
         self.assertIsNone(indexnow.NoRedirects().redirect_request(
             request, None, 302, 'Found', {}, 'https://example.org/'))
+
+    def test_pages_timeout_is_within_the_actions_supported_limit(self):
+        workflow = (build.ROOT / '.github/workflows/pages.yml').read_text()
+        deploy_job = workflow.split('\n  deploy:\n')[1].split('\n  indexnow:\n')[0]
+        # deploy-pages@v4 clamps larger inputs to ten minutes, including queue time.
+        # Reject settings that promise operators more time than the action allows.
+        timeout = re.search(r'^          timeout: (\d+)$', deploy_job, re.MULTILINE)
+        self.assertIsNotNone(timeout)
+        self.assertGreater(int(timeout[1]), 0)
+        self.assertLessEqual(int(timeout[1]), 600000)
 
     def test_indexnow_workflow_uses_the_shared_key_and_built_sitemap(self):
         workflow = (build.ROOT / '.github/workflows/pages.yml').read_text()
@@ -545,11 +751,11 @@ class SiteBuild(unittest.TestCase):
         text = (build.ROOT / 'site/about/index.html').read_text()
         modes = text.split('<section id="modes"', 1)[1].split('</section>', 1)[0]
         results = text.split('<section id="results"', 1)[1].split('</section>', 1)[0]
-        self.assertIn('PACTOR-1, PACTOR-3, VARA and ARDOP are beta. PACTOR-4, Lanner’s RTTY/SITOR-B/NAVTEX modes, voice and CW are alpha. PACTOR-2 and all other modes are experimental.', modes)
+        self.assertIn('PACTOR-1, PACTOR-3, PACTOR-4, VARA and ARDOP are beta. Lanner’s RTTY/SITOR-B/NAVTEX modes, voice and CW are alpha. PACTOR-2 and all other modes are experimental.', modes)
         for mode in ('PACTOR-1','PACTOR-2','PACTOR-3','PACTOR-4','Kestrel','ARDOP','Robust Packet','RTTY','CW','Voice'):
             self.assertIn(mode, modes)
         comparison = (build.ROOT / 'docs/viz/flock-compared.html').read_text()
-        self.assertIn('shrike · beta · P4 alpha · P2 experimental', comparison)
+        self.assertIn('shrike · beta · P2 experimental', comparison)
         self.assertIn('kestrel · beta', comparison)
         self.assertIn('besra · beta', comparison)
         for name in ('Robust Packet', 'STANAG', 'RTTY', 'SITOR', 'NAVTEX'):
@@ -571,7 +777,7 @@ class SiteBuild(unittest.TestCase):
                 self.assertIn('PACTOR-4', text, route)
             for route in ('status/index.html', 'pactor/index.html'):
                 text = (root / route).read_text()
-                self.assertIn('One PACTOR-4 message has been delivered', text, route)
+                self.assertIn('sends and receives Winlink mail', text, route)
                 self.assertNotIn('No successful on-air PACTOR-4 mail transfer', text, route)
                 self.assertIn('SL5–10', text, route)
                 self.assertIn('SL2/3 SF16 and SL4 SF8', text, route)

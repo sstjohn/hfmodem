@@ -12,14 +12,14 @@
 Project contact: [hfmodem@ssj.lol](mailto:hfmodem@ssj.lol).
 
 HF modems and shared station tools. The operator controls the station.
-PACTOR-1, PACTOR-3, VARA and ARDOP are beta; PACTOR-4 is alpha; PACTOR-2 and all other modes are alpha or experimental.
+PACTOR-1, PACTOR-3, PACTOR-4, VARA and ARDOP are beta; PACTOR-2 and all other modes are alpha or experimental.
 
 **Experimental prerelease for developers only.** This keys a transmitter. Every interop claim below is bounded by
 the dated bench and on-air observations, and most of them are narrower than
 you would want — read them before pointing this at a gateway. Report anything
 that keys unbidden or holds PTT the way `SECURITY.md` asks.
 
-- **shrike** — PACTOR-1/2/3, the waveform published as ITU-R M.1798
+- **shrike** — PACTOR-1/2/3/4; PACTOR-3 is the waveform published as ITU-R M.1798
 - **kestrel** — VARA
 - **besra** — ARDOP
 - **sabir** — a clean-sheet protocol
@@ -137,7 +137,12 @@ read the transfer and teardown results. Use `hfmodem console setup --replace`
 to change the saved station settings. Read received messages offline
 with `hfmodem winlink --inbox`.
 
-With Rust installed, `HFMODEM_NATIVE=1 python3 -m pip install --pre --no-binary hfmodem hfmodem`
+hfmodem is Python with Rust kernels: the PACTOR-1/PACTOR-3 receive front end,
+the PACTOR-4 long-frame decoder and the VARA table fit. Released wheels carry
+them for macOS on Apple Silicon and Windows x86-64; elsewhere pip installs the
+pure Python wheel, whose Python fallbacks run replays and development, and the
+station service refuses live operation without the kernels. With Rust installed,
+`HFMODEM_NATIVE=1 python3 -m pip install --pre --no-binary hfmodem hfmodem`
 builds the native kernels from source; cargo fetches the locked crates from crates.io.
 
 The [operator guide](docs/CONSOLE.md) covers named gateways, sending mail,
@@ -211,10 +216,11 @@ confirmations, with their evidence limits:
 | shrike / PACTOR-1 | Sep 11 | Live KB5LZK | Four messages pulled in one exchange, over a link that never upgraded | One station, one evening |
 | shrike / PACTOR-3 | Oct 2 | Live WS8EOC | Winlink mail sent and received over hfmodem’s PACTOR-3 | Mail transfer established; confirmed link shutdown remains separate |
 | shrike / PACTOR-3 | Sep 20 | Live WS8EOC | **Mail delivered.** Message `9WQNVWBDLVOY` sent over PACTOR-3 through WS8EOC, with receipt confirmed by the operator | One named delivery; cross-gateway reliability remains open |
+| shrike / PACTOR-4 | Dec 13–18 | Live SCS gateways | **Mail delivered and received.** Outbound messages reached their destinations through two gateways and four messages arrived through a third, with break-in, speed changes in both directions and long frames | Reliable sessions across gateways |
 | brubru / Robust Packet | Sep 30 | Public recordings and generated audio | Four frames decoded from three stations; three regeneration comparisons; all length classes at both levels in loopback | Station and KISS attachment tested in software loopback; newer Tracker/AGWPE connected hosts have software coverage ([status](docs/STATUS.md#robust-packet-brubru)); independent station bench remains |
 | sabir | Aug 29 | Two public RF receivers, our decoder | Presence beacon decoded | No exchange with a second transmitting station — a WebSDR cannot transmit (`docs/implementation/sabir/ONAIR.md`) |
 
-As of December 5, 2026, current P3 entry, delayed-trial ACK, six-repeat safe descent, tail close and staged runtime changes are not yet flown. Earlier mail contacts establish the narrower recorded outcomes. See [P3 operation](docs/pactor3-operation.md).
+In 0.9.1, PACTOR-3 answers a peer's changeover with CS5 (SL5) or CS4 (SL3) by its graded quality, keys its own changeover on the narrow stock pulse, acknowledges each packet in its own slot, and calls robust for P3 mail. See [P3 operation](docs/pactor3-operation.md).
 
 [Development status](docs/STATUS.md) gives the dates, evidence and limits behind
 these milestones. [The documentation index](docs/README.md) maps the guides,

@@ -9,6 +9,8 @@ use std::{
     time::Instant,
 };
 
+mod component;
+
 // Shared with p4longdecode.TIE.
 const TIE: f64 = 1e-9;
 const WIDTH: usize = 20700;

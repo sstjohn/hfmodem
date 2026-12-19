@@ -153,14 +153,27 @@ def test_late_crc_cannot_be_accepted_or_answered():
     obs = rx._packet(audio[origin:at+round(3.300*FS)], origin)
     assert obs is not None and obs.placed and obs.provisional and obs.frame is None
     sf8 = next(row for row in reversed(rx.live_events) if row['event'] == 'sf8-long')
-    # Work stops at the frozen cutoff. Relaxed work can
-    # remember a late CRC, but cannot publish it into the expired observation.
+    # Rows 7/35, WS8EOC 18:21Z 49.760: relaxed CRC-valid history
+    # informs the next decision, without reopening this expired slot.
     assert not sf8['crc_valid'] and not sf8['timely']
+    history, = rx.refine(deadline=monotonic()+1)
+    checked = history.observation
+    assert checked.late_decode and checked.frame is not None and not checked.provisional
+    assert sha256(checked.frame.data).hexdigest() == DATA_SHA
+    assert rx.registrations == [history]
     assert not rx.refine(deadline=monotonic()+1)
     late = [row for row in rx.live_events if row['event'] == 'long-engine' and row['relaxed']]
     assert len(late) == 1 and late[0]['crc_valid'] and not late[0]['timely']
     assert rx._remembered_longs
     assert rx._sf8_cache[(at, .69)].frame is None
+    from hfmodem.tests.shrike.test_p4turn import machine
+    turn, _ = machine(role='irs')
+    turn.observe(history, now=at+round(3.5*FS))
+    delivery = checked.frame.data.rstrip(b'\x1e')
+    assert turn.adapter.result.delivery == delivery
+    turn.observe(history, now=at+round(3.5*FS)+1)
+    assert turn.adapter.result.delivery == delivery
+    assert not [e for e in turn.link_events if e['event'] == 'Keyed']
 
 
 def test_expired_work_cutoff_skips_prepared_sf8_dispatch_finalization():
@@ -263,7 +276,7 @@ def test_every_five_ms_body_cut_is_absent():
 
 
 @pytest.mark.parametrize('stall_stage, cut_s, deliveries', [
-    ('none', None, 1), ('prepare', None, None), ('decode', None, 0),
+    ('none', None, 1), ('prepare', None, 1), ('decode', None, 1),
     ('after_read', None, 0), ('on_rx_p4', None, 0),
     ('peer_heard', None, 0), ('after_arq', None, 0),
     ('after_arq_frozen', None, 0),
@@ -465,11 +478,21 @@ def test_live_sf8_deadline_uses_recorded_driver_reserve(monkeypatch, stall_stage
         assert stalled_at[0] > at+round(3.400*FS)-lead
     if deliveries is not None:
         assert len(delivered) == deliveries
-    assert all(sample <= at+round(3.400*FS)-lead for _, sample in delivered)
+    late_history = cut_s is None and stall_stage in ('prepare', 'decode')
+    if late_history:
+        # Rows 7/35, WS8EOC 18:21Z 49.760: a bounded late read delivers
+        # once, while the missed slot remains unaccepted and unkeyed.
+        checked, = [obs for obs in rx.observations if obs.late_decode and obs.frame is not None]
+        assert [field for field, _ in delivered] == [checked.frame.data.rstrip(b'\x1e')]
+        assert all(sample > at+round(3.400*FS)-lead for _, sample in delivered)
+        assert not [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed'
+                    and e['current_slot_accepted']]
+    else:
+        assert all(sample <= at+round(3.400*FS)-lead for _, sample in delivered)
     if stall_stage == 'prepare':
         # Finalization cannot start after preparation has
         # consumed its frozen work allowance. The current slot stays unread.
-        assert not finish_ms and not delivered
+        assert not finish_ms and len(delivered) == 1
         assert not any(event['event'] == 'long-engine' and event['crc_valid']
                        and event['timely'] for event in rx.live_events)
     elif cut_s is None:
@@ -484,7 +507,7 @@ def test_live_sf8_deadline_uses_recorded_driver_reserve(monkeypatch, stall_stage
     if stall_stage in ('after_accept', 'after_turn', 'before_decide', 'after_decide', 'before_key'):
         assert not acks
     elif deliveries is not None:
-        assert len(acks) == deliveries
+        assert len(acks) == (0 if late_history else deliveries)
 
 
 @pytest.mark.wall_clock

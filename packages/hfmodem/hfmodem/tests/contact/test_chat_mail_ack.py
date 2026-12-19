@@ -80,7 +80,7 @@ def test_vmail_wait_uses_progress_and_drain_deadlines_not_controller_120_seconds
 
 
 @pytest.mark.parametrize('block', ['cf', 'owner', 'incomplete', 'content'])
-def test_send_preflight_refuses_release_guards_without_side_effects(block):
+def test_send_preflight_warns_on_policy_and_refuses_invalid_content(block):
     desk, port, _ = adapter(connected=True)
     _, result = execute(port, s.VMailCompose('subject'))
     draft = result.result.draft
@@ -96,26 +96,36 @@ def test_send_preflight_refuses_release_guards_without_side_effects(block):
               desk.session.compose, desk.session.parking.store.records)
     action = s.VMailSend(draft.id, draft.revision)
     cap = port.preflight(action)
-    assert cap.availability == 'blocked'
-    _, refused = execute(port, action)
-    assert refused.state == 'refused' and refused.detail == cap.reason
-    assert (desk.sent, desk.texts, desk.armed, desk.tunes,
-            desk.session.compose, desk.session.parking.store.records) == before
-    assert port.project().application.draft is not None
+    if block == 'content':
+        assert cap.availability == 'blocked'
+        _, refused = execute(port, action)
+        assert refused.state == 'refused' and refused.detail == cap.reason
+        assert (desk.sent, desk.texts, desk.armed, desk.tunes,
+                desk.session.compose, desk.session.parking.store.records) == before
+        assert port.project().application.draft is not None
+    else:
+        assert cap.availability != 'blocked'
+        _, sent = execute(port, action)
+        assert sent.state == 'running'
+        assert any('<SM>' in text for text in desk.texts)
+        assert any(line.startswith('Warning:') for line in desk.said)
 
 
 @pytest.mark.parametrize('action', [s.InquireHeard(),
                                     s.EmailCompose('a@example.org', 'b@example.org', 'subject'),
                                     s.BBSList()])
-def test_mail_owner_blocks_new_application_preflight(action):
+def test_mail_owner_warns_and_allows_new_operator_application(action):
     desk, port, _ = adapter(connected=True)
     desk.receive('<S:E>')
     desk.session.mail_ack.reserve('parking', 17, lambda *args: None)
-    before = (desk.sent, desk.texts, desk.session.compose)
-    assert port.preflight(action).availability == 'blocked'
-    _, refused = execute(port, action)
-    assert refused.state == 'refused'
-    assert (desk.sent, desk.texts, desk.session.compose) == before
+    assert port.preflight(action).availability != 'blocked'
+    _, result = execute(port, action)
+    assert result.state != 'refused'
+    if isinstance(action, s.EmailCompose):
+        assert desk.session.email.draft is not None
+    else:
+        assert any('<LHR>' in text or '<BLR>' in text for text in desk.texts)
+    assert any(line.startswith('Warning:') for line in desk.said)
 
 
 def test_parked_delivery_and_urgent_notice_are_projected_from_authoritative_state():
@@ -210,7 +220,7 @@ def test_parking_queries_observe_committed_state_across_expiration_without_write
     for at in (row['expires_unix'] - 1, row['expires_unix'] + 1):
         now[0] = at
         if query == 'preflight':
-            assert port.preflight(s.BBSList()).availability == 'blocked'
+            assert port.preflight(s.BBSList()).availability != 'blocked'
         else:
             projected = port.project().application.parking
             assert projected.active and projected.mail[0].state == 'queued'
@@ -258,7 +268,7 @@ def test_smr_with_reply_envelope_finishes_direct_request_before_envelope_dispatc
 
 
 @pytest.mark.parametrize('email', [False, True])
-def test_incomplete_frame_blocks_compose_without_mutation(email):
+def test_incomplete_frame_allows_compose_without_sending(email):
     desk, port, _ = adapter(connected=True)
     desk.receive('<S:E>')
     desk.host.client._messages.pending.extend(b'partial')
@@ -266,11 +276,14 @@ def test_incomplete_frame_blocks_compose_without_mutation(email):
               s.VMailCompose('subject'))
     before = desk.sent, desk.texts, desk.session.compose, desk.session.email.draft
     cap = port.preflight(action)
-    assert cap.availability == ('blocked' if email else 'allowed')
+    assert cap.availability == 'allowed'
     assert (desk.sent, desk.texts, desk.session.compose, desk.session.email.draft) == before
+    _, result = execute(port, action)
+    assert result.state == 'done'
+    assert not desk.texts
 
 
-def test_email_invalid_send_and_spent_generation_are_pure_refusals():
+def test_email_invalid_content_refuses_but_repeat_generation_warns():
     desk, port, _ = adapter(connected=True)
     desk.receive('<S:E>')
     action = s.EmailCompose('a@example.org', 'b@example.org', 'subject')
@@ -280,10 +293,11 @@ def test_email_invalid_send_and_spent_generation_are_pure_refusals():
     assert port.preflight(s.EmailSend(draft.id, 0)).availability == 'blocked'
     desk.session.email.sent_generation = desk.host.client.link_generation
     before = desk.session.email.draft
-    assert port.preflight(action).availability == 'blocked'
-    _, refused = execute(port, action)
-    assert refused.state == 'refused'
+    assert port.preflight(action).availability == 'allowed'
     assert desk.session.email.draft is before
+    _, composed = execute(port, action)
+    assert composed.state == 'done'
+    assert any('one email per link' in line for line in desk.said)
 
 
 def test_received_mail_refreshes_collection_notice_count_without_a_read_action():

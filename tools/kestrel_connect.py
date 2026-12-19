@@ -898,7 +898,6 @@ class ProgressWatch:
         self.path = Path(path) if path else None
         self._seen = dict(connected=0, offer=0, outbound_acked=0, host_bytes=0,
                           mail_stage="", mail_sent=0, mail_done=0)
-        self._last_payload = b""
 
     def emit(self, verb: str, kind: str, **fields) -> None:
         if self.path is None:
@@ -944,10 +943,8 @@ class ProgressWatch:
         self._advance("mail_done", int(session.done))
 
     def delivered(self, payload: bytes) -> None:
-        """Host bytes off the link — new ones. A block delivered twice is the
-        same block, and a link repeating itself is not moving."""
-        if payload and payload != self._last_payload:
-            self._last_payload = bytes(payload)
+        """Count each delivery accepted by the link's replay filter."""
+        if payload:
             self._advance("host_bytes", self._seen["host_bytes"] + len(payload))
 
     def inflight(self, kind: str, seconds: float) -> None:
@@ -1764,7 +1761,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
         # KC9GHZ answered all three turn-requests of the 2026-08-22 session and the
         # gate, riding the band noise open, handed each 1.387 s frame over inside a
         # 6.016 s bracket; all three arrived here and all three were dropped, so
-        # the log the operator read showed unbroken silence while the gateway was
+        # the log showed unbroken silence while the gateway was
         # transmitting. A miss on the turn is worth a line even when it is noise.
         # So is one while a caller's link setup is due: on 10-23 at 11:13Z a weak
         # station's setup went unread and the log said nothing between PENDING and
@@ -2187,6 +2184,7 @@ def attach_mail(args, hs: VaraStationHandshake, io):
     """
     if not (args.mail_send or args.mail_fetch):
         return None, None
+    from hfmodem.winlink.receive import session_options
     from hfmodem.winlink import B2FSession, MailClient, load_outbound
     outbox = [load_outbound(p, args.mycall, to=args.mail_to,
                             subject=args.mail_subject)
@@ -2194,7 +2192,8 @@ def attach_mail(args, hs: VaraStationHandshake, io):
     session = B2FSession(args.mycall, role="calling", target=args.gateway,
                          password=args.mail_password, outbox=outbox,
                          grid=config.grid(), comment=False,
-                         client_sid=config.client_sid(args.mail_sid))
+                         client_sid=config.client_sid(args.mail_sid),
+                         **session_options(args))
     mail = MailClient(session, hs.send)
     io.client = mail
     print(f"mail: announcing as {session.sid}", flush=True)
@@ -2383,7 +2382,7 @@ def connect(gateway: str, mycall: str, bw: str, io: AudioVaraIO,
         # the band rather than the peer's over, and nothing bounded this side of
         # it: calling K5FIT on 2026-09-11 the gate latched open on a receiver
         # level step [see `_BracketSegmenter._close`] and requests 4 and 5 waited
-        # 35.72 s on a channel the operator heard nothing on, against a 3.0 s
+        # 35.72 s on a channel that carried nothing audible, against a 3.0 s
         # cadence inside a 65 s attempt. The clock is the deferred transmission's
         # own due time, so waiting for the channel does not move it.
         due = next_cr if hs.step == _I_CR_SENT else next_ls
@@ -2576,6 +2575,8 @@ def build_parser():
     ap.add_argument("--probe-intermediate-query", action="store_true",
                     help="compatibility option: intermediate-answer queries are now "
                          "enabled by default at BW2300 and BW2750")
+    from hfmodem.winlink.receive import add_receive_argument
+    add_receive_argument(ap)
     ap.add_argument("--mail-fetch", action="store_true",
                     help="Winlink mail: collect whatever the gateway holds")
     ap.add_argument("--mail-to", default="",

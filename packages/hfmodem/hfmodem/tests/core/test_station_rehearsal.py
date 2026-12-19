@@ -377,7 +377,7 @@ def test_the_key_brackets_the_burst_at_both_edges(bench, ahead, lead_lo, lead_hi
     and a lead measured at the converter is 24 ms more generous than one measured
     at the write. The ceiling is the other half — a keyed transmitter carrying
     nothing is somebody else's channel — and the tail is the incident of
-    2026-07-28, where the operator watched five seconds of dead carrier after a
+    2026-07-28: five seconds of dead carrier after a
     burst had ended. Nothing on this path produces one: the unkey lands 0.1-0.6 ms
     past the last converted sample.
     """
@@ -413,7 +413,7 @@ def test_the_identification_reaches_the_card_as_audio(bench):
 
     An identification has to reach RF, not just a line in the log, and an identification
     whose audio never reached the card would present as several seconds of keyed
-    transmitter carrying nothing — which is what the operator reported on
+    transmitter carrying nothing — which is what was observed on
     2026-07-28 and what nothing on the bench has yet accounted for. So the
     callsign is read back off the transport: 3.660 s of it, at the drive the
     operator set, on `cwid.TONE_HZ`, with the key up for its duration and no

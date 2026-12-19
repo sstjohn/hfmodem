@@ -1379,6 +1379,336 @@
     "sha256": "e271ebe4e62640e004703dda6b72abceb2231c973d291bbdf71e5e563a0b2c99",
     "width": 3280
   },
+  "2026-12-15-152957-ws8eoc-pactor-4": {
+    "bytes": 215140,
+    "clock": {
+      "duration_s": 90.54133333333333,
+      "recording_sha256": "eeb9674954030dd24fee8b725f83799719a15e457f854f610a35d2dd819bf24e"
+    },
+    "format": "webp",
+    "sha256": "aa430b3dfaf47ecbd2c8a317d95087e3425479620ba9e0cdc21fd52c8cd02bda",
+    "width": 1440
+  },
+  "2026-12-16-005315-k4msu-pactor-4": {
+    "bytes": 353392,
+    "clock": {
+      "duration_s": 233.58666666666667,
+      "recording_sha256": "271442cef5dff76f7ba7e15cefbfecee697f8c7186391952a1e8248cc264a080"
+    },
+    "format": "webp",
+    "sha256": "9e0c832ffb11d8a506dccfe6dea0f72904a0a76b40a3ef630535c03c87b100fd",
+    "width": 2340
+  },
+  "2026-12-16-054605-k9ajc-vara-chat": {
+    "bytes": 309684,
+    "clock": {
+      "duration_s": 225.7795,
+      "recording_sha256": "3db7d734bc1e553c2629e0bc5fadef2b27b5625ef7a7638682531a9c3cce2298"
+    },
+    "format": "webp",
+    "sha256": "3c6e95565eeca56f8b8e46b4fe2d3d733f907471ff0538d96be850022cc7e03f",
+    "width": 2260
+  },
+  "2026-12-16-055454-k9ajc-vara-chat": {
+    "bytes": 201630,
+    "clock": {
+      "duration_s": 144.303,
+      "recording_sha256": "8f20a9fd3ca1371f021ec3d16613fddb7747b1f70fe8ee011b0c52764892b279"
+    },
+    "format": "webp",
+    "sha256": "7367f535ecd1284f9d9045ef7893dbdf4fc002f3e60348c0bb2930d7f8796d58",
+    "width": 1450
+  },
+  "2026-12-16-145638-ws8eoc-pactor-4": {
+    "bytes": 302410,
+    "clock": {
+      "duration_s": 181.75733333333332,
+      "recording_sha256": "caf855645a959f7bb81572ede29f3cf8e0aafd0ee52289d41f705962fe442ae1"
+    },
+    "format": "webp",
+    "sha256": "d872b786a074736bf5117f04ebd7f5c0a82a656db9c501d452eef51fb08a408e",
+    "width": 1820
+  },
+  "2026-12-16-152602-ns0a-vara": {
+    "bytes": 211992,
+    "clock": {
+      "duration_s": 107.33866666666667,
+      "recording_sha256": "70091bc3ed550273df692382d346996099ed54899e064ed0d952ae675f37d10c"
+    },
+    "format": "webp",
+    "sha256": "d3986c27b8b30e2a80e8f7141d907120d0006699b42be3d329dc9c6548264de8",
+    "width": 1440
+  },
+  "2026-12-16-153048-w6ids-ardop": {
+    "bytes": 197228,
+    "clock": {
+      "duration_s": 186.4,
+      "recording_sha256": "3e5adf0f53ca2646bd91b50530123b31162adce9ee7bb4c7389681503f12deaf"
+    },
+    "format": "webp",
+    "sha256": "400de6acef4a10e6c42122097dc0fd5b1c9d952e33b7f392e48908de7ec36163",
+    "width": 1870
+  },
+  "2026-12-16-204253-ve3kpg-pactor-4": {
+    "bytes": 324790,
+    "clock": {
+      "duration_s": 194.248,
+      "recording_sha256": "8e8f98d55832a32ac6adbf2c725f6920260edf5ce462f9d4d7a72ee838296625"
+    },
+    "format": "webp",
+    "sha256": "c2042c67b6c2d3e237e428e9da21b957b61992769a6a0915ca8e000a5fa42c0b",
+    "width": 1950
+  },
+  "2026-12-17-151842-ws8eoc-pactor-3": {
+    "bytes": 313528,
+    "clock": {
+      "duration_s": 198.73333333333332,
+      "recording_sha256": "ce0f6aeb5872e63f39816eaa834a019265b3afc40aae6f91c150e6682c3cb366"
+    },
+    "format": "webp",
+    "sha256": "86862bca4c1b20fecc995617a3cfe0372b5689c94b4c9f066c1d1d3026c12bbe",
+    "width": 1990
+  },
+  "2026-12-17-154609-k4msu-pactor-3": {
+    "bytes": 418582,
+    "clock": {
+      "duration_s": 272.46933333333334,
+      "recording_sha256": "e9cc39593d2df0a0b50743d5abf7f034938de97e49eb24082a0ec8fe4e95d393"
+    },
+    "format": "webp",
+    "sha256": "b073678a26e6ff4a52d62533062f2f84e5ebbce47ab832042a1c88d5764bee73",
+    "width": 2730
+  },
+  "2026-12-17-184244-ws8eoc-pactor-3": {
+    "bytes": 870506,
+    "clock": {
+      "duration_s": 576.9386666666667,
+      "recording_sha256": "b8fe7e1158d79c91fac41008e394da4bab622ed48d0508a06496c9e910eaf7b3"
+    },
+    "format": "webp",
+    "sha256": "9f0a949697215d0302f49c5cc0397f389cc58677704a06e400221232bb063381",
+    "width": 5770
+  },
+  "2026-12-18-015200-ve3kpg-pactor-4": {
+    "bytes": 545446,
+    "clock": {
+      "duration_s": 341.144,
+      "recording_sha256": "16a344840b94b3874165408d7abcab68f475aed41abdfd24896ee1115b3cb0f6"
+    },
+    "format": "webp",
+    "sha256": "814e50a1aa67c0796e0f7e97d275be1f3157c9ac2db259b267cbceffab06713c",
+    "width": 3420
+  },
+  "2026-12-18-022455-ve3kpg-pactor-4": {
+    "bytes": 603634,
+    "clock": {
+      "duration_s": 351.73066666666665,
+      "recording_sha256": "1d40af99bd7a0847a5cacd4ac4b4e65e199a2a835aba1c96bd08d54f5dcb6186"
+    },
+    "format": "webp",
+    "sha256": "66cf1466f40b6246cb30519d38d6925025ff69e73228c7ca0b9d5a76d6e09e47",
+    "width": 3520
+  },
+  "2026-12-18-054201-ve3kpg-pactor-4": {
+    "bytes": 298000,
+    "clock": {
+      "duration_s": 191.14133333333334,
+      "recording_sha256": "a9102bbeb419f17e7b7e700212d72be3dd2efbdf56426c60e9faedb3b37432fd"
+    },
+    "format": "webp",
+    "sha256": "73967ea39aca3a4c26164e921707ba104bf5a6ceb1d3fb458abe1527b0efb75e",
+    "width": 1920
+  },
+  "2026-12-18-062728-ve3kpg-pactor-3": {
+    "bytes": 673318,
+    "clock": {
+      "duration_s": 472.3333333333333,
+      "recording_sha256": "c942e82b0609a10462f09cfabbaf4fb29ea6306bb4fbce27d9f932df8527b840"
+    },
+    "format": "webp",
+    "sha256": "4b3fca02c6d2587ab818146c880778f89f358f903a4cc467bbba9599d5c429f7",
+    "width": 4730
+  },
+  "2026-12-18-065509-k4msu-pactor-3": {
+    "bytes": 579898,
+    "clock": {
+      "duration_s": 529.2186666666666,
+      "recording_sha256": "fd9ef04b910b4984bccd1ab47b70ad7d3372a23aa725194923ca6a022b8f42c3"
+    },
+    "format": "webp",
+    "sha256": "b96f0c2e887dbf9a0a6bc0ff7fc43a61a4ffdd666c1755bb12a7c6d33e451b5a",
+    "width": 5300
+  },
+  "2026-12-18-070544-ve3kpg-pactor-3": {
+    "bytes": 415420,
+    "clock": {
+      "duration_s": 263.7253333333333,
+      "recording_sha256": "01d7b3c9b5b479efa43492906de9a29cfb96ba725b76b0020d12ce27eb9c3d52"
+    },
+    "format": "webp",
+    "sha256": "71295e0a21d13fbc3979efdb99a3dc9064c73bb8bc9073a4eb6806c853aeefdd",
+    "width": 2640
+  },
+  "2026-12-18-160011-k4msu-pactor-4": {
+    "bytes": 1077394,
+    "clock": {
+      "duration_s": 703.6906666666666,
+      "recording_sha256": "1db9bfdc1748e38b73be9c4123bc079cf9a8db9c25965b158dc267ab538ce4ff"
+    },
+    "format": "webp",
+    "sha256": "15e0f6ba59dbd7078545b07f045640915e812211281723ac580a0dc058c5097f",
+    "width": 7040
+  },
+  "2026-12-18-164907-ws8eoc-pactor-3": {
+    "bytes": 178538,
+    "clock": {
+      "duration_s": 96.224,
+      "recording_sha256": "9ea263ddbed857db6f66d80bac8764b2cafc512bccaabc8f16ab29084ab3d3bb"
+    },
+    "format": "webp",
+    "sha256": "f469defe15c7126d50589e3f49a48a71f1f549fd2fc8ef4bea9e33cd985e8d2e",
+    "width": 1440
+  },
+  "2026-12-18-165421-ve3kpg-pactor-3": {
+    "bytes": 787298,
+    "clock": {
+      "duration_s": 547.3226666666667,
+      "recording_sha256": "ea2b2e0e951cc61bca63d49446eb91648d59606f408005f5c03fb7a263c6982c"
+    },
+    "format": "webp",
+    "sha256": "7c44f969ddbf5398a1809706aa35397352979d5563a5fd5c23311db59a286649",
+    "width": 5480
+  },
+  "2026-12-18-170928-ws8eoc-pactor-3": {
+    "bytes": 454996,
+    "clock": {
+      "duration_s": 306.168,
+      "recording_sha256": "ed3c75cbebd05a980903c1853587fa1d6ed17ffa0a856a4a1e803d9909baffec"
+    },
+    "format": "webp",
+    "sha256": "5380f0047e9fb899518d42dfac7a9f3d3a6f398323cbed7c92392ef76ba5ac5d",
+    "width": 3070
+  },
+  "2026-12-18-173938-ve3kpg-pactor-3": {
+    "bytes": 286382,
+    "clock": {
+      "duration_s": 203.66933333333333,
+      "recording_sha256": "dab68c2ac4f27f28b89e9e4d96f3d465e61bff65ffa3fda9b3ce5f9972c3e890"
+    },
+    "format": "webp",
+    "sha256": "29c13bdf6c13a7729748fbc5731e1e7bd609648650052797a8b413d73cdafee4",
+    "width": 2040
+  },
+  "2026-12-18-174701-ws8eoc-pactor-3": {
+    "bytes": 311100,
+    "clock": {
+      "duration_s": 227.376,
+      "recording_sha256": "37d6c0ab49a1c03ec5572b93d8f344e53e33d68b47fbbb0128e0750219584fd0"
+    },
+    "format": "webp",
+    "sha256": "9455f627b24b3c8406b4e67de4bb3e4ad83c53f02e608e3586962af83830897b",
+    "width": 2280
+  },
+  "2026-12-19-020521-k4msu-pactor-3": {
+    "bytes": 796998,
+    "clock": {
+      "duration_s": 605.568,
+      "recording_sha256": "51ffb2fa3aeb79aad811774493681b8b189819f4e785da8ed92a1b317c30e54b"
+    },
+    "format": "webp",
+    "sha256": "2b64a1ebf72b8e36d301c19a1e11ea6b458f97e1923037f368497bee7fc91598",
+    "width": 6060
+  },
+  "2026-12-19-021756-ws8eoc-pactor-3": {
+    "bytes": 455928,
+    "clock": {
+      "duration_s": 314.224,
+      "recording_sha256": "5031224c20f1472825f192623aea43419e9093969f1f88f7fcf14dde0af48790"
+    },
+    "format": "webp",
+    "sha256": "5d40ce92f54f5eb538654ed5e4a0c94305c95410499b0312c7bf854caaf7ebd1",
+    "width": 3150
+  },
+  "2026-12-19-045229-k4msu-pactor-4": {
+    "bytes": 909062,
+    "clock": {
+      "duration_s": 565.4906666666667,
+      "recording_sha256": "0ed21b7de7052f7e3fed5988c7b56c17081037985a3294cd2a3307902a9966ad"
+    },
+    "format": "webp",
+    "sha256": "25b2fa845d862ab3c4e0d5db1911c4fa64dab83ad8ac1073c3ea02d891fe127d",
+    "width": 5660
+  },
+  "2026-12-19-061537-ve3kpg-pactor-3": {
+    "bytes": 215778,
+    "clock": {
+      "duration_s": 148.72266666666667,
+      "recording_sha256": "8b83c67594a80cf59510a3b2f915df9dc4384e9e9f9a2e228e785521a9ef2089"
+    },
+    "format": "webp",
+    "sha256": "b9bfae626fc9650639eeaff499e9f8d20e1c8f8faffc9e2b07de044e48a41499",
+    "width": 1490
+  },
+  "2026-12-19-154229-ve3kpg-pactor-3": {
+    "bytes": 720900,
+    "clock": {
+      "duration_s": 491.72266666666667,
+      "recording_sha256": "6fb8a8351534b3758ac2b3e6587c10ac853300e916800081743c71cb1d1368b5"
+    },
+    "format": "webp",
+    "sha256": "1b90cd50d595b0cddfbcb5beab9ad356e8de7d7dc83c7b5c7e82ff576d8245db",
+    "width": 4920
+  },
+  "2026-12-19-164507-ve3kpg-pactor-4": {
+    "bytes": 299662,
+    "clock": {
+      "duration_s": 191.752,
+      "recording_sha256": "85edfaa175f7a42cf0fe85367cd9ad491f98daed1505e284327677d43dc947a9"
+    },
+    "format": "webp",
+    "sha256": "d17360a13803bd920d00b3b3698f30e1b7a0e49db9a0b0d9873c847755766fe1",
+    "width": 1920
+  },
+  "2026-12-19-164945-ve3kpg-pactor-3": {
+    "bytes": 369722,
+    "clock": {
+      "duration_s": 309.97066666666666,
+      "recording_sha256": "4153a99c149e4d56185007a347e9c3398a9ef116d4affa31918e6c20e2a51366"
+    },
+    "format": "webp",
+    "sha256": "4d35470307b1b5f847decc0326237d346500b61f1dd22e8cf36945aa1b89e1b2",
+    "width": 3100
+  },
+  "2026-12-19-165631-kb2pcn-8-pactor-3": {
+    "bytes": 327646,
+    "clock": {
+      "duration_s": 254.97333333333333,
+      "recording_sha256": "1cb048de394f6c963991b036574255908133c3bb10c3b06c0d8e18674163ca04"
+    },
+    "format": "webp",
+    "sha256": "d71c35111d62cd840d7c4fc81f6415c516a51c29c9438c2ae50b0c3bd79816a0",
+    "width": 2550
+  },
+  "2026-12-19-170642-ve1yz-pactor-3": {
+    "bytes": 311442,
+    "clock": {
+      "duration_s": 254.37066666666666,
+      "recording_sha256": "1d6176d7d1cb57fdb5970a69db955c5c0c01200d3dc46a7f3f8a111ea97ab8b8"
+    },
+    "format": "webp",
+    "sha256": "a9e1df1c674883290ed1779aa2526239d03fa7848bfb38328e5a2e10773d62a4",
+    "width": 2550
+  },
+  "2026-12-19-171138-n5trs-pactor-3": {
+    "bytes": 295246,
+    "clock": {
+      "duration_s": 256.26666666666665,
+      "recording_sha256": "ca7bc050a48b208a567be2148488aaa0b66fcf99188cfb774560c55fb5a863b9"
+    },
+    "format": "webp",
+    "sha256": "55d45f20497c516da48e135d516c9693ae554048b3e3ad38ece7c0c48d15f864",
+    "width": 2570
+  },
   "ardop-receive": {
     "bytes": 600394,
     "clock": {

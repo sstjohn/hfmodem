@@ -51,10 +51,14 @@ def _terminate(host, origin):
     if origin == 'operator':
         host.arq.on_host_disconnect()
     else:
-        for _ in range(19):
+        # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd), N5TW
+        # 12-16 21:17Z: P1's retry count no longer ends the link; the stock
+        # MAXErr of 70 undecoded cycles does, and only then.
+        for cycle in range(70):
             host.tick()
             if host.arq._qrt_pending:
                 break
+        assert cycle == 69 and host.arq.p1_link_lost
         assert any('max retries' in line for line in host.log_lines)
     assert host.arq._qrt_pending
     assert host.arq.state == State.CONNECTED

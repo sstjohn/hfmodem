@@ -33,6 +33,8 @@ class RetiredLogbookTests(unittest.TestCase):
                     for route in routes:
                         page = root/route
                         text = page.read_text()
+                        if route.startswith('logbook/') and f'<link rel="canonical" href="{build.SITE}{route[:-len("index.html")]}">' in text:
+                            continue  # A grown ledger reuses this browse route as a real page.
                         self.assertIn('<meta http-equiv="refresh" content="0; url=/">', text)
                         self.assertIn('location.replace("/")', text)
                         self.assertIn(f'<link rel="canonical" href="{build.SITE}">', text)

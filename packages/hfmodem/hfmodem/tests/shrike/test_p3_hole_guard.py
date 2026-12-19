@@ -371,7 +371,9 @@ def test_a_frame_that_corrects_a_hole_moves_the_aim_with_the_grid(tmp_path):
     slot = onair._p3_place_reply(g, tx, round((phase + PLACED_N - g.anchor) / CYCLE)) + 3
     tx.aim(g, slot)
     aimed = tx.boundary
+    # The stamps that stepped are the output's: `_CycleEvidence` notes both.
     g.note_capture_step(4800, at=1540000)
+    g.note_output_slip(4800)
     g.cycles += 1
     g.note_p3_packet(phase + CYCLE - 4800, 39120, CYCLE, swapped=False, identity=identity)
     assert tx.boundary == g.boundary(slot) == aimed - 4800

@@ -20,6 +20,8 @@ quiet channel, so the seconds it never heard have to sit next to that verdict.
 
 from __future__ import annotations
 
+import heapq
+import math
 import queue
 import sys
 import threading
@@ -44,6 +46,10 @@ DISPATCHES = (WHOLE_BAND, PER_TRACK, BOTH)
 #: have decoded before it goes out alone: the same frame from two decoders
 #: sits within 0.8 s.
 HOLD_S = 1.0
+#: The longest a live detection waits for every decoder to pass its time. Each
+#: runner says how far it has decoded, and a detection is said once all of them
+#: have passed it; a runner that falls behind cannot hold the console past this.
+ORDER_S = 15.0
 
 _CLOCK_NOTE = {
     WALL_CLOCK: "local wall clock, when the audio arrived",
@@ -115,6 +121,7 @@ def run(source: AudioSource, specs: Iterable[MonitorSpec], *,
                           backlog_s=backlog_s, lossy=live) if per_track else None)
     monitors = whole + ([fanout] if fanout else [])
     merge = _Merge(fanout) if whole and fanout else None
+    order = _Order(monitors, ORDER_S if live else math.inf, merge)
     view = ActivityView(window_s=window_s)
 
     for m in monitors:
@@ -135,7 +142,7 @@ def run(source: AudioSource, specs: Iterable[MonitorSpec], *,
             stream_t = (t0 + len(pcm) // 2) / FS
             for m in monitors:
                 m.feed(t0, pcm)
-            _drain(detections, view, sinks, merge)
+            _drain(detections, view, sinks, merge, order)
             if not warned_dropping and any(m.dropped_samples for m in monitors):
                 warned_dropping = True
                 print("# WARNING: a monitor is behind the stream and is dropping "
@@ -161,7 +168,7 @@ def run(source: AudioSource, specs: Iterable[MonitorSpec], *,
         grace = 0.5 if interrupted else drain_timeout
         short = [m.spec.name if m is not fanout else "a track's decoder"
                  for m in monitors if not m.stop(grace)]
-        _drain(detections, view, sinks, merge, final=True)
+        _drain(detections, view, sinks, merge, order, final=True)
         if short and not interrupted:
             print(f"# WARNING: {', '.join(short)} still had audio to decode after "
                   f"{grace:g}s and was killed — detections at the end of this "
@@ -221,6 +228,46 @@ class _Merge:
         return [self.fanout.place(d) for d in due]
 
 
+class _Order:
+    """Detections said in on-air order, whichever decoder finished first.
+
+    Every runner decodes in blocks of its own length and lags the stream by its
+    own amount, and one runner's passes over a block finish out of order with
+    each other, so detections reach the queue out of order. Each is held until
+    every monitor that says how far it has decoded (``decoded_s``) has passed
+    its time, or for ``bound_s`` of wall time. A whole-band detection ``merge``
+    still holds for its twin holds everything after it too. One that arrives
+    behind a detection already said, from a runner that never reports or one
+    that overran the bound, is said at once rather than held or lost.
+    """
+
+    def __init__(self, monitors, bound_s: float = ORDER_S, merge: _Merge | None = None,
+                 clock=time.monotonic) -> None:
+        self.monitors, self.bound_s, self.merge, self.clock = monitors, bound_s, merge, clock
+        self.held: list[tuple[float, int, float, Detection]] = []
+        self.taken = 0
+        self.said = -math.inf
+
+    def take(self, ds: Iterable[Detection]) -> None:
+        now = self.clock()
+        for d in ds:
+            heapq.heappush(self.held, (d.t, self.taken, now, d))
+            self.taken += 1
+
+    def release(self, final: bool = False) -> list[Detection]:
+        told = [m.decoded_s for m in self.monitors if m.decoded_s is not None]
+        held = [d.t for d in self.merge.held] if self.merge else []
+        upto = math.inf if final else min(told + held, default=math.inf)
+        due = self.clock() - self.bound_s
+        upto = max([upto, self.said] + [t for t, _, at, _ in self.held if at <= due])
+        out = []
+        while self.held and self.held[0][0] <= upto:
+            out.append(heapq.heappop(self.held)[3])
+        if out:
+            self.said = max(self.said, out[-1].t)
+        return out
+
+
 def _dispatched(fanout: Channelizer) -> list[str]:
     return [f"# per track: {fanout.seen} tracks, {len(fanout.started)} decoders "
             f"started, {fanout.peak} at most at once (cap {fanout.cap})",
@@ -229,7 +276,7 @@ def _dispatched(fanout: Channelizer) -> list[str]:
 
 def _drain(q: "queue.Queue[Detection]", view: ActivityView,
            sinks: list[Callable[[Detection], None]], merge: _Merge | None = None,
-           final: bool = False) -> None:
+           order: _Order | None = None, final: bool = False) -> None:
     out: list[Detection] = []
     while True:
         try:
@@ -239,6 +286,9 @@ def _drain(q: "queue.Queue[Detection]", view: ActivityView,
         out += merge.take(d) if merge else [d]
     if merge:
         out += merge.release(final)
+    if order:
+        order.take(out)
+        out = order.release(final)
     for d in out:
         view.add(d)
         for sink in sinks:

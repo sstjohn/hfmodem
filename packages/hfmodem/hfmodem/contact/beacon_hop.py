@@ -27,8 +27,13 @@ def hop_words(words, usage, protocols=None):
         band, last = band_number(word), words[at - 1] if at else None
         if at == 0 and word.lower() == 'auto':
             auto = True
-        elif word.lower() == 'every' and at == len(words) - 2 and words[-1].isdigit():
-            minutes = int(words[-1])
+        elif word.lower() == 'every':
+            interval = words[at + 1:]
+            if len(interval) == 2 and interval[1].lower() in ('min', 'minutes'):
+                interval = interval[:1]
+            if len(interval) != 1 or band_number(interval[0]) is None:
+                raise ValueError(f"didn't understand {word!r} in /beacon hop; use {usage}")
+            minutes = band_number(interval[0])
             break
         elif protocols and protocol is None and word.lower() in protocols:
             protocol = protocols[word.lower()]

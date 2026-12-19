@@ -625,7 +625,7 @@ def run_attempt(cmd: list[str], window: float, cat: Cat,
                 # An attempt's output is summarised when it ends, which is far too late
                 # for an alarm: on 2026-07-28 the child shouted TRANSMITTER MAY BE STUCK
                 # into this pipe for eight seconds while the terminal showed nothing and
-                # the operator found it at the radio. Alarms are marked `***`, and they
+                # it was found at the radio. Alarms are marked `***`, and they
                 # go through now.
                 # A dead console must not end the reader: the transcript still has to be
                 # written and the pipe drained, or the child blocks on a full pipe.

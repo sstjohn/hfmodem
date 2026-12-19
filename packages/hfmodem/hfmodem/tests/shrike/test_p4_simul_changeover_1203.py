@@ -144,9 +144,9 @@ def test_simultaneous_offer_yields_to_peer_packets_and_answers_every_slot():
         keys.append(m.keyed())
         rx.note_emission(Emission(Kind.WORD, Role.IRS, due, .244))
         rx.sync_peer_watch(m.peer_watch, receiving=True)
-    # Each read copy draws the word the register is not, c3's repeats too
-    # (mon 4064.474 X27, 4068.219 V27).
-    assert [p.word for p in keys[1:]] == ['V27', 'X27'] * 3 + ['V27']
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: c3's copies
+    # retain X27 after the distinct c2 took V27.
+    assert [p.word for p in keys[1:]] == ['V27'] + ['X27'] * 6
     assert a._buffer_raw == queued and a.tx_acked_bytes == 0
     assert m.peer_phase.onset == recorded_packets()[-1].stream_sample
 
@@ -282,13 +282,11 @@ def test_driver_reads_witness_packets_through_breakin_and_keys_only_between_them
         # the trunk repeat-request answer in the same short slot.
         assert [k for k in keys if k['purpose'] == 'repeat-request']
     assert len(keys) == len(slots)
-    # The 0x41 offer draws the request in its slot, never an ack word (k0003
-    # 1458.161, S2 108.380); every decoded copy after it draws the word the
-    # register is not, c3's repeats included (mon 4068.219 V27 to a repeat
-    # answered X27), and the unread copy keys the register again.
+    # The 0x41 offer draws the request (k0003 1458.161, S2 108.380).
+    # Class B / rule 3, KB5LZK 05:33Z and WS8EOC-80 12-17
+    # 14:14:47Z: c3's checked and unread copies retain taking X27.
     assert (keys[1]['kind'], keys[1]['status']) == (Kind.BODY, 0x40)
-    alternate = ['V27', 'X27'] * len(slots)
-    words = alternate[:2] + ['X27'] + alternate[:len(slots) - 5] if unread_repeat else alternate[:len(slots) - 2]
+    words = ['V27'] + ['X27'] * (len(slots) - 3)
     assert [k['word'] for k in keys[2:]] == words
     for n, key in zip(slots, keys):
         assert key['at'] == pytest.approx(meta['local_first_onset_sample'] + n * 60000 + at(.926), abs=at(.002))

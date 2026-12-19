@@ -23,25 +23,47 @@ def turn(name, monkeypatch, **options):
     capture, body_at = TURNS[name]
     monkeypatch.setitem(tapes.CAPTURES, name, capture)
     probe = tapes.replay(name, **options)
-    after = keyed(probe, body_at - .01, body_at + 20)
+    after = keyed(probe, body_at - .01, body_at + 45)
     hand_back = after[0]
     assert (hand_back['kind'], hand_back['state'], hand_back['status']) == ('body', 'ISS_HANDBACK', 0x40)
     assert round(hand_back['at'] / FS, 3) == body_at
     assert any(e['event'] == 'handback-seed' for e in probe.link_events)
-    slots = [e['at'] for e in after]
-    assert all(b - a == round(1.25 * FS) for a, b in zip(slots, slots[1:]))
+    for a, b in zip(after, after[1:]):
+        # Rule 1: the chirp's first sample includes its 242-sample onset;
+        # later chirps keep the 3.750 s long-class raster.
+        spacing = round((3.75 if a['kind'] in ('long', 'chirp') else 1.25) * FS)
+        if a['kind'] == 'short' and b['kind'] == 'chirp':
+            spacing += 242
+        assert b['at'] - a['at'] == spacing
     return after[1:]
 
 
 @pytest.mark.parametrize('name', TURNS)
 def test_the_ladder_follows_the_hand_back_body_in_every_slot(name, monkeypatch):
     after = turn(name, monkeypatch, p4_turn_entry='ladder')
-    ladder = after[:8]
-    assert [(e['kind'], e['value'], e['state']) for e in ladder] == [('short', 13, 'ISS_LADDER')] * 8
-    # Each repeat takes the other header (12-11 K4MSU 04:26Z v38 at 11.308, 12.558).
-    assert [e['header'] for e in ladder] == ['A', 'B'] * 4
-    # The unanswered ladder returns to the hold, never closing the link.
-    assert after[8]['kind'] == 'normal' and after[8]['state'] == 'ISS_HOLD'
+    # Rows 3/46: o0802 1716.160-1723.666, mon 4000.717-4008.223
+    # walk down under unchanged V27; v53/A,B precede the chirp (mon).
+    ladder = after[:6]
+    assert [(e['kind'], e['value'], e['state']) for e in ladder] == [
+        ('short', value, 'ISS_LADDER') for value in (13, 13, 49, 49, 53, 53)]
+    assert [e['header'] for e in ladder] == ['A', 'B', 'A', 'B', 'A', 'B']
+    # Class B / rows 18/26 (k0003 1488.061) and coordinator audit 4:
+    # the old empty chirp-only suffix skipped the normal offer and its cap.
+    # Its exact owned-slot cadence remains asserted by turn(). The empty
+    # normal offer gets three copies; its descent goes behind announcing
+    # shorts (rows 4/14/16, S1 92.100 Z27 -> v8 -> v59), and each V27, a
+    # plain take of the announcer, announces again at the next counter.
+    # WS8EOC never answered U27, so the walk reaches the chirp floor.
+    packets = after[6:]
+    assert len(packets) >= 14
+    forms = [('normal', None)] * 3 + [
+        ('short', value) for value in (8, 59, 63, 51, 55) for _ in 'AB'] + [('chirp', None)] * 30
+    assert [(e['kind'], e.get('value')) for e in packets] == forms[:len(packets)]
+    assert [e['header'] for e in packets[3:13]] == ['A', 'B'] * 5
+    assert all((e['status'], e['payload'], e['purpose']) == (0x41 if e['kind'] == 'normal' else 0x43, '', 'fill')
+               for e in packets if e['kind'] != 'short')
+    assert all(e['state'] == {'normal': 'ISS_HOLD', 'short': 'ISS_LADDER'}.get(e['kind'], 'ISS_DATA')
+               for e in packets)
     assert not any(e['state'] == 'ISS_CLOSE' for e in after)
 
 
@@ -79,6 +101,34 @@ def test_an_empty_turn_runs_the_sl5_ladder_and_offers_the_turn_back():
         last = step(m, answer, last)
     assert (last.kind, last.status, last.state) == (Kind.NORMAL, 0x40, State.ISS_HOLD)
     assert m.ladder == (13, 60)
+
+
+@pytest.mark.parametrize('heard', ['V27', None])
+@pytest.mark.parametrize('queued', [b'', b'A' * 80])
+def test_row3_unchanged_or_unheard_answers_walk_down_with_or_without_source(heard, queued):
+    # Row 3, o0802 1716.160-1723.666: short A/B pairs step down
+    # without spending thirty copies at each rung; mon repeats v53 on B.
+    m, last = seeded('long', queued)
+    for value, header in ((13, 'A'), (13, 'B'), (49, 'A'), (49, 'B'), (53, 'A'), (53, 'B')):
+        assert (last.kind, last.value, last.header) == (Kind.SHORT, value, header)
+        if heard is None:
+            due = last.stream_sample + round(1.25 * FS)
+            assert m.armed_repeat() == due
+            m._repeat(due - m.lead, silent=True)
+            assert m._next.stream_sample == due
+            if header == 'A':
+                assert m.armed_repeat() == due
+            last = m.keyed()
+        else:
+            last = step(m, heard, last)
+    # Class B / rows 18/26, k0003 1488.061: an empty sender offers
+    # NORMAL after the ladder; the old empty-chirp assertion was local policy.
+    assert last.kind == (Kind.CHIRP if queued else Kind.NORMAL)
+    assert last.status == (0x61 if queued else 0x41)
+    assert last.payload == queued[:22]
+    if not queued:
+        assert last.state == State.ISS_HOLD and last.purpose == 'fill'
+    assert m.outbox.arq.tx_acked_bytes == 0
 
 
 def test_queued_long_data_runs_13_60_and_keys_the_long_at_c2():

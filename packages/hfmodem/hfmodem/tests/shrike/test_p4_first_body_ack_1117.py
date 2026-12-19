@@ -8,9 +8,8 @@ long. Either turn entry now takes that V27 as the body's ack unless a V27 word
 granted the turn; after a V27 grant only the ladder entry for a long does
 (test_p4_ack_rule_1121).
 
-As IRS we answered a repeated packet with the same word until the link ended
-(WS8EOC c3 x41 under V27, K4MSU c0 x10 under X27). A read repeat draws the word
-the register is not (mon 4064.474 X27, 4068.219 V27 to one chirp)."""
+As IRS a repeat retains its taking word (WS8EOC-80 12-17 14:14:47Z;
+KB5LZK-80 12-16 05:33Z)."""
 
 from hfmodem.shrike.p4receiver import Kind
 from hfmodem.shrike.p4turn import State
@@ -68,9 +67,10 @@ def answers(arm):
     return out
 
 
-def test_read_repeats_alternate_the_plain_words():
-    # Five copies of c0, then c1 A, c1 B, c2 A, c2 B, c2 B.
-    assert answers('2200') == [('X27', None), ('V27', None)] * 5
+def test_read_repeats_keep_their_taking_words():
+    # Class B / rule 3, KB5LZK 05:33Z and WS8EOC-80 12-17
+    # 14:14:47Z: five c0 copies, two c1 copies, then three c2 copies.
+    assert answers('2200') == [('X27', None)] * 5 + [('V27', None)] * 2 + [('X27', None)] * 3
 
 
 TAPES = {
@@ -83,6 +83,20 @@ STOCK_TURN = dict(p4_turn_entry='ladder')
 def replay(name, monkeypatch, **options):
     monkeypatch.setitem(tapes.CAPTURES, name, TAPES[name])
     return tapes.replay(name, **options)
+
+
+def assert_body_faildown(keys):
+    # Class B / row 16, B1 22:35.217 -> Z27 -> v53 -> chirp c1;
+    # coordinator FAILDOWN gives BODY three copies, not seven. These fixed
+    # gateway tapes cannot predict the peer's response past the changed cut.
+    assert [(e['kind'], e['state']) for e in keys] == (
+        [(Kind.BODY, State.ISS_DATA)] * 3
+        + [(Kind.SHORT, State.ISS_LADDER)] * 2
+        + [(Kind.CHIRP, State.ISS_DATA)])
+    bodies, shorts, chirp = keys[:3], keys[3:5], keys[5]
+    assert all((e['status'], e['payload']) == (0, REPLY.hex()) for e in bodies)
+    assert [(e['value'], e['header']) for e in shorts] == [(53, 'A'), (53, 'B')]
+    assert (chirp['status'], bytes.fromhex(chirp['payload'])) == (0x61, REPLY[:22])
 
 
 def test_ws8eoc_2208_first_body_of_the_turn_goes_on_to_13_under_the_ladder_entry(monkeypatch):
@@ -99,17 +113,18 @@ def test_ws8eoc_2208_first_body_of_the_turn_goes_on_to_13_under_the_ladder_entry
     assert any(e['event'] == 'IssAck' and e['word'] == 'V27' and e['verdict'] == 'ack'
                and 103.9 < e['at'] / FS < 104.4 for e in probe.link_events)
     default = keyed(replay('ws8eoc-2208', monkeypatch), 101.9, 111.)
-    assert [(e['kind'], e['state'], e['status']) for e in default] == (
-        [('body', 'IRS_BREAKIN', 0x40)] + [('body', 'ISS_DATA', 0)] * 7)
+    assert (default[0]['kind'], default[0]['state'], default[0]['status']) == (
+        Kind.BODY, State.IRS_BREAKIN, 0x40)
+    assert_body_faildown(default[1:])
     assert round(default[0]['at'] / FS, 3) == 101.932
 
 
 def test_k4msu_0518_first_body_after_the_v27_grant_goes_on_to_13(monkeypatch):
     default = keyed(replay('k4msu-0518', monkeypatch), 64., 72.5)
-    assert [(e['kind'], e['state']) for e in default] == [('body', 'ISS_DATA')] * 7
+    assert_body_faildown(default)
     after = keyed(replay('k4msu-0518', monkeypatch, **STOCK_TURN), 64., 72.5)
-    # The gateway's V27 again answers nothing: v13 A and B, v49 A and B, v53,
-    # then the chirp (mon 4000.717-4008.223).
+    # Row 3, mon 4000.717-4008.223: unchanged V27 takes nothing;
+    # v53 must key A and B before the chirp, as v13 and v49 do.
     assert [(e['kind'], e['value'], e['header']) for e in after] == [
         ('body', None, 'A'), ('short', 13, 'A'), ('short', 13, 'B'), ('short', 49, 'A'),
-        ('short', 49, 'B'), ('short', 53, 'A'), ('chirp', None, 'A')]
+        ('short', 49, 'B'), ('short', 53, 'A'), ('short', 53, 'B')]

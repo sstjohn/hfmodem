@@ -68,7 +68,9 @@ def test_recorded_ladder_keeps_key_positions_and_survives_every_answer(arm):
             keys.append(m.keyed().stream_sample)
     assert m.last.value == 38 and m.state == State.ISS_LADDER
     if seq['words'][-1]['word'] == 'Z27':
-        assert m.repeats == 0
+        # Class B / audit 1, rows 3/46: the nine recorded v38 keys
+        # spent eight repeats; Z27 refuses and cannot forgive those copies.
+        assert m.repeats == 8
     else:
         assert m._blocked_redue  # The recorded Y27 ends the bare-word ladder.
 
@@ -138,13 +140,17 @@ def test_v38_x27_is_an_answer_but_does_not_release_data():
         proposal = m.decide(due-m.lead)
         assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, header)
         m.keyed()
+    # The ten-slot opening wait is no stock link-loss limit (P1 facts
+    # section 7, rows 46-51): past it the rung keeps going, and only the
+    # driver's undecoded cycles end the link.
     deadline = FS+round(11*1.25*FS)
-    m.silence(deadline-1)
-    assert m.decide(deadline-1) is None
-    assert m.state == State.ISS_LADDER
     m.silence(deadline)
     assert m.decide(deadline) is None
-    assert m.state == State.DOWN and m.reason == 'opening wait expired'
+    due = m.last.stream_sample + round(1.25*FS)
+    m.silence(due-m.lead)
+    proposal = m.decide(due-m.lead)
+    assert (proposal.kind, proposal.value, proposal.repeat) == (Kind.SHORT, 38, True)
+    assert m.state == State.ISS_LADDER and m.reason is None
 
 
 def test_2055_late_answer_credits_the_short_already_repeated():
@@ -160,7 +166,9 @@ def test_2055_late_answer_credits_the_short_already_repeated():
     m.observe(word(h['word'], h['onset_sample'], outcome=Registered.CONFIRMED,
                    replaced=early.observation, answered=h['answered'], responds_to=h['responds_to']),
               now=second['audio_start']+round(.1*FS))
-    assert m.retry_budget()[0] == 0
+    # Class B / audit 1: the recorded refusal leaves both v7 keys
+    # counted, so this late read cannot reset the repeat to zero.
+    assert m.retry_budget()[0] == 1
     assert m._next is None
 
 
@@ -173,21 +181,25 @@ def test_2031_late_repeat_stays_on_the_peer_raster():
     assert m.decide(now).stream_sample == h['onset_sample']+round((m.t[Kind.BODY]+1.25)*FS)
 
 
-def test_silence_is_still_bounded_and_stale_words_cannot_reset_it():
+def test_silence_and_stale_words_leave_the_opening_to_the_link_loss_limit():
     m = opening()
     m._short(FS, 0, repeat=True)
     m.keyed()
     m._short(2*FS, 0, repeat=True)
     m.keyed()
     at = round(.94*FS)
+    assert m.repeats == 2
     m.observe(word('Z27', at, responds_to=0), now=2*FS)
-    assert m.repeats == 1
-    for _ in range(8):
+    # Row 34, k0078b V27 x30: stale words cannot reset the budget.
+    assert m.repeats == 2
+    # A spent try budget no longer closes a link (P1 facts section 7, rows
+    # 46-51): the rung keeps going until the driver's undecoded cycles end it.
+    for _ in range(30):
         m.silence(m.last.stream_sample+round(.9*FS))
-        if m.state == State.DOWN:
-            break
-        m.keyed()
-    assert m.reason == 'retry budget exhausted'
+        assert m.state == State.ISS_LADDER
+        proposal = m.keyed()
+        assert (proposal.kind, proposal.value) == (Kind.SHORT, 7)
+    assert m.reason is None and m.retry_budget()[0] >= 30
 
 
 @pytest.mark.parametrize('name', ['T27', 'X27', 'Z27'])

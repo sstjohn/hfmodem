@@ -306,8 +306,8 @@ def test_a_listen_longer_than_the_admission_window_is_refused(radio_answers, cap
 
 def test_no_channel_and_no_dial_is_refused(capsys):
     """The dial would be whatever the rig was last left on. On 2026-08-13 four
-    attempts went out that way, some across the PACTOR channels, and the
-    operator caught it at the rig where no log would have."""
+    attempts went out that way, some across the PACTOR channels, caught at the
+    rig where no log would have."""
     rc = onair.main(["--mycall", "W9SSJ", "--transmit", "--ptt-device", FAKE_DEV,
                      "--line-ptt", "--rigctld", "127.0.0.1:4532"])
     assert rc == 2

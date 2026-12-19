@@ -583,3 +583,43 @@ def test_help_explains_graceful_and_immediate_close_without_transmitting():
     assert any('/bye sends a graceful goodbye; /stop aborts' in line for line in desk.said)
     assert any('/quit closes and exits without waiting for delivery' in line for line in desk.said)
     assert desk.texts == texts
+
+
+def burst_ending_at(desk, seconds):
+    """The station runtime's readback: HIGH until the burst keyed before the abort ends."""
+    end = desk.host.now + seconds
+    desk.session.line_state = lambda: desk.host.now < end
+
+
+def test_stop_waits_out_the_burst_keyed_before_the_abort_and_resumes_monitoring():
+    desk = stuck_desk(**{'ABORT': ['OK', 'PTT OFF']})
+    burst_ending_at(desk, .9)
+    desk.session.command('/stop')
+    desk.drive()
+    assert desk.session._close_failed is None
+    assert desk.flow.state is v.State.MONITORING
+    assert desk.session.line_state() is False
+
+
+def test_stop_still_stops_the_runtime_on_a_line_that_stays_high():
+    desk = stuck_desk(**{'ABORT': ['OK', 'PTT OFF']})
+    desk.line = True
+    start = desk.host.now
+    desk.session.command('/stop')
+    with pytest.raises(v.HostError, match='keying line remains HIGH after close; cannot resume monitoring'):
+        desk.drive()
+    assert desk.host.now - start >= v.UNKEY_SETTLE_S
+
+
+def test_quit_waits_out_a_burst_still_keyed_at_close():
+    desk = Desk(**{'ABORT': ['OK', 'PTT OFF']})
+    burst_ending_at(desk, .9)
+    desk.session.quit()
+    assert desk.session.line_state() is False
+
+
+def test_quit_still_stops_on_a_line_high_past_the_settle_bound():
+    desk = Desk(**{'ABORT': ['OK', 'PTT OFF']})
+    burst_ending_at(desk, v.UNKEY_SETTLE_S + 30)
+    with pytest.raises(v.HostError, match='keying line remains HIGH after close; stopping runtime'):
+        desk.session.quit()

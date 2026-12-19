@@ -9,7 +9,7 @@ import pytest
 from hfmodem.shrike import onair, p4shorttx, p4words
 from hfmodem.shrike.p4observation import Kind, Registered
 from hfmodem.shrike.p4receiver import Emission, Role
-from hfmodem.shrike.p4turn import P4Turn, State
+from hfmodem.shrike.p4turn import CYCLE as CYCLES, P4Turn, State
 from hfmodem.tests.shrike.test_p4turn import FS, machine, word
 from hfmodem.tests.shrike.test_p4_data_turn_0930 import CYCLE, T, receive, sending
 from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
@@ -60,38 +60,65 @@ def test_0058_v27_seed_never_delivers_a_later_packet():
     m._first_data = False
     m._heard = 'V27'
     original = a._buffer_raw
-    for _ in range(12):
+    first = m.last
+    # Class B, row 16 B1 22:35.217 and FAILDOWN (41930659e, 0b56f8fc8):
+    # unchanged V27 is still a keying peer, but three BODY copies spend
+    # the form (v53 A/B, then chirp c1), never the source.
+    forms = [(Kind.BODY, None, 'A')]*2 + [(Kind.SHORT, 53, 'A'), (Kind.SHORT, 53, 'B')]
+    for kind, value, header in forms + [(Kind.CHIRP, None, 'A')]*36:
         last = m.last
         m.observe(word('V27', last.stream_sample+T, responds_to=last.stream_sample),
                   now=last.stream_sample+T+12000)
-        assert m.counter == 0 and a._buffer_raw == original
+        assert a._buffer_raw == original and a.tx_acked_bytes == 0
         assert m.state != State.ISS_HOLD
-        p = m.decide(last.stream_sample+CYCLE-m.lead)
-        if m.state in (State.DOWN, State.ISS_CLOSE) or p and p.state == State.ISS_CLOSE:
-            break
-        assert p and p.payload == last.payload and p.status == 0
+        due = last.stream_sample+round(CYCLES[last.kind]*FS)
+        p = m.decide(due-m.lead)
+        assert (p.kind, p.value, p.header, p.stream_sample) == (kind, value, header, due)
+        if kind == Kind.BODY:
+            assert (p.payload, p.status, p.state) == (first.payload, 0, State.ISS_DATA)
+        elif kind == Kind.CHIRP:
+            assert (p.payload, p.status & 3, p.state) == (first.payload[:22], 1, State.ISS_DATA)
         m.keyed()
-    else:
-        pytest.fail('V27 resend loop exceeded data budget')
+    # Class B / standing rule, N5TW 21:17Z (27e2193dd): sixteen silent
+    # cycles no longer close; the chirp stays owed on its own slot.
+    for i in range(16):
+        due = m.last.stream_sample+round(3.75*FS)
+        m.silence(due-m.lead)
+        p = m.decide(due-m.lead)
+        assert p is not None and p.stream_sample == due
+        assert a._buffer_raw == original and a.tx_acked_bytes == 0
+        assert (p.kind, p.payload, p.state) == (Kind.CHIRP, first.payload[:22], State.ISS_DATA)
+        m.keyed()
+    assert m.close_context is None
 
 
-def test_two_z27_refusals_close_without_committing():
+def test_two_z27_refusals_keep_the_configured_body_without_committing():
+    # Class B / row 16 B1 22:35.217 -> Z27 -> v53 -> chirp c1:
+    # the old BODY-only retention was our policy. Refusal spends no source.
     m, a = sending()
-    for i in range(2):
-        last = m.last
-        m.observe(word('Z27', last.stream_sample+T, responds_to=last.stream_sample),
-                  now=last.stream_sample+T+12000)
-        # A duplicate registration cannot spend another refusal.
-        m.observe(word('Z27', last.stream_sample+T, responds_to=last.stream_sample,
-                       outcome=Registered.DUPLICATE))
-        p = m.decide(last.stream_sample+CYCLE-m.lead)
-        assert m.counter == 0 and a._buffer_raw == 6
-        if i == 0:
-            assert p.payload == b'F> 3B\r' and p.status == 0
-            m.keyed()
+    body = m.last
+    refusal = word('Z27', body.stream_sample+T, responds_to=body.stream_sample)
+    m.observe(refusal, now=body.stream_sample+T+12000)
+    p = m._next
+    assert (p.kind, p.value, p.header, p.stream_sample) == (
+        Kind.SHORT, 53, 'A', body.stream_sample+CYCLE)
+    m.observe(word('Z27', body.stream_sample+T, responds_to=body.stream_sample,
+                   outcome=Registered.DUPLICATE))
+    assert m._next is p
+    assert a._buffer_raw == 6 and a.tx_acked_bytes == 0
+    assert (m.outbox.inflight or b'')+bytes(a._outbuf) == b'F> 3B\r'
+    for header in ('B', None):
+        previous = m.keyed()
+        m.observe(word('Z27', previous.stream_sample+T, responds_to=previous.stream_sample),
+                  now=previous.stream_sample+T+12000)
+        p = m.decide(previous.stream_sample+CYCLE-m.lead)
+        if header is not None:
+            assert (p.kind, p.value, p.header) == (Kind.SHORT, 53, header)
         else:
-            assert p.state == State.ISS_CLOSE and p.status == 0x20 and not p.payload
-            assert not m.outbox.inflight and bytes(a._outbuf) == b'F> 3B\r'
+            assert (p.kind, p.status & 3, p.payload) == (Kind.CHIRP, 1, b'F> 3B\r')
+        assert a._buffer_raw == 6 and a.tx_acked_bytes == 0
+        assert (m.outbox.inflight or b'')+bytes(a._outbuf) == b'F> 3B\r'
+        assert m.close_context is None
 
 
 @pytest.mark.parametrize('answered', [False, True])
@@ -257,23 +284,38 @@ def test_0058_v27_to_the_recorded_first_body_settles_it_once(monkeypatch):
     assert tx.p4_link_host.arq._buffer_raw == 0
     after = sent[1]
     assert (after.kind, after.state, after.status) == (Kind.NORMAL, State.ISS_HOLD, 1)
-    close = next(p for p in sent if p.state == State.ISS_CLOSE)
-    assert close.kind == Kind.BODY and close.status == 0x20
-    assert m.state == State.DOWN and m.reason == 'close acknowledged'
+    # Standing rule (27e2193dd): with no application end there is no close;
+    # the drained sender hands the turn back and holds it to the replay's end.
+    assert not any(p.state == State.ISS_CLOSE for p in sent)
+    assert (sent[2].kind, sent[2].state, sent[2].status) == (Kind.BODY, State.ISS_HANDBACK, 0x40)
+    assert m.state == State.DOWN and m.reason == 'session ceiling'
     assert sum(r.get('word') == 'V27' and not r['provisional'] for r in tx.p4_probe.heard) >= 2
 
 
 @pytest.mark.parametrize('arm,counter,index,reply', [('0117', 2, 2, 'Z27')])
-def test_recorded_refusals_end_data_loop_without_settlement(monkeypatch, arm, counter, index, reply):
+def test_recorded_refusals_keep_data_owned_without_settlement(monkeypatch, arm, counter, index, reply):
+    # Class B / row 16 B1 22:35.217 -> Z27 -> v53 -> chirp c1:
+    # this c2 BODY refusal advances only the announcing counter to c3;
+    # the old nine-copy BODY policy had no stock authority.
     m, tx, sent, payload = replay_data_turn(monkeypatch, arm, counter, index)
     start = sent[0].stream_sample
-    assert m.counter == counter and tx.p4_link_host.arq._buffer_raw == len(payload)
-    assert all(p.status == counter and p.payload == payload for p in sent if p.payload)
+    assert m.counter == (counter+1) % 4
+    assert tx.p4_link_host.arq._buffer_raw == len(payload)
+    assert tx.p4_link_host.arq.tx_acked_bytes == 0
+    assert (m.outbox.inflight or b'')+bytes(tx.p4_link_host.arq._outbuf) == payload
+    assert (sent[0].kind, sent[0].status, sent[0].payload) == (Kind.BODY, counter, payload)
+    assert [(p.kind, p.value, p.header) for p in sent[1:3]] == [
+        (Kind.SHORT, 55, 'A'), (Kind.SHORT, 55, 'B')]
+    assert len(sent) == 5
+    assert all(p.kind == Kind.CHIRP and p.status & 3 == (counter+1) % 4
+               and p.payload == payload[:22] for p in sent[3:])
+    # Keyed shorts retain their nominal keys; the omitted 46 samples
+    # leave a +60242 first-chirp transition, then exact 180000 samples.
+    assert [p.stream_sample-start for p in sent] == [
+        0, CYCLE, 2*CYCLE, 3*CYCLE+242, 6*CYCLE+242]
     assert not any(p.state == State.ISS_HOLD for p in sent)
     assert sum(r.get('word') == reply and not r['provisional'] for r in tx.p4_probe.heard) >= 2
-    assert len([p for p in sent if p.payload]) == 2  # original + one resend
-    close = next(p for p in sent if p.state == State.ISS_CLOSE)
-    assert close.status == 0x20 and close.stream_sample == start+2*CYCLE
+    assert m.close_context is None and m.reason == 'capture ended'
 
 
 @pytest.mark.parametrize('speculative', [False, True])

@@ -38,16 +38,11 @@ class BBSClient:
         self.offer = None
 
     def guard(self):
-        self.session.require_service('files', operator=True)
-        from .vchat import HostError, State
+        self.session.require_service('files', operator=True, settled=True)
+        from .vchat import HostError
         s, c = self.session, self.session.client
-        if (c.closed or not c.connected or s._closing or s.flow.state is not State.CONNECTED):
+        if c.closed or not c.connected or s._closing:
             raise HostError('BBS file evidence requires an established link')
-        if s.on_calling_channel() and not s.bbs_on_calling():
-            raise HostError('BBS file evidence requires QSY off the calling frequency')
-        if (s.bbs_host.active or s.steps is not None or s._opening or s.email.waiting or s.mail_ack.busy or s.parking.active
-                or c.pending or c.ptt or s._data_status()[0]):
-            raise HostError('BBS file evidence requires other exchanges and transmission to settle')
 
     def _new_capture(self, seconds):
         s = self.session
@@ -66,25 +61,34 @@ class BBSClient:
             self.session._error(error)
             self.stop(f'file evidence I/O failed: {error}')
 
-    def request_offer(self, selection):
+    def selection_name(self, selection):
         from .vchat import HostError
-        self.guard()
         s, c = self.session, self.session.client
-        if self.active:
-            raise HostError('A BBS file evidence operation is already active')
-        if self.list_generation != c.link_generation or not self.entries:
-            raise HostError('Run /bbs list on this link before selecting a file')
+        listed = self.list_generation == c.link_generation and bool(self.entries)
         if selection.isdecimal():
+            if not listed:
+                raise HostError('no directory on this link; name the file')
             n = int(selection)
             if not 1 <= n <= len(self.entries):
                 raise ValueError('BBS file number is outside the current directory')
             name = self.entries[n - 1].name
         else:
-            if selection not in {entry.name for entry in self.entries}:
-                raise ValueError('Filename is not in this link\'s BBS directory')
+            if not listed or selection not in {entry.name for entry in self.entries}:
+                from .chat_services import warn
+                warn(s, f'{selection} is not from a listing on this link')
             name = selection
         # Use the offer parser's conservative flat-name policy before emitting BG.
         parse_offer(f'<SF:{name}|0|{"0" * 32}>')
+        return name
+
+    def request_offer(self, selection):
+        self.guard()
+        s, c = self.session, self.session.client
+        name = self.selection_name(selection)
+        if self.waiting:
+            from .chat_services import warn
+            warn(s, 'a file offer request is pending; replacing its wait')
+            self.end('operator requested another file')
         self.requested, self.generation, self.dial = name, c.link_generation, s.flow.dial
         self.offer = None
         self.failure = None

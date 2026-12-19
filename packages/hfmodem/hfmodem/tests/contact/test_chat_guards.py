@@ -53,7 +53,7 @@ def test_every_mutation_rechecks_generation_and_authority_on_real_owner(tmp_path
 
 @pytest.mark.parametrize('action', (
     s.ChatCall('INVALID!', None, False), s.ChatAnswer(999), s.ChatCQ(999, False),
-    s.ChatQSY(999), s.ChatSend('<BLR>'), s.ChatTag('SM', None), s.BBSInput('context', 0, '<BG:file>'),
+    s.ChatQSY(999),
     s.BeaconConfigure(0), s.BeaconHop((20, 20), False, 5), s.BandSet(999),
     s.AwaySet('unsafe\nline'), s.EmailCompose('bad', 'bad', 'subject'), s.BBSReload(),
     s.BBSTerm('ansi16', 0, 0), s.DraftAppend('missing', 0, '.'), s.DraftDrop('missing', 0),
@@ -118,3 +118,37 @@ def test_real_broadcast_acknowledgements_allow_retune_and_keep_host_queue():
     assert act('/all clear').state == 'done'
     assert desk.session.broadcast.possibly_outstanding == 0
     assert len(desk.host.kiss.sent) == written
+
+
+@pytest.mark.parametrize('action,wire', [(s.ChatSend('<BLR>'), '6 <BLR>\n'),
+                                       (s.ChatTag('SM', None), '4 <SM>'),
+                                       (s.BBSInput('context', 0, '<BG:file>'), '9 <BG:file>')])
+def test_explicit_service_text_warns_and_queues(action, wire):
+    desk, port, _ = adapter(connected=True)
+    _, result = execute(port, action)
+    assert result.state == 'done'
+    assert desk.texts == [wire]
+    assert any('Warning:' in line and 'typed action' in line for line in desk.said)
+
+
+
+def test_operator_chat_can_replace_a_draft_with_warning():
+    desk, port, _ = adapter(connected=True)
+    execute(port, s.VMailCompose('unfinished'))
+    _, result = execute(port, s.ChatSend('send this now'))
+    assert result.state == 'done'
+    assert desk.texts == ['14 send this now\n']
+    assert port.project().application.draft is None
+    assert any('Warning:' in line and 'draft is active' in line for line in desk.said)
+
+
+
+def test_policy_preflight_keeps_warning_for_the_operator_command():
+    desk, port, _ = adapter(connected=True)
+    desk.flow.dial = desk.session.calling_hz
+    before = list(desk.said)
+    assert port.preflight(s.InquireHeard()).availability != 'blocked'
+    assert desk.said == before
+    execute(port, s.InquireHeard())
+    assert desk.texts == ['5 <LHR>']
+    assert any('Warning:' in line and 'calling frequency' in line for line in desk.said)

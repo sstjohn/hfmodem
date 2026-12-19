@@ -19,8 +19,11 @@ def test_first_chirp_keys_admitting_slot_with_charged_misses(monkeypatch, deadli
     anchor = round((deadline-3.75)*FS)
     audio = np.zeros(round((deadline+5)*FS), np.float32)
     # X27 takes v13 (k0003 1474.961) and U27 v49 (S3 4.350); the same X27
-    # again would leave v49 unread.
-    for index, answer in enumerate(('X27', 'U27', name)):
+    # again would leave v49 unread. A changed plain word takes the announcer
+    # v53 itself (row 1): v52 announces the chirp a counter on, and the chirp
+    # follows only U27 to it (rows 4/16, 20/20).
+    answers = ('X27', 'U27', name) + (('U27',) if name == 'X27' else ())
+    for index, answer in enumerate(answers):
         at = anchor+index*60000+round(.930*FS)
         wave = p4robusttx.robust_word(answer)
         audio[at:at+len(wave)] = wave
@@ -82,7 +85,7 @@ def test_first_chirp_keys_admitting_slot_with_charged_misses(monkeypatch, deadli
                 o = r.observation
                 if o.kind == Kind.WORD and not o.provisional:
                     confirmations.append((o.stream_sample, stream.sample_now()))
-                    if late_source and abs(o.stream_sample-(anchor+120000+round(.930*FS))) < 480:
+                    if late_source and abs(o.stream_sample-(anchor+(len(answers)-1)*60000+round(.930*FS))) < 480:
                         if not tx.p4_link_host.arq._buffer_raw:
                             tx.p4_link_host.arq.on_host_data(source)
                             critical = True
@@ -107,12 +110,12 @@ def test_first_chirp_keys_admitting_slot_with_charged_misses(monkeypatch, deadli
         packet_n=36000, cs_n=12000, d_max_n=4800))
     chirps = [e for e in tx.p4_probe.emissions if e.get('status', 0) in range(0x60, 0x64)]
     refusals = [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']
-    expected = anchor+3*60000
+    expected = anchor+len(answers)*60000
     assert chirps and chirps[0]['proposed_at'] == expected, (chirps, refusals)
     # A chirp after a short keys whole, its first sample P4_CHIRP_DELAY_N
     # behind the raster slot (on tape 1.2554-1.2591 s after the short's).
     assert chirps[0]['keyed_at'] == chirps[0]['audio_start'] == expected+onair.P4_CHIRP_DELAY_N
-    assert chirps[0]['status'] == (0x60 if name == 'X27' else 0x61)
+    assert chirps[0]['status'] == (0x62 if name == 'X27' else 0x61)
     assert not refusals
     admission = next(now for at, now in confirmations if abs(at-(expected-round(.320*FS))) < 480)
     keyed = [row for row in misses if admission <= row[0] <= expected-lead]
@@ -179,7 +182,10 @@ def test_1045_recorded_grant_keys_a_body():
     result = replay('onair-1001-1045', stop=round(80*FS))
     grant = next(e for e in result['events'] if e['event'] == 'Keyed'
                  and e.get('kind') == 'body' and e.get('state') == 'ISS_DATA_ACK')
-    assert abs(grant['at']/FS-76.26295833333333) < 1/FS
+    # Class B, rule 1: K4MSU-40 10-01 15:45Z's checked
+    # request copy at 3,616,530 owns its answer (legacy offset .920 s).
+    # The first copy + one cycle phase at 3,660,622 has no stock tape.
+    assert grant['at'] == 3660690
     assert grant['status'] == 0
     source = bytes.fromhex(result['source'])
     assert bytes.fromhex(grant['payload']) == source[:31]
@@ -338,19 +344,29 @@ def test_1042_w27_to_the_first_body_keys_c1_in_the_next_slot():
     end = 1140780
     acks = [(e['word'], e['verdict'], e['responds_to']) for e in events
             if e['event'] == 'IssAck' and 900780 <= e['responds_to'] < end]
+    # Class B, rows 2/11/12: the last whole W27
+    # arrives behind the lower data cut, so it is an old-form read,
+    # not another taking answer for the new form.
     assert acks == [('W27', 'ack', 900780), ('W27', 'repeat', 960780),
-                    ('W27', 'repeat', 1020780), ('W27', 'repeat', 1080780)]
+                    ('W27', 'repeat', 1020780)]
+    assert any(h['word'] == 'W27' and not h['provisional']
+               and h.get('responds_to') == 1080780 and h['received_at_sample'] > end
+               for h in result['heard'])
     ack = next(e for e in events if e['event'] == 'IssAck' and e['responds_to'] == 900780)
     assert abs(ack['at']-round(19.696*FS)) < round(.020*FS)
     assert 960780 not in [e['at'] for e in events if e['event'] == 'armed-repeat']
     keyed = [k for k in keyed_from(result, 900780) if k[0] <= end]
+    # Class B, FAILDOWN, rows 11/12:
+    # the fourth normal copy had no stock count. Re-cut its same bytes
+    # as data at c1; W27's taking-body and unchanged-word checks remain.
     assert keyed == [(900780, Kind.BODY, 0), (960780, Kind.NORMAL, 1), (1020780, Kind.NORMAL, 1),
-                     (1080780, Kind.NORMAL, 1), (1140780, Kind.NORMAL, 1)]
+                     (1080780, Kind.NORMAL, 1), (1140780, Kind.LONG, 0x61)]
     sent = {e['proposed_at']: e for e in result['emissions'] if 'proposed_at' in e}
     assert all(sent[at]['proposed_at'] == sent[at]['keyed_at'] for at, _, _ in keyed)
     assert sent[900780]['payload'] != sent[960780]['payload']
     assert len({sent[at]['payload'] for at, _, _ in keyed[1:]}) == 1
-    assert [sent[at]['header'] for at, _, _ in keyed[1:]] == ['A', 'B', 'B', 'B']
+    assert [sent[at]['header'] for at, _, _ in keyed[1:]] == ['A', 'B', 'B', 'new']
+    assert sent[1140780]['level'] == 4
     assert not [e for e in events if e['event'] == 'Refused' and 900780 <= e['at'] <= end]
     assert not [e for e in events if e['event'] == 'Decision' and e['missed_slots']
                 and 900780 <= e['scheduled_at'] <= end]

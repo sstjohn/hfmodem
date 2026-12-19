@@ -61,7 +61,8 @@ def test_connect_transfer_disconnect_clean_channel():
     assert caller.connected, f"caller state {caller.state}, saw {ca.states}"
     assert responder.connected, f"responder state {responder.state}"
     assert ca.connected_to == "K7ABC" and ra.connected_to == "W9SSJ"
-    assert caller.state == P.ArdopState.ISS and responder.state == P.ArdopState.IRS
+    # An empty caller now announces IDLE at its first post-connect poll.
+    assert caller.state == P.ArdopState.IDLE and responder.state == P.ArdopState.IRS
 
     caller.transmit(b"hello winlink over ardop")
     air.run(max_time=60)

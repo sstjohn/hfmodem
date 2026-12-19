@@ -140,7 +140,12 @@ def first_read(probe):
 def test_the_answer_to_the_repeated_greeting_keys_before_its_body_decodes(flown):
     probe, decodes, _ = flown
     key = events(probe, 'Keyed', 23)[0]
-    assert (key['word'], key['state']) == ('X27', 'IRS_ANSWER')
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: this gateway flight replay has not decoded the
+    # current greeting copy at admission; its slot repeats our keyed V27.
+    assert (key['word'], key['state']) == ('V27', 'IRS_ANSWER')
+    assert key['ack_identity'] is None and not key['current_slot_accepted']
+    assert events(probe, 'deferred-answer-cancelled')
     assert abs(key['at'] - REPEAT - ANSWER) <= round(.006 * FS)
     admitted = next(e for e in events(probe, 'KeyAdmission', 23) if e['at'] == key['at'])
     assert all(ran >= admitted['now_sample'] for head, ran in decodes
@@ -161,15 +166,20 @@ def test_an_answer_refused_at_its_key_holds_the_slot_with_our_repeat_word():
     with patch.dict(flights._cache, clear=True), \
             patch.object(p4turn.P4Turn, 'can_key', refusing):
         probe, _, _ = fly(read_window=.020, read_partial=.0124)
-    assert [p.word for p in refused] == ['X27']
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: refusing our gateway replay's unread slot now
+    # refuses V27, because the unverified deferred X27 was cancelled.
+    assert [p.word for p in refused] == ['V27']
+    assert refused[0].ack_identity is None and not refused[0].current_slot_accepted
     key = events(probe, 'Keyed', 23)[0]
     assert (key['word'], key['purpose']) == ('V27', 'slot-hold')
     assert abs(key['at'] - REPEAT - ANSWER) <= round(.006 * FS)
 
 
-# Flown, c1 follows our X27 to the repeated greeting and draws V27 (S1 110.800);
-# held, that X27 was never keyed and c1 draws X27.
-@pytest.mark.parametrize('flight,word', [('flown', 'V27'), ('held', 'X27')])
+# WHY row 34, WS8EOC-80 12-17 14:14:47Z
+# 472.155 -> 479.330: the flown gateway replay's unverified greeting take
+# was cancelled, so c1 follows V27 and draws X27, just like the held replay.
+@pytest.mark.parametrize('flight,word', [('flown', 'X27'), ('held', 'X27')])
 def test_c1_reads_by_its_second_copy_and_its_answer_carries_the_sid_up(flight, word, request):
     probe, _, payloads = request.getfixturevalue(flight)
     read = first_read(probe)

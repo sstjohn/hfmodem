@@ -15,6 +15,24 @@ def deposit(box, subject='Subject'):
                      composed_utc='2026-10-28 12:00:00')
 
 
+@pytest.mark.parametrize('composed', [None, '2026-12-16 05:56:31'])
+@pytest.mark.parametrize('change', [
+    {'via': 'K2ABC'}, {'from': 'K2ABC'}, {'to': 'K2ABC'}, {'subject': 'Different'},
+    {'body': 'Different'}, {'composed_utc': '2026-12-16 05:57:31'}, {'direction': 'out'},
+])
+def test_durable_duplicate_requires_same_peer_addresses_content_and_time(tmp_path, composed, change):
+    mail = v.VMail('Subject', 'Body', sender='K1ABC', composed=composed)
+    box = v.Mailbox(tmp_path)
+    detail = {'from': 'K1ABC', **({'composed_utc': composed} if composed else {})}
+    box.store('in', 'W9SSJ', 'N0BBS', mail, **detail)
+    assert v.Mailbox(tmp_path).duplicate('W9SSJ', 'N0BBS', mail) == 1
+    record = box.read(1)
+    record.update(change)
+    (tmp_path / (record['id'] + '.json')).write_text(json.dumps(record), encoding='utf-8')
+    (tmp_path / 'index.jsonl').write_text(json.dumps(box._entry(record)) + '\n', encoding='utf-8')
+    assert v.Mailbox(tmp_path).duplicate('W9SSJ', 'N0BBS', mail) is None
+
+
 @pytest.mark.parametrize('boundary', [1, 2, 3, 4, 5, 6])
 @pytest.mark.parametrize('after', [False, True])
 def test_fsync_failure_never_returns_custody_and_recovers_committed_record(

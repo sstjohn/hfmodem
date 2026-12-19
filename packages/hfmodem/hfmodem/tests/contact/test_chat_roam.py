@@ -543,11 +543,11 @@ def test_pactor_call_options_are_refused_for_vara_before_the_rig_moves(roam, des
     tunes = len(station.events)
     for line in ('/call K7QB vchat40 p1', '/answer 1 robust'):
         roam.command(line)
-        assert said[-1] == 'error: [p1|p2|p3] [normal|robust|longpath] are PACTOR call options', line
+        assert said[-1] == 'error: [p1|p2|p3|p4] [normal|robust|longpath] are PACTOR call options', line
     assert len(station.events) == tunes and roam.channel.id == 'pchat40'
     roam.command('/band 20 vara')
     roam.command('/call K7QB 3 normal')
-    assert desk.said[-1] == 'error: [p1|p2|p3] [normal|robust|longpath] are PACTOR call options'
+    assert desk.said[-1] == 'error: [p1|p2|p3|p4] [normal|robust|longpath] are PACTOR call options'
     assert not any(line.startswith('CONNECT ') for line in desk.sent)
 
 
@@ -658,7 +658,7 @@ def test_a_refused_hop_names_the_word_it_did_not_understand(roam, suffix, word):
     roam, station, said = roam
     roam.command('/beacon hop ' + suffix)
     assert said[-1] == (f"error: didn't understand {word!r} in /beacon hop; "
-                        'use /beacon hop [auto] BANDS [vara|pactor] [every MINUTES], bands named once')
+                        'use /beacon hop [auto] BANDS [vara|pactor|ardop] [every MINUTES], bands named once')
     assert not roam.hop.channels
 
 
@@ -1117,3 +1117,28 @@ def test_a_pactor_arrival_beacon_after_a_vara_beacon_goes_out(tmp_path):
     run(lambda: ptc.peer.unproto or any(line.startswith('beacon not sent') for line in ptc.said))
     assert roam.channel.id == 'pchat40' and len(ptc.peer.unproto) == 1, ptc.said[-3:]
     assert not station.arbiter.identity.due
+
+
+@pytest.mark.parametrize('interval', ['15', '15 minutes', '15 min', '15m'])
+def test_hop_accepts_minute_units(roam, interval):
+    roam, _, said = roam
+    roam.command('/beacon hop auto 80 40 vara every ' + interval)
+    assert roam.hop.minutes == 15, said
+    assert [c.id for c in roam.hop.channels] == ['vchat80', 'vchat40']
+
+
+def test_operator_hop_ends_broadcast_hold_and_beacons_on_arrival(roam, desk):
+    roam, _, said = roam
+    # This fake host has no KISS port; selection itself sends no broadcast.
+    desk.session.broadcast.idle = lambda **kw: None
+    roam.command('/all cf')
+    assert desk.session.broadcast.selected == desk.flow.dial
+    roam.command('/beacon hop auto 80 40 vara every 5')
+    assert 'broadcast hold ended for the hop' in desk.said
+    roam.tick()
+    for _ in range(200):
+        roam.tick()
+        if BEACON in desk.sent:
+            break
+    assert desk.session.broadcast.selected is None
+    assert BEACON in desk.sent, (said, desk.said)

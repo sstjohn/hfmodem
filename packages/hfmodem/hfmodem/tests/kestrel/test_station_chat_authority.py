@@ -21,6 +21,15 @@ def bench(*, due=True, attended=True):
     return arb
 
 
+def test_station_private_modem_has_a_broadcast_queue_without_a_public_host():
+    runtime = StationVaraRuntime(SimpleNamespace(station=SimpleNamespace(
+        arbiter=bench(), audio=SimpleNamespace(samples=0))))
+    modem = runtime.modem_factory()
+    assert modem.kiss_tx_queue is runtime.owner.kiss_tx_queue
+    assert modem.kiss_tx_queue is not None and not modem.kiss_tx_queue
+    runtime.stop()
+
+
 def test_attended_contact_due_exemption_requires_captured_live_authority():
     arb = bench()
     authority = arb.authority('chat')

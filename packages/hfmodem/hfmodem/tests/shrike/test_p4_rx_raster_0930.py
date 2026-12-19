@@ -137,12 +137,11 @@ def test_first_recorded_long_opens_capture_and_retains_long_raster(monkeypatch, 
         assert tx.p4_probe.emissions and all(e['word'] == 'V27' for e in tx.p4_probe.emissions)
         assert all(not e.get('current_slot_accepted', True) for e in keys)
         return
-    # Exact C1/C2 recovery admits actual CRC identities. A decoded repeat
-    # draws the other word (mon 4068.219 V27 after X27); an unread copy
-    # keys the register again.
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: exact C1/C2
+    # recovery retains the same taking word on a decoded repeat.
     expected = {
         '1917': ([2568147, 2748212], 0x61, '2', 40,
-                 '9e2a9dd79c7502836cef42e45055a08c889b610c161afc407271d7e038904ef2', ('X27', 'V27'), 1),
+                 '9e2a9dd79c7502836cef42e45055a08c889b610c161afc407271d7e038904ef2', ('X27', 'X27'), 1),
         '1303': ([2147856], 0x02, 'SL4-long', 141,
                  '6f39372a173091db2a8efa13dccb21c2aa9192ae82cb95d8b6365430b18289bb', ('X27', 'X27'), 2),
     }
@@ -265,7 +264,9 @@ def test_0124_driver_next_short_scores_as_on_base(monkeypatch):
     onair._run_p4_link(tx, live, onair._MasterGrid(0, 60000, 0,
                          packet_n=36000, cs_n=12000, d_max_n=4800))
     next_short = next(c for c in cycles if abs(c[0] - 41.001) < .004)
-    assert next_short[1:] == (0, 1.25), cycles
+    # Row 4: U27 to the 41.001 v49 awaits its SL2 long at 42.251;
+    # S3 4.350 U27 to v48 draws the long at 5.600.
+    assert next_short[1:] == (0, 3.75), cycles
     # A robust short v48 and up draws U27 (S3 4.350 U27 to v48).
     assert any(e['word'] == 'U27' and abs(e['audio_start']/FS - 41.921) < .004
                for e in tx.p4_probe.emissions)

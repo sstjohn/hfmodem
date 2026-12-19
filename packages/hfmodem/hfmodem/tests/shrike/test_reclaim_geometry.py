@@ -137,13 +137,16 @@ def test_p3_bare_words_do_not_turn_retained_p1_turnaround_into_a_reply_clock(tmp
         host.tick()
         onair._grid_reversal(g, host)
     # Since 1c06c57c4 bare words draw held-grid replies, but lend them no P3
-    # clock. Slot 12's changeover targets the held-grid reference and fails
-    # the physical late-key guard here; its fallback CS2 keys slot 13 as IRS.
+    # clock. Slot 12's changeover targets the held-grid reference. On the
+    # narrow stock pulse its audio starts nearer that pulse than the wide
+    # render's did, inside the late-key guard the wide one missed by 5.9 ms
+    # here, so it keys in slot 12 with its pulse on the held boundary.
     said = capsys.readouterr().out
     assert g._p3_reply_timing() is None
-    assert [first for first, _ in bench.emissions] == [g.boundary(s) for s in (10, 11, 13)]
-    assert said.count("CS2 ON THE HELD GRID") == 3
+    assert [first for first, _ in bench.emissions][:2] == [g.boundary(s) for s in (10, 11)]
+    assert len(bench.emissions) == 3
+    assert tx.tx_audio_start + min(tx.tx_pulse_offsets) == g.boundary(12)
+    assert said.count("CS2 ON THE HELD GRID") == 2
     assert "retained PACTOR-1 turnaround cannot place this changeover" in said
-    assert f"{onair.LATE_KEY}: P3 BREAK-IN" in said
-    assert host.arq.role == arq.IRS
-    assert host.arq._inflight is None
+    assert onair.LATE_KEY not in said
+    assert host.arq.role == arq.ISS and host.arq._inflight.breakin

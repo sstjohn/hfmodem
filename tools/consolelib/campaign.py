@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """A campaign: a pounce across frequency, run again until every station has answered.
 
-One loop does both things the operator asked for, because they are the same loop.
+Pouncing across frequency and repeating until everyone answers are one loop.
 
 A PASS IS A POUNCE, SPENT ACROSS THE BAND INSTEAD OF ON ONE DIAL. Classic pounce
 sits on a channel and waits for it to clear. With twenty channels on the roster
@@ -34,7 +34,7 @@ what re-tunes the whole list. See `Rescue`.
 
 THOSE THREE WORDS END THE PASS AND DO NOT REPORT IT. `answered` covers a gateway
 that acknowledged sixty-seven times without ever alternating and one that handed
-back its banner, and the operator's question of the tally was the whole
+back its banner, and the questions the tally has to answer are the whole
 requirement: did we get to PACTOR-3, did more than one data packet go out, did
 mail move. `report.py` answers those off each mode's own ladder, and writes the
 answer beside this record.

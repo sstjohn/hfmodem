@@ -63,7 +63,7 @@ def test_held_observer_names_p2_cs1_and_retires_on_the_bridge(tape_f):
 
 def test_p2_read_is_exact_whole_and_unpadded():
     """Whole at P + 215 ms; in front of a key, every alignment at the longest
-    prefix delivered from 18 bits, and nothing below 18."""
+    prefix delivered from 17 bits, and nothing below 17."""
     tape = _tape('F')
     phase = round(.9853125 * first.FS)
 
@@ -79,8 +79,8 @@ def test_p2_read_is_exact_whole_and_unpadded():
         assert all(.960 <= (c.at - slot * first.SLOT) / first.FS <= .975 for c in got), got
         assert got[0].bits == 20
         assert [c.bits for c in cs1(slot, 1176.0, bits=robust.P2_PREFIX_BITS)][:1] == [18], slot
-        assert cs1(slot, 1176.0) == [], slot
-        short = cs1(slot, 1173.3, bits=robust.P2_PREFIX_BITS)
+        assert cs1(slot, 1176.0) is None, slot
+        short = cs1(slot, 1163.3, bits=robust.P2_PREFIX_BITS)
         assert bool(short) == (slot in (10, 12, 17)), (slot, short)
         assert robust.read_p2(tape[:at + round(.150 * first.FS)], at,
                               bits=robust.P2_PREFIX_BITS) is None
@@ -108,12 +108,12 @@ def test_gapped_unread_windows_retire_as_before(capsys):
     assert capsys.readouterr().out.count('unread') == 4
 
 
-def _robust_host(**settings):
+def _robust_host(entry=3, **settings):
     host = PtcHost(peer=Keyed(), mycall='W9SSJ')
     for name, value in settings.items():
         setattr(host, name, value)
     host.arq.on_host_connect('W9SSJ', '%WS8EOC')
-    host.arq.on_rx_robust_answer(3)
+    host.arq.on_rx_robust_answer(entry)
     return host
 
 
@@ -145,7 +145,7 @@ def test_robust_answer_powers_only_the_p2_bridge(pactor2_only):
     host.take_robust_answer()
     assert host.protocol is spec.Protocol.PACTOR2 and powered == [spec.Protocol.PACTOR2]
     assert not host.arq.entry_pending and not host.peer.p3
-    assert host.log_lines[-1] == 'robust answer entry 3 -> PACTOR-2 bridge at counter 1'
+    assert host.log_lines[-1] == 'robust answer entry 3 -> PACTOR-2 bridge at counter 1, level 1'
 
 
 def test_a_p2_word_completed_by_the_next_window_is_not_that_windows_answer(capsys):

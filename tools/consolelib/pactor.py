@@ -32,13 +32,14 @@ from .modes import (ANSWERED, CLEARED, NOT_ATTEMPTED, NO_REPLY, Assessment, Mode
 from . import claim, station
 from .station import ROOT
 
+from .mail import send_flags
 from .operator import mode_root
 HERE = mode_root('pactor')
 MAIL_PASSWORD_FILE = Path('~/.winlink-pw').expanduser()
 
 
-# The operator authorised the PACTOR-3 phases at RFPOWER 1.0 and PACTOR-1 at the
-# rig's current setting. A preset may not ask the radio for more than that.
+# The PACTOR-3 phases are authorised at RFPOWER 1.0 and PACTOR-1 at the rig's
+# current setting. A preset may not ask the radio for more than that.
 AUTHORISED_WATTS = 100.0
 
 LEVELS = {
@@ -137,8 +138,9 @@ def arguments(air):
     connect.add_argument('--link-retries', type=int, metavar='CYCLES',
                          help='live-link retry limit (modem default 8); separate from connect --retries and '
                               'the hold budget')
-    connect.add_argument('--robust', action='store_true',
-                         help="use robust calling (host `C %%CALL`)")
+    connect.add_argument('--robust', action=argparse.BooleanOptionalAction, default=None,
+                         help="use robust calling (host `C %%CALL`); the default with --p3-mail, whose "
+                              "P2 bridge grants P3; --no-robust calls with the PACTOR-1 upgrade instead")
     connect.add_argument('--connect-fallback-after', type=int, metavar='N',
                          help='with --robust, key the remaining retries as an ordinary connect after N '
                               'unanswered robust calls from the total --retries budget; no extra retries')
@@ -177,8 +179,8 @@ def arguments(air):
     entry.add_argument('--entry-sl', type=int, choices=range(1, 7), default=3, metavar='1..6',
                        help='speed level an UNINVITED P3 entry opens at (default %(default)s); a granted one '
                             'always opens at 1. All 27 uninvited entries on record opened at 3, which voids them')
-    entry.add_argument('--changeover-answer', choices=('cs1', 'cs4', 'cs5', 'cs5-every'),
-                       default='cs1', help='P3 changeover answer; cs4/cs5 apply to up to three copies '
+    entry.add_argument('--changeover-answer', choices=('auto', 'cs1', 'cs4', 'cs5', 'cs5-every'),
+                       default='auto', help='P3 changeover answer; cs4/cs5 apply to up to three copies '
                        'of the same changeover, each read in its own slot (default %(default)s)')
     entry.add_argument('--p3-breakin-cs5', choices=('accept', 'repeat'), default=ArqConfig.p3_breakin_cs5,
                        help='a CS5 to our P3 changeover: take it as the acknowledgement and open the turn at SL5, '
@@ -194,18 +196,17 @@ def arguments(air):
     traffic.add_argument('--speed-up', choices=('auto', 'hold'), default='auto',
                          help='auto requests a higher P3 speed after --speed-up-after consecutive cycles delivering new '
                               'payload; hold never asks (default %(default)s)')
-    traffic.add_argument('--speed-up-after', type=int, choices=range(1, 10), default=3, metavar='N',
+    traffic.add_argument('--speed-up-after', type=int, choices=range(1, 10), default=ArqConfig.p3_speed_up_after, metavar='N',
                          help='clean loaded cycles before our P3 IRS asks CS4 (1..9, default %(default)s)')
     traffic.add_argument('--speed-policy', metavar='POLICY', choices=('current', 'stock'), default='current',
                          help="sender speed and cycle policy; current is the default; the compatibility alternative is not yet flown")
     traffic.add_argument('--p3-max-try', type=int, choices=range(1, 10), default=2, metavar='N',
                          help='MAXTry: speed-up trial transmissions (1..9, default %(default)s)')
-    traffic.add_argument('--p3-max-down', type=int, choices=range(2, 31), default=6, metavar='N',
+    traffic.add_argument('--p3-max-down', type=int, choices=range(2, 31), default=ArqConfig.p3_max_down, metavar='N',
                          help='MAXDown: consecutive receive errors before asking for a lower speed '
                               '(2..30, default %(default)s)')
     traffic.add_argument('--p3-maxdown-hold', choices=('held', 'once'), default=ArqConfig.p3_maxdown_hold,
-                         help='parity until MAXDown, then CS5 held for that counter; once resets '
-                              'the error run after CS5 (default %(default)s)')
+                         help='CS5 held until packet recovery; once is a retained legacy spelling (default %(default)s)')
     traffic.add_argument('--repeat-gear', type=int, default=3,
                          help='after this many identical packets in a row, ask the gateway to change speed; 0 turns it off (default %(default)s)')
     traffic.add_argument('--p3-soft-combine', action=argparse.BooleanOptionalAction,
@@ -253,6 +254,17 @@ def arguments(air):
     p4 = air.add_argument_group('PACTOR-4 link and ACK policy', 'experimental; needs --p4-link or --p4-mail')
     p4.add_argument('--p4-link', action='store_true',
                     help='enable the P4 turn machine; use --p4-mail for the explicit mail preset')
+    p4.add_argument('--p4-after-t27-normal-short', choices=('same', 'up', 'announce', 'long'),
+                    default='up', help='sender policy after changed T27 to a normal short (default %(default)s)')
+    p4.add_argument('--p4-probe-t27-normal-short', action='store_true',
+                    help='once per link, answer the second clean peer normal short with changed T27')
+    p4.add_argument('--p4-speed-ladder', action=argparse.BooleanOptionalAction, default=True,
+                    help='enable T27 steps above SL5 through SL10 (default on; untested on air)')
+    # Row 9/rule 4 supports SL4 -> normal long; stock acceptance of our
+    # constructed normal-long waveform is untested on air.
+    p4.add_argument('--p4-normal-long', action=argparse.BooleanOptionalAction, default=True,
+                    help='203-byte normal longs on T27 above SL4, on by default; '
+                         '--no-p4-normal-long reverts to SL4 as the top form (3.750 s cycle)')
     p4.add_argument('--p4-data', choices=('none', 'body', 'chirp', 'long'), default=None,
                     help='the data policy each turn keys (default none)')
     p4.add_argument('--p4-train-policy', choices=('repeat', 'passive'), default='repeat',
@@ -264,7 +276,7 @@ def arguments(air):
                     "request body's Y27 head sit at their taped offsets from the body carrier by "
                     'default; off uses zero offsets.')
     p4.add_argument('--p4-link-timeout', type=float, default=None, metavar='SECONDS',
-                    help='session ceiling in seconds (600; 480 with --p4-mail)')
+                    help='fixed session limit in seconds; unset uses stock no-decode loss')
     p4.add_argument('--p4-hold-cycles', type=int, default=None, metavar='N',
                     help='idle cycles before the hold gives up (default 6; 16 with --p4-mail)')
     p4.add_argument('--p4-answer-offset', type=float, default=None, metavar='SECONDS',
@@ -459,8 +471,17 @@ def _said(args):
     return [word for chunk in getattr(args, 'modem_arg', ()) for word in shlex.split(chunk)]
 
 
+def robust_call(args):
+    """Whether this call is robust: P3 mail is unless --no-robust says otherwise."""
+    if getattr(args, 'robust', None) is None:
+        # The P2 bridge reaches P3 without the P1 0x59A/SL1 entry.
+        args.robust = bool(getattr(args, 'p3_mail', False))
+    return args.robust
+
+
 def flags(peer, level, args, directory, send):
     """The launcher words between the shared head and the shared witness/force tail."""
+    robust_call(args)
     # An explicit --tx-drive/--p1-drive wins; short of that, the chosen level's own
     # figure does, ahead of any hard-coded default.
     if getattr(args, 'selected_rig', station.RIG_NAME) == 'ft891' and not getattr(args, 'selected_audio', None):
@@ -520,8 +541,6 @@ def flags(peer, level, args, directory, send):
     if p4_word_render == 'stock' and not p4_link:
         raise ValueError('the selected --p4-word-render policy requires --p4-link or --p4-mail')
     p4_link_timeout = getattr(args, 'p4_link_timeout', None)
-    if p4_link_timeout is None:
-        p4_link_timeout = 480. if p4_mail_preset else 600.
     p4_hold_cycles = getattr(args, 'p4_hold_cycles', None)
     if p4_hold_cycles is None:
         p4_hold_cycles = 16 if p4_mail_preset else 6
@@ -530,9 +549,11 @@ def flags(peer, level, args, directory, send):
         p4_answer_offset = ANSWER_S
     p4_breakin = getattr(args, 'p4_breakin', 'stock')
     if not p4_link and (p4_data != 'none'
-                        or p4_link_timeout != 600. or p4_hold_cycles != 6
+                        or p4_link_timeout is not None or p4_hold_cycles != 6
                         or p4_answer_offset != ANSWER_S or p4_breakin != 'stock'
-                        or p4_train_policy != 'repeat'):
+                        or p4_train_policy != 'repeat'
+                        or getattr(args, 'p4_after_t27_normal_short', 'up') != 'up'
+                        or getattr(args, 'p4_probe_t27_normal_short', False)):
         raise ValueError('P4 policy (--p4-train-policy and other P4 knobs) requires --p4-link or --p4-mail')
     supervisor = _supervisor_channel(args, send)
     if getattr(args, 'p2_mail', False):
@@ -550,9 +571,9 @@ def flags(peer, level, args, directory, send):
     speed_up = getattr(args, 'speed_up', 'auto')
     words[words.index('--p3-speed-up') + 1] = speed_up
     for name, flag, default, low, high, always in (
-            ('speed_up_after', '--p3-speed-up-after', 3, None, None, False),
+            ('speed_up_after', '--p3-speed-up-after', ArqConfig.p3_speed_up_after, None, None, False),
             ('p3_max_try', '--p3-max-try', 2, 1, 9, True),
-            ('p3_max_down', '--p3-max-down', 6, 2, 30, True)):
+            ('p3_max_down', '--p3-max-down', ArqConfig.p3_max_down, 2, 30, True)):
         value = getattr(args, name, default)
         if low is not None and not low <= value <= high:
             raise ValueError(f'{flag} must be {low}..{high}')
@@ -563,8 +584,8 @@ def flags(peer, level, args, directory, send):
         words += ['--p3-maxdown-hold', maxdown_hold]
     if getattr(args, 'p3_tx_gear_hold', False):
         words += ['--p3-tx-gear-hold']
-    answer = getattr(args, 'changeover_answer', 'cs1')
-    if answer != 'cs1':
+    answer = getattr(args, 'changeover_answer', 'auto')
+    if answer != 'auto':
         words += ['--p3-changeover-answer', answer]
     breakin_cs5 = getattr(args, 'p3_breakin_cs5', ArqConfig.p3_breakin_cs5)
     if breakin_cs5 != ArqConfig.p3_breakin_cs5:
@@ -639,7 +660,8 @@ def flags(peer, level, args, directory, send):
         if getattr(args, 'qrm_guard', None) is None:
             args.qrm_guard = False
     if p4_link:
-        if not 0 < p4_link_timeout < float('inf') or p4_hold_cycles < 0:
+        if (p4_link_timeout is not None and not 0 < p4_link_timeout < float('inf')
+                or p4_hold_cycles < 0):
             raise ValueError('P4 link timeout must be positive and hold cycles nonnegative')
     after_connect = getattr(args, 'after_connect', 'arq')
     if after_connect == 'p1-robust' and not p4_link:
@@ -664,7 +686,8 @@ def flags(peer, level, args, directory, send):
             if not args.robust:
                 words += ['--connect', 'normal']
             words = _without(words, ('--p1-status-bits45', 1))
-            words += ['--p1-status-bits45', '2', '--p1-robust-stall', '12']
+            # k0003 CS1 -> v7; no stock tape makes twelve P1 requests an entry.
+            words += ['--p1-status-bits45', '2']
         if p4_mail_preset or args.p4_opening is not None:
             words += ['--p4-opening', ','.join(map(str, values))]
         if p4_mail_preset or timeout != 20:
@@ -672,12 +695,12 @@ def flags(peer, level, args, directory, send):
         if p4_link and (p4_mail_preset or args.p4_data is not None):
             words += ['--p4-data', p4_data]
         for flag, value, default in (
-                ('--p4-link-timeout', p4_link_timeout, 600.),
+                ('--p4-link-timeout', p4_link_timeout, None),
                 ('--p4-hold-cycles', p4_hold_cycles, 6),
                 ('--p4-answer-offset', p4_answer_offset, ANSWER_S),
                 ('--p4-breakin', p4_breakin, 'stock'),
                 ('--p4-train-policy', p4_train_policy, 'repeat')):
-            if p4_link and (p4_mail_preset or value != default):
+            if p4_link and value is not None and (p4_mail_preset or value != default):
                 words += [flag, str(value)]
         if p4_mail_preset:
             words += ['--p4-arm', arm_name]
@@ -698,6 +721,15 @@ def flags(peer, level, args, directory, send):
         args.repeat_gear = 0
     if robust_parity is not None:
         words += ['--p4-robust-parity', robust_parity]
+    if p4_link:
+        words += ['--p4-after-t27-normal-short', getattr(args, 'p4_after_t27_normal_short', 'up')]
+        if getattr(args, 'p4_probe_t27_normal_short', False):
+            words += ['--p4-probe-t27-normal-short']
+    if not getattr(args, 'p4_speed_ladder', True):
+        words += ['--no-p4-speed-ladder']
+    # Rule 4: a flight's opt-out must reach the default-on child.
+    words += ['--p4-normal-long' if getattr(args, 'p4_normal_long', True)
+              else '--no-p4-normal-long']
     if p4_word_render is not None:
         words += ['--p4-word-render', p4_word_render]
     robust = getattr(args, 'robust', False)
@@ -827,7 +859,7 @@ def flags(peer, level, args, directory, send):
         words += ['--mail-sid', args.client_sid,
                   '--mail-out', str(directory / 'mail')]
     if send:
-        words += ['--mail-send', str(send)]
+        words += send_flags(send)
     if any(group[0] == '--mail-fetch' for group in mail_words(words)):
         words += _password_flags(args)
     words += supervisor
@@ -852,13 +884,13 @@ def flags(peer, level, args, directory, send):
                        p1_mail=args.p1_mail, unannounced=args.unannounced,
                        tx_drive=args.tx_drive, p1_drive=args.p1_drive,
                        mail='none' if no_mail else ('send' if send else 'fetch-only'),
-                       send_file=str(send) if send else None,
+                       send_file=([str(p) for p in send] if isinstance(send, list) else str(send)) if send else None,
                        observe_after_link_down=args.observe_after_link_down)
     if link_retries is not None:
         adjustments['link_retries'] = link_retries
     words += _call_hush(args, adjustments)
     adjustments['p3_max_try'] = getattr(args, 'p3_max_try', 2)
-    adjustments['p3_max_down'] = getattr(args, 'p3_max_down', 6)
+    adjustments['p3_max_down'] = getattr(args, 'p3_max_down', ArqConfig.p3_max_down)
     adjustments['p3_maxdown_hold'] = getattr(args, 'p3_maxdown_hold', ArqConfig.p3_maxdown_hold)
     adjustments['speed_policy'] = speed_policy
     if qrt_confirm:
@@ -910,6 +942,11 @@ def flags(peer, level, args, directory, send):
                                p4_arm_purpose=P4_ARMS[arm_name][0])
     elif not qrm_guard:
         adjustments['qrm_guard'] = False
+    adjustments['p4_after_t27_normal_short'] = getattr(args, 'p4_after_t27_normal_short', 'up')
+    adjustments['p4_probe_t27_normal_short'] = getattr(args, 'p4_probe_t27_normal_short', False)
+    adjustments['p4_speed_ladder'] = getattr(args, 'p4_speed_ladder', True)
+    if getattr(args, 'p4_normal_long', False):
+        adjustments['p4_normal_long'] = True
     if p4_word_render is not None:
         adjustments['p4_word_render'] = p4_word_render
     if robust:
@@ -1053,7 +1090,7 @@ def _p2_mail_flags(level, args, directory, send):
     if not _qrm_guard(args):
         words.append('--no-qrm-guard')
     if send:
-        words += ['--mail-send', str(send)]
+        words += send_flags(send)
     return words, dict(p2_mail=True, max_pactor_level=2,
                        p1_status_bits45=1, p1_entry_response='0x6A9',
                        entry_sl=1, max_speed_level=3, setup_phase='call',
@@ -1062,7 +1099,7 @@ def _p2_mail_flags(level, args, directory, send):
                        tx_drive=args.tx_drive, p1_drive=args.p1_drive,
                        qrm_guard=_qrm_guard(args),
                        mail='send' if send else 'fetch-only',
-                       send_file=str(send) if send else None,
+                       send_file=([str(p) for p in send] if isinstance(send, list) else str(send)) if send else None,
                        mail_wait_greeting=not args.no_wait_greeting,
                        observe_after_link_down=False)
 
@@ -1204,8 +1241,8 @@ LEVEL_POLICY = re.compile(r'accept Pactor levels above (\d)', re.I)
 
 # THE OBSERVATIONS THAT BECOME FINDINGS. An occupied answer slot, a receiver
 # that cannot carry the arm, a transmit slot lost to a missed deadline, and an
-# onset the arm could not attribute -- the operator has said that unexplained
-# behaviour meets their bar, so a report that drops it is the wrong report.
+# onset the arm could not attribute -- unexplained behaviour is a finding in its
+# own right, so a report that drops it is the wrong report.
 #
 # PTT LEAD SHORT is deliberately not here. It fired on 374 lines of this corpus
 # and is a property of this rig rather than of any contact; `view.py` already

@@ -61,7 +61,7 @@ REQUIRED = {r.strip() for r in os.environ.get("CREANCE_REQUIRE", "").split(",")
 def _guard(target: str, present: bool, reason: str):
     """Skip an absent target — unless this bench declared it required, in which
     case let the test run and fail on the missing server. Skipping a gate the
-    operator said must exist reads as coverage and is how a moved path costs a
+    bench declared required reads as coverage and is how a moved path costs a
     graded target without anyone noticing."""
     return pytest.mark.skipif(not present and target not in REQUIRED,
                               reason=reason)

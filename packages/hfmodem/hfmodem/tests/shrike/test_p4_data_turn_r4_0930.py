@@ -20,39 +20,47 @@ CYCLE, T = 60000, 44160
 
 
 @pytest.mark.parametrize('retry', ['deferred'])
-def test_unaccepted_c0_stays_identical_after_long_ladder_restart(retry):
-    # Silence after the first body gives way to v13 at once (o0802
-    # 1716.160-1717.410), test_p4turn_long_1110.
+def test_unaccepted_c0_stays_identical_at_the_budget_then_v27_starts_its_ladder(retry):
     m, a = machine(data='long')
-    a.on_host_data(b';FW: W9SSJ\r[Pat-1.0.0-B2FHM$]\r;' + b'proposal'*10)
+    source = b';FW: W9SSJ\r[Pat-1.0.0-B2FHM$]\r;' + b'proposal'*10
+    a.on_host_data(source)
     m._begin_data_turn(0, State.ISS_DATA_ACK)
     original = m.keyed()
-    for _ in range(8):
-        due = m.last.stream_sample+CYCLE
-        if retry == 'silence':
-            m.silence(due-m.lead)
-        else:
-            m._retry_data(due)
+    # Class B / row 16 B1 22:35.217 -> v53 -> chirp c1, and
+    # coordinator FAILDOWN: three BODY copies spend the form, not source.
+    for _ in range(2):
+        m._retry_data(m.last.stream_sample+CYCLE)
         p = m.keyed()
-        if p.kind == Kind.SHORT:
-            break
         assert (p.kind, p.status, p.payload) == (original.kind, original.status, original.payload)
-    assert p.value == 13 and m.counter == 0
-    for ack in ('X27', 'U27'):
-        m.observe(word(ack, p.stream_sample+T, responds_to=p.stream_sample))
-        p = m.keyed()
-    assert (p.kind, p.status, p.payload) == (Kind.BODY, 0, original.payload)
+    m._retry_data(m.last.stream_sample+CYCLE)
+    p = m.keyed()
+    assert (p.kind, p.value, p.header) == (Kind.SHORT, 53, 'A')
+    assert a.tx_acked_bytes == 0 and a._buffer_raw == len(source)
+    assert bytes(a._outbuf)+(m.outbox.inflight or b'') == source
+    m._repeat()
+    assert m.keyed().header == 'B'
+    m._repeat()
+    p = m.keyed()
+    assert (p.kind, p.status & 3, p.payload) == (Kind.CHIRP, 1, source[:22])
+    assert a.tx_acked_bytes == 0 and a._buffer_raw == len(source)
+    assert (m.outbox.inflight or b'')+bytes(a._outbuf) == source
+    assert m.close_context is None
+
+    # Preserve the independent changed-V27 / row-14 prefix replay control
+    # (k0003 1461.861, 1473.710 -> 1477.460), before budget descent.
+    m, a = machine(data='long')
+    a.on_host_data(source)
+    m._begin_data_turn(0, State.ISS_DATA_ACK)
+    p = m.keyed()
     m.observe(word('V27', p.stream_sample+T, responds_to=p.stream_sample))
     p = m.keyed()
     assert p.value == 13
-    # The V27 that opened the ladder heard again would leave v13 unread (S2 3.112).
     for ack in ('X27', 'U27'):
         m.observe(word(ack, p.stream_sample+T, responds_to=p.stream_sample))
         p = m.keyed()
-    # The long carries v60's counter and the turn from its first byte
-    # (k0003 1473.710, 1476.211, 1477.460).
-    assert (p.kind, p.status, p.payload[:31]) == (Kind.LONG, 0x62, original.payload)
-    assert len(p.payload) == 69
+    assert (p.kind, p.status, p.payload) == (Kind.LONG, 0x62, source[:69])
+    assert (m.outbox.inflight or b'')+bytes(a._outbuf) == source
+    assert a.tx_acked_bytes == 0
 
 
 def test_late_weak_counter_zero_ack_retries_on_future_raster():
@@ -100,20 +108,41 @@ def test_word_yield_uses_refusal_or_ordinary_retry_budget(name):
     m, a, p = word_yield()
     original = a._buffer_raw
     first = p
-    copies = 2 if name == 'Z27' else 8
-    for i in range(copies):
+    # Class B, row 16 B1 22:35.217 and FAILDOWN (41930659e, 0b56f8fc8):
+    # three copies under an unchanged word spend the BODY's form, not its
+    # source. Row 11 / WS8EOC-80 12-16 05:24Z (3874ca25d): a Z27 steps
+    # down in the next slot, and refusals never start a close.
+    copies = 0 if name == 'Z27' else 2
+    for i in range(copies+1):
         m.observe(word(name, p.stream_sample+T, responds_to=p.stream_sample))
         m.observe(word(name, p.stream_sample+T+1, responds_to=p.stream_sample,
                        outcome=Registered.DUPLICATE))
         q = m.keyed()
         assert m.counter == 0 and a._buffer_raw == original
-        if i < copies-1:
+        if i < copies:
             assert (q.kind, q.status, q.payload) == (first.kind, first.status, first.payload)
             assert m.data_repeats == i+1
         else:
-            assert (q.kind, q.status, q.payload, q.state) == (Kind.BODY, 0x20, b'', State.ISS_CLOSE)
-            assert not m.outbox.inflight and len(a._outbuf) == original
+            assert (q.kind, q.value, q.header, q.state) == (Kind.SHORT, 53, 'A', State.ISS_LADDER)
         p = q
+    # U27 takes the announcing v53; an unchanged V27 or Z27 draws its B copy.
+    for header in ('B',) if name != 'U27' else ():
+        m.observe(word(name, p.stream_sample+T, responds_to=p.stream_sample))
+        p = m.keyed()
+        assert (p.kind, p.value, p.header) == (Kind.SHORT, 53, header)
+    m.observe(word(name, p.stream_sample+T, responds_to=p.stream_sample))
+    q = m.keyed()
+    assert (q.kind, q.status & 3, q.payload) == (Kind.CHIRP, 1, first.payload[:22])
+    # Class B / standing rule, N5TW 21:17Z (27e2193dd): sixteen silent
+    # cycles no longer close; the chirp stays owed on its own slot.
+    for _ in range(16):
+        due = q.stream_sample + round(3.75*FS)
+        m.silence(due - m.lead)
+        p, q = q, m.keyed()
+        assert (q.kind, q.status, q.payload, q.stream_sample) == (p.kind, p.status, p.payload, due)
+    assert a._buffer_raw == original and a.tx_acked_bytes == 0
+    assert m.close_context is None and not any(
+        e.state == State.ISS_CLOSE for e in m._emissions.values())
 
 
 @pytest.mark.parametrize('invalid', ['provisional', 'weak', 'unexpected', 'expired', 'unassociated'])
@@ -189,10 +218,11 @@ def test_0210_full_stream_driver_stops_at_word_yield_retry_divergence(monkeypatc
     recorded = [e for e in probe['emissions'][1:] if e['audio_start'] < request['audio_start']]
     expected = sorted([(e['word'], e['audio_start']) for e in recorded]
                       + [('X27', 751861), ('V27', 1111868)], key=lambda e: e[1])
-    # The decoded repeat at 14.414 draws X27 where that day we keyed V27 (mon
-    # 4064.474 X27, 4068.219 V27); past it the tape answers our old words, so
-    # only the words before it and an unbroken key raster are pinned.
+    # Rule 3 / WS8EOC-80 12-17 14:14:47Z: the decoded repeat
+    # at 14.414 still needs its taking V27.
     assert [p.word for p in before[:2]] == [word for word, _ in expected[:2]]
+    repeat, = [p for p in before if abs(p.stream_sample-round(14.414*FS)) < round(.002*FS)]
+    assert repeat.word == 'V27'
     assert [p.stream_sample for p in before] == [at for _, at in expected]
     starts = [p.stream_sample for p in sent]
     assert all(abs(b-a-CYCLE) <= round(.002*FS) for a, b in zip(starts, starts[1:]))

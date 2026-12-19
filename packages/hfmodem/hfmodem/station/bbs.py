@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Station lifetime, with one entrance driving the board on its owner thread."""
 from concurrent.futures import Future
+from contextlib import ExitStack
 from pathlib import Path
 import queue
 import threading
@@ -117,3 +118,72 @@ class StationBBS:
                 raise RuntimeError('BBS owner retirement pending')
         if self._failure is not None:
             raise RuntimeError('BBS owner retirement failed') from self._failure
+
+
+class BBSDriver:
+    def __init__(self, owner):
+        self.owner = owner
+        self._queue = queue.Queue()
+        self._stopping = threading.Event()
+        self._retired = None
+
+    def __enter__(self):
+        self._retired = self.owner.submit(self._run, self.stop)
+        return self
+
+    def _run(self):
+        with ExitStack() as self.contexts:
+            while not self._stopping.is_set():
+                item = self._queue.get()
+                if item is None:
+                    break
+                work, future = item
+                try:
+                    future.set_result(work())
+                except BaseException as error:
+                    future.set_exception(error)
+
+    def call(self, work):
+        if threading.current_thread() is self.owner._thread:
+            return work()
+        if self._stopping.is_set():
+            raise BusyError('BBS driver is retiring')
+        future = Future()
+        self._queue.put((work, future))
+        while True:
+            try:
+                return future.result(.1)
+            except TimeoutError:
+                # Work finishing just after the wait expired holds the real outcome,
+                # which may itself be the work's own TimeoutError.
+                if future.done():
+                    return future.result()
+                if self._retired.done():
+                    self._retired.result()
+                    raise BusyError('BBS driver has retired')
+
+    def enter_context(self, context):
+        return self.call(lambda: self.contexts.enter_context(context))
+
+    def stop(self, deadline=None):
+        self._stopping.set()
+        self._queue.put(None)
+
+    def __exit__(self, *exc):
+        try:
+            if not self._stopping.is_set():
+                self.call(lambda: self.contexts.__exit__(*exc))
+        finally:
+            self.stop()
+            self._retired.result(30)
+
+
+class OwnedChat:
+    def __init__(self, chat, driver):
+        self.chat, self.driver = chat, driver
+
+    def __getattr__(self, name):
+        value = getattr(self.chat, name)
+        if callable(value):
+            return lambda *args, **kwargs: self.driver.call(lambda: value(*args, **kwargs))
+        return value

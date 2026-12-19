@@ -90,13 +90,21 @@ def run_reporting(read_partial, cleanup, tx, **scope):
     outer = copy.deepcopy(outer)
     outer.body = ast.parse('receiver.read_partial(audio, origin, deadline=end)').body
     outer.finalbody = ast.parse('cleanup()').body + copy.deepcopy(summary.orelse)
-    module = ast.Module(body=[copy.deepcopy(initial), outer], type_ignores=[])
+    # The shared closing path is a closure in the driver. Keep its real body
+    # in this extracted reporting scope, with those bindings at module level.
+    closing = copy.deepcopy(next(node for node in run.body
+        if isinstance(node, ast.FunctionDef) and node.name == 'closing_id'))
+    closing.body[0] = ast.Global(names=closing.body[0].names)
+    module = ast.Module(body=[copy.deepcopy(initial), closing, outer], type_ignores=[])
+    if not hasattr(tx, 'keyed'):
+        tx.keyed, tx.tx_end = [], None
     namespace = dict(receiver=SimpleNamespace(read_partial=read_partial),
                      audio=np.zeros(1), origin=0, end=1, cleanup=cleanup,
                      tx=tx, linked=False, args=SimpleNamespace(mycall='W9SSJ', p4_link=True,
                                                               cwid_optional=False),
                      sessrx=SimpleNamespace(cs_log=[]), captures='captures',
-                     code=0, PttError=onair.PttError)
+                     code=0, PttError=onair.PttError, _LocalStop=onair._LocalStop,
+                     QrtStop=onair.QrtStop, QrtExpired=onair.QrtExpired)
     namespace.update(scope)
     from hfmodem.core import identification
     namespace.setdefault('identity', identification.resolve(

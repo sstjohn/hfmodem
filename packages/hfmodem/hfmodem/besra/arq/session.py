@@ -256,7 +256,7 @@ _UNREPAIRED_BUDGET = 2
 #: before the banner: three header-only reads at q 51-54 and 52-54, `4PSK.200.100`
 #: throughout, no descent, so the per-rung renewal never fired. The premise that a
 #: repeat failing the same way is this receiver's fault was refuted three ways that
-#: afternoon. The operator heard the far end still transmitting on both dead arms.
+#: afternoon. The far end was audibly still transmitting on both dead arms.
 #: The channel sense read `+4.8 dB tone at 1512 Hz -> OCCUPIED` 60 s after arm 1's
 #: DISC — our own peer, still keying on our own centre, after we had left. And on
 #: arm 3 the very next copy read, on a stint whose quality climbed 59 -> 84 and
@@ -329,7 +329,9 @@ class ArqSession:
                  timeout_s: float = 90.0,
                  listen: bool = False,
                  identify: Callable[[str], None] | None = None) -> None:
+        self.burst = None
         self.mycall = mycall
+        self.myaux: tuple[str, ...] = ()
         self._tx = transport
         self._obs = observer
         # The production modem supplies the IDFrame/CW producer. Frame-only
@@ -345,12 +347,14 @@ class ArqSession:
         self._sub = _Sub.NONE
         self._session = _NO_SESSION
         self._remote = ""
+        self._target = ""
         self._session_bw = bandwidth
         self._now = 0.0
 
         # outbound / stop-and-wait bookkeeping (ISS side)
         self._outbound = bytearray()
         self.accepted_total = self.confirmed_total = self.discarded_total = 0
+        self.broadcast_total = 0
         self.last_unconfirmed = b""
         self.retired = deque(maxlen=16)
         self._retired_totals = (0, 0, 0)
@@ -497,6 +501,13 @@ class ArqSession:
             self._sub = _Sub.ISS_DATA
             self._send_data()
 
+    def fec_sent(self, count):
+        if self._state != P.ArdopState.DISC:
+            raise ValueError('FEC requires a disconnected session')
+        del self._outbound[:count]
+        self.broadcast_total += count
+        self._obs.buffer(len(self._outbound))
+
     def request_break(self) -> None:
         """Request turnover at the next eligible response, independent of AUTOBREAK."""
         if self._state == P.ArdopState.IRS and self._sub == _Sub.IRS_DATA:
@@ -537,6 +548,16 @@ class ArqSession:
         """Dirty disconnect: drop everything immediately."""
         self._teardown(notify=True)
 
+    def idle_due(self, now: float) -> bool:
+        """Whether the empty ISS would announce or repeat IDLE at this poll.
+
+        The live capture owner uses the same predicate to inspect fresh input
+        before allowing that transmission, even between acquisition steps.
+        """
+        return (self._state in (P.ArdopState.ISS, P.ArdopState.IDLE)
+                and self._sub == _Sub.ISS_DATA and not self._outbound
+                and self._last_data_type < 0 and now >= self._next_chirp)
+
     def tick(self, now: float) -> None:
         self._now = now
 
@@ -566,6 +587,11 @@ class ArqSession:
                 self._teardown(notify=True)
             return
 
+        if self.burst is not None:
+            self.burst.tick(now)
+            if self.burst.phase == "offering" or self.burst.pending:
+                return
+
         # Repeat an outstanding DATA frame until it is ACKed: a lost DATA or lost
         # DATAACK is otherwise never retried. The resend does not `_touch()`, so a
         # truly dead channel still trips the session timeout above.
@@ -589,9 +615,7 @@ class ArqSession:
         # Idle chirp: ISS with an empty queue keeps the link alive with IDLE.
         # It advances only its own timer, never _last_progress, so a dead channel still
         # trips the session timeout above (reference: repeats bypass SendData).
-        if self._state in (P.ArdopState.ISS, P.ArdopState.IDLE) and self._sub == _Sub.ISS_DATA \
-                and not self._outbound and self._last_data_type < 0 \
-                and now >= self._next_chirp:
+        if self.idle_due(now):
             self._set_state(P.ArdopState.IDLE)
             dur = self._tx.send(IDLE, b"", self._session)
             self._next_chirp = now + dur + 2.0
@@ -685,7 +709,7 @@ class ArqSession:
         self._obs.pending()
         caller = callsign.unpack_callsign(payload[0:6])
         target = callsign.unpack_callsign(payload[6:12])
-        if target != self.mycall:
+        if target != self.mycall and target not in self.myaux:
             self._obs.pending(cancel=True)
             return
         self._obs.target(target)
@@ -694,6 +718,7 @@ class ArqSession:
     def _answer_conreq(self, ft: int, caller: str, target: str) -> None:
         reply = self._negotiate(ft)
         self._remote = caller
+        self._target = target
         self._session = crc.session_id(caller, target)
         if reply is None:
             self._obs.status(f"ARQ CONNECTION FROM {caller} REJECTED, INCOMPATIBLE BW")
@@ -750,6 +775,8 @@ class ArqSession:
                                  f"SESSION BW = {self._session_bw} HZ")
                 if self._outbound:
                     self._send_data()
+                else:
+                    self._next_chirp = self._now
             return
 
         # ISS_DATA
@@ -757,13 +784,16 @@ class ArqSession:
             self._advance_on_ack(ft)
         elif ok and _is_datanak(ft):
             self._average_quality(38 + 2 * (ft - DATANAK_MIN))
+            rung = self._rung
             self._shift_down()
             # A NAK costs the rung's earned ACKs whether or not it shifted, and
             # only after the shift decision has seen them. That is how ARDOP
             # senders count, not a strictness of ours — see
             # `test_a_nak_zeroes_the_acks_earned_at_the_rung_as_the_reference_does`.
             self._acks_at_rung = 0
-            self._retransmit()
+            # ARQ.c ISSData renews the deadline and calls SendData only on a shift.
+            if self._rung != rung:
+                self._retransmit()
         elif ok and ft == BREAK:
             self._concede_to_break()
         elif ok and ft == DISC:
@@ -781,7 +811,7 @@ class ArqSession:
                 # The caller missed our first ConAck — resend it.
                 caller = callsign.unpack_callsign(payload[0:6])
                 target = callsign.unpack_callsign(payload[6:12])
-                if target == self.mycall:
+                if target == self._target:
                     self._answer_conreq(ft, caller, target)
             elif _is_conack(ft):
                 # The confirming ConAck — session is up; first ACK completes it.
@@ -894,6 +924,8 @@ class ArqSession:
 
     def _send_data(self) -> None:
         if not self._outbound:
+            return
+        if self.burst is not None and self.burst.send_data():
             return
         ft = self._data_type()
         cap = F.FRAMES[ft].net_payload
@@ -1025,6 +1057,11 @@ class ArqSession:
         self._ack_guard_until = self._now + self._turnaround_s if repeated else 0.0
         if self._outbound:
             self._send_data()
+        else:
+            # The RX boundary has already supplied the response guard. Stock
+            # SendData selects IDLE as soon as the final DATAACK empties the
+            # queue; the two-second cadence is for subsequent IDLE repeats.
+            self._next_chirp = self._now
 
     def _reset_stint(self) -> None:
         # Type alternation only separates frames within one stint as IRS. What
@@ -1150,6 +1187,14 @@ class ArqSession:
         self._heard_once = ft
         return False
 
+    def receive_burst_data(self, payload: bytes) -> None:
+        """A checked burst word completes the same receive stint as legacy data."""
+        self._sub = _Sub.IRS_DATA
+        self._concessions = 0
+        self._stint_delivered = True
+        self._progress()
+        self._obs.data_received("ARQ", payload)
+
     def _receive_data(self, ft: int, payload: bytes, ok: bool) -> None:
         # A manual BREAK replaces the ACK/NAK of a not-yet-ACKed frame (rule
         # 3.4), leaving its bytes at the old ISS. Re-ACK an already accepted
@@ -1199,6 +1244,9 @@ class ArqSession:
         self._next_break_repeat = self._now + dur + self._data_interval
 
     def _concede_to_break(self) -> None:
+        if self.burst is not None and self.burst.pending:
+            # A burst's bitmap settles its words before a legacy turn reversal.
+            return
         # Deposed ISS: ACK and hand the link over, but keep `_outbound` — the
         # unsent/unacked bytes replay once we regain ISS (ardopcf SaveQueueOnBreak).
         # The outstanding frame is unwound so it resends from the queue head.
@@ -1351,6 +1399,9 @@ class ArqSession:
                 self._ending_contact = False
 
     def _finish_teardown(self, *, notify: bool) -> None:
+        if self.burst is not None:
+            self.burst.reset()
+            self.burst.caller = False
         self._disc_repeating = False
         self._close_requested = False
         self._sub = _Sub.NONE

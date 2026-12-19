@@ -92,17 +92,17 @@ def test_unread_chirp_has_no_answer_delivery_or_turn_credit(monkeypatch, value, 
     with neutral_keys() as neutral:
         tx, receiver, received, _ = exchange(monkeypatch, value, refused=refused, checked=False)
     assert receiver.chirp and received == []
-    # The unread chirp keys the U27 its v60 drew again, the second time as the v60's held
-    # answer (mon 4011.972).
+    # Rows 4/34: U27 to v60 awaits the long-class slot; its unread packet
+    # repeats U27 once at 5.650 (mon 4011.972), with no short-slot answer.
     expected = [] if refused else [
         dict(at=at,word='U27',purpose=purpose,kind=Kind.WORD,state='IRS_ANSWER')
-        for at, purpose in ((271200, 'repeat-request'), (332160, None))]
+        for at, purpose in ((271200, 'repeat-request'),)]
     assert neutral == expected
     neutral_at = {e['at'] for e in neutral}
     ordinary = [e for e in tx.p4_probe.emissions if e['audio_start'] not in neutral_at]
     assert [e['word'] for e in ordinary] == ([] if refused else ['U27'])
     assert [e['audio_start'] for e in ordinary] == ([] if refused else [92160])
-    assert [e['word'] for e in tx.p4_probe.emissions] == ([] if refused else ['U27'] * 3)
+    assert [e['word'] for e in tx.p4_probe.emissions] == ([] if refused else ['U27'] * 2)
     assert all(not e['payload'] for e in tx.p4_probe.emissions)
     assert not [e for e in tx.p4_probe.link_events if e['event'] == 'peer-mode']
     assert all(e['state'] == 'IRS_ANSWER' and e['kind'] == Kind.WORD
@@ -114,7 +114,12 @@ def test_unread_chirp_without_neutral_requests_keeps_original_keys(monkeypatch,v
     without_neutral_requests(monkeypatch)
     with neutral_keys() as neutral:
         tx,receiver,received,_=exchange(monkeypatch,value,refused=refused,checked=False)
-    assert receiver.chirp and received==[] and neutral==[]
+    assert receiver.chirp and received==[]
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: disabling optional neutral requests cannot remove
+    # the last-keyed word required in this synthetic unread slot.
+    assert neutral == ([] if refused else [dict(at=271200, word='U27',
+        purpose='repeat-request', kind=Kind.WORD, state='IRS_ANSWER')])
     # The unread chirp's slot keys the previous word again (turn table row 34,
     # mon 4011.972) whether or not the neutral request runs.
     assert [e['word'] for e in tx.p4_probe.emissions]==([] if refused else ['U27', 'U27'])
@@ -124,17 +129,15 @@ def test_unread_chirp_without_neutral_requests_keeps_original_keys(monkeypatch,v
     assert all(not e['payload'] for e in tx.p4_probe.emissions)
 
 
-def test_repeated_peer_53_uses_short_deadlines_after_u27(monkeypatch):
+def test_repeated_peer_53_keeps_u27_on_the_announced_deadlines(monkeypatch):
     tx, receiver, received, _ = exchange(monkeypatch, repeats=4)
-    assert [e['audio_start'] for e in tx.p4_probe.emissions[:4]] == [
-        FS+60000*i+round(.920*FS) for i in range(4)]
-    # Decoded copies draw U27 and X27 in turn (WS8EOC-80 12-11 06:02Z); the
-    # unread slots after them repeat the last word keyed.
-    words = [e['word'] for e in tx.p4_probe.emissions]
-    assert words[:4] == ['U27', 'X27'] * 2
-    assert set(words[4:]) == {'X27'}
+    # Class B, rows 4/35b/36, rule 1: VE3KPG-40 12-12 19:39Z,
+    # K4MSU-80 12:52Z and WS8EOC-40 14:23Z retain U27 at 3.750 s.
+    assert [e['word'] for e in tx.p4_probe.emissions] == ['U27']*4
+    assert [e['audio_start'] for e in tx.p4_probe.emissions] == [
+        FS+round(offset*FS) for offset in (.920, 4.656, 8.406, 12.156)]
     assert all(not e['current_slot_accepted'] for e in tx.p4_probe.link_events
-               if e['event'] == 'Keyed' and e['at'] >= FS+4*60000+round(.920*FS))
+               if e['event'] == 'Keyed' and e['at'] > FS+round(.920*FS))
     assert receiver.chirp and not received
 
 

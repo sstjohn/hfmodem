@@ -117,9 +117,9 @@ def test_onair_1002_2057_controls_end_the_sl3_loop(bound):
     trial repeats and that word credits nothing. The CS2s that run to the end
     of the tape answered the empty seq=2 flown on that credit; replayed, the
     first is the repeated trial's own word and the rest ask for the empty
-    seq=2 again, at the SL3 the turn now opens on. Six qualified repeats step
-    down a level, twice, to SL1; the old repeat-bound option cannot turn the
-    remaining requests into QRT."""
+    seq=2 again, at the SL3 the turn now opens on. Class B P3-DESC-1217:
+    the six-repeat walk was local recovery; the recorded words contain no
+    CS5 and cannot command an established descent or manufacture QRT."""
     meta = json.loads((FIXTURE / 'controls.json').read_text())
     path = evidence.CAPTURES / meta['recording']
     if not path.is_file():
@@ -159,9 +159,8 @@ def test_onair_1002_2057_controls_end_the_sl3_loop(bound):
             assert (a._inflight.seq, a._inflight.status, a._inflight.payload) == (2, 0x1a, b'')
             assert not a._outbuf and a._buffer_raw == 0
     held = 70
-    assert levels == [3] * 8 + [2] * 6 + [1] * (held - 12)
-    assert seam.frames == ([(3, 1, b'+\r')] * 2 + [(3, 0x1a, b'')] * 6
-                           + [(2, 0x1a, b'')] * 6 + [(1, 0x1a, b'')] * (held - 12))
+    assert levels == [3] * (held + 2)
+    assert seam.frames == [(3, 1, b'+\r')] * 2 + [(3, 0x1a, b'')] * held
     assert a.role == arq.ISS and a.state == arq.State.CONNECTED
     assert a._inflight.trial_from is None and not a._qrt_pending
 
@@ -237,6 +236,10 @@ def test_cs5_steps_down_from_the_level_an_empty_trial_returned_to():
     assert a.speed_level == 3 and a._peer_sl == 3
     control(host, 5)
     assert a.speed_level == 2 and a._peer_sl == 2
+    # P3-DESC-1217: the next four CS5s repeat; the sixth reduces again.
+    for _ in range(4):
+        control(host, 5)
+        assert a.speed_level == 2 and a._peer_sl == 2
     control(host, 5)
     assert a.speed_level == 1 and a._peer_sl == 1
     assert (a._inflight.seq, a._inflight.status, a._inflight.payload) == (2, 0x1a, b'')

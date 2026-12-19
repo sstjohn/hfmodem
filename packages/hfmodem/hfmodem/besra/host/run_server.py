@@ -54,6 +54,7 @@ def parser() -> argparse.ArgumentParser:
                     help="data port (default: control-port + 1)")
     ap.add_argument("--bandwidth", type=int, default=500,
                     choices=(200, 500, 1000, 2000), help="session bandwidth (Hz)")
+    ap.add_argument("--burst", action="store_true", help="enable besra-only burst hooks")
     ap.add_argument("--modem", choices=("loopback", "besra"), default="loopback",
                     help="loopback: the dialect face, no waveform. besra: the real "
                          "PHY+ARQ modem + a radioless echo peer.")
@@ -112,6 +113,8 @@ def parser() -> argparse.ArgumentParser:
     mg.add_argument("--mail-send", action="append", metavar="FILE",
                     help="Winlink mail: a rendered .b2f message, or a body file "
                          "with --mail-to (repeatable)")
+    from hfmodem.winlink.receive import add_receive_argument
+    add_receive_argument(mg)
     mg.add_argument("--mail-fetch", action="store_true",
                     help="Winlink mail: collect whatever the gateway holds")
     mg.add_argument("--mail-to", default="",
@@ -148,6 +151,8 @@ def main() -> int:
         utf8_console()
     ap = parser()
     args = ap.parse_args()
+    if args.burst and not (args.radio or args.modem == "besra"):
+        ap.error("--burst requires --modem besra or a besra radio backend")
     from hfmodem.core.recording import resolve_recording
     try:
         selected = resolve_recording(args.recording, no_record=args.no_record, record=args.record,
@@ -219,7 +224,7 @@ def main() -> int:
             admission.failed()
     elif args.modem == "besra":
         from ..sim.echo import besra_with_echo_peer
-        modem = besra_with_echo_peer(args.peer_call, bandwidth=args.bandwidth)
+        modem = besra_with_echo_peer(args.peer_call, bandwidth=args.bandwidth, burst=args.burst)
     else:
         modem = LoopbackModem(bandwidth=args.bandwidth)
 
@@ -341,12 +346,14 @@ def _run_mail(args, modem) -> int:
     from ...winlink import (B2FSession, MailClient, load_outbound, summarize,
                             write_inbox)
 
+    from hfmodem.winlink.receive import session_options
     outbox = [load_outbound(p, args.mycall, to=args.mail_to,
                             subject=args.mail_subject)
               for p in (args.mail_send or [])]
     session = B2FSession(args.mycall, role="calling", target=args.call,
                          password=args.mail_password, outbox=outbox,
-                         client_sid=config.client_sid(args.mail_sid))
+                         client_sid=config.client_sid(args.mail_sid),
+                         **session_options(args))
     client = MailClient(session, modem.transmit)
     obs = _mail_observer()(client)
     modem.set_mycall(args.mycall.upper())
@@ -430,7 +437,8 @@ def _radio_modem(args, *, descriptor=None):
     # the first on-air sessions were undiagnosable because the log was silent.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-    modem = BesraModem(bandwidth=args.bandwidth, threaded=True)
+    modem = BesraModem(bandwidth=args.bandwidth, threaded=True,
+                       burst=getattr(args, "burst", False))
     dial = center_to_dial(args.channel) if args.channel is not None else args.dial
     rig = (Rig.named(args.radio, args.serial, rigctl=args.rigctl,
                      rigctld=args.rigctld, ptt_device=args.ptt_device,
@@ -494,8 +502,8 @@ def _radio_modem(args, *, descriptor=None):
         # refuse to key when the rig does not report the frequency that was
         # asked for. On 2026-08-13 four attempts went out on whatever dial
         # the previous run left — across the PACTOR channels — while the log
-        # printed the dial besra *wanted*; the operator caught it at the
-        # rig, twice, and nothing in any log would have. An unreadable
+        # printed the dial besra *wanted*; it was caught at the rig,
+        # twice, and nothing in any log would have. An unreadable
         # answer refuses too, where shrike proceeds unverified: an
         # unreadable rig is not a verified dial, and unlike the model read
         # above — which netrigctl legitimately hides — the frequency read

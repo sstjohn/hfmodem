@@ -7,8 +7,8 @@ The transmit path's PTT is a line written to a long-lived `rigctl`'s stdin, and
 that write returns in microseconds whatever the rig is doing. Every figure shrike
 has ever printed about its own keying -- `keyed_s` above all -- is the interval
 between two of those writes, so it reports the schedule that was intended and not
-the keying that happened. An operator watching the rig on 2026-07-28 saw the two
-diverge completely: the key held down across five bursts, then a run of rapid
+the keying that happened. On 2026-07-28 the rig and the log diverged
+completely: the key held down across five bursts, then a run of rapid
 toggles, while the log read 0.998 s keyed for 0.960 s of audio, every cycle.
 
 This closes that gap on a bench. `rigctl` is given a pty instead of

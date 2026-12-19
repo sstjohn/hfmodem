@@ -202,11 +202,14 @@ def the_repeat_is_not_silence(tmp: Path) -> None:
     again (pactor3.md §7), so a station that demodulated our entry packet and
     would not take it asks in the same words as one that heard nothing. The line
     reports the request; it does not claim to know which.
+
+    Since 211b1704f (NC3Z 12-19 16:05Z) only the gateway mail configuration,
+    --no-p3-fallback, keeps entering past three keyed copies; this is that arm.
     """
     print("\nThe peer answers every cycle after the entry packet")
     wav = tmp / "peer-retry-budget.wav"
     _peer_wav(wav, slots=24, grant=True)
-    log = _run(wav, tmp / "out-retry-budget", "--p1-grant-only",
+    log = _run(wav, tmp / "out-retry-budget", "--p1-grant-only", "--no-p3-fallback",
                hold=18)
     trace = _trace(log)
     i = _first_grant(trace)

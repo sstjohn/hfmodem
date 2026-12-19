@@ -121,7 +121,7 @@ def stop_bound(path, *, cwid_optional=False):
 
 
 def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
-                mail_subject='', mail_sid='', mail_out=None, mail_timeout=1200,
+                mail_subject='', mail_sid='', mail_out=None, mail_timeout=1200, mail_receive='',
                 cwid_optional=False, launcher_control=False):
     from hfmodem.core import config, identification
     from hfmodem.station.process import Station
@@ -135,9 +135,13 @@ def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
         winproc.declare_grace(stop_bound(path, cwid_optional=cwid_optional))
     outbox = [load_outbound(p, cfg.station.mycall, to=mail_to, subject=mail_subject)
               for p in mail_send or []]
-    session = B2FSession(cfg.station.mycall, target=gateway, password=config.mail_password(),
-                         outbox=outbox, client_sid=config.client_sid(mail_sid, path=path))
+    from hfmodem.winlink.receive import session_options
+    from types import SimpleNamespace
     mail_out = Path(mail_out) if mail_out else Path(path).resolve().parent/'mail'
+    receive = session_options(SimpleNamespace(mail_receive=mail_receive, mail_timeout=mail_timeout,
+                                              mail_out=mail_out))
+    session = B2FSession(cfg.station.mycall, target=gateway, password=config.mail_password(),
+                         outbox=outbox, client_sid=config.client_sid(mail_sid, path=path), **receive)
     result = 1
     def exchange(station):
         nonlocal result
@@ -208,6 +212,8 @@ class StationControl(Reader):
 
 
 def mail_flags(parser):
+    from hfmodem.winlink.receive import add_receive_argument
+    add_receive_argument(parser)
     parser.add_argument('--mail-send', type=Path, action='append', default=[])
     parser.add_argument('--mail-fetch', action='store_true')
     parser.add_argument('--mail-to', default='')

@@ -3,7 +3,7 @@
 # Implementation evidence
 
 Results for hfmodem's data, linking and text modes.
-PACTOR-1, PACTOR-3, VARA and ARDOP are beta. PACTOR-4, Lanner’s RTTY/SITOR-B/NAVTEX modes, voice and CW are alpha. PACTOR-2 and all other modes are experimental.
+PACTOR-1, PACTOR-3, PACTOR-4, VARA and ARDOP are beta. Lanner’s RTTY/SITOR-B/NAVTEX modes, voice and CW are alpha. PACTOR-2 and all other modes are experimental.
 RF reception, gateway transfers, independent bench decodes and simulations
 are identified separately.
 
@@ -11,7 +11,7 @@ are identified separately.
 
 Winlink mail sent and received through WS8EOC over hfmodem’s PACTOR-3.
 Over PACTOR-1, four messages received through KB5LZK with a normal session close, and a message sent through KB5LZK and delivered.
-Over PACTOR-4, a message sent through the SCS gateway WS8EOC and delivered; the link dropped after it went over.
+Over PACTOR-4, mail sent through two SCS gateways and delivered, and four messages received through a third.
 
 | Result | Evidence and conditions | Record |
 |---|---|---|
@@ -20,6 +20,8 @@ Over PACTOR-4, a message sent through the SCS gateway WS8EOC and delivered; the 
 | PACTOR-3 outbound mail delivered | W9SSJ via WS8EOC; receipt confirmed by the operator | Message `9WQNVWBDLVOY` |
 | Four messages fetched; session closed normally | KB5LZK; PACTOR-1 throughout the exchange. Message IDs: `JWKY65C2OZES`, `FP8L9JM4Q2L3`, `YQKB3UDBH1KG`, `J7VQ9ZYDX9L5` | Station log |
 | PACTOR-4 outbound mail delivered | W9SSJ via WS8EOC on 80 m, December 13, 2026; gateway returned `FS Y`; the link dropped after the message, with no `FF` or close; receipt confirmed by the operator | Message `L2IGZZ32BX6G` |
+| PACTOR-4 outbound mail delivered at gateway-requested SL2, SL3 and SL4 | W9SSJ via a second SCS gateway on 80 m; destination receipt confirmed; the link dropped after the message | Logbook |
+| PACTOR-4 messages received; link closed | W9SSJ via a third SCS gateway on 40 m: four messages in three sessions, the largest 11,751 message bytes; one session closed by the gateway's `FQ`, one by operator QRT, one stopped locally | Logbook |
 | PACTOR-1 outbound mail delivered | W9SSJ via KB5LZK on 80 m, December 9, 2026; gateway returned `FF`; receipt confirmed by the operator | Message `EG6XFENGB71X` |
 | PACTOR-1 payload delivered byte-exact to the peer's host | Independent virtual-audio decode; frozen-counter and altered-payload negative controls | Bench record |
 | PACTOR-1 rate reduction in both directions | Bench tests cover local fallback and requests for the peer to halve its rate | Test suite |
@@ -42,15 +44,22 @@ Recorded PACTOR-3 sessions with [VE3KPG](../evidence/pactor3-ve3kpg-1116/README.
 [VE1YZ](../evidence/pactor3-ve1yz-0924/README.md)
 and [WS8EOC](../evidence/pactor3-ws8eoc-1003/README.md) are in the evidence index.
 
+### PACTOR-3 in 0.9.1
+
+PACTOR-3 mail has moved in both directions through several gateways since
+December 5; the [logbook](https://hfmodem.ssj.lol/examples/logbook/) records
+each contact and how it closed. From the December 17–18 contacts, 0.9.1
+changes P3: a peer's changeover burst is graded and answered with CS5 (SL5) or
+CS4 (SL3), our changeover burst uses the narrow stock pulse so a peer can grade
+it for SL5, each packet is decoded in time for its own acknowledgement, a P3
+answer to our entry holds the link in P3, and `--p3-mail` calls robust through
+the P2 bridge.
+
 ### Current P3 and robust limits
 
-As of December 5, 2026, the 0.8.0 entry, delayed-trial ACK, six-repeat safe
-descent, tail FF/FQ close and staged runtime changes are **not yet flown**.
-Earlier contacts do not establish these changes. Closing unconfirmed granted
-entry permits one non-overlapping P1 goodbye opportunity, then closes locally.
-Peer shutdown and pending bytes remain unconfirmed. This close is **not yet flown**.
-November 26 robust P3 mail predates the December 3 admission changes and the
-December 5 P4 route correction; both newer paths are **not yet flown**.
+Earlier mail contacts establish the narrower recorded outcomes. Closing
+unconfirmed granted entry permits one non-overlapping P1 goodbye opportunity,
+then closes locally. Peer shutdown and pending bytes remain unconfirmed. The December 5 P4 robust route correction is **not yet flown**.
 [P3 operation](pactor3-operation.md) · [Robust connect](pactor-robust.md).
 
 ### Receive-only unproto
@@ -63,26 +72,26 @@ recordings and software tests cover reception. The integrated monitor is
 
 ### PACTOR-4
 
-**Alpha, with known rough edges. One PACTOR-4 message has been delivered
-through an SCS gateway.** On December 13, 2026, a message sent through WS8EOC
-on 80 m went over as chirp packets after the gateway accepted it, and reached
-its destination. The link then dropped without a close. One delivery does not
-establish reliable gateway operation.
+**Beta. PACTOR-4 sends and receives Winlink mail through SCS gateways, with
+break-in, speed changes in both directions and long frames.** On December 13,
+2026, a message sent through WS8EOC on 80 m went over as chirp packets after
+the gateway accepted it, and reached its destination. Since then, sends through two gateways have reached their
+destinations, one at gateway-requested SL2, SL3 and SL4, and four messages have
+been received through a third gateway over normal shorts and longs. Two receive
+sessions closed cleanly.
 Recorded gateway greetings from
 [VE3KPG](../evidence/pactor4-ve3kpg-0929/README.md) and
-[K4SPB](../evidence/pactor4-k4spb-1027/README.md) show earlier reception through the Winlink prompt. Later on-air attempts
+[K4SPB](../evidence/pactor4-k4spb-1027/README.md) show earlier reception through the Winlink prompt. Attempts before December 13
 transmitted login/proposal traffic but did not complete uplink mail.
 A transmitted proposal does not establish acceptance or delivery.
 
 | Area | Present support | Limit |
 |---|---|---|
 | Reception | Chirp, changeover and selected normal-frame decoding; CRC-valid packets from recordings | Coverage depends on frame type and speed. Live normal-long dispatch includes bounded SL5–10 decoding; synthetic audio and shared header assumptions do not establish on-air acceptance at each level |
-| Transmission | Robust-short entry and control waveforms, chirp, changeover and selected normal-frame renderers | Robust-long TX supports SL2/3 SF16 and SL4 SF8; local waveform tests do not establish peer acceptance or completed mail |
-| Link and host stream | Experimental entry, acknowledgments, retries, turn changes and transparent host data | Recorded replay and simulated-peer tests do not establish reliable gateway operation |
-| Winlink | One outbound message delivered through WS8EOC | The link dropped after the message, with no close; reliability across gateways is unproven |
+| Transmission | Robust-short entry and control waveforms, chirp, changeover and selected normal-frame renderers | Robust-long TX supports SL2/3 SF16 and SL4 SF8. Normal longs above SL4 and T27 steps through SL6–SL10 are on by default and untested on air |
+| Link and host stream | Entry, acknowledgments, retries, turn changes, stock break-in, speed changes in both directions, re-cuts after a refusal, transparent host data, and an operator close (Ctrl-G or SIGUSR2) within 30 seconds | Tests replay recorded gateway scenes, among them break-in, refusals and step-down; reliability across gateways is unproven |
+| Winlink | Outbound mail delivered through two SCS gateways; mail received through a third | No send has yet ended with a confirmed close: the link dropped or the close went unconfirmed |
 
-Current greeting recovery, repeated V27 eligibility, single-count late
-confirmation and revocable prepared turn requests are **not yet flown**.
 A roughly 400 ms fade at a packet head hidden by local TX can still cause an
 early reply. Crossing-turn changes do not eliminate this unresolved risk.
 Inspect late, missed and blocked decisions; avoid concurrent heavy work.

@@ -24,6 +24,9 @@ STATION` below), and a witness placed for us cannot serve them. `--prefer` names
 one outright, for when a particular receiver is known to be the only vantage that
 resolves both stations and no distance can say so.
 
+`--witness-near peer` instead places the receiver nearest the peer, to record
+our transmissions as heard near the gateway. `--prefer` still takes precedence.
+
 `--out` takes the arm's directory as readily as a file path.
 """
 from __future__ import annotations
@@ -231,31 +234,13 @@ class Take(NamedTuple):
 PROBE_S, DEAF_S = 4.0, 20.0
 DEAF_PEAK, SIGNAL_DB = 5e-3, 6.0
 
-# HOW LONG PLACEMENT MAY TAKE, COUNTED FROM THE FIRST CANDIDATE. The walk is no
-# longer paid out of the sense: the launcher places the witness once the gate has
-# passed the channel, so every second spent here is a second of the arm that the
-# recording does not hold. `witness_align` searches either way round but needs
-# half of ours to lie inside the witness, and the short connect arm this station
-# flies is about 48 s of `stream.wav` -- so a placement later than 24 s takes the
-# pair under that half and prints `no overlap to measure`, which reads as two
-# recordings of different air rather than as a receiver that came up late.
-#
-# GIVING UP IS THE ANSWER, NOT WAITING LONGER. A witness late enough to break the
-# registration is worth less than no witness at all: the first leaves a verdict
-# line to be misread, the second leaves an honest absence. The 165 s walk in this
-# station's record got its recording, and nothing could have been read against it.
-#
-# IT BOUNDS A BLOCKING CONNECT AS WELL AS THE LOOP. `kiwirx` waits
-# `socket_timeout + 15` -- 45 s -- for a first block and that is not this tool's
-# to set, so the budget arrives as SIGALRM rather than only as a check between
-# tries. One deaf candidate can spend the whole of it; that is the trade, and the
-# alternative is arriving too late to be read.
-#
-# A WALK THAT BEGINS WITH THE GATE IS NOT PAID OUT OF THE ARM. The PACTOR
-# launchers start the witness before the sense and hold the first key for its
-# answer, so they pass `--place-seconds 60`: the record's 90th-percentile
-# handshake of 27 s twice over, spent during the sense and the pounce wait.
+# A late witness cannot overlap enough of a short arm to align its keying.
+# Standalone recordings retain 20 s; launchers supply their smaller search budget.
 PLACE_S = 20.0
+
+# K0NTS-20 12-16 21:06/21:07/21:09Z: deaf 20 s probes consumed admission.
+# No protocol tape sets an optional receiver's connect-and-probe budget.
+RECEIVER_S = 5.0
 
 # WHAT THE RECORDER MUST HOLD AT ONCE. The probe's audio, up to `DEAF_S`, is
 # handed over in one go when the receiver is kept; the recorder's 2 s default cut
@@ -343,7 +328,8 @@ def preferred(c: Cand, prefer: str | None) -> bool:
 def candidates(path: Path, want: int | None, near: float = NEAR_MI, far: float = FAR_MI,
                peer: tuple[float, float] | None = None,
                prefer: str | None = None,
-               station: tuple[float, float] | None = None) -> list[Cand]:
+               station: tuple[float, float] | None = None,
+               witness_near: str = 'us') -> list[Cand]:
     """Receivers with a free slot, ranked by whether they can hear BOTH stations.
 
     Three tests in that order, because they fail differently. Outside `near`-`far`
@@ -362,6 +348,9 @@ def candidates(path: Path, want: int | None, near: float = NEAR_MI, far: float =
     hears one station. `--prefer` is the operator saying which receiver this is,
     and it outranks all three -- the geometry describes candidates, and a named
     one has already been chosen.
+
+    Peer placement ignores those tests and orders by distance to the peer.
+    Without a peer location it falls back to the usual placement around us.
     """
     mid = midpoint(station, peer) if peer and station else None
     out = []
@@ -376,6 +365,10 @@ def candidates(path: Path, want: int | None, near: float = NEAR_MI, far: float =
                             great_circle(mid, here) if mid else None))
         except Exception:
             continue
+    if witness_near == 'peer' and peer is not None:
+        out = [c for c in out if c.mi_peer is not None and math.isfinite(c.mi_peer)]
+        out.sort(key=lambda c: (not preferred(c, prefer), c.mi_peer))
+        return out[:want]
     if station is None:
         out.sort(key=lambda c: (not preferred(c, prefer), c.mi_peer or 0.0))
         return out[:want]
@@ -413,7 +406,7 @@ def usable(x: np.ndarray, fs: float) -> bool:
     return over_noise(x, fs) >= SIGNAL_DB or float(np.abs(x).max()) >= DEAF_PEAK
 
 
-def placement(c: Cand, label: str | None, apart: float) -> str:
+def placement(c: Cand, label: str | None, apart: float, witness_near: str = 'us') -> str:
     """Why this receiver was taken, in one line, where the choice is made.
 
     IT IS A PLACEMENT AND NOT A LICENCE. Distances say where the receiver stands;
@@ -424,6 +417,10 @@ def placement(c: Cand, label: str | None, apart: float) -> str:
     what geometry knows and hands the rest to `witness_align`, which the arm runs
     at teardown.
     """
+    if witness_near == 'peer' and label is not None and c.mi_peer is not None:
+        us = 'distance from us unknown (no [station] grid)' if math.isnan(c.mi_us) else f'{c.mi_us:.0f} mi from us'
+        return (f'WITNESS PLACED NEAR PEER: {c.host}, {c.mi_peer:.0f} mi from {label}, '
+                f'{us} -- records what the peer receives')
     if math.isnan(c.mi_us):
         where = "" if c.mi_peer is None else f", {c.mi_peer:.0f} mi from {label}"
         return (f"WITNESS PLACED, STATION LOCATION UNKNOWN: {c.host}{where} -- no [station] grid, "
@@ -467,14 +464,22 @@ def listen(session, blocks, stopping: list, deadline: float) -> tuple[list, floa
     the placement budget runs out -- which returns what it has rather than
     throwing away a receiver that had already proved itself."""
     heard, t0 = [], time.time()
-    for blk in blocks:
-        heard.append(blk)
-        waited = time.time() - t0
-        if stopping or waited >= DEAF_S or time.time() >= deadline:
-            break
-        if waited >= PROBE_S and len(heard) % 16 == 0 and over_noise(
-                audio(heard), session.sample_rate) >= SIGNAL_DB:
-            break
+    try:
+        for blk in blocks:
+            heard.append(blk)
+            waited = time.time() - t0
+            if stopping or waited >= DEAF_S or time.time() >= deadline:
+                break
+            if waited >= PROBE_S and len(heard) % 16 == 0 and over_noise(
+                    audio(heard), session.sample_rate) >= SIGNAL_DB:
+                break
+    except TimeoutError:
+        # K0NTS-20 12-16: a bounded probe must still judge the audio already
+        # received, rather than discard usable cover. No protocol tape sets this policy.
+        if not heard or time.time() < deadline:
+            raise
+        print(f'WITNESS PROBE DEADLINE: retaining {sum(len(b.samples) for b in heard)} '
+              'samples; the stream may require reconnection', flush=True)
     return heard, t0
 
 
@@ -530,19 +535,24 @@ def walk(client, cands: list[Cand], dial_hz: float, stopping: list, current: dic
         if tried == TRIES:
             break
         tried += 1
+        # K0NTS-20 12-16: w9adkiwi and w9xa each spent 20 s on noise;
+        # one receiver must leave time for the next. No protocol tape sets the cap.
+        receiver_deadline = min(deadline, time.time() + RECEIVER_S)
         for attempt in range(1, ATTEMPTS + 1):
             if stopping:
                 return None
             if time.time() >= deadline:
                 raise Late
+            if time.time() >= receiver_deadline:
+                break
             try:
                 options = dict(receiver_options or {})
                 if getattr(client, 'DEADLINES', False):
-                    options['deadline'] = time.monotonic() + max(0, deadline - time.time())
+                    options['deadline'] = time.monotonic() + max(0, receiver_deadline - time.time())
                 current["s"] = session = client.KiwiSession(c.host, c.port, dial_hz, **options)
                 session.start()
                 heard, t0 = listen(session, blocks := session.blocks(), stopping,
-                                   deadline)
+                                   receiver_deadline)
             except Late:
                 raise
             except busy as e:
@@ -564,8 +574,10 @@ def walk(client, cands: list[Cand], dial_hz: float, stopping: list, current: dic
                 shut(current)
                 if time.time() >= deadline:
                     raise Late
+                if time.time() >= receiver_deadline:
+                    break
                 if attempt < ATTEMPTS:
-                    time.sleep(min(BACKOFF_S * attempt, max(0, deadline - time.time())))
+                    time.sleep(min(BACKOFF_S * attempt, max(0, receiver_deadline - time.time())))
                 continue
             if not heard:
                 print(f"  {url:38s} opened and sent no audio on try {attempt} of "
@@ -573,9 +585,13 @@ def walk(client, cands: list[Cand], dial_hz: float, stopping: list, current: dic
                 shut(current)
                 if time.time() >= deadline:
                     raise Late
+                if time.time() >= receiver_deadline:
+                    break
                 if attempt < ATTEMPTS:
-                    time.sleep(min(BACKOFF_S * attempt, max(0, deadline - time.time())))
+                    time.sleep(min(BACKOFF_S * attempt, max(0, receiver_deadline - time.time())))
                 continue
+            if time.time() >= deadline:
+                raise Late
             x = audio(heard)
             if stopping or usable(x, session.sample_rate):
                 if getattr(client, 'DEADLINES', False):
@@ -588,6 +604,94 @@ def walk(client, cands: list[Cand], dial_hz: float, stopping: list, current: dic
             shut(current)
             break
     return None
+
+
+def recording_blocks(client, args, take, current, stopping, settings, status):
+    try:
+        yield from _recording_blocks(client, args, take, current, stopping, settings, status)
+    finally:
+        shut(current)
+
+
+def _recording_blocks(client, args, take, current, stopping, settings, status):
+    """Keep a placed receiver alive until the recording bound, including reconnects.
+
+    A placement timeout can unwind every generator down to WebSocket.messages.
+    Clearing the socket deadline cannot revive those iterators. Treat an early
+    EOF exactly like a drop, preserving the probe and the elapsed source clock.
+    Only deadline-capable clients can safely reconnect inside this bound.
+    """
+    from types import SimpleNamespace
+    session, cand, probe, t0, blocks = take
+    rate = session.sample_rate
+    end = time.monotonic() + max(0., args.seconds - (time.time() - t0))
+    position = sum(len(b.samples) + getattr(b, 'skipped', 0) for b in probe)
+    reconnecting = False
+    last_audio = time.monotonic()
+    block_s = max((len(b.samples) / rate for b in probe), default=0.)
+    while not stopping and time.monotonic() < end:
+        try:
+            for block in blocks:
+                if stopping or time.monotonic() >= end:
+                    return
+                if reconnecting:
+                    # A new connection has no sequence continuity with the old
+                    # one. Preserve elapsed time instead of sliding later RF early.
+                    first = max(position, round((time.monotonic() - (end - args.seconds)) * rate))
+                    block = SimpleNamespace(samples=block.samples,
+                        skipped=first - position + getattr(block, 'skipped', 0))
+                    reconnecting = False
+                    status['failed'] = False
+                position += len(block.samples) + getattr(block, 'skipped', 0)
+                last_audio, block_s = time.monotonic(), len(block.samples) / rate
+                yield block
+            reason = 'stream ended'
+        except Exception as exc:
+            reason = f'{type(exc).__name__}: {exc}'
+        if stopping:
+            return
+        if time.monotonic() >= end:
+            if time.monotonic() - last_audio > 2 * block_s:
+                status['failed'] = True
+                print(f'WITNESS SHORT: {cand.host}:{cand.port} unavailable at the recording bound '
+                      f'({reason})', flush=True)
+            return
+        status['interruptions'] += 1
+        if not getattr(client, 'DEADLINES', False):
+            # Legacy/injected finite sources have no timed reconnect contract.
+            # Preserve their file-publication semantics, but say why they ended.
+            print(f'WITNESS SHORT: {cand.host}:{cand.port} {reason}; '
+                  'bounded reconnect unavailable; writing received audio', flush=True)
+            return
+        status['failed'] = True
+        print(f'WITNESS SHORT: {cand.host}:{cand.port} {reason}; '
+              'reconnecting within the recording bound', flush=True)
+        shut(current)
+        reconnecting = True
+        while not stopping and time.monotonic() < end:
+            # Backoff is bounded too; no retry extends --seconds.
+            time.sleep(min(BACKOFF_S, max(0., end - time.monotonic())))
+            if stopping or time.monotonic() >= end:
+                return
+            try:
+                options = dict(settings, deadline=min(end, time.monotonic() + RECEIVER_S))
+                current['s'] = session = client.KiwiSession(cand.host, cand.port, args.dial * 1e3, **options)
+                session.start()
+                if round(session.sample_rate) != round(rate):
+                    raise ValueError('receiver sample rate changed across reconnect')
+                session.placed()
+                until = getattr(session, 'record_until', None)
+                if until:
+                    until(end)
+                blocks = session.blocks()
+                status['reconnects'] += 1
+                print(f'WITNESS RECONNECTED: {cand.host}:{cand.port}', flush=True)
+                break
+            except Exception as exc:
+                shut(current)
+                print(f'WITNESS RECONNECT FAILED: {type(exc).__name__}: {exc}', flush=True)
+        else:
+            return
 
 
 def skipped(block, rate: float, t0: float) -> int:
@@ -614,7 +718,7 @@ from hfmodem.core import config
 
 
 def operating_capture(args, out, ownership, receiver, got, probe, t0, blocks,
-                      stopping, label, apart, settings, lifecycle):
+                      stopping, label, apart, settings, lifecycle, status=None):
     from hfmodem.core.recording import RecordingSession, resolve_recording, ChildControlReceiver, control_fd
     from hfmodem.core.capture_identity import Recording
     from hfmodem.besra.monitor import _Level
@@ -636,6 +740,10 @@ def operating_capture(args, out, ownership, receiver, got, probe, t0, blocks,
                     mode=args.mode, requested_settings=settings, peer=label,
                     station_miles=None if math.isnan(got.mi_us) else got.mi_us,
                     peer_miles=got.mi_peer, midpoint_miles=got.mi_mid, path_miles=apart)
+    # No samples have been pushed yet: name and date every segment from the
+    # probe's first sample, rather than the later recorder reservation.
+    if lane.writer is not None:
+        lane.writer.started = t0
     controls = ChildControlReceiver(rec, control_fd())
     levels = _Level()
     failed = False
@@ -646,7 +754,7 @@ def operating_capture(args, out, ownership, receiver, got, probe, t0, blocks,
         lane.push(lane.position + skipped(block, rate, t0), samples)
     try:
         controls.drain()
-        print(placement(got, label, apart), flush=True)
+        print(placement(got, label, apart, args.witness_near), flush=True)
         for block in probe:
             feed(block)
         try:
@@ -658,6 +766,7 @@ def operating_capture(args, out, ownership, receiver, got, probe, t0, blocks,
             failed = True
             print(f'WITNESS SHORT: receiver unavailable: {exc}', flush=True)
     finally:
+        blocks.close()
         try:
             receiver.close()
         except Exception as exc:
@@ -665,6 +774,9 @@ def operating_capture(args, out, ownership, receiver, got, probe, t0, blocks,
             print(f'WITNESS SHORT: receiver close failed: {exc}', flush=True)
         controls.drain()
         controls._finish()
+        if status is not None:
+            failed |= status['failed']
+            lane.row.update(interruptions=status['interruptions'], reconnects=status['reconnects'])
         lane.row.update(samples=levels.n, peak=levels.peak, rms=levels.rms,
                         complete=not failed)
         def publish_capture():
@@ -674,6 +786,9 @@ def operating_capture(args, out, ownership, receiver, got, probe, t0, blocks,
                          capture_state='partial' if failed else 'finalized',
                          normalised_to=None, hears_us=None if math.isnan(got.mi_us) else args.near <= got.mi_us <= args.far,
                          resolves_peer=None if got.mi_peer is None or math.isnan(got.mi_us) else got.mi_peer <= got.mi_us)
+            if ownership:
+                ownership.sidecar.update({'utc_start': t0,
+                    'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t0))})
             if summary_owner:
                 summary_owner.sidecar.update(facts)
             else:
@@ -711,6 +826,8 @@ def build_parser():
     ap.add_argument("--peer", help="the station this witness is FOR: gateway "
                                    "callsign, grid, or lat,lon. Without it the "
                                    "receiver is placed around us.")
+    ap.add_argument('--witness-near', choices=('us', 'peer'), default='us',
+                    help='place near us or nearest the peer; --prefer wins (default: %(default)s)')
     ap.add_argument("--prefer", help="take this receiver first, ahead of the "
                                      "geometry: hostname, host:port, or the "
                                      "number in front of a proxy name.")
@@ -721,16 +838,22 @@ def build_parser():
     ap.add_argument("--place-seconds", type=float, default=PLACE_S,
                     help="how long the walk may take to start recording; a camp "
                          "has no arm to keep up with and can wait for a busy Kiwi")
+    ap.add_argument('--receiver-seconds', type=float, default=RECEIVER_S,
+                    help='maximum connect and probe time for each receiver')
     return ap
 
 
 @restore_signals
 def main(argv: list[str] | None = None, client=None) -> int:
     from hfmodem.core import capture_producer
-    global PLACE_S
+    global PLACE_S, RECEIVER_S
     ap = build_parser()
     args = ap.parse_args(argv)
     PLACE_S = args.place_seconds
+    RECEIVER_S = args.receiver_seconds
+    if not (math.isfinite(PLACE_S) and PLACE_S > 0
+            and math.isfinite(RECEIVER_S) and RECEIVER_S > 0):
+        ap.error('--place-seconds and --receiver-seconds must be positive and finite')
     if args.passband is not None and not 0 <= args.passband[0] < args.passband[1] <= 6000:
         ap.error("--passband requires 0 <= LOW < HIGH <= 6000 Hz")
     if args.agc_gain is not None and not 0 <= args.agc_gain <= 120:
@@ -760,10 +883,15 @@ def main(argv: list[str] | None = None, client=None) -> int:
                 print(f"WITNESS: --peer {e} -- placing the receiver for us instead.",
                       flush=True)
 
+        if args.witness_near == 'peer' and peer is None:
+            reason = 'no peer named' if not args.peer else 'peer location unavailable'
+            print(f'WITNESS: --witness-near peer: {reason} -- falling back to us placement.', flush=True)
+            args.witness_near = 'us'
+
         grid = args.grid if args.grid is not None else config.grid()
         station = grid_to_latlon(grid) if grid else None
         cands = candidates(Path(args.candidates), None, args.near, args.far, peer,
-                           args.prefer, station)
+                           args.prefer, station, args.witness_near)
         if not cands:
             print("no receiver with a free slot", flush=True)
             return 1
@@ -771,7 +899,9 @@ def main(argv: list[str] | None = None, client=None) -> int:
             print(f"WITNESS: --prefer {args.prefer} names no receiver with a free slot "
                   "in the candidate list -- the geometry chooses instead.", flush=True)
         apart = great_circle(station, peer) if peer and station else 0.0
-        if station is None:
+        if args.witness_near == 'peer':
+            print(f'{len(cands)} candidates, nearest {label} first, ignoring the near-us window:', flush=True)
+        elif station is None:
             print(f"{len(cands)} candidates, station location unknown (no [station] grid): "
                   + (f"nearest {label} first, with no distance window or path test:" if peer else
                      "in the candidate list's order, with no distance window:"), flush=True)
@@ -805,6 +935,8 @@ def main(argv: list[str] | None = None, client=None) -> int:
             # its SIGTERM grace before SIGKILL -- which is how two arms lost a witness
             # that had already chosen its receiver correctly.
             if s is None:
+                if current.get('recording'):
+                    return  # A reconnect backoff still has the probe to save.
                 os._exit(143)
             getattr(s, 'stop', s.close)()
 
@@ -835,16 +967,22 @@ def main(argv: list[str] | None = None, client=None) -> int:
                     "recording is not the peer's.", flush=True)
             return 1
         session, got, probe, t0, blocks = take
+        current['recording'] = True
+        status = dict(failed=False, interruptions=0, reconnects=0)
+        until = getattr(session, 'record_until', None)
+        if until:
+            until(time.monotonic() + max(0., args.seconds - (time.time() - t0)))
+        blocks = recording_blocks(client, args, take, current, stopping, receiver_options, status)
 
         if 'HFMODEM_RECORDING_CONTROL_FD' in os.environ:
             return operating_capture(args, out, ownership, session, got, probe, t0, blocks,
-                                     stopping, label, apart, receiver_options, lifecycle)
+                                     stopping, label, apart, receiver_options, lifecycle, status)
 
         fs = session.sample_rate
         url = f"{got.host}:{got.port}"
         print(f"recording {args.seconds:.0f}s from {url} at dial {args.dial:.1f} kHz, "
               f"{fs:.0f} Hz", flush=True)
-        print(placement(got, label, apart), flush=True)
+        print(placement(got, label, apart, args.witness_near), flush=True)
 
         out.parent.mkdir(parents=True, exist_ok=True)
         side = out.with_suffix(".json")
@@ -872,11 +1010,11 @@ def main(argv: list[str] | None = None, client=None) -> int:
                 """
             peak = float(np.abs(x).max()) or 1.0
             placed_blind = math.isnan(got.mi_us)
-            facts = {'utc_start': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t0)), 'dial_khz': args.dial, 'mode': args.mode, 'centre_khz': args.dial + (1.5 if args.mode == 'usb' else -1.5), 'receiver': url, 'requested_settings': receiver_options, 'client_source': client_source, 'seconds': len(x) / fs, 'sample_rate': fs, 'peak': peak, 'peak_dbfs': 20 * math.log10(max(peak, 1e-12)), 'rms': float(x.std()), 'normalised_to': 0.9, 'complete': complete, 'peer': label, 'peer_miles': got.mi_peer, 'station_miles': None if placed_blind else got.mi_us, 'midpoint_miles': got.mi_mid, 'path_miles': apart or None, 'off_path_miles': None if got.mi_peer is None or placed_blind else off_path(got, apart), 'hears_us': None if placed_blind else args.near <= got.mi_us <= args.far, 'resolves_peer': None if got.mi_peer is None or placed_blind else got.mi_peer <= got.mi_us}
+            facts = {'utc_start': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t0)), 'dial_khz': args.dial, 'mode': args.mode, 'centre_khz': args.dial + (1.5 if args.mode == 'usb' else -1.5), 'receiver': url, 'requested_settings': receiver_options, 'client_source': client_source, 'seconds': len(x) / fs, 'sample_rate': fs, 'peak': peak, 'peak_dbfs': 20 * math.log10(max(peak, 1e-12)), 'rms': float(x.std()), 'normalised_to': 0.9, 'complete': complete and not status['failed'], 'peer': label, 'peer_miles': got.mi_peer, 'station_miles': None if placed_blind else got.mi_us, 'midpoint_miles': got.mi_mid, 'path_miles': apart or None, 'off_path_miles': None if got.mi_peer is None or placed_blind else off_path(got, apart), 'hears_us': None if placed_blind else args.near <= got.mi_us <= args.far, 'resolves_peer': None if got.mi_peer is None or placed_blind else got.mi_peer <= got.mi_us}
             if ownership is None:
                 side.write_text(json.dumps(facts, indent=2) + '\n')
             else:
-                facts['capture_state'] = ('finalized' if wrote else 'partial') if complete else 'ongoing'
+                facts['capture_state'] = ('finalized' if wrote and not status['failed'] else 'partial') if complete else 'ongoing'
                 if complete and wrote:
                     facts['sha256'] = hashlib.sha256(out.read_bytes()).hexdigest()
                 if complete and (not wrote):
@@ -924,6 +1062,7 @@ def main(argv: list[str] | None = None, client=None) -> int:
             # its own close, and the audio is still in hand at that point; letting
             # that reach the caller would discard a recording that had already run to
             # its end.
+            blocks.close()
             try:
                 session.close()
             except Exception as e:
@@ -973,10 +1112,11 @@ def main(argv: list[str] | None = None, client=None) -> int:
         except Exception as e:
             wrote = False
             print(f'WITNESS: the audio could not be written to {out} ({type(e).__name__}: {e}) -- the sidecar still says what was heard.', flush=True)
+        stream_error |= status['failed']
         save(x, complete=True)
         if wrote:
             print(f"wrote {out}  {len(x)/fs:.1f}s at {fs:.6g} Hz "
-                  f"({'stopped with the arm' if stopping else 'ran its full --seconds'})",
+                  f"({'stopped with the arm' if stopping else 'partial; receiver unavailable' if status['failed'] else 'ran its full --seconds'})",
                   flush=True)
         print(f"wrote {side}", flush=True)
         # THE FILE'S OWN LEVEL SAYS NOTHING, so the true one is said here. Every

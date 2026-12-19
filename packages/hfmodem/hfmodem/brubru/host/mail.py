@@ -43,6 +43,7 @@ class MailHost:
         if self.down or not self.alive:
             return
         if self.engine.state is State.CONNECTED:
+            self.client.poll()
             room = self.engine.buffer_limit - self.engine.pending_bytes
             while self.pending and room > 0:
                 data = self.pending.popleft()

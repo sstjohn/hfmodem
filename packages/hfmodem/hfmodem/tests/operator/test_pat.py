@@ -126,6 +126,7 @@ def session(tmp_path, monkeypatch):
     from hfmodem.operator import pat
     audit = tmp_path / 'audit.jsonl'
     monkeypatch.setenv('HFMODEM_PAT_TEST_AUDIT', str(audit))
+    monkeypatch.setenv('HFMODEM_PAT_TEST_OWNER', str(os.getpid()))
     monkeypatch.setenv('HFMODEM_STATE_DIR', str(tmp_path / 'claims'))
     monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path / 'data'))
     monkeypatch.setenv('PYTHONPATH', os.pathsep.join(filter(None, [os.environ.get('PYTHONPATH'), *sys.path])))
@@ -509,6 +510,41 @@ def test_stalled_output_readers_do_not_block_signals_or_shutdown(session, monkey
                     os.killpg(record['pid'], signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+
+
+def test_children_end_with_an_owner_that_dies_before_teardown(session, monkeypatch):
+    s = session
+    case = s.setup()
+    monkeypatch.setenv('HFMODEM_PAT_TEST_MODE', 'wait')
+    owner = subprocess.Popen([sys.executable, str(HELPER), 'supervisor', 'pat', 'pactor',
+        'N0CALL', '--station', str(case.path), '--mbox', str(s.root / 'mbox'),
+        '--pat-bin', str(s.binary)], **s.child_options(), stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    s.release_ports()
+    groups = []
+    try:
+        eventually(lambda: any(e['kind'] == 'waiting' for e in rows(s.audit)))
+        groups = [e['pid'] for e in rows(s.audit) if e['kind'] in ('pat', 'station')]
+        assert len(groups) == 2
+        owner.kill()
+        owner.wait(5)
+        def ended(group):
+            # macOS answers EPERM for a group left only with zombies awaiting launchd.
+            try:
+                os.killpg(group, 0)
+            except (ProcessLookupError, PermissionError):
+                return True
+            return False
+        eventually(lambda: all(map(ended, groups)))
+    finally:
+        if owner.poll() is None:
+            owner.kill()
+            owner.wait(5)
+        for group in groups:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
 
 
 def test_cleanup_proof_failure_overrides_success(session, monkeypatch, capfd):

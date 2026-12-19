@@ -207,6 +207,7 @@ def test_complete_quiet_windows_still_spend_the_silence_budget():
     recording(arm)
     host, _ = granted()
     host._entry_grant = None
+    host.no_p3_fallback = True  # the quiet count, not the three-copy form limit
     rx, g = onair._SessionRx(host, tag='QUIET'), grid(arm, row)
     for n in range(arq.ENTRY_PEER_QUIET_CYCLES):
         assert host.arq.state == arq.State.CONNECTED and host.arq._entry_quiet_cycles == n
@@ -226,6 +227,7 @@ def test_a_window_cut_at_either_end_is_never_quiet(cut):
     recording(arm)
     host, _ = granted()
     host._entry_grant = None
+    host.no_p3_fallback = True
     rx, g = onair._SessionRx(host, tag='CUT'), grid(arm, row)
     for _ in range(2 * arq.ENTRY_PEER_QUIET_CYCLES):
         rx.new_cycle()

@@ -2337,7 +2337,7 @@ def test_files_frame10_unread_terminal_tail_does_not_flush_head():
 
 @pytest.mark.parametrize('seed', ['1031', 'c0ffee'])
 def test_base_comparison_history_amended_counts(seed):
-    """Operator decision B: both base histories complete with unconditional count resets."""
+    """Decision B: both base histories complete with unconditional count resets."""
     case = json.loads((Path(__file__).parent/f'fixtures/rxwindow-base-{seed}.json').read_text())
     peer = ModelPeer(case['variant'], case['role'], 'OFF', random.Random(case['seed']).randbytes(256))
     h, model = Harness(), DecisionHistory()

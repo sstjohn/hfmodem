@@ -47,7 +47,9 @@ def test_console_to_wire_acceptance_then_gateway_confirmation(service):
     d.session.command('.')
     d.tick()
     wire=Email('recipient@example.org','reply@example.net','Test subject','Hello from W9SSJ').wire()
-    assert d.host.data.sent[-1] == v.frame_message(wire[:-1]) + b'>'
+    # Class B, f774ddd2d (P1 session 021 message 126, K9AJC 12-16): the
+    # count covers the whole VMail, its closing '>' included.
+    assert d.host.data.sent[-1] == v.frame_message(wire)
     assert d.session.email.waiting
     assert not any(e.get('event')=='gateway_reported_sent' for e in d.kinds('email'))
     d.receive('notification <ER>')
@@ -57,10 +59,13 @@ def test_console_to_wire_acceptance_then_gateway_confirmation(service):
 
 
 @pytest.mark.parametrize('service', [None, '<S:VAB>', '<EM:a@example.org>'])
-def test_requires_current_connected_gateway_service(service):
+def test_missing_gateway_advertisement_warns_and_sends(service):
     d=gateway(service)
     d.session.command('/email send a@example.org b@example.org Test')
-    assert d.session.email.draft is None and not d.texts
+    assert d.session.email.draft is not None
+    d.session.command('.')
+    assert any('<EG>' in text for text in d.texts)
+    assert any('Warning:' in line and 'has not advertised' in line for line in d.said)
 
 
 def test_service_and_draft_cannot_cross_link_generation():
@@ -72,27 +77,29 @@ def test_service_and_draft_cannot_cross_link_generation():
     assert not d.texts and 'link changed' in d.said[-1]
 
 
-def test_old_service_does_not_authorize_new_link():
+def test_old_service_is_not_current_but_operator_send_proceeds_with_warning():
     d=gateway()
     d.hear('DISCONNECTED')
     d.hear('PENDING','CONNECTED W9SSJ OTHER 500')
     d.flow.dial=14_105_750
     d.session.command('/email send a@example.org b@example.org Test')
-    assert not any('<EG>' in t for t in d.texts) and d.session.email.draft is None
-
-
-def test_cf_and_active_exchange_rejected():
-    d=gateway()
-    d.flow.dial=14_105_000
-    d.session.command('/email send a@example.org b@example.org Test')
-    assert 'off the calling frequency' in d.said[-1] and not d.texts
-    d.flow.dial=14_105_750
-    d.session.steps=iter([.1])
-    d.session.command('/email send a@example.org b@example.org Test')
-    d.session.command('body')
     d.session.command('.')
-    assert 'another exchange is active; email draft retained' in d.said[-1] and not d.texts
-    assert d.session.email.draft is not None
+    assert any('<EG>' in t for t in d.texts)
+    assert any('Warning:' in line and 'has not advertised' in line for line in d.said)
+
+
+@pytest.mark.parametrize('gate', ['calling', 'exchange'])
+def test_cf_and_active_exchange_warn_and_send(gate):
+    d = gateway()
+    if gate == 'calling':
+        d.flow.dial = d.session.calling_hz
+    else:
+        d.session.steps = iter([.1])
+    compose(d)
+    d.session.command('.')
+    assert any('<EG>' in t for t in d.texts)
+    assert any(line.startswith('Warning:') for line in d.said)
+    assert d.session.email.waiting
 
 
 @pytest.mark.parametrize('response', ['<EJ>','<SMF>','<SMFP>','<ER><EJ>'])
@@ -162,16 +169,20 @@ def test_draft_bound_and_cancel_send_nothing():
     assert d.session.email.draft is None and not d.texts
 
 
-def test_cancelled_send_cannot_misattribute_late_er_to_second_send():
-    d=gateway()
+def test_second_email_warns_and_sends_without_attributing_ambiguous_confirmation():
+    d = gateway()
     compose(d)
     d.session.command('.')
     d.session.command('/stop')
-    d.receive('<ER>')
     d.session.command('/email send other@example.org reply@example.org Second')
-    assert d.session.email.draft is None
-    assert 'one email per link' in d.said[-1]
-    assert sum('<EG>' in t for t in d.texts)==1
+    d.session.command('.')
+    assert sum('<EG>' in t for t in d.texts) == 2
+    assert any('Warning:' in line and 'one email per link' in line for line in d.said)
+    before = len([e for e in d.kinds('email') if e.get('event') == 'gateway_reported_sent'])
+    d.receive('<ER>')
+    assert len([e for e in d.kinds('email') if e.get('event') == 'gateway_reported_sent']) == before
+    assert any('attribution is ambiguous' in line for line in d.said)
+    d.session.command('/stop')
 
 
 def test_normal_status_preserves_draft_and_explains_gateway_wait():
@@ -211,7 +222,9 @@ def test_disconnect_during_draft_never_queues_payload():
 def test_email_frame_roundtrips_existing_vmail_message_framer():
     email=Email('a@example.org','b@example.org','Test','body')
     text=email.wire()
-    framed=v.frame_message(text[:-1])+b'>'
+    # Class B, f774ddd2d (P1 session 021 message 126, K9AJC 12-16): the
+    # count covers the whole VMail, its closing '>' included.
+    framed=v.frame_message(text)
     parser=v.MessageParser()
     assert parser.feed(framed[:-1])==[]
     assert parser.feed(framed[-1:])==[text.encode()]

@@ -18,6 +18,8 @@ from hfmodem.tests.shrike.onair_support import _Session
 from hfmodem.tests.shrike.p3_reply_support import duplex
 
 FS = onair.FS
+# LEAD is the arm's changeover lead. Ours keys the stock narrow pulse, whose
+# audio starts nearer the same pulse, so the arm's keys are compared at the pulse.
 CYCLE, WIDTH, CS_N, LEAD = 60000, 39120, 10080, 666
 HALF_MS = round(.0005 * FS)
 
@@ -54,8 +56,8 @@ def scene(tmp_path, phase):
     tx.aim(g, SLOT)
     tx.breakin_due = True
     tx.send_packet(1, b"FF\r", 0, breakin=True)
-    assert not tx.refused and abs(tx.tx_audio_start - HEAD) <= HALF_MS
     head = tx.tx_audio_start + min(tx.tx_pulse_offsets)
+    assert not tx.refused and abs(head - (HEAD + LEAD)) <= HALF_MS
     g.reverse(to_iss=True)
     g.turn_accepted = False
     return sess, tx, g, packet, head
@@ -82,7 +84,7 @@ def test_repeats_ride_the_first_copys_head(tmp_path, capsys):
         assert "ON THE HELD GRID" not in said
         assert "on the emitted CS3 clock, corroborated by the peer's repeat" in said
         assert pulse - head == n * CYCLE
-        assert abs((start - HEAD) / FS * 1e3 - 1250.0 * n) <= .5
+        assert abs((pulse - LEAD - HEAD) / FS * 1e3 - 1250.0 * n) <= .5
     assert sess.host.arq._inflight is packet
     # The turn's first packet still seats the head the repeats rode.
     assert abs(g._p3_turn_head - round(.0151 * FS)) <= HALF_MS
@@ -91,8 +93,8 @@ def test_repeats_ride_the_first_copys_head(tmp_path, capsys):
 def test_the_held_knob_keeps_the_arms_held_grid(tmp_path, capsys):
     sess, tx, g, packet, head = scene(tmp_path, "held")
     capsys.readouterr()
-    start, _ = repeat(tx, g, 1)
+    _, pulse = repeat(tx, g, 1)
     assert "on the held grid" in capsys.readouterr().out
-    assert abs(start - HELD) <= HALF_MS
-    assert abs((start - HEAD) / FS * 1e3 - 1234.9) <= .1
+    assert abs(pulse - LEAD - HELD) <= HALF_MS
+    assert abs((pulse - LEAD - HEAD) / FS * 1e3 - 1234.9) <= .1
 

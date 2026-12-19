@@ -67,8 +67,8 @@ def offers(statuses):
 
 def test_every_offer_draws_the_request_however_many_went_unanswered():
     m, keyed = offers([0x00] * 3 + [0x41] + [0x42] * 4 + [0x43] * 3 + [0x40] * 4)
-    # Each copy of the c0 chirp draws the word not keyed last (mon 4064.474
-    # X27, 4068.219 V27 to one chirp).
-    assert keyed[:3] == ['X27', 'V27', 'X27']
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: all three
+    # c0 chirps retain their first taking X27.
+    assert keyed[:3] == ['X27'] * 3
     assert keyed[3:] == [0x40] * 12
     assert m.state == State.IRS_BREAKIN and m.peer_watch.attempts >= 4

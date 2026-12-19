@@ -66,10 +66,16 @@ def after_control(*, ready=False):
     m.allow_breakin = ready
     if ready:
         a.on_host_data(SID)
-    # On air v61 and v60 both drew U27; behind our own U27 the v60 draws X27
-    # (WS8EOC-80 12-11 06:02Z), and the standing words after it repeat X27.
-    assert m.last.word == 'X27' and m.last.peer_control == 60
+    # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+    # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
+    assert m.last.word == 'U27' and m.last.peer_control == 60
     return m, a, rx
+
+
+def idle_turn(p):
+    # Row 46 / W05 05:24Z (2d6917fd8): a standing V27 run hands us the
+    # turn; with nothing to send we start idle v13, not an empty request.
+    return (p.kind, p.value, p.payload, p.state) == (Kind.SHORT, 13, b'', State.ISS_LADDER)
 
 
 def hear_v27(m, rx, onset, **changes):
@@ -82,7 +88,7 @@ def first_word(m, rx):
     due = m.last.stream_sample + at(1.25)
     m.silence(due - m.lead)
     repeat = key(m, rx, due)
-    assert (repeat.kind, repeat.word) == (Kind.WORD, 'X27')
+    assert (repeat.kind, repeat.word) == (Kind.WORD, 'U27')
     return repeat
 
 
@@ -108,7 +114,7 @@ def test_a_standing_v27_run_with_bytes_queued_hands_us_the_turn():
 
 
 @pytest.mark.parametrize('queue', ['empty', 'gated', 'drained'])
-def test_standing_v27_draws_the_empty_request_before_mail_is_ready(queue):
+def test_standing_v27_hands_us_an_idle_turn_before_mail_is_ready(queue):
     m, a, rx = after_control()
     if queue == 'gated':
         a.on_host_data(b'link setup, not a mail reply')
@@ -118,12 +124,11 @@ def test_standing_v27_draws_the_empty_request_before_mail_is_ready(queue):
         due = m.last.stream_sample + at(1.25)
         m.silence(due - m.lead)
         answer = key(m, rx, due)
-        if answer.kind == Kind.BODY:
+        if answer.kind != Kind.WORD:
             break
-        assert (answer.word, answer.state) == ('X27', State.IRS_ANSWER)
+        assert (answer.word, answer.state) == ('U27', State.IRS_ANSWER)
     assert copies == 2
-    assert (answer.status, answer.payload, answer.purpose, answer.state) == (
-        0x40, b'', 'gateway-irs', State.IRS_BREAKIN)
+    assert idle_turn(answer)
     assert not m.app_done and m.close_context is None
     assert a.tx_acked_bytes == 0
 
@@ -159,10 +164,19 @@ def test_control_copy_limit_is_not_mail_turn_completion(ready):
         onset = META['controls'][-1]['onset'] + at(1.25) * i
         obs = Observation(Kind.SHORT, FS, 0, onset, onset, .758, 0., .57,
                           value=53, header='A', placed=True, walsh_peak=64)
-        hear(m, rx, obs)
-        reply = key(m, rx, onset + at(.926))
-        assert (reply.kind, reply.word, reply.state) == (
-            Kind.WORD, ('U27', 'X27')[(i - 1) % 2], State.IRS_ANSWER)
+        m.observe(rx.register(obs), now=onset+at(.81))
+        due = onset+round(m.t[Kind.SHORT]*FS)
+        phase = m._announced_phase
+        if phase is not None:
+            first = phase.onset+round(m.t[phase.kind]*FS)
+            owned = first+round((due-first)/phase.cycle)*phase.cycle
+            if abs(due-owned) > at(.035):
+                assert m.decide(due-m.lead) is None
+                assert not m.app_done and m.close_context is None
+                continue
+            due = owned
+        reply = key(m, rx, due)
+        assert (reply.kind, reply.word, reply.state) == (Kind.WORD, 'U27', State.IRS_ANSWER)
         assert not m.app_done and m.close_context is None
     assert a.tx_acked_bytes == 0
 
@@ -206,14 +220,14 @@ def test_recorded_k4msu_greeting_acks_every_packet_and_its_idle_fill():
         m.keyed()
         if seconds < 38.493:
             assert not mail.session.sent_text and not mail.session.proposals and a._buffer_raw == 0
-    # Each read copy, a repeat too, draws the word the register is not
-    # (mon 4064.474 X27, 4068.219 V27). Once the proposal waits, the padded
+    # Class B / rule 3, KB5LZK 05:33Z and WS8EOC-80 12-17
+    # 14:14:47Z: c2/c0 copies retain their taking X27. The padded
     # c1 at 38.493 draws the request and the fill behind it asks again under
     # the watch with Y27: gateways granted requests keyed to fill or
     # part-filled packets without the offer bit (WS8EOC 09-29 23:27Z, 11-28;
     # K4MSU 12-12 02:35Z; WS8EOC 12-12 04:48Z).
     assert answers[:7] == [(Kind.WORD, word, State.IRS_ANSWER) for word in
-                           ['X27', 'V27'] * 3 + ['X27']]
+                           ['X27', 'V27', 'X27', 'X27', 'V27', 'X27', 'X27']]
     assert answers[7:] == [(Kind.BODY, None, State.IRS_BREAKIN),
                            (Kind.WORD, 'Y27', State.IRS_BREAKIN)]
     assert mail.session.remote_sid == '[WL2K-5.0-B2FWIHJM$]'
@@ -227,7 +241,7 @@ def test_prepared_turn_request_keys_without_mail(revoked):
     first_word(m, rx)
     hear_v27(m, rx, META['local_words'][1])
     request = m.decide(m._next.stream_sample - m.lead)
-    assert request.state == State.IRS_BREAKIN and m.can_key(request)
+    assert idle_turn(request) and m.can_key(request)
     if revoked == 'drained':
         a._outbuf.clear()
     else:
@@ -304,7 +318,7 @@ def test_measured_short_words_keep_peer_protection_despite_full_word_evidence(ex
         due = m.last.stream_sample + at(1.25)
         m.silence(due - m.lead)
         reply = key(m, rx, due)
-        assert (reply.kind, reply.word) == (Kind.WORD, 'X27')
+        assert (reply.kind, reply.word) == (Kind.WORD, 'U27')
     assert not m._held_v27_run
 
 
@@ -320,7 +334,7 @@ def test_complete_word_evidence_still_admits_the_control_handshake(extent, evide
     hear_v27(m, rx, onset, extent_s=extent, **evidence)
     due = m.last.stream_sample + at(1.25)
     reply = key(m, rx, due)
-    assert (reply.kind, reply.purpose) == (Kind.BODY, 'gateway-irs')
+    assert idle_turn(reply)
 
 
 def test_valid_refinement_after_our_repeat_preserves_control_run_credit():
@@ -331,7 +345,7 @@ def test_valid_refinement_after_our_repeat_preserves_control_run_credit():
     assert refinement.outcome == Registered.ENRICHED
     m.observe(refinement, now=m.last.stream_sample + at(.244))
     hear_v27(m, rx, META['local_words'][1])
-    assert m._next.kind == Kind.BODY and m._next.purpose == 'gateway-irs'
+    assert idle_turn(m._next)
 
 
 @pytest.mark.parametrize('changes,outcome', [
@@ -357,7 +371,7 @@ def test_disqualifying_word_refinement_resets_control_run(changes, outcome):
     m.silence(due - m.lead)
     key(m, rx, due)
     hear_v27(m, rx, META['local_words'][2])
-    assert m._next.kind == Kind.BODY and m._next.purpose == 'gateway-irs'
+    assert idle_turn(m._next)
 
 
 @pytest.mark.parametrize('supporting_word', [0, 1])
@@ -371,7 +385,7 @@ def test_disqualifying_support_withdraws_prepared_control_request(supporting_wor
     phase, watch, consumed = m.peer_phase, m.peer_watch, m._peer_consumed
     hear_v27(m, rx, META['local_words'][1])
     request = m.decide(m._next.stream_sample - m.lead)
-    assert request.purpose == 'gateway-irs' and m.can_key(request)
+    assert idle_turn(request) and m.can_key(request)
     assert m.peer_phase is None
     obs = next(o for o in rx.observations
                if o.stream_sample == META['local_words'][supporting_word])
@@ -387,7 +401,7 @@ def test_disqualifying_support_withdraws_prepared_control_request(supporting_wor
     assert a._buffer_raw == 0 and a.tx_acked_bytes == 0
     m.silence(request.stream_sample - m.lead)
     reply = key(m, rx, request.stream_sample)
-    assert (reply.kind, reply.word, reply.state) == (Kind.WORD, 'X27', State.IRS_ANSWER)
+    assert (reply.kind, reply.word, reply.state) == (Kind.WORD, 'U27', State.IRS_ANSWER)
 
 
 @pytest.mark.parametrize('supporting_word', [0, 1])
@@ -407,11 +421,11 @@ def test_valid_refinement_keeps_prepared_control_request_keyable(supporting_word
     assert m.can_key(request) and m._next is request
     assert m.peer_phase is None
     m.keyed(request.stream_sample)
-    assert m.last.purpose == 'gateway-irs' and m.last.control_run is None
+    assert idle_turn(m.last) and m.last.control_run is None
     # Once keyed, later evidence cannot roll the actual emission back.
     m.observe(rx.register(replace(refinement.observation, extent_s=.230)),
               now=request.stream_sample + at(.798))
-    assert m.state == State.IRS_BREAKIN and m.peer_phase is None
+    assert m.state == State.ISS_LADDER and m.peer_phase is None
 
 
 def test_prepared_control_request_rechecks_response_lease_at_key():
@@ -507,9 +521,10 @@ def test_arm_pcm_with_real_mail_client_waits_for_complete_greeting(wait_greeting
     assert mail.session.stage == 'awaiting greeting' and not mail.session.proposals
     # Past our request the tape's words answered U27s on air.
     after = [e for e in keys if e['at'] > META['greeting_onset']]
-    request = next(i for i, e in enumerate(after) if e['kind'] == Kind.BODY)
+    request = next(i for i, e in enumerate(after) if e['kind'] != Kind.WORD)
     assert all(e['kind'] == Kind.WORD and e['state'] == State.IRS_ANSWER for e in after[:request])
-    assert (after[request]['status'], after[request]['purpose']) == (0x40, 'gateway-irs')
+    assert (after[request]['kind'], after[request]['value'], after[request]['state']) == (
+        Kind.SHORT, 13, State.ISS_LADDER)
     assert not [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']
     for e in tx.p4_probe.emissions:
         if e['audio_start'] >= META['local_words'][0]:

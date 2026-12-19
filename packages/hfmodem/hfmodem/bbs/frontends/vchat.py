@@ -70,7 +70,7 @@ class VchatEntrance:
             except (TypeError, ValueError):
                 limits, selected = self.core.config.limits, False
                 self.identity = None
-            self.connection = ConnectionLease.start(limits, c.clock(), selected=selected)
+            self.connection = ConnectionLease.start(limits, self.core.clock(), selected=selected)
 
     def detach(self, reason='attachment ended'):
         if self.active:
@@ -98,7 +98,7 @@ class VchatEntrance:
         if self.core and self.connection and not self.connection.selected:
             try:
                 limits = self.core.config.effective_limits(self.session.peer)
-                self.connection.select(limits, self.session.client.clock())
+                self.connection.select(limits, self.core.clock())
                 self.identity = self.core.config.resolve(self.session.peer)
             except (TypeError, ValueError):
                 pass
@@ -144,7 +144,7 @@ class VchatEntrance:
         """Called once, from complete messages, before service side effects."""
         s, c = self.session, self.session.client
         self._select_identity()
-        if self.connection and self.connection.expired(c.clock()):
+        if self.connection and self.connection.expired(self.core.clock()):
             self._close_contact('Connection allowance expired.')
             return True
         text = raw[:-2] if raw.endswith('\r\n') else raw[:-1] if raw.endswith('\n') else raw
@@ -196,6 +196,9 @@ class VchatEntrance:
                    player_id=self.core.session.player.id if self.core.session.player else None)
             return True
         if text.strip().upper() in ('BBS', 'BBS HELP') and self.core:
+            if s.on_calling_channel():
+                s.request_bbs_qsy(text)
+                return True
             if not self.settled():
                 self._send('BBS entry requires a settled link off the calling frequency and no active exchange.')
                 return True
@@ -279,7 +282,7 @@ class VchatEntrance:
         if not c.connected or c.closed:
             self.ended()
             return
-        if self.connection and self.connection.expired(c.clock()) and not s._closing:
+        if self.connection and self.connection.expired(self.core.clock()) and not s._closing:
             self._close_contact('Connection allowance expired.')
             return
         if self.owned and (self.generation != c.link_generation or self.dial != s.flow.dial):
@@ -340,9 +343,24 @@ class VchatEntrance:
         write_id = c.send_text(escape_markup(event.text))
         self.inflight = dict(event=event, write_id=write_id, after=None)
 
+    def check_enter(self):
+        from ...contact.vchat import HostError
+        s = self.session
+        if s._closing or s._quitting:
+            raise HostError('BBS entry unavailable while this link is closing')
+        self.session.require_service('bbs', operator=True, settled=True)
+        if not self.settled():
+            from ...contact.chat_services import warn
+            warn(self.session, 'interactive BBS entry normally waits for a settled off-calling-frequency link')
+
     def check_term(self, mode, width, height):
+        from ...contact.vchat import HostError
+        if self.session._closing or self.session._quitting:
+            raise HostError('BBS presentation unavailable while this link is closing')
+        self.session.require_service('bbs', operator=True, settled=True)
         if not self.remote_view:
-            raise ValueError('Use /bbs enter before choosing interactive terminal presentation.')
+            from ...contact.chat_services import warn
+            warn(self.session, 'no interactive BBS view; requesting presentation anyway')
         Presentation(mode, width, height, ansi_capable=mode == 'ansi16')
 
     def command(self, line):
@@ -367,11 +385,17 @@ class VchatEntrance:
                     return True
                 self.detach('operator control')
                 return False
-            s.say('Remote BBS owns this conversation. End it with /bye or /stop before operator chat or another service.')
-            return True
+            from ...contact.chat_services import warn
+            warn(s, 'remote BBS owns this conversation; returning control to the operator')
+            self.detach('operator control')
+            if words[:1] != ['/bbs']:
+                return False
         if words == ['/bbs', 'enter']:
-            if not self.settled():
-                s.say('Interactive BBS entry requires a settled off-calling-frequency link.')
+            from ...contact.vchat import HostError
+            try:
+                self.check_enter()
+            except (HostError, ValueError, OSError) as error:
+                s._error(error)
                 return True
             c.enable_writer()
             self.remote_view, self.remote_ansi = True, False
@@ -380,18 +404,24 @@ class VchatEntrance:
             self._send('BBS')
             return True
         if words[:2] == ['/bbs', 'term']:
-            if not self.remote_view:
-                s.say('Use /bbs enter before choosing interactive terminal presentation.')
-                return True
+            from ...contact.vchat import HostError
             try:
                 mode = words[2].lower()
                 width, height = map(int, words[3:]) if len(words) == 5 else (80, 24)
                 if len(words) not in (3, 5):
                     raise ValueError()
                 self.check_term(mode, width, height)
+            except HostError as error:
+                s._error(error)
+                return True
             except (IndexError, ValueError):
                 s.say('Use /bbs term plain or /bbs term ansi16 80 24.')
                 return True
+            if not self.remote_view:
+                c.enable_writer()
+                self.remote_view = True
+                self.generation, self.dial = c.link_generation, s.flow.dial
+                self.parser = StyleParser()
             self.requested_term = mode, width, height
             if mode == 'plain':
                 self.remote_ansi = False  # local disable is always immediate
@@ -405,7 +435,10 @@ class VchatEntrance:
                 self.detach('operator control')
                 return False
             if line.startswith('/'):
-                s.say('Interactive BBS view: send a menu/game line, /bbs term, /bye, or /stop.')
+                from ...contact.chat_services import warn
+                warn(s, 'interactive BBS view owns this conversation; returning control to the operator')
+                self.detach('operator control')
+                return False
             else:
                 self._send(line if line else 'BBS MORE')
             return True

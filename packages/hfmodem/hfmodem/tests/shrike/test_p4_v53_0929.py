@@ -55,10 +55,15 @@ def test_53_no_progress_counts_physical_copies_not_our_answers():
         m.observe(RegisteredObservation(obs, Registered.CONFIRMED))
         m.observe(RegisteredObservation(replace(obs,stream_sample=at+2), Registered.DUPLICATE))
         assert len(m._unsupported_copies) == k+1
-        proposal = m.decide(at+44160-m.lead)
-        # WS8EOC-80 12-11 06:02Z: no word answers a decoded v53 twice running.
-        assert proposal.word == ('U27', 'X27')[k % 2]
-        m.keyed()
+        # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+        # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
+        if k % 3:
+            assert m.decide(at+44160-m.lead) is None
+        else:
+            due = m._announced_phase.onset + round(m.t[m._announced_phase.kind]*FS) + (k//3-1)*180000 if k else at+44162
+            proposal = m.decide(due-m.lead)
+            assert (proposal.word, proposal.stream_sample) == ('U27', due)
+            m.keyed()
     assert m.state == State.IRS_ANSWER
     assert m.reason is None
 

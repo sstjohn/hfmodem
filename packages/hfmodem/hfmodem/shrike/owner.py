@@ -33,6 +33,8 @@ class PtcOwner:
         self._admitting_connect = False
         self._connect = None
         self._contact_active = False
+        #: Counts contacts, so a host can tell its own teardown from a new call.
+        self.contacts = 0
         self._driver_active = False
         #: The peer of the link the last driver's failure ended, or None.
         self.failed_link = None
@@ -48,6 +50,7 @@ class PtcOwner:
         if self._contact_active or self.in_operation or self._draining:
             raise RuntimeError('PTC contact driver is already active or inside an operation')
         self._contact_active = True
+        self.contacts += 1
         try:
             yield
         finally:

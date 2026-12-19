@@ -15,9 +15,11 @@ from functools import cache, lru_cache
 from math import gcd
 
 import numpy as np
+from scipy.fft import fft, ifft, next_fast_len
 from scipy.signal import fftconvolve, firwin, hilbert, resample_poly
 
 from .p4sig import CENTRE_HZ, CHIP_RATE, SPREAD16
+from . import p4prepare
 
 SAMPLES_PER_CHIP = 16
 SAMPLE_RATE = int(CHIP_RATE * SAMPLES_PER_CHIP)
@@ -91,6 +93,11 @@ def audio_to_baseband(audio, fs: int, *, centre_hz: float = CENTRE_HZ):
     x = _vector(audio, real=True)
     if not np.isfinite(fs) or fs <= 0 or int(fs) != fs or not np.isfinite(centre_hz):
         raise ValueError("fs must be a positive integer and centre_hz finite")
+    return _baseband(x, fs, centre_hz)
+
+
+@p4prepare.memoize
+def _baseband(x, fs, centre_hz):
     z = hilbert(x) * _mixer(fs, centre_hz, x.size)
     g = gcd(SAMPLE_RATE, int(fs))
     up, down = SAMPLE_RATE // g, int(fs) // g
@@ -105,7 +112,31 @@ def matched_filter(baseband):
     This returns all convolution samples, without trimming or time relabelling.
     """
     z = _vector(baseband)
-    return fftconvolve(z, RRC_TAPS[::-1], mode="full") / np.dot(RRC_TAPS, RRC_TAPS)
+    return _matched(z, RRC_TAPS)
+
+
+_FILTER_CACHED = 1 << 18
+
+
+@lru_cache(maxsize=4)
+def _filter_spectrum(taps, size):
+    spectrum = fft(np.frombuffer(taps, dtype=np.float64)[::-1], size)
+    spectrum.flags.writeable = False
+    return spectrum
+
+
+def _convolve(z, taps):
+    full = len(z) + len(taps) - 1
+    size = next_fast_len(full)
+    if size > _FILTER_CACHED or min(len(z), len(taps)) == 1 or taps.dtype != np.float64:
+        return fftconvolve(z, taps[::-1], mode="full")
+    spectrum = _filter_spectrum(taps.tobytes(), size)
+    return ifft(fft(z, size) * spectrum)[:full]
+
+
+@p4prepare.memoize
+def _matched(z, taps):
+    return _convolve(z, taps) / np.dot(taps, taps)
 
 
 _OFFSET_BLOCK = 32

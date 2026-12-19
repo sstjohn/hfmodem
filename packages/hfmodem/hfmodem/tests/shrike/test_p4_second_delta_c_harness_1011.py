@@ -115,7 +115,10 @@ def test_recording_c_real_dispatch(historical):
     with declared_time(stream.sample_now, fs=FS), patch.object(p4turn, 'P4Turn', factory):
         onair._run_p4_link(tx, stream, onair._MasterGrid(0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
     heard = tx.p4_probe.heard
-    longs = assert_long42_copies(heard, tx.p4_probe.link_events)
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # the shared check accounts for this fixture's injected historical BODY;
+    # no unread copy can key the chirp's deferred take before the checked LONG.
+    longs = assert_long42_copies(heard, tx.p4_probe.link_events, historical=historical)
     assert not any(r.get('status') == 0x41 and 8200000 < r['onset_sample'] < 8250000 for r in heard)
     # Copies 3 and 7 recover; both unread controls remain unaccepted.
     for nominal in (AT+180000*k for k in (1, 2)):

@@ -5,7 +5,8 @@
 The PTC answers, keys and shows the unproto envelopes it hears. This shows the
 rest of the dial: P1 connect calls (the called station; the caller is not on
 the wire), CRC-valid connected records in PACTOR chat framing from P1-P4 ARQ
-fields, and RUP beacons. It never touches the PTC.
+fields, RUP beacons, and the robust leads of messages and broadcasts, which
+the PTC's P1 listen does not read. It never touches the PTC.
 
 The capture callback only queues references to its blocks. Decoding runs in a
 child process at nice 10, so it never holds this interpreter's GIL: the stock
@@ -25,10 +26,10 @@ import threading
 
 import numpy as np
 
-from hfmodem.contact.slots import _lower_priority, _start_single_threaded
+from hfmodem.core.childproc import lower_priority as _lower_priority, start_single_threaded as _start_single_threaded
 from hfmodem.core import gil
 from hfmodem.core.rates import CARD_RATE_HZ as FS
-from hfmodem.shrike import p1rx, p3rx, rup, rxfront, pchat_unproto, unproto
+from hfmodem.shrike import p1rx, p3rx, pchat_lead, rup, rxfront, pchat_unproto, unproto
 from hfmodem.shrike.pchat_connected import Parser
 from pchat_watch.connected import P3Stream
 from pchat_watch.pactor import p2_fields, p4_fields
@@ -52,7 +53,13 @@ POLL_S = .25
 GATE_DB = .6
 #: Recent windows whose quietest median is the floor.
 FLOOR_WINDOWS = 20
+#: A PACTOR-4 normal at an unknown carrier costs a search of the whole span,
+#: 1.5-3 s on the Air, which shares the station's cores with the capture.
+#: Reads at the carrier last found are about a sixth of that and always run.
+SEARCH_EVERY_S = 30
 _CELL = FS // 2
+#: Queued in place of a dial: air the card lost inside a stream that runs on.
+LOSS = 'loss'
 
 #: Loss boundaries; the others (a changeover, a QRT, a pause) end a turn cleanly.
 CLEAN = {'changeover', 'QRT', 'retransmission', 'idle', 'pause', 'unobserved interval'}
@@ -95,6 +102,11 @@ class Rup:
     observation: rup.Observation
 
 
+@dataclass(frozen=True)
+class Lead:
+    observation: pchat_lead.Observation
+
+
 class _Fields:
     """One mode's CRC-valid fields as a byte stream; a memory-ARQ repeat feeds nothing."""
 
@@ -111,9 +123,10 @@ class _Fields:
 class Reader:
     """The calling dial's decoders over one contiguous stretch of 48 kHz capture.
 
-    Streaming collectors (P1 fields, RUP) take every block. The packet readers
-    take `WINDOW_S` windows every `STEP_S`, each owning the bursts that start in
-    its middle `STEP_S`, so overlapping windows never report one burst twice.
+    Streaming collectors (P1 fields, RUP, message leads) take every block. The
+    packet readers take `WINDOW_S` windows every `STEP_S`, each owning the bursts
+    that start in its middle `STEP_S`, so overlapping windows never report one
+    burst twice.
     """
 
     def __init__(self, mycall):
@@ -122,13 +135,16 @@ class Reader:
         self.shown = set()
         self.medians = deque(maxlen=FLOOR_WINDOWS)
         self.skipped = 0
+        self.searched = -SEARCH_EVERY_S
         self._fresh()
 
     def _fresh(self):
         self.base = self.next = None
+        self.carrier = None
         self.buf = np.zeros(0, np.float32)
         self.p1 = unproto.Collector(source='calling', fs=FS)
         self.rup = rup.Collector(source='calling', fs=FS)
+        self.lead = rup.Collector(source='calling', fs=FS, observe=pchat_lead.observe)
         self.p3 = P3Stream()
         self.fields = {mode: _Fields(mode) for mode in ('P1', 'P2', 'P4')}
 
@@ -141,6 +157,7 @@ class Reader:
         self.buf = np.concatenate((self.buf, samples))
         out += self._p1(self.p1.push(samples, n0))
         out += [Rup(o) for o in self.rup.push(samples, n0)]
+        out += [Lead(o) for o in self.lead.push(samples, n0)]
         while self.base + len(self.buf) >= self.next + (STEP_S + TAIL_S) * FS:
             start = self.next - LEAD_S * FS
             window = self.buf[start - self.base:start - self.base + WINDOW_S * FS].astype(np.float64)
@@ -167,14 +184,21 @@ class Reader:
     def gap(self, at, reason):
         """Everything up to here is read; nothing joins across the gap."""
         out = self._p1(self.p1.gap(reason)) + [Rup(o) for o in self.rup.gap()]
-        out += self._rows('P3', self.p3.boundary(reason, at))
-        for mode, stream in self.fields.items():
-            out += self._records(mode, stream.parser.boundary(reason))
-        out += [Gap(at, mode, reason) for mode in sorted(self.shown)]
-        self.shown.clear()
+        out += [Lead(o) for o in self.lead.gap()] + self.loss(at, reason)
         trains = self.trains
         self._fresh()
         self.trains = trains
+        return out
+
+    def loss(self, at, reason):
+        """Air lost inside a contiguous stream: records end here; P1 unproto, RUP
+        and lead collectors read on, as through a fade."""
+        out = self._rows('P3', self.p3.boundary(reason, at))
+        for mode, stream in self.fields.items():
+            out += self._records(mode, stream.parser.boundary(reason))
+            stream.last = None
+        out += [Gap(at, mode, reason) for mode in sorted(self.shown)]
+        self.shown.clear()
         return out
 
     def _window(self, audio, start):
@@ -194,7 +218,11 @@ class Reader:
                 at = (start + packet.start) / FS
                 out += self._rows('P3', self.p3.feed(packet, at))
                 out += self._records('P3', self.p3.parser.complete())
-        for row in p4_fields(audio, FS):
+        searches = int(lo / FS - self.searched >= SEARCH_EVERY_S)
+        if searches:
+            self.searched = lo / FS
+        for row in p4_fields(audio, FS, carrier=self.carrier, searches=searches):
+            self.carrier = row.get('cfo_hz', self.carrier)
             if owned(row['offset_s']):
                 out += self._field('P4', start / FS + row['offset_s'], row)
         return out
@@ -280,7 +308,8 @@ def _read(inbox, outbox, mycall):
     try:
         while (message := inbox.get()) is not None:
             kind, dial, n0, payload = message
-            items = reader.feed(n0, payload) if kind == 'audio' else reader.gap(n0 / FS, payload)
+            items = (reader.feed(n0, payload) if kind == 'audio' else
+                     reader.loss(n0 / FS, payload) if kind == LOSS else reader.gap(n0 / FS, payload))
             if items:
                 outbox.put((dial, items))
     except Exception as error:
@@ -334,8 +363,10 @@ class CallingMonitor:
             self._queued += len(block.samples)
 
     def fault(self, card_index, cause):
+        """A card overflow or timestamp loss: the stream runs on with a little air
+        missing, which a record cannot span but a 10 s lead or RUP beacon rides."""
         with self._lock:
-            self._queue.append((None, card_index, str(cause)))
+            self._queue.append((LOSS, card_index, str(cause)))
 
     def resync(self, card_index):
         self.fault(card_index, 'capture resync')
@@ -349,6 +380,13 @@ class CallingMonitor:
         one array, and a gap wherever listening stopped or moved."""
         out, run, end = [], None, None
         for context, n0, payload in batch:
+            if context == LOSS:
+                if self._listening is not None:
+                    if run is not None:
+                        out.append(('audio', run[1], run[2], np.concatenate(run[3])))
+                        run = None
+                    out.append((LOSS, self._listening, n0, payload))
+                continue
             if run is not None and context == run[1] and n0 == end:
                 run[3].append(payload)
                 end += len(payload)
@@ -413,6 +451,12 @@ class CallingMonitor:
             heard(dict(monitor=dict(unproto=True, event='rup', raw=o.raw.hex(), first_sample=o.first_sample,
                                     end_sample=o.end_sample, frequency_offset=o.frequency_offset,
                                     snr_db=o.snr_db, fs=FS, source=o.source, epoch=o.epoch)))
+        elif isinstance(item, Lead):
+            o = item.observation
+            if o.envelope is not None:
+                heard(dict(monitor=dict(unproto=True, event='envelope', raw=o.envelope.hex(),
+                                        first_heard=o.first_sample / FS, last_heard=o.end_sample / FS,
+                                        source=o.source, epoch=o.epoch, form='robust lead')))
         elif isinstance(item, Call):
             ours = item.called.split('-')[0] == self.mycall
             session.say(f'{chr(7) if ours else ""}{where} {_label(item.variant)} → {item.called}'

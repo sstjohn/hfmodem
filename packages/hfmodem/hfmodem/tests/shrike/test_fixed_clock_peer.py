@@ -84,7 +84,13 @@ def test_fixed_peer_acknowledges_only_decoded_packets_on_its_clock(
     assert peer.received, "No emitted DATA packet passed the peer's CRC decoder"
     if broken:
         assert not peer.accepted
-        assert {row["count"] for row in peer.received} == {1}
+        # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd), N5TW
+        # 12-16 21:17Z: unanswered retries no longer close; the QRT (packet
+        # 2) goes out only once nothing has decoded for the stock 70 cycles.
+        assert {row["count"] for row in peer.received} == {1, 2}
+        qrt = min(row["slot"] for row in peer.received if row["count"] == 2)
+        assert all(row["count"] == 2 for row in peer.received if row["slot"] >= qrt)
+        assert qrt >= 70 and "-> QRT" in got["log"]
         assert all(abs(row["error"]) > 240 for row in peer.received)
     else:
         assert len(peer.accepted) >= 3

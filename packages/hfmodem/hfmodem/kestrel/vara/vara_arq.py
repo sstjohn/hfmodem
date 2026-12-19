@@ -590,12 +590,9 @@ _FINAL_QUERY_REPLY_S = 2.0  # The peer's reply ended 1.46 s after query unkey.
 _BW500_QUERY_FIRST_S = 1.2
 _BW500_QUERY_GAP_S = 1.75
 _BW500_QUERY_MAX = 18
-# Interactive chat should fail promptly instead of spending a station's
-# entire mail recovery allowance on the same unconfirmed transmission, but not
-# before a peer that cannot hear the queries keys its own recovery: on its idle
-# cadence, 12.06 s behind its unkey at the latest  [_IDLE_POLL_S], and our tick
-# 10 s behind ours. Seven queries a little over 2 s apart hold the link 16 s;
-# four closed it at 10.5 s (simulated air, -17 dB one way, 2026-10-28).
+# Seven queries span the caller's recovery cadence: 12.06 s behind its unkey
+# at the latest [_IDLE_POLL_S], and our tick 10 s behind ours (simulated air,
+# 2026-10-28). Exhaustion stops querying; the no-decode clock ends the link.
 _CHAT_QUERY_MAX = 7
 # A BW500 answerer queries its own unanswered over 1.355 s past its unkey
 # (unread DATA, 2026-10-18).
@@ -1153,6 +1150,13 @@ def _resend_level(bw: str, start: int, failures: tuple[bool, ...],
     level = min(max(start, 1), max(_RESEND_LADDERS[bw]))
     for step, missing in enumerate(failures):
         if run is None or bw == "500" or level <= 4:
+            # K9AJC, 20261216T054431152323Z/arm.log:522-551: a BW500
+            # CRC NAK took 5 to 4, then over-NAKs took 4 to 3 to 1.
+            # The 2026-10-20 bench recording still takes an initial
+            # level-4 missing-over NAK straight to 1.
+            if bw == "500" and level == 4 and missing and step and not failures[step - 1]:
+                level = 3
+                continue
             column = (0 if step == 0 else 1) if missing else 2 + min(step, 2)
             level = _RESEND_LADDERS[bw][level][column]
         else:
@@ -3737,6 +3741,16 @@ class VaraStationHandshake:
                 and 0 <= self._clock() - self._final_query_at <= _FINAL_QUERY_REPLY_S
                 and self._final_query_samples <= _FINAL_QUERY_REPLY_S * MK.FS)
 
+    def _data_loss_deadline(self) -> float:
+        return max(self._progress_at, self._pending_answer_at or 0.0,
+                   self._peer_heard_at) + _ANSWERER_SILENCE_S
+
+    def _wait_data_answer(self) -> bool:
+        if self._clock() >= self._data_loss_deadline():
+            return _completion.then(self.disconnect(), lambda _: False)
+        self.io.log(f"DATA recovery budget exhausted — waiting for peer; {self._pending_context()}")
+        return False
+
     def _query_final_answer(self) -> bool:
         """Solicit a final answer; a successful query alone retires no bytes."""
         if not self._final_ack_candidate():
@@ -3763,12 +3777,7 @@ class VaraStationHandshake:
                     return _tx_after_3()
                 return _completion.then(self._send_burst(VF.SESSION_FINAL_ANSWER_QUERY), _tx_resume_4)
             if self._final_query_attempts >= _FINAL_QUERY_MAX:
-                self.io.log("final-answer query budget exhausted — closing with "
-                            f"delivery unconfirmed; {self._pending_context()}")
-                self._recording_reason = 'inactivity or recovery budget exhausted'
-                def _tx_resume_6(_tx_value_7):
-                    return False
-                return _completion.then(self.disconnect(), _tx_resume_6)
+                return self._wait_data_answer()
             return _tx_after_2()
         if self._final_ack_confirmed == self._tx_pending:
             return self._finish_final_answer()
@@ -3824,6 +3833,14 @@ class VaraStationHandshake:
 
     def intermediate_query_due_in(self) -> float | None:
         """Solicit after DATA, then allow each query its complete reply window."""
+        if self._tx_pending is not None:
+            spent = (self._answer_queries >= self._answer_query_budget()
+                     if self.role == 'responder' else
+                     self._final_query_attempts >= _FINAL_QUERY_MAX
+                     if self._final_ack_candidate() else
+                     self._intermediate_query_attempts >= self._query_budget())
+            if spent:
+                return self._due_in(self._data_loss_deadline())
         request = self.final_request_due_in()
         if request is not None:
             return request
@@ -4129,12 +4146,7 @@ class VaraStationHandshake:
                     return sent
                 return _completion.then(self._tx_responder_reply(VF.answer_query(self.called, self.bw, phase), 'answer-query'), _tx_resume_3)
             if self._answer_queries >= self._answer_query_budget():
-                self.io.log("DATA answer unconfirmed after the query budget — closing; "
-                            f"retaining {self._pending_context()}")
-                self._recording_reason = 'inactivity or recovery budget exhausted'
-                def _tx_resume_5(_tx_value_6):
-                    return False
-                return _completion.then(self.disconnect(), _tx_resume_5)
+                return self._wait_data_answer()
             return _tx_after_2()
         def _tx_resume_7(_tx_value_8):
             if _tx_value_8:
@@ -4251,7 +4263,7 @@ class VaraStationHandshake:
     def _caller_step_answer_due(self) -> bool:
         """A high speed capable caller's 32-symbol answer may stand for its
         continue unasked: it keys one at our first over  [_tx_over_response]."""
-        return (self.bw == '500' and self.role == 'responder' and self._link_high_speed
+        return (self.role == 'responder' and self._link_high_speed
                 and self.state is VaraState.CONNECTED and self.turn == _TURN_OURS
                 and self._tx_pending is not None
                 and not _phy.over_is_last(self._tx_pending[0], self.caller))
@@ -4425,7 +4437,9 @@ class VaraStationHandshake:
                                         return _completion.then(self._ask_answerer_turn(not_before=ask), _tx_resume_22)
                                     return _tx_after_20()
                                 return _completion.then(self._recover_caller_release(), _tx_resume_12)
-                            if (not before or self._setup_greeting_at is None) and since >= _ANSWERER_SILENCE_S:
+                            if (self._tx_pending is None
+                                    and (not before or self._setup_greeting_at is None)
+                                    and since >= _ANSWERER_SILENCE_S):
                                 self._recovery_report('closing')
                                 self.io.log(f"nothing from {self.caller} for "
                                             f"{self._clock() - self._progress_at:.0f} s — closing the link, "
@@ -5097,15 +5111,16 @@ class VaraStationHandshake:
         """Solicit missing feedback; repeat DATA only for a decoded peer NAK.
 
         A timeout does not say whether the peer received the block. A state
-        query retains it until positive feedback arrives. Unsupported recovery
-        and exhausted query budgets close with delivery unconfirmed.
+        query retains it until positive feedback arrives. Exhausted query budgets
+        wait for peer traffic until the no-decode deadline. Unsupported recovery
+        closes with delivery unconfirmed.
         A qualified DATA NAK can repacketize the current delivery into its
         measured lower retry. Other NAKs retain the original geometry.
         A transport refusal spends no transmit budget.
 
         ``peer_asked`` is a NAK the peer keyed rather than a timeout of ours, and
-        it resends even where host retries are disabled: the budget still bounds
-        it, and a keyed ask is not the silence that gate guards against  [see
+        it resends even where host retries are disabled: the budget bounds
+        transmissions, and a keyed ask is not the silence that gate guards against  [see
         :meth:`_took_responder_nak`].
         """
         audio: object
@@ -5125,6 +5140,8 @@ class VaraStationHandshake:
             return
         if self.state != VaraState.CONNECTED:
             return
+        if peer_asked:
+            self._peer_heard_at = self._clock()
         def _tx_after_1():
             # Shared by solicited and unsolicited NAKs. Consume before attempting
             # playback: a refused retry has not created a new keying to reject.
@@ -5206,27 +5223,19 @@ class VaraStationHandshake:
                     return _completion.then(_completion.protected(_tx_block_5, [], _tx_block_8, _tx_block_9), _tx_after_12)
                 return _completion.then(self._key(True), _tx_resume_3)
             if self._tx_retries >= _OVER_RETRY_MAX:
-                self.io.log("DATA over retry budget exhausted — closing with "
-                            f"delivery unconfirmed; {self._pending_context()}")
-                self._recording_reason = 'inactivity or recovery budget exhausted'
-                def _tx_resume_14(_tx_value_15):
-                    return
-                return _completion.then(self.disconnect(), _tx_resume_14)
+                return self._wait_data_answer()
             return _tx_after_2()
         if not peer_asked:
             def _tx_after_16():
                 def _tx_after_17():
+                    if self._intermediate_answer_candidate():
+                        return self._wait_data_answer()
                     self.io.log("DATA answer unconfirmed — closing without blind DATA "
                                 f"retransmission; retaining {self._pending_context()}")
-                    def _tx_after_18():
-                        return
                     if self.role == 'initiator':
                         self._recording_reason = 'inactivity or recovery budget exhausted'
-                        def _tx_resume_19(_tx_value_20):
-                            return _tx_after_18()
-                        return _completion.then(self.disconnect(), _tx_resume_19)
+                        return self.disconnect()
                     self._disconnected('answer unconfirmed')
-                    return _tx_after_18()
                 if self._intermediate_answer_candidate():
                     def _tx_after_21():
                         return _tx_after_17()
@@ -5394,6 +5403,21 @@ class VaraStationHandshake:
         def _tx_resume_1(_tx_value_2):
             return
         return _completion.then(self._retry_data_over(peer_asked=True, adapt=True), _tx_resume_1)
+
+    def _took_grant_with_over_out(self) -> None:
+        """The peer's turn grant again while an over of ours is out. Frame 13
+        answers a turn request and never a DATA frame: a full frame draws the
+        8-symbol step code and the last one control frame 0
+        (docs/protocols/vara/evidence/ACK-LEVEL-REQUEST.md). Nothing is credited
+        and nothing keyed: the over's own answer, or the query and NAK of an
+        unanswered one, settles it, and DATA is repeated only for a NAK  [see
+        _retry_data_over]. Crediting the grant slipped every later answer onto
+        the over behind the one it answered."""
+        self._peer_heard_at = self._clock()
+        self._handover_unheard = False
+        self._close_echo_window()
+        self.io.log(f"rx turn grant from {self.called} with over "
+                    f"#{self._tx_pending[1]} out — not its answer; DATA retained")
 
     def _took_responder_nak_out_of_turn(self) -> None:
         """The same NAK while the turn is the peer's: what it could not read is
@@ -7593,9 +7617,14 @@ class VaraStationHandshake:
         than once per burst the peer chooses to answer with.
         """
         action: object
+        if self._tx_pending is not None:
+            self._peer_heard_at = self._clock()
+            if self.probe_intermediate_query:
+                self.io.log('idle response while awaiting DATA answer (not delivery progress)')
+                return
         self._handover_unheard = False
-        if self._receive_ack_recovery == 'request':
-            self.io.log('duplicate ACK confirmation while awaiting turn grant (not progress)')
+        if self._receive_ack_recovery == 'request' or self.turn == _TURN_ASKED:
+            self.io.log('idle response while awaiting turn grant (not progress)')
             return
         def _tx_after_1():
             nonlocal action
@@ -8310,7 +8339,12 @@ class VaraStationHandshake:
         taken unread, with the flown handover. A wake cannot push the next scan
         later, so a one-scan wait came round before the tail was in, and the
         answer to our last over went unread (Kestrel pair, BW500 and BW2300)."""
-        if frame is not None or not self.chat:
+        return self._control_tail_due(frame is not None or not self.chat)
+
+    def _control_tail_due(self, named: bool) -> bool:
+        """Wait, unless ``named``, for the seven tail symbols behind a control
+        burst's preamble  [see _chat_tail_due]."""
+        if named:
             self._tail_due = None
             return False
         if self._tail_due is None:
@@ -9707,7 +9741,13 @@ class VaraStationHandshake:
         _answer_peer_idle]. A spent ladder with the over still owed starts
         again rather than fall to keepalive-a."""
         receiving = self._link_high_speed and self.turn == _TURN_PEER and self._lv_owed
-        detected = receiving and not self._answer_unheard() and self._over_heard()
+        # Energy alone cannot tell an unread over from a peer that missed our
+        # positive answer and idles, which then resends the answered over: that
+        # NAK goes through the query rule, arming the replay check.
+        a = self._rx_window.A
+        answered = a is not None and a.kind in ('continue', 'frame10')
+        detected = (receiving and not answered and not self._answer_unheard()
+                    and self._over_heard())
         def _tx_after_1():
             def _tx_after_2():
                 def _tx_after_3():
@@ -10108,6 +10148,10 @@ class VaraStationHandshake:
         snapshot: object
         if self.state is not VaraState.CONNECTED:
             return
+        if self._tx_pending is not None and self._clock() >= self._data_loss_deadline():
+            self.io.log('DATA answer unconfirmed after 60 s without decode — closing')
+            self._recording_reason = 'inactivity or recovery budget exhausted'
+            return self.disconnect()
         def _tx_after_1():
             def _tx_after_2():
                 if self._pair_pending_500():
@@ -10342,7 +10386,7 @@ class VaraStationHandshake:
                                         self._since_progress += 1
                                     return _tx_after_47()
                                 return _completion.then(self._retry_receive_on_silence(), _tx_resume_7)
-                            if self._since_progress >= _MAX_WITHOUT_PROGRESS:
+                            if self._tx_pending is None and self._since_progress >= _MAX_WITHOUT_PROGRESS:
                                 # The counter spans the run of bursts since the session last moved,
                                 # never the session, and "nothing this build can read back" read as a
                                 # verdict on both: it closed a KB3AC-10 link on 2026-08-30 over a log
@@ -15544,7 +15588,13 @@ class VaraStationHandshake:
                 return _tx_after_21()
             if self.turn == _TURN_OURS and self._peer_control_burst(buf, track):
                 frame = self._chat_frame(buf)
-                if self._chat_tail_due(frame):
+                # With an over of ours out the preamble is either its answer or the
+                # peer's grant again, and only the tail says which.
+                grant = self._tx_pending is not None and self._peer_turn_grant(buf, track)
+                answer = (not self.chat and self._tx_pending is not None
+                          and self._peer_control_frame(buf) is not None)
+                if self._control_tail_due(frame is not None or grant or answer
+                                          or self._tx_pending is None):
                     return False
                 if (self.chat and self.bw == "500" and frame is None
                         and self._tx_pending is not None
@@ -15552,6 +15602,9 @@ class VaraStationHandshake:
                     # No named answer was consumed and nothing keyed. Keep this
                     # callback available to the over reader, including its tail.
                     return False
+                if grant:
+                    took = self._took_grant_with_over_out
+                    return _tx_after_22()
                 took = lambda: self._took_control_burst(idle=frame == 1, ask=frame == 0,
                                                      unresolved=frame is None)
                 return _tx_after_22()
@@ -17484,6 +17537,8 @@ class VaraStationHandshake:
                                                                                                         frame = self._chat_frame(samples)
                                                                                                         def _tx_resume_44(_tx_value_45):
                                                                                                             return _tx_after_41()
+                                                                                                        if self._tx_pending is not None and self._peer_turn_grant(samples):
+                                                                                                            return _completion.then(self._took_grant_with_over_out(), _tx_resume_44)
                                                                                                         return _completion.then(self._took_control_burst(idle=frame == 1, ask=frame == 0, unresolved=frame is None), _tx_resume_44)
                                                                                                     return _tx_after_24()
                                                                                                 if self.state == VaraState.CONNECTED and self.role == 'initiator' and (self.turn == _TURN_OURS or self._stalled()) and (not self._stream_owns_answer) and self._peer_over_continue(samples):

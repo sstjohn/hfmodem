@@ -80,6 +80,18 @@ AUDIBLE = 1e-5
 #: is a wide gate that a starved input still cannot pass.
 STARVED_FRACTION = 0.5
 
+#: Settles before each re-measure of a duplex input read as starved. The
+#: reference and the duplex window are seconds apart, and on a busy channel a
+#: station heard through the first can be gone by the second: 9.7x and 13.9x down
+#: on 2026-12-19 were band noise read against a PACTOR signal, not a starve. Each
+#: retry closes the stream, takes capture-only again and reopens, so the
+#: comparison is fresh, and an input the duplex stream really starves still fails.
+STARVE_SETTLES_S = (0.5, 1.0, 2.0)
+
+#: What to do about a duplex stream that starves on every open.
+RESELECT = ("replug the codec, or reselect it in Audio MIDI Setup" if sys.platform == "darwin"
+            else "replug the codec, or reselect it in the system's sound settings")
+
 #: What this station's turnaround assumes the rig's T/R recovery is — shrike's
 #: measured figure for the FT-891, with the slack its own gate used. It lives
 #: here because the unified station has no cycle budget yet and this is the only
@@ -120,6 +132,7 @@ CAT_RETRY_S = 1.0
 OK = "ok"
 STOP = "STOP"
 UNKNOWN = "cannot measure"
+RETRY = "retry"
 
 _NAME_W = 13
 _VERDICT_W = 14
@@ -293,18 +306,29 @@ class Preflight:
         self._offset(audio)
         return audio
 
-    def _duplex(self, seg: np.ndarray, reference: float | None) -> None:
+    def _duplex(self, seg: np.ndarray, reference: float | None, *,
+                attempt: int = 1, attempts: int = 1) -> bool:
+        """Say the duplex line, and whether this open starved the input."""
         rms = _rms(seg)
         detail = f"rms {rms:.5f} over {len(seg) / CARD_RATE_HZ:.1f} s"
         if reference is None:
             self.say("duplex", UNKNOWN, f"{detail}, with nothing to compare it to")
-        elif rms < STARVED_FRACTION * reference:
-            self.say("duplex", STOP,
-                     f"{detail}, {reference / max(rms, 1e-9):.1f}x down on the reference",
-                     "INPUT STARVED: holding the duplex stream open is costing this "
-                     "codec its input. Do not transmit.")
-        else:
+            return False
+        if rms >= STARVED_FRACTION * reference:
             self.say("duplex", OK, f"{detail}, {rms / reference:.2f}x the reference")
+            return False
+        detail += f", {reference / max(rms, 1e-9):.1f}x down on the reference"
+        if attempt < attempts:
+            self.say("duplex", RETRY, detail,
+                     f"input starved on duplex open {attempt} of {attempts}: closing it, "
+                     "taking capture-only again and reopening")
+        else:
+            self.say("duplex", STOP, detail,
+                     "INPUT STARVED: holding the duplex stream open is costing this "
+                     "codec its input. Do not transmit." + (
+                         f" It starved on all {attempts} opens, each after a live "
+                         f"capture-only reference: {RESELECT}." if attempts > 1 else ""))
+        return True
 
     def _xruns(self, audio: StationAudio, start: tuple[int, int]) -> None:
         underruns, overflows = audio.underruns - start[0], audio.overflows - start[1]

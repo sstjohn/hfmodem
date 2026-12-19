@@ -158,7 +158,10 @@ def _run(deliver: bool) -> list[tuple[str, object]]:
     host = calling_station()
     host.arq.on_host_data(b"payload " * 40)
     acks, out = (pactor1.CS_ACK_B, pactor1.CS_ACK_A), []
-    for i in range(host.arq.cfg.max_retries + 4):
+    # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd), N5TW
+    # 12-16 21:17Z: silence tears the link down at the stock MAXErr of 70
+    # undecoded cycles, not at the retry budget, so run past it.
+    for i in range(72):
         if deliver:
             host.on_rx_event(_cs_event(2.0 + i, acks[i % 2]))
         host.tick()
@@ -178,7 +181,7 @@ def test_a_word_read_at_the_grid_is_a_cycle_the_budget_may_not_charge():
     and the acknowledgement path does the rest.
     """
     silent, answered = _run(False), _run(True)
-    assert any(state != State.CONNECTED.name for state, _ in silent), \
+    assert [state for state, _ in silent].index(State.DISCONNECTING.name) == 69, \
         "silence no longer tears the link down, so this proves nothing"
     assert all(state == State.CONNECTED.name for state, _ in answered), answered
     assert max(r for _, r in silent if r is not None) > host_budget(), silent

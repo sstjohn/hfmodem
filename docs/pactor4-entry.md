@@ -14,7 +14,16 @@ or by default when `--robust` accompanies `--p4-link` or `--p4-mail`.
 The P2-to-P3 bridge (`--after-robust p2` or `p3`) cannot be combined with
 P4 entry: its entry-6 grant requests P3, not the P1/P4 opening shorts.
 The ordinary P1 route uses `--after-connect p1-robust` with `--p4-link`.
-`--p1-robust-stall N` sends the opening shorts after N repeat requests.
+The first announcement must be accepted before the caller keys P4 shorts.
+CS4 at 200 Bd requests the announcement's information again at 100 Bd;
+at 100 Bd it requests the same first block until CS1 accepts it. A peer's
+0x59A instead grants P3: the next own-grid slot carries the SL1 A1 template,
+including when the P4 route announced only bit 5. It does not start P4 shorts
+or a chirp, and subsequent P3 acknowledgements stay in P3.
+`--p1-robust-stall N` only reports N first-packet repeat requests; it changes
+neither the waveform nor the P1 lifetime. The P1 route uses the existing
+96-idle-cycle local hold budget unless `--hold` is supplied, and closes through
+P1 when that budget expires. P4 entry and link timeouts apply after entry.
 
 The console's `--p4-link` is a bare switch. Use its `--p4-mail` preset for
 explicit mail-arm settings, or override individual modem options with

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from hfmodem.shrike import arq, onair, p4breakintx
 from hfmodem.shrike.p4probe import EntryProbe
-from hfmodem.shrike.p4receiver import P4Receiver
+from hfmodem.shrike.p4receiver import Kind, P4Receiver
 from hfmodem.tests.shrike.test_p4turn import IO, LINK_1125
 from hfmodem.tests.evidence import CAPTURES
 from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
@@ -211,7 +211,15 @@ def test_source_failure_reaches_mail_verdict_on_the_same_turn(monkeypatch):
     )
     closed = []
     turns = []
-    tx.p4_link_budget = SimpleNamespace(close=lambda n: closed.append((n, len(turns))))
+    # 621dd2763 counts the hold through the real budget and link counters.
+    tx.p4_link_host.wire_sent_total = tx.p4_link_host.rcvd_total = 0
+
+    class Budget(onair._HoldBudget):
+        def close(self, n):
+            closed.append((n, len(turns)))
+            super().close(n)
+
+    tx.p4_link_budget = Budget(16)
     monkeypatch.setattr(onair, "_mail_app_turns", lambda *a, **kw: turns.append(1))
     onair._run_p4_link(
         tx,
@@ -221,7 +229,12 @@ def test_source_failure_reaches_mail_verdict_on_the_same_turn(monkeypatch):
     assert tx.p4_link_mail.session.failure == "unsupported P4 source status 0x04"
     assert tx.p4_link_mail.done is False
     assert "failed" in tx.p4_probe.stopped and closed == [(0, 1)]
-    assert all(e.get("status") == 0x20 for e in tx.p4_probe.emissions[1:])
+    # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z: the
+    # failed source closes nothing; the packet still draws its V27, taking
+    # nothing, and the typed link timeout ends the run.
+    assert [(e.get("kind"), e.get("word")) for e in tx.p4_probe.emissions[1:]] == [
+        (Kind.WORD, "V27")]
+    assert tx.p4_probe.reason == "session ceiling"
 
 
 @pytest.mark.parametrize("first", ["T27", "body"])
@@ -341,13 +354,14 @@ def test_recorded_normals_draw_a_changed_word_every_slot(arm, end):
     tx._tx = flushing
     onair._run_p4_link(tx, stream, onair._MasterGrid(
         0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
-    # That day we keyed X27 to every copy of c0 and WS8EOC sent it five times
-    # (k0003 1526.161: the same word says nothing was read). From our second
-    # word on, the tape answers the words of that day.
+    # Class B / rows 1-2, rule 3: WS8EOC 09-29 c0 repeats five times,
+    # then c1 twice and c2 three times. KB5LZK 05:33Z keeps the short-copy
+    # word.
     keyed = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed']
     choices = [e for e in tx.p4_probe.link_events if e['event'] == 'normal-answer']
     assert {e['counter'] for e in choices} == {0, 1, 2}
-    assert [e['word'] for e in keyed] == [e['word'] for e in choices] == ['X27', 'V27'] * 5
+    assert [e['word'] for e in keyed] == [e['word'] for e in choices] == (
+        ['X27'] * 5 + ['V27'] * 2 + ['X27'] * 3)
     assert [e['register'] for e in choices] == ['V27'] + [e['word'] for e in keyed[:-1]]
     assert all(abs(b['at'] - a['at'] - round(1.25 * FS)) <= FS // 200
                for a, b in zip(keyed, keyed[1:]))

@@ -39,9 +39,11 @@ from hfmodem.tests.shrike.test_grid import (
     FS, SLOT_N, _Bench, _run, _session, check)
 
 # The arm's own line, less the device and rig arguments the bench supplies.
+# WS8EOC's is a gateway mail arm: --no-p3-fallback keeps entering through the
+# grant run, and still follows the gateway's P1 break-in on the unconfirmed entry.
 ARM = ("--p1-grant-only", "--p1-status-bits45", "3", "--p3-entry", "template",
        "--announce-lower", "--p3-entry-stagger", "--p3-entry-rise",
-       "--no-long-cycle", "--retries", "6", "--p3-entry-delay", "0")
+       "--no-long-cycle", "--retries", "6", "--p3-entry-delay", "0", "--no-p3-fallback")
 # The recorded budget-failure scenes used zero entry delay. Keep that explicit
 # now that normal sessions restore 4.875 ms before the entry pulse.
 

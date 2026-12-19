@@ -217,7 +217,7 @@ def test_data_flows_iss_to_irs_with_ack():
     assert any(S._is_dataack(ft) for who, ft in pair.relay.log if who == "K7ABC")
 
 
-def test_nak_triggers_retransmit_then_succeeds():
+def test_floor_nak_waits_for_the_repeat_timer_then_succeeds():
     pair = Pair()
     pair.connect()
 
@@ -229,7 +229,12 @@ def test_nak_triggers_retransmit_then_succeeds():
     naks = [ft for who, ft in pair.relay.log if who == "K7ABC" and S._is_datanak(ft)]
     data = [ft for who, ft in pair.relay.log if who == "W9SSJ" and S._is_data(ft)]
     assert naks, "IRS must NAK the corrupted frame"
-    assert len(data) >= 2, "ISS must retransmit after the NAK"
+    assert len(data) == 1
+    assert not pair.obs_b.received
+    pair.tick(pair.caller._next_data_repeat)
+    pair.pump()
+    data = [ft for who, ft in pair.relay.log if who == "W9SSJ" and S._is_data(ft)]
+    assert len(data) == 2
     assert bytes(pair.obs_b.received) == b"retry me"
     assert pair.obs_a.buffers[-1] == 0
 

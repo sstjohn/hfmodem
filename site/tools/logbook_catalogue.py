@@ -171,6 +171,7 @@ def public_outcome(entry):
             facts += ['VARA chat', 'remote text received']
         if any(line.get('acknowledged') and line.get('ack_evidence') for line in chat.get('tx', [])):
             facts.append('peer ARQ receipt')
+        facts += [f'{outcome[key]} {key}' for key in ('sent', 'received') if outcome.get(key, 0) > 0]
     else:
         facts += [f'{outcome[key]} {key}' for key in ('sent', 'received') if outcome.get(key, 0) > 0]
         if outcome.get('delivered', 0) > 0:

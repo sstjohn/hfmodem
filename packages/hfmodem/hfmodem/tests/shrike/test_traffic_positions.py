@@ -28,9 +28,17 @@ def test_real_arq_logs_a_login_answer_as_sent_through_retries_and_recuts():
     onair._mail_send_callback(host)(blob)
     a._start_next_packet()
     control(host, 5)
-    while a._buffer_raw:
-        control(host, 1 if a.tx_seq % 2 == 0 else 2)
     wire = compress.transparent(blob)
+    # Class B P3-DESC-1217: the CS5 descent restarts at CS1, then alternates
+    # independently of the retained counter. Bound this synthetic ACK train
+    # so an incorrect phase fails instead of spinning forever.
+    ack = 1
+    for _ in range(len(wire) + 1):
+        if not a._buffer_raw:
+            break
+        control(host, ack)
+        ack = 3 - ack
+    assert a._buffer_raw == 0
     for remaining, chunk, shown in sent:
         offset = len(wire) - remaining
         assert chunk == wire[offset:offset + len(chunk)]

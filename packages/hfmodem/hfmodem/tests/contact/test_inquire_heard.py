@@ -34,16 +34,16 @@ def test_reply_stays_contact_text_and_never_local_heard(reply):
 
 
 @pytest.mark.parametrize('frequency', list(v.CALLING_HZ.values()))
-def test_calling_frequencies_rejected(frequency):
+def test_calling_frequencies_warn_and_queue(frequency):
     desk = linked()
     desk.flow.dial = frequency
     desk.session.command('/inquire heard')
-    assert not desk.texts
+    assert desk.texts == ['5 <LHR>']
     assert any('off the calling frequency' in line for line in desk.said)
 
 
-@pytest.mark.parametrize('guard', ['disconnected', 'closed', 'opening', 'bbs', 'vmail', 'ptt', 'pending', 'buffer', 'unreported'])
-def test_only_current_settled_link_may_request(guard):
+@pytest.mark.parametrize('guard', ['disconnected', 'closed', 'opening', 'bbs', 'vmail', 'ptt', 'pending', 'buffer', 'unreported', 'flow'])
+def test_unsettled_link_warns_but_missing_link_refuses(guard):
     desk = linked()
     client, session = desk.host.client, desk.session
     if guard == 'disconnected':
@@ -56,6 +56,8 @@ def test_only_current_settled_link_may_request(guard):
         session._bbs_waiting = True
     elif guard == 'vmail':
         session.mail_ack.reserve('direct', 1, lambda ack, reason: None)
+    elif guard == 'flow':
+        session.flow.state = v.State.CONNECTING
     elif guard == 'buffer':
         client.buffer = 5
     elif guard == 'unreported':
@@ -63,8 +65,11 @@ def test_only_current_settled_link_may_request(guard):
     else:
         setattr(client, guard, True)
     session.command('/inquire heard')
-    assert not desk.texts
-    assert not desk.kinds('inquiry')
+    if guard in ('disconnected', 'closed'):
+        assert not desk.texts and not desk.kinds('inquiry')
+    else:
+        assert desk.texts == ['5 <LHR>']
+        assert any(line.startswith('Warning:') for line in desk.said)
 
 
 def test_local_heard_and_bad_syntax_never_query_peer():

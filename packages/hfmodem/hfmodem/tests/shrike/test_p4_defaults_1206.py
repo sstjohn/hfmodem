@@ -32,7 +32,7 @@ def test_parser_and_turn_machine_agree_on_station_defaults():
 
 
 @pytest.mark.parametrize('grant', ['V27', 'Y27+0x40'], ids=['WS8EOC', 'VE3KPG'])
-def test_default_entry_accepts_both_gateway_grants(grant):
+def test_default_entry_distinguishes_gateway_grant_and_counter(grant):
     m, link = default_machine()
     m.observe(packet(at(10), Kind.LONG, 0x40), now=at(10 + 3.28))
     request = m.decide(at(10 + 3.425) - m.lead)
@@ -56,6 +56,8 @@ def test_default_entry_accepts_both_gateway_grants(grant):
         first = m.decide(due - m.lead)
         # k0003 1460.011, 1460.937: the gateway's own 0x40 body draws our data body.
         assert (first.kind, first.status, first.payload) == (Kind.BODY, 0, SID[:31])
-        assert first.state == State.ISS_DATA_ACK
+        # Rows 22/28: k0003 1460.011 counters; V27 at 1461.861 grants.
+        assert first.state == State.IRS_BREAKIN
+        assert not [event for event in m.link_events if event['event'] == 'turn']
     assert first.stream_sample == due and m.can_key(first)
     assert link.tx_acked_bytes == 0

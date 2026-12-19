@@ -47,6 +47,13 @@ closing_cwid  = true            # VARA chat closing CW; distinct CW identity kee
 # move. hfmodem ships its own honest name and will never ship anyone else's.
 client_sid = "HFM-0.2"
 
+# console wl mail new/list and --send outbox use this outgoing mail directory.
+# Relative paths are based at this file; omitted/empty uses ~/radio/outbox.
+# mail_dir = "~/radio/outbox"
+
+[listener]
+# mail_ssid = "N0CALL-10"       # P2P mail; default station base call plus -10
+
 [rig]
 model     = "ft891"
 cat       = "yaesu"             # native serial CAT

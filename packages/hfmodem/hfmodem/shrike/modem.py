@@ -145,6 +145,9 @@ class ModConfig:
     far better across all 18 tones than a raised cosine wide enough to spill into
     the neighbouring 120 Hz slot. The taps are symmetric and sum to 1, so the
     pulse adds no group delay of its own and leaves the level alone."""
+    narrow_pulse: bool = False
+    """Shape with `narrow_pulse`, the stock two-carrier burst's pulse, which
+    outranks `matched_pulse`."""
 
     @property
     def sps(self) -> int:
@@ -154,6 +157,8 @@ class ModConfig:
         return int(s)
 
     def pulse(self) -> np.ndarray:
+        if self.narrow_pulse:
+            return narrow_pulse(self.sps)
         if not self.matched_pulse:
             return raised_cosine(self.sps, self.rolloff, self.span_symbols)
         return matched_pulse(self.sps)
@@ -164,7 +169,8 @@ class ModConfig:
         without holding them. Tap COUNT is not enough to tell two pulses apart --
         rolloff 0.30 and rolloff 0.15 are both 3841 taps at 48 kHz -- so anything
         new that reaches `pulse()` has to appear here too."""
-        return (self.sps, self.matched_pulse, self.rolloff, self.span_symbols)
+        return (self.sps, self.matched_pulse, self.narrow_pulse, self.rolloff,
+                self.span_symbols)
 
 
 def matched_pulse(sps: int) -> np.ndarray:
@@ -173,6 +179,26 @@ def matched_pulse(sps: int) -> np.ndarray:
         raise ValueError("matched pulse needs a multiple of 8 samples/symbol")
     from scipy.signal import resample_poly
     return resample_poly(tablegen.symbol_pulse(), sps // 8, 1)
+
+
+NARROW_HALF_WIDTH = 0.6
+"""`narrow_pulse`'s half-width in symbols. The stock station's two-carrier pulse,
+read off monitor-20261218T161743Z by decision-directed least squares over
+fourteen carrier fits of seven of its changeover packets, is 0.93 / 0.72 / 0.41 /
+0.17 / 0.07 at 0.1-0.5 T and under 0.05 beyond; cos^2 fits it at 0.56-0.6 T, and
+the same fit reads our quasi-RRC narrower at the shoulders than it is, so the
+wider end. The quasi-RRC is still 0.45 at 0.5 T and -0.1 at one symbol, so a
+receiver modelling the stock pulse reads the neighbours into every step."""
+
+
+def narrow_pulse(sps: int) -> np.ndarray:
+    """A cos^2 pulse NARROW_HALF_WIDTH symbols each side, framed like
+    `matched_pulse` so both peak at the same tap."""
+    if sps % 8:
+        raise ValueError("narrow pulse needs a multiple of 8 samples/symbol")
+    t = (np.arange(31 * sps // 8) - 15 * sps // 8) / sps
+    return np.where(np.abs(t) < NARROW_HALF_WIDTH,
+                    np.cos(np.pi * t / (2 * NARROW_HALF_WIDTH)) ** 2, 0.0)
 
 
 def modulate_tones(tone_symbols: dict[int, np.ndarray],

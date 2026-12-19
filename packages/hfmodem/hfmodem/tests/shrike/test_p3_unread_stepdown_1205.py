@@ -85,28 +85,34 @@ def test_recorded_long_order_answers_every_slot_and_changes_to_cs5(tmp_path):
     assert word + 1 == CASE['climb']['cs']
     arm_reply(tx, live, grid, CASE['old_duplicate']['slot'])
     packet(a, sl=1, seq=0)
-    assert emit_reply(tx, live) + 1 == CASE['old_duplicate']['cs']
+    # The first unchanged old packet is the one bounded ordinary CS4 retry.
+    assert emit_reply(tx, live) == arq.CS_SPEED_UP
     assert a._p3_climb_from == 1
     a.on_host_data(b'pending outbound bytes')
     before = ledger(a)
     words, slots = [], []
     for n in range(CASE['unread']['count']):
         slot = CASE['unread']['first_slot'] + n*CASE['cycle_ticks']
+        token = a.begin_receive_opportunity()
+        a.qualify_peer(token, a._link_generation, None)
         arm_reply(tx, live, grid, slot)
         words.append(emit_reply(tx, live))
         slots.append(tx.slots_used[-1])
         # The indexed capture's single hole is much later than the threshold.
         head = CASE['first_unread_header_sample_approx'] + n*180000
         available = not head <= CASE['capture_hole_sample'] < head + 180000
-        op = complete(a, available=available, ticks=3)
+        op = a._receive_opportunity
+        op.recovery_available, op.elapsed_ticks = available, 3
+        a.finish_receive_opportunity(token)
         assert not op.occupied and not op.crc and not op.qualified
         assert ledger(a) == before
-        assert a._p3_rx_errors == 0 and not a._qrt_pending
+        assert a._p3_rx_errors == n+1 and not a._qrt_pending
         assert a.role == arq.IRS and a.state == arq.State.CONNECTED
-    assert words == [arq.CS_ACK]*6 + [arq.CS_NAK]*24
+    # MAXDown 5: the IRS answers its fifth consecutive failure with CS5.
+    assert words == [arq.CS_ACK]*4 + [arq.CS_NAK]*26
     assert slots == list(range(187, 277, 3))
     first_down = words.index(arq.CS_NAK)
-    assert (CASE['unread']['first_tx'] + first_down, slots[first_down]) == (117, 205)
+    assert (CASE['unread']['first_tx'] + first_down, slots[first_down]) == (115, 199)
     assert a._p3_crc_wait_ticks == 90 and a._dark_windows == 30
 
 
@@ -118,15 +124,15 @@ def test_unread_count_uses_maxdown_and_preserves_parity_and_bytes(sl, seq, thres
     a.on_host_data(b'queued bytes')
     before = ledger(a)
     for n in range(threshold):
-        assert reply(a, io) == seq % 2
+        assert reply(a, io) == (arq.CS_SPEED_UP if n == 0 else seq % 2)
         complete(a)
         assert a._p3_unread_windows == n+1
     assert reply(a, io) == arq.CS_NAK
-    assert ledger(a) == before and a._p3_rx_errors == 0
+    assert ledger(a) == before and a._p3_rx_errors == threshold
     assert not a._qrt_pending and a.state == arq.State.CONNECTED
 
 
-@pytest.mark.parametrize('sl,seq,settled', [(1, 0, False), (1, 1, True), (2, 0, True)])
+@pytest.mark.parametrize('sl,seq,settled', [(1, 0, True), (1, 1, True), (2, 0, True)])
 def test_valid_duplicate_resets_count_but_only_progress_settles_trial(sl, seq, settled):
     a, io = trial()
     for _ in range(5):
@@ -139,7 +145,7 @@ def test_valid_duplicate_resets_count_but_only_progress_settles_trial(sl, seq, s
         complete(a)
         assert reply(a, io) != arq.CS_NAK
     complete(a)
-    assert (reply(a, io) == arq.CS_NAK) != settled
+    assert (reply(a, io) == arq.CS_NAK) == (sl > 1 or seq == 0)
 
 
 @pytest.mark.parametrize('hold', ['held', 'once'])
@@ -157,8 +163,8 @@ def test_refused_and_superseded_cs5_keeps_pending_recovery(hold):
     assert a._p3_unread_maxdown and not a._p3_unread_down_sent
     assert reply(a, io) == arq.CS_NAK
     assert a._p3_unread_down_sent
-    assert a._p3_unread_maxdown == (hold == 'held')
-    assert reply(a, io) == (arq.CS_NAK if hold == 'held' else arq.CS_ACK)
+    assert a._p3_unread_maxdown
+    assert reply(a, io) == arq.CS_NAK
 
 
 @pytest.mark.parametrize('outcome', ['refused', 'superseded'])
@@ -173,7 +179,7 @@ def test_unemitted_cs4_never_arms_recovery(outcome):
     io.refuse = False
     for _ in range(8):
         complete(a)
-    assert a._p3_climb_from is None and a._p3_unread_windows == 0
+    assert a._p3_climb_from is None and a._p3_rx_errors == 8
     assert reply(a, io) == arq.CS_ACK
 
 
@@ -193,7 +199,7 @@ def test_presence_reader_crc_breaks_unread_run_without_delivering_bytes(availabl
     before = ledger(a)
     complete(a, source='tracked SL1 CRC', available=available)
     assert a._p3_unread_windows == 0 and ledger(a) == before
-    assert a._p3_climb_from == 1
+    assert a._p3_climb_from is None  # The bounded request expired before this CRC.
     for _ in range(5):
         complete(a)
         assert reply(a, io) == arq.CS_ACK
@@ -209,7 +215,9 @@ def test_held_cs5_requests_one_level_at_a_time_and_peer_stops_at_floor():
     peer, seam = _sender(b'abc', sl=5, seq=1)
     for _ in range(6):
         complete(a)
-    for expected in (4, 3, 2, 1, 1):
+    # P3-DESC-1217: the sender reduces on CS5 numbers 1, 6, 11 and 16;
+    # receiver-side failure accounting remains this lane's unchanged control.
+    for expected in [4] * 5 + [3] * 5 + [2] * 5 + [1] * 2:
         assert reply(a, io) == arq.CS_NAK
         control(peer, 5)
         assert peer.arq.speed_level == expected
@@ -229,33 +237,34 @@ def test_roles_and_connections_cancel_trial_recovery(transition):
         complete(a)
     getattr(a, transition)()
     complete(a)
-    assert a._p3_unread_windows == 0 and not a._p3_unread_maxdown
+    assert a._p3_rx_errors == (1 if a.role == arq.IRS else 0)
+    assert not a._p3_unread_maxdown
 
 
-def test_cancelled_unavailable_stale_and_skipped_windows_do_not_spend_budget():
+def test_only_cancelled_and_stale_tokens_skip_receive_accounting():
     a, io = trial()
     token = a.begin_receive_opportunity()
     a._receive_opportunity.recovery_available = True
     a.cancel_receive_opportunity(token)
     complete(a, available=False, ticks=7)
-    assert a._p3_unread_windows == 0
+    assert a._p3_rx_errors == 7
     token = a.begin_receive_opportunity()
     a._receive_opportunity.recovery_available = True
     a._receive_opportunity.generation -= 1
     a.finish_receive_opportunity(token)
-    assert a._p3_unread_windows == 0
+    assert a._p3_rx_errors == 7
     complete(a, ticks=7)
-    assert a._p3_unread_windows == 1  # One current window, not seven past slots.
+    assert a._p3_rx_errors == 14  # Every crossed short DATA cycle counts once.
 
 
-def test_emitting_cs4_inside_window_does_not_charge_precommand_audio():
+def test_emitting_cs4_does_not_erase_the_failed_opportunity():
     a, io = linked(repeat_gear=0)
     a._p3_rx_sl = 1
     token = a.begin_receive_opportunity()
     a._receive_opportunity.recovery_available = True
     a.on_cs_emitted(arq.CS_SPEED_UP)
     a.finish_receive_opportunity(token)
-    assert a._p3_unread_windows == 0
+    assert a._p3_rx_errors == 1
 
 
 def test_confirmed_floor_returns_to_on_grid_repeats(tmp_path):
@@ -277,11 +286,13 @@ def test_confirmed_floor_returns_to_on_grid_repeats(tmp_path):
     assert emit_reply(tx, live) == arq.CS_ACK
     before = ledger(a)
     for slot in range(5, 15):
+        token = a.begin_receive_opportunity()
+        a.qualify_peer(token, a._link_generation, None)
         arm_reply(tx, live, grid, slot)
         assert emit_reply(tx, live) == arq.CS_ACK
-        complete(a)
+        a.finish_receive_opportunity(token)
         assert ledger(a) == before and not a._qrt_pending
-    assert a._p3_climb_from is None and a._p3_unread_windows == 0
+    assert a._p3_climb_from is None and a._p3_rx_errors == 10
 
 
 @pytest.mark.parametrize('damage', ['none', 'head', 'tail', 'old', 'empty',
@@ -327,5 +338,5 @@ def test_driver_marks_only_complete_current_input_available(damage, long_cycle):
     onair._p3_qualify_presence(rx, grid, tx, np.zeros(stop-origin, np.float32), origin)
     assert op.recovery_available == (damage == 'none')
     a.finish_receive_opportunity(token)
-    assert a._p3_unread_windows == (1 if damage == 'none' else 0)
-    assert not op.occupied and not op.qualified and a._p3_rx_errors == 0
+    assert a._p3_rx_errors == (0 if damage == 'iss' else 1)
+    assert not op.occupied and not op.qualified

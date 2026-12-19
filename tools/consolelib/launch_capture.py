@@ -122,11 +122,15 @@ class Evidence:
             finally:
                 print(INTENTIONAL_ABSENCE, flush=True)
             return
+        # K0NTS-20 12-16 21:06/21:07/21:09Z: optional cover must finish searching
+        # well inside the 30 s admission window. No protocol tape sets these limits.
+        place_s = min(place_s or WITNESS_PLACE_S, WITNESS_PLACE_S)
         wav, log = self.session / 'witness.wav', self.witness_path
         data = Path(os.environ.get('HFMODEM_DATA_DIR', ROOT / 'operator-data'))
         argv = [sys.executable, str(ROOT / 'tools/kiwi_witness.py'), '--dial', f'{dial / 1000:.3f}',
                 '--seconds', os.environ.get('WITNESS_MAX_S', '3600'), '--out', str(wav),
-                *(['--place-seconds', f'{place_s:g}'] if place_s else []),
+                '--witness-near', os.environ.get('WITNESS_NEAR', 'us'),
+                '--place-seconds', f'{place_s:g}', '--receiver-seconds', '5',
                 '--candidates', os.environ.get('HFMODEM_WITNESS_CANDIDATES', str(data / 'kiwi-candidates.csv')),
                 *self.binding, *(['--capture-role', 'launcher-witness'] if self.binding else [])]
         if peer:
@@ -168,22 +172,26 @@ class Evidence:
                    getattr(self, 'witness_stream', self.session / 'stream.wav'))
 
     def ready(self):
-        """The first key waits for the walk's answer, never longer than the walk may take."""
         child = getattr(self, 'witness_child', None)
         if child is None or not self.witness_budget:
             return
-        by = self.witness_started + self.witness_budget + 5
-        while (child.poll() is None and time.monotonic() < by
-               and not re.search(r'^WITNESS (PLACED|NONE|LATE)', said(self.witness_path), re.M)):
-            time.sleep(.2)
-        if re.search(r'^WITNESS PLACED', said(self.witness_path), re.M):
+        # K0NTS-20 12-16: polling placement here delayed modem admission past
+        # 30 s. Optional cover cannot hold the flight; no turn-table row applies.
+        status = said(self.witness_path)
+        if child.poll() is not None and re.search(r'^WITNESS PLACED', status, re.M):
+            print(f'  !! witness recorder exited after placement; the arm goes on without one '
+                  f'({self.witness_path} says why)', flush=True)
+        elif re.search(r'^WITNESS PLACED', status, re.M):
             print(f'  witness recording, {time.monotonic() - self.witness_started:.0f}s '
                   'after its walk began', flush=True)
+        elif re.search(r'^WITNESS (NONE|LATE)', status, re.M):
+            print(f'  witness unavailable; the arm goes on without one '
+                  f'({self.witness_path} says why)', flush=True)
         elif child.poll() is not None:
             print(f'  !! witness recorder exited before placing a receiver; the arm goes on without one '
                   f'({self.witness_path} says why)', flush=True)
         else:
-            print(f'  witness not placed before the first key; the arm goes on '
+            print(f'  witness placement continues in the background; the arm goes on '
                   f'({self.witness_path} says why)', flush=True)
 
 
@@ -194,8 +202,9 @@ def said(log):
         return ''
 
 
-# A walk that begins with the gate may take this long; see kiwi_witness.PLACE_S.
-WITNESS_PLACE_S = float(os.environ.get('WITNESS_PLACE_S', '60'))
+# K0NTS-20 12-16: two 20 s deaf probes outlasted admission; no protocol tape
+# sets this optional search budget, including when an older environment asks for 60 s.
+WITNESS_PLACE_S = min(12., max(.1, float(os.environ.get('WITNESS_PLACE_S', '12'))))
 INTENTIONAL_ABSENCE = '  witness: recording off; intentional absence'
 CONTROL_OUT = 'HFMODEM_RECORDING_CONTROL_OUT_FDS'
 

@@ -230,9 +230,10 @@ class Session:
         self.rate = rate
         self.dial_hz = dial_hz
         self._dial_reader = dial_reader
-        self.tx_centre = centre_hz
+        self.tx_centre = self._home = centre_hz
+        self.net = 'auto'
+        self._cq_run = False
         self.rx_centre = centre_hz
-        self.reverse = False
         self.drive = self.drive_ceiling = drive
         self.mycall = mycall.upper()
         self.grid = grid
@@ -249,7 +250,8 @@ class Session:
         self.pieces: deque[tuple[str, str, bool]] = deque()
         self.lane = audio.subscribe(StreamLane(FS))
         self.stream = rtty.Stream(baud=rate.baud, mark_hz=self.rx_mark, space_hz=self.rx_space,
-                                  variant=variant, fs=FS, unshift_on_space=usos)
+                                  variant=variant, fs=FS, unshift_on_space=usos, reverse=None)
+        self._sense = None
         self._out = out or sys.stdout
         self._shout = shout or (lambda line: print(line, file=sys.stderr, flush=True))
         warn = lambda text: self.pieces.append(('note', text, False))
@@ -328,11 +330,16 @@ class Session:
 
     @property
     def rx_mark(self):
-        return self.rx_centre + (-1 if self.reverse else 1) * self.rate.shift / 2
+        return self.rx_centre + self.rate.shift / 2
 
     @property
     def rx_space(self):
-        return self.rx_centre - (-1 if self.reverse else 1) * self.rate.shift / 2
+        return self.rx_centre - self.rate.shift / 2
+
+    @property
+    def polarity(self):
+        """The sense being read, and whether it was chosen automatically."""
+        return ('reverse' if self.stream.reverse else 'normal') + (' (auto)' if self.stream.automatic else '')
 
     @property
     def mark_rf_hz(self):
@@ -515,6 +522,14 @@ class Session:
                 self._tx_candidate = self._candidate
                 self._pulled_text = self._submitted_text = ''
                 self._over_cq = bool(re.search(r'\bCQ\b', ''.join(self.typeahead)))
+                self._cq_run |= self._over_cq
+                if self.net_follows:
+                    follow = min(max(self.rx_centre, self._home - ACQUIRE_SPAN_HZ),
+                                 self._home + ACQUIRE_SPAN_HZ)
+                    if follow != self.tx_centre:
+                        self.say(f'rtty: transmit centre {follow:.1f} Hz '
+                                 f'({follow - self.tx_centre:+.1f}), following the receive pair')
+                        self.tx_centre = follow
                 self._tx = rtty.Transmitter(self.rate, self.tx_mark, self.tx_space,
                                             pull=self._pull, variant=self.variant, fs=FS,
                                             amplitude=self.drive)
@@ -600,6 +615,7 @@ class Session:
 
     def commit(self):
         with self._lock:
+            self._cq_run = False
             if self.log.current is None:
                 self.note('no QSO in progress to log (Ctrl-K starts one)')
                 return None
@@ -633,14 +649,29 @@ class Session:
         return bool(text.strip()) and not self._over_cq and not re.search(r'\bCQ\b', text)
 
     def toggle_reverse(self):
+        """Automatic, then normal, then reverse, then automatic again."""
         with self._lock:
-            self.reverse = not self.reverse
-            self._retune(self.rx_centre, 'reverse ' + ('on' if self.reverse else 'off'))
+            stream = self.stream
+            stream.set_polarity(False if stream.automatic else None if stream.reverse else True)
+            self._sense = stream.reverse, stream.automatic
+            self.say(f'rtty: reading {self.polarity}')
 
     def toggle_usos(self):
         with self._lock:
             self.stream.unshift_on_space = not self.stream.unshift_on_space
             self.note('USOS ' + ('on' if self.stream.unshift_on_space else 'off'))
+
+    @property
+    def net_follows(self):
+        """Whether the next over keys at the receive pair: always on NET, never on FIX,
+        and on auto unless we are running, since a run station keeps its frequency."""
+        return self.net == 'on' or self.net == 'auto' and not self._cq_run
+
+    def cycle_net(self):
+        with self._lock:
+            self.net = {'auto': 'on', 'on': 'off', 'off': 'auto'}[self.net]
+            self.note(f'NET {self.net}: transmit '
+                      + ('follows the receive pair' if self.net_follows else 'stays on its tones'))
 
     def reacquire(self):
         with self._lock:
@@ -686,6 +717,7 @@ class Session:
             ch = self._flight.popleft()[0]
             self._submitted_text = (self._submitted_text + ch)[-2000:]
             self._over_cq |= bool(re.search(r'\bCQ\b', self._submitted_text))
+            self._cq_run |= self._over_cq
             self._show('TX', ch)
             self._sent_tail = (self._sent_tail + ch)[-32:]
             if self.mycall and self._sent_tail.endswith(self.mycall):
@@ -839,6 +871,11 @@ class Session:
             self._rx_pending, self._rx_pending_n = [], 0
             self.stream.feed(audio, valid=valid)
             self._decoded(self.stream.events)
+            sense = self.stream.reverse, self.stream.automatic
+            if sense != self._sense:
+                if self._sense is not None or self.stream.reverse:
+                    self.say(f'rtty: reading {self.polarity}')
+                self._sense = sense
 
     def _queue(self, audio, valid):
         self._rx_pending.append((audio, valid))
@@ -882,8 +919,10 @@ class Session:
         due, near = self._acquire
         if due is not None and self.audio.samples >= due and self._recent_n >= ACQUIRE_S * FS / 2:
             self._acquire = (None, None)
+            # Only a keyed pair: the skirts of a strong station beyond the span
+            # can pair up at its edge, and the receive pair would stay there.
             centre, db = fsk.tone_pair(self.recent(ACQUIRE_S), FS, shift=self.rate.shift,
-                                       near=near, span=ACQUIRE_SPAN_HZ)
+                                       near=near, span=ACQUIRE_SPAN_HZ, keyed=True)
             if db > 10:
                 self._retune(centre, f'acquired at {db:.0f} dB')
         if self.audio.samples < self._afc_due:
@@ -914,7 +953,9 @@ class Session:
         return float(offsets[int(np.argmax(energy))])
 
     def spectrum(self, width: int):
-        """A strip of ±400 Hz around our centre, and the columns of our mark and space."""
+        """A strip of ±400 Hz around our transmit centre, and the markers to draw on it as
+        (column, letter) pairs: M and S at the tones the receiver decodes, and m and s at
+        ours when they sit more than a column from those. The uppercase pair comes last."""
         with self._lock:
             audio = self.recent(0.5)
         if len(audio) < FS // 10:
@@ -931,7 +972,9 @@ class Session:
         def column(hz):
             return int(np.clip((hz - edges[0]) / 800 * width, 0, width - 1))
 
-        return strip, column(self.tx_mark), column(self.tx_space)
+        tx, rx = ((self.tx_mark, 'm'), (self.tx_space, 's')), ((self.rx_mark, 'M'), (self.rx_space, 'S'))
+        apart = any(abs(t - r) > 800 / width for (t, _), (r, _) in zip(tx, rx))
+        return strip, [(column(hz), letter) for hz, letter in (*tx * apart, *rx)]
 
     def step(self):
         self._beat = time.monotonic()
@@ -949,8 +992,14 @@ class Session:
         hz = self._dial_reader(lambda: self.state == 'rx')
         with self._lock:
             if hz and hz != self.dial_hz and self.state == 'rx':
+                moved = self.dial_hz is not None
                 self.dial_hz = hz
                 self._annotate(f'dial {hz}, mark RF {self.mark_rf_hz} Hz')
+                if moved:
+                    # Tuning brings a station onto our tones: listen there again.
+                    if self.rx_centre != self.tx_centre:
+                        self._retune(self.tx_centre, 'dial moved')
+                    self._acquire = (self.audio.samples + round(ACQUIRE_S * FS), self.tx_centre)
 
     def _follow_dial(self):
         while self._running:

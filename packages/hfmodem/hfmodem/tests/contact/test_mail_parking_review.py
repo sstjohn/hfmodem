@@ -13,16 +13,18 @@ from hfmodem.tests.contact.test_vchat import Desk
 from hfmodem.tests.contact.test_vchat_cf_qsy import parked, advance_mail
 
 
-def test_email_pending_frame_preserves_draft_and_does_not_reserve_generation():
+def test_email_pending_frame_warns_and_queues_operator_send():
     d = gateway()
     compose(d)
     d.host.data.incoming.append(b'40 <partial')
     d.tick()
     d.session.command('.')
-    assert not d.session.email.waiting
-    assert d.session.email.sent_generation is None
-    assert d.session.email.draft is not None
-    assert not d.session.mail_ack.busy
+    assert d.session.email.waiting
+    assert d.session.email.sent_generation == d.host.client.link_generation
+    assert d.session.email.draft is None
+    assert d.session.mail_ack.busy
+    assert any('<EG>' in text for text in d.texts)
+    assert any(line.startswith('Warning:') for line in d.said)
 
 
 @pytest.mark.parametrize('command', ['/quit', '/bye', '/stop'])
@@ -77,6 +79,13 @@ def test_leading_ack_and_reply_mail_both_dispatched(prefix, outside):
     state = ('queued' if '<SMF>' in prefix or '<SMFP>' in prefix else
              'delivered' if '<SMR>' in prefix else 'in_flight')
     assert d.session.parking.store.get(row['id'])['state'] == state
+    if outside:
+        # Class B, f774ddd2d (P1 session 021 message 126) and the operator's
+        # 12-18 ruling: the count covers the closing '>'. The leading ack is
+        # still dispatched; a reply counted one short is not mail and draws no SMR.
+        assert not d.mailbox.entries() and '5 <SMR>' not in d.texts
+        assert any('Unrecognized VMail envelope' in line for line in d.said)
+        return
     assert d.mailbox.read(1)['body'] == 'reply mail'
     assert d.texts.count('5 <SMR>') == 1
 
@@ -181,14 +190,15 @@ def test_collection_survives_unavailable_parking_store(tmp_path, failure):
     original.close()
 
 
-def test_locked_store_preserves_persisted_relay_off(tmp_path):
+def test_locked_store_with_relay_off_still_saves_received_notice(tmp_path):
     d = Desk(mailbox=tmp_path)
     original = d.session.parking.store
     original.configure(relay=False)
     d.session.parking.store = p.ParkedStore(tmp_path)
     assert not d.session.parking.store.available
     d.session.mail_collection.notice(Broadcast(1, 'K1ABC', 'W9SSJ', b'<SMP>'), dial=d.flow.dial)
-    assert not d.session.mail_collection._load()
+    assert len(d.session.mail_collection._load()) == 1
+    assert not d.texts
     original.close()
 
 
@@ -222,12 +232,15 @@ def test_directed_notice_disables_listen_and_restores_monitoring():
     assert d.sent[-1] == 'LISTEN CQ'
 
 
-def test_direct_compose_refuses_cf_before_body():
+def test_direct_compose_on_cf_warns_and_sends():
     d = Desk()
     d.hear('CONNECTED K1ABC W9SSJ 500')
     d.session.command('/vmail send subject')
-    assert d.session.compose is None
-    assert any('calling frequency' in text for text in d.said)
+    assert d.session.compose is not None
+    d.session.command('body')
+    d.session.command('.')
+    assert any('<SM>' in text for text in d.texts)
+    assert any('Warning:' in text and 'calling frequency' in text for text in d.said)
 
 
 def test_receipt_dedup_reads_each_record_at_most_once(tmp_path, monkeypatch):

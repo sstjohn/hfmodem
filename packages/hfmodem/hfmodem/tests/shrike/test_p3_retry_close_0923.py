@@ -98,7 +98,7 @@ def test_exhausted_iss_retains_unconfirmed_field_and_suffix():
 
 @pytest.mark.parametrize("kind,retained", [
     ("entry", False), ("entry-data", False), ("uninvited-entry", False),
-    ("goodbye", False), ("breakin", True), ("p1", False), ("p2", False),
+    ("goodbye", False), ("breakin", True), ("p2", False),
 ])
 def test_nonordinary_retry_exhaustion_keeps_its_existing_close_path(kind, retained):
     output = PacketOutput()
@@ -113,15 +113,29 @@ def test_nonordinary_retry_exhaustion_keeps_its_existing_close_path(kind, retain
         output._uninvited_entry = True
     elif kind == "goodbye":
         link.on_host_disconnect()
-    elif kind in ("p1", "p2"):
-        output.protocol = (spec.Protocol.PACTOR1 if kind == "p1"
-                           else spec.Protocol.PACTOR2)
+    elif kind == "p2":
+        output.protocol = spec.Protocol.PACTOR2
     link._start_next_packet(breakin=kind == "breakin")
     link._inflight.retries = link.cfg.max_retries
     before = list(output.packets)
     link._on_nak(speed_down=False, answered=False)
     assert output.packets == before
     assert len(link.unconfirmed_transfers) == int(retained)
+
+
+def test_p1_retry_exhaustion_repeats_until_the_link_loss_limit():
+    """P1 has no local retry close; only 70 undecoded cycles end the link."""
+    output = PacketOutput()
+    output.protocol = spec.Protocol.PACTOR1
+    link = arq.PactorArq(output)
+    link.role = arq.ISS
+    link._enter_connected()
+    link._start_next_packet()
+    link._inflight.retries = link.cfg.max_retries
+    before = list(output.packets)
+    link._on_nak(speed_down=False, answered=False)
+    assert output.packets == before + before[-1:]
+    assert not link._qrt_pending and link.unconfirmed_transfers == []
 
 
 def test_receiving_giveup_does_not_add_an_ordinary_data_snapshot():

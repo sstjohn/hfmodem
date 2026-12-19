@@ -57,8 +57,9 @@ def test_keyed_command_answers_two_unread_copies(tmp_path, seq, word, policy):
         arm_reply(tx, live, grid, grid.next_slot(tx.slot))
         words.append(emit_reply(tx, live))
     parity = arq.CS_REQUEST if seq % 2 else arq.CS_ACK
-    held = policy == 'repeat' or word == arq.CS_CYCLE_TOG
-    assert words == [word] + [word if held else parity] * 2
+    expected = ([arq.CS_SPEED_UP, arq.CS_SPEED_UP, parity]
+                if word == arq.CS_SPEED_UP else [word] * 3)
+    assert words == expected
     assert a.rx_seq == seq and a.rx_progress == accepted
 
 
@@ -103,7 +104,7 @@ def test_keyed_repeat_gear_uses_parity_for_unread_next_counter(tmp_path):
     for slot in (4, 5):
         arm_reply(tx, live, grid, slot)
         words.append(emit_reply(tx, live))
-    assert words == [arq.CS_SPEED_UP, arq.CS_REQUEST, arq.CS_REQUEST]
+    assert words == [arq.CS_SPEED_UP, arq.CS_SPEED_UP, arq.CS_ACK]
     assert a.rx_seq == 1
 
 
@@ -127,13 +128,10 @@ def test_maxdown_holds_until_the_counter_is_accepted(tmp_path, hold, levels):
         packet(s, tx, 2, sl=sl, crc=False)
         words.append(emit_reply(tx, live))
         a.finish_receive_opportunity(token)
-    if hold == 'held':
-        assert words == [arq.CS_REQUEST, arq.CS_NAK, arq.CS_NAK, arq.CS_NAK]
-    elif levels[0] == 1:
+    if levels[0] == 1:
         assert words == [arq.CS_REQUEST] * 4
     else:
-        assert words == [arq.CS_REQUEST, arq.CS_NAK, arq.CS_REQUEST,
-                         arq.CS_NAK if levels[-1] == 2 else arq.CS_REQUEST]
+        assert words == [arq.CS_REQUEST, arq.CS_NAK, arq.CS_NAK, arq.CS_NAK]
     assert a.rx_seq == 1 and a.rx_progress == accepted
     arm_reply(tx, live, grid, 7)
     packet(s, tx, 2, sl=levels[-1])
@@ -154,10 +152,10 @@ def test_late_gear_does_not_acknowledge_the_new_acceptance(tmp_path, policy):
     arm_reply(tx, live, grid, 2)
     packet(s, tx, 1)
     assert emit_reply(tx, live) == arq.CS_SPEED_UP
-    held = arq.CS_SPEED_UP if policy == 'repeat' else arq.CS_REQUEST
+    held = arq.CS_SPEED_UP
     assert arm_reply(tx, live, grid, 3) == held
     packet(s, tx, 2)
-    assert tx._pending_p3_cs == arq.CS_SPEED_UP
+    assert tx._pending_p3_cs == arq.CS_ACK  # The earlier CS4 still owns its trial.
     assert emit_reply(tx, live, late=True) == held
     # A late acceptance needs its own acknowledgement.
     assert arm_reply(tx, live, grid, 4) == arq.CS_ACK
@@ -174,7 +172,7 @@ def test_explicit_ack_keeps_its_word_without_packet_metadata(tmp_path, word):
     arm_reply(tx, live, grid, 2)
     packet(s, tx, 1)
     assert emit_reply(tx, live) == arq.CS_SPEED_UP
-    assert arm_reply(tx, live, grid, 3) == arq.CS_REQUEST
+    assert arm_reply(tx, live, grid, 3) == arq.CS_SPEED_UP
     instant = tx.boundary
     tx.send_cs(word)
     assert tx._pending_p3_cs_packet is None
@@ -187,10 +185,10 @@ def test_new_receive_turn_does_not_inherit_old_keyed_gear(tmp_path):
     a = s.host.arq
     a.cfg.speed_up = 'auto'
     a.cfg.p3_speed_up_after = 1
-    for seq in (1, 2, 3):
+    for seq, expected in ((1, arq.CS_SPEED_UP), (2, arq.CS_ACK), (3, arq.CS_REQUEST)):
         arm_reply(tx, live, grid, seq + 1)
         packet(s, tx, seq)
-        assert emit_reply(tx, live) == arq.CS_SPEED_UP
+        assert emit_reply(tx, live) == expected
     a._take_link()
     a._give_link()
     assert a.rx_seq == 3
@@ -219,8 +217,7 @@ def test_armed_maxdown_after_late_valid_copy(tmp_path, hold):
     assert arm_reply(tx, live, grid, 4) == arq.CS_NAK
     packet(s, tx, 1, sl=2)
     assert emit_reply(tx, live, late=True) == arq.CS_NAK
-    expected = arq.CS_NAK if hold == 'held' else arq.CS_REQUEST
-    assert arm_reply(tx, live, grid, 5) == expected
+    assert arm_reply(tx, live, grid, 5) == arq.CS_NAK
     assert emit_reply(tx, live) == arq.CS_REQUEST
     assert arm_reply(tx, live, grid, 6) == arq.CS_REQUEST
     assert emit_reply(tx, live) == arq.CS_REQUEST
@@ -256,7 +253,11 @@ def test_unread_gear_answers_at_observed_levels(
         arm_reply(tx, live, grid, grid.next_slot(tx.slot))
         packet(s, tx, (seq + 1) % 4, sl=unread_sl, crc=False)
         words.append(emit_reply(tx, live))
-    assert words == [word] + [expected] * copies
+    if word == arq.CS_SPEED_UP:
+        saved = arq.CS_REQUEST if seq == 2 else arq.CS_ACK
+        assert words == [word] + [word, 1-saved][:copies]
+    else:
+        assert words == [word] + [expected] * copies
     assert a.rx_seq == seq and a.rx_progress == accepted
 
 

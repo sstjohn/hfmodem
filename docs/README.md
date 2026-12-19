@@ -12,7 +12,7 @@ Project contact: [hfmodem@ssj.lol](mailto:hfmodem@ssj.lol).
 
 | Mode | Release status | Implementation | Guide |
 |---|---|---|---|
-| PACTOR | Beta (1 and 3); experimental (2 and 4) | shrike | [PACTOR guide](viz/pactor-explained.html), [PACTOR-4 protocol and PRNG](viz/pactor4-explained.html), [PACTOR-4 limits](STATUS.md#pactor-4) |
+| PACTOR | Beta (1, 3 and 4); experimental (2) | shrike | [PACTOR guide](viz/pactor-explained.html), [PACTOR-4 protocol and PRNG](viz/pactor4-explained.html), [PACTOR-4 limits](STATUS.md#pactor-4) |
 | VARA | Beta | kestrel | [VARA](viz/vara-explained.html) |
 | ARDOP | Beta | besra | [ARDOP](viz/ardop-explained.html) |
 | Robust Packet | Experimental | brubru | [Illustrated guide](viz/robust-packet-explained.html), [waveform](protocols/robust-packet/waveform.md), [framing](protocols/robust-packet/framing.md), [link boundary](implementation/robust-packet/link.md), [station](implementation/robust-packet/station.md) |
@@ -34,7 +34,7 @@ for an FTDX10 or FT-891 on macOS or Linux.
 | Subject | Reference |
 |---|---|
 | PACTOR-3 mail and campaigns | [P3 operation](pactor3-operation.md) |
-| Experimental PACTOR-4 | [Opening](pactor4-entry.md), [mail experiments](pactor4-mail-experiment.md) |
+| PACTOR-4 mail | [Opening](pactor4-entry.md), [mail operation](pactor4-mail-experiment.md) |
 | Robust PACTOR connect | [Setup and limits](pactor-robust.md) |
 | Receive-only PACTOR unproto | [PACTOR chat monitor](pactor-unproto.md), [RUP](rup-rx.md) |
 | Console setup, operator data and logbook | [Operator guide](CONSOLE.md) |

@@ -113,7 +113,11 @@ def test_f2_real_primary_retains_parent_budget(branch, cost, coincident, monkeyp
         m = cls(*a, **kw)
         m.first_body = False
         seed_onset = onset+(1250 if branch in ('head', 'normal') else 0)-CYCLE
-        m.observe(packet(seed_onset, Kind.LONG, 0x62), now=seed_onset+158400)
+        # Class B / rows 1/6, rule 4, N5TRS 12-16 22:00Z: normal's
+        # synthetic c1 follows c0. The old c2 seed invented a source gap
+        # unrelated to the charged reader's unchanged admission assertions.
+        m.observe(packet(seed_onset, Kind.LONG, 0x60 if branch == 'normal' else 0x62),
+                  now=seed_onset+158400)
         m.decide(seed_onset+163200-m.lead)
         m.keyed()
         rx.sync_peer_watch(m.peer_watch)
@@ -239,7 +243,11 @@ def test_f3_driver_never_keys_captured_canceled_request(boundary, managed):
     with patch.object(p4turn, 'P4Turn', factory):
         onair._run_p4_link(tx, live, GRID)
     assert captured and not any(p is captured[0] for p in keyed)
-    assert keyed and all(p.word == 'X27' and p.state == p4turn.State.IRS_ANSWER for p in keyed)
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # this captured flight injects a request cancellation, then observes no
+    # checked packet for the later key. It holds V27 without taking the chirp.
+    assert keyed and all(p.word == 'V27' and p.state == p4turn.State.IRS_ANSWER for p in keyed)
+    assert all(p.ack_identity is None and not p.current_slot_accepted for p in keyed)
     events = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed']
     assert len(events) == len(keyed)
     assert all((e['at'], e['word']) == (p.stream_sample, p.word) for e, p in zip(events, keyed))

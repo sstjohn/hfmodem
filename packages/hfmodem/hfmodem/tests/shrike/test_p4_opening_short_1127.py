@@ -282,8 +282,12 @@ def test_driver_opening_repeat_keys_before_late_x27_confirmation(monkeypatch):
     probe = tx.p4_probe
     decisions = [e for e in probe.link_events if e['event'] == 'Decision'
                  and e['proposed_at'] is not None]
-    assert len(decisions) == 10 and all(e['missed_slots'] == 0 for e in decisions)
-    assert [e['at'] for e in tapes.keyed(probe)] == list(range(CYCLE, 11 * CYCLE, CYCLE))
+    # Class B / standing rule (27e2193dd), N5TW 12-16 21:17Z: the ten-slot
+    # opening wait is no stock link-loss limit and closes nothing; only the
+    # driver's undecoded-slot count (621dd2763) or a typed timeout ends it.
+    # The repeats key every slot until the typed 13 s timeout.
+    assert len(decisions) == 11 and all(e['missed_slots'] == 0 for e in decisions)
+    assert [e['at'] for e in tapes.keyed(probe)] == list(range(CYCLE, 12 * CYCLE, CYCLE))
     assert any(e['event'] == 'armed-repeat' and e['at'] == 2 * CYCLE
                for e in probe.link_events)
     decision = next(e for e in decisions if e['nominal_due'] == 2 * CYCLE)
@@ -295,7 +299,7 @@ def test_driver_opening_repeat_keys_before_late_x27_confirmation(monkeypatch):
     assert partial['received_at_sample'] <= decision['decision_at']
     assert partial['onset_sample'] + round(.245 * FS) > decision['decision_at']
     assert confirmed['received_at_sample'] > 2 * CYCLE
-    assert probe.reason == 'opening wait expired'
+    assert probe.reason == 'session ceiling'
 
 
 @pytest.mark.parametrize('state,kind', [
@@ -438,7 +442,10 @@ def test_provisional_x27_opening_repeats_keep_raster_after_resolution(
     assert [p.stream_sample for p in keys] == list(range(CYCLE, 10 * CYCLE, CYCLE))
     assert m.decide(deadline[0] - m.lead) is None
     assert m.decide(deadline[0]) is None
-    assert m.state == State.DOWN and m.reason == 'opening wait expired'
+    # Class B / standing rule (27e2193dd), N5TW 12-16 21:17Z: the ten-slot
+    # opening wait is no stock link-loss limit and closes nothing; only the
+    # driver's undecoded-slot count (621dd2763) or a typed timeout ends it.
+    assert m.state == State.ISS_LADDER and m.reason is None and m.close_context is None
 
 
 @pytest.mark.parametrize('policy', ['repeat', 'passive'])
@@ -497,8 +504,18 @@ def test_x27_opening_repeats_alternate_their_header_until_body_or_deadline(polic
         if ending == 'wall':
             wall[0] = deadline / FS
             now = keys[-1].stream_sample + 1
-        assert m.decide(now) is None
-        assert m.state == State.DOWN and m.reason == 'opening wait expired'
+        proposal = m.decide(now)
+        # Class B / standing rule (27e2193dd), N5TW 12-16 21:17Z: the ten-slot
+        # opening wait is no stock link-loss limit and closes nothing; only the
+        # driver's undecoded-slot count (621dd2763) or a typed timeout ends it.
+        if ending == 'wall':
+            # The expired wall leaves the train keying its next copy.
+            assert (proposal.stream_sample, proposal.kind, proposal.value, proposal.repeat) == (
+                keys[-1].stream_sample + CYCLE, Kind.SHORT, 38, True)
+            assert m.can_key(proposal)
+        else:
+            assert proposal is None
+        assert m.state == State.ISS_LADDER and m.reason is None and m.close_context is None
 
 
 def test_opening_short_admission_rechecks_wall_deadline():
@@ -511,8 +528,11 @@ def test_opening_short_admission_rechecks_wall_deadline():
     assert proposal is not None and m.can_key(proposal)
     m._opening_wall_end = 12.5
     wall[0] = 12.5
-    assert not m.can_key(proposal)
-    assert m.state == State.DOWN and m.reason == 'opening wait expired'
+    # Class B / standing rule (27e2193dd), N5TW 12-16 21:17Z: the ten-slot
+    # opening wait is no stock link-loss limit and closes nothing; only the
+    # driver's undecoded-slot count (621dd2763) or a typed timeout ends it.
+    assert m.can_key(proposal)
+    assert m.state == State.ISS_LADDER and m.reason is None and m.close_context is None
 
 
 def test_passive_opening_z27_then_x27_starts_short_repeats():

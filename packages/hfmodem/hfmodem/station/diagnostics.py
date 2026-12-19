@@ -64,7 +64,7 @@ class Diagnostics:
                 authority = tuple(authority) if authority is not None else None
                 if publish is not None:
                     try:
-                        publish('tx', dict(kind=kind, authority=authority, **deepcopy(fields)))
+                        publish('tx', {**deepcopy(fields), 'authority': authority, 'kind': kind})
                     except Exception:
                         pass
                 self._route(kind, authority, fields)

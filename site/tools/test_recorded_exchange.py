@@ -13,11 +13,13 @@ from unittest.mock import patch
 import recorded_exchange as exchange
 
 
-requires_live_sources = unittest.skipUnless(
-    all((exchange.ROOT/'tools/logbook_view'/name).is_file()
-        for name in ('pactor_live.py', 'vara_live.py')),
-    'Private live-session sources are absent; use the development tree with '
-    'tools/logbook_view/pactor_live.py and vara_live.py to check live evidence')
+def requires_private_tools(*names):
+    missing = [name for name in names if not (exchange.ROOT/'tools/logbook_view'/f'{name}.py').is_file()]
+    return unittest.skipIf(missing, 'Private logbook tools are absent (' + ', '.join(missing) +
+                           '); use the development tree to check live evidence')
+
+
+requires_live_sources = requires_private_tools('pactor_live', 'vara_live')
 
 
 class RecordedExchange(unittest.TestCase):
@@ -165,6 +167,7 @@ class RecordedExchange(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Selected original PCM changed'):
                 exchange.build_one(entry,Path(tmp),Path(tmp)/'out')
 
+    @requires_private_tools('two_party_senders')
     def test_unknown_demodulation_keeps_the_measured_full_view_with_an_exact_gap(self):
         import sys
         sys.path.insert(0,str(exchange.ROOT/'tools/logbook_view'))

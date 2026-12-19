@@ -53,7 +53,8 @@ def ladder(m, admission='U27'):
 @pytest.mark.parametrize('last_word', ('U27', 'X27'))
 def test_complete_ladders(level, last_word):
     # The word last heard, keyed again, asks for the rung again; another takes
-    # it (S2 10.282 X27, 11.532 U27 to v60).
+    # it (S2 10.282 X27, 11.532 U27 to v60). A plain word takes the announcer
+    # itself (row 1), and the long waits for U27 to the next one.
     m, a = caller(b'payload', long_level=level)
     assert m.ladder == LONG_LADDERS[level]
     for i, value in enumerate(m.ladder):
@@ -67,12 +68,18 @@ def test_complete_ladders(level, last_word):
         else:
             heard = m._heard
             reply(m, last_word)
+    counter = FIRST[level]
     if last_word == heard:
         assert m._next.value == m.ladder[-1] and m._next.header == 'B'
         m.keyed()
         reply(m, 'U27')
+    elif last_word != 'U27':
+        counter = (counter + 1) % 4
+        assert (m._next.value, m._next.header) == (announcing(level, counter), 'A')
+        m.keyed()
+        reply(m, 'U27')
     packet = m.keyed()
-    assert (packet.level, packet.status, packet.final) == (level, 0x40 | FIRST[level], True)
+    assert (packet.level, packet.status, packet.final) == (level, 0x40 | counter, True)
     reply(m, taking(m))
     assert a._buffer_raw == 0 and not m.outbox.inflight
     assert m.state == State.IRS_ANSWER and m._next is None
@@ -155,10 +162,7 @@ def test_u27_and_accepting_word_chain(policy):
     assert m._heard == ('U27' if policy == 'ack' else 'X27')
 
 
-def test_an_unanswered_long_steps_down_to_chirps_and_closes_with_bytes_requeued():
-    """Camp seg-0029 921.869-944.400: a long nobody answers goes twice, then
-    twice in the form below at its own counter, then as chirps, with no short
-    between. The close comes when the chirps draw nothing either."""
+def test_an_unanswered_long_steps_down_to_chirps_and_retains_its_source_at_the_floor():
     m, a = caller(b'final')
     sl3 = ladder(m)
     a.on_host_data(b'later')
@@ -171,19 +175,34 @@ def test_an_unanswered_long_steps_down_to_chirps_and_closes_with_bytes_requeued(
     p = silent()
     assert (p.level, p.payload, p.status, p.final, p.repeat) == (3, b'final', sl3.status, True, True)
     m.keyed()
-    for repeat in (False, True):
+    # Class B, FAILDOWN, rows 7/11,
+    # k0029: three per form is policy; later source cannot join this cut.
+    p = silent()
+    assert (p.level, p.payload, p.status, p.final, p.repeat) == (3, b'final', sl3.status, True, True)
+    m.keyed()
+    # Class B / CUTCOUNT: camp k0029's unchanged long cut keeps 0x42.
+    # This full five-byte cut also fits the chirp (row 23's 0x4x final
+    # chirps); later queued source cannot reclassify an already keyed offer.
+    for repeat in (False, True, True):
         p = silent()
         assert (p.kind, p.level, p.payload, p.status, p.repeat) == (
-            Kind.LONG, 2, b'finallater', 0x40 | counter, repeat)
+            Kind.LONG, 2, b'final', 0x40 | counter, repeat)
         m.keyed()
-    for count in range(7):
+    # Rows 7/34: thirty is the floor bound; neither
+    # D's twelve nor k0029 establishes an exhaustion count.
+    for count in range(30):
         p = silent()
         assert (p.kind, p.status, p.payload, p.repeat) == (
-            Kind.CHIRP, 0x60 | counter, b'finallater', count > 0)
+            Kind.CHIRP, 0x40 | counter, b'final', count > 0)
         assert m.close_context is None
         m.keyed()
-    assert (silent().state, m._next.status) == (State.ISS_CLOSE, 0x20)
-    assert not m.outbox.inflight and bytes(a._outbuf) == b'finallater'
+    # Class B, QUIET / rows 7/34: the former
+    # budget-only close had no stock tape. Link loss needs the driver's
+    # no-decode limit; this cut and later source remain separately owned.
+    assert (silent().state, m._next.kind, m._next.status, m._next.payload) == (
+        State.ISS_DATA, Kind.CHIRP, 0x40 | counter, b'final')
+    assert m.exhausted_hold is not None and m.close_context is None
+    assert m.outbox.inflight == b'final' and bytes(a._outbuf) == b'later'
     assert a._buffer_raw == 10
     assert not [e for e in m._emissions.values() if e.kind == Kind.SHORT and e.value >= 48
                 and e.stream_sample > sl3.stream_sample]
@@ -196,20 +215,24 @@ def test_refusals_take_the_bytes_down_a_form_at_a_time_without_a_close():
     m, a = caller(b'final')
     sl3 = ladder(m)
     reply(m, 'Z27')
+    assert m.keyed().repeat
+    reply(m, 'Z27')
     sl2 = m.keyed()
     assert (sl2.kind, sl2.level, sl2.status, sl2.payload, sl2.repeat) == (
         Kind.LONG, 2, sl3.status, b'final', False)
     reply(m, 'Z27')
-    assert not m.outbox.inflight and bytes(a._outbuf) == b'final'
-    announce = m.keyed()
-    assert (announce.kind, announce.value, announce.header) == (
-        Kind.SHORT, announcing(Kind.CHIRP, sl3.status & 3), 'A')
-    reply(m, 'U27')
+    sl2 = m.keyed()
+    assert sl2.repeat
+    reply(m, 'Z27')
+    # Class B, row 11/rule 4, WS8EOC 00:48Z: the untaped announcer
+    # below SL2 abandoned the long raster; the chirp keeps this cut.
+    assert m.outbox.inflight == b'final' and not a._outbuf
     chirp = m.keyed()
-    assert (chirp.kind, chirp.status, chirp.payload) == (Kind.CHIRP, 0x60 | sl3.status & 3, b'final')
+    assert (chirp.kind, chirp.status, chirp.payload) == (Kind.CHIRP, 0x40 | sl3.status & 3, b'final')
+    assert chirp.stream_sample == sl2.stream_sample + round(3.75 * FS)
     assert m.close_context is None
     assert [e['verdict'] for e in m.link_events
-            if e['event'] == 'IssAck' and e['word'] == 'Z27'] == ['refused']*2
+            if e['event'] == 'IssAck' and e['word'] == 'Z27'] == ['repeat', 'refused']*2
 
 
 def peer_answers(peer):
@@ -248,11 +271,18 @@ def test_c3_stepped_down_unanswered_keeps_its_ack_phase(policy, reception):
     packet = m.keyed()
     assert packet.status & 3 == 3
     if reception == 'lost-ack':
-        assert peer_answer(packet) == 'V27' and received() == (69, 0)
-    m.silence(m.last.stream_sample + round(3.7*FS))
-    assert m.keyed() == replace(packet, stream_sample=m.last.stream_sample, repeat=True,
-                                retry_of=packet.stream_sample)
-    m.silence(m.last.stream_sample + round(3.7*FS))
+        # Class B, row 39 (af297043e): the second distinct clean SL3 long
+        # in this form asks up with T27.
+        assert peer_answer(packet) == 'T27' and received() == (69, 0)
+    # Class B, FAILDOWN, row 11/k0029:
+    # the old two-copy timer had no stock count; retain two repeat copies.
+    for _ in range(2):
+        previous = m.last
+        # Rule 1: 3.700 + the 74-ms lead is past this slot's deadline.
+        m.silence(m._own_slot() - m.lead)
+        assert m.keyed() == replace(packet, stream_sample=previous.stream_sample + round(3.75*FS),
+                                   repeat=True, retry_of=previous.stream_sample)
+    m.silence(m._own_slot() - m.lead)
     recut = m.keyed()
     assert (recut.kind, recut.level, recut.status & 3, recut.payload, recut.repeat) == (
         Kind.LONG, 2, 3, packet.payload[:40], False)
@@ -264,14 +294,35 @@ def test_c3_stepped_down_unanswered_keeps_its_ack_phase(policy, reception):
         reply(m, 'X27')
         assert m.outbox.inflight == recut.payload and m._next.repeat
         recut = m.keyed()
+    if reception == 'lost-ack':
+        # Class B, row 35b / WS8EOC-80 12-17 14:14:47Z (5924ce251) and
+        # FAILDOWN (41930659e): copies of the re-cut we already took keep
+        # X27, the word this sender last heard, so after three copies it
+        # cuts the bytes down to chirps; each byte is still delivered once.
+        sent = []
+        while True:
+            word = peer_answer(recut)
+            sent.append((recut.kind, recut.status, len(recut.payload), word, received()[0]))
+            reply(m, word)
+            if not (m.outbox.inflight or a._outbuf or a._buffer_raw):
+                break
+            recut = m.keyed()
+        assert sent == [
+            (Kind.LONG, 3, 40, 'X27', 0), (Kind.LONG, 3, 40, 'X27', 0),
+            (Kind.CHIRP, 0x03, 22, 'V27', 0), (Kind.CHIRP, 0x60, 22, 'X27', 0),
+            (Kind.CHIRP, 0x61, 22, 'V27', 0), (Kind.CHIRP, 0x42, 3, 'X27', 0)]
+        assert a.tx_acked_bytes == 138
+        return
     assert peer_answer(recut) == 'V27'
-    assert received() == ((0, 40) if reception == 'lost-ack' else (40, 0))
+    assert received() == (40, 0)
     reply(m, 'V27')
     assert m._heard == 'V27' and a._buffer_raw == 29
     last = m.keyed()
     assert (last.level, last.status, last.payload) == (2, 0x40, packet.payload[40:])
-    assert peer_answer(last) == 'X27'
-    assert received() == ((0, 29) if reception == 'lost-ack' else (29, 0))
+    # Class B, row 39 (af297043e): the re-cut and this packet are two
+    # distinct clean SL2 longs in one form, so the second asks up.
+    assert peer_answer(last) == 'T27'
+    assert received() == (29, 0)
 
 
 @pytest.mark.parametrize('answer', ['X27', 'T27'])
@@ -305,6 +356,8 @@ def test_a_refused_c3_goes_again_in_the_form_below_and_draws_x27(policy):
     reply(m, 'X27')
     packet = m.keyed()
     assert packet.status & 3 == 3
+    reply(m, 'Z27')
+    assert m.keyed().repeat
     reply(m, 'Z27')
     recut = m.keyed()
     assert (recut.level, recut.status & 3, recut.payload, recut.repeat) == (

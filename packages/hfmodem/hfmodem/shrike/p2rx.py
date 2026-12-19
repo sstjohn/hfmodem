@@ -1040,16 +1040,16 @@ the transform's trailing skirt."""
 
 
 def changeover_body(audio: np.ndarray, head: int, *, bin_pair: int,
-                    swapped: bool, sense: int = 1) -> bytes | None:
+                    swapped: bool, sense: int = 1, level: int = 1) -> bytes | None:
     from . import pactor2
 
-    path = pactor2.CHANGEOVER
+    path = pactor2.changeover_path(level)
     body = (head / FS_DEFAULT + pactor2.CHANGEOVER_BODY_SYMBOL / SYMBOL_RATE
             + CS_FRAME_LAG / ACQ_RATE)
     phasors = bin_phasors(audio, FS_DEFAULT, tail_frames=CS_FRAME_LAG + 33)
     if sense < 0:
         phasors = np.conj(phasors)
-    wins = burst_window(phasors, bin_pair, body, path.n_symbols, 2,
+    wins = burst_window(phasors, bin_pair, body, path.n_symbols, 1 << path.bits_per_cell,
                         swapped=swapped ^ (sense < 0), slack=1)
     return None if wins is None else decode_burst(wins, path)
 

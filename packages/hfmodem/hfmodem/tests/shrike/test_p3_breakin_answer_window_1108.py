@@ -19,7 +19,7 @@ import pytest
 
 from hfmodem.core import wav
 from hfmodem.core.rigs import RIGS, resolve_tx_timing
-from hfmodem.shrike import arq, onair, spec
+from hfmodem.shrike import arq, onair, placement, spec
 from hfmodem.tests import evidence
 from hfmodem.tests.shrike.onair_support import _Bench, _CallbackBench, _FakeCodec, _Rig, _Session
 
@@ -39,6 +39,21 @@ BREAKINS = {
     45: (2731202, 2771195, 2782312, 2787968),
     46: (2791199, 2831195, 2842312, 2847872),
 }
+
+
+
+def _skirt(cfg) -> int:
+    """How far a changeover's 2 % skirt starts ahead of its pulse 0."""
+    center = int(np.argmax(cfg.pulse()))
+    return max(center - int(np.flatnonzero(abs(head) > .02 * np.max(abs(head)))[0])
+               for head in (placement.changeover_packet(b"", 0, swapped=sw, cfg=cfg)[:onair.FS // 5]
+                            for sw in (False, True)))
+
+
+# The tape keyed the quasi-RRC changeover. Its pulse instants stand; the audio
+# start and the window closing in front of it follow the skirt of the pulse
+# keyed now, which the narrow changeover pulse makes 423 samples shorter.
+SKIRT_N = _skirt(placement.protocol_config()) - _skirt(placement.changeover_config())
 
 
 @pytest.fixture(scope='module')
@@ -232,13 +247,13 @@ def test_ft891_breakin_answer_keys_every_slot(recording, realtime, tmp_path, mon
     assert windows[0][2] is None
     assert all(clock is not None for _, _, clock in windows[1:])
     for slot, end, _ in windows:
-        expected = BREAKINS[slot + 40][3] + RESERVE - origin
+        expected = BREAKINS[slot + 40][3] + RESERVE - origin + SKIRT_N
         assert abs(end - expected) <= 2 * live._blk
     assert not sweeps, 'the cold sweep spent the break-in key budget'
     assert tx.slots_used == list(range(1, 8))
     assert [slot for slot, _, _ in emissions] == tx.slots_used
     for slot, (start, end), actual in emissions:
-        expected = BREAKINS[41][0] - origin + (slot - 1) * CYCLE
+        expected = BREAKINS[41][0] - origin + (slot - 1) * CYCLE + SKIRT_N
         assert abs(start - expected) <= round(.005 * onair.FS)
         assert end - start > round(.8 * onair.FS)
         if codec:

@@ -208,8 +208,8 @@ def test_a_failed_exchange_never_reports_itself_complete(tmp_path, capsys):
     """A session that fails is finished — same _DONE state a clean FQ reaches —
     so "done" alone cannot tell the operator which happened. The KY4RY run on
     2026-08-14 printed `exchange complete — closing` and then, nine seconds
-    later at teardown, `stage failed`; the operator read the pair as a
-    contradiction and could not account for it. Only one of them may print.
+    later at teardown, `stage failed`; the pair reads as a contradiction
+    nobody could account for. Only one of them may print.
     """
     from hfmodem.besra.host import run_server
 

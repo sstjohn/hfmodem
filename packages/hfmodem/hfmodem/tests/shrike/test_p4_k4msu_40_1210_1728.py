@@ -40,7 +40,10 @@ FS = 48000
 CYCLE = round(1.25 * FS)
 NAME = 'k4msu-40-1210-1728'
 CAPTURE = OPERATOR_DATA / 'captures' / flights.CAPTURES[NAME]
-REQUEST, GRANT, LAST_V27 = 41.935, 42.860, 80.36
+# Rule 3 / rows 1–2, KB5LZK 05:33Z: K4MSU's taken body copies keep
+# their word, moving the first control answer and standing run two slots
+# earlier. Rows 26/46 then use the recorded 40.360 V27 as the grant.
+REQUEST, GRANT, LAST_V27 = 39.435, 40.360, 80.36
 READ, LAG, SLOW = .009, .020, .087
 
 
@@ -131,10 +134,14 @@ def test_the_v27_after_the_request_draws_v13(probe):
 
 
 def empty_slots(probe):
-    at = [e['at'] for e in keys(probe, 25, LAST_V27 + 1.25)]
-    assert at[-1] / FS > LAST_V27
-    return [(round(a / FS, 3), round(b / FS, 3)) for a, b in zip(at, at[1:])
-            if abs(b - a - CYCLE) > round(.006 * FS)]
+    sent = keys(probe, 25, LAST_V27 + 3.75)
+    # Rows 3/46, mon 4000.717-4008.223: the unchanged V27 walks an
+    # empty ladder into chirps; rule 1 then owes keys every 3.750 s.
+    def cycle(key):
+        return 3 * CYCLE if key['kind'] in (Kind.CHIRP, Kind.LONG) else CYCLE
+    assert sent[-1]['at'] + cycle(sent[-1]) > round(LAST_V27 * FS)
+    return [(round(a['at'] / FS, 3), round(b['at'] / FS, 3)) for a, b in zip(sent, sent[1:])
+            if abs(b['at'] - a['at'] - cycle(a)) > round(.006 * FS)]
 
 
 def test_every_owned_slot_is_keyed_while_the_gateway_is_on_the_air(probe):
@@ -142,20 +149,27 @@ def test_every_owned_slot_is_keyed_while_the_gateway_is_on_the_air(probe):
 
 
 def test_v13_drawing_v27_is_keyed_again_on_header_b_and_announces_nothing(probe):
-    # Every v13 here falls under one of the tape's V27s. Behind such a V27 a
-    # sender keys v13 again on header B (k0003 1526.161 to 1527.411, camp
-    # seg-0054 138.286 to 139.536), and one with nothing to send keys A then B
-    # (camp seg-0006 1620.207, 1621.457). No tape shows the slot after that
-    # for a sender with nothing queued: every longer run (S4 82.540-90.050,
-    # camp seg-0080 1377.917-1385.423, 2026-10-01 01:16Z 4000.717-4008.223)
-    # goes on to v49 and v53, which name the form of the queued packet keyed
-    # behind them.
+    # Rows 2/3, mon 4000.717-4008.223: unchanged V27 takes no rung;
+    # both headers of v13, v49 and v53 precede the empty chirp run.
     after = keys(probe, GRANT)
     shorts = [e for e in after if e['kind'] == Kind.SHORT]
     assert [(e['value'], e['header']) for e in shorts[:2]] == [(13, 'A'), (13, 'B')]
     assert shorts[1]['at'] - shorts[0]['at'] == pytest.approx(CYCLE, abs=.004 * FS)
-    assert {e['value'] for e in shorts} == {13}
-    assert not [e for e in after if e['kind'] in (Kind.LONG, Kind.CHIRP) or e.get('payload')]
+    assert [(e['value'], e['header']) for e in shorts] == [
+        (13, 'A'), (13, 'B'), (49, 'A'), (49, 'B'), (53, 'A'), (53, 'B')]
+    chirps = [e for e in after if e['kind'] == Kind.CHIRP]
+    assert chirps and all(e['status'] == 0x41 for e in chirps)
+    assert all(b['at'] - a['at'] == 3 * CYCLE for a, b in zip(chirps, chirps[1:]))
+    # Class B / rows 18/26 (k0003 1488.061), coordinator audit 4:
+    # the old no-LONG assertion excluded the required capped empty NORMAL
+    # descent. Every cut remains empty, at the same counter and on its raster.
+    packets = [e for e in after if e['kind'] != Kind.SHORT]
+    forms = [(Kind.NORMAL, None)] * 3 + [
+        (Kind.LONG, level) for level in (4, 3, 2) for _ in range(3)] + [(Kind.CHIRP, None)] * 30
+    assert [(e['kind'], e.get('level')) for e in packets] == forms[:len(packets)]
+    assert len(packets) > 12
+    assert all((e['status'], e.get('payload'), e['purpose']) == (0x41, '', 'fill')
+               for e in packets)
 
 
 @pytest.mark.parametrize('slow_at', (37.3, 38.5, 39.8, 41., 43.5, 45.2))
@@ -169,7 +183,14 @@ def test_one_slow_read_costs_its_own_slot_and_no_other(slow_at):
     assert [e['word'] for e in probe.link_events if e['event'] == 'turn'] == ['V27']
     request = next(e for e in keys(probe) if e['kind'] == Kind.BODY)
     asked = request['at'] / FS
-    assert request['status'] == 0x40 and REQUEST - .002 < asked < REQUEST + 1.252
+    assert request['status'] == 0x40
+    if slow_at in (37.3, 38.5):
+        # Rows 34/46: missing an initial V27 leaves later consecutive words
+        # and requests at 41.935 / 43.185. Their publication cadence has no
+        # stock late-decoder tape and does not share the timely run's phase.
+        assert request['at'] == (2012898 if slow_at == 37.3 else 2072898)
+    else:
+        assert REQUEST - .002 < asked < REQUEST + 1.252
     shorts = [e for e in keys(probe, asked) if e['kind'] == Kind.SHORT]
     assert shorts[0]['value'] == 13 and shorts[0]['at'] / FS < asked + 3 * 1.25 + .01
     assert all(0 < before + 1.25 - slow.slow_read < .4 and after - before < 2.51
@@ -181,7 +202,9 @@ can_key = p4turn.P4Turn.can_key
 
 def retired_copy(machine, proposal):
     """Admission as flown: the request's copy is retired at its key."""
-    if (proposal.kind, proposal.state, proposal.purpose) == (Kind.BODY, p4turn.State.IRS_BREAKIN, None):
+    # Row 26 now takes 42.860's grant without the former retry. Inject
+    # the flown retirement fault at the replay's 41.935 request, including its purpose.
+    if (proposal.kind, proposal.state) == (Kind.BODY, p4turn.State.IRS_BREAKIN):
         machine._recover_peer_turn(machine.breakin_due(proposal.stream_sample - machine.lead))
         return False
     return can_key(machine, proposal)
@@ -211,4 +234,6 @@ def test_the_link_stays_up_until_the_gateway_falls_silent(probe):
     closing = [e for e in keys(probe) if (e.get('status') or 0) & 0x20
                or e.get('purpose') in ('close-request', 'close-grant')]
     assert not closing
-    assert probe.reason == 'peer silent'
+    # Row 3's chirps use the long raster; sixteen silent cycles exceed
+    # this 17:28Z capture's suffix, so its bounded replay reaches the ceiling.
+    assert probe.reason == 'session ceiling'

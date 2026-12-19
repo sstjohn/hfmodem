@@ -26,7 +26,7 @@ from scipy.fft import fft, ifft, irfft, next_fast_len, rfft
 from scipy.signal import fftconvolve, hilbert, resample_poly
 
 from ..core.grid_fold import fold_grid as _fold
-from . import placement, rx, rxfront, spec
+from . import modem, placement, rx, rxfront, spec
 
 FS = spec.SAMPLE_RATE
 SPS = FS // 100
@@ -432,6 +432,42 @@ def _refined(diffs: np.ndarray, trial_signs: np.ndarray, trial: int, k: int,
     return round(hz + float(np.clip(residual, -FINE_LIMIT_HZ, FINE_LIMIT_HZ)), 1)
 
 
+@lru_cache(maxsize=1)
+def _narrow_taps() -> np.ndarray:
+    taps = modem.narrow_pulse(SEARCH_FS // 100)
+    taps.flags.writeable = False
+    return taps
+
+
+def _refined_narrow(found: "_Search", trial: int, k: int, hz: float) -> float:
+    """`_refined` with the head read through the stock two-carrier pulse.
+
+    A changeover is keyed on that narrow pulse, by the stock station and by us,
+    and the quasi-RRC the search filters with is still -0.1 one symbol out, so
+    the diagonal's -45 degrees a symbol leaks into each product off its
+    neighbours: our narrow changeover read 0.2 Hz off at 0 and -6 Hz. Through
+    the narrow pulse the neighbours are gone and the same products read it
+    exact (-12.5 and -18.5), and the CS3 heads `test_offset_fine_estimate`
+    renders read where they did. Forty-two filter outputs, taken directly at
+    the alignment the search accepted.
+    """
+    sps = SEARCH_FS // 100
+    taps = _narrow_taps()
+    signs = found.trial_signs[trial, k]
+    at = (found.delay + int(found.starts[k]) + sps*np.arange(len(signs) + 1))[:, None] \
+        - np.arange(len(taps))[None, :]
+    inside = (at >= 0) & (at < len(found.analytic))
+    t = at / SEARCH_FS
+    x = np.where(inside, found.analytic[np.clip(at, 0, len(found.analytic) - 1)], 0)
+    x = (x * np.exp(-2j*np.pi*hz*t)).real
+    products = 0j
+    for cn in spec.VH_CHANNELS:
+        z = (x * np.exp(-2j*np.pi*spec.channel_freq_hz(cn)*t)) @ taps
+        products += np.sum(z[1:] * np.conj(z[:-1]) * signs)
+    residual = np.angle(products) * SEARCH_FS / (2*np.pi*sps)
+    return round(hz + float(np.clip(residual, -FINE_LIMIT_HZ, FINE_LIMIT_HZ)), 1)
+
+
 RANK_DIGITS = 9
 """The decimal places a coherent quality is ranked to.
 
@@ -607,7 +643,18 @@ def _acquire(audio: np.ndarray, offsets, codes, *,
         found.diffs, found.trial_signs)
     best = None
     ranked = []
-    for trial, hz in enumerate(offsets):
+    trials = range(len(offsets))
+    if len(codes) == 1:
+        # The strongest hypothesis first. A changeover keyed on the narrow
+        # stock pulse also passes every gate and its CRC 100 Hz off its
+        # carrier, through the skirt of the filter: ours at +60 Hz decoded
+        # first at -50 and the link followed the alias.
+        strength = [max((float(np.abs(diffs[:, t, k]).mean())
+                         for k in np.flatnonzero(accepted[t])), default=0.0)
+                    for t in trials]
+        trials = sorted(trials, key=lambda t: -strength[t])
+    for trial in trials:
+        hz = offsets[trial]
         good = np.flatnonzero(accepted[trial])
         if not len(good):
             continue
@@ -629,7 +676,7 @@ def _acquire(audio: np.ndarray, offsets, codes, *,
             at = int(starts[k])*DECIMATION
             if not _inside_burst(shifted, at):
                 continue
-            fine = _refined(diffs, trial_signs, trial, int(k), hz)
+            fine = _refined_narrow(found, trial, int(k), hz)
             code, note = codes[int(ci[k])], f", acquisition RX {fine:+g} Hz"
             # The body is read at the hypothesis that was qualified, because
             # that is where the extent above was measured; the refinement is a

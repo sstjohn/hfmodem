@@ -330,5 +330,7 @@ def test_a_peer_that_says_cs4_forever_is_walked_down_like_one_that_says_cs1():
     b, _ = walk(1)
     for link in (a, b):
         assert link.state == arq.State.CONNECTED and link.role == arq.ISS
-        assert link.speed_level == 1 and link.tx_seq == 3 and link.tx_acked_bytes == 116
+        # Class B P3-DESC-1217: the trial returns to SL2; an established
+        # level waits for CS5 rather than an unsolicited six-repeat walk.
+        assert link.speed_level == 2 and link.tx_seq == 3 and link.tx_acked_bytes == 116
         assert link._inflight.payload + bytes(link._outbuf) == (BODY * 4)[116:416]

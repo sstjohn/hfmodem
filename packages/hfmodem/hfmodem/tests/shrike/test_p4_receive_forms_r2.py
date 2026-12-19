@@ -10,10 +10,14 @@ from copy import deepcopy
 import hashlib
 import importlib.util
 import json
+from unittest.mock import patch
 
 import pytest
+import numpy as np
 
-from hfmodem.tests.float_reference import fingerprint, assert_fingerprint, assert_fingerprint_values
+from hfmodem.tests.float_reference import (
+    Fingerprint, RTOL, fingerprint, assert_fingerprint, assert_fingerprint_values,
+)
 from hfmodem.tests.evidence import CAPTURES
 from hfmodem.tests.shrike.r2_replay import ROOT, BoundaryError, FS, digest
 
@@ -23,6 +27,53 @@ if not (PATH).exists():
 spec = importlib.util.spec_from_file_location('receive_forms_replay', PATH)
 replay = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(replay)
+
+
+class WaveformReference(Fingerprint):
+    def __init__(self, samples):
+        super().__init__(fingerprint(samples))
+        self.samples = np.asarray(samples, dtype=np.float64).copy()
+
+    def __eq__(self, other):
+        if not super().__eq__(other):
+            return False
+        return (not isinstance(other, WaveformReference)
+                or np.all(np.abs(self.samples - other.samples) <= RTOL * self['l2']))
+
+    def __ne__(self, other):
+        return not self == other
+
+
+def portable_replay(*args, **kwargs):
+    # The private replay exports waveform IDs; retain portable numerical
+    # output for the row-12 v8 pin and the immutable archive comparisons.
+    from hfmodem.shrike.p4probe import EntryProbe
+    # Live twins retain every sample; immutable archives supply only the
+    # portable numerical references. Both use the same 1e-9/L2 bound.
+    with patch.object(EntryProbe, 'waveform_identity', staticmethod(WaveformReference)):
+        return replay.replay(*args, **kwargs)
+
+
+def portable_baseline_result(result):
+    normalized = replay.baseline_result(result)
+    # The archive normalizer round-trips JSON, which would discard the live
+    # samples needed for full waveform equality between replay variants.
+    for row, source in zip(normalized['emissions'], result['emissions'], strict=True):
+        row[5] = source[5]
+    return normalized
+
+
+def test_live_twins_compare_every_sample_even_when_projections_match():
+    wave = np.ones(64)
+    reference = WaveformReference(wave)
+    changed = WaveformReference(wave)
+    changed.samples[3] += .001
+    assert dict(changed) == dict(reference)
+    assert changed != reference
+    def trace(wave):
+        return portable_baseline_result(dict(registrations=[],
+            emissions=[['word', 'X27', 0, 0, '', wave]]))
+    assert trace(changed) != trace(reference)
 
 
 def test_manifest_and_full_inputs(monkeypatch):
@@ -53,7 +104,7 @@ def test_manifest_and_full_inputs(monkeypatch):
     assert m['fixtures']['1001-0336']['lead_samples'] == 2132
     # Required missing queued suffix must fail, without skip or invented bytes.
     with pytest.raises(BoundaryError, match='missing queued authentication bytes'):
-        replay.replay('1001-0336')
+        portable_replay('1001-0336')
     from hfmodem.shrike import p4robustrx
     decode = p4robustrx.decode_symbols
     decoded = []
@@ -170,6 +221,8 @@ def _check_saved_result(actual, expected):
     if isinstance(expected, dict):
         if set(expected) == {'length', 'projections', 'l2', 'peak'}:
             assert_fingerprint_values(actual, expected)
+            if isinstance(actual, WaveformReference) and isinstance(expected, WaveformReference):
+                assert actual == expected
             return
         assert actual.keys()==expected.keys()
         for key in expected:
@@ -208,14 +261,12 @@ def _without_cycle_prepare(result):
 def _through_repeat(actual, expected, at):
     """Both results up to our answer to the first decoded repeat, keyed at `at`.
 
-    A decoded repeat of an answered packet draws the other plain word (mon
-    4064.474 X27, 4068.219 V27 to one chirp), where the flight kept its word.
-    The fixed tape after it answers words we no longer key, so nothing from it
-    on is compared.
+    Rule 3 / WS8EOC-80 12-17 14:14:47Z: the word that took the
+    packet still takes its decoded repeat.
     """
     got, = [e for e in actual['emissions'] if e[2] == at]
     want, = [e for e in expected['emissions'] if e[2] == at]
-    assert got[0] == want[0] == 'word' and {got[1], want[1]} == {'X27', 'V27'}
+    assert got[0] == want[0] == 'word' and got[1] == want[1]
     def cut(result):
         kept = {k: v for k, v in result.items() if k not in ('end_sample', 'wall', 'reason')}
         kept['emissions'] = [e for e in result['emissions'] if e[2] < at]
@@ -271,13 +322,17 @@ def test_saved_legacy_baseline(arm):
     baseline=json.loads((PATH.parent/'receive_forms_baseline.json').read_text())[arm]
     if 'fixture_failure' in baseline:
         with pytest.raises(BoundaryError,match='missing queued authentication bytes'):
-            replay.replay(arm)
+            portable_replay(arm)
         return
     with neutral_keys() as neutral:
-        actual=replay.baseline_result(replay.replay(arm))
+        actual=portable_baseline_result(portable_replay(arm))
     expected=deepcopy(baseline['result'])
     checked=actual
     if arm=='0930-0210':
+        # Policy: the longer retry run reaches 0210's later unread bodies
+        # at 2656517/2716528 (55.344/56.594 s), answer due 2700677/2760688;
+        # the original two unread answers were 871861/931871.
+        expected['unread'] = 4
         # The original golden is immutable. Exactly two approved neutral keys
         # extend it; every ordinary waveform/byte identity before its close remains required.
         pins=json.loads((PATH.parent/'receive_forms_nak_0210.json').read_text())
@@ -299,6 +354,12 @@ def test_saved_legacy_baseline(arm):
     expected['emissions']=_stock_repeat_headers(expected['emissions'])
     expected=_without_cycle_prepare(expected)
     if arm in ('0930-0127', '0930-0352'):
+        # Class B, row 1: K4MSU 0930-0127 and WS8EOC 0930-0352's
+        # new greeting shorts carry A; the archive's None has no SCS form.
+        for row in expected['registrations']:
+            if row['kind'] == 'normal':
+                assert row['header'] is None
+                row['header'] = 'A'
         checked,expected=_through_step_down(actual,expected)
     if arm in ('0930-0210', '0930-0117'):
         repeat={'0930-0210':691858, '0930-0117':992024}[arm]
@@ -320,10 +381,14 @@ def test_saved_legacy_baseline(arm):
         assert all(got==pytest.approx(want,rel=1e-6) for got,want in zip(*late))
     _check_saved_result(checked, expected)
     with neutral_keys() as traced_neutral:
-        traced = replay.replay(arm, timing_trace=True)
+        traced = portable_replay(arm, timing_trace=True)
     assert traced_neutral==neutral
-    assert traced.pop('timing_trace')
-    assert replay.baseline_result(traced) == actual
+    timing = traced.pop('timing_trace')
+    assert timing
+    if arm == '0930-0210':
+        assert [r['due'] for r in timing if r['stage'] == 'decision'
+                and r['reason'] == 'body unread at decision'] == [871861, 931871, 2700677, 2760688]
+    assert portable_baseline_result(traced) == actual
     assert actual['emissions'] and actual['delivered']
     assert actual['end_sample']>replay.manifest()['fixtures'][arm]['handoff_window'][1]
 
@@ -339,7 +404,10 @@ def test_0210_without_neutral_requests_preserves_original_full_golden(monkeypatc
     monkeypatch.setattr(p4turn.P4Turn,'_answer_unresolved',lambda *a:None)
     monkeypatch.setattr(onair,'_p4_early_empty_answer',lambda *a:False)
     original=_without_cycle_prepare(json.loads((PATH.parent/'receive_forms_baseline.json').read_text())['0930-0210']['result'])
-    _check_saved_result(*_through_repeat(replay.baseline_result(replay.replay('0930-0210')),original,691858))
+    # Policy: thirty copies reach unread bodies 2656517/2716528 (55.344/
+    # 56.594 s), answered at 2700677/2760688, beyond the archived close.
+    original['unread'] = 4
+    _check_saved_result(*_through_repeat(portable_baseline_result(portable_replay('0930-0210')),original,691858))
 
 
 def test_reader_log_1045_word(capsys, monkeypatch):
@@ -347,7 +415,7 @@ def test_reader_log_1045_word(capsys, monkeypatch):
     from hfmodem.shrike.p4receiver import Expect
     # The host suffix is unavailable: keep the full-session failure explicit.
     with pytest.raises(BoundaryError, match='missing queued authentication bytes'):
-        replay.replay('1001-1045')
+        portable_replay('1001-1045')
     tape, rx, covered = replay.recorded_reader_prefix('1001-1045', round(118.6*FS))
     decisions = tape.contract['decisions']
     assert covered[:-1] == sorted(d['capture_end_sample'] for d in decisions
@@ -394,7 +462,7 @@ def test_reader_log_1045_word(capsys, monkeypatch):
 
 
 def test_reader_log_1009_packet(capsys):
-    result = replay.replay('1001-1009')
+    result = portable_replay('1001-1009')
     log = capsys.readouterr().out
     line = next(s for s in log.splitlines() if 'no live packet at 48.494;' in s)
     assert 'expect=PACKET' in line and 'read_window' in line
@@ -409,11 +477,11 @@ def test_timing_1059_ledger(arm, capsys, monkeypatch):
     # This ledger owns its callback charges; it does not model decoder CPU.
     monkeypatch.setattr(p4longdecode, '_python_step_seconds', lambda *args: 0.)
     monkeypatch.setattr(p4longdecode, '_python_check_seconds', lambda _: 0.)
-    plain = replay.replay(arm)
-    traced = replay.replay(arm, timing_trace=True)
+    plain = portable_replay(arm)
+    traced = portable_replay(arm, timing_trace=True)
     rows = traced.pop('timing_trace')
     assert rows and rows[-1]['stage'] == 'stop'
-    assert replay.baseline_result(traced) == replay.baseline_result(plain)
+    assert portable_baseline_result(traced) == portable_baseline_result(plain)
     assert all(a['end'] == b['start'] for a,b in zip(rows,rows[1:]))
     assert all(r['end'] >= r['start'] for r in rows)
     assert rows[-1]['end'] == traced['wall']
@@ -432,7 +500,7 @@ def test_timing_1059_ledger(arm, capsys, monkeypatch):
     def full_read_cost(audio, origin, **kw):
         return 5760 if origin+len(audio) == 2786796 else 0
     capsys.readouterr()
-    late = replay.replay(arm, timing_trace=True, charges={'read_window': full_read_cost})
+    late = portable_replay(arm, timing_trace=True, charges={'read_window': full_read_cost})
     late_log = capsys.readouterr().out
     decision = next(r for r in late['timing_trace'] if r['stage']=='decision'
                     and r['due']==2791229)
@@ -572,7 +640,7 @@ def test_reader_diagnostic_expansion_only_at_miss_log(monkeypatch, capsys):
             local.setattr(onair, '_p4_reader_miss', missed)
             sys.setprofile(profiled)
             try:
-                replay.replay('1001-1059', timing_trace=traced)
+                portable_replay('1001-1059', timing_trace=traced)
             finally:
                 sys.setprofile(previous_profile)
         log = capsys.readouterr().out
@@ -837,10 +905,10 @@ def test_scan_0121_free_carrier_alias_matches_legacy():
 
 @pytest.mark.parametrize('arm',['0930-0117','0930-0127','0930-0210','0930-0352'])
 def test_scan_driver_working_arms(arm):
-    baseline=replay.baseline_result(replay.replay(arm))
-    result=replay.replay(arm,scan='incremental',timing_trace=True,
+    baseline=portable_baseline_result(portable_replay(arm))
+    result=portable_replay(arm,scan='incremental',timing_trace=True,
                          charges={'scan_idle':3840})
-    current=replay.baseline_result(result)
+    current=portable_baseline_result(result)
     # Diagnostic rows change with acquisition; protocol outputs remain exact.
     for key in ('emissions','delivered','reason','unread','deferred'):
         assert current[key]==baseline[key]
@@ -872,7 +940,7 @@ def test_declared_replay_ignores_host_delay_with_exact_ledger(delayed_work, monk
     from hfmodem.shrike.p4hold import BreakinHold
     from hfmodem.shrike.p4receiver import P4Receiver
     original_clock = time.monotonic
-    plain = replay.replay('1001-1009')
+    plain = portable_replay('1001-1009')
     delays = []
     if delayed_work == 'normal_decode':
         original = BreakinHold._decode_normal
@@ -894,10 +962,10 @@ def test_declared_replay_ignores_host_delay_with_exact_ledger(delayed_work, monk
                 delays.append(.040)
             return result
         monkeypatch.setattr(P4Receiver, 'read_window', read)
-    traced = replay.replay('1001-1009', timing_trace=True)
+    traced = portable_replay('1001-1009', timing_trace=True)
     rows = traced.pop('timing_trace')
     assert delays and rows
-    assert replay.baseline_result(traced) == replay.baseline_result(plain)
+    assert portable_baseline_result(traced) == portable_baseline_result(plain)
     assert traced['ledger'] == plain['ledger']  # retain every call, including zero cost
     assert any(r.get('support') == 2487553 and r['stage'] == 'capture'
                for r in plain['ledger'])
@@ -911,10 +979,10 @@ def test_declared_long_read_cost_controls_reread_and_exact_trace(capsys):
     """The same work becomes authoritative when declared in sample ticks."""
     def cost(audio, origin, **kw):
         return 1920 if origin+len(audio) == 2486621 else 0
-    plain = replay.replay('1001-1009', charges={'read_window': cost})
-    traced = replay.replay('1001-1009', charges={'read_window': cost}, timing_trace=True)
+    plain = portable_replay('1001-1009', charges={'read_window': cost})
+    traced = portable_replay('1001-1009', charges={'read_window': cost}, timing_trace=True)
     rows = traced.pop('timing_trace')
-    assert replay.baseline_result(traced) == replay.baseline_result(plain)
+    assert portable_baseline_result(traced) == portable_baseline_result(plain)
     charged = [r for r in plain['ledger'] if r['stage'] == 'read_window'
                and r['end']-r['start'] == 1920]
     assert len(charged) == 1
@@ -978,7 +1046,7 @@ def test_legacy_breakin_keeps_its_original_read_schedule(monkeypatch, arm, expec
         return take(self, end)
     monkeypatch.setattr(p4turn.P4Turn, 'keyed', key)
     monkeypatch.setattr(replay.Capture, 'take_until', capture)
-    replay.replay(arm)
+    portable_replay(arm)
     assert (p4turn.State.IRS_BREAKIN, p4turn.State.IRS_BREAKIN, keyed_at) in captures
 
 

@@ -12,7 +12,7 @@ turn with `FC EM`, the gateway answers `FS`, and the SOH/STX/EOT body goes out
 over a changeover this end asked for.
 
 The far end's words are KB5LZK's own, 2026-09-12 13:38Z, the one complete send
-this station has on record and the one the operator's own inbox confirmed:
+this station has on record and the one the receiving inbox confirmed:
 
     we:   FC EM Q2J6KMZG9FEX 355 283 0
     we:   F> 76

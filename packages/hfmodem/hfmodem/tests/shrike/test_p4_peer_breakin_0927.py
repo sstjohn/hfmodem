@@ -120,9 +120,10 @@ def test_peer_breakin_reaches_link_before_a_p1_key(tmp_path, monkeypatch, route,
             assert machine.grants >= 1
             assert machine.last.kind.value == "body" and machine.last.status == 0x40
         else:
-            # The greeting's repeat draws V27 behind its X27 (mon 4064.474 X27, 4068.219 V27).
+            # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z:
+            # the greeting's repeat retains its taking X27.
             assert 'word X27' in p4[0][1] and machine.grants == 0
-            assert machine.last.kind.value == 'word' and machine.last.word == 'V27'
+            assert machine.last.kind.value == 'word' and machine.last.word == 'X27'
         if kind == 'good':
             assert any(e.observation.frame is not None for e in machine.events)
 

@@ -404,7 +404,7 @@ def _session_headers(session: int) -> tuple[np.ndarray, np.ndarray]:
 def _nearest_control(col: np.ndarray, expected: int | None) -> tuple[int, float] | None:
     """The bare control of this session one tone away from the hard reading of the
     header columns ``col``, with its soft score, for a header whose hard reading
-    fails parity or names another session.
+    fails its final parity but already names the expected session.
 
     KE8LVA, 2026-09-24 13:58z: it answered three of our five confirming ConAcks
     with a DATAACK and we read none of them, so the ConAck went out five times.
@@ -416,15 +416,18 @@ def _nearest_control(col: np.ndarray, expected: int | None) -> tuple[int, float]
     the header by `MinimalDistanceFrameType`, the valid type nearest the tone
     magnitudes, and one soft tone costs it nothing.
 
-    One tone and no more, and only in the half that carries the session: the type
-    and its parity, the first five tones, must read exactly. That is ardopcf's
+    One tone and no more: only the final parity may be repaired. The type, its
+    first parity and the session must read exactly. That is the header's
     first distance, taken as a codeword of its own, and it is what keeps a
     confident wrong tone out. Allowed anywhere in the ten, the one tone minted a
     DATANAK twice on the 3.8 s repeat of our own ConReq to N0DAJ on 2026-09-24
     01:25z, by overruling a first tone read at 0.98. Every type is a candidate, a forced-id
     one under 0xFF, so a data header or a ConReq with one tone slipped stays what
-    it is and yields nothing here. The floor is the expected-session control
-    floor, on the score of the corrected reading."""
+    it is and yields nothing here. Unlike data, bare controls have no CRC to
+    corroborate a repaired session: matching them toward our id could turn a
+    foreign or unknown signal into an ACK, BREAK or DISC. Keep the received
+    session as an independent validity check. The floor is the expected-session
+    control floor, on the score of the corrected reading."""
     if expected is None:
         return None
     types, heads = _session_headers(expected)
@@ -436,7 +439,7 @@ def _nearest_control(col: np.ndarray, expected: int | None) -> tuple[int, float]
     scores = p[heads[near], np.arange(_HEADER_SYMS)].sum(1)
     best = near[int(np.argmax(scores))]
     ftype = int(types[best])
-    if (F.FRAMES[ftype].name not in _SHORT_CONTROL or slipped[best, :5].any()
+    if (F.FRAMES[ftype].name not in _SHORT_CONTROL or slipped[best, :9].any()
             or scores.max() < _EXPECTED_CONTROL_CRISP_FLOOR):
         return None
     return ftype, float(scores.max())
@@ -445,9 +448,14 @@ def _nearest_control(col: np.ndarray, expected: int | None) -> tuple[int, float]
 def _header_candidates(au: np.ndarray, lo: int, hi: int, shift: float,
                        expected: int | None = None,
                        cap: int = 8) -> list[_Candidate]:
-    """Offsets in ``[lo, hi)`` whose ten 4FSK tones decode to a known frame type
-    and clear that type's crispness floor, as :class:`_Candidate` records,
-    crispest first, at most one per half symbol of proximity, at most ``cap``.
+    """Offsets in ``[lo, hi)`` whose ten 4FSK tones decode to a frame type
+    and clear its crispness floor, as :class:`_Candidate` records,
+    crispest first, at most one per half symbol of proximity and ``cap`` each
+    for known types and unknown rejection evidence.
+
+    Preserve crisp unknown types too: discarding them here lets a weaker,
+    shifted reading of the same header masquerade as a known bare control.
+    They are rejection evidence only, never frames dispatched to ARQ.
 
     Only the header's own span is transformed. The scan reads a few thousand
     window starts and the leader-stepping loop above re-runs it on every
@@ -466,6 +474,7 @@ def _header_candidates(au: np.ndarray, lo: int, hi: int, shift: float,
     crisp = (block.max(0) / np.maximum(block.sum(0), 1)).sum(1)
     viable = np.flatnonzero(crisp >= _HEADER_CRISP_FLOOR)   # the least any type faces
     out: list[_Candidate] = []
+    unknown: list[_Candidate] = []
     for i in viable[np.argsort(-crisp[viable], kind="stable")]:
         if len(out) >= cap:
             break
@@ -473,7 +482,13 @@ def _header_candidates(au: np.ndarray, lo: int, hi: int, shift: float,
             continue
         decoded = F.decode_header([int(s) for s in symbols[i]])
         score = float(crisp[i])
-        if (decoded is None or decoded[0] not in F.FRAMES
+        if decoded is not None and decoded[0] not in F.FRAMES:
+            if (score >= _CONTROL_CRISP_FLOOR and len(unknown) < cap
+                    and not any(abs(int(i) + lo - c.offset) < _SYM_50 // 2
+                                for c in unknown)):
+                unknown.append(_Candidate(score, lo + int(i), *decoded, None))
+            continue
+        if (decoded is None
                 or score < _crisp_floor(decoded[0], decoded[1], expected)):
             nearest = _nearest_control(block[:, i, :], expected)
             if nearest is None:
@@ -482,7 +497,7 @@ def _header_candidates(au: np.ndarray, lo: int, hi: int, shift: float,
         out.append(_Candidate(score, lo + int(i), decoded[0], decoded[1],
                               _slipped_session(block[:, i, 5:9], decoded[0],
                                                decoded[1], expected)))
-    return out
+    return sorted(out + unknown, key=lambda c: -c.crisp)
 
 
 def _leader_backed(au: np.ndarray, hs: int, shift: float) -> bool:
@@ -927,12 +942,25 @@ class Demodulator:
         lo = max(0, ls + _SYM_50)
         hi = min(span - _HEADER_LEN, nominal + 170)
         cands = _header_candidates(au, lo, hi, shift, expected)
+        unknown = [c for c in cands if c.ftype not in F.FRAMES
+                   and _leader_backed(au, c.offset, shift)]
+        cands = [c for c in cands if c.ftype in F.FRAMES]
+
+        def shadowed(c: _Candidate) -> bool:
+            # A stronger unknown header at this leader cannot be turned into a
+            # known frame by moving the symbol window. Only an independently
+            # validated body (CRC/RS) can overrule it, not a bare control or a
+            # failed-body guess. Do not suppress a later, separate frame.
+            return any(u.crisp >= c.crisp and abs(u.offset - c.offset) < _HEADER_LEN
+                       for u in unknown)
+
         for c in cands:
             # Frames whose header is essentially their whole content must show
             # leader ahead of the header to be claimed outside the narrow
             # full-leader window — see `_leader_backed`. Data/station frames
             # carry their own proof (RS, CRC, callsign) and need none.
-            if F.FRAMES[c.ftype].k < 12 and not _leader_backed(au, c.offset, shift):
+            if F.FRAMES[c.ftype].k < 12 and (
+                    shadowed(c) or not _leader_backed(au, c.offset, shift)):
                 continue
             frame = self._decode_body(au, c.offset, c.ftype, c.session, shift)
             if frame.ok:
@@ -942,6 +970,8 @@ class Demodulator:
         if not legacy:
             return None
         for c in cands:
+            if shadowed(c):
+                continue
             if c.session != expected and c.crisp < _CONTROL_CRISP_FLOOR:
                 continue
             if not _leader_backed(au, c.offset, shift):

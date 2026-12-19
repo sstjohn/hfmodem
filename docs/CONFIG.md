@@ -8,8 +8,22 @@ the saved settings. The [operator quickstart](CONSOLE.md#install-and-receive-win
 covers installation and the first call. This page describes manual configuration.
 
 Select the radio with `HFMODEM_RIG=ftdx10` or `--rig ftdx10` where offered;
-use `ft891` for the FT-891. `HFMODEM_STATION` selects the station TOML. Explicit
-CAT/PTT and device options take precedence over the selected profile.
+use `ft891` for the FT-891. `HFMODEM_STATION` selects the station TOML.
+
+No rig profile carries a serial port; name your own. The CAT port is an
+explicit option, then `CAT_PORT`, then `[rig.profiles.<rig>] cat_port`. The PTT
+port is an explicit option, then `PTT_PORT`, then `[rig.profiles.<rig>]
+ptt_port`, then `[rig.ptt] port`. `[rig.ptt] port` keys only the rig that
+`[rig] model` names (the FT-891 when unset), so selecting another rig with
+`--rig` or `HFMODEM_RIG` never keys the first rig's line. On Windows these are
+COM names:
+
+    [rig]
+    model = "ft891"
+    [rig.ptt]
+    port = "COM9"
+    [rig.profiles.ft891]
+    cat_port = "COM8"
 
 For `[rig.ptt] line = "rts"` (default) or `"dtr"` (PACTOR-only), set the rig's own PTT menu to match the configured line.
 
@@ -45,6 +59,14 @@ listens for an hour, answers a call, and only then discovers it cannot key.
 
 See `examples/station.toml` for a station template requiring your PTT
 configuration and `examples/replay.toml` for one that cannot transmit.
+
+`[listener] answer_wait_s` is how long the station stays silent after an
+incoming connect to a callsign that more than one client answers. Caller bytes
+in that time go to the client that recognises them; silence hands the link to
+the client that speaks first. The default is zero seconds. Chat and mail answer
+separate callsigns by default, which needs no wait.
+
+`[listener] mail_ssid` is the P2P mail called callsign (default station base call plus `-10`); `console wl mail listen --mail-ssid CALL` overrides it, warning if shared with chat.
 
 ## Rig and audio selection
 

@@ -19,8 +19,11 @@ from hfmodem.tests.shrike.p3_reply_support import duplex
 
 FS = onair.FS
 CYCLE, WIDTH, CS_N = 60000, 39120, 10080
-# The changeover's own lead and SL1's are both 666 samples, and the log agrees:
-# each changeover's audio start plus 666 is its logged read past the packet.
+# The arm's changeover lead and SL1's were both 666 samples, and the log agrees:
+# each changeover's audio start plus 666 is its logged read past the packet. Our
+# changeover now keys the stock narrow pulse, whose audio starts about 419
+# samples nearer the same pulse, so the arm's changeover keys are compared at
+# their pulse: audio start plus LEAD.
 LEAD = 666
 # Turn 3's CS1 decoded at 7935966, 45606 samples past the head it answered.
 ANSWER = 45606
@@ -85,12 +88,12 @@ def test_the_turn_rides_the_changeover_head(turn, tmp_path, capsys):
     head = changeover(tx, g, slot)
     said = capsys.readouterr().out
     assert f"P3 BREAK-IN 3B -> SL1{TURNS[turn][4]} past the peer's packet end" in said
-    start = tx.tx_audio_start
-    assert abs(start - TURNS[turn][5]) <= HALF_MS  # the arm's own key
+    arm = TURNS[turn][5]
+    assert abs(head - (arm + LEAD)) <= HALF_MS  # the arm's own key
     data1, at1 = data(tx, g, slot + 1)
     assert "P3 TURN ON THE CHANGEOVER HEAD" in capsys.readouterr().out
     assert at1 - head == CYCLE
-    assert abs((data1 - start) / FS * 1e3 - 1250.0) <= 0.5
+    assert abs((data1 - arm) / FS * 1e3 - 1250.0) <= 0.5
     # It is the turn's phase, not one packet's: the retry rides it too.
     _, at2 = data(tx, g, slot + 2)
     assert at2 - head == 2 * CYCLE
@@ -100,11 +103,10 @@ def test_the_turn_rides_the_changeover_head(turn, tmp_path, capsys):
 @pytest.mark.parametrize("turn", sorted(TURNS))
 def test_the_held_knob_keeps_the_arms_offsets(turn, tmp_path):
     tx, g, slot = scene(tmp_path, turn, "held")
-    changeover(tx, g, slot)
-    start = tx.tx_audio_start
+    head = changeover(tx, g, slot)
     data1, _ = data(tx, g, slot + 1)
     recorded = TURNS[turn][6] - TURNS[turn][5]
-    assert abs((data1 - start) - recorded) <= HALF_MS
+    assert abs((data1 - (head - LEAD)) - recorded) <= HALF_MS
     assert g._p3_turn_head is None
 
 
@@ -177,8 +179,8 @@ def test_a_long_cycle_turn_rides_its_head_too(phase, tmp_path, capsys):
     tx.breakin_due = True
     tx.send_packet(1, b";FW", 0, breakin=True)
     assert " +104 ms past the peer's packet end" in capsys.readouterr().out
-    assert not tx.refused and tx.tx_audio_start == k["head"]
-    head, start = pulse(tx), tx.tx_audio_start
+    head = pulse(tx)
+    assert not tx.refused and head == k["head"] + LEAD
     g.reverse(to_iss=True)
     tx.host.arq.role = arq.ISS
     tx.host.arq.cycle_long = False
@@ -188,7 +190,7 @@ def test_a_long_cycle_turn_rides_its_head_too(phase, tmp_path, capsys):
     data1, at1 = data(tx, g, 63)
     if phase == "held":
         assert abs(data1 - k["data1"]) <= HALF_MS  # the arm's +5.8 ms
-        assert abs((data1 - start) / FS * 1e3 - 3755.79) <= 0.1
+        assert abs((data1 - k["head"]) / FS * 1e3 - 3755.79) <= 0.1
     else:
         assert at1 - head == 3 * CYCLE
-        assert abs((data1 - start) / FS * 1e3 - 3750.0) <= 0.5
+        assert abs((data1 - k["head"]) / FS * 1e3 - 3750.0) <= 0.5

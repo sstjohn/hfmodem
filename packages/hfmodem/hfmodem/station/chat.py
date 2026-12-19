@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from hfmodem.contact import chat_state as s
 from hfmodem.contact.chat_controller import Controller
 from hfmodem.contact.chat_session import SessionAdapter
-from hfmodem.contact.vchat import Client, Flow, HostError, Mailbox, Session, CALLING_HZ
+from hfmodem.contact.vchat import Client, Flow, HostError, Identification, Mailbox, Session, CALLING_HZ
 from hfhost.waits import join, result, wait_until
 from hfmodem.kestrel.host.server import ReportingSession
 from .sessions import Refused
@@ -133,6 +133,18 @@ class PrivateSession(ReportingSession):
             if not self.submitter_live or self._closed:
                 raise HostError('chat attachment retired')
             self._modem.send_beacon(text)
+        finally:
+            self._operation_lock.release()
+
+    def broadcast_submit(self, command, payload):
+        if not wait_until(lambda r: self._operation_lock.acquire(True, r), time.monotonic() + 1):
+            raise HostError('broadcast admission deadline expired before submission')
+        try:
+            self.fence.check()
+            if not self.submitter_live or self._closed:
+                raise HostError('chat attachment retired')
+            if not self._modem.kiss_tx_queue.broadcast(command, payload):
+                raise HostError('chat broadcast queue refused the frame')
         finally:
             self._operation_lock.release()
 
@@ -488,9 +500,9 @@ class Attachment:
             with self._diagnostic_lock:
                 self._diagnostic_lost += 1
 
-    def _emit(self, kind, **fields):
+    def _emit(self, kind, /, **fields):
         if self._stream is not None:
-            self._stream.write(json.dumps(dict(kind=kind, **fields)) + '\n')
+            self._stream.write(json.dumps({**fields, 'kind': kind}) + '\n')
             self._stream.flush()
         if kind == 'contact' and self.capture is not None:
             self.capture.contact(fields, deadline=self.deadline)
@@ -567,7 +579,8 @@ class Attachment:
             self.host = PrivateSession(host_command, host_data, modem, kiss=self.sink, fence=self.fence)
             self.worker = threading.Thread(target=self._host_run, name='station-chat-adapter')
             self.worker.start()
-            self.client = Client(command, data, ready=self._ready, beacon_submit=self.host.beacon_submit)
+            self.client = Client(command, data, ready=self._ready, beacon_submit=self.host.beacon_submit,
+                                 broadcast_submit=self.host.broadcast_submit)
             self.client.initialize(config.station.mycall)
             self.client.enable_writer()
             self.client.data_writer.before_write = self.fence.check
@@ -745,6 +758,8 @@ class Attachment:
                 raise HostError(f'chat identification failed: {errors[0]}') from errors[0]
             if not completed.is_set():
                 raise HostError('chat identification did not complete')
+        # Session._identify_steps credits the ID, and so ends a close, only on this receipt.
+        return Identification(self.line_state() is False, self.client.transmission_count)
 
     def _retire_owner(self, deadline):
         self.deadline = deadline
@@ -917,6 +932,7 @@ class ConsoleAttachment(Attachment):
         return self.directory, self.vmail
 
     def _adapter(self, evidence):
+        self.session.log = getattr(self.console_say, 'log_only', self.console_say)
         return None
 
     def line_state(self):
@@ -929,7 +945,7 @@ class ConsoleAttachment(Attachment):
         super()._say(text)
         self.console_say(text)
 
-    def _emit(self, kind, **fields):
+    def _emit(self, kind, /, **fields):
         super()._emit(kind, **fields)
         self.console_emit(kind, **fields)
 

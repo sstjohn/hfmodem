@@ -73,10 +73,10 @@ class P2Side(AudioSide):
         self._tx(f"P2 CS{index + 1}",
                  pactor2.control_signal(index, swapped=self.invert))
 
-    def send_p2_breakin(self, payload: bytes, status: int) -> int:
+    def send_p2_breakin(self, payload: bytes, status: int, *, level: int = 1) -> int:
         self._tx("P2 BREAK-IN", pactor2.changeover_burst(
-            pactor2.changeover_field(payload, status), swapped=self.invert))
-        return pactor2.CHANGEOVER.crc_bytes - 3
+            pactor2.changeover_field(payload, status, level), swapped=self.invert, level=level))
+        return pactor2.changeover_path(level).crc_bytes - 3
 
     def send_p2_packet(self, sl: int, payload: bytes, status: int) -> int:
         self.invert = not self.invert
@@ -131,7 +131,8 @@ class P2AudioLink(AudioLink):
             return []
         if ev.cs == CS_BREAKIN:
             field = p2rx.changeover_body(heard, round(ev.t * FS), bin_pair=rx.p2_bin_pair,
-                                         swapped=dst.peer.invert, sense=rx.p2_sense)
+                                         swapped=dst.peer.invert, sense=rx.p2_sense,
+                                         level=dst.p2_changeover_level)
             if field is not None:
                 return [rxfront.Event(ev.t, "packet", "P2 BREAK-IN",
                                       protocol=Protocol.PACTOR2, breakin=True,

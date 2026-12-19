@@ -45,29 +45,25 @@ class EmailClient:
         self.sent_generation = None
 
     def _guard(self, generation=None, *, owned=False):
-        from .vchat import HostError, State, decode_application
+        from .vchat import HostError, decode_application
         s, c = self.session, self.session.client
-        if c.closed or not c.connected or s._closing or s.flow.state is not State.CONNECTED:
+        if c.closed or not c.connected or s._closing:
             raise HostError('email needs an established link')
         if generation is not None and c.link_generation != generation:
             raise HostError('email link changed; no retry sent')
-        self.session.require_service('email', generation=generation)
-        if not owned and c._messages.pending:
-            raise HostError('VMail waits for the incomplete incoming application frame')
-        if not owned and (s.mail_ack.busy or s.parking.active):
-            raise HostError('A VMail acknowledgement owns this link; resolve it or reconnect')
-        if s.on_calling_channel():
-            raise HostError('email requires QSY off the calling frequency first; ' + s.qsy_hint())
+        self.session.require_service('email', generation=generation, operator=True, settled=not owned)
+        from .chat_services import warn
         ready = any(part.raw in ('<E>', '<EA>') or
                     (re.fullmatch(r'<S:[VEAB]+>', part.raw) and 'E' in part.raw[3:-1])
                     for seq, text in c.messages if seq > c.link_message_start
                     for part in decode_application(text).parts if part.tag)
         if not ready:
-            raise HostError('this link has not advertised email gateway service (<E> or <S:...E...>)')
+            warn(s, 'this link has not advertised email gateway service (<E> or <S:...E...>)')
 
     def check_compose(self, recipient, reply_to, subject):
         if self.sent_generation == self.session.client.link_generation:
-            raise ValueError('one email per link; reconnect before another send to avoid ambiguous late confirmations')
+            from .chat_services import warn
+            warn(self.session, 'one email per link is the default; late confirmations may be ambiguous')
         self._guard()
         email = Email(recipient, reply_to, subject)
         email.wire()
@@ -97,7 +93,8 @@ class EmailClient:
             return
         self._guard(generation)
         if self.session.steps is not None:
-            raise ValueError('another exchange is active; email draft retained')
+            from .chat_services import warn
+            warn(self.session, 'another exchange is active; replacing its wait')
         email = Email(email.recipient, email.reply_to, email.subject, '\r\n'.join(lines))
         email.wire()
         self.draft = None
@@ -108,7 +105,7 @@ class EmailClient:
         s, c = self.session, self.session.client
         self._guard(generation)
         end = c.clock() + timeout
-        s.mail_ack.reserve('email', email, self.confirmation)
+        s.mail_ack.reserve('email', email, self.confirmation, operator=True)
         self.waiting = True
         self.sent_generation = generation
         self.phase = 'queued; gateway outcome unknown'

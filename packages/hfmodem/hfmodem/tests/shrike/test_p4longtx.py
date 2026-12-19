@@ -181,7 +181,7 @@ def test_header_is_not_the_short_packets(recordings):
         assert coherence(header_estimate(recordings[0]), noise) < 0.2
 
 
-def test_transmitted_header_and_body_match_stock_reference():
+def test_repeat_header_and_body_match_recorded_normal_long():
     capture = optional_path(OPERATOR_DATA / ('data/evidence/205c17ee0c575a27803031b3fd69354a5ca6765c621e464e4335a85ed6619b1d/stream.flac'))
     at, fs = 2628637, 48000
     audio = wav.read(str(require_input(capture)), fs,
@@ -191,7 +191,10 @@ def test_transmitted_header_and_body_match_stock_reference():
     assert score > .60 and abs(start-2880-p4short.GEOM) <= 8
     z *= np.exp(-2j*np.pi*cfo*np.arange(len(z))/28800)
     observed = header_estimate(z[start-2880:], p4longtx.HEADER_CHIPS)
-    assert coherence(p4longtx.HEADER, observed) > .99999
+    # The reference is our constructed 160-chip header, replacing a clone of
+    # this packet's own header: F020 records 0.6491306788 for this packet.
+    # Allow 1e-3 for numerical variation through placement and equalization.
+    assert coherence(p4longtx.header(True), observed) == pytest.approx(.6491306788, abs=1e-3)
     assert np.mean(abs(observed[:20])**2) > .5
     rendered = p4rx.audio_to_baseband(np.r_[np.zeros(4800),
         p4longtx.long_packet(b'hello', 0x61, fs)], fs)

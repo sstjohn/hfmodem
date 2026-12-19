@@ -161,7 +161,8 @@ def _address(addr: str) -> str:
 
 def compose(sender: str, to: str | list[str], subject: str, body: bytes | str,
             *, attachments: list[Attachment] | None = None, mbo: str = "",
-            mid: str = "", date: datetime | None = None) -> Message:
+            mid: str = "", date: datetime | None = None,
+            cc: str | list[str] | None = None) -> Message:
     """A new outbound message in the header order gateways themselves write."""
     if isinstance(body, str):
         body = body.encode("latin-1", "replace")
@@ -174,6 +175,7 @@ def compose(sender: str, to: str | list[str], subject: str, body: bytes | str,
                ("Type", "Private"),
                ("From", _address(sender))]
     headers += [("To", _address(t)) for t in ([to] if isinstance(to, str) else to)]
+    headers += [("Cc", _address(t)) for t in ([cc] if isinstance(cc, str) else cc or [])]
     headers += [("Subject", subject),
                 ("Mbo", mbo or sender),
                 ("Body", str(len(body)))]

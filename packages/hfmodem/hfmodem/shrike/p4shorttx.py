@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""PACTOR-4 normal-mode short packet, speed levels 5 and 6: the transmitter.
+"""PACTOR-4 normal-mode short packet transmitter.
 
 Everything above the waveform is [SCS-P4] and already in this package. Section 5
 orders the field -- payload, status, CRC-16 -- and `p4frame` whitens it. Section
@@ -34,7 +34,7 @@ wrong reading of the same chain lands at chance, 352/2: the second component
 without its input permutation 176, the two components swapped 176, initial state
 (1,0,0) 205, the symbol interleaver omitted 170.
 
-THE HEADER -- MEASURED, NOT PUBLISHED. Twenty symbols, each spread over the
+THE SL5 HEADER -- MEASURED, NOT PUBLISHED. Twenty symbols, each spread over the
 eight chips of `HEADER_SPREAD`: 160 chips that end where the first training
 begins. The symbols carry the robust short's own header, `p4robusttx.HEADER_STEPS`
 A on a packet's first copy and B on every repeat, and the last of them stands
@@ -75,7 +75,7 @@ where its six predecessors score 0.53 to 0.67, and the slot after it is
 silence at a twentieth of the body's amplitude."""
 
 NET_BYTES = 43
-"""Section 3's N for SL5/SL6 short: 40 user bytes, the status byte, the CRC."""
+"""The base BPSK short: 40 user bytes, the status byte, the CRC."""
 
 SYSTEMATIC_BITS = 352
 """D, the systematic field the same table charges -- eight more than the field's
@@ -101,13 +101,21 @@ EMISSION_S = (HEADER_SAMPLES / p4rx.SAMPLE_RATE
 """803.5 ms. The packet sits on the published 1.25 s short raster."""
 
 
-def header_chips(header: str) -> np.ndarray:
+def header_chips(header: str, speedlevel: int = 5) -> np.ndarray:
     """The 160 header chips of a first copy ("A") or a repeat ("B")."""
+    if speedlevel == 6:
+        from . import p4longtx
+        # Row 1: S1 88.680's SL6 first copy uses root 4. Row 2:
+        # WS8EOC 09-29 18:59, 29.746/30.996, repeats the same field on root 9.
+        return p4longtx.transition_header({'A': 4, 'B': 9}[header])
+    if speedlevel != 5:
+        raise ValueError('normal-short transmit level must be 5 or 6')
     phase = np.cumsum((0,) + p4robusttx.HEADER_STEPS[header])
     return (np.exp(1j * np.radians(phase - phase[-1]))[:, None] * HEADER_SPREAD).ravel()
 
 
 HEADER, HEADER_B = header_chips("A"), header_chips("B")
+HEADER_SL6, HEADER_SL6_B = header_chips("A", 6), header_chips("B", 6)
 
 
 def read_header(z, first_training_start, cfo_hz):
@@ -122,7 +130,10 @@ def read_header(z, first_training_start, cfo_hz):
     energy = np.sqrt(np.vdot(chips, chips).real * HEADER_CHIPS)
     if energy == 0:
         return None
-    a, b = (float(abs(np.vdot(t, chips)) / energy) for t in (HEADER, HEADER_B))
+    # Rows 1/2: SL6 A/B are roots 4/9 (S1 88.680; WS8EOC 09-29
+    # 18:59, 30.996); SL5 retains its existing first/repeat templates.
+    a, b = (max(float(abs(np.vdot(t, chips)) / energy) for t in templates)
+            for templates in ((HEADER, HEADER_SL6), (HEADER_B, HEADER_SL6_B)))
     return ('A' if a > b else 'B') if abs(a - b) >= .1 else '?', a, b
 
 _SYMBOL_ORDER = tablegen.INTERLEAVERS["0xbaf20_1056"]()
@@ -143,10 +154,17 @@ def coded_bits(field: bytes) -> np.ndarray:
     ]).astype(np.uint8)
 
 
-def body_symbols(coded: np.ndarray) -> np.ndarray:
-    """1056 coded bits interleaved onto the six training-and-data blocks."""
-    data = np.empty(coded.size, complex)
-    data[_SYMBOL_ORDER] = 1 - 2.0 * coded
+def body_symbols(coded: np.ndarray, width: int = 1) -> np.ndarray:
+    """1056 data symbols interleaved onto the six training-and-data blocks."""
+    data = np.empty(1056, complex)
+    if width == 1:
+        data[_SYMBOL_ORDER] = 1 - 2.0 * coded
+    else:
+        # S1 88.680 is an 84-byte QPSK short: MSB-first Gray labels
+        # use the same 1056-symbol permutation as the SL5 short.
+        gray = coded.reshape(-1, width) @ (1 << np.arange(width - 1, -1, -1))
+        phase = gray ^ (gray >> 1)
+        data[_SYMBOL_ORDER] = np.exp(2j * np.pi * phase / (1 << width))
     out = np.empty(LAYOUT.total_symbols, complex)
     for block, offset in enumerate(LAYOUT.training_offsets):
         out[offset:offset + 32] = p4normal.training_sequence(block + 1)
@@ -157,14 +175,25 @@ def body_symbols(coded: np.ndarray) -> np.ndarray:
 
 
 def short_packet(payload: bytes, status: int,
-                 fs: int = spec.SAMPLE_RATE, *, header: str = "A") -> np.ndarray:
+                 fs: int = spec.SAMPLE_RATE, *, header: str = "A", speedlevel: int = 5) -> np.ndarray:
     """One normal-short packet as audio.
 
-    `header` "B" keys HEADER_B, which stock puts on every copy after the first."""
-    data = payload[:NET_BYTES - 3].ljust(NET_BYTES - 3, bytes([spec.IDLE]))
-    field = p4frame.encode_field(data, p4frame.Status.from_byte(status))
-    head = {"A": HEADER, "B": HEADER_B}[header]
-    symbols = np.concatenate([head, body_symbols(coded_bits(field))])
+    `header` "B" selects the repeat word for the same packet."""
+    if speedlevel not in (5, 6):
+        raise ValueError('normal-short transmit level must be 5 or 6')
+    width = speedlevel - 4
+    capacity = 44 * width - 4
+    data = payload[:capacity].ljust(capacity, bytes([spec.IDLE]))
+    frame = p4frame.Frame(data, p4frame.Status.from_byte(status), 0)
+    field = p4frame.encode_field(data, frame.status)
+    if width == 1:
+        coded = coded_bits(field)
+    else:
+        from . import p4shortlevels
+        coded = p4shortlevels.codeword(frame, width)
+    head = ({"A": HEADER, "B": HEADER_B}[header] if speedlevel == 5
+            else header_chips(header, speedlevel))
+    symbols = np.concatenate([head, body_symbols(coded, width)])
     impulses = np.zeros(p4rx.SAMPLES_PER_CHIP * (symbols.size - 1) + 1, complex)
     impulses[::p4rx.SAMPLES_PER_CHIP] = symbols
     up, down = int(fs), p4rx.SAMPLE_RATE

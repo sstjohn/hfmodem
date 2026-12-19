@@ -161,10 +161,18 @@ class NativeBuild(build_ext):
         environment = os.environ.copy()
         environment.pop('RUSTFLAGS', None)
         environment.pop('CARGO_ENCODED_RUSTFLAGS', None)
+        command = [cargo, 'build', '--release', '--locked',
+                   '--manifest-path', str(crate / 'Cargo.toml'),
+                   '--target-dir', str(crate / 'target')]
+        if Path(self.get_ext_filename(ext.name)).suffix == '.dylib':
+            # Rust otherwise embeds its absolute target/release/deps path as
+            # LC_ID_DYLIB. Set the installed name at link time, preserving the
+            # linker's arm64 ad-hoc signature without post-build rewriting.
+            command[1] = 'rustc'
+            command += ['--', '-C', 'link-arg=-Wl,-install_name,@loader_path/'
+                        + Path(self.get_ext_filename(ext.name)).name]
         try:
-            subprocess.run([cargo, 'build', '--release', '--locked',
-                            '--manifest-path', str(crate / 'Cargo.toml'),
-                            '--target-dir', str(crate / 'target')], check=True, env=environment)
+            subprocess.run(command, check=True, env=environment)
             source = self._cargo_output(ext)
             if not source.is_file():
                 raise FileNotFoundError(f'cargo output missing: {source}')

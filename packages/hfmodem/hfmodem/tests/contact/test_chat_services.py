@@ -19,19 +19,20 @@ def test_14120_calling_channel_denies_services_and_automatic_forwarding():
     for service in ('mail', 'files', 'directory', 'email', 'bbs', 'heard'):
         assert not readiness(se, service).allowed
     before = desk.sent, desk.texts
-    with pytest.raises(HostError, match='calling frequency'):
-        se.files.guard()
+    se.files.guard()
+    assert any('Warning:' in line and 'calling frequency' in line for line in desk.said)
     se.parking.started = se.client.link_generation
     se.parking._deliver()
     assert (desk.sent, desk.texts) == before
-    assert port.preflight(s.VMailCompose('subject')).availability == 'blocked'
+    assert port.preflight(s.VMailCompose('subject')).availability == 'allowed'
 
 
-def test_unverified_dialect_blocks_receive_replies_and_advertisements():
+def test_unverified_transmitting_dialect_blocks_receive_replies_and_advertisements():
     desk, _, _ = adapter(connected=True)
     se = desk.session
-    se.flow._channel = Channel('pactor20', 'pactor', 20, 14120000, 14120000, 'pchat')
-    se.flow.dial = 14117500
+    from hfmodem.contact.wire_profile import PchatWireProfile
+    se.link.profile = se.flow.wire_profile = PchatWireProfile()
+    se.flow.dial = 14104250
     before = desk.sent, desk.texts
     assert not se.bbs_host.message('<BLR>')
     se.parking.deposit(VMail('subject', 'body', recipient='K1ABC'))
@@ -78,3 +79,74 @@ def test_poisoned_attachment_blocks_tx_but_keeps_exit_and_local_views_available(
     assert port.preflight(s.ChatSend('hello')).availability == 'blocked'
     assert port.preflight(s.ChatExit()).availability != 'blocked'
     assert port.preflight(s.HeardList()).availability == 'allowed'
+
+
+def test_services_and_routes_use_the_link_mode_on_another_default_channel():
+    desk, port, _ = adapter(connected=True)
+    se = desk.session
+    se.flow._channel = replace(vara_channel(), protocol='pactor', profile='pchat')
+    se.flow.dial = 14104250
+    assert readiness(se, 'mail').allowed
+    identity = port.project().identity
+    assert (identity.protocol, identity.profile) == ('vara', 'vchat')
+    desk.hear('CQFRAME K7QB-1 500')
+    entry = se.heard[-1]
+    assert entry.observation.profile == 'vchat'
+    assert se.check_answer(entry.n) is entry
+    assert route(se, dict(dial_hz=14104250)) == 1
+    with pytest.raises(ValueError, match='protocol/profile'):
+        route(se, dict(dial_hz=14104250, protocol='pactor', profile='pchat'))
+
+
+@pytest.mark.parametrize('gate', ['dialect', 'calling', 'settled'])
+def test_operator_gate_warns_and_queues_while_automatic_stays_gated(gate):
+    desk, _, _ = adapter(connected=True)
+    se = desk.session
+    if gate == 'dialect':
+        se.link.profile = replace(se.link.profile, verified_services=frozenset())
+    elif gate == 'calling':
+        se.flow.dial = se.calling_hz
+    else:
+        se._opening = True
+    assert not readiness(se, 'heard', settled=True).allowed
+    se.command('/inquire heard')
+    assert desk.texts[-1] == '5 <LHR>'
+    assert any(line.startswith('Warning:') for line in desk.said)
+
+
+@pytest.mark.parametrize('hard', ['generation', 'ownership', 'fenced', 'retired', 'recovery', 'closed', 'unlinked'])
+def test_operator_cannot_override_unavailable_attachment(hard):
+    desk, _, _ = adapter(connected=True)
+    se = desk.session
+    policy = dict(operator=True)
+    if hard == 'generation':
+        policy['generation'] = 999
+    elif hard == 'ownership':
+        se.link.valid = lambda: False
+    elif hard in ('fenced', 'retired'):
+        setattr(se.link, hard, True)
+    elif hard == 'recovery':
+        se.link.recovery_required = True
+    else:
+        setattr(se.client, 'closed' if hard == 'closed' else 'connected', hard == 'closed')
+    before = list(desk.texts)
+    with pytest.raises(HostError):
+        se.require_service('mail', **policy)
+    assert desk.texts == before
+
+
+@pytest.mark.parametrize('protocol', ['pactor', 'ardop'])
+def test_interactive_board_admission_keeps_calling_frequency_and_attachment_checks(protocol):
+    from hfmodem.contact.wire_profile import ArdopWireProfile, PchatWireProfile
+    desk, _, _ = adapter(connected=True)
+    session = desk.session
+    profile = PchatWireProfile() if protocol == 'pactor' else ArdopWireProfile()
+    session.link.profile = session.flow.wire_profile = profile
+    assert readiness(session, 'bbs').allowed
+    assert not readiness(session, 'bbs', advertisement=True).allowed
+    assert not readiness(session, 'files').allowed
+    session.flow.dial = session.calling_hz
+    assert not readiness(session, 'bbs').allowed
+    session.flow.dial += 2500
+    session.link.fenced = True
+    assert not readiness(session, 'bbs').allowed

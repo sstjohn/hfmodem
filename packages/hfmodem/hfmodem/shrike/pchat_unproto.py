@@ -114,6 +114,9 @@ class Envelope:
 
     @property
     def body(self) -> bytes | None:
+        """A message's body: Base64 in a P1 type 3, raw UTF-8 in a robust lead's type 4 (`pchat_lead`)."""
+        if self.type == b"4":
+            return self.fields[3]
         if self.type != b"3":
             return None
         try:
@@ -126,7 +129,7 @@ class Envelope:
         return beacon_tag(safe_text(self.fields[2])) if self.type == b"1" else None
 
     def render(self) -> str:
-        meaning = {b"1": "Beacon", b"2": "CQ", b"3": "Broadcast"}.get(self.type, "Envelope")
+        meaning = {b"1": "Beacon", b"2": "CQ", b"3": "Broadcast", b"4": "Broadcast"}.get(self.type, "Envelope")
         text = f"{meaning} {safe_text(self.sender)}  {safe_text(self.raw)}"
         if tag := self.tag:
             text += f"  rank {tag.rank} services {tag.services}"
@@ -137,6 +140,19 @@ class Envelope:
         elif self.type == b"3":
             text += "  invalid Base64"
         return text + f"  {self.check_mark}"
+
+
+def parse(raw: bytes, first_heard: float, last_heard: float, source: str = "",
+          frequency_hz: float | None = None, epoch: int = 0) -> Envelope | None:
+    """One whole `<...>` envelope of four fields and a check, or None.
+
+    A check-less envelope has four fields, and fields past five join the data."""
+    fields = raw[1:-1].split(b"|")
+    if not (raw.startswith(b"<") and raw.endswith(b">") and len(fields) >= 4):
+        return None
+    check = fields.pop() if len(fields) > 4 else b""
+    return Envelope(raw, (*fields[:3], b"|".join(fields[3:]), check), first_heard, last_heard,
+                    source, frequency_hz, epoch=epoch)
 
 
 @dataclass(frozen=True)
@@ -198,11 +214,8 @@ class Parser:
             self._last = now
             if c == ord(">"):
                 raw = bytes(self._buf)
-                fields = raw[1:-1].split(b"|")
-                if raw.startswith(b"<") and len(fields) >= 4:
-                    check = fields.pop() if len(fields) > 4 else b""
-                    fields = (*fields[:3], b"|".join(fields[3:]), check)
-                    out.append(Envelope(raw, fields, self._opened, now, source, frequency_hz, epoch=epoch))
+                if (message := parse(raw, self._opened, now, source, frequency_hz, epoch)) is not None:
+                    out.append(message)
                     self._buf.clear()
                     self._opened = None
                 else:

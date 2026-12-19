@@ -23,6 +23,7 @@ def irs():
     a = host.arq
     a._inflight = None
     a._give_link()
+    a.cfg.speed_up = 'hold'  # This fixture isolates CS6/counter alternation.
     sent = []
     host.peer.send_cs = lambda cs, **kw: sent.append(cs)
     return host, a, sent
@@ -71,17 +72,21 @@ def test_ve3kpg_0921_the_cs6_on_an_odd_counter_leaves_parity_alone():
     assert words == [1, 6, 1, 2, 1, 2]
 
 
-def test_the_iss_reads_the_peers_acknowledgement_on_parity_after_its_cs6():
+def test_the_iss_takes_the_word_after_the_peers_cs6_as_its_acknowledgement():
+    # Class B P3-ISSDOWN-1218: a stock IRS answers the packet after its CS6
+    # with CS1 and repeats CS6 to ask again. VE3KPG-40 12-18 15:51Z (CS6 on
+    # 2, CS1 on 3) and K4MSU-80 11-21 04:09Z (CS6 on 0, CS1 on 1) then
+    # answered every duplicate CS1, with no CS5, while parity repeated it.
     host, seam = stock(bytes(range(65, 91)) * 4, inflight=arq._Packet(2, b'ab', 1))
     a = host.arq
     a._next_seq = 3
     control(host, 6)                # the CS6 acknowledges counter 2
     assert a.tx_seq == 3
-    control(host, 1)                # CS1 on 3: a repeat request
-    assert a.tx_seq == 3
-    control(host, 2)
+    control(host, 1)                # CS1 on 3 acknowledges it
     assert a.tx_seq == 0
-    control(host, 1)
+    control(host, 1)                # the same word again asks for 0 again
+    assert a.tx_seq == 0
+    control(host, 2)
     assert a.tx_seq == 1
 
 

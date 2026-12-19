@@ -700,8 +700,8 @@ granted arms flew unread. `onair.ENTRY_END_N` is keyed to this: 40266 samples
 on, 40888 off.
 
 IT GOVERNS THE DATA PACKETS TOO, and that is what the name stopped saying. The
-entry, the changeover and speed level 1 are case 0 and took this pulse from the
-day it landed; levels 2 to 6 went on through `modem.ModConfig`'s default, which
+entry and speed level 1 are case 0 and took this pulse from the day it landed
+(the changeover has since gone to `changeover_config`); levels 2 to 6 went on through `modem.ModConfig`'s default, which
 is the only PACTOR-III thing this station keyed on the generic filter. Rendered
 side by side, that cost a level-3 packet 20 ms of energy in front of the keying
 where the reference's own
@@ -743,10 +743,23 @@ def protocol_config() -> modem.ModConfig:
     return modem.ModConfig(matched_pulse=PROTOCOL_RISE)
 
 
+def changeover_config() -> modem.ModConfig:
+    """The changeover packet's modulator: the stock two-carrier pulse.
+
+    The IRS answers a break-in T, S or P by how far its steps sit off the
+    nearest quadrant point. Under a receiver modelling the stock pulse our
+    quasi-RRC render graded 4.3 degrees with no channel at all, past T's 1.94;
+    gateways answered ours P 348, S 44, T 2 times. The narrow pulse grades
+    0.0 under that model and under ours, and is the stock station's
+    (`modem.NARROW_HALF_WIDTH`)."""
+    return modem.ModConfig(matched_pulse=PROTOCOL_RISE, narrow_pulse=PROTOCOL_RISE)
+
+
 def data_packet(info: bytes, path: Path = HEADER, *,
                 cfg: modem.ModConfig | None = None,
                 swapped: bool = False, acquire: bool = False,
-                flush: tuple[int, ...] | None = None) -> np.ndarray:
+                flush: tuple[int, ...] | None = None,
+                request_status: bool | None = None) -> np.ndarray:
     """One packet carrying `info` through `path`'s frame geometry -> audio.
 
     What goes out is what a station on an established link puts on the air: one
@@ -781,13 +794,16 @@ def data_packet(info: bytes, path: Path = HEADER, *,
     steps = grid_steps(build_grid(info, path, flush=flush), path)
     steps = {cn: np.append(s, ENTRY_TRAILER) for cn, s in steps.items()}
     return assemble(steps, path, cfg=cfg or protocol_config(), swapped=swapped,
-                    acquire=acquire, request_status=bool(info[-1] & 1))
+                    acquire=acquire, request_status=(bool(info[-1] & 1)
+                                                    if request_status is None
+                                                    else request_status))
 
 
 def case0_packet(info: bytes, *, cfg: modem.ModConfig | None = None,
                  swapped: bool = False, acquire: bool = False,
                  flush: tuple[int, ...] | None = None,
-                 long_cycle: bool = False) -> np.ndarray:
+                 long_cycle: bool = False,
+                 request_status: bool | None = None) -> np.ndarray:
     """One speed level 1 packet -> passband audio.
 
     The case-0 geometry is its own: cells run tone 12 then tone 5, and the code
@@ -805,7 +821,8 @@ def case0_packet(info: bytes, *, cfg: modem.ModConfig | None = None,
     steps = {cn: np.append(s, ENTRY_TRAILER) for cn, s in steps.items()}
     return assemble(steps, path, cfg=cfg or protocol_config(), swapped=swapped,
                     acquire=acquire, stagger=CASE0_STAGGER,
-                    request_status=bool(info[-1] & 1))
+                    request_status=(bool(info[-1] & 1) if request_status is None
+                                    else request_status))
 
 
 def terminal_packet(*, swapped: bool = False,
@@ -862,7 +879,8 @@ def case0_map(path: Path = DETECT) -> np.ndarray:
 
 def link_packet(sl: int, payload: bytes, status: int, *,
                 swapped: bool = False, acquire: bool = False, long_cycle: bool = False,
-                flush: tuple[int, ...] | None = None) -> np.ndarray:
+                flush: tuple[int, ...] | None = None,
+                request_status: bool | None = None) -> np.ndarray:
     """The data packet an ISS transmits this cycle at speed level `sl`.
 
     `long_cycle` selects `LONG_PATHS` -- 320 rows on the 3.75 s cycle -- and the
@@ -919,9 +937,10 @@ def link_packet(sl: int, payload: bytes, status: int, *,
         if flush is not None and len(flush) != CASE0_CODE.constraint_length - 1:
             flush = None
         return _limited(case0_packet(info, swapped=swapped, acquire=acquire,
-                                     flush=flush, long_cycle=long_cycle))
+                                     flush=flush, long_cycle=long_cycle,
+                                     request_status=request_status))
     return _limited(data_packet(info, path, swapped=swapped, acquire=acquire,
-                                flush=flush))
+                                flush=flush, request_status=request_status))
 
 
 def field_info(payload: bytes, n: int, status: int) -> bytes:
@@ -1112,7 +1131,7 @@ def changeover_packet(payload: bytes, status: int, *,
     it, which lands eight from the nearest codeword: a break-in nobody reads as
     one, on a channel the peer goes on transmitting into.
     """
-    cfg = cfg or protocol_config()
+    cfg = cfg or changeover_config()
     info = field_info(payload, CHANGEOVER.crc_bytes - 3, status)
     cell_order = replace(CHANGEOVER, tones=p3frame.VH_ORDER)
     rows = grid_steps(case0_cells(info, CHANGEOVER).reshape(

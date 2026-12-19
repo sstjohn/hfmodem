@@ -7,6 +7,7 @@ DSP execution, P4 LONG slot timing, or table-fit tiers 2/3 and check search.
 """
 from importlib import import_module
 import json
+import warnings
 
 LIMITS = ('replay/development only when native kernels are unavailable: native DSP execution, '
           'P4 LONG slot timing, table-fit tiers 2/3 and check search are not established')
@@ -55,9 +56,19 @@ def probe():
 
 
 def report():
+    p4c2generated = import_module('hfmodem.shrike.p4c2generated')
     kernels = probe()
+    cached = {size: p4c2generated.cached(size) for size in p4c2generated.DEFAULT_SIZES}
+    cold = [size for size, ready in cached.items() if not ready]
+    max_level = 5
+    for ready in cached.values():
+        if not ready:
+            break
+        max_level += 1
     return {'station_ready': all(item['available'] for item in kernels.values()),
-            'kernels': kernels, 'limits': LIMITS}
+            'kernels': kernels, 'limits': LIMITS,
+            'p4_speed_ladder': {'cached': cached, 'cold_sizes': cold,
+                                'max_speedlevel': max_level}}
 
 
 def require_station():
@@ -68,6 +79,12 @@ def require_station():
         raise RuntimeError(f'Full station readiness requires all native kernels: {missing}. '
                            'Install the native hfmodem wheel for this Python/platform, or rebuild '
                            'with Rust MSVC and Visual C++ Build Tools/Windows SDK on Windows. ' + LIMITS)
+    ladder = result['p4_speed_ladder']
+    if ladder['cold_sizes']:
+        sizes = ', '.join(map(str, ladder['cold_sizes']))
+        warnings.warn(f'P4 speed ladder tops out at SL{ladder["max_speedlevel"]}: '
+                      f'cold SL6–10 C2 permutation sizes: {sizes}. Prewarm offline with '
+                      'python -m hfmodem.shrike.p4c2generated', stacklevel=2)
     return result
 
 

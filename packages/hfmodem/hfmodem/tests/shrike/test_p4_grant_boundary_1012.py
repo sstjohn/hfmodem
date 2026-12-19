@@ -9,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 from hfmodem.shrike import onair, p4turn, p4robusttx, p4shorttx
-from hfmodem.shrike.p4receiver import Emission, Expect, Kind, Role
+from hfmodem.shrike.p4receiver import Emission, Expect, Kind, Role, NO_DECODE_REASON
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 
 
@@ -120,7 +120,9 @@ def test_real_two_short_receive_prefix_then_normal_no_output_grant(queued,return
               delivered=[b.hex() for b in delivered],credited=tx.p4_link_host.arq.tx_acked_bytes)
     if os.environ.get('GRANT_ARTIFACT'):
         Path(os.environ['GRANT_ARTIFACT']+('-revoked' if revoke else '-prior-data' if prior_data else '-queued' if queued else '-tail' if return_tail else '-empty')+'.json').write_text(json.dumps(data,indent=2,default=lambda x:x.hex() if isinstance(x,bytes) else str(x))+'\n')
-    shorts=[r for r in registered if r['kind']==Kind.SHORT and not r['provisional'] and not r['weak'] and r['outcome']=='confirmed']
+    # Class B, K4MSU-80 12-18 05:51:21Z (93911160b): a complete robust short
+    # with a valid header is final on its early read, so it registers new.
+    shorts=[r for r in registered if r['kind']==Kind.SHORT and not r['provisional'] and not r['weak'] and r['outcome']=='new']
     assert len(shorts)==2 and shorts[1]['onset']-shorts[0]['onset']==60000
     grants=[r for r in before if r['emission']['kind']==Kind.BODY and r['turn_last']['state']==p4turn.State.ISS_GRANT]
     assert grants, 'production P2 NORMAL must select and actually key the empty grant'
@@ -134,12 +136,16 @@ def test_real_two_short_receive_prefix_then_normal_no_output_grant(queued,return
         later=[r for r in grants if r['emission']['stream_sample']>payloads[0]['emission']['stream_sample']]
         assert later and later[0]['clock']['expects']==Expect.WORD
         assert tx.p4_link_host.arq.tx_acked_bytes==0
-        assert any(r['turn_last']['state']==p4turn.State.ISS_CLOSE for r in before)
+        # Class B / standing rule (27e2193dd), N5TW 12-16 21:17Z: the grant
+        # count no longer closes; our data keeps the turn until the typed
+        # 35 s timeout, short of the stock 16 undecoded cycles (621dd2763).
+        assert not any(r['turn_last']['state']==p4turn.State.ISS_CLOSE for r in before)
+        assert tx.p4_probe.reason=='session ceiling' and rx.silent_cycles<16
         assert m._grant_receive_origin is None
         return
     assert len(grants)==4 and tx.p4_link_host.arq.tx_acked_bytes==0
     assert not m.outbox.inflight and not delivered
-    assert tx.p4_probe.reason=='peer silent' and rx.silent_cycles==16
+    assert tx.p4_probe.reason==NO_DECODE_REASON and rx.silent_cycles==16
     assert not any(e.kind==Kind.SHORT or e.kind==Kind.BODY and m._emissions[e.stream_sample].status!=0x40 for e in physical)
     if return_tail:
         successful=[s for s in side_reads if tail in s['onsets']]
@@ -203,17 +209,14 @@ def test_actual_long_invitation_then_explicit_synthetic_short_f6_grant():
     m._repeat()
     onair._p4_sync_grant_receive_origin(m,r)
     assert m._grant_receive_origin is None
-    close,ctx=m._next,m.close_context
-    assert close.state==p4turn.State.ISS_CLOSE and ctx is not None
-    limits=ctx.end,ctx.wall_started
+    # Standing rule (27e2193dd): an unanswered grant holds the empty turn;
+    # only the application's end, the operator or link loss close.
+    hold=m._next
+    assert hold.state==p4turn.State.ISS_HOLD and m.close_context is None
     m.observe(word('V27',m.last.stream_sample+44880,responds_to=m.last.stream_sample,extent=.245),now=m.last.stream_sample+58000)
-    assert m._next is close and m.close_context is ctx and (ctx.end,ctx.wall_started)==limits
+    assert m.close_context is None and m._grant_receive_origin is None
     assert not m.outbox.inflight and a.tx_acked_bytes==0
     assert not any(e['event']=='turn' for e in m.link_events)
-    m.decide(ctx.end)
-    assert m.state==p4turn.State.DOWN and m.close_context is ctx
-    assert (ctx.end,ctx.wall_started)==limits and m._grant_receive_origin is None
-    assert not m.outbox.inflight and a.tx_acked_bytes==0
 
 
 @pytest.mark.parametrize('bad', ['absent','word','long','no-heads','off-heads',
@@ -405,7 +408,10 @@ def test_semantic_consumed_retry_existing_bracket_and_minimum_gap(gap,retained):
     if retained:
         assert m._next is None and m.close_context is None
     else:
-        assert m._next.state==p4turn.State.ISS_CLOSE and m.close_context is not None
+        # Class B / row 18 and standing rule (27e2193dd), N5TW 12-16 21:17Z:
+        # the fourth unanswered grant is no close; the turn holds instead.
+        assert (m._next.kind,m._next.status,m._next.state)==(Kind.NORMAL,0,p4turn.State.ISS_HOLD)
+        assert m.state==p4turn.State.ISS_HOLD and m.close_context is None
     assert not m.outbox.inflight and a.tx_acked_bytes==0
     assert not any(e['event']=='turn' for e in m.link_events)
 
@@ -511,8 +517,12 @@ def test_registered_long_policy_and_real_constructor_eligibility(kind,width,mode
         assert m._deferred[0]==FS and m._deferred[1]['body'] is reg.observation
         assert m._deferred[1]['due']==391200
         repeated=m.decide(391200-m.lead)
-        assert repeated.stream_sample==391200 and repeated.accepted_target==FS
-        assert not repeated.current_slot_accepted and repeated.ack_identity==p.ack_identity
+        # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+        # this synthetic unobserved slot repeats the keyed V27. The SCS
+        # first-read citation above does not admit a deferred unread take.
+        assert repeated.stream_sample==391200 and repeated.accepted_target is None
+        assert repeated.word=='V27' and repeated.ack_identity is None
+        assert not repeated.current_slot_accepted
         assert m.adapter.result is source
         m.keyed()
         assert (m._receive_epoch,m._receive_active,m._receive_boundary)==epoch

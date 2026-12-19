@@ -339,8 +339,8 @@ def test_the_greeting_is_not_cut_at_two():
     rung and never descended, so the per-rung renewal had nothing to fire on, and
     three unlucky frames ended a session before it could have one.
 
-    The peer was there. The operator heard the far end still transmitting on both
-    of these, and the channel sense read `+4.8 dB tone at 1512 Hz -> OCCUPIED`
+    The peer was there. The far end was audibly still transmitting on both of
+    these, and the channel sense read `+4.8 dB tone at 1512 Hz -> OCCUPIED`
     60 s after arm 1's DISC — our own peer, on our own centre, after we had gone.
     On arm 3, twenty minutes either side of these, the copy after a failure read
     and the stint climbed q 59 -> 84 into a completed B2F login.

@@ -453,14 +453,17 @@ class RollingDecoder:
     demodulator's silence gate is a fraction of the *capture's* peak, and a 6 s
     window sets a far lower bar than a 44 s one.
 
-    `STEP_S` is the receive latency, and ARQ sets it. A ConAck arrives ~0.7 s after
+    `STEP_S` bounds the ordinary acquisition cadence. A ConAck arrives ~0.7 s after
     our 1.745 s ConReq ends and the confirming ConAck must be keyed before the ConReq
     repeats (`ArqSession._connect_interval`, 2.0 s from the end of the last one), so
     the budget is ~0.6 s; the data ACKs run to the same 2.0 s repeat. A window costs
     26 ms to decode on `7102k_065457.wav` and 103 ms on the 2026-08-05
     KE8LVA session (median per 6.25 s window; a busy channel offers the acquisition
-    walk far more to try), so 0.25 s steps spend 10-41% of one core. The 3-4 ms and 2%
-    this used to claim reproduce on nothing in the corpus. Live verdicts also wait
+    walk far more to try), so acquisition retains 0.25 s steps. The live radio
+    also decodes when a pending verdict becomes safe to release, and inspects
+    fresh capture before an IDLE timer may key. This avoids re-decoding a long
+    incomplete body on every input block while keeping replies prompt.
+    Live verdicts also wait
     for the body and peer trailer bound plus `FRAME_MARGIN_S`; polling and capture
     block alignment can add latency to that bound, never shorten it.
 
@@ -482,10 +485,11 @@ class RollingDecoder:
     #: and sweeping m: over every ARDOP frame class at 30/6/3 dB and three noise
     #: seeds, 20 ms is the most any of them needs to settle on the verdict it gets
     #: with a second to spare (8PSK.2000.100 at 3 dB wants 5 ms through the card
-    #: edge; ConAck500 and 4FSK.500.100 want 20 at the native rate). 0.1 s is five
-    #: times that and is also the sound card's own block, the grain the newest edge
-    #: advances in. Keep this margin separate from the peer's trailer duration.
-    FRAME_MARGIN_S = 0.1
+    #: edge; ConAck500 and 4FSK.500.100 want 20 at the native rate). 40 ms retains
+    #: twice that measured settling allowance. With the unknown peer's 210 ms
+    #: trailer it gives ardopcf's 250 ms response guard, anchored to samples rather
+    #: than to the time a padded decode happens to finish.
+    FRAME_MARGIN_S = 0.04
     #: TRAILER is a transmitter setting, not a field in the received header.
     #: With no independently known peer setting, allow ardopcf's full supported
     #: range. AddTrailer (Modulate.c) emits one extra 10 ms symbol even at zero.
@@ -552,30 +556,50 @@ class RollingDecoder:
         return replace(self._demod.funnel, capture_s=self._n / self._rate,
                        frames=self._frames)
 
-    def push(self, block: np.ndarray) -> None:
-        """The sound-card callback. Queue only — never decode on the audio thread."""
+    def push(self, block: np.ndarray, *, muted: bool = False) -> None:
+        """Queue capture, masking local TX without compressing the sample clock.
+
+        Muted samples must never enter acquisition, but their elapsed time still
+        ages received frames and keeps key-down positions on the capture clock.
+        """
         with self._lock:
-            self._q.append(np.asarray(block, dtype=np.float32))
+            self._q.append(np.zeros(len(block), dtype=np.float32) if muted
+                           else np.asarray(block, dtype=np.float32))
             self._pushed += len(block)
 
     def key_down(self) -> None:
         with self._lock:
             self.keyed_at = self._span(self._pushed)
 
-    def pump(self) -> np.ndarray:
+    def pump(self, *, force: bool = False, release_pending: bool = False) -> np.ndarray:
         with self._lock:
             blocks, self._q = self._q, []
         au = np.concatenate(blocks) if blocks else np.empty(0, dtype=np.float32)
         if au.size:
             self._buf = np.concatenate([self._buf, au])
             self._n += au.size
-        if self._n - self._decoded_to >= self.STEP_S * self._rate:
+        ready = (release_pending and self._pending
+                 and self._span(self._n) >= self._busy_until + self._peer_trailer_samples
+                 + round(self.FRAME_MARGIN_S * SAMPLE_RATE))
+        if (self._n - self._decoded_to >= self.STEP_S * self._rate
+                or (force or ready) and self._n > self._decoded_to):
             self._decode()
         return au
 
     def flush(self) -> None:
         """Decode the tail the step cadence never reached."""
         self._decode(final=True)
+
+    @property
+    def response_pending(self) -> bool:
+        """An acquired peer transmission still owns the response guard."""
+        with self._lock:
+            # Capture can advance while decoding. Do not poll a transmit timer
+            # against that stale snapshot; the next pump must inspect the queue.
+            queued = self._pushed > self._n
+        return queued or (self._busy_until > 0 and self._span(self._n) < self._busy_until
+                          + self._peer_trailer_samples
+                          + round(self.FRAME_MARGIN_S * SAMPLE_RATE))
 
     def _decode(self, *, final: bool = False) -> None:
         if not self._buf.size:
@@ -660,8 +684,8 @@ class RadioLink:
     TX: the modem's rendered frame is played to the output device with PTT keyed
     around it (watchdog-guarded). RX: the capture stream feeds a `RollingDecoder`
     whose frames go straight to the modem's session — half-duplex, so audio captured
-    while transmitting (our own signal) is dropped at the callback and never reaches
-    the decoder.
+    while transmitting (our own signal) is masked at the callback. Its position
+    remains on the continuous capture clock.
 
     Decoding on our own pump thread rather than through the modem's audio queue is
     what keeps the ARQ turnaround inside `RollingDecoder.STEP_S`; the session's lock
@@ -704,6 +728,11 @@ class RadioLink:
         self._rx = RollingDecoder(Demodulator(expect_session=modem.expected_session,
                                               rx_epoch=modem.rx_epoch),
                                   self._heard)
+        # The receive pump and the timer must use the same lock and drain path.
+        # Otherwise a decoded BREAK can be waiting for this lock while tick keys
+        # another IDLE. Passive sinks may supply no ARQ lock.
+        self._arq_lock = getattr(modem, '_lock', threading.RLock())
+        modem.receive_poll = self._poll_receive
         self._stream = None
         self._pump: threading.Thread | None = None
         self._running = False
@@ -818,15 +847,19 @@ class RadioLink:
         # our own transmissions; only the decoder is half-duplex.
         if self.recording is not None:
             self.rx_lane.push(self.rx_lane.position, block)
-        if not self.muted:
-            self._rx.push(block)
+        self._rx.push(block, muted=self.muted)
+
+    def _poll_receive(self, *, force: bool = False) -> bool:
+        with self._arq_lock:
+            self._rx.pump(force=force, release_pending=True)
+            return self._rx.response_pending
 
     def _run(self) -> None:
         while self._running:
             time.sleep(self._PUMP_S)
             self._drain()
             try:
-                self._rx.pump()
+                self._poll_receive()
             except Exception:
                 # One bad window must not end the pump: a dead receive thread is a
                 # station that has gone deaf for the rest of the session.

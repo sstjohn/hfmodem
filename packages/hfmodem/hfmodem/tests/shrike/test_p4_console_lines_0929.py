@@ -17,7 +17,7 @@ import numpy as np
 
 from hfmodem.tests.evidence import require_input
 from hfmodem.shrike import onair, p4breakintx
-from hfmodem.tests.shrike.test_p1_robust_stall_0926 import STALL, _stalled_arm
+from hfmodem.tests.shrike.test_p4_p1_opening_1215 import caller, control, recording
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 
 ROOT = Path(__file__).resolve().parents[5]
@@ -83,8 +83,8 @@ def test_every_cycle_closes_with_its_counters(capsys):
 
 
 def test_2031_ladder_counts_each_short_against_its_budget(capsys):
-    """WS8EOC-80 at 20:31: nothing answered the probe's v7, and the ladder spent its
-    budget of eight on it -- the probe's short and seven of the link's."""
+    # Row 34, k0078b V27 x30 replaces the eight-copy retry budget. This
+    # 13 s replay of the 20:31Z opening now reaches its session ceiling.
     stream = Stream(np.zeros(14 * FS))
     tx = Keying(stream)
     tx.p4_probe.emissions[0].update(value=7, header='A')
@@ -92,15 +92,15 @@ def test_2031_ladder_counts_each_short_against_its_budget(capsys):
     tx.p4_link_options.p4_link_timeout = 13
     onair._run_p4_link(tx, stream, grid())
     log = capsys.readouterr().out
-    assert re.findall(r"try=(\d/8)", log) == [f'{n}/8' for n in range(2, 9)] + ['8/8']
+    assert re.findall(r"try=(\d+/30)", log) == [f'{n}/30' for n in range(2, 12)]
     shown = screen('    [p4 probe] path: robust packets on the P1 ACK\n' + log).splitlines()
     ours = [line for line in shown if '→' in line]
     assert [re.sub(r", link \d+/13 s", "", line) for line in ours] == [
-        f'{1.25 * k:8.2f} → short v7 (try {k + 1}/8)' for k in range(1, 8)]
+        f'{1.25 * k:8.2f} → short v7 (try {k + 1}/30)' for k in range(1, 11)]
     assert [line for line in shown if 'no decoded reply' in line][-1] == \
-        '    9.69 ← no decoded reply (expected word, silent 8/16, link 10/13 s)'
-    assert shown[-1] == ('         == LINK DOWN: retry budget exhausted -- 0 frames decoded, '
-                         '7 keys sent, greeting lines read: 0; stuck at our short v7 ×7')
+        '   12.19 ← no decoded reply (expected word, silent 10/16)'
+    assert shown[-1] == ('         == LINK DOWN: session ceiling -- 0 frames decoded, '
+                         '10 keys sent, greeting lines read: 0; stuck at our short v7 ×10')
 
 
 class Losing(Stream):
@@ -125,13 +125,21 @@ def test_capture_loss_is_said_in_the_cycle_it_happens(capsys):
                      screen('    [p4 probe] path: robust packets on the P1 ACK\n' + log))
 
 
-def test_stall_counts_its_repeat_requests_and_hands_opening_to_link(tmp_path, monkeypatch):
-    _, _, log, probe = _stalled_arm(tmp_path, monkeypatch, STALL)
-    assert re.findall(r"\[host\] first P1 packet repeat request (\d/\d) before the stall path", log) \
-        == [f'{n}/{STALL}' for n in range(1, STALL)]
-    # Knob rows 13–15: consecutive opening gaps replace the spaced probe's listen.
-    # The last hands the link its tail at the word read instant (VE3KPG 1116 robust 6.367).
-    assert re.findall(r"\[p4 probe\] robust (\d/2);.*receiving (\d+) ms", log) == [
-        ('1/2', '422'), ('2/2', '380')]
-    assert probe['timeout_seconds'] == 90
-    assert '[p4 link] LINK DOWN: capture ended' in log
+def test_stall_reports_its_request_count_and_retains_p1(capsys):
+    # Class B / k0003 CS1 -> v7 and K4MSU 20:54Z's CS4 train:
+    # the former synthetic count -> shorts assertion has no stock/table rule.
+    audio, _, _ = recording('k4msu')
+    host, peer = caller()
+    rx = onair._SessionRx(host, tag='P1-OPENING')
+    for k in range(13):
+        rx.new_cycle()
+        rx._on(control(audio, 27.373063 + k * 1.25), anchored=True)
+        host.arq.on_cycle()
+        onair._drain_host_log(host)
+    log = capsys.readouterr().out
+    diagnostic = ('first P1 packet still unacknowledged after '
+                  '12 request observations; continuing P1')
+    assert log.count(diagnostic) == 1
+    assert not peer.entries and peer.frames == [(1, 100, b'1w9ssj\r')] * 13
+    assert peer.headers == [0xAA] * 13
+    assert host._first_packet_requests == 12 and not host.p1_stalled

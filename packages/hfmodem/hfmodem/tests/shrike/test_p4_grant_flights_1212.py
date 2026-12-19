@@ -16,10 +16,11 @@ from unittest.mock import patch
 import pytest
 
 from hfmodem.core.rigs import TxTimingPlan
+from hfmodem.shrike import p4longrates
 from hfmodem.shrike.p4host import P4Host
 from hfmodem.shrike.p4observation import Observation
 from hfmodem.shrike.p4receiver import P4Receiver
-from hfmodem.shrike.p4turn import Kind, P4Turn, PeerWatch
+from hfmodem.shrike.p4turn import Kind, P4Turn, PeerWatch, State
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike import test_p4_owed_slots_1210 as owed
@@ -106,7 +107,14 @@ def test_the_v27_grant_draws_v13_on_its_raster_and_no_word(name, slow):
     assert turn['at'] / FS == pytest.approx(GRANT[name], abs=.005)
     after = sent(probe, name)
     first, packet = after[0]
-    assert first == pytest.approx(GRANT[name] + .325 + 1.25 * slow, abs=.002)
+    # Class B, row 26 / rule 1, WS8EOC 12-12 02:38Z: the 104.111
+    # V27 leaves admission to 104.436 despite the 70 ms read.
+    missed = slow and name == 'k4msu-80-1212'
+    assert first == pytest.approx(GRANT[name] + .325 + 1.25 * missed, abs=.002)
+    if slow and name == 'ws8eoc-80-1212':
+        admission, = [e for e in probe.link_events
+                      if e['event'] == 'KeyAdmission' and e['at'] == packet['at']]
+        assert admission['now_sample'] <= admission['admission_at']
     assert (packet['kind'], packet['value'], packet['header']) == (Kind.SHORT, 13, 'A')
     assert not [s for s, e in after if e['kind'] == Kind.WORD]
 
@@ -115,17 +123,18 @@ def test_ws8eoc_rungs_answered_with_the_granting_v27_walk_down_to_chirps():
     # On air v13 went eight times and v49 four, each drawing the gateway's
     # V27 again. A sender that hears the word it last heard has had no
     # answer: v13 A and B, v49 A and B, v53 A, then chirps on the 3.75 s
-    # raster from v53's first sample + 1.256 (o0802 1717.410-1723.666, mon
-    # 4000.717-4008.223); v53 keys without its first 46 samples.
+    # raster from v53/B's first sample + 1.256 (row 3, mon
+    # 4005.717/4006.949); both v53 headers key without their first 46 samples.
     after = sent(flown('ws8eoc-80-1212'), 'ws8eoc-80-1212')
-    shorts = [(e['value'], e['header']) for s, e in after if e['kind'] == Kind.SHORT][:5]
-    assert shorts == [(13, 'A'), (13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')]
-    v53 = next(s for s, e in after if e['kind'] == Kind.SHORT and e['value'] == 53)
+    shorts = [(e['value'], e['header']) for s, e in after if e['kind'] == Kind.SHORT][:6]
+    assert shorts == [(13, 'A'), (13, 'B'), (49, 'A'), (49, 'B'), (53, 'A'), (53, 'B')]
+    v53 = next(s for s, e in after if e['kind'] == Kind.SHORT and (e['value'], e['header']) == (53, 'B'))
     chirps = [(s, e) for s, e in after if e['kind'] == Kind.CHIRP]
     assert len(chirps) >= 5
     assert all(s == pytest.approx(v53 - 46/FS + 1.256 + 3.75 * i, abs=.002)
                for i, (s, _) in enumerate(chirps))
-    assert all((e['status'], bytes.fromhex(e['payload'])) == (0x61, PROPOSAL) for _, e in chirps)
+    # Rule 6: these 20 bytes empty the queue, as k0047's final 0x42 chirps do.
+    assert all((e['status'], bytes.fromhex(e['payload'])) == (0x41, PROPOSAL) for _, e in chirps)
 
 
 # K4MSU 04:44Z and WS8EOC 04:48Z, flown on the tip before these rules. At
@@ -175,12 +184,13 @@ def test_k4msu_0444_a_changed_word_advances_the_granted_ladder(flown_costs):
     assert next((v, h) for s, v, h in shorts if s == pytest.approx(149.432, abs=.002)) == (60, 'A')
 
 
-def test_k4msu_0444_the_gateways_request_is_answered_with_our_data_body():
+def test_k4msu_0444_the_gateways_request_is_granted_with_v27():
     after = [(s, e) for s, e in keyed(later('k4msu-80-1212-0444')) if s > K4MSU_REQUEST]
     assert after[0][0] == pytest.approx(K4MSU_REQUEST + .925, abs=.002)
-    body = after[0][1]
-    assert (body['kind'], body['status']) == (Kind.BODY, 0)
-    assert bytes.fromhex(body['payload'])[:len(PROPOSAL)] == PROPOSAL
+    # Class B / rows 25/44, w0913 521.836: the renewed Y27
+    # behind our ladder gets V27 even while our source is waiting.
+    grant = after[0][1]
+    assert (grant['kind'], grant['word'], grant.get('payload', '')) == (Kind.WORD, 'V27', '')
 
 
 def test_ws8eoc_0448_fill_without_the_offer_bit_draws_the_request():
@@ -259,6 +269,17 @@ def test_k4msu_0444_an_owed_answer_a_few_ms_late_is_keyed(ms):
 
 def test_k4msu_0444_an_answer_later_than_any_scs_answer_is_not_keyed():
     probe = early(46)  # 14.4 ms late
+    # Class B / row 13, k0003 1456.911: Rule 3 makes this c0 copy
+    # readable before 30.684, so it earns X27. The original late-v13
+    # refusal and its physical deadline below are unchanged.
+    held, = [e for s, e in keyed(probe) if s == pytest.approx(30.684, abs=.002)]
+    assert held['word'] == 'X27'
+    read, = [e for e in probe.link_events if e['event'] == 'Keyed'
+             and e['at'] / FS == pytest.approx(30.684, abs=.002)]
+    assert read['ack_identity'] is not None and read['current_slot_accepted']
+    assert any(h['kind'] == Kind.BODY and h.get('crc_ok')
+               and h['onset_sample']/FS == pytest.approx(29.759, abs=.002)
+               and h['received_at_sample'] < read['at'] for h in probe.heard)
     assert not [s for s, e in keyed(probe) if 31.9 < s < 32]
     assert [e for e in probe.link_events
             if e['event'] == 'Refused' and e['at'] / FS == pytest.approx(31.934, abs=.002)]
@@ -295,11 +316,13 @@ def test_ws8eoc_0448_v27s_a_cycle_apart_end_the_long_grid_of_an_unheard_burst():
         == [(Kind.BODY, 0x40)]
     refused = [e['at'] / FS for e in probe.link_events if e['event'] == 'Refused' and 31 < e['at'] / FS < 59]
     assert not refused
-    # The run behind our request is its grant: v13/A 0.325 s after the
-    # second V27, never the request again (k0003 1462.187; w0913 512.806).
+    # Row 26: 30.361's V27 answers the replay's repeated request at 29.437.
+    # G2 takes that direct grant without waiting for the second V27.
+    assert [(e['kind'], e['status']) for s, e in keyed(probe)
+            if s == pytest.approx(29.437, abs=.002)] == [(Kind.BODY, 0x40)]
     after = [(s, e) for s, e in keyed(probe) if 30 < s < 59]
     at, first = after[0]
-    assert at == pytest.approx(31.611 + .325, abs=.003)
+    assert at == pytest.approx(30.361 + .325, abs=.003)
     assert (first['kind'], first['value'], first['header']) == (Kind.SHORT, 13, 'A')
     assert not [s for s, e in after if e['kind'] == Kind.WORD or e['kind'] == Kind.BODY]
 
@@ -324,30 +347,30 @@ def k4msu_0727():
         return owed.replay('k4msu-80-1212-0727', BASE, queued=(74.0, BODY))
 
 
-def test_k4msu_0727_an_unanswered_first_body_draws_v13_in_the_next_slot():
-    # A first body with nothing heard is followed by v13/A 1.250 s later
-    # (o0802 1716.160-1717.410, k0003 1524.911-1526.161), the slot the
-    # gateway's second request + 0.925 also names.
+def test_k4msu_0727_an_ungranted_counter_body_repeats_the_request():
+    # Class B, rows 22/28/30: k0003 1460.011 -> 1460.937
+    # still waits for V27. K4MSU 77.859 is a counter, not that grant.
     after = [(s, e) for s, e in keyed(k4msu_0727()) if s > 78]
-    (at, body), (slot, short) = after[:2]
+    (at, body), (slot, request) = after[:2]
     assert at == pytest.approx(FIRST_BODY, abs=.002)
     assert (body['kind'], body['status'], bytes.fromhex(body['payload'])) == (Kind.BODY, 0, BODY)
     assert slot == pytest.approx(FIRST_BODY + 1.25, abs=.002)
-    assert (short['kind'], short['value'], short['header']) == (Kind.SHORT, 13, 'A')
+    assert body['state'] == State.IRS_BREAKIN
+    assert (request['kind'], request['status'], request['payload'], request['state']) == (
+        Kind.BODY, 0x40, '', State.IRS_BREAKIN)
 
 
 def test_k4msu_0727_the_v27_behind_our_first_body_draws_v13_and_no_body():
-    # The gateway's V27 at 80.959 stood on the slot after our v13/A and is
-    # the same register: v13/B 0.325 s after it, then the rungs below
-    # (k0003 1526.161-1527.411; mon 4000.717). Every V27 of the run is read.
+    # Class B, rows 22/26/28: V27 at 80.959 grants the outstanding
+    # request; its first rung is A (k0003 1461.861 -> 1462.187).
     probe = k4msu_0727()
     after = [(s, e) for s, e in keyed(probe) if s > FIRST_V27]
     at, rung = after[0]
     assert at == pytest.approx(FIRST_V27 + .325, abs=.002)
-    assert (rung['kind'], rung['value'], rung['header']) == (Kind.SHORT, 13, 'B')
+    assert (rung['kind'], rung['value'], rung['header']) == (Kind.SHORT, 13, 'A')
     assert not [s for s, e in after if e['kind'] == Kind.BODY and e['status'] == 0]
     read = {round(e['at'] / FS, 1) for e in probe.link_events if e['event'] == 'IssAck'}
-    assert {81.0, 82.2, 83.5, 84.7} <= read
+    assert {82.2, 83.5, 84.7} <= read
 
 
 @cache
@@ -377,16 +400,29 @@ def test_k4msu_0727_our_closing_shorts_alternate_headers():
     # w0913 524.336, k0006 1626.136, S1 115.480, S2 121.480, S5b 36.920); no
     # tape repeats one. Its copies follow the robust-short rule and alternate
     # A and B (K4MSU-80 12-11 11.308, 12.558). On air all three went on A.
-    closing = [e['header'] for s, e in keyed(k4msu_0727())
+    budget = P4Turn.retry_budget
+
+    def recorded_budget(machine):
+        repeats, limit = budget(machine)
+        # Class B, rows 7/34: the old twelve-copy
+        # floor is conditional history for the v37 header check, not
+        # stock exhaustion authority. FAILDOWN pins thirty separately.
+        if machine._data_packet is not None and machine._data_packet.kind == Kind.CHIRP:
+            limit = 12
+        return repeats, limit
+
+    with patch.object(P4Turn, 'retry_budget', recorded_budget):
+        probe = k4msu_0727.__wrapped__()
+    closing = [e['header'] for s, e in keyed(probe)
                if e['kind'] == Kind.SHORT and e['value'] == 37]
     assert closing == ['A', 'B', 'A']
 
 
-def test_k4msu_0727_the_counter_request_that_draws_our_data_is_a_turn():
-    # Our data body at 78.784 went as granted sender; the mail result reads
-    # the turn from this event.
+def test_k4msu_0727_only_v27_grants_the_counter_request():
+    # Class B, rows 22/26/28: the 77.859 counter permits our
+    # 78.784 body; V27 at 80.959 grants the sending turn.
     turns = [e for e in k4msu_0727().link_events if e['event'] == 'turn']
-    assert turns and turns[0]['at'] / FS == pytest.approx(77.859, abs=.01)
+    assert turns and (turns[0]['word'], turns[0]['at']/FS) == ('V27', pytest.approx(80.959, abs=.002))
 
 
 # K4MSU 12:52Z and WS8EOC 12:59Z. The host's stream: the proposal, queued
@@ -455,12 +491,28 @@ def test_k4msu_1252_no_proposal_byte_goes_twice():
     assert not [p for p in sent_after if p and p in proposal or b'FC EM' in p]
 
 
+@pytest.fixture(autouse=True)
+def cold_permutation_cache(monkeypatch):
+    # These replays must not depend on this machine's SL6-10 permutation
+    # cache: with it cold the speed ladder tops out at SL5, as on any host
+    # that has not prewarmed.
+    monkeypatch.setattr(p4longrates, 'available', lambda level: level == 5)
+
+
 @cache
 def k4msu_1252_as_flown(seconds=230):
     # The flight's own path to 89.383: the Y27 body at 88.458 unread and the
     # long it answered kept, so the gateway's later bursts answer the keys
     # they answered on air.
     after = P4Receiver._body
+    receive_y27 = getattr(P4Turn, '_receive_y27', None)
+
+    def recorded_prefix(machine, reg):
+        # Class B / captured 88.458 -> 89.383 counter prelude:
+        # the suffix answers that old BODY, not the new row-25 V27.
+        if abs(reg.observation.stream_sample-round(88.458*FS)) < FS//50:
+            return
+        return receive_y27(machine, reg) if receive_y27 is not None else None
 
     def unread(receiver, head, frame, *args, **kwargs):
         if abs(head.stream_sample - round(88.458 * FS)) < FS // 50:
@@ -468,33 +520,34 @@ def k4msu_1252_as_flown(seconds=230):
         return after(receiver, head, frame, *args, **kwargs)
 
     with patch.object(P4Turn, '_offer_taken', lambda machine, obs: False), \
+            patch.object(P4Turn, '_receive_y27', recorded_prefix, create=True), \
             patch.object(P4Receiver, '_body', unread):
         return k4msu_1252.__wrapped__(seconds)
 
 
 def test_k4msu_1252_a_plain_word_to_our_last_long_draws_fill_offering_the_turn():
-    # On air the final 0x40 long drew V27 at 212.754; we keyed nothing at
-    # 213.082 and then V27 every 3.75 s into the gateway's long slots, which
-    # it answered with Z27 22 times. Here, behind the bytes the flight keyed
-    # twice and stepped up a form on each T27, the final long at 164.332
-    # draws a plain word. An SCS
-    # sender that has sent everything in longs keys fill with the offer bit,
-    # next counter, same form, every 3.75 s until it is asked (K4MSU 12:52Z
-    # 71.008 c1 0x41; WS8EOC-40 12-12 14:23Z 162.858 c3 0x43 eight times).
+    # Class B, S2 63-86: the old unconditional post-T plain takes made
+    # this counterfactual suffix finish at 164.332 in SL5. Opposite V
+    # now retains the trial source; empty-trial lowering is inference.
     probe, _ = k4msu_1252_as_flown()
+    tail = host_stream('k4msu-80-1212-1252')[1][-30:]
     final = [(s, e) for s, e in keyed(probe, Kind.LONG)
-             if e['status'] & 0x60 == 0x40 and e.get('payload')]
-    assert final and final[-1][0] == pytest.approx(164.332, abs=.002)
-    level = final[-1][1].get('level')
-    after = [(s, e) for s, e in keyed(probe) if s > 165]
-    assert len(after) >= 5
-    assert [s for s, _ in after] == pytest.approx([168.082 + 3.75 * k for k in range(len(after))],
-                                                  abs=.002)
-    assert after[0][1]['status'] == 0x40 | (final[-1][1]['status'] + 1) & 3
-    for _, e in after:
-        assert e['kind'] == Kind.LONG and e['status'] & 0x60 == 0x40
-        assert not bytes.fromhex(e.get('payload') or '')
-        assert e.get('level') == level
+             if s > 180 and e['status'] & 0x60 == 0x40 and e.get('payload')]
+    assert [s for s, _ in final] == pytest.approx([190.582, 194.332, 198.082], abs=.002)
+    assert [(e['level'], e['status'], bytes.fromhex(e['payload'])) for _, e in final] == [
+        (4, 0x42, tail), (4, 0x42, tail), (3, 0x42, tail)]
+    after = [(s, e) for s, e in keyed(probe) if s > 199]
+    assert [s for s, _ in after] == pytest.approx([201.832 + 3.75*k for k in range(8)], abs=.002)
+    assert [e['level'] for _, e in after] == [3, 4, 4, 3, 2, None, None, None]
+    assert [e['status'] for _, e in after] == [0x43] + [0x40]*7
+    assert [e['kind'] for _, e in after] == [Kind.LONG]*5 + [Kind.CHIRP]*3
+    assert all(not bytes.fromhex(e.get('payload') or '') for _, e in after)
+    assert after[0][1]['status'] & 3 == ((final[-1][1]['status'] + 1) & 3)
+    # The late V rejects the empty SL4 trial at c0; the following Z27s
+    # retain c0 through SL2 and chirp. No source or counter is credited.
+    assert any(e['event'] == 'IssAck' and e['word'] == 'V27'
+               and e['at']/FS == pytest.approx(212.754, abs=.003)
+               and e['verdict'] == 'refused' for e in probe.link_events)
 
 
 def test_k4msu_1252_a_second_t27_to_a_long_draws_the_same_bytes_again():

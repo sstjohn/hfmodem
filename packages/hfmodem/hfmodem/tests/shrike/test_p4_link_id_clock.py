@@ -20,7 +20,8 @@ from hfmodem.tests.shrike.test_grid import _Rig
 
 def closing_cw(tx, stream, tmp_path):
     clock = Clock()
-    clock.audio, clock.limit = stream.audio, len(stream.audio)
+    clock.audio = np.pad(stream.audio, (0, 10 * FS))
+    clock.limit = len(clock.audio)
     clock._advance(stream.pos)
     clock.pos = stream.pos
     cw = onair.RadioTx(_Rig(), transmit=True, outdir=tmp_path, settle=tx.settle)
@@ -31,6 +32,13 @@ def closing_cw(tx, stream, tmp_path):
     assert tx.p4_probe.id[-1]['kind'] == 'cw'
     assert not tx.p4_probe.result()['missing_closing_id']
     return tx.p4_probe.id[-1]['end_sample']
+
+
+def completed_id_close(machine, now):
+    # Class B / rows 47–51 and standing rule, N5TW 21:17Z: the
+    # former ID-only close had no stock tape; these controls have a mail end.
+    machine.app_done = True
+    machine.close_for_identification(now)
 
 
 @pytest.mark.parametrize('refresh', [False, True])
@@ -74,6 +82,11 @@ def test_long_arm_closes_and_finishes_real_cw_before_id_deadline(tmp_path, monke
             m._begin_data_turn(m.next_raster(now))
             from hfmodem.shrike.p4waveforms import prepare
             prepare(probe.link_waveforms, m)
+        clocks = [e for e in probe.link_events if e['event'] == 'IdClock']
+        if clocks and now >= clocks[-1]['close_at_sample']:
+            # Class B / standing rule: only the declared application end
+            # authorizes these ID-close controls, not the clock by itself.
+            m.app_done = True
         return result
 
     monkeypatch.setattr(P4Turn, 'seed_opening', seed)
@@ -103,7 +116,7 @@ def test_id_close_keeps_the_accepted_reply_on_its_grid_slot():
     ack = m.decide(round(.846*FS))
     assert ack.kind == Kind.WORD and ack.word == 'X27'
     assert ack.stream_sample == round(.920*FS)
-    m.close_for_identification(round(.846*FS))
+    completed_id_close(m, round(.846*FS))
     sent = m.keyed()
     assert (sent.kind, sent.word, sent.stream_sample) == (ack.kind, ack.word, ack.stream_sample)
 
@@ -183,7 +196,7 @@ def test_failed_closing_cw_is_not_reported_as_identified(tmp_path, monkeypatch, 
 def test_id_close_acquires_the_turn_without_queued_application_bytes(data):
     m, a = machine(role='irs', data=data)
     m.observe(body(0), now=round(.8*FS))
-    m.close_for_identification(round(.8*FS))
+    completed_id_close(m, round(.8*FS))
     request = m.decide(round(.846*FS))
     assert request.kind == Kind.BODY and request.status == 0x40
     assert request.stream_sample == round(.920*FS)
@@ -191,7 +204,7 @@ def test_id_close_acquires_the_turn_without_queued_application_bytes(data):
     grant_at = request.stream_sample+round(.930*FS)
     m.observe(body(grant_at, b'', 0x40), now=grant_at+round(.8*FS))
     m.decide(grant_at+round(.846*FS))
-    m.close_for_identification(grant_at+round(.846*FS))
+    completed_id_close(m, grant_at+round(.846*FS))
     close = m.keyed()
     assert close.kind == Kind.BODY and close.status == 0x20
     m.silence(close.stream_sample+FS)
@@ -206,7 +219,7 @@ def test_id_close_retires_the_peer_watch_instead_of_waiting_for_reoffer():
     m, a = machine(role='irs', data='long')
     m.peer_watch = PeerWatch(0, round(3.75*FS), 0., 1, attempts=4, last_attempt=FS)
     m.next_offer_at = 21*FS
-    m.close_for_identification(FS)
+    completed_id_close(m, FS)
     assert m.peer_watch is None and m.next_offer_at is None
     assert m.app_done and m._wants_turn()
 
@@ -247,19 +260,28 @@ def test_unlimited_receive_hold_finishes_its_reply_then_releases_for_cw(tmp_path
     monkeypatch.setattr(P4Turn, 'seed_opening', seed)
     onair._run_p4_link(tx, stream, onair._MasterGrid(
         origin, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
-    assert probe.reason == 'identification close timeout'
+    # Class B / rows 34/46 and standing rule, N5TW 21:17Z: decoded
+    # controls cannot authorize the former untaped ID-clock teardown.
+    assert probe.reason == 'capture ended'
     clock = next(e for e in probe.link_events if e['event'] == 'IdClock')
-    assert clock['release_at_sample'] <= stream.pos < clock['release_at_sample']+round(clock['packet_seconds']*FS)
+    assert stream.pos >= clock['release_at_sample']+round(clock['packet_seconds']*FS)
     assert clock['close_seconds'] >= CLOSE_TIMEOUT_S+clock['packet_seconds']
     if refused:
         assert len(refusals) > 2 and all(e['audio_start'] < 540*FS for e in probe.emissions)
     replies = probe.emissions[1:]
-    # Never the same word twice running to a decoded v53 (WS8EOC-80 12-11 06:02Z).
-    assert replies and all(e['word'] == ('U27', 'X27')[k % 2] for k, e in enumerate(replies))
-    assert len(replies) == round((replies[-1]['audio_start']-replies[0]['audio_start'])/60000)+1
-    assert all(abs(e['audio_start']-(first+k*60000+round(.920*FS))) < round(.035*FS)
-               for k, e in enumerate(replies))
-    assert closing_cw(tx, stream, tmp_path) < 600*FS
+    # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+    # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
+    last_answer = first + ((645 * FS - first - 1) // 60000) * 60000 + round(.920 * FS)
+    checked = [e for e in replies if e['audio_start'] <= last_answer + round(.035 * FS)]
+    assert checked and all(e['word'] == 'U27' for e in checked)
+    assert all(e['word'] == checked[-1]['word'] for e in replies[len(checked):])
+    expected = [first+round(.920*FS)]
+    expected += list(range(first+round(4.656*FS), replies[-1]['audio_start']+round(.035*FS),
+                           round(3.75*FS)))
+    assert len(replies) == len(expected)
+    assert all(abs(e['audio_start']-at) < round(.035*FS)
+               for e, at in zip(replies, expected))
+    assert closing_cw(tx, stream, tmp_path) > 600*FS
 
 
 @pytest.mark.parametrize('kind', [Kind.NORMAL, Kind.LONG])
@@ -519,8 +541,14 @@ def test_close_expiry_drains_a_deferred_reply(kind, crossing):
     assert m.decide(max(end, due+1)) is None and m.state != State.DOWN
     if kind == Kind.LONG and crossing == 'receive':
         assert m.decide(end+round(3.75*FS)) is None and m.state != State.DOWN
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: this synthetic close drain never observes the
+    # later slot's packet. It drains our last keyed V27, cancelling the take.
     reply = m.decide(later-m.lead)
-    assert reply is not None and (reply.word, reply.stream_sample) == ('X27', later)
+    assert reply is not None and (reply.word, reply.stream_sample) == ('V27', later)
+    assert reply.ack_identity is None and not reply.current_slot_accepted
+    assert m._deferred is None
+    assert any(e['event'] == 'deferred-answer-cancelled' for e in m.link_events)
     assert m.can_key(reply)
     m.keyed()
     assert m.decide(later+round(.100*FS)) is None and m.state != State.DOWN
@@ -556,6 +584,9 @@ def test_id_release_drains_an_incrementally_acquired_long(tmp_path, monkeypatch,
         m._opening = m._opening_wait = False
         m.state = State.IRS_ANSWER
         rx.clock = None
+        # Class B / rows 47–51 and standing rule: this ID-drain
+        # control has a completed application, unlike N5TW's live opening.
+        m.app_done = True
 
     def acquire(*, now, **kwargs):
         nonlocal acquired

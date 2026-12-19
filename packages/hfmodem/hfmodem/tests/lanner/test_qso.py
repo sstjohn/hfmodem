@@ -394,10 +394,71 @@ def test_afc_holds_the_receive_pair_through_digital_silence(bench):
     assert session.rx_centre == held
 
 
+def test_polarity_steps_from_automatic_to_normal_to_reverse_and_back(bench):
+    loop, keyer, session, out = bench()
+    assert session.polarity == 'normal (auto)'
+    session.toggle_reverse()
+    assert session.polarity == 'normal'
+    session.toggle_reverse()
+    assert session.polarity == 'reverse'
+    session.toggle_reverse()
+    assert session.polarity == 'reverse (auto)'
+    assert 'rtty: reading reverse\n' in said(session, out)
+
+
+def test_a_reversed_station_is_read_and_the_console_says_so(bench):
+    loop, keyer, session, out = bench(14)
+    loop.place(0.5, 'CQ CQ DE K1ABC K1ABC K\n' * 4, mark=2125, space=2295)
+    run(loop, session, 13)
+    assert 'CQ CQ DE K1ABC K1ABC K' in text(session, 'rx')
+    assert session.polarity == 'reverse (auto)'
+    assert 'rtty: reading reverse (auto)' in said(session, out)
+
+
+def test_the_operators_polarity_holds_against_a_reversed_station(bench):
+    loop, keyer, session, out = bench(14)
+    session.toggle_reverse()
+    loop.place(0.5, 'CQ CQ DE K1ABC K1ABC K\n' * 4, mark=2125, space=2295)
+    run(loop, session, 13)
+    assert session.polarity == 'normal'
+    assert 'K1ABC' not in text(session, 'rx')
+
+
+def test_a_strong_station_beyond_the_span_leaves_the_receive_pair_alone(tmp_path):
+    # 2026-12-19: a station 367 Hz above our centre; the unkeyed search paired
+    # its skirts at the span's edge and the receive pair stayed there.
+    sent = 'CQ CQ TEST DE K1ABC K1ABC K1ABC K\n' * 3
+    samples = np.r_[np.zeros(FS // 2), 0.3 * rtty.modulate(sent, mark_hz=2662, space_hz=2492)]
+    replay = ReplayAudio(samples)
+    session = qso.Session(replay, None, QsoLog(tmp_path / 'log.adi', 'W9SSJ'),
+                          mycall='W9SSJ', out=io.StringIO())
+    try:
+        while not replay.exhausted():
+            replay.pump(8)
+            session.step()
+    finally:
+        session.close()
+        session.finish()
+    assert session.rx_centre == qso.CENTRE_HZ
+
+
+def test_tuning_the_dial_brings_the_receive_pair_back_to_our_tones(bench):
+    loop, keyer, session, out = bench(12)
+    session.nudge(25)
+    dials = iter([14_080_370])
+    session._dial_reader = lambda admit: next(dials)
+    session.refresh_dial()
+    assert session.rx_centre == session.tx_centre
+    assert 'receive pair 2210.0 Hz (+0.0 from ours), dial moved' in said(session, out)
+    loop.place(0.5, 'CQ CQ DE K1ABC K1ABC K\n' * 3)
+    run(loop, session, 11)
+    assert 'CQ CQ DE K1ABC K1ABC K' in text(session, 'rx')
+
+
 def test_reverse_and_nudge_move_the_receive_pair_only(bench):
     loop, keyer, session, _ = bench()
     session.toggle_reverse()
-    assert (session.rx_mark, session.rx_space) == (2125, 2295)
+    assert (session.rx_mark, session.rx_space) == (2295, 2125)
     session.nudge(-1)
     assert session.rx_centre == qso.CENTRE_HZ - qso.NUDGE_HZ
     assert (session.tx_mark, session.tx_space) == (2295, 2125)
@@ -1445,3 +1506,70 @@ def test_the_rtty_recording_claims_no_converter_time_the_stamps_lack(bench, host
     run(loop, session, .2)
     uncertainty = session._record_rx._timing['clock_uncertainty_s']
     assert uncertainty is None if host == 'Windows WASAPI' else uncertainty == 0.
+
+
+def test_the_strip_marks_the_receive_pair_and_ours_only_when_they_part(bench):
+    loop, keyer, session, _ = bench()
+    _, marks = session.spectrum(80)
+    assert [letter for _, letter in marks] == ['M', 'S']
+    session.nudge(-3)
+    _, marks = session.spectrum(80)
+    where = {letter: col for col, letter in marks}
+    assert [letter for _, letter in marks] == ['m', 's', 'M', 'S']
+    assert where['m'] - where['M'] == where['s'] - where['S'] == 3
+    session.nudge(3)
+    assert [letter for _, letter in session.spectrum(80)[1]] == ['M', 'S']
+
+
+def over(loop, session, words):
+    for ch in words:
+        session.type(ch)
+    session.turn_over()
+    assert run(loop, session, 8, until=lambda: session.state == 'rx')
+
+
+def test_auto_net_answers_where_the_other_station_is(bench):
+    loop, keyer, session, _ = bench(14)
+    run(loop, session, 1)
+    session.nudge(3)
+    over(loop, session, 'K1ABC DE W9SSJ K')
+    assert session.tx_centre == session.rx_centre == qso.CENTRE_HZ + 30
+    assert [letter for _, letter in session.spectrum(80)[1]] == ['M', 'S']
+
+
+def test_auto_net_holds_our_frequency_while_running_and_log_resets_it(bench):
+    loop, keyer, session, _ = bench(30)
+    run(loop, session, 1)
+    over(loop, session, 'CQ CQ DE W9SSJ K')
+    session.nudge(3)
+    over(loop, session, 'W1AW DE W9SSJ K')
+    assert session.tx_centre == qso.CENTRE_HZ and session.rx_centre == qso.CENTRE_HZ + 30
+    session.commit()
+    over(loop, session, 'K1ABC DE W9SSJ K')
+    assert session.tx_centre == qso.CENTRE_HZ + 30
+
+
+def test_an_explicit_net_setting_holds_through_a_run(bench):
+    loop, keyer, session, out = bench(30)
+    run(loop, session, 1)
+    session.cycle_net()
+    assert session.net == 'on'
+    session.nudge(3)
+    over(loop, session, 'CQ DE W9SSJ K')
+    assert session.tx_centre == qso.CENTRE_HZ + 30
+    session.cycle_net()
+    session.nudge(3)
+    over(loop, session, 'W1AW DE W9SSJ K')
+    assert session.tx_centre == qso.CENTRE_HZ + 30 and session.rx_centre == qso.CENTRE_HZ + 60
+    session.cycle_net()
+    assert session.net == 'auto'
+    assert 'NET off: transmit stays on its tones' in said(session, out)
+
+
+def test_following_stays_inside_the_acquisition_span(bench):
+    loop, keyer, session, _ = bench(14)
+    run(loop, session, 1)
+    session.cycle_net()
+    session.rx_centre = qso.CENTRE_HZ + 400
+    over(loop, session, 'K1ABC DE W9SSJ K')
+    assert session.tx_centre == qso.CENTRE_HZ + qso.ACQUIRE_SPAN_HZ

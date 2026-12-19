@@ -293,10 +293,10 @@ def test_write_inbox_keeps_a_block_it_could_not_read(tmp_path):
 
 
 def test_the_stage_is_readable_while_the_session_is_still_running(caplog):
-    """The 2026-08-28 defect: `summarize` runs at teardown and nowhere else, so an
-    operator watching a live log for `mail:` lines saw none while a W6IDS greeting
-    was already in hand, read that as payload not reaching the application, and
-    stopped the arm at the login with 120 gateway minutes left.
+    """The 2026-08-28 defect: `summarize` runs at teardown and nowhere else, so a live
+    log showed no `mail:` lines while a W6IDS greeting was already in hand, which
+    read as payload not reaching the application, and the arm was stopped at the
+    login with 120 gateway minutes left.
 
     So the pump emits what the session knows about its own progress as it changes:
     the stage, and the events the session was already recording into `log_lines`
@@ -375,7 +375,9 @@ def test_progress_to_stdout_stamps_the_lines_and_gives_the_logger_back(capsys):
     assert (logger.level, logger.handlers) == before
 
 
-@pytest.mark.parametrize("answer,said", [("N", "declined"), ("=", "deferred")])
+@pytest.mark.parametrize("answer,said", [("N", "duplicate (already held by peer)"),
+                                         ("R", "rejected"), ("E", "format error"),
+                                         ("=", "deferred")])
 def test_a_refused_proposal_does_not_read_like_a_carried_one(answer, said):
     """The distinction the old line could not make. `prepared <MID> — delivery
     unconfirmed` printed the same for a gateway that took the message and for

@@ -45,9 +45,12 @@ class StationArdopModem(ModemCore):
         self.recording_positions = recording_positions
         self.core = inherit_boundaries(BesraModem(bandwidth=bandwidth, threaded=False), self)
         self.core.audio_out = transmit
+        self.receive_poll = None
+        self.core.receive_poll = self._poll_receive
         self.clock = clock
         self.ptt_from_station = ptt_from_station
         self.contact = contact
+        self.authority = self.control_fence = None
         self._channel_boundary = contact.receive_boundary if contact is not None else (0, 0)
         self.capture_position = capture_position
         self._observer = None
@@ -104,7 +107,7 @@ class StationArdopModem(ModemCore):
                 or self.state not in (ArdopState.DISC, ArdopState.OFFLINE))
 
     def _aux_done(self, name):
-        if name in ('send_id', 'two_tone_test'):
+        if name in ('send_id', 'two_tone_test', 'fec_send'):
             with self._aux_lock:
                 self._aux_pending -= 1
 
@@ -140,9 +143,10 @@ class StationArdopModem(ModemCore):
             self._advance_generation(max(boundary[1], self.receive_boundary[1]))
             self._channel_boundary = boundary
 
-    def start(self, observer):
+    def start(self, observer, *, authority=None, fence=None):
         if self._thread is not None:
             raise RuntimeError('ARDOP station owner already started')
+        self.authority, self.control_fence = authority, fence
         self._observer = observer
         self._t0 = self.clock()
         self._thread = threading.Thread(target=self._run, name='station-ardop-owner', daemon=True)
@@ -158,7 +162,7 @@ class StationArdopModem(ModemCore):
             self._refresh()
             return result
         future = Future()
-        if name in ('send_id', 'two_tone_test'):
+        if name in ('send_id', 'two_tone_test', 'fec_send'):
             with self._aux_lock:
                 self._aux_pending += 1
         try:
@@ -198,6 +202,30 @@ class StationArdopModem(ModemCore):
             self.core._session._now = now
         return now
 
+    def _poll_receive(self, *, force=False):
+        pending = self.receive_poll(force=force) if self.receive_poll is not None else False
+        for _ in range(128):
+            try:
+                generation, channel_epoch, frames = self._frames.get_nowait()
+            except queue.Empty:
+                break
+            if generation == self.generation and channel_epoch == self.channel_epoch:
+                try:
+                    self._time()
+                    if (not self.active and self.contact is not None
+                            and not self.contact.admit(receive_epoch=channel_epoch,
+                                authority=self.authority, fence=self.control_fence)):
+                        self._advance_generation()
+                        continue
+                    self.core.receive_frames(frames)
+                    self._refresh()
+                except Exception as exc:
+                    self.core.abort()
+                    self._refresh()
+                    if self._observer:
+                        self._observer.modem_fault(f'ARDOP receive failed: {exc}')
+        return pending
+
     def _run(self):
         try:
             while not self._stop.wait(.01):
@@ -217,7 +245,8 @@ class StationArdopModem(ModemCore):
                     if future.set_running_or_notify_cancel():
                         try:
                             self._time()
-                            if name == 'connect' and self.contact is not None and not self.contact.admit():
+                            if name == 'connect' and self.contact is not None and not self.contact.admit(
+                                    authority=self.authority, fence=self.control_fence):
                                 if self.contact.arbiter is None:
                                     raise OSError('station cannot transmit without an arbiter')
                                 raise ValueError('STATION CHANNEL OWNER BUSY')
@@ -232,7 +261,7 @@ class StationArdopModem(ModemCore):
                             # A rejected setting must leave a healthy contact alone.
                             # Failed physical submission instead retires the contact.
                             if (isinstance(exc, OSError)
-                                    and name not in ('send_id', 'two_tone_test')):
+                                    and name not in ('send_id', 'two_tone_test', 'fec_send')):
                                 self.core.abort()
                             self._refresh()
                             future.set_exception(exc)
@@ -240,25 +269,6 @@ class StationArdopModem(ModemCore):
                             self._aux_done(name)
                     else:
                         self._aux_done(name)
-                for _ in range(128):
-                    try:
-                        generation, channel_epoch, frames = self._frames.get_nowait()
-                    except queue.Empty:
-                        break
-                    if generation == self.generation and channel_epoch == self.channel_epoch:
-                        try:
-                            self._time()
-                            if (not self.active and self.contact is not None
-                                    and not self.contact.admit(receive_epoch=channel_epoch)):
-                                self._advance_generation()
-                                continue
-                            self.core.receive_frames(frames)
-                            self._refresh()
-                        except Exception as exc:
-                            self.core.abort()
-                            self._refresh()
-                            if self._observer:
-                                self._observer.modem_fault(f'ARDOP receive failed: {exc}')
                 try:
                     self.core.tick(self._time())
                     self._refresh()
@@ -279,6 +289,10 @@ class StationArdopModem(ModemCore):
                     future.set_exception(ConnectionAbortedError('ARDOP owner stopped'))
                 self._aux_done(name)
 
+    @property
+    def stopped(self):
+        return self._stop.is_set()
+
     def stop(self):
         self._stop.set()
         if self._thread is not None:
@@ -289,6 +303,7 @@ class StationArdopModem(ModemCore):
         self._observer = None
 
     def set_mycall(self, value): return self._call('set_mycall', value)
+    def set_myaux(self, calls): return self._call('set_myaux', tuple(calls))
     def set_gridsquare(self, value): return self._call('set_gridsquare', value)
     def set_listen(self, value): return self._call('set_listen', value)
     def set_protocolmode(self, value): return self._call('set_protocolmode', value)
@@ -307,5 +322,7 @@ class StationArdopModem(ModemCore):
     def abort(self): return self._call('abort')
     def purge_buffer(self): return self._call('purge_buffer')
     def break_link(self): return self._call('break_link')
+    def fec_send(self, on, mode, repeats, identify):
+        return self._call('fec_send', on, mode, repeats, identify)
     def send_id(self): return self._call('send_id')
     def two_tone_test(self): return self._call('two_tone_test')

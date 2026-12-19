@@ -36,8 +36,9 @@ def test_checked_long_delivers_once_and_answers_each_copy_on_long_deadline(statu
     m, queue = machine(role='irs', data='body')
     received = []
     m.adapter.host = SimpleNamespace(deliver=received.append, supervisor=lambda *a: None)
-    # The copy draws the word not keyed last (mon 4068.219).
-    for at, expected in [(FS, 'X27'), (FS+round(3.75*FS), 'V27')]:
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: the copy
+    # still needs the X27 that took the first long.
+    for at, expected in [(FS, 'X27'), (FS+round(3.75*FS), 'X27')]:
         m.observe(long(at, status), now=at+round(3.30*FS))
         p = m.decide(at+round(3.4*FS)-m.lead)
         assert p.word == expected and p.stream_sample == at+round(3.4*FS)
@@ -72,7 +73,13 @@ def test_unsupported_long_source_is_terminal_without_delivering_bytes():
     m.observe(long(status=4), now=FS+round(3.30*FS))
     assert m.adapter.failure == 'unsupported P4 source status 0x04'
     assert not received
-    assert m.state == State.IRS_CLOSE
+    # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z:
+    # the failure closes nothing; the long still draws V27 on its own
+    # deadline, taking nothing.
+    p = m.decide(FS+round(3.4*FS)-m.lead)
+    assert (p.kind, p.word, p.state, p.stream_sample) == (
+        Kind.WORD, 'V27', State.IRS_ANSWER, FS+round(3.4*FS))
+    assert m.close_context is None and not m.app_done
 
 
 def test_long_family_only_hold_experiment_retains_its_existing_answer():
@@ -116,5 +123,5 @@ def test_late_checked_long_delivers_once_but_waits_for_a_timely_repeat(late_samp
     at = FS+round(3.75*FS)
     m.observe(long(at), now=at+round(3.30*FS))
     p = m.decide(at+round(3.4*FS)-m.lead)
-    assert p.word == ('V27' if answer else 'X27') and p.stream_sample == at+round(3.4*FS)
+    assert p.word == 'X27' and p.stream_sample == at+round(3.4*FS)
     assert received == [b'gateway long data']

@@ -19,9 +19,9 @@ shown in a detail view, must come from that contact’s own logs and use
 
 Publication requires a reviewed, original contact that moved mail: a Winlink
 message sent with the far end's `FF` or a destination receipt, or received. A
-VARA chat contact must move a file: a VARA chat file or VMail completed in either
-direction and confirmed in the session record. Peer frames, controls, a
-greeting and an acknowledged close alone do not qualify. A proposal, FS
+VARA chat contact must move mail or a file: a VARA chat file, VMail or email
+completed in either direction and confirmed in the session record. Peer frames,
+controls, a greeting and an acknowledged close alone do not qualify. A proposal, FS
 acceptance, prepared body or locally printed upgrade does not establish a
 completed transfer. `import_logbook.py` and `recover_logbook.py` apply this
 rule. Contacts published under the former peer-frame rule are retired and
@@ -118,7 +118,7 @@ Existing `site/examples` audio stays in place. New audio is never copied into
 hfmodem's Git tree or built site. Assets with `store: "audio"` are pinned by
 relative path, exact byte count and SHA-256 in the catalogue.
 
-The operator-approved publication lives in Cloudflare R2 bucket `hfmodem-audio`
+The publication lives in Cloudflare R2 bucket `hfmodem-audio`
 (account `0eeb04549c16550c6de403e92d6447ea`), served at
 `https://audio.ssj.lol/`. The durable local export is
 `/path/to/media`; keep recordings and derivatives outside Git.
@@ -161,12 +161,252 @@ keeps transcript text private and uses only the finalized receive lane for
 indexed recordings. When that lane has multiple segments, a private staged WAV
 preserves the sample clock by filling only indexed gaps with silence.
 
+For an original VARA chat session, use `--chat-session PATH` and
+`--evidence-directory PATH` with the same source and audio directories. The
+source tree must retain the session events, host receipts, console and modem
+logs, native contact provenance and receive recording index. Separate contacts
+keep separate `varac-SESSION-N` identities. Only finalized receive segments
+inside each native sample window are used; indexed gaps remain silence. The
+private evidence directory receives an unshipped `evidence-map.json`; set
+`HFMODEM_DATA_DIR` to it for replay and spectrum generation.
+
+Email send completion requires an outbound `<SM>` envelope followed by received
+`<SMR>` and `<ER>` in that contact. A complete received `<SM><FRM:...><SBJ:...><MSG:...>`
+also establishes mail movement, including the retained length-warning case.
+These rules are observed in `20261216T054431152323Z/events.jsonl` lines 92,
+103, 108 and 194; other malformed-message warnings are unobserved. Keep that
+warning in the selected radio transcript. As with earlier chat selections,
+message bodies may show, but addressing and subject envelopes are omitted;
+embedded addresses are marked `[address withheld]`. This does not authorize
+publication of private mailbox evidence or background logs.
+
 Existing derivatives are reused; regeneration requires `--overwrite`. Keep the
 already pinned P1 listening derivatives at their catalogue paths in the audio
 directory. Publish only the selected `store: "audio"` paths of admitted entries
 regardless of software release. A full source WAV is never substituted for a missing
 attributable recording. Where only a remote witness survives it is labelled as
 such. Contacts without attributable audio show no listening control.
+
+The December 16 Winlink Wednesday selections retain one completed send each:
+WS8EOC on PACTOR-4 at 14:56:38Z, NS0A on VARA at 15:26:02Z, and W6IDS on ARDOP
+at 15:30:48Z. Each has the gateway's FF after the body. PACTOR's original
+CRC-valid FF and keyed FQ establish mail completion despite the interrupted
+link close; FS Y alone does not. VARA's local close leaves the peer receipt
+unconfirmed. ARDOP records END and the completed-close summary. No destination
+receipt is claimed. The pages retain derived transaction summaries, without
+address or subject envelopes.
+
+The PACTOR receive lane is closed but its sealed WAV retains a pending name.
+Its complete extent journal verifies all 8,724,352 samples at 48 kHz; the
+private staged source preserves the exact WAV bytes. The catalogue pins both
+the source and journal. VARA's receive recording starts at 15:26:25Z within
+the selected run, and its original transcript names that recording. New audio
+and spectrum derivatives remain in the durable local stores until release
+publication.
+
+The December 19 contacts each sent a message that the destination mailbox
+holds; through 15:42Z no CMS FF was logged for any of them. 02:05:21Z K4MSU (PACTOR-3, dial
+3593.5 kHz) sent 5SQAHFLS2H9S; 436 of the 4,654 compressed bytes of the reply
+VS0JY3CA4NP3 arrived, and the P3 terminal acknowledgment confirmed the close.
+02:17:56Z WS8EOC (PACTOR-3, dial 3595.0 kHz) sent 40TC0WV3Y8JY and received
+VS0JY3CA4NP3 in full (EOT 0xC4) before a confirmed close. 04:52:29Z K4MSU
+(PACTOR-4, dial 3593.5 kHz) sent QQYYRMG3UIWN; 499 of the 4,658 compressed bytes
+of the reply UF8GU0GJ2Y72 arrived before the link dropped, and no close is
+claimed. 06:15:37Z VE3KPG (PACTOR-3, dial 7089.5 kHz) sent SKD7O4VP8WOT,
+answered FS !499 and received the remaining 4,159 bytes of UF8GU0GJ2Y72, a B2F
+resume across two contacts. The client logged it not received; the 499 and
+4,159 bytes, both reconstructed from logged source bytes, decompress to the full
+12,488-byte message with its B2F checksum (EOT 0x61), MID and subject verified,
+so the 06:15Z entry counts it as received. 15:42:29Z VE3KPG (PACTOR-3, dial
+7089.5 kHz) sent DMC0CUGDHNP2 and received UF8GU0GJ2Y72 again and
+CLHEKHZCRG7N, both reconstructed and verified from logged source bytes (EOT 0x19
+and 0x3F); that UF8GU0GJ2Y72 is byte-identical to the 06:15Z reconstruction.
+The session ended with transfer unconfirmed, so no close is claimed. 16:45:07Z
+VE3KPG (PACTOR-4, dial 7089.5 kHz) sent PTGZVBTHTU4R (4,839 message bytes, 4,790
+compressed) and 16:49:45Z VE3KPG (PACTOR-3, dial 7089.5 kHz) sent 4XO6EL1V8NEM
+(17,132 message bytes, 17,144 compressed in 69 blocks); in each the gateway sent
+FF after the body. The 16:45Z link dropped at 16:48:46Z with no confirmed close;
+the final P3 terminal acknowledgment confirmed the 16:49Z close. On 20 m, each
+over PACTOR-3 with 1,644 compressed bytes in 7 blocks, 16:56:31Z KB2PCN-8 (dial
+14108.0 kHz) sent MX35E0NMHZA5 and 17:06:42Z VE1YZ (dial 14112.5 kHz) sent
+PNNU2EYKSIPU, each with the gateway's FF and a confirmed close, and 17:11:38Z
+N5TRS (dial 14101.7 kHz) sent UEU93PZVSR4A with no FF logged and no confirmed
+close. The other nine calls from 17:01Z to 17:28Z moved no mail and are held. The 04:52Z,
+06:15Z and 15:42Z sessions retain no native arm directory, and every December 19
+entry pins its launcher transcript. Sessions in the same windows that moved no mail
+are held in `candidates` with their reasons, including FS-accepted sends that
+never reached the mailbox and two VARA chat sessions without a completed file or
+VMail.
+
+The December 18 afternoon contacts on 40 m each moved mail in both directions or
+sent a long message with a destination receipt. 16:00:11Z K4MSU (PACTOR-4, dial
+7101.0 kHz) is the first PACTOR-4 session to both send and receive: U9DCYXIZC5W0
+was accepted with FS Y at 16:02:38Z, and DIHBEY6IC3P3 (11,751 message bytes,
+4,330 compressed bytes in 18 blocks) was received in full at 16:11:35Z. Our FF
+then met a Z27 refusal loop and the operator stopped the link; no close is
+claimed and no destination receipt is counted for the send. 16:49:07Z WS8EOC
+(PACTOR-3, dial 7100.0 kHz) sent 3LPXYQKGR8NK, FS Y at 16:50:06Z and FQ at
+16:51:04Z; the gateway also offered DIHBEY6IC3P3, which we refused as already
+held. Four more robust-call PACTOR-3 contacts follow: VE3KPG 16:54:21Z, WS8EOC
+17:09:28Z (one SL3 long packet arrived 11 times while our acknowledgements went
+unheard), VE3KPG 17:39:38Z (VE3KPG answered one of our break-ins with CS5, so
+the turn reopened at SL5, which is rare for us) and WS8EOC 17:47:01Z. Each of the five PACTOR-3 sends has a
+destination receipt: the mailbox holds the message, and for the first four the
+operator's reply, received in the next contact, confirms it as well. Received messages were
+reconstructed from the logged source bytes, with B2F checksum, MID, subject and
+length verified. A CMS FQ without FF is recorded as delivery unconfirmed by the
+CMS; only the 16:49:07Z and 17:47:01Z contacts have a final P3 terminal
+acknowledgment, and the others claim no radio close. Payload bytes are retained
+uncensored; spectra use the documented image publication path and audio stays local.
+
+The December 18 07:05:44Z VE3KPG contact on 80 m (dial 3583.5 kHz,
+centre 3585.0 kHz) used a robust call bridged through PACTOR-2 into
+PACTOR-3, through RMS Trimode 1.4.4.9 (FN04VE). It received
+HUTT7X0LATTE, `Fwd: lorem test 2`, at 07:10:14Z. Reconstruction of the
+logged source stream verifies 4,323 compressed bytes in 18 B2F blocks,
+EOT checksum 0xB7 (sum modulo 256 = 0), and the full 11,751-byte
+message with its MID and subject. VE3KPG sent FQ at 07:10:27Z;
+`session ended: the mail exchange completed in cycle 86`, and the final
+P3 terminal acknowledgment confirmed the radio close. The entry counts
+one received, zero sent and no destination receipt. The finalized capture
+contains 12,658,816 samples at 48 kHz (263.725333 seconds). Portable
+evidence retains actual payload bytes uncensored, including retries.
+Original capture identity and segment metadata bind the relocated clock;
+original transmit sample counters establish local transmission timing.
+Listening audio stays local; the spectrum uses the documented image
+publication path. The operator's standing rule admits every contact that
+moved mail.
+
+The December 18 06:55:09Z K4MSU contact on 80 m (dial 3593.5 kHz,
+centre 3595.0 kHz) used a robust call bridged through PACTOR-2 into
+PACTOR-3. UELVVKGGW7PW was accepted with FS Y at 06:57:06Z:
+6,957 message bytes compressed to 3,632 bytes in 15 blocks. FS Y establishes
+acceptance. After the body, the host recorded `acknowledged=3863` in the
+`their turn` phase, and K4MSU proposed `FC EM HUTT7X0LATTE 11751 4323 0`.
+That in-session evidence supports receipt of our message by K4MSU. The
+operator separately confirms “long message received” and approved this
+contact for the logbook. No far-end FF or CMS onward delivery confirmation
+was logged; no destination receipt is counted. At 07:04:10Z HUTT7X0LATTE
+receive failed: “began 0x31, not SOH — the link delivered this message short
+of its head”. The session ended with transfer unconfirmed. The client’s
+body-prepared/no-FF summary is retained alongside the reviewed send evidence;
+no completed receive or confirmed radio close is claimed. The entry counts
+one sent and zero received. The finalized receive capture contains
+25,402,496 samples at 48 kHz (529.218667 seconds). Portable evidence retains
+actual payload bytes uncensored, including retries. Listening audio stays
+local; the spectrum uses the documented image publication path.
+
+The December 18 06:27:28Z VE3KPG contact on 80 m (dial 3583.5 kHz,
+centre 3585.0 kHz) used a robust call, bridged through PACTOR-2 into
+PACTOR-3, and sent D4M4X9HGJKP5: 6,960 message bytes compressed to
+3,637 bytes in 15 blocks. FS Y was accepted at 06:29:09Z. FS Y alone is
+acceptance, not proof of body receipt. After the body transmission the host
+recorded `acknowledged=3887` in the `their turn` mail phase, and CRC-valid
+received frames carried VE3KPG's own proposal,
+`FC EM HUTT7X0LATTE 11751 4323 0`. Together these support receipt of our
+message by VE3KPG before the turn reversed; no FF or CMS onward delivery
+confirmation was logged. The original client summary conservatively says
+body prepared and no FF; the reviewed outcome retains that distinction.
+Only 3,760 of HUTT7X0LATTE's 4,323 compressed bytes arrived. Our IRS
+acknowledgements looped after an unconfirmed CS4 speed-up. The link dropped
+with `session ended: operator QRT identification deadline`; no completed
+receive or confirmed radio close is claimed. The operator approved it:
+“that one can go in the logbook with link dropped.” The entry counts one
+sent, zero received and no destination receipt. The finalized receive capture
+contains 22,672,000 samples at 48 kHz (472.333333 seconds). Portable evidence
+retains actual payload bytes uncensored, including retries. Original capture
+identity and segment metadata bind the relocated clock; original transmit
+sample counters establish local transmission timing. Audio stays local.
+
+The December 18 05:42:01Z contact with VE3KPG (FN04VE), on 80 m
+(dial 3583.5 kHz, centre 3585.0 kHz), sent one message through RMS Trimode
+1.4.4.9 over PACTOR-4: `PACTOR long test`, MID EX4DKMF7YHBJ, 6,951 message
+bytes compressed to 3,633 bytes in 15 blocks. FS Y was logged at 05:43:44Z;
+VE3KPG later sent FF after the whole message and we sent FQ. CMS onward
+delivery is unconfirmed in-session. The log records the sender climbing the
+P4 long ladder as VE3KPG asked up with T27: long payloads went
+40 → 69 → 141 → 203 → 513 → 1,031 bytes, then the final 566-byte packet.
+The link ended on our close deadline (`LINK DOWN: close deadline`), not a
+confirmed radio close. The operator approved this contact for the logbook.
+The entry counts one sent, zero received and no destination receipt.
+The finalized receive capture contains 9,174,784 samples at 48 kHz
+(191.141333 seconds). Portable evidence retains actual decoded and transmitted
+payload bytes uncensored, including retries. Unchanged FLAC bytes are staged
+privately; capture UUID and original segment metadata bind the relocated clock.
+Original transmit sample counters and exact received P4 payload/status/time
+matches establish sender attribution; no automatic whole-lane comparison is claimed.
+
+The December 18 02:24:55Z contact with VE3KPG (FN04VE), on 40 m,
+received two messages through RMS Trimode 1.4.4.9 over mostly PACTOR-4 normal
+shorts with some longs. The public bulletin `Winlink Wednesday Roster Published
+(16 December 2026, Episode #536)` (MID 8I2XNWW9SZ6E) contains 1,358 message
+bytes, compressed to 722 bytes; the client logged receiving at 02:27:17.934Z
+and received at 02:27:48.844Z (30.910 seconds). `Fwd: lorem test 2`
+(MID EUV420OFY3VP) contains 11,750 message bytes, compressed to 4,325 bytes;
+receiving at 02:27:52.586Z and received at 02:30:31.349Z (158.763 seconds).
+Reconstruction of both logged source streams verifies the B2F checksums and
+full decompressed message lengths, MIDs and subjects. The finalized receive
+capture contains 16,883,072 samples at 48 kHz (351.730667 seconds). The
+operator ended the link with Ctrl-G: `closed cleanly`, `operator QRT complete`.
+The operator reviewed both receives and approved the contact for the logbook;
+the roster is a public bulletin. The entry counts two received messages and
+a clean close. Portable evidence retains actual decoded bytes uncensored.
+Unchanged FLAC bytes are staged privately; the capture UUID, original root
+name and segment metadata bind the relocated sample clock. Original transmit
+sample counters and exact received P4 payload/status/time matches establish
+sender attribution; no automatic whole-lane comparison is claimed.
+
+The December 18 01:52:00Z contact with VE3KPG (FN04VE), on 40 m,
+received the full `Fwd: lorem test 2` (MID 22LUY016EUUJ) through RMS Trimode
+1.4.4.9 over PACTOR-4 normal shorts. Reconstructing the logged source bytes
+verifies the B2F checksum and decompresses 4,322 bytes to the full 11,751-byte
+message, matching its MID and subject. The client logged receiving at
+01:54:27Z and received at 01:57:07Z: 160 seconds. The finalized receive
+capture contains 16,374,912 samples at 48 kHz (341.144 seconds). VE3KPG keyed
+its close (v37) at 313.96 s and we did not take it; the operator then ended the
+link with local QRT (Ctrl-G): `QRT not confirmed in 30 s; stopped locally`.
+The entry counts one received message and claims no confirmed radio close.
+Portable evidence retains actual decoded bytes uncensored. The supplied capture
+is relocated: unchanged FLAC bytes are staged privately, and the capture UUID,
+original root name and segment metadata bind its sample clock. Original transmit
+sample counters and exact received P4 payload/status/time matches establish
+sender attribution; the automatic whole-lane comparison is not claimed.
+
+The December 17 18:42:44Z contact with WS8EOC (EN72QQ), on 40 m,
+connected in PACTOR-1 and upgraded to PACTOR-3 through RMS Trimode 1.4.4.0.
+The send is logged on review: the original mail client recorded
+`9K9HOU16JJ6Q: sent (FS Y)` at 18:44:32Z after the gateway answered FS Y.
+It then started receiving `Fwd: lorem test 2` at 18:47:26Z, but that receive
+did not complete before WS8EOC ended the link. The entry counts one sent,
+zero received and a partial receive; it claims neither a destination receipt
+nor a confirmed radio close. This records the reviewed client verdict, without
+changing the importer's general rule that FS acceptance alone is insufficient.
+The closed receive lane retains a pending WAV name; its complete extent journal
+verifies all 27,693,056 samples at 48 kHz. The private staged WAV preserves the
+original bytes, and portable evidence retains actual decoded bytes uncensored.
+
+The December 17 15:46:09Z contact with K4MSU (EM56UO), on 40 m,
+connected in PACTOR-1 and upgraded to PACTOR-3, receiving at SL1 through SL2.
+It received two CMS messages through RMS Trimode 1.4.4.0:
+PPON2H0WWBHY (Winlink Wednesday Net Confirmation (Episode #536)) and
+2Y04QA3BZQIX (Welcome to Winlink Wednesday!). The operator reviewed both
+messages and approved their message evidence for publication. The gateway sent
+FQ and the final P3 terminal acknowledgment confirmed the radio close.
+The finalized receive capture supplies the listening and spectrum derivatives;
+portable evidence retains the actual decoded bytes without censorship.
+
+The December 17 15:18:42Z contact with WS8EOC (EN72QQ), on 40 m,
+connected in PACTOR-1 and upgraded to PACTOR-3, receiving at SL1 through SL4.
+It received CMS message V11CX5FTG5JQ (lorem test 2) through RMS Trimode
+1.4.4.0. The gateway sent FQ and the final P3 terminal acknowledgment
+confirmed the radio close. The finalized receive capture supplies the listening
+and spectrum derivatives; portable evidence retains the actual decoded bytes.
+
+The December 16 20:42:53Z PACTOR-4 contact with VE3KPG (FN04VE), on
+40 m, received CMS message 6PA3SJ2KVYOH (lorem test) through RMS Trimode
+1.4.4.9. The gateway sent FQ and the original session ended with peer closed.
+The finalized receive capture supplies the listening and spectrum derivatives;
+the portable evidence retains decoded frame bytes without substituting text.
 
 To fill missing pinned whole-recording derivatives without rerunning curation:
 
@@ -187,6 +427,15 @@ With Wrangler OAuth already logged in, upload new selected assets idempotently:
 python3 site/tools/publish_logbook_audio.py \
   --audio-directory /path/to/media --workers 4
 ```
+
+The release commit step runs this publisher automatically against the staged
+catalogue, using the durable local export. Keep all pinned derivatives there.
+It blocks the commit unless every admitted audio asset verifies at the public
+base with HEAD 200 and its pinned size (plus the metadata checks below).
+Builds and qualification do not publish or access the audio host. Uploading before
+the push puts new audio in place before site deployment; no routine purge is
+needed. Previously cached 404s must expire or be purged for the affected audio
+URLs before retrying; no site-wide purge is needed.
 
 The command validates all admitted `store: "audio"` files, then skips public
 objects whose ETag (local MD5), size, Content-Type and cache header match. Other
@@ -238,34 +487,50 @@ Render offline with the local Python environment, with Pillow for lossless
 WebP or the built-in palette PNG fallback. The renderer checks the original
 recording pins and uses the exact reviewed windows. It can also use a pinned
 listening copy or a retained full-resolution waterfall if the original is
-unavailable. Image files and their staging index belong outside Git.
+unavailable. Image files and their index belong in the durable spectrum store
+outside Git. Rendering defaults to that store; `LOGBOOK_SPECTRA_DIR` overrides
+it for both rendering and the release gate, and `--output` selects a one-off
+rendering or manual publication directory.
 
 ```sh
 LOGBOOK_AUDIO_DIR=/path/to/media \
 nice -n 19 python3 site/tools/render_logbook_spectra.py render \
-  --source-root /path/to/original/hfmodem --output /path/to/staged-spectra
+  --source-root /path/to/original/hfmodem
 ```
 
 Existing images on the same recording clock are verified and reused.
 Use `--overwrite` to regenerate them. Copy the generated
 `logbook-spectra.json` to `site/tools/logbook-spectra.json` to build and
 preview the selected images. The preview's configured audio base must serve
-the staged image keys as well as any listening audio used for review.
+the image keys as well as any listening audio used for review.
 
 `render` and `publish` accept repeated `--entry ID` to touch only those contacts;
-the other indexed images are kept as they are. Seed the staging directory with
-the committed `logbook-spectra.json` first.
+the other indexed images are kept as they are. Seed a new store with the committed
+`logbook-spectra.json` first. The durable store retains the recent December images;
+143 older images exist only remotely. Use `--entry ID` for new contacts instead of
+rerendering that history. Use `--entry ID --overwrite` to restore a missing local
+image, then review its generated pin before updating the committed index.
 
-After reviewing the local build, upload the staged, content-addressed images
-using the same verified R2 object path as the audio publisher.
+After reviewing the local build, stage the generated index. The release commit
+step publishes any missing images automatically. Manual publication of selected
+local images remains available using the audio publisher's verified R2 path:
 
 ```sh
 nice -n 19 python3 site/tools/render_logbook_spectra.py publish \
-  --output /path/to/staged-spectra --workers 4
+  --entry CONTACT-ID --workers 4
 ```
 
-Commit the index once the uploaded objects verify. The index binds image
-keys to the recording clock. It contains no image payloads or recording paths.
+The index binds image keys to the recording clock. It contains no image payloads
+or recording paths.
+The release commit step skips already valid live objects, uploads missing or
+mismatched objects from the durable store after verifying their pinned SHA-256
+and size, then verifies every image in the frozen index at the public
+audio base, requiring HEAD 200, its pinned byte size, the format's Content-Type
+and `Cache-Control: public, max-age=31536000, immutable`. Any failure blocks the
+commit. Already live images need no local copy. An image missing both remotely
+and locally blocks the commit with the render command to run; the gate never
+renders. Keep new images durably, including any reviewed one-off output. Builds
+and qualification stay offline.
 
 ## Full recorded-exchange pages
 
@@ -300,6 +565,75 @@ receiver decisions in an existing `--output` cache without decoding PCM again;
 it preserves the replay observations and their independent bytes and symbols.
 For a full regeneration use the first command above. The freeze command is a
 private curation tool and is excluded from the public distribution.
+
+To refresh only sender attribution in an existing portable snapshot, without
+decoding PCM or replacing the recorded identities, CRC verdicts and bytes:
+
+```sh
+HEAVY_TREE="$PWD" HEAVY_LANE=logbook \
+ACCELERATE_NUM_THREADS=1 \
+  "$HOME/.cache/hfmodem-conductor/heavy-int.sh" 19 \
+  /path/to/python site/tools/freeze_logbook_evidence.py \
+  --snapshot site/logbook-evidence --pactor-source-root "$PWD" \
+  --entry CONTACT-ID --overwrite
+```
+
+Repeat `--entry` for each selected contact. Other bound archives remain byte
+identical. To refresh every protocol, including VARA chat and ARDOP, use
+`--two-party-source-root "$PWD"` in place of `--pactor-source-root "$PWD"`.
+Both refreshes preserve decode identities, CRC verdicts, bytes and timestamps;
+no PCM decode is needed. Reference replacement requires `--overwrite`.
+
+For a two-party contact, a decoded frame overlapping a retained local keyed
+interval is local TX; a decoded contact frame clear of those intervals is peer
+RX. Full containment and a second live decode are not prerequisites. Original
+calls, control words, payload bytes and received decisions corroborate the
+station assignment independently of the replay's CRC verdict. Retained PTT
+observations folded into decoded events supply their original burst bounds,
+not the decoded frame's bounds. Existing original live decisions retain their
+explicit direction and evidence.
+
+Original live records and controls reacquired from retained audio keep their
+own sender. The pactor3-send export left its 111–134 s keyed rails on an
+obsolete session grid, about 0.6 s from their frames, so those rails never
+override the reviewed excerpt.
+
+The Dec 18 normal calls in the 01:52Z and 05:42Z records have end timestamps
+2.875 ms and 1.667 ms after keyed end, respectively. Allow 3 ms decoder end
+latency for timestamp-only detections plus 5 ms for the original receiver
+prose's 10 ms rounding. Finite frame spans require positive overlap; an RX window beginning exactly
+at unkey is clear of TX. Do not extend a preceding peer frame into the next local key.
+The detector timestamps and frame geometry stay unchanged; these allowances
+apply only to attribution and are host-clock tolerances, not measured RF.
+
+An absent TX schedule is not a silent schedule. Without recording-clock PTT/TX
+intervals, use the pinned live log's sent and received records where a match
+is established, retaining its hash and line references. Missing original logs
+and missing recording alignment remain explicit gaps; never assign a decoded
+frame to the peer merely because no keyed intervals were retained. Audio
+without a decoded contact-protocol identity is labelled “No decoded PACTOR
+frame” (or VARA/ARDOP), with no station assignment. This includes noise,
+undecoded activity and other protocols; it does not assert that every undecoded
+signal is noise or positively identify RTTY without decoding it.
+
+For relocated recordings, the verified live-clock binding maps the original
+log's exact stream name and sample offset; basename or UTC matching is never
+used to recover a missing transmit schedule. The session/tx-id waveform join
+remains scoped to both IDs. The whole-catalogue Dec 18 audit and before/after
+counts are in `logbook-attribution-20261218.md` and its JSON reference.
+
+The continuation in `logbook-attribution-recovery-20261218.md` recovers original
+logs through the same unshipped evidence map. A longer append-only session log
+can supply its retained prefix only when that prefix matches the original pin.
+Native contact provenance binds VARA chat first/last samples; capture UUID,
+segment container hashes or the importer's indexed-WAV identity bind PACTOR.
+Original capture-index submitted-transmit spans also retain ARDOP host TX.
+Recovered `local_keyed_intervals` and `keyed_schedule_evidence` stay in the
+manifest, preserving every original event and its independent decode fields.
+Witness offsets retain their entire independently established range: a sender
+must agree across that range. Uncertain boundaries and conflicting original
+calls remain observed. Refresh only selected entries with the command above;
+no recording is decoded or regenerated by this schedule recovery.
 
 The archives contain selected manifests, timed frame observations, CRC
 verdicts, labels, payload bytes/bits, scalar measurements and spectrum strips.
@@ -419,16 +753,11 @@ nice -n 19 python3 site/tools/freeze_logbook_evidence.py \
   --snapshot site/logbook-evidence --vara-source-root /absolute/original-hfmodem --overwrite
 ```
 
-ARDOP and PACTOR contacts recorded from the rig receiver take their frame senders
-from the capture's submitted-transmit lane, the audio the modem handed to the
-sound card on the receive clock. A decoded frame inside that audio is ours; a
-verified decode wholly outside it is the peer's; partial overlaps, unverified
-decodes and other sessions stay observed. A contact whose frames straddle the
-transmit audio is left untouched. ARDOP contacts also gain a transmit interval
-per submitted burst, named from the transcript's TX lines where the times agree.
-Refresh a snapshot with `freeze_logbook_evidence.py --snapshot site/logbook-evidence
---capture-source-root /absolute/original-hfmodem --overwrite`. Contacts without a
-retained transmit lane keep their current attribution.
+ARDOP and PACTOR rig-receive contacts can also use the capture's submitted-TX
+lane to recover their original transmit schedule. The all-protocol two-party
+refresh above consumes retained keyed intervals, including folded intervals;
+it does not open that lane or any audio. If original lane recovery is needed,
+`--capture-source-root` retains its separate capture verification workflow.
 
 Regenerate all VARA contacts (including the two canonical examples) with
 `recorded_exchange.py --mode VARA`, a fresh scratch `LOGBOOK_REPLAY_DIR`, and

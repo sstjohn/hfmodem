@@ -74,6 +74,11 @@ def test_term0_documented_command_hold_is_bounded_and_fails_visibly():
     assert len(host.channel(host.ptchn).rx) == 2000
     assert host.host_output_failure == 'HOST OUTPUT OVERFLOW'
     host.service_host_output()
+    # Class B / standing rule, N5TW 21:17Z: the former local-output
+    # abort had no stock close tape; the bounded output error stays visible.
+    assert host._link_up and not host.arq._qrt_pending
+    assert host.host_output_failure == 'HOST OUTPUT OVERFLOW'
+    host.arq.on_host_abort()
     assert not host._link_up
 
 

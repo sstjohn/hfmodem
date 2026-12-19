@@ -1,6 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Established P3 stall: recorded order, qualified replies, and byte integrity."""
+"""Established P3 stall: recorded order, qualified replies, and byte integrity.
+
+Class B correction P3-DESC-1217: six-repeat descent was an untaped local
+recovery. Stock MAXDown belongs to the IRS; only CS5 lowers an established
+data packet. A CS5 descent restarts the request/ACK phase at zero (facts §5.5,
+awaiting ordinary-descent tape). Byte-integrity assertions stay exact.
+"""
 import json
 from pathlib import Path
 
@@ -66,15 +72,12 @@ def replay(case, receive=None):
 
 
 @pytest.mark.parametrize('case', CASES, ids=lambda c: c['peer'])
-def test_recorded_established_tail_downshifts_on_sixth_repeat(case):
+def test_recorded_established_tail_waits_for_peer_speed_down(case):
     host, seam, drops = replay(case)
     a = host.arq
     tail = bytes.fromhex(case['events'][2]['payload_hex'])
-    assert [f[0] for f in seam.frames[1:8]] == [3] * 6 + [2]
-    assert len(drops) == 1
-    assert drops[0]['tx_id'] == (43 if case['peer'] == 'WS8EOC' else 75)
-    assert drops[0]['reply_sample'] == (5326976 if case['peer'] == 'WS8EOC' else 8087094)
-    assert drops[0]['pending_field'] == min(116, len(tail))
+    assert all(f[0] == 3 for f in seam.frames)
+    assert drops == []
     assert a._inflight.payload + bytes(a._outbuf) == tail
     assert a._buffer_raw == len(tail)
     assert a.tx_acked_bytes == case['events'][0]['length']
@@ -85,13 +88,15 @@ def test_recorded_established_tail_downshifts_on_sixth_repeat(case):
 
 @pytest.mark.parametrize('seq', [0, 1, 2, 3])
 @pytest.mark.parametrize('threshold', [1, 6, 9])
-def test_both_parities_and_configured_threshold(seq, threshold):
+def test_both_parities_ignore_legacy_threshold_until_peer_cs5(seq, threshold):
     host, seam = _sender(b'pending payload', sl=3, seq=seq,
                          p3_established_stall_repeats=threshold)
     for _ in range(threshold - 1):
         control(host, 2 if seq % 2 == 0 else 1)
         assert seam.frames[-1][0] == 3
     control(host, 2 if seq % 2 == 0 else 1)
+    assert seam.frames[-1][0] == 3
+    control(host, 5)
     assert seam.frames[-1] == (2, seam.frames[0][1], b'pending payload')
     assert host.arq.tx_seq == seq and host.arq.tx_acked_bytes == 0
     assert host.arq._inflight.stall_repeats == 0
@@ -134,6 +139,8 @@ def test_refused_transmissions_do_not_supply_repeat_credit():
     assert a._inflight.stall_repeats == 1
     for _ in range(5):
         control(host, 1)
+    assert a.speed_level == 3
+    control(host, 5)
     assert a.speed_level == 2
 
 
@@ -152,6 +159,14 @@ def test_ack_and_cs5_start_a_fresh_budget():
         control(host, 2)
     assert a.speed_level == 3
     control(host, 2)
+    assert a.speed_level == 3
+    control(host, 5)
+    # P3-DESC-1217: CS1/CS2 repeats preserve the CS5 episode; only its
+    # sixth request reduces again. Acknowledgement clearing is pinned in
+    # test_p3_desc_1217.py independently of this diagnostic repeat budget.
+    assert a.speed_level == 3
+    for _ in range(4):
+        control(host, 5)
     assert a.speed_level == 2
 
 
@@ -168,13 +183,19 @@ def test_delivery_uncertainty_never_recuts_same_counter(uncertainty, size, emitt
     assert a._inflight.delivery_uncertain and a._inflight.stall_repeats == 0
     for _ in range(6):
         control(host, 1)
-    assert a.speed_level == 2 and seam.frames[-1] == (emitted, 1, message)
-    assert not a._outbuf and a._buffer_raw == size and a.tx_acked_bytes == 0
-    # Both hidden histories (peer delivered / peer missed) retain identical
-    # bytes under this counter; no duplicate suffix can appear at the next.
-    control(host, 2)
-    assert a.tx_acked_bytes == size and a.payload_ledger.confirmed == size
-    assert all(not data for _, status, data in seam.frames if status & 3 == 2)
+    control(host, 5)
+    # Class B P3-CS5-1218: CS5 physically re-cuts; silence alone does not.
+    lower = message[:116]
+    assert a.speed_level == 2 and seam.frames[-1] == (2, 1, lower)
+    assert bytes(a._outbuf) == message[116:] and a._buffer_raw == size and a.tx_acked_bytes == 0
+    # Class B P3-CS5-1218: CS1 credits only the emitted prefix. Paired lost-ACK
+    # receiver pins cover both hidden histories and suppress suffix overlap.
+    control(host, 1)
+    assert a.tx_acked_bytes == len(lower) and a.payload_ledger.confirmed == len(lower)
+    if size > 116:
+        assert seam.frames[-1][2] == message[116:]
+    else:
+        assert not a._outbuf
 
 
 def test_cs4_and_cs6_holds_are_not_qualified_requests():
@@ -204,13 +225,14 @@ def test_safe_recut_settles_only_emitted_prefix_then_suffix_once():
     a = host.arq
     for _ in range(6):
         control(host, 1)
+    control(host, 5)
     assert seam.frames[-1] == (2, 1, message[:116])
     assert bytes(a._outbuf) == message[116:]
     assert a.payload_ledger.confirmed == 0 and a._buffer_raw == 176
-    control(host, 2)
+    control(host, 1)
     assert a.tx_seq == 2 and seam.frames[-1][2] == message[116:]
     assert a.payload_ledger.confirmed == a.tx_acked_bytes == 116
-    control(host, 1)
+    control(host, 2)
     assert a.payload_ledger.confirmed == a.tx_acked_bytes == 176
     assert a._buffer_raw == 0
 
@@ -244,6 +266,7 @@ def test_established_stall_emits_decodable_lower_speed_frame(long_cycle, capacit
     counter = a.tx_seq
     for _ in range(6):
         a.on_rx_cs(arq.CS_REQUEST)
+    a.on_rx_cs(arq.CS_NAK)
     assert a.speed_level == 2 and a.tx_seq == counter
     assert len(a._inflight.payload) == capacity
     assert a._inflight.payload + bytes(a._outbuf) == message

@@ -7,6 +7,7 @@ from time import monotonic
 import numpy as np
 
 from . import p4breakin, p4breakintx, p4frame, p4host, p4rx, p4short, p4shorttx
+from .p4turn import short_counter
 
 
 @dataclass
@@ -28,6 +29,7 @@ class BreakinHold:
         self.unread = 0
         self.kind = "body"
         self.acked_counter = None
+        self.announced = None
         self.now = monotonic
         self.decode_times = []
         self.quick_decode_times = []
@@ -48,6 +50,11 @@ class BreakinHold:
         self.epoch += 1
 
     def peer(self, obs):
+        if obs.kind.value == 'short' and obs.value is not None and not obs.provisional:
+            # The packet keyed after a robust short carries its counter, and
+            # a run of taken shorts walks it past our last data ACK (VE3KPG-40
+            # 12-19 00:13Z: v11 c3, then normal 0x43 against an ACKed c0).
+            self.announced = short_counter(obs.value)
         kind = 'normal' if obs.kind.value == 'normal' else 'body'
         if (kind != self.kind or (obs.kind.value not in ('body', 'normal') and obs.word != 'Y27')):
             self.reset('peer kind')
@@ -63,6 +70,8 @@ class BreakinHold:
         counters = {0, 1} if c is None else {0, c, (c + 1) % 4}
         if self.passed is not None:
             counters.add((self.passed + 1) % 4)
+        if self.announced is not None:
+            counters.add(self.announced)
         valid = status.counter in counters
         if combined:
             valid &= ((not status.extended or p4host.observed_extension(frame))
@@ -106,6 +115,7 @@ class BreakinHold:
                 self.events.append(dict(event='member dropped', at=member.onset))
         self.members = keep
         self.frame, self.codeword = frame, codeword
+        self.announced = None
         self.events.append(dict(event='held', at=self.last, copies=len(keep)))
         return frame
 

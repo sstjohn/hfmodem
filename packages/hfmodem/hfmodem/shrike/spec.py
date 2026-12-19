@@ -32,14 +32,13 @@ class Protocol(StrEnum):
     protocol used to be a boolean called `p1_link`, which could say "PACTOR-1" and
     "not PACTOR-1" and had no room for the third answer at all.
 
-    This enum describes the shared PACTOR-1/2/3 receive path. PACTOR-4 has
-    separate framing, receiver and session modules; its absence from this enum
-    does not describe the package's complete protocol coverage.
+    PACTOR-4 uses separate framing, receiver and session modules.
     """
 
     PACTOR1 = "PACTOR-1"
     PACTOR2 = "PACTOR-2"
     PACTOR3 = "PACTOR-3"
+    PACTOR4 = "PACTOR-4"
 
 # ---------------------------------------------------------------------------
 # Physical layer
@@ -467,6 +466,14 @@ ROBUST_CONTROL_SIGNALS = CONTROL_SIGNALS + (
 # Canonical index -> name for the six CS, so the modem, monitor and decoders all
 # read the same label. arq.py maps these indices to FSM events.
 CS_NAMES: tuple[str, ...] = ("ACK", "REQ", "BREAK-IN", "SPEED-UP", "NAK", "CYCLE-TOG")
+
+
+def changeover_answer_level(grade_deg: float) -> int:
+    """The level a P3 IRS opens the new sender at, from how cleanly its
+    changeover burst came through (`p3rx.changeover_grade`): T (CS5) for SL5,
+    S (CS4) for SL3, else the ordinary alternation word for SL1; the two
+    thresholds are the stock IRS's."""
+    return 5 if grade_deg < 1.94 else 3 if grade_deg < 19.3 else 1
 
 # PACTOR-1's four are a DIFFERENT, older set and do not share these meanings, so
 # labelling a decoded P1 codeword out of CS_NAMES above misreports it: index 3 is

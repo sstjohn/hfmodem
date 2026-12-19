@@ -65,6 +65,10 @@ class Observation:
     speedlevel: str | None = None
     word_span_supported: bool = False
     form: str | None = None
+    late_decode: bool = False
+    # Independent channel-bit agreement with the immediately preceding physical
+    # copy, in this form and on its raster. This is never CRC/source credit.
+    repeat_of: int | None = None
 
 
 @dataclass(frozen=True)

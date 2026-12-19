@@ -346,7 +346,7 @@ def test_recorded_downloads_reach_real_driver(monkeypatch, tape):
              and not r['provisional'] and 'status' in r and 'data' in r]
     supervisor = compress.Supervisor()
     identities, expected_delivery = set(), []
-    for row, word in zip(rows, ('X27', 'V27')):
+    for row, word in zip(rows, ('X27', 'X27')):
         matches = [r for r in heard if abs(r['onset_sample'] - stream.census_onsets[row['id']]) < 4800]
         verified = [r for r in matches if r['status'] == row['status']
                     and hashlib.sha256(bytes.fromhex(r['data'])).hexdigest() == row['data_sha256']]
@@ -355,8 +355,8 @@ def test_recorded_downloads_reach_real_driver(monkeypatch, tape):
                    if any(abs(e['audio_start'] - r['onset_sample'] - round(3.4 * 48000)) <= 1
                           for r in verified)]
         assert len(replies) == 1, tx.p4_probe.link_events
-        # Each crop starts at link-up and holds two copies of one identity:
-        # the first draws X27 and its repeat V27 (mon 4064.474 X27, 4068.219 V27).
+        # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: both
+        # copies of this identity still need the same taking X27.
         assert replies[0]['word'] == word, ('ACK mismatch', row['id'], replies)
         identity = row['status'], row['data_sha256']
         if identity not in identities:
@@ -381,7 +381,7 @@ def test_recorded_download_contract_rejects_corruption(monkeypatch, damage):
         heard = [dict(kind=Kind.LONG, provisional=False, status=r['status'],
                       data=payload.hex(), onset_sample=r['onset_sample']) for r in rows]
         emissions = [dict(audio_start=r['onset_sample']+round(3.4*48000), word=word)
-                     for r, word in zip(rows, ('X27', 'V27'))]
+                     for r, word in zip(rows, ('X27', 'X27'))]
         tx = SimpleNamespace(p4_probe=SimpleNamespace(heard=heard, emissions=emissions, link_events=[]))
         stream = SimpleNamespace(census_onsets={r['id']: r['onset_sample'] for r in rows})
         received = [payload]

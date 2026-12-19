@@ -10,6 +10,7 @@ import pytest
 from hfmodem.kestrel.vara import vara_arq as VA, vara_frames as VF, vara_mfsk as MK
 from .test_data_replies_0919 import query_pending, through_frame
 from .test_nak_repacketization import pending
+from .test_idle_poll import clock, _Clock  # noqa: F401
 
 
 @pytest.mark.parametrize('bw', ['2300', '2750'])
@@ -43,10 +44,19 @@ def test_query_exhaustion_reports_unconfirmed_bytes_and_budgets():
     for _ in range(VA._FINAL_QUERY_MAX):
         hs._intermediate_query_at -= 5
         hs._retry_data_over()
-    msg = next(m for m in io.msgs if 'DATA answer unconfirmed' in m)
+    msg = next(m for m in io.msgs if 'DATA recovery budget exhausted' in m)
     assert '89 pending bytes, 5 queued bytes' in msg
     assert 'intermediate queries 3/3' in msg
-    assert hs._tx_pending is not None and hs.state == VA.VaraState.DISCONNECTED
+    assert hs._tx_pending is not None and hs.state == VA.VaraState.CONNECTED
+    count, old = len(io.sent), hs._tx_pending
+    hs._retry_data_over()
+    assert len(io.sent) == count and hs._tx_pending is old
+    _Clock.t = hs._pending_answer_at + 59.9
+    hs.idle_keepalive()
+    assert hs.state == VA.VaraState.CONNECTED
+    _Clock.t += .2
+    hs.idle_keepalive()
+    assert hs.state != VA.VaraState.CONNECTED and hs._tx_pending is old
 
 
 def test_refused_repacketization_reports_the_original_retained_record():

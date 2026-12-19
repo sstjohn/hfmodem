@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Optional existing tag for Windows wheel only; leave empty to build and test the selected branch
+        description: Optional existing tag for native wheels only; leave empty to build and test the selected branch
         type: string
         required: false
         default: ''
@@ -127,6 +127,70 @@ jobs:
           path: wheel-source/windows-dist/
           if-no-files-found: error
 
+  macos-wheel:
+    needs: [test]
+    if: ${{ !cancelled() && (needs.test.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # macOS 11 is the Apple Silicon floor; keep Rust and wheel tags aligned.
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+      RUSTUP_TOOLCHAIN: '1.99.1-aarch64-apple-darwin'
+      HFMODEM_NATIVE: '1'
+      HFMODEM_PURE: '0'
+      HFMODEM_WHEEL_PROFILE: native
+      HFMODEM_WHEEL_PLATFORM: macosx_11_0_arm64
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMEXPR_NUM_THREADS: '1'
+      VECLIB_MAXIMUM_THREADS: '1'
+      BLIS_NUM_THREADS: '1'
+    steps:
+      - name: Require a tag for build-only dispatch
+        if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+        env:
+          WHEEL_TAG: ${{ inputs.tag }}
+        run: |
+          test -n "$WHEEL_TAG" || { echo 'Build-only mode requires an existing tag' >&2; exit 1; }
+          git check-ref-format "refs/tags/$WHEEL_TAG"
+      # Use this workflow's checks even when the source tag predates them.
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          path: wheel-ci
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          path: wheel-source
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Install pinned Rust Apple Silicon toolchain
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc --version --verbose
+          cargo --version
+          test "$(uname -m)" = arm64
+      - name: Build, validate and exercise installed native wheels
+        run: |
+          mkdir -p wheel-source/publish/ci
+          cp wheel-ci/publish/ci/{release-check.sh,native_wheel_tests.py,constraints.txt} wheel-source/publish/ci/
+          cp wheel-ci/publish/wheel_matrix.py wheel-source/publish/
+          cd wheel-source
+          publish/ci/release-check.sh build macos-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: wheel-source/macos-dist/
+          if-no-files-found: error
+
   test:
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag == '')
     runs-on: ubuntu-24.04
@@ -170,7 +234,7 @@ jobs:
         # tagging; see docs/STATUS.md#release-qualification.
         run: publish/ci/release-check.sh test
   publish:
-    needs: [build, test, windows-wheel]
+    needs: [build, test, windows-wheel, macos-wheel]
     # Dispatches and their reruns only build artifacts, even when launched on a tag.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
@@ -199,6 +263,14 @@ jobs:
         run: |
           python publish/wheel_matrix.py windows-dist --profile native --platform win_amd64
           cp windows-dist/hfmodem/*.whl dist/hfmodem/
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-macos
+          path: macos-dist/
+      - name: Check and include the macOS native wheel
+        run: |
+          python publish/wheel_matrix.py macos-dist --profile native --platform macosx_11_0_arm64
+          cp macos-dist/hfmodem/*.whl dist/hfmodem/
       - name: Publish hfhost
         uses: pypa/gh-action-pypi-publish@release/v1
         with:

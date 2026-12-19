@@ -15,7 +15,7 @@ from hfmodem.tests.shrike.test_p4_part_a_1011 import AT, KEY, packet
 from hfmodem.tests.shrike.p4_declared_clock_1111 import declared_time
 
 
-def assert_long42_copies(heard, events):
+def assert_long42_copies(heard, events, *, historical=False):
     """Pin every recovered physical copy and its own accepted answer."""
     rows = [r for r in heard if r['kind'] == Kind.LONG and r.get('status') == 0x42
             and r.get('data') == '1e'*40 and not r['provisional']]
@@ -46,9 +46,13 @@ def assert_long42_copies(heard, events):
                    and e['current_slot_accepted']
                    and abs(e['current_slot']-row['onset_sample']) <= 48
                    for e in answers)
-    # Each copy draws the word not keyed last (mon 4064.474 X27, 4068.219 V27).
+    # DEFERFIX / row 34: the historical BODY left the chirp untaken;
+    # unread slots hold V27, so the first checked 0x42 takes X27.
+    # REPEATWORD / rule 3, WS8EOC-80 12-17 14:14:47Z: all five
+    # verified copies keep that taking word (V27 in the ordinary path).
+    words = ['X27' if historical else 'V27'] * 5
     assert [e['word'] for row in rows for e in keyed
-            if e.get('accepted_target') == row['onset_sample']] == ['V27', 'X27'] * 2 + ['V27']
+            if e.get('accepted_target') == row['onset_sample']] == words
     return rows
 
 
@@ -172,7 +176,10 @@ def test_recording_c_real_dispatch(historical):
     with declared_time(stream.sample_now, fs=FS), patch.object(p4turn, 'P4Turn', factory):
         onair._run_p4_link(tx, stream, onair._MasterGrid(0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
     heard = tx.p4_probe.heard
-    longs = assert_long42_copies(heard, tx.p4_probe.link_events)
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # the historical BODY did not take the chirp; its unread repeat slots
+    # hold V27 before the first checked LONG earns X27.
+    longs = assert_long42_copies(heard, tx.p4_probe.link_events, historical=historical)
     assert not any(r.get('status') == 0x41 and 8200000 < r['onset_sample'] < 8250000 for r in heard)
     # The two earlier unread windows remain negative controls; copies3/7
     # become positive through the exact engine/agreement above.

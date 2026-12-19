@@ -7,6 +7,7 @@ import json
 from unittest.mock import patch
 
 from hfmodem.shrike import p4turn
+from hfmodem.shrike.p4host import P4Host
 from hfmodem.shrike.p4observation import Kind
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as tapes
@@ -27,6 +28,28 @@ def unread_decode(onset):
         return observed(turn, registration, now=now)
 
     return observe, suppressed
+
+
+def source_checked_replay(name, stop):
+    turns, delivered = [], []
+    initialize, callback = p4turn.P4Turn.__init__, P4Host._callback
+
+    def created(self, *args, **kwargs):
+        initialize(self, *args, **kwargs)
+        turns.append(self)
+
+    def received(self, operation, *args):
+        journal = self._delivery_journal if self._transaction else None
+        replay = journal is not None and self._effect_cursor < len(journal['done'])
+        result = callback(self, operation, *args)
+        if operation == 'deliver' and not replay:
+            delivered.append(args[0])
+        return result
+
+    with patch.object(p4turn.P4Turn, '__init__', created), patch.object(P4Host, '_callback', received):
+        probe = offered.replay(name, stop)
+    turn, = turns
+    return probe, turn, delivered
 
 
 def test_ws8eoc_1128_0513_unread_normal_long_keys_the_register():
@@ -106,30 +129,42 @@ def test_k4msu_1125_live_unread_c2_repeats():
 
 def test_ws8eoc_1128_unread_robust_long_requests_repeat():
     """WS8EOC 11-28 16:49Z: unread robust-long, a gap, then decoded c0."""
-    probe = offered.replay('ws8eoc-repeat-word', 49.5)
+    probe, turn, delivered = source_checked_replay('ws8eoc-repeat-word', 49.5)
     keys = tapes.keyed(probe, 42., 49.5)
-    # U27 to v59 holds while its long is unread (w0913 497.206). The decoded
-    # c0 is 0x40 and offers the turn, which draws Y27 and an idle body in its
-    # answer slot (k0003 1477.460, 1480.887).
+    # Class B, rows 1/6, rule 4 / N5TRS 12-16 22:00Z: WS8EOC
+    # 11-28 16:49Z's c0 follows c1 without c2/c3. The old gap take had
+    # no stock authority; only the intact 71-byte prefix reaches the host.
+    # No stock source-failure wire tape; the prior U27 remains owed.
     assert [(round(key['at'] / FS, 3), key['kind'], key['word'], key.get('status'))
             for key in keys] == [
-        (45.658, Kind.WORD, 'U27', None),
-        (49.408, Kind.BODY, None, 0x40),
+        # The complete field's own placement (42.257) now registers the copy.
+        (45.657, Kind.WORD, 'U27', None),
+        (49.408, Kind.WORD, 'U27', None),
     ]
+    assert turn.application_failure == turn.adapter.failure == (
+        'P4 receive gap: c2, c3 missing between c1 and c0; message incomplete')
+    assert list(map(len, delivered)) == [31, 40]
+    assert turn.close_context is None
 
 
 def test_k4spb_1114_unread_robust_long_then_decoded_c3():
-    """K4SPB 11-14 05:11Z: the second decoded v56 draws X27 behind our U27
-    (WS8EOC-80 12-11 06:02Z), unread longs hold it, and c3, the first long
-    read, draws V27, the word the register is not."""
+    """K4SPB 11-14 05:11Z: unread longs hold the last announcing word."""
     capture = 'onair-20261114T051147493217Z-5e953a6c-b9f9-4a64-b262-a275de796517'
     with patch.dict(offered.CAPTURES, {'k4spb-form': capture}):
-        probe = offered.replay('k4spb-form', 86.2)
+        probe, turn, delivered = source_checked_replay('k4spb-form', 86.2)
     keys = tapes.keyed(probe, 51., 86.2)
     selected = [(round(key['at'] / FS, 3), key['word'], key.get('answers_counter'))
                 for key in keys if key['kind'] == Kind.WORD
                 and any(abs(key['at'] / FS - at) < .02 for at in (51.91, 55.66, 59.41, 85.66))]
+    # Class B, rows 1/6, rule 4 / N5TRS 12-16 22:00Z: K4SPB
+    # 11-14 05:11Z's c3 at 56.014 has no preceding c2. The old gap
+    # acceptance was unbacked; its intact 228-byte prefix stays delivered.
+    # Row 34 keeps U27; no stock source-failure wire tape supplies a new word.
     assert [(word, counter) for _, word, counter in selected] == [
-        ('X27', None), ('X27', None), ('V27', 3), ('X27', 0)]
+        ('U27', None), ('U27', None), ('U27', None), ('U27', None)]
+    assert turn.application_failure == turn.adapter.failure == (
+        'P4 receive gap: c2 missing between c1 and c3; message incomplete')
+    assert list(map(len, delivered)) == [31, 40, 40, 37, 40, 40]
+    assert turn.close_context is None
     assert all(abs(actual - expected) < .015 for (actual, _, _), expected in zip(
         selected, (51.910, 55.660, 59.410, 85.660)))

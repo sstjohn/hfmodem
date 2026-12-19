@@ -11,6 +11,8 @@ from .test_idle_poll import clock as clock, _Clock
 
 
 CHAINS = [
+    # K9AJC, 20261216T054431152323Z/arm.log:522-551, 05:55:29-54Z.
+    ('500', 5, 'NMM', (4, 3, 1)),
     ('500', 13, 'MMM', (9, 7, 5)),
     ('500', 12, 'MMM', (9, 7, 5)),
     ('500', 8, 'MMM', (6, 4, 1)),

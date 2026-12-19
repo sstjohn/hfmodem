@@ -675,6 +675,7 @@ witness_start() {       # <dial Hz> [gateway callsign] [walk seconds]
     "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/kiwi_witness.py" \
       --dial "$(printf '%d.%03d' "$(($1 / 1000))" "$(($1 % 1000))")" \
       --seconds "$WITNESS_MAX_S" --out "$WITNESS_WAV" \
+      --witness-near "${WITNESS_NEAR:-us}" \
       --candidates "${HFMODEM_WITNESS_CANDIDATES:-$OPERATOR_DATA/kiwi-candidates.csv}" ${capture_witness_args[@]+"${capture_witness_args[@]}"} \
       ${3:+--place-seconds "$3"} ${2:+--peer "$2"} ${WITNESS_PREFER:+--prefer "$WITNESS_PREFER"} \
       7>&- 8>&- 16>&- >"$witness_log_target" 2>&1 &
@@ -843,10 +844,10 @@ refuse_busy() {
 # ONE GATE, AND EVERY VERB THAT KEYS GOES THROUGH IT. `pactor` grew a sense on
 # 2026-08-09 and `vara` learned to spell `--force` on 2026-08-14; `ardop` and
 # `ardop-mail` went from require_hardware to key-down with no check of any kind,
-# and when the operator asked whether occupancy sensing had been switched off on
-# that path the answer was that it never had any. Roughly 120 keyings went out
-# blind on 7101.5, 7103.2, 7103.5, 7103.8, 7106.5 and three 80 m channels, with
-# nothing for `--force` to override because there was nothing to override.
+# and that path had never had any occupancy sensing to switch off. Roughly 120
+# keyings went out blind on 7101.5, 7103.2, 7103.5, 7103.8, 7106.5 and three
+# 80 m channels, with nothing for `--force` to override because there was
+# nothing to override.
 #
 # It takes the dial and the verb's trailing arguments. What is left after
 # `--force` is taken out lands in KEY_ARGS for the tool; KEY_FORCE carries the
@@ -964,7 +965,7 @@ gate_rx_level() {
 
 # WHAT THE TRANSMITTER IS SET TO. No session record in this tree has ever carried
 # it: three ARDOP attempts on 2026-08-14 went out at RFPOWER 0.05 — 5 W — and
-# nothing in the software could say so, the operator read it off the meter. Every
+# nothing in the software could say so; it was read off the meter. Every
 # silence recorded before this has to be read with that qualifier, because no
 # record can now say which of them were called into a full-power transmitter.
 #
@@ -1088,6 +1089,34 @@ raise SystemExit(0 if r > 0.01 else 1)
 PY
 }
 
+pactor_qrt_request() {
+  if [ "$pactor_qrt_sent" = 0 ]; then
+    pactor_qrt_pending=1
+    if [ "$pactor_qrt_ready" = 1 ]; then
+      pactor_qrt_sent=1
+      kill -USR2 "$CLAIM_PID" 2>/dev/null || true
+    fi
+  fi
+}
+
+pactor_run() {
+  local pactor_qrt_sent=0 pactor_qrt_pending=0 pactor_qrt_ready=0 rc=0
+  trap 'pactor_qrt_request' USR2
+  if claim_start "$@"; then
+    pactor_qrt_ready=1
+    [ "$pactor_qrt_pending" = 0 ] || pactor_qrt_request
+    # USR2 interrupts bash's wait (status above 128) without ending the driver.
+    # Any other status, 127 for a pid that is no child, means it has ended;
+    # claim_wait then collects its status and its relay.
+    while wait "$CLAIM_PID"; [ $? -gt 128 ] && kill -0 "$CLAIM_PID" 2>/dev/null; do :; done
+    claim_wait || rc=$?
+  else
+    rc=$?
+  fi
+  trap - USR2
+  return "$rc"
+}
+
 case "${1:-}" in
 
 preflight)  # Keys UNMODULATED, so a sideband transmitter emits nothing.
@@ -1164,7 +1193,7 @@ pactor)  # shrike opens the CAT port ITSELF, so the daemon must let go of it, an
   # at "NOT KEYING" before the rig object exists.
   rc=0
   claim_pending modem
-  claim_run "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.shrike.onair --transmit \
+  pactor_run "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.shrike.onair --transmit \
       --serial "$CAT_PORT" --ptt-port "$PTT_PORT" \
       --audio-out "$AUDIO_OUT" --audio-in "$AUDIO_IN" \
       --mycall "$MYCALL" --dxcall "$gw" --dial "$((centre - 1500))" \
@@ -1187,7 +1216,7 @@ pactor-answer)  # Keys only when a station calls $MYCALL, so no channel gate.
   cat_free_or_die
   rc=0
   claim_pending modem
-  claim_run "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.shrike.onair --transmit \
+  pactor_run "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.shrike.onair --transmit \
       --serial "$CAT_PORT" --ptt-port "$PTT_PORT" \
       --audio-out "$AUDIO_OUT" --audio-in "$AUDIO_IN" \
       --mycall "$MYCALL" --dial "$((centre - 1500))" \

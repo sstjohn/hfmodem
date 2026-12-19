@@ -8,6 +8,17 @@ from hfmodem.tests import fakeclaim
 
 
 @pytest.fixture(autouse=True)
+def machine_thermal_probe(request, monkeypatch):
+    """Keep station diagnostics out of hermetic replays; return the real probe
+    so its unit tests can exercise it with a mocked subprocess."""
+    from hfmodem.shrike import onair
+    probe = onair._machine_thermal
+    if request.node.get_closest_marker('hardware') is None:
+        monkeypatch.setattr(onair, '_machine_thermal', lambda: 'unavailable')
+    return probe
+
+
+@pytest.fixture(autouse=True)
 def admitted(monkeypatch):
     """Shrike's sessions take the launch claim on fd 9 before opening a device;
     in-process tests have none. Admission order is pinned in

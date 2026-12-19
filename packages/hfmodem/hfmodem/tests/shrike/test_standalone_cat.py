@@ -428,7 +428,7 @@ def test_run_local_tr_reaches_p3_control_receive_window(tr):
     rx = object.__new__(onair._SessionRx)
     rx.host = SimpleNamespace(protocol=spec.Protocol.PACTOR3,
         peer=SimpleNamespace(tr_switch_s=tr), arq=SimpleNamespace(
-            unconfirmed_breakin=False, entry_pending=True))
+            unconfirmed_breakin=False, entry_pending=True, _p3_data_inflight=False))
     rx._p3_answer_at = None
     emitted = round(.810 * onair.FS)
     raster = SimpleNamespace(_p3_keyed_reply=(1, 0, emitted, round(1.25 * onair.FS)),

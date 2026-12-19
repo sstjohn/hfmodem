@@ -22,12 +22,15 @@ def setup():
 
 
 def test_trimode_connect_uses_configured_bandwidth_and_real_default_retry_budget():
+    # Winlink's 2026-12-14 setup advice raises connect-request repeats 5 -> 10:
+    # https://winlink.org/content/ardop_burst_now_available_winlink_beta_updates
+    # This is legacy setup advice, not a claim to implement Burst.
     modem, host, events, samples = setup()
     try:
         host._dispatch('ARQBW 200MAX')
         host._dispatch('Connect k7abc')
         assert events[-1] == 'CONNECT IN PROCESS'
-        assert modem.state == ArdopState.ISS and modem._session._conreq_budget == 5
+        assert modem.state == ArdopState.ISS and modem._session._conreq_budget == 10
         assert modem._session._session_bw == 200
         assert not modem.connected and not any(s.startswith('CONNECTED ') for s in events)
         assert len(samples) == 1

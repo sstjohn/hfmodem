@@ -87,11 +87,13 @@ def test_the_body_read_on_its_repeat_is_acked_and_the_greeting_delivered(probe):
         (19.44, 'X27'), (20.69, 'V27'), (21.94, 'V27')]
 
 
-def test_a_standing_v27_draws_the_empty_request_with_nothing_queued(probe):
+def test_a_standing_v27_hands_us_an_idle_turn_with_nothing_queued(probe):
     assert not any(e['event'] == 'standing-v27-blocked' for e in probe.link_events)
-    request = keys(probe, 23)[0]
-    assert (request['kind'], request['status'], request['purpose']) == (Kind.BODY, 0x40, 'gateway-irs')
-    assert round(request['at'] / FS, 2) == 23.19
+    # Row 46 / W05 05:24Z (2d6917fd8): the run hands us the turn; with
+    # nothing queued we start idle v13, not the empty request.
+    turn = keys(probe, 23)[0]
+    assert (turn['kind'], turn['value'], turn['state']) == (Kind.SHORT, 13, 'ISS_LADDER')
+    assert round(turn['at'] / FS, 2) == 23.19
 
 
 def test_every_slot_is_keyed_from_the_greeting_to_the_request(probe):

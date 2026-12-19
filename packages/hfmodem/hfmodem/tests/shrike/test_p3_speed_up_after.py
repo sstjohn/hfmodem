@@ -42,9 +42,9 @@ def test_modem_speed_up_after_reaches_arq_config(configured_host, threshold):
         [arq.CS_ACK] * (threshold - 1) + [arq.CS_SPEED_UP])
 
 
-def test_modem_speed_up_after_defaults_to_three(configured_host):
+def test_modem_speed_up_after_defaults_to_two(configured_host):
     host = configured_host()
-    assert host.arq.cfg.p3_speed_up_after == 3
+    assert host.arq.cfg.p3_speed_up_after == 2
 
 
 @pytest.mark.parametrize('threshold', [1, 9])

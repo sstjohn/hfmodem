@@ -157,8 +157,8 @@ def test_capture_handoff_may_cross_threads_but_consumer_state_cannot():
     assert live.read(1).tolist() == [2]
 
 
-@pytest.mark.parametrize('cause', ['index gap', 'deque drop', 'resync', 'flush'])
-def test_capture_faults_retire_instead_of_creating_a_new_raster(cause):
+@pytest.mark.parametrize('cause', ['flush'])
+def test_unauthorized_flush_still_retires_capture(cause):
     live, st = port()
     live.feed(chunk(0, [1, 2], StreamFault(1, cause, 1)))
     with pytest.raises(ConnectionAbortedError, match=cause):
@@ -173,21 +173,21 @@ def test_the_streams_start_up_overflow_is_no_capture_fault():
     assert live.read(2).tolist() == [1, 2] and not live.closed
 
 
-def test_unreported_index_gap_also_fails_and_preserves_shared_devices():
+def test_unreported_index_gap_preserves_card_indices_and_shared_devices():
     live, st = port()
     live.feed(chunk(4, [4, 5]))
-    with pytest.raises(ConnectionAbortedError, match='index gap: 0..4'):
-        live.read(2)
-    assert live.closed and not st.audio.closed and not st.rig.closed
+    assert live.read(6).tolist() == [0, 0, 0, 0, 4, 5]
+    assert live.pos == 6 and live.rx_skipped == 4 and live.xruns == 1
+    assert not live.closed and not st.audio.closed and not st.rig.closed
 
 
-def test_duplicate_capture_cannot_replay_audio_or_silently_rebase_the_clock():
+def test_duplicate_capture_never_replays_audio_and_keeps_the_contact():
     live, _ = port()
     live.feed(chunk(0, [0, 1, 2]))
     assert live.read(3).tolist() == [0, 1, 2]
     live.feed(chunk(1, [1, 2, 3]))
-    with pytest.raises(ConnectionAbortedError, match='overlap'):
-        live.read(1)
+    assert live.read(1).tolist() == [3] and live.pos == 4
+    assert not live.closed
 
 
 def test_ready_reads_do_not_wait_for_unhanded_capture_or_discard_a_suffix():
@@ -211,13 +211,14 @@ def test_capture_floor_requires_own_completed_transmit():
     assert live.read(2).tolist() == [1, 2]
 
 
-def test_capture_overflow_and_stall_are_bounded_failures():
+def test_capture_overflow_is_a_missed_interval_but_a_stopped_source_is_explicit():
     live, _ = port(depth=1)
     live.feed(chunk(0, np.zeros(4801)))
     assert live._frames.qsize() == 1
-    with pytest.raises(ConnectionAbortedError, match='queue overflow'):
-        live.read(1)
-    assert live.closed and live._frames.empty()
+    assert live.read(4800).size == 4800 and not live.closed
+    live.feed(chunk(4801, [42]))
+    assert live.read(2).tolist() == [0, 42]
+    assert live.xruns and live.rx_skipped == 1
     stalled, _ = port(stall_timeout=.01)
     with pytest.raises(ConnectionAbortedError, match='capture stopped'):
         stalled.read(1)
@@ -635,9 +636,8 @@ def test_queued_coalescing_keeps_faults_and_never_waits_for_a_full_chunk():
     live.feed(chunk(1, [2]))
     live.feed(chunk(2, [3], StreamFault(2, 'index gap', 1)))
     assert live._frames.qsize() == 1
-    with pytest.raises(ConnectionAbortedError, match='index gap'):
-        live.read(1)
-    assert live.closed
+    assert live.read(2).tolist() == [2, 3]
+    assert live.xruns == 1 and not live.closed
 
 
 @pytest.mark.parametrize('offset', [0, 120])
@@ -768,9 +768,13 @@ def test_new_contact_cannot_ignore_a_fault_at_its_current_epoch_boundary(cause):
     st.audio.samples = 10000
     fresh = StationInput(old.link)
     fresh.feed(chunk(9998, [8, 9, 10, 11], StreamFault(10000, cause, 4)))
-    with pytest.raises(ConnectionAbortedError, match=cause):
-        fresh.read(1)
-    assert fresh.closed and fresh.pos == 10000
+    if cause == 'flush':
+        with pytest.raises(ConnectionAbortedError, match=cause):
+            fresh.read(1)
+        assert fresh.closed and fresh.pos == 10000
+    else:
+        assert fresh.read(2).tolist() == [10, 11]
+        assert fresh.xruns == 1 and not fresh.closed and fresh.pos == 10002
     assert not st.rig.edges and not st.audio.closed
 
 
@@ -782,9 +786,8 @@ def test_new_contact_birth_does_not_authorize_an_unowned_capture_flush():
     with pytest.raises(ValueError, match='completed transmission'):
         fresh.flush_to(10001)
     fresh.feed(chunk(10001, [1]))
-    with pytest.raises(ConnectionAbortedError, match='index gap: 10000..10001'):
-        fresh.read(1)
-    assert fresh.pos == 10000 and not st.rig.edges
+    assert fresh.read(2).tolist() == [0, 1]
+    assert fresh.pos == 10002 and fresh.rx_skipped == 1 and not st.rig.edges
 
 
 def test_next_contact_waits_for_a_failed_keyings_conservative_retirement_floor():
@@ -878,9 +881,10 @@ def test_stamp_delivery_gap_retires_capture_without_claiming_wasapi_loss(monkeyp
                 return
             assert sa.failure is None
             if host != "Windows WASAPI" and sa.lost:
-                with pytest.raises(ConnectionAbortedError, match="timestamp loss"):
-                    live.read(128)
-                assert live.closed and sa.lost == 480 and sa.estimated_lost == 0
+                assert live.read(128).size == 128
+                assert not live.closed and sa.lost == live.lost == 480
+                assert sa.estimated_lost == 0 and live.lost_at[-1][1] == 480
+                assert live.air_lost == (480 if host == 'ALSA' else 0)
                 return
             got += len(live.read(128))
         pytest.fail(f"{host} accepted a sustained timestamp gap")

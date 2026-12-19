@@ -175,8 +175,14 @@ def test_a_whole_read_that_disagrees_after_the_key_sends_the_unacknowledged_long
     ahead = m.last
     assert not a.tx_acked_bytes and m._data_packet is sl3 and m.outbox.inflight == sl3.payload
     again = silent(m)
-    assert (again.payload, again.status, again.repeat) == (sl3.payload, sl3.status, True)
+    # Rule 1 / rows 6-7, flutter cells 2b249479/949ba5b8 and
+    # test_p4_rollback_raster_1215: the keyed successor owns the retry raster;
+    # both loans remain. No stock tape covers contradictory late reads.
+    assert (again.payload, again.status, again.repeat) == (ahead.payload, ahead.status, True)
     assert again.stream_sample - ahead.stream_sample == LONG_CYCLE
+    assert not a.tx_acked_bytes
+    assert m._data_packet is sl3 and m.outbox.inflight == sl3.payload
+    assert m._data_ahead is not None and m._data_ahead.expired
     after = answer(m, 'X27')
     assert (after.status & 3, after.payload) == (1, ahead.payload)
 

@@ -184,12 +184,17 @@ def _assert_p3_lifetime(rows, got, *, charged_phase_extra=0):
     from hfmodem.shrike import arq
     current = [row for row in rows if row["state"] in
                (arq.State.CONNECTED, arq.State.DISCONNECTING, arq.State.DISCONNECTED)]
-    # The CRC-free lifetime runs from the peer's last CRC-valid frame. On the
-    # legacy path that includes the copy a cycle before its previous-row
-    # reader delivers, which is the peer's own frame (efd55a2f2).
-    last_support = max(i for i, row in enumerate(current) if row["dark"] == 0)
+    # WHY: CTR-AUDIT-PACTOR-1217 #16: structural support is not a
+    # completed decode. Keep the exact lifetime/key pin on decoded CRCs.
+    last_support = max(i for i, row in enumerate(current)
+                       if row['crc'] and row['ticks'] == 0)
     tail = current[last_support + 1:]
-    end = next(i for i, row in enumerate(tail) if row["ticks"] >= arq.P3_CRC_WAIT_TICKS)
+    end = next((i for i, row in enumerate(tail)
+                if row['ticks'] >= arq.P3_CRC_WAIT_TICKS), None)
+    if end is None:
+        (got['outdir']/'lifetime-failure.log').write_text(got['log'])
+        (got['outdir']/'lifetime-failure.json').write_text(json.dumps(current, default=repr))
+    assert end is not None, (last_support, current[-1], got['log'][-3500:])
     assert tail[end]["ticks"] == arq.P3_CRC_WAIT_TICKS == 96
     # Every slot to the end of the lifetime keys, whatever the peer's support.
     keys = [current[last_support]["keys"]] + [row["keys"] for row in tail[:end + 1]]

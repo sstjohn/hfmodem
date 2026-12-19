@@ -19,7 +19,10 @@ def packet(at=AT, kind=Kind.CHIRP, status=0x41, data=None, **kw):
     assert len(data) == {Kind.CHIRP: 22, Kind.BODY: 31, Kind.LONG: 40, Kind.NORMAL: 128}[kind]
     frame = p4frame.decode_field(p4frame.encode_field(data, p4frame.Status.from_byte(status)), data_bytes=len(data))
     assert frame is not None and frame.data == data
-    return RegisteredObservation(Observation(kind, FS, 0, at, at, 3.28, -.19, .9, frame=frame), Registered.NEW, **kw)
+    # Rule 1 / rows 1, 6 (k0003 1462.187, S2 18.710): a short-class
+    # fixture cannot claim a long's RF extent over the next 1.250 s key.
+    duration = .796 if kind == Kind.BODY else .800 if kind == Kind.NORMAL else 3.28
+    return RegisteredObservation(Observation(kind, FS, 0, at, at, duration, -.19, .9, frame=frame), Registered.NEW, **kw)
 
 
 def setup(queued=b'', **kw):
@@ -40,8 +43,9 @@ def test_no_eligible_long_invitation(gated, status):
     # A historical cached empty grant must not win over this accepted answer.
     m._last_ack = ((status, b'\x1e'*(22 if kind == Kind.CHIRP else 40)),
                    Proposal(Kind.BODY, KEY, status=0x40, state=State.ISS_GRANT))
-    # The read repeat draws the other plain word (mon 4064.474 X27, 4068.219 V27).
-    for at, expected in ((AT, 'X27'), (AT+CYCLE, 'V27')):
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: the read
+    # repeat retains the X27 that took the first copy.
+    for at, expected in ((AT, 'X27'), (AT+CYCLE, 'X27')):
         m.observe(packet(at, kind, status), now=at+158400)
         p = m.decide(at+163200-m.lead)
         assert (p.kind, p.word, p.state, p.stream_sample) == (Kind.WORD, expected, State.IRS_ANSWER, at+163200)
@@ -96,30 +100,33 @@ def test_legacy_emission_has_independent_watch():
     assert m.decide(8371870-m.lead).word == 'X27'
 
 
-def test_four_actual_keys_and_strict_cooldown():
-    m, a = setup(b'TEST\r')
+def test_row30_requests_continue_after_four_actual_keys():
+    m, a = setup(b'TEST\r', breakin='stock')
     m.observe(packet(), now=AT+158400)
     p = m.decide(KEY-m.lead)
     m.refused('deadline')
     assert m.peer_watch is None and m._next.stream_sample == KEY+CYCLE
-    # Fresh group gives the exact approved four-key pin.
-    m, a = setup(b'TEST\r')
+    # Policy: unlimited requests extends mon's two and k0003's three
+    # (row 30); WS8EOC 16:15Z still answers after our fourth request.
+    # The checked offer draws the row-43 stock body.
+    m, a = setup(b'TEST\r', breakin='stock')
     m.observe(packet(), now=AT+158400)
     for i in range(4):
         at = KEY+i*CYCLE
         p = m.decide(at-m.lead)
-        assert p.stream_sample == at and p.word == 'Y27'
+        assert (p.stream_sample, p.kind, p.status, p.payload) == (at, Kind.BODY, 0x40, b'')
         m.keyed(at)
         m.silence(at+60000)
-    # Nothing read: the register again (k0078b 1605.36); Y27 left it V27.
+    # Row 30: no answer to the request leaves the request owed again.
     p = m.decide(8911870-m.lead)
-    assert (p.state, p.word, p.stream_sample) == (State.IRS_ANSWER, 'V27', 8911870)
-    assert m.next_offer_at == 9691870 and m.peer_watch is None
+    assert (p.state, p.kind, p.status, p.payload, p.stream_sample) == (
+        State.IRS_BREAKIN, Kind.BODY, 0x40, b'', 8911870)
+    assert m.next_offer_at is None and m.peer_watch.attempts == 4
     m.keyed()
     for at in range(9091870, 9811871, CYCLE):
         m.silence(at-m.lead, answer_due=at)
         p = m.decide(at-m.lead)
-        assert p.word == ('Y27' if at == 9811870 else 'V27')
+        assert (p.kind, p.status, p.payload) == (Kind.BODY, 0x40, b'')
         m.keyed()
     assert a.tx_acked_bytes == 0
 
@@ -197,7 +204,12 @@ def test_watch_revocation_preserves_success_answer(terminal):
     assert m.peer_watch is None
     if terminal == 'success':
         assert m._next is p and m.can_key(p)
-    elif terminal in ('failure', 'down'):
+    elif terminal == 'failure':
+        # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z:
+        # a local failure is recorded, not an end; the owed answer still keys.
+        assert m._next is p and m.can_key(p)
+        assert m.application_failure == 'failed' and not m.app_done and m.close_context is None
+    elif terminal == 'down':
         assert not m.can_key(p)
     assert a.tx_acked_bytes == 0
 
@@ -239,13 +251,20 @@ def test_real_fq_recovery_keeps_answer_transaction(ownership, failure):
     if failure: client.session._fail('terminal failure')
     assert _p4_mail_progress(client, m, due-m.lead, drained=True)
     assert m.peer_watch is None and delivered == [b'FQ\r']
-    if failure:
-        assert not m.pending and not m._deferred and m._closing_failure
-    else:
-        assert (m.pending, m._deferred, m._accepted_proposal, m._next) == owned
-        p = m.decide(due+(CYCLE if ownership == 'deferred' else 0)-m.lead)
-        assert p.word == 'X27' and p.state == State.IRS_ANSWER and m.can_key(p)
-        m.keyed()
+    # Class B / rows 47-51 and standing rule (27e2193dd), N5TW 12-16 21:17Z:
+    # the delivered FQ is the session's own end; a local failure after it
+    # cannot revoke the answer that FQ packet is owed.
+    assert not m._closing_failure and m.application_failure is None
+    assert (m.pending, m._deferred, m._accepted_proposal, m._next) == owned
+    if ownership == 'deferred':
+        # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+        # this synthetic positive FQ control also verifies the copy in
+        # its answering slot; keeping a transaction cannot take an unread slot.
+        m.observe(packet(onset+CYCLE, Kind.LONG, 0x42, b'FQ\r'.ljust(40, b'\x1e')),
+                  now=due+CYCLE-m.lead)
+    p = m.decide(due+(CYCLE if ownership == 'deferred' else 0)-m.lead)
+    assert p.word == 'X27' and p.state == State.IRS_ANSWER and m.can_key(p)
+    m.keyed()
     assert a.tx_acked_bytes == 0
 
 
@@ -269,9 +288,10 @@ def test_actual_keys_anchor_one_budget_and_cooldown(offset, legacy_attempt):
     for at in range(KEY+5*CYCLE, KEY+10*CYCLE, CYCLE):
         m.silence(at-m.lead, answer_due=at)
         p = m.decide(at-m.lead)
-        # A granting body acknowledges nothing, so the chirp still draws X27;
-        # after Y27 requests nothing read keys the register, V27 (k0078b 1605.36).
-        assert p.word == ('Y27' if at >= floor else 'X27' if legacy_attempt else 'V27')
+        # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+        # synthetic legacy grants acknowledge nothing; the old chirp cannot
+        # take an unread cooldown slot. Its receiver register remains V27.
+        assert p.word == ('Y27' if at >= floor else 'V27')
         if at >= floor:
             assert at-CYCLE < floor
             break
@@ -292,13 +312,19 @@ def test_continuations_do_not_renew_cooldown_or_application_deadline():
         m.observe(packet(at, Kind.LONG, 0x42, peer_watch_generation=m.peer_watch.generation if m.peer_watch else None), now=at+158400)
         assert m.next_offer_at == KEY+1+960000 and m.application_deadline == 20.
         p = m.decide(at+163200-m.lead)
-        assert p.word == ('X27' if i % 2 else 'V27')
+        # Rule 3 / WS8EOC-80 12-17 14:14:47Z: the identical
+        # 0x42 continuation still needs its first taking X27.
+        assert p.word == 'X27'
         m.keyed()
     wall[0] = 20.
     m.reschedule_breakin(9811870-m.lead)
     p = m.decide(9811870-m.lead)
-    assert m.app_done and m._closing_failure and m.peer_watch is None
-    assert p is None or p.payload == b''
+    # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z: the
+    # expired application deadline is recorded and ends the watch, but it is
+    # no close; the break-in request keeps its slot.
+    assert m.reason == 'application progress timeout' and m.peer_watch is None
+    assert not m.app_done and not m._closing_failure and m.close_context is None
+    assert (p.kind, p.word, p.payload, p.state) == (Kind.WORD, 'Y27', b'', State.IRS_BREAKIN)
     assert a.tx_acked_bytes == 0
 
 
@@ -380,7 +406,9 @@ def test_managed_renewal_after_recovery_ack_and_live_invitation():
         at, due = AT+i*CYCLE, KEY+i*CYCLE
         m.observe(packet(at, Kind.LONG, 0x42, peer_watch_generation=m.peer_watch.generation if m.peer_watch else None), now=at+158400)
         p = m.decide(due-m.lead)
-        assert p.word == ('Y27' if due >= KEY+960000 else 'X27' if i % 2 else 'V27')
+        # Rule 3 / WS8EOC-80 12-17 14:14:47Z: the repeated
+        # continuation keeps X27 until the managed turn request.
+        assert p.word == ('Y27' if due >= KEY+960000 else 'X27')
         m.keyed()
         if p.word == 'Y27':
             assert m.peer_watch.attempts == 1
@@ -487,8 +515,11 @@ def test_sample_wall_and_postdecision_watch_ownership_bounds():
     m.observe(packet(), now=AT+158400)
     p = m.decide(KEY-m.lead)
     m.update_application_progress(10.)
-    wall[0] = 10.  # sample time frozen; admission still enforces wall expiry.
-    assert not m.can_key(p) and m._closing_failure and m.peer_watch is None
+    wall[0] = 10.  # sample time frozen; admission still reads wall expiry.
+    # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z: the
+    # expired wall deadline ends the watch without closing; the request keys.
+    assert m.can_key(p) and m.reason == 'application progress timeout'
+    assert not m._closing_failure and m.peer_watch is None and m.close_context is None
     m, _ = setup()
     m.observe(packet(), now=AT+158400)
     legacy(m)
@@ -514,9 +545,17 @@ def test_sample_ceiling_and_refused_deferred_long_answer():
     m.refused('deadline')
     assert m._deferred[1]['due'] == KEY+CYCLE
     p = m.decide(KEY+CYCLE-m.lead)
-    assert p.word == 'X27' and p.stream_sample == KEY+CYCLE and m.can_key(p)
+    # Class B, row 34 / WS8EOC-80 12-17 14:14:47Z (5924ce251): the deferred
+    # X27 cannot take an unread slot; it is cancelled and the slot repeats
+    # the receiver register without credit.
+    assert (p.word, p.purpose, p.ack_identity) == ('V27', 'repeat-request', None)
+    assert p.stream_sample == KEY+CYCLE and m.can_key(p) and m._deferred is None
+    assert any(e['event'] == 'deferred-answer-cancelled' for e in m.link_events)
     m.keyed()
-    assert m.decide(AT+10*FS) is None and m.state == State.DOWN and m.peer_watch is None
+    # Class B / standing rule, N5TW 21:17Z (27e2193dd): the sample ceiling
+    # has no stock close tape, so the link stays ours to answer.
+    assert m.decide(AT+10*FS) is None and m.peer_watch is None
+    assert m.state == State.IRS_ANSWER and m.close_context is None
     assert a.tx_acked_bytes == 0
 
 
@@ -568,8 +607,12 @@ def test_unsupported_extended_protocol2_cannot_arm_or_recover(kind):
     legacy(m)
     r = packet(AT+CYCLE, kind, 0xc0, peer_watch_generation=m.peer_watch.generation)
     m.observe(r, now=AT+CYCLE+158400)
-    assert m.adapter.failure and m.app_done and m.peer_watch is None
-    assert m.state == State.IRS_CLOSE and a.tx_acked_bytes == 0
+    # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z: the
+    # unsupported watch packet is not admitted, so the granting turn stands as
+    # it would after silence, and nothing closes.
+    assert m.adapter.failure.startswith('unsupported P4 extended status 0xc0')
+    assert m.state == State.ISS_GRANT and not m.app_done and m.close_context is None
+    assert m.peer_watch is not None and a.tx_acked_bytes == 0
 
 
 def placeholder_request(kind, delta=0):
@@ -633,6 +676,30 @@ def test_current_watch_crc_resolves_only_empty_short(kind, delta):
     assert not [e for e in m.link_events if e['event'] == 'turn']
 
 
+WATCH_SCOPE = ('absent', 'unscoped', 'revoked', 'stale', 'replaced')
+
+
+@pytest.mark.parametrize('kind', [Kind.LONG, Kind.CHIRP])
+@pytest.mark.parametrize('mutation', WATCH_SCOPE)
+def test_owned_long_clock_resolves_empty_short_without_watch_provenance(kind, mutation):
+    # WS8EOC-80 12-17 51.012 (5f7dd64d1): a CRC-valid packet on the owned
+    # long clock resolves an empty short guess on that same input, whether
+    # the primary reader or an independent watch completed it.
+    m, a, rx, old, incoming, delivered = placeholder_request(kind)
+    watch = rx.peer_watch
+    generation = watch.generation
+    if mutation == 'absent': rx.sync_peer_watch(None)
+    with rx.scoped_clock(watch.clock, watch_generation=(
+            None if mutation == 'unscoped' else generation-1 if mutation == 'stale' else generation)):
+        if mutation == 'revoked': rx.sync_peer_watch(None)
+        if mutation == 'replaced':
+            rx.sync_peer_watch(replace(m.peer_watch, generation=generation+1))
+        assert rx.register(old).outcome == Registered.NEW
+        reg = rx.register(incoming)
+    assert reg.outcome == Registered.CONFIRMED and reg.replaced is old
+    assert rx.observations == [incoming]
+
+
 @pytest.mark.parametrize('kind', [Kind.LONG, Kind.CHIRP])
 @pytest.mark.parametrize('mutation,expected', [
     ('header', Registered.CONTRADICTED), ('value', Registered.CONTRADICTED),
@@ -663,8 +730,14 @@ def test_empty_short_exception_retains_legacy_rejection(kind, mutation, expected
     if mutation == 'no-crc': incoming = replace(incoming, frame=None)
     watch = rx.peer_watch
     generation = watch.generation
+    clock = watch.clock
+    if mutation in WATCH_SCOPE:
+        # Class B, WS8EOC-80 12-17 51.012 (5f7dd64d1): the owned long clock
+        # resolves the guess without watch provenance; these rejections
+        # hold for a reader whose own clock does not own the onset.
+        clock = replace(clock, next_due=clock.next_due+round(.1*FS))
     if mutation == 'absent': rx.sync_peer_watch(None)
-    with rx.scoped_clock(watch.clock, watch_generation=(
+    with rx.scoped_clock(clock, watch_generation=(
             None if mutation == 'unscoped' else generation-1 if mutation == 'stale' else generation)):
         if mutation == 'revoked': rx.sync_peer_watch(None)
         if mutation == 'replaced':
@@ -726,9 +799,25 @@ def test_late_watched_continuation_keys_recovered_ack_at_next_legal_slot():
     assert m.state == State.IRS_ANSWER and m._deferred[1]['due'] == 1951645
     held = m._held_answer
     p = m.decide(1951645-m.lead)
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # this synthetic later slot has no checked c2. K4MSU-40 22:25Z's
+    # keyed Y27 request cannot authorize a take in an unobserved slot;
+    # recovery left the receiver register V27 unchanged.
     assert (p.kind, p.word, p.state, p.stream_sample) == (
-        Kind.WORD, 'X27', State.IRS_ANSWER, 1951645)
-    assert p.ack_identity == held.answer.ack_identity and p.accepted_target == 1608445
+        Kind.WORD, 'V27', State.IRS_ANSWER, 1951645)
+    assert p.word == m._register
+    assert p.ack_identity is None and p.accepted_target is None
+    assert m._held_answer.answer is held.answer and not p.current_slot_accepted
+    m.keyed()
+    assert not m.outbox.inflight and bytes(a._outbuf) == b'TEST\r'
+    assert a.tx_acked_bytes == 0
+    # REPEATWORD / rule 3 composes with row 34: the unread slot kept
+    # V27 without credit, but a checked c2 still needs its taking Y27.
+    copy_at = 1608445 + 2*CYCLE
+    m.observe(packet(copy_at, Kind.LONG, 2), now=copy_at+158400)
+    repeat = m.decide(copy_at+163200-m.lead)
+    assert repeat.word == 'Y27' and repeat.current_slot_accepted
+    assert repeat.accepted_target == copy_at and repeat.ack_identity == held.answer.ack_identity
     m.keyed()
     assert not m.outbox.inflight and bytes(a._outbuf) == b'TEST\r'
     assert a.tx_acked_bytes == 0

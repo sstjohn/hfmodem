@@ -439,10 +439,10 @@ class ParkedStore:
         self._require()
         return self.monotonic() >= self._deadlines.get(_notice_key(owner, recipient), float('-inf'))
 
-    def reserve_notice(self, owner, recipient):
+    def reserve_notice(self, owner, recipient, *, operator=False):
         self._require()
         key = _notice_key(owner, recipient)
-        if not self.eligible(owner, recipient):
+        if not operator and not self.eligible(owner, recipient):
             raise ValueError('Notification cooldown has not elapsed')
         now = self.clock()
         data = copy.deepcopy(self._data)
@@ -596,7 +596,7 @@ class MailParking:
         from .vchat import HostError, VMail
         s, c = self.session, self.session.client
         s.mail_ack.reserve('direct' if compact else 'parking', row['id'],
-                           lambda ack, reason: self._outcome(row['id'], ack, reason))
+                           lambda ack, reason: self._outcome(row['id'], ack, reason), operator=compact)
         try:
             row = self.store.begin(row['id'])
         except (OSError, ValueError):
@@ -631,15 +631,13 @@ class MailParking:
             self._send(pending[0])
 
     def check_direct(self, *, preflight=False):
-        self.session.require_service('mail')
-        from .vchat import HostError
-        s, c = self.session, self.session.client
-        if (not c.connected or c.closed or s.mail_ack.busy or s.steps is not None
-                or s.bbs.owned or s.files.active or s.bbs_host.active
-                or s.email.draft is not None or s.on_calling_channel()):
-            raise HostError('VMail requires an off-CF link with no other mail or service exchange')
+        self.session.require_service('mail', operator=True, settled=True)
+        from .chat_services import warn
+        s = self.session
+        if s.bbs.owned or s.parking.active or s.email.draft is not None:
+            warn(s, 'VMail normally waits for other mail or service exchanges')
         if preflight:
-            s.mail_ack.check()
+            s.mail_ack.check(operator=True)
 
     def send_direct(self, mail, *, composed=None):
         self.check_direct()
@@ -747,16 +745,23 @@ class MailParking:
             self.session.broadcast.cancel()
 
     def notify(self, call):
-        from .vchat import HostError
         s = self.session
         call = parking_address(call)
-        if not self.relay_enabled or not self.store.pending(s.client.mycall, call):
-            raise HostError('VMail notice needs relay on and pending mail for this exact callsign')
+        from .chat_services import warn
+        if not self.store.pending(s.client.mycall, call):
+            warn(s, f'no pending mail for {call}')
+        if not self.relay_enabled:
+            warn(s, 'relay notices are disabled')
         if not self.store.eligible(s.client.mycall, call):
-            raise HostError('VMail notice cooldown has not elapsed')
-        self.candidates[call] = (s.client.clock() + 300, s.flow.dial, s.client.link_generation,
-                                 parking_address(s.client.mycall))
-        s.say('VMail notice candidate saved for five minutes; awaiting idle CF and five seconds known clear')
+            warn(s, 'VMail notice cooldown has not elapsed')
+        if s.flow.dial != s.calling_hz or s.hopping.cooldown(s.flow.band):
+            warn(s, 'VMail notices normally use the calling frequency outside band cooldowns')
+        if s.client.busy is not False or self.clear_since is None:
+            warn(s, 'VMail notices normally wait for five seconds known clear')
+        s.broadcast.idle(arming=True)
+        s.client.request('LISTEN OFF')
+        s.broadcast._start(call, b'<SMP>', s.flow.dial, force=True,
+                           before_admit=lambda: self.store.reserve_notice(s.client.mycall, call, operator=True))
 
     def _notice_valid(self, owner, recipient, dial, generation):
         s, c = self.session, self.session.client

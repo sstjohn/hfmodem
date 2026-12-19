@@ -33,7 +33,7 @@ Hz, ahead of the rig's T/R mute. Every window after our first call is searched
 about 8 dB deafer than the pre-key floor, so the false-accept budget priced here
 is conservative and the positives are weaker than that peer really was.
 
-The operator heard WS8EOC answering on rig audio through the 150542Z call while
+WS8EOC was audible on rig audio answering through the 150542Z call while
 the tape and the witness hold nothing. That conflict is open and nothing here
 settles it.
 
@@ -115,11 +115,11 @@ def test_the_gate_closes_the_last_false_link_in_the_corpus():
 
 
 def test_the_disputed_call_keeps_two_weak_accepts_without_corroborating():
-    """The operator heard WS8EOC; the tape/witness conflict remains unresolved.
+    """WS8EOC was audible on rig audio; the tape/witness conflict remains unresolved.
 
     Three of five accepts fail 1.4x. The 76/78 ms pair survives that gate but
     falls below the 2.1x pair floor, leaving this call at base's no-connect.
-    This is a decision pin, not evidence that the operator heard a false reply.
+    This is a decision pin, not evidence that the reply heard on rig audio was false.
     """
     arm = LEVELS["positives"]["ws8eoc-80-sense-20260916T150542Z"]
     assert arm["linked_on"] == []

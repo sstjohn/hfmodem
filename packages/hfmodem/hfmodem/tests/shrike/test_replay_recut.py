@@ -214,15 +214,18 @@ def test_an_idle_repeat_holds_nothing_back():
     assert delivered(host) == b"the whole field and the next"
 
 
-def test_a_coded_field_is_left_where_it_is():
+def test_a_coded_field_is_read_as_whole_characters():
     """Under Huffman a prefix of the wire says nothing about a count of
-    characters, so the re-cut reading declines to guess."""
+    characters, so the re-cut is compared as the characters it decodes to from
+    the field's own starting state: `tnl` under the delivered `tnllwe`, and the
+    next counter's `lwe` is not handed up twice."""
     coded = status_at(0, data_type=spec.DataType.HUFFMAN)
     host, _ = linked()
     arrives(host, 2, coded, bytes([0x40, 0x21, 0x08, 0x63]))
     arrives(host, 1, coded, bytes([0x40, 0x21]))
-    arrives(host, 1, status_at(1), b"plain")
-    assert delivered(host).endswith(b"plain")
+    assert delivered(host) == b"tnllwe"
+    arrives(host, 1, status_at(1), b"lwe plain")
+    assert delivered(host) == b"tnllwe plain"
 
 
 def test_the_first_field_after_a_reversal_is_still_delivered():

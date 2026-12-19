@@ -279,3 +279,29 @@ def clock_report(*, samples: int, lost: int, xruns: int, underruns: int,
            "capture lost upstream of them")
     return (f"capture clock: {samples} samples ({samples / fs:.1f} s), "
             f"{xruns} xruns, {underruns} TX underruns, {got}{gap}")
+
+
+def missing_air(n0: int, frames: int, step: int, overflow: bool, silence: float,
+                *, fs: int, host_api: str | None, timestamp_limitation,
+                own_cycles: int, step_counted: tuple[int, int],
+                host_cycle_run: int = 8, flag_trail: int = 8) -> tuple[int, tuple[int, int]]:
+    """Standalone and station capture's common measured air-loss rule.
+
+    Core Audio flags cost one block only after eight distinct host cycles.
+    A silence-covered stamp step and its trailing flags are one loss event.
+    Uncorroborated stamp excursions remain clock steps, never missing air.
+    """
+    if timestamp_limitation:
+        return 0, step_counted
+    if host_api == 'ALSA':
+        return step, step_counted
+    missing = 0
+    if step and round(silence * fs) - frames > step - frames // 2:
+        missing = step
+        step_counted = (n0, step)
+    if overflow and n0 and host_api == 'Core Audio' and own_cycles >= host_cycle_run:
+        at, counted = step_counted
+        paid = min(frames, counted) if n0 - at <= flag_trail * frames else 0
+        step_counted = (at, counted - paid)
+        missing += frames - paid
+    return missing, step_counted

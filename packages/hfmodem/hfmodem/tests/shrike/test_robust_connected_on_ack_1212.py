@@ -13,7 +13,9 @@ from hfmodem.contact.pchat import Transmissions
 from hfmodem.shrike import onair
 from hfmodem.shrike.arq import CS_ACK, PactorArq, State
 from hfmodem.shrike.ptc import PtcHost
-from hfmodem.tests.shrike.p3_arq_support import Keyed
+from hfmodem.tests.shrike.p3_arq_support import Keyed, cs_event
+from hfmodem.shrike import spec
+from hfmodem.shrike.arq import CS_BREAKIN
 from hfmodem.tests.shrike.test_robust_answer_0923 import _air, _keyed
 from hfmodem.tests.shrike.test_robust_bridge_0927 import _bridge_peer
 
@@ -33,7 +35,7 @@ def _link(host):
 def test_an_answer_is_link_setup_not_a_link():
     host = _setup()
     assert host.arq.state == State.CONNECTING and host.arq.robust_setup
-    assert 'robust answer entry 3 -> PACTOR-2 bridge at counter 1' in host.log_lines
+    assert 'robust answer entry 3 -> PACTOR-2 bridge at counter 1, level 1' in host.log_lines
     assert not _link(host)
     host.arq.on_rx_cs(CS_ACK)            # a CS1 is no acceptance of our callsign
     host.tick()
@@ -47,6 +49,9 @@ def test_a_taken_callsign_brings_the_link_up(take):
     host = _setup()
     assert host.take_bridge_ack(1) if take == 'cs2' else host.take_bridge_grant()
     assert host.arq.state == State.CONNECTED and not host.arq.robust_setup
+    if take == 'entry6':
+        assert not _link(host) and host.arq.entry_pending
+        host.on_rx_event(cs_event(CS_BREAKIN, spec.Protocol.PACTOR3))
     assert _link(host) == [f'({host.ptchn}) CONNECTED to KA3ZAI']
 
 
@@ -118,7 +123,10 @@ def test_the_callsign_taken_connects(tmp_path, monkeypatch, entries, word):
     log = _air(tmp_path, '--after-robust', 'p2', '--robust-p2-max', '4',
                '--robust-p2-opening', 'none')
     assert State.CONNECTED in states, log
-    assert links[0] == '(4) CONNECTED to K7ABC', log
+    if word == 'P2 entry 6':
+        assert not any('CONNECTED to' in line for line in links), log
+    else:
+        assert links[0] == '(4) CONNECTED to K7ABC', log
     heard = [r['label'] for r in records if r['outcome'] == 'heard']
     assert heard[-1] == f'robust bridge reply {word}', heard
     assert log.index('[robust bridge] slot') < log.index('state CONNECTING -> CONNECTED')

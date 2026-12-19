@@ -231,8 +231,10 @@ def test_the_split_comb_is_worth_two_decibels() -> None:
     for aware in (False, True):
         got = 0
         for swapped in (False, True):
-            body = placement.changeover_packet(GREETING, STATUS,
-                                               swapped=swapped)
+            # On the data packets' pulse, as these counts were measured: the
+            # reader's clock is the subject, not the narrow changeover pulse.
+            body = placement.changeover_packet(GREETING, STATUS, swapped=swapped,
+                                               cfg=placement.protocol_config())
             clean = np.concatenate([np.zeros(SPS), body,
                                     np.zeros(4 * SPS)]).astype(np.float32)
             _, _, head = _head_at(clean, 6 * SPS)

@@ -34,25 +34,27 @@ def readers(monkeypatch, rx):
         (rx, '_p2_packet'), (rx, 'upgrade_scan'))}
 
 
-def acknowledged():
+def acknowledged(word=arq.CS_ACK):
     host, _ = granted()
-    host.on_rx_event(cs_event(arq.CS_ACK, spec.Protocol.PACTOR3))
+    host.on_rx_event(cs_event(word, spec.Protocol.PACTOR3))
     assert host.arq._p3_entry_confirmed
     assert not host.arq.entry_pending and not host.uninvited_entry
     assert not host.arq.upgrade_unanswered
     return host
 
 
+@pytest.mark.parametrize('word', [arq.CS_ACK, arq.CS_REQUEST], ids=['ack', 'repeat'])
 @pytest.mark.parametrize('recovery_budget', [False, True])
-def test_established_p3_hold_does_no_legacy_work(monkeypatch, recovery_budget):
-    rx = onair._SessionRx(acknowledged())
+def test_established_p3_hold_does_no_legacy_work(monkeypatch, recovery_budget, word):
+    # Any decoded P3 control after our entry establishes P3, a repeat request too.
+    rx = onair._SessionRx(acknowledged(word))
     rx._p3_recovery = recovery_budget
     calls = readers(monkeypatch, rx)
     hold(rx)
     assert {name: call.call_count for name, call in calls.items()} == dict.fromkeys(calls, 0)
 
 
-@pytest.mark.parametrize('window', ['grant', 'entry', 'repeat', 'uninvited', 'fallback',
+@pytest.mark.parametrize('window', ['grant', 'entry', 'uninvited', 'fallback',
                                     'disconnect', 'new-contact'])
 def test_pending_and_fallback_windows_keep_legacy_readers(monkeypatch, window):
     host = acknowledged()
@@ -60,13 +62,11 @@ def test_pending_and_fallback_windows_keep_legacy_readers(monkeypatch, window):
         host, _ = calling_station()
     elif window == 'entry':
         host.arq.entry_pending = True
-    elif window == 'repeat':
-        host, _ = granted()
-        host.on_rx_event(cs_event(arq.CS_REQUEST, spec.Protocol.PACTOR3))
-        assert host.arq._p3_entry_confirmed and host.arq.entry_pending
     elif window == 'uninvited':
         host._uninvited_entry = True
     elif window == 'fallback':
+        # Established P3 has no fall-back; an unanswered entry still does.
+        host, _ = granted()
         host.fall_back('test fallback', rule_out=False)
         assert host.protocol == spec.Protocol.PACTOR1
     elif window == 'disconnect':
@@ -85,12 +85,15 @@ def test_pending_and_fallback_windows_keep_legacy_readers(monkeypatch, window):
 
 
 def test_same_receiver_resumes_after_fallback_and_cuts_after_reentry(monkeypatch):
-    host = acknowledged()
+    host, _ = granted()
     rx = onair._SessionRx(host)
     calls = readers(monkeypatch, rx)
     hold(rx)
-    assert all(call.call_count == 0 for call in calls.values())
+    assert all(call.call_count > 0 for call in calls.values())
     host.fall_back('test fallback', rule_out=False)
+    assert host.protocol == spec.Protocol.PACTOR1
+    for call in calls.values():
+        call.reset_mock()
     hold(rx)
     assert all(call.call_count > 0 for call in calls.values())
     host.protocol = spec.Protocol.PACTOR3
@@ -113,7 +116,7 @@ def test_direct_upgrade_scan_also_keeps_established_p3_out_of_p2(monkeypatch):
     assert decode.call_count == 0
 
 
-def test_retry_exhaustion_reopens_p2_decode_and_follows_peer(monkeypatch):
+def test_retry_exhaustion_reopens_p2_decode_and_holds_established_p3(monkeypatch):
     host = acknowledged()
     rx = onair._SessionRx(host)
     assert not rx._legacy_receive_enabled()
@@ -123,14 +126,12 @@ def test_retry_exhaustion_reopens_p2_decode_and_follows_peer(monkeypatch):
     a._on_nak(False, answered=False)
     assert a._recovering and a.role == arq.IRS
     assert a._p3_entry_confirmed and host.protocol == spec.Protocol.PACTOR3
-    burst, field = _burst()
-    payload = spec.field_payload(field[:pactor2.PATHS[2].crc_bytes - 3])
-    follow = spy(monkeypatch, host, '_follow_peer')
+    burst, _ = _burst()
     rx.upgrade_scan(_window(burst).astype(np.float32))
     assert rx.count == 1
-    follow.assert_called_once_with(spec.Protocol.PACTOR2, breakin=False)
-    assert host.protocol == spec.Protocol.PACTOR2 and not a._recovering
-    assert bytes(host.channel(host.ptchn).rx) == payload
+    # The peer's P2 packet is read, and cannot move a link whose entry P3 answered.
+    assert host.protocol == spec.Protocol.PACTOR3 and a._recovering
+    assert not bytes(host.channel(host.ptchn).rx)
 
 
 @pytest.mark.parametrize('window', ['unconfirmed-turn', 'repeat-stint',

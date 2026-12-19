@@ -70,6 +70,7 @@ calls raises no hook.
 """
 from __future__ import annotations
 
+import atexit
 import sys
 import threading
 import time
@@ -156,14 +157,30 @@ def _claim() -> int | None:
         except ValueError:
             continue
         _tool = tool
+        _interval = sys.getswitchinterval()
+        # WS8EOC-80 00:21Z exit traceback: an unclosed capture window left
+        # PY_START running after finalization had cleared threading.
+        atexit.register(_unclaim)
         _enter()
         sys.monitoring.register_callback(
             tool, sys.monitoring.events.PY_START, _on_call)
         sys.monitoring.set_events(tool, sys.monitoring.events.PY_START)
-        _interval = sys.getswitchinterval()
         sys.setswitchinterval(SWITCH)
         return tool
     return None
+
+
+def _unclaim() -> None:
+    global _tool, _interval
+    with _lock:
+        if _tool is None:
+            return
+        sys.monitoring.set_events(_tool, 0)
+        sys.monitoring.free_tool_id(_tool)
+        sys.setswitchinterval(_interval)
+        _tool = None
+        _interval = None
+        atexit.unregister(_unclaim)
 
 
 @contextmanager
@@ -174,7 +191,6 @@ def breathing():
     or a `sys.monitoring` slot already spoken for all decode without breathing
     rather than fighting over the hook. The station has one live receiver.
     """
-    global _tool
     me, claimer = threading.get_ident(), threading.current_thread()
     with _lock:
         mine = _tool is None and _claim() is not None
@@ -184,9 +200,5 @@ def breathing():
         if mine:
             # The claimer's own entry: a stream's window is closed on whatever
             # thread closes the stream.
-            with _lock:
-                sys.setswitchinterval(_interval)
-                sys.monitoring.set_events(_tool, 0)
-                sys.monitoring.free_tool_id(_tool)
-                _tool = None
+            _unclaim()
             _release(me, claimer)

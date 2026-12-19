@@ -369,16 +369,23 @@ def test_the_entry_render_is_byte_identical_and_built_once_per_payload(tmp_path)
 
 
 def test_p1_alternation_and_p3_ownership_survive_the_campaign(tmp_path):
-    """Pending P3 ownership survives listens and every counted owned grant."""
+    """Pending P3 ownership survives listens and every counted owned grant.
+
+    Past three keyed copies that is the gateway mail arm's, --no-p3-fallback
+    (211b1704f); the default arm falls the entry down (NC3Z 12-19 16:05Z).
+    """
     p1 = Replay('e08', tmp_path).run()
     assert {c['protocol'] for c in p1.cycles} == {'PACTOR1'}
     assert p1.tx.p1_seq == sorted(p1.tx.p1_seq)
-    entry = Replay('e07', tmp_path).run()
+    entry = Replay('e07', tmp_path)
+    entry.host.no_p3_fallback = True
+    entry = entry.run()
     assert_replay_policy(entry)
     assert all(c['protocol'] == 'PACTOR3' and c['entry'] for c in entry.cycles)
     assert entry.tx.slots_used == [c['slot'] for c in entry.cycles if c['keyed']]
     assert 0 < entry.host.arq._upgrade_requests < arq.ENTRY_GRANT_CYCLES
     host, _ = granted()
+    host.no_p3_fallback = True
     from hfmodem.tests.shrike.p3_arq_support import repeat
     for n in range(2 * arq.ENTRY_GRANT_CYCLES):
         repeat(host)

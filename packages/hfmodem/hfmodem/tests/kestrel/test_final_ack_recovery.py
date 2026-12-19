@@ -158,6 +158,10 @@ def test_query_budget_and_refused_query_preserve_pending(monkeypatch):
         assert len(io.sent) == sent
         clock[0] += VA._FINAL_QUERY_REPLY_S + .1
     hs._retry_data_over(final_query=True)
+    assert hs.state == VA.VaraState.CONNECTED
+    assert hs._tx_pending == original
+    clock[0] = hs._pending_answer_at + 60.1
+    hs.idle_keepalive()
     assert hs.state == VA.VaraState.DISCONNECTED
     assert hs._tx_pending == original
 

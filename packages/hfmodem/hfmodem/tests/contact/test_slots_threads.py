@@ -10,6 +10,7 @@ import time
 import numpy as np
 
 from hfmodem.contact import slots as S
+from hfmodem.core.childproc import SINGLE_THREADED
 
 CF = 14_105_000
 
@@ -32,15 +33,15 @@ def _thread_nices(pid):
 
 
 def test_the_follower_starts_single_threaded_and_niced_and_the_parent_keeps_its_own(monkeypatch):
-    for name in S.SINGLE_THREADED:
+    for name in SINGLE_THREADED:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv('OPENBLAS_NUM_THREADS', '4')
     watch = S.SlotWatch(CF, CF, mycall='W9SSJ')
     try:
         child = _environment(watch._process.pid)
-        assert {name: child.get(name) for name in S.SINGLE_THREADED} == S.SINGLE_THREADED
+        assert {name: child.get(name) for name in SINGLE_THREADED} == SINGLE_THREADED
         assert os.environ['OPENBLAS_NUM_THREADS'] == '4'
-        assert not {name for name in S.SINGLE_THREADED if name != 'OPENBLAS_NUM_THREADS'} & set(os.environ)
+        assert not {name for name in SINGLE_THREADED if name != 'OPENBLAS_NUM_THREADS'} & set(os.environ)
 
         watch.put(np.zeros(S.BLOCK, np.float32))
         end = time.monotonic() + 60

@@ -104,8 +104,8 @@ class AgwpeEntrance(Entrance):
         refs = 0
         next_query = 0.0
 
-        def note(kind, **fields):
-            self.observe(dict(kind=kind, epoch=epoch, t=time.monotonic(), **fields))
+        def note(kind, /, **fields):
+            self.observe({'epoch': epoch, 't': time.monotonic(), **fields, 'kind': kind})
 
         def settle(outcome, detail=''):
             nonlocal page

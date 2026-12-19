@@ -251,14 +251,14 @@ html{scroll-padding-top:170px}
 <header class="hero wrap" id="air">
   <span class="kicker">Functional specification &nbsp;·&nbsp; <b>waveform, coding, ARQ</b></span>
   <h1>PACTOR</h1>
-  <p class="eyebrow">shrike · beta · P4 alpha · P2 experimental</p>
-  <p class="lede">The PACTOR mode in hfmodem uses shrike for PACTOR-1, PACTOR-2 and PACTOR-3, with alpha PACTOR-4 support.
+  <p class="eyebrow">shrike · beta · P2 experimental</p>
+  <p class="lede">The PACTOR mode in hfmodem uses shrike for PACTOR-1, PACTOR-2, PACTOR-3 and PACTOR-4.
     Links begin with FSK and can select multicarrier waveforms. Data and replies share a fixed cycle.</p>
   <div class="tbl-scroll"><table><thead><tr><th>Generation</th><th>Waveform</th><th>Link structure</th></tr></thead><tbody>
     <tr><td>PACTOR-1</td><td>100 / 200 Bd FSK</td><td>Link entry, data packets and control signals</td></tr>
     <tr><td>PACTOR-2</td><td>Two differential PSK carriers</td><td>Coded data and negotiated speed levels</td></tr>
     <tr><td>PACTOR-3</td><td>2–18 differential PSK carriers</td><td>Six speed levels on a 120 Hz grid</td></tr>
-    <tr><td>PACTOR-4 · alpha</td><td>Chirp, spread-spectrum and normal-mode waveforms</td><td>Partial receive, transmit and link support; <a href="#pactor4">limits below</a></td></tr>
+    <tr><td>PACTOR-4</td><td>Chirp, spread-spectrum and normal-mode waveforms</td><td>Winlink mail sent and received, with break-in, speed changes in both directions and long frames; <a href="#pactor4">details below</a></td></tr>
   </tbody></table></div>
 
   <div class="metastrip">
@@ -551,16 +551,15 @@ LSB-first · continuous phase · no CRC</pre>
 <p><a href="../protocols/pactor/implementation-constants.md">Complete PACTOR-3 implementation inputs</a> maps the codewords, coding, framing and carrier placement to the public source.</p>
 </div></section>
 
-<section id="pactor4"><div class="wrap"><div class="sechead"><h2>PACTOR-4: alpha, partial support</h2>
-<p>Shrike decodes selected chirp, changeover and normal frames from recordings. It also has transmit waveforms and an experimental link and host-data path.</p>
-<p>Coverage is incomplete. Live normal-long dispatch supports bounded SL5–10 decoding. Robust-long TX supports SL2/3 SF16 and SL4 SF8. Synthetic audio and local waveform tests do not establish on-air acceptance at every level.</p>
-<p><a href="../pactor3-operation.md">P3 operation and campaigns</a> · <a href="../pactor-robust.md">Robust connect</a> · <a href="../pactor-unproto.md">Receive-only unproto</a> · <a href="../pactor4-mail-experiment.md">Experimental P4 mail</a>.</p>
-<p>Recorded replay reaches a CMS prompt and queues B2F login/proposal traffic. <strong>One PACTOR-4 message has been delivered through an SCS gateway.</strong> The link dropped after it went over, with no close.</p>
+<section id="pactor4"><div class="wrap"><div class="sechead"><h2>PACTOR-4: beta</h2>
+<p><strong>Shrike sends and receives Winlink mail over PACTOR-4 through SCS gateways,</strong> with break-in, speed changes in both directions and long frames. It decodes chirp, changeover and normal frames and renders their transmit waveforms.</p>
+<p>Coverage is incomplete. Live normal-long dispatch supports bounded SL5–10 decoding. Robust-long TX supports SL2/3 SF16 and SL4 SF8. Normal longs above SL4 and T27 steps through SL6–SL10 are on by default. Synthetic audio and local waveform tests do not establish on-air acceptance at every level.</p>
+<p><a href="../pactor3-operation.md">P3 operation and campaigns</a> · <a href="../pactor-robust.md">Robust connect</a> · <a href="../pactor-unproto.md">Receive-only unproto</a> · <a href="../pactor4-mail-experiment.md">P4 mail</a>.</p>
 <p><a href="pactor4-explained.html">PACTOR-4 protocol guide</a> covers packet families, coding, permutations and the PRNG. <a href="../STATUS.md#pactor-4">Support and limits</a>.</p>
 </div></div></section>
 
 <section id="results"><div class="wrap"><div class="sechead"><h2>Observed results</h2>
-<p>Winlink mail sent and received through WS8EOC over hfmodem’s PACTOR-3. Over PACTOR-1, four messages received through KB5LZK with a normal session close, and a message sent through KB5LZK and delivered. Over PACTOR-4, a message sent through the SCS gateway WS8EOC and delivered.</p>
+<p>Winlink mail sent and received through WS8EOC over hfmodem’s PACTOR-3. Over PACTOR-1, four messages received through KB5LZK with a normal session close, and a message sent through KB5LZK and delivered. Over PACTOR-4, mail sent through two SCS gateways and delivered, and four messages received through a third.</p>
 <p>PACTOR-2 codec behavior has bench evidence. Reliability across gateways and confirmed
 link shutdown are separate checks.</p>
 <p><a href="../STATUS.md">Implementation evidence</a> records the conditions and coverage.</p>

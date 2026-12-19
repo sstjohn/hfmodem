@@ -27,7 +27,10 @@ def test_r1_physical_before_on_after_decision_and_distinct_leads(driver_lead, de
     m.reschedule_breakin(now, lead=driver_lead)
     assert m._next.stream_sample == expected
     actual = onair._p4_link_due(m, [], AT+CYCLE, 3.4, now, driver_lead, False)
-    assert actual == expected
+    # Class B, rule 1 / rows 34/43, WS8EOC-80 05:24Z 66.615/70.365:
+    # a crossed planning instant cannot roll a physically keyable long slot.
+    # No stock late-reader tape supports the old one-sample cycle jump.
+    assert actual == due
     count = m.peer_watch.attempts
     m.refused('deadline')
     assert m.peer_watch.attempts == count == 1

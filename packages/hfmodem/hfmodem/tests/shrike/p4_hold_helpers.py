@@ -48,7 +48,8 @@ def check_settlement():
         (['weak', 'weak'], [False, True]),
         (['weak', 'U27', 'weak', 'weak'], [False, False, False, True]),
         (['weak', None, 'weak', 'weak'], [False, False, False, True]),
-        (['weak', 'U27']*4, [False]*8),
+        # The longer sequences also check coordinator BODY fail-down.
+        (['weak', 'U27']*15, [False]*30),
     ]:
         turn, queue = machine(data='long')
         turn.weak_pairs = True
@@ -56,8 +57,8 @@ def check_settlement():
         turn._data(0, p4turn.State.ISS_DATA_ACK, Kind.BODY)
         receiver = P4Receiver(FS, admitted=True, breakin=True)
         receiver.enable_hold()
-        previous = None
-        for kind, committed in zip(sequence, commits):
+        previous, stepped = None, False
+        for copy, (kind, committed) in enumerate(zip(sequence, commits)):
             sent = turn.keyed()
             receiver.note_emission(Emission(Kind.BODY, Role.ISS, sent.stream_sample, .80))
             receiver.expected_words = turn.expected_words()
@@ -70,6 +71,16 @@ def check_settlement():
                 turn.observe(reg, now=onset+round(.24*FS))
             if turn._next is None:
                 turn.silence(onset+round(.25*FS))
+            if (turn._next is not None and turn._next.kind == Kind.SHORT
+                    and turn._next.value == 53):
+                # Class B / row 16 and audit 3: interrupted weak pairs
+                # cannot invent a fourth BODY. Three copies spend the form,
+                # with the full prefix still owned and no source credit.
+                assert copy == 2 and not committed
+                assert queue.tx_acked_bytes == 0 and queue._buffer_raw == 31
+                assert (turn.outbox.inflight or b'')+bytes(queue._outbuf) == b'A'*31
+                stepped = True
+                break
             # k0003 1473.710, 1477.460: V27 to the body opens the ladder and the
             # body goes again in the long after it, so it settles nothing.
             assert (turn.state == p4turn.State.ISS_LADDER) == committed, (sequence, kind, records)
@@ -82,8 +93,18 @@ def check_settlement():
                 if previous is not None and previous == sent.stream_sample:
                     raise AssertionError('duplicate key')
             previous = sent.stream_sample
-        if len(sequence) == 8:
-            assert not turn.outbox.inflight and len(queue._outbuf) == 31
+        if len(sequence) > 2:
+            assert stepped
+            short = turn.keyed()
+            assert (short.kind, short.value, short.header) == (Kind.SHORT, 53, 'A')
+            turn._repeat()
+            assert turn.keyed().header == 'B'
+            turn._repeat()
+            chirp = turn.keyed()
+            assert (chirp.kind, chirp.status & 3, chirp.payload) == (Kind.CHIRP, 1, b'A'*22)
+            assert turn.outbox.inflight+bytes(queue._outbuf) == b'A'*31
+            assert queue.tx_acked_bytes == 0 and queue._buffer_raw == 31
+            assert turn.close_context is None
     turn, queue = machine(data='long')
     turn.weak_pairs = False
     queue.on_host_data(b'A'*31)

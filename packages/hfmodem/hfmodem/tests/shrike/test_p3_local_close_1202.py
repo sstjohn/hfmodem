@@ -406,7 +406,7 @@ def test_driver_ceiling_spends_one_guarded_qrt_slot(tmp_path, monkeypatch, overl
     budget_init = onair._HoldBudget.__init__
 
     def short_ceiling(self, *args, **kwargs):
-        kwargs['ceiling'] = 12
+        kwargs['ceiling'] = 8  # expire inside entry, before the three-copy fail-down
         budget_init(self, *args, **kwargs)
 
     def keyed(self, audio, what, *args, **kwargs):

@@ -42,14 +42,16 @@ classed by it.
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from functools import lru_cache
 from math import gcd
+from typing import NamedTuple
 import numpy as np
 from scipy.fft import fft, ifft, next_fast_len
 from scipy.signal import fftconvolve, get_window
 
-from . import (p1rx, p4normal, p4robusttx, p4rx, p4sig, p4words, pactor1,
-               rxfront, spec)
+from . import (p1rx, p4frame, p4normal, p4robusttx, p4rx, p4short, p4shortlevels,
+               p4shorttx, p4sig, p4words, pactor1, rxfront, spec)
 
 #: The passband and power-frame grid `rxfront` measures occupancy on. A burst is
 #: a run of frames standing over the window's own quietest tenth, which is the
@@ -127,6 +129,14 @@ WORD_TAIL_BLOCK = 0.5
 
 #: A normal-short packet, on the coherent CAZAC training-lattice lock.
 NORMAL_LATTICE_KNEE = 0.33
+#: How far either side of the centre `read_normal` looks for a normal's carrier
+#: when it has none, and the spacing of the lattice lock's aliases: its
+#: trainings are 208 symbols apart.
+NORMAL_SEARCH_HZ = 700.0
+NORMAL_ALIAS_HZ = p4rx.CHIP_RATE / 208
+#: A normal-short's level by its constellation's bits per symbol (SL6 is the
+#: 84-byte width-2 short; S1 88.680).
+NORMAL_LEVEL = {1: '5', 2: '6', 3: '8', 4: '9/10'}
 
 #: A CLASS NEEDS AT LEAST ITS OWN LENGTH. Every one of these is a published
 #: dimension on the 16-chip grid at 1800 chips/s, 8.889 ms a spread symbol:
@@ -624,7 +634,8 @@ def _word_tail(audio, fs: int = 48000, *, refine=False) -> list[dict]:
                  word=name, score=score, coherence=fraction, cfo_hz=cfo - residual if refine else cfo)]
 
 
-def training_origin(seg: np.ndarray, fs: int = 48000, cfo_hz: float | None = None):
+def training_origin(seg: np.ndarray, fs: int = 48000, cfo_hz: float | None = None, *,
+                    search_hz: float = 120.0):
     """Coherent lock on the six published CAZAC trainings at their own lattice.
 
     `p4normal`'s short layout puts a 32-symbol training in front of each of six
@@ -641,7 +652,7 @@ def training_origin(seg: np.ndarray, fs: int = 48000, cfo_hz: float | None = Non
         return 0.0, 0, 0.0
     coarse = _lattice_grid(z, np.arange(0, z.size - _LATTICE_SPAN + 1,
                                         p4rx.SAMPLES_PER_CHIP),
-                           np.arange(-120.0, 121.0, 5.0) if cfo_hz is None
+                           np.arange(-search_hz, search_hz + 1, 5.0) if cfo_hz is None
                            else np.arange(cfo_hz - 4, cfo_hz + 4.01, 1.0))
     fine = _lattice_grid(z, np.arange(max(0, coarse[1] - p4rx.SAMPLES_PER_CHIP),
                                       coarse[1] + p4rx.SAMPLES_PER_CHIP + 1, 2),
@@ -652,6 +663,64 @@ def training_origin(seg: np.ndarray, fs: int = 48000, cfo_hz: float | None = Non
 
 def training_lock(seg: np.ndarray, fs: int = 48000) -> float:
     return training_origin(seg,fs)[0]
+
+
+class NormalRead(NamedTuple):
+    frame: p4frame.Frame
+    level: str
+    cfo_hz: float
+    #: The packet's first chip, in samples of the segment read.
+    first: int
+
+
+def read_normal(seg: np.ndarray, fs: int = 48000,
+                cfo_hz: float | None = None) -> NormalRead | None:
+    """One normal-short burst decoded whole, at any level, with no link state.
+
+    A monitor's dial is wherever the operator left it: NC3Z's SL8 link on
+    12-19 sat 504 Hz above the centre at 14117.0, where `training_origin`'s
+    +/-120 Hz never looks. So the lattice is searched over `NORMAL_SEARCH_HZ`,
+    or around `cfo_hz` where the caller already has the link's carrier. The
+    lattice repeats every `NORMAL_ALIAS_HZ` and the trainings cannot choose
+    between its teeth, so the body does: the tooth whose best constellation
+    best satisfies the C1 recurrence is the carrier. Decoding then follows the
+    receiver's own single-copy rule across SL5-SL9/10. The whole span costs
+    about six times a read at a known carrier.
+    """
+    z = p4rx.audio_to_baseband(np.asarray(seg, np.float64), fs)
+    if z.size < _LATTICE_SPAN:
+        return None
+    lock, start, cfo = training_origin(seg, fs, cfo_hz, search_hz=NORMAL_SEARCH_HZ)
+    if lock < NORMAL_LATTICE_KNEE:
+        return None
+    best = None
+    for tooth in range(-3, 4):
+        carrier = cfo + tooth * NORMAL_ALIAS_HZ
+        equalized = []
+        scored = p4short.short_scores(z, first_training_start=start, frequency_offset=carrier,
+                                      on_equalized=lambda s, n: equalized.extend((s, n)))
+        if scored is None or not equalized:
+            continue
+        ranked = p4shortlevels.candidates(*equalized, scored[2], qam=True)
+        agreement = p4shortlevels.agreement(ranked[0][1])
+        if best is None or agreement > best[0]:
+            best = agreement, scored[1], ranked
+    if best is None or best[0] < p4shortlevels.LEVEL_CHANGE_AGREEMENT:
+        return None
+    _, carrier, ranked = best
+    work = dict(costs=defaultdict(list), events=[], at=0, status_ok=lambda frame, **_: True)
+    if any(width == 4 and p4shortlevels.agreement(fields) >= p4shortlevels.LEVEL_CHANGE_AGREEMENT
+           for width, fields in ranked):
+        decoder = p4shortlevels.QamShortDecode(ranked, **work)
+    else:
+        decoder = p4shortlevels.FadingShortDecode(p4shortlevels.ShortDecode(
+            [pair for pair in ranked if pair[0] != 4], **work), z, start, carrier)
+    frame = decoder.decode()
+    if frame is None:
+        return None
+    first = start - p4shorttx.HEADER_CHIPS * p4rx.SAMPLES_PER_CHIP
+    return NormalRead(frame, NORMAL_LEVEL[decoder.width], carrier,
+                      round(first * fs / p4rx.SAMPLE_RATE))
 
 
 def _lattice_grid(z, starts, cfos) -> tuple[float, int, float]:
@@ -951,7 +1020,7 @@ def _word_span_supported(audio, fs, first, cfo_hz, gaps, *, spans=None):
            for a, duration in spans):
         return False
     z = p4rx.audio_to_baseband(np.asarray(audio[lo:hi]), fs)
-    z *= np.exp(-2j * np.pi * cfo_hz * np.arange(len(z)) / p4rx.SAMPLE_RATE)
+    z = z * np.exp(-2j * np.pi * cfo_hz * np.arange(len(z)) / p4rx.SAMPLE_RATE)
     chips = p4rx.matched_filter(z)[p4rx.MATCHED_DELAY:len(z) + p4rx.MATCHED_DELAY]
     # Word matching may place a multipath copy between chip peaks. Resolve
     # that sub-symbol timing without sliding away an absent word symbol.

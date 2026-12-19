@@ -59,8 +59,8 @@ D_MAX_N = onair._d_max_n(1.25, 0.030)
 #:                    zero bit errors through hold 6, then filled every window to
 #:                    the end while the log reported nothing heard.
 #:   onair-0829-1343  KB5LZK arm 6, 10144.9 kHz. Answered CS1 through hold 7;
-#:                    `max retries ... -> QRT` at hold 16. The operator heard the
-#:                    peer leave PACTOR-1 during this arm.
+#:                    `max retries ... -> QRT` at hold 16. The peer audibly left
+#:                    PACTOR-1 during this arm.
 #:   onair-0829-1345  KB5LZK arm 7b. hold_24 is the emission the arm ended
 #:                    under -- one window, entirely covered, and `p1_burst_onsets`
 #:                    returns nothing for it.
@@ -302,7 +302,7 @@ def main() -> int:
               all(v is not None for v in flags))
         check("...as a channel reading and not an occupied slot",
               not [v for v in flags if v is not None and v.occupied])
-        check("...and they say so in the operator's own words",
+        check("...and they say so as a CHANNEL READING",
               all(v is not None and "CHANNEL READING" in v.line for v in flags))
         after = [lines[s] for s in AFTER]
         check("a window with nobody on the air is neither",

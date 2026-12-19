@@ -4,9 +4,12 @@
 """45.45 Bd Baudot RTTY round trips: clean, noisy, offset, and a broken stop."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+from hfmodem.core import wav
 from hfmodem.lanner import fsk, ita2, rtty
 
 TEXT = "RYRYRY THE QUICK BROWN FOX 0123456789"
@@ -232,9 +235,9 @@ def test_stream_retune_preserves_figures_and_held_frame():
     reader = rtty.Stream()
     cut = len(samples) // 2 + 137
     got = reader.feed(samples[:cut])
-    before = (reader._next, reader._origin, reader._buffer.copy())
+    before = (reader._sense.next, reader._origin, reader._buffer.copy())
     reader.retune(rtty.MARK_HZ + 1, rtty.SPACE_HZ + 1)
-    assert (reader._next, reader._origin) == before[:2]
+    assert (reader._sense.next, reader._origin) == before[:2]
     np.testing.assert_array_equal(reader._buffer, before[2])
     got += reader.feed(samples[cut:]) + reader.flush()
     assert got == text
@@ -473,3 +476,52 @@ def test_rate_parses_baud_shift_and_stop():
     for bad in ('45.45', 'fast', '50/0', '50/170/1/2'):
         with pytest.raises(ValueError):
             rtty.Rate.parse(bad)
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _stream(audio, block, **kw):
+    stream = rtty.Stream(**kw)
+    out = "".join(stream.feed(audio[i:i + block]) for i in range(0, len(audio), block))
+    return stream, out + stream.flush()
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_automatic_polarity_reads_either_sense_of_one_pair(swap):
+    rng = np.random.default_rng(7)
+    sent = "CQ CQ DE K1ABC K1ABC K1ABC K\n" * 3
+    tones = (rtty.SPACE_HZ, rtty.MARK_HZ) if swap else (rtty.MARK_HZ, rtty.SPACE_HZ)
+    audio = rtty.modulate(sent, mark_hz=tones[0], space_hz=tones[1])
+    audio = audio + 0.05 * rng.standard_normal(len(audio))
+    stream, out = _stream(audio, 4800, reverse=None)
+    assert stream.automatic and stream.reverse is swap
+    assert out.endswith("DE K1ABC K1ABC K1ABC K\n")
+
+
+def test_noise_moves_neither_sense():
+    rng = np.random.default_rng(3)
+    stream, _ = _stream(0.1 * rng.standard_normal(20 * fsk.FS), 4800, reverse=None)
+    assert stream.reverse is False
+
+
+def test_an_explicit_sense_wins_until_automatic_is_asked_for():
+    audio = rtty.modulate("CQ CQ DE K1ABC K1ABC K\n" * 4,
+                          mark_hz=rtty.SPACE_HZ, space_hz=rtty.MARK_HZ)
+    half = len(audio) // 2
+    stream, out = _stream(audio[:half], 4800, reverse=False)
+    assert "K1ABC" not in out
+    stream.set_polarity(None)
+    out = stream.feed(audio[half:]) + stream.flush()
+    assert stream.reverse and "K1ABC K\n" in out
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_an_off_air_cq_reads_in_either_sense(swap):
+    # W3/OL7X on 20 m, 2026-12-19, mark the higher tone; swapping our pair
+    # presents the same air as a reversed station.
+    audio = wav.read(FIXTURES / "offair_w3ol7x_cq_8k.wav")
+    mark, space = (2488.5, 2665.3) if swap else (2665.3, 2488.5)
+    stream, out = _stream(audio, 800, mark_hz=mark, space_hz=space, fs=8000, reverse=None)
+    assert stream.reverse is swap
+    assert "TEST DE W3/OL7X W3/OL7X W3/OL7X" in out

@@ -208,17 +208,17 @@ def _overflow(link, at):
     link.poll()
 
 
-def test_capture_overflow_before_attach_is_baselined_at_attach():
+def test_capture_fault_before_attach_is_baselined_at_attach():
     st, _ = station()
     link = KestrelLink(st)
     transport = link.runtime.transport
     received = []
     try:
-        _overflow(link, 399232)
+        transport.discontinuity(399232)
         st.audio.samples = 412160
         # The owner steps unattached while the burst drains: no fault is owed.
         assert transport.next_rx_burst(.01, hs=None) is None
-        _overflow(link, 412032)
+        transport.discontinuity(412032)
         st.audio.samples = 471168
         hs = SimpleNamespace(on_rx_stream=received.append, _reset_stream=lambda: None,
                              state=A.VaraState.DISCONNECTED)
@@ -232,7 +232,7 @@ def test_capture_overflow_before_attach_is_baselined_at_attach():
         link.stop()
 
 
-def test_idle_capture_fault_after_attach_resyncs_and_keeps_listening():
+def test_idle_capture_gap_after_attach_keeps_listening():
     st, _ = station()
     link = KestrelLink(st)
     transport = link.runtime.transport
@@ -241,32 +241,73 @@ def test_idle_capture_fault_after_attach_resyncs_and_keeps_listening():
         wait_for(lambda: transport.hs is not None)
         st.audio.samples = 480128
         _overflow(link, 480000)
-        wait_for(lambda: [m for m in transport.messages if 'idle capture fault' in m])
         transport.feed(480128, np.full(4800, .001, np.float32))
         wait_for(lambda: transport._rx_end == 484928)
-        idle = [m for m in transport.messages if 'idle capture fault' in m]
-        assert idle == ['warning: VARA idle capture fault (station capture '
-                        'discontinuity/overflow); listening again']
+        assert [m for m in transport.messages if 'capture' in m] == [
+            'warning: VARA capture gap at sample 480000: the card index ran on unbroken; '
+            'receive continues']
         assert link.runtime.failure is None and not observer.warnings
         assert not transport.fault.is_set() and not modem._stopping
     finally:
         link.stop()
 
 
-def test_capture_fault_while_linked_ends_the_link_and_vara_listens_on():
+def _push(link, at, n):
+    from hfmodem.core.audio import Block
+    link.lane.push(Block(0., at, np.full(n, .001, np.float32)))
+
+
+def test_capture_overflow_mid_link_is_refilled_on_the_card_clock_and_the_link_rides_it():
     st, sent = station()
+    link = KestrelLink(st)
+    transport = link.runtime.transport
+    modem, observer = open_modem(link)
+    fed, feed = [], transport.feed
+    def record(at, samples):
+        fed.append((at, len(samples), bool(np.any(samples))))
+        feed(at, samples)
+    transport.feed = record
+    try:
+        modem.connect('W9SSJ', 'K7ABC')
+        wait_for(lambda: sent)
+        at = st.audio.samples
+        _push(link, at, 128)
+        link.poll()
+        _push(link, at + 128, 128)      # queued when the card flags the overflow
+        _overflow(link, at + 256)
+        assert fed == [(at, 128, True), (at + 128, 128, False), (at + 256, 128, False)]
+        assert [m for m in transport.messages if 'capture' in m] == [
+            f'warning: VARA capture gap at sample {at + 256}: 128 samples (2.7 ms) refilled '
+            'with silence; receive continues']
+        wait_for(lambda: transport.frames.empty())
+        assert modem.station.state == A.VaraState.CONNECTING and link.active
+        assert not observer.closes and not observer.warnings
+        assert link.runtime.failure is None and not transport.fault.is_set()
+    finally:
+        link.stop()
+
+
+def test_lost_capture_device_mid_link_still_ends_the_link_and_vara_listens_on():
+    from hfmodem.core.audio import AudioError
+    st, sent = station()
+    lost = threading.Event()
+    def alive():
+        if lost.is_set():
+            raise AudioError('the audio stream is no longer active')
+    st.audio.alive = alive
     link = KestrelLink(st)
     transport = link.runtime.transport
     modem, observer = open_modem(link)
     try:
         modem.connect('W9SSJ', 'K7ABC')
         wait_for(lambda: sent)
-        _overflow(link, st.audio.samples)
+        lost.set()
         wait_for(lambda: observer.closes)
-        assert observer.warnings == ['VARA link ended by a capture fault '
-                                     '(VARA station capture discontinuity/overflow)']
+        assert observer.warnings == ['VARA link ended by a capture fault (VARA station '
+                                     'capture ended: the audio stream is no longer active)']
         assert link.runtime.failure is None and not link.active
-        assert not [m for m in transport.messages if 'idle capture fault' in m]
+        assert not [m for m in transport.messages if 'capture gap' in m]
+        lost.clear()
         calls = len(sent)
         modem.connect('W9SSJ', 'K7ABC')
         wait_for(lambda: len(sent) > calls)

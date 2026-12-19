@@ -163,10 +163,12 @@ def test_first_v6_sense_uses_answered_call(values, index, sense):
         assert onair._p4_robust_v6_sense(probe, answer, 5) == 1
 
 
-def test_default_ladder_runs_its_old_length_and_names_the_repeats(tmp_path, monkeypatch):
+def test_default_ladder_keeps_the_keying_peer_until_the_tape_ends_and_names_the_repeats(tmp_path, monkeypatch):
     keyed, log, result = _replay(tmp_path, monkeypatch, None, real_link=True)
-    assert sum(what.startswith('P4 LINK short') for _, what, _ in keyed) == 7, keyed
-    assert 'LINK DOWN: retry budget exhausted' in log, log
+    # Rows 34/46 replace eight tries: WS8EOC's held entry stays audible
+    # through this tape's remaining twelve link slots.
+    assert sum(what.startswith('P4 LINK short') for _, what, _ in keyed) == 12, keyed
+    assert 'LINK DOWN: capture ended' in log, log
     assert 'gateway still repeating robust entry 0 (052D56)' in log, log
     assert 'LINK DOWN: gateway still repeating' not in log, log
 

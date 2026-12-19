@@ -115,7 +115,11 @@ def test_d2_selected_repeat_binds_current_context(kind,status,weak,advance,refus
         assert m._deferred and m._deferred[0] == at
         due += round((1.25 if kind == Kind.NORMAL else 3.75)*FS)
         p = m.decide(due-m.lead)
-        assert p.accepted_target == at and not p.current_slot_accepted
+        # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+        # an earlier checked synthetic repeat cannot bind an unobserved
+        # slot. Its literal register fallback has no ACK/answered target.
+        assert p.accepted_target is None and not p.current_slot_accepted
+        assert p.word == m._register and p.ack_identity is None
     assert m.can_key(p)
     sent = m.keyed(p.stream_sample)
     emit(rx,sent)

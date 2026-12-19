@@ -1181,7 +1181,7 @@ pub struct Analysis {
     pub schedule: Schedule,
     pub gates: model::Gates,
     /// The same calls with ties first in, first out by latest move to ready,
-    /// reported beside the verdict's until the operator rules.
+    /// reported beside the verdict's until gate (b) is settled.
     pub ready_fifo: model::Gates,
     pub periods: Vec<Value>,
     pub compute: Vec<u64>,

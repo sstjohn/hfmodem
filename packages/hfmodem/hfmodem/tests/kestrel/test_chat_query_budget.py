@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Interactive chat has a smaller unanswered-query budget in either role."""
+"""Interactive chat bounds queries without shortening the peer-silence wait."""
 import hashlib
 import json
 from pathlib import Path
@@ -23,11 +23,13 @@ def reply():
 
 
 @pytest.mark.parametrize('role', ['initiator', 'responder'])
-def test_the_chat_budget_of_unanswered_queries_closes_without_retransmitting_or_crediting(role, clock):
+def test_the_chat_budget_waits_for_no_decode_loss_without_retransmitting_or_crediting(role, clock):
     h, io = _k5fit_close(clock) if role == 'initiator' else responder(query=False)
     h.chat = True
     before = len(io.sent)
     _drive(h, clock, clock.now + 45)
+    assert h.state == A.VaraState.CONNECTED, io.msgs
+    _drive(h, clock, clock.now + 25)
     assert h.state == A.VaraState.DISCONNECTED, io.msgs
     queries = (h._intermediate_query_attempts if role == 'initiator' else h._answer_queries)
     assert queries == A._CHAT_QUERY_MAX
@@ -54,7 +56,7 @@ def test_insufficient_reply_and_host_writes_cannot_restart_budget(clock):
         h.send(b'queued during recovery')
         assert h._tx_pending is original and h.payload_ledger.confirmed == 0
         assert h._tx_retries == 0
-    _drive(h, clock, clock.now + 10)
+    _drive(h, clock, max(clock.now + 10, h._pending_answer_at + 61))
     assert h.state == A.VaraState.DISCONNECTED, io.msgs
     assert h._intermediate_query_attempts == A._CHAT_QUERY_MAX
 

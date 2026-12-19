@@ -229,8 +229,9 @@ def test_1112_replay_deduplicates_c2_and_acks_each_repeat_again(monkeypatch):
     assert not [e for e in keys if e.get('state') == 'IRS_BREAKIN']
     acks = [e for e in keys if e['at'] > 1231646]
     assert [e['at'] for e in acks] == [1411644, 1591649, 1771644]
-    # Each repeat draws the word the last one did not (mon 4064.474 X27, 4068.219 V27).
-    assert [e.get('word') for e in acks] == ['V27', 'X27', 'V27']
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: each checked
+    # repeat retains the taking V27.
+    assert [e.get('word') for e in acks] == ['V27'] * 3
     assert all(e.get('kind') == 'word' and e.get('state') == 'IRS_ANSWER' for e in acks)
     for emission, protected in zip(
             [e for e in result['emissions'] if e.get('word') and e['audio_start'] > 1231646],

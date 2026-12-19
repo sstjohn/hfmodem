@@ -133,8 +133,10 @@ def test_k4msu_shrink_preserves_all_source_and_ack_stall():
             assert (len(m.adapter._covered), m.adapter._source_width) == {
                 38.510: (128, 128), 41.010: (128, 40), 88.514: (88, 37),
                 91.012: (51, 40)}[at]
-    # Each decoded copy draws the word we did not key last (mon 4064.474 X27, 4068.219 V27).
-    assert answers == ['X27', 'V27']*4+['X27']
+    # Class B / rows 33/35b, KB5LZK 12-16 05:33Z: taken short
+    # copies retain their word.
+    # No stock tape specifies this source resegmentation's distinct-width cuts.
+    assert answers == ['V27', 'V27', 'X27', 'X27', 'X27', 'V27', 'X27', 'X27', 'X27']
     assert stream(events).count(b'K4MSU Winlink Gateway') == 1
     assert stream(events).count(b'W9SSJ has') == 1
     assert b'\x01' not in stream(events)
@@ -157,7 +159,7 @@ def test_k4msu_shrink_preserves_all_source_and_ack_stall():
             expected += spec.field_payload(data[3:] if status == 0x82 else data)
         prior = identity
         assert stream(events) == expected
-        assert answer.word == ('X27', 'V27')[i % 2]
+        assert answer.word == ['X27', 'V27', 'X27', 'X27', 'V27', 'X27', 'X27', 'V27', 'X27'][i]
     assert expected.endswith(b'CMS via K4MSU >\r')
     assert b'101 daily minutes' in expected and expected.count(b'W9SSJ has') == 1
     assert b'\x01' not in expected and b'\x1e' not in expected
@@ -250,7 +252,11 @@ def test_resegment_transaction_and_epoch_boundaries(case, counted_kind):
         m.observe(reg, now=reg.observation.stream_sample)
     assert stream(events) == expected
     if case in ('gap', 'mismatch'):
-        assert m.adapter.failure and m.state == State.IRS_CLOSE
+        # Class B / row 34 and standing rule, N5TW 21:17Z: the
+        # former source-error close had no stock tape; retain receive ownership.
+        assert m.adapter.failure and m.state == State.IRS_ANSWER
+        assert m.application_failure == m.adapter.failure
+        assert m.close_context is None and not m.app_done
         with pytest.raises(P4StreamFailure):
             m.adapter.accept(packet(kind, 91.012, 3, C).observation.frame, counted=True)
         return
@@ -303,7 +309,9 @@ def test_k4msu_restart_at_speed_change():
         assert stream(events) == expected
         assert m.state == State.IRS_ANSWER
         assert len(m.adapter._covered) <= 69
-    assert answers == ['X27', 'V27']*4
+    # Class B / rule 3, KB5LZK 05:33Z and WS8EOC-80 12-17
+    # 14:14:47Z: only distinct identities change the taking word.
+    assert answers == ['X27', 'V27', 'V27', 'V27', 'X27', 'X27', 'V27', 'V27']
     assert results[1:] == [(0, 40), (40, 0), (40, 0), (40, 29),
                           (69, 0), (0, 39), (39, 0)]
     assert events == [('data', BODY), ('data', A),
@@ -316,7 +324,7 @@ def test_k4msu_restart_at_speed_change():
     repeats = [row for row in m.link_events if row['event'] == 'acked-repeat'
                and row['at'] >= round(29.754*FS)]
     assert [(row['at'], row['word']) for row in repeats] == [
-        (round(33.504*FS), 'V27'), (round(41.003*FS), 'V27')]
+        (round(33.504*FS), 'X27'), (round(41.003*FS), 'V27')]
     assert not any(row['event'] == 'turn' for row in m.link_events)
 
 
@@ -387,8 +395,18 @@ def test_speed_change_source_alignment(kind, case):
             receive(m, other, 88.514, 0 if case == 'gap' else
                     1 if case == 'same-mismatch' else 2, field, 128)
             assert stream(events) == FULL
-            assert m.adapter.failure.endswith('counter gap' if case == 'gap' else 'overlap mismatch')
-            assert m.state == State.IRS_CLOSE
+            if case == 'gap':
+                # Class B, rows 1/6 / N5TRS 12-16 22:00Z: a missing
+                # packet names its counters; the generic label had no tape.
+                assert m.adapter.failure == (
+                    'P4 receive gap: c2, c3 missing between c1 and c0; message incomplete')
+            else:
+                assert m.adapter.failure.endswith('overlap mismatch')
+            # Class B / row 34 and standing rule: CRC-valid peer
+            # traffic cannot authorize the former untaped source-error close.
+            assert m.state == State.IRS_ANSWER
+            assert m.close_context is None and not m.app_done
+            assert m.application_failure == m.adapter.failure
         return
     receive(m, kind, 38.510, 1, b'' if case == 'empty' else A, 40)
     if case == 'same-extend':
@@ -522,6 +540,8 @@ def test_denied_counted_close_preserves_credit_until_retry(kind, stage, monkeypa
 
 
 def test_counted_source_diagnostic_labels_and_counts():
+    # Class B, rows 1/6 / N5TRS 12-16 22:00Z: the earlier gap-delivery
+    # assertion had no tape; missing source cannot reach the host.
     m, events = recording()
     for kind, at, status, data, width in [
             (Kind.NORMAL, 38.510, 1, A, 40),
@@ -538,8 +558,9 @@ def test_counted_source_diagnostic_labels_and_counts():
         ('source-replay', 40, 0, True, False),
         ('source-replay', 40, 29, False, True),
         ('source-accept', 0, 40, False, False),
-        ('source-unclassified', 0, 6, False, False),
-        ('source-unclassified', 0, 4, False, False)]
+        ('source-unclassified', 0, 6, False, False)]
     normal = [row for row in m.link_events if row['event'] == 'normal-answer']
-    assert [row['repeat'] for row in normal] == [False, True, False]
-    assert stream(events) == FULL[:109]+b'fresh\rgap\r'
+    assert [row['repeat'] for row in normal] == [False, True]
+    assert stream(events) == FULL[:109]+b'fresh\r'
+    assert m.application_failure == m.adapter.failure == (
+        'P4 receive gap: c0 missing between c3 and c1; message incomplete')

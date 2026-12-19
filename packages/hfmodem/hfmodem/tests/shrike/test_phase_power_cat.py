@@ -173,12 +173,16 @@ def the_boundaries_are_where_the_level_moves() -> None:
           str(tx.emissions[-3:]))
 
     cat.note = None
+    # Repeated grants past the third keyed copy are the gateway mail arm's
+    # (--no-p3-fallback); elsewhere the third copy falls back (211b1704f).
+    host.no_p3_fallback = True
     for _ in range(3):
         _grant(host)
         host.tick()
     check("a grant repeated every cycle is not a write every cycle",
           _levels(cat) == [0.15, 0.60], str(_levels(cat)))
 
+    host.no_p3_fallback = False
     host.fall_back("the peer never took the entry packet")
     check("a fallback puts the PACTOR-1 level back",
           _levels(cat) == [0.15, 0.60, 0.15], str(_levels(cat)))

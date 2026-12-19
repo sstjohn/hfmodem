@@ -109,6 +109,11 @@ def test_explicit_cs5_drops_immediately_but_never_twice(repeats):
         control(host, 2)
     control(host, 5)
     assert seam.frames[-1][0] == 2 and host.arq._inflight.sent_at_level == 1
+    # P3-DESC-1217: four more CS5s request copies here; the sixth descends.
+    for _ in range(4):
+        control(host, 5)
+        assert seam.frames[-1][0] == 2
+        assert_pending(host)
     control(host, 5)
     assert seam.frames[-1][0] == 1
     assert_pending(host)
@@ -143,6 +148,10 @@ def test_repeated_requests_respect_configured_minimum(minimum):
     host.arq.cfg.min_sl = minimum
     for _ in range(26):
         control(host, 1)
+    # Class B P3-DESC-1217: MAXTry returns the SL3 opening to SL2; further
+    # established repeats wait for CS5 rather than six-copy local descents.
+    assert host.arq.speed_level == 2 and host.arq.tx_seq == 1
+    control(host, 5)
     assert host.arq.speed_level == minimum and host.arq.tx_seq == 1
     assert min(sl for sl, _, _ in seam.frames) == minimum
 
@@ -178,6 +187,9 @@ def test_maxtry_counts_total_keyed_attempts(attempts, plain):
     assert host.arq.speed_level == top - 1
     for _ in range(10):
         control(host, request)
+    # Class B P3-DESC-1217: only the peer's CS5 takes the next rung.
+    assert host.arq.speed_level == top - 1
+    control(host, 5)
     assert host.arq.speed_level == top - 2 and host.arq._inflight.trial_from is None
     assert_pending(host, seq, (23 if plain else 59) * len(lower))
 
@@ -188,11 +200,14 @@ def test_acknowledged_trial_establishes_speed_and_next_cs4_starts_new_trial():
     assert host.arq.tx_seq == 3 and host.arq._inflight.trial_from is None
     for _ in range(8):
         control(host, 1)  # Request repeat of established counter 3 at SL3.
+    assert host.arq.speed_level == 3
+    control(host, 5)  # Class B P3-DESC-1217: no unsolicited six-repeat descent.
     assert host.arq.speed_level == 2
     control(host, 4)
     assert host.arq.speed_level == 3 and host.arq._inflight.trial_from == 2
-    control(host, 2)
-    control(host, 2)
+    # CS5 restarted the phase: c0 now requests with CS1, acknowledges CS2.
+    control(host, 1)
+    control(host, 1)
     assert host.arq.speed_level == 2 and host.arq.tx_seq == 0
 
 

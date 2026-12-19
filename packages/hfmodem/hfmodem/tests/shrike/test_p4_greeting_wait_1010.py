@@ -187,7 +187,7 @@ def test_ws8eoc_waits_past_refused_offer_and_reoffers():
     assert close.state == State.ISS_CLOSE and not control.outbox.inflight
 
 
-def test_ve3kpg_waits_and_closes_only_at_application_deadline():
+def test_ve3kpg_application_deadline_keeps_the_recorded_hold():
     clock = [51.015]
     m, a = waiting(clock)
     client = MailClient(B2FSession('W9SSJ', target='VE3KPG'), a.on_host_data)
@@ -219,21 +219,24 @@ def test_ve3kpg_waits_and_closes_only_at_application_deadline():
     assert bridge(client, m, now)
     assert 'without a SID' in client.session.failure
     p = m.decide(now)
-    assert m.app_done and m._closing_failure and m.reason == client.session.failure
-    assert p.state == State.ISS_CLOSE and p.status == 0x20
+    # Class B / row 18 and standing rule, N5TW 21:17Z: the former
+    # application-timeout close had no stock tape or FQ/FF authorization.
+    assert not m.app_done and not m._closing_failure and m.reason == client.session.failure
+    assert p.state == State.ISS_HANDBACK and p.status == 0x40
     assert p.stream_sample <= round(182.265*FS)
-    assert m.close_context.end <= m.session_end
-    end = m.close_context.end
+    assert m.close_context is None
     m.keyed()
-    for _ in range(30):
+    for copy in range(30):
         now = m.last.stream_sample+CYCLE
         m.silence(now-m.lead)
         p = m.decide(now-m.lead)
-        if m.state == State.DOWN:
-            break
-        assert p.state == State.ISS_CLOSE and not p.payload
+        offering = (copy + 1) % 16 < 4
+        assert (p.kind, p.status, p.state) == (
+            (Kind.BODY, 0x40, State.ISS_HANDBACK) if offering else
+            (Kind.NORMAL, 0, State.ISS_HOLD))
+        assert not p.payload
         m.keyed()
-    assert m.state == State.DOWN and now <= end
+    assert m.state == State.ISS_HOLD and m.close_context is None
 
 
 @pytest.mark.parametrize('exit', ['z27', 'silence', 'expired', 'contradicted', 'x27', 'idle-x27'])
@@ -304,10 +307,19 @@ def test_all_handback_exit_paths_share_application_gate(exit, terminal):
         else:
             m.session_wall_end = 1.
             clock[0] = 1.
-        assert not m.can_key(p)
-        assert m.state == State.DOWN
+        # Class B / standing rule: sample/wall ceilings have no stock
+        # close tape; the recorded row-18 hold remains owned until an end.
+        assert m.can_key(p) and m.decide(now) is p
+        assert m.close_context is None and not m.app_done
     else:
         m.finish_application(now, failure='test failure' if terminal == 'failure' else None)
+        if terminal == 'failure':
+            # Class B / row 18, N5TW 21:17Z: local failure cannot
+            # replace this live hold with the former untaped 0x20 close.
+            assert m.can_key(p) and m.decide(now) is p
+            assert not m.app_done and m.close_context is None
+            assert a._buffer_raw == len(b'gated setup') and a.tx_acked_bytes == 0
+            return
         assert not m.can_key(p)
         close = m.decide(now)
         assert close.status == 0x20 and close.state == State.ISS_CLOSE
@@ -359,8 +371,10 @@ def test_p4_progress_bridge_never_runs_p3_disconnect_effects():
     m.silence(round(clock[0]*FS))
     stale = m.decide(round(clock[0]*FS))
     clock[0] = 220.
-    assert not m.can_key(stale)
-    assert m.app_done and m._closing_failure
+    # Class B / row 34 and standing rule, N5TW 21:17Z: an
+    # application deadline cannot revoke an owed receive answer.
+    assert m.can_key(stale)
+    assert not m.app_done and not m._closing_failure and m.close_context is None
     assert bridge(client, m, round(clock[0]*FS))
     closing = m.state, m._next
     bridge(client, m, round(clock[0]*FS))
@@ -376,7 +390,8 @@ def test_p4_progress_bridge_never_runs_p3_disconnect_effects():
     assert unarmed.decide(round(500*FS)).state == State.ISS_HOLD
     unarmed.session_wall_end = 221.
     clock[0] = 221.
-    assert not unarmed.can_key(unarmed._next) and unarmed.state == State.DOWN
+    assert unarmed.can_key(unarmed._next) and unarmed.state == State.ISS_HOLD
+    assert unarmed.close_context is None
 
 
 def test_p4_settlement_arms_the_post_send_deadline():
@@ -440,12 +455,10 @@ def test_final_fq_answer_survives_success_only(ownership, failure):
         client.session._fail('terminal receive failure')
     assert _p4_mail_progress(client, m, now, drained=True)
     assert m.app_done and delivered == [b'FQ\r']
-    if failure:
-        assert m._closing_failure and not m.pending and m._deferred is None
-        assert m._accepted_proposal is None and not m.can_key(next_answer or held)
-        assert m.decide(now).state == State.IRS_BREAKIN
-        return
-    assert not m._closing_failure and not client.session.failure
+    # Class B / rows 47–51 and standing rule: a real FQ keeps its
+    # owed answer even if a later local failure is reported (N5TW 21:17Z).
+    assert not m._closing_failure
+    assert bool(client.session.failure) == failure
     assert m.pending == pending and m._deferred is deferred
     assert m._accepted_proposal is context and m._next is next_answer
     assert m._receive_epoch == epoch and m._held_answer.answer is held
@@ -464,8 +477,9 @@ def test_final_fq_answer_survives_success_only(ownership, failure):
     m.observe(packet(Kind.NORMAL, repeat_at/FS, 1, b'FQ\r', width=40), now=repeat_at)
     repeat_due = repeat_at+round(m.t[Kind.NORMAL]*FS)
     repeat_answer = m.decide(repeat_due-m.lead)
-    # The repeat draws the other plain word (mon 4064.474 X27, 4068.219 V27).
-    assert (held.word, repeat_answer.word) == ('X27', 'V27') and m.can_key(repeat_answer)
+    # Class B, rows 1–2/35b: KB5LZK-80 12-16 05:33Z's taken normal
+    # repeats keep their original word.
+    assert (held.word, repeat_answer.word) == ('X27', 'X27') and m.can_key(repeat_answer)
     m.keyed()
     assert delivered == [b'FQ\r']
     # The existing application-done peer-control route requests the turn at
@@ -512,24 +526,22 @@ def test_final_fq_deferred_answer_redecides_to_repeat_request(failure):
         client.session._fail('terminal receive failure')
     assert _p4_mail_progress(client, m, due, drained=True)
     assert m.app_done and delivered == [b'FQ\r']
-    if failure:
-        assert m._closing_failure and not m.pending and m._deferred is None
-        assert m._accepted_proposal is None and not m.can_key(held)
-        assert m.decide(due).state == State.IRS_BREAKIN
-    else:
-        assert not m._closing_failure and not client.session.failure
-        assert m._deferred is deferred and m._held_answer.answer is held
-        assert m._receive_epoch == epoch
-        key_at = due+CYCLE
-        answer = m.decide(key_at-m.lead)
-        # The first packet read on the link-up V27 draws X27 (k0003 1456.911).
-        assert (answer.kind, answer.word, answer.state, answer.stream_sample) == (
-            Kind.WORD, 'X27', State.IRS_ANSWER, key_at)
-        assert answer.ack_identity == (
-            reg.observation.frame.status.byte, reg.observation.frame.data)
-        assert answer.purpose is None
-        assert m.can_key(answer) and m.keyed().stream_sample == key_at
-        assert a.tx_acked_bytes == 0
+    # Class B / rows 47–51 and standing rule: FQ's answer survives
+    # the formerly untaped local-error close (N5TW 21:17Z).
+    assert not m._closing_failure and bool(client.session.failure) == failure
+    assert m._deferred is deferred and m._held_answer.answer is held
+    assert m._receive_epoch == epoch
+    key_at = due+CYCLE
+    answer = m.decide(key_at-m.lead)
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # this synthetic later slot has no verified FQ copy. k0003 1456.911
+    # concerns the first decoded packet; this slot keeps the keyed V27.
+    assert (answer.kind, answer.word, answer.state, answer.stream_sample) == (
+        Kind.WORD, 'V27', State.IRS_ANSWER, key_at)
+    assert answer.ack_identity is None and not answer.current_slot_accepted
+    assert answer.purpose == 'repeat-request'
+    assert m.can_key(answer) and m.keyed().stream_sample == key_at
+    assert a.tx_acked_bytes == 0
 
 
 @pytest.mark.parametrize('miss', ['decision', 'refusal', 'deferred-expired'])
@@ -672,9 +684,16 @@ def test_managed_mail_stale_idle_and_offer_still_refused(captured_state, termina
         m.update_application_progress(1.)
         sample = captured.stream_sample
         clock[0] = 1.  # Deadline crosses during capture; sample time stays fixed.
-        assert not m.can_key(captured) and captured.stream_sample == sample
+        # Class B / row 18 and standing rule: the former local
+        # progress-timeout close had no stock tape (N5TW 21:17Z).
+        assert m.can_key(captured) and captured.stream_sample == sample
     else:
         m.finish_application(now, failure='terminal failure' if terminal == 'failure' else None)
+    if terminal != 'done':
+        assert m.can_key(captured) and m.decide(now) is captured
+        assert not m.app_done and m.close_context is None
+        assert a._buffer_raw == len(b'gated setup') and a.tx_acked_bytes == 0
+        return
     assert not m.can_key(captured)
     close = m.decide(now)
     assert close.state == State.ISS_CLOSE and close.status == 0x20 and m.can_key(close)
@@ -700,7 +719,10 @@ def test_p4_non_greeting_progress_timeout_is_transport_neutral():
     assert client.session.failure == (
         f'application progress timeout while {stage}; transfer unconfirmed')
     close = m.decide(120*FS)
-    assert m._closing_failure and close.state == State.ISS_CLOSE
+    # Class B / row 18 and standing rule: a local timeout is no
+    # FQ/FF end; the former 0x20 policy has no stock tape (N5TW 21:17Z).
+    assert not m._closing_failure and not m.app_done and m.close_context is None
+    assert (close.kind, close.status, close.state) == (Kind.NORMAL, 0, State.ISS_HOLD)
     assert a.tx_acked_bytes == 0
 
 
@@ -928,9 +950,11 @@ def test_nonmail_finite_hold_keeps_its_existing_close_predicates(state, payload_
         assert m.can_key(proposal)
     else:
         assert (proposal.kind, proposal.status, proposal.state) == (
-            Kind.BODY, 0x20, State.ISS_CLOSE)
+            Kind.NORMAL, 0, State.ISS_HOLD)
         assert proposal.stream_sample == deadline+m.lead
-        assert m.close_context is not None and a._buffer_raw == 0
+        # Class B / row 18 and standing rule, N5TW 21:17Z: the
+        # former finite-hold close was untaped local policy.
+        assert m.close_context is None and a._buffer_raw == 0
 
 
 @pytest.mark.parametrize('managed', [False, True])

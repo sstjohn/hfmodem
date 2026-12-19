@@ -7,8 +7,10 @@ input permutations for twelve of the thirteen runtime sizes. The
 1160-entry permutation is available exactly, but its original seed and call
 history remain unresolved.
 
-This PRNG belongs to offline table construction. Normal modem operation uses
-fixed permutations; it does not negotiate a random seed for each packet.
+This PRNG constructs fixed permutations; no seed is negotiated per packet.
+SL6–10 now run the bundled constructor on first use and cache the result.
+Prewarm with `python -m hfmodem.shrike.p4c2generated 4140 8280 12420 16560 20700`
+before timing-sensitive operation; a cold cache requires a C compiler.
 The packet whitener is a separate Galois register, described in
 [packet framing](pactor4-framing.md).
 
@@ -94,16 +96,19 @@ limit is an execution limit, not an alternative recipe.
 | 1160 | Unresolved | No original-generator recipe claimed |
 
 The first seed-99 output is discarded, but the call consumes random state. The second yields
-a research-only 2484-entry table; 2484 is not a runtime selector. Seed 51 is
+the 2484-entry permutation for the deliberately isolated `p4half` codec;
+2484 remains outside the speed-level and live-receiver selectors. Seed 51 is
 shared by the 8280, 12420 and 20700 outputs, taken at successive call boundaries.
 See the [complete recipes and hashes](pactor4-c2-derivation.md).
 
 ## Runtime tables and evidence
 
-The runtime starts from the column walk and applies stored position swaps.
-Those swaps encode the final permutation; they are not the sequence of accepted
-CML proposals. All thirteen runtime tables have canonical hashes, including
-1160. Exact runtime reconstruction does not resolve 1160's original history.
+Lower-profile runtime permutations start from the column walk and apply stored
+position swaps. Those swaps encode the final permutation, not accepted CML
+proposals. SL6–10 instead execute the seeded recipes above and cache the output
+outside the checkout; all thirteen published runtime sizes retain canonical
+hashes. The offline 2484 codec uses its two-call seed-99 recipe. Neither change
+resolves 1160's original history.
 
 The convention is direct gather:
 `component2_input[j] = systematic[permutation[j]]`.

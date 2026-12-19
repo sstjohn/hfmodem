@@ -120,11 +120,16 @@ def test_explicit_entry_after_readiness_normal_chat_stays_chat(board):
     d.receive('hello')
     assert core.session is None
     d.flow.dial = v.CALLING_HZ[20]
+    d.host.data.respond = lambda data: d.host.lines('BUFFER 0')
+    d.hear('SN 5')
     d.receive('BBS')
     assert not d.session.bbs.active
-    d.flow.dial = 14_105_750
-    drive_writer(d)
-    enter(board)
+    for _ in range(5):
+        drive_writer(d)
+    d.receive('<QSYR>')
+    d.drive()
+    drive(d, core)
+    assert not d.session.on_calling_channel()
     assert any('Radio Board' in text for text in sent(d))
 
 
@@ -168,6 +173,7 @@ def test_operator_entry_during_answer_ptt(board):
     ('_quitting', True),
     ('steps', iter(())),
     ('files.waiting', True),
+    ('files.receiving', True),
     ('bbs_host.phase', 'offer'),
     ('email.waiting', True),
     ('mail_ack.state', 'unresolved'),
@@ -175,7 +181,7 @@ def test_operator_entry_during_answer_ptt(board):
     ('email.draft', 'unfinished email'),
     ('flow.dial', v.CALLING_HZ[20]),
 ])
-def test_entry_during_answer_ptt_still_refuses_active_exchange(board, monkeypatch, entry, path, value):
+def test_entry_keeps_automatic_gates_and_warns_for_operator(board, monkeypatch, entry, path, value):
     d, core, *_ = board
     s, c = d.session, d.host.client
     assert s.bbs.settled()
@@ -191,12 +197,16 @@ def test_entry_during_answer_ptt_still_refuses_active_exchange(board, monkeypatc
         assert s.bbs.message('BBS')
     else:
         s.command('/bbs enter')
-        assert any('requires a settled' in text for text in d.said)
+        if path not in ('_closing', '_quitting', 'files.receiving', 'bbs_host.phase'):
+            assert s.bbs.remote_view
+            assert any(line.startswith('Warning:') for line in d.said)
+            assert core.session is None
+            return
     assert not s.bbs.owned and core.session is None
 
 
 @pytest.mark.parametrize('entry', ['remote', 'operator'])
-def test_entry_during_answer_ptt_refuses_blocked_data_writer(board, entry):
+def test_entry_with_blocked_writer_gates_automatic_and_queues_operator(board, entry):
     d, core, *_ = board
     started, release = threading.Event(), threading.Event()
 
@@ -214,7 +224,8 @@ def test_entry_during_answer_ptt_refuses_blocked_data_writer(board, entry):
             assert d.session.bbs.message('BBS')
         else:
             d.session.command('/bbs enter')
-        assert not d.session.bbs.owned and core.session is None
+        assert d.session.bbs.remote_view == (entry == 'operator')
+        assert core.session is None
     finally:
         release.set()
 
@@ -280,7 +291,7 @@ def test_stale_zero_buffer_cannot_release_outstanding_page(board):
     assert core.session.outstanding is None
 
 
-def test_game_refuses_native_files_vmail_email_and_operator_chat(board):
+def test_game_gates_unsolicited_services_but_operator_chat_takes_control(board):
     d, core, games, _ = board
     play(board)
     d.receive('<BLR>')
@@ -295,7 +306,8 @@ def test_game_refuses_native_files_vmail_email_and_operator_chat(board):
     d.session.command('operator chat')
     d.session.command('/email send a@b c@d subject')
     drive_writer(d)
-    assert len(sent(d)) == count + 1 and sent(d)[-1] == '<SMF>'
+    assert sent(d)[count:] == ['<SMF>', 'operator chat\n']
+    assert any('Warning:' in line and 'returning control' in line for line in d.said)
     assert games[0].submissions == []
     assert not d.session.mailbox.entries()
     assert not d.session.email.waiting
@@ -686,3 +698,26 @@ def test_caller_farewell_with_disc_leaves_the_board(board):
     d.receive('73<DISC>')
     assert not d.session.bbs.active
     assert not d.kinds('bbs_control_refused')
+
+
+
+def test_operator_presentation_without_bbs_view_warns_and_requests_it(board):
+    d, core, *_ = board
+    assert not d.session.bbs.remote_view
+    d.session.command('/bbs term plain 80 24')
+    drive_writer(d)
+    assert sent(d) == ['BBS TERM PLAIN 80 24']
+    assert d.session.bbs.remote_view and core.session is None
+    assert any('Warning:' in line and 'no interactive BBS view' in line for line in d.said)
+
+
+
+@pytest.mark.parametrize('command,wire', [('/bbs list', '<BLR>'),
+                                         ('/bbs term plain 80 24', 'BBS TERM PLAIN 80 24')])
+def test_operator_bbs_request_takes_control_from_the_local_game(board, command, wire):
+    d, *_ = board
+    play(board)
+    d.session.command(command)
+    drive_writer(d)
+    assert sent(d)[-1] == wire
+    assert any('Warning:' in line and 'returning control' in line for line in d.said)

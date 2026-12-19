@@ -122,27 +122,29 @@ def test_the_answerer_answers_a_query_with_the_32_symbol_frame(marked, query):
     assert keyed(io, CALLED, A._QUERY_ANSWERS[step]), io.msgs
 
 
-def answerer_sending(*, high_speed=True, chat=False):
+def answerer_sending(*, high_speed=True, chat=False, bw='500'):
     io = _IO()
-    hs = A.VaraStationHandshake([CALLED], io, bw='500')
+    hs = A.VaraStationHandshake([CALLED], io, bw=bw)
     hs.role, hs.called, hs.caller = 'responder', CALLED, CALLER
     hs.state, hs.turn = A.VaraState.CONNECTED, A._TURN_OURS
     hs.chat = hs._chat_profile = chat
     hs._link_high_speed = high_speed
-    hs._lead = A.VB6Rnd(F.lead_state(CALLER, high_speed, '500'))
+    hs._lead = A.VB6Rnd(F.lead_state(CALLER, high_speed, bw))
     hs.send(bytes(range(33, 233)))
     assert hs._tx_pending is not None and not phy.over_is_last(hs._tx_pending[0], CALLER)
     return hs, io
 
 
+@pytest.mark.parametrize('bw', ['500', '2300', '2750'])
 @pytest.mark.parametrize('chat', [False, True])
 @pytest.mark.parametrize('step', [0, 4, 5, 6, 7, 8])
-def test_the_callers_32_symbol_answer_to_our_first_over_is_read(step, chat):
+def test_the_callers_32_symbol_answer_to_our_first_over_is_read(step, chat, bw):
     """A caller answers a callee ISS's first over with 60/(1 + 62*step),
-    55 of 57 ladders  [ACK-LEVEL-REQUEST.md], and so does ours."""
-    hs, io = answerer_sending(chat=chat)
+    55 of 57 ladders across the three bandwidths  [ACK-LEVEL-REQUEST.md], and
+    so does ours."""
+    hs, io = answerer_sending(chat=chat, bw=bw)
     first = hs._tx_pending
-    feed(hs, padded(M.synth_burst(CALLED, F.for_bw(caller_answer(step), '500'))))
+    feed(hs, padded(M.synth_burst(CALLED, F.for_bw(caller_answer(step), bw))))
     assert hs.payload_ledger.confirmed == len(first[0]) - 1, io.msgs
     assert hs._tx_pending is not first
 
@@ -162,9 +164,10 @@ def test_the_callers_32_symbol_answer_is_read_on_a_weak_path():
     assert read >= 7
 
 
-def test_a_free_link_takes_no_unsolicited_32_symbol_answer():
-    hs, io = answerer_sending(high_speed=False)
-    feed(hs, padded(M.synth_burst(CALLED, F.for_bw(caller_answer(0), '500'))))
+@pytest.mark.parametrize('bw', ['500', '2300', '2750'])
+def test_a_free_link_takes_no_unsolicited_32_symbol_answer(bw):
+    hs, io = answerer_sending(high_speed=False, bw=bw)
+    feed(hs, padded(M.synth_burst(CALLED, F.for_bw(caller_answer(0), bw))))
     assert hs.payload_ledger.confirmed == 0, io.msgs
 
 

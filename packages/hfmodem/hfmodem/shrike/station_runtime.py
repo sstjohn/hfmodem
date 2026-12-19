@@ -40,12 +40,15 @@ class _AttachmentEnded(ConnectionAbortedError):
 
 _ANNOUNCEMENT = {1: 0, 2: 1, 3: 3}
 """Status bits 4-5 of the setup packet per MYLevel. Level 2 is the PTC-II
-ceiling `--pactor2-only` keys: bits45=1, 0x6A9 into P2, never P3 or P4."""
+ceiling `--pactor2-only` keys: bits45=1, 0x6A9 into P2, never P3 or P4.
+Level 3 offers both, and the callee answers with the level they share: 0x59A
+into P3, or 0x6A9 into P2 from a callee capped there (stock reference facts (12-12) §3)."""
 
 
 def _apply_level(host, tx):
     level = int(host.settings['MYLEVEL'])
     host.pactor2_only = level == 2
+    host.p2_grant_6a9 = level == 3
     tx.p1_status_bits45 = _ANNOUNCEMENT[level]
 
 
@@ -186,6 +189,8 @@ class StationPtcRuntime:
         self._retained = 0
         self._managed = False
         self._attachments = queue.Queue(maxsize=1)
+        #: Endpoints served so far; each attachment that ends is followed by a fresh one.
+        self.served = 0
 
     @property
     def active(self):
@@ -369,7 +374,7 @@ class StationPtcRuntime:
         with self._port_lock:
             port = StationInput(self.link, owner_poll=self._poll_host,
                 responding=lambda: bool(self.host and self.host.arq.answering),
-                scannable=self._scannable, pull=self._drain_lane)
+                scannable=self._scannable, pull=self._drain_lane, contact=lambda: self.contact.token)
             self._port = port
         def independent_ptt(_on):
             raise RuntimeError('native PACTOR cannot operate station PTT')
@@ -411,6 +416,7 @@ class StationPtcRuntime:
             for name in ('FSKAMPL', 'PSKAMPL', 'TXDELAY', 'CWSPEED', 'CSDELAY'):
                 if name in self.host.settings:
                     tx.set_host_control(name, int(self.host.settings[name]))
+        port.host = self.host
         self.host.arq.rx_listener = tx.tx_listener
         inherit_boundaries(self.host, self)
         inherit_boundaries(self.host.arq, self)
@@ -461,7 +467,7 @@ class StationPtcRuntime:
                     port.pin_dial()
                     _apply_level(host, tx)
                     args = onair.build_parser().parse_args(['--transmit', '--mycall', host.arq.mycall
-                        if called is None else host.mycall])
+                        if called is None else called[1].callsign.upper()])
                     args.answer = 1 if called is not None else 0
                     if called is None and host.arq.connect_variant == 'robust':
                         # As the console flies `--robust`: the answer opens the P2 bridge.
@@ -478,11 +484,12 @@ class StationPtcRuntime:
                         called=called, start_admitted=(None if called is not None else
                             lambda: host._owner.start_connect(self._endpoint)), host_controlled=True)
                 except ConnectionAbortedError as exc:
-                    if self._stop.is_set() or not port.capture_broken:
+                    if self._stop.is_set() or not (port.capture_broken or port.capture_retired):
                         raise
-                    # A capture fault costs at most the link it lands in: the
-                    # driver has already aborted that link, and the host has
-                    # its DISCONNECTED. Once the link is down it is an idle fault.
+                    # A capture fault, or a retune that retired the capture under
+                    # the link, costs at most the link it lands in: the driver
+                    # has already aborted that link, and the host has its
+                    # DISCONNECTED. Once the link is down it is an idle fault.
                     peer = host._owner.failed_link
                     _say(f'PTC idle capture fault ({exc}); listening again' if peer is None else
                          f'PTC link with {peer} ended by a capture fault ({exc}); listening again')
@@ -552,7 +559,9 @@ class StationPtcRuntime:
                     host.key_unproto()
                     sent = True
                 except ConnectionAbortedError:
-                    raise
+                    # key_unproto has posted UNPROTO NOT SENT; a lost capture costs the job alone.
+                    if self._stop.is_set() or not (port.capture_broken or port.capture_retired):
+                        raise
                 except (Refused, ConnectionError):
                     pass        # key_unproto has posted UNPROTO NOT SENT
                 finally:
@@ -632,7 +641,7 @@ class StationPtcRuntime:
                     and channel_epoch == self.link.station.arbiter.receive_boundary[0]
                     and sequence == self.link.station.arbiter.transmit_history().sequence)
             try:
-                called = onair._await_call(port, host.mycall, None,
+                called = onair._await_call(port, host.answer_calls, None,
                     strict=host.arq.cfg.conintegrity == 1, eligible=eligible,
                     hear=lambda chunk, at: host.hear(chunk, at, channel_epoch))
             except ConnectionAbortedError as exc:
@@ -682,6 +691,7 @@ class StationPtcRuntime:
                     request = None
                     continue
                 self._endpoint = endpoint
+                self.served += 1
                 self._ready.set()
                 try:
                     self._idle()

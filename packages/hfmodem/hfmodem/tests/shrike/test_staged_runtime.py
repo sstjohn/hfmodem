@@ -29,7 +29,7 @@ def test_connect_submission_does_not_advance_clock_or_complete():
 
 
 def test_unsupported_levels_are_not_silent_fallbacks():
-    for level in (2, 4):
+    for level in (2, 5):
         with pytest.raises(ValueError, match='P1'):
             StagedPactorRuntime(mycall='W9SSJ', level=level)
 

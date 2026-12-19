@@ -18,7 +18,7 @@ about it -- which capture sample the carrier came up on, which one it dropped
 on -- is checked against where the audio actually landed.
 
 PTT USED TO BE A STUB HERE, and that is why this file passed while the rig did
-something else entirely. On 2026-07-28 the operator watched the key stay down
+something else entirely. On 2026-07-28 the key was seen to stay down
 across five bursts, then hold a dead carrier for seconds, then flash five times
 in quick succession -- while every cycle of the log read `PTT keyed 0.998 s for
 0.960 s of audio`. Nothing in the tree could have caught that: `keyed_s` is the
@@ -76,7 +76,7 @@ CYCLE_S = spec.CYCLE_SHORT_S            # 1.25 s, the PACTOR short cycle
 BURST_N = round(spec.P1_PACKET_S * FS)  # 46080 -- a PACTOR-1 data packet
 SETTLE = ota.RIGS["ft891"]["settle"]
 CYCLES = 22
-STALL_CYCLES = 5                        # what the operator counted before the flashes
+STALL_CYCLES = 5                        # bursts counted at the rig before the flashes
 # How long the stand-in withholds its `TX;` answer in the second stage. Longer
 # than the 1.25 s cycle, so a rig that is slow for a single turnaround is
 # already more than the transmit path can absorb.

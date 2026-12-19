@@ -203,7 +203,20 @@ def _paths(long_frame: bool) -> tuple[Path, ...]:
 
 PATHS = _paths(False)
 PATHS_LONG = _paths(True)
-CHANGEOVER = Path("changeover", 0, 112, 56, INTERLEAVER_DEPTHS[0], 1, PUNCTURES[0])
+
+
+def changeover_path(level: int = 1) -> Path:
+    """The changeover body at speed level `level`: 56 pulses, seven to a row,
+    coded as that level's traffic -- 3, 10, 24 and 45 bytes. The break-in goes
+    at the level the link is running, so an IRS that asked for SL2 breaks in at
+    SL2 (stock reference facts (12-12) §4.6); NC3Z, 20 m 2026-12-19, answered thirteen
+    SL1 bodies into its SL2 turn with Q and then T and took none."""
+    return Path("changeover" if level == 1 else f"changeover-SL{level}", level - 1,
+                56 * TONES_PER_FRAME * level, 56, INTERLEAVER_DEPTHS[level - 1], level,
+                PUNCTURES[level - 1])
+
+
+CHANGEOVER = changeover_path(1)
 CHANGEOVER_BODY_SYMBOL = spec.CS_BITS_PER_TONE + 4
 
 
@@ -627,14 +640,18 @@ def _data_lanes(field: bytes, path: Path) -> list[np.ndarray]:
             for rank in range(TONES_PER_FRAME)]
 
 
-def changeover_burst(field: bytes, *, swapped: bool = False,
+def changeover_burst(field: bytes, *, swapped: bool = False, level: int = 1,
                      tones: tuple[float, float] = NOMINAL_TONES_HZ,
                      fs: int = FS_DEFAULT) -> np.ndarray:
+    path = changeover_path(level)
     steps = cell_steps(1)
     head = steps[1 - cs_table(True)[2]]
     bridge = np.full(CHANGEOVER_BODY_SYMBOL - head.size, steps[1])
-    walks = [np.concatenate((head, bridge, steps[lane], [TRAILER_STEPS[1][0]]))
-             for lane in reversed(_data_lanes(field, CHANGEOVER))]
+    body = cell_steps(path.bits_per_cell)
+    walks = [np.concatenate((head, bridge, body[_cell_values(lane, path.bits_per_cell)],
+                             [trailer]))
+             for lane, trailer in zip(reversed(_data_lanes(field, path)),
+                                      TRAILER_STEPS[path.bits_per_cell])]
     return _render(walks, tones[::-1] if swapped else tones, fs, _stagger(fs))
 
 
@@ -700,9 +717,9 @@ def packet_field(payload: bytes, status: int, path: Path) -> bytes:
     return build_field(payload[:n].ljust(n, bytes([spec.IDLE])) + bytes([status & 0xFF]), path)
 
 
-def changeover_field(payload: bytes, status: int) -> bytes:
-    """The changeover body: W6IDS keys `52 4d 53 20 2a 31` (`RMS`)."""
-    return packet_field(payload, status, CHANGEOVER)
+def changeover_field(payload: bytes, status: int, level: int = 1) -> bytes:
+    """The changeover body: W6IDS keys `52 4d 53 20 2a 31` (`RMS`) at SL1."""
+    return packet_field(payload, status, changeover_path(level))
 
 
 def encode_frame(field: bytes, path: Path) -> np.ndarray:

@@ -3,6 +3,7 @@
 """Production ARDOP owner and station audio seam, with no devices opened."""
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,11 +13,15 @@ from hfmodem.besra.arq import session as S
 from hfmodem.besra.frame import callsign
 from hfmodem.besra.host.protocol import ArdopState
 from hfmodem.besra.phy import modulator
+from hfmodem.besra.phy.demodulator import DecodedFrame
+from hfmodem.besra.decoder_process import Decoded
 from hfmodem.besra.station_runtime import StationArdopModem
 from hfmodem.core.audio import Block
 from hfmodem.core.resample import to_card
 from hfmodem.station.link import BesraLink
-from hfmodem.station.arbiter import TxArbiter
+from hfmodem.station.arbiter import Identity, TxArbiter
+from hfmodem.station.chat import OwnFence
+from hfmodem.station.sessions import Registry
 
 
 class Observer:
@@ -44,6 +49,40 @@ def station():
     st.arbiter = TxArbiter(st.audio, st.rig)
     st.arbiter.submit = lambda req: sent.append(req) or 48000
     return st, sent
+
+
+def test_station_decoded_break_wins_over_idle_without_a_link_poll(monkeypatch):
+    from hfmodem.besra import decoder_process
+
+    results = []
+    decoder = SimpleNamespace(poll=lambda: [results.pop(0)] if results else [],
+                              failure=None, close=lambda: None)
+    monkeypatch.setattr(decoder_process, 'DecoderProcess', lambda: decoder)
+    st, _ = station()
+    modem = StationArdopModem(lambda samples: None, clock=lambda: 2.)
+    link = BesraLink(st, modem=modem)
+    modem._t0 = 0.
+    modem.core.start(Observer())
+    sent = []
+    modem.core.send = lambda ft, payload, sid: sent.append(ft) or .47
+    modem.set_mycall('W9SSJ')
+    modem.connect('W6IDS')
+    session = modem.core._session
+    sid = session._session
+    session.on_receive(0x3a, b'\x18' * 3, sid, True)
+    session.on_receive(0xff, b'', sid, True)
+    sent.clear()
+    results.append(Decoded(link._decoder_serial, modem.generation, modem.channel_epoch,
+                           96000, [(12000, DecodedFrame(type=S.BREAK, session_id=sid,
+                                                        ok=True, offset=12000))]))
+    try:
+        assert session.idle_due(4.)
+        modem.core.tick(4.)
+        assert sent == [S._dataack_for(100)]
+        assert modem.state == ArdopState.IRS
+        assert not results
+    finally:
+        link.stop()
 
 
 def test_owner_applies_controls_and_rejects_codec_stop_without_retirement():
@@ -130,6 +169,76 @@ def test_station_transmit_uses_arbiter_native_rate_and_effective_drive(monkeypat
         link.stop()
 
 
+def test_attended_ardop_call_keeps_session_authority_when_identification_is_due(monkeypatch):
+    st, sent = station()
+    sessions = Registry(authority=st.arbiter.authority)
+    sessions.admit()
+    record = sessions.start(kind='chat', lane='vara', attended=True, holds_rig=True,
+                            directory='unused', client='listener')
+    st.arbiter._attended = sessions.attended_chat
+    st.arbiter.identity = Identity('W9SSJ', interval_s=0)
+    st.arbiter.identity.note_transmitted()
+    fence = OwnFence('listener')
+    link = BesraLink(st)
+    monkeypatch.setattr(modulator, 'render_frame', lambda *a, **kw: np.zeros(120, '<i2'))
+
+    def submit(request):
+        st.arbiter._validate(request)
+        st.arbiter._policy(request)
+        sent.append(request)
+        return 48000
+    st.arbiter.submit = submit
+    link.modem.start(Observer(), authority=record.authority, fence=fence)
+    try:
+        assert st.arbiter.identity.due
+        link.modem.set_mycall('W9SSJ')
+        link.modem.connect('K7ABC')
+        assert link.modem.contact.token is not None
+        request, = sent
+        assert request.authority == record.authority
+        assert request.control_fence is fence
+        assert st.arbiter.identity.due
+    finally:
+        link.stop()
+
+
+def test_revoked_listener_fence_stops_an_ardop_frame_waiting_for_the_arbiter(monkeypatch):
+    st, sent = station()
+    link = BesraLink(st)
+    fence = OwnFence('listener')
+    authority = st.arbiter.authority('chat')
+    monkeypatch.setattr(modulator, 'render_frame', lambda *a, **kw: np.zeros(120, '<i2'))
+    link.modem.start(Observer(), authority=authority, fence=fence)
+    flight = None
+    try:
+        link.modem.set_mycall('W9SSJ')
+        link.modem.connect('K7ABC')
+        holder, = sent
+        monkeypatch.setattr(st.arbiter, '_ensure_supervisor', lambda: None)
+        flight = st.arbiter._acquire(holder, wait=False)
+        monkeypatch.setattr(st.arbiter, 'submit', TxArbiter.submit.__get__(st.arbiter))
+        monkeypatch.setattr(st.arbiter, '_send', lambda *a: pytest.fail('revoked frame reached output'))
+        queued = threading.Event()
+        validate = st.arbiter._validate
+
+        def checked(request, **kwargs):
+            validate(request, **kwargs)
+            queued.set()
+        monkeypatch.setattr(st.arbiter, '_validate', checked)
+        monkeypatch.setattr(type(link.modem), 'connected', property(lambda modem: True))
+        with ThreadPoolExecutor(1) as pool:
+            frame = pool.submit(link._output, np.zeros(120, '<i2'))
+            assert queued.wait(2)
+            fence.revoke()
+            with pytest.raises(OSError, match='control fence revoked'):
+                frame.result(timeout=2)
+        assert len(sent) == 1
+    finally:
+        if flight is not None:
+            st.arbiter._release(flight)
+        link.stop()
+
+
 def conreq_audio():
     payload = callsign.pack_callsign('K7ABC') + callsign.pack_callsign('W9SSJ')
     native = modulator.render_frame(S.CONREQ_MAX[500], payload=payload, session_id=255)
@@ -152,14 +261,17 @@ def test_rolling_card_receiver_decodes_once_and_posts_to_owner():
     link.modem.start(Observer())
     link.modem.core.receive_frames = lambda frames: received.extend(
         (frame, threading.current_thread().name) for frame in frames)
+    def collected():
+        link.poll()
+        return received and link._decoder._pending == 0
     try:
         feed(link, conreq_audio())
-        wait_for(lambda: received)
+        wait_for(collected)
         assert len(received) == 1
         frame, thread = received[0]
         assert frame.ok and frame.caller == 'K7ABC' and frame.target == 'W9SSJ'
         assert thread == 'station-ardop-owner'
-        assert np.max(np.abs(link._decoder._buf)) < 1
+        assert link._decoder._pending == 0
     finally:
         link.stop()
 
@@ -176,7 +288,7 @@ def test_contact_birth_discards_audio_already_captured_before_new_identity():
         link.lane.push(Block(0, 0, audio))
         link.modem.set_mycall('W9SSJ')
         link.poll()
-        assert not len(link._decoder._buf)
+        assert link._decoder._pending == 0
         assert link._next == len(audio)
         assert not received
     finally:
@@ -206,7 +318,7 @@ def test_birth_floor_survives_successive_polls_of_capture_backlog():
         for at in (0, 4800, 9600):
             link.lane.push(Block(0, at, np.ones(4800, np.float32)*.1))
             link.poll()
-            assert not len(link._decoder._buf)
+            assert link._decoder._pending == 0
             assert link._next == 14400
         assert link.modem.generation == generation
     finally:

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""A read packet owns its ACK until an acknowledging word goes on air."""
+"""A retained ACK needs the answering slot's own verified packet."""
 
 from dataclasses import replace
 
@@ -175,12 +175,17 @@ def test_driver_redecides_missed_answer(monkeypatch, kind, tags, next_packet, mi
     with declared_time(live.sample_now, fs=FS):
         onair._run_p4_link(tx, live, onair._MasterGrid(
             0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
-    ack = 'V27'
+    # Class B, row 39 (af297043e; VE3KPG-40 12-15 15:45Z): the second
+    # clean normal long of a form asks the sender up with T27.
+    ack = 'T27' if tags.get('speedlevel') == 'SL5-long' else 'V27'
     assert len(missed) == 1 and missed[0].word == ack
     assert ('body', at + cycle) in emitted
     assert keyed and keyed[0].stream_sample == due + cycle
-    assert keyed[0].word == ack
-    assert keyed[0].ack_identity is not None
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: this synthetic unread slot cannot carry c1's
+    # refused V27. It repeats c0's actually keyed X27 without ACK credit.
+    assert keyed[0].word == ('X27' if next_packet == 'unread' else ack)
+    assert (keyed[0].ack_identity is None) == (next_packet == 'unread')
     assert keyed[0].current_slot == at + cycle
     assert keyed[0].current_slot_accepted == (next_packet != 'unread')
     assert delivered == [b'first', b'second'] + ([b'second'] if next_packet == 'different' else [])
@@ -212,15 +217,18 @@ def test_deferred_unread_then_read_keeps_the_register(kind, tags, miss):
                                          frame=None))
     turn.observe(unread)
     repeat = turn.decide(due + 2 * cycle - turn.lead)
-    assert repeat.word == 'V27'
-    assert repeat.ack_identity == (reg.observation.frame.status.byte, reg.observation.frame.data)
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: this synthetic unread copy cannot spend c1's
+    # retained ACK. The only keyed word is still c0's X27.
+    assert repeat.word == 'X27'
+    assert repeat.ack_identity is None
     assert not repeat.current_slot_accepted
     turn.keyed()
-    # A read repeat of a packet already answered draws the other plain word:
-    # mon 4064.474 X27, 4068.219 V27 to one chirp.
+    # mon 4064.474 -> 4068.219 concerns a packet already answered. Here
+    # c1 was not answered: its checked copy earns the first V27 take.
     turn.observe(packet(at + 3 * cycle, 1, kind, tags))
     answer = turn.decide(due + 3 * cycle - turn.lead)
-    assert answer.word == 'X27'
+    assert answer.word == 'V27'
 
 
 @pytest.mark.parametrize('jitter', [0, 96])
@@ -246,9 +254,12 @@ def test_deferred_data_after_control_acknowledges_read_packet(jitter, heard):
     else:
         turn.silence(due + cycle - turn.lead, answer_due=due + cycle)
     answer = turn.decide(due + cycle - turn.lead)
-    assert answer.word == 'X27' and answer.peer_control is None
-    assert answer.ack_identity == (decoded.observation.frame.status.byte, decoded.observation.frame.data)
-    assert answer.purpose != 'repeat-request'
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: neither synthetic absent/unread slot verifies
+    # c3. It repeats our actually keyed U27 without carrying c3's credit.
+    assert answer.word == 'U27' and answer.peer_control is None
+    assert answer.ack_identity is None
+    assert answer.purpose == 'repeat-request'
 
 
 @pytest.mark.parametrize('tags', [{'speedlevel': 'SL5-long'}, {}])
@@ -261,11 +272,14 @@ def test_deferred_first_read_long_keeps_ack(tags):
     turn.observe(replace(decoded, observation=replace(decoded.observation,
         stream_sample=FS + cycle, frame=None)))
     answer = turn.decide(due + cycle - turn.lead)
-    assert answer.word == 'X27' and answer.purpose != 'repeat-request'
-    assert answer.ack_identity == (decoded.observation.frame.status.byte, decoded.observation.frame.data)
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: the synthetic first read cannot take its unread
+    # successor. The unspent initial register remains V27.
+    assert answer.word == 'V27' and answer.purpose == 'repeat-request'
+    assert answer.ack_identity is None
     assert not answer.current_slot_accepted and answer.current_slot == FS + cycle
     turn.keyed()
-    assert turn._register == 'X27'
+    assert turn._register == 'V27'
 
 
 @pytest.mark.parametrize('kind,tags', FORMS)
@@ -281,15 +295,19 @@ def test_deferred_repeat_log_matches_keyed_word(kind, tags, miss):
     if miss == 'deadline':
         assert turn.decide(due - turn.lead) is not None
         turn.refused('deadline')
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: this synthetic ACK/log control must decode the
+    # answering slot's same packet before its retained X27 can be keyed.
+    turn.observe(packet(at + cycle, 2, kind, tags), now=due + cycle - turn.lead)
     answer = turn.decide(due + cycle - turn.lead)
     assert answer.word == 'X27' and answer.purpose != 'repeat-request'
-    assert answer.ack_identity is not None and not answer.current_slot_accepted
+    assert answer.ack_identity is not None and answer.current_slot_accepted
     assert answer.current_slot == at + cycle
     event = turn.link_events[-1]
     assert (event['event'], event['word'], event['status'], event['counter']) == (
         'long-answer' if kind == Kind.LONG else 'normal-answer', answer.word,
         answer.ack_identity[0], 2)
-    assert not event['current_slot_accepted']
+    assert event['current_slot_accepted']
     assert event['current_slot'] == answer.current_slot
     assert turn.keyed() == answer
     assert turn._register == 'X27'
@@ -313,7 +331,11 @@ def test_deferred_control_owner_and_current_data_slot(kind, width, current):
         turn.observe(replace(reg, observation=obs))
     answer = turn.decide(due + cycle - turn.lead)
     assert answer.stream_sample == due + cycle
-    assert answer.word == selected.word and answer.ack_identity == selected.ack_identity
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: only this slot's checked synthetic control can
+    # earn the retained X27. Absent/unread copies keep the initial V27.
+    assert answer.word == (selected.word if current == 'read' else 'V27')
+    assert answer.ack_identity == (selected.ack_identity if current == 'read' else None)
     assert answer.current_slot_accepted == (current == 'read')
     assert turn.grants == turn.breakins == 0
 
@@ -329,11 +351,14 @@ def test_unread_form_change_keeps_read_unacknowledged_owner():
     unread = replace(reg.observation, stream_sample=at, kind=Kind.LONG, frame=None)
     turn.observe(replace(reg, observation=unread))
     answer = turn.decide(at + round(turn.t[Kind.LONG] * FS) - turn.lead)
-    assert answer.word == 'X27' and answer.ack_identity == selected.ack_identity
-    assert answer.purpose != 'repeat-request' and not answer.current_slot_accepted
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: changing this synthetic unread copy's form
+    # cancels the deferred take; it cannot resurrect the held body's X27.
+    assert answer.word == 'V27' and answer.ack_identity is None
+    assert answer.purpose == 'repeat-request' and not answer.current_slot_accepted
     turn.keyed()
-    assert turn._last_ack[0] == selected.ack_identity
-    assert turn._register == 'X27'
+    assert turn._last_ack is None and turn._read_unacknowledged()
+    assert turn._register == 'V27'
 
 
 @pytest.mark.parametrize('provisional', [False, True])
@@ -397,9 +422,13 @@ def test_unread_packet_read_before_deferred_redecision_is_accepted(kind, tags):
     turn.observe(replace(decoded, outcome=Registered.CONFIRMED, replaced=unread.observation),
                  now=due + 1)
     cycle = round(p4turn.CYCLE[kind] * FS)
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: finishing the old synthetic read is insufficient;
+    # this positive ACK control also verifies the answering slot's copy.
+    turn.observe(packet(FS + cycle, 0, kind, tags), now=due + cycle - turn.lead)
     answer = turn.decide(due + cycle - turn.lead)
     assert answer.word == 'X27' and answer.ack_identity is not None
-    assert answer.purpose != 'repeat-request'
+    assert answer.purpose != 'repeat-request' and answer.current_slot_accepted
     assert turn.keyed().ack_identity == (decoded.observation.frame.status.byte,
                                          decoded.observation.frame.data)
 
@@ -412,7 +441,14 @@ def test_deferred_retained_control_answer_logs_once():
     selected = turn.decide(due - turn.lead)
     turn.refused('deadline')
     start = len(turn.link_events)
-    answer = turn.decide(due + round(p4turn.CYCLE[Kind.LONG] * FS) - turn.lead)
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: the synthetic ACK/log control must observe the
+    # same control in this slot before its retained answer may be keyed.
+    cycle = round(p4turn.CYCLE[Kind.LONG] * FS)
+    turn.observe(replace(decoded, observation=replace(decoded.observation,
+        stream_sample=FS + cycle)), now=due + cycle - turn.lead)
+    answer = turn.decide(due + cycle - turn.lead)
+    assert answer.current_slot_accepted
     events = [e for e in turn.link_events[start:] if e.get('event') in (
         'acked-repeat', 'normal-answer', 'long-answer', 'repeat-request')]
     assert len(events) == 1
@@ -431,7 +467,6 @@ def test_read_packet_owns_next_ack_until_keyed(kind, tags, miss, heard):
     at = FS + cycle
     due = at + round(turn.t[kind] * FS)
     decoded = packet(at, 1, kind, tags)
-    identity = decoded.observation.frame.status.byte, decoded.observation.frame.data
     expected = 'V27'
     turn.observe(decoded, now=due + 1 if miss in ('request', 'late') else at)
     if miss in ('refused', 'expired'):
@@ -451,11 +486,15 @@ def test_read_packet_owns_next_ack_until_keyed(kind, tags, miss, heard):
     else:
         turn.silence(due + cycle - turn.lead, answer_due=due + cycle)
     answer = turn.decide(due + cycle - turn.lead)
-    assert answer.word == expected and answer.ack_identity == identity
-    assert answer.accepted_target == at and answer.purpose != 'repeat-request'
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+    # 472.155 -> 479.330: none of these synthetic absent/unread slots
+    # verifies c1. Its pending receipt cannot replace c0's keyed X27.
+    expected = 'X27'
+    assert answer.word == expected and answer.ack_identity is None
+    assert answer.accepted_target is None and answer.purpose == 'repeat-request'
     assert not answer.current_slot_accepted
     turn.keyed()
-    assert not turn._read_unacknowledged()
+    assert turn._read_unacknowledged()
     turn.observe(replace(decoded, observation=replace(decoded.observation,
         stream_sample=at + 2 * cycle, frame=None)))
     repeat = turn.decide(due + 2 * cycle - turn.lead)

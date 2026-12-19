@@ -92,6 +92,9 @@ class Station:
     client_sid: str = CLIENT_SID
     #: CW station identity; empty falls back to the effective digital mycall.
     idcall: str = ""
+    #: Outgoing Winlink mail; relative paths are based at station.toml.
+    #: Empty uses ~/radio/outbox.
+    mail_dir: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -392,6 +395,23 @@ class Recording:
 
 
 @dataclass(frozen=True, slots=True)
+class Listener:
+    # Zero suits clients on separate calls. How long a VarAC or SCL caller waits
+    # for a silent callee is not yet recorded, so a shared call's window is the
+    # operator's to set.
+    answer_wait_s: float = 0.0
+    mail_ssid: str = ""
+
+    def __post_init__(self):
+        if not isinstance(self.mail_ssid, str) or (self.mail_ssid and
+                not re.fullmatch(r'[A-Za-z0-9/-]+', self.mail_ssid)):
+            raise ConfigError('[listener] mail_ssid must be a callsign')
+        if (isinstance(self.answer_wait_s, bool) or not isinstance(self.answer_wait_s, (int, float))
+                or not math.isfinite(self.answer_wait_s) or self.answer_wait_s < 0):
+            raise ConfigError('[listener] answer_wait_s must be finite and nonnegative')
+
+
+@dataclass(frozen=True, slots=True)
 class StationConfig:
     station: Station
     rig: Rig
@@ -409,6 +429,7 @@ class StationConfig:
     bbs: BBSReference = field(default_factory=BBSReference)
     recording: Recording = field(default_factory=Recording)
     beacon: Beacon = field(default_factory=Beacon)
+    listener: Listener = field(default_factory=Listener)
 
     def require_audio(self, operation: str, *, input=False, output=False,
                       drive=False, floor=False, preset="", drive_override=None) -> None:
@@ -879,7 +900,7 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
     if raw.get("schema") != SCHEMA:
         raise ConfigError(f"schema must be {SCHEMA} (got {raw.get('schema')!r})")
     body = {k: v for k, v in raw.items() if k != "schema"}
-    unknown = sorted(set(body) - {"station", "rig", "audio", "protocols", "logging", "voice", "models", "desk", "bbs", "recording", "beacon"})
+    unknown = sorted(set(body) - {"station", "rig", "audio", "protocols", "logging", "voice", "models", "desk", "bbs", "recording", "beacon", "listener"})
     if unknown:
         raise ConfigError(f"unknown top-level table(s) {', '.join(unknown)}")
 
@@ -896,12 +917,13 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
     rig_raw = dict(body.get("rig", {}))
     profiles = _optional_tables(rig_raw.pop("profiles", {}), RIGS, "[rig.profiles]")
     legacy_model = rig_raw.get("model") or None
+    ptt_raw = dict(rig_raw.pop("ptt", {}))
     name, selected, sources = resolve_profile(rig_name, environ=environ,
-                                              legacy_model=legacy_model, profiles=profiles)
+                                              legacy_model=legacy_model, profiles=profiles,
+                                              station_ptt_port=ptt_raw.get("port"))
     rig_source = ("operator-flag" if rig_name else "HFMODEM_RIG" if environ.get("HFMODEM_RIG")
                   else "[rig] model" if legacy_model else "default")
     rig_raw["model"] = name
-    ptt_raw = dict(rig_raw.pop("ptt", {}))
     if "line" in ptt_raw:
         sources["ptt_line"] = "station-toml"
     rig_raw.setdefault("cat", profile_cat(name))
@@ -915,24 +937,16 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
         selected["ptt_type"] = ptt_raw.get("line", "rts").upper() if ptt_raw["backend"] == "rts" else "RIG"
         rig_raw.setdefault("mode", selected["mode"])
         ptt_raw.setdefault("settle_s", selected["settle"])
-        if "ptt_port" in selected:
-            ptt_raw["port"] = selected["ptt_port"]
     elif name == "ft891":
-        if "ptt_port" in profiles.get("ft891", {}) or environ.get("PTT_PORT"):
-            ptt_raw["port"] = selected.get("ptt_port", "")
         if "settle" in profiles.get("ft891", {}):
             ptt_raw["settle_s"] = selected["settle"]
     else:
         rig_raw["mode"] = selected["mode"]
-        ptt_raw.pop("port", None)  # legacy mobile port never crosses rigs
-        ptt_raw["port"] = selected.get("ptt_port", "")
         ptt_raw["settle_s"] = selected["settle"]
         if "ptt_backend" in selected:
             ptt_raw["backend"] = selected["ptt_backend"]
+    ptt_raw["port"] = selected.get("ptt_port", "")
     ptt = build_section(Ptt, ptt_raw, "[rig.ptt]")
-    if name == "generic" and ptt.port:
-        selected.setdefault("ptt_port", ptt.port)
-        sources.setdefault("ptt_port", "station-toml")
     if "filter_hz" in rig_raw:
         lo_hi = rig_raw["filter_hz"]
         if not (isinstance(lo_hi, list) and len(lo_hi) == 2
@@ -1037,7 +1051,8 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                         build_section(Desk, dict(body.get("desk", {})), "[desk]"),
                         build_section(BBSReference, dict(body.get("bbs", {})), "[bbs]"),
                         build_section(Recording, dict(body.get("recording", {})), "[recording]"),
-                        build_section(Beacon, dict(body.get("beacon", {})), "[beacon]"))
+                        build_section(Beacon, dict(body.get("beacon", {})), "[beacon]"),
+                        build_section(Listener, dict(body.get("listener", {})), "[listener]"))
     _validate(cfg)
     cfg = clamp_key_limits(cfg)
     floor = selected.get("min_watts")
@@ -1060,6 +1075,8 @@ def clamp_key_limits(cfg, *, ceiling_s=None, source=None):
 def _validate(cfg: StationConfig) -> None:
     st, audio, rig = cfg.station, cfg.audio, cfg.rig
     check_station_rig(st, rig)
+    if not isinstance(st.mail_dir, str) or "\x00" in st.mail_dir:
+        raise ConfigError("[station]: mail_dir must be a path string without NUL characters")
     if not isinstance(cfg.desk.adif_dir, str) or "\x00" in cfg.desk.adif_dir:
         raise ConfigError("[desk]: adif_dir must be a path string without NUL characters")
 

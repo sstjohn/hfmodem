@@ -65,7 +65,7 @@ PREAMP_MEANING = {'0': 'IPO, preamp bypassed', '10': 'AMP1', '20': 'AMP2'}
 # The front panel's menu, over CAT: `EXggii;` where gg is the group and ii the item,
 # answering `EXggiiVALUE;`. Group 08 is DATA, the whole analogue path into the only
 # gain control we have. Value digits are what make it a write, so a bare address is
-# a read. Only 08-11 is labelled: the operator read 45 off the LCD and CAT answered
+# a read. Only 08-11 is labelled: the LCD read 45 and CAT answered
 # 045, so that one is confirmed. The rest are recorded unlabelled rather than
 # guessed -- three readback numbers were misread in one evening by naming them first
 # and checking after.
@@ -192,10 +192,8 @@ RIGS = {
               "tx_latency_ms": 20.0, "tx_latency_status": "INFERRED",
               "ptt_type": "RTS", "ptt_iface": 1, "tr_switch_s": 0.055,
               "tr_recovery_slack_s": 0.015, "audio_device": "USB Audio Device",
-              "cat_port": "/dev/cu.usbserial-00A6C71B0",
-              "ptt_port": "/dev/cu.usbserial-00A6C71B1",
               "note": "Yaesu FT-891; set CAT rate to 38400 (menu 05-06); external soundcard on DATA jack"},
-    # IF SHIFT +500 is the operator's, 10-23: measured in the receive audio at WIDTH
+    # IF SHIFT +500, set at the rig 10-23: measured in the receive audio at WIDTH
     # 4000, -3 dB 117-2531 Hz, -6 dB 94-3023, -10 dB 82-3562, against IF 0's
     # 199-2273, 94-2754, 82-3211. The bottom is the codec's cliff near 90 Hz either
     # way, so the shift is 300-500 Hz more at the top.
@@ -204,10 +202,6 @@ RIGS = {
                "ptt_type": "RTS", "ptt_iface": 1, "tr_switch_s": 0.070,
                "tr_recovery_slack_s": 0.015, "audio_chain": "ftdx10_usb",
                "audio_device": "USB AUDIO  CODEC",
-               "ptt_port": "/dev/cu.usbserial-01D13C961",
-               "endpoint_status": "CONFIRMED",
-               "endpoint_evidence": "2026-10-02 operator confirmation on air: CAT and RTS PTT on these ports keyed the FTDX10 cleanly in two PTT-tail runs, and the levels readback named USB AUDIO  CODEC",
-               "cat_port": "/dev/cu.usbserial-01D13C960",
                # macOS output volume on the codec: the operator lowered it from 1.0
                # on 10-23 to stop ALC compression. Not yet calibrated; see `vara txcal`.
                "codec_output": 0.098,
@@ -348,8 +342,14 @@ PROFILE_OVERRIDES = frozenset({"cat_port", "ptt_port", "settle", "tr_switch_s",
 
 
 def resolve_profile(name=None, *, environ=None, legacy_model=None, profiles=None,
-                    cat_port=None, ptt_port=None):
-    """Pure selected-rig facts and endpoint provenance; never probes a device."""
+                    cat_port=None, ptt_port=None, station_ptt_port=None):
+    """Pure selected-rig facts and endpoint provenance; never probes a device.
+
+    An endpoint comes from the explicit flag, then CAT_PORT/PTT_PORT, then
+    `[rig.profiles.<rig>]`. `station_ptt_port`, the station's `[rig.ptt] port`,
+    keys only the rig its file names: another rig selected over it is another
+    radio with its own line.
+    """
     environ = os.environ if environ is None else environ
     selected = resolve_rig(name, environ=environ, legacy_model=legacy_model)
     from .config import warn_config
@@ -401,6 +401,9 @@ def resolve_profile(name=None, *, environ=None, legacy_model=None, profiles=None
             values[key], sources[key] = explicit, "operator-flag"
         elif environ.get(envkey):
             values[key], sources[key] = environ[envkey], envkey
+    if (station_ptt_port and "ptt_port" not in values
+            and (legacy_model or "ft891") == selected):
+        values["ptt_port"], sources["ptt_port"] = station_ptt_port, "station-toml"
     return selected, values, sources
 
 
@@ -561,12 +564,10 @@ def flight_defaults(args):
     if args.rig == "generic":
         args._rig_profile = profile
     if not args.serial:
-        args.serial = os.environ.get("CAT_PORT") or (
-            profile.get("cat_port") if station_cfg or args.rig == "ftdx10" else None)
+        args.serial = os.environ.get("CAT_PORT") or profile.get("cat_port")
         refuse_device_in_test(args.serial)
     if hasattr(args, "ptt_port") and not args.ptt_port:
-        args.ptt_port = os.environ.get("PTT_PORT") or (
-            profile.get("ptt_port") if station_cfg or args.rig == "ftdx10" else None)
+        args.ptt_port = os.environ.get("PTT_PORT") or profile.get("ptt_port")
         refuse_device_in_test(args.ptt_port)
     if args.rig in ("ftdx10", "ft891", "generic"):
         args.audio_in = args.audio_in or (station_cfg.audio.input if station_cfg else None) or profile.get("audio_device")
@@ -582,9 +583,7 @@ if __name__ == "__main__":
         name, profile = station_cfg.selected_rig, station_cfg.resolved_profile
     else:
         name, profile = resolve_rig(), RIGS[resolve_rig()]
-    ports = [profile.get(field, "") if name != "ft891" or (path and
-             station_cfg.resolution_sources.get(field) != "rig-profile") else ""
-             for field in ("cat_port", "ptt_port")]
+    ports = [profile.get(field, "") for field in ("cat_port", "ptt_port")]
     refuse_device_in_test(*(os.environ.get(key) or port
                             for key, port in zip(("CAT_PORT", "PTT_PORT"), ports)))
     print(name)

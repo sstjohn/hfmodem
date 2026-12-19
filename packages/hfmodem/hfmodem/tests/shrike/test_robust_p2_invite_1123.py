@@ -66,7 +66,7 @@ def test_no_grant_never_keys_p3(tmp_path, monkeypatch, peer):
 
 def test_stock_p3_controls_never_read_as_cs1_or_cs2():
     """K4MCK and AI4Y's P3 CS1, CS2 and CS4 in the 09-25 traffic, read every
-    10 ms so each frame is read at 18, 19 and 20 bits in both arrangements."""
+    10 ms so each frame is read at 17 to 20 bits in both arrangements."""
     path = Path(__file__).parent / 'fixtures/k4mck-0925-kiwi-robust-p3-traffic.wav'
     audio = p3acquire.compensate(session.load_wav(str(path), FS), 82)
     lead = round(robust.P2_BEFORE_S * FS)
@@ -79,24 +79,26 @@ def test_stock_p3_controls_never_read_as_cs1_or_cs2():
 def test_noise_accepts_within_the_stated_rate():
     """24,000 noise acquisitions through Bridge.read's exact-word reader.
 
-    Count CS1, CS2, entry 6 and CS5 together, at a minimum of 18 bits. The union
-    bound is 41 alignments x 2 arrangements x 4 words x 2^-bits; accepts
-    stay under its count's 99.9th percentile at 18 bits and at 20.
+    Count CS1, CS2, entry 6 and CS5 together, at a minimum of 17 bits. The union
+    bound is 20 alignments x 2 arrangements x 4 words x 2^-bits, no more than
+    the 41 alignments at 18 bits it replaced; accepts stay under its count's
+    99.9th percentile at 17 bits and at 20.
     """
     rng = np.random.default_rng(1123)
     n, at = 24000, round(robust.P2_BEFORE_S * FS)
-    size = at + round(robust.P2_AFTER_S * FS)
+    size = at + round((robust.P2_AFTER_S - .019) * FS)
     reference = at - round(.020 * FS)
-    radius, lower = round(.030 * FS), -16
-    alignments = round(radius / FS * p2rx.ACQ_RATE) - lower + 1
-    assert alignments == 41 and set(robust.P2_ENTRIES) == {0, 1, 6, 4}
+    radius, lower = robust._bracket(FS)
+    upper = round(radius / FS * p2rx.ACQ_RATE)
+    alignments = upper - lower + 1
+    assert alignments == 20 and set(robust.P2_ENTRIES) == {0, 1, 6, 4}
     hypotheses = alignments * 2 * len(robust.P2_ENTRIES)
-    assert hypotheses == 328
-    # The latest alignment holds exactly 18 bits, as at a delivered cut.
+    assert hypotheses == 160 and hypotheses * 2 ** -17 <= 328 * 2 ** -18
+    # The latest alignment holds exactly 17 bits, as at a delivered cut.
     frames = len(p2rx.bin_phasors(np.zeros(size, np.float32), FS))
-    last = round(reference / FS * p2rx.ACQ_RATE) + p2rx.CS_FRAME_LAG + 24
-    assert (frames - 1 - last) // p2rx.FRAMES_PER_SYMBOL == 18
-    accepted = {18: 0, 20: 0}
+    last = round(reference / FS * p2rx.ACQ_RATE) + p2rx.CS_FRAME_LAG + upper
+    assert (frames - 1 - last) // p2rx.FRAMES_PER_SYMBOL == 17
+    accepted = {17: 0, 20: 0}
     for _ in range(n):
         audio = rng.standard_normal(size).astype(np.float32)
         for bits in accepted:

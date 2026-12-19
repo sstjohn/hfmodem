@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Read saved chat settings used to interoperate with VarAC and SafecomLink.
+"""Read saved chat channel and profile names.
 
 The current channel names are vchat and pchat. Older saved profiles and command
 inputs used the peer application names; translate those inputs so existing

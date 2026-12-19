@@ -302,7 +302,7 @@ def test_late_speed_up_twice_keeps_unread_counter_and_retries_climb(tmp_path):
     a.cfg.p3_speed_up_after = 1
     assert arm_reply(tx, live, grid, 2) == arq.CS_ACK
     receive_packet(s, 1)
-    assert tx._pending_p3_cs == arq.CS_SPEED_UP and a._clean_run == 0
+    assert tx._pending_p3_cs == arq.CS_SPEED_UP and a._clean_run == 1
     assert emit_reply(tx, live, late=True) == arq.CS_ACK
     # The late read gets its own ACK before that keyed word can be held.
     assert arm_reply(tx, live, grid, 3) == arq.CS_REQUEST
@@ -312,7 +312,7 @@ def test_late_speed_up_twice_keeps_unread_counter_and_retries_climb(tmp_path):
     assert a.rx_seq == 1 and tx.slots_used[-3:] == [2, 3, 4]
     arm_reply(tx, live, grid, 5)
     receive_packet(s, 2)
-    assert tx._pending_p3_cs == arq.CS_SPEED_UP and a._clean_run == 0
+    assert tx._pending_p3_cs == arq.CS_SPEED_UP and a._clean_run == 1
     assert emit_reply(tx, live) == arq.CS_SPEED_UP
 
 

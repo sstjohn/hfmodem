@@ -6,7 +6,7 @@
 ardopcf keeps this bookkeeping per session and prints it at teardown —
 `ARQ.c:2612 LogStats()`: `LeaderDetects`, `LeaderSyncs`, `FrameSyncs`,
 `Good Frame Type Decodes`, `Failed Frame Type Decodes`. We kept none of it, and
-that absence is why the operator had to notice by ear that ARDOP arrivals go
+that absence is why it took an ear at the rig to notice that ARDOP arrivals go
 unanswered. They do, and that is the protocol: every path from leader detected to
 no header returns silently to `SearchingForLeader` (`SoundInput.c:937-1046`) and
 `ARQ.c:1306` says it outright — no reply if no correct decode. So the answer to

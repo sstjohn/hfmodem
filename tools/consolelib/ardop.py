@@ -41,6 +41,7 @@ from .modes import CLEARED, Mode, Readout, highest, spoken
 from .roster import read_json
 from .station import launcher_command, winlink_password
 
+from .mail import send_flags
 from .operator import mode_root
 HERE = mode_root('ardop')
 BANDWIDTHS = (200, 500, 1000, 2000)
@@ -141,7 +142,7 @@ def flags(peer, level, args, directory, send):
     words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout),
              '--mail-sid', args.client_sid]
     if send:
-        words += ['--mail-send', str(send)]
+        words += send_flags(send)
     password = (str(Path(args.mail_password_file).expanduser().resolve())
                 if args.mail_password_file else None)
     if password:

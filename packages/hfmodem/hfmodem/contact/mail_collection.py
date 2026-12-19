@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Parked-mail notices and operator-initiated VARA chat collection.
+"""Parked-mail notices and operator-initiated chat collection.
 
 A VARA chat relay forwards mail when the destination connects; there is no
 separate download request. Preserve notices until the
@@ -49,7 +49,7 @@ class MailCollection:
     def notice(self, message, *, dial):
         from .vchat import canonical_call, utc
         s = self.session
-        if (not s.parking.store.settings['relay'] or message.command != 1
+        if (message.command != 1
                 or message.info not in (b'<SMP>', b'<SMU>')
                 or getattr(message, 'control', 3) != 3
                 or getattr(message, 'pid', 0xF0) != 0xF0
@@ -70,7 +70,7 @@ class MailCollection:
                     (source, destination)]
             rows.append(dict(source=source, destination=destination,
                              utc=utc(), dial_hz=dial, received=0, urgent=message.info == b'<SMU>',
-                             protocol=s.flow.channel_plan.protocol, profile=s.flow.channel_plan.profile,
+                             protocol=s.link.profile.protocol, profile=s.link.profile.name,
                              channel=s.flow.channel_plan.id, channel_revision=s.flow.channel_plan.revision))
             self._save(rows)
         except (OSError, ValueError) as error:
@@ -98,11 +98,19 @@ class MailCollection:
 
     def command(self, words):
         from .vchat import HostError, base_call, canonical_call
-        from .chat_services import route
+        from .chat_services import route, warn
         s = self.session
+        if words == ['collect'] and s.client.connected:
+            words = ['collect', s.peer]
         try:
             owner = canonical_call(s.client.mycall)
-            rows = self._load()
+            try:
+                rows = self._load()
+            except (OSError, ValueError) as error:
+                if len(words) != 2 or words[0] != 'collect':
+                    raise
+                warn(s, f'saved mail notices are unavailable: {error}')
+                rows = []
             mine = [row for row in rows if row['destination'] == owner]
             if words == ['pending']:
                 for row in mine:
@@ -113,8 +121,13 @@ class MailCollection:
                 s.say('Notices remain until /vmail dismiss CALL; the relay may have more mail.'
                       if mine else 'No parked-mail notices saved for this callsign')
                 return
+            if words == ['collect']:
+                named = s.peer if s.client.connected else mine[-1]['source'] if mine else None
+                if named is None:
+                    raise ValueError('/vmail collect: no linked station and no saved notice; name the CALL')
+                words = ['collect', named]
             if len(words) != 2 or words[0] not in ('collect', 'dismiss'):
-                raise ValueError('usage: /vmail pending | /vmail collect CALL | /vmail dismiss CALL')
+                raise ValueError('usage: /vmail pending | /vmail collect [CALL] | /vmail dismiss CALL')
             peer = canonical_call(words[1])
             notice = next((row for row in mine if row['source'] == peer), None)
             if words[0] == 'dismiss':
@@ -127,20 +140,32 @@ class MailCollection:
             raise HostError(f'Cannot access parked-mail notices: {error}') from error
 
         if peer == owner:
-            raise ValueError('Cannot collect mail from your own callsign')
+            warn(s, f"{peer} is this station's own callsign; collecting anyway")
         if s.client.closed:
             raise HostError('Host connection is closed')
+        if s._closing:
+            raise HostError('Mail collection cannot use a link that is closing')
+        linked = s.client.connected and canonical_call(s.peer) == peer
+        if notice is None:
+            s.say(f'no saved notice from {peer}; asking anyway')
+        if linked:
+            s.require_service('mail', operator=True)
+            s.say(f'Collecting mail from {peer} on the current link; waiting for forwarded VMail')
+            s._mail_collection_generation = s.client.link_generation
+            s._run(self._linked_collect(), operation='vmail.collect')
+            return
         # Reuse normal connection, QSY readiness and cancellation. A notice is
         # an RF claim, never permission to tune or transmit on its own.
-        target = notice['dial_hz'] if notice else s.calling_hz
+        target = notice['dial_hz'] if notice else s.flow.dial
         try:
-            slot = route(s, notice or dict(dial_hz=target))
+            slot = route(s, notice or dict(dial_hz=target, protocol=s.flow.channel_plan.protocol,
+                                          profile=s.flow.channel_plan.profile))
         except ValueError as error:
             raise ValueError(f'{peer} notice is on {target / 1000:.3f} kHz; {error}') from error
         if s.line_state() is not False:
             raise HostError('Mail collection requires a verified-unkeyed session')
         known = next((entry for entry in reversed(s.heard)
-                      if (entry.observation is None or entry.observation.protocol == s.flow.channel_plan.protocol)
+                      if (entry.observation is None or entry.observation.protocol == s.link.profile.protocol)
                       and entry.call == base_call(peer) and entry.band in (None, s.flow.band)), None)
         if not s.broadcast.confirm_retune(f'/vmail collect {peer}'):
             return
@@ -152,9 +177,22 @@ class MailCollection:
 
     def _connect(self, peer, slot, target):
         s = self.session
+        s._mail_collection_peer = peer
         s.semantic('attempt_started', peer=peer)
         # Normal /call without a slot uses the current dial. Collection instead
         # returns to the saved notice channel, including after passive following.
         if slot is None and s.flow.dial != target:
             yield from s.flow.tune_steps(target)
-        return (yield from s._connecting(peer, slot))
+        try:
+            return (yield from s._connecting(peer, slot))
+        finally:
+            s._mail_collection_peer = None
+
+    def _linked_collect(self):
+        s = self.session
+        if s.on_calling_channel():
+            if s.flow.wire_profile.accept_before_move:
+                # WHY: parked PACTOR mail uses the normal QSY; no download tag is evidenced.
+                yield from s.flow.request_qsy_steps(1)
+            elif s.flow.wire_profile.auto_qsy:
+                yield from s.flow.request_qsy_steps(s.free_slot())

@@ -25,7 +25,8 @@ def test_ve3kpg_cs2_keys_counter2_in_p2(ve3kpg_tape, tmp_path, monkeypatch,  # n
     meta, audio = ve3kpg_tape
     bridge = _bridge(meta)
     bridge.max_cycles = 5
-    host = _robust_host()
+    # VE3KPG answered entry 0: the bridge and its native P2 stay at level 2.
+    host = _robust_host(entry=meta['fsk_entry'])
     assert host.enter_robust_bridge()
     host._admit_terminal(payload)
     tx = onair.RadioTx(transmit=False, outdir=tmp_path, settle=.040)

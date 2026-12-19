@@ -73,7 +73,7 @@ SUB = {
     "shrike": {"assets", "c2proof"},
     "lanner": set(),
     "kestrel": {"arq", "banks", "coding", "host", "rx", "tx", "vara"},
-    "besra": {"arq", "dsp", "fec", "frame", "host", "phy", "sim"},
+    "besra": {"arq", "burst", "dsp", "fec", "frame", "host", "phy", "sim"},
     "sabir": {"arq", "compress", "dsp", "fec", "floor", "frame", "host", "phy", "sim"},
     # Physical layers are flat; ALE, STANAG 5066 and selcall have subpackages.
     "bateleur": {"ale", "s5066", "selcall"},

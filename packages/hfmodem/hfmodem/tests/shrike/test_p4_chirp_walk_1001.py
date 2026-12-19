@@ -17,7 +17,7 @@ from hfmodem.tests.evidence import CAPTURES, require_input
 from hfmodem.core import wav
 from hfmodem.shrike import onair, p4chirp, p4chirprx, p4oracle, p4robusttx, p4words
 from hfmodem.shrike.p4receiver import P4Receiver
-from hfmodem.shrike.p4observation import Kind
+from hfmodem.shrike.p4observation import Kind, Registered
 from hfmodem.shrike.p4turn import P4Turn, State
 from hfmodem.tests.shrike.corpora import n9vc_0802
 from hfmodem.tests.shrike.test_p4turn import machine, word, FS
@@ -40,8 +40,8 @@ def silence(m):
     return m.keyed()
 
 
-def ladder():
-    m, a = machine(data='chirp')
+def ladder(**kwargs):
+    m, a = machine(data='chirp', **kwargs)
     a.on_host_data(MAIL)
     m.start(0)
     m.keyed()
@@ -73,7 +73,7 @@ def test_o0802_unanswered_walk_has_one_b_then_steps(name):
         assert (r['p4_value'], r['p4_walsh_peak'], r['p4_hdr']) == (p.value, 64, p.header)
 
 
-@pytest.mark.parametrize('names', [('U27', 'U27'), ('V27', 'X27'), ('V27', 'U27')])
+@pytest.mark.parametrize('names', [('U27', 'U27'), ('V27', 'U27')])
 def test_only_final_value_admits_chirp_in_next_short_slot(names):
     m, _ = ladder()
     assert answer(m, 'X27').value == 49
@@ -83,6 +83,19 @@ def test_only_final_value_admits_chirp_in_next_short_slot(names):
     assert (p.kind, p.status, p.payload, p.stream_sample) == (Kind.CHIRP, 0x61, MAIL[:22], at+SHORT)
     assert m.state == State.ISS_DATA
     assert m.next_raster(p.stream_sample+round(3.4*FS)) == p.stream_sample+LONG
+
+
+def test_a_plain_take_of_the_final_value_announces_the_chirp_a_counter_on():
+    # Row 1: X27 takes v53 itself; the chirp waits for U27 to its announcer
+    # (row 4, o0802 1722.410).
+    m, _ = ladder()
+    assert answer(m, 'X27').value == 49
+    assert answer(m, 'V27').value == 53
+    p = answer(m, 'X27')
+    assert (p.kind, p.value, p.header) == (Kind.SHORT, 52, 'A')
+    at = p.stream_sample
+    p = answer(m, 'U27')
+    assert (p.kind, p.status, p.payload, p.stream_sample) == (Kind.CHIRP, 0x62, MAIL[:22], at+SHORT)
 
 
 # The word that took v49 heard again leaves v53 unread (mon 4005.717).
@@ -96,8 +109,8 @@ def test_final_value_rejects_other_words_and_alternates_its_header(name):
         assert (p.kind, p.value, p.header) == (Kind.SHORT, 53, header)
 
 
-def test_chirp_counter_payload_repeat_and_slot_are_independent():
-    m, a = ladder()
+def test_row06_chirp_counter_payload_repeat_and_slot_are_independent():
+    m, a = ladder(breakin='stock')
     first = admitted(m)
     original = a._buffer_raw
     p = answer(m, 'U27')
@@ -109,28 +122,43 @@ def test_chirp_counter_payload_repeat_and_slot_are_independent():
     p = m.keyed()
     assert p.chirp_slot == 3 and p.repeat
     p = answer(m, 'X27')
-    assert (p.status, p.payload, p.repeat, p.chirp_slot) == (0x62, MAIL[22:], False, 4)
+    # Rule 6: k0047 1013.242 / 1040.091 offers on the final data chirp.
+    assert (p.status, p.payload, p.repeat, p.chirp_slot) == (0x42, MAIL[22:], False, 4)
     assert a._buffer_raw == original-22
     assert answer(m, 'X27').repeat
-    answer(m, 'V27')
+    fill = answer(m, 'V27')
+    # Row 23 has no SCS plain-word-to-offer tape; stock keeps the long-class form.
+    assert (fill.kind, fill.status, fill.payload, fill.repeat, fill.chirp_slot) == (
+        Kind.CHIRP, 0x43, b'', False, 6)
+    assert fill.stream_sample == p.stream_sample + 2*LONG
     assert a._buffer_raw == 0
     for p in (first, p):
         r = p4chirprx.decode_packet(p4chirp.entry_packet(p.payload, p.status,
             repeat=p.repeat, rank0_upper=bool(p.chirp_slot % 2)))
         assert r is not None and r.frame.status.byte == p.status
 
-    # An ACK that expires just inside the next prekey window skips that slot.
-    m, _ = ladder()
+
+def test_row06_expired_chirp_ack_keeps_bytes_and_uses_the_current_physical_slot():
+    # Row 6 keys ahead on the provisional word; no tape has an expired read.
+    # Row 7 keeps the unacknowledged bytes and retries on the next physical slot.
+    m, a = ladder()
     first = admitted(m)
     onset = first.stream_sample + round(3.4*FS)
-    m.observe(word('X27', onset, partial=True, responds_to=first.stream_sample),
-              now=onset+round(.210*FS))
-    limit = onset + round(.275*FS) + LONG
-    m.silence(limit-1)
-    m.silence(limit+round(.010*FS))
+    early = word('X27', onset, partial=True, responds_to=first.stream_sample)
+    m.observe(early, now=onset+round(.210*FS))
+    ahead = m.keyed()
+    assert (ahead.stream_sample, ahead.status, ahead.payload, ahead.repeat, ahead.chirp_slot) == (
+        first.stream_sample+LONG, 0x42, MAIL[22:], False, 1)
+    m.observe(word('X27', onset, outcome=Registered.EXPIRED, replaced=early.observation,
+                   answered=ahead.stream_sample, responds_to=first.stream_sample),
+              now=ahead.stream_sample+round(.010*FS))
+    assert a._buffer_raw == len(MAIL) and m.outbox.inflight == first.payload
+    m.silence(ahead.stream_sample+LONG-m.lead)
     p = m.keyed()
-    assert p.stream_sample == first.stream_sample+3*LONG
-    assert p.chirp_slot == 3 and p.repeat
+    # Class B / row 7, rule 3, 2b249479/949ba5b8: the keyed successor owns
+    # the retry while both loans remain unsettled; no stock expiry tape exists.
+    assert (p.stream_sample, p.status, p.payload, p.repeat, p.chirp_slot) == (
+        first.stream_sample+2*LONG, ahead.status, ahead.payload, True, 2)
 
 
 def test_2213_scripted_continuation_uses_only_unacked_bytes():
@@ -158,21 +186,23 @@ def test_2213_scripted_continuation_uses_only_unacked_bytes():
 
 
 @pytest.mark.parametrize('word_yield', [False, True])
-def test_chirp_z27_returns_to_ladder_once_for_both_turn_forms(word_yield):
+def test_chirp_z27_keeps_the_lowest_form_for_both_turn_forms(word_yield):
+    # Class B: rows 7/11/22/34/46, WS8EOC-80 12-16 05:24Z.
+    # Neither the September ladder restart nor its two-Z27 close had stock tape.
     m, a = ladder()
     m._word_yield = word_yield
     p = admitted(m)
     status = 0x60 if word_yield else 0x61
-    assert p.status == status
-    assert answer(m, 'Z27').repeat
-    assert answer(m, 'Z27').value == 13
-    p = admitted(m)
-    assert (p.status, p.payload) == (status, MAIL[:22])
-    assert p.repeat  # Negotiating again does not make the unacked packet new.
-    assert answer(m, 'U27').kind == Kind.CHIRP
-    assert answer(m, 'Z27').kind == Kind.CHIRP
-    assert answer(m, 'Z27').state == State.ISS_CLOSE
-    assert a._buffer_raw == len(MAIL)
+    assert (p.kind, p.status, p.payload) == (Kind.CHIRP, status, MAIL[:22])
+    for _ in range(29):
+        retry = answer(m, 'Z27')
+        assert (retry.kind, retry.status, retry.payload, retry.repeat, m.state) == (
+            Kind.CHIRP, status, p.payload, True, State.ISS_DATA)
+        assert retry.stream_sample == p.stream_sample + LONG
+        p = retry
+    assert m.close_context is None and m.exhausted_hold is not None
+    assert m.outbox.inflight == MAIL[:22] and a.tx_acked_bytes == 0
+    assert a._buffer_raw == len(MAIL) and m.retry_budget() == (29, 30)
 
 
 @lru_cache(None)

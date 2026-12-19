@@ -51,49 +51,64 @@ class ComponentDecode:
 
 def component_decode(systematic, parity, apriori=None, *, parity_output=False, end_state=None, initial_state=None) -> ComponentDecode:
     'Exact log-MAP BCJR; zero parity LLR means an erased observation.\n\n    Extrinsic excludes the local systematic observation and local a-priori LLR.\n    All eight start states have equal weight; all end states are allowed.\n    Inputs are not modified. Extremely large finite inputs that overflow the\n    log-domain arithmetic raise ValueError instead of returning invalid results.\n     Explicit initial_state/end_state pins select one of the eight trellis states; None preserves the historical uniform-start/free-end behavior.'
+    from . import p4componentnative
+    inputs = systematic, parity, apriori
+    if (initial_state is None and end_state is None
+            and getattr(p4componentnative.backend, 'decode_entry', None) is not None
+            and all(isinstance(a, np.ndarray) and a.dtype == np.float64 and a.ndim == 1
+                    for a in inputs)
+            and systematic.size and systematic.shape == parity.shape == apriori.shape):
+        # Native gamma validation rejects nonfinite inputs and overflow; failures
+        # still take the Python path for its established validation errors.
+        result = p4componentnative.decode(*inputs, parity_output, None, None)
+        if result is not None:
+            return ComponentDecode(*result)
     sys = _llrs(systematic, "systematic")
     par = _llrs(parity, "parity")
     prior = np.zeros_like(sys) if apriori is None else _llrs(apriori, "apriori")
     if sys.shape != par.shape or sys.shape != prior.shape:
         raise ValueError("systematic, parity and apriori must have equal lengths")
+    for name, state in (('initial_state', initial_state), ('end_state', end_state)):
+        if state is not None and (isinstance(state, (bool, np.bool_))
+                or not isinstance(state, Integral) or not 0 <= state < 8):
+            raise ValueError(f"{name} must be None or a state from 0 through 7")
+    result = p4componentnative.decode(sys, par, prior, parity_output, initial_state, end_state)
+    if result is not None:
+        return ComponentDecode(*result)
+    return _component_decode(sys, par, prior, parity_output=parity_output,
+                             initial_state=initial_state, end_state=end_state)
+
+
+def _component_decode(sys, par, prior, *, parity_output=False, end_state=None,
+                      initial_state=None, native_metrics=True):
     with np.errstate(over="ignore", invalid="ignore"):
         local = sys + prior
         input_log = -np.logaddexp(0., -(1 - 2 * _INPUT) * local[:, None])
-        parity_log = -np.logaddexp(0., -(1 - 2 * _PARITY) * par[:, None, None])
+        parity_bits = -np.logaddexp(0., -(1 - 2 * _INPUT) * par[:, None])
+        parity_log = np.take(parity_bits, _PARITY, axis=1)
         gamma = input_log[:, None, :] + parity_log
     if not np.all(np.isfinite(gamma)):
         raise ValueError("LLR magnitudes overflow component arithmetic")
     n = len(sys)
     # Both recurrences have two branches per state and independent boundaries.
     metrics = np.empty((n + 1, 2, 8))
-    flat_metrics = metrics.reshape(n + 1, 16)
-    workspace = np.empty((2, 8, 2), dtype=np.float64)
-    branch0, branch1 = workspace[:, :, 0], workspace[:, :, 1]
     metrics[0, 0] = -np.log(8.)
     if initial_state is not None:
-        if isinstance(initial_state, (bool, np.bool_)) or not isinstance(initial_state, Integral) or not 0 <= initial_state < 8:
-            raise ValueError("initial_state must be None or a state from 0 through 7")
         metrics[0, 0] = -np.inf
         metrics[0, 0, int(initial_state)] = 0.0
     metrics[0, 1] = 0.
     # Optional terminal constraint; None retains the historical free endpoint.
     if end_state is not None:
-        if isinstance(end_state, (bool, np.bool_)) or not isinstance(end_state, Integral) or not 0 <= end_state < 8:
-            raise ValueError("end_state must be None or a state from 0 through 7")
         metrics[0, 1] = -np.inf
         metrics[0, 1, int(end_state)] = 0.0
     edges = np.stack((gamma[:, _PREV, _INCOMING_INPUT], gamma[::-1]), axis=1)
     # Log-domain recursion needs only a common offset, not a probability
-    # normalization at every symbol. Amortize it for the larger SL7/8 fields;
+    # normalization at every symbol. Amortize it across short blocks;
     # retain per-symbol normalization at extreme LLRs to bound arithmetic.
-    interval = 32 if n >= 704 and np.max(abs(gamma)) < 1e6 else 1
-    for t in range(n):
-        flat_metrics[t].take(_FLAT_NEIGHBORS, out=workspace, mode='clip')
-        np.add(workspace, edges[t], out=workspace)
-        row = metrics[t + 1]
-        np.logaddexp(branch0, branch1, out=row)
-        if (t + 1) % interval == 0:
-            row -= np.logaddexp.reduce(row, axis=1)[:, None]
+    interval = 32 if np.max(abs(gamma)) < 1e6 else 1
+    from . import p4componentnative
+    if not native_metrics or not p4componentnative.advance(edges, metrics, interval):
+        _python_metrics(edges, metrics, interval)
     alpha, beta = metrics[:, 0], metrics[::-1, 1]
     # Certainty is valid; an empty fixed-boundary path set is not.
     if not np.isfinite(np.logaddexp.reduce(alpha[-1] + beta[-1])):
@@ -113,6 +128,19 @@ def component_decode(systematic, parity, apriori=None, *, parity_output=False, e
             np.logaddexp.reduce(edges[:, _PARITY == 0], axis=1)
             - np.logaddexp.reduce(edges[:, _PARITY == 1], axis=1))
     return ComponentDecode(posterior, extrinsic, parity_extrinsic)
+
+
+def _python_metrics(edges, metrics, interval):
+    flat_metrics = metrics.reshape(len(metrics), 16)
+    workspace = np.empty((2, 8, 2), dtype=np.float64)
+    branch0, branch1 = workspace[:, :, 0], workspace[:, :, 1]
+    for t in range(len(edges)):
+        flat_metrics[t].take(_FLAT_NEIGHBORS, out=workspace, mode='clip')
+        np.add(workspace, edges[t], out=workspace)
+        row = metrics[t + 1]
+        np.logaddexp(branch0, branch1, out=row)
+        if (t + 1) % interval == 0:
+            row -= np.logaddexp.reduce(row, axis=1)[:, None]
 
 
 @dataclass(frozen=True)
@@ -140,8 +168,14 @@ def turbo_decode(systematic, c1, c2, permutation, iterations=8) -> TurboDecode:
     Convergence and confidence diagnostics do not establish a valid packet.
     """
     result = None
-    for result in turbo_iterations(systematic, c1, c2, permutation, iterations):
-        pass
+
+    def consume(value):
+        nonlocal result
+        result = value
+        return True
+
+    drive(turbo_iterations(systematic, c1, c2, permutation, iterations),
+          lambda: True, consume)
     return result
 
 
@@ -151,6 +185,10 @@ def turbo_iterations(systematic, c1, c2, permutation, iterations=8):
     Packet readers can pause before the next iteration at an answer deadline.
     The arithmetic and boundary conditions are identical to ``turbo_decode``.
     """
+    return TurboStream(systematic, c1, c2, permutation, iterations)
+
+
+def _turbo_inputs(systematic, c1, c2, permutation, iterations):
     sys = _llrs(systematic, "systematic")
     p1, p2 = _llrs(c1, "c1"), _llrs(c2, "c2")
     if sys.shape != p1.shape or sys.shape != p2.shape:
@@ -163,11 +201,17 @@ def turbo_iterations(systematic, c1, c2, permutation, iterations=8):
     order = raw_order.astype(np.intp)
     if isinstance(iterations, (bool, np.bool_)) or not isinstance(iterations, Integral) or iterations < 1:
         raise ValueError("iterations must be a positive integer")
-    prior = np.zeros_like(sys)
+    return sys, p1, p2, order
+
+
+def _turbo_iterations(systematic, c1, c2, permutation, iterations=8, *,
+                      prior=None, diagnostics=(), previous_bits=None):
+    sys, p1, p2, order = _turbo_inputs(systematic, c1, c2, permutation, iterations)
+    prior = np.zeros_like(sys) if prior is None else prior.copy()
     posterior = sys.copy()
-    previous_bits = sys < 0
-    diagnostics = []
-    for iteration in range(1, int(iterations) + 1):
+    previous_bits = sys < 0 if previous_bits is None else previous_bits
+    diagnostics = list(diagnostics)
+    for iteration in range(len(diagnostics) + 1, int(iterations) + 1):
         first = component_decode(sys, p1, prior)
         second = component_decode(sys[order], p2, first.extrinsic[order])
         prior[order] = second.extrinsic
@@ -179,3 +223,96 @@ def turbo_iterations(systematic, c1, c2, permutation, iterations=8):
         ))
         previous_bits = bits
         yield TurboDecode(posterior.copy(), previous_bits.astype(np.uint8), tuple(diagnostics))
+
+
+class TurboStream:
+    def __init__(self, systematic, c1, c2, permutation, iterations=8):
+        self.args = systematic, c1, c2, permutation, iterations
+        self.reference = None
+        self.completed = 0
+        self.diagnostics = []
+        self.fields = None
+        self.prior = None
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.reference is None:
+            self.reference = _turbo_iterations(*self.args, prior=self.prior,
+                diagnostics=self.diagnostics, previous_bits=getattr(self, 'previous', None))
+        return next(self.reference)
+
+    def _prepare(self):
+        if self.fields is None:
+            sys, p1, p2, self.order = _turbo_inputs(*self.args)
+            self.fields = sys, p1, p2
+            self.prior = np.zeros_like(sys)
+            self.previous = sys < 0
+
+    def _run(self, backend, admit, consume, *, trace=None):
+        self._prepare()
+        first = True
+
+        def boundary(posterior, prior):
+            nonlocal first
+            if posterior is None:
+                if first:
+                    first = False
+                    return True
+                return admit()
+            bits = posterior < 0
+            self.completed += 1
+            self.diagnostics.append(IterationDiagnostic(
+                self.completed, int(np.count_nonzero(bits != self.previous)),
+                float(np.mean(np.abs(posterior))), float(np.max(np.abs(prior)))))
+            self.previous = bits
+            self.prior[:] = prior
+            return consume(TurboDecode(posterior.copy(), bits.astype(np.uint8),
+                                       tuple(self.diagnostics)))
+
+        if hasattr(self, '_batch'):
+            session, index = self._batch
+            return session.turbo(index, int(self.args[-1])-self.completed, boundary, trace)
+        return backend.turbo(self.fields, self.order, self.prior,
+                             int(self.args[-1])-self.completed, boundary, trace=trace)
+
+
+def drive(decoder, admit, consume):
+    """Run a stream with caller admission and acceptance at every iteration."""
+    from . import p4componentnative
+    backend = p4componentnative.backend
+    if (isinstance(decoder, TurboStream) and decoder.reference is None
+            and getattr(backend, 'turbo_entry', None) is not None):
+        if (decoder.fields is not None and decoder.completed >= decoder.args[-1]) or not admit():
+            return
+        try:
+            if decoder._run(backend, admit, consume):
+                return
+        except p4componentnative.TurboFailure as error:
+            p4componentnative._LOG.warning('%s; using Python turbo loop', error)
+            backend.turbo_entry = None
+        result = next(decoder, None)
+        if result is None or not consume(result):
+            return
+    while admit():
+        result = next(decoder, None)
+        if result is None or not consume(result):
+            break
+
+
+_STREAM_THREADS = 4
+
+
+def scoped_streams(streams, function, *, threads=None, admit=lambda index: True):
+    """Consume independent native streams in caller order within one scope."""
+    from . import p4componentnative
+    backend = p4componentnative.backend
+    threads = _STREAM_THREADS if threads is None else threads
+    if (threads != 1 and len(streams) > 1 and getattr(backend, 'scope_entry', None) is not None
+            and all(isinstance(stream, TurboStream) and stream.reference is None
+                    and stream.completed < stream.args[-1] for stream in streams)):
+        executed, result = backend.scoped(streams, function, threads=threads, admit=admit)
+        if executed:
+            return result
+    return function()

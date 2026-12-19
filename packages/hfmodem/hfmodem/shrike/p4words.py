@@ -272,6 +272,8 @@ def match_placed(
 
 @lru_cache(maxsize=64)
 def _placed_templates(count, acquisition=False, carrier_offsets=None):
+    # Measured carrier offsets miss this cache on most reads, so a build
+    # must cost little: VE3KPG-40 12-18 16:24Z spent 9 of a 12 ms X27 read here.
     offsets = CARRIER_HZ if carrier_offsets is None else dict(carrier_offsets)
     entries, templates = [], []
     span = MATCH_HZ if acquisition else 3.0
@@ -279,18 +281,17 @@ def _placed_templates(count, acquisition=False, carrier_offsets=None):
     for name, word in BANK.items():
         if len(word) != 27:
             continue
+        frequency = carriers + (0. if acquisition else offsets.get(name, 0.))
         for shift in (-1, 0, 1):
             lo = max(0, -shift)
             reference = word[max(0, shift):]
             n = min(len(reference), count - lo)
-            for hz in carriers:
-                frequency = hz + (0. if acquisition else offsets.get(name, 0.))
-                row = np.zeros(count, complex)
-                row[lo:lo+n] = reference[:n].conj() * np.exp(
-                    -2j * np.pi * np.arange(n) / SYMBOL_RATE * frequency) / n
-                templates.append(row)
-                entries.append((name, shift, hz))
-    return entries, np.array(templates)
+            rows = np.zeros((len(carriers), count), complex)
+            rows[:, lo:lo+n] = reference[:n].conj() * np.exp(
+                -2j * np.pi * np.arange(n) / SYMBOL_RATE * frequency[:, None]) / n
+            templates.append(rows)
+            entries += [(name, shift, hz) for hz in carriers]
+    return entries, np.concatenate(templates)
 
 
 def placed_scores(symbols, *, acquisition=False, carrier_offsets=None):
@@ -299,6 +300,6 @@ def placed_scores(symbols, *, acquisition=False, carrier_offsets=None):
     offsets = None if carrier_offsets is None else tuple(sorted(carrier_offsets.items()))
     entries, templates = _placed_templates(heard.shape[1], acquisition, offsets)
     heard = heard / np.maximum(abs(heard), 1e-30)
-    scores = abs(np.einsum('ij,kj->ik', heard, templates, optimize=False))
+    scores = abs(heard @ templates.T)
     best = scores.argmax(axis=1)
     return [entries[i] for i in best], scores[np.arange(len(best)), best]

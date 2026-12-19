@@ -91,6 +91,12 @@ class KiwiSession:
                 self.ws.deadline = None
                 self.ws.sock.settimeout(20.)
 
+    def record_until(self, deadline):
+        """Bound a placed connection by the flight's recording deadline."""
+        with self._stop_lock:
+            if not self.stopping:
+                self.ws.deadline = deadline
+
     def blocks(self):
         try:
             blocks = self.stream.blocks()

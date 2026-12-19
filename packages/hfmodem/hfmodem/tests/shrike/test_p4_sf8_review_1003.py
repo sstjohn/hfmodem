@@ -35,7 +35,8 @@ def test_long_presence_requires_complete_placement_even_with_history(history, pl
                       .69, .8, provisional=True, placed=placed, sf8=placed)
     rx.silent_cycles = 7
     rx.register(obs)
-    assert rx.finish_cycle(at) == (0 if placed else 8)
+    # Placement still proves carrier, but neither variant decoded a frame.
+    assert rx.finish_cycle(at) == 8
     assert bool(rx.live_onsets) == placed
     turn, arq = machine(role="irs")
     heard = []

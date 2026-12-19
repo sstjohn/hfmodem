@@ -41,10 +41,8 @@ def test_ftdx10_ignores_losing_mobile_chain_and_ptt(capsys):
     assert cfg.audio.input == cfg.audio.output == "USB AUDIO  CODEC"
     assert cfg.audio.input_gain is cfg.audio.tx_drive is cfg.audio.rx_floor_dbfs is None
     assert cfg.audio.tx_latency_ms is None
-    assert cfg.rig.ptt.port == "/dev/cu.usbserial-01D13C961" and cfg.rig.model == "ftdx10"
-    assert cfg.resolved_profile["cat_port"].endswith("960")
-    assert cfg.resolved_profile["endpoint_status"] == "CONFIRMED"
-    assert "2026-10-02" in cfg.resolved_profile["endpoint_evidence"]
+    assert cfg.rig.ptt.port == "" and cfg.rig.model == "ftdx10"
+    assert "cat_port" not in cfg.resolved_profile and "ptt_port" not in cfg.resolved_profile
     assert cfg.resolved_profile["tx_latency_ms"] == 7
     assert cfg.resolved_profile["tx_latency_status"] == "MEASURED"
     cfg.require_audio("transmit", input=True, output=True, drive=True)
@@ -169,26 +167,81 @@ def test_device_name_is_required_only_when_no_default_exists(capsys):
     assert "warning:" in capsys.readouterr().err
 
 
-def test_flight_defaults_use_confirmed_devices_without_station_entries(tmp_path, monkeypatch):
+REPORTED_STATION = """schema = 1
+[station]
+control = "local"
+regulatory = "unregulated"
+because = "offline fixture"
+[rig]
+model = "ft891"
+cat = "yaesu"
+[rig.ptt]
+backend = "rts"
+port = "COM9"
+settle_s = 0.04
+[rig.profiles.ft891]
+cat_port = "COM8"
+cat_rts = true
+"""
+
+
+def flight_ports(monkeypatch, path, *, serial=None, ptt_port=None, **environ):
     from argparse import Namespace
+    monkeypatch.setenv("HFMODEM_STATION", str(path))
+    for key in ("HFMODEM_RIG", "CAT_PORT", "PTT_PORT"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+    args = rigs.flight_defaults(Namespace(rig=None, serial=serial, ptt_port=ptt_port,
+                                          audio_in=None, audio_out=None))
+    return args.serial, args.ptt_port
+
+
+def test_windows_ft891_station_ports_resolve(tmp_path, monkeypatch):
     path = tmp_path / "station.toml"
-    path.write_text('schema = 1\n[station]\ncontrol = "local"\nregulatory = "unregulated"\nbecause = "offline fixture"\n[rig]\nmodel = "ft891"\n')
-    monkeypatch.setenv("HFMODEM_RIG", "ftdx10")
-    monkeypatch.delenv("CAT_PORT", raising=False)
-    monkeypatch.delenv("PTT_PORT", raising=False)
-    # What is pinned here is the station's own ports as resolved, which every
-    # other test run refuses; nothing below opens them.
-    monkeypatch.setattr(rigs, "refuse_device_in_test", lambda *ports: None)
-    for station_path in (None, str(path)):
-        if station_path:
-            monkeypatch.setenv("HFMODEM_STATION", station_path)
-        else:
-            monkeypatch.delenv("HFMODEM_STATION", raising=False)
-        args = rigs.flight_defaults(Namespace(rig=None, serial=None, ptt_port=None,
-                                              audio_in=None, audio_out=None))
-        assert args.serial == "/dev/cu.usbserial-01D13C960"
-        assert args.ptt_port == "/dev/cu.usbserial-01D13C961"
-        assert args.audio_in == args.audio_out == "USB AUDIO  CODEC"
+    path.write_text(REPORTED_STATION)
+    cfg = config.load(str(path), environ={})
+    assert cfg.rig.ptt.port == cfg.resolved_profile["ptt_port"] == "COM9"
+    assert cfg.resolved_profile["cat_port"] == "COM8" and cfg.resolved_profile["cat_rts"] is True
+    assert flight_ports(monkeypatch, path) == ("COM8", "COM9")
+
+
+@pytest.mark.parametrize("name", rigs.RIGS)
+def test_no_builtin_profile_names_a_device(name):
+    import re
+    profile = rigs.RIGS[name]
+    assert not {"cat_port", "ptt_port"} & profile.keys()
+    assert not [value for value in profile.values() if isinstance(value, str)
+                and re.match(r"/dev/(cu|tty)|COM\d", value, re.IGNORECASE)]
+
+
+@pytest.mark.parametrize("layers,expected", [
+    (("flag", "env", "profile", "station"), ("flag-cat", "flag-line")),
+    (("env", "profile", "station"), ("env-cat", "env-line")),
+    (("profile", "station"), ("profile-cat", "profile-line")),
+    (("station",), (None, "station-line")),
+    ((), (None, None)),
+])
+def test_endpoint_precedence(tmp_path, monkeypatch, layers, expected):
+    path = tmp_path / "station.toml"
+    path.write_text(REPORTED_STATION.replace('port = "COM9"\n', 'port = "station-line"\n'
+                                             if "station" in layers else "")
+                    .replace('cat_port = "COM8"\n', 'cat_port = "profile-cat"\n'
+                             'ptt_port = "profile-line"\n' if "profile" in layers else ""))
+    flags = dict(serial="flag-cat", ptt_port="flag-line") if "flag" in layers else {}
+    environ = dict(CAT_PORT="env-cat", PTT_PORT="env-line") if "env" in layers else {}
+    assert flight_ports(monkeypatch, path, **flags, **environ) == expected
+
+
+def test_station_ptt_port_keys_the_rig_its_file_names():
+    raw = station()
+    raw["rig"]["model"] = "ftdx10"
+    cfg = config.parse(raw, environ={})
+    assert cfg.rig.ptt.port == "mobile-line"
+    assert cfg.resolution_sources["ptt_port"] == "station-toml"
+    raw["rig"]["model"] = "ft891"
+    assert config.parse(raw, environ={"HFMODEM_RIG": "ftdx10"}).rig.ptt.port == ""
+    assert config.parse(raw, environ={}).rig.ptt.port == "mobile-line"
 
 
 @pytest.mark.parametrize("field,value", [

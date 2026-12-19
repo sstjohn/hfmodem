@@ -40,7 +40,11 @@ def test_native_h7_uses_refined_cfo_at_original_qualified_head(held_audio):
     assert candidate is not None
     assert candidate.event.start == 4860
     assert candidate.coarse_hz == -25.0
-    assert candidate.offset_hz == pytest.approx(-17.6, abs=0.05)
+    # The whole changeover says -17.52 Hz: the phase residue of its 80 steps on
+    # both carriers, demodulated on the stock pulse, crosses zero there (sweep
+    # -17.9..-17.1, 3.54 deg/Hz). -17.6 was the head's 20 products read through
+    # the quasi-RRC, which the diagonal's neighbours pull.
+    assert candidate.offset_hz == pytest.approx(-17.5, abs=0.05)
     assert candidate.quality >= 0.65
     assert candidate.event.packet == (1, 0, b"RMS", True)
 

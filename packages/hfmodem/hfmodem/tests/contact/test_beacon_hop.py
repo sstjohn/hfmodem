@@ -4,9 +4,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from hfmodem.contact.beacon_hop import BeaconHop, HISTORY_S
+from hfmodem.contact.beacon_hop import BeaconHop, HISTORY_S, hop_words
+from hfmodem.contact.chat_roam import HOP_USAGE, PROTOCOLS
 from hfmodem.contact import vchat as v
 from hfmodem.tests.contact.test_vchat import Desk, BEACON, CQ_DONE, wait
+
+
+def test_multimode_hop_accepts_ardop_with_bands_and_an_interval():
+    assert hop_words(['40,20', 'ardop', 'every', '5'], HOP_USAGE, PROTOCOLS) == (
+        False, [40, 20], 'ardop', 5)
 
 
 def hopping_desk(command='/beacon hop 40 20', *, minimum=None, **replies):
@@ -125,7 +131,7 @@ def test_five_minute_rotation_beacons_on_each_arrival():
 
 
 def test_naming_bands_to_hop_is_all_a_fresh_session_needs_to_beacon_on_them():
-    # Operator, 2026-12-11: "if i say to hop to 80 that means it's ready".
+    # Naming a band to hop to is what makes it ready.
     desk = Desk(**{BEACON: CQ_DONE})
     desk.do('/beacon hop 80 40')
     desk.tick()
@@ -394,7 +400,7 @@ def test_auto_session_uses_heard_events_and_announces_choice():
 
 
 def test_beacon_now_keys_at_once_whatever_the_hop_schedule_and_cooldown_say():
-    # Operator, 2026-12-11: "when i say beacon now you need to do it".
+    # An explicit /beacon now acts at once; schedules gate only automatic beacons.
     desk = hopping_desk('/beacon hop auto 80 40')
     hop = desk.session.hopping
     hop.last_tx.update({80: desk.host.now, 40: desk.host.now})

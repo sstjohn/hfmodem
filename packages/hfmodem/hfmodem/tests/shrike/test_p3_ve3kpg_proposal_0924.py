@@ -48,7 +48,7 @@ def proposal_leg():
     return host, seam, Peer(seam)
 
 
-@pytest.mark.xfail(strict=True, reason='Operator decision 2026-10-03 never lose bytes: CS4 alone no longer credits a field')
+@pytest.mark.xfail(strict=True, reason='Never lose bytes: CS4 alone no longer credits a field')
 def test_cs4_on_c1_and_c2_acknowledges_and_nothing_is_requeued():
     host, seam, peer = proposal_leg()
     peer.answer(host, 4, takes=False)          # the changeover's CS4
@@ -62,7 +62,7 @@ def test_cs4_on_c1_and_c2_acknowledges_and_nothing_is_requeued():
     assert peer.got.startswith(SID)
 
 
-@pytest.mark.xfail(strict=True, reason='Operator decision 2026-10-03 never lose bytes: CS4 alone no longer credits a field')
+@pytest.mark.xfail(strict=True, reason='Never lose bytes: CS4 alone no longer credits a field')
 def test_the_arm_answers_deliver_the_proposal_once_with_a_whole_sid():
     host, seam, peer = proposal_leg()
     peer.answer(host, 4, takes=False)

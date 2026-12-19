@@ -5,7 +5,7 @@
 On tape a request answers an offer or an idle rung (k0006 v13; mon
 4128.498), and a requester that hears nothing asks again in its next slot
 (k0003 1533.338, 1535.188). No tape has a request to a short announcing a
-long: v48 and up draw U27, or X27 behind U27, and the sender goes on to its
+long: v48 and up retain U27, and the sender goes on to its
 long (DESIGN-NOTE 3d, 3f). K4MSU-80 12-11 04:26Z kept sending v60 and v52
 under our requests, waiting for that word."""
 

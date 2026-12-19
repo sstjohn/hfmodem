@@ -61,7 +61,8 @@ class BBSServer:
             s.flow.services = None
             return
         services = (s.flow.services or ('V' if self.catalog is not None else '')).replace('B', '')
-        if self.catalog is not None and self.catalog.usable:
+        if (self.catalog is not None and self.catalog.usable
+                or getattr(getattr(s, 'bbs', None), 'core', None) is not None):
             services += 'B'
         s.flow.services = services or None
 

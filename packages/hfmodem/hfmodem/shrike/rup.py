@@ -76,17 +76,25 @@ def beacon_frame(data: bytes) -> bytes | None:
     return frame(call, tag, locator)
 
 
-def baseband(raw: bytes, fs: int) -> np.ndarray:
-    """`raw` as unit-RMS complex baseband at `fs`, from its reference chirp to its last."""
+def air_bits(raw: bytes) -> np.ndarray:
+    """`raw` K=9 tail-biting coded and interleaved, one row per byte, in air order."""
     bits = np.unpackbits(np.frombuffer(raw, np.uint8))
     coded = CODE_K9.encode(np.r_[bits[-8:], bits], terminate=False)[16:]
-    air = coded.reshape(12, 16).T.ravel()
-    phases = np.r_[1., np.cumprod(1. - 2 * np.r_[PREFIX, air])]
-    chips = (phases[:, None] * np.exp(-1j * np.pi * np.arange(96)**2 / 96)).ravel()
+    return coded.reshape(len(raw), 16).T.ravel()
+
+
+def chirped(phases: np.ndarray, fs: int, chips: int = 96) -> np.ndarray:
+    """One shaped `chips`-chip chirp per symbol phase, as unit-RMS complex baseband at `fs`."""
+    chips = (phases[:, None] * np.exp(-1j * np.pi * np.arange(chips)**2 / chips)).ravel()
     shaped = signal.upfirdn(RRC_TAPS, chips, up=16)
     shaped = np.pad(shaped, (0, 64))[64:64 + len(chips) * 16]
     z = signal.resample_poly(shaped, fs, 1800 * 16)
     return z / np.sqrt(np.mean(abs(z)**2))
+
+
+def baseband(raw: bytes, fs: int) -> np.ndarray:
+    """`raw` as unit-RMS complex baseband at `fs`, from its reference chirp to its last."""
+    return chirped(np.r_[1., np.cumprod(1. - 2 * np.r_[PREFIX, air_bits(raw)])], fs)
 
 
 def waveform(raw: bytes, fs: int = 48000) -> np.ndarray:
@@ -168,15 +176,16 @@ class Observation:
                 f'CRC valid {self.raw.hex()}')
 
 
-@lru_cache(maxsize=1)
-def _template():
-    chips = np.exp(-1j * np.pi * np.arange(96)**2 / 96)
-    impulses = np.zeros(96 * 16, complex)
+@lru_cache(maxsize=2)
+def _template(n=96):
+    """One shaped `n`-chip reference chirp at `RATE`."""
+    chips = np.exp(-1j * np.pi * np.arange(n)**2 / n)
+    impulses = np.zeros(n * 16, complex)
     impulses[::16] = chips
     taps = np.zeros(len(impulses))
     taps[:len(RRC_TAPS)] = RRC_TAPS
     shaped = np.fft.ifft(np.fft.fft(impulses) * np.fft.fft(taps))
-    return signal.resample(np.roll(shaped, -64), L)
+    return signal.resample(np.roll(shaped, -64), n * RATE // 1800)
 
 
 def _moving(x, n):
@@ -184,15 +193,17 @@ def _moving(x, n):
     return total[n:] - total[:-n]
 
 
-def _body(soft):
-    raw = soft[64:256].reshape(16, 12).T.ravel()
+def _body(soft, rows=12):
+    """The `rows`-byte frame behind the prefix's 64 soft decisions, when its CRC checks."""
+    n = 8 * rows
+    raw = soft[64:64 + 2 * n].reshape(16, rows).T.ravel()
     # Middle-copy traceback removes the unknown boundary state. Agreement of
     # the two interior cycles enforces a closed path before the CRC gate.
     bits = viterbi_decode(np.tile(raw, 4), CODE_K9, terminated=False)
-    if not np.array_equal(bits[96:192], bits[192:288]):
+    if not np.array_equal(bits[n:2 * n], bits[2 * n:3 * n]):
         return None
-    blob = np.packbits(bits[96:192]).tobytes()
-    if crc16(blob[:10], 'ccitt-false') != int.from_bytes(blob[10:], 'big'):
+    blob = np.packbits(bits[n:2 * n]).tobytes()
+    if crc16(blob[:-2], 'ccitt-false') != int.from_bytes(blob[-2:], 'big'):
         return None
     return blob
 
@@ -226,6 +237,15 @@ def _fit(z, at, phase):
     return start + float(fractions[j]), frequency, np.clip(soft, -6, 6)
 
 
+def _analytic(x, fs):
+    """Real `fs` audio as complex baseband about 1500 Hz at `RATE`."""
+    if fs != FS:
+        x = signal.resample_poly(x, 1, fs // FS)
+    z = signal.hilbert(x)
+    z *= np.exp(-2j * np.pi * 1500 * np.arange(len(z)) / FS)
+    return signal.resample_poly(z, 1, 2)
+
+
 def observe(samples, fs=FS, *, first_sample=0, source='', epoch=0, max_candidates=8):
     """Scan at most 16 seconds of audio, emitting only CRC-valid frames."""
     x = np.asarray(samples, dtype=float)
@@ -236,11 +256,7 @@ def observe(samples, fs=FS, *, first_sample=0, source='', epoch=0, max_candidate
     input_end = first_sample + len(x)
     if len(x) < SYMBOLS * L * fs // RATE or not np.all(np.isfinite(x)):
         return []
-    if fs != FS:
-        x = signal.resample_poly(x, 1, fs // FS)
-    z = signal.hilbert(x)
-    z *= np.exp(-2j * np.pi * 1500 * np.arange(len(z)) / FS)
-    z = signal.resample_poly(z, 1, 2)
+    z = _analytic(x, fs)
     d = _moving(z[L:] * z[:-L].conj(), L)
     power = _moving(abs(z)**2, L)
     den = np.sqrt(np.maximum(power[L:] * power[:-L], 0))
@@ -301,12 +317,15 @@ class Stats:
 
 
 class Collector:
-    """Bounded overlapping windows with explicit sample ownership and epochs."""
+    """Bounded overlapping windows with explicit sample ownership and epochs.
 
-    def __init__(self, *, source='', fs=FS):
+    `observe` reads one window: RUP beacons, or `pchat_lead.observe`."""
+
+    def __init__(self, *, source='', fs=FS, observe=observe):
         if fs not in (FS, 48000):
             raise ValueError('RUP sample rate must be 12000 or 48000 Hz')
         self.fs = fs
+        self._observe = observe
         self.source = source
         self.epoch = 0
         self.stats = Stats()
@@ -317,7 +336,7 @@ class Collector:
 
     def _scan(self):
         started = time.monotonic()
-        found = observe(self._buf, self.fs, first_sample=self._base, source=self.source, epoch=self.epoch)
+        found = self._observe(self._buf, self.fs, first_sample=self._base, source=self.source, epoch=self.epoch)
         elapsed = time.monotonic() - started
         self.stats.windows += 1
         self.stats.acquisition_seconds += elapsed

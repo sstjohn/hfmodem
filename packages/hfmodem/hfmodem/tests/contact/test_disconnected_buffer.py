@@ -82,6 +82,10 @@ def test_idle_bye_does_not_bypass_physical_high():
     d = Desk()
     d.line = True
     d.session.command('/bye')
+    start = d.host.now
+    with pytest.raises(v.HostError, match='keying line remains HIGH'):
+        d.drive()
+    assert d.host.now - start >= v.UNKEY_SETTLE_S
     assert 'keying line remains HIGH' in str(d.session._close_failed)
     assert d.session._closing and d.session._close_failed is not None
     assert not d.texts

@@ -90,9 +90,14 @@ def test_0210_deferred_opening_does_not_poison_following_deadlines(monkeypatch, 
         # those events must not be mistaken for this opening's disposition.
         assert not [e for e in deferred if e['at'] == 527685]
         assert result.emissions[1]['audio_start'] == 527685+round(.920*fs)
+        assert result.emissions[1]['word'] == 'X27'
     else:
         assert (deferred[0]['at'], deferred[0]['due']) == (527685, 631845)
         assert result.emissions[1]['audio_start'] == deferred[0]['due']
+        assert result.emissions[1]['word'] == 'V27'
+        held = next(e for e in result.link_events
+                    if e['event'] == 'Keyed' and e['kind'] == Kind.WORD)
+        assert held['ack_identity'] is None and not held['current_slot_accepted']
         # The post-key read really did leave the prior, unread copy to expire.
         assert any(h['kind'] == Kind.NORMAL and 12.24*fs < h['onset_sample'] < 12.27*fs
                    and h.get('status') is None for h in result.heard)
@@ -101,8 +106,10 @@ def test_0210_deferred_opening_does_not_poison_following_deadlines(monkeypatch, 
                  and e['expected'] == 'packet' and 13*fs < e['at'] < 24*fs]
     assert decisions
     assert all(e['scheduled_at'] >= e['at'] + round(.90*fs) for e in decisions)
-    # The 13.494 c1 draws the word other than our 13.16 key: X27 behind the V27 a read 12.245
-    # copy drew, V27 behind the deferred opening's X27 (mon 4068.219).
-    word = 'X27' if body_ms == 50 else 'V27'
+    # Class B / our 0930-0210 replay, rows 33/34/35b and reviewed rules:
+    # REPEATWORD keeps the timely c0's X27 on its copy, so new c1 gets V27.
+    # DEFERFIX keeps V27 without credit in the late opening's unread slot,
+    # so the first checked c1 instead earns X27. All deadlines stay exact.
+    word = 'V27' if body_ms == 50 else 'X27'
     assert any(e.get('word') == word and 14.40*fs < e['audio_start'] < 14.43*fs
                for e in result.emissions)

@@ -80,7 +80,7 @@ def test_turnaround_boundary_includes_peer_trailer(trailer_ms, rate, ok):
     setting = 200 if trailer_ms is None else trailer_ms
     trailer_samples = (1 + (setting + 9) // 10) * 120
     release = (frame.offset + frame_span(frame.type) + trailer_samples
-               + round(0.1 * SAMPLE_RATE)) * (rate // SAMPLE_RATE)
+               + round(RollingDecoder.FRAME_MARGIN_S * SAMPLE_RATE)) * (rate // SAMPLE_RATE)
     rx.push(np.zeros(release - 1))
     rx.pump()
     assert not got

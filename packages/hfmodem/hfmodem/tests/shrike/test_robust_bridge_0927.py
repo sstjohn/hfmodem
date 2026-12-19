@@ -258,14 +258,18 @@ def test_peer_grants_only_a_decoded_callsign_then_sends_banner(tmp_path, monkeyp
     assert 'CMS via AI4Y >' in log
 
 
-def test_unanswered_p3_entry_listens_without_p1_fallback(tmp_path, monkeypatch):
+def test_unanswered_p3_entry_keeps_entering_without_p1_fallback(tmp_path, monkeypatch):
     _bridge_peer(tmp_path, [None]*36 + [6,6])
     keyed = _keyed(monkeypatch)
-    log = _air(tmp_path,'--after-robust','p2','--hold','12')
-    assert 'robust P3 entry unanswered; listening for the observe window' in log
+    log = _air(tmp_path,'--after-robust','p2','--hold','12','--no-p3-fallback')
+    # Class B, VE3KPG-80 12-18 06:22:53Z and WS8EOC-80 06:13:12Z (71c18c720):
+    # a granted entry keeps going out through a gap in the grants. Without
+    # --no-p3-fallback it fails down after three copies (211b1704f); with it,
+    # the entry holds every later slot.
+    assert 'granted P3 entry unanswered, still keying it' in log
     assert not any('P1 pkt' in w for _,w,_ in keyed)
-    assert sum('SL1 ENTRY' in w for _,w,_ in keyed) == 4
-    assert next(s for s,w,_ in keyed if 'SL1 ENTRY' in w) == 39
+    entries = [s for s,w,_ in keyed if 'SL1 ENTRY' in w]
+    assert entries[0] == 39 and entries == [s for s,_,_ in keyed if s >= 39]
 
 
 def test_bridge_phase_hint_expires_after_corroborated_p3_acquisition(monkeypatch):

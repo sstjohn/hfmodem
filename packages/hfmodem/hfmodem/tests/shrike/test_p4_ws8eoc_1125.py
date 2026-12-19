@@ -54,10 +54,11 @@ def test_v5_is_answered_from_the_measured_table_in_every_slot(tape, start, end):
               and h['value'] == 5 and not h['provisional'] and start <= h['onset_sample'] / FS < end]
     assert len(shorts) >= 20
     keys = {e['at']: e['word'] for e in slots.keyed(probe, start, end + 1.)}
-    # A word to every copy, the plain word we did not key the cycle before
-    # (S2 3.112; mon 4064.474 X27, 4068.219 V27).
-    assert all(keys.get(at + ANSWER) in {'X27', 'V27'} - {keys.get(at + ANSWER - CYCLE)}
-               for at in shorts), sorted(keys.items())
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: every v5 copy
+    # retains its first taking word, including a form request.
+    words = [keys.get(at + ANSWER) for at in shorts]
+    assert words[0] in ('X27', 'V27', 'T27')
+    assert words == [words[0]] * len(words)
     assert not events(probe, 'unmeasured-peer-ack', start, end)
 
 
@@ -77,8 +78,12 @@ def test_turn_back_request_after_our_close_is_granted_in_its_slot():
     # The gateway's first Y27 + 0x40 (87.86) decoded only after its answer
     # instant; its answer falls to the 89.11 copy's slot, 90.03, between our
     # close slots.
-    probe = replica()
+    # Row 34 replaced eight-copy retry closing; retain the recorded
+    # 85.660 close as an application close for this receive suffix.
+    probe = replica(fail_at=85.4)
+    slots.assert_keyed_prefix(probe, replica(), 85.4)
     close = next(e for e in slots.keyed(probe) if e['kind'] == 'body' and e['status'] == 0x20)
+    assert round(close['at'] / FS, 3) == 85.660
     requests = [h['onset_sample'] for h in probe.heard if h['kind'] == 'body'
                 and h.get('status') == 0x40 and not h['provisional'] and h['onset_sample'] > close['at']]
     assert [round(at / FS, 2) for at in requests[:2]] == [87.86, 89.11]

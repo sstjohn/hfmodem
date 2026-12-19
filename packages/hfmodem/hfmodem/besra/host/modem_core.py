@@ -98,8 +98,15 @@ class ModemCore(abc.ABC):
 
     # -- configuration (host set-commands tune the modem) ------------------
 
+    def set_burst(self, on: bool) -> None:
+        if on:
+            raise ValueError('burst is unavailable on this backend')
+
     def set_mycall(self, call: str) -> None:
         self._mycall = call
+
+    def set_myaux(self, calls) -> None:
+        self._myaux = tuple(call.upper() for call in calls)
 
     def set_gridsquare(self, grid: str) -> None:
         self._gridsquare = grid
@@ -148,7 +155,7 @@ class ModemCore(abc.ABC):
     # -- session verbs -----------------------------------------------------
 
     @abc.abstractmethod
-    def connect(self, target: str, repeats: int = 5) -> None:
+    def connect(self, target: str, repeats: int = 10) -> None:
         """Initiate an ARQ connection (become ISS). Async -> NEWSTATE/CONNECTED
         or, on failure, FAULT then NEWSTATE DISC. ``repeats`` is the connect-
         request retry budget (ARDOP's ``ARQCALL <target> <repeat>``)."""
@@ -175,6 +182,9 @@ class ModemCore(abc.ABC):
     def send_id(self) -> None:
         """Transmit an ID frame now (host ``SENDID``)."""
         raise NotImplementedError('ID production is unavailable on this backend')
+
+    def fec_send(self, on: bool, mode: str, repeats: int, identify: bool) -> None:
+        raise NotImplementedError("FEC production is unavailable on this backend")
 
     def two_tone_test(self) -> None:
         raise NotImplementedError('two-tone production is unavailable on this backend')
@@ -269,7 +279,7 @@ class LoopbackModem(ModemCore):
 
     # -- session verbs -----------------------------------------------------
 
-    def connect(self, target: str, repeats: int = 5) -> None:
+    def connect(self, target: str, repeats: int = 10) -> None:
         with self._lock:
             if self._state != P.ArdopState.DISC or self._pending_call:
                 raise ValueError("contact already active")

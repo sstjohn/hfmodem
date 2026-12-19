@@ -40,15 +40,15 @@ class _EchoObserver(ModemObserver):
             self.modem.transmit(blob)
 
 
-def besra_with_echo_peer(peer_call: str = "BESRA-1", *, bandwidth: int = 500,
+def besra_with_echo_peer(peer_call: str = "BESRA-1", *, bandwidth: int = 500, burst: bool = False,
                          channel: Callable[[np.ndarray], np.ndarray] | None = None
                          ) -> BesraModem:
     """A threaded host modem joined to a listening, echoing peer over a virtual
     air. Hand the returned modem to `HostServer`; the peer runs itself."""
     air = ThreadedAir(channel)
-    host_modem = BesraModem(bandwidth=bandwidth, threaded=True)
+    host_modem = BesraModem(bandwidth=bandwidth, threaded=True, burst=burst)
 
-    peer = BesraModem(bandwidth=bandwidth, threaded=True)
+    peer = BesraModem(bandwidth=bandwidth, threaded=True, burst=burst)
     peer.set_mycall(peer_call.upper())
     peer.set_listen(True)
     echo = _EchoObserver()

@@ -18,9 +18,9 @@ termios = posix.module("termios")
 
 HISTORY = 2000
 
-CTRL = {chr(ord(letter) - 64): letter for letter in 'CEFKQRU'}
+CTRL = {chr(ord(letter) - 64): letter for letter in 'CEFKNQRU'}
 KEYS = ('^C unkey+quit', 'Tab key+send/turn', 'Esc/^[ key,send,unkey', 'F1 key+CQ', f'F2-F{len(MACROS)} macros',
-        '^K call', '^E log', '^R rev', '^U USOS', '^F find', '<> nudge', 'up/dn sq',
+        '^K call', '^E log', '^R rev', '^U USOS', '^F find', '^N net', '<> nudge', 'M S rx  m s tx', 'up/dn sq',
         '+- drive', '^Q quit')
 #: Polls that found the terminal readable and yet no key: a hung-up tty reads EOF.
 EOF_POLLS = 3
@@ -41,7 +41,7 @@ def handle(session, key):
             return 'leave'
         {'K': session.set_call, 'E': session.commit,
          'R': session.toggle_reverse, 'U': session.toggle_usos,
-         'F': session.reacquire}[letter]()
+         'F': session.reacquire, 'N': session.cycle_net}[letter]()
     elif isinstance(key, int) and curses.KEY_F1 <= key < curses.KEY_F1 + len(MACROS):
         session.macro(key - curses.KEY_F1)
     elif key in (curses.KEY_LEFT, curses.KEY_RIGHT):
@@ -92,8 +92,10 @@ def status(session):
         above and f'DRIVE {session.drive:.3f} ABOVE tx_drive {session.drive_ceiling:.3f}',
         str(session.rate),
         f'mark {rf / 1e3:.3f} kHz dial {session.dial_hz / 1e3:.3f}' if rf else 'dial unknown',
-        f'rx {session.rx_centre - session.tx_centre:+.0f} Hz' + (' REV' if session.reverse else '')
+        f'rx {session.rx_centre - session.tx_centre:+.0f} Hz '
+        + ('REV' if session.stream.reverse else 'NOR') + ('/auto' if session.stream.automatic else '')
         + ('' if session.stream.unshift_on_space else ' noUSOS'),
+        {'on': 'NET', 'off': 'FIX'}.get(session.net, 'NET/auto' if session.net_follows else 'FIX/auto'),
         f'sq {session.squelch:.0%}',
         '' if above else f'drive {session.drive:.3f}',
         f'ID {since}',
@@ -142,9 +144,9 @@ def draw(screen, session, pane, attrs):
         y -= 1 + strip
         screen.addstr(y, 0, status(session)[:width], attrs['status'])
     if strip:
-        line, mark, space = session.spectrum(width)
+        line, marks = session.spectrum(width)
         screen.addstr(y + 1, 0, line)
-        for col, letter in ((mark, 'M'), (space, 'S')):
+        for col, letter in marks:
             screen.addstr(y + 1, col, letter, attrs['status'])
     help_lines = help_rows(width, keys)
     if (trouble := session.recording_trouble) and help_lines:

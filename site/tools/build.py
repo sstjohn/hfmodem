@@ -133,11 +133,11 @@ METADATA = {
         'Open-source multimode HF modem: the first PACTOR-3 beyond its original hardware, the first open-source PACTOR-4 monitor, VARA mail since September 2026.'),
     'pactor/index.html': (
         'PACTOR 1–4 in hfmodem: waveform, coding and ARQ',
-        'How hfmodem’s shrike implements PACTOR-1, -2 and -3, with partial experimental '
-        'PACTOR-4: FSK and multicarrier waveforms, coding and the ARQ cycle.'),
+        'How hfmodem’s shrike implements PACTOR-1, -2, -3 and -4: FSK and multicarrier '
+        'waveforms, coding and the ARQ cycle.'),
     'pactor-4/index.html': (
         'PACTOR-4 in hfmodem: chirp, spread and QAM packet layouts',
-        'Alpha PACTOR-4 in hfmodem: chirp, spread and single-carrier PSK '
+        'Beta PACTOR-4 in hfmodem: chirp, spread and single-carrier PSK '
         'and QAM packets, channel coding, training and symbol layouts.'),
     'vara/index.html': (
         'VARA in hfmodem: MFSK handshake, OFDM data and ARQ',

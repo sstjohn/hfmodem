@@ -113,7 +113,9 @@ def test_tape_third_lap_replaces_ack_with_empty_cs3_and_returns_turn():
         a.on_cycle()
         assert a.role == arq.ISS and a._empty_turn_laps == 0, line
         assert not warnings(io) and not any(p[3] for p in io.packets), line
-    assert [p[0] for p in io.packets] == [3, 3, 3, 3, 2, 1]
+    # P3-DESC-1217: retain the recorded controls; its second CS5 now asks
+    # for another SL2 copy rather than reducing a second time immediately.
+    assert [p[0] for p in io.packets] == [3, 3, 3, 3, 2, 2]
     assert all(p[1:] == (b'', 0x5b, False) for p in io.packets[1:])
     keyed = len(io.packets)
     # The peer's short train advances one 1.25-second slot per packet after

@@ -417,8 +417,7 @@ HOST_PDUPLEX = _reg(Unknown(
     value="ISS with the transmit buffer sent and confirmed hands over; IRS with "
           "data queued breaks in after PDTimer seconds as the IRS (2-30, default "
           "12); an empty IRS declines the peer's bit-6 request; no OVER status "
-          "and no code-3 message for the turn; PACTOR-1 and PACTOR-3, not "
-          "PACTOR-2",
+          "and no code-3 message for the turn; at every PACTOR level",
     candidates=["an automatic over reports OVER (status 4)",
                 "a code-3 link message names the changeover",
                 "a stock IRS takes the peer's bit 6 with nothing queued",

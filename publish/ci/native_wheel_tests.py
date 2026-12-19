@@ -2,9 +2,13 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Small, device-free tests run against a wheel installed in a fresh venv."""
 from pathlib import Path
+import os
+import re
+import subprocess
 import sys
 
 import numpy as np
+import pytest
 
 
 def _installed(path):
@@ -31,6 +35,7 @@ def test_p4long():
     _installed(p4longnative.__file__)
     _installed(p4longnative._library_path())
     assert p4longnative.backend is not None
+    assert p4longnative._load() is not None
     # Compares native decoding and stop decisions with the Python reference,
     # keeping bits exact and comparing floating-point priors with tolerance.
     p4longnative.backend.self_test()
@@ -44,3 +49,42 @@ def test_tablefit():
     assert fit.backend is not None
     # Known answers plus scan, check-search and resultant layout checks.
     fit.backend.self_test()
+
+
+def _check_macos_linkage(path, dependencies, commands, deployment):
+    """These three standalone binaries need only Apple's system libraries."""
+    identities = re.findall(r'cmd LC_ID_DYLIB\s+cmdsize \d+\s+name (.*?) \(offset', commands)
+    assert identities == ['@loader_path/' + path.name] or identities == ['@rpath/' + path.name], identities
+    # ctypes and Python load these binaries by their installed paths. There are
+    # no inter-library dependencies and hence no runpaths to resolve or vendor.
+    assert 'cmd LC_RPATH' not in commands, commands
+    linked = [line.strip().split(' (compatibility version ', 1)[0]
+              for line in dependencies.splitlines()[1:] if line.strip()]
+    assert linked and linked[0] == identities[0], dependencies
+    for dependency in linked[1:]:
+        assert '..' not in Path(dependency).parts, dependency
+        assert dependency.startswith(('/usr/lib/', '/System/Library/Frameworks/')), dependency
+    minimums = re.findall(r'\bminos ([\d.]+)', commands)
+    minimums += re.findall(r'cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version ([\d.]+)', commands)
+    assert len(minimums) == 1, commands
+    version = lambda value: tuple(map(int, value.split('.'))) + (0,) * (3 - len(value.split('.')))
+    assert version(minimums[0]) <= version(deployment), minimums
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='Mach-O linkage check requires macOS')
+def test_macos_linkage():
+    import hfmodem
+    from hfmodem.core import _dsp
+    from hfmodem.shrike import p4longnative
+    from hfmodem.kestrel.banks import fit
+
+    _installed(hfmodem.__file__)
+    paths = [Path(_dsp.__file__), p4longnative._library_path(), fit._library_path()]
+    for path in paths:
+        _installed(path)
+        assert subprocess.check_output(['lipo', '-archs', str(path)], text=True).strip() == 'arm64'
+        dependencies = subprocess.check_output(['otool', '-L', str(path)], text=True)
+        print(dependencies)
+        commands = subprocess.check_output(['otool', '-l', str(path)], text=True)
+        _check_macos_linkage(path, dependencies, commands,
+                             os.environ.get('MACOSX_DEPLOYMENT_TARGET', '11.0'))

@@ -29,11 +29,13 @@ PRIVATE_ROOTS = {"tools", "working", "tests"} | {
     if p.suffix == ".py" or p.is_dir() and p.name != "__pycache__"
 }
 ALLOWLIST = frozenset("""creance.monitor.runners.p4_runner -> corpuslib
+creance.monitor.runners.p4_runner -> pchat_watch.pactor
 hfmodem.besra.arq.modem -> hfmodem.besra.host.modem_core
 hfmodem.besra.arq.modem -> hfmodem.besra.host.protocol
 hfmodem.besra.arq.session -> hfmodem.besra.host.protocol
 hfmodem.besra.host.run_server -> hfmodem.winlink
 hfmodem.besra.host.run_server -> hfmodem.winlink.message
+hfmodem.besra.host.run_server -> hfmodem.winlink.receive
 hfmodem.besra.sim.echo -> hfmodem.besra.host.modem_core
 hfmodem.brubru.host.mail -> hfmodem.winlink.client
 hfmodem.contact.pchat -> hfmodem.bbs.frontends.ptc
@@ -57,6 +59,7 @@ hfmodem.sabir.sim.m4 -> hfmodem.sabir.host
 hfmodem.sabir.sim.m4 -> hfmodem.sabir.host.hostlink
 hfmodem.sabir.sim.m4 -> hfmodem.sabir.host.messages
 hfmodem.shrike.onair -> hfmodem.winlink
+hfmodem.shrike.onair -> hfmodem.winlink.receive
 hfmodem.shrike.p3progress -> hfmodem.winlink.session
 hfmodem.shrike.ptc -> hfmodem.winlink
 hfmodem.station.bbs -> hfmodem.bbs.config
@@ -68,6 +71,20 @@ hfmodem.station.chat -> hfmodem.contact.chat_session
 hfmodem.station.chat -> hfmodem.contact.chat_state
 hfmodem.station.chat -> hfmodem.contact.slots
 hfmodem.station.chat -> hfmodem.contact.vchat
+hfmodem.station.listener -> hfmodem.contact.chat_geometry
+hfmodem.station.listener -> hfmodem.contact.chat_heard
+hfmodem.station.listener -> hfmodem.contact.chat_state
+hfmodem.station.listener -> hfmodem.contact.vchat
+hfmodem.station.listener_chat -> hfmodem.bbs.frontends.ptc
+hfmodem.station.listener_chat -> hfmodem.contact.chat_geometry
+hfmodem.station.listener_chat -> hfmodem.contact.chat_roam
+hfmodem.station.listener_chat -> hfmodem.contact.chat_session
+hfmodem.station.listener_chat -> hfmodem.contact.pchat
+hfmodem.station.listener_chat -> hfmodem.contact.slots
+hfmodem.station.listener_chat -> hfmodem.contact.vchat
+hfmodem.station.listener_chat -> hfmodem.contact.wire_profile
+hfmodem.station.listener_mail -> hfmodem.contact.vchat
+hfmodem.station.listener_mail -> hfmodem.winlink
 hfmodem.station.mail -> hfmodem.winlink
 hfmodem.station.pskreporter -> hfmodem""".splitlines())
 

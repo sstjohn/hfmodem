@@ -152,9 +152,9 @@ def test_unanswered_requests_repeat_on_our_raster_and_keep_going():
     assert m.state == State.IRS_BREAKIN and m.reason is None
 
 
-def test_masked_cycle_is_not_peer_silence():
-    # 0923: peer raster 104.744 + 1.25 k; our 0.798 s body at 105.664 covers 105.994.
-    for duration, silent in ((.798, 0), (.242, 1)):
+def test_stale_peer_phase_does_not_mask_silence():
+    # Rule 1 / K4MSU-40 12-17 14:27Z: a stale onset cannot excuse misses.
+    for duration, silent in ((.798, 1), (.242, 1)):
         r = P4Receiver(FS)
         r.peer_onset = round(104.744*FS)
         r.note_emission(Emission(Kind.BODY if duration > .5 else Kind.WORD, Role.ISS,
@@ -285,10 +285,10 @@ def test_ws8eoc_idle_requires_a_checked_packet_for_a_bare_y27(
         read = min(h['onset_sample'] for h in run.probe.heard
                    if h['onset_sample'] > 104*FS and 'status' in h)
         after = [e for e in after if e['audio_start'] < read]
-    # The repeat at 73.5 is acked again, so the requests follow the idle; none
-    # is the last (k0003 1533.338, 1535.188, 1537.038). At 0923 the copy read
-    # after the unread idle draws V27 behind our X27 (mon 4064.474, 4068.219).
-    assert {e['word'] for e in after} == ({'Y27'} if crc else {'V27'})
+    # Class B / rows 1-2, rule 3: the 09-23 short-class copy after the
+    # unread idle keeps X27 (KB5LZK 05:33Z).
+    # The checked 73.5 repeat still precedes row 43's idle requests.
+    assert {e['word'] for e in after} == ({'Y27'} if crc else {'X27'})
     assert len(after) >= 4 if crc else len(after) == 1
     if crc:
         assert abs(after[0]['audio_start']-(idle*FS+T)) <= 48
@@ -351,11 +351,17 @@ def test_terminal_receive_failure_uses_selected_breakin_policy():
     m, _ = queued()
     m.adapter.terminal = True
     m.observe(body(0, b'bad', 0x04))
-    assert m.state == State.IRS_CLOSE
+    # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z:
+    # the terminal failure no longer starts a close request. Each packet
+    # still draws its answer, and V27 takes neither.
+    assert m.state == State.IRS_ANSWER and m.close_context is None
+    p = m.decide(T-m.lead)
+    assert (p.kind, p.word, p.state) == (Kind.WORD, 'V27', State.IRS_ANSWER)
+    m.keyed()
     at = 60000
     m.observe(body(at, b'', 0), now=at+38000)
     p = m.decide(at+T-m.lead)
-    assert p.kind == Kind.WORD and p.word == 'Y27' and p.state == State.IRS_BREAKIN
+    assert (p.kind, p.word, p.state) == (Kind.WORD, 'V27', State.IRS_ANSWER)
 
 
 @pytest.mark.parametrize('answer', [True, False])

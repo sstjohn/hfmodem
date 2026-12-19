@@ -6,7 +6,8 @@ The runtime needs **13** distinct C2 permutation sizes:
 280, 348, 352, 704, 1056, 1160, 1408, 1656, 4140, 8280, 12420, 16560, 20700.
 Twelve permutations have matching CML recipes. **1160 does not yet have a
 recovered CML seed/history.** The 2484 table has a recovered recipe useful for
-understanding the 1656 session, but is research-only and is not a runtime table.
+understanding the 1656 session. It now serves the isolated, unpublished
+308-input codec (`p4half`), never the speed ladder or live receiver.
 
 The permutation is a **direct gather order**:
 `component2_input[j] = systematic[permutation[j]]`. Inverting the permutation
@@ -15,8 +16,36 @@ changes the coding operation. Canonical hashes encode every entry as unsigned
 
 ## Fast runtime representation
 
-`hfmodem.shrike.p4c2.permutation(size)` builds a deterministic column walk and
-applies an ordered list of position swaps. All thirteen lists are explicit,
+`hfmodem.shrike.p4c2.permutation(size)` loads SL6–10 only from a validated
+cache under `~/.cache/hfmodem/c2` (override: `HFMODEM_C2_CACHE`); it never
+constructs during a link. The cache key includes the constructor source and
+ordered recipe. Validation checks exact proposal counts, length, bijection and
+the canonical digest. Prewarm offline with the bundled C constructor:
+
+```sh
+python -m hfmodem.shrike.p4c2generated
+python -m hfmodem.shrike.p4c2generated --check
+```
+
+Both commands default to SL6–10 sizes 4140, 8280, 12420, 16560 and 20700.
+`--check` prints cached yes/no per size, never constructs, and exits nonzero
+if any is missing or invalid. Cold generation requires `cc` (or `CC`).
+Existing cache entries are reused;
+`--overwrite` is required to regenerate them. A corrupt entry fails closed.
+No generated permutation is checked in. `p4half` uses the same mechanism for
+2484, with both seed-99 calls, and is deliberately unreachable by negotiation.
+Its billions of proposals run only when 2484 is named explicitly.
+
+For focused regeneration tests, first set `HFMODEM_C2_CACHE` to a fresh
+non-repository directory and run `python -m hfmodem.shrike.p4c2generated`
+(name 2484 explicitly as well for all six codecs). Use that same environment for
+`test_p4_higher_profiles_1215.py`. Pytest's hermetic guard intentionally refuses
+compiler/native subprocesses; it checks the completed cache's constructor
+identity, stage counts, digests and bijections instead. Generation itself runs
+as the separate offline command above. Never commit that cache.
+
+Lower sizes still build a deterministic column walk and apply position swaps.
+The thirteen **legacy** correction lists remain available as references,
 packed, compressed and hash-pinned resources. Some large permutations need
 nearly N swaps, so “compact” refers to the representation, not a claim that
 every permutation differs at only a few positions. For `w = isqrt(N)`, the walk
@@ -28,15 +57,16 @@ A permutation relative to the walk can be decomposed into cycles; each cycle of
 length k needs k−1 transpositions. These compact correction swaps describe the
 final permutation. **They are not the accepted stochastic swaps in the original
 CML run.** In particular, representing 1160 this way does not solve its original
-seed, spread or earlier session calls. No random generation or C compiler is
-needed during normal modem use.
+seed, spread or earlier session calls. A warm higher-profile cache needs no
+compiler; lower profiles retain their compiler-free reconstruction.
 
 ## Public runtime inputs
 
 [The runtime constructor](../../../packages/hfmodem/hfmodem/shrike/p4c2.py)
 contains both the compressed-resource hashes and canonical permutation hashes.
-Download the corresponding resource below to reproduce a runtime table in
-another implementation. Inflate with zlib; read each 4-byte record as two
+The legacy resources below can reproduce the same permutations independently.
+The higher-profile runtime does not read them. Inflate with zlib; read each
+4-byte record as two
 unsigned little-endian 16-bit **position indices**; apply records in order to
 the base walk. Check indices, record count, bijection and canonical digest.
 The input bits are then gathered directly, never through the inverse table.
@@ -113,8 +143,8 @@ share a seed and continuous RNG state.
 
 280 also has matching seed 17 and 60 alternatives; the tool selects 5. The first
 seed 99 / 2484 / S38 trial is unkept but consumes RNG and cannot be omitted. The
-research-only 2484 output is the second call of that session. The normal runtime
-has no 2484 selector.
+isolated 2484 codec uses the second output of that session. The published
+speed-level runtime has no 2484 selector.
 
 ## Reproduce a proof
 

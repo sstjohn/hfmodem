@@ -10,22 +10,24 @@ backend-path = ["native"]
 
 [project]
 name = "hfmodem"
-version = "0.9.0"
+version = "0.9.1"
 maintainers = [{ email = "hfmodem@ssj.lol" }]
 description = "Experimental HF modems, receive monitors and shared radio station tools."
 # Inline, not a file path: this package directory carries no README.md, and
 # `readme = "README.md"` quietly built wheels whose long description was empty
 # -- a blank PyPI page. The text lives here so the metadata cannot dangle.
 readme = { content-type = "text/markdown", text = """
-HF softmodems — **shrike** (PACTOR-1/2/3), **kestrel** (VARA), **besra**
+HF softmodems — **shrike** (PACTOR-1/2/3/4), **kestrel** (VARA), **besra**
 (ARDOP), **sabir**, **lanner** (RTTY, SITOR-B and NAVTEX), **brubru**
 (Robust Packet) and **bateleur** (military waveforms, ALE and selcall) — with
 shared station control, host ports and operator tools.
 
 Everything runs from recordings with no radio attached, and `transmit = false`
-in the station file is a hard interlock.
+in the station file is a hard interlock. The modems are Python with Rust
+kernels; the macOS Apple Silicon and Windows x86-64 wheels carry them, and the
+pure Python wheel runs replays and development.
 
-Outbound mail delivery is confirmed over PACTOR-3, VARA and ARDOP.
+Outbound mail delivery is confirmed over PACTOR-3, PACTOR-4, VARA and ARDOP.
 PACTOR-1 has received gateway mail. This is an experimental prerelease for
 developers only; do not rely on it for any purpose, especially emergency
 communications. The project README records tested paths and remaining limits.
@@ -39,6 +41,7 @@ keywords = ["ham radio", "winlink", "hf", "modem", "arq", "pactor", "vara", "ard
 # License-Expression the SPDX string above produces.
 classifiers = [
     "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
     "Topic :: Communications :: Ham Radio",
 ]
 
@@ -79,8 +82,8 @@ exclude = ["hfmodem.tests*"]
 "hfmodem.ui" = ["assets/*.mjs"]
 "hfmodem.shrike" = ["assets/c2-*.swaps.z"]
 "hfmodem.shrike.c2proof" = ["cml/cml_generate.c", "cml/COPYING.LESSER", "NOTICE.md"]
-# P4 uses the approved exact replay swaps above; its original constructor is an
-# offline proof tool.
+# Lower P4 profiles use the replay swaps. Higher LONG profiles compile the
+# bundled constructor on a cold cache; no generated permutations are shipped.
 
 [tool.pytest.ini_options]
 testpaths = ["hfmodem/tests"]
@@ -95,6 +98,7 @@ markers = [
     "slow: end-to-end tests that run the threaded modem in real time",
     "corpus: needs the off-air recording corpus (HFMODEM_CORPUS)",
     "ardopcf: needs a built ardopcf to cross-decode against (ARDOPCF)",
+    "pat: needs pinned Pat v1.1.0 for localhost application-layer P2P interop (HFMODEM_PAT)",
     "hardware: needs the radio or the sound card (HFMODEM_RIG, HFMODEM_AUDIO)",
     "wheel: builds a real wheel and inspects its contents",
     "posix_only(reason): needs POSIX (fcntl, termios, ptys, signals, /proc, bash); skipped elsewhere with the reason",

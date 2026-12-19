@@ -2,7 +2,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # PACTOR-4 mail arms
 
-Alpha; the first P4 message has been delivered through an SCS gateway. [Support and limits](STATUS.md#pactor-4).
+Beta; P4 mail has been sent and received through SCS gateways. [Support and limits](STATUS.md#pactor-4).
 
 The console owns the single mail preset:
 
@@ -45,8 +45,16 @@ default `--p4-breakin stock` answers every offered turn with Y27 + an idle
 it keys v13 in the next slot, acting on the word's first read; on the
 gateway's own 0x40 body it sends the data body. Holding the turn with nothing
 to send it keys v13, v12, v11, v10 and a 0x40 normal short that offers the
-turn back; asked for the turn while holding nothing it answers V27. These station defaults do not establish successful
-mail upload; the combined defaults still need flight validation.
+turn back; asked for the turn while holding nothing it answers V27.
+
+Above SL4, a T27 steps the sender up to 203-byte normal longs and on through
+SL6–SL10; both are on by default, and `--no-p4-normal-long` and
+`--no-p4-speed-ladder` turn them off for one flight. A failing sender is
+asked down with Z27 and W27, and our sender steps down on a received W27. A
+refused long is re-cut at its own counter, and a refused normal short is
+answered with the stock announcing pair. Ctrl-G in the flight console, or
+SIGUSR2, asks for a clean close at the next slot; transmitting stops within
+30 seconds either way.
 
 One rule chooses the acknowledgement word. A decoded packet draws a word we
 did not key last: X27, or V27 behind X27. T27 answers the idle rungs v12 and
@@ -82,16 +90,15 @@ The modem has no mail preset. [Opening details](pactor4-entry.md).
 
 ## Current behavior and troubleshooting
 
-As of December 5, 2026, greeting recovery at SL7/8 can retain a greeting across
-shorter retries without erasing or duplicating it. Mail waits for a completed
-greeting and eligible queued replies before asking for the turn. Repeated
-valid V27 offers remain eligible. Late V27 confirmations count each received
-word once and use the next legal reply slot. A prepared turn request is
-revoked if its supporting evidence changes or mail loses eligibility. Ordinary
-receive replies then resume. Crossing requests retain the current sender's
-timing until a grant transfers the turn. These changes are **not yet flown**;
-mail delivery after them remains unproven. The retained VE3KPG stall is
-still unexplained.
+Greeting recovery at SL7/8 can retain a greeting across shorter retries
+without erasing or duplicating it. Mail waits for a completed greeting and
+eligible queued replies before asking for the turn. Repeated valid V27 offers
+remain eligible. Late V27 confirmations count each received word once and use
+the next legal reply slot. A prepared turn request is revoked if its
+supporting evidence changes or mail loses eligibility. Ordinary receive
+replies then resume. Crossing requests retain the current sender's timing
+until a grant transfers the turn. The retained VE3KPG stall is still
+unexplained. [Status](STATUS.md#pactor-4) lists the current limits.
 
 Inspect late, missed and blocked turn decisions in the transcript. A prepared
 request is not a transmission. Avoid concurrent heavy work during a contact.

@@ -617,16 +617,24 @@ def test_the_gateways_answer_to_our_idle_frame_is_named_and_keys_nothing():
     assert hs.turn == VA._TURN_OURS
 
 
-def test_an_idle_answer_queries_the_outstanding_over():
+def test_an_idle_answer_queries_the_outstanding_over(monkeypatch):
     """The peer is listening, but has not acknowledged the outstanding data."""
     hs, io = _connected()
+    now = [VA.time.monotonic()]
+    monkeypatch.setattr(VA.time, 'monotonic', lambda: now[0])
     hs.send(_overs(2))
     hs.on_rx_audio(_peer_control())                  # granted; over #1 keyed
     pending, queued = hs._tx_pending, list(hs._txq)
     assert hs.turn == VA._TURN_OURS and len(hs._txq) == 1
     io.msgs.clear()
+    sent, progress = len(io.sent), hs.progress
     hs.on_rx_audio(_their_idle_response())
     assert hs._tx_pending == pending and hs._txq == queued
+    assert len(io.sent) == sent and hs.progress == progress
+    assert hs._intermediate_query_for is None
+    assert any('awaiting DATA answer (not delivery progress)' in m for m in io.msgs)
+    now[0] += hs.intermediate_query_due_in() + .01
+    assert hs.query_intermediate_answer()
     assert hs._intermediate_query_for == pending
     assert hs._tx_pending[1] == 1 and hs._tx_retries == 0
     np.testing.assert_array_equal(io.sent[-1], MK.synth_burst(
@@ -640,13 +648,16 @@ def test_the_gateways_answer_is_not_read_as_a_turn_grant():
     hs, io = _connected()
     hs.send(b"x" * 89)
     assert hs.turn == VA._TURN_ASKED
+    asked, progress, since = hs._asked, hs.progress, hs._since_progress
     io.keys = 0
     io.msgs.clear()
     hs.on_rx_audio(_their_idle_response())
     assert hs.turn == VA._TURN_ASKED, "took the turn on a frame that never granted one"
     assert io.keys == 0
     assert hs._txq, "the queue went with a turn that was never given"
-    assert any("session-idle-response" in m for m in io.msgs), io.msgs
+    assert (hs._asked, hs.progress, hs._since_progress) == (asked, progress, since)
+    assert any("idle response while awaiting turn grant (not progress)" in m
+               for m in io.msgs), io.msgs
 
 
 def test_the_peer_answering_one_of_our_overs_puts_the_count_back():

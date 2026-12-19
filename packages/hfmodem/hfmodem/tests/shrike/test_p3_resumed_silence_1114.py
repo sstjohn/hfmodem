@@ -9,7 +9,7 @@ lifetime at 3/96 when they began and 40/96 at the operator's interrupt.
 """
 import pytest
 
-from hfmodem.shrike import arq, onair
+from hfmodem.shrike import arq, onair, spec
 from hfmodem.tests.shrike.test_p3_breakin_d5 import taken
 from hfmodem.tests.shrike.test_p3_presence_progress_1003 import opportunity
 
@@ -50,7 +50,11 @@ def test_the_lifetime_knob_keeps_the_arms_acks_into_silence():
 def test_a_peer_heard_again_lifts_the_budget():
     a, _ = handed_back("lifetime")
     assert a._resumed_unread
-    opportunity(a, source="current CRC")
+    # Presence attribution alone cannot stand in for an accepted DATA CRC.
+    token = a.begin_receive_opportunity()
+    a.on_rx_packet(1, b"", 0, True, protocol=spec.Protocol.PACTOR3)
+    a.qualify_peer(token, a._link_generation, "current CRC")
+    a.finish_receive_opportunity(token)
     assert not a._resumed_unread and a._silent_cycles == 0
 
 

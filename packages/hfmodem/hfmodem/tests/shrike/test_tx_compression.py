@@ -135,7 +135,7 @@ def test_a_p2_changeover_codes_its_field_for_the_changeover_body():
         def attach(self, host): self.host = host
         def send_p2_packet(self, sl, payload, status):
             raise AssertionError('a break-in is keyed as a changeover')
-        def send_p2_breakin(self, payload, status):
+        def send_p2_breakin(self, payload, status, *, level=1):
             self.latest = payload, (status >> 2) & 7
             return pactor2.CHANGEOVER.crc_bytes - 3
     peer = Peer()

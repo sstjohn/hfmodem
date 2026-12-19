@@ -193,6 +193,7 @@ P4_OBS = re.compile(
     r"\[p4 link\] (\w+) (\S+) (new|enriched|duplicate|confirmed|contradicted|expired|extended) "
     r"at ([\d.]+) (provisional|full) .*cfo=([-+]?[\d.]+)Hz(?: status=0x([0-9a-f]{2}) CRC=valid)?")
 P4_FRAME = re.compile(r"\[p4 frame\] (\w+) at ([\d.]+) status=0x([0-9a-f]{2}) data=([0-9a-f]*)")
+P4_RECEIVED = re.compile(r"\[p4 received\]")
 P4_DECISION = re.compile(
     r"\[p4 decision\] (\w+) peer=([\d.]+) expect=(\w+) key=(\S+) reason=(.+?); margin=([-\d.]+)ms")
 P4_OVER = re.compile(r"\[p4 over\] at [\d.]+ (.*)")
@@ -244,6 +245,7 @@ class P4Link:
         self.frames = {}
         self.failure = None
         self.unmeasured_controls = {}
+        self.echoed = []
 
     @staticmethod
     def _fresh():
@@ -256,6 +258,8 @@ class P4Link:
             self.active = True
         if self.ended:
             return self._after(line)
+        if P4_RECEIVED.search(line):
+            return self._echo_received(), False
         if P4_CYCLE.search(line):
             shown = self._render() if self._next_cycle(line) else []
             self._collect(line)
@@ -330,7 +334,7 @@ class P4Link:
         return shown
 
     def _after(self, line):
-        if P4_QUIET.search(line) or P4_CYCLE.search(line):
+        if P4_QUIET.search(line) or P4_CYCLE.search(line) or P4_RECEIVED.search(line):
             return [], False
         composed = COMPOSED.match(line)
         if composed:
@@ -409,7 +413,14 @@ class P4Link:
                 if row.get('crc_valid') == 'True' and row.get('timely') == 'False':
                     heard['late_crc'] = True
             elif event == 'answer-deferred':
-                self._heard_at(row['at'])['deferred'] = float(row['due']) / 48000
+                heard = self._heard_at(row['at'])
+                heard['deferred'] = float(row['due']) / 48000
+                heard.pop('deferred_cancelled', None)
+            elif event == 'deferred-answer-cancelled':
+                heard = self._heard_at(row['at'])
+                heard.pop('deferred', None)
+                reason = re.search(r'\breason=(.*)', rest)
+                heard['deferred_cancelled'] = reason.group(1).strip() if reason else ''
             elif event == 'source-unclassified':
                 reason = re.search(r'\breason=(.*)', rest)
                 self._heard_at(row['at'])['source_reason'] = (
@@ -426,9 +437,45 @@ class P4Link:
         for heard in self.cycle['heard']:
             if abs(heard['at'] - at) < .1:
                 return heard
-        heard = dict(at=at, kinds=set())
+        # Registration can refine the same onset after an over has closed.
+        # Retain the link's onset identities, not a second repeat/frame count.
+        heard = next((h for h in reversed(self.echoed) if abs(h['at'] - at) < .1), None)
+        if heard is None:
+            heard = dict(at=at, kinds=set())
         self.cycle['heard'].append(heard)
         return heard
+
+    @staticmethod
+    def _changed(heard, line):
+        if not line:
+            return None
+        text = line.rsplit('\n', 1)[-1]
+        said = heard.setdefault('_said', set())
+        if any(old == text or old.startswith(text + ' (')
+               or text.endswith(')') and old.startswith(text[:-1] + ', ')
+               for old in said):
+            return None
+        said.add(text)
+        heard['_shown'] = text
+        return line
+
+    def _echo_received(self):
+        """Release confirmed reads in decode order, without closing the over.
+
+        On-air timestamps stay unchanged. Waiting to sort against a future
+        TX summary would put the long-cycle delay back into the receive path.
+        Later details render at the summary only when the line gains information.
+        """
+        out = []
+        for heard in self.cycle['heard']:
+            if heard.get('_shown') or not (heard.get('word') or heard.get('short')
+                                          or heard.get('frame') and 'data' in heard):
+                continue
+            line = self._changed(heard, self._peer(heard))
+            if line:
+                out.append(line + '\n')
+                self.echoed.append(heard)
+        return out
 
     def _render(self, force=False):
         cycle, ours = self.cycle, self.ours
@@ -439,7 +486,7 @@ class P4Link:
                        and h.get('status') is None), None)
         if beside:
             beside['silent'], silent = silent[1], None
-        heard = [(h['at'], self._peer(h)) for h in sorted(cycle['heard'], key=lambda h: h['at'])]
+        heard = [(h['at'], self._peer(h), h) for h in sorted(cycle['heard'], key=lambda h: h['at'])]
         decision, over = cycle['decision'], cycle['over'] or {}
         onset = decision['peer'] if decision else None
         at_onset = next((h for h in cycle['heard'] if onset is not None and abs(h['at'] - onset) < .1
@@ -449,19 +496,22 @@ class P4Link:
         if silent and not (at_onset and at_onset.get('status') is not None):
             at, silent = silent
             expect = f"expected {decision['expect']}, " if decision else ''
-            heard.append((at, f"{at:8.2f} ← no decoded reply ({expect}silent {silent})"))
+            heard.append((at, f"{at:8.2f} ← no decoded reply ({expect}silent {silent})", None))
         answered = ours is not None and not (decision and ours.get('at') is not None
                                              and ours['at'] < decision['peer'])
         if ours is not None:
             heard.append((ours.get('at') or float('inf'),
                           self._ours(ours, at_onset if answered else None, decision, cycle['details'],
-                                     over.get('purpose'), over)))
+                                     over.get('purpose'), over), None))
         if not answered and decision and decision['key'] == 'none' and at_onset and decision['state'] != 'DOWN':
-            heard.append((at_onset['at'] + .001, f"{'':8} → (no answer: {self._why(decision, cycle)})"))
-        lines = [said for _, said in sorted(heard, key=lambda h: h[0]) if said]
-        if lines and tail:
-            lines[-1] = (lines[-1][:-1] + f", {tail})" if lines[-1].endswith(')')
-                         else lines[-1] + f" ({tail})")
+            heard.append((at_onset['at'] + .001, f"{'':8} → (no answer: {self._why(decision, cycle)})", None))
+        rendered = [(said, h) for _, said, h in sorted(heard, key=lambda h: h[0]) if said]
+        if rendered and tail:
+            line, h = rendered[-1]
+            rendered[-1] = (line[:-1] + f", {tail})" if line.endswith(')')
+                            else line + f" ({tail})", h)
+        lines = [said for line, h in rendered
+                 if (said := self._changed(h, line) if h is not None else line)]
         if decision and decision['missed_slots']:
             n = decision['missed_slots']
             lines.append(f"         !! reply schedule skipped {n} {'slot' if n == 1 else 'slots'}")
@@ -480,10 +530,12 @@ class P4Link:
         at = f"{heard['at']:8.2f} ← "
         lines = []
         cfo = heard.get('cfo')
-        if cfo is not None and (self.carrier is None or abs(cfo - self.carrier) > CARRIER_JUMP_HZ):
+        if not heard.get('_carrier_seen') and cfo is not None and (
+                self.carrier is None or abs(cfo - self.carrier) > CARRIER_JUMP_HZ):
             was = f"{self.carrier:+.1f} → " if self.carrier is not None else ''
             lines.append(f"{'':8} ~ peer carrier {was}{cfo:+.1f} Hz\n")
             self.carrier = cfo
+        heard['_carrier_seen'] = True
         status = heard.get('status')
         if status is not None:
             word = f"{heard['word']} + " if heard.get('word') else ''
@@ -492,7 +544,7 @@ class P4Link:
             data = heard.get('data')
             identity = (heard['frame'], status, data) if data is not None else None
             text = f' "{readable(data)}"' if data is not None else ''
-            said = self._repeat(identity, f"{heard['frame']} c{status & 3}")
+            said = self._peer_repeat(heard, identity, f"{heard['frame']} c{status & 3}")
             if said:
                 prefix = readable(data)
                 text = f' "{prefix[:24]}…"' if len(prefix) > 24 else text
@@ -501,7 +553,7 @@ class P4Link:
             self.frames[heard['at']] = status
         elif heard.get('word') or heard.get('short'):
             name = heard.get('word') or f"short {heard['short']}"
-            said = self._repeat(('word', name.split('/')[0]), name.split('/')[0])
+            said = self._peer_repeat(heard, ('word', name.split('/')[0]), name.split('/')[0])
             extra = [s for s in (ladder_meaning(heard.get('short')), said, heard.get('progress')) if s]
             line = at + name + (f" ({', '.join(extra)})" if extra else '')
         elif heard['kinds'] - {'word', 'short'}:
@@ -517,7 +569,10 @@ class P4Link:
             # a frame registration. Do not present that as a demodulation miss.
             line = at + 'long (CRC ok; decoded too late for admission)'
         decision = self.cycle['decision']
-        if (heard.get('deferred') is not None
+        if 'deferred_cancelled' in heard:
+            reason = heard['deferred_cancelled']
+            line += ' (deferred answer cancelled' + (f': {reason})' if reason else ')')
+        elif (heard.get('deferred') is not None
                 and not (decision and decision['reason'] == 'answer deferred')):
             line += f" (decoded after reply decision; answer deferred to {heard['deferred']:.2f})"
         if heard.get('source_reason'):
@@ -525,12 +580,29 @@ class P4Link:
         if heard.get('silent'):
             line = (line[:-1] + f", silent {heard['silent']})" if line.endswith(')')
                     else line + f" (silent {heard['silent']})")
-        if status is not None or heard.get('word') or heard.get('short'):
+        if not heard.get('_counted') and (status is not None or heard.get('word') or heard.get('short')):
+            heard['_counted'] = True
             self.decoded += 1
             if not self.answered:
                 self.answered = True
                 lines.append("         == probe answered\n")
         return ''.join(lines) + line
+
+    def _peer_repeat(self, heard, identity, label):
+        if '_repeat' not in heard:
+            heard['_run_before'] = self.run
+        if heard.get('_identity') != identity or '_repeat' not in heard:
+            # A Y27 head later enriched with its body is still the same copy.
+            # Re-evaluate against the predecessor, without consuming a repeat
+            # or rewriting the run if a newer frame has since been displayed.
+            current = self.run
+            latest = '_run_after' not in heard or current == heard['_run_after']
+            self.run = heard['_run_before']
+            heard['_repeat'] = self._repeat(identity, label)
+            heard['_identity'], heard['_run_after'] = identity, self.run
+            if not latest:
+                self.run = current
+        return heard['_repeat']
 
     def _repeat(self, identity, label):
         """Counted only while nothing else came from the peer between copies."""
@@ -600,7 +672,9 @@ class P4Link:
                 tail.append(f"{name} {over[name]}")
         if over.get('unread', '0') != '0':
             tail.append(f"unread total {over['unread']}")
-        if 'link' in over:
+        # Without a fixed ceiling the link ends on the stock no-decode count
+        # instead, and its field names that rule rather than a budget.
+        if '/' in over.get('link', ''):
             spent, ceiling = map(float, over['link'].rstrip('s').split('/'))
             if spent >= ceiling / 2:
                 tail.append(f"link {spent:.0f}/{ceiling:g} s")
@@ -613,6 +687,11 @@ class P4Link:
         # This is the decision's scheduling margin, not the CRC completion time.
         late = f"decision {-decision['margin']:.0f} ms overdue, " if decision['margin'] < 0 else ''
         if reason == 'answer deferred':
+            cancelled = next((d for d in reversed(cycle['details'])
+                              if d['event'] in ('answer-deferred', 'deferred-answer-cancelled')
+                              and abs(d['at'] - decision['peer']) < .1), None)
+            if cancelled and cancelled['event'] == 'deferred-answer-cancelled':
+                return late + 'deferred answer cancelled'
             due = next((float(d['due']) / 48000 for d in cycle['details']
                         if d['event'] == 'answer-deferred'), None)
             return late + (f"deferred to {due:.2f}" if due is not None else 'deferred')

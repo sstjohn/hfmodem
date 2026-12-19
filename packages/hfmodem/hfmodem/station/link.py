@@ -49,7 +49,7 @@ from hfmodem.core.busy import POUNCE_WINDOW_S, is_busy
 from hfmodem.core.config_validation import check_linking_protection
 from hfmodem.core.occupied import keyed_hz, occupied_hz
 from hfmodem.core.operations import LeaseTimeout
-from hfmodem.core.rates import CARD_RATE_HZ
+from hfmodem.core.rates import CARD_RATE_HZ, to_native
 from hfmodem.core.recording import inherit_boundaries, contact_ended
 from hfmodem.core.regulatory import Emission
 from hfmodem.core.rig import RigError
@@ -220,11 +220,11 @@ class ProtocolLink:
 
 
 class BesraLink(ProtocolLink):
-    """One ARDOP core shared by the station decoder and external host ports.
+    """One ARDOP session owner and a spawned rolling decoder.
 
-    The existing rolling decoder preserves frame-position deduplication and
-    performs 48-to-12 kHz resampling over overlapping windows. Only the bounded
-    owner applies decoded frames, host commands and protocol timers.
+    The child resamples and decodes capture windows. The parent masks local TX,
+    rejects stale verdicts and posts frames to the session owner, which also
+    applies host commands and protocol timers.
     """
 
     #: The 12 kHz core rate is normative to the protocol and is what the ardopcf
@@ -232,20 +232,36 @@ class BesraLink(ProtocolLink):
     waveform = Waveform("ardop", 12000)
 
     def __init__(self, station, modem=None, **kw) -> None:
-        from hfmodem.besra.station_runtime import StationArdopModem
-        from hfmodem.station.contact import ContactOwner
+        from hfmodem.besra.decoder_process import DecoderProcess
         self._decoder_lock = threading.Lock()
         self._transmitting = False
         self._muted_spans = deque(maxlen=16)
         self._capture_next = None
         self._keyed_at = -1
-        self.modem = modem or StationArdopModem(
+        self.modem = modem or self._modem(station)
+        super().__init__(station, **kw)
+        self._decoder = DecoderProcess()
+        self._decoder_serial = 0
+        self._decoder_failed = False
+        self._reset_decoder(0)
+        self.modem.receive_poll = self._poll_receive
+
+    def _modem(self, station):
+        from hfmodem.besra.station_runtime import StationArdopModem
+        from hfmodem.station.contact import ContactOwner
+        return StationArdopModem(
             self._output, capture_position=lambda: int(station.audio.samples),
             ptt_from_station=True, contact=ContactOwner(station.arbiter, 'ardop'),
             recording_boundaries=getattr(station, 'recording_boundaries', None),
             recording_positions=getattr(station, 'recording_positions', None))
-        super().__init__(station, **kw)
-        self._reset_decoder(0)
+
+    def restart(self):
+        """A fresh session owner in place of one that stopped; the decoder carries on."""
+        self.modem.stop()
+        with self._decoder_lock:
+            self.modem = self._modem(self.station)
+            self.modem.receive_poll = self._poll_receive
+            self._reset_decoder(int(self.station.audio.samples))
 
     @property
     def active(self):
@@ -255,21 +271,26 @@ class BesraLink(ProtocolLink):
         return StreamLane(CARD_RATE_HZ, depth=depth)
 
     def _reset_decoder(self, at):
-        from hfmodem.besra.radio import RollingDecoder
-        from hfmodem.besra.arq.session import peer_quality
         generation, boundary = self.modem.receive_boundary
-        channel_epoch = self.modem.channel_epoch
-        at = max(at, boundary)
-        def heard(pos, frame):
-            if pos < decoder.keyed_at and peer_quality(frame.type) is not None:
-                return
-            self.modem.deliver_frames([frame], generation=generation, channel_epoch=channel_epoch)
-        decoder = RollingDecoder(self.modem.core._demod, heard)
-        decoder.keyed_at = self._keyed_at
-        self._decoder = decoder
-        self._decoder._n = self._decoder._pushed = self._decoder._decoded_to = at
+        self._decoder_serial += 1
         self._decoder_generation = generation
-        self._next = at
+        self._decoder_channel_epoch = self.modem.channel_epoch
+        self._next = max(at, boundary)
+
+    def _collect_frames(self):
+        from hfmodem.besra.arq.session import peer_quality
+        for result in self._decoder.poll():
+            if result.serial != self._decoder_serial:
+                continue
+            for pos, frame in result.frames:
+                if pos < self._keyed_at and peer_quality(frame.type) is not None:
+                    continue
+                self.modem.deliver_frames([frame], generation=result.generation,
+                                          channel_epoch=result.channel_epoch)
+        if self._decoder.failure is not None and not self._decoder_failed:
+            self._decoder_failed = True
+            logging.getLogger(__name__).warning('ARDOP decoder stopped: %s', self._decoder.failure)
+            self.modem.receive_fault()
 
     def poll(self):
         for chunk in self.lane.poll():
@@ -295,24 +316,36 @@ class BesraLink(ProtocolLink):
                             (end if end is not None else at+len(samples))-at)
                         if hi > lo:
                             samples[lo:hi] = 0
-                    self._decoder.push(samples)
-                    self._decoder.pump()
+                    accepted = self._decoder.submit(
+                        self._decoder_serial, self._decoder_generation,
+                        self._decoder_channel_epoch, at, samples,
+                        self.modem.expected_session(), self.modem.rx_epoch())
                     self._next += len(samples)
+                    if not accepted and self._decoder.failure is None:
+                        self._reset_decoder(self._next)
+                        self.modem.receive_fault()
                 self._capture_next = chunk.at + len(chunk.samples)
+        self._poll_receive()
         return []
+
+    def _poll_receive(self, *, force=False):
+        with self._decoder_lock:
+            self._collect_frames()
+        return False
 
     def _output(self, samples):
         with self._decoder_lock:
             start = int(self.station.audio.samples)
             span = [start, None]
             self._muted_spans.append(span)
-            self._keyed_at = self._decoder.keyed_at = self._decoder._span(start)
+            self._keyed_at = to_native(start, self.waveform.rate)
         self._transmitting = True
         try:
             # The session negotiates its bandwidth; the emission must follow it.
             self.waveform = Waveform('ardop', 12000, str(self.modem.emission_bandwidth))
             end = self.transmit(samples, why='ARDOP frame', responding=self.modem.connected,
-                                on_ptt=self.modem.notify_ptt, gain=self.modem.drive_scale)
+                                on_ptt=self.modem.notify_ptt, gain=self.modem.drive_scale,
+                                authority=self.modem.authority, fence=self.modem.control_fence)
             if end is None:
                 raise OSError(self.refusals[-1])
         finally:
@@ -321,7 +354,10 @@ class BesraLink(ProtocolLink):
             self._transmitting = False
 
     def stop(self):
-        self.modem.stop()
+        try:
+            self.modem.stop()
+        finally:
+            self._decoder.close()
 
     def decode(self, samples: np.ndarray):
         raise AssertionError('ARDOP receives through its rolling decoder')
@@ -360,6 +396,7 @@ class ShrikeLink(ProtocolLink):
                         and station.arbiter is not None and station.rig is not None)
         super().__init__(station, **kw)
         self.runtime = None
+        self._said_failure = None
         if self._native:
             from hfmodem.shrike.station_runtime import StationPtcRuntime
             self.validate_options(cfg.options)
@@ -368,7 +405,8 @@ class ShrikeLink(ProtocolLink):
 
     @property
     def active(self):
-        return self.runtime is not None and self.runtime.active
+        # A failed owner keys nothing, so it holds no other lane off the air.
+        return self.runtime is not None and self.runtime.failure is None and self.runtime.active
 
     def make_lane(self, depth):
         if self._native:
@@ -383,10 +421,30 @@ class ShrikeLink(ProtocolLink):
         if self.runtime is not None:
             self.runtime.stop()
 
+    def restart(self):
+        """A fresh owner on this lane in place of one that failed; its host is served again by the caller."""
+        from hfmodem.shrike.station_runtime import StationPtcRuntime
+        old = self.runtime
+        old.stop()
+        self.runtime = StationPtcRuntime(self, drive_reference_mv=old.drive_reference_mv)
+        self.runtime.start()
+
     def poll(self):
-        if self.runtime is not None:
+        if self.runtime is None:
+            return super().poll()
+        try:
             return self.runtime.pump()
-        return super().poll()
+        except RuntimeError:
+            failure = self.runtime.failure
+            if failure is None:
+                raise
+        # A failed owner costs PACTOR alone: its lane keeps draining, and the
+        # station's other lanes carry on until the owner is restarted.
+        if self._said_failure is not failure:
+            self._said_failure = failure
+            print(f'PTC station owner failed: {failure}; the station carries on without PACTOR',
+                  file=sys.stderr, flush=True)
+        return []
 
     def decode(self, samples: np.ndarray):
         from hfmodem.shrike import rxfront
@@ -462,6 +520,7 @@ class KestrelLink(ProtocolLink):
         self.playback_ended_at = None
         super().__init__(station, **kw)
         self.runtime = StationVaraRuntime(self)
+        self._next = None
 
     @property
     def active(self):
@@ -477,13 +536,23 @@ class KestrelLink(ProtocolLink):
         self.runtime.stop()
 
     def poll(self):
+        transport = self.runtime.transport
         for chunk in self.lane.poll():
             lost = [f.index for f in chunk.faults if f.cause != 'flush']
+            flushed = any(f.cause == 'flush' for f in chunk.faults)
+            if flushed:
+                transport.flushed(chunk.at)
             if lost:
-                self.runtime.transport.discontinuity(max(lost))
-            if any(f.cause == 'flush' for f in chunk.faults):
-                self.runtime.transport.flushed(chunk.at)
-            self.runtime.transport.feed(chunk.at, chunk.samples)
+                # Missed air, as PACTOR's station input takes it: blocks the lane
+                # dropped keep their card indices as silence, so the receiver's
+                # sample time runs on and VARA's ARQ meets the hole as a fade.
+                filled = (max(0, chunk.at - self._next)
+                          if self._next is not None and not flushed else 0)
+                if filled:
+                    transport.feed(self._next, np.zeros(filled, np.float32))
+                transport.capture_gap(max(lost), filled)
+            transport.feed(chunk.at, chunk.samples)
+            self._next = chunk.at + len(chunk.samples)
         return []
 
     def emit(self, samples, bandwidth, *, responding=False, on_ptt=None, marks=None,

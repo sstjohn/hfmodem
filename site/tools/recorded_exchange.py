@@ -319,7 +319,7 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
     table = '<section id="evidence-tables" tabindex="-1"><h2>Frame data table</h2><a href="/">Return to ledger</a><div class="table-wrap" tabindex="0" role="region" aria-label="All frame timing and decoded evidence"><table role="table"><caption>All retained observations · recording seconds</caption><thead role="rowgroup"><tr role="row">'+''.join(f'<th role="columnheader" scope="col">{v}</th>' for v in columns)+'</tr></thead><tbody role="rowgroup">'
     for event in events:
         cells = [f"{event['t0']:.3f}", f"{event['t1']:.3f}" if event.get('t1') is not None else 'Open',
-                 event.get('direction','unknown'), event.get('kind',''), event.get('status',''),
+                 event.get('direction','unknown'), event.get('observation_label', event.get('kind','')), event.get('status',''),
                  event.get('identity_provenance',event.get('origin','')) + (': '+event['not_identified_reason'] if event.get('not_identified_reason') else ''),
                  ' '.join(p.get('hex','') for p in event.get('payloads',[]))]
         table += '<tr role="row">'+''.join(('<th role="rowheader" scope="row">'+esc(v)+'</th>') if i==3 else f'<td role="cell" data-label="{columns[i]}">'+esc(v)+'</td>' for i,v in enumerate(cells))+'</tr>'
@@ -396,6 +396,126 @@ def apply_vara_senders(events, manifest, entry, text):
         'Witness sender evidence uses VARA controls and the original session log. ' + summary['alignment'])
 
 
+def apply_pactor_senders(events, manifest, entry, text='', log_sha256=None):
+    """Refresh senders after TX and live evidence have both been assembled."""
+    if not entry['mode'].startswith('PACTOR'):
+        return None
+    sys.path.insert(0, str(ROOT/'tools/logbook_view'))
+    from pactor_senders import attribute
+    from pactor_live import identified
+    if not any(e.get('direction') == 'observed' and identified(e) for e in events):
+        return None
+    # A relocated capture has a different path from the original TX records.
+    # Once the live log is bound to its sample clock, use that log's exact
+    # original stream name and offset, never a basename or wall-clock guess.
+    binding = manifest.get('live_evidence', {})
+    shift = binding.get('clock_offset_s')
+    if text and log_sha256 != binding.get('sha256'):
+        text = ''  # Another log's timestamps do not inherit this clock binding.
+    names = set(re.findall(r'session stream: (\S+)', text))
+    if not names and text:
+        from hfmodem.core.tx_events import read_line
+        names = {r['recording'] for line in text.splitlines()
+                 if (r := read_line(line)) and r.get('event') == 'completed'
+                 and r.get('protocol', '').startswith('PACTOR') and r.get('recording')}
+    if (not manifest.get('local_keyed_intervals') and text and shift is not None and len(names) == 1
+            and log_sha256 == binding.get('sha256')):
+        from tx_timing import intervals
+        known = {e['id'] for e in events}
+        for tx in intervals(text, next(iter(names)), 'rig rx', manifest['duration_s'] - shift, 'PACTOR'):
+            tx.update(t0=max(0, tx['t0'] + shift), t1=min(manifest['duration_s'], tx['t1'] + shift),
+                      identity_provenance='live log', crc_verdict='not reported')
+            if tx['t1'] > tx['t0'] and tx['id'] not in known:
+                events.append(tx)
+                known.add(tx['id'])
+        events.sort(key=lambda e: (e['t0'], e['id']))
+    summary = attribute(events, manifest, text, log_sha256=log_sha256)
+    if summary:
+        previous = manifest.get('pactor_sender_attribution', {})
+        # Repeated refreshes retain the audit totals and do not change bytes.
+        for field in ('attributed_tx', 'attributed_rx'):
+            summary[field] += previous.get(field, 0)
+        manifest['pactor_sender_attribution'] = summary
+        manifest['frame_counts'] = pactor_frame_counts(events)
+        if 'render_counts' in manifest:
+            manifest['render_counts']['events'] = len(events)
+        if 'identity_counts' in manifest:
+            manifest['identity_counts'] = {name: sum(e.get('identity_provenance') == name for e in events)
+                                           for name in ('live log', 'replay', 'not identified')}
+        manifest['comparison']['replayed_rx_frames'] = sum(
+            e.get('frame_count', 1) for e in events if e.get('frame_type') == 'data'
+            and e.get('status', '').startswith('CRC pass') and e['direction'] == 'rx'
+            and e.get('identity_provenance') != 'live log')
+        old = manifest['timing']
+        manifest['timing'] = summary['basis']
+        manifest['limits'] = [summary['basis'] if line == old else line for line in manifest['limits']]
+        manifest['render_gaps'] = [g for g in manifest['render_gaps'] if g['panel'] != 'TX/RX attribution']
+    return summary
+
+
+def apply_contact_senders(events, manifest, entry, text='', log_sha256=None):
+    """Apply the same two-party rule to every supported contact protocol."""
+    sys.path.insert(0, str(ROOT/'tools/logbook_view'))
+    from two_party_senders import attribute
+    if text and log_sha256 != entry.get('transcript_sha256'):
+        text, log_sha256 = '', None
+    protocol = 'PACTOR' if entry['mode'].startswith('PACTOR') else entry['mode']
+    if not manifest.get('local_role') and entry.get('local') and entry.get('peer'):
+        for role, other in (('caller', 'called'), ('called', 'caller')):
+            if manifest.get(role) == entry['local'] and manifest.get(other) == entry['peer']:
+                manifest['local_role'] = role
+                break
+    if protocol not in ('PACTOR', 'VARA', 'ARDOP') or manifest.get('local_role') not in ('caller', 'called'):
+        return None
+    # Without an aligned schedule, retain only joins actually supported by the
+    # pinned original log. Missing keying is never evidence of peer silence.
+    if (protocol == 'VARA' and text and log_sha256 == entry.get('transcript_sha256')
+            and not manifest.get('local_keyed_intervals')
+            and not any(e.get('evidence_type') == 'ptt' for e in events)):
+        from vara_senders import attribute as attribute_vara
+        fallback = attribute_vara(events, text, manifest['bw_hz'], manifest['local_role'], manifest['caller'])
+        manifest['live_sender_fallback'] = dict(fallback, log_sha256=log_sha256)
+    if protocol == 'PACTOR':
+        from pactor_senders import attribute as attribute_pactor
+        summary = attribute_pactor(events, manifest, text, log_sha256=log_sha256)
+    else:
+        summary = attribute(events, manifest, protocol)
+    if summary is None and events:
+        from two_party_senders import decoded
+        unresolved = [e for e in events if e.get('direction') == 'observed' and decoded(e, protocol)]
+        reason = ('No recording-clock PTT/TX schedule is retained. '
+                  + ('Pinned live sent/received records are used where they establish the sender.' if text else
+                     'The original live log is not available in the selected evidence map.'))
+        if text and manifest.get('live_sender_fallback', {}).get('alignment'):
+            reason += ' ' + manifest['live_sender_fallback']['alignment']
+        manifest['two_party_attribution'] = dict(aligned=False, missing_keyed_intervals=True,
+            live_log_available=bool(text), unresolved=len(unresolved), basis=reason)
+        for event in unresolved:
+            event['attribution'] = 'Decoded ' + protocol + ' frame; sender evidence unavailable. ' + reason
+        manifest['render_gaps'] = [g for g in manifest.get('render_gaps', []) if g['panel'] != 'TX/RX attribution']
+        if unresolved:
+            manifest['render_gaps'].append(dict(panel='TX/RX attribution', why=reason))
+    if summary:
+        # Summary totals describe the current artifact, making refresh idempotent.
+        summary['attributed_tx'] = sum(e.get('direction') == 'tx' and e.get('sender_evidence', {}).get('host_precision_s') is not None for e in events)
+        summary['attributed_rx'] = sum(e.get('direction') == 'rx' and e.get('sender_evidence', {}).get('host_precision_s') is not None for e in events)
+        manifest['two_party_attribution'] = summary
+        old = manifest.get('timing')
+        manifest['timing'] = summary['basis']
+        manifest['limits'] = [summary['basis'] if line == old else line for line in manifest.get('limits', [])]
+        manifest['render_gaps'] = [g for g in manifest.get('render_gaps', []) if g['panel'] != 'TX/RX attribution']
+        if summary['unresolved']:
+            manifest['render_gaps'].append(dict(panel='TX/RX attribution', why=
+                'Decoded observations with uncertain clock boundaries or conflicting original sender evidence remain observed.'))
+        if protocol == 'PACTOR':
+            manifest['frame_counts'] = pactor_frame_counts(events)
+        manifest.setdefault('comparison', {})['replayed_rx_frames'] = sum(
+            e.get('frame_count', 1) for e in events if e.get('frame_type') == 'data'
+            and e.get('status', '').startswith('CRC pass') and e.get('direction') == 'rx'
+            and e.get('identity_provenance') != 'live log')
+    return summary
+
+
 def apply_capture_senders(events, manifest, entry, source_root):
     """Attribute rig-receive frames from the capture's submitted-transmit lane."""
     if (entry['mode'] not in ('ARDOP', 'PACTOR-1', 'PACTOR-3', 'PACTOR-4') or manifest.get('sender_attribution')
@@ -465,6 +585,7 @@ def apply_live_evidence(events, manifest, entry, live):
             note='Local transmit marks are logged keying intervals; the receive recording can be muted during them.'
             if note not in manifest['limits']:
                 manifest['limits'].append(note)
+            apply_pactor_senders(events, manifest, entry, live['text'], live.get('sha256'))
 
 
 def bundle(raw, target, entry, *, clock_binding=None, live=None):
@@ -505,6 +626,7 @@ def bundle(raw, target, entry, *, clock_binding=None, live=None):
     apply_live_evidence(events,manifest,entry,live)
     if live is not None:
         apply_vara_senders(events, manifest, entry, live['text'])
+    apply_contact_senders(events, manifest, entry, live['text'] if live else '', live.get('sha256') if live else None)
     if entry['mode'].startswith('PACTOR'):
         manifest['frame_counts'] = pactor_frame_counts(events)
     manifest['render_counts'] = dict(events=len(events), constellations=sum(bool(e.get('symbols')) for e in events),

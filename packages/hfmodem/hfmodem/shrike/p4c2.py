@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Fast, exact P4 C2 direct-gather permutations.
 
-Start with the stride-isqrt(N) walk and replay compact index swaps. These
-reconstruction swaps are not the original generator's accepted swap trace.
-Twelve tables have reproducible CML recipes in c2proof; the 1160 seed/session
+SL6--10 use the seeded c2proof constructor and a validated persistent cache.
+Lower profiles retain their column-walk/correction-swap representation; these
+swaps are not the original accepted proposal trace. The 1160 seed/session
 remains unknown. See docs/protocols/pactor/pactor4-c2-derivation.md.
 """
 from functools import lru_cache
@@ -43,6 +43,11 @@ def permutation(size):
     size = int(size)
     if size not in _TABLES:
         raise ValueError("unsupported C2 size")
+    # Rule 1 / cache gate: higher lookups need the active cache's
+    # recipe identity; no stock tape specifies this local resource policy.
+    if size >= 4140:
+        from .p4c2generated import permutation as generated
+        return generated(size)
     return _permutation(size)
 
 

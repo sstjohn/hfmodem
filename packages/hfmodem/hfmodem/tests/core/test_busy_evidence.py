@@ -130,8 +130,8 @@ def _pretx(path: Path) -> np.ndarray:
 def test_no_band_a_modem_can_ask_for_makes_the_control_busy(band):
     """The trap in narrowing the sense: the thresholds are properties of the band
     they were measured on, and the noise reference moves with it. Measured on the
-    6950 kHz control and the 7108.5 kHz channel the operator listened to and heard
-    nothing on, worst over 5, 8 and 10 s windows:
+    6950 kHz control and the 7108.5 kHz channel where nothing was audible by
+    ear, worst over 5, 8 and 10 s windows:
 
         band Hz    2300   1617   1000    609    400
         burst      6.72   7.18   7.81   8.64   9.82
@@ -183,7 +183,7 @@ def test_whether_an_occupant_is_ours_to_wait_for_is_the_band_we_would_key():
     """7102.0 kHz on 2026-08-09, whose occupant sits around 2600 Hz of audio and a
     channel away in RF. Sensing the whole passband it reads busy at +3.89 dB, all
     of it ``tone`` at 8.89; sensing the 1375-1625 Hz an ARDOP 200 frame fills,
-    -1.86 dB and clear. That is the reading the operator kept overruling.
+    -1.86 dB and clear. That is the reading that kept being overruled by ear.
 
     A PACTOR key is on the other side of it, and that is the correction: the table
     answered 1200-1800 for PACTOR until 2026-08-16 and read this channel clear,

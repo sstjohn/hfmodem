@@ -210,6 +210,16 @@ BLK = 128
 # The four probes using this codec measure real monotonic callback/key lead
 # with millisecond bounds. They belong to the serial nice-0 wall_clock slice;
 # competing worker scheduling would measure host contention as well as transmit timing.
+#
+# And under the station's collection policy, which `onair._run` holds for the
+# whole session. `transmit` allocates between the wait and the key, so that is
+# where a collection due on a suite-sized heap lands, and a generation-1 pass
+# there costs ~3 ms the station never spends: both Linux legs of one run keyed
+# 35.9 and 36.7 ms off a single burst.
+@pytest.fixture
+def station_gc():
+    with onair._receive_gc():
+        yield
 
 
 def _keyed_leads(hold_back: bool, cycles: int = 4) -> list[float]:
@@ -245,6 +255,7 @@ def _keyed_leads(hold_back: bool, cycles: int = 4) -> list[float]:
 
 
 @pytest.mark.wall_clock
+@pytest.mark.usefixtures('station_gc')
 def test_the_gridded_burst_keys_a_holdback_short_of_its_settle() -> None:
     """`take_until` to the wait's own deadline can only ever arrive late.
 
@@ -268,6 +279,7 @@ def test_the_gridded_burst_keys_a_holdback_short_of_its_settle() -> None:
 
 
 @pytest.mark.wall_clock
+@pytest.mark.usefixtures('station_gc')
 def test_the_holdback_term_is_what_restores_the_whole_settle() -> None:
     """The one term the other three call sites already carry.
 
@@ -279,6 +291,7 @@ def test_the_holdback_term_is_what_restores_the_whole_settle() -> None:
 
 
 @pytest.mark.wall_clock
+@pytest.mark.usefixtures('station_gc')
 def test_the_connect_burst_never_goes_through_that_path() -> None:
     """`at=None` schedules off the clock, so the first connect keeps its settle.
 
@@ -355,6 +368,7 @@ def test_every_burst_reaches_the_device_at_its_full_rendered_length(tmp_path) ->
 
 
 @pytest.mark.wall_clock
+@pytest.mark.usefixtures('station_gc')
 def test_the_key_is_held_for_the_settle_and_the_whole_burst() -> None:
     """Intended against emitted, as a distribution over burst length.
 

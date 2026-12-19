@@ -36,29 +36,32 @@ def has_word(result, word, at):
 
 def test_2226_alternates_and_delivers_extended_greeting_before_deadline(tmp_path):
     result = replay(tmp_path, '2226', 55, 79)
-    # The 62.251 repeat of the c1 answered X27 draws V27 (mon 4068.219) where the flight
-    # keyed X27; the tape after it answers the flight's words, so later slots are only keyed.
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: c1's 62.251
+    # repeat retains the X27 that took it, as the 2226 flight keyed.
     assert has_word(result, 'X27', 61.90)
-    assert has_word(result, 'V27', 65.65)
+    assert has_word(result, 'X27', 65.65)
     assert all(any(abs(e['audio_start']/48000-at) < .006 for e in result['emissions'][1:])
                for at in (69.40, 73.15, 76.90))
     assert bytes.fromhex('7465732072656d61696e696e67207769746820') in [
         bytes.fromhex(s) for s in result['delivered']]
 
 
-def test_2206_counter_two_changes_word_in_its_own_slot(tmp_path):
+def test_2206_counter_two_repeats_keep_their_taking_word(tmp_path):
     result = replay(tmp_path, '2206', 46, 59)
-    # The c2 draws the word other than the V27 before it (k0003 1483.060).
+    # Rule 3 / WS8EOC-80 12-17 14:14:47Z: the c2 copies
+    # at 47.252/50.999/54.750 still need their first taking V27.
     assert has_word(result, 'V27', 50.65)
-    assert has_word(result, 'X27', 54.40)
+    assert has_word(result, 'V27', 54.40)
+    assert has_word(result, 'V27', 58.15)
 
 
 def test_2206_extended_counter_three_delivers_and_acks(tmp_path):
     result = replay(tmp_path, '2206', 110, 120)
     assert b' Gateway at Murray ' in [bytes.fromhex(s) for s in result['delivered']]
-    # The c3 draws the word other than the X27 before it (S2 29.960).
-    assert has_word(result, 'X27', 114.40)
-    assert has_word(result, 'V27', 118.15)
+    # Rule 3 / WS8EOC-80 12-17 14:14:47Z: c2 retains V27;
+    # the new c3 at 114.751 changes the taking word to X27.
+    assert has_word(result, 'V27', 114.40)
+    assert has_word(result, 'X27', 118.15)
 
 
 def test_2206_recorded_costs_reduce_seven_deferrals(tmp_path):

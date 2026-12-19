@@ -20,6 +20,7 @@ side of it are more than a cycle apart."""
 import json
 import random
 from contextlib import ExitStack
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -249,8 +250,14 @@ def holes(probe):
     unkeyed with no peer burst over them and no turn change before the next key.
     A long of ours, or the peer's last packet being a long, puts the slots on
     the 3.75 s raster."""
-    keys = sorted((e['at'], e['kind']) for e in probe.link_events if e['event'] == 'Keyed')
-    keys.append((max(e['at'] for e in probe.link_events if e['event'] == 'Decision'), None))
+    keys = sorted((e['at'], e['kind'], e.get('word'))
+                  for e in probe.link_events if e['event'] == 'Keyed')
+    keys.append((max(e['at'] for e in probe.link_events if e['event'] == 'Decision'), None, None))
+    whole = sorted((r for r in probe.heard if not r['provisional']
+                    and not r.get('weak') and not r.get('unexpected')
+                    and (r.get('crc_ok') or r.get('word')
+                         or r['kind'] == Kind.SHORT and r.get('value') is not None)),
+                   key=lambda r: r['onset_sample'])
     turns = [e['at'] for e in probe.link_events if e['event'] == 'turn']
     bursts = sorted((r['onset_sample'], r['onset_sample']
                      + round((r.get('extent_s') or SPAN_S.get(r['kind'], .81)) * FS), r['kind'])
@@ -260,12 +267,17 @@ def holes(probe):
         return any(onset - FS // 20 <= slot <= end for onset, end, _ in bursts)
 
     found = []
-    for (a, kind), (b, _) in zip(keys, keys[1:]):
+    for (a, kind, word), (b, _, _) in zip(keys, keys[1:]):
         if any(a < at < b for at in turns):
             continue
         before = [k for onset, _, k in bursts if onset < a + CYCLE]
         long_raster = kind in (Kind.LONG, Kind.CHIRP) or before and before[-1] in (Kind.LONG, Kind.CHIRP)
-        step = 3 * CYCLE if long_raster else CYCLE
+        previous = [r for r in whole if r['onset_sample'] < a+CYCLE]
+        # Class B, rows 4/35b/36, rule 1: VE3KPG-40 12-12 19:39Z,
+        # K4MSU-80 12:52Z and WS8EOC-40 14:23Z key U27 every 3.750 s.
+        announcing = (word == 'U27' and previous and previous[-1]['kind'] == Kind.SHORT
+                      and previous[-1].get('value', 0) >= 48)
+        step = 3 * CYCLE if long_raster or announcing else CYCLE
         found += [round(slot / FS, 3) for slot in range(a + step, b - FS // 10, step)
                   if not covered(slot)]
     return found
@@ -273,7 +285,45 @@ def holes(probe):
 
 @pytest.mark.slow
 def test_a_word_confirmed_behind_the_key_takes_the_idle_packet_from_the_next_slot():
-    probe = replay('ws8eoc-80-1210-2222', Jitter(1210, .040))
+    from hfmodem.shrike.p4turn import P4Turn
+
+    decide = P4Turn.decide
+    walk = P4Turn._walk_down
+    idle = P4Turn._idle
+
+    def recorded_idle(machine, at, **kwargs):
+        idle(machine, at, **kwargs)
+        # Class B, rows 2/11/23: the old empty-hold
+        # copy count has no stock tape. Its conditional prefix isolates
+        # the recorded late taking word; FAILDOWN pins the new cap.
+        assert not machine._next.payload
+        machine._next = replace(machine._next, purpose=None)
+
+    def recorded_ladder(machine, at, heard):
+        # WS8EOC 22:22Z keyed eight v13s before idle c0 at 39.435625.
+        # Row 3 now walks down earlier; retain that flown prefix for this
+        # independent late-word/idle suffix, not a response to the new chirp.
+        if machine.last.value == 13 and at < 1892910:
+            machine._next = replace(machine.last, stream_sample=at, header='B', repeat=True)
+            return True
+        return walk(machine, at, heard)
+
+    def recorded_hold(machine, now):
+        # RB, rows 34/46: the v13 run no longer expires after eight keys.
+        # Seed the flight's actual idle c0 at 39.435625 s so the late-word
+        # pin still tests the held packet, independently of retry patience.
+        if machine.state == State.ISS_LADDER and machine.next_raster(now) == 1892910:
+            machine._handback_exit(1892910)
+        return decide(machine, now)
+
+    with patch.object(P4Turn, 'decide', recorded_hold), \
+            patch.object(P4Turn, '_idle', recorded_idle), \
+            patch.object(P4Turn, '_walk_down', recorded_ladder):
+        probe = replay('ws8eoc-80-1210-2222', Jitter(1210, .040))
+    prefix = [e for e in probe.link_events if e['event'] == 'Keyed'
+              and 1412910 <= e['at'] < 1892910]
+    assert [(e['at'], e['value'], e['header']) for e in prefix] == [
+        (1412910 + i * CYCLE, 13, 'A' if i == 0 else 'B') for i in range(8)]
     held = [(e['at'] / FS, e['status']) for e in probe.link_events
             if e['event'] == 'Keyed' and e['state'] == State.ISS_HOLD]
     counters = [next(status for at, status in held if abs(at - slot) < .003)
@@ -316,16 +366,21 @@ def test_rule1_late_reads_before_and_after_short_and_long_keys_leave_no_overlap(
 
     # VE3KPG-40 12-12 19:08Z left chirp slots empty from 79.442 when words
     # read late; rule 1 / rows 2 and 7 still owe each short or long repeat.
-    spike = Spike(70)
+    # RB, rows 34/46: the active U27 peer keeps the chirps going instead
+    # of reaching the short close before 100 s. Exercise a late short read
+    # in the 54.442 ladder too, retaining all four read states.
+    spikes = (Spike(54), Spike(70))
     with patch.object(P4Receiver, 'read_partial', tracked), patch(__name__ + '.SLOW', .140):
-        probe = flown('ve3kpg-40-1212-1908', 100, spike)
-    assert spike.at is not None
+        probes = [flown('ve3kpg-40-1212-1908', 100, spike) for spike in spikes]
+    assert all(spike.at is not None for spike in spikes)
     assert reads == {(1.25, False), (1.25, True), (3.75, False), (3.75, True)}
-    assert not unkeyed(probe)
-    assert_no_overlap(probe)
+    for probe in probes:
+        assert not unkeyed(probe)
+        assert_no_overlap(probe)
 
 
-def test_rule1_row2_a_read_reserve_cannot_truncate_an_unresolved_y27_head():
+@pytest.mark.parametrize('read_repeat', [False, True])
+def test_rule1_row2_a_read_reserve_cannot_truncate_an_unresolved_y27_head(read_repeat):
     # Rule 1 / row 2 repeats only in our slot: a Y27 at +0.935 owns the
     # body through +1.735 (K4MSU-80 12-10 03:43Z, 22.434).
     audio = np.zeros(7 * FS)
@@ -358,6 +413,17 @@ def test_rule1_row2_a_read_reserve_cannot_truncate_an_unresolved_y27_head():
     with ExitStack() as stack:
         declared(stack, stream)
         stack.enter_context(patch.object(onair, '_prekey_lead', lambda *args: round(.045 * FS)))
+        body_read = P4Receiver._body
+
+        def selected_body(receiver, head, frame, origin, result):
+            # Class B / rows 13/34: the old fixture assumed the second
+            # c0 was unread. Rule 3 now reads it; explicitly deny that read
+            # in the negative arm while retaining the physical Y27/raster.
+            if not read_repeat and abs(head.stream_sample-round(4.685*FS)) < 48:
+                return
+            return body_read(receiver, head, frame, origin, result)
+
+        stack.enter_context(patch.object(P4Receiver, '_body', selected_body))
         onair._run_p4_link(tx, stream, onair._MasterGrid(
             0, CYCLE, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
     probe = tx.p4_probe
@@ -369,5 +435,19 @@ def test_rule1_row2_a_read_reserve_cannot_truncate_an_unresolved_y27_head():
     assert not overlaps(probe)
     assert not any(peer < end < peer + round(.180 * FS) for end in partials)
     answer, = [e for e in probe.link_events if e['event'] == 'Keyed' and e['at'] > peer]
-    assert (answer['kind'], answer['word']) == (Kind.WORD, 'V27')
+    # Rows 13/34 and DEFERFIX: the first, late c0 leaves V27; only
+    # a verified current copy can take it in the next slot (k0003 1456.911).
+    first, = [e for e in probe.link_events if e['event'] == 'Keyed'
+              and abs(e['at'] - round(4.360 * FS)) <= 48]
+    assert (first['kind'], first['word']) == (Kind.WORD, 'V27')
+    assert (answer['kind'], answer['word']) == (Kind.WORD, 'X27' if read_repeat else 'V27')
     assert abs(answer['at'] - peer - round(.925 * FS)) <= 48
+    if read_repeat:
+        assert answer['ack_identity'] is not None and answer['current_slot_accepted']
+        assert any(h['kind'] == Kind.BODY and h.get('crc_ok')
+                   and abs(h['onset_sample']-peer) < 48 for h in probe.heard)
+    else:
+        assert answer['ack_identity'] is None and not answer['current_slot_accepted']
+        assert not any(h['kind'] == Kind.BODY and h.get('crc_ok')
+                       and abs(h['onset_sample']-peer) < 48 for h in probe.heard)
+        assert any(e['event'] == 'deferred-answer-cancelled' for e in probe.link_events)

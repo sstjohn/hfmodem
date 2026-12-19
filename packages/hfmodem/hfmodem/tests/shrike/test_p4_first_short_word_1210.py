@@ -7,12 +7,6 @@ Both gateways keyed their opening body more than once (K4MSU 21.012, 22.261,
 K4MSU and v5/A from WS8EOC. We answered every body copy X27 and the short T27,
 and each gateway stood on V27 from there.
 
-Each decoded copy now draws a word we did not key last, and so does the
-short: a receiver that keys the same word twice says it decoded nothing
-(k0003 1526.161 V27, 1527.411 X27 to v13; mon 4064.474 X27, 4068.219 V27 to
-one chirp). T27 asks the sender on to its next form and is keyed to the idle
-rungs v12 and v10 alone (k0003 1484.310, 1486.810).
-
 The tapes follow the words we keyed that day, so past our first changed word
 they say only that the slots we own are keyed: every one from the first word,
 through our own ladder and data and the unanswered hold, until sixteen silent
@@ -35,11 +29,27 @@ FS = 48000
 CYCLE = round(1.25 * FS)
 # name: (answers to the opening body's copies, the first short's value, its answer)
 FLIGHTS = {
-    'k4msu-40-1210-2220': ((21.937, 'X27'), (23.186, 'V27'), (24.436, 'X27'), (25.686, 13, 'V27')),
-    'ws8eoc-80-1210-2222': ((23.186, 'X27'), (24.437, 'V27'), (25.686, 5, 'X27')),
+    # Rule 3 / rows 1–2, KB5LZK 12-16 05:33Z: repeated c0 bodies keep
+    # X27; each 12-10 recording's distinct first control changes to V27.
+    # mon 4068.219's long-class chirp does not establish body-copy parity.
+    # Row 33: K4MSU's first CRC read at 1048329 is before its 1050679
+    # decision. Refining the head two samples earlier must retain ownership;
+    # this is a timely take, not an unread/deferred V27 (Class B correction).
+    'k4msu-40-1210-2220': ((21.937, 'X27'), (23.186, 'X27'), (24.436, 'X27'), (25.686, 13, 'V27')),
+    'ws8eoc-80-1210-2222': ((23.186, 'X27'), (24.437, 'X27'), (25.686, 5, 'V27')),
 }
-# Slots we own from the first word until sixteen silent cycles end the link.
-SLOTS = {'k4msu-40-1210-2220': 55, 'ws8eoc-80-1210-2222': 56}
+# Class B: these are our replay's counts, not stock-SCS observations. Rows
+# 3/34/46 retain every owned slot after the first changed answer. The 12-10
+# captures 3047309f (K4MSU) / 70611d31 (WS8EOC) give 5/4 receiver words,
+# then 6 robust shorts, 3 NORMALs, 9/10 LONGs and 6/7 chirps to the ceiling.
+# The old 28/29 totals missed one owned slot; see the 12-17 P4 stack notes.
+SLOTS = {'k4msu-40-1210-2220': 29, 'ws8eoc-80-1210-2222': 30}
+OWNED_PHASES = {
+    'k4msu-40-1210-2220': ((Kind.WORD, 5), (Kind.SHORT, 6), (Kind.NORMAL, 3),
+                          (Kind.LONG, 9), (Kind.CHIRP, 6)),
+    'ws8eoc-80-1210-2222': ((Kind.WORD, 4), (Kind.SHORT, 6), (Kind.NORMAL, 3),
+                          (Kind.LONG, 10), (Kind.CHIRP, 7)),
+}
 
 
 def replay(name):
@@ -58,7 +68,7 @@ def keys(probe):
     return [e for e in probe.link_events if e['event'] == 'Keyed']
 
 
-def test_each_decoded_copy_and_the_first_short_draw_a_word_not_keyed_last(flight):
+def test_body_copies_keep_their_word_and_the_first_short_changes_it(flight):
     name, probe = flight
     *copies, (at, value, word) = FLIGHTS[name]
     words = [e for e in keys(probe) if e['kind'] == Kind.WORD]
@@ -69,7 +79,11 @@ def test_each_decoded_copy_and_the_first_short_draw_a_word_not_keyed_last(flight
     heard = [h['value'] for h in probe.heard if h['kind'] == Kind.SHORT and not h['provisional']
              and abs(h['onset_sample'] / FS - at + .925) < .02]
     assert heard == [value]
-    assert all(a['word'] != b['word'] for a, b in zip(words, words[1:len(copies) + 1]))
+    assert [e['word'] for e in words[:len(copies) + 1]] == [c[1] for c in copies] + [word]
+    if name == 'k4msu-40-1210-2220':
+        assert words[0]['ack_identity'] is not None and words[0]['current_slot_accepted']
+        assert all(w['ack_identity'] == words[0]['ack_identity']
+                   and w['current_slot_accepted'] for w in words[1:len(copies)])
 
 
 def test_t27_is_not_keyed_to_either_first_short(flight):
@@ -80,7 +94,14 @@ def test_t27_is_not_keyed_to_either_first_short(flight):
 def test_every_owned_slot_is_keyed_from_the_first_word_until_the_link_ends(flight):
     name, probe = flight
     first = round(FLIGHTS[name][0][0] * FS)
-    at = [e['at'] for e in keys(probe) if e['at'] > first - CYCLE // 2]
-    assert len(at) == SLOTS[name] and probe.reason == 'peer silent'
-    assert all(abs(b - a - CYCLE) <= round(.006 * FS) for a, b in zip(at, at[1:]))
+    sent = [e for e in keys(probe) if e['at'] > first - CYCLE // 2]
+    at = [e['at'] for e in sent]
+    assert len(at) == SLOTS[name] and probe.reason == 'session ceiling'
+    assert [e['kind'] for e in sent] == [
+        kind for kind, count in OWNED_PHASES[name] for _ in range(count)]
+    word_count = OWNED_PHASES[name][0][1]
+    assert all(e['state'] == 'IRS_ANSWER' for e in sent[:word_count])
+    assert all(e['state'].startswith('ISS_') for e in sent[word_count:])
+    assert all(abs(b['at'] - a['at'] - CYCLE * (3 if a['kind'] in (Kind.CHIRP, Kind.LONG) else 1))
+               <= round(.006 * FS) for a, b in zip(sent, sent[1:]))
     assert at[-1] > max(e['at'] for e in probe.link_events if e['event'] == 'Decision')

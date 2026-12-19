@@ -18,6 +18,7 @@ markers = [
     "slow: end-to-end tests that run the threaded modem in real time, and the\n     publication gate that runs the whole suite again inside the distribution;\n     exclude with -m 'not slow', which works where --deselect silently does not",
     "corpus: needs the off-air recording corpus (HFMODEM_CORPUS)",
     "ardopcf: needs a built ardopcf to cross-decode against (ARDOPCF)",
+    "pat: needs pinned Pat v1.1.0 for localhost application-layer P2P interop (HFMODEM_PAT)",
     "hardware: needs the radio or the sound card (HFMODEM_RIG, HFMODEM_AUDIO)",
     "wheel: builds a real wheel and inspects its contents",
     "posix_only(reason): needs POSIX (fcntl, termios, ptys, signals, /proc, bash); skipped elsewhere with the reason",

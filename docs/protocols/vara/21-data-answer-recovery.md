@@ -23,7 +23,7 @@ Billy Penley describes a different exchange.
 | Lost intermediate answer with a speed decrease | Same phased query | Called-keyed 288/311 | Pending DATA was received; lower the next record one step and repack unsent bytes |
 | DATA itself unread | Same query, pending bytes retained | Called-keyed 288/1117 (`SESSION_OVER_NAK_RESPONDER`) | Retain the block; retransmission is now justified |
 | Lost short-final answer, no further blocks queued | Called-keyed 60/683 | Fresh caller-keyed responder turn request | Send called-keyed 60/807 (`SESSION_DRAINED`); retire pending only after that handover transmits |
-| Query or its answer also unreadable | Repeat the same pending block's query, bounded | No valid positive answer | Never advance or blindly replay DATA; close with delivery unconfirmed when the budget expires |
+| Query or its answer also unreadable | Repeat the same pending block's query, bounded | No valid positive answer | Never advance or blindly replay DATA; stop querying at the local budget and retain the link until no-decode loss |
 
 Both wide bandwidths, 2300 and 2750, have recorded delivered-DATA and
 missing-DATA evidence. A recorded BW2300 exchange with four lost answers reproduced the prior
@@ -36,7 +36,11 @@ A recorded exchange with a lost DATA and a lost retry ACK exposed the retry case
 The implementation starts the intermediate query deadline 1.8 seconds after
 DATA unkey. It allows 4.5 seconds per intermediate query reply and at most three
 successfully transmitted queries per pending block. These are bounded recovery
-policy values, not a claim that stations use exactly these retry limits. Refused
+policy values, not a claim that stations use exactly these retry limits. Exhaustion
+ends the local query train, retaining the pending bytes. It does not close the
+link before 60 seconds without a decoded peer frame, the recorded loss interval
+in [peer-turn measurements](20-peer-turn-measurements.md). Decoded idles and
+NAKs renew liveness without confirming the pending DATA. Refused
 transport writes spend no transmission budget. An explicit NAK retry starts a
 new DATA reply window without replenishing either budget.
 

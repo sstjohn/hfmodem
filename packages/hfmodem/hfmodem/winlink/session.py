@@ -25,8 +25,8 @@ captures confirm it  [FBB doc, forward protocol; B2F spec]:
     complement of the summed proposal characters, CRs included — or `FF` for
     nothing to send, or `FQ` to end the session once the other side has also
     reported empty. The receiving side answers `FS` with one character per
-    proposal — `+` `-` `=`, the set the FBB document requires, with Y/N/L,
-    H/R/E and the A/! offset forms read as the same three — and each
+    proposal — `+` `-` `=` and their Y/N/L synonyms, H (accept and hold),
+    R (reject), E (proposal error), or A/! plus a resume offset — and each
     accepted message follows as binary: SOH header block, STX data blocks
     carrying the compressed body (lzhuf), EOT and a checksum making the data
     bytes sum to zero mod 256  [FBB doc, compressed forward].
@@ -58,6 +58,8 @@ import re
 
 from .lzhuf import MAX_MESSAGE, LzhufError, compress, decompress
 from .message import Message, MessageError
+from .receive import parse_pending
+from .store import InboxStore
 
 SOH, STX, EOT = 0x01, 0x02, 0x04
 
@@ -66,7 +68,7 @@ SOH, STX, EOT = 0x01, 0x02, 0x04
 #: not know, and only the operator can decide what their station announces.
 CLIENT_SID = "HFM-0.2"
 
-#: The other half, and NOT an operator setting. B2 forwarding, F compression,
+#: The other half, and NOT an operator setting. B2 forwarding, F batch forwarding,
 #: H hierarchical addresses, M message IDs: each letter is a promise this file
 #: keeps, so it is derived from the code and changes with it. Announcing a
 #: capability we do not implement fails a session further in and much more
@@ -75,6 +77,7 @@ _CAPABILITIES = "B2FHM$"
 
 _MAX_PROPOSALS = 5              # per block  [FBB doc, forward protocol]
 _BLOCK = 250                    # STX payload size; the length field is one byte
+_MAX_OFFSET = 999999            # SOH offset is at most six decimal digits
 
 #: The second letter of every command the forward protocol defines. A line that
 #: begins with one is the protocol talking; anything else is the station. The
@@ -85,8 +88,8 @@ _F_COMMANDS = "ABCDFQS>"
 #: The proposal answers this station sends. The FBB document is normative on
 #: the set — "FS line MUST have as many +,-,= signs as lines in the proposal"
 #: [FBB doc, forward protocol] — and wl2k-go, whose SID this station wears,
-#: sends exactly these three. Y/N/L mean the same to every reader that has been
-#: seen, but they are not the form the specification defines.
+#: sends these three by default. Explicit receive selection uses Y for chosen
+#: messages, saved prefixes use !offset, and unchosen new messages use =.
 _ACCEPT, _REJECT, _DEFER = "+", "-", "="
 
 #: What a byte that was never a character is shown as, U+FFFD.
@@ -123,7 +126,7 @@ def _decimal(text: str) -> int | None:
 
 # States. GREETING and ANSWER_HS are the two handshake sides; the rest is
 # common to both roles.
-_GREETING, _ANSWER_HS, _WAIT_FS, _THEIR_TURN, _RECEIVING, _DONE = range(6)
+_GREETING, _ANSWER_HS, _WAIT_FS, _THEIR_TURN, _RECEIVING, _DONE, _CHOOSING = range(7)
 
 # The same states, named for a post-mortem: which stage a dead session was in
 # separates a link that never carried the far end's greeting from a handshake
@@ -135,6 +138,7 @@ _STAGES = {
     _THEIR_TURN: "their turn",
     _RECEIVING: "receiving",
     _DONE: "closed",
+    _CHOOSING: "choosing messages",
 }
 
 # The Winlink secure-login salt, published through the implementations the
@@ -179,6 +183,27 @@ def secure_login_response(challenge: str, password: str) -> str:
 def sid_line(client_sid: str = CLIENT_SID) -> str:
     """The SID a station with this name and version announces itself with."""
     return f"[{client_sid}-{_CAPABILITIES}]"
+
+
+def sid_capabilities(sid: str) -> set[str]:
+    """Parse only the last SID field; numeric suffixes belong to their letter.
+
+    BPQ's B12 deliberately advertises B1 and B2 together, not level twelve.
+    Unknown numbered forms (including B23) do not imply a supported version.
+    """
+    if not (sid.startswith('[') and sid.endswith(']')):
+        return set()
+    fields = sid[1:-1].upper().rsplit('-', 2)
+    if len(fields) != 3 or not all(fields):
+        return set()
+    caps = fields[-1]
+    if not re.fullmatch(r'[A-Z][A-Z0-9]*\$?', caps):
+        return set()
+    result = set(re.findall(r'[A-Z][0-9]*|\$', caps))
+    if 'B12' in result:
+        result.remove('B12')
+        result.update(('B1', 'B2'))
+    return result
 
 
 _CMS_CONNECTED = re.compile(r"\*\*\* \S+ connected to cms\.?")
@@ -233,7 +258,8 @@ class _Outbound:
         self.blob = compress(rendered)
         self.usize = len(rendered)
         self.csize = len(self.blob)
-        self.status = "pending"        # pending / sent / rejected / deferred
+        # Terminal dispositions: sent, held, duplicate, rejected, proposal-error, deferred.
+        self.status = "pending"
         self.offered = False           # its FC line went into a proposal block
         self.answer = ""               # the FS character the far end answered with
         self.blocks = 0                # STX blocks this session framed for it
@@ -252,11 +278,13 @@ class _Inbound:
         sizes = [_decimal(f) for f in parts[2:4]]
         if (line[:2] == "FC" and len(parts) >= 4
                 and parts[0] in ("EM", "CM") and len(parts[1]) <= 12
+                and not any(c in parts[1] for c in ('/', '\\', '\0'))
                 and None not in sizes):
             self.ok = True
             self.msg_type, self.mid = parts[0], parts[1]
             self.usize, self.csize = sizes
         self.answer = ""
+        self.partial = b""
 
 
 class B2FSession:
@@ -266,6 +294,14 @@ class B2FSession:
     we take the first turn) or "answering" (the mirror — `start()` returns our
     greeting). `outbox` is the mail to offer; received mail lands in `inbox`
     as parsed :class:`Message` objects.
+
+    `inbox_store` is a snapshot of the saved inbox and compressed partials,
+    loaded before connecting. The byte pump updates it without disk I/O;
+    `write_inbox` saves progress and removes completed or invalid partials.
+
+    `greeting_sid_first` lets an answering station listener announce its
+    protocol before its mailbox. The default announces the mailbox first;
+    both orders identify the mailbox before the prompt.
 
     The session is finished when `done` is true: either a clean `FF`/`FQ`
     close-out, or `failure` names what went wrong. Either way the link itself
@@ -283,7 +319,9 @@ class B2FSession:
     def __init__(self, mycall: str, *, role: str = "calling", target: str = "",
                  password: str = "", grid: str = "",
                  client_sid: str = CLIENT_SID, comment: bool = True,
-                 outbox: list[Message] | None = None):
+                 outbox: list[Message] | None = None, receive=None,
+                 inbox_store: InboxStore | None = None,
+                 greeting_sid_first: bool = False):
         assert role in ("calling", "answering")
         self.mycall = mycall.upper()
         self.role = role
@@ -292,7 +330,12 @@ class B2FSession:
         self.grid = grid
         self.client_sid = client_sid
         self.comment = comment
+        self.greeting_sid_first = greeting_sid_first
         self.inbox: list[Message] = []
+        self.inbox_store = inbox_store if inbox_store is not None else InboxStore()
+        self.pending = {}
+        self.receive = receive
+        self._choice_props = []
         #: Every compressed block the far end delivered whole, MID and bytes,
         #: kept before anything is checked or decoded. The block is the only
         #: copy of what a gateway sent, and on 2026-08-16 WW2MI's CMS offered
@@ -343,6 +386,8 @@ class B2FSession:
         self._rx_data = bytearray()
         self._rx_sum = 0
         self._rx_head: bytes | None = None
+        self._restart_open = False
+        self._restart_head = b""
 
     # ------------------------------------------------------------------ #
     @property
@@ -410,7 +455,7 @@ class B2FSession:
         — KE8LVA's second message got 38 bytes into a 250-byte block — and the
         bytes waiting on the rest of their block are as delivered as any."""
         buf, tail = self._buf, b""
-        if len(buf) > 2 and buf[0] == STX:
+        if len(buf) > 2 and buf[0] == STX and not (self._restart_open and buf[1] == 6):
             tail = bytes(buf[2:2 + (buf[1] or 256)])
         return bytes(self._rx_data) + tail
 
@@ -472,7 +517,12 @@ class B2FSession:
             return b""
         who = " ".join(p for p in (self.target, "DE", self.mycall) if p)
         grid = f" ({self.grid})" if self.grid else ""
-        return self._encode([self.sid, f"; {who}{grid}>"])
+        # Pat treats a peer without ;FW as a relay/CMS and offers its entire
+        # outbox. An answering client must identify its mailbox just as the
+        # caller does, so P2P forwarding remains addressed by callsign.
+        forward = f";FW: {self.mycall}"
+        identity = [self.sid, forward] if self.greeting_sid_first else [forward, self.sid]
+        return self._encode([*identity, f"; {who}{grid}>"])
 
     def feed(self, data: bytes) -> bytes:
         """Consume bytes the link delivered; return bytes to transmit."""
@@ -482,6 +532,10 @@ class B2FSession:
         self._buf += data
         out = bytearray()
         while self._state != _DONE:
+            if self._state == _CHOOSING:
+                if not self._choose(out):
+                    break
+                continue
             if self._state == _RECEIVING:
                 made = self._binary_step(out)
             else:
@@ -499,6 +553,9 @@ class B2FSession:
         self.log_lines.append(msg)
 
     def _fail(self, why: str) -> None:
+        if self._state == _RECEIVING and self._rxq:
+            self.inbox_store.discard_partial(self._rxq[0].mid)
+            self._rx_head = None       # never save failed framing as a new partial
         self.failure = why
         self._close()
         self.log(f"session failed: {why}")
@@ -509,11 +566,13 @@ class B2FSession:
             for line in re.split(r"[\r\n]", self._buf.decode("latin-1")):
                 self._remember(line)
         self._state = _DONE
+        if self.receive:
+            self.receive.close()
 
     def greeting_stalled(self) -> None:
         """The far end went quiet before its prompt; say what it left us with."""
         tail = _readable(self._buf.decode("latin-1"))
-        if _verdict(tail) and not _cut_short_connected(tail):
+        if not tail.startswith(';') and _verdict(tail) and not _cut_short_connected(tail):
             self._refused(tail)
         elif self.remote_sid:
             self._fail("gateway SID arrived without a prompt (CMS side?)")
@@ -599,6 +658,10 @@ class B2FSession:
 
     def _on_line(self, line: str, out: bytearray) -> None:
         self._remember(line)
+        pending = parse_pending(line)
+        if pending is not None:
+            self.pending[pending["mid"]] = pending
+            return
         if self._state == _GREETING:
             self._greeting_line(line, out)
         elif self._state == _ANSWER_HS:
@@ -615,6 +678,12 @@ class B2FSession:
             self.log(f"remote SID {line}")
         elif line.startswith(";PQ:"):
             self.challenge = line[4:].strip()
+        elif line.startswith(";"):
+            # B2 requires unknown comments to be ignored, even when they look
+            # like errors: they never spend the free-text budget. Our explicit
+            # '; [TARGET ]DE CALL [(GRID)]>' greeting is a supported prompt.
+            if re.fullmatch(r'; (?:\S+ )?DE \S+(?: \([^()]*\))?>', line):
+                self._hs_reply(out)
         elif line.endswith(">"):
             self._hs_reply(out)
         else:
@@ -625,7 +694,7 @@ class B2FSession:
             self._fail("incomplete greeting: prompt received without a remote SID "
                        "— greeting bytes may be missing from the link")
             return
-        if "B2" not in self.remote_sid.upper():
+        if "B2" not in sid_capabilities(self.remote_sid):
             self._fail(f"no B2 support in remote SID {self.remote_sid!r}")
             return
         lines = [f";FW: {self.mycall}", self.sid]
@@ -648,9 +717,10 @@ class B2FSession:
             self.remote_sid = line
             self.log(f"remote SID {line}")
         elif line.startswith(";") or line.startswith("*"):
+            # Comments are recorded, never passed to free-text/error handling.
             self.log(f"handshake: {line}")
         elif line[:1] == "F":
-            if "B2" not in self.remote_sid.upper():
+            if "B2" not in sid_capabilities(self.remote_sid):
                 self._fail("caller sent a command before a B2 SID")
                 return
             self._state = _THEIR_TURN
@@ -723,17 +793,19 @@ class B2FSession:
             return
         for m, (verdict, offset, said) in zip(self._proposed, answers):
             m.answer = said
-            if verdict == "accept":
+            if verdict in ("accept", "held"):
+                if offset > _MAX_OFFSET:
+                    self._fail(f"offset {offset} exceeds the six-digit B2 limit")
+                    return
                 if offset > len(m.blob):
                     self._fail(f"offset {offset} beyond {m.mid}'s {len(m.blob)} bytes")
                     return
                 self._send_body(m, offset, out)
-                m.status = "sent"
+                m.status = "held" if verdict == "held" else "sent"
                 self.sent_mids.append(m.mid)
-            elif verdict == "reject":
-                m.status = "rejected"
             else:
-                m.status = "deferred"
+                m.status = verdict
+            self.log(f"{m.mid}: {m.status} (FS {said})")
         self._proposed = []
         self._free_lines = 0
         self._state = _THEIR_TURN
@@ -749,10 +821,16 @@ class B2FSession:
             i += 1
             if c in "Yy+":
                 answers.append(("accept", 0, c))
-            elif c in "NnRr-":
-                answers.append(("reject", 0, c))
-            elif c in "Ll=Hh":
-                answers.append(("defer", 0, c))
+            elif c in "Hh":
+                answers.append(("held", 0, c))
+            elif c in "Nn-":
+                answers.append(("duplicate", 0, c))
+            elif c in "Rr":
+                answers.append(("rejected", 0, c))
+            elif c in "Ee":
+                answers.append(("proposal-error", 0, c))
+            elif c in "Ll=":
+                answers.append(("deferred", 0, c))
             elif c in "Aa!":
                 j = i
                 while j < len(text) and text[j].isdigit():
@@ -783,6 +861,21 @@ class B2FSession:
         title = m.title.encode("ascii", "replace")[:80]
         off = str(offset).encode("ascii")
         out += bytes((SOH, len(title) + len(off) + 2)) + title + b"\0" + off + b"\0"
+        # WHY: FC/B2 restart sends only blob[offset:], counting the stored CRC
+        # and length in the offset, and checksums only these transmitted bytes.
+        # FBB's B1 text requires a six-byte CRC/length header in the first STX
+        # (https://www.f6fbb.org/protocole.html, Binary Compressed Forward v1);
+        # https://winlink.org/B2F inherits FS partial recovery without resolving
+        # that header ambiguity for FC. Follow Pat's interoperable FC behavior:
+        # https://github.com/la5nta/pat/blob/v0.16.0/go.mod pins v0.11.8;
+        # https://github.com/la5nta/wl2k-go/blob/v0.11.8/fbb/b2f.go writeCompressed
+        # slices compressedData[offset:] there and in v1.0.2 (also inspected at
+        # 1d59b0a731673d1f9dbea093ff9e34a6ffdc43ea). Repeating the six bytes
+        # would corrupt a suffix receiver. This is a B2 compatibility choice,
+        # not a claim to implement legacy FA/FB B1 restart. RMS Trimode does
+        # send the head block, and `_binary_step` reads both forms. The
+        # receiver keeps the original prefix and verifies the full CRC and
+        # lengths at EOT.
         data = m.blob[offset:]
         for i in range(0, len(data), _BLOCK):
             chunk = data[i:i + _BLOCK]
@@ -849,10 +942,34 @@ class B2FSession:
         if not props:
             self._our_turn(out)
             return
-        seen_now = set()
-        received = {m.mid for m in self.inbox}
         for p in props:
-            if not p.ok:
+            if p.ok:
+                self.pending.setdefault(p.mid, dict(call=self.mycall, mid=p.mid,
+                                                    size=p.usize, sender='?', subject='?'))
+        self._choice_props = props
+        self._state = _CHOOSING
+        self._choose(out)
+
+    def _choose(self, out):
+        props = self._choice_props
+        try:
+            selected = (self.receive.select(props, self.pending) if self.receive
+                        else {p.mid for p in props})
+        except ValueError as error:
+            self.log(f'{error}; deferring this batch')
+            selected = set()
+        if selected is None:
+            return False
+        self._choice_props = []
+        seen_now = set()
+        received = self.inbox_store.mids | {m.mid for m in self.inbox}
+        for p in props:
+            if p.ok and p.mid in received:
+                p.answer = _REJECT
+                self.inbox_store.discard_partial(p.mid)
+            elif p.mid not in selected:
+                p.answer = _DEFER
+            elif not p.ok:
                 p.answer = _DEFER        # a form we do not read; let it wait
             elif max(p.usize, p.csize) > MAX_MESSAGE:
                 # Deferred, not refused: `-` tells the far end we hold it, and
@@ -861,15 +978,21 @@ class B2FSession:
                 self.log(f"deferred {p.mid}: {p.usize} bytes ({p.csize} "
                          f"compressed) offered, "
                          f"{MAX_MESSAGE} is the most this station takes")
-            elif p.mid in received:
-                p.answer = _REJECT
             elif p.mid in seen_now:
                 p.answer = _DEFER        # duplicate within the block
             else:
-                p.answer = _ACCEPT
+                partial = self.inbox_store.partials.get(p.mid, b"")
+                if (len(partial) > p.csize or
+                        (len(partial) >= 6 and int.from_bytes(partial[2:6], 'little') != p.usize)):
+                    self.inbox_store.discard_partial(p.mid)
+                    partial = b""
+                p.partial = partial[:_MAX_OFFSET]
+                p.answer = "Y" if self.receive else _ACCEPT
+                if p.partial:
+                    p.answer = f"!{len(p.partial)}"
                 seen_now.add(p.mid)
         out += self._encode(["FS " + "".join(p.answer for p in props)])
-        self._rxq = [p for p in props if p.answer == _ACCEPT]
+        self._rxq = [p for p in props if p.answer in (_ACCEPT, "Y") or p.answer.startswith("!")]
         if self._rxq:
             self._begin_message()
             self._free_lines = 0
@@ -877,9 +1000,13 @@ class B2FSession:
         else:
             self._our_turn(out)
 
+        return True
+
     # -- receiving accepted messages -------------------------------------- #
     def _begin_message(self) -> None:
-        self._rx_data = bytearray()
+        self._rx_data = bytearray(self._rxq[0].partial)
+        # EOT checks only this session's transmitted suffix. decompress checks
+        # the stored prefix together with that suffix against the full CRC.
         self._rx_sum = 0
         self._rx_head = None
 
@@ -909,11 +1036,13 @@ class B2FSession:
             if len(fields) != 3 or fields[2] != b"" or not fields[1].isdigit():
                 self._fail(f"unreadable SOH header {header!r}")
                 return True
-            if int(fields[1]) != 0:
+            if int(fields[1]) != len(self._rxq[0].partial):
                 self._fail(f"message offered at offset {int(fields[1])}, "
-                           "none was requested")
+                           f"requested {len(self._rxq[0].partial)}")
                 return True
             self._rx_head = header
+            self._restart_open = bool(self._rxq[0].partial)
+            self.peer_progress += 1
             self.log(f"receiving [{fields[0].decode('ascii', 'replace')}]")
             return True
         if lead == STX:
@@ -922,15 +1051,27 @@ class B2FSession:
             n = buf[1] or 256
             if len(buf) < 2 + n:
                 return False
-            chunk = buf[2:2 + n]
+            chunk = bytes(buf[2:2 + n])
             del buf[:2 + n]
             prop = self._rxq[0]
-            if len(self._rx_data) + n > prop.csize:
+            # RMS Trimode opens a restart with the blob's six-byte CRC and
+            # length in a block of their own, then sends blob[offset:]; its
+            # EOT checksum covers both (VE3KPG 40 m, 2026-12-19 06:17Z: FS
+            # !499, a 6-byte block 7e0c c8300000, then 4159 of 4658 bytes).
+            # Pat sends only blob[offset:]. A block after the six shows they
+            # were the head; at EOT, see `_finish_message`.
+            first, self._restart_open = self._restart_open, False
+            self._restart_head = b""
+            if first and n == 6 and chunk.startswith(prop.partial[:6]):
+                self._restart_head = chunk
+            elif len(self._rx_data) + n > prop.csize:
                 self._fail(f"{prop.mid}: more than the proposed {prop.csize} "
                            "bytes arrived")
                 return True
-            self._rx_data += chunk
+            else:
+                self._rx_data += chunk
             self._rx_sum = (self._rx_sum + sum(chunk)) & 0xFF
+            self.peer_progress += 1
             return True
         if lead == EOT:
             if len(buf) < 2:
@@ -953,6 +1094,12 @@ class B2FSession:
 
     def _finish_message(self, cks: int, out: bytearray) -> None:
         prop = self._rxq[0]
+        # Six bytes held as a restart head and then EOT: they are the last of
+        # the blob when that is what makes it whole, and the head otherwise.
+        if len(self._rx_data) + len(self._restart_head) == prop.csize:
+            self._rx_data += self._restart_head
+        self._restart_head = b""
+        self.inbox_store.discard_partial(prop.mid)
         self.received_blocks.append((prop.mid, bytes(self._rx_data)))
         self._rx_head = None            # the EOT closed it, whatever the verdict
         if (self._rx_sum + cks) & 0xFF != 0:
@@ -968,7 +1115,11 @@ class B2FSession:
         except (LzhufError, MessageError) as e:
             self._fail(f"{prop.mid}: {e}")
             return
+        if msg.mid != prop.mid:
+            self._fail(f"envelope MID {msg.mid!r} does not match proposal MID {prop.mid!r}")
+            return
         self.inbox.append(msg)
+        self.inbox_store.mids.add(msg.mid)
         self.log(f"received {prop.mid}: {msg.subject!r}")
         self._rxq.pop(0)
         if self._rxq:

@@ -16,7 +16,7 @@ import time
 import numpy as np
 from scipy.special import logsumexp
 
-from . import p4c2, tablegen, p4coding, p4frame, p4long, p4normal, p4rx
+from . import p4c2, p4c2generated, tablegen, p4coding, p4frame, p4long, p4normal, p4rx
 from . import p4longdecode
 
 LEVELS = (6, 7, 8, 9, 10)
@@ -55,10 +55,7 @@ def geometry(speedlevel):
 @lru_cache(maxsize=1)
 def _tables():
     result = {"symbols": tablegen.p4_symbol_permutation()}
-    for sl, size in zip(LEVELS, SYSTEMATIC):
-        order = p4c2.permutation(size)
-        p4c2.validate(order, size)
-        result[f"c2_{sl}"] = order
+    for sl in LEVELS:
         points = tablegen.p4_constellation_points(sl)
         values = (points[:, 0].astype(float) + 1j * points[:, 1]) / tablegen.P4_POINT_SCALE
         result[f"points_{sl}"] = np.frombuffer(values.tobytes(), dtype=values.dtype)
@@ -70,7 +67,11 @@ def constellation(speedlevel):
 
 
 def component_permutation(speedlevel):
-    return _tables()[f"c2_{geometry(speedlevel).speedlevel}"]
+    return p4c2.permutation(geometry(speedlevel).systematic)
+
+
+def available(speedlevel):
+    return speedlevel == 5 or p4c2generated.cached(geometry(speedlevel).systematic)
 
 
 def symbol_permutation():
@@ -168,7 +169,9 @@ def build_members(observed):
         points = constellation(modulation)
         metrics = -abs(subset[:, None] - points)**2 / noise
         scores[modulation] = float(np.mean(logsumexp(metrics, axis=1) - np.log(len(points))))
-    ranked = [(scores[max(6, sl)], sl) for sl in range(5, 11)]
+    # Rule 1 / cache gate: an uncached profile cannot be decoded
+    # within a link slot; higher-level negotiation has no stock tape.
+    ranked = [(scores[max(6, sl)], sl) for sl in range(5, 11) if available(sl)]
     fields = {}
     members = []
     for _, sl in sorted(ranked, key=lambda row: (-row[0], row[1])):

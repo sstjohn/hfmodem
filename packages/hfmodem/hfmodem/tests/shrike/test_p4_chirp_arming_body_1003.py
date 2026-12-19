@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from hfmodem.shrike import onair, p4chirp, p4chirprx
-from hfmodem.shrike.p4receiver import Clock, Expect, P4Receiver
+from hfmodem.shrike.p4receiver import Clock, Expect, P4Receiver, NO_DECODE_REASON
 from hfmodem.shrike.p4turn import P4Turn, Proposal, State
 from hfmodem.tests.float_reference import fingerprint
 from hfmodem.tests.evidence import CAPTURES, require_input
@@ -150,10 +150,11 @@ def recorded(monkeypatch):
     result['headers'] = headers
     result['neutral_refusal_clock'] = refusal_clock
     result['arming_observations'] = observations
+    result['end_sample'] = streams[0].sample_now()
     return result, calls, deliver
 
 
-def assert_charged_chirp_receive(result, calls, delivered, neutral):
+def assert_charged_chirp_receive(result, calls, delivered, neutral, unread_onsets=()):
     complete = [row for row in result['heard']
                 if row['kind'] == 'chirp' and not row['provisional']]
     assert [row['onset_sample'] for row in complete] == list(STARTS)
@@ -169,10 +170,18 @@ def assert_charged_chirp_receive(result, calls, delivered, neutral):
     replies = [row['audio_start'] for row in result['emissions']
                if row['audio_start'] >= STARTS[0] and row['audio_start'] in ordinary]
     expected = [at+round(3.4*support.FS) for at in STARTS]
-    assert replies and set(replies) <= set(expected)
-    # Every chirp is the same c1 again, and each read copy draws the other word (mon 4068.219).
+    unread = [at+round(3.4*support.FS) for at in unread_onsets]
+    assert replies and set(replies) <= set(expected+unread)
+    for at in unread:
+        held = next(row for row in result['emissions'] if row['audio_start'] == at)
+        prior = max((row for row in result['emissions'] if row['audio_start'] < at),
+                    key=lambda row: row['audio_start'])
+        assert held['kind'] == 'word' and held['word'] == prior['word']
+    replies = [at for at in replies if at not in unread]
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: the same c1
+    # retains its first taking word through read and unread copies.
     words = [row['word'] for row in result['emissions'] if row['audio_start'] in replies]
-    assert all(a != b for a, b in zip(words, words[1:]))
+    assert words and len(set(words)) == 1
     assert set(expected[1:]) <= set(replies)
     assert expected[0] in replies or expected[1] in replies
     refusals = result['neutral_refusal_clock']
@@ -189,12 +198,25 @@ def assert_charged_chirp_receive(result, calls, delivered, neutral):
     assert len(ticks) == 5
     assert all(abs((right-left)-round(3.75*support.FS)) < 100
                for left, right in zip(ticks, ticks[1:]))
-    assert result['reason'] != 'peer silent'
-    assert delivered == [b'RMS Trimode 1.4.4.0\r\nW9SSJ has ', FIELD]
+    assert result['reason'] != NO_DECODE_REASON
+    # Rule 7: the c1 chirps behind the shorts re-send the body from byte 0.
+    assert delivered == [b'RMS Trimode 1.4.4.0\r\nW9SSJ has ']
     # The next complete local copy is unread; the final marker is truncated.
     assert not any(abs(row['onset_sample']-1428792) < 100 for row in complete)
     assert any(row['kind'] == 'chirp' and row['provisional']
                and abs(row['onset_sample']-2148862) < 100 for row in result['heard'])
+
+
+def owed_answer(row):
+    facts, held = row['facts'], row['held']
+    return (facts['kind'] == 'word' and facts['state'] == 'IRS_ANSWER'
+            and facts['current_slot_accepted']
+            and facts['current_slot'] is not None
+            and facts['accepted_target'] == facts['current_slot']
+            and held is not None and held['answer'] == facts
+            and not held.get('acknowledged', False)
+            and held['answer']['receive_epoch'] == row['epoch']
+            and held['generation'] == row['generation'])
 
 
 def assert_proposal_admission(result, neutral, refused):
@@ -209,6 +231,7 @@ def assert_proposal_admission(result, neutral, refused):
     observations = iter(result['arming_observations'])
     pending = next(observations, None)
     neutral_outcomes, neutral_refusals, clocks, physical_starts = [], [], [], []
+    owed_refusals = []
     register = None
     for index, decision, outcomes in decisions:
         rows = []
@@ -281,7 +304,10 @@ def assert_proposal_admission(result, neutral, refused):
         else:
             assert [row['stage'] for row in rows] == [
                 'eligible', 'admission', 'refusal'], rows
-            assert len(gates) == 1 and is_neutral, rows
+            # WHY: VE3KPG 15:32Z/15:45Z on 12-15 showed a decoded late short
+            # is owed its taking word (rule 3, rows 33-34); rule 1 still
+            # requires refusal past physical admission.
+            assert len(gates) == 1 and (is_neutral or owed_answer(first)), rows
             assert outcome['event'] == 'Refused' and outcome['reason'] == 'deadline'
             assert outcome['state'] == facts['state']
             refusal = rows[-1]
@@ -289,10 +315,15 @@ def assert_proposal_admission(result, neutral, refused):
             refusal_margin = due-refusal['notice']-refusal['now']
             assert refusal_margin < 0, refusal
             record = dict(record, reason='deadline')
-            neutral_refusals.append(record)
-            clocks.append(dict(record, now_sample=refusal['now'],
-                               key_notice=refusal['notice'],
-                               margin_samples=refusal_margin))
+            if is_neutral:
+                neutral_refusals.append(record)
+                clocks.append(dict(record, now_sample=refusal['now'],
+                                   key_notice=refusal['notice'],
+                                   margin_samples=refusal_margin))
+            else:
+                assert outcome == dict(event='Refused', kind='word', at=due,
+                                       reason='deadline', state='IRS_ANSWER')
+                owed_refusals.append(outcome)
     assert pending is None, pending
     assert neutral_outcomes == neutral
     assert neutral_refusals == refused
@@ -301,6 +332,7 @@ def assert_proposal_admission(result, neutral, refused):
     assert [row['audio_start'] for row in result['emissions'][1:]] == physical_starts
     assert all(row['proposed_at'] == row['keyed_at'] == row['audio_start']
                for row in result['emissions'][1:])
+    return owed_refusals
 
 
 def assert_word_waveforms(result, waves, pin):
@@ -323,8 +355,10 @@ def test_none_body_driver_receives_chirps_with_charged_work(monkeypatch):
         result, calls, delivered = recorded(monkeypatch)
     pins = json.loads((Path(__file__).with_name('fixtures')/
                        'nak-stack1003e-controls.json').read_text())['onair-1003-1110']
-    assert_proposal_admission(result, neutral, refused)
-    assert_charged_chirp_receive(result, calls, delivered, neutral)
+    owed = assert_proposal_admission(result, neutral, refused)
+    assert_charged_chirp_receive(
+        dict(result, events=[e for e in result['events'] if e not in owed]),
+        calls, delivered, neutral)
     # Both real ACKs and neutral requests key the frozen X27 waveform; only
     # whether the keyed slot was accepted distinguishes the two, never the word's name.
     assert_word_waveforms(result, waves, pins['word_waveform'])
@@ -456,16 +490,22 @@ def test_charged_chirp_without_neutral_requests_keeps_original_receive(monkeypat
         result, calls, delivered = recorded(monkeypatch)
     assert neutral == []
     assert result['neutral_refusal_clock'] == []
-    # Without the neutral requests an unread slot still keys the previous
-    # word (turn table row 34); a guaranteed word the read left too late is
-    # the only refusal, and each follows its KeyGuarantee within the slot.
     guaranteed = [e['at'] for e in result['events'] if e['event'] == 'KeyGuarantee']
     late = [e for e in result['events'] if e['event'] == 'Refused']
+    owed = {row['due'] for row in result['arming_observations']
+            if row['stage'] == 'eligible' and owed_answer(row)}
+    # WHY: VE3KPG 15:32Z/15:45Z on 12-15 showed a decoded late short
+    # is owed its taking word (rule 3, rows 33-34); rule 1 still requires
+    # refusal past physical admission.
     assert all(e['kind'] == 'word' and e['reason'] == 'deadline'
-               and any(0 < e['at'] - at <= round(1.25 * support.FS) for at in guaranteed)
+               and (e['at'] in owed or any(
+                   0 < e['at'] - at <= round(1.25 * support.FS) for at in guaranteed))
                for e in late)
     result = dict(result, events=[e for e in result['events'] if e not in late])
-    assert_charged_chirp_receive(result, calls, delivered, neutral)
+    # Class B, rule 1 / row 34, onair-1003-1110's unread 1428792 head:
+    # its physical answer keeps the previous word. The old omitted-slot
+    # expectation had no stock authority; read copies still change words.
+    assert_charged_chirp_receive(result, calls, delivered, neutral, (1428792,))
 
 
 def test_recording_pin_fails_with_previous_transmit_option_gate(monkeypatch):
@@ -480,7 +520,20 @@ def test_recording_pin_fails_with_previous_transmit_option_gate(monkeypatch):
     result, calls, delivered = recorded(monkeypatch)
     assert not calls
     assert not [row for row in result['heard'] if row['kind'] == 'chirp']
-    assert result['reason'] == 'peer silent'
+    # Row 34, onair-1003-1110: the disabled decoder loses the chirp
+    # heads, so its no-decode limit ends the link before the final chirp.
+    # An independent enabled reader must still acquire that recorded head.
+    assert result['reason'] == NO_DECODE_REASON
+    onset = 2148862
+    audio = onair.session.load_wav(str(CAPTURES / 'onair-1003-1110/stream.flac'), support.FS)
+    rx = P4Receiver(support.FS, admitted=True, chirp=True)
+    rx.expected = True
+    rx.clock = Clock(Expect.PACKET, onset, .330, 1.25, 2.13481)
+    origin = onset - 2400
+    end = onset + round(.81 * support.FS)
+    rx.read_partial(audio[origin:end], origin, deadline=end)
+    assert rx.has_chirp_header(onset)
+    assert result['end_sample'] < onset
     assert delivered == [b'RMS Trimode 1.4.4.0\r\nW9SSJ has ']
 
 

@@ -166,7 +166,12 @@ def test_final_codeword_work_cannot_cross_publication_limit(monkeypatch):
     obs = Observation(Kind.LONG, FS, 0, FS, FS, 3.28, 0., .9,
                       provisional=True, placed=True)
     job = rx._start_long((FS, 0., 'sf16'), (member,), obs)
-    assert rx._advance_long(job) is None
-    assert job['result'].frame == frame and job['obs'].frame is None
+    # Rows 7/35, WS8EOC 18:21Z 49.760: finalization past the publication
+    # limit returns history, without publishing or renewing that limit.
+    history = rx._advance_long(job)
+    assert history is job['obs'] and history.late_decode
+    assert job['result'].frame == frame and job['obs'].frame == frame
+    assert rx.observations == [] and rx.registrations == []
+    assert not rx.long_deadline().publishable()
     assert next(iter(rx._remembered_longs.values()))[0] == frame
     assert rx.live_events[-1]['crc_valid'] and not rx.live_events[-1]['timely']

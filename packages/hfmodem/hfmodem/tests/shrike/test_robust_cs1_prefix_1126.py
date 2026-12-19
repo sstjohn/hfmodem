@@ -92,7 +92,7 @@ def test_bridge_reads_gateway_cs1_at_live_cut(gateway_tape, missing):
             assert got and {c.entry for c in got} == {0}, (name, slot, missing)
             assert all(c.errors == 0 and robust.P2_PREFIX_BITS <= c.bits <= 20 for c in got)
             if missing == INPUT_LATENCY_N:
-                assert got[0].bits == robust.P2_PREFIX_BITS
+                assert got[0].bits == 18
                 assert max(c.bits for c in got) < p2rx.CS_BITS
     assert rows == [(slot, 'P2', 0) if slot in TAPES[name] else
                     (slot, 'P2', 4) if slot in CS5_SLOTS[name] else (slot, None, None)
@@ -157,12 +157,12 @@ def test_bridge_observation_cannot_confirm_the_next_entry6(swapped, bits, observ
 
 @pytest.mark.parametrize('entry', [0, 6], ids=['cs1', 'entry6'])
 @pytest.mark.parametrize('swapped', [False, True], ids=['home', 'swapped'])
-@pytest.mark.parametrize('bits', [17, 18, 19])
+@pytest.mark.parametrize('bits', [16, 17, 18])
 def test_bridge_prefix_threshold_and_grant_confirmation(entry, swapped, bits):
-    """Both restricted entries start at 18 exact bits, in either arrangement.
+    """Both restricted entries start at 17 exact bits, in either arrangement.
 
     A single entry 6 still cannot grant: the next slot must confirm its phase.
-    Seventeen bits cannot stop an opening or establish a grant candidate.
+    Sixteen bits cannot stop an opening or establish a grant candidate.
     """
     bridge = robust.Bridge('W9SSJ', round(.991 * FS))
     end = READ_CUT - INPUT_LATENCY_N + round((bits - 18) * FS / p2rx.SYMBOL_RATE)
@@ -187,7 +187,7 @@ def test_bridge_prefix_threshold_and_grant_confirmation(entry, swapped, bits):
 
 
 def _no_false_p2(bridge, window, origin, boundary, slot, *, cs5=False):
-    """Guard CS1, CS2 and entry 6 through the bridge and its 18-bit reader."""
+    """Guard CS1, CS2 and entry 6 through the bridge and its 17-bit reader."""
     bridge.read(window, origin, boundary, slot)
     row = bridge.heard[-1]
     assert row['form'] != 'P2' or (cs5 and row['entry'] == 4), row
@@ -216,7 +216,7 @@ def test_shipped_no_answer_tape_never_claims_cs1_cs2_or_entry6():
 
 
 def test_shipped_p3_traffic_never_claims_cs1_cs2_or_entry6():
-    """The invite_1123 traffic guard includes P2 CS2 and entry 6 at 18 bits.
+    """The invite_1123 traffic guard includes P2 CS2 and entry 6 at 17 bits.
 
     Every 10 ms covers the P3 CS1/CS2/CS4 words and their partial tails in
     both arrangements; these are P3 controls, never P2 CS1, CS2 or entry 6.

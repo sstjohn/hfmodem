@@ -240,8 +240,8 @@ def _rigged(monkeypatch):
 def test_a_qsy_the_rig_did_not_take_is_never_keyed_over(monkeypatch):
     """PACTOR's refusal, now besra's. On 2026-08-13 four ARDOP attempts went out
     on whatever dial the previous run left — across the PACTOR channels — while
-    the log printed the dial besra *wanted*. The operator caught it by watching
-    the rig; nothing in any log would have. So the dial is read back after the
+    the log printed the dial besra *wanted*. It was caught by watching the
+    rig; nothing in any log would have. So the dial is read back after the
     set, and a rig that reports a different frequency is not keyed, in the words
     shrike's QSY gate uses."""
     from hfmodem.besra.host import run_server

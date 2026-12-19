@@ -3,12 +3,15 @@
 """Real host grammar and controller adapter, entirely in-memory streams."""
 import pytest
 from threading import Event, Thread, get_ident
+from types import SimpleNamespace
 
 from hfmodem.contact import chat_state as s
 from hfmodem.contact import vchat as v
 from hfmodem.contact.chat_controller import Controller
 from hfmodem.contact.chat_session import SessionAdapter
 from hfmodem.contact.data_writer import DataWriter
+from hfmodem.kestrel.broadcast import encode_ui
+from hfmodem.kestrel.host.kiss_tx import KissTxQueue
 from hfmodem.kestrel.host.vara_modem import PayloadBoundary
 from hfmodem.kestrel.vara.ledger import PayloadLedger
 from hfmodem.station.chat import PrivateSession, ReceiveSink
@@ -43,13 +46,111 @@ class Modem:
 def bridge():
     desk = Desk(loc='EN63BC')
     modem, fence = Modem(), Fence()
+    modem.kiss_tx_queue = KissTxQueue(clock=lambda: desk.host.now)
     command = Socket(lambda payload: desk.host.command.incoming.append(payload))
     data = Socket(lambda payload: desk.host.data.incoming.append(payload))
     host = PrivateSession(command, data, modem, fence=fence)
     modem.start(host)
     desk.host.command.respond = lambda payload: host._dispatch(payload.decode().rstrip('\r'))
     desk.host.client.beacon_submit = host.beacon_submit
+    desk.host.client.broadcast_submit = host.broadcast_submit
     return desk, host, modem, fence
+
+
+def test_station_all_cf_writes_ax25_and_waits_for_modem_delivery(monkeypatch):
+    import numpy as np
+    from hfmodem.kestrel.host.vara_modem import VaraHostModem
+    from hfmodem.kestrel.tx import broadcast
+    from hfmodem.kestrel.tx.ui import KissTxDisposition
+    from hfmodem.tests.kestrel.test_compression import IO
+
+    desk, host, modem, fence = bridge()
+    sent = []
+    transport = IO()
+    transport.tx = sent.append
+    native = VaraHostModem(transport, kiss_tx_queue=modem.kiss_tx_queue)
+    host._modem = native
+    native.start(host)
+    native.poll()
+    monkeypatch.setattr(broadcast, 'synth_broadcast', lambda _: np.zeros(8))
+    try:
+        desk.do('/all cf')
+        desk.session.command('/all https://hfmodem.ssj.lol')
+        desk.tick()
+        assert desk.host.client.kiss_socket is None
+        assert len(native.kiss_tx_queue) == 1 and not sent
+        assert desk.session.broadcast.phase == 'written; no matching transmission observed yet'
+        assert not any('no KISS port' in line for line in desk.said)
+        desk.host.now += 2
+        head = native.kiss_tx_queue.claim()
+        assert head.value.ax25() == encode_ui('W9SSJ', 'ALL', b'https://hfmodem.ssj.lol')
+        native.kiss_tx_queue.finish(head, KissTxDisposition.CONTENDED)
+        native.service_kiss_queue()
+        desk.tick()
+        assert sent and not native.kiss_tx_queue
+        assert not desk.session.broadcast.active
+        assert desk.session.broadcast.possibly_outstanding == 0
+        assert any('matching this frame followed; remote reception is unconfirmed' in line
+                   for line in desk.said)
+        assert not desk.host.data.sent
+    finally:
+        native.stop()
+        native.poll()
+
+
+@pytest.mark.parametrize('stage', ['before-write', 'waiting'])
+def test_station_broadcast_cancellation_does_not_resubmit_or_abort(stage):
+    desk, host, modem, fence = bridge()
+    desk.do('/all cf')
+    desk.session.command('/all hello')
+    if stage == 'waiting':
+        desk.tick()
+    desk.session.command('/stop')
+    desk.drive()
+    assert len(modem.kiss_tx_queue) == int(stage == 'waiting')
+    assert desk.session.broadcast.possibly_outstanding == int(stage == 'waiting')
+    assert not desk.session.broadcast.active and 'ABORT' not in desk.sent
+
+
+@pytest.mark.parametrize('guard', ['fence', 'retired', 'closed', 'full'])
+def test_station_broadcast_submission_rechecks_authority_and_attachment(guard):
+    desk, host, modem, fence = bridge()
+    if guard == 'fence':
+        fence.live = False
+    elif guard == 'retired':
+        host.submitter_live = False
+    elif guard == 'closed':
+        host._closed = True
+    else:
+        modem.kiss_tx_queue.limit = 0
+    with pytest.raises(v.HostError, match='revoked|retired|refused'):
+        host.broadcast_submit(1, encode_ui('W9SSJ', 'ALL', b'hello'))
+    assert not modem.kiss_tx_queue
+
+
+def test_station_broadcast_rechecks_fence_after_acquiring_operation_lock():
+    desk, host, modem, fence = bridge()
+    errors = []
+    entered = Event()
+    lock = host._operation_lock
+    def acquire(*args):
+        entered.set()
+        return lock.acquire(*args)
+    host._operation_lock = SimpleNamespace(acquire=acquire, release=lock.release)
+    def submit():
+        try:
+            host.broadcast_submit(1, encode_ui('W9SSJ', 'ALL', b'hello'))
+        except BaseException as error:
+            errors.append(error)
+    with lock:
+        worker = Thread(target=submit)
+        worker.start()
+        assert entered.wait(1)
+        fence.live = False
+    worker.join(2)
+    assert not worker.is_alive()
+    assert len(errors) == 1 and 'revoked' in str(errors[0])
+    assert not modem.kiss_tx_queue
 
 
 def test_listen_off_keeps_cq_sn_bitrate_visible_through_controller():

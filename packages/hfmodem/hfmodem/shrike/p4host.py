@@ -3,7 +3,7 @@
 """P4 transparent source stream and ownership of bytes lent by the ARQ."""
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from copy import deepcopy
 
 from . import compress, spec
@@ -29,6 +29,13 @@ def _admitted_extension(status, data):
             and data.startswith(b"\x01\x01\x01"))
 
 
+def _echo(field, body):
+    """How many leading bytes of `field` re-send `body` from byte zero."""
+    if field.startswith(body):
+        return len(body)
+    return len(field) if body.startswith(field) else 0
+
+
 def observed_extension(frame):
     return _admitted_extension(frame.status, frame.data)
 
@@ -46,6 +53,9 @@ class _Credit:
     cursor: int = 0
     held: bytes = b''
     expected_counter: int | None = None
+    # Rule 7: behind robust shorts the matched bytes are the body again,
+    # never held for release as new source.
+    repeat: bool = False
 
     @property
     def live(self):
@@ -74,11 +84,14 @@ class P4Host:
         self._source_width = 0
         self._covered = b''
         self._resegmented = False
+        self._shorts = []
+        self._body = None
+        self._source_suspended = False
 
     def candidate(self, receipt, prefix, provenance):
         if receipt in self._receipts:
             return
-        if not 1 <= len(prefix) <= 31 or provenance not in ('opening', 'changeover'):
+        if not 1 <= len(prefix) <= 31 or provenance not in ('opening', 'changeover', 'body'):
             raise ValueError('invalid BODY credit candidate')
         if self.failure:
             raise P4StreamFailure(self.failure)
@@ -86,6 +99,7 @@ class P4Host:
             raise ValueError('cancel the previous BODY receipt before registering another')
         self._receipts[receipt] = _Credit(bytes(prefix), provenance)
         self._active = receipt
+        self._body = bytes(prefix)
         if provenance == 'changeover':
             self._changeover_receipt = receipt
 
@@ -149,7 +163,8 @@ class P4Host:
             raise P4LateFrame
         fields = ('last', 'last_credit', 'result', 'supervisor', '_receipts', '_active',
                   '_changeover_receipt', '_legacy_serial', 'failure', '_source_kind',
-                  '_source_counter', '_source_width', '_covered', '_resegmented')
+                  '_source_counter', '_source_width', '_covered', '_resegmented', '_shorts',
+                  '_body', '_source_suspended')
         saved = {name: deepcopy(getattr(self, name)) for name in fields}
         if journal is None:
             journal = dict(token=token, done=[], admit=admit)
@@ -243,17 +258,43 @@ class P4Host:
         payload, released = self._cancel(receipt)
         return self._result(receipt, before, delivery=payload, released=released, reason=reason)
 
-    def end_epoch(self, epoch, reason, *, terminal=False, admit=None):
-        return self._guarded(("end-epoch", epoch),
-            lambda: self._end_epoch(epoch, reason, terminal=terminal), admit)
+    def begin_epoch(self, epoch):
+        receipt = self._active
+        if receipt is not None and receipt.epoch != epoch:
+            # The new answer epoch inherits unresolved source,
+            # not the old epoch's answer authority (WS8EOC 12-11 06:02Z).
+            self._rebind(replace(receipt, epoch=epoch))
+        return self._active
 
-    def _end_epoch(self, epoch, reason, *, terminal=False):
+    def _rebind(self, receipt):
+        previous = self._active
+        if receipt == previous:
+            return
+        self._receipts[receipt] = replace(self._receipts[previous])
+        self._retire(previous, 'superseded')
+        self._active = receipt
+        if self._receipts[receipt].provenance == 'changeover':
+            self._changeover_receipt = receipt
+
+    def end_epoch(self, epoch, reason, *, terminal=False, preserve_source=False, admit=None):
+        return self._guarded(("end-epoch", epoch),
+            lambda: self._end_epoch(epoch, reason, terminal=terminal,
+                                    preserve_source=preserve_source), admit)
+
+    def _end_epoch(self, epoch, reason, *, terminal=False, preserve_source=False):
         receipt = self._active
         if receipt is not None and receipt.epoch != epoch:
             raise ValueError('cannot end a different active receive epoch')
-        result = self.cancel(receipt, reason)
+        # Rule 7: a local turn cannot retire unresolved peer
+        # source (WS8EOC-80 12-11 06:02Z; byte-ledger gate).
+        result = (self._result(receipt, len(self._receipts[receipt].held), reason=reason)
+                  if preserve_source and not terminal and receipt is not None
+                  else self.cancel(receipt, reason))
+        self._source_suspended = preserve_source and not terminal and receipt is not None
         self.last = None
         self._reset_source()
+        if not self._source_suspended:
+            self._body = None
         if terminal and result.incomplete and self.failure is None:
             self.failure = reason + '; incomplete supervisor source'
         return result
@@ -263,23 +304,78 @@ class P4Host:
         self._source_width = 0
         self._covered = b''
         self._resegmented = False
+        self._shorts = []
 
-    def _counted_source(self, kind, counter, field):
+    def peer_short(self, counter):
+        """A robust short read between counted packets, or after a body, holds
+        its counter in the sender's sequence; the packet after it carries
+        that counter."""
+        if ((self._source_counter is not None or self._body is not None)
+                and self._shorts[-1:] != [counter]):
+            self._shorts.append(counter)
+
+    def _walk(self, counter, covered, field):
+        """'same' or 'advance' for a packet behind robust shorts, else None.
+
+        Rule 4 / row 12: refused bytes go on behind shorts, the first one
+        counter past the refused packet (S1 92.100 c1 -> v8 c2, v59 c3, long
+        c3; K4MSU-80 12-19 04:46Z c2 -> v43 c3, v42 c0, normal c0). The
+        refused packet is the last taken one again or the one after it."""
+        if self._shorts[-1:] != [counter]:
+            # The packet after a short carries its counter; any other counter
+            # means a packet went unread.
+            return None
+        refused = (self._shorts[0]-1-self._source_counter) % 4
+        take = min(len(field), len(covered))
+        replay = take and field[:take] == covered[:take]
+        if refused == 1:
+            if replay:
+                # A missed first short could hide a replay of taken bytes.
+                self.failure = 'ambiguous P4 source replay: counter gap'
+                raise P4StreamFailure(self.failure)
+            return 'advance'
+        return 'same' if refused == 0 and (replay or not covered or not field) else None
+
+    def _counted_source(self, kind, counter, field, wire_width):
         covered = self._covered
         same = counter == self._source_counter
         advance = (self._source_counter is not None
                    and counter == (self._source_counter+1) % 4)
         unresolved = len(covered) > self._source_width
+        # Rows 11/12, rule 4: a fail-down recuts outstanding bytes; its
+        # counter need not name the original cut. WS8EOC-80 12-17 14:14Z
+        # SL6 c0 -> SL5 c1 starts at source offset 203. A complete, unique
+        # smaller long field anchors that offset even if its c0 went unread.
+        # Equal text in an ordinary next packet is still new source.
+        recut = None
+        if (not same and kind == self._source_kind == Kind.LONG
+                and not unresolved and 0 < len(field) == wire_width < self._source_width):
+            offset = covered.find(field)
+            if offset >= 0 and covered.find(field, offset+1) < 0:
+                recut = offset
         take = min(len(field), len(covered))
-        # A format change can restart the source at a different counter after
-        # intervening speed controls. Require the entire retained prefix, not
-        # a suffix/text overlap, before crediting a counter-gap replay.
-        restart = (kind != self._source_kind and self._source_width > 0
+        # Row 12, rule 4: a packet-kind change can restart the source after
+        # intervening speed controls. That path requires the retained prefix
+        # before crediting a counter-gap replay.
+        restart = (recut is not None or kind != self._source_kind and self._source_width > 0
                    and (advance and len(field) >= self._source_width
                         and field[:take] == covered[:take]
                         or not advance and len(field) >= len(covered)
                         and field.startswith(covered)))
-        if advance and not restart:
+        walk = (None if self._source_counter is None or same or advance or restart
+                else self._walk(counter, covered, field))
+        same, advance = same or walk == 'same', advance or walk == 'advance'
+        if self._source_counter is not None and not (same or advance or restart):
+            # Rows 1/6, rule 4: new source advances one counter; a recut
+            # retains its prefix. N5TRS 12-16 22:00Z c0 -> c2 loses c1.
+            missing = ', '.join(f'c{(self._source_counter+i) % 4}'
+                                for i in range(1, (counter-self._source_counter) % 4))
+            self.failure = (f'P4 receive gap: {missing} missing between '
+                            f'c{self._source_counter} and c{counter}; message incomplete')
+            raise P4StreamFailure(self.failure)
+        if recut is not None:
+            covered = covered[recut:]
+        elif advance and not restart:
             covered = covered[self._source_width:]
         take = min(len(field), len(covered))
         compatible = field[:take] == covered[:take]
@@ -295,7 +391,7 @@ class P4Host:
                                 if same or advance else 'ambiguous P4 source replay: counter gap')
                 raise P4StreamFailure(self.failure)
             if self._source_counter is not None:
-                reason = 'unclassified same-counter source' if same else 'unclassified counter gap'
+                reason = 'unclassified same-counter source'
             novel, covered, take = field, field, 0
             self._resegmented = False
             continuation = False
@@ -303,16 +399,18 @@ class P4Host:
         self._source_counter = counter
         self._source_width = len(field)
         self._covered = covered
+        self._shorts = []
         return novel, take, continuation, reason
 
-    def accept(self, frame, *, opening_prefix=None, changeover=False, counted=False,
-               receipt_context=None, admit=None):
+    def accept(self, frame, *, opening_prefix=None, body_long=False, changeover=False,
+               counted=False, receipt_context=None, admit=None):
         return self._guarded(('accept', frame.status.byte, frame.data),
-            lambda: self._accept(frame, opening_prefix=opening_prefix, changeover=changeover,
-                                 counted=counted, receipt_context=receipt_context), admit)
+            lambda: self._accept(frame, opening_prefix=opening_prefix, body_long=body_long,
+                                 changeover=changeover, counted=counted,
+                                 receipt_context=receipt_context), admit)
 
-    def _accept(self, frame, *, opening_prefix=None, changeover=False, counted=False,
-                receipt_context=None):
+    def _accept(self, frame, *, opening_prefix=None, body_long=False, changeover=False,
+                counted=False, receipt_context=None):
         context_receipt = receipt_context.receipt if receipt_context else None
         receipt = self._active if self._active is not None else context_receipt
         credit = self._receipts.get(receipt)
@@ -331,11 +429,42 @@ class P4Host:
                       f"prefix {prefix.hex()}")
             payload, released = self._cancel(receipt)
             self._result(receipt, before, delivery=payload, released=released, reason=reason)
+            # Source we cannot read stands between any shorts and what follows.
+            self._shorts, self._body = [], None
             if self.terminal:
                 self.failure = reason
             raise P4StreamFailure(reason)
         identity = (status.byte, frame.data)
         kind = receipt_context.kind if receipt_context else Kind.NORMAL if counted else None
+        if (kind == Kind.BODY and status.protocol in (0, 2)
+                and credit is not None and credit.live
+                and status.counter == receipt.identity[0] & 3
+                and source_payload(status, field) == credit.prefix):
+            # Rule 7: this unresolved BODY is a retry, even
+            # across our acquisition; a spent receipt cannot suppress a new write.
+            if not self._source_suspended:
+                self._result(receipt, before, delivery=None, duplicate=True,
+                             replayed=len(credit.prefix))
+                return None
+            if context_receipt is not None:
+                self._rebind(context_receipt)
+                receipt = context_receipt
+                credit = self._receipts[receipt]
+            credit.cursor, credit.held, credit.expected_counter = 0, b'', None
+            if credit.state == 'matching':
+                credit.state = 'armed'
+            self.last = identity
+            self._source_suspended = False
+            self._reset_source()
+            self._result(receipt, before, delivery=b'', duplicate=True,
+                         replayed=len(credit.prefix))
+            return b''
+        self._source_suspended = False
+        # Rule 7: shorts after a body re-send its bytes from byte 0 in the
+        # form they announce (N5TW-20 12-19 15:16Z: c0 body, v5, v52, then
+        # a c2 chirp carrying its first 22 bytes).
+        shorts = self._shorts
+        behind = bool(shorts) and self._body is not None
         # Chirps carry the same counted source, even when a long field is
         # retransmitted as several 22-byte fields. Opening BODY credit has its
         # own receipt/counter rules below and must resolve before this history.
@@ -356,7 +485,8 @@ class P4Host:
         field = source_payload(status, field)
         replayed, continuation, source_reason = 0, False, None
         if counted_source:
-            field, replayed, continuation, source_reason = self._counted_source(kind, status.counter, field)
+            field, replayed, continuation, source_reason = self._counted_source(
+                kind, status.counter, field, len(frame.data))
         new = len(field)
         payload, released, committed = b'', 0, 0
         interrupted, reason = False, None
@@ -364,23 +494,36 @@ class P4Host:
             matching = credit.state == 'matching'
             chirp = (kind == Kind.CHIRP and context_receipt == receipt
                      and status.protocol == 3)
-            if chirp and (matching or credit.state == 'armed' and status.byte == 0x61):
-                expected = credit.expected_counter if matching else 1
+            if chirp and (matching or not status.extended
+                          and (credit.state == 'armed' or behind)):
+                # The first chirp carries the last short's counter; an armed
+                # credit with none read is c1.
+                expected = (credit.expected_counter if matching
+                            else shorts[-1] if shorts else 1)
                 remaining = credit.prefix[credit.cursor:]
                 take = min(len(field), len(remaining))
                 if status.counter == expected and field[:take] == remaining[:take]:
                     credit.state = 'matching'
+                    credit.repeat = credit.repeat or behind
                     self._changeover_receipt = None
                     credit.expected_counter = (status.counter+1) % 4
                     credit.cursor += take
-                    credit.held += field[:take]
+                    if not credit.repeat:
+                        credit.held += field[:take]
                     if field and credit.cursor == len(credit.prefix):
                         committed = len(credit.prefix)
                         credit.held = b''
                         self._retire(receipt, 'committed')
+                        if field[take:]:
+                            self._body = None
                         payload = self._feed(field[take:])
-                    self._result(receipt, before, delivery=payload, committed=committed)
+                    self._result(receipt, before, delivery=payload, committed=committed,
+                                 replayed=take)
                     return payload
+                if behind and field and _echo(field, credit.prefix):
+                    self._result(receipt, before, delivery=b'', duplicate=True,
+                                 replayed=len(field))
+                    return b''
                 interrupted = True
                 reason = 'counter gap' if status.counter != expected else 'prefix mismatch'
             elif matching or kind == Kind.CHIRP:
@@ -400,7 +543,20 @@ class P4Host:
             elif counted or kind in (Kind.NORMAL, Kind.LONG) or opening_prefix is not None:
                 legacy_changeover = self._changeover_receipt == receipt and counted
                 self._retire(receipt, 'spent')
-                if (opening_prefix is not None and len(opening_prefix) == 31
+                if body_long and kind == Kind.LONG and (
+                        status.counter == 2 or credit.provenance == 'body'):
+                    # Row 14 / rule 7: the announced c2 long repeats its
+                    # BODY from byte zero; a differing head owns new source.
+                    # A BODY read behind our grant restarts in c2 or c1
+                    # (VE3KPG-80 12-18 07:12Z and 07:13Z).
+                    if field.startswith(credit.prefix):
+                        committed = len(credit.prefix)
+                        field = field[committed:]
+                        replayed += committed
+                        new -= committed
+                    else:
+                        reason = 'BODY-to-long prefix mismatch'
+                elif (opening_prefix is not None and len(opening_prefix) == 31
                         and not status.extended and status.counter == 1
                         and status.protocol != 1 and len(frame.data) > 31
                         and field.startswith(credit.prefix) and credit.prefix == opening_prefix):
@@ -415,10 +571,20 @@ class P4Host:
                 and len(frame.data) > 31 and field.startswith(opening_prefix)):
             committed = 31
             field = field[31:]
+        if behind and not (continuation or committed) and field and (
+                echo := _echo(field, self._body)):
+            # Behind its shorts the body's bytes are a repeat, whether its
+            # credit is live or already resolved.
+            field = field[echo:]
+            replayed += echo
+            new -= echo
+            reason = None
         if changeover and field and self._active is not None:
             flushed, extra = self._cancel(self._active)
             payload += flushed
             released += extra
+        if field:
+            self._body = None
         payload += self._feed(field)
         if changeover and field:
             new_receipt = context_receipt

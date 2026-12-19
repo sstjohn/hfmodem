@@ -122,7 +122,9 @@ def test_the_first_pactor3_field_after_the_entry_is_idle_fill():
     assert not any(payload for payload in keyed.p3)
 
 
-def test_a_peer_that_never_reads_the_new_waveform_is_bounded():
+def test_a_peer_that_never_reads_the_first_field_keeps_established_p3():
+    """The entry's answer established PACTOR-3, so the unread-rung bound has no
+    rung to retreat to: it says so once and the link keeps repeating."""
     host, keyed = unread_announcement()
     said = []
     host.log = said.append
@@ -131,34 +133,14 @@ def test_a_peer_that_never_reads_the_new_waveform_is_bounded():
     host.tick()                             # ...and the slot behind it gets one
     for _ in range(LONG_TRAIN):
         host.on_rx_event(cs_event(arq.CS_ACK, Protocol.PACTOR3))  # held CS1 = repeat
-        if host.protocol is Protocol.PACTOR1:
-            break
-    assert host.protocol is Protocol.PACTOR1
-    assert any(f"asked {arq.UNREAD_RUNG_REPEATS + 1} times for the first "
-               f"PACTOR-3 data packet" in line for line in said)
-    assert len(keyed.p3) == 2 + arq.UNREAD_RUNG_REPEATS
-    # Nothing is owed on the retreat: the grant answered the announcement and
-    # every packet behind it was idle, so no user byte went unacknowledged.
+    assert host.protocol is Protocol.PACTOR3 and not host._ruled_out
+    assert [line for line in said if "cannot fall back" in line] == [
+        f"the peer read the entry packet and then asked {arq.UNREAD_RUNG_REPEATS + 1} "
+        "times for the first PACTOR-3 data packet behind it without acknowledging "
+        "one; established PACTOR-3 cannot fall back"]
+    assert len(keyed.p3) == 2 + LONG_TRAIN
     assert not host.arq._inflight.payload and not host.arq._outbuf
     assert not any(keyed.p3)
-
-
-def test_the_retreat_is_not_a_verdict_and_a_second_grant_is_taken():
-    """Sixteen cycles of a fade says nothing about what a station can decode,
-    so PACTOR-3 stays open and `_grant_taken` comes back off its latch."""
-    host, keyed = unread_announcement()
-    host.on_rx_event(grant())
-    host.on_rx_event(cs_event(arq.CS_ACK, Protocol.PACTOR3))
-    host.tick()
-    for _ in range(LONG_TRAIN):
-        host.on_rx_event(cs_event(arq.CS_ACK, Protocol.PACTOR3))
-        if host.protocol is Protocol.PACTOR1:
-            break
-    assert host.protocol is Protocol.PACTOR1 and not host._ruled_out
-    keyed.packets.clear()
-    host.on_rx_event(grant())
-    assert host.protocol is Protocol.PACTOR3 and host.arq.entry_pending
-    assert keyed.p3 == [b""]
 
 
 @pytest.mark.parametrize('stall_repeats', [6, arq.UNREAD_RUNG_REPEATS + 2])
@@ -180,20 +162,23 @@ def test_a_gear_command_restarts_the_rung_budget(stall_repeats):
     assert host.arq._inflight.stall_repeats == 0
     counter = host.arq.tx_seq
     for _ in range(repeats):
-        # Keep asking for the same counter; CS_REQUEST would ACK counter 3
-        # and start a new packet, hiding a failure to reset either budget.
-        host.on_rx_event(cs_event(arq.CS_ACK, Protocol.PACTOR3))
+        # Class B P3-DESC-1217: a real CS5 descent restarts the header/ACK
+        # phase at zero; CS2 now requests the retained counter 3 again.
+        host.on_rx_event(cs_event(arq.CS_REQUEST, Protocol.PACTOR3))
         assert host.protocol is Protocol.PACTOR3
         assert host.arq.speed_level == 2 and host.arq.tx_seq == counter
     assert host.arq._inflight.repeats == repeats
-    host.on_rx_event(cs_event(arq.CS_ACK, Protocol.PACTOR3))
+    host.on_rx_event(cs_event(arq.CS_REQUEST, Protocol.PACTOR3))
     if stall_repeats <= arq.UNREAD_RUNG_REPEATS:
-        assert host.protocol is Protocol.PACTOR3 and host.arq.speed_level == 1
+        # The six-repeat descent was local recovery, not a stock command.
+        assert host.protocol is Protocol.PACTOR3 and host.arq.speed_level == 2
         assert host.arq.tx_seq == counter and not host.arq._qrt_pending
     else:
         # Isolate the original entry-rung allowance from the earlier automatic
-        # descent: all sixteen repeats are allowed after the real CS5 change.
-        assert host.protocol is Protocol.PACTOR1
+        # descent: all sixteen repeats are allowed after the real CS5 change,
+        # and the bound then finds established PACTOR-3 with nowhere to go.
+        assert not host.arq._entry_keyed
+        assert host.protocol is Protocol.PACTOR3 and host.arq.speed_level == 2
 
 
 def test_an_uninvited_upgrade_is_not_bounded_by_the_rung_budget():
@@ -207,7 +192,10 @@ def test_an_uninvited_upgrade_is_not_bounded_by_the_rung_budget():
     for _ in range(LONG_TRAIN):
         host.on_rx_event(cs_event(arq.CS_REQUEST, Protocol.PACTOR3))
     assert host.protocol is Protocol.PACTOR3
-    assert not any("entry packet" in line for line in said)
+    # The first P3 answer finishes the uninvited door's entry, and nothing after
+    # it reports an entry packet.
+    assert [line for line in said if "entry packet" in line] == [
+        "the peer answered the entry packet -> SL3 (peer speed command follows)"]
 
 
 def test_an_acknowledged_field_leaves_repeat_requests_unbudgeted():

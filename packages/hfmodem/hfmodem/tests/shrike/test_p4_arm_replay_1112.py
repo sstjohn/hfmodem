@@ -80,8 +80,11 @@ def own_transmissions(capture, recorded):
         runs = np.split(sent, np.flatnonzero(np.diff(sent) > FS // 100) + 1)
         bursts = np.array([(run[0], run[-1] + 1) for run in runs if run.size])
         lags = {start - bursts[np.abs(bursts[:, 0] - start).argmin(), 0] for start, _ in spans}
-        assert len(lags) == 1, f'submitted-tx lane disagrees with the probe record: {lags}'
-        spans += [(start + lag, end + lag) for lag in lags for start, end in bursts]
+        # A record can sit late by the P4 answer residual: it names the
+        # nominal due the key was moved ahead of (VE3KPG-40 12-19 00:13Z).
+        assert len(lags) <= 2, f'submitted-tx lane disagrees with the probe record: {lags}'
+        lag = min(lags)
+        spans += [(start + lag, end + lag) for start, end in bursts]
     merged = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
@@ -138,12 +141,13 @@ def declared(stack, stream):
     stack.enter_context(patch.object(p4shortlevels.QamShortDecode, '__init__', qam))
 
 
-def replay(name, **options):
+def replay(name, *, until=None, **options):
     capture = OPERATOR_DATA / 'captures' / CAPTURES[name]
     metadata = json.loads(require_input(capture / 'stream.json').read_text())
     recorded = json.loads(require_input(capture / 'p4-probe.json').read_text())
     assert metadata['samplerate'] == FS and metadata.get('first_stream_sample', 0) == 0
     segment = metadata['segments'][0] if 'segments' in metadata else 'stream.flac'
+    segment = metadata.get('segment_artifacts', {}).get(segment, {}).get('wav', segment)
     with (capture / segment).open('rb') as source, wav.decoded(source) as decoded:
         rate, pcm = wavfile.read(decoded)
     assert rate == FS
@@ -153,6 +157,8 @@ def replay(name, **options):
     if np.issubdtype(pcm.dtype, np.integer):
         audio /= -np.iinfo(pcm.dtype).min
     assert len(audio) == metadata['samples']
+    if until is not None:
+        audio = audio[:round(until * FS)]
     intervals = own_transmissions(capture, recorded)
     for start, end in intervals:
         audio[start:end] = 0
@@ -224,8 +230,11 @@ def test_ve3kpg_greeting_opens_chain_and_reads_long_arm():
     keys = [e for e in probe.link_events if e['event'] == 'Keyed']
     greeting = [e for e in keys if 40 < e['at'] / FS < 41]
     assert len(greeting) == 1
-    assert greeting[0]['word'] == 'X27' and greeting[0]['ack_identity'] is not None
-    assert greeting[0]['purpose'] != 'repeat-request'
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # this is our VE3KPG replay, not stock unread-take evidence. The later
+    # greeting slot was not read and keeps the keyed V27 without ACK credit.
+    assert greeting[0]['word'] == 'V27' and greeting[0]['ack_identity'] is None
+    assert greeting[0]['purpose'] == 'slot-hold' and not greeting[0]['current_slot_accepted']
     assert any(h['kind'] == 'normal' and h.get('data') and 41 < h['onset_sample'] / FS < 43
                for h in probe.heard)
     assert sum(h['kind'] == 'long' and h.get('speedlevel') == 'SL4-long' and bool(h.get('data'))
@@ -234,11 +243,14 @@ def test_ve3kpg_greeting_opens_chain_and_reads_long_arm():
 
 def test_ws8eoc_unread_normal_long_word_and_ledger_onsets():
     """An unread slot keys the last word again, across the LONG form too
-    (k0078b V27 x30); here that is the X27 that took the 18.513 normal."""
+    (k0078b V27 x30); the late 18.513 normal has not earned an on-air take."""
     probe = replay('ws8eoc')
     keys = [e for e in probe.link_events if e['event'] == 'Keyed' and 24 < e['at'] / FS < 32]
     assert len(keys) == 3
-    assert [e['word'] for e in keys] == ['X27'] * 3
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # our flown-path replay cannot carry the late normal's X27 into an
+    # unread slot. k0078b supports repeating the keyed V27, not that take.
+    assert [e['word'] for e in keys] == ['V27'] * 3
     assert all(e['purpose'] == 'repeat-request' and e['ack_identity'] is None for e in keys)
     ledger = json.loads(require_input(Path(__file__).with_name('fixtures') /
                                       'p4-long-ledger-1111/frames.json').read_text())['frames']

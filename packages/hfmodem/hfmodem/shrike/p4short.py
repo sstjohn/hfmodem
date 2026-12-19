@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import p4c2, p4decode, p4frame, p4normal, p4rx, tablegen
+from . import p4c2, p4decode, p4frame, p4normal, p4prepare, p4rx, tablegen
 
 
 def component_permutation() -> np.ndarray:
@@ -138,6 +138,7 @@ def place_short(z, first_training_start, cfo_hz, *, acquisition=False, offsets=N
     return _place(m, first_training_start, cfo_hz, offsets, _POS, _EXP, _ROT)
 
 
+@p4prepare.memoize
 def _place(m, first_training_start, cfo_hz, offsets, pos, expected, rotated):
     starts = first_training_start + np.asarray(offsets, dtype=int)
     starts = starts[(starts+pos[0] >= 0) & (starts+pos[-1] < len(m))]

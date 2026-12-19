@@ -40,8 +40,8 @@ def test_k0003_fs_status_40_is_delivered_once_and_acked_even_during_a_request(ro
     if role == 'irs':
         m._body(0, 0x40, State.IRS_BREAKIN)
         m.keyed()
-    # The repeat draws the other word: mon 4064.474 X27, 4068.219 V27.
-    for at, expected in ((FS, 'X27'), (FS+CYCLE, 'V27')):
+    # Rule 3 / rows 1–2, KB5LZK 12-16 05:33Z: a taken body keeps X27.
+    for at, expected in ((FS, 'X27'), (FS+CYCLE, 'X27')):
         p = receive(m, at, b'FS YY\r')
         assert p.kind == Kind.WORD and p.word == expected
         m.keyed()
@@ -64,8 +64,9 @@ def test_y27_data_reply_commits_last_field_before_delivering_fs(status):
     m.keyed()
     assert delivered == [b'FS Y\r'] and bytes(a._outbuf) == b'message bytes'
     repeat = receive(m, T+CYCLE, b'FS Y\r', status)
-    # mon 4064.474 X27, 4068.219 V27: a decoded repeat draws the other word.
-    assert repeat.kind == Kind.WORD and repeat.word != p.word
+    # Rule 3 / rows 1–2, KB5LZK 05:33Z: the same short-class FS receipt
+    # keeps its keyed word.
+    assert repeat.kind == Kind.WORD and repeat.word == p.word == 'X27'
     assert delivered == [b'FS Y\r']
 
 
@@ -104,7 +105,11 @@ def test_empty_outbox_keys_counted_normal_idle_until_fixed_hold_deadline(breakin
         m.keyed()
         assert m._hold_until == deadline
     p = m.decide(deadline)
-    assert p.status == 0x20 and p.state == State.ISS_CLOSE
+    # Class B / row 18 and standing rule (27e2193dd), KY4RY/N5UXT 12-16
+    # 21:20Z: the fixed hold deadline is not a close; the same counted
+    # idle carries on past it until the driver's stock no-decode limit.
+    assert (p.kind, p.payload, p.status, p.state) == (Kind.NORMAL, b'', 1, State.ISS_HOLD)
+    assert p.stream_sample > deadline and m.close_context is None
     assert a._buffer_raw == 0 and m.counter == 1
 
 
@@ -166,7 +171,7 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
     from datetime import datetime, timezone
     import json
     import numpy as np
-    from hfmodem.shrike import arq, compress, onair, p4breakintx, p4shorttx
+    from hfmodem.shrike import arq, compress, onair, p4breakintx, p4robusttx, p4shorttx
     from hfmodem.tests.shrike import p4_stock_peer as stock
     from hfmodem.shrike.ptc import PtcHost, SimPeer
     from hfmodem.shrike.p4turn import P4Turn
@@ -239,6 +244,7 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
     # The captured Y27 is near -1.85 Hz: keep its body carrier near -3.25 Hz.
     peer_cfo = -3.25
     phase = 'proposal'
+    fs_rungs = iter((13, 12, 11, 10))
     idle_count = 0
     idle_acks = 0
     keyed = P4Turn.keyed
@@ -288,9 +294,24 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
             elif phase in ('message', 'closing'):
                 place(answer, stock.body(b'', 0x40, cfo=peer_cfo))
         elif p.kind == Kind.WORD:
-            if phase in ('fs', 'ff'):
+            if phase == 'grant-fs':
+                # Row 22 grants the completed idle ladder's offer with V27;
+                # row 26 starts with v13 (k0003 1461.861 -> 1462.187).
+                value = next(fs_rungs, None)
+                if value is None:
+                    phase = 'fs'
+                    wave = stock.normal(b'FS Y\r', 0, cfo=peer_cfo)
+                else:
+                    wave = p4robusttx.robust_short(value)
+                place(p.stream_sample+round(.330*FS), wave)
+            elif phase in ('fs', 'ff'):
                 phase = 'message' if phase == 'fs' else 'closing'
                 place(p.stream_sample+round(.330*FS), stock.body(b'', 0x40, cfo=peer_cfo))
+        elif p.kind == Kind.SHORT and p.value in (13, 12, 11, 10):
+            # RB keeps the idle ladder past eight copies (rows 34/46).
+            # Answer its rungs as row 19, k0003 1483.060-1488.061,
+            # rather than relying on retry exhaustion to reach the offer.
+            place(answer, stock.word('V27' if turn._heard == 'X27' else 'X27', cfo=peer_cfo))
         elif p.kind == Kind.SHORT and p.value == 37:
             place(answer, stock.word('V27', cfo=peer_cfo))
         return p
@@ -338,9 +359,18 @@ def test_empty_grant_replies_do_not_extend_the_hold_backstop():
     p = receive(m, at, responds_to=idle.stream_sample)
     assert p.state == State.ISS_GRANT
     m.keyed()
-    p = receive(m, p.stream_sample+T)
-    assert p.state == State.ISS_CLOSE and p.status == 0x20
+    at = p.stream_sample+T
+    p = receive(m, at)
+    # Rows 34/46 preserve peer activity, not an extension of this hold;
+    # the second empty reply's answer falls beyond its original deadline.
+    # Class B / row 18 and standing rule (27e2193dd), N5TW 12-16 21:17Z /
+    # KY4RY 21:20Z: the expired hold no longer closes; the counted idle
+    # continues and no close starts.
+    assert (p.kind, p.status, p.state) == (Kind.NORMAL, 2, State.ISS_HOLD)
+    assert m.close_context is None
     assert m._hold_until == deadline
+    assert p.stream_sample >= deadline
+    assert a.tx_acked_bytes == len(b'F> 3B\r') and not m.outbox.inflight
 
 
 def test_late_close_word_after_a37_repeat_closes_the_link():

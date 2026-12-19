@@ -45,7 +45,9 @@ def arguments(launch, tmp_path, *extra):
 
 def test_the_launcher_takes_a_band_a_bandwidth_and_a_profile(launch, tmp_path):
     args = arguments(launch, tmp_path)
-    assert args.band == 20 and args.bw == 500
+    assert args.band == 20 and args.bw is None
+    launch.validate(args)
+    assert args.bw == 500
     assert arguments(launch, tmp_path, '--dial', '14106000').dial == 14_106_000
     launch.validate(arguments(launch, tmp_path, '--bw', '2750', '--name', 'Saul', '--services', 'VE'))
     with pytest.raises(ValueError):
@@ -618,7 +620,7 @@ def test_the_session_commands_are_the_terminals_help_line():
         '/clear', '/auto on|off', '/beacon [MINUTES|now|force|off]', '/beacon min MINUTES',
         '/beacon hop BANDS [every MINUTES]', '/beacon hop auto [BANDS] [every MINUTES]',
         '/beacon hop status', '/band N',
-        '/away [MESSAGE]', '/back', '/vmail [N | send SUBJECT | send CALL SUBJECT (offline) | park CALL SUBJECT | parked [N] | cancel N | parking on|off | relay on|off | notify CALL | pending | collect CALL | dismiss CALL]',
+        '/away [MESSAGE]', '/back', '/vmail [N | send SUBJECT | send CALL SUBJECT (offline) | park CALL SUBJECT | parked [N] | cancel N | parking on|off | relay on|off | notify CALL | pending | collect [CALL] | dismiss CALL]',
         '/email send TO_EMAIL REPLY_EMAIL SUBJECT', '/bbs list|get N|request N|capture',
         '/inquire heard', '/pskreporter [status|off]', '/all [cf|slot N|TEXT|force [TEXT]|status|off|clear]',
         '/verbose [on|off]', '/power [WATTS]', '/quit',

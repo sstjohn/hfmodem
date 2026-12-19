@@ -73,9 +73,17 @@ def test_f8_full_write_set_nested_close_and_final_ack(kind, callback):
         return defer(*a)
     m._defer = tracked
     before, host_before = turn_state(m), adapter_state(m)
+    # Row 34, K4MSU-40 15:12Z 40.362: hearing survives denied
+    # source admission and still prevents a false silence disconnect.
+    before['_peer_emission_at'] = obs.stream_sample
+    # Rule 1/G3, WS8EOC 19:02Z 19.110: denied source admission must
+    # also preserve physical occupancy so a later key cannot cross it.
+    before['_peer_spans'].add((obs.stream_sample,
+        obs.stream_sample + round(max(obs.duration_s, obs.extent_s or 0) * FS)))
     balances = bytes(a._outbuf), m.outbox.inflight, a.tx_acked_bytes
     with m.adapter.admission(lambda: permit[0]): m.observe(reg, now=AT+CYCLE+158400)
     assert entered == [(AT, True)]
+    assert m._peer_emission_at == obs.stream_sample
     assert turn_state(m) == before and adapter_state(m) == host_before
     assert m.pending[AT] is pending and m._held_answer is held and m.close_context is ctx
     assert m._receipt is receipt
@@ -105,7 +113,12 @@ def test_f8_full_write_set_nested_close_and_final_ack(kind, callback):
     assert target == obs.stream_sample and m.can_key(p)
     m.refused('deadline')
     assert m._deferred is not None
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # this synthetic journal/close ACK control must verify this slot's copy;
+    # the saved transaction alone cannot take an unobserved packet.
+    m.observe(packet(AT+2*CYCLE, kind, 0x42, field), now=due+CYCLE-m.lead)
     p = m.decide(due+CYCLE-m.lead)
+    assert p.current_slot_accepted
     assert (p.ack_identity, p.receive_epoch, p.accepted_target) == (identity, epoch, target)
     assert m.can_key(p)
     sent = m.keyed()
@@ -145,6 +158,11 @@ def test_f8_displaced_dropped_refinement_rollback(kind):
         reg = rx.register(full)
     assert reg.replaced is header.observation
     before = turn_state(m)
+    # Row 34: the refined physical onset remains heard on rollback.
+    before['_peer_emission_at'] = full.stream_sample
+    # Rule 1/G3: refining a physical span does not depend on source admission.
+    before['_peer_spans'].add((full.stream_sample,
+        full.stream_sample + round(max(full.duration_s, full.extent_s or 0) * FS)))
     migration = []
     def deny():
         migration.append((full.stream_sample in m.pending, full.stream_sample in m._decided,
@@ -152,6 +170,7 @@ def test_f8_displaced_dropped_refinement_rollback(kind):
         return False
     with m.adapter.admission(deny): m.observe(reg, now=KEY+CYCLE+60000)
     assert migration == [(True, True, True, False)]
+    assert m._peer_emission_at == full.stream_sample
     assert turn_state(m) == before and not delivered
     with m.adapter.admission(lambda: True): m.observe(reg, now=KEY+CYCLE+60000)
     assert delivered == [b'refined\r'] and a.tx_acked_bytes == 0
@@ -202,9 +221,11 @@ def test_f8_callback_time_fq_termination_and_exact_journal_retry(kind, failure, 
     assert m._next is not captured
     assert m._next is None or m._next.peer_watch_generation is None
     assert m.adapter._delivery_journal['done'] == [('deliver', (b'FQ\r',))]
-    if failure:
-        assert m._closing_failure and not m.pending and not m.can_key(captured)
-        return
+    # Class B / rows 47-51 and standing rule (27e2193dd), N5TW 12-16 21:17Z:
+    # the delivered FQ is the session's own end; a local failure after it
+    # cannot revoke the answer that FQ packet is owed.
+    assert not m._closing_failure and m.application_failure is None
+    assert client.session.failure == ('callback terminal failure' if failure else '')
     assert m.state == State.IRS_ANSWER and m.pending[AT] is pending
     permit[0] = True
     with m.adapter.admission(lambda: permit[0]): m.observe(reg, now=AT+CYCLE+158400)
@@ -214,7 +235,12 @@ def test_f8_callback_time_fq_termination_and_exact_journal_retry(kind, failure, 
     p = m.decide(KEY+CYCLE-m.lead)
     assert p.accepted_target == AT+CYCLE and p.state == State.IRS_ANSWER and m.can_key(p)
     m.refused('deadline')
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # the synthetic FQ transaction may key its retained ACK only after a
+    # verified FQ copy in this answering slot; callback completion is not proof.
+    m.observe(packet(AT+2*CYCLE, kind, 0x42, field), now=KEY+2*CYCLE-m.lead)
     p = m.decide(KEY+2*CYCLE-m.lead)
+    assert p.current_slot_accepted
     assert p.accepted_target == AT+CYCLE and m.can_key(p)
     m.keyed()
     assert a.tx_acked_bytes == 0 and m.peer_watch is None

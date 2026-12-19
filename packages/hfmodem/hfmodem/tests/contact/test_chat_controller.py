@@ -299,16 +299,17 @@ def test_interrupted_multiline_upload_keeps_draft_and_does_not_send():
     assert not any('<SM>' in text for text in desk.texts)
 
 
-def test_queued_bbs_cancellation_releases_reservation_without_write():
+def test_bbs_on_calling_frequency_sends_and_cancellation_preserves_evidence():
     desk, port, _ = adapter(connected=True)
     desk.flow.dial = v.CALLING_HZ[20]
     req, result = execute(port, s.BBSList())
-    assert result.stage == 'queued'
+    assert result.stage == 'waiting' and req.id in port._sent
     assert port.preflight(s.BBSList()).reservation.state == 'pending'
     execute(port, s.ChatCancelWait())
-    assert port._results[req.id].state == 'cancelled'
-    assert port.preflight(s.BBSList()).reservation.state == 'available'
-    assert not any('<BLR>' in text for text in desk.texts)
+    assert port._results[req.id].state == 'unknown'
+    assert port.preflight(s.BBSList()).availability != 'blocked'
+    assert desk.texts == ['5 <BLR>']
+    assert any(line.startswith('Warning:') for line in desk.said)
 
 
 @pytest.mark.parametrize('family,action,reply', [
@@ -316,7 +317,7 @@ def test_queued_bbs_cancellation_releases_reservation_without_write():
     ('mail', s.VMailSend('unused', 0), '<SMR>'),
     ('term', s.BBSTerm('ansi16', 80, 24), 'BBS TERM OK ANSI16 80 24'),
 ])
-def test_late_uncorrelated_reply_cannot_settle_reissued_service(family, action, reply):
+def test_operator_reissues_service_with_warning_and_keeps_previous_outcome(family, action, reply):
     desk, port, events = adapter(connected=True)
     if family == 'mail':
         _, comp = execute(port, s.VMailCompose('hello'))
@@ -329,8 +330,14 @@ def test_late_uncorrelated_reply_cannot_settle_reissued_service(family, action, 
     port._finish(req.id, 'unknown', code='cancelled-wait')
     before = port._results[req.id]
     assert port.preflight(action).reservation.state == 'spent'
-    _, refused = execute(port, action)
-    assert refused.state == 'refused' and refused.reason_code == 'reconnect-required'
+    if family == 'mail':
+        _, comp = execute(port, s.VMailCompose('second'))
+        action = s.VMailSend(comp.result.draft.id, 0)
+    queued_before = len(desk.texts)
+    _, repeated = execute(port, action)
+    assert repeated.state != 'refused'
+    assert len(desk.texts) > queued_before
+    assert any('Warning:' in line and 'late replies' in line for line in desk.said)
     desk.receive(reply)
     port._flush()
     assert port._results[req.id] == before

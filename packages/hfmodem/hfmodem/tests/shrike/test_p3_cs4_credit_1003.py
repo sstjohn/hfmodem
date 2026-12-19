@@ -124,7 +124,7 @@ def test_both_recordings_cs4_on_each_carrier_and_parity(arm, decoded):
     assert decoded[arm['lost']] == lost
 
 
-@pytest.mark.xfail(strict=True, reason='Operator decision 2026-10-03 never lose bytes: CS4 alone no longer credits a field')
+@pytest.mark.xfail(strict=True, reason='Never lose bytes: CS4 alone no longer credits a field')
 def test_recorded_seam_keeps_parent_acceptance_without_a_discriminator(arm):
     host, seam, wire = seed(arm)
     a = host.arq
@@ -169,23 +169,27 @@ def test_cs4_unanswered_tick_then_cs5_resends_counter_byte_identical_until_ack(a
         # A missing answer cannot rule out receipt of the entire original field.
         assert a.state == arq.State.CONNECTED and not a._qrt_pending
         assert a._inflight is packet and a.tx_seq == 1
-        assert packet.delivery_uncertain and seam.frames[-1] == original
+        # Class B P3-CS5-1218: silence preserves the field; an explicit
+        # CS5 cuts it without credit, preserving every omitted byte in order.
+        expected = original if cs is None else (2, 1, wire[3:26])
+        assert packet.delivery_uncertain and seam.frames[-1] == expected
         assert len(packet.payload) > a._payload_bytes(level=1)
         assert packet.payload + bytes(a._outbuf) == outstanding
         assert a._buffer_raw == len(outstanding)
         assert a.tx_acked_bytes == a.payload_ledger.confirmed == credited
         assert host.sent_total == host.wire_sent_total == credited
-    assert a.speed_level == 2 and seam.frames == [original] * 3
-    control(host, 2)
-    assert a.tx_acked_bytes == host.wire_sent_total == 62
-    # One of the 59 wire bytes is a transparency escape.
-    assert a.payload_ledger.confirmed == host.sent_total == 61
-    assert a._buffer_raw == len(wire) - 62
-    assert seam.frames[-1] == (2, 2, wire[62:85])
-    assert a._inflight.payload + bytes(a._outbuf) == wire[62:]
+    assert a.speed_level == 2 and seam.frames == [original] * 2 + [(2, 1, wire[3:26])]
+    # Class B P3-CS5-1218: CS1 credits just the emitted lower prefix.
+    control(host, 1)
+    assert a.tx_acked_bytes == host.wire_sent_total == 26
+    # This 23-byte prefix contains no transparency escape.
+    assert a.payload_ledger.confirmed == host.sent_total == 26
+    assert a._buffer_raw == len(wire) - 26
+    assert seam.frames[-1] == (2, 2, wire[26:49])
+    assert a._inflight.payload + bytes(a._outbuf) == wire[26:]
 
 
-@pytest.mark.xfail(strict=True, reason='Operator decision 2026-10-03 never lose bytes: CS4 alone no longer credits a field')
+@pytest.mark.xfail(strict=True, reason='Never lose bytes: CS4 alone no longer credits a field')
 def test_original_ve3kpg_three_cs4_accepts_distinct_fields_and_complete_sid():
     host, seam, peer = proposal_leg()
     for cs, takes in [(4, False), (4, True), (4, True)]:
@@ -329,7 +333,7 @@ def test_c2_fallback_suffix_cs5_cs1_and_cs3_are_conserved(arm):
 def test_operator_1003_synthetic_matching_ack_closure_of_recorded_bytes(arm):
     """Synthetic ACKs prove local byte conservation, not gateway delivery.
 
-    Operator decision 2026-10-03: a second CS4 alone does not credit the pending field.
+    A second CS4 alone does not credit the pending field, so no byte is lost.
     """
     host, seam, wire = seed(arm)
     a = host.arq
@@ -365,7 +369,7 @@ def test_operator_1003_bounded_wait_model_rekeys_only_the_recorded_field_then_re
     """Both hypothetical peer states: no reissue under a new counter, before or after timeout.
 
     This does not establish remote delivery or duplicates after an operator retry.
-    Operator decision 2026-10-03: a second CS4 alone does not credit the pending field.
+    A second CS4 alone does not credit the pending field, so no byte is lost.
     """
     host, seam, wire = seed(arm)
     a = host.arq
@@ -402,7 +406,7 @@ def test_operator_1003_bounded_wait_model_rekeys_only_the_recorded_field_then_re
 
 
 def test_operator_1003_ve3kpg_peer_model_three_cs4_credits_only_validating_cs2_complete_sid_once():
-    """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
+    """A second CS4 alone does not credit the pending field, so no byte is lost."""
     host, seam, peer = proposal_leg()
     for cs, takes in [(4, False), (4, True), (4, True)]:
         peer.answer(host, cs, takes=takes)
@@ -422,7 +426,7 @@ def test_operator_1003_ve3kpg_peer_model_three_cs4_credits_only_validating_cs2_c
 
 @pytest.mark.parametrize('end', ['on_host_abort', 'on_host_disconnect'])
 def test_operator_1003_early_end_retains_unconfirmed_field_and_suffix(arm, end):
-    """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
+    """A second CS4 alone does not credit the pending field, so no byte is lost."""
     host, seam, wire = seed(arm)
     control(host, 4)
     control(host, 4)
@@ -435,7 +439,7 @@ def test_operator_1003_early_end_retains_unconfirmed_field_and_suffix(arm, end):
 
 
 def test_operator_1003_unconfirmed_report_retains_bytes_create_only(arm, tmp_path):
-    """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
+    """A second CS4 alone does not credit the pending field, so no byte is lost."""
     from hfmodem.shrike.onair import _write_unconfirmed_transfer
 
     host, _, wire = seed(arm)
@@ -456,7 +460,7 @@ def test_operator_1003_unconfirmed_report_retains_bytes_create_only(arm, tmp_pat
 @pytest.mark.parametrize('policy', ['current', 'stock'])
 @pytest.mark.parametrize('gear_hold', [False, True])
 def test_operator_1003_default_mail_guard_overrides_speed_and_gear_policies(policy, gear_hold):
-    """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
+    """A second CS4 alone does not credit the pending field, so no byte is lost."""
     from hfmodem.shrike.onair import _mail_send_callback
 
     host, seam = sender(enabled=gear_hold)
@@ -478,7 +482,7 @@ def test_operator_1003_default_mail_guard_overrides_speed_and_gear_policies(poli
 
 
 def test_operator_1003_only_a_crc_valid_peer_packet_releases_an_ambiguous_field():
-    """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
+    """A second CS4 alone does not credit the pending field, so no byte is lost."""
     host, seam = sender()
     host.p3_mail_active = True
     control(host, 4)
@@ -498,13 +502,13 @@ def test_operator_1003_only_a_crc_valid_peer_packet_releases_an_ambiguous_field(
 
 @pytest.mark.parametrize('ticks', [0, -1, 0.5, True])
 def test_operator_1003_wait_bound_must_be_positive_integer(ticks):
-    """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
+    """A second CS4 alone does not credit the pending field, so no byte is lost."""
     with pytest.raises(ValueError, match='p3_mail_cs4_wait_ticks'):
         arq.ArqConfig(p3_mail_cs4_wait_ticks=ticks)
 
 
 def test_operator_1003_host_ignores_lower_mode_ack_and_crc_valid_changeover(arm):
-    """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
+    """A second CS4 alone does not credit the pending field, so no byte is lost."""
     host, seam, wire = seed(arm)
     control(host, 4)
     packet = host.arq._inflight
@@ -528,7 +532,7 @@ def test_operator_1003_host_ignores_lower_mode_ack_and_crc_valid_changeover(arm)
 
 
 def test_operator_1003_mail_guard_resets_for_next_contact_and_send_reactivates():
-    """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
+    """A second CS4 alone does not credit the pending field, so no byte is lost."""
     from hfmodem.shrike.onair import _mail_send_callback
 
     host, _ = sender()
@@ -541,7 +545,7 @@ def test_operator_1003_mail_guard_resets_for_next_contact_and_send_reactivates()
 
 
 def test_operator_1003_attached_mail_client_uses_default_guard():
-    """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
+    """A second CS4 alone does not credit the pending field, so no byte is lost."""
     from hfmodem.winlink import MailClient
 
     host, seam = sender()
@@ -556,7 +560,7 @@ def test_operator_1003_attached_mail_client_uses_default_guard():
 
 
 def test_operator_1003_ve3kpg_arm_validates_c1_before_c2_cs4_and_c3_repeat():
-    """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
+    """A second CS4 alone does not credit the pending field, so no byte is lost."""
     host, seam, peer = proposal_leg()
     host.arq.cfg.p3_cs4_parity = False          # the 10-03 decision, flown without it
     assert host.arq._buffer_raw == len(host.arq._inflight.payload) + len(host.arq._outbuf)
@@ -590,7 +594,7 @@ def test_operator_1003_ve3kpg_arm_validates_c1_before_c2_cs4_and_c3_repeat():
 
 
 def test_operator_1003_refused_field_cannot_be_validated_or_reissued():
-    """Operator decision 2026-10-03: a second CS4 alone does not credit the pending field."""
+    """A second CS4 alone does not credit the pending field, so no byte is lost."""
     host, seam = sender(enabled=False)
     host.p3_mail_active = True
     seam.refuse = True

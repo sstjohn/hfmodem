@@ -54,10 +54,12 @@ def test_the_grid_moves_by_the_flagged_blocks_and_not_by_the_stamps(monkeypatch,
     live = flight(monkeypatch)
     moved = []
     raster = SimpleNamespace(note_capture_loss=lambda n, **where: moved.append((n, where['at'])),
-                             note_capture_step=lambda *a, **kw: moved.append('step'))
+                             note_capture_step=lambda *a, **kw: moved.append('step'),
+                             note_output_slip=lambda n: moved.append(('output', n)))
     evidence = onair._CycleEvidence(live, SimpleNamespace(host=None), raster, None)
     assert evidence.input_loss('pre-key')
-    assert moved == [(n, at) for at, n in live.air_at]
+    # The capture lost the flagged blocks; the output went as far as its stamps.
+    assert moved == [('output', 268)] + [(n, at) for at, n in live.air_at]
     out = capsys.readouterr().out
     assert 'the input lost 256 samples' in out
     assert 'GRID MOVED BACK 256 samples' in out

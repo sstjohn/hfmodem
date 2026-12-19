@@ -132,7 +132,9 @@ def test_clean_session_with_declined_outbound_is_nonzero():
     try:
         assert run_exchange(runtime, session, 'N0CALL', timeout=2) == 1
         assert session.done and not session.failure and not session.sent_mids
-        assert session.proposals[0].status == 'rejected'
+        # Class B (7a6be00c2): a message the peer already holds is answered
+        # as a persistent-inbox duplicate, distinct from a rejection.
+        assert session.proposals[0].status == 'duplicate'
     finally:
         runtime.stop()
 

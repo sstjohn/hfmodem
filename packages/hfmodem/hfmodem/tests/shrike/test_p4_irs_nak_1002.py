@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
-from hfmodem.shrike.p4receiver import Emission, P4Receiver, Role
+from hfmodem.shrike.p4receiver import NO_DECODE_LIMIT, NO_DECODE_REASON, Emission, P4Receiver, Role
 from hfmodem.shrike.p4turn import Proposal, State
 from hfmodem.shrike import onair
 from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, body, machine, word
@@ -467,11 +467,16 @@ def test_feasible_late_packet_answers_before_driver_refusal(
         m.refused('deadline')
         assert m._deferred[0] == at and m._deferred[1]['due'] == next_due
         assert (m._register, m.acked_counter, m._last_ack, m._last_body_ack) == history
+        # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+        # this synthetic ACK-history control also decodes the same packet
+        # in the answering slot; an unobserved slot cannot carry this take.
+        m.observe(RegisteredObservation(replace(decoded.observation,
+            stream_sample=at+next_due-due), Registered.NEW), now=next_due-m.lead)
         answer = m.decide(next_due-m.lead)
         assert (answer.stream_sample, answer.word, answer.ack_identity) == (
             next_due, expected_word, identity)
         assert answer.purpose is None
-        assert not answer.current_slot_accepted
+        assert answer.current_slot_accepted
     assert m.keyed() == answer
     assert (m._register, m.acked_counter, m._last_ack, m._last_body_ack) == (
         expected_word, identity[0] & 3,
@@ -482,19 +487,25 @@ def test_feasible_late_packet_answers_before_driver_refusal(
 
 def test_k4msu_0411_keys_each_unread_header_b_copy():
     result = replay('onair-1001-0411', stop=75*FS)
-    # The greeting's second copy draws V27 where we keyed X27 that day (mon
-    # 4068.219), so every unread copy after it is answered V27.
+    # Rule 3 / WS8EOC-80 12-17 14:14:47Z: the greeting's repeat
+    # retains its taking X27; unread slots retain that register word.
     repeat, = [e for e in result['events'] if e['event'] == 'Keyed' and e['kind'] == Kind.WORD
                and 28.1*FS <= e['at'] <= 28.2*FS]
-    assert (repeat['word'], repeat['purpose']) == ('V27', None)
+    assert (repeat['word'], repeat['purpose']) == ('X27', None)
     keys = [e for e in result['events'] if e['event'] == 'Keyed' and e['kind'] == Kind.WORD
             and 28.49*FS <= e['at'] <= 73.17*FS]
-    assert len(keys) == 36
+    # The stock link loss ends it at 16 undecoded cycles (621dd2763), and the
+    # second unread copy draws Z27 (row 42, db366737d), repeated in every slot.
+    assert len(keys) == NO_DECODE_LIMIT
     for i, keyed_word in enumerate(keys):
         assert abs(keyed_word['at']/FS-(29.413+1.25*i)) < .005
-        assert (keyed_word['word'], keyed_word['purpose']) == ('V27', 'repeat-request')
+    assert [(e['word'], e['purpose']) for e in keys[:3]] == [
+        ('X27', 'repeat-request'), ('Z27', 'refuse-form'), ('Z27', 'repeat-request')]
+    assert all((e['word'], e['purpose']) == ('Z27', 'repeat-request') for e in keys[2:])
     unread = [e for e in result['events'] if e['event'] == 'BREAKIN_UNREAD'
               and 28.49*FS <= e['at'] <= 72.25*FS]
-    assert len(unread) == 36 and unread[-1]['count']-unread[0]['count'] == 35
+    assert len(unread) == NO_DECODE_LIMIT
+    assert unread[-1]['count']-unread[0]['count'] == NO_DECODE_LIMIT-1
+    assert result['reason'] == NO_DECODE_REASON
     assert not [e for e in result['events'] if e['event'] == 'Refused'
                 and 28.49*FS <= e['at'] <= 73.17*FS]

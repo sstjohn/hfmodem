@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from time import monotonic
+from dataclasses import replace
 from types import SimpleNamespace
 
 from hfmodem.shrike import p4longdecode, p4oracle, p4receiver
@@ -121,15 +122,23 @@ def test_expired_frontend_retains_immutable_input_for_bounded_remembered_recover
         obs = Observation(Kind.LONG, fs, origin, at-origin, at, 3.28, 0., .9,
                           provisional=True, placed=True)
         entry = rx._start_long((at, 0., 'sf16'), (member,), obs)
-        assert rx._advance_long(entry) is None
+        # WS8EOC 18:21Z 49.760, rows 7/35: valid late source is
+        # retained for the next decision, with the expired deadline intact.
+        decoded = rx._advance_long(entry)
+        assert decoded.frame == wanted and decoded.late_decode
+        return decoded
 
     monkeypatch.setattr(rx, '_packet', finish_retained)
     assert rx.refine(deadline=monotonic()-1) == [] and calls == []
     limit = monotonic()+.250
-    assert rx.refine(deadline=limit) == [] and calls == [limit]
+    before_clock = replace(rx.clock)
+    records = rx.refine(deadline=limit)
+    assert len(records) == 1 and calls == [limit]
     job, = rx._long_jobs.values()
-    assert job['result'].frame == wanted and job['obs'].frame is None
-    assert not rx.observations and not rx.registrations
+    assert job['result'].frame == wanted and job['obs'].frame == wanted
+    assert rx.observations == [job['obs']] and rx.registrations == records
+    assert all(r.observation.late_decode for r in records)
+    assert rx.clock == before_clock and not rx._answered
     assert rx.live_events[-1]['relaxed'] and not rx.live_events[-1]['timely']
     assert next(iter(rx._remembered_longs.values()))[0] == wanted
     assert rx.refine(deadline=monotonic()+.250) == [] and calls == [limit]

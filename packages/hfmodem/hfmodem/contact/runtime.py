@@ -170,8 +170,8 @@ class Session:
         if decided is not None and not wait_until(decided.wait, time.monotonic() + 5):
             self.recording.report_later('Recording contact decision acknowledgement timed out')
 
-    def event(self, kind, **record):
-        data = dict(kind=kind, utc=utc(), **record)
+    def event(self, kind, /, **record):
+        data = {'utc': utc(), **record, 'kind': kind}
         with self.sink_lock:
             with (self.directory / 'events.jsonl').open('a', encoding='utf-8') as stream:
                 stream.write(json.dumps(data) + '\n')

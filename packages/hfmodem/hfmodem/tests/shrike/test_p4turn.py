@@ -174,6 +174,14 @@ def test_data_ack_admits_short_and_the_body_behind_a_ladder_commits_nothing(reso
     if resolution == Registered.CONFIRMED:
         assert m.outbox.inflight == b"" and a._buffer_raw == 7 and a.tx_acked_bytes == 0
         assert m.state == State.ISS_LADDER and m.last == short
+    elif resolution == Registered.CONTRADICTED:
+        # Class B / row 16, B1 Z27 -> v53: the whole refusal
+        # recuts the retained BODY prefix, without taking its bytes.
+        assert m.outbox.inflight == b'' and bytes(a._outbuf) == b'payload'
+        p = m.decide(short.stream_sample)
+        assert (p.kind, p.value, p.stream_sample) == (Kind.SHORT, 53,
+            short.stream_sample + round(1.25 * FS))
+        assert a.tx_acked_bytes == 0
     else:
         assert m.outbox.inflight == b"payload"
         assert m.decide(
@@ -378,7 +386,10 @@ def test_data_rollback_ignores_the_valueless_short_answer():
     )
     m.observe(word("V27", short.stream_sample + round(0.92 * FS)))
     p = m.decide(short.stream_sample + FS)
-    assert p.kind == Kind.BODY and p.payload == b"payload"
+    # Class B / row 16: Z27 replaced the provisional taking V27;
+    # the valueless old v13 answer cannot undo the owed v53 re-cut.
+    assert p.kind == Kind.SHORT and p.value == 53
+    assert m.outbox.inflight == b'' and bytes(a._outbuf) == b'payload'
     assert p.stream_sample == short.stream_sample + round(1.25 * FS)
     assert a._buffer_raw == 7
 
@@ -389,6 +400,8 @@ def test_grant_exhaustion_requeues_before_a_fresh_ladder():
     m.outbox.transfer()
     m._body(0, 0x40, State.ISS_GRANT)
     m.keyed()
+    # Policy: four grant attempts retains the onair-1001-2104 legacy hold;
+    # rows 34/46 establish receiver repetition, not this cutoff.
     for _ in range(3):
         m.silence(0)
         m.keyed()
@@ -407,7 +420,11 @@ def test_body_and_chirp_retransmissions_preserve_the_waveform_key():
         m.silence(FS)
         repeat = m.decide(FS)
         assert repeat.chirp_slot == (1 if first.kind == Kind.CHIRP else 0)
-        assert replace(repeat, stream_sample=0, repeat=False, chirp_slot=0) == first
+        # Class B / rows 2/7: copy provenance is separate from waveform
+        # identity; the BODY now uses the common FAILDOWN retry root.
+        assert repeat.retry_of == (first.stream_sample if kind == Kind.BODY else first.retry_of)
+        assert replace(repeat, stream_sample=0, repeat=False, chirp_slot=0,
+                       retry_of=first.retry_of) == first
         assert m.outbox.inflight == b"payload"
 
 
@@ -447,20 +464,20 @@ def test_terminal_source_failure_never_delivers_a_later_supported_packet():
         SimpleNamespace(deliver=delivered.append, supervisor=lambda *a: None)
     )
     a.on_host_data(b"not exchanged")
-    m.observe(body(0, b"first"))
-    bad = body(FS, b"bad", 4)
-    m.observe(bad)
-    assert m.state == State.IRS_CLOSE and m.adapter.failure and delivered == [b"first"]
-    m.observe(body(2 * FS, b"later"))
-    p = m.decide(2 * FS + round(0.846 * FS))
-    assert p.status == 0x40
-    m.keyed()
-    assert m.state == State.IRS_BREAKIN
-    y = p.stream_sample + round(0.92 * FS)
-    m.observe(word("Y27", y, extent=0.8))
-    m.observe(body(y, b"", 0x40))
-    close = m.decide(y + round(0.846 * FS))
-    assert close.status == 0x20 and close.payload == b""
+    cycle = round(1.25 * FS)
+    answers = []
+    for k, (data, status) in enumerate(((b"first", 0), (b"bad", 4), (b"later", 1))):
+        m.observe(body(k * cycle, data, status), now=k * cycle + round(.81 * FS))
+        due = k * cycle + round(.92 * FS)
+        p = m.decide(due - m.lead)
+        answers.append((p.kind, p.word, p.stream_sample == due))
+        m.keyed()
+    # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z: the unsupported
+    # source is recorded and closes nothing. Every packet still draws its
+    # answer; the repeated X27 takes neither the bad packet nor the later one.
+    assert answers == [(Kind.WORD, "X27", True)] * 3
+    assert m.state == State.IRS_ANSWER and m.close_context is None and not m.app_done
+    assert m.adapter.failure == m.application_failure == "unsupported P4 source status 0x04"
     assert delivered == [b"first"] and a._buffer_raw == len(b"not exchanged")
 
 
@@ -487,7 +504,11 @@ def test_refused_speculation_resolves_on_the_refused_raster(name, outcome):
     p = m.decide(round(1.4 * FS))
     assert p.stream_sample == round(2.5 * FS)
     assert m.counter == (1 if outcome == Registered.CONFIRMED else 0)
-    assert p.kind == (Kind.SHORT if outcome == Registered.CONFIRMED else Kind.BODY)
+    # Class B / row 16: confirmed Z27 refuses the BODY even when
+    # it contradicts the provisional V27; expiration alone does not.
+    assert p.kind == (Kind.BODY if outcome == Registered.EXPIRED else Kind.SHORT)
+    if outcome == Registered.CONTRADICTED:
+        assert p.value == 53 and bytes(a._outbuf) == b'data' and a.tx_acked_bytes == 0
 
 
 def test_refused_ladder_speculation_expires_to_the_old_step():
@@ -512,7 +533,9 @@ def test_speculative_shorts_do_not_reset_the_data_retry_budget():
     a.on_host_data(b"data")
     m._data(0, State.ISS_DATA_ACK, Kind.BODY)
     m.keyed()
-    for _ in range(7):
+    # Class B / row 16 and FAILDOWN: speculative shorts spend no
+    # credit and cannot forgive the BODY's three-copy form allowance.
+    for _ in range(3):
         w = m.last.stream_sample + round(0.92 * FS)
         early = word("V27", w, True)
         m.observe(early)
@@ -527,11 +550,28 @@ def test_speculative_shorts_do_not_reset_the_data_retry_budget():
             )
         )
         m.keyed()
-    assert m.data_repeats == 7
+    assert (m.last.kind, m.last.value) == (Kind.SHORT, 53)
+    assert sum(p.kind == Kind.BODY for p in m._emissions.values()) == 3
+    assert a.tx_acked_bytes == 0 and bytes(a._outbuf) == b'data'
+    m._repeat()
+    assert m.keyed().header == 'B'
+    m._repeat()
+    chirp = m.keyed()
+    assert (chirp.kind, chirp.status, chirp.payload) == (Kind.CHIRP, 0x41, b'data')
+    for _ in range(29):
+        m.silence(m.last.stream_sample + FS)
+        assert m.keyed().payload == b"data"
+    assert m.data_repeats == 29
+    assert m.exhausted_hold is not None and a.tx_acked_bytes == 0
     m.silence(m.last.stream_sample + FS)
     p = m.decide(m.last.stream_sample + FS)
-    assert p.kind == Kind.SHORT and p.value == 13
-    assert not m.outbox.inflight and bytes(a._outbuf) == b"data"
+    # Class B / rows 7/16 and FAILDOWN: after BODY descent the
+    # chirp floor retains its source and counter on the long raster.
+    assert (p.kind, p.status, p.payload, p.repeat, p.state) == (
+        Kind.CHIRP, 0x41, b"data", True, State.ISS_DATA)
+    assert p.stream_sample == m.last.stream_sample + round(3.75 * FS)
+    assert m.outbox.inflight == b"data" and not a._outbuf
+    assert a.tx_acked_bytes == 0 and m.exhausted_hold is not None
 
 
 # First ten decoded frames in data/evidence/f24ca09791be30df20855578c19db9e18c090b7845fc13e78462da20b18b9757{1151,2200}/p4-probe.json.
@@ -578,21 +618,22 @@ def short(at, value):
 
 
 @pytest.mark.parametrize('arm', ACK_GREETINGS)
-def test_every_decoded_packet_draws_a_word_we_did_not_key_last(arm):
-    # A copy already answered draws the other plain word, as a new packet
-    # does: mon 4064.474 X27, 4068.219 V27 to one chirp. The same word twice
-    # says nothing was decoded (k0003 1526.161 V27, 1527.411 X27 to v13).
+def test_each_taken_short_class_packet_keeps_its_word_on_copies(arm):
+    # Rule 3 / rows 1-2, KB5LZK 05:33Z c0/c1: short-class copies keep
+    # their taking word.
     m, _ = machine(role='irs')
     words = []
-    for frame in ack_greeting(arm):
+    expected = ['X27'] * 5 + ['V27'] * 2 + ['X27'] * 3
+    for i, frame in enumerate(ack_greeting(arm)):
         p = propose_ack(m, frame)
         row = [e for e in m.link_events if e['event'] == 'normal-answer'][-1]
-        assert row['word'] == p.word != row['register'] == m._register
+        assert row['word'] == p.word == expected[i]
+        assert row['register'] == m._register == ('V27' if i == 0 else expected[i-1])
         assert row['status'] == row['counter'] == frame.observation.frame.status.byte
         words.append(p.word)
         m.keyed()
         assert m._register == p.word and m.keyed_ack['register'] == row['register']
-    assert words == ['X27', 'V27'] * 5
+    assert words == expected
 
 
 def test_a_refused_key_leaves_the_register_where_it_was():
@@ -604,16 +645,19 @@ def test_a_refused_key_leaves_the_register_where_it_was():
     assert propose_ack(m, frames[1]).word == 'X27'
     m.keyed()
     assert m._register == 'X27'
-    assert propose_ack(m, frames[2]).word == 'V27'
+    # Rule 3 / rows 1-2: WS8EOC 22:00's third c0 is already taken by X27.
+    assert propose_ack(m, frames[2]).word == 'X27'
 
 
 @pytest.mark.parametrize('keyed,value,expected', [
     (0, 13, 'X27'),   # k0003 1462.187: v13 behind the grant's V27
     (1, 13, 'V27'),   # S2 3.112: a rung behind X27 that asks for no change of form
     (1, 5, 'V27'),
-    (0, 12, 'T27'),   # k0003 1484.310, S2 0.612, S5a 11.039
-    (1, 12, 'T27'),
-    (1, 10, 'T27'),   # k0003 1486.810
+    # Row 38: k0003 1484.310/1486.810 are second rungs, not fixed
+    # values that draw T27 when heard first in a group (first: 0/7).
+    (0, 12, 'X27'),
+    (1, 12, 'V27'),
+    (1, 10, 'V27'),
     (1, 60, 'U27'),   # k0003 1463.437
     (2, 61, 'U27'),   # k0003 1490.237 behind V27
     (1, 48, 'U27'),   # S3 4.350
@@ -625,24 +669,32 @@ def test_a_robust_short_draws_its_word_from_the_register(keyed, value, expected)
     for frame in ack_greeting('1151')[:keyed]:
         propose_ack(m, frame)
         m.keyed()
-    assert m._register == ('V27', 'X27', 'V27')[keyed]
+    # Rule 3 / rows 1-2: the two WS8EOC 11:51 c0 bodies keep X27.
+    assert m._register == ('V27', 'X27', 'X27')[keyed]
     p = propose_ack(m, short(1600000, value))
     assert (p.word, p.peer_control) == (expected, value)
     m.keyed()
     assert m._register == expected
 
 
-def test_a_second_copy_of_a_short_draws_a_changed_word_even_after_u27():
-    # WS8EOC-80 12-11 06:02Z: U27 again to a decoded v53/B read as nothing
-    # decoded, twenty-four times running.
+def test_short_repeat_keeps_its_word_and_announcing_repeat_keeps_u27_on_owned_slots():
+    # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+    # 12:52Z and WS8EOC-40 14:23Z retain U27 on the announced raster.
     m, _ = machine(role='irs')
     propose_ack(m, ack_greeting('1151')[0])
     m.keyed()
     words = []
-    for i, value in enumerate((13, 13, 60, 60)):
-        words.append(propose_ack(m, replace_header(short(1600000 + i*60000, value), 'AB'[i % 2])).word)
+    for i, value in enumerate((13, 13, 60)):
+        words.append(propose_ack(m, replace_header(short(1600000+i*60000, value), 'AB'[i % 2])).word)
         m.keyed()
-    assert words == ['V27', 'X27', 'U27', 'X27']
+    off = replace_header(short(1780000, 60), 'B')
+    assert propose_ack(m, off) is None
+    reg = replace_header(short(1900000, 60), 'B')
+    m.observe(reg, now=1900000+round(.81*FS))
+    due = m._announced_phase.onset+round(m.t[m._announced_phase.kind]*FS)
+    words.append(m.decide(due-m.lead).word)
+    m.keyed()
+    assert words == ['V27', 'V27', 'U27', 'U27']
 
 
 def replace_header(registered, header):
@@ -675,7 +727,9 @@ def test_chirps_and_longs_draw_the_plain_words(status):
         p = propose_ack(m, ack_frame(1600000 + i*180000, b'RMS Trimode', byte, kind))
         words.append(p.word)
         m.keyed()
-    assert words == ['X27', 'V27', 'X27', 'V27']
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: only a new
+    # identity changes the word, including across chirp/long form changes.
+    assert words == ['X27', 'X27', 'V27', 'V27' if status == 0x63 else 'X27']
 
 
 def test_the_acknowledgement_policies_are_gone():

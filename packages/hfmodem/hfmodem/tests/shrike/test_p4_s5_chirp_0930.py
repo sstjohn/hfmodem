@@ -11,7 +11,7 @@ import pytest
 from hfmodem.tests.evidence import require_input
 from hfmodem.shrike import onair, p4frame, p4turn
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
-from hfmodem.shrike.p4receiver import Clock, Expect
+from hfmodem.shrike.p4receiver import Clock, Expect, NO_DECODE_REASON
 from hfmodem.shrike.p4turn import State
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 from hfmodem.tests.shrike.test_p4turn import machine
@@ -36,23 +36,42 @@ def observation(row):
                        walsh_peak=64 if frame is None else None, placed=frame is None)
 
 
+def answer_due(m, obs):
+    due = obs.stream_sample+round(m.t[obs.kind]*FS)
+    phase = m._announced_phase
+    if obs.kind == Kind.SHORT and phase is not None and obs.value == phase.identity[2]:
+        first = phase.onset+round(m.t[phase.kind]*FS)
+        owned = first+round((due-first)/phase.cycle)*phase.cycle
+        return owned if abs(due-owned) <= round(.035*FS) else None
+    return due
+
+
 @pytest.mark.parametrize('arm,count', [('0930-0012', 40), ('0929-1845', 92)])
 def test_recorded_chirps_get_a_word_in_each_available_answer_slot(arm, count):
     tape = recording(arm)
     m, _ = machine(role='irs')
-    chirps, last = 0, 'V27'
+    chirps, last, previous = 0, 'V27', None
     for row in tape['rows']:
         obs = observation(row)
         due = obs.stream_sample + round((3.4 if obs.frame else .92)*FS)
-        m.observe(RegisteredObservation(obs, Registered.NEW), now=due-m.lead)
+        owned = answer_due(m, obs)
+        m.observe(RegisteredObservation(obs, Registered.NEW),
+                  now=(owned if owned is not None else due)-m.lead)
+        owned = answer_due(m, obs)
+        if owned is None:
+            assert m.decide(due-m.lead) is None
+            continue
+        due = owned
         proposal = m.decide(due-m.lead)
         assert proposal is not None
-        # Shorts from 48 draw U27 (k0003 1476.211, o0802 1722.410), or X27
-        # behind our own U27 (WS8EOC-80 12-11 06:02Z: v53/B drew U27 24 times
-        # running and came again each time); every other read draws the plain
-        # word we did not key last (mon 4064.474 X27, 4068.219 V27 to one chirp).
-        last = (('U27' if last != 'U27' else 'X27') if (obs.value or 0) >= 48
-                else 'V27' if last == 'X27' else 'X27')
+        # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: only a new
+        # identity changes the taking word; announcing copies retain U27.
+        identity = ((obs.frame.status.byte, obs.frame.data) if obs.frame is not None
+                    else (obs.kind, obs.value))
+        if identity != previous:
+            last = ('U27' if (obs.value or 0) >= 48
+                    else 'V27' if last == 'X27' else 'X27')
+        previous = identity
         assert proposal.word == last
         assert proposal.stream_sample == due
         m.keyed()
@@ -69,14 +88,20 @@ def test_condensed_0012_three_v53_then_forty_chirps():
     for row in controls + [dict(chirp, onset_sample=round((48.508+k*3.75)*FS)) for k in range(40)]:
         obs = observation(row)
         due = obs.stream_sample + round((3.4 if obs.frame else .92)*FS)
-        m.observe(RegisteredObservation(obs, Registered.NEW), now=due-m.lead)
+        owned = answer_due(m, obs)
+        m.observe(RegisteredObservation(obs, Registered.NEW),
+                  now=(owned if owned is not None else due)-m.lead)
+        owned = answer_due(m, obs)
+        if owned is None:
+            assert m.decide(due-m.lead) is None
+            continue
+        due = owned
         p = m.decide(due-m.lead)
         assert p.stream_sample == due
         words.append(m.keyed().word)
-    # The v53 copies alternate U27 and X27 (WS8EOC-80 12-11 06:02Z). The first
-    # chirp read after U27 draws X27; each repeat after it the other plain
-    # word (mon 4064.474 X27, 4068.219 V27).
-    assert words == ['U27', 'X27', 'U27'] + ['X27', 'V27']*20
+    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: every checked
+    # chirp is the same packet and still needs its first X27.
+    assert words == ['U27'] + ['X27']*40
 
 
 def test_0012_seven_late_chirps_defer_x27_one_cycle():
@@ -94,8 +119,14 @@ def test_0012_seven_late_chirps_defer_x27_one_cycle():
         assert (current.word, current.stream_sample) == ('X27', due)
         m.refused('deadline')
         p = m.decide(due+round(3.75*FS)-m.lead)
-        assert p.word == 'X27'
+        # WHY row 34, WS8EOC-80 12-17 14:14:47Z
+        # 472.155 -> 479.330: this is our probe replay, with no observation
+        # of the later slot's packet; the refused X27 never changed V27.
+        assert p.word == 'V27'
         assert p.stream_sample == due+round(3.75*FS)
+        assert p.ack_identity is None and not p.current_slot_accepted
+        assert m._deferred is None
+        assert any(e['event'] == 'deferred-answer-cancelled' for e in m.link_events)
 
 
 @pytest.mark.parametrize('arm', ['0929-1903', '0929-2052', '0929-2352'])
@@ -106,11 +137,19 @@ def test_recorded_eighth_v53_is_answered_without_dropping_link(arm):
     for k, row in enumerate(rows):
         obs = observation(row)
         due = obs.stream_sample+round(.92*FS)
-        m.observe(RegisteredObservation(obs, Registered.NEW), now=due-m.lead)
+        owned = answer_due(m, obs)
+        m.observe(RegisteredObservation(obs, Registered.NEW),
+                  now=(owned if owned is not None else due)-m.lead)
         assert m.state != State.DOWN
+        owned = answer_due(m, obs)
+        if owned is None:
+            assert m.decide(due-m.lead) is None
+            continue
+        due = owned
         p = m.decide(due-m.lead)
-        # WS8EOC-80 12-11 06:02Z: no word answers a decoded v53 twice running.
-        assert (p.word, p.stream_sample) == (('U27', 'X27')[k % 2], due)
+        # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+        # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
+        assert (p.word, p.stream_sample) == ('U27', due)
         m.keyed()
     assert m.reason is None
 
@@ -142,11 +181,18 @@ def test_driver_ends_control_train_only_on_silence_or_timeout(monkeypatch, termi
     monkeypatch.setattr(rx, '_packet', packet)
     onair._run_p4_link(tx, live, onair._MasterGrid(
         0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
-    assert tx.p4_probe.reason == ('peer silent' if termination == 'silence' else 'session ceiling')
+    assert tx.p4_probe.reason == (NO_DECODE_REASON if termination == 'silence' else 'session ceiling')
     sent = tx.p4_probe.emissions
-    assert len(sent) >= 8
+    if termination == 'timeout':
+        assert len(sent) == 3
+    else:
+        assert len(sent) >= 3
     requests = {e['at'] for e in tx.p4_probe.link_events
                 if e['event'] == 'Keyed' and not e.get('current_slot_accepted', True)}
     answers = [e['word'] for e in sent if e['audio_start'] not in requests]
-    assert set(answers) <= {'U27', 'X27'} and all(a != b for a, b in zip(answers, answers[1:]))
-    assert sent[7]['audio_start'] == end+round(.92*FS)
+    assert set(answers) == {'U27'}
+    assert all(b['audio_start']-a['audio_start'] == round(3.75*FS)
+               for a, b in zip(sent[1:], sent[2:]))
+    assert [e['audio_start'] for e in sent[:3]] == [
+        start+round(.92*FS), start+round((1.256+3.4)*FS),
+        start+round((1.256+3.4+3.75)*FS)]

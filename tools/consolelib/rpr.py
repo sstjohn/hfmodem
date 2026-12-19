@@ -13,6 +13,7 @@ from hfmodem.core.band import AMATEUR_HF_BANDS, DIAL_OFFSET_HZ
 from hfmodem.core.regulatory.part97 import DATA_SEGMENTS, Licence
 from hfmodem.core.tx_events import read_line
 
+from .mail import send_flags
 from . import ardop, operator, vara
 from .modes import CLEARED, Mode
 from .roster import load, read_json
@@ -62,7 +63,7 @@ def flags(peer, level, args, directory, send):
     words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout),
              '--mail-sid', args.client_sid]
     if send:
-        words += ['--mail-send', str(send)]
+        words += send_flags(send)
     password = str(Path(args.mail_password_file).expanduser().resolve()) if args.mail_password_file else None
     if password:
         words += ['--mail-password-file', password]

@@ -49,30 +49,48 @@ def answered(m, name):
 
 
 def refused_in_every_form(m):
-    """A refused normal short goes again in each form below it, as VE3KPG's
-    did (S1 93.350, stock at both ends), and only a refused chirp closes."""
     assert answered(m, "Z27").value == 8
     assert answered(m, "X27").value == 59
-    assert [answered(m, name).level for name in ("U27", "Z27", "Z27")] == [4, 3, 2]
-    assert answered(m, "Z27").value == 55
-    assert answered(m, "U27").kind == Kind.CHIRP
+    assert answered(m, "U27").level == 4
+    # S3 1.850-4.350: the first Z27 to each form keys it again.
+    assert [(p.level, p.repeat) for p in (answered(m, "Z27") for _ in range(5))] == [
+        (4, True), (3, False), (3, True), (2, False), (2, True)]
+    # Class B, row 11 / rule 4, S2 78.712->82.470, for WS8EOC-80 12-16
+    # 00:48Z. No stock refused-SL2 tape supports v55:
+    # the lower-form copy keeps the counter, source and long raster.
+    sl2 = m.last
+    chirp = answered(m, "Z27")
+    assert (chirp.kind, chirp.status & 3, chirp.payload) == (
+        Kind.CHIRP, sl2.status & 3, sl2.payload[:22])
+    assert chirp.stream_sample == sl2.stream_sample + round(3.75 * FS)
+    assert m.outbox.arq.tx_acked_bytes == 31
     assert answered(m, "Z27").kind == Kind.CHIRP
     return answered(m, "Z27")
 
 
-def test_k4msu_1512_refused_close_is_not_silence():
+def test_k4msu_1512_refused_lowest_form_keeps_its_source():
+    # Class B: rows 7/11/22/34/46, WS8EOC-80 12-16 05:24Z.
+    # The September two-Z27 close had no stock tape authority.
     m, c0 = granted("none")
     c1 = answered(m, "X27")
     assert c1.kind == Kind.NORMAL and c1.status == 1 and c1.payload.startswith(b'PR: 16377127')
     assert answered(m, "X27").payload == c1.payload
-    close = refused_in_every_form(m)
-    assert close.kind == Kind.BODY and close.status == 0x20 and m.state == State.ISS_CLOSE
-    shorts = 0
-    while (p := answered(m, "Z27")) is not None:
-        assert p.kind == Kind.SHORT and p.value == 37
-        shorts += 1
-    assert shorts == 8 and m.reason == "close refused"
-    assert m.outbox.queued and bytes(m.outbox.arq._outbuf).startswith(b'PR: 16377127')
+    chirp = refused_in_every_form(m)
+    # Class B / CUTCOUNT: S1's 0x01 normal becomes protocol-0 c3
+    # behind v8/v59; camp k0029's prefix chirp also stays protocol 0.
+    # Changing physical form must not manufacture the old 0x60 class.
+    assert (chirp.kind, chirp.status, m.state) == (Kind.CHIRP, 0x03, State.ISS_DATA)
+    # Class B, FAILDOWN, rows 7/34:
+    # thirty is the floor policy; the former twelve had no stock count.
+    for _ in range(27):
+        retry = answered(m, "Z27")
+        assert (retry.kind, retry.status, retry.payload) == (chirp.kind, chirp.status, chirp.payload)
+        assert retry.stream_sample == chirp.stream_sample + round(3.75 * FS)
+        chirp = retry
+    assert m.close_context is None and m.exhausted_hold is not None
+    assert m.retry_budget() == (29, 30)
+    assert m.outbox.arq.tx_acked_bytes == len(c0.payload)
+    assert m.outbox.inflight + bytes(m.outbox.arq._outbuf) == BLOCK[len(c0.payload):]
 
 
 def test_unanswered_close_is_still_silence_after_three_shorts():
@@ -89,7 +107,12 @@ def test_unanswered_close_is_still_silence_after_three_shorts():
 def test_v27_change_to_closing_body_allows_v27_to_v37():
     m, _ = granted('none')
     answered(m, 'X27')
-    close = refused_in_every_form(m)
+    refused_in_every_form(m)
+    # Class B, rows 7/11/34/46: refusals cannot initiate a close.
+    # Row 49's X27 -> v37 control uses an explicitly requested close.
+    m._requeue()
+    m._body(m._own_slot(), 0x20, State.ISS_CLOSE)
+    close = m.keyed()
     assert close.status == 0x20
     assert answered(m, 'V27').value == 37
     assert answered(m, 'V27') is None
@@ -152,39 +175,32 @@ def test_changed_stream_can_confirm_the_previous_v37_after_a_repeat_keyed():
     assert m.reason == 'close acknowledged'
 
 
-def test_two_refusals_return_to_the_ladder_only_once_per_data_turn():
+def test_two_refusals_keep_the_lowest_form_without_restarting_the_ladder():
+    # Class B: rows 7/11/22/34/46, WS8EOC-80 12-16 05:24Z.
+    # Neither the September ladder restart nor its two-Z27 close had stock tape.
     m, c0 = granted("chirp")
-    # Row 14: V27 opens the ladder and re-sends the body's bytes (k0003
-    # 1461.861 -> 1462.187); X27 continues in a c1 normal short (row 13).
-    first = answered(m, "V27")
-    assert first.kind == Kind.SHORT and first.value == 13
-    # k0003 1462.187, 1463.437: a changed word takes v13, U27 each announcing short.
+    assert answered(m, "V27").value == 13
     assert answered(m, "X27").value == 49
     assert answered(m, "U27").value == 53
-    answered(m, "U27")
-    chirp = m.last
-    assert chirp.kind == Kind.CHIRP and chirp.status == 0x61 and len(chirp.payload) == 22
-    assert answered(m, "Z27").kind == Kind.CHIRP
-    again = answered(m, "Z27")
-    assert again.kind == Kind.SHORT and again.value == 13 and m.state == State.ISS_LADDER
-    # The body's V27 opened the ladder and committed nothing (k0003 1473.710,
-    # 1477.460), so the queue holds the turn from its first byte.
-    assert m.outbox.queued and bytes(m.outbox.arq._outbuf).startswith(c0.payload + b'PR: 16377127')
-    assert answered(m, "X27").value == 49
-    assert answered(m, "U27").value == 53
-    retry = answered(m, "U27")
-    assert (retry.kind, retry.status, retry.payload) == (Kind.CHIRP, 0x61, chirp.payload)
-    assert answered(m, "Z27").kind == Kind.CHIRP
-    close = answered(m, "Z27")
-    assert (close.kind, close.status, m.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
-    assert m.reason == "data refused twice by Z27"
-    assert m.counter == 1 and not m.outbox.inflight
-    assert bytes(m.outbox.arq._outbuf) == BLOCK
+    chirp = answered(m, "U27")
+    assert (chirp.kind, chirp.status, len(chirp.payload)) == (Kind.CHIRP, 0x61, 22)
+    # Class B, FAILDOWN, rows 7/34:
+    # keep the refusal/source checks at the new thirty-copy floor bound.
+    for _ in range(29):
+        retry = answered(m, "Z27")
+        assert (retry.kind, retry.status, retry.payload, m.state) == (
+            Kind.CHIRP, 0x61, chirp.payload, State.ISS_DATA)
+        assert retry.stream_sample == chirp.stream_sample + round(3.75 * FS)
+        chirp = retry
+    assert m.reason != "data refused twice by Z27" and m.close_context is None
+    assert m.counter == 1 and m.outbox.inflight == chirp.payload
+    assert m.outbox.inflight + bytes(m.outbox.arq._outbuf) == BLOCK
+    assert m.outbox.arq.tx_acked_bytes == 0 and m.exhausted_hold is not None
+    assert m.retry_budget() == (29, 30)
 
 
 @pytest.mark.parametrize("name", ["V27", "U27"])
-def test_word_yield_exhaustion_closes_after_the_peer_changes_word(name):
-    """Ordinary exhaustion retains the existing changed-word close proof."""
+def test_word_yield_repeats_until_an_explicit_close_after_the_peer_changes_word(name):
     m, a = machine(role="irs", data="body")
     a.on_host_data(BLOCK)
     m._body(0, 0x40, State.IRS_BREAKIN)
@@ -192,17 +208,32 @@ def test_word_yield_exhaustion_closes_after_the_peer_changes_word(name):
     c0 = answered(m, "V27")
     assert (c0.kind, c0.status) == (Kind.BODY, 0x40)
     assert answered(m, name).payload == c0.payload
-    for _ in range(6):
+    # Class B / row 16, B1 BODY -> v53 -> chirp, and FAILDOWN:
+    # unchanged words retain source while the BODY spends its three copies.
+    copies = []
+    for _ in range(38):
         retry = answered(m, name)
-        assert (retry.kind, retry.status, retry.payload) == (c0.kind, c0.status, c0.payload)
-    close = answered(m, name)
+        copies.append(retry)
+    assert (copies[0].kind,copies[0].status,copies[0].payload) == (c0.kind,c0.status,c0.payload)
+    # Row 4: U27 takes the announcing short immediately; V27
+    # leaves its A/B descent owed before the same retained chirp cut.
+    shorts = [(Kind.SHORT,53,'A')] + ([(Kind.SHORT,53,'B')] if name == 'V27' else [])
+    assert [(p.kind,p.value,p.header) for p in copies[1:1+len(shorts)]] == shorts
+    assert all((p.kind,p.status,p.payload) == (Kind.CHIRP,0x61,BLOCK[:22])
+               for p in copies[1+len(shorts):])
+    assert m.outbox.inflight + bytes(a._outbuf) == BLOCK and a.tx_acked_bytes == 0
+    assert m.state == State.ISS_DATA and m.close_context is None
+    assert m.reason != 'retry budget exhausted'
+    # The close proof is still row 49, k0003 1540.461; request it explicitly.
+    m._requeue()
+    m._body(m._own_slot(), 0x20, State.ISS_CLOSE)
+    close = m.keyed()
     assert (close.kind, close.status, m.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
-    assert m.reason == "retry budget exhausted"
     short = answered(m, "X27")
     assert short.kind == Kind.SHORT and short.value == 37
     assert answered(m, "V27") is None
     assert m.state == State.DOWN and m.reason == "close acknowledged"
-    assert m.counter == 0 and bytes(a._outbuf) == BLOCK
+    assert m.counter == 1 and bytes(a._outbuf) == BLOCK
 
 def test_ws8eoc_1509_witness_names_the_word_that_answered_our_first_body():
     from scipy.io import wavfile
@@ -221,47 +252,51 @@ def test_ws8eoc_1509_witness_names_the_word_that_answered_our_first_body():
 
 
 def held_close_2028():
-    """Keep the recorded body transcript under the no-ladder policy.
-
-    The peer held V27 on every key. The tape's third V27 drew our close; under
-    word-yield DESIGN-V2 Unit A (data/evidence/61bb2a7356b266521fabd8d7d93e38719f141e45a92b227b3841c4e86ec3d9ec)
-    it draws a third data copy instead. From there the same held V27 is modeled
-    at the recorded lag on each key, through ordinary exhaustion to close and v37.
-    """
+    """Replay the captured BODY prefix and seed its recorded close."""
     probe = json.loads(require_input(REPO / 'captures/onair-0930-2028/p4-probe.json').read_text())
     heard = [h for h in probe['heard'] if h['word'] == 'V27'
              and h['outcome'] == 'confirmed' and not h['provisional']]
     assert len(heard) == 5
+    rows = [e for e in probe['emissions'] if e.get('payload')]
+    assert len(rows) == 2
+    payload = bytes.fromhex(rows[0]['payload'])
+    assert all(e['payload'] == rows[0]['payload'] and e['status'] == 0x40 for e in rows)
+    close = next(e for e in probe['emissions'] if e.get('status') == 0x20)
+    v37 = next(e for e in probe['emissions'] if e.get('value') == 37)
     m, a = machine(role='irs', data='body')
-    payload = bytes.fromhex(next(e['payload'] for e in probe['emissions'] if e.get('payload')))
     a.on_host_data(payload)
     m._body(heard[0]['responds_to'], 0x40, State.IRS_BREAKIN)
     m.keyed()
-    recorded = iter(heard[:3])
-    lag = heard[-1]['onset_sample'] - heard[-1]['responds_to']
-    wait = heard[-1]['received_at_sample'] - heard[-1]['onset_sample']
-
-    def held():
-        if (h := next(recorded, None)) is not None:
-            assert m.last.stream_sample == h['responds_to']
-            return h
-        key = m.last.stream_sample
-        return dict(onset_sample=key+lag, responds_to=key, received_at_sample=key+lag+wait)
-
-    copies = 0
-    while not (m.state == State.ISS_CLOSE and m.last.value == 37):
-        h = held()
+    # Class B / row 16: BODY now descends before the old eight-copy
+    # model. Preserve only the actual 1651906/1711906 data prefix here;
+    # 1771906/1831906 are this capture's close BODY and first v37.
+    for index, h in enumerate(heard[:3]):
+        assert m.last.stream_sample == h['responds_to']
         at = h['onset_sample']
         m.observe(word('V27', at, responds_to=h['responds_to']), now=at+round(.24*FS))
         now = at+round(.256*FS)
-        if m.decide(now) is None:
+        if index == 2:
+            m._requeue()
+            m._body(close['audio_start'], 0x20, State.ISS_CLOSE)
+        elif m.decide(now) is None:
             m.silence(now)
         p = m.keyed()
-        copies += p.payload == payload
-        assert copies <= 8
-    assert copies == 8
-    assert bytes(a._outbuf) == payload
-    return m, held(), probe
+        if index < 2:
+            assert (p.stream_sample,p.status,p.payload) == (
+                rows[index]['audio_start'],rows[index]['status'],payload)
+        else:
+            assert (p.stream_sample,p.status) == (close['audio_start'],0x20)
+    h = heard[3]
+    assert m.last.stream_sample == h['responds_to']
+    at = h['onset_sample']
+    m.observe(word('V27',at,responds_to=h['responds_to']),now=at+round(.24*FS))
+    if m.decide(at+round(.256*FS)) is None:
+        m.silence(at+round(.256*FS))
+    first = m.keyed()
+    assert (first.stream_sample,first.value,m.state) == (v37['audio_start'],37,State.ISS_CLOSE)
+    assert bytes(a._outbuf) == payload and a.tx_acked_bytes == 0
+    assert m.last.stream_sample == heard[4]['responds_to']
+    return m, heard[4], probe
 
 
 @pytest.mark.parametrize('late', [False, True])

@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from hfmodem.shrike import onair, p4breakintx, p4probe, p4turn
+from hfmodem.shrike.p4receiver import NO_DECODE_REASON
 from hfmodem.tests.shrike.test_identify import _flown
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 
@@ -24,12 +25,12 @@ SHRIKE = Path(onair.__file__).parent
 CALL = re.compile(r"""link_down\(\s*(['"])([^'"]+)\1""")
 REASONS = sorted({m[1] for path in ('p4turn.py', 'onair.py')
                   for m in CALL.findall((SHRIKE / path).read_text())}
-                 | {'capture ended', 'session ceiling',
+                 | {'capture ended', 'session ceiling', NO_DECODE_REASON,
                     'gateway still repeating robust entry 1 (X27); held 4 cycles'})
 
 
 def test_reasons_are_found():
-    assert {'close deadline', 'close silence', 'peer silent',
+    assert {'close deadline', 'close silence', NO_DECODE_REASON,
             'session ceiling', 'identification close timeout'} <= set(REASONS)
 
 

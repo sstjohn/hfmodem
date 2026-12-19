@@ -9,7 +9,7 @@ import threading
 import numpy as np
 import pytest
 
-from hfmodem.contact.vchat import HostError
+from hfmodem.contact.vchat import HostError, Identification
 from hfmodem.core import band, cwid
 from hfmodem.station.arbiter import Identity, TxArbiter, TxResult
 from hfmodem.station.chat import Attachment
@@ -50,7 +50,7 @@ def attachment():
     contact = ContactOwner(arb, 'vara')
     item.fence = fence
     item.host = SimpleNamespace(_modem=SimpleNamespace(control_fence=fence))
-    item.client = SimpleNamespace(bandwidth='2300')
+    item.client = SimpleNamespace(bandwidth='2300', transmission_count=3)
     item.runtime = SimpleNamespace(paused=True,
         transport=SimpleNamespace(contact=contact, receiving=False,
                                   retuned=lambda: events.append('retuned')))
@@ -147,6 +147,23 @@ def test_ident_uses_station_audio_geometry_power_and_captured_authority():
     assert req.emission.power_w == 17
     assert req.emission.bandwidth_hz == cwid.BANDWIDTH_HZ
     assert (req.emission.audio_hi_hz + req.emission.audio_lo_hz) / 2 == cwid.TONE_HZ
+
+
+def test_ident_returns_the_receipt_the_session_credits():
+    item, events = attachment()
+    item.station.arbiter.identity = SimpleNamespace(burst=lambda: np.ones(4))
+    item.station.arbiter.submit_result = lambda req: TxResult('sent', 'committed', end=123)
+    steps = item.identify('500', False)
+    with pytest.raises(StopIteration) as done:
+        while True:
+            time.sleep(next(steps))
+    assert done.value.value == Identification(True, 3)
+    item.station.rig.line_state = 'high'
+    steps = item.identify('500', False)
+    with pytest.raises(StopIteration) as done:
+        while True:
+            time.sleep(next(steps))
+    assert done.value.value.unkey_confirmed is False
 
 
 @pytest.mark.parametrize('result', [TxResult('refused', 'waiting', reason='test refusal'),

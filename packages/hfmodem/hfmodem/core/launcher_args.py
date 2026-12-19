@@ -3,7 +3,7 @@
 
 from itertools import islice
 
-MAIL_VALUES = {'--mail-send', '--mail-to', '--mail-subject', '--mail-sid', '--mail-out',
+MAIL_VALUES = {'--mail-receive', '--mail-send', '--mail-to', '--mail-subject', '--mail-sid', '--mail-out',
                '--mail-timeout', '--mail-password', '--mail-password-file'}
 
 

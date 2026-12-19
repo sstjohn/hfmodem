@@ -428,7 +428,9 @@ def _recorded_p3_experiment(tmp_path, monkeypatch):
     session.write_wav(str(tmp_path / "peer.wav"), np.concatenate([peer, np.zeros(8 * SLOT_N)]))
     keyed = _keyed(monkeypatch)
     log = _air(tmp_path, "--after-robust", "p3")
-    return keyed, log, _after(log)
+    # 39ece9ca7: entry 6 grants A1 but confirms no link; the hold banner
+    # names the granted entry, and the link is reported once it is answered.
+    return keyed, log, _after(log, banner="** P3 ENTRY (entry 6) to K7ABC **")
 
 
 def test_p3_bridge_requires_no_direct_entry_invite_claim(tmp_path, monkeypatch):

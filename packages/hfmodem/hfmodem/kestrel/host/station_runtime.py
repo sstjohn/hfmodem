@@ -10,12 +10,13 @@ import time
 import numpy as np
 
 from hfmodem.core import gil
+from hfmodem.core.audio import AudioError
 from hfmodem.core.recording import inherit_boundaries
 from hfhost.waits import join, wait_until
 
 from .audio_runtime import AudioHostRuntime
 from .ui_channel import UIChannel
-from .kiss_tx import KissTxDisposition as TxDisposition
+from .kiss_tx import KissTxDisposition as TxDisposition, KissTxQueue
 from ..monitor import Segmenter
 from ..vara.vara_arq import VaraIO, VaraState
 
@@ -33,7 +34,8 @@ LAG_NOTICE = RATE // 10
 
 
 class CaptureFault(ConnectionAbortedError):
-    """Capture lost under a contact: it ends that link, never the station's VARA."""
+    """Capture ended, or fell past recovery, under a contact: it ends that link,
+    never the station's VARA. A card gap is missed air and never raises this."""
 
 
 class StationTransport(VaraIO):
@@ -104,6 +106,22 @@ class StationTransport(VaraIO):
         with self._fault_lock:
             self._fault_at = at if self._fault_at is None else max(self._fault_at, at)
             self.fault.set()
+
+    def capture_gap(self, at, filled):
+        """A card overflow or index gap: the link rides it like a fade."""
+        self.warning(f'VARA capture gap at sample {at}: '
+                     + (f'{filled} samples ({filled * 1e3 / RATE:.1f} ms) refilled with silence'
+                        if filled else 'the card index ran on unbroken')
+                     + '; receive continues')
+
+    def _capture_ended(self):
+        alive = getattr(self.link.station.audio, 'alive', None)
+        try:
+            if alive is not None:
+                alive()
+        except AudioError as error:
+            return str(error)
+        return None
 
     def bind_receive_context(self, context):
         self.receive_context = context
@@ -335,6 +353,12 @@ class StationTransport(VaraIO):
         deadline = time.monotonic()+timeout
         while not self.stop.is_set():
             self.before_step()
+            if hs is not None:
+                modem = getattr(getattr(hs, 'io', None), 'modem', None)
+                if modem is None or modem.link_engaged():
+                    ended = self._capture_ended()
+                    if ended is not None:
+                        raise CaptureFault(f'VARA station capture ended: {ended}')
             if self.fault.is_set():
                 with self._fault_lock:
                     self.fault.clear()
@@ -426,6 +450,7 @@ class StationVaraRuntime:
             self.transport,
             answer_cipher_modes=getattr(vara, 'answer_cipher_modes', 'none'),
             regulatory=getattr(getattr(cfg, 'station', None), 'regulatory', ''))
+        self.owner.bind_kiss(None, KissTxQueue())
         self._thread = None
         self.failure = None
         self._calls = queue.Queue(maxsize=1)

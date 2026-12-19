@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from hfmodem.shrike import onair, p4frame, p4short, p4shorttx, p4rx
-from hfmodem.shrike.p4receiver import P4Receiver, Emission, Role, Kind, Observation, Registered
+from hfmodem.shrike.p4receiver import P4Receiver, Emission, Role, Kind, Observation, Registered, NO_DECODE_REASON
 from hfmodem.shrike.p4observation import RegisteredObservation
 from hfmodem.shrike.p4turn import State
 from hfmodem.tests.shrike.test_p4turn import machine
@@ -133,17 +133,27 @@ def test_ws8eoc_0928_v27_answers_the_short(monkeypatch):
     requests = {e['at'] for e in tx.p4_probe.link_events
                 if e['event'] == 'Keyed' and not e.get('current_slot_accepted', True)}
     emissions = [e for e in tx.p4_probe.emissions[1:] if e['audio_start'] not in requests]
+    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
+    # our recorded greeting's unread deferred slot keeps V27. The checked
+    # c1 later earns the first X27; its subsequent copies keep that word.
+    bootstrap, = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed'
+                  and abs(e['at']-1651911) <= 96]
+    assert bootstrap['word'] == 'V27' and bootstrap['ack_identity'] is None
+    assert not bootstrap['current_slot_accepted']
+    assert abs(bootstrap['at']-1651911) <= 96
+    assert len(emissions) >= 2
     assert emissions[0]['word'] == 'X27'
-    assert abs(emissions[0]['audio_start']-1651911) <= 96
-    assert emissions[1]['word'] == 'V27'
-    assert abs(emissions[1]['audio_start']-(RASTER+120000+44160)) <= 96
-    assert all(a['word'] != b['word'] for a, b in zip(emissions, emissions[1:]))
+    assert abs(emissions[0]['audio_start']-(RASTER+120000+44160)) <= 96
+    assert emissions[1]['word'] == 'X27'
+    # Class B / rows 1-2, rule 3: c1 copies keep their actually taken X27;
+    # KB5LZK 05:33Z's rule applies, not mon 4068.219's chirp alternation.
+    assert [e['word'] for e in emissions] == ['X27'] * len(emissions)
     assert b''.join(delivered).count(TEXT) == 1
     assert any(e.get('event') == 'acked-repeat' for e in tx.p4_probe.link_events)
     normals = [row for row in tx.p4_probe.heard if row.get('kind') == Kind.NORMAL and row.get('placed')]
     assert normals
     assert all(abs((row['onset_sample']-RASTER+30000) % 60000-30000) <= 240 for row in normals)
-    assert tx.p4_probe.reason != 'peer silent'
+    assert tx.p4_probe.reason != NO_DECODE_REASON
 
 
 def test_ws8eoc_0928_shorts_keep_the_link_live():
@@ -153,7 +163,8 @@ def test_ws8eoc_0928_shorts_keep_the_link_live():
     for k in range(16):
         at = RASTER+k*60000
         regs = read_copy(r, audio, at)
-        if regs:
+        # 621dd2763: only a CRC-valid frame resets silence, not unread structure.
+        if any(reg.observation.frame is not None for reg in regs):
             assert r.finish_cycle(at) == 0
         live.append(r.finish_cycle(at))
         r.new_cycle()
@@ -454,8 +465,8 @@ def test_driver_fallback_obeys_elapsed_time_after_flushed_keys(monkeypatch, cost
         rx = tx.sessrx.p4
         note = rx.note_emission
         shifted = []
-        def noting(emission):
-            note(emission)
+        def noting(emission, *, close_grant=False, peer_request=None):
+            note(emission, close_grant=close_grant, peer_request=peer_request)
             if emission.role == Role.IRS and not shifted:
                 rx.peer_onset = None
                 rx._peer_heads = []
@@ -498,7 +509,8 @@ def test_driver_fallback_obeys_elapsed_time_after_flushed_keys(monkeypatch, cost
     assert words[0]['word'] == 'X27'
     assert words[1]['word'] == 'V27'
     # Acquired 34.5 ms early the copy places 6.1 ms ahead of itself and still
-    # reads in its slot; acquired late it reads only in the next.
+    # reads in its slot; acquired late it reads only in the next, where a
+    # repeat read past its measured instant keeps the owed raster due.
     answered = {0: starts[1], .0345: starts[1]-294, -.0345: starts[2]}[acquisition]
     assert abs(words[1]['audio_start']-(answered+44160)) <= 96
     assert len(scored) == 3

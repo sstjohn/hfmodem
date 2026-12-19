@@ -165,17 +165,25 @@ def test_recorded_driver_never_grants_a_greeting_repeat(monkeypatch, arm, end):
     monkeypatch.setattr(onair, '_prekey_lead', lambda *a: 2131)
     onair._run_p4_link(tx, live, grid())
     keys = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed']
-    # An unread greeting copy keys the register again; every decoded copy, a repeat or a v5
-    # short, draws the other word (mon 4068.219 V27 to a repeat answered X27; k0003 1527.411).
+    # Class B / rule 3, KB5LZK 05:33Z and WS8EOC-80 12-17
+    # 14:14:47Z: both BODY and decoded control copies need their taking word.
+    # Row 33 still changes the word for a distinct control.
     assert keys and all(e['kind'] == Kind.WORD for e in keys)
     register = 'V27'
+    identity, taken_word = None, None
     for key in keys:
-        assert (key['word'] == register) != key['current_slot_accepted']
-        register = key['word']
         if key['current_slot_accepted']:
-            assert any(o.kind in (Kind.BODY, Kind.SHORT)
-                       and key['at'] == o.stream_sample+round(.920*FS)
-                       for o in rx.observations)
+            obs = next(o for o in rx.observations if o.kind in (Kind.BODY, Kind.SHORT)
+                       and key['at'] == o.stream_sample+round(.920*FS))
+            current = ((obs.frame.status.byte, obs.frame.data) if obs.frame else
+                       (obs.kind, obs.value) if obs.value is not None else None)
+            expected = taken_word if current is not None and current == identity else (
+                'V27' if register == 'X27' else 'X27')
+            identity, taken_word = current, expected
+        else:
+            expected = register
+        assert key['word'] == expected
+        register = key['word']
     assert rx.capture_gaps
 
 
@@ -198,7 +206,8 @@ def test_valid_greeting_repeat_acks_again_without_delivering_twice(monkeypatch):
     monkeypatch.setattr(onair, '_prekey_lead', lambda *a: 2131)
     onair._run_p4_link(tx, live, grid())
     keys = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed']
-    # A decoded repeat of an answered packet draws the other word (mon 4068.219).
-    assert [e['word'] for e in keys] == ['X27', 'V27']
+    # Class B / rows 1-2, rule 3: KB5LZK 05:33Z keeps X27 on the
+    # identical short-class body.
+    assert [e['word'] for e in keys] == ['X27', 'X27']
     assert all(abs(e['at']-want) <= 1 for e, want in zip(keys, (at+44160, at+60000+44160)))
     assert received == [b'hello']

@@ -1570,7 +1570,7 @@ def test_stop_during_keyed_own_unkeys_within_one_operation(station, monkeypatch,
     monkeypatch.delattr(station, 'preflight_measure')
     monkeypatch.setattr(preflight.Preflight, '_reference', lambda self: object())
     for measurement in ('_duplex', '_xruns', '_offset', '_clock'):
-        monkeypatch.setattr(preflight.Preflight, measurement, lambda self, *a: None)
+        monkeypatch.setattr(preflight.Preflight, measurement, lambda self, *a, **kw: None)
     for wait in ('DWELL_S', 'FLOOR_S', 'RECOVER_S'):
         monkeypatch.setattr(preflight, wait, 0)
     station.cfg = replace(station.cfg, rig=replace(
@@ -1686,7 +1686,7 @@ def test_a_failed_preflight_names_an_unconfirmed_line(tmp_path, monkeypatch, lin
     st.audio = NS(_lanes=[], subscribe=lambda lane: st.audio._lanes.append(lane) or lane,
                   underruns=0, overflows=0)
     st.rig = NS(line_state='low')
-    st._preflight = NS(_read=lambda: (np.zeros(0, np.float32), 0), _duplex=lambda *a: None,
+    st._preflight = NS(_read=lambda: (np.zeros(0, np.float32), 0), _duplex=lambda *a, **kw: None,
                        _xruns=lambda a, start: None, _offset=lambda a: None, _clock=lambda a: None,
                        _keying=lambda audio, rig: setattr(rig, 'line_state', line_state),
                        verdict=lambda: 1)
@@ -1712,7 +1712,7 @@ def test_station_preflight_judges_xruns_from_its_own_dwell(monkeypatch, dwell_ov
         return np.zeros(0, np.float32), 0
 
     check = preflight.Preflight(None)
-    for name, stub in (('_read', read), ('_duplex', lambda *a: None),
+    for name, stub in (('_read', read), ('_duplex', lambda *a, **kw: None),
                        ('_offset', lambda a: None), ('_keying', lambda a, r: None),
                        ('_clock', lambda a: None)):
         monkeypatch.setattr(check, name, stub)
@@ -1773,7 +1773,7 @@ def test_preflight_dwell_outlasts_a_forward_step(monkeypatch, forward_step):
     st.audio = NS(subscribe=lambda lane: lanes.append(lane) or lane, _lanes=lanes,
                   underruns=0, overflows=0)
     st._preflight = NS(_read=lambda: (read.append(time.monotonic()), None),
-                       _duplex=lambda *a: None, _xruns=lambda a, start: None, _offset=lambda a: None,
+                       _duplex=lambda *a, **kw: None, _xruns=lambda a, start: None, _offset=lambda a: None,
                        _keying=lambda a, r: None, _clock=lambda a: None, verdict=lambda: 0)
     st._check_own_cancelled = lambda: None
     start = time.monotonic()
@@ -2085,3 +2085,72 @@ def test_admitted_ident_follows_a_vfo_moved_after_the_cached_read(ident_station)
     with st.rig.pin_dial() as cached:
         assert sent.dial_hz == cached == 7_074_000
     assert st.cat.reads == 2
+
+
+class PreflightCard:
+    """A duplex card whose input reads `level` once the preflight's tap is on it."""
+
+    blocksize = 128
+    trace = None
+
+    def __init__(self, level, opened):
+        self.level, self.underruns, self.overflows, self._lanes = level, 0, 1, []
+        opened.append(self)
+
+    def subscribe(self, lane):
+        self._lanes.append(lane)
+        return lane
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def starving(monkeypatch):
+    """A station mid-own whose duplex opens read `levels` in turn against a 0.4 reference."""
+    from hfmodem.station import preflight
+    monkeypatch.setattr(preflight, 'DWELL_S', 0.0)
+    monkeypatch.setattr(preflight, 'STARVE_SETTLES_S', (0.0, 0.0, 0.0))
+
+    def build(levels, references=()):
+        st = process.Station(configuration())
+        check = st._preflight = preflight.Preflight(st.cfg)
+        opened, references = [], list(references)
+        levels = iter(levels)
+        st.audio = PreflightCard(next(levels), opened)
+        st.open_audio = lambda: setattr(st, 'audio', PreflightCard(next(levels), opened))
+        check._reference = lambda: references.pop(0) if references else 0.4
+        check._read = lambda: (np.full(4800, st.audio.level, np.float32), 0)
+        for name in ('_offset', '_keying', '_clock'):
+            setattr(check, name, lambda *a: None)
+        return st, opened
+    return build
+
+
+def test_a_first_duplex_open_that_starves_is_reopened_and_passes(starving, capsys):
+    st, opened = starving([0.04, 0.4])
+    st.preflight_measure(0.4)
+    out = capsys.readouterr().out
+    assert len(opened) == 2 and opened[0].closed and not hasattr(opened[1], 'closed')
+    assert 'input starved on duplex open 1 of 4' in out and 'INPUT STARVED' not in out
+    assert '1.00x the reference' in out
+    assert not st.audio._lanes and not opened[0]._lanes
+
+
+def test_a_duplex_input_starved_on_every_open_fails_with_what_was_tried(starving, capsys):
+    from hfmodem.station import preflight
+    st, opened = starving([0.04] * 4)
+    with pytest.raises(process.RigError, match='starved on all 4 duplex opens') as failed:
+        st.preflight_measure(0.4)
+    assert preflight.RESELECT in str(failed.value)
+    out = capsys.readouterr().out
+    assert out.count('input starved on duplex open') == 3 and 'INPUT STARVED' in out
+    assert f'starved on all 4 opens, each after a live capture-only reference: {preflight.RESELECT}' in out
+    assert len(opened) == 4 and all(getattr(card, 'closed', False) for card in opened[:3])
+
+
+def test_capture_only_lost_on_the_recheck_fails_at_once(starving):
+    st, opened = starving([0.04, 0.4], references=[None])
+    with pytest.raises(process.RigError, match='capture-only preflight failed'):
+        st.preflight_measure(0.4)
+    assert len(opened) == 1 and opened[0].closed and st.audio is None

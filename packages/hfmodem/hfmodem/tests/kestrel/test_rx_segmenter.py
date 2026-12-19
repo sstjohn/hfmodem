@@ -311,7 +311,7 @@ def _stepped_band(band=1e-3, before=20.0, after=40.0):
     The shape of `logs/onair/20260911T043103Z-W9SSJ-K5FIT.wav`, where the
     receiver's own level stepped -17.5 -> -13.7 dBFS across our third
     connect-request and stayed there: broadband, no carrier, no band edges, and
-    the operator heard nothing through any of it.
+    rig audio carried nothing through any of it.
     """
     return np.concatenate([_noise(before, band, seed=11),
                            _noise(after, band * 10 ** (_STEP_DB / 20), seed=12)])
@@ -761,7 +761,7 @@ def test_an_unreadable_burst_is_logged_while_a_turn_request_is_outstanding(
     keeps the log about the attempt. Between a turn-request and its answer it is
     not noise: KC9GHZ answered all three of that session's requests, the gate rode
     the band open and handed each 1.387 s frame over inside a 6.016 s bracket, and
-    every one was dropped here — so the log the operator read showed unbroken
+    every one was dropped here — so the log showed unbroken
     silence against a gateway that was transmitting into every turnaround.
     """
     io = _transport(monkeypatch)

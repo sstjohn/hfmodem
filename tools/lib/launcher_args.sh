@@ -5,7 +5,7 @@ mail_word_count() {
   MAIL_WORD_COUNT=1
   MAIL_VALUE=0
   case "${1%%=*}" in
-    --mail-send|--mail-to|--mail-subject|--mail-sid|--mail-out|--mail-timeout|--mail-password|--mail-password-file)
+    --mail-receive|--mail-send|--mail-to|--mail-subject|--mail-sid|--mail-out|--mail-timeout|--mail-password|--mail-password-file)
       MAIL_VALUE=1
       if [ "$1" = "${1%%=*}" ]; then
         [ "$#" -gt 1 ] || die "$1 needs a value"

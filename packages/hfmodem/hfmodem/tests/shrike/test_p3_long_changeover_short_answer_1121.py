@@ -22,6 +22,7 @@ from hfmodem.shrike import arq, onair, rxfront, spec
 from hfmodem.shrike.p3trial import ReplyClock
 from hfmodem.tests import evidence
 from hfmodem.tests.shrike.onair_support import _Bench, _Rig, _Session
+from hfmodem.tests.shrike.test_p3_breakin_answer_window_1108 import SKIRT_N
 
 FS, CYCLE, LEAD = onair.FS, 60000, 666
 SETTLE_N = round(.04 * FS)
@@ -89,8 +90,10 @@ def scene(tmp_path, arm, seconds=6):
     live.flush_to(start - CYCLE // 2)
     live.now = live.pos
     a.on_cycle(cycle_ticks=g.ticks)
-    # The comb puts the leading pulse LEAD past the logged audio start.
-    assert tx.slots_used == [slot] and abs(tx.tx_audio_start - start) <= 24
+    # The comb puts the leading pulse LEAD past the logged audio start. The
+    # tapes keyed the quasi-RRC changeover; the narrow pulse keyed now starts
+    # its skirt SKIRT_N later for the same pulse instant.
+    assert tx.slots_used == [slot] and abs(tx.tx_audio_start - start - SKIRT_N) <= 24
     assert a.unconfirmed_breakin
     onair._grid_reversal(g, s.host)
     assert g.sending and g.cycle_long == long
@@ -302,10 +305,12 @@ def test_long_stage_reads_afresh_and_restamps_its_close(tmp_path, monkeypatch):
 
     monkeypatch.setattr(onair, '_read_held_window', held)
     answer_window(s, tx, live, g, slot)
-    assert [e[0] for e in entered] == [31, 33]
-    # The short read's deferral does not carry into the long read, and the
-    # window's close is stamped where the long listen ended.
-    assert entered[1][1] is False and entered[1][2] is not None
+    # Each short slot inside the long cycle reads the answer a peer repeats
+    # every 1.25 s (WS8EOC 12-18 15:53Z TX[24], test_p3_breakin_1218).
+    assert [e[0] for e in entered] == [31, 32, 33]
+    # The short read's deferral does not carry into the later reads, and each
+    # window's close is stamped where its listen ended.
+    assert all(e[1] is False and e[2] is not None for e in entered[1:])
 
 
 def test_long_stage_stops_on_a_dead_capture(tmp_path, monkeypatch):

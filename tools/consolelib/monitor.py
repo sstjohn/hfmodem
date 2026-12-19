@@ -64,6 +64,11 @@ DURING = re.compile(r'during our keying \d+$')
 EDGES = re.compile(r'^(-?\d+)-(-?\d+) Hz')
 DIRECTION = {'called': 'for {}', 'caller': 'from {}', 'answering': '{} answering',
              'sender': 'from {}', 'gateway': 'gateway {}'}
+#: The runners that read a recording harder when asked (`--exhaustive`).
+EXHAUSTIVE = ('shrike', 'p4')
+#: How close an offline detection must sit to one of the same kind the live run
+#: wrote to be the same: the runners' own repeat windows are 0.75-0.8 s.
+SAME_S = 1.0
 
 
 def capture_root(cfg=None):
@@ -94,6 +99,31 @@ def every_lock(*, env=None):
         # that owner uses the local radio and sound card.
         raise claim.hardware.ClaimBusy(
             f'{error}\nUse --kiwi HOST:PORT to monitor a remote receiver.') from None
+
+
+def capture(path):
+    """``(recording, provenance, events)`` for what `--wav` names.
+
+    A capture directory, as a monitor or a flight writes one, is replayed off
+    the receive lane its `recording.json` names, and its own provenance and
+    events come with it; a file is a recording alone."""
+    path = Path(path).expanduser()
+    if not path.is_dir():
+        return path, {}, []
+    try:
+        lane = json.loads((path / 'recording.json').read_text())['lanes']['rx']['source']
+    except (OSError, ValueError, KeyError) as error:
+        raise AudioError(f'{path} names no receive lane in a recording.json') from error
+    provenance = path / 'provenance.json'
+    own = json.loads(provenance.read_text()) if provenance.is_file() else {}
+    rows = []
+    if (path / 'events.jsonl').is_file():
+        for line in (path / 'events.jsonl').read_text().splitlines():
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue
+    return path / lane, own, rows
 
 
 def open_source(args, descriptor=None):
@@ -153,6 +183,8 @@ def validate(args):
                          '--freq and an arm carries its dial in its provenance.')
     if args.dial is not None and args.freq is not None:
         raise ValueError('--freq sets the dial and --dial names it; give one.')
+    if args.exhaustive and not args.wav:
+        raise ValueError('--exhaustive reads a recording with no clock to keep; give --wav.')
     if args.device and (args.wav or args.arm or args.kiwi):
         raise ValueError("--device picks the rig's input, and this source is not the rig.")
     if args.kiwi and args.span is None:
@@ -171,21 +203,28 @@ def dial_khz(hz):
 
 
 class Lines:
-    """The operator's view: one line a record, tracks only when they move."""
+    """The operator's view: one line a record, tracks only when they move.
 
-    def __init__(self, clock):
+    `copy` is a file that gets every line too: an offline pass's transcript."""
+
+    def __init__(self, clock, copy=None):
         from .pchat import View
         self.pchat = View()
-        self.clock = clock
+        self.clock, self.copy = clock, copy
         self.shown, self.opened, self.pending = {}, {}, {}
 
     def say(self, t, wall, label, body, tentative=False):
-        print(f'{stamp(t, wall)} {"?" if tentative else " "}{label:<9} {body}', flush=True)
+        line = f'{stamp(t, wall)} {"?" if tentative else " "}{label:<9} {body}'
+        print(line, flush=True)
+        if self.copy:
+            self.copy.write(line + '\n')
 
-    def __call__(self, d):
+    def __call__(self, d, new=False):
         line = self.spell(d)
         if line is not None:
-            self.say(d.t, self.clock(d.t, d.wall), *line)
+            label, body, tentative = line
+            self.say(d.t, self.clock(d.t, d.wall), label, body + ('  (new)' if new else ''),
+                     tentative)
 
     def spell(self, d):
         tentative = d.grade != CONFIRMED
@@ -200,7 +239,8 @@ class Lines:
         role = d.role or ('called' if d.kind == 'CONNECT' else '')
         who = DIRECTION.get(role, '{}').format(d.station) if d.station else ''
         parts = [d.kind, who, _offset(d.offset_hz, d.centre_hz), _rf(d.rf_hz),
-                 '' if tentative else d.grade, d.detail]
+                 '' if tentative else d.grade, d.detail,
+                 ' / '.join(' '.join(line.split()) for line in d.text_lines or ())]
         return d.protocol.lower(), '  '.join(p for p in parts if p), tentative
 
     def ended(self, d):
@@ -301,8 +341,8 @@ class Events:
         self.file = io.TextIOWrapper(ownership.open()) if ownership else open(path, "w")
         self.ownership = ownership
 
-    def __call__(self, record):
-        row = record.to_json() if isinstance(record, Detection) else dict(record)
+    def __call__(self, record, **noted):
+        row = (record.to_json() if isinstance(record, Detection) else dict(record)) | noted
         if self.ownership is not None:
             at = row.get('t')
             if isinstance(at, (int, float)) and not isinstance(at, bool) and np.isfinite(at):
@@ -484,6 +524,59 @@ class Ours:
                        detail=f'{why}, not a peer' + (f'; {d.detail}' if d.detail else ''))
 
 
+class Against:
+    """What a capture's own run wrote, so an offline pass can say what it adds.
+
+    A detection is the run's when that run wrote one of the same protocol and
+    kind within `SAME_S`, and is counted once: two tracks' instances can each
+    read one burst. Tracks and our own keyings are not decodes, and are neither
+    marked nor counted."""
+
+    def __init__(self, rows):
+        self.then = [r for r in rows if isinstance(r.get('t'), (int, float))
+                     and r.get('modem') not in (TRACKER, OURS)]
+        self.now, self.new = 0, []
+
+    def counts(self, d):
+        return d.modem not in (TRACKER, OURS)
+
+    def __call__(self, d):
+        """Whether the run did not have ``d``."""
+        if not self.counts(d):
+            return False
+        self.now += 1
+        if any(r.get('protocol') == d.protocol and r.get('kind') == d.kind
+               and abs(r['t'] - d.t) <= SAME_S for r in self.then):
+            return False
+        if not any(n.protocol == d.protocol and n.kind == d.kind and abs(n.t - d.t) <= SAME_S
+                   for n in self.new[-64:]):
+            self.new.append(d)
+        return True
+
+    def summary(self):
+        by = {}
+        for d in self.new:
+            key = f'{d.protocol} {d.kind}'
+            by[key] = by.get(key, 0) + 1
+        return dict(live=len(self.then), offline=self.now, new=len(self.new),
+                    new_confirmed=sum(d.grade == CONFIRMED for d in self.new),
+                    new_by_kind=dict(sorted(by.items(), key=lambda kv: -kv[1])))
+
+    def lines(self):
+        s = self.summary()
+        yield (f"# against the capture's own run: {s['live']} detections then, "
+               f"{s['offline']} now; new to it: {s['new']} bursts, {s['new_confirmed']} confirmed")
+        for kind, n in s['new_by_kind'].items():
+            yield f'#   {n:4d}  {kind}'
+
+
+def origin_of(rows):
+    """The unix time of a capture's sample 0, read off the stamps its own run wrote."""
+    at = sorted(r['wall'] - r['t'] for r in rows
+                if isinstance(r.get('t'), (int, float)) and r.get('wall'))
+    return at[len(at) // 2] if at else None
+
+
 def onset(d):
     return d.t_start if d.t_start is not None else d.t + LEAD_S.get(d.modem, 0.0)
 
@@ -574,6 +667,14 @@ def report(args):
     from hfmodem.core.recording import resolve_recording
     resolved = resolve_recording(getattr(args, 'recording', None), no_record=args.no_record,
                                  config=rigsource.station_config())
+    captured, own, then = None, {}, []
+    if args.wav and Path(args.wav).expanduser().is_dir():
+        captured = Path(args.wav).expanduser()
+        args.wav, own, then = capture(captured)
+        if args.dial is None and own.get('dial_hz'):
+            args.dial = own['dial_hz']
+        if args.span is None and own.get('window'):
+            args.span = [own['window']['lo_hz'], own['window']['hi_hz']]
     validate(args)
     specs = default_specs(no_rtty_usos=args.no_rtty_usos)
     if chosen:
@@ -581,6 +682,13 @@ def report(args):
             raise ValueError('Single-mode monitoring runs one receiver set over the rig audio; '
                              'omit --per-track. Use `console monitor` for track discovery.')
         specs = monitor_modes.selected(args, specs)
+    if args.exhaustive:
+        specs = [replace(s, args=(*s.args, '--exhaustive')) if s.name in EXHAUSTIVE else s
+                 for s in specs]
+        if chosen != 'pchat':
+            # Every track its own decoders: a link off the nominal centre is
+            # past any whole-band acquisition.
+            args.dispatch = 'both'
     capability.monitor(args)
     if chosen:
         for spec in specs:
@@ -609,10 +717,13 @@ def report(args):
             raise
         live = not (args.wav or args.arm)
         directory = attached.root('analysis')
-        origin = source.started() if args.arm else None
+        origin = source.started() if args.arm else origin_of(then)
         clock = ((lambda t, wall: wall) if live else
                  (lambda t, wall: origin + t) if origin is not None else (lambda t, wall: None))
-        lines = Lines(clock)
+        transcript = (held.enter_context(io.TextIOWrapper(attached_writer.reserve('transcript.txt').open()))
+                      if args.exhaustive else None)
+        lines = Lines(clock, transcript)
+        against = Against(then) if args.exhaustive and then else None
         events = Events(directory / 'events.jsonl', **({'ownership': attached_events} if attached_events else {}))
         def close_events():
             try:
@@ -639,6 +750,10 @@ def report(args):
             else f'{args.dispatch}, cap {args.cap}',
             dial_hz=dial_hz, device=device, argv=list(args.console_argv),
             git=arm.git_head(), started_utc=datetime.now(timezone.utc).isoformat())
+        if captured:
+            provenance['source']['capture'] = str(captured.resolve())
+        if args.exhaustive:
+            provenance['exhaustive'] = True
         if chosen:
             provenance.update(monitor_mode=chosen, peer=getattr(args, 'monitor_peer', None),
                               receivers=[dict(name=s.name, args=list(s.args)) for s in specs])
@@ -656,8 +771,9 @@ def report(args):
                 # The opening dial cannot identify those later detections' RF.
                 d = replace(d, rf_hz=None)
             d = ours.relabel(d) if ours else d
-            events(d)
-            lines(d)
+            new = against(d) if against else False
+            events(d, **({'in_live_run': not new} if against and against.counts(d) else {}))
+            lines(d, new)
 
         with stopping() as (stop, caught):
             tapped = Tapped(source, taps, stop, args.minutes and args.minutes * 60)
@@ -671,6 +787,11 @@ def report(args):
             finally:
                 for row in lines.pchat.station_rows(tapped.heard_s):
                     lines.say(tapped.heard_s, clock(tapped.heard_s, time.time()), 'station', row, True)
+                if against:
+                    for row in against.lines():
+                        print(row, flush=True)
+                        transcript.write(row + '\n')
+                    provenance['versus_live_run'] = against.summary()
                 state = 'finalized' if completed and not caught else 'partial'
                 if recorder:
                     recorder.close(state=state)

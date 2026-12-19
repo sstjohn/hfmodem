@@ -11,6 +11,7 @@ startup probe.
 """
 
 import io
+import math
 import os
 from pathlib import Path
 import queue
@@ -523,3 +524,96 @@ def test_lanner_default_spec_passes_the_actual_startup_probe(tmp_path):
     assert spec.args == ()
     assert Path(spec.runner).name == 'lanner_runner.py'
     assert spec.unavailable() == ''
+
+
+# Two runners as the console has them: one names a burst at 4 s as soon as it has
+# read it, the other names one at 1 s only when its block ends. Both say how far
+# they have read, which is what lets the console say them in on-air order.
+PROMPT = r'''
+import sys, json
+print(json.dumps({"heard": 0.0}), flush=True)
+seen = said = 0
+while (raw := sys.stdin.buffer.read(9600)):
+    seen += len(raw) // 2
+    if seen >= 5 * 48000 and not said:
+        said = 1
+        print(json.dumps({"t": 4.0, "modem": "prompt", "protocol": "PACTOR-4",
+                          "kind": "P4-CHIRP-CRC", "grade": "confirmed"}), flush=True)
+    print(json.dumps({"heard": seen / 48000 - 1}), flush=True)
+'''
+BLOCKY = r'''
+import sys, json
+print(json.dumps({"heard": 0.0}), flush=True)
+while sys.stdin.buffer.read(9600):
+    pass
+print(json.dumps({"t": 1.0, "modem": "blocky", "protocol": "PACTOR-3",
+                  "kind": "HEADER", "grade": "confirmed"}), flush=True)
+'''
+
+
+def test_detections_are_said_in_on_air_order_whichever_runner_finished_first(tmp_path):
+    """Each runner reads its own blocks, so the one that reads longer blocks
+    says its bursts late; the console still says them in on-air order."""
+    from hfhost.audio import WavReplaySource
+
+    wav = tmp_path / "cap.wav"
+    _write_wav(wav, 6.0)
+    got = []
+    run(WavReplaySource(wav, realtime=False),
+        [_stub_spec(tmp_path, "prompt", PROMPT), _stub_spec(tmp_path, "blocky", BLOCKY)],
+        summary_every_s=1000, out=io.StringIO(), sinks=[got.append])
+    assert [(d.t, d.modem) for d in got] == [(1.0, "blocky"), (4.0, "prompt")]
+
+
+def _at(t):
+    return Detection(t=t, modem="shrike", protocol="PACTOR-3", kind="HEADER",
+                     grade=CONFIRMED)
+
+
+class _Read:
+    def __init__(self, decoded_s=0.0):
+        self.decoded_s = decoded_s
+
+
+def test_a_detection_waits_until_every_reporting_runner_has_passed_it():
+    from creance.monitor.aggregate import _Order
+
+    shrike, p4, silent = _Read(), _Read(), _Read(None)
+    order = _Order([shrike, p4, silent], math.inf)
+    order.take([_at(36.0), _at(28.0)])
+    shrike.decoded_s = 40.0
+    assert order.release() == []
+    p4.decoded_s = 30.0
+    assert [d.t for d in order.release()] == [28.0]
+    order.take([_at(32.0)])
+    p4.decoded_s = 38.0
+    assert [d.t for d in order.release()] == [32.0, 36.0]
+
+
+def test_a_lagging_runner_holds_the_live_console_no_longer_than_the_bound():
+    from creance.monitor.aggregate import _Order
+
+    now = [0.0]
+    order = _Order([_Read()], 15.0, clock=lambda: now[0])
+    order.take([_at(9.0), _at(4.0)])
+    now[0] = 14.9
+    assert order.release() == []
+    now[0] = 15.0
+    assert [d.t for d in order.release()] == [4.0, 9.0]
+    order.take([_at(2.0)])
+    assert [d.t for d in order.release()] == [2.0], "behind what was said: said at once"
+    order.take([_at(20.0)])
+    assert order.release() == [] and [d.t for d in order.release(final=True)] == [20.0]
+
+
+def test_a_whole_band_detection_held_for_its_twin_holds_the_ones_after_it():
+    from types import SimpleNamespace
+    from creance.monitor.aggregate import _Order
+
+    merge = SimpleNamespace(held=[_at(107.94)])
+    order = _Order([_Read(200.0)], math.inf, merge)
+    order.take([_at(108.06)])
+    assert order.release() == []
+    merge.held = []
+    order.take([_at(107.94)])
+    assert [d.t for d in order.release()] == [107.94, 108.06]

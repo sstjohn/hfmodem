@@ -170,6 +170,9 @@ def test_f6_exhausted_short_grant_cannot_cancel_bounded_close(stage, expiry):
         m._repeat()
         m.keyed()
     old_grant = m.last
+    # Class B / row 18 and standing rule, N5TW 21:17Z: an exhausted
+    # grant closes only once the application has finished.
+    m.finish_application(old_grant.stream_sample)
     m._repeat()
     ctx = m.close_context
     limits = ctx.end, ctx.wall_started
@@ -494,10 +497,18 @@ def test_identity_scope_protocol0_compatibility_does_not_bypass_cancellation(can
         if cancellation == 'disabled': m.sends_data = False
         assert not m.can_key(captured)
         assert m._next.state == State.IRS_ANSWER and m.can_key(m._next)
+    elif cancellation == 'failure':
+        # Class B / standing rule, N5TW 21:17Z: a local application
+        # failure is no FQ/FF end, so the break-in request keeps its authority.
+        m.finish_application(captured.stream_sample, failure='terminal failure')
+        assert m.peer_watch.generation == generation and not m.app_done
+        assert m.close_context is None and m.application_failure == 'terminal failure'
+        m._next = replace(captured)
+        assert m.can_key(captured) and a.tx_acked_bytes == 0
+        return
     else:
         if cancellation == 'revoked': m.revoke_peer_watch()
-        else: m.finish_application(captured.stream_sample,
-                     failure='terminal failure' if cancellation == 'failure' else None)
+        else: m.finish_application(captured.stream_sample)
         assert m.peer_watch is None
         m._next = replace(captured)  # Equal retained work cannot revive revoked authority.
     assert not m.can_key(captured) and a.tx_acked_bytes == 0

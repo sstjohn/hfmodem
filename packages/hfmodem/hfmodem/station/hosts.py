@@ -104,6 +104,19 @@ def build(cfg, *, station=None, log=print, failed=None, retain=None) -> dict[str
     return out
 
 
+def restart(station, name: str) -> Served:
+    """Serve `name` again after its owner failed: a fresh owner on the same lane
+    behind a fresh endpoint, while the rig, the audio and every other lane carry on."""
+    old = station.hosts.pop(name, None)
+    if old is not None:
+        stop_all({name: old})
+    station.lanes[name].restart()
+    served = _build_one(name, station.cfg.protocols[name], station)
+    _start(served.server)
+    station.hosts[name] = served
+    return served
+
+
 def _build_one(name: str, p, station=None) -> Served:
     from hfmodem.core.recording import inherit_boundaries
     recording = dict(recording_boundaries=getattr(station, "recording_boundaries", None),

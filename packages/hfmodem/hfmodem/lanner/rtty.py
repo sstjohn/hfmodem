@@ -8,6 +8,7 @@ mark; mark is the higher tone (USB audio convention).
 """
 from __future__ import annotations
 
+from collections import deque
 from typing import NamedTuple
 
 import numpy as np
@@ -237,6 +238,31 @@ class FrameEvent(NamedTuple):
     shift_known: bool = True
 
 
+#: Automatic polarity compares the last `SENSE_FRAMES` frames of each sense and
+#: changes to the other only when it reads at least `SENSE_CLEAN` of them cleanly
+#: and `SENSE_MARGIN` more than the sense in use; noise favours neither for long.
+SENSE_FRAMES = 16
+SENSE_CLEAN = 12
+SENSE_MARGIN = 4
+
+
+class _Sense:
+    """One reading of the tone pair: its hunt, its ITA2 case and its recent framing."""
+
+    def __init__(self, reverse, decoder):
+        self.reverse = reverse
+        self.decoder = decoder
+        self.next = 1  # Absolute hunting position, including rejected frames.
+        self.shift_known = False
+        self.events: list[FrameEvent] = []
+        self.accepted = self.rejected = 0
+        self.recent: deque[bool] = deque(maxlen=SENSE_FRAMES)
+
+    @property
+    def score(self) -> int:
+        return sum(self.recent)
+
+
 class Stream:
     """Decode contiguous audio blocks with an internally overlapping tail.
 
@@ -249,10 +275,15 @@ class Stream:
     erasures or rejected frames that could hide a shift. Text follows the decoder's current case, including
     the selected ``unshift_on_space`` policy (default on), and remains provisional
     until another accepted shift establishes certainty; each event records certainty.
+
+    ``reverse`` True reads the lower tone as mark. None decodes both senses of
+    the same pair side by side and reports the one whose recent frames carry a
+    stop and a code other than blank, holding it until the other does clearly
+    better; ``reverse`` then names the sense being reported.
     """
 
     def __init__(self, *, baud=BAUD, mark_hz=MARK_HZ, space_hz=SPACE_HZ,
-                 variant="us", fs=fsk.FS, unshift_on_space=True):
+                 variant="us", fs=fsk.FS, unshift_on_space=True, reverse=False):
         self._baud = baud
         self._mark_hz = mark_hz
         self._space_hz = space_hz
@@ -265,19 +296,57 @@ class Stream:
         self._valid = np.empty(0, dtype=bool)
         self._last_erased = -float("inf")
         self._origin = 0
-        self._next = 1  # Absolute hunting position, including rejected frames.
-        self._decoder = ita2.Decoder(variant, unshift_on_space=unshift_on_space)
-        self.shift_known = False
+        self._variant = variant
+        self._senses = {sense: _Sense(sense, ita2.Decoder(variant, unshift_on_space=unshift_on_space))
+                        for sense in ((False, True) if reverse is None else (reverse,))}
+        self._sense = self._senses[bool(reverse)]
         self.events: list[FrameEvent] = []
-        self.accepted = self.rejected = 0
+
+    @property
+    def automatic(self) -> bool:
+        return len(self._senses) == 2
+
+    @property
+    def reverse(self) -> bool:
+        return self._sense.reverse
+
+    def set_polarity(self, reverse) -> None:
+        """Fix the sense (True or False), or None to choose it automatically.
+
+        The reported sense keeps its hunt and ITA2 case; a sense started
+        afresh hunts from the reported one's position.
+        """
+        keep = self._sense if reverse is None or reverse == self._sense.reverse else None
+        senses = (False, True) if reverse is None else (reverse,)
+        for sense in senses:
+            if sense not in self._senses:
+                fresh = _Sense(sense, ita2.Decoder(self._variant,
+                                                   unshift_on_space=self.unshift_on_space))
+                fresh.next = self._sense.next
+                self._senses[sense] = fresh
+        self._senses = {sense: self._senses[sense] for sense in senses}
+        self._sense = keep or self._senses[reverse]
+
+    @property
+    def shift_known(self) -> bool:
+        return self._sense.shift_known
+
+    @property
+    def accepted(self) -> int:
+        return self._sense.accepted
+
+    @property
+    def rejected(self) -> int:
+        return self._sense.rejected
 
     @property
     def unshift_on_space(self) -> bool:
-        return self._decoder.unshift_on_space
+        return self._sense.decoder.unshift_on_space
 
     @unshift_on_space.setter
     def unshift_on_space(self, value: bool) -> None:
-        self._decoder.unshift_on_space = value
+        for sense in self._senses.values():
+            sense.decoder.unshift_on_space = value
 
     def retune(self, mark_hz, space_hz) -> None:
         """Change the discriminator tones, preserving held audio and decoder state."""
@@ -303,44 +372,24 @@ class Stream:
         return self._decode(final=True)
 
     def _decode(self, *, final):
-        self.events = []
         limit = self._buffer.size - int(round(6.5 * self._unit))
         if not final:
             limit -= self._future
-        start = max(1, self._next - self._origin)
-        out = []
-        if start < limit:
-            soft = fsk.discriminate(self._buffer, f_hi=self._mark_hz,
-                                    f_lo=self._space_hz, baud=self._baud, fs=self._fs)
-            frames, rejected, next_sample = _frames(soft, self._unit, start, limit)
-            reliable = []
-            for edge, code in frames:
-                before = edge - round(7.5 * self._unit)
-                after = edge + round(6.5 * self._unit)
-                erased = (self._origin + before <= self._last_erased
-                          or not np.all(self._valid[max(0, before):after]))
-                (rejected if erased else reliable).append((edge, code))
-            frames = reliable
-            self._next = self._origin + next_sample
-            self.accepted += len(frames)
-            self.rejected += len(rejected)
-            checked = start
-            for edge, code, accepted in sorted(
-                    [(edge, code, True) for edge, code in frames]
-                    + [(edge, code, False) for edge, code in rejected]):
-                stop = edge + round(6.5 * self._unit)
-                if not accepted or not np.all(self._valid[checked:stop]):
-                    self.shift_known = False
-                checked = stop
-                if accepted and code in (0b11111, 0b11011):  # ITA2 LTRS / FIGS
-                    self.shift_known = True
-                text = self._decoder.feed(code) if accepted else ""
-                self.events.append(FrameEvent(self._origin + edge, code, text,
-                                              accepted, self.shift_known))
-            # A fade can hide every edge, leaving no rejected frame to report.
-            if not np.all(self._valid[checked:next_sample]):
-                self.shift_known = False
-            out = [event.text for event in self.events]
+        soft = None
+        for sense in self._senses.values():
+            sense.events = []
+            start = max(1, sense.next - self._origin)
+            if start >= limit:
+                continue
+            if soft is None:
+                soft = fsk.discriminate(self._buffer, f_hi=self._mark_hz,
+                                        f_lo=self._space_hz, baud=self._baud, fs=self._fs)
+            self._read(sense, -soft if sense.reverse else soft, start, limit)
+        if self.automatic:
+            other = self._senses[not self._sense.reverse]
+            if other.score >= max(SENSE_CLEAN, self._sense.score + SENSE_MARGIN):
+                self._sense = other
+        self.events = self._sense.events
         drop = max(0, self._buffer.size - self._tail)
         if drop:
             # Copy to release the allocation containing the preceding block.
@@ -350,4 +399,36 @@ class Stream:
             self._buffer = self._buffer[drop:].copy()
             self._valid = self._valid[drop:].copy()
             self._origin += drop
-        return "".join(out)
+        return "".join(event.text for event in self.events)
+
+    def _read(self, sense, soft, start, limit):
+        frames, rejected, next_sample = _frames(soft, self._unit, start, limit)
+        reliable = []
+        for edge, code in frames:
+            before = edge - round(7.5 * self._unit)
+            after = edge + round(6.5 * self._unit)
+            erased = (self._origin + before <= self._last_erased
+                      or not np.all(self._valid[max(0, before):after]))
+            (rejected if erased else reliable).append((edge, code))
+        frames = reliable
+        sense.next = self._origin + next_sample
+        sense.accepted += len(frames)
+        sense.rejected += len(rejected)
+        checked = start
+        for edge, code, accepted in sorted(
+                [(edge, code, True) for edge, code in frames]
+                + [(edge, code, False) for edge, code in rejected]):
+            stop = edge + round(6.5 * self._unit)
+            if not accepted or not np.all(self._valid[checked:stop]):
+                sense.shift_known = False
+            checked = stop
+            if accepted and code in (_LTRS, _FIGS):
+                sense.shift_known = True
+            # Inverted, LTRS, the commonest idle character, reads as blank.
+            sense.recent.append(accepted and code != 0)
+            text = sense.decoder.feed(code) if accepted else ""
+            sense.events.append(FrameEvent(self._origin + edge, code, text,
+                                           accepted, sense.shift_known))
+        # A fade can hide every edge, leaving no rejected frame to report.
+        if not np.all(self._valid[checked:next_sample]):
+            sense.shift_known = False

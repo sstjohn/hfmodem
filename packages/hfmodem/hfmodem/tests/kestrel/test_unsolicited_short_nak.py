@@ -113,7 +113,7 @@ def test_short_nak_uses_existing_retry_budget(role, refused, clock):  # noqa: F8
     if refused:
         assert h.state == A.VaraState.CONNECTED and h._tx_retries == 1
     else:
-        assert h.state == A.VaraState.DISCONNECTED and h._tx_retries == A._OVER_RETRY_MAX
+        assert h.state == A.VaraState.CONNECTED and h._tx_retries == A._OVER_RETRY_MAX
     assert not any('retry DATA' in m for m in io.msgs)
 
 

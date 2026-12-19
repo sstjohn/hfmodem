@@ -46,7 +46,7 @@ def runtime(owner, monkeypatch, personality='tracker'):
     from hfmodem.brubru.host import mail
 
     monkeypatch.setattr(mail, 'MailClient', lambda session, send: NS(
-        link_up=lambda: None, on_link_data=lambda data: None))
+        link_up=lambda: None, on_link_data=lambda data: None, poll=lambda: None))
     result = owner.bind(PacketRuntime(PacketLink(), mycall=LOCAL, clock=Clock()))
     owner.bind(result.engine)
     monkeypatch.setattr(result, '_call', lambda fn: fn())

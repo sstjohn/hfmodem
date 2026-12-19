@@ -40,7 +40,7 @@ def test_the_first_long_packet_after_a_cs6_is_a_selection(tmp_path, monkeypatch,
                         or render(*args, **kw))
     link = tx._p3_link_packet
     monkeypatch.setattr(tx, '_p3_link_packet',
-                        lambda ident: idents.append(ident) or link(ident))
+                        lambda ident, **kw: idents.append(ident) or link(ident, **kw))
     nxt = g.next_slot(slot)
     tx.aim(g, nxt)
     live.now = live.pos = tx.key_instant(g, nxt) - onair._prekey_lead(live, 1920)

@@ -95,9 +95,9 @@ def test_captured_counted_packet_reassembles_at_every_split():
         assert v.VMail.parse(got[0].decode()).sender == 'N0VM'
 
 
-def test_forwarded_excluded_terminator_utf8_and_multiple_mail_frames():
+def test_forwarded_counted_terminator_utf8_and_multiple_mail_frames():
     d = answered()
-    wire = v.frame_message(MAIL[:-1]) + b'>'
+    wire = v.frame_message(MAIL)
     d.host.data.incoming.append(wire[:-1])
     d.tick()
     assert not d.mailbox.entries() and '5 <SMR>' not in d.texts
@@ -118,6 +118,31 @@ def test_retry_after_reconnect_is_acknowledged_without_duplicate_saved_mail(tmp_
     assert any('already saved' in line for line in restarted.said)
     vmail_arrives(restarted, MAIL.replace('12:00:00', '12:01:00'))
     assert len(restarted.mailbox.entries()) == 2
+
+
+@pytest.mark.parametrize('composed', [False, True])
+def test_mail_from_another_relay_uses_author_time_without_changing_peer_custody(tmp_path, composed):
+    message = MAIL if composed else MAIL.replace('<TME:2026-10-25 12:00:00>', '')
+    first = answered(mailbox=tmp_path)
+    first.receive(message)
+    original = first.mailbox.read(1)
+    first.session.parking.store.close()
+    first.host.client.close()
+
+    restarted = Desk(mailbox=tmp_path)
+    restarted.flow.dial = v.slot_frequency(20, 1)
+    restarted.hear('CONNECTED N0BBS W9SSJ 500')
+    mail = v.VMail.parse(message)
+    # Durable custody still records the station that actually relayed the copy.
+    assert restarted.mailbox.duplicate('W9SSJ', 'N0BBS', mail) is None
+    restarted.receive(message)
+    assert restarted.texts.count('5 <SMR>') == 1
+    assert len(restarted.mailbox.entries()) == (1 if composed else 2)
+    assert restarted.mailbox.read(1) == original
+    if composed:
+        assert any('already saved' in line for line in restarted.said)
+    else:
+        assert restarted.mailbox.read(2)['via'] == 'N0BBS'
 
 
 @pytest.mark.parametrize('text', [
@@ -211,12 +236,14 @@ def test_slot_notice_uses_saved_channel_and_heard_bandwidth():
     assert d.host.client.connected and not d.kinds('error')
 
 
-def test_collection_without_notice_uses_current_band_cf():
+def test_collection_without_notice_warns_and_uses_current_dial():
     d = Desk(**{'CONNECT W9SSJ N0BBS': ['OK', 'CONNECTED W9SSJ N0BBS 500']})
     d.flow.dial = 14105750
     d.session.command('/vmail collect N0BBS')
     d.drive(until=lambda: d.host.client.connected)
-    assert d.flow.dial == 14105000
+    assert d.flow.dial == 14105750
+    assert 'no saved notice from N0BBS; asking anyway' in d.said
+    assert 'CONNECT W9SSJ N0BBS' in d.sent
     assert not d.mailbox.entries()
 
 
@@ -270,3 +297,151 @@ def test_collection_emits_attempt_before_outbound_connect():
     assert attempt['request_id'] == req.id
     assert attempt['generation'] == desk.host.client.link_generation
     assert not attempt['ended']
+
+
+def test_notice_records_the_transmitting_profile_on_another_default_channel(tmp_path):
+    from dataclasses import replace
+    from hfmodem.contact.chat_channels import vara_channel
+    d = Desk(mailbox=tmp_path, kiss=True)
+    d.flow._channel = replace(vara_channel(), protocol='pactor', profile='pchat')
+    notice(d)
+    row, = d.session.mail_collection._load()
+    assert (row['protocol'], row['profile']) == ('vara', 'vchat')
+@pytest.mark.parametrize('saved', [False, True])
+def test_collect_on_current_link_waits_without_reopening_or_reconnecting(saved):
+    d = answered()
+    if saved:
+        notice(d, source='N0TEST')
+    before = d.sent[:], d.texts[:]
+    d.session.command('/vmail collect N0TEST')
+    assert (d.sent, d.texts) == before
+    assert d.host.client.connected and not d.kinds('error')
+    if not saved:
+        assert 'no saved notice from N0TEST; asking anyway' in d.said
+
+
+@pytest.mark.parametrize('failure', [OSError('notice file unavailable'), ValueError('bad notices')])
+def test_linked_collect_defaults_to_peer_when_notices_are_unreadable(monkeypatch, failure):
+    d = answered()
+    before = d.sent[:], d.texts[:]
+
+    def unavailable():
+        raise failure
+
+    monkeypatch.setattr(d.session.mail_collection, '_load', unavailable)
+    d.session.command('/vmail collect')
+    assert any('Collecting mail from N0TEST on the current link' in line for line in d.said)
+    assert any('Warning:' in line and 'notices are unavailable' in line for line in d.said)
+    assert (d.sent, d.texts) == before and not d.kinds('error')
+
+
+def test_collect_without_a_call_asks_the_linked_station_else_the_latest_notice():
+    d = answered()
+    before = d.sent[:], d.texts[:]
+    d.session.command('/vmail collect')
+    assert 'no saved notice from N0TEST; asking anyway' in d.said
+    assert (d.sent, d.texts) == before and not d.kinds('error')
+    idle = Desk()
+    idle.session.command('/vmail collect')
+    assert any('no linked station and no saved notice' in line for line in idle.said + [str(e) for e in idle.kinds('error')])
+
+
+@pytest.mark.parametrize('command', ['/vmail collect', '/vmail collect N0TEST'])
+@pytest.mark.parametrize('saved', [False, True])
+def test_linked_pactor_collect_waits_for_readiness_without_reopening(command, saved):
+    from hfmodem.contact.wire_profile import PchatWireProfile
+    d = Desk(loc='EN63BC')
+    profile = PchatWireProfile()
+    c = d.host.client
+    c.wire_profile = d.flow.wire_profile = d.session.link.profile = profile
+    c._messages = profile.parser()
+    c.reports_snr = False
+    d.hear('CONNECTED W9SSJ N0TEST 500')
+    if saved:
+        notice(d, source='N0TEST')
+    before = d.sent[:], d.texts[:], d.tunes[:]
+    d.session.command(command)
+    d.tick()
+    assert (d.sent, d.texts, d.tunes) == before
+    assert d.flow.qsy_phase == 'waiting for peer auto-QSY readiness (<AWQ> or <Q>)'
+    assert d.session._mail_collection_generation == c.link_generation
+    assert c.connected and not d.kinds('error')
+
+
+def test_linked_vara_collect_still_qsys_without_repeating_the_opening():
+    d = answered(loc='EN63BC')
+    d.flow.dial = d.flow.calling_hz
+    d.receive('<AWQ>')
+    before = d.texts[:]
+    def reply(data):
+        d.host.lines('BUFFER 0')
+        if data == v.frame_message('<TL>'):
+            d.host.data.incoming.append(v.frame_message('<QSYR>'))
+    d.host.data.respond = reply
+    d.do('/vmail collect')
+    assert d.texts[len(before):] == ['25 <QSYF>000014104250</QSYF>', '4 <TL>']
+    assert d.tunes[-1] == v.slot_frequency(20, 1)
+    assert d.texts.count('15 de W9SSJ <R+06>') == 1
+    assert d.texts.count('12 <LOC:EN63BC>') == 1
+    assert not d.kinds('error')
+
+
+def test_relay_disabled_does_not_discard_received_notice():
+    d = Desk()
+    d.session.parking.store.configure(relay=False)
+    notice(d)
+    assert len(d.session.mail_collection._load()) == 1
+    assert not d.texts
+
+
+
+def test_collection_from_own_callsign_warns_and_starts_the_requested_call():
+    d = Desk(**{'CONNECT W9SSJ W9SSJ': ['OK', 'CONNECTED W9SSJ W9SSJ 500']})
+    d.session.command('/vmail collect W9SSJ')
+    assert 'CONNECT W9SSJ W9SSJ' in d.sent
+    assert any('Warning:' in line and 'own callsign' in line for line in d.said)
+
+
+
+@pytest.mark.parametrize('failure', ['corrupt', 'unreadable'])
+def test_collection_with_unavailable_notice_store_warns_and_calls(tmp_path, monkeypatch, failure):
+    d = Desk(mailbox=tmp_path, **{'CONNECT W9SSJ N0BBS': ['OK', 'CONNECTED W9SSJ N0BBS 500']})
+    path = tmp_path / 'relay-notices.json'
+    path.write_text('{bad', encoding='utf-8')
+    if failure == 'unreadable':
+        def fail():
+            raise OSError('notice store unreadable')
+        monkeypatch.setattr(d.session.mail_collection, '_load', fail)
+    d.session.command('/vmail collect N0BBS')
+    assert 'CONNECT W9SSJ N0BBS' in d.sent
+    assert 'no saved notice from N0BBS; asking anyway' in d.said
+    assert any('Warning:' in line and 'notices are unavailable' in line for line in d.said)
+    assert path.read_text(encoding='utf-8') == '{bad'
+
+
+
+def test_collection_can_replace_a_local_mail_draft_with_warning():
+    d = Desk(**{'CONNECT W9SSJ N0BBS': ['OK', 'CONNECTED W9SSJ N0BBS 500']})
+    d.session.command('/vmail park K1ABC local draft')
+    d.session.command('/vmail collect N0BBS')
+    assert 'CONNECT W9SSJ N0BBS' in d.sent
+    assert d.session.parking.draft is None
+    assert any('Warning:' in line and 'local VMail draft is active' in line for line in d.said)
+
+
+def test_mail_forwarded_on_the_calling_frequency_during_the_readiness_wait_is_saved():
+    """A peer whose QSY never happens delivers on the calling frequency: NC3Z
+    2026-12-17 21:15Z sent `<SM><TME:…>` there after an unanswered `<QSYD>`,
+    and WX5OKE 2026-12-19 04:40Z sent its traffic there with no `<AWQ>` at all."""
+    d = Desk(**{'CONNECT W9SSJ N0BBS': ['OK', 'CONNECTED W9SSJ N0BBS 500']})
+    notice(d)
+    d.session.command('/vmail collect N0BBS')
+    d.drive(until=lambda: (d.flow.qsy_phase or '').startswith('waiting for peer auto-QSY readiness'))
+    d.receive('<SM><FRM:REPLY@EXAMPLE.ORG><SBJ:Re: hey><MSG:Thank you\r\n» hope this email finds you well\r\n»>')
+    assert d.flow.qsy_phase.startswith('waiting for peer auto-QSY readiness')
+    mail = d.mailbox.read(1)
+    assert mail['from'] == 'REPLY@EXAMPLE.ORG' and mail['via'] == 'N0BBS'
+    assert mail['body'].endswith('well\r\n»') and d.texts == ['5 <SMR>']
+    d.drive()
+    assert d.flow.dial == 14_105_000 and d.host.client.connected
+    assert len(d.mailbox.entries()) == 1 and d.texts == ['5 <SMR>']

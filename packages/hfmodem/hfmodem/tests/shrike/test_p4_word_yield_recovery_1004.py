@@ -48,10 +48,11 @@ def exhaust_after_first_answer(m, p):
     first_generation = m._peer_generation
     keys = [p]
     keys.append(m.keyed())
-    while len(keys) < 8:
+    # Policy: thirty short-class copies; k0078b 1605.36 V27 x30 bounds patience.
+    while len(keys) < 30:
         assert silent_proposal(m) is not None
         keys.append(m.keyed())
-    assert len(keys) == 8 and m.data_repeats == 7
+    assert len(keys) == 30 and m.data_repeats == 29
     assert all((q.kind, q.status, q.payload) == (p.kind, p.status, p.payload) for q in keys)
     assert m._peer_generation > first_generation
     assert m._held_word_yield is evidence
@@ -61,27 +62,28 @@ def exhaust_after_first_answer(m, p):
     return evidence, close
 
 
-def test_early_seed_survives_silent_retries_refused_close_and_close_keys():
+def test_early_seed_survives_silent_copies_then_the_body_fails_down():
     m, a, p = opening()
-    evidence, close = exhaust_after_first_answer(m, p)
-    assert a._buffer_raw == len(DATA) and bytes(a._outbuf) == DATA
-    assert m.counter == 0 and not m.outbox.inflight
-    context = m.close_context
-    last = m.last
-    for _ in range(2):
-        m.refused('modeled final pre-key refusal')
-        assert m.last is last and m.close_context is context
-        assert context.held_word_yield is evidence
-        assert a._buffer_raw == len(DATA) and m.counter == 0
-    close = m.keyed()
-    assert m._close_held_v27 and m.state == State.ISS_CLOSE
-    answer(m, close, 'V27')
-    assert silent_proposal(m).value == 37
-    short = m.keyed()
-    answer(m, short, 'V27')
-    assert m.state != State.DOWN and m.reason != 'close acknowledged'
-    assert context.held_word_yield is evidence
-    assert a._buffer_raw == len(DATA)
+    answer(m, p, 'V27')
+    evidence = m._held_word_yield
+    assert evidence is not None
+    first_generation = m._peer_generation
+    keys = [p, m.keyed()]
+    # Class B, row 16 B1 22:35.217 and FAILDOWN (41930659e, 0b56f8fc8):
+    # three BODY copies spend the form; the seed holds through them.
+    assert silent_proposal(m) is not None
+    keys.append(m.keyed())
+    assert all((q.kind, q.status, q.payload) == (p.kind, p.status, p.payload) for q in keys)
+    assert m.data_repeats == 2 and m._held_word_yield is evidence
+    assert m._peer_generation > first_generation
+    # Class B / standing rule, N5TW 21:17Z (27e2193dd): the old thirty-copy
+    # close is gone; the next slot announces the step-down, source unspent.
+    short = silent_proposal(m)
+    assert (short.kind, short.value, short.header, short.state) == (
+        Kind.SHORT, 53, 'A', State.ISS_LADDER)
+    assert m.close_context is None
+    assert a._buffer_raw == len(DATA) and (m.outbox.inflight or b'')+bytes(a._outbuf) == DATA
+    assert m.counter == 0
 
 
 # The grant's V27 again, or U27 to our data, takes nothing; T27 is a new word
@@ -90,7 +92,10 @@ def test_early_seed_survives_silent_retries_refused_close_and_close_keys():
 def test_unaccepted_answers_keep_budget_and_late_real_ack_commits_once(name):
     m, a, first = opening()
     p = first
-    for _ in range(4):
+    # Class B / row 16 and coordinator FAILDOWN: take the last allowed
+    # third BODY copy, before a fourth key would become v53. Preserve
+    # the exact full-prefix and duplicate-credit assertions below.
+    for _ in range(2):
         answer(m, p, name)
         p = m.keyed()
         assert (p.kind, p.status, p.payload) == (first.kind, first.status, first.payload)
@@ -174,12 +179,24 @@ def test_changed_qualified_word_retires_seed_before_close():
     p = m.keyed()
     answer(m, p, 'U27')
     assert m._held_word_yield is None and m.counter == 0
-    while m.data_repeats < 7:
+    keys = []
+    while m.data_repeats < 29:
         p = m.keyed()
-        if m.data_repeats < 7:
+        keys.append((p.kind, p.value))
+        if m.data_repeats < 29:
             silent_proposal(m)
+    # Class B / FAILDOWN 41930659e (row 11 rule 4) and standing rule
+    # 27e2193dd: three copies re-cut down the v53 ladder, and the exhausted
+    # copies keep the turn instead of closing (N5TW 12-16 21:17Z).
+    assert keys[:4] == [(Kind.BODY, None), (Kind.SHORT, 53), (Kind.SHORT, 53), (Kind.CHIRP, None)]
+    held = silent_proposal(m)
+    assert (held.kind, held.state) == (Kind.CHIRP, State.ISS_DATA) and m.close_context is None
+    m.keyed()
+    # The operator's close is authorized; the retired seed does not ride it.
+    m.finish_application(m.last.stream_sample + 1, operator=True)
     close = silent_proposal(m)
-    assert close.state == State.ISS_CLOSE and m.close_context.held_word_yield is None
+    assert (close.kind, close.status, close.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
+    assert m.close_context.held_word_yield is None
     close = m.keyed()
     assert not m._close_held_v27
     assert a._buffer_raw == len(DATA)
@@ -187,17 +204,22 @@ def test_changed_qualified_word_retires_seed_before_close():
 
 def test_mixed_words_only_count_z27_as_accelerated_refusal():
     m, a, p = opening()
-    # After Z27 any other plain word is new and takes the packet, so only U27
-    # can follow it here without taking anything.
-    for name, refusals in [('Z27', 1), ('U27', 1), ('U27', 1)]:
+    # Class B, row 11 / WS8EOC-80 12-16 05:24Z (3874ca25d): a Z27 steps the
+    # BODY down in the next slot and no number of Z27s closes. U27 takes
+    # the announcing v53; at the chirp, only Z27 counts as a refusal.
+    answer(m, p, 'Z27')
+    p = m.keyed()
+    assert (p.kind, p.value, p.header) == (Kind.SHORT, 53, 'A')
+    answer(m, p, 'U27')
+    p = m.keyed()
+    assert (p.kind, p.status & 3) == (Kind.CHIRP, 1)
+    for name, refusals in [('U27', 0), ('Z27', 1), ('U27', 1)]:
         answer(m, p, name)
         assert len(m._data_refusals) == refusals
-        p = m.keyed()
-        assert p.state != State.ISS_CLOSE
-    answer(m, p, 'Z27')
-    close = m.keyed()
-    assert close.state == State.ISS_CLOSE and len(m._data_refusals) == 2
-    assert m.counter == 0 and a._buffer_raw == len(DATA)
+        q = m.keyed()
+        assert (q.kind, q.status, q.payload) == (p.kind, p.status, p.payload)
+        p = q
+    assert m.close_context is None and a._buffer_raw == len(DATA)
 
 
 def test_refused_retry_does_not_spend_key_credit_or_change_evidence():

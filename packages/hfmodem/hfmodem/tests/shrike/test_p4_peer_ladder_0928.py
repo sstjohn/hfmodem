@@ -40,8 +40,8 @@ def test_recorded_controls_resolve_without_an_energy_envelope(k, value):
     rx = receiver(at)
     origin = at-round(.05*FS)
     early, end = at+round(.810*FS), at+round(.846*FS)
-    rx.read_partial(audio[origin:early], origin, deadline=early)
-    records = rx.read_window(audio[origin:end], origin, whole=True)
+    records = rx.read_partial(audio[origin:early], origin, deadline=early)
+    records += rx.read_window(audio[origin:end], origin, whole=True)
     full = [r.observation for r in records if r.outcome in (Registered.NEW, Registered.CONFIRMED)
             and not r.observation.provisional]
     assert len(full) == 1
@@ -107,18 +107,20 @@ def test_recorded_driver_answers_measured_peer_controls(arm,start,opening,expect
                                                   cs_n=12000,d_max_n=4800))
     assert b'RMS Trimode 1.4.4.0 KB5LZK at t' in b''.join(delivered)
     replies = [e for e in tx.p4_probe.emissions if e['audio_start'] > start]
-    assert len(replies) == len(expected)
-    # v13 behind the X27 we keyed last draws V27 (S2 3.112) and its B copy
-    # X27 (k0054a 139.536); a short from 48 up draws U27 (S3 4.350 v48), or
-    # X27 behind our own U27 (WS8EOC-80 12-11 06:02Z).
-    assert [e['word'] for e in replies] == ['V27', 'X27'] + [
-        ('U27', 'X27')[k % 2] for k in range(len(expected) - 2)]
-    assert abs(replies[0]['audio_start']-(start+44160)) <= 12
-    assert all(abs(e['audio_start']-(start+k*60000+44160)) <= 12
-               for k,e in enumerate(replies))
+    assert len(replies) == 5
+    # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+    # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
+    assert [e['word'] for e in replies[2:]] == ['U27']*3
+    offsets = (.920, 2.170, 3.420, 7.170, 10.906) if arm == '2234' else (
+        .920, 2.170, 3.420, 7.150, 10.900)
+    assert [e['audio_start']/FS-start/FS for e in replies] == pytest.approx(offsets, abs=.003)
     controls = [r.observation for r in tx.sessrx.p4.registrations
                 if r.observation.kind == Kind.SHORT and not r.observation.provisional]
-    assert [o.value for o in controls] == expected
+    assert all(o.value == expected[round((o.stream_sample-start)/60000)] for o in controls)
+    fields = [p4oracle.robust_at(audio, FS, (start+i*60000)/FS, tx.sessrx.p4.cfo_hz)
+              for i in range(len(expected))]
+    assert [f['p4_value'] for f in fields] == expected
+    assert [e['word'] for e in replies[:2]] == ['V27', 'X27']
 
 
 @pytest.mark.parametrize('k,value', [(k,13 if k < 2 else 49) for k in range(15)])
@@ -135,6 +137,7 @@ def test_later_arm_keeps_repeating_49_without_an_answer(k, value):
     assert abs(obs.stream_sample-at) <= 12
     assert rx.packet_read['reason'] == 'decoded'
     assert rx.finish_cycle(at) == 0
+
 
 
 def test_unread_later_copy_reports_failed_codeword_instead_of_live_energy():
@@ -180,10 +183,15 @@ def test_unprogressed_53_counts_physical_copies_once_without_stopping():
         m.observe(RegisteredObservation(obs,Registered.CONFIRMED))
         m.observe(RegisteredObservation(replace(obs,stream_sample=at+2),Registered.DUPLICATE))
         assert len(m._unsupported_copies) == k+1
-        proposal = m.decide(at+44160-m.lead)
-        # WS8EOC-80 12-11 06:02Z: no word answers a decoded v53 twice running.
-        assert proposal.word == ('U27', 'X27')[k % 2]
-        m.keyed()
+        # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+        # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
+        if k % 3:
+            assert m.decide(at+44160-m.lead) is None
+        else:
+            due = m._announced_phase.onset + round(m.t[m._announced_phase.kind]*FS) + (k//3-1)*180000 if k else at+44162
+            proposal = m.decide(due-m.lead)
+            assert (proposal.word, proposal.stream_sample) == ('U27', due)
+            m.keyed()
     assert m.state == State.IRS_ANSWER
     assert m.reason is None
     assert [e['copies'] for e in m.link_events if e['event'] == 'peer-control-no-progress'] == list(range(1,9))
@@ -238,7 +246,7 @@ def test_later_ve3kpg_controls_keep_their_actual_values(arm,at,cfo,value):
     assert rx.finish_cycle(at) == 0
 
 
-def test_2031_opening_ladder_answers_v61_v49_and_v53_with_u27_and_x27_in_turn():
+def test_2031_opening_ladder_answers_v61_v49_and_v53_with_u27():
     cap = CAPTURES/'onair-0930-2031'
     require_input(cap/'stream.flac')
     require_input(cap/'p4-probe.json')
@@ -259,10 +267,17 @@ def test_2031_opening_ladder_answers_v61_v49_and_v53_with_u27_and_x27_in_turn():
         assert reg.observation.value == h['value']
         assert abs(reg.observation.stream_sample-at) <= 12
         m.observe(reg, now=at+round(.81*FS))
-        p = m.decide(at+round(.846*FS))
-        # A short from 48 up draws U27, v49 among them: N9VC's long followed
-        # U27 to v61 (k0003 1490.237-1491.487), and S3 4.350 answers v48 U27.
-        # Behind our own U27 it draws X27 (WS8EOC-80 12-11 06:02Z).
-        assert p.word == ('U27', 'X27')[k % 2]
-        assert abs(p.stream_sample-at-round(.920*FS)) <= 12
+        due = reg.observation.stream_sample+round(m.t[Kind.SHORT]*FS)
+        phase = m._announced_phase
+        if phase is not None:
+            first = phase.onset+round(m.t[phase.kind]*FS)
+            owned = first+round((due-first)/phase.cycle)*phase.cycle
+            if abs(due-owned) > round(.035*FS):
+                assert m.decide(due-m.lead) is None
+                continue
+            due = owned
+        p = m.decide(due-m.lead)
+        # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
+        # 12:52Z and WS8EOC-40 14:23Z retain U27 on the announced raster.
+        assert (p.word, p.stream_sample) == ('U27', due)
         m.keyed()

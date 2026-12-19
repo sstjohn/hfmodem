@@ -67,8 +67,9 @@ def test_decided_normal_enriches_and_answers_the_accepted_frame(status):
     assert pending == [repeat.stream_sample]
     assert m._deferred is None
     proposal = m.decide(repeat.stream_sample+44160-m.lead)
-    # The decoded repeat draws the other word: mon 4064.474 X27, 4068.219 V27.
-    assert (answer.word, proposal.word) == ('X27', 'V27')
+    # Class B / rule 3, KB5LZK 05:33Z and WS8EOC-80 12-17
+    # 14:14:47Z: extension bytes do not change the repeated identity.
+    assert (answer.word, proposal.word) == ('X27', 'X27')
     assert proposal.stream_sample == repeat.stream_sample+44160
     m.keyed()
     assert delivered == [TAIL if status & 0x80 else PREFIX + TAIL]

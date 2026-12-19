@@ -59,15 +59,17 @@ FIELD = (1, 0, b"RMS")
 # peer's cycle against our nominal 60000 -- and the read did not follow it there.
 PREKEY_STEP_N = 30
 
-# WHERE CYCLE 13'S CARRIERS ACTUALLY WERE, which is not the `offset_hz` its row
+# WHERE THE HEAD READS CYCLE 13'S CARRIERS, which is not the `offset_hz` its row
 # records: that field is the HYPOTHESIS the 5 Hz list read the head at, and the
 # 25 Hz list holds nothing within 8 Hz of it, which is the finding this file was
-# opened for. The carriers themselves sit at -2.4 Hz -- the residual rotation of
-# the head's own twenty symbol pairs (`p3acquire._refined`), a template fit
-# against nominal 1080/1920 and a 1 Hz quality sweep all agree, the fit to
-# 0.01 Hz and the sweep peaking at -2. Cycles 5 and 6, whose rows say +0.0, read
-# -1.7 and -1.4 the same three ways.
-CYCLE_13_TRUE_HZ = -2.4
+# opened for. The head's own twenty symbol pairs, read through the stock
+# two-carrier pulse (`p3acquire._refined_narrow`), put them at -2.1 Hz. The
+# tape's long-baseline read -- the phase residue of 69 steps on both carriers,
+# demodulated on the stock pulse from the recorded head, the crop cutting the
+# rest -- gives -1.26 (cycles 5 and 6: -1.48 and -1.34). That is 0.3 Hz nearer
+# than the quasi-RRC head read of -2.4 this pin held, and twenty symbols do not
+# resolve the remainder.
+CYCLE_13_HEAD_HZ = -2.1
 
 
 def crop(name: str) -> tuple[np.ndarray, int]:
@@ -261,7 +263,7 @@ def test_a_five_hertz_cycle_reads_through_the_tracked_seam(tmp_path):
     session, _, _ = scene(tmp_path, seeded_at=4128807, slot=70)
     read(session, "13")
     assert [ev.packet[:3] for ev in session.packets] == [FIELD]
-    assert session.rx.p3_receive_offset_hz == CYCLE_13_TRUE_HZ
+    assert session.rx.p3_receive_offset_hz == CYCLE_13_HEAD_HZ
     assert session.rx._p3_delivered_at == META["cycles"]["13"]["cs3_head_sample"]
 
 
@@ -279,7 +281,7 @@ def test_the_coarse_grid_alone_cannot_read_that_cycle(tmp_path):
     assert fine is not None and fine.event.packet is not None
     assert fine.event.packet[:3] == FIELD
     assert fine.coarse_hz == META["cycles"]["13"]["offset_hz"]
-    assert fine.offset_hz == CYCLE_13_TRUE_HZ
+    assert fine.offset_hz == CYCLE_13_HEAD_HZ
 
 
 def test_fine_offsets_bracket_both_the_acquired_correction_and_zero():

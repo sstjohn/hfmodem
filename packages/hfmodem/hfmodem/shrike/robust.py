@@ -81,12 +81,27 @@ P2_BEFORE_S, P2_AFTER_S = .085, .215
 where tape F's exact words end (P+201 to P+210 ms) rather than at its +250,
 which ran past the window cut in front of a delayed P3 entry key."""
 
-P2_PREFIX_BITS = 18
+P2_PREFIX_BITS = 17
 """The shortest prefix a P2 word is read at in front of a key. At the flight
-endpoint, 55-57 ms ahead of the key, tape F's CS1 holds 19-20 bits; at 18 the
-noise false-accept union bound per acquisition is 41 alignments (-16..24)
-x 2 arrangements x 4 words (CS1, CS2, entry 6, CS5) x 2^-18 = 328 / 2^18
-(about 0.0012512). Tracked reads search fewer alignments."""
+endpoint, 55-57 ms ahead of the key, tape F's CS1 holds 19-20 bits; N5TW
+(20 m, 12-19 17:17Z), whose robust answer came at d = 125 ms, put its CS1
+20 ms later and the read's end at B+1183.6 ms held 17 of them, so 36 openings
+went unanswered at 18. Over `P2_BRACKET` the noise false-accept union bound
+per acquisition is 20 alignments x 2 arrangements x 4 words (CS1, CS2,
+entry 6, CS5) x 2^-17 = 160 / 2^17 (about 0.0012207), under the 0.0012512
+that 18 bits over the earlier 41 alignments gave. Tracked reads search fewer
+alignments."""
+
+P2_BRACKET = (-10, 9)
+"""Acquisition alignments, 1.25 ms each, around FSK-20 ms: FSK-32.5..-8.75 ms.
+Every P2 word the bridges read from 11-26 to 12-19, 246 of them, sat at
+FSK-27.5..-15.0 ms."""
+
+
+def _bracket(fs: int) -> tuple[int, int]:
+    """`P2_BRACKET` as the `radius` and `lower` `_exact` takes."""
+    lower, upper = P2_BRACKET
+    return round(upper / p2rx.ACQ_RATE * fs), lower
 
 
 def read_p2(audio, at: int, fs: int = 48000, *, offset_hz: float = 0.0,
@@ -106,7 +121,8 @@ def read_p2(audio, at: int, fs: int = 48000, *, offset_hz: float = 0.0,
     if offset_hz:
         x = p3acquire.compensate(x, offset_hz)
     reference = at - lo - round(.020 * fs)
-    found = _exact(x, reference, round(.030 * fs), fs, False, -16, bits, sense)
+    radius, lower = _bracket(fs)
+    found = _exact(x, reference, radius, fs, False, lower, bits, sense)
     if found is None:
         return None
     return [Control(entry, lo + at_, swap, bits=n) for *_, swap, entry, at_, n
@@ -202,11 +218,12 @@ class Bridge:
     cycles: int = 0
     heard: list[dict] = field(default_factory=list)
     swap_offset: bool = False
+    dropped: bool = False
     packets: dict = field(default_factory=dict, repr=False)
 
     def prepare(self) -> None:
         """Render both arrangements: alignment aliases share their waveform."""
-        path = pactor2.PATHS[1]
+        path = self.path
         data = pactor2.build_field(placement.field_info(self.payload, path.crc_bytes - 3,
                                                      self.status), path)
         note = ' (inverted)' if self.marker_flag == 'inverted' else ''
@@ -217,28 +234,62 @@ class Bridge:
                 f' field={data.hex()} marker={self.marker} swap={int(swapped)}')
 
     @property
+    def slow(self) -> bool:
+        """The callee answered from the CS4 position, where the link starts at
+        level 1, or its CS5 took the callsign packet down to level 1."""
+        return self.dropped or self.fsk_entry == p1rx.ROBUST_SLOW_ENTRY
+
+    def drop(self) -> bool:
+        """Repeat the callsign packet at level 1, as a CS5 commands; False
+        when it is there already."""
+        if self.slow:
+            return False
+        self.dropped = True
+        self.packets.clear()
+        return True
+
+    @property
+    def path(self) -> pactor2.Path:
+        return pactor2.PATHS[0 if self.slow else 1]
+
+    @property
+    def line(self) -> bytes:
+        return (self.mycall.lower() + '\r').encode('ascii')
+
+    @property
     def payload(self) -> bytes:
-        line = self.mycall.lower() + '\r'
+        n = self.path.crc_bytes - 3
+        if self.slow:
+            # NC3Z's level-1 announcement (7120 kHz, 2026-12-11 00:33Z) is
+            # ASCII behind two IDLEs, `1e1e6e6333`, and the rest of its line
+            # rides the next counter; a level-1 field holds no callsign line.
+            return (bytes([spec.IDLE]) * 2 + self.line)[:n]
         if self.text == 'ascii':
-            return line.encode('ascii')
-        n = pactor2.PATHS[1].crc_bytes - 3
-        return compress.pmc(line, field_bytes=n)
+            return self.line
+        return compress.pmc(self.line.decode('ascii'), field_bytes=n)
+
+    @property
+    def tail(self) -> bytes:
+        """The part of the line the callsign packet leaves to the next counter."""
+        return self.line[len(self.payload) - 2:] if self.slow else b''
 
     @property
     def status(self) -> int:
-        return 0x19 if self.text == 'pmc' else 0x01
+        return 0x19 if self.text == 'pmc' and not self.slow else 0x01
 
     @property
     def marker(self) -> int:
-        """K4MCK's SL2 entry has k=2 at status 0x19; the general phase is unresolved."""
+        """K4MCK's SL2 callsign packet has k=2 and NC3Z's level-1 one k=0: flag 0
+        on the first packet, which `inverted` gives at counter 1. The general
+        phase is unresolved."""
         flag = (self.status & 1) ^ (self.marker_flag == 'inverted')
-        return pactor2.marker_index(pactor2.PATHS[1].level, False, flag)
+        return pactor2.marker_index(self.path.level, False, flag)
 
     def read(self, audio, origin: int, boundary: int, slot: int) -> tuple[bool, str]:
         """Consume this keyed cycle once. Return (confirmed grant, report)."""
         self.cycles += 1
         acquiring = self.phase is None
-        # Search FSK-40..+10 ms, preferring the recorded -20 ms separation.
+        # Crop FSK-40..+10 ms; the search is `P2_BRACKET` round FSK-20 ms.
         low = self.fsk_phase - round(.040*self.fs)
         high = self.fsk_phase + round(.010*self.fs)
         phase = self.phase if not acquiring else self.fsk_phase-round(.020*self.fs)
@@ -254,11 +305,11 @@ class Bridge:
         if self.offset_hz:
             x = p3acquire.compensate(x, self.offset_hz)
         at = boundary+phase-origin-lo
-        # An asymmetric bracket expressed by a centre and radius; preferred
-        # -20 ms is used for the subsequent tracked reads.
-        got = acquire(x, at, radius=round((.030 if acquiring else .0025)*self.fs),
-                      fs=self.fs, preferred_swap=bool((self.cycles-1)%2 ^ self.swap_offset),
-                      lower=-16 if acquiring else None, bits=P2_PREFIX_BITS, sense=1)
+        # The asymmetric bracket while acquiring; tracked reads keep +/-2.5 ms.
+        radius, lower = _bracket(self.fs) if acquiring else (round(.0025*self.fs), None)
+        got = acquire(x, at, radius=radius, fs=self.fs,
+                      preferred_swap=bool((self.cycles-1)%2 ^ self.swap_offset),
+                      lower=lower, bits=P2_PREFIX_BITS, sense=1)
         grant = False
         if got is not None and got.entry not in OBSERVED:
             measured = origin+lo+got.at-boundary

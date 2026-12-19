@@ -231,7 +231,8 @@ def test_rig_stamp_excursions_do_not_move_wasapi_grid(monkeypatch, tmp_path, hos
     live = onair._LiveInput("fake", "fake")
     shifts = []
     raster = SimpleNamespace(note_capture_loss=lambda step, **kw: shifts.append(step),
-                             note_capture_step=lambda step, **kw: None)
+                             note_capture_step=lambda step, **kw: None,
+                             note_output_slip=lambda step: None)
     evidence = onair._CycleEvidence(live, None, raster, tmp_path)
     try:
         for t in stamps[1:]:

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Configuration for externally published logbook audio."""
+"""Configuration for externally published logbook media."""
 import os
 from pathlib import Path
 from urllib.parse import urlsplit

@@ -35,6 +35,12 @@
 
     console logbook --export DIR              public logbook snapshot
     console logbook --imap ACCOUNT            confirm mail delivery from the inbox once
+    console wl mail new --to CALL --subject TEXT  edit and queue outgoing Winlink mail
+    console wl mail list                         list queued mail; fly with --send outbox
+    console wl mail inbox [--pending]             received mail or the last CMS check
+    console wl mail read MID                      read in PAGER; --save DIR saves attachments
+    console wl mail reply|forward MID             edit and queue a quoted message
+    console wl mail listen --band 40              answer P2P mail beside chat on one listener
     console log --station KB5LZK --band 40     every arm, every mode, one view
     console fingerprints                       what the transcripts measure of each peer
     console sabir prepare OUT --callsign CALL   render a one-way proof offline
@@ -57,6 +63,7 @@
     console monitor --wav FILE --per-track     only each track's own decoders
 
     console pactor monitor                    PACTOR only, on the current dial
+    console pactor monitor --wav DIR --exhaustive   a capture decoded whole, against its own run
     console rtty monitor --freq 14080          tune once (kHz), then listen
     console rtty qso --freq 14080              the RTTY terminal; you key every over
     console voice test                        speakers/microphone, no rig
@@ -139,9 +146,17 @@ def fly_arguments(parser, mode, own, flight):
     if mode.name in ('pactor', 'vara', 'ardop', 'rpr'):
         flight.add_argument('--idcall', help='CW station callsign, independent of the digital caller; '
                             'default: IDCALL, [station] idcall, then digital mycall')
-    flight.add_argument('--send', metavar='FILE|delivery',
+    flight.add_argument('--send', metavar='FILE|delivery|long|noise[:SIZE]|outbox',
                         help='a message to send; `delivery` sends a test message addressed out of Winlink, '
-                             'its subject naming this gateway and mode. Default is fetch-only')
+                             'its subject naming this gateway and mode; `long` sends lorem text '
+                             '(about 11.6 KB raw, 4.1 KB compressed) so the link can step up; '
+                             '`noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the '
+                             "delivery test, whose body gives the file's name, size and SHA-256; SIZE is "
+                             'bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all '
+                             'queued messages, oldest first. Accepted messages move to sent/ only '
+                             'after the mail session completes. Default: fetch all waiting mail and close cleanly.')
+    from consolelib.mail import receive_arguments
+    receive_arguments(flight)
     if mode.name in modes.KNOWN:
         flight.add_argument('--mail-sid', dest='client_sid', default='',
                             help='client name and version to announce; defaults to [station] client_sid')
@@ -157,6 +172,8 @@ def fly_arguments(parser, mode, own, flight):
                            help='how long the remote receiver records, in seconds (default %(default)s)')
     recording.add_argument('--kiwi', metavar='HOST',
                            help='place this receiver rather than the nearest free one')
+    recording.add_argument('--witness-near', choices=('us', 'peer'), default='us',
+                           help='place the witness near us or the peer (default: %(default)s); --kiwi wins')
     recording.add_argument('--no-retune', dest='retune', action='store_false',
                            help='leave the dial alone; set it yourself')
     recording.add_argument('--tap-tail', type=float, default=arm.TAP_TAIL_S, metavar='S',
@@ -190,6 +207,7 @@ def parser_for(mode):
         commands.add_parser('collect', parents=[corpus_watch.parser()], add_help=False,
                             help='receive-only corpus watch ranked by Winlink sessions')
     listed = commands.add_parser('peers', help=f'the {mode.name} channels this station has worked')
+    roster.peer_arguments(listed)
     if mode.refresh:
         listed.add_argument('--refresh', action='store_true',
                             help='rebuild the roster from the live gateway listing and say '
@@ -216,7 +234,7 @@ def parser_for(mode):
                               usage=f'console {mode.name} fly PEER (--sense | --pounce SECONDS | --force) '
                                     '[--dry-run | --execute] [options]',
                               formatter_class=sections_help)
-    air.add_argument('peer', help=f'a call or a full ID from `console {mode.name} peers`')
+    air.add_argument('peer', help=f'a call, full ID from `console {mode.name} peers`, or last to repeat the last channel')
     flight = air.add_argument_group('flight')
     flight.add_argument('--band', type=int, choices=tuple(mode.bands),
                         help='the band to call on, in metres')
@@ -313,7 +331,9 @@ def monitor_parser(mode=None):
                     'tuned once when --freq asks, and never keyed.')
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--kiwi', metavar='HOST[:PORT]', help='a remote KiwiSDR, in IQ')
-    source.add_argument('--wav', metavar='FILE', help='replay a recording, as fast as it decodes')
+    source.add_argument('--wav', metavar='PATH',
+                        help='replay a recording, or the capture directory a monitor or a '
+                             'flight wrote, as fast as it decodes')
     source.add_argument('--arm', metavar='NAME', help='rehear one of our arms off its tap')
     parser.add_argument('--freq', type=float, metavar='KHZ',
                         help="the rig's dial, set once before listening; a Kiwi's dial")
@@ -322,6 +342,10 @@ def monitor_parser(mode=None):
                              "recording to hear in place of the station's filter")
     parser.add_argument('--dial', type=int, metavar='HZ', help='label a run whose dial is unknown')
     parser.add_argument('--minutes', type=float, metavar='N', help='stop after N minutes of audio')
+    parser.add_argument('--exhaustive', action='store_true',
+                        help='with --wav: every decoder on every track with no time budget, '
+                             'a transcript beside the events, and what the capture\'s own '
+                             'run did not write')
     from hfmodem.core.recording import add_recording_argument
     add_recording_argument(parser)
     parser.add_argument('--no-record', action='store_true', help='events only, no audio to disk')
@@ -414,7 +438,7 @@ def dispatch(mode, args):
         capability.check(f'{mode.name} rig', 'cat')
     if args.action == 'peers':
         for line in (mode.refresh(mode) if getattr(args, 'refresh', False)
-                     else roster.spell_peers(mode)):
+                     else roster.spell_peers(mode, args)):
             print(line)
         return 0
     if args.action == 'levels':
@@ -453,6 +477,9 @@ def run(argv):
         print(help_text().strip())
         return 0 if argv else 2
     try:
+        if argv[0] == 'wl':
+            from consolelib import mail
+            return mail.run_namespace(argv[1:])
         if argv[0] == 'power':
             capability.check('power', 'cat')
         if argv[0] == 'logbook':
@@ -572,7 +599,10 @@ def main(argv=None):
     place an interrupt can land, and the status a shell reads as interrupted.
     """
     capability.check()
-    claim.hardware.reserve()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Editing and listing mail are local file operations, with no hardware lease.
+    if argv[:1] != ['wl'] or argv[:3] == ['wl', 'mail', 'listen']:
+        claim.hardware.reserve()
     try:
         return run(argv)
     except KeyboardInterrupt:

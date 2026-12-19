@@ -45,7 +45,9 @@ def test_recorded_gateway_control_train(trace):
     assert peer.frames[-1] == (1, host.p1_baud, b"1w9ssj\r")
 
     if result == "timeout-qrt":
-        for _ in range(host.arq.cfg.max_retries + 4):
+        # Class B / stock reference facts (12-12) §7 and standing rule, N5TW
+        # 21:20Z: the old short local retry limit had no stock timeout tape.
+        for _ in range(80):
             host.arq.on_cycle()
             if host.arq.said_goodbye:
                 break
@@ -75,7 +77,9 @@ def test_recorded_gateway_control_train(trace):
     elif result == "timeout-qrt":
         assert host.arq.goodbye_acked and host.arq.state == State.DISCONNECTED
     elif result == "unanswered-qrt":
-        for _ in range(2 * host.arq.cfg.max_retries + 4):
+        # Class B / stock reference facts (12-12) §7: only 70 undecoded
+        # cycles authorize this timeout; the former retry count was untaped.
+        for _ in range(80):
             host.arq.on_cycle()
             if host.arq.state == State.DISCONNECTED:
                 break

@@ -49,6 +49,10 @@ HOP_S = 0.5                     # rxfront detection hop; matches the offline mon
 MAX_LAG_S = 30.0                # un-decoded backlog past this is skipped to stay current
 COMPENSATE_HZ = 15.0            # a heard PACTOR-3 link this far off is moved home first
 DEDUP_S = 0.8                   # same kind within this of an emitted event -> dup
+#: Where an offline pass also looks for PACTOR-3 headers, moved home first: the
+#: header search gives out 30 Hz off, and a track's instance is centred to a
+#: 100 Hz grid on a centroid that is not the link's tuning.
+SWEEP_HZ = (-50.0, -25.0, 25.0, 50.0)
 READ_BYTES = 9600               # ~0.1 s of s16le
 
 CONFIRMED, TENTATIVE = "confirmed", "tentative"
@@ -406,6 +410,9 @@ def build_parser():
     ap.add_argument("--centre", type=float)
     ap.add_argument("--bw", type=float, default=BW_HZ)
     ap.add_argument("--shape", choices=sorted(SHAPES))
+    ap.add_argument("--exhaustive", action="store_true",
+                    help="for a recording: half the header hop, twice the lookback, the "
+                         "PACTOR-3 header search either side, and no PACTOR-2 slot deadline")
     return ap
 
 
@@ -423,11 +430,13 @@ def main(argv: list[str] | None = None) -> int:
     chan = tuned(args.centre, args.bw)
     shift = chan.offset if chan else (lambda hz: hz)
     prune = dict(SHAPES.get(args.shape, {}), p3_envelope=False) if chan else {}
+    hop_s, lookback_s = (HOP_S / 2, LOOKBACK_S * 2) if args.exhaustive else (HOP_S, LOOKBACK_S)
     p3 = P3Controls() if not args.unproto_only and prune.get("p3_headers", True) else None
-    p2 = p2stream.P2Stream(channel=str(args.centre or 'band'))
+    p2 = p2stream.P2Stream(channel=str(args.centre or 'band'), budget=not args.exhaustive)
     passive = (UnprotoDelivery(str(args.centre or 'band'), shift)
                if (args.unproto or args.unproto_only) and args.shape != 'wide' else None)
     text = monitor._Text()
+    said_text = monitor._Text()     # PACTOR-1 and -3 fields; PACTOR-2's run in `text`
     text_epoch = None
     source_end = channel_end = None
     source_epoch = 0
@@ -438,7 +447,7 @@ def main(argv: list[str] | None = None) -> int:
     base = 0                       # global sample index of buf[0]
     done = 0                       # samples from base already decoded
     emitted: list[tuple[float, tuple[str, str]]] = []
-    block, lookback = int(BLOCK_S * FS), int(LOOKBACK_S * FS)
+    block, lookback = int(BLOCK_S * FS), int(lookback_s * FS)
 
     def decode(lo: int, hi: int) -> None:
         nonlocal emitted
@@ -454,33 +463,50 @@ def main(argv: list[str] | None = None) -> int:
             return False
 
         audio = buf[lo:hi]
-        heard_hz = None
+        heard_hz = session = None
+        found = []
         if p3:
             for t, ev, hz, grade, note in p3.read(audio, t0):
                 if not said(t, ev.kind, "PACTOR-3"):
-                    _emit(normalize(t, ev.kind, ev.text + note, protocol="PACTOR-3",
-                                    offset_hz=shift(hz), cs=ev.cs, grade=grade))
-            if (session := p3.session((base + hi) / FS)):
-                _emit(session)
+                    found.append((ev, normalize(t, ev.kind, ev.text + note, protocol="PACTOR-3",
+                                                offset_hz=shift(hz), cs=ev.cs, grade=grade)))
+            session = p3.session((base + hi) / FS)
             heard_hz = p3.offset_hz((base + hi) / FS)
         # A track's channel is centred to a 100 Hz grid on a centroid, and the
         # header search gives out 30 Hz off: measured over the VE3KPG link, 16
         # headers at -15..+15 Hz, 14 at +30, 7 at +45.
-        if chan and heard_hz is not None and abs(heard_hz) >= COMPENSATE_HZ:
-            audio = p3acquire.compensate(audio, heard_hz)
+        home = heard_hz if chan and heard_hz is not None and abs(heard_hz) >= COMPENSATE_HZ else 0.0
+        if home:
+            audio = p3acquire.compensate(audio, home)
         options = dict(prune, p2_markers=False, p1_marker_veto=True,
                        monitor_p2_frames=p2.frames(t0, (base + hi) / FS))
-        for ev in rxfront.decode_events(audio, hop_s=HOP_S, **options):
+        for ev in rxfront.decode_events(audio, hop_s=hop_s, **options):
             t = t0 + ev.t
             proto = protocol_of(ev.kind, ev.text, getattr(ev, "protocol", None))
             if said(t, ev.kind, proto):
                 continue
             station = getattr(ev.connect, "callsign", "") if ev.connect else ""
             offset = shift(offset_of(buf, lo + max(0, int(ev.t * FS)), ev.kind, proto))
-            _emit(normalize(t, ev.kind, ev.text, station, proto, offset, cs=ev.cs))
-        if chan:
-            _emit({"heard": round(min((base + hi) / FS - LOOKBACK_S, p2.decoded_s), 3)})
-        cutoff = (base + hi) / FS - (BLOCK_S + LOOKBACK_S)
+            found.append((ev, normalize(t, ev.kind, ev.text, station, proto, offset, cs=ev.cs)))
+        if args.exhaustive and prune.get("p3_headers", True):
+            for hz in SWEEP_HZ:
+                moved = p3acquire.compensate(buf[lo:hi], home + hz)
+                for ev in rxfront.decode_events(moved, hop_s=hop_s, p3_envelope=False,
+                                                p1_controls=False, p2_markers=False):
+                    proto = protocol_of(ev.kind, ev.text, getattr(ev, "protocol", None))
+                    if proto == "PACTOR-3" and not said(t0 + ev.t, ev.kind, proto):
+                        found.append((ev, normalize(t0 + ev.t, ev.kind, ev.text, protocol=proto,
+                                                    offset_hz=shift(home + hz), cs=ev.cs)))
+        # In the order they were sent: the compressed stream runs across fields.
+        for ev, obj in sorted(found, key=lambda f: f[1]["t"]):
+            if ev.packet:
+                sl, status, payload, ok = ev.packet
+                obj.update(packet=[sl, status, payload.hex(), ok], text_lines=said_text.lines(ev))
+            _emit(obj)
+        if session:
+            _emit(session)
+        _emit({"heard": round(min((base + hi) / FS - lookback_s, p2.decoded_s), 3)})
+        cutoff = (base + hi) / FS - (BLOCK_S + lookback_s)
         emitted = [(t, k) for t, k in emitted if t > cutoff]
         dispatch_costs.append(time.monotonic() - started)
         del dispatch_costs[:-4096]
@@ -507,7 +533,7 @@ def main(argv: list[str] | None = None) -> int:
                 text_epoch = None
 
     def reset(t0, count, reason, epoch, resume=None):
-        nonlocal buf, base, done, chan, p3, source_end, channel_end, source_epoch, emitted, text, pending_cost
+        nonlocal buf, base, done, chan, p3, source_end, channel_end, source_epoch, emitted, text, said_text, pending_cost
         if passive:
             passive.gap(reason, t0, count, epoch)
         if not args.unproto_only:
@@ -520,7 +546,7 @@ def main(argv: list[str] | None = None) -> int:
         chan = tuned(args.centre, args.bw)
         p3 = P3Controls() if not args.unproto_only and prune.get('p3_headers', True) else None
         emitted.clear()
-        text = monitor._Text()
+        text, said_text = monitor._Text(), monitor._Text()
 
     def accept(x):
         nonlocal buf, done, channel_end, pending_cost
@@ -549,6 +575,10 @@ def main(argv: list[str] | None = None) -> int:
                 done += block
                 compact()
 
+    if not (chan or args.unproto_only):
+        # Before any block, so a console ordering every runner's detections
+        # never says another's ahead of this one's first block.
+        _emit({"heard": 0.0})
     records = read_records(sys.stdin.buffer) if args.indexed_v1 else raw_records(sys.stdin.buffer, READ_BYTES)
     try:
         for record in records:

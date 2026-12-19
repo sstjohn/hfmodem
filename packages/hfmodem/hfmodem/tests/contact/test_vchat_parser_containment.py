@@ -85,6 +85,32 @@ def test_unframed_bytes_are_escaped_for_the_screen():
     assert d.kinds('rx_unframed')[0]['text'] == '\\x1b[2J\\x00ok\\xff\\r\\n'
 
 
+def test_invalid_utf8_in_counted_frame_is_contained_and_next_message_is_read():
+    d = linked()
+    contact = d.session.contact
+    due, expires = d.session._beacon_due, d.session._beacon_expires
+    malformed(d, b'5 caf\xc3')
+    assert not warnings(d)
+    malformed(d, b'\xff!')
+    d.drive()
+    assert warnings(d) == [
+        'VE6DNL [framing warning: Invalid VARA chat UTF-8; raw]: 5 caf\\xc3\\xff!']
+    assert [e['text'] for e in d.kinds('rx_unframed')] == ['5 caf\\xc3\\xff!']
+    evidence, = d.kinds('peer_protocol_error')
+    assert evidence['reason'] == 'Invalid VARA chat UTF-8'
+    assert evidence['hex'] == b'5 caf\xc3\xff!'.hex()
+    assert evidence['bytes'] == 8 and not evidence['truncated']
+    assert not d.kinds('rx') and not d.kinds('error')
+    assert d.host.client.connected and not d.host.client.closed
+    assert not d.host.command.closed and not d.host.data.closed
+    assert d.session.contact is contact and not d.session._closing
+    assert 'DISCONNECT' not in d.sent
+    assert (d.session._beacon_due, d.session._beacon_expires) == (due, expires)
+    d.receive('still here')
+    assert [e['text'] for e in d.kinds('rx')] == ['still here']
+    assert not d.host.client._resyncing
+
+
 def test_ordinary_peer_disconnect_also_keeps_beacon_timer_and_host():
     d = linked()
     due, expires = d.session._beacon_due, d.session._beacon_expires

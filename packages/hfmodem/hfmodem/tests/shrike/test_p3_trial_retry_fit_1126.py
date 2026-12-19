@@ -8,12 +8,13 @@ from hfmodem.tests.shrike.test_p3_trial_integrity_1126 import (
 )
 
 
-def test_two_cs5s_can_lower_a_counter_whose_whole_field_fits():
+def test_first_and_sixth_cs5_can_lower_a_counter_whose_whole_field_fits():
     message = b'abcd'
     host, seam = _sender(message, sl=3, seq=2, trial_from=2)
     a = host.arq
     packet = a._inflight
-    for level in (2, 1):
+    # P3-DESC-1217: first/sixth CS5 descend, with four copies at SL2.
+    for level in (2, 2, 2, 2, 2, 1):
         cycle(host, 5)
         assert a._inflight is packet
         assert seam.frames[-1] == (level, 2, message)
@@ -79,15 +80,20 @@ def test_acknowledged_whole_field_starts_new_counter_at_requested_lower_level():
     a.note_unreadable_answer(answer=True)
     cycle(host, 5)
     cycle(host, 5)
-    assert seam.frames[-1] == (2, 2, field) and a.speed_level == 1
+    # P3-DESC-1217: the second CS5 still requests SL2; the sixth asks SL1.
+    assert seam.frames[-1] == (2, 2, field) and a.speed_level == 2
+    for _ in range(4):
+        cycle(host, 5)
+    # Class B P3-CS5-1218: the sixth command physically cuts to SL1.
+    assert seam.frames[-1] == (1, 2, field[:5]) and a.speed_level == 1
     cycle(host, 1)
-    assert a.tx_acked_bytes == host.sent_total == len(field)
-    assert seam.frames[-1] == (1, 3, message[len(field):len(field) + 5])
-    assert a._inflight.payload + bytes(a._outbuf) == message[len(field):]
-    _assert_identical_counters(seam.frames)
+    assert a.tx_acked_bytes == host.sent_total == 5
+    assert seam.frames[-1] == (1, 3, message[5:10])
+    assert a._inflight.payload + bytes(a._outbuf) == message[5:]
+    assert a._inflight.payload + bytes(a._outbuf) == message[5:]
 
 
-def test_trial_cs4_then_two_cs5s_recut_the_unread_field():
+def test_trial_cs4_then_first_and_sixth_cs5_recut_the_unread_field():
     message = bytes(range(32, 127))
     host, seam = _sender(message, sl=3, seq=2, trial_from=2)
     a = host.arq
@@ -97,6 +103,10 @@ def test_trial_cs4_then_two_cs5s_recut_the_unread_field():
     assert seam.frames[-1] == (3, 2, field)
     cycle(host, 5)
     assert seam.frames[-1] == (2, 2, field)
+    # P3-DESC-1217: four held requests retain the exact field before SL1.
+    for _ in range(4):
+        cycle(host, 5)
+        assert seam.frames[-1] == (2, 2, field)
     cycle(host, 5)
     assert seam.frames[-1] == (1, 2, field[:5]) and a.speed_level == 1
     assert a._inflight.payload + bytes(a._outbuf) == message
@@ -145,7 +155,9 @@ def test_unread_answer_then_cs5_cannot_recut_a_possibly_delivered_field():
     original = seam.frames[-1]
     a.note_unreadable_answer(answer=True)
     cycle(host, 5)
-    assert a.speed_level == 1 and seam.frames == [original] * 2
+    # Class B P3-CS5-1218: an unread answer does not veto explicit descent.
+    assert a.speed_level == 1 and seam.frames == [original, (1, 1, message[:5])]
+    assert a._inflight.delivery_uncertain
     assert a.tx_acked_bytes == host.sent_total == 0
     assert a._inflight.payload + bytes(a._outbuf) == message
 
@@ -163,6 +175,8 @@ def test_restored_provisional_field_keeps_its_delivery_uncertainty_after_cs5():
     assert a._inflight is a._cs6_restored
     assert seam.frames[-1] == original
     cycle(host, 5)
-    assert a.speed_level == 2 and seam.frames[-1] == original
+    # Class B P3-CS5-1218: restore uncertainty survives the physical re-cut.
+    assert a.speed_level == 2 and seam.frames[-1] == (2, 3, message[:23])
+    assert a._inflight.delivery_uncertain
     assert a.tx_acked_bytes == host.sent_total == 0
     assert a._inflight.payload + bytes(a._outbuf) == message

@@ -72,6 +72,10 @@ D_S = 0.078
 # a block lower, at the threshold itself.
 PREKEY_N = 4 * 128
 
+# The negative control's pre-key charge: inside the same printed band, at the
+# point where only the tolerance separates a keyed slot from a lost one.
+CONTROL_PREKEY_N = 5 * 128
+
 # A PACTOR-3 codeword is 200 ms of symbols, and that is the whole reason this
 # scene is tight. Rendered through the production renderer so the length and the
 # shape are the ones a peer actually keys.
@@ -208,8 +212,17 @@ def the_tolerance_is_what_buys_those_slots() -> None:
         if self._p3_answer_at is not None and not self.host.arq.entry_pending:
             return until
         return collect(self, until, now, raster)
+    # Since the P1 control/grid sync of 12-17 the 10.7 ms scene keys every
+    # slot even without forgiveness, so the control no longer bit. 13.3 ms is
+    # still inside the arm's printed 7.0-16.8 ms pre-key band, and there the
+    # tolerance alone decides the slot: forgiven, every cycle keys.
     with patch.object(onair._SessionRx, 'control_collect_until', old_tracked_deadline):
-        got = _arm(0.0)
+        forgiven = _arm(onair.KEY_CLAMP_TOL_S, prekey_n=CONTROL_PREKEY_N)
+        got = _arm(0.0, prekey_n=CONTROL_PREKEY_N)
+    kept = _slots(_packets(forgiven))[:STINT_CYCLES]
+    check("with the tolerance the same scene keys every cycle",
+          len(kept) == STINT_CYCLES and set(_gaps(kept)) == {1},
+          f"packets on {kept}, gaps {sorted(set(_gaps(kept)))}")
     slots = _slots(_packets(got))[:STINT_CYCLES]
     lost = ([s for s in range(slots[0], slots[-1] + 1) if s not in slots]
             if slots else [])

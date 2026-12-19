@@ -150,6 +150,29 @@ def test_breathing_gives_its_monitoring_slot_back():
     sys.monitoring.free_tool_id(taken)
 
 
+def test_atexit_releases_a_never_closed_window(monkeypatch):
+    import sys
+
+    callbacks = []
+    monkeypatch.setattr(gil.atexit, 'register', callbacks.append)
+    before = sys.getswitchinterval()
+    window = gil.breathing()
+    window.__enter__()
+    try:
+        tool = gil._tool
+        assert sys.monitoring.get_tool(tool) == 'hfmodem.breathing'
+        assert sys.getswitchinterval() == gil.SWITCH
+        release, = callbacks
+        release()
+        assert sys.monitoring.get_tool(tool) is None
+        assert gil._tool is None
+        assert sys.getswitchinterval() == before
+        release()
+    finally:
+        window.__exit__(None, None, None)
+    assert sys.getswitchinterval() == before
+
+
 def test_breathing_nests_without_claiming_two_slots():
     with gil.breathing():
         outer = gil._tool

@@ -17,8 +17,7 @@ def test_ws8eoc_1549_control_then_two_data_advances():
     with patch.dict(offered.CAPTURES, {'ws8eoc-1549': CAPTURE}):
         probe = offered.replay('ws8eoc-1549', 25.95)
     keys = tapes.keyed(probe, 18.)
-    # Each copy read draws the word the register is not, the second v13
-    # included (mon 4064.474 X27, 4068.219 V27 to one chirp).
+    # Row 33: the distinct c1 and c2 packets change the taking word.
     assert [(round(k['at'] / FS, 3), k['word']) for k in keys] == [
         (18.179, 'X27'), (21.909, 'V27'), (25.659, 'X27')]
     assert [k['answers_counter'] for k in keys] == [None, 1, 2]

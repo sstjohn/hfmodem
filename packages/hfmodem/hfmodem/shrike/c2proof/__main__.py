@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Offline proof CLI; never invoked by the modem runtime."""
+"""Offline proof CLI; p4c2generated also reuses its constructor helpers and recipes."""
 from __future__ import annotations
 
 import argparse

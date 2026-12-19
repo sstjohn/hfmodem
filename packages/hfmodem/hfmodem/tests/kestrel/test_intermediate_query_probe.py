@@ -47,7 +47,7 @@ def test_one_query_has_exact_known_waveform_and_retains_all_pending_state():
 
 
 @pytest.mark.parametrize('route', ['central', 'cadence', 'pending_send', 'idle_response'])
-def test_every_later_retry_closes_without_requery_or_data(monkeypatch, route):
+def test_every_later_retry_waits_without_requery_or_data(monkeypatch, route):
     hs, io = pending()
     hs._retry_data_over(final_query=True)
     before = hs._tx_pending, list(hs._txq), hs._over
@@ -58,12 +58,13 @@ def test_every_later_retry_closes_without_requery_or_data(monkeypatch, route):
     for _ in range(VA._FINAL_QUERY_MAX):
         hs._intermediate_query_at -= 4.6
         action()
-    assert hs.state == VA.VaraState.DISCONNECTED
+    assert hs.state == VA.VaraState.CONNECTED
     assert (hs._tx_pending, hs._txq, hs._over) == before
-    assert len(io.sent) == 2 + VA._FINAL_QUERY_MAX
-    assert is_burst(io.sent[-1], VF.SESSION_DISCONNECT_REQ)
-    hs._retry_data_over()
-    assert len(io.sent) == 2 + VA._FINAL_QUERY_MAX and hs._tx_retries == 0
+    expected = 2 if route == 'idle_response' else 1 + VA._FINAL_QUERY_MAX
+    assert len(io.sent) == expected
+    if route != 'idle_response':
+        hs._retry_data_over()
+        assert len(io.sent) == expected and hs._tx_retries == 0
 
 
 @pytest.mark.parametrize('via_stream', [False, True])
@@ -87,8 +88,9 @@ def test_only_validated_continue_advances_and_new_body_gets_own_query(via_stream
     for _ in range(VA._FINAL_QUERY_MAX):
         hs._intermediate_query_at -= 4.6
         hs.idle_keepalive()
-    assert hs.state == VA.VaraState.DISCONNECTED
-    assert is_burst(io.sent[-1], VF.SESSION_DISCONNECT_REQ)
+    assert hs.state == VA.VaraState.CONNECTED
+    assert hs._tx_pending is second
+    assert hs._intermediate_query_attempts == VA._FINAL_QUERY_MAX
     assert hs._tx_retries == 0
 
 

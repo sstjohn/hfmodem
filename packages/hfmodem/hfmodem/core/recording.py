@@ -60,6 +60,18 @@ _CLOCK_KEYS = ('monotonic_origin', 'clock_uncertainty_s', 'measured_rate', 'adc_
 _OPEN = weakref.WeakSet()
 
 
+def _python_adc_spread(residuals):
+    residuals = np.asarray(residuals)
+    return (float(np.quantile(np.abs(residuals - np.median(residuals)), .9))
+            if len(residuals) >= 8 else 0.)
+
+
+try:
+    from hfmodem.core._dsp import adc_residual_spread as _adc_spread
+except ImportError:
+    _adc_spread = _python_adc_spread
+
+
 def seal_open(why, total):
     """Seal every open session within `total` seconds, each taking what the ones before it left.
 
@@ -1199,9 +1211,7 @@ class Lane:
             _, count = self._adc_previous
             fit_adc, fit_sample = self._adc_fit
             error = fit_sample + (adc - fit_adc) * rate - first
-            residuals = np.asarray(self._adc_residuals)
-            spread = (np.quantile(np.abs(residuals - np.median(residuals)), .9)
-                      if len(residuals) >= 8 else 0.)
+            spread = _adc_spread(self._adc_residuals)
             # A flagged block has lost whatever the stamps say beyond rounding.
             tolerance = 2. if overflow else max(2., count / 8, 3 * spread)
             if abs(error) > tolerance:

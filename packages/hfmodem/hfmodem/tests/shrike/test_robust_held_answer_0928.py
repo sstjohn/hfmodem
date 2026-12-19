@@ -4,7 +4,7 @@
 
 09-28 80 m, inverted callsign marker: WS8EOC and KB5LZK repeated robust answer
 entry 0 in every bridge slot. A Kiwi witness and a fixed-phase read take all of
-them at 0 errors, and the operator heard each one. The bridge's envelope-placed
+them at 0 errors, and each one is audible on rig audio. The bridge's envelope-placed
 read logged most of them as silence: one tone faded out, and at WS8EOC our own
 receive chain clipped the answer into its harmonics. Fixture cut by
 tools/fixtures/cut_robust_held_answer_0928.py.

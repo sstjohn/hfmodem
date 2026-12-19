@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 import logging
 import queue
+from collections import deque
 import threading
 import time
 import weakref
@@ -290,6 +291,8 @@ class TxArbiter:
         self._contact_authority = None
         self._contact_fence = None
         self._receive_boundary = (0, int(getattr(audio, "samples", 0)))
+        #: (epoch, contact) for each recent boundary; contact names a contact's own held retune.
+        self._boundary_causes = deque(maxlen=8)
         if getattr(rig, "asynchronous", False):
             rig.stop_audio = self._stop_generation
 
@@ -440,12 +443,24 @@ class TxArbiter:
         with self._contact_lock:
             return self._receive_boundary
 
-    def _retire_receive(self):
+    def _retire_receive(self, contact=None):
         # Called with key/retune ownership. Publish a new immutable boundary
         # before admission can resume; owners reset their decoders themselves.
         with self._contact_lock:
             epoch, floor = self._receive_boundary
             self._receive_boundary = (epoch+1, max(floor, int(getattr(self.audio, 'samples', 0))))
+            self._boundary_causes.append((epoch+1, contact))
+
+    def contact_retune_boundary(self, protocol, token, since):
+        """The current boundary when every one published after `since` came from
+        this contact's own held retunes, else None."""
+        with self._contact_lock:
+            epoch = self._receive_boundary[0]
+            causes = [cause for at, cause in self._boundary_causes if at > since]
+            if (token is not None and epoch > since and len(causes) == epoch - since
+                    and all(cause == (protocol, token) for cause in causes)):
+                return self._receive_boundary
+            return None
 
     def acquire_scan_hold(self, protocol, *, eligible):
         """Grant a retune lease only between keyings and with every lane idle.
@@ -592,10 +607,12 @@ class TxArbiter:
         self._not_from_owner_poll()
         flight = None
         with self._admit, self._contact_lock:
-            if (protocol == 'vara' and token is not None and authority is not None
+            if (protocol in ('vara', 'pactor', 'ardop') and token is not None and authority is not None
                     and callable(fence) and callable(paused)
                     and self._contact == (protocol, token)
-                    and self._contact_authority == authority and self._contact_fence is fence
+                    and ((self._contact_authority == authority and self._contact_fence is fence)
+                         or protocol == 'pactor' and self._contact_authority is None
+                         and self._contact_fence is None)
                     and self._contact_authorized(authority, fence) and paused()
                     and self._owner is None and self._flight is None
                     and not self._scan_blocks() and protocol not in self.disabled | self.parked
@@ -606,13 +623,13 @@ class TxArbiter:
                                         control_fence=fence)
                 self._flight = flight = _Flight(self._owner)
                 flight.runtime_hold = True
-                self._retire_receive()
+                self._retire_receive((protocol, token))
         try:
             yield flight is not None
         finally:
             if flight is not None:
                 with self._admit:
-                    self._retire_receive()
+                    self._retire_receive((protocol, token))
                 self._release(flight)
 
     def transmit_history(self):

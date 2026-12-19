@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from hfmodem.shrike import onair, p4probe, session
+from hfmodem.shrike.p4receiver import NO_DECODE_REASON
 from hfmodem.tests import evidence
 from hfmodem.tests.shrike.test_p4_link_0927 import Tx
 
@@ -130,7 +131,7 @@ def test_unemitted_entry_never_becomes_p4_only(recorded, tmp_path, monkeypatch, 
     result = onair._run_p4_probe(tx, live, grid, in_slot=True)
     assert (arq.role, arq.state) == (prior_role, prior_state)
     assert not tx.p4_probe.emissions and not handoffs
-    assert result.startswith('P4 entry not emitted') and 'peer silent' not in result
+    assert result.startswith('P4 entry not emitted') and NO_DECODE_REASON not in result
     assert len(attempts) == (onair.REGRID_TRIES if mode == 'repeat' else 1)
     assert not any(a['sent'] for a in attempts)
     if mode != 'qrm':

@@ -225,7 +225,9 @@ def test_unread_acquisition_sets_span_and_admission_raster_without_turn_authorit
     answer = replace(request, stream_sample=onset + answer_offset)
     if cycle != at(1.25):
         retry = replace(request, stream_sample=onset - at(.049) + at(.926))
-        assert m.peer_span_fits(retry, at(.244), at(.1))
+        # Rule 1 / K4MSU-40 12-17 45.359: the fresh placed long
+        # protects its full physical span before CRC and source admission.
+        assert not m.peer_span_fits(retry, at(.244), at(.1))
         assert not m.peer_span_fits(retry, at(.244), at(.1), packet_raster=watch.acquired_raster)
     assert m.peer_span_fits(answer, at(.244), at(.1), packet_raster=watch.acquired_raster)
     for offset in (at(.1), answer_offset - at(.2), cycle + at(.1)):
@@ -237,6 +239,12 @@ def test_unread_acquisition_sets_span_and_admission_raster_without_turn_authorit
     rx.finish_peer_watch(watch, watch.clock.next_due)
     assert watch.acquired_raster == (onset, cycle)
     rx.sync_peer_watch(None)
+    # Rule 1 / K4MSU-40 12-17: ending the negotiation's authority
+    # still leaves a passive reader beside the outstanding word clock.
+    assert rx.peer_watch is not None and rx.peer_watch.passive
+    assert rx.peer_watch.generation < 0 and rx.peer_watch.onset == phase.onset
+    assert rx.clock.expects == Expect.WORD
+    rx.sync_peer_watch(None, receiving=True)
     assert rx.peer_watch is None
 
 
@@ -397,10 +405,13 @@ def test_what_the_capture_cannot_show_is_on_for_that_slot():
     slot = watch.clock.next_due
     late = np.random.default_rng(5).standard_normal(at(.9))
     assert rx.hear_peer_extent(watch, late, slot - at(.02)) is True
-    assert (watch.acquired_raster, watch.heard_on) == ((slot, at(3.75)), slot)
-    # It holds the one slot: the watch reads the next one as a short slot again.
+    # Rule 1, WS8EOC 12-15 15:41Z 24.437: unheard long predictions
+    # retain a read horizon without claiming a measured protective span.
+    assert (watch.acquired_raster, watch.heard_on) == ((watch.onset, at(1.25)), None)
+    # Rule 1: absent a measured head, reading keeps the conservative long
+    # hypothesis. This read-horizon policy has no stock tape.
     rx.finish_peer_watch(watch, slot)
-    assert (watch.clock.next_due, watch.clock.cycle_s) == (slot + at(3.75), 1.25)
+    assert (watch.clock.next_due, watch.clock.cycle_s) == (slot + at(3.75), 3.75)
 
 
 def test_breakin_retries_on_the_answer_raster():
@@ -864,15 +875,11 @@ def test_reviewers_repeated_longs_after_short_recovery(monkeypatch, kind, count,
     assert slots[0] == pytest.approx(onset + at(3.427), abs=at(.002))
     assert all(b - a == pytest.approx(at(1.25), abs=at(.002)) for a, b in zip(slots, slots[1:]))
     if normalize:
-        # The first long read is the first packet acked and retires the crossing watch. Each
-        # read repeat draws the other word, an unread one the register again (mon 4068.219,
-        # 3946.367).
+        # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: the first
+        # long retires the crossing watch; its copies retain taking V27.
         assert all(e['at'] < words[0]['at'] for e in requests)
         assert all(e['state'] == State.IRS_ANSWER for e in words)
-        register = 'X27'
-        for key in words:
-            assert (key['word'] == register) != key['current_slot_accepted']
-            register = key['word']
+        assert [key['word'] for key in words] == ['V27'] * len(words)
         assert len(words) == count + 1
         for n, key in enumerate(words):
             assert key['at'] == pytest.approx(start + at(3.4 + n * 3.75), abs=at(.002))

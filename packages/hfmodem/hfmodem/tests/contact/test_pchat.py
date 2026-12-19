@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from hfmodem.contact.pchat import OPENING_HOLD_S, PtcLink, PtcVaraHost, Transmissions
-from hfmodem.contact.vchat import profile_text
+from hfmodem.contact.vchat import call_options, profile_text
 from hfmodem.contact.wire_profile import PchatWireProfile, VaraWireProfile
 
 PROFILE = PchatWireProfile()
@@ -24,16 +24,17 @@ def test_counts_are_utf8_bytes():
     assert PROFILE.frame('<GPS:52°33.8045 N>') == '21 <GPS:52°33.8045 N>~#'.encode()
 
 
-def test_the_profile_offers_no_service_or_mail():
+def test_the_profile_keeps_automatic_services_gated_but_can_frame_explicit_mail():
     channel = SimpleNamespace(protocol='pactor', profile='pchat')
     assert not any(PROFILE.permits(channel, s) for s in ('mail', 'bbs', 'files', 'email'))
-    with pytest.raises(ValueError, match='not a verified service'):
-        PROFILE.vmail(None)
+    from hfmodem.contact.vchat import VMail
+    mail = VMail('subject', 'body')
+    assert PROFILE.vmail(mail) == b'29 <SM><SBJ:subject><MSG:body>~#'
 
 
 class LevelLink:
     """A PTC that links in P1 and upgrades when told."""
-    mycall, connected, idle, answering, robust_calls = 'N0CALL', False, True, False, True
+    mycall, mylevel, connected, idle, answering, robust_calls = 'N0CALL', 3, False, True, False, True
 
     def __init__(self):
         self.level, self.now, self.peer, self.events = 1, 0.0, None, []
@@ -128,6 +129,17 @@ def test_a_capped_call_sets_mylevel_first_and_restores_it_once_the_link_ends():
     assert asked[3:] == ['#MYL 3']
 
 
+def test_p4_opts_one_call_into_pactor_4_and_the_default_stays_p3():
+    assert call_options(['NC3Z', 'p4', 'robust']) == (['NC3Z'], 4, 'robust', False)
+    asked = []
+    link = PtcLink(None, 'N0CALL')
+    link._ask = asked.append
+    link.call('NC3Z', level=4)
+    assert asked == ['#MYL 4', 'C NC3Z']
+    link._ended()
+    assert asked[2:] == ['#MYL 3'] and link.mylevel == 3
+
+
 def test_a_type4_call_sets_the_entry_type_first_and_restores_it_with_mylevel_once_the_link_ends():
     asked = []
     link = PtcLink(None, 'N0CALL')
@@ -161,7 +173,9 @@ def test_profile_line_breaks_and_counts(profile, record):
 
 def test_profile_counts_are_exact():
     assert PROFILE.frame(profile_text({'QTH': r'Kampen\nPWR: 50W°'})) == b'26 <QTH:Kampen>\r\nPWR: 50W\xc2\xb0~#'
-    assert VaraWireProfile().frame(profile_text({'QTH': r'Kampen\nPWR: 50W°'})) == b'24 <QTH:Kampen>\r\nPWR: 50W\xc2\xb0'
+    # Class B, f774ddd2d (K9AJC 12-16 host.jsonl:359): VARA chat counts
+    # UTF-16 units, like the peer.
+    assert VaraWireProfile().frame(profile_text({'QTH': r'Kampen\nPWR: 50W°'})) == b'23 <QTH:Kampen>\r\nPWR: 50W\xc2\xb0'
 
 
 def test_an_incoming_link_is_reported_at_once_caller_first():
@@ -334,3 +348,12 @@ def test_a_lowercase_subsquare_still_beacons_with_its_rup_frame():
     host = PtcVaraHost(LevelLink(), sleep=lambda seconds: None)
     payload = host.beacon('20AEN63bcN0CALL', submit=False)
     assert payload.startswith(b'<1|N0CALL|0A|EN63BC|') and rup.beacon_frame(payload) is not None
+
+
+def test_locator_free_beacon_carries_the_configured_service_letter():
+    host = PtcVaraHost(LevelLink(), sleep=lambda seconds: None)
+    host.beacon_aux = lambda: '0H'
+    payloads = []
+    host._unproto = lambda payload: payloads.append(payload)
+    host._command(['CQFRAME', 'N0CALL-9', '500'])
+    assert payloads[0].startswith(b'<1|N0CALL|0H|')

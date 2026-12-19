@@ -56,8 +56,14 @@ def test_p2_bridge_preserves_ceiling():
     assert not host.allows_protocol(spec.Protocol.PACTOR3)
     assert not host.allows_protocol('PACTOR-4')
     assert host.p1_announcement_bits(3) in (0, 1)
-    assert not host.take_bridge_grant()
-    assert not host.peer.p3
+    # Class B, NC3Z 12-17 (39ece9ca7): a confirmed bridge entry 6 is the
+    # peer's continuation of the bridge we placed. It is followed for this
+    # contact only; the configured ceiling stands and returns at link end.
+    assert host.take_bridge_grant()
+    assert host.protocol is spec.Protocol.PACTOR3 and host.peer.p3
+    assert host.settings['MYLEVEL'] == '2' and not host.allows_protocol('PACTOR-4')
+    host.disconnected()
+    assert not host.allows_protocol(spec.Protocol.PACTOR3)
 
 
 def test_p2_limited_trial_refuses_robust_p3():

@@ -318,9 +318,9 @@ def test_current_replays_the_recorded_controls(name):
         assert frames[:15] == [(2, 1)] + [(3, 2)]*2 + [(2, 2)]*5 + [(1, 2)]*7
         # The turn opens at SL3. The second CS4 asks for that trial again and
         # the first CS2 is its acknowledgement, so counter 2 stays at SL3
-        # through the five CS2s that ask for it again; the CS5s take it down a
-        # level each, and from SL1 the flown train.
-        assert keyed[:15] == [(3, 1)]*2 + [(3, 2)]*6 + [(2, 2)] + [(1, 2)]*6
+        # through the five CS2s that ask for it again. P3-DESC-1217: the
+        # first CS5 lowers to SL2, four repeat there, the sixth lowers to SL1.
+        assert keyed[:15] == [(3, 1)]*2 + [(3, 2)]*6 + [(2, 2)]*5 + [(1, 2)]*2
         assert keyed[15:] == frames[15:]
         return
     # These stints were idle from the entry on. Flown, the CS4s climbed the
@@ -365,8 +365,9 @@ def test_stock_never_leaves_sl1_on_an_idle_packet(name):
         assert reached == [1] and idle_stock == len(frames)
     else:
         # The turn opens at SL3 and the second CS4 repeats that trial; the
-        # first CS5 steps down to SL2.
-        assert flown == [1, 2, 3] and reached == [2, 3]
+        # first CS5 steps down to SL2. P3-DESC-1217: the sixth then reaches
+        # SL1 under both policies; repeated CS5 is no longer held forever.
+        assert flown == [1, 2, 3] and reached == [1, 2, 3]
         assert LOGIN.endswith(host.arq._inflight.payload + bytes(host.arq._outbuf))
 
 
@@ -386,8 +387,14 @@ def test_maxtry_returns_to_the_cs4_acknowledged_level_and_cs5_steps_down(policy)
     assert seam.frames[-1][0] == 2 and host.arq.tx_seq == 3
     assert host.arq._inflight.payload + bytes(host.arq._outbuf) == pending
     control(host, 5)
-    # Stock holds a CS5 that follows a CS5 as a repeat of the same command.
-    assert seam.frames[-1][0] == (2 if policy == 'stock' else 1)
+    # P3-DESC-1217: both policies hold requests two through five at SL2.
+    assert seam.frames[-1][0] == 2
+    for _ in range(3):
+        control(host, 5)
+        assert seam.frames[-1][0] == 2
+    control(host, 5)
+    assert seam.frames[-1][0] == 1
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == pending
 
 
 def test_1137_peer_trial_returns_to_three_plainly_acknowledged_sl3_packets():

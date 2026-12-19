@@ -79,6 +79,9 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
         def beacon_submit(self, text):
             forbidden()
 
+        def broadcast_submit(self, command, payload):
+            forbidden()
+
         def close(self, *, deadline=None):
             events.append('host-closed')
 
@@ -86,10 +89,11 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
             events.append('host-retired')
 
     class Client:
-        def __init__(self, command, data, *, ready, beacon_submit):
+        def __init__(self, command, data, *, ready, beacon_submit, broadcast_submit):
             assert command is pairs[0][0] and data is pairs[1][0]
             assert ready.__self__ is attachment
             assert beacon_submit.__self__ is seen['host']
+            assert broadcast_submit.__self__ is seen['host']
             self.ptt = False
             seen['client'] = self
 

@@ -57,7 +57,14 @@ def test_mail_exchange(monkeypatch, capsys, ending, lead):
     mail.link_up()
     tx.p4_link_host, tx.p4_link_mail = host, mail
     closed = []
-    tx.p4_link_budget = type('Budget', (), {'close': lambda self, n: closed.append(n)})()
+
+    class Budget(onair._HoldBudget):
+        def close(self, n):
+            closed.append(n)
+            super().close(n)
+
+    # No --hold is typed, so stock loss bounds the link, not the hold.
+    tx.p4_link_budget = Budget(16, p4_limit=False)
     emitted, counts, waves = [], [], []
     transmit = tx._tx
 
@@ -99,7 +106,8 @@ def test_mail_exchange(monkeypatch, capsys, ending, lead):
     reply = b''
 
     def place(at, wave):
-        stream.audio[at:at + len(wave)] = wave
+        # The capture ends with the typed link timeout; so does the peer.
+        stream.audio[at:at + len(wave)] = wave[:max(0, len(stream.audio) - at)]
 
     place(round(.923 * FS), greeting)
     keyed = P4Turn.keyed
@@ -179,6 +187,17 @@ def test_mail_exchange(monkeypatch, capsys, ending, lead):
         assert not session.done
         assert 'failed' in tx.p4_probe.stopped
         assert host._txbuf > 0 and not settled
+        # Row 28 / rule 1: the Y27 + 0x04 answering our counter body (placed
+        # at +0.920) is answered at +0.925, clear of its body. Standing rule
+        # (27e2193dd) and row 34: the failed source closes nothing. Row 28:
+        # each Y27 counter draws our data body again, however its body
+        # matches the one answered (974e5073c), until the typed link timeout.
+        first = next(i for i, p in enumerate(emitted) if p.purpose == 'counter-body')
+        counter, after = emitted[first], emitted[first + 1:]
+        assert after[0].stream_sample - counter.stream_sample == round(.920 * FS) + round(.925 * FS)
+        assert all((p.kind, p.purpose, p.status, p.payload) == (
+            'body', 'counter-body', counter.status, counter.payload) for p in after)
+        assert tx.p4_probe.reason == 'session ceiling'
     else:
         wire = b''.join(settled)
         plain = compress.Supervisor().feed(wire)
@@ -192,6 +211,12 @@ def test_mail_exchange(monkeypatch, capsys, ending, lead):
         assert 'exchange complete' in log
         if ending == 'sent':
             assert session.sent_mids == [message.mid]
+        # Rule 8 / row 47: the close answers the request our last offer drew
+        # (placed at +0.920) at +0.925, clear of its body.
+        first = next(i for i, p in enumerate(emitted) if p.kind == 'body' and p.status == 0x20)
+        offer, close = emitted[first - 1], emitted[first]
+        assert offer.kind == 'normal' and offer.status & 0x40
+        assert close.stream_sample - offer.stream_sample == round(.920 * FS) + round(.925 * FS)
 
 
 @pytest.mark.parametrize('resolution', ['confirmed', 'contradicted', 'expired'])
@@ -257,7 +282,7 @@ def test_partial_ack_waits_for_confirmation_then_uses_the_deferred_slot(step, re
 def test_unresolved_ack_cannot_suspend_retry_or_close_forever(step):
     from dataclasses import replace
     from hfmodem.tests.shrike.test_p4turn import machine, word
-    from hfmodem.shrike.p4turn import State
+    from hfmodem.shrike.p4turn import CYCLE, State
 
     turn, queue = machine(data='body')
     queue.on_host_data(b'A' * 31)
@@ -266,8 +291,15 @@ def test_unresolved_ack_cannot_suspend_retry_or_close_forever(step):
     onset = round(.920 * FS)
     turn.observe(word('X27', onset, partial=True), now=onset + round(.210 * FS))
     limit = onset + round((.275 + 1.25) * FS)
-    turn.silence(limit - 1)
-    assert turn.decide(limit - 1) is None
+    # Class B / 925bf5aee, VE3KPG-40 12-17 14:46:09Z: the provisional X27
+    # keys the empty successor ahead. Row 7 / rule 3: that credits no body,
+    # and the body's read still waits to expire.
+    slot = round(1.25 * FS)
+    ahead = turn.decide(slot - turn.lead)
+    assert (ahead.kind, ahead.stream_sample, ahead.payload, ahead.state) == (
+        'normal', slot, b'', State.ISS_HOLD)
+    turn.keyed()
+    assert turn._waiting_ack == onset and queue.tx_acked_bytes == 0
     if step == 'peer-close':
         turn.state = State.IRS_CLOSE
     elif step == 'close-silence':
@@ -280,21 +312,24 @@ def test_unresolved_ack_cannot_suspend_retry_or_close_forever(step):
         assert turn.state == State.DOWN
         assert turn.reason == ('peer closed' if step == 'peer-close' else 'close silence')
     else:
-        closing = []
-        for cycle in range(24):
-            if turn.state == State.DOWN:
-                break
-            proposal = turn.decide(limit + cycle * round(1.25 * FS))
+        keys = []
+        for _ in range(40):
+            proposal = turn.decide(limit if not keys else
+                                   keys[-1].stream_sample + round(CYCLE[keys[-1].kind] * FS) - turn.lead)
             assert proposal is not None
-            if proposal.state == State.ISS_CLOSE:
-                closing.append(proposal)
-            else:
-                assert proposal.repeat
-            turn.keyed()
-            turn.silence(limit + (cycle + 1) * round(1.25 * FS))
-        assert turn.state == State.DOWN
-        assert turn.reason == 'close silence'
-        assert closing[0].kind == 'body' and closing[0].status == 0x20
-        assert [p.value for p in closing[1:]] == [37, 37, 37]
+            keys.append(turn.keyed())
+            turn.silence(keys[-1].stream_sample + round(CYCLE[keys[-1].kind] * FS) - turn.lead)
+        # Rows 2/7, rule 3: the expired read repeats the keyed successor,
+        # then the unconfirmed body goes again and fails down after three
+        # copies (FAILDOWN 41930659e). Standing rule 27e2193dd, N5TW 12-16
+        # 21:17Z: silence never closes the link, and nothing is credited.
+        assert [(p.kind, p.payload == b'', p.repeat) for p in keys[:5]] == [
+            ('normal', True, True), ('body', False, False), ('body', False, True),
+            ('short', True, False), ('short', True, True)]
+        assert [p.value for p in keys[3:5]] == [53, 53]
+        assert {p.kind for p in keys[5:]} == {'chirp'}
+        assert turn.state == State.ISS_DATA and turn.close_context is None
+        assert queue.tx_acked_bytes == 0 and queue._buffer_raw == 31
+        return
     assert queue._buffer_raw == len(queue._outbuf) == 31
     assert not queue._p4_lent

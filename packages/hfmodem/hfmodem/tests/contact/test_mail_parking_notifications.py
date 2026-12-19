@@ -125,7 +125,7 @@ def test_base_beacon_wakes_exact_ssid_but_not_another_owners_queue():
     assert not notice(d, 'W9SSJ')
 
 
-@pytest.mark.parametrize('recipient', ['ALL', 'CQ', 'W9SSJ', 'W9SSJ-0', 'w9ssj-00'])
+@pytest.mark.parametrize('recipient', ['ALL', 'CQ'])
 def test_group_and_canonical_self_addresses_cannot_create_notices(recipient):
     d = ready()
     with pytest.raises(ValueError):
@@ -169,30 +169,39 @@ def test_pre_admission_transition_cancels_without_cooldown(transition):
     assert not d.session.broadcast.active
 
 
-def test_relay_off_blocks_manual_and_automatic_without_deleting_queue():
+def test_relay_off_blocks_automatic_but_manual_notice_warns_and_sends():
     d = ready()
     deposit(d)
     d.do('/vmail relay off')
     beacon(d)
-    d.do('/vmail notify K1ABC')
     assert not wire(d) and not notice(d)
+    d.session.command('/vmail notify K1ABC')
+    d.tick()
+    assert len(wire(d)) == 1
+    assert any('Warning:' in line and 'relay notices are disabled' in line for line in d.said)
     assert len(d.session.parking.store.pending('W9SSJ', 'K1ABC')) == 1
 
 
-def test_manual_notify_obeys_cooldown():
+def test_manual_notify_warns_and_sends_during_cooldown():
     d = ready()
     deposit(d)
     d.session.command('/vmail notify K1ABC')
-    d.tick()
-    assert not wire(d)
-    d.host.now += BEACON_CLEAR_S + 1
-    d.tick()
     d.tick()
     assert len(wire(d)) == 1
     observed(d)
     d.session.command('/vmail notify K1ABC')
     d.tick()
+    assert len(wire(d)) == 2
+    assert any('Warning:' in line and 'cooldown has not elapsed' in line for line in d.said)
+
+
+@pytest.mark.parametrize('recipient', ['K1ABC', 'W9SSJ', 'W9SSJ-0'])
+def test_manual_notice_without_pending_mail_warns_and_sends(recipient):
+    d = ready()
+    d.session.command('/vmail notify ' + recipient)
+    d.tick()
     assert len(wire(d)) == 1
+    assert any('Warning:' in line and 'no pending mail' in line for line in d.said)
 
 
 def test_notice_cooldown_survives_band_change_restart_and_clock_rollback(tmp_path):
@@ -402,10 +411,10 @@ def test_no_kiss_port_does_not_retry_without_a_new_beacon():
     for _ in range(20):
         d.host.now += 1
         d.tick()
-    assert sum('the host has no KISS port; enable KISS in VARA' in x for x in d.said) == 1
+    assert sum('the host has no KISS port; enable KISS in Kestrel' in x for x in d.said) == 1
     assert not wire(d) and not notice(d)
     beacon(d)
-    assert sum('the host has no KISS port; enable KISS in VARA' in x for x in d.said) == 2
+    assert sum('the host has no KISS port; enable KISS in Kestrel' in x for x in d.said) == 2
 
 
 def test_physical_transition_during_reservation_retains_cooldown_without_submission(monkeypatch):
@@ -459,3 +468,30 @@ def test_p_console_bracket_keeps_notice_eligibility_until_classification(shape):
     assert notice(d) == reserved and reserved['last_sent'] is None
     assert d.session.broadcast.possibly_outstanding == int(shape in ('incoming', 'unknown'))
     assert not d.kinds('attempt') and 'ABORT' not in d.sent
+
+
+
+@pytest.mark.parametrize('rule', ['busy', 'dial', 'band-cooldown'])
+def test_operator_notice_warns_and_submits_outside_automatic_placement(rule):
+    d = ready()
+    deposit(d)
+    if rule == 'busy':
+        d.host.client.busy = True
+    elif rule == 'dial':
+        d.flow.dial += 750
+    else:
+        d.session.hopping.cooldown = lambda band: True
+    d.session.command('/vmail notify K1ABC')
+    d.tick()
+    assert len(wire(d)) == 1
+    assert any(line.startswith('Warning:') for line in d.said)
+
+
+def test_operator_notice_cannot_submit_with_a_keyed_transmitter():
+    d = ready()
+    deposit(d)
+    d.line = True
+    d.session.command('/vmail notify K1ABC')
+    d.tick()
+    assert not wire(d)
+    assert any('keying line is HIGH' in event['text'] for event in d.kinds('error'))

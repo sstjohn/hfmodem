@@ -15,6 +15,509 @@ class CatalogueTests(unittest.TestCase):
     def setUp(self):
         self.data = json.loads(catalogue.CATALOGUE.read_text())
 
+    def test_december_19_contacts_keep_their_reviewed_facts(self):
+        import logbook_pages as pages
+        for (entry_id, peer, mode, band, dial, centre, started, session, facts, outcome,
+             last_sample, audio_bytes, expected) in (
+            ('2026-12-19-020521-k4msu-pactor-3', 'K4MSU', 'PACTOR-3', '80 m', 3593500, 3595000, '2026-12-19T02:05:21Z',
+             '33d415ed-3b1a-4411-b3c2-23cb55f0b9f0', {'sent': ['5SQAHFLS2H9S'], 'received': [], 'close': True}, {'complete': True, 'close': True, 'partial': True, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1},
+             29067264, 4844972, ['Mail: 1 sent · destination receipt confirmed · link closed', '5SQAHFLS2H9S', '4,188 bytes in 17 blocks', '02:06:54Z', 'VS0JY3CA4NP3', '436 of its 4,654 compressed bytes', '02:15:50Z']),
+            ('2026-12-19-021756-ws8eoc-pactor-3', 'WS8EOC', 'PACTOR-3', '80 m', 3595000, 3596500, '2026-12-19T02:17:56Z',
+             '79c31c64-aaf8-4bab-9899-a8c0ef6f8fd2', {'sent': ['40TC0WV3Y8JY'], 'received': ['VS0JY3CA4NP3'], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 1},
+             15082752, 2514284, ['Mail: 1 sent · 1 received · destination receipt confirmed · link closed', '40TC0WV3Y8JY', '4,187 bytes in 17 blocks', '02:19:27Z', 'VS0JY3CA4NP3', '12,489 message bytes', '4,654 compressed bytes in 19 B2F blocks', 'EOT 0xC4', '02:23:15Z', '02:23:30Z', 'final P3 terminal acknowledgment']),
+            ('2026-12-19-045229-k4msu-pactor-4', 'K4MSU', 'PACTOR-4', '80 m', 3593500, 3595000, '2026-12-19T04:52:29Z',
+             'a82fda02-8791-4481-9e00-dee81d4ccc59', {'sent': ['QQYYRMG3UIWN'], 'received': [], 'close': False}, {'complete': True, 'close': False, 'partial': True, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1, 'link': 'dropped'},
+             27143552, 4524524, ['Mail: 1 sent · destination receipt confirmed · link dropped', 'QQYYRMG3UIWN', '4,192 bytes in 17 blocks', '04:55:04Z', 'UF8GU0GJ2Y72', '499 of its 4,658 compressed bytes', '05:02:22Z', 'No confirmed radio close is claimed']),
+            ('2026-12-19-061537-ve3kpg-pactor-3', 'VE3KPG', 'PACTOR-3', '40 m', 7089500, 7091000, '2026-12-19T06:15:37Z',
+             '3c9f6152-89e5-4451-a685-c934414c6e7e', {'sent': ['SKD7O4VP8WOT'], 'received': ['UF8GU0GJ2Y72'], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 1},
+             7138688, 1190252, ['Mail: 1 sent · 1 received · destination receipt confirmed · link closed', 'SKD7O4VP8WOT', '4,195 bytes in 17 blocks', '06:16:42Z', 'FS !499', 'UF8GU0GJ2Y72', '4,159 compressed bytes', 'EOT 0x61', '12,488-byte message', 'byte-identical', 'final P3 terminal acknowledgment', 'RMS Trimode 1.4.4.10']),
+            ('2026-12-19-154229-ve3kpg-pactor-3', 'VE3KPG', 'PACTOR-3', '40 m', 7089500, 7091000, '2026-12-19T15:42:29Z',
+             'f7a44d53-496a-45c8-8937-d07f46f80541', {'sent': ['DMC0CUGDHNP2'], 'received': ['CLHEKHZCRG7N', 'UF8GU0GJ2Y72'], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 2, 'delivered': 1},
+             23602688, 3934316, ['Mail: 1 sent · 2 received · destination receipt confirmed', 'DMC0CUGDHNP2', '4,790 bytes in 20 blocks', '15:44:12Z', 'FS ++', 'UF8GU0GJ2Y72', 'EOT 0x19', 'CLHEKHZCRG7N', 'EOT 0x3F', 'byte-identical', 'transfer unconfirmed', 'RMS Trimode 1.4.4.10']),
+            ('2026-12-19-164507-ve3kpg-pactor-4', 'VE3KPG', 'PACTOR-4', '40 m', 7089500, 7091000, '2026-12-19T16:45:07Z',
+             'b2855f3e-b792-45f1-8115-911357884684', {'sent': ['PTGZVBTHTU4R'], 'received': [], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1, 'link': 'dropped'},
+             9204096, 1534508, ['Mail: 1 sent · destination receipt confirmed · link dropped', 'PTGZVBTHTU4R', '4,790 bytes in 20 blocks', '16:46:42Z', 'sent FF after the body', 'No confirmed radio close is claimed', 'RMS Trimode 1.4.4.10']),
+            ('2026-12-19-164945-ve3kpg-pactor-3', 'VE3KPG', 'PACTOR-3', '40 m', 7089500, 7091000, '2026-12-19T16:49:45Z',
+             '618a3951-7ea6-42b6-a641-7367fbb24161', {'sent': ['4XO6EL1V8NEM'], 'received': [], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1},
+             14878592, 2480300, ['Mail: 1 sent · destination receipt confirmed · link closed', '4XO6EL1V8NEM', '17,144 bytes in 69 blocks', '16:51:27Z', 'sent FF after the body', 'final P3 terminal acknowledgment', 'RMS Trimode 1.4.4.10']),
+            ('2026-12-19-165631-kb2pcn-8-pactor-3', 'KB2PCN-8', 'PACTOR-3', '20 m', 14108000, 14109500, '2026-12-19T16:56:31Z',
+             '54955cf6-9461-47d4-9b34-928d798be0ef', {'sent': ['MX35E0NMHZA5'], 'received': [], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1},
+             12238720, 2040236, ['Mail: 1 sent · destination receipt confirmed · link closed', 'MX35E0NMHZA5', '1,644 bytes in 7 blocks', '16:58:59Z', 'sent FF after the body', 'RMS Trimode 1.4.4.0']),
+            ('2026-12-19-170642-ve1yz-pactor-3', 'VE1YZ', 'PACTOR-3', '20 m', 14112500, 14114000, '2026-12-19T17:06:42Z',
+             '9dceaddb-4901-489c-9b49-33206a44fe3e', {'sent': ['PNNU2EYKSIPU'], 'received': [], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1},
+             12209792, 2035436, ['Mail: 1 sent · destination receipt confirmed · link closed', 'PNNU2EYKSIPU', '1,644 bytes in 7 blocks', '17:08:30Z', 'sent FF after the body', 'RMS Trimode 1.4.4.11']),
+            ('2026-12-19-171138-n5trs-pactor-3', 'N5TRS', 'PACTOR-3', '20 m', 14101700, 14103200, '2026-12-19T17:11:38Z',
+             '3909f614-028c-4c99-9e38-9f06f8e53e89', {'sent': ['UEU93PZVSR4A'], 'received': [], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1},
+             12300800, 2050604, ['Mail: 1 sent · destination receipt confirmed', 'UEU93PZVSR4A', '1,644 bytes in 7 blocks', '17:13:28Z', 'No far-end FF was recorded', 'No confirmed radio close is claimed']),
+        ):
+            entry = next(e for e in self.data['entries'] if e['id'] == entry_id)
+            self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
+                              entry['dial_hz'], entry['centre_hz'], entry['started_utc'],
+                              entry['session_id']),
+                             ('W9SSJ', peer, mode, band, dial, centre, started, session))
+            self.assertEqual(entry['transcript_facts'], facts)
+            self.assertEqual(entry['outcome'], outcome)
+            self.assertTrue(catalogue.admissible(entry))
+            self.assertEqual(entry['completion_evidence']['message_ids'], facts['sent'])
+            self.assertEqual(entry['audio_selection']['last_sample'], last_sample)
+            self.assertAlmostEqual(entry['duration_s'], last_sample/48000, places=6)
+            self.assertEqual(entry['audio_bytes'], audio_bytes)
+            page = pages.shell(entry, pages.manifest_for(entry))
+            for text in expected:
+                self.assertIn(text, page)
+            for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad', '@', 'operator'):
+                self.assertNotIn(forbidden, json.dumps(entry))
+            for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                self.assertNotIn(forbidden, page)
+        window = [c for c in self.data['candidates'] if c['decision'] == 'hold' and any(
+            mid in c['reason'] for mid in ('W1ON8EQ0PNAX', '5H3IKE833JPX', 'WNQU58VTDZHN', 'TPTWKIZC4FOS',
+                                           '7QLUKINR7V7C', 'LZMNKGXMX7QY', 'Z64F4JONLQP1', '33U1TK11VVOL'))]
+        self.assertEqual(len(window), 8)
+        self.assertTrue(all('mailbox does not hold it' in c['reason'] for c in window))
+
+    def test_december_18_afternoon_contacts_keep_their_reviewed_facts(self):
+        import logbook_pages as pages
+        for (entry_id, peer, mode, band, dial, centre, started, session, facts, outcome,
+             last_sample, audio_bytes, expected) in (
+            ('2026-12-18-160011-k4msu-pactor-4', 'K4MSU', 'PACTOR-4', '40 m', 7101000, 7102500, '2026-12-18T16:00:11Z',
+             '8ffb92cf-4bc6-4a26-8926-bc1405e8a2c1', {'sent': ['U9DCYXIZC5W0'], 'received': ['DIHBEY6IC3P3'], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 0},
+             33777152, 5630060, ['Mail: 1 sent · 1 received', 'U9DCYXIZC5W0', 'DIHBEY6IC3P3', 'Fwd: lorem test 2', '3,923 bytes in 16 blocks', '11,751 message bytes', '4,330 compressed bytes in 18 B2F blocks', 'EOT 0x28', '16:02:38Z', '16:11:35Z', 'twelve repeated Z27 words', 'QRT not confirmed in 30 s', 'No confirmed radio close is claimed']),
+            ('2026-12-18-164907-ws8eoc-pactor-3', 'WS8EOC', 'PACTOR-3', '40 m', 7100000, 7101500, '2026-12-18T16:49:07Z',
+             'ed011169-e149-40cc-ac7c-17886da3d1e3', {'sent': ['3LPXYQKGR8NK'], 'received': [], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1},
+             4618752, 770348, ['Mail: 1 sent · destination receipt confirmed · link closed', '3LPXYQKGR8NK', '11,617 message bytes', '4,198 bytes in 17 blocks', '16:50:06Z', 'SL3 and SL4', 'DIHBEY6IC3P3', 'we answered FS -', '16:51:04Z', 'reply to the message reached Winlink', 'final P3 terminal acknowledgment']),
+            ('2026-12-18-165421-ve3kpg-pactor-3', 'VE3KPG', 'PACTOR-3', '40 m', 7089500, 7091000, '2026-12-18T16:54:21Z',
+             'e14a3b26-a504-4451-afbb-c80709f14cb9', {'sent': ['SERBWH92YGPL'], 'received': ['1IHYYWZWUUJN'], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 1},
+             26271488, 4379180, ['Mail: 1 sent · 1 received', 'SERBWH92YGPL', '4,198 bytes in 17 blocks', '16:55:56Z', '1IHYYWZWUUJN', '12,516 message bytes', '4,672 compressed bytes in 19 B2F blocks', 'EOT 0xDE', '16:59:13Z', '17:03:31Z', '17:03:49Z', 'NAK', 'no far-end FF and no confirmed radio close']),
+            ('2026-12-18-170928-ws8eoc-pactor-3', 'WS8EOC', 'PACTOR-3', '40 m', 7100000, 7101500, '2026-12-18T17:09:28Z',
+             '90a1b5b3-52eb-4322-9d3c-2caf2725ad2c', {'sent': ['MXDD667NBZQ8'], 'received': ['QZMEY4U51KKR'], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 1},
+             14696064, 2449772, ['Mail: 1 sent · 1 received', 'MXDD667NBZQ8', '17:10:39Z', 'QZMEY4U51KKR', '12,500 message bytes', '4,670 compressed bytes in 19 B2F blocks', 'EOT 0xD5', 'arrived 11 times', '17:14:54Z', 'no confirmed radio close is claimed', 'confirms the earlier VE3KPG 16:54Z send was delivered']),
+            ('2026-12-18-173938-ve3kpg-pactor-3', 'VE3KPG', 'PACTOR-3', '40 m', 7089500, 7091000, '2026-12-18T17:39:38Z',
+             '862bb0a9-b01b-4824-b34c-5cbaf73683ca', {'sent': ['46RDXIREVRK2'], 'received': ['F21R2LA82JSQ'], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 1},
+             9776128, 1629932, ['Mail: 1 sent · 1 received', '46RDXIREVRK2', '4,194 bytes in 17 blocks', '17:40:53Z', 'answered one of our P3 break-ins with CS5, so the turn reopened at SL5', 'F21R2LA82JSQ', '12,488 message bytes', '4,658 compressed bytes in 19 B2F blocks', 'EOT 0x06', 'about 62 seconds', '17:43:21Z', 'no confirmed radio close were recorded']),
+            ('2026-12-18-174701-ws8eoc-pactor-3', 'WS8EOC', 'PACTOR-3', '40 m', 7100000, 7101500, '2026-12-18T17:47:01Z',
+             '18495233-ac75-4848-b5cb-b0b0444b5257', {'sent': ['7IQ9UDAU188S'], 'received': ['VNMCH5IJTC09'], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 1},
+             10914048, 1819436, ['Mail: 1 sent · 1 received · destination receipt confirmed · link closed', '7IQ9UDAU188S', '4,189 bytes in 17 blocks', '17:48:07Z', 'VNMCH5IJTC09', '12,484 message bytes', '4,658 compressed bytes in 19 B2F blocks', 'EOT 0x0C', 'about 65 seconds', '17:51:08Z', 'cycle 83', 'final P3 terminal acknowledgment']),
+        ):
+            entry = next(e for e in self.data['entries'] if e['id'] == entry_id)
+            self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
+                              entry['dial_hz'], entry['centre_hz'], entry['started_utc'],
+                              entry['session_id']),
+                             ('W9SSJ', peer, mode, band, dial, centre, started, session))
+            self.assertEqual(entry['transcript_facts'], facts)
+            self.assertEqual(entry['outcome'], outcome)
+            self.assertTrue(catalogue.admissible(entry))
+            self.assertEqual(entry['audio_selection']['last_sample'], last_sample)
+            self.assertAlmostEqual(entry['duration_s'], last_sample/48000, places=6)
+            self.assertEqual(entry['audio_bytes'], audio_bytes)
+            page = pages.shell(entry, pages.manifest_for(entry))
+            for text in expected:
+                self.assertIn(text, page)
+            for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad', '@'):
+                self.assertNotIn(forbidden, json.dumps(entry))
+            for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                self.assertNotIn(forbidden, page)
+        delivered = {e['id'] for e in self.data['entries'] if e['outcome'].get('delivered')
+                     and '2026-12-18T16:49' <= e['started_utc'] < '2026-12-19'}
+        self.assertEqual(len(delivered), 5)
+
+    def test_ve3kpg_robust_p3_completed_receive(self):
+        import logbook_pages as pages
+        entry = next(e for e in self.data['entries']
+                     if e['id'] == '2026-12-18-070544-ve3kpg-pactor-3')
+        self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
+                          entry['dial_hz'], entry['centre_hz'], entry['started_utc']),
+                         ('W9SSJ', 'VE3KPG', 'PACTOR-3', '80 m', 3583500, 3585000,
+                          '2026-12-18T07:05:44Z'))
+        self.assertEqual(entry['transcript_facts'],
+                         dict(sent=[], received=['HUTT7X0LATTE'], close=True))
+        self.assertEqual(entry['outcome'], dict(complete=True, close=True, partial=False,
+                                               synthetic=False, sent=0, received=1, delivered=0))
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual(entry['session_id'], 'd1bbb086-c388-4ea2-a986-2636ec39b38d')
+        self.assertEqual(entry['audio_selection']['last_sample'], 12658816)
+        self.assertAlmostEqual(entry['duration_s'], 12658816/48000, places=6)
+        self.assertEqual(entry['audio_bytes'], 2110316)
+        page = pages.shell(entry, pages.manifest_for(entry))
+        for expected in ('Mail: 1 received', 'Robust call', 'PACTOR-2 into PACTOR-3',
+                         'HUTT7X0LATTE', 'Fwd: lorem test 2', '11,751 message bytes',
+                         '4,323 compressed bytes in 18 B2F blocks', 'EOT 0xB7',
+                         '07:10:14Z', '07:10:27Z', 'mail exchange completed in cycle 86',
+                         'final P3 terminal acknowledgment', 'RMS Trimode 1.4.4.9', 'FN04VE'):
+            self.assertIn(expected, page)
+        for forbidden in ('transfer unconfirmed', 'receive FAILED',
+                          '/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+            self.assertNotIn(forbidden, page)
+            self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_k4msu_robust_p3_send_and_failed_receive(self):
+        import logbook_pages as pages
+        entry = next(e for e in self.data['entries']
+                     if e['id'] == '2026-12-18-065509-k4msu-pactor-3')
+        self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
+                          entry['dial_hz'], entry['centre_hz'], entry['started_utc']),
+                         ('W9SSJ', 'K4MSU', 'PACTOR-3', '80 m', 3593500, 3595000,
+                          '2026-12-18T06:55:09Z'))
+        self.assertEqual(entry['transcript_facts'],
+                         dict(sent=['UELVVKGGW7PW'], received=[], close=False))
+        self.assertEqual(entry['outcome'], dict(complete=True, close=False, partial=True,
+                                               synthetic=False, sent=1, received=0, delivered=0))
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual(entry['session_id'], 'f1fcc146-2046-4897-a326-1e3d5ae6dc94')
+        self.assertEqual(entry['audio_selection']['last_sample'], 25402496)
+        self.assertAlmostEqual(entry['duration_s'], 25402496/48000, places=6)
+        self.assertEqual(entry['audio_bytes'], 4234220)
+        page = pages.shell(entry, pages.manifest_for(entry))
+        for expected in ('Mail: 1 sent', 'Robust call', 'PACTOR-2 into PACTOR-3',
+                         'UELVVKGGW7PW', 'FS Y accepted at 06:57:06Z',
+                         '6,957 message bytes', '3,632 bytes in 15 blocks',
+                         'acknowledged=3863', 'FC EM HUTT7X0LATTE 11751 4323 0',
+                         'supports receipt of our message by K4MSU',
+                         'operator separately confirms', 'long message received',
+                         'No FF or CMS onward delivery confirmation was logged',
+                         '07:04:10Z', 'HUTT7X0LATTE receive FAILED',
+                         'began 0x31, not SOH — the link delivered this message short of its head',
+                         'session ended: transfer unconfirmed', 'no confirmed radio close',
+                         'operator approved this contact for the logbook'):
+            self.assertIn(expected, page)
+        for forbidden in ('link closed', 'closed cleanly', 'destination receipt confirmed',
+                          '/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+            self.assertNotIn(forbidden, page)
+            self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_ve3kpg_robust_p3_send_and_partial_receive_link_dropped(self):
+        import logbook_pages as pages
+        entry = next(e for e in self.data['entries']
+                     if e['id'] == '2026-12-18-062728-ve3kpg-pactor-3')
+        self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
+                          entry['dial_hz'], entry['centre_hz'], entry['started_utc']),
+                         ('W9SSJ', 'VE3KPG', 'PACTOR-3', '80 m', 3583500, 3585000,
+                          '2026-12-18T06:27:28Z'))
+        self.assertEqual(entry['transcript_facts'],
+                         dict(sent=['D4M4X9HGJKP5'], received=[], close=False))
+        self.assertEqual(entry['outcome'], dict(complete=True, close=False, partial=True,
+                                               synthetic=False, sent=1, received=0,
+                                               delivered=0, link='dropped'))
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual(entry['session_id'], '748ef0f3-50ed-41bc-8ce4-bd5b374744ad')
+        self.assertEqual(entry['audio_selection']['last_sample'], 22672000)
+        self.assertAlmostEqual(entry['duration_s'], 22672000/48000, places=6)
+        self.assertEqual(entry['audio_bytes'], 3779180)
+        page = pages.shell(entry, pages.manifest_for(entry))
+        for expected in ('Mail: 1 sent · link dropped', 'Robust call', 'PACTOR-2 into PACTOR-3',
+                         'D4M4X9HGJKP5', '06:29:09Z', '3,637 bytes in 15 blocks',
+                         'acknowledged=3887', 'FC EM HUTT7X0LATTE 11751 4323 0',
+                         'supports receipt of our message by VE3KPG',
+                         'No FF or CMS onward delivery confirmation was logged',
+                         '3,760 of 4,323 compressed bytes', 'unconfirmed CS4',
+                         'session ended: operator QRT identification deadline',
+                         'that one can go in the logbook with link dropped'):
+            self.assertIn(expected, page)
+        for forbidden in ('link closed', 'closed cleanly', 'destination receipt confirmed',
+                          '/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+            self.assertNotIn(forbidden, page)
+            self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_ve3kpg_p4_long_send_keeps_delivery_and_close_unconfirmed(self):
+        import logbook_pages as pages
+        entry = next(e for e in self.data['entries']
+                     if e['id'] == '2026-12-18-054201-ve3kpg-pactor-4')
+        self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
+                          entry['dial_hz'], entry['centre_hz'], entry['started_utc']),
+                         ('W9SSJ', 'VE3KPG', 'PACTOR-4', '80 m', 3583500, 3585000,
+                          '2026-12-18T05:42:01Z'))
+        self.assertEqual(entry['transcript_facts'],
+                         dict(sent=['EX4DKMF7YHBJ'], received=[], close=False))
+        self.assertEqual(entry['outcome'], dict(complete=True, close=False, partial=False,
+                                               synthetic=False, sent=1, received=0, delivered=0))
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual(entry['session_id'], '8afc33fd-d029-47a6-b5a1-d8c22afbc399')
+        self.assertEqual(entry['audio_selection']['last_sample'], 9174784)
+        self.assertAlmostEqual(entry['duration_s'], 9174784/48000, places=6)
+        self.assertEqual(entry['audio_bytes'], 1529708)
+        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
+        page = pages.shell(entry, pages.manifest_for(entry))
+        for expected in ('Mail: 1 sent', 'EX4DKMF7YHBJ',
+                         'PACTOR long test', '6,951 message bytes', '3,633 bytes in 15 blocks',
+                         'FS Y was logged at 05:43:44Z', 'later sent FF after the whole message',
+                         'we sent FQ', 'CMS onward delivery is unconfirmed in-session',
+                         '40 → 69 → 141 → 203 → 513 → 1,031 bytes', 'final 566-byte packet',
+                         'asked up with T27', 'LINK DOWN: close deadline',
+                         'not a confirmed radio close', 'operator approved this contact'):
+            self.assertIn(expected, page)
+        for forbidden in ('link closed', 'closed cleanly', 'destination receipt confirmed',
+                          '/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+            self.assertNotIn(forbidden, page)
+            self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_ve3kpg_second_p4_receive_records_two_messages_and_clean_close(self):
+        import logbook_pages as pages
+        entry = next(e for e in self.data['entries']
+                     if e['id'] == '2026-12-18-022455-ve3kpg-pactor-4')
+        self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
+                          entry['dial_hz'], entry['centre_hz'], entry['started_utc']),
+                         ('W9SSJ', 'VE3KPG', 'PACTOR-4', '40 m', 7089500, 7091000,
+                          '2026-12-18T02:24:55Z'))
+        self.assertEqual(entry['transcript_facts'],
+                         dict(sent=[], received=['8I2XNWW9SZ6E', 'EUV420OFY3VP'], close=True))
+        self.assertEqual(entry['outcome'], dict(complete=True, close=True, partial=False,
+                                               synthetic=False, sent=0, received=2, delivered=0))
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual(entry['transcript_lines'], [])
+        self.assertEqual(entry['audio_bytes'], 2814380)
+        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['assets'][0]['store'], 'audio')
+        self.assertEqual(entry['session_id'], 'eeca59dc-f5e2-4a52-a187-cdab6714d7b8')
+        self.assertEqual(entry['transcript_sha256'],
+                         '2dfb61c8c137eb60ab11f178319752f8db2eddb0997fbdc8571d95a33dc56a7e')
+        self.assertEqual(entry['audio_selection']['last_sample'], 16883072)
+        self.assertAlmostEqual(entry['duration_s'], 16883072/48000, places=6)
+        self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
+        page = pages.shell(entry, pages.manifest_for(entry))
+        for expected in ('Mail: 2 received', '8I2XNWW9SZ6E', 'EUV420OFY3VP',
+                         'Winlink Wednesday Roster Published (16 December 2026, Episode #536)',
+                         'Fwd: lorem test 2', '1,358 message bytes', '722 compressed bytes',
+                         '11,750 message bytes', '4,325 compressed bytes', '02:27:17Z',
+                         '02:27:48Z (30.910 seconds)', '02:27:52Z',
+                         '02:30:31Z (158.763 seconds)', 'normal shorts with some longs',
+                         'RMS Trimode 1.4.4.9', 'FN04VE', 'Ctrl-G', 'closed cleanly',
+                         'operator QRT complete', 'public bulletin'):
+            self.assertIn(expected, page)
+        for forbidden in ('close unconfirmed', 'QRT not confirmed', 'longest',
+                          'destination receipt confirmed', '/'+'Users/', '/'+'private/',
+                          'operator-data', 'scratchpad'):
+            self.assertNotIn(forbidden, page)
+            self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_ve3kpg_full_p4_receive_keeps_local_qrt_unconfirmed(self):
+        import logbook_pages as pages
+        entry = next(e for e in self.data['entries']
+                     if e['id'] == '2026-12-18-015200-ve3kpg-pactor-4')
+        self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
+                          entry['dial_hz'], entry['centre_hz'], entry['started_utc']),
+                         ('W9SSJ', 'VE3KPG', 'PACTOR-4', '40 m', 7089500, 7091000,
+                          '2026-12-18T01:52:00Z'))
+        self.assertEqual(entry['transcript_facts'],
+                         dict(sent=[], received=['22LUY016EUUJ'], close=False))
+        self.assertEqual(entry['outcome'], dict(complete=True, close=False, partial=False,
+                                               synthetic=False, sent=0, received=1, delivered=0))
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual(entry['transcript_lines'], [])
+        self.assertEqual(entry['audio_bytes'], 2729708)
+        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['assets'][0]['store'], 'audio')
+        self.assertEqual(entry['session_id'], 'c1ea17c2-40a9-48d4-9521-6ecc35b7ed5a')
+        self.assertEqual(entry['transcript_sha256'],
+                         'c13119d20bf6fc6c36659955851e57d18369aaeb9a72d4b95dd1dc33b0fc9402')
+        self.assertEqual(entry['audio_selection']['last_sample'], 16374912)
+        self.assertAlmostEqual(entry['duration_s'], 341.144, places=6)
+        self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
+        page = pages.shell(entry, pages.manifest_for(entry))
+        for expected in ('Mail: 1 received', '22LUY016EUUJ', 'Fwd: lorem test 2',
+                         '11,751 message bytes', '4,322 compressed bytes',
+                         '01:54:27Z', '01:57:07Z (160 seconds)', 'PACTOR-4 normal shorts',
+                         'RMS Trimode 1.4.4.9', 'FN04VE', 'local QRT (Ctrl-G)',
+                         'QRT not confirmed in 30 s; stopped locally',
+                         'No confirmed radio close is claimed.'):
+            self.assertIn(expected, page)
+        for forbidden in ('link closed', 'longest', 'destination receipt confirmed',
+                          '/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+            self.assertNotIn(forbidden, page)
+            self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_ws8eoc_send_keeps_subsequent_receive_partial(self):
+        import logbook_pages as pages
+        entry = next(e for e in self.data['entries']
+                     if e['id'] == '2026-12-17-184244-ws8eoc-pactor-3')
+        self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
+                          entry['dial_hz'], entry['centre_hz'], entry['started_utc']),
+                         ('W9SSJ', 'WS8EOC', 'PACTOR-3', '40 m', 7100000, 7101500,
+                          '2026-12-17T18:42:44Z'))
+        self.assertEqual(entry['transcript_facts'],
+                         dict(sent=['9K9HOU16JJ6Q'], received=[], close=False))
+        self.assertEqual(entry['outcome'], dict(complete=True, close=False, partial=True,
+                                               synthetic=False, sent=1, received=0, delivered=0))
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual(entry['transcript_lines'], [])
+        self.assertEqual(entry['audio_bytes'], 4616108)
+        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['assets'][0]['store'], 'audio')
+        self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
+        self.assertEqual(entry['audio_selection']['last_sample'], 27693056)
+        page = pages.shell(entry, pages.manifest_for(entry))
+        for expected in ('Mail: 1 sent', '9K9HOU16JJ6Q: sent (FS Y)', '18:44:32Z',
+                         'Fwd: lorem test 2', 'RMS Trimode 1.4.4.0', 'EN72QQ',
+                         'the receive did not complete before WS8EOC ended the link.',
+                         'No completed receive or confirmed radio close is claimed.'):
+            self.assertIn(expected, page)
+        for forbidden in ('Mail: 1 received', 'link closed', 'destination receipt confirmed'):
+            self.assertNotIn(forbidden, page)
+        for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+            self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_k4msu_winlink_wednesday_receive_and_terminal_acknowledgment(self):
+        import logbook_pages as pages
+        entry = next(e for e in self.data['entries']
+                     if e['id'] == '2026-12-17-154609-k4msu-pactor-3')
+        self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
+                          entry['dial_hz'], entry['centre_hz'], entry['started_utc']),
+                         ('W9SSJ', 'K4MSU', 'PACTOR-3', '40 m', 7101000, 7102500,
+                          '2026-12-17T15:46:09Z'))
+        self.assertEqual(entry['transcript_facts'],
+                         dict(sent=[], received=['2Y04QA3BZQIX', 'PPON2H0WWBHY'], close=True))
+        self.assertEqual(entry['outcome'], dict(complete=True, close=True, partial=False,
+                                               synthetic=False, sent=0, received=2, delivered=0))
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual(entry['transcript_lines'], [])
+        self.assertEqual(entry['audio_bytes'], 2180204)
+        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['assets'][0]['store'], 'audio')
+        self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
+        self.assertEqual(entry['audio_selection']['last_sample'], 13078528)
+        page = pages.shell(entry, pages.manifest_for(entry))
+        for expected in ('Mail: 2 received · link closed', 'PPON2H0WWBHY', '2Y04QA3BZQIX',
+                         'Winlink Wednesday Net Confirmation (Episode #536)',
+                         'Welcome to Winlink Wednesday!', 'RMS Trimode 1.4.4.0', 'EM56UO',
+                         'PACTOR-1 connect', 'received speed levels SL1 to SL2',
+                         'The gateway closed the mail session with FQ.',
+                         'The radio session ended with the final P3 terminal acknowledgment.'):
+            self.assertIn(expected, page)
+        for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+            self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_ws8eoc_lorem_receive_and_terminal_acknowledgment(self):
+        import logbook_pages as pages
+        entry = next(e for e in self.data['entries']
+                     if e['id'] == '2026-12-17-151842-ws8eoc-pactor-3')
+        self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
+                          entry['dial_hz'], entry['centre_hz'], entry['started_utc']),
+                         ('W9SSJ', 'WS8EOC', 'PACTOR-3', '40 m', 7100000, 7101500,
+                          '2026-12-17T15:18:42Z'))
+        self.assertEqual(entry['transcript_facts'],
+                         dict(sent=[], received=['V11CX5FTG5JQ'], close=True))
+        self.assertEqual(entry['outcome'], dict(complete=True, close=True, partial=False,
+                                               synthetic=False, sent=0, received=1, delivered=0))
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual(entry['transcript_lines'], [])
+        self.assertEqual(entry['audio_bytes'], 1590380)
+        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['assets'][0]['store'], 'audio')
+        self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
+        self.assertEqual(entry['audio_selection']['last_sample'], 9539200)
+        page = pages.shell(entry, pages.manifest_for(entry))
+        for expected in ('Mail: 1 received · link closed', 'V11CX5FTG5JQ',
+                         'lorem test 2', 'RMS Trimode 1.4.4.0', 'EN72QQ',
+                         'PACTOR-1 connect', 'received speed levels SL1 to SL4',
+                         'The gateway closed the mail session with FQ.',
+                         'The radio session ended with the final P3 terminal acknowledgment.'):
+            self.assertIn(expected, page)
+        for forbidden in ('@', '/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+            self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_ve3kpg_lorem_receive_and_gateway_close(self):
+        import logbook_pages as pages
+        entry = next(e for e in self.data['entries']
+                     if e['id'] == '2026-12-16-204253-ve3kpg-pactor-4')
+        self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
+                          entry['dial_hz'], entry['centre_hz'], entry['started_utc']),
+                         ('W9SSJ', 'VE3KPG', 'PACTOR-4', '40 m', 7089500, 7091000,
+                          '2026-12-16T20:42:53Z'))
+        self.assertEqual(entry['transcript_facts'],
+                         dict(sent=[], received=['6PA3SJ2KVYOH'], close=True))
+        self.assertEqual(entry['outcome'], dict(complete=True, close=True, partial=False,
+                                               synthetic=False, sent=0, received=1, delivered=0))
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual(entry['transcript_lines'], [])
+        self.assertEqual(entry['audio_bytes'], 1554476)
+        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['assets'][0]['store'], 'audio')
+        self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
+        page = pages.shell(entry, pages.manifest_for(entry))
+        for expected in ('Mail: 1 received · link closed', '6PA3SJ2KVYOH',
+                         'lorem test', 'RMS Trimode 1.4.4.9', 'FN04VE',
+                         'The gateway closed the mail session with FQ.'):
+            self.assertIn(expected, page)
+        for forbidden in ('@', '/'+'Users/', '/'+'private/', 'operator-data'):
+            self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_winlink_wednesday_checkins_keep_transfer_and_close_evidence_separate(self):
+        import logbook_pages as pages
+        expected = {
+            '2026-12-16-145638-ws8eoc-pactor-4': ('WS8EOC', 'PACTOR-4', '80 m', 3595000, 'KNPT6ZUVN219', False, 1454636),
+            '2026-12-16-152602-ns0a-vara': ('NS0A', 'VARA', '40 m', 7100500, '1SZTG6UBGVVU', False, 859244),
+            '2026-12-16-153048-w6ids-ardop': ('W6IDS', 'ARDOP', '40 m', 7102300, '4ZVQTCWEV83D', True, 1491692),
+        }
+        entries = {e['id']: e for e in self.data['entries'] if e['id'] in expected}
+        self.assertEqual(entries.keys(), expected.keys())
+        for entry_id, (peer, mode, band, dial, mid, close, audio_bytes) in expected.items():
+            with self.subTest(entry=entry_id):
+                entry = entries[entry_id]
+                self.assertEqual((entry['peer'], entry['mode'], entry['band'], entry['dial_hz']),
+                                 (peer, mode, band, dial))
+                self.assertEqual(entry['transcript_facts'], dict(sent=[mid], received=[], close=close))
+                self.assertEqual(entry['outcome'], dict(complete=True, close=close, partial=False,
+                                                       synthetic=False, sent=1, received=0, delivered=0))
+                self.assertTrue(catalogue.admissible(entry))
+                self.assertEqual(entry['feature'], 'Winlink Wednesday check-in.')
+                self.assertEqual(entry['transcript_lines'], [])
+                self.assertNotIn('content', entry)
+                self.assertEqual(entry['audio_bytes'], audio_bytes)
+                self.assertEqual(entry['assets'][0]['path'], entry_id+'/listen.mp3')
+                self.assertEqual(entry['assets'][0]['store'], 'audio')
+                self.assertEqual(entry['assets'][0]['bytes'], audio_bytes)
+                self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
+                page = pages.shell(entry, pages.manifest_for(entry))
+                self.assertIn('Mail: 1 sent'+(' · link closed' if close else ''), page)
+                self.assertIn('The gateway accepted the message with FS Y.', page)
+                self.assertIn('The gateway answered FF after the message body.', page)
+                self.assertIn('FQ', page)
+                self.assertNotIn('destination receipt confirmed', page)
+                for forbidden in ('@', '/'+'Users/', '/'+'private/', 'operator-data', 'Subject:', 'To:', 'From:'):
+                    self.assertNotIn(forbidden, json.dumps(entry))
+        pactor = entries['2026-12-16-145638-ws8eoc-pactor-4']
+        window = pactor['audio_selection']
+        self.assertEqual((window['first_sample'], window['last_sample'], window['sample_rate']),
+                         (0, 8724352, 48000))
+        self.assertEqual(window['sha256'], pactor['source_recording']['sha256'])
+        self.assertIn('The operator interrupted the link close; no acknowledged close was recorded.',
+                      pages.shell(pactor, pages.manifest_for(pactor)))
+
+    def test_k9ajc_email_contacts_have_separate_recording_windows_and_completion(self):
+        expected = {
+            '2026-12-16-054605-k9ajc-vara-chat': (1, 0, 3734444, 14571860, [[12167596, 12168532]]),
+            '2026-12-16-055454-k9ajc-vara-chat': (0, 1, 29122428, 36048972, [[31501692, 31502412]]),
+        }
+        contacts = [e for e in self.data['entries'] if e['id'] in expected]
+        self.assertEqual(len(contacts), 2)
+        self.assertEqual(len({e['session_id'] for e in contacts}), 2)
+        for entry in contacts:
+            sent, received, first, last, gaps = expected[entry['id']]
+            self.assertTrue(catalogue.admissible(entry))
+            self.assertEqual((entry['outcome']['sent'], entry['outcome']['received']), (sent, received))
+            self.assertFalse(entry['outcome']['close'])
+            self.assertEqual(entry['completion_evidence']['source'], 'vara-chat-email')
+            self.assertEqual(len(entry['completion_evidence']['sent']), sent)
+            self.assertEqual(len(entry['completion_evidence']['received']), received)
+            window = entry['audio_selection']
+            self.assertEqual((window['first_sample'], window['last_sample'], window['gaps']), (first, last, gaps))
+            self.assertEqual(window['sample_rate'], 48000)
+            self.assertAlmostEqual(entry['duration_s'], (last-first)/48000, places=6)
+            self.assertEqual((entry['band'], entry['dial_hz'], entry['bandwidth_hz']), ('80 m', 3595000, 500))
+            self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+            text = '\n'.join(line['text'] for line in entry['transcript_lines'])
+            self.assertIn('<QSYF>000003594250</QSYF>', text)
+            for forbidden in ('@', '/Users', 'operator-data', '<SBJ:', '<TO:', '<RE:', '<FRM:'):
+                self.assertNotIn(forbidden, json.dumps(entry))
+            if sent:
+                self.assertIn('<SMR>', text)
+                self.assertIn('<ER>', text)
+                self.assertIn('what is going on\r\nhope you are well', text)
+            else:
+                self.assertIn('[framing warning: Invalid VARA chat message length; raw]', text)
+                self.assertIn('239 <QSYR>\\r\\n<SM><MSG:Thank you', text)
+                self.assertIn('«[address withheld]»', text)
+            self.assertIn('1 sent' if sent else '1 received', catalogue.public_outcome(entry))
+
     def test_review_queue_has_distinct_sessions_and_exact_selected_asset_bytes(self):
         catalogue.validate(self.data)
         self.assertGreater(len(self.data['entries']), 60)
@@ -91,7 +594,7 @@ class CatalogueTests(unittest.TestCase):
 
     def test_vchat_all_85_candidates_have_original_evidence_and_new_decisions(self):
         from collections import Counter
-        candidates = [c for c in self.data['candidates'] if c.get('activity') == 'VARA chat']
+        candidates = [c for c in self.data['candidates'] if c.get('activity') == 'VARA chat' and c.get('recovery_source') == 'retained-evidence-1205']
         self.assertEqual(len(candidates), 85)
         self.assertEqual(Counter(c['decision'] for c in candidates), {'admit': 5, 'hold': 80})
         for candidate in candidates:
@@ -105,7 +608,7 @@ class CatalogueTests(unittest.TestCase):
                 self.assertTrue(review['received_text'])
                 self.assertTrue(review['acknowledged_tx'])
                 self.assertTrue(review['moved_files'])
-        entries = [e for e in self.data['entries'] if e['activity'] == 'VARA chat']
+        entries = [e for e in self.data['entries'] if e['activity'] == 'VARA chat' and e.get('recovery_source') == 'retained-evidence-1205']
         self.assertEqual(Counter(e['band'] for e in entries), {'20 m': 4, '40 m': 1})
         self.assertEqual(Counter(e['peer'] for e in entries),
                          {'KQ4QWH': 2, 'N5YYF': 1, 'KL7QR': 1, 'VE2IMS': 1})
@@ -126,7 +629,7 @@ class CatalogueTests(unittest.TestCase):
             '2026-10-25-212940-kq4qwh-vara-chat': 'a49ca1084446bcd61f884c8d870ab197e394661a4910e0bdc2750a89dc2bbf67',
             '2026-10-25-202245-n5yyf-vara-chat': 'f370c6389f7004e81bc6625b25f55e5b21a2977d43d2cd36ffee48d5da5bcc7b',
         }
-        entries = [e for e in self.data['entries'] if e['activity'] == 'VARA chat']
+        entries = [e for e in self.data['entries'] if e['activity'] == 'VARA chat' and e.get('recovery_source') == 'retained-evidence-1205']
         recorded = [e for e in entries if e['assets']]
         self.assertEqual(len(recorded), 5)
         for entry in recorded:
@@ -398,9 +901,64 @@ class CatalogueTests(unittest.TestCase):
         self.assertIn('Mail: 1 sent · destination receipt confirmed · link dropped', page)
         self.assertIn('The link dropped after the message went over, with no close.', page)
 
+    def test_second_pactor_4_mail_binds_the_delivering_flight(self):
+        import logbook_pages as pages
+        mail = next(e for e in self.data['entries'] if e['id'] == '2026-12-15-152957-ws8eoc-pactor-4')
+        self.assertEqual((mail['mode'], mail['activity'], mail['band']), ('PACTOR-4', 'Winlink mail', '40 m'))
+        self.assertEqual(mail['session_id'], 'ac782725-2e54-4b6c-9ce3-efc8e7642693')
+        self.assertEqual(mail['transcript_facts'], dict(sent=['M1DHYH517HDT'], received=[], close=False))
+        self.assertEqual((mail['outcome']['sent'], mail['outcome']['delivered'], mail['outcome']['close']), (1, 1, False))
+        self.assertEqual(mail['completion_evidence']['message_ids'], ['M1DHYH517HDT'])
+        self.assertEqual(mail['completion_evidence']['received_utc'], '2026-12-15T15:31:33Z')
+        self.assertTrue(catalogue.admissible(mail))
+        self.assertNotIn('feature', mail)
+        outcome = '1 sent · destination receipt confirmed · link dropped'
+        self.assertEqual(catalogue.public_outcome(mail), outcome)
+        page = pages.shell(mail, pages.manifest_for(mail))
+        self.assertIn('<span id="badge">PACTOR-4</span> · 40 m', page)
+        self.assertIn('Mail: ' + outcome, page)
+        self.assertIn('The gateway answered FF after the message body.', page)
+        self.assertIn('with no acknowledged close.', page)
+
+    def test_third_pactor_4_mail_binds_receipt_and_gateway_requested_speed_steps(self):
+        import logbook_pages as pages
+        mail = next(e for e in self.data['entries'] if e['id'] == '2026-12-16-005315-k4msu-pactor-4')
+        self.assertEqual((mail['peer'], mail['mode'], mail['activity'], mail['band'], mail['dial_hz']),
+                         ('K4MSU', 'PACTOR-4', 'Winlink mail', '80 m', 3593500))
+        self.assertEqual(mail['session_id'], '9634f787-8d5e-4e5c-8314-3be2dcecd963')
+        self.assertEqual(mail['transcript_sha256'], '83932ed2f1e159118ae5b02928336edc546e8baca386fda6d74fafbfe66ea13f')
+        self.assertEqual(mail['source_recording']['sha256'], '271442cef5dff76f7ba7e15cefbfecee697f8c7186391952a1e8248cc264a080')
+        self.assertEqual(mail['transcript_facts'], dict(sent=[], received=[], close=False))
+        self.assertEqual((mail['outcome']['sent'], mail['outcome']['received'],
+                          mail['outcome']['delivered'], mail['outcome']['close']), (1, 0, 1, False))
+        self.assertEqual(mail['completion_evidence']['message_ids'], ['3V19AQUPFF1J'])
+        self.assertEqual(mail['completion_evidence']['received_utc'], '2026-12-16T00:56:45Z')
+        self.assertEqual(mail['speed_evidence']['levels'], [2, 3, 4])
+        self.assertEqual(mail['speed_evidence']['requested_by'], 'peer')
+        self.assertIn(mail['speed_evidence']['source'], mail['evidence'])
+        self.assertRegex(mail['speed_evidence']['sha256'], r'^[0-9a-f]{64}$')
+        self.assertTrue(catalogue.admissible(mail))
+        outcome = '1 sent · destination receipt confirmed · link dropped'
+        self.assertEqual(catalogue.public_outcome(mail), outcome)
+        page = pages.shell(mail, pages.manifest_for(mail))
+        self.assertIn('<span id="badge">PACTOR-4</span> · 80 m', page)
+        self.assertIn('Mail: ' + outcome, page)
+        self.assertIn('Gateway-requested SL2 → SL3 → SL4 during the mail transfer.', page)
+        self.assertIn('The gateway accepted the message with FS Y.', page)
+        self.assertIn('No far-end FF or acknowledged close was recorded.', page)
+        self.assertEqual(mail['transcript_lines'], [])
+
     def test_recent_public_transcripts_select_transactions_without_product_greetings(self):
         for entry in self.data['entries']:
             if entry['started_utc'] < '2026-12-03T00:00:00Z':
+                continue
+            if entry['activity'] == 'VARA chat':
+                self.assertEqual(entry['completion_evidence']['source'], 'vara-chat-email')
+                self.assertTrue(entry['transcript_lines'])
+                for line in entry['transcript_lines']:
+                    self.assertGreater(line['line'], 0)
+                    self.assertRegex(line['text'], r'^2026-12-16T05:[0-9:.]+\+00:00 (W9SSJ:|K9AJC:|K9AJC \[framing warning:)')
+                    self.assertNotRegex(line['text'], r'@|<SBJ:|<TO:|<FRM:|<RE:|/Users|operator-data')
                 continue
             if 'session_summary' in entry:
                 self.assertFalse(entry.get('transcript_lines'))
@@ -447,7 +1005,9 @@ class CatalogueTests(unittest.TestCase):
         admitted=[e for e in self.data['entries'] if catalogue.admissible(e)]
         self.assertTrue({'NS0A','N5TW','KB5LZK','W6IDS','K4MSU'}.issubset({e['peer'] for e in admitted}))
         self.assertFalse(any(e['mode'] == 'PACTOR-2' for e in admitted))
-        self.assertEqual([e['id'] for e in admitted if e['mode'] == 'PACTOR-4'], ['2026-12-13-002111-ws8eoc-pactor-4'])
+        self.assertEqual([e['id'] for e in admitted if e['mode'] == 'PACTOR-4'],
+                         ['2026-12-19-164507-ve3kpg-pactor-4', '2026-12-19-045229-k4msu-pactor-4', '2026-12-18-160011-k4msu-pactor-4', '2026-12-18-054201-ve3kpg-pactor-4', '2026-12-18-022455-ve3kpg-pactor-4', '2026-12-18-015200-ve3kpg-pactor-4', '2026-12-16-204253-ve3kpg-pactor-4', '2026-12-16-145638-ws8eoc-pactor-4', '2026-12-16-005315-k4msu-pactor-4', '2026-12-15-152957-ws8eoc-pactor-4',
+                          '2026-12-13-002111-ws8eoc-pactor-4'])
         for candidate in self.data['candidates']:
             self.assertTrue(candidate['reason'])
         wc9p=next(c for c in self.data['candidates'] if c.get('peer')=='WC9P-10')
